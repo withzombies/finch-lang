@@ -1,0 +1,411 @@
+// MySQL and MariaDB: their types, errors, logins and TLS.
+
+import mysql
+
+func myConfig(_ s: Settings, user: String? = nil, password: String? = nil, database: String? = nil) -> mysql.MySqlConfig {
+    mysql.MySqlConfig.connect(
+        host: s.host, port: s.port, user: user ?? s.user, password: password ?? s.password, database: database ?? s.name
+    )
+}
+
+struct MyKit {
+    let settings: Settings
+}
+
+impl PoolKit for MyKit {
+    func connect() -> Result<mysql.MySqlConn, sql.SqlError> { mysql.MySqlConn.connect(myConfig(self.settings)) }
+    func make(_ size: Int) -> mysql.MySqlPool { mysql.MySqlPool.create(myConfig(self.settings), maxConnections: size) }
+    func opened(_ pool: mysql.MySqlPool) -> Int { pool.openedCount() }
+    func idle(_ pool: mysql.MySqlPool) -> Int { pool.idleCount() }
+    func evicted(_ pool: mysql.MySqlPool) -> Int { pool.evictedCount() }
+    func close(_ pool: mysql.MySqlPool) { pool.close() }
+    func wait(_ seconds: String) -> String { f"SELECT SLEEP({seconds}) AS n" }
+    func session() -> String { "SELECT CAST(CONNECTION_ID() AS SIGNED) AS id" }
+    func end(_ id: Int) -> String { f"KILL {id}" }
+}
+
+func checkMySql(_ report: Report, _ s: Settings) {
+    report.check("connect") {
+        let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+        print(f"server {db.serverVersion}")
+        done(db.ping(), "ping")?
+        same(one(db, "SELECT CAST(CONNECTION_ID() AS SIGNED)")?, .int(db.connectionId), "connection number")?
+        return .ok(())
+    }
+    if s.prepared == "no-tls" {
+        report.check("server without TLS") { myWithoutTls(s) }
+        return
+    }
+    contract(report, "connection", .mysql) { mysql.MySqlConn.connect(myConfig(s)) }
+    let pool = mysql.MySqlPool.create(myConfig(s), maxConnections: 4)
+    contract(report, "pool", .mysql) { .ok(pool) }
+    report.check("contract kept its connections") { same(pool.evictedCount(), 0, "evicted connections") }
+    pool.close()
+    let kit = MyKit(settings: s)
+    pools(report, kit)
+    sharedConnection(report, kit)
+    report.check("pool transaction left open") {
+        let one = kit.make(1)
+        leavesOpen(one, begin: ["BEGIN", "START TRANSACTION"], table: "left_open")?
+        kit.close(one)
+        return .ok(())
+    }
+    report.check("autocommit off") { myAutocommit(s, kit) }
+    report.check("shared connection, another task's transaction") {
+        outsider(done(kit.connect(), "connect")?, table: "outsider")
+    }
+    report.check("types") { myTypes(s) }
+    report.check("time values") { myTimes(s) }
+    report.check("comments and quotes") { myQuotes(s) }
+    report.check("server errors") { myErrors(s) }
+    report.check("deadlock and lock timeout") { myConflicts(s) }
+    report.check("procedures") { myProcedures(s) }
+    if s.prepared.isEmpty {
+        report.skip("logins and TLS", because: "needs the accounts of a prepared server")
+        report.skip("server restart", because: "needs a container")
+        return
+    }
+    report.check("types match the client") { myMatchesClient(s) }
+    report.check("logins") { myLogins(s) }
+    report.check("connection limit") { myLimit(s) }
+    report.check("permission") { myPermission(s) }
+    report.check("TLS") { myTls(s) }
+    report.check("server restart") { restarted(s, kit) }
+}
+
+/// A column type with values to store and what Finch must return for each.
+func myColumns() -> [(String, [(String, sql.SqlValue)])] {
+    [
+        ("TINYINT", [("-128", .int(-128)), ("127", .int(127))]),
+        ("TINYINT UNSIGNED", [("0", .int(0)), ("255", .int(255))]),
+        ("SMALLINT", [("-32768", .int(-32768)), ("32767", .int(32767))]),
+        ("SMALLINT UNSIGNED", [("65535", .int(65535))]),
+        ("MEDIUMINT", [("-8388608", .int(-8388608)), ("8388607", .int(8388607))]),
+        ("MEDIUMINT UNSIGNED", [("16777215", .int(16777215))]),
+        ("INT", [("-2147483648", .int(-2147483648)), ("2147483647", .int(2147483647))]),
+        ("INT UNSIGNED", [("4294967295", .int(4294967295))]),
+        ("BIGINT", [("-9223372036854775808", .int(Int.min)), ("9223372036854775807", .int(Int.max))]),
+        // Above Int.max only text can hold the number.
+        ("BIGINT UNSIGNED", [("9223372036854775807", .int(Int.max)), ("9223372036854775808", .text("9223372036854775808")),
+            ("18446744073709551615", .text("18446744073709551615"))]),
+        ("BOOLEAN", [("TRUE", .int(1)), ("FALSE", .int(0))]),
+        ("FLOAT", [("1.5", .float(1.5)), ("-0.25", .float(-0.25))]),
+        ("DOUBLE", [("0.1", .float(0.1)), ("-1.7976931348623157e308", .float(-1.7976931348623157e308))]),
+        ("DECIMAL(40,10)", [("123456789012345678901234567890.0123456789", .text("123456789012345678901234567890.0123456789")), ("-1.5", .text("-1.5000000000"))]),
+        ("YEAR", [("1901", .int(1901)), ("2155", .int(2155)), ("0", .int(0))]),
+        ("DATE", [("'2026-12-22'", .text("2026-12-22")), ("'0001-01-01'", .text("0001-01-01")), ("'9999-12-31'", .text("9999-12-31"))]),
+        ("DATETIME", [("'2026-12-22 10:11:12'", .text("2026-12-22 10:11:12")), ("'2026-12-22'", .text("2026-12-22 00:00:00"))]),
+        ("DATETIME(6)", [("'2026-12-22 10:11:12.000340'", .text("2026-12-22 10:11:12.000340")), ("'2026-12-22 10:11:12'", .text("2026-12-22 10:11:12.000000"))]),
+        ("DATETIME(3)", [("'2026-12-22 10:11:12.5'", .text("2026-12-22 10:11:12.500"))]),
+        ("TIMESTAMP NULL", [("'2026-12-22 10:11:12'", .text("2026-12-22 10:11:12"))]),
+        ("TIME", [("'-838:59:59'", .text("-838:59:59")), ("'838:59:59'", .text("838:59:59")), ("'00:00:00'", .text("00:00:00")), ("'-00:00:01'", .text("-00:00:01"))]),
+        ("TIME(6)", [("'25:00:00.000001'", .text("25:00:00.000001")), ("'00:00:00'", .text("00:00:00.000000"))]),
+        ("CHAR(5)", [("'ab'", .text("ab")), ("'été🐦'", .text("été🐦"))]),
+        ("VARCHAR(20)", [("''", .text("")), ("'a\\0b'", .text("a\0b"))]),
+        ("TINYTEXT", [("'x'", .text("x"))]), ("MEDIUMTEXT", [("'x'", .text("x"))]), ("LONGTEXT", [("'x'", .text("x"))]),
+        ("BINARY(3)", [("'a'", .blob([97, 0, 0]))]), ("VARBINARY(3)", [("x'00ff'", .blob([0, 255]))]),
+        ("TINYBLOB", [("x'ff'", .blob([255]))]), ("BLOB", [("''", .blob([]))]), ("LONGBLOB", [("x'c328'", .blob([195, 40]))]),
+        ("BIT(1)", [("b'1'", .blob([1])), ("b'0'", .blob([0]))]), ("BIT(12)", [("b'111111111111'", .blob([15, 255]))]),
+        ("ENUM('calm','très calme')", [("'très calme'", .text("très calme"))]),
+        ("SET('a','b','c')", [("'a,c'", .text("a,c")), ("''", .text(""))]),
+    ]
+}
+
+/// Read every type through both protocols. Neither may shift or change the
+/// columns next to it.
+func myTypes(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    _ = run(db, "SET time_zone = '+00:00', sql_mode = 'NO_ENGINE_SUBSTITUTION'")?
+    _ = run(db, "DROP TABLE IF EXISTS finch_types")?
+    for (type, values) in myColumns() {
+        _ = run(db, f"CREATE TABLE finch_types (id INT, v {type}, after_v INT)")?
+        var id = 0
+        for (literal, want) in values.appending(("NULL", .nullValue)) {
+            _ = run(db, f"INSERT INTO finch_types VALUES ({id}, {literal}, 77)")?
+            let text = f"SELECT v, after_v FROM finch_types WHERE id = {id}"
+            let binary = done(db.query(text, params: none), f"{type} {literal}")?
+            same(binary.rows[0].values, [want, .int(77)], f"{type} {literal}")?
+            let plain = done(db.textQuery(text), f"{type} {literal} as text")?
+            same(plain.rows[0].values, [want, .int(77)], f"{type} {literal} as text")?
+            // A value that was read can be written back.
+            if type != "BIT(1)" && type != "BIT(12)" {
+                _ = done(sql.exec(db, "INSERT INTO finch_types VALUES (100, $1, 1)", params: [want]), f"write {type}")?
+                same(one(db, "SELECT v FROM finch_types WHERE id = 100")?, want, f"written {type}")?
+                _ = run(db, "DELETE FROM finch_types WHERE id = 100")?
+            }
+            id += 1
+        }
+        _ = run(db, "DROP TABLE finch_types")?
+    }
+    same(one(db, "SELECT CAST('{\"a\": [1, null]}' AS JSON) AS v").isOk || db.serverVersion.contains("MariaDB"), true, "JSON")?
+    _ = run(db, "CREATE TABLE finch_types (j JSON, g POINT)")?
+    _ = run(db, "INSERT INTO finch_types VALUES ('{\"a\": 1}', ST_GeomFromText('POINT(1 2)'))")?
+    same(one(db, "SELECT j FROM finch_types")?, .text("{\"a\": 1}"), "JSON")?
+    let point = one(db, "SELECT g FROM finch_types")?
+    guard case let .blob(raw) = point, raw.count == 25 else { return .err(f"POINT: {point!r}") }
+    same(one(db, "SELECT ST_AsText(g) FROM finch_types")?, .text("POINT(1 2)"), "ST_AsText")?
+    _ = run(db, "DROP TABLE finch_types")?
+    // An expression has no declared column.
+    same(one(db, "SELECT CAST(18446744073709551615 AS UNSIGNED)")?, .text("18446744073709551615"), "UNSIGNED")?
+    same(one(db, "SELECT ~0")?, .text("18446744073709551615"), "~0")?
+    return .ok(())
+}
+
+func myTimes(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    _ = run(db, "SET sql_mode = ''")?
+    _ = run(db, "CREATE TEMPORARY TABLE z (a DATE, b DATETIME, c DATETIME(2))")?
+    _ = run(db, "INSERT INTO z VALUES ('0000-00-00', '0000-00-00', '0000-00-00')")?
+    let want: [sql.SqlValue] = [.text("0000-00-00"), .text("0000-00-00 00:00:00"), .text("0000-00-00 00:00:00.00")]
+    same((done(db.query("SELECT * FROM z", params: none), "zero")?).rows[0].values, want, "zero dates")?
+    same((done(db.textQuery("SELECT * FROM z"), "zero")?).rows[0].values, want, "zero dates as text")?
+    for text in ["SELECT NOW(6) = NOW(6) AS v", "SELECT DATE_ADD('2026-12-31', INTERVAL 1 DAY) AS v", "SELECT TIMEDIFF('10:00:00.5', '11:00:00') AS v", "SELECT CAST('2026-12-22 10:11:12.5' AS DATETIME(1)) AS v"] {
+        let binary = one(db, text)?
+        same((done(db.textQuery(text), text)?).rows[0].values, [binary], text)?
+    }
+    return .ok(())
+}
+
+func myQuotes(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    let text = "SELECT \"a\\\"?\" AS a, 'b\\'?' AS b, ? AS c # really? it's\n, 5--? AS d"
+    let row = (done(db.query(text, params: [.int(7), .int(2)]), "quotes")?).rows[0]
+    same(row.values, [.text("a\"?"), .text("b'?"), .int(7), .int(7)], "quotes and comments")?
+    _ = run(db, "SET sql_mode = 'NO_BACKSLASH_ESCAPES'")?
+    same(one(db, "SELECT CONCAT('a\\', ?)", [.text("b")])?, .text("a\\b"), "without backslash escapes")?
+    _ = run(db, "SET sql_mode = DEFAULT")?
+    return alive(db, "quotes")
+}
+
+func myErrors(_ s: Settings) -> Result<Void, String> {
+    let pool = mysql.MySqlPool.create(myConfig(s), maxConnections: 1)
+    let session = one(pool, "SELECT CAST(CONNECTION_ID() AS SIGNED)")?
+    _ = run(pool, "DROP TABLE IF EXISTS finch_strict")?
+    _ = run(pool, "CREATE TABLE finch_strict (n TINYINT, s VARCHAR(2), d DATE)")?
+    let wrong = [
+        ("INSERT INTO finch_strict (n) SELECT 1 / 0", "1365"), ("INSERT INTO finch_strict (n) VALUES (500)", "1264"),
+        ("INSERT INTO finch_strict (s) VALUES ('long')", "1406"), ("INSERT INTO finch_strict (d) VALUES ('2026-13-01')", "1292"),
+        ("SELECT (SELECT 1 UNION SELECT 2)", "1242"), ("SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'mine'", "1644"),
+        ("KILL 999999999", "1094"),
+    ]
+    for (text, code) in wrong {
+        let got = fails(sql.exec(pool, text), "server", text)?
+        that(got.contains(code), f"{text}: no code {code} in {got}")?
+        alive(pool, text)?
+    }
+    // The server stops the statement and keeps the session.
+    let limited = if (one(pool, "SELECT VERSION()")?).description().contains("MariaDB") {
+        "SET STATEMENT max_statement_time = 0.1 FOR " + manyRows() + " ORDER BY RAND(), SHA2(RAND(), 512)"
+    } else {
+        "SELECT /*+ MAX_EXECUTION_TIME(100) */ COUNT(*) FROM (" + manyRows() + ") x JOIN (" + manyRows() + ") y"
+    }
+    _ = fails(sql.exec(pool, limited), "server", "a statement timeout")?
+    same(one(pool, "SELECT CAST(CONNECTION_ID() AS SIGNED)")?, session, "the session")?
+    same(pool.evictedCount(), 0, "evicted connections")?
+    _ = run(pool, "DROP TABLE finch_strict")?
+    pool.close()
+    return .ok(())
+}
+
+func myConflicts(_ s: Settings) -> Result<Void, String> {
+    let pool = mysql.MySqlPool.create(myConfig(s), maxConnections: 2)
+    same(deadlock(pool, "finch_locks")?, ["transaction"], "one of two tasks loses")?
+    let waited: Result<Int, sql.SqlError> = sql.withTransaction(pool) { tx in
+        _ = sql.exec(tx, "UPDATE finch_locks SET n = 5 WHERE id = 1")?
+        return sql.withTransaction(pool) { other in
+            _ = sql.exec(other, "SET SESSION innodb_lock_wait_timeout = 1")?
+            let result = sql.exec(other, "UPDATE finch_locks SET n = 6 WHERE id = 1")
+            _ = sql.exec(other, "SET SESSION innodb_lock_wait_timeout = 50")?
+            return result.map { r in r.rowsAffected }
+        }
+    }
+    _ = fails(waited, "transaction", "a lock timeout")?
+    same(pool.evictedCount(), 0, "evicted connections")?
+    _ = run(pool, "DROP TABLE finch_locks")?
+    pool.close()
+    return .ok(())
+}
+
+/// A procedure can return several results. The driver does not support them, so
+/// it must refuse and leave nothing behind for the next query.
+func myProcedures(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    _ = run(db, "DROP PROCEDURE IF EXISTS finch_two")?
+    _ = run(db, "CREATE PROCEDURE finch_two() BEGIN SELECT 1 AS a; SELECT 2 AS b; END")?
+    for prepared in [true, false] {
+        let called = if prepared {
+            db.query("CALL finch_two()", params: none)
+        } else {
+            db.textQuery("CALL finch_two()")
+        }
+        _ = fails(called, "server", "a procedure with results")?
+        alive(db, "a procedure with results")?
+    }
+    _ = run(db, "DROP PROCEDURE finch_two")?
+    _ = run(db, "CREATE PROCEDURE finch_two() SET @seen = 5")?
+    _ = run(db, "CALL finch_two()")?
+    same(one(db, "SELECT @seen + 0")?, .int(5), "a procedure without results")?
+    _ = run(db, "DROP PROCEDURE finch_two")?
+    return .ok(())
+}
+
+/// The command-line client shares no code with the driver.
+func myMatchesClient(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    _ = run(db, "SET sql_mode = 'NO_ENGINE_SUBSTITUTION'")?
+    for (type, values) in myColumns() {
+        _ = run(db, "DROP TABLE IF EXISTS finch_seen")?
+        _ = run(db, f"CREATE TABLE finch_seen (v {type})")?
+        for (literal, _) in values {
+            _ = run(db, f"INSERT INTO finch_seen VALUES ({literal})")?
+            let ours = match one(db, "SELECT v FROM finch_seen")? {
+                case let .text(t) => sql.hexLower(t.utf8.toArray())
+                case let .blob(b) => sql.hexLower(b)
+                case let .int(n) if type == "YEAR" => sql.hexLower(f"{n:04d}".utf8.toArray())
+                case let .int(n) => sql.hexLower(f"{n}".utf8.toArray())
+                case .float(_) => { _ = run(db, "DELETE FROM finch_seen")?; continue }
+                case let other => { return .err(f"{type} {literal}: {other}") }
+            }
+            let column = if type.hasPrefix("BIT") {
+                "LOWER(HEX(CAST(v AS BINARY)))"
+            } else {
+                "LOWER(HEX(CAST(CONCAT(v) AS BINARY)))"
+            }
+            let theirs = s.ask([f"SELECT {column} FROM finch_seen"])?
+            if !type.hasPrefix("BIT") { same(ours, theirs, f"{type} {literal}")? }
+            _ = run(db, "DELETE FROM finch_seen")?
+        }
+    }
+    _ = run(db, "DROP TABLE finch_seen")?
+    return .ok(())
+}
+
+func myLogin(_ s: Settings, _ user: String, _ password: String, tls: sql.WireTlsPolicy? = nil) -> Result<Void, String> {
+    let plain = myConfig(s, user: .some(user), password: .some(password))
+    let config = if let policy = tls { plain.withTls(policy) } else { plain }
+    let db = done(mysql.MySqlConn.connect(config), user)?
+    same(one(db, "SELECT SUBSTRING_INDEX(CURRENT_USER(), '@', 1)")?, .text(user), "current user")?
+    db.close()
+    return .ok(())
+}
+
+func myLogins(_ s: Settings) -> Result<Void, String> {
+    let maria = (done(mysql.MySqlConn.connect(myConfig(s)), "connect")?).serverVersion.contains("MariaDB")
+    // The first login of an account needs the full exchange, the second does not.
+    for user in ["plain_user", "native_user"] {
+        let config = myConfig(s, user: .some(user), database: .some(""))
+        for _ in 0..<2 { (done(mysql.MySqlConn.connect(config), user)?).close() }
+        for password in ["wrong", ""] {
+            let bad = myConfig(s, user: .some(user), password: .some(password), database: .some(""))
+            let got = fails(mysql.MySqlConn.connect(bad), "auth", f"{user} with a wrong password")?
+            that(!got.contains(s.password), "the error shows the password")?
+        }
+    }
+    myLogin(s, "native_user", s.password)?
+    myLogin(s, "empty_user", "")?
+    let foreign = if maria { "ed25519_user" } else { "sha256_user" }
+    let got = fails(mysql.MySqlConn.connect(myConfig(s, user: .some(foreign))), "auth", foreign)?
+    that(got.contains("unsupported"), got)?
+    _ = fails(mysql.MySqlConn.connect(myConfig(s, database: .some("nowhere"))), "syntax", "an unknown database")?
+    return .ok(())
+}
+
+func myLimit(_ s: Settings) -> Result<Void, String> {
+    let config = myConfig(s, user: .some("limited_user"))
+    let first = done(mysql.MySqlConn.connect(config), "first")?
+    let second = done(mysql.MySqlConn.connect(config), "second")?
+    _ = fails(mysql.MySqlConn.connect(config), "connection", "third")?
+    alive(first, "the limit")?
+    second.close()
+    var again = mysql.MySqlConn.connect(config)
+    for _ in 0..<50 {
+        if again.isOk { break }
+        tasks.sleep(milliseconds: 100)
+        again = mysql.MySqlConn.connect(config)
+    }
+    _ = done(again, "after one closed")?
+    first.close()
+    return .ok(())
+}
+
+func myPermission(_ s: Settings) -> Result<Void, String> {
+    let pool = mysql.MySqlPool.create(myConfig(s, user: .some("plain_user")), maxConnections: 1)
+    let got = fails(pool.query("SELECT * FROM secret_rows", params: none), "server", "SELECT")?
+    that(got.contains("1142"), f"no code 1142 in {got}")?
+    alive(pool, "a refused table")?
+    same(pool.evictedCount(), 0, "evicted connections")?
+    pool.close()
+    return .ok(())
+}
+
+func myTls(_ s: Settings) -> Result<Void, String> {
+    let trust = trusting(s)?
+    for name in ["localhost", "127.0.0.1"] {
+        let policy = sql.WireTlsPolicy.verified(serverName: name, config: .some(trust))
+        myLogin(s, "tls_user", s.password, tls: .some(policy))?
+        let db = done(mysql.MySqlConn.connect(myConfig(s).withTls(policy)), name)?
+        let cipher = (done(db.textQuery("SHOW STATUS LIKE 'Ssl_cipher'"), "cipher")?).rows[0].textAt(1)
+        that(!cipher.unwrapOr("").isEmpty, f"cipher {cipher!r}")?
+        largeResult(db)?
+        let text = "x".repeating(17_000_000)
+        that(one(db, "SELECT $1 AS t", [.text(text)])? == .text(text), "17 MB over TLS")?
+    }
+    let prefer = sql.WireTlsPolicy.prefer(sql.TlsWireUpgrader(config: trust), serverName: "localhost")
+    myLogin(s, "tls_user", s.password, tls: .some(prefer))?
+    _ = fails(mysql.MySqlConn.connect(myConfig(s, user: .some("tls_user"))), "auth", "tls_user without TLS")?
+    let other = sql.WireTlsPolicy.verified(serverName: "db.invalid", config: .some(trust))
+    _ = fails(mysql.MySqlConn.connect(myConfig(s).withTls(other)), "connection", "another server name")?
+    let stranger = sql.WireTlsPolicy.verified(serverName: "localhost", config: .some(trusting(s, "other-ca.crt")?))
+    _ = fails(mysql.MySqlConn.connect(myConfig(s).withTls(stranger)), "connection", "an unknown authority")?
+    let identity = trust.withClientIdentity(certPem: s.certificate("client.crt")?, keyPem: s.certificate("client.key")?)
+    myLogin(s, "cert_user", s.password, tls: .some(sql.WireTlsPolicy.verified(serverName: "localhost", config: .some(identity))))?
+    let anonymous = myConfig(s, user: .some("cert_user")).withTls(sql.WireTlsPolicy.verified(serverName: "localhost", config: .some(trust)))
+    that(mysql.MySqlConn.connect(anonymous).isErr, "cert_user without a certificate")?
+    return .ok(())
+}
+
+func myWithoutTls(_ s: Settings) -> Result<Void, String> {
+    let trust = trusting(s)?
+    let must = mysql.MySqlConn.connect(myConfig(s).withTls(sql.WireTlsPolicy.verified(serverName: "localhost", config: .some(trust))))
+    _ = fails(must, "connection", "TLS required")?
+    let may = mysql.MySqlConn.connect(myConfig(s).withTls(sql.WireTlsPolicy.prefer(sql.TlsWireUpgrader(config: trust), serverName: "localhost")))
+    return alive(done(may, "TLS preferred")?, "a plain login")
+}
+
+/// A session or a server without autocommit. Every pooled statement that
+/// starts a transaction says why its work is gone, and withTransaction works.
+func myAutocommit(_ s: Settings, _ kit: MyKit) -> Result<Void, String> {
+    let admin = kit.make(1)
+    _ = done(sql.exec(admin, "DROP TABLE IF EXISTS auto_off"), "drop")?
+    _ = done(sql.exec(admin, "CREATE TABLE auto_off (n INT)"), "create")?
+    let session = kit.make(1)
+    let block = session.pinned { db in
+        _ = sql.exec(db, "SET autocommit = 0")?
+        return sql.exec(db, "INSERT INTO auto_off VALUES (1)")
+    }
+    contains(block, "autocommit is off", "the session")?
+    same(one(session, "SELECT COUNT(*) FROM auto_off")?, .int(0), "rows after the session")?
+    session.close()
+    _ = done(sql.exec(admin, "SET GLOBAL autocommit = 0"), "server without autocommit")?
+    let result = autocommitOffEverywhere(kit)
+    _ = sql.exec(admin, "SET GLOBAL autocommit = 1")
+    admin.close()
+    return result
+}
+
+func autocommitOffEverywhere(_ kit: MyKit) -> Result<Void, String> {
+    let pool = kit.make(1)
+    // MySQL 8.4 keeps the autocommit flag set in this case, so that the message
+    // can only name the open transaction. MariaDB reports both.
+    contains(sql.exec(pool, "INSERT INTO auto_off VALUES (2)"), "its work was rolled back", "the server")?
+    contains(sql.exec(pool, "SELECT * FROM auto_off"), "its work was rolled back", "a read")?
+    _ = done(sql.withTransaction(pool) { tx in sql.exec(tx, "INSERT INTO auto_off VALUES (3)") }, "withTransaction")?
+    let rows = sql.withTransaction(pool) { tx in sql.queryOne(tx, "SELECT COUNT(*) FROM auto_off") { row in row.intAt(0) } }
+    pool.close()
+    return same(rows, .ok(1), "rows")
+}
+
+func contains<T: Debug>(_ result: Result<T, sql.SqlError>, _ words: String, _ what: String) -> Result<Void, String> {
+    if case let .err(.transaction(text)) = result, text.contains(words) { return .ok(()) }
+    return .err(f"{what}: got {result!r}, want .transaction with '{words}'")
+}

@@ -1,0 +1,198 @@
+// SQLite in memory and in a file, which several connections can share.
+
+import sqlite
+
+func liteOpen(_ path: String) -> Result<sqlite.SqliteDb, sql.SqlError> {
+    let db = sqlite.open(path)?
+    _ = db.execBatch("PRAGMA foreign_keys=ON")?
+    return .ok(db)
+}
+
+let liteSlow = "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 60000000) SELECT count(*) AS n FROM c"
+
+func checkSqlite(_ report: Report, _ s: Settings) {
+    let file = s.folder + "/test.db"
+    report.check("connect") {
+        let db = done(liteOpen(file), "open")?
+        print(f"server SQLite {one(db, "SELECT sqlite_version()")?}")
+        return .ok(())
+    }
+    contract(report, "memory", .sqlite) { liteOpen(":memory:") }
+    contract(report, "file", .sqlite) { liteOpen(file) }
+    if let pool = sqlite.openPool(file, maxConnections: 4).ok() {
+        report.check("pool many tasks") { liteTasks(pool) }
+        pool.close()
+        report.check("pool refuses work after close") { same(echo(pool, 1), .err(.closed), "after") }
+    }
+    report.check("shared connection") {
+        let db = done(liteOpen(file), "open")?
+        let answers = upTo(200).parMapOrdered(limit: 16) { n in echo(db, n) }
+        return same(answers.map { a in a.unwrapOr(-1) }, upTo(200), "answers")
+    }
+    report.check("pool transaction left open") {
+        let pool = done(sqlite.openPool(file, maxConnections: 1), "pool")?
+        leavesOpen(pool, begin: ["BEGIN", "BEGIN IMMEDIATE", "SAVEPOINT s"], table: "left_open")?
+        pool.close()
+        return .ok(())
+    }
+    report.check("shared connection, another task's transaction") {
+        outsider(done(liteOpen(file), "open")?, table: "outsider")
+    }
+    report.check("types") { liteTypes() }
+    report.check("cancel a running query") { liteCancel() }
+    report.check("deadline while waiting for the connection") { liteWait() }
+    report.gap("a long query delays other tasks", because: "a task stays on the thread where it started, and the query blocks that thread") {
+        liteStarved()
+    }
+    report.check("locked database") { liteLocked(file) }
+    report.check("read only") { liteReadOnly(file) }
+    report.check("savepoints") { liteSavepoints() }
+    report.check("row counts") { liteCounts() }
+    report.check("not a database") {
+        let path = s.folder + "/text.db"
+        _ = done(fs.writeString(path, "this is not a database, it is only text ".repeating(40)), "write")?
+        let result = sqlite.open(path).andThen { db in db.query("SELECT * FROM sqlite_master", params: none) }
+        return that(result.isErr, "a text file was opened")
+    }
+    report.gap("pool used inside its own transaction", because: "waits forever, see SqlError.busy in the RFC on reading rows") {
+        let pool = done(sqlite.openPool(":memory:", maxConnections: 1), "pool")?
+        let nested = tasks.withTimeout(milliseconds: 1500) { sql.withTransaction(pool) { _ in echo(pool, 1) } }
+        return that(match nested { case .err(.expired) => false case _ => true }, "it waited")
+    }
+}
+
+func liteTasks(_ pool: sqlite.SqlitePool) -> Result<Void, String> {
+    _ = run(pool, "CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY, n INT)")?
+    let written = upTo(100).parMapOrdered(limit: 20) { n in
+        sql.withTransaction(pool) { tx in sql.exec(tx, "INSERT INTO jobs (n) VALUES ($1)", params: [.int(n)]) }
+    }
+    for result in written { _ = done(result, "insert")? }
+    same(one(pool, "SELECT COUNT(*) || ' ' || SUM(n) FROM jobs")?, .text("100 4950"), "rows")?
+    that(pool.openedCount() <= 4, f"opened {pool.openedCount()} connections")?
+    return same(pool.idleCount(), pool.openedCount(), "idle connections")
+}
+
+func liteTypes() -> Result<Void, String> {
+    let db = done(liteOpen(":memory:"), "open")?
+    let values: [(String, sql.SqlValue)] = [
+        ("9223372036854775807", .int(Int.max)), ("-9223372036854775808", .int(Int.min)), ("9223372036854775808", .float(9223372036854775808.0)),
+        ("0.1", .float(0.1)), ("9e999", .float(1.0 / 0.0)), ("-9e999", .float(-1.0 / 0.0)), ("NULL", .nullValue), ("TRUE", .int(1)),
+        ("x'00ff'", .blob([0, 255])), ("x''", .blob([])), ("zeroblob(3)", .blob([0, 0, 0])), ("''", .text("")), ("'é🐦'", .text("é🐦")),
+        ("char(97, 0, 98)", .text("a\0b")), ("date('2026-12-22')", .text("2026-12-22")), ("json('{ \"a\": 1 }')", .text("{\"a\":1}")),
+        ("json_array(1, null)", .text("[1,null]")),
+    ]
+    for (text, want) in values { same(one(db, f"SELECT {text}")?, want, text)? }
+    // A column keeps each value's own type unless the table is strict.
+    _ = run(db, "CREATE TABLE loose (v INT)")?
+    for value in [sql.SqlValue.text("word"), .float(1.5), .blob([1]), .int(3), .nullValue] {
+        _ = done(sql.exec(db, "INSERT INTO loose VALUES ($1)", params: [value]), "insert")?
+    }
+    let all = done(sql.queryAll(db, "SELECT v FROM loose ORDER BY rowid") { row in row.getAt(0) }, "loose")?
+    same(all, [.text("word"), .float(1.5), .blob([1]), .int(3), .nullValue], "loose column")?
+    _ = run(db, "CREATE TABLE exact (v INT) STRICT")?
+    _ = fails(sql.exec(db, "INSERT INTO exact VALUES ('word')"), "constraint", "a strict column")?
+    match db.query("SELECT CAST(x'ff41' AS TEXT)", params: none) {
+        case let .ok(result) => { return .err(f"bytes ff 41 became {result.rows[0].values!r}") }
+        case .err(_) => {}
+    }
+    return alive(db, "text that is not UTF-8")
+}
+
+func liteCancel() -> Result<Void, String> {
+    let db = done(liteOpen(":memory:"), "open")?
+    let start = trace.Instant.now()
+    expired(tasks.withTimeout(milliseconds: 200) { db.query(liteSlow, params: none) }, "the query")?
+    that(millisSince(start) < 1000, f"the deadline took {millisSince(start)} ms")?
+    alive(db, "a deadline")?
+    let again = trace.Instant.now()
+    same(withSibling { db.query(liteSlow, params: none) }, .err(.decode("sibling")), "the failing sibling")?
+    that(millisSince(again) < 1000, f"cancellation took {millisSince(again)} ms")?
+    return alive(db, "a cancellation")
+}
+
+func liteWait() -> Result<Void, String> {
+    let db = done(liteOpen(":memory:"), "open")?
+    let start = trace.Instant.now()
+    par let slow = tasks.withTimeout(milliseconds: 1500) { db.query(liteSlow, params: none) }
+    par let waiters = upTo(32).parMap(limit: 32) { _ in
+        tasks.sleep(milliseconds: 100)
+        let begun = millisSince(start)
+        let result = tasks.withTimeout(milliseconds: 200) { echo(db, 1) }
+        return (begun, result)
+    }
+    // Some start only after the query, see liteStarved.
+    let early = waiters.filter { waiter in waiter.0 < 1000 }
+    that(!early.isEmpty, "no waiter started during the query")?
+    for waiter in early { expired(waiter.1, f"a waiter that started after {waiter.0} ms")? }
+    expired(slow, "the query")?
+    return alive(db, "both")
+}
+
+/// Tasks that only sleep, while one query computes for a second.
+func liteStarved() -> Result<Void, String> {
+    let db = done(liteOpen(":memory:"), "open")?
+    let start = trace.Instant.now()
+    par let slow = later(50) { tasks.withTimeout(milliseconds: 1500) { db.query(liteSlow, params: none) } }
+    let woken = upTo(64).parMap(limit: 64) { _ in later(200) { millisSince(start) } }
+    expired(slow, "the query")?
+    let late = woken.filter { millis in millis > 1000 }.count
+    return that(late == 0, f"{late} of 64 tasks slept 200 ms and woke after more than 1000 ms")
+}
+
+func liteLocked(_ file: String) -> Result<Void, String> {
+    let first = done(liteOpen(file), "open")?
+    let second = done(liteOpen(file), "open")?
+    _ = run(first, "CREATE TABLE IF NOT EXISTS locked (n INT)")?
+    let start = trace.Instant.now()
+    let result = sql.withTransaction(first) { tx in
+        _ = sql.exec(tx, "INSERT INTO locked VALUES (1)")?
+        let blocked = tasks.withTimeout(milliseconds: 300) { sql.exec(second, "INSERT INTO locked VALUES (2)") }
+        return .ok(blocked.isErr)
+    }
+    same(result, .ok(true), "a second writer")?
+    that(millisSince(start) < 7000, f"the lock took {millisSince(start)} ms")?
+    return alive(second, "a lock")
+}
+
+func liteReadOnly(_ file: String) -> Result<Void, String> {
+    let db = done(sqlite.SqliteDb.openReadOnly(file), "open")?
+    alive(db, "opening")?
+    _ = fails(sql.exec(db, "CREATE TABLE nope (n INT)"), "server", "a write")?
+    let pool = done(sqlite.SqlitePool.openReadOnly(path: file, maxConnections: 2), "pool")?
+    _ = fails(sql.exec(pool, "CREATE TABLE nope (n INT)"), "server", "a write through a pool")?
+    alive(pool, "a refused write")?
+    pool.close()
+    that(sqlite.SqliteDb.openReadOnly(file + ".missing").isErr, "a missing file")?
+    return .ok(())
+}
+
+func liteSavepoints() -> Result<Void, String> {
+    let db = done(sqlite.inMemory(), "open")?
+    _ = run(db, "CREATE TABLE t (n INT)")?
+    let result: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
+        _ = sql.exec(tx, "INSERT INTO t VALUES (1)")?
+        let inner: Result<Int, sql.SqlError> = tx.withSavepoint("a b") { sp in
+            _ = sql.exec(sp, "INSERT INTO t VALUES (2)")?
+            return .err(.decode("inner"))
+        }
+        if inner != .err(.decode("inner")) { return .err(.decode("savepoint")) }
+        _ = tx.withSavepoint("c") { sp in sql.exec(sp, "INSERT INTO t VALUES (3)") }?
+        return .ok(1)
+    }
+    same(result, .ok(1), "transaction")?
+    return same(one(db, "SELECT group_concat(n) FROM t")?, .text("1,3"), "rows")
+}
+
+func liteCounts() -> Result<Void, String> {
+    let db = done(sqlite.inMemory(), "open")?
+    _ = run(db, "CREATE TABLE t (id INTEGER PRIMARY KEY, n INT)")?
+    let three = run(db, "INSERT INTO t (n) VALUES (1), (2), (3)")?
+    same(three.rowsAffected, 3, "INSERT")?
+    same(three.lastInsertId, .some(3), "lastInsertId")?
+    same((run(db, "CREATE TABLE u (n INT)")?).rowsAffected, 0, "CREATE TABLE")?
+    same((run(db, "DROP TABLE u")?).rowsAffected, 0, "DROP TABLE")?
+    same((run(db, "BEGIN")?).rowsAffected, 0, "BEGIN")?
+    same((run(db, "ROLLBACK")?).rowsAffected, 0, "ROLLBACK")?
+    same((run(db, "INSERT INTO t (n) VALUES (4), (5) RETURNING id")?).rowsAffected, 2, "INSERT RETURNING")?
+    return same((run(db, "UPDATE t SET n = n")?).rowsAffected, 5, "UPDATE")
+}

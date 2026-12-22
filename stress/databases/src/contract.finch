@@ -1,0 +1,413 @@
+// What every SQL driver must do in the same way. The functions take any
+// `SqlExecutor`, so one connection and a pool run the same checks.
+
+/// The words that differ between the databases.
+struct Words {
+    let text: String
+    let bytes: String
+    let float: String
+    let key: String
+}
+
+func words(_ dialect: sql.SqlDialect) -> Words {
+    match dialect {
+        case .postgres => Words(text: "TEXT", bytes: "BYTEA", float: "DOUBLE PRECISION", key: "INT PRIMARY KEY")
+        case .mysql => Words(text: "LONGTEXT", bytes: "LONGBLOB", float: "DOUBLE", key: "INT PRIMARY KEY")
+        case .sqlite => Words(text: "TEXT", bytes: "BLOB", float: "REAL", key: "INT PRIMARY KEY NOT NULL")
+    }
+}
+
+let none: [sql.SqlValue] = []
+
+func run<DB: sql.SqlExecutor>(_ db: DB, _ text: String) -> Result<sql.ExecOutcome, String> {
+    done(sql.exec(db, text), text)
+}
+
+func upTo(_ end: Int) -> [Int] {
+    var numbers: [Int] = []
+    for n in 0..<end { numbers = numbers.appending(n) }
+    return numbers
+}
+
+/// The connection must still answer, and with the answer to this question.
+func alive<DB: sql.SqlExecutor>(_ db: DB, _ what: String) -> Result<Void, String> {
+    let answer = sql.queryOne(db, "SELECT 41 + $1 AS answer", params: [.int(1)]) { row in row.int("answer") }
+    return same(answer, .ok(42), f"the next query after {what}")
+}
+
+func one<DB: sql.SqlExecutor>(_ db: DB, _ text: String, _ params: [sql.SqlValue] = []) -> Result<sql.SqlValue, String> {
+    done(sql.queryOne(db, text, params: params) { row in row.getAt(0) }, text)
+}
+
+/// 100,000 different numbers without a recursive query, which MySQL limits.
+func manyRows() -> String {
+    let digits = "(SELECT 0 AS d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 " +
+        "UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)"
+    return f"SELECT a.d + 10 * b.d + 100 * c.d + 1000 * e.d + 10000 * f.d AS n FROM {digits} a CROSS JOIN {digits} b " +
+        f"CROSS JOIN {digits} c CROSS JOIN {digits} e CROSS JOIN {digits} f"
+}
+
+/// Each check calls `open`, so that a connection which one check loses does not
+/// fail the ones after it.
+func contract<DB: sql.SqlExecutor & Send>(
+    _ report: Report, _ label: String, _ dialect: sql.SqlDialect, open: () -> Result<DB, sql.SqlError>
+) {
+    let w = words(dialect)
+    let prefix = "finch_" + label
+    report.check(label + " integers") { integers(done(open(), "connect")?, w, prefix + "_ints") }
+    report.check(label + " floats") { floats(done(open(), "connect")?, w, prefix + "_floats") }
+    report.check(label + " text") { texts(done(open(), "connect")?, w, prefix + "_texts") }
+    report.check(label + " bytes") { blobs(done(open(), "connect")?, w, prefix + "_blobs") }
+    report.check(label + " null") { nulls(done(open(), "connect")?, w, prefix + "_nulls") }
+    report.check(label + " large values") { largeValues(done(open(), "connect")?, w, prefix + "_large") }
+    report.check(label + " empty and single results") { smallResults(done(open(), "connect")?, w, prefix + "_small") }
+    report.check(label + " 100,000 rows") { largeResult(done(open(), "connect")?) }
+    report.check(label + " wide rows") { wideRows(done(open(), "connect")?) }
+    report.check(label + " column names") { columnNames(done(open(), "connect")?) }
+    report.check(label + " several statements") { severalStatements(done(open(), "connect")?) }
+    report.check(label + " affected rows") { affectedRows(done(open(), "connect")?, w, prefix + "_counts") }
+    report.check(label + " placeholders") { placeholders(done(open(), "connect")?) }
+    report.check(label + " many parameters") { manyParameters(done(open(), "connect")?) }
+    report.check(label + " decoding") { decoding(done(open(), "connect")?, w, prefix + "_birds") }
+    report.check(label + " statement errors") { statementErrors(done(open(), "connect")?, w, prefix + "_errors") }
+    report.check(label + " transactions") { transactions(done(open(), "connect")?, w, prefix + "_tx") }
+    report.check(label + " nested transaction") { nestedTransaction(done(open(), "connect")?, w, prefix + "_nested") }
+    report.check(label + " ignored error in a transaction") { ignoredError(done(open(), "connect")?, w, prefix + "_ignored") }
+}
+
+/// Write each value as a parameter and read it back, alone and in a table.
+func roundTrip<DB: sql.SqlExecutor>(
+    _ db: DB, _ w: Words, _ table: String, _ type: String, _ values: [sql.SqlValue]
+) -> Result<Void, String> {
+    _ = run(db, f"DROP TABLE IF EXISTS {table}")?
+    _ = run(db, f"CREATE TABLE {table} (id {w.key}, v {type})")?
+    var id = 0
+    for value in values {
+        let inserted = done(sql.exec(db, f"INSERT INTO {table} VALUES ($1, $2)", params: [.int(id), value]), "insert")?
+        same(inserted.rowsAffected, 1, "inserted rows")?
+        same(one(db, f"SELECT v FROM {table} WHERE id = $1", [.int(id)])?, value, f"value {id}")?
+        id += 1
+    }
+    let all = done(sql.queryAll(db, f"SELECT v FROM {table} ORDER BY id") { row in row.get("v") }, "all")?
+    same(all, values, "all values")?
+    _ = run(db, f"DROP TABLE {table}")?
+    return .ok(())
+}
+
+func integers<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> Result<Void, String> {
+    let edges = [0, 1, -1, 127, -128, 128, 255, 256, 32767, -32768, 2147483647, -2147483648, 2147483648]
+    let wide = [4294967295, 9007199254740993, Int.max, Int.min]
+    roundTrip(db, w, table, "BIGINT", edges.appending(contentsOf: wide).map { n in sql.SqlValue.int(n) })?
+    return same(one(db, f"SELECT {Int.max}")?, .int(Int.max), "literal")
+}
+
+func floats<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> Result<Void, String> {
+    let values: [Float64] = [0.0, 1.5, -2.25, 0.1, 1.0 / 3.0, 1.7976931348623157e308, -1.7976931348623157e308,
+        2.2250738585072014e-308, 1.25e-7, 123456789.125, 9007199254740992.0]
+    roundTrip(db, w, table, w.float, values.map { x in sql.SqlValue.float(x) })?
+    _ = run(db, f"CREATE TABLE {table} (id {w.key}, v {w.float})")?
+    for special in [1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0] {
+        let sent = sql.exec(db, f"INSERT INTO {table} VALUES (1, $1)", params: [.float(special)])
+        // A database without the value must refuse it or store NULL.
+        let got: sql.SqlValue = if sent.isOk {
+            one(db, f"SELECT v FROM {table}")?
+        } else {
+            .nullValue
+        }
+        match got {
+            case let .float(x) => that(x == special || (x.isNaN && special.isNaN), f"{special} came back as {x}")?
+            case .nullValue => that(db.dialect() != .postgres, f"PostgreSQL lost {special}")?
+            case let other => { return .err(f"{special} came back as {other}") }
+        }
+        _ = run(db, f"DELETE FROM {table}")?
+    }
+    _ = run(db, f"DROP TABLE {table}")?
+    return alive(db, "special floats")
+}
+
+func texts<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> Result<Void, String> {
+    let values = ["", "a", "\u{7F}", "\u{80}", "é", "\u{7FF}", "\u{800}", "€", "\u{FFFD}", "\u{FFFF}",
+        "\u{10000}", "🐦", "\u{10FFFF}", "e\u{301}", "👩‍👩‍👧‍👦", " padded ", "\r\n\t", "'\"\\`%_;--/*", "\\x41", "NULL"]
+    roundTrip(db, w, table, w.text, values.map { s in sql.SqlValue.text(s) })?
+    // PostgreSQL has no NUL in text and must say so.
+    let zero = sql.queryOne(db, f"SELECT CAST($1 AS {if db.dialect() == .mysql { "CHAR" } else { "TEXT" }}) AS v", params: [.text("a\0b")]) { row in row.get("v") }
+    if db.dialect() == .postgres {
+        that(zero.isErr, "PostgreSQL accepted a NUL in text")?
+    } else {
+        same(zero, .ok(.text("a\0b")), "NUL in text")?
+    }
+    return alive(db, "a NUL in text")
+}
+
+func blobs<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> Result<Void, String> {
+    let every = upTo(256).map { n in UInt8(n) }
+    return roundTrip(db, w, table, w.bytes, [.blob([]), .blob([0]), .blob([255, 254, 0, 1]), .blob(every)])
+}
+
+func nulls<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> Result<Void, String> {
+    for type in ["BIGINT", w.float, w.text, w.bytes] {
+        roundTrip(db, w, table, type, [.nullValue])?
+    }
+    _ = run(db, f"CREATE TABLE {table} (a BIGINT, b {w.text}, c {w.float}, d BIGINT, e {w.bytes}, f BIGINT, g BIGINT, h BIGINT, i BIGINT)")?
+    let row: [sql.SqlValue] = [.nullValue, .text(""), .nullValue, .int(4), .blob([]), .nullValue, .nullValue, .int(8), .nullValue]
+    _ = done(sql.exec(db, f"INSERT INTO {table} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", params: row), "mixed row")?
+    let got = done(db.query(f"SELECT * FROM {table}", params: none), "mixed row")?
+    same(got.rows.map { r in r.values }, [row], "NULL next to other values")?
+    _ = run(db, f"DROP TABLE {table}")?
+    return .ok(())
+}
+
+func largeValues<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> Result<Void, String> {
+    _ = run(db, f"DROP TABLE IF EXISTS {table}")?
+    _ = run(db, f"CREATE TABLE {table} (id {w.key}, t {w.text}, b {w.bytes})")?
+    let mib = 1024 * 1024
+    // The last sizes surround the largest MySQL packet, which holds 16 MiB less one byte.
+    var id = 0
+    for size in [65535, 65536, mib, 16 * mib - 10, 17 * mib + 3] {
+        id += 1
+        let text = "0123456789é".repeating(size / 12) + "x".repeating(size % 12)
+        let bytes = text.utf8.toArray()
+        _ = done(sql.exec(db, f"INSERT INTO {table} VALUES ($1, $2, $3)", params: [.int(id), .text(text), .nullValue]), f"text of {size}")?
+        _ = done(sql.exec(db, f"UPDATE {table} SET b = $1 WHERE id = $2", params: [.blob(bytes), .int(id)]), f"bytes of {size}")?
+        let back = done(sql.queryOne(db, f"SELECT t FROM {table} WHERE id = $1", params: [.int(id)]) { row in row.text("t") }, f"text of {size}")?
+        that(back == text, f"text of {size} bytes changed, got {back.utf8.count} bytes")?
+        let raw = done(sql.queryOne(db, f"SELECT b FROM {table} WHERE id = $1", params: [.int(id)]) { row in row.blob("b") }, f"bytes of {size}")?
+        that(raw == bytes, f"{size} bytes changed, got {raw.count}")?
+        alive(db, f"a value of {size} bytes")?
+    }
+    _ = run(db, f"DROP TABLE {table}")?
+    return .ok(())
+}
+
+func smallResults<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> Result<Void, String> {
+    _ = run(db, f"DROP TABLE IF EXISTS {table}")?
+    _ = run(db, f"CREATE TABLE {table} (id {w.key}, name {w.text})")?
+    let empty = done(db.query(f"SELECT id, name FROM {table}", params: none), "no rows")?
+    that(empty.isEmpty() && empty.count() == 0 && empty.first().isNone, "a result without rows")?
+    same(empty.columnNames(), ["id", "name"], "columns of an empty result")?
+    let missing = sql.queryOptional(db, f"SELECT id FROM {table}") { row in row.int("id") }
+    same(missing, .ok(nil), "queryOptional without a row")?
+    same(sql.queryOne(db, f"SELECT id FROM {table}") { row in row.int("id") }, .err(.unexpectedRowCount(0)), "queryOne without a row")?
+    _ = run(db, f"INSERT INTO {table} VALUES (1, 'wren'), (2, 'robin')")?
+    let found = sql.queryOptional(db, f"SELECT name FROM {table} WHERE id = $1", params: [.int(2)]) { row in row.text("name") }
+    same(found, .ok(.some("robin")), "queryOptional with a row")?
+    same(sql.queryOne(db, f"SELECT id FROM {table}") { row in row.int("id") }, .err(.unexpectedRowCount(2)), "queryOne with two rows")?
+    _ = run(db, f"DROP TABLE {table}")?
+    return .ok(())
+}
+
+func largeResult<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, String> {
+    let numbers = done(sql.queryAll(db, manyRows()) { row in row.int("n") }, "rows")?
+    same(numbers.count, 100_000, "row count")?
+    same(numbers.reduce(0) { a, b in a + b }, 4_999_950_000, "sum of the rows")?
+    return alive(db, "100,000 rows")
+}
+
+func wideRows<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, String> {
+    let columns = upTo(1000).map { n in f"{n} AS c{n}" }.join(", ")
+    let result = done(db.query("SELECT " + columns, params: none), "1,000 columns")?
+    let row = result.rows[0]
+    same(row.count(), 1000, "columns")?
+    same(row.values, upTo(1000).map { n in sql.SqlValue.int(n) }, "values")?
+    return same(row.int("c999"), .ok(999), "last column")
+}
+
+func columnNames<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, String> {
+    let quote = { (name: String) -> String in db.dialect().quoteIdentifier(name) }
+    // MySQL keeps names in a character set without emoji.
+    let bird = if db.dialect() == .mysql { "ünï" } else { "ünï 🐦" }
+    let names = ["a", "a", "A b", "select", bird, "q\"q", "q`q", "?", "$1"]
+    var items: [String] = []
+    for name in names { items = items.appending(f"{items.count} AS {quote(name)}") }
+    let result = done(db.query("SELECT " + items.join(", "), params: none), "names")?
+    same(result.columnNames(), names, "names")?
+    same(result.columns.map { c in c.index }, upTo(9), "positions")?
+    let row = result.rows[0]
+    same(row.int("a"), .ok(0), "the first of two equal names")?
+    same(row.intAt(1), .ok(1), "the second by position")?
+    same(row.int("a B"), .ok(2), "a name in another case")?
+    return same(row.int("missing"), .err(.columnNotFound("missing")), "a missing name")
+}
+
+func severalStatements<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, String> {
+    _ = fails(db.query("SELECT 1 AS a; SELECT 2 AS b", params: none), "syntax", "two statements")?
+    alive(db, "two statements")?
+    _ = fails(db.query("SELECT $1 AS a; SELECT 2 AS b", params: [.int(1)]), "syntax", "two statements with a parameter")?
+    return alive(db, "two statements with a parameter")
+}
+
+func affectedRows<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> Result<Void, String> {
+    _ = run(db, f"DROP TABLE IF EXISTS {table}")?
+    same((run(db, f"CREATE TABLE {table} (id {w.key}, n INT)")?).rowsAffected, 0, "CREATE TABLE")?
+    same((run(db, f"INSERT INTO {table} VALUES (1, 0), (2, 0), (3, 0)")?).rowsAffected, 3, "INSERT")?
+    same((run(db, f"CREATE INDEX {table}_n ON {table} (n)")?).rowsAffected, 0, "CREATE INDEX after INSERT")?
+    same((run(db, f"UPDATE {table} SET n = 0 WHERE id > 1")?).rowsAffected, 2, "UPDATE that changes nothing")?
+    same((run(db, f"UPDATE {table} SET n = 1 WHERE id = 9")?).rowsAffected, 0, "UPDATE without a match")?
+    let batch: [[sql.SqlValue]] = [[.int(4)], [.int(5)]]
+    same(sql.execBatch(db, f"INSERT INTO {table} VALUES ($1, 1)", batch: batch), .ok(2), "execBatch")?
+    _ = fails(sql.execBatchTransactional(db, f"INSERT INTO {table} VALUES ($1, 1)", batch: [[.int(6)], [.int(6)]]), "constraint", "batch")?
+    same((run(db, f"DELETE FROM {table}")?).rowsAffected, 5, "DELETE")?
+    _ = run(db, f"DROP TABLE {table}")?
+    return .ok(())
+}
+
+func placeholders<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, String> {
+    let sum = one(db, "SELECT $2 - $1 - $1 AS n", [.int(3), .int(10)])?
+    // MySQL 8.4 computes with a parameter of unknown type as DOUBLE.
+    that(sum == .int(4) || sum == .float(4.0), f"repeated and unordered: {sum!r}")?
+    let text = "SELECT '?' AS a, '$1' AS b, ? AS c /* ? $2 */ -- ? it's\n, 'it''s ?' AS d"
+    let mixed = done(db.query(text, params: [.int(7)]), "quoted")?
+    same(mixed.rows[0].values, [.text("?"), .text("$1"), .int(7), .text("it's ?")], "quoted")?
+    _ = fails(db.query("SELECT $1 AS a, $2 AS b", params: [.int(1)]), "syntax", "a missing parameter")?
+    _ = fails(db.query("SELECT ? AS a, $1 AS b", params: [.int(1)]), "syntax", "mixed placeholders")?
+    _ = fails(db.query("SELECT 'open", params: none), "syntax", "an open quote")?
+    return alive(db, "placeholder errors")
+}
+
+func manyParameters<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, String> {
+    // 32,766 is SQLite's limit. The servers accept 65,535.
+    let counts = if db.dialect() == .sqlite { [32766] } else { [32767, 32768, 65535] }
+    for count in counts {
+        let marks = "(?)" + ", (?)".repeating(count - 1)
+        let text = f"SELECT COUNT(*) AS n FROM (SELECT 0 AS v) t WHERE v NOT IN ({marks})"
+        let params = upTo(count).map { n in sql.SqlValue.int(n + 1) }
+        same(one(db, text, params)?, .int(1), f"{count} parameters")?
+    }
+    let marks = "?" + ", ?".repeating(65535)
+    let many = upTo(65536).map { n in sql.SqlValue.int(n) }
+    that(db.query(f"SELECT {marks}", params: many).isErr, "65,536 parameters")?
+    return alive(db, "too many parameters")
+}
+
+struct Bird: Decode, Equatable, Debug {
+    let id: Int
+    let commonName: String
+    let weight: Float64
+    let isMigrant: Bool
+    let note: String?
+}
+
+func decoding<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> Result<Void, String> {
+    let wren = Bird(id: 1, commonName: "wren", weight: 9.5, isMigrant: true, note: nil)
+    let robin = Bird(id: 2, commonName: "robin", weight: 18.0, isMigrant: false, note: .some("red"))
+    _ = run(db, f"DROP TABLE IF EXISTS {table}")?
+    _ = run(db, f"CREATE TABLE {table} (id {w.key}, common_name {w.text}, weight {w.float}, is_migrant BOOLEAN, note {w.text})")?
+    for bird in [wren, robin] {
+        let row: [sql.SqlValue] = [.int(bird.id), .text(bird.commonName), .float(bird.weight), .bool(bird.isMigrant), sql.sqlValue(bird.note)]
+        _ = done(sql.exec(db, f"INSERT INTO {table} VALUES ($1, $2, $3, $4, $5)", params: row), "insert")?
+    }
+    let all: Result<[Bird], sql.SqlError> = sql.queryAllDecoded(db, f"SELECT * FROM {table} ORDER BY id")
+    same(all, .ok([wren, robin]), "queryAllDecoded")?
+    let first: Result<Bird, sql.SqlError> = sql.queryOneDecoded(db, f"SELECT * FROM {table} WHERE id = $1", params: [.int(1)])
+    same(first, .ok(wren), "queryOneDecoded")?
+    let partial: Result<Bird, sql.SqlError> = sql.queryOneDecoded(db, f"SELECT id FROM {table} WHERE id = 1")
+    _ = fails(partial, "decode", "a missing column")?
+    let row = (done(db.query(f"SELECT * FROM {table} WHERE id = 1", params: none), "row")?).rows[0]
+    same(row.bool("is_migrant"), .ok(true), "bool")?
+    same(row.float("weight"), .ok(9.5), "float")?
+    same(row.isNull("note"), .ok(true), "isNull")?
+    same(row.optionalText("note"), .ok(nil), "optionalText")?
+    same(row.int("common_name"), .err(.typeMismatch("common_name", "Int")), "the wrong type")?
+    _ = run(db, f"DROP TABLE {table}")?
+    return .ok(())
+}
+
+func statementErrors<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> Result<Void, String> {
+    _ = run(db, f"DROP TABLE IF EXISTS {table}_child")?
+    _ = run(db, f"DROP TABLE IF EXISTS {table}")?
+    _ = run(db, f"CREATE TABLE {table} (id {w.key}, n INT NOT NULL, CHECK (n < 100))")?
+    _ = run(db, f"CREATE UNIQUE INDEX {table}_n ON {table} (n)")?
+    _ = run(db, f"CREATE TABLE {table}_child (id INT, FOREIGN KEY (id) REFERENCES {table} (id))")?
+    _ = run(db, f"INSERT INTO {table} VALUES (1, 1)")?
+    let wrong = [
+        ("SELEC 1", "syntax"),
+        ("SELECT * FROM no_such_table", "syntax"),
+        (f"SELECT no_such_column FROM {table}", "syntax"),
+        (f"INSERT INTO {table} VALUES (1, 1)", "constraint"),
+        (f"INSERT INTO {table} VALUES (2, 1)", "constraint"),
+        (f"INSERT INTO {table} VALUES (2, NULL)", "constraint"),
+        (f"UPDATE {table} SET n = 100", "constraint"),
+        (f"INSERT INTO {table} VALUES (3, 100)", "constraint"),
+        (f"INSERT INTO {table}_child VALUES (77)", "constraint"),
+        ("", "syntax"),
+    ]
+    for (text, want) in wrong {
+        // PostgreSQL accepts an empty statement.
+        if text.isEmpty && db.dialect() == .postgres { continue }
+        if text.isEmpty && db.dialect() == .sqlite { continue }
+        _ = fails(sql.exec(db, text), want, text)?
+        alive(db, text)?
+        _ = fails(db.query(text, params: none), want, "prepared " + text)?
+        alive(db, "prepared " + text)?
+    }
+    // The case survives a transaction, which it ends.
+    let twice: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
+        _ = sql.exec(tx, f"INSERT INTO {table} VALUES (5, 5)")?
+        return (sql.exec(tx, f"INSERT INTO {table} VALUES (6, 5)")).map { done in done.rowsAffected }
+    }
+    _ = fails(twice, "constraint", "a unique key in a transaction")?
+    same(one(db, f"SELECT COUNT(*) FROM {table}")?, .int(1), "rows after the errors")?
+    _ = run(db, f"DROP TABLE {table}_child")?
+    _ = run(db, f"DROP TABLE {table}")?
+    return .ok(())
+}
+
+func transactions<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> Result<Void, String> {
+    _ = run(db, f"DROP TABLE IF EXISTS {table}")?
+    _ = run(db, f"CREATE TABLE {table} (id {w.key})")?
+    let count = { () -> Result<sql.SqlValue, String> in one(db, f"SELECT COUNT(*) FROM {table}") }
+    let kept = sql.withTransaction(db) { tx in
+        _ = sql.exec(tx, f"INSERT INTO {table} VALUES (1)")?
+        return sql.queryOne(tx, f"SELECT COUNT(*) FROM {table}") { row in row.intAt(0) }
+    }
+    same(kept, .ok(1), "commit")?
+    same(count()?, .int(1), "rows after commit")?
+    let refused: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
+        _ = sql.exec(tx, f"INSERT INTO {table} VALUES (2)")?
+        return .err(.decode("my own error"))
+    }
+    same(refused, .err(.decode("my own error")), "a failing block keeps its error")?
+    same(count()?, .int(1), "rows after rollback")?
+    let duplicate = sql.withTransaction(db) { tx in
+        _ = sql.exec(tx, f"INSERT INTO {table} VALUES (3)")?
+        return sql.exec(tx, f"INSERT INTO {table} VALUES (1)")
+    }
+    _ = fails(duplicate, "constraint", "a failing statement")?
+    same(count()?, .int(1), "rows after a failing statement")?
+    _ = run(db, f"DROP TABLE {table}")?
+    return alive(db, "the transactions")
+}
+
+/// A second BEGIN would commit the outer work (MySQL) or let the inner COMMIT
+/// do it (PostgreSQL), so the outer rollback could no longer undo it.
+func nestedTransaction<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> Result<Void, String> {
+    _ = run(db, f"DROP TABLE IF EXISTS {table}")?
+    _ = run(db, f"CREATE TABLE {table} (id {w.key})")?
+    let outer: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
+        _ = sql.exec(tx, f"INSERT INTO {table} VALUES (1)")?
+        let inner = sql.withTransaction(tx) { again in sql.exec(again, f"INSERT INTO {table} VALUES (2)") }
+        if let error = inner.err() { return .err(error) }
+        return .err(.decode("undo everything"))
+    }
+    that(outer.isErr, "the outer block")?
+    same(one(db, f"SELECT COUNT(*) FROM {table}")?, .int(0), "rows after the outer rollback")?
+    _ = fails(outer, "transaction", "a nested transaction")?
+    _ = run(db, f"DROP TABLE {table}")?
+    return alive(db, "a nested transaction")
+}
+
+/// PostgreSQL answers COMMIT with ROLLBACK after any error. Success must mean
+/// that the work is stored.
+func ignoredError<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> Result<Void, String> {
+    _ = run(db, f"DROP TABLE IF EXISTS {table}")?
+    _ = run(db, f"CREATE TABLE {table} (id {w.key})")?
+    let result: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
+        _ = sql.exec(tx, f"INSERT INTO {table} VALUES (1)")?
+        _ = sql.exec(tx, "SELECT * FROM no_such_table")
+        return .ok(1)
+    }
+    let stored = one(db, f"SELECT COUNT(*) FROM {table}")?
+    same(stored, .int(if result.isOk { 1 } else { 0 }), f"stored rows after {result!r}")?
+    _ = run(db, f"DROP TABLE {table}")?
+    return alive(db, "an ignored error")
+}

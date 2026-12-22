@@ -1,0 +1,170 @@
+// Print one line for each check and count the failures. The Python runner
+// reads these lines.
+
+import fs
+import process
+import sql
+import strings
+import tasks
+
+/// How to reach the server under test. The runner sets the environment.
+struct Settings {
+    let kind: String
+    let host: String
+    let port: Int
+    let user: String
+    let password: String
+    let name: String
+    /// "yes" for a server prepared by the runner, "no-tls" for one prepared
+    /// without a certificate and "" for a server that was already running.
+    let prepared: String
+    let certs: String
+    let tlsPort: Int
+    let docker: String
+    let container: String
+    let client: [String]
+    let folder: String
+}
+
+impl Settings {
+    static func fromEnvironment() -> Settings {
+        let read = { (key: String) -> String in process.envVar("FINCH_DB_" + key) ?? "" }
+        let port = strings.parseInt(read("PORT")).unwrapOr(0)
+        return Settings(
+            kind: read("KIND"),
+            host: read("HOST"),
+            port: port,
+            user: read("USER"),
+            password: read("PASSWORD"),
+            name: read("NAME"),
+            prepared: read("FULL"),
+            certs: read("CERTS"),
+            tlsPort: strings.parseInt(read("TLS_PORT")).unwrapOr(port),
+            docker: read("DOCKER"),
+            container: read("CONTAINER"),
+            client: read("CLIENT").split(separator: "\n").filter { word in !word.isEmpty },
+            folder: read("FOLDER")
+        )
+    }
+
+    /// Ask the server's own command-line client, which shares no code with Finch.
+    func ask(_ words: [String]) -> Result<String, String> {
+        let args = ["exec", self.container].appending(contentsOf: self.client)
+            .appending(contentsOf: words)
+        let output = process.runText(self.docker, args: args, maxOutputBytes: 64_000_000).mapError { e in f"{e}" }?
+        return .ok(strings.trimSuffix(output, suffix: "\n"))
+    }
+
+    func restart() -> Result<Void, String> {
+        _ = process.runChecked(self.docker, args: ["restart", self.container]).mapError { e in f"{e}" }?
+        return .ok(())
+    }
+
+    func certificate(_ name: String) -> Result<String, String> {
+        fs.readString(self.certs + "/" + name).mapError { e in f"{e}" }
+    }
+}
+
+class Report {
+    let filter: String
+    let failures: Atomic<Int> = Atomic(0)
+    let checks: Atomic<Int> = Atomic(0)
+}
+
+/// Longer than any check needs on a busy machine.
+let checkLimitMillis = 120_000
+
+impl Report {
+    /// Run one check. The limit is a second task and not a deadline, because a
+    /// deadline would change how the drivers behave.
+    func check(_ name: String, _ body: () -> Result<Void, String>) {
+        if !name.contains(self.filter) { return }
+        _ = self.checks.add(1)
+        let start = trace.Instant.now()
+        let result = tasks.parRace(body) { () -> Result<Void, String> in
+            tasks.sleep(milliseconds: checkLimitMillis)
+            return .err("no answer in time")
+        }
+        match result {
+            case .ok(_) => print(f"ok {name} ({millisSince(start)} ms)")
+            case let .err(why) => {
+                _ = self.failures.add(1)
+                print(f"FAIL {name}: {why}")
+            }
+        }
+    }
+
+    /// A check that describes the wanted behavior and is known to fail. It
+    /// reports a failure once it starts to pass, so that the mark is removed.
+    func gap(_ name: String, because reason: String, _ body: () -> Result<Void, String>) {
+        if !name.contains(self.filter) { return }
+        _ = self.checks.add(1)
+        match body() {
+            case let .err(why) => print(f"gap {name}: {reason}. Now: {why}")
+            case .ok(_) => {
+                _ = self.failures.add(1)
+                print(f"FAIL {name}: works now, so turn this gap into a check")
+            }
+        }
+    }
+
+    func skip(_ name: String, because reason: String) {
+        if name.contains(self.filter) { print(f"skip {name}: {reason}") }
+    }
+
+    func finish() -> Bool {
+        print(f"done {self.checks.read()} checks, {self.failures.read()} failed")
+        // A typing mistake in the settings must not look like success.
+        if self.checks.read() == 0 && self.filter.isEmpty { return false }
+        return self.failures.read() == 0
+    }
+}
+
+func short(_ text: String) -> String {
+    if text.utf8.count <= 600 { return text }
+    return f"{text.prefix(200)}... ({text.utf8.count} bytes)"
+}
+
+func that(_ holds: Bool, _ what: String) -> Result<Void, String> {
+    if holds {
+        .ok(())
+    } else {
+        .err(what)
+    }
+}
+
+func same<T: Equatable & Debug>(_ got: T, _ want: T, _ what: String) -> Result<Void, String> {
+    if got == want { return .ok(()) }
+    return .err(f"{what}: got {short(got.debugDescription())}, want {short(want.debugDescription())}")
+}
+
+func done<T, E: Display>(_ result: Result<T, E>, _ what: String) -> Result<T, String> {
+    result.mapError { e in f"{what}: {short(e.description())}" }
+}
+
+/// The name of an error's case, to compare without the server's wording.
+func kind(_ error: sql.SqlError) -> String {
+    match error {
+        case .connection(_) => "connection"
+        case .auth(_) => "auth"
+        case .syntax(_) => "syntax"
+        case .constraint(_) => "constraint"
+        case .typeMismatch(_, _) => "typeMismatch"
+        case .columnNotFound(_) => "columnNotFound"
+        case .unexpectedRowCount(_) => "unexpectedRowCount"
+        case .transaction(_) => "transaction"
+        case .server(_) => "server"
+        case .protocolError(_) => "protocolError"
+        case .decode(_) => "decode"
+        case .closed => "closed"
+    }
+}
+
+/// Require an error of this case. Return its text for a closer look.
+func fails<T>(_ result: Result<T, sql.SqlError>, _ want: String, _ what: String) -> Result<String, String> {
+    match result {
+        case .ok(_) => .err(f"{what}: succeeded, want .{want}")
+        case let .err(e) if kind(e) == want => .ok(e.description())
+        case let .err(e) => .err(f"{what}: got .{kind(e)} ({e}), want .{want}")
+    }
+}

@@ -1,0 +1,344 @@
+// What a pool must do, and what one connection must do when several tasks
+// use it. The driver supplies the counters, which are not part of `SqlExecutor`.
+
+import tasks
+import trace
+
+/// How to look inside one kind of pool, and how to make a server wait.
+trait PoolKit: Send {
+    associatedtype Pool: sql.SqlExecutor & Send
+    associatedtype Conn: sql.SqlExecutor & Send
+    func connect() -> Result<Conn, sql.SqlError>
+    func make(_ size: Int) -> Pool
+    func opened(_ pool: Pool) -> Int
+    func idle(_ pool: Pool) -> Int
+    func evicted(_ pool: Pool) -> Int
+    func close(_ pool: Pool) -> Void
+    /// A query that waits this many seconds and returns one row.
+    func wait(_ seconds: String) -> String
+    /// A query for the number of the session.
+    func session() -> String
+    /// A statement that ends the session with this number.
+    func end(_ id: Int) -> String
+}
+
+func expired<T: Debug>(_ result: Result<T, tasks.TimeoutError<sql.SqlError>>, _ what: String) -> Result<Void, String> {
+    match result {
+        case .err(.expired) => .ok(())
+        case let .err(.operation(e)) => .err(f"{what}: failed with {e}, want an expired deadline")
+        case let .ok(value) => .err(f"{what}: returned {value!r}, want an expired deadline")
+    }
+}
+
+func millisSince(_ start: trace.Instant) -> Int { trace.Instant.now().elapsedMillis(since: start) }
+
+func echo<DB: sql.SqlExecutor>(_ db: DB, _ n: Int) -> Result<Int, sql.SqlError> {
+    sql.queryOne(db, "SELECT 0 + $1 AS n", params: [.int(n)]) { row in row.int("n") }
+}
+
+func pools<K: PoolKit>(_ report: Report, _ kit: K) {
+    report.check("pool many tasks") { manyTasks(kit) }
+    report.check("pool waits for a connection") { waitsForConnection(kit) }
+    report.check("pool cancel while waiting") { cancelWaiting(kit) }
+    report.check("pool cancel a running query") { cancelRunning(kit) }
+    report.check("pool keeps a connection after an error") { keepsAfterError(kit) }
+    report.check("pool replaces a killed session") { killedSession(kit) }
+    report.check("pool session ends before commit") { endsBeforeCommit(kit) }
+    report.check("pool session ends during a query") { endsDuringQuery(kit) }
+    report.check("pool refuses work after close") { closedPool(kit) }
+    report.gap("pool used inside its own transaction", because: "waits forever, see SqlError.busy in the RFC on reading rows") {
+        let pool = kit.make(1)
+        let nested = tasks.withTimeout(milliseconds: 1500) {
+            sql.withTransaction(pool) { _ in echo(pool, 1) }
+        }
+        kit.close(pool)
+        return that(match nested { case .err(.expired) => false case _ => true }, "it waited")
+    }
+}
+
+func manyTasks<K: PoolKit>(_ kit: K) -> Result<Void, String> {
+    let pool = kit.make(5)
+    let answers = upTo(300).parMapOrdered(limit: 60) { n in echo(pool, n) }
+    var n = 0
+    for answer in answers {
+        same(answer, .ok(n), "an answer")?
+        n += 1
+    }
+    that(kit.opened(pool) <= 5, f"opened {kit.opened(pool)} connections for a limit of 5")?
+    same(kit.idle(pool), kit.opened(pool), "idle connections")?
+    same(kit.evicted(pool), 0, "evicted connections")?
+    kit.close(pool)
+    return .ok(())
+}
+
+func waitsForConnection<K: PoolKit>(_ kit: K) -> Result<Void, String> {
+    let pool = kit.make(1)
+    let busy = kit.wait("0.4")
+    par let slow = pool.query(busy, params: none)
+    par let fast = later(100) { echo(pool, 7) }
+    _ = done(slow, "the holder")?
+    same(fast, .ok(7), "the waiter")?
+    same(kit.opened(pool), 1, "opened connections")?
+    kit.close(pool)
+    return .ok(())
+}
+
+func later<T>(_ milliseconds: Int, _ body: () -> T) -> T {
+    tasks.sleep(milliseconds: milliseconds)
+    return body()
+}
+
+func cancelWaiting<K: PoolKit>(_ kit: K) -> Result<Void, String> {
+    let pool = kit.make(1)
+    let busy = kit.wait("1")
+    par let slow = pool.query(busy, params: none)
+    par let gone = later(100) { tasks.withTimeout(milliseconds: 100) { echo(pool, 1) } }
+    expired(gone, "the waiter")?
+    _ = done(slow, "the holder")?
+    same(echo(pool, 8), .ok(8), "the next caller")?
+    same(kit.opened(pool), 1, "opened connections")?
+    kit.close(pool)
+    return .ok(())
+}
+
+func cancelRunning<K: PoolKit>(_ kit: K) -> Result<Void, String> {
+    let pool = kit.make(1)
+    let start = trace.Instant.now()
+    let gone = tasks.withTimeout(milliseconds: 200) { pool.query(kit.wait("3"), params: none) }
+    expired(gone, "the query")?
+    that(millisSince(start) < 2500, f"the deadline took {millisSince(start)} ms")?
+    for n in 1..<20 { same(echo(pool, n), .ok(n), "the next caller")? }
+    // The same through a failing sibling, without any deadline.
+    let again = trace.Instant.now()
+    let failed: Result<Int, sql.SqlError> = withSibling { pool.query(kit.wait("3"), params: none) }
+    same(failed, .err(.decode("sibling")), "the failing sibling")?
+    that(millisSince(again) < 2500, f"cancellation took {millisSince(again)} ms")?
+    for n in 1..<20 { same(echo(pool, n), .ok(n), "the caller after that")? }
+    kit.close(pool)
+    return .ok(())
+}
+
+func withSibling(_ body: () -> Result<sql.QueryResult, sql.SqlError>) -> Result<Int, sql.SqlError> {
+    par let slow = body()?
+    par let bad = later(200) { () -> Result<Int, sql.SqlError> in .err(.decode("sibling")) }?
+    return .ok(slow.count() + bad)
+}
+
+func keepsAfterError<K: PoolKit>(_ kit: K) -> Result<Void, String> {
+    let pool = kit.make(1)
+    let before = one(pool, kit.session())?
+    for text in ["SELEC 1", "SELECT * FROM no_such_table"] {
+        that(sql.exec(pool, text).isErr && pool.query(text, params: none).isErr, text)?
+    }
+    if pool.dialect() == .postgres { that(pool.query("SELECT 1 / 0", params: none).isErr, "1 / 0")? }
+    same(one(pool, kit.session())?, before, "the session after errors")?
+    same(kit.evicted(pool), 0, "evicted connections")?
+    kit.close(pool)
+    return .ok(())
+}
+
+func killedSession<K: PoolKit>(_ kit: K) -> Result<Void, String> {
+    let pool = kit.make(1)
+    let admin = kit.make(1)
+    guard case let .int(id) = one(pool, kit.session())? else { return .err("no session number") }
+    _ = done(sql.exec(admin, kit.end(id)), "end the session")?
+    tasks.sleep(milliseconds: 300)
+    // The pool can only find out by asking. It must do so once.
+    _ = fails(echo(pool, 1), "connection", "the first query")?
+    same(echo(pool, 2), .ok(2), "the second query")?
+    same(kit.evicted(pool), 1, "evicted connections")?
+    kit.close(pool)
+    kit.close(admin)
+    return .ok(())
+}
+
+func endsBeforeCommit<K: PoolKit>(_ kit: K) -> Result<Void, String> {
+    let pool = kit.make(1)
+    let admin = kit.make(1)
+    let result: Result<Int, sql.SqlError> = sql.withTransaction(pool) { tx in
+        let id = sql.queryOne(tx, kit.session()) { row in row.intAt(0) }?
+        _ = sql.exec(admin, kit.end(id))?
+        tasks.sleep(milliseconds: 300)
+        return .ok(id)
+    }
+    _ = fails(result, "transaction", "COMMIT")?
+    same(echo(pool, 3), .ok(3), "the next caller")?
+    same(kit.evicted(pool), 1, "evicted connections")?
+    kit.close(pool)
+    kit.close(admin)
+    return .ok(())
+}
+
+func endsDuringQuery<K: PoolKit>(_ kit: K) -> Result<Void, String> {
+    let pool = kit.make(1)
+    let admin = kit.make(1)
+    guard case let .int(id) = one(pool, kit.session())? else { return .err("no session number") }
+    par let slow = pool.query(kit.wait("5"), params: none)
+    par let ended = later(300) { sql.exec(admin, kit.end(id)) }
+    _ = done(ended, "end the session")?
+    _ = fails(slow, "connection", "the query")?
+    same(echo(pool, 4), .ok(4), "the next caller")?
+    kit.close(pool)
+    kit.close(admin)
+    return .ok(())
+}
+
+func closedPool<K: PoolKit>(_ kit: K) -> Result<Void, String> {
+    let pool = kit.make(2)
+    same(echo(pool, 1), .ok(1), "before")?
+    kit.close(pool)
+    same(kit.idle(pool), 0, "idle connections")?
+    return same(echo(pool, 1), .err(.closed), "after")
+}
+
+/// The server restarts under a pool with several idle connections. Each may
+/// fail once. Then everything works again without a new pool.
+func restarted<K: PoolKit>(_ settings: Settings, _ kit: K) -> Result<Void, String> {
+    let pool = kit.make(3)
+    let warm = [1, 2, 3].parMapOrdered(limit: 3) { n in pool.query(kit.wait("0.3"), params: none).map { _ in n } }
+    for item in warm { _ = done(item, "warm up")? }
+    let idle = kit.idle(pool)
+    that(idle >= 2, f"only {idle} idle connections")?
+    settings.restart()?
+    // Wait with fresh pools, so that the old one is still untouched.
+    var up = false
+    for _ in 0..<240 {
+        let probe = kit.make(1)
+        up = echo(probe, 1).isOk
+        kit.close(probe)
+        if up { break }
+        tasks.sleep(milliseconds: 500)
+    }
+    that(up, "the server did not come back")?
+    var failed = 0
+    while true {
+        match echo(pool, failed) {
+            case let .ok(n) => { same(n, failed, "the answer")?; break }
+            case let .err(e) => { same(kind(e), "connection", f"error {failed}")? }
+        }
+        failed += 1
+        that(failed <= idle, f"{failed} failures for {idle} idle connections")?
+    }
+    for n in 0..<20 { same(echo(pool, n), .ok(n), "after the restart")? }
+    kit.close(pool)
+    return .ok(())
+}
+
+/// Tasks that share one connection take turns, and each gets its own answer.
+func sharedConnection<K: PoolKit>(_ report: Report, _ kit: K) {
+    report.check("shared connection") {
+        let db = done(kit.connect(), "connect")?
+        let answers = tasks.withTimeout(milliseconds: 60_000) { () -> Result < [Result<Int, sql.SqlError>], Never > in
+            .ok(upTo(200).parMapOrdered(limit: 16) { n in
+                // Different sizes, so that a wrong order cannot go unnoticed.
+                sql.queryOne(db, "SELECT $1 + 0 AS n, $2 AS filler", params: [.int(n), .text("x".repeating(n * 97))]) { row in row.int("n") }
+            })
+        }
+        guard case let .ok(values) = answers else { return .err("the tasks wait for each other") }
+        same(values.map { v in v.unwrapOr(-1) }, upTo(200), "answers")?
+        return .ok(())
+    }
+    report.check("shared connection, cancel while waiting") {
+        let db = done(kit.connect(), "connect")?
+        let slow = kit.wait("0.8")
+        par let first = db.query(slow, params: none)
+        par let gone = later(100) { tasks.withTimeout(milliseconds: 200) { echo(db, 1) } }
+        par let third = later(200) { echo(db, 3) }
+        expired(gone, "the waiting task")?
+        _ = done(first, "the running query")?
+        same(third, .ok(3), "the task behind it")?
+        return same(echo(db, 4), .ok(4), "the next query")
+    }
+    report.check("shared connection, cancel a running query") {
+        let db = done(kit.connect(), "connect")?
+        let slow = kit.wait("2")
+        let gone = tasks.withTimeout(milliseconds: 200) { db.query(slow, params: none) }
+        expired(gone, "the query")?
+        // Its answer may still arrive, so this connection cannot be used again.
+        return same(echo(db, 5), .err(.closed), "the next query")
+    }
+}
+
+func transactionError<T: Debug>(_ result: Result<T, sql.SqlError>, _ what: String) -> Result<Void, String> {
+    match result {
+        case .err(.transaction(_)) => .ok(())
+        case _ => .err(f"{what}: got {result!r}, want .transaction")
+    }
+}
+
+/// A borrower leaves a transaction open. `pool` has one connection, so the next
+/// caller would get exactly that one. `begin` holds the words that start one.
+func leavesOpen<P: sql.SqlExecutor>(_ pool: P, begin: [String], table: String) -> Result<Void, String> {
+    _ = done(sql.exec(pool, f"DROP TABLE IF EXISTS {table}"), "drop")?
+    _ = done(sql.exec(pool, f"CREATE TABLE {table} (n INT)"), "create")?
+    for word in begin {
+        transactionError(sql.exec(pool, word), word)?
+        // Without the check this insert joins the open transaction.
+        _ = done(sql.exec(pool, f"INSERT INTO {table} VALUES (1)"), "insert")?
+        let block: Result<Int, sql.SqlError> = pool.pinned { db in
+            _ = sql.exec(db, word)?
+            _ = sql.exec(db, f"INSERT INTO {table} VALUES (100)")?
+            return .ok(1)
+        }
+        transactionError(block, f"a block with {word}")?
+        let failed: Result<Int, sql.SqlError> = pool.pinned { db in
+            _ = sql.exec(db, word)?
+            _ = sql.exec(db, f"INSERT INTO {table} VALUES (100)")?
+            return .err(.decode("my own error"))
+        }
+        same(failed, .err(.decode("my own error")), "the error of the block")?
+    }
+    // Rolling back here must have nothing to undo.
+    _ = sql.exec(pool, "ROLLBACK")
+    same(one(pool, f"SELECT COUNT(*) FROM {table}")?, .int(begin.count), "rows")?
+    return same(sql.withTransaction(pool) { tx in echo(tx, 7) }, .ok(7), "the next transaction")
+}
+
+/// One task's transaction fails while others use the same connection. They
+/// wait, so nothing of theirs is rolled back with it.
+func outsider<C: sql.SqlExecutor & Send>(_ db: C, table: String) -> Result<Void, String> {
+    _ = done(sql.exec(db, f"DROP TABLE IF EXISTS {table}"), "drop")?
+    _ = done(sql.exec(db, f"CREATE TABLE {table} (n INT)"), "create")?
+    par let failed = undone(db, table)
+    par let written = later(150) { sql.exec(db, f"INSERT INTO {table} VALUES (2)") }
+    par let second = later(200) { sql.withTransaction(db) { tx in sql.exec(tx, f"INSERT INTO {table} VALUES (3)") } }
+    par let gone = later(200) { tasks.withTimeout(milliseconds: 50) { sql.exec(db, f"INSERT INTO {table} VALUES (50)") } }
+    same(failed, .err(.decode("undo")), "the first task")?
+    _ = done(written, "the other task's insert")?
+    _ = done(second, "the other task's transaction")?
+    _ = expired(gone, "the cancelled insert")?
+    same(one(db, f"SELECT SUM(n) FROM {table}").map { v in f"{v!r}" }.map { t in t.contains("5") && !t.contains("55") }, .ok(true), "the sum of the rows")?
+    return lateChild(db, table)
+}
+
+/// The body uses the outer handle and a child, which both belong to it.
+func undone<C: sql.SqlExecutor & Send>(_ db: C, _ table: String) -> Result<Int, sql.SqlError> {
+    sql.withTransaction(db) { tx in
+        _ = sql.exec(tx, f"INSERT INTO {table} VALUES (1)")?
+        _ = sql.exec(db, f"INSERT INTO {table} VALUES (10)")?
+        par let child = sql.exec(db, f"INSERT INTO {table} VALUES (20)")
+        _ = child?
+        tasks.sleep(milliseconds: 500)
+        return .err(.decode("undo"))
+    }
+}
+
+/// A child that is started in the body but runs on after COMMIT must not get
+/// into the next transaction, which is rolled back.
+func lateChild<C: sql.SqlExecutor & Send>(_ db: C, _ table: String) -> Result<Void, String> {
+    let before = done(sql.queryAll(db, f"SELECT n FROM {table}") { row in row.int("n") }, "count")?
+    let late = Atomic(0)
+    withScope { scope in
+        _ = sql.withTransaction(db) { tx in
+            scope.spawn {
+                tasks.sleep(milliseconds: 100)
+                if sql.exec(db, f"INSERT INTO {table} VALUES (7)").isOk { _ = late.add(1) }
+            }
+            return sql.exec(tx, f"INSERT INTO {table} VALUES (6)")
+        }
+        _ = undone(db, table)
+    }
+    same(late.read(), 1, "the late insert")?
+    let after = done(sql.queryAll(db, f"SELECT n FROM {table}") { row in row.int("n") }, "count")?
+    return same(after.sorted(by: { a, b in a < b }), before.appending(contentsOf: [6, 7]).sorted(by: { a, b in a < b }), "rows")
+}

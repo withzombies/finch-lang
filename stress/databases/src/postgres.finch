@@ -1,0 +1,458 @@
+// PostgreSQL: its types, errors, logins and TLS.
+
+import postgres
+import tls
+
+func pgConfig(_ s: Settings, user: String? = nil, password: String? = nil, database: String? = nil) -> postgres.PostgresConfig {
+    postgres.PostgresConfig.connect(
+        host: s.host, port: s.port, user: user ?? s.user, password: password ?? s.password, database: database ?? s.name
+    )
+}
+
+struct PgKit {
+    let settings: Settings
+}
+
+impl PoolKit for PgKit {
+    func connect() -> Result<postgres.PostgresConn, sql.SqlError> { postgres.PostgresConn.connect(pgConfig(self.settings)) }
+    func make(_ size: Int) -> postgres.PostgresPool { postgres.PostgresPool.create(pgConfig(self.settings), maxConnections: size) }
+    func opened(_ pool: postgres.PostgresPool) -> Int { pool.openedCount() }
+    func idle(_ pool: postgres.PostgresPool) -> Int { pool.idleCount() }
+    func evicted(_ pool: postgres.PostgresPool) -> Int { pool.evictedCount() }
+    func close(_ pool: postgres.PostgresPool) { pool.close() }
+    func wait(_ seconds: String) -> String { f"SELECT 1 AS n FROM pg_sleep({seconds})" }
+    func session() -> String { "SELECT pg_backend_pid() AS id" }
+    func end(_ id: Int) -> String { f"SELECT pg_terminate_backend({id})" }
+}
+
+func checkPostgres(_ report: Report, _ s: Settings) {
+    report.check("connect") {
+        let db = done(postgres.PostgresConn.connect(pgConfig(s)), "connect")?
+        print(f"server PostgreSQL {db.parameter("server_version") ?? "?"}")
+        same(db.transactionStatus(), "I", "status")?
+        return .ok(())
+    }
+    contract(report, "connection", .postgres) { postgres.PostgresConn.connect(pgConfig(s)) }
+    let pool = postgres.PostgresPool.create(pgConfig(s), maxConnections: 4)
+    contract(report, "pool", .postgres) { .ok(pool) }
+    report.check("contract kept its connections") { same(pool.evictedCount(), 0, "evicted connections") }
+    pool.close()
+    let kit = PgKit(settings: s)
+    pools(report, kit)
+    sharedConnection(report, kit)
+    report.check("pool transaction left open") {
+        let one = kit.make(1)
+        leavesOpen(one, begin: ["BEGIN", "START TRANSACTION READ WRITE"], table: "left_open")?
+        kit.close(one)
+        return .ok(())
+    }
+    report.check("shared connection, another task's transaction") {
+        outsider(done(kit.connect(), "connect")?, table: "outsider")
+    }
+    report.check("types") { pgTypes(s) }
+    report.check("type parameters") { pgTypeParameters(s) }
+    report.check("server errors") { pgErrors(s) }
+    report.check("deferred constraint at commit") { pgDeferred(s) }
+    report.check("deadlock and serialization failure") { pgConflicts(s) }
+    report.check("simple protocol") { pgSimple(s) }
+    report.check("notifications") { pgNotifications(s) }
+    report.check("comments and quotes") { pgQuotes(s) }
+    report.check("NUL in a statement") { pgNulStatement(s) }
+    if s.prepared.isEmpty {
+        report.skip("logins and TLS", because: "needs the accounts of a prepared server")
+        report.skip("server restart", because: "needs a container")
+        return
+    }
+    report.check("types match psql") { pgMatchesClient(s) }
+    report.check("text that is not UTF-8") { pgRawBytes(s) }
+    report.check("logins") { pgLogins(s) }
+    report.check("password outside ASCII") {
+        // The server applies SASLprep: NFKC, and a no-break space becomes a space.
+        pgLogin(s, "accent_user", s.password + "-u\u{308}\u{AA}\u{A0}x")
+    }
+    report.check("connection limit") { pgLimit(s) }
+    report.check("permission") { pgPermission(s) }
+    report.check("TLS") { pgTls(s) }
+    report.check("server without TLS") { pgWithoutTls(s) }
+    report.check("server restart") { restarted(s, kit) }
+}
+
+func pgAdmin(_ s: Settings) -> Result<postgres.PostgresConn, String> {
+    let db = done(postgres.PostgresConn.connect(pgConfig(s)), "connect")?
+    _ = run(db, "SET TIME ZONE 'UTC'")?
+    return .ok(db)
+}
+
+let pgSchema = """
+    DROP TYPE IF EXISTS finch_mood; CREATE TYPE finch_mood AS ENUM ('calm', 'très calme');
+    DROP DOMAIN IF EXISTS finch_small; CREATE DOMAIN finch_small AS int CHECK (VALUE < 10);
+    """
+
+/// Each expression with the value that Finch must return for it.
+func pgValues() -> [(String, sql.SqlValue)] {
+    let inf = 1.0 / 0.0
+    return [
+        ("'-32768'::int2", .int(-32768)), ("32767::int2", .int(32767)), ("NULL::int2", .nullValue),
+        ("'-2147483648'::int4", .int(-2147483648)), ("2147483647::int4", .int(2147483647)),
+        ("'-9223372036854775808'::int8", .int(Int.min)), ("9223372036854775807::int8", .int(Int.max)),
+        ("1.1::float4", .float(1.1)), ("'Infinity'::float4", .float(inf)), ("'-Infinity'::float8", .float(-inf)),
+        ("'1.7976931348623157e308'::float8", .float(1.7976931348623157e308)), ("'5e-324'::float8", .float(5e-324)),
+        ("0.1::float8", .float(0.1)), ("true", .bool(true)), ("false", .bool(false)), ("NULL::bool", .nullValue),
+        ("123456789012345678901234567890.0123456789::numeric", .text("123456789012345678901234567890.0123456789")),
+        ("'NaN'::numeric", .text("NaN")), ("1.50::numeric(6,2)", .text("1.50")), ("'-0.00001'::numeric", .text("-0.00001")),
+        ("'été 🐦'::text", .text("été 🐦")), ("'ab'::char(5)", .text("ab   ")), ("'abc'::varchar(3)", .text("abc")),
+        ("''::text", .text("")), ("'x'::name", .text("x")), ("'q'::\"char\"", .text("q")),
+        ("'\\x00ff61'::bytea", .blob([0, 255, 97])), ("''::bytea", .blob([])),
+        ("'2026-12-22'::date", .text("2026-12-22")), ("'0044-03-15 BC'::date", .text("0044-03-15 BC")),
+        ("'infinity'::date", .text("infinity")), ("'23:59:59.999999'::time", .text("23:59:59.999999")),
+        ("'10:11:12+05:30'::timetz", .text("10:11:12+05:30")),
+        ("'2026-12-22 10:11:12.123456'::timestamp", .text("2026-12-22 10:11:12.123456")),
+        ("'2026-12-22 10:11:12+02'::timestamptz", .text("2026-12-22 08:11:12+00")),
+        ("'294276-12-31 23:59:59.999999'::timestamp", .text("294276-12-31 23:59:59.999999")),
+        ("'1 year 2 mons 3 days 04:05:06.7'::interval", .text("1 year 2 mons 3 days 04:05:06.7")),
+        ("'{\"a\": [1, null]}'::json", .text("{\"a\": [1, null]}")), ("'{\"b\":1,\"a\":2}'::jsonb", .text("{\"a\": 2, \"b\": 1}")),
+        ("'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid", .text("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11")),
+        ("ARRAY[1,NULL,3]::int4[]", .text("{1,NULL,3}")), ("ARRAY['a,b','c\"d',NULL,'']::text[]", .text("{\"a,b\",\"c\\\"d\",NULL,\"\"}")),
+        ("'{}'::int4[]", .text("{}")), ("'[1,5)'::int4range", .text("[1,5)")), ("'très calme'::finch_mood", .text("très calme")),
+        ("7::finch_small", .int(7)), ("ROW(1,'x y')", .text("(1,\"x y\")")), ("'192.168.0.1/24'::inet", .text("192.168.0.1/24")),
+        ("'2001:db8::/32'::cidr", .text("2001:db8::/32")), ("'08:00:2b:01:02:03'::macaddr", .text("08:00:2b:01:02:03")),
+        ("B'1010'::bit(4)", .text("1010")), ("B'101'::varbit", .text("101")), ("'(1,2)'::point", .text("(1,2)")),
+        ("'a:1 b:2'::tsvector", .text("'a':1 'b':2")), ("4294967295::oid", .text("4294967295")), ("'<a/>'::xml", .text("<a/>")),
+        ("12.34::money", .text("$12.34")), ("NULL", .nullValue),
+    ]
+}
+
+func pgTypes(_ s: Settings) -> Result<Void, String> {
+    let db = pgAdmin(s)?
+    _ = done(db.simpleQuery(pgSchema), "types")?
+    for (text, want) in pgValues() {
+        // xml support is a build option.
+        if text.contains("xml") && db.query(f"SELECT {text}", params: none).isErr { continue }
+        same(one(db, f"SELECT {text} AS v")?, want, text)?
+        let simple = done(db.simpleQuery(f"SELECT {text} AS v"), text)?
+        same(simple.rows[0].values, [want], "simple " + text)?
+    }
+    let zero = one(db, "SELECT '-0'::float8")?
+    guard case let .float(x) = zero, 1.0 / x < 0.0 else { return .err(f"-0 came back as {zero}") }
+    guard case let .float(nan) = one(db, "SELECT 'NaN'::float8")?, nan.isNaN else { return .err("NaN changed") }
+    return .ok(())
+}
+
+/// Send each value as a text parameter and read it back with its type.
+func pgTypeParameters(_ s: Settings) -> Result<Void, String> {
+    let db = pgAdmin(s)?
+    let samples = [
+        ("numeric", "123456789012345678901234567890.0123456789"), ("date", "2026-12-22"), ("time", "23:59:59.999999"),
+        ("timestamp", "2026-12-22 10:11:12.123456"), ("timestamptz", "2026-12-22 08:11:12+00"), ("interval", "1 year"),
+        ("jsonb", "{\"a\": 2}"), ("uuid", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"), ("int4[]", "{1,NULL,3}"),
+        ("inet", "10.0.0.1"), ("varchar", "été"),
+    ]
+    for (type, text) in samples {
+        same(one(db, f"SELECT CAST($1 AS {type}) AS v", [.text(text)])?, .text(text), type)?
+        same(one(db, f"SELECT CAST($1 AS {type}) AS v", [.nullValue])?, .nullValue, "NULL " + type)?
+    }
+    _ = run(db, "CREATE TEMP TABLE small (a int2, b int4, c float4, d numeric, e date)")?
+    let row: [sql.SqlValue] = [.int(-32768), .int(2147483647), .float(1.5), .int(7), .nullValue]
+    _ = done(sql.exec(db, "INSERT INTO small VALUES ($1, $2, $3, $4, $5)", params: row), "narrow columns")?
+    let got = done(db.query("SELECT * FROM small", params: none), "narrow columns")?
+    same(got.rows[0].values, [.int(-32768), .int(2147483647), .float(1.5), .text("7"), .nullValue], "narrow columns")?
+    let wide = sql.exec(db, "INSERT INTO small (a) VALUES ($1)", params: [.int(32768)])
+    that(wide.isErr, "int2 took 32768")?
+    return alive(db, "a number out of range")
+}
+
+/// psql shares no code with the driver. Its text must equal ours.
+func pgMatchesClient(_ s: Settings) -> Result<Void, String> {
+    let db = pgAdmin(s)?
+    for (text, want) in pgValues() {
+        if text.contains("xml") || want == .nullValue { continue }
+        let theirs = s.ask([f"SET TIME ZONE 'UTC'; SELECT {text}"])?
+        let ours = match one(db, f"SELECT {text}")? {
+            case let .text(t) => t
+            case let .int(n) => f"{n}"
+            case let .bool(b) => if b { "t" } else { "f" }
+            case let .blob(b) => "\\x" + sql.hexLower(b)
+            case let .float(x) => { if sql.parseFloat64(theirs) == .some(x) { continue }; f"{x}" }
+            case .nullValue => "NULL"
+        }
+        same(ours, theirs, text)?
+    }
+    // And the other way: psql reads what a parameter stored.
+    _ = run(db, "DROP TABLE IF EXISTS finch_seen")?
+    _ = run(db, "CREATE TABLE finch_seen (t text, b bytea, i int8, f float8)")?
+    let row: [sql.SqlValue] = [.text("été\n🐦"), .blob([0, 255]), .int(Int.min), .float(0.1)]
+    _ = done(sql.exec(db, "INSERT INTO finch_seen VALUES ($1, $2, $3, $4)", params: row), "insert")?
+    let seen = s.ask(["SELECT encode(convert_to(t, 'UTF8'), 'hex'), encode(b, 'hex'), i, f FROM finch_seen"])?
+    same(seen, f"{sql.hexLower("été\n🐦".utf8.toArray())}|00ff|{Int.min}|0.1", "stored values")?
+    _ = run(db, "DROP TABLE finch_seen")?
+    return .ok(())
+}
+
+/// A database without an encoding can hold any bytes in text.
+func pgRawBytes(_ s: Settings) -> Result<Void, String> {
+    let db = done(postgres.PostgresConn.connect(pgConfig(s, database: .some("raw_bytes"))), "connect")?
+    _ = run(db, "CREATE TABLE IF NOT EXISTS raw (t text)")?
+    _ = run(db, "DELETE FROM raw")?
+    _ = run(db, "INSERT INTO raw VALUES (convert_from('\\xff41'::bytea, 'SQL_ASCII'))")?
+    match db.query("SELECT t FROM raw", params: none) {
+        case let .ok(result) => { return .err(f"bytes ff 41 became {result.rows[0].values!r}") }
+        case .err(_) => {}
+    }
+    return alive(db, "text that is not UTF-8")
+}
+
+func pgErrors(_ s: Settings) -> Result<Void, String> {
+    let pool = postgres.PostgresPool.create(pgConfig(s), maxConnections: 1)
+    let session = one(pool, "SELECT pg_backend_pid()")?
+    let wrong = [
+        ("SELECT 1 / 0", "22012"), ("SELECT 'x'::int", "22P02"), ("SELECT 32768::int2", "22003"),
+        ("SELECT '2026-13-01'::date", "22008"), ("DO $$ BEGIN RAISE EXCEPTION 'mine'; END $$", "P0001"),
+        ("SELECT * FROM generate_series(1, 10) LIMIT -1", "2201W"),
+    ]
+    for (text, code) in wrong {
+        let got = fails(pool.query(text, params: none), "server", text)?
+        that(got.contains(code), f"{text}: no code {code} in {got}")?
+        let simple = fails(sql.exec(pool, text), "server", text)?
+        same(simple, got, "simple " + text)?
+        alive(pool, text)?
+    }
+    // The server stops the statement and keeps the session.
+    let slow = pool.pinned { db in
+        _ = sql.exec(db, "SET statement_timeout = 100")?
+        let result = db.query("SELECT pg_sleep(5)", params: none)
+        _ = sql.exec(db, "RESET statement_timeout")?
+        return result
+    }
+    that((fails(slow, "server", "statement timeout")?).contains("57014"), "no code 57014")?
+    let locked = pool.pinned { db in
+        sql.exec(db, "DO $$ BEGIN PERFORM pg_cancel_backend(pg_backend_pid()); PERFORM pg_sleep(1); END $$")
+    }
+    _ = fails(locked, "server", "pg_cancel_backend")?
+    same(one(pool, "SELECT pg_backend_pid()")?, session, "the session")?
+    same(pool.evictedCount(), 0, "evicted connections")?
+    pool.close()
+    return .ok(())
+}
+
+func pgDeferred(_ s: Settings) -> Result<Void, String> {
+    let pool = postgres.PostgresPool.create(pgConfig(s), maxConnections: 1)
+    _ = run(pool, "DROP TABLE IF EXISTS finch_deferred")?
+    _ = run(pool, "CREATE TABLE finch_deferred (id int UNIQUE DEFERRABLE INITIALLY DEFERRED)")?
+    let result = sql.withTransaction(pool) { tx in sql.exec(tx, "INSERT INTO finch_deferred VALUES (1), (1)") }
+    that((fails(result, "constraint", "COMMIT")?).contains("finch_deferred"), "the message names no constraint")?
+    same(one(pool, "SELECT COUNT(*) FROM finch_deferred")?, .int(0), "rows")?
+    same(pool.evictedCount(), 0, "evicted connections")?
+    _ = run(pool, "DROP TABLE finch_deferred")?
+    pool.close()
+    return .ok(())
+}
+
+func pgConflicts(_ s: Settings) -> Result<Void, String> {
+    let pool = postgres.PostgresPool.create(pgConfig(s), maxConnections: 2)
+    let errors = deadlock(pool, "finch_locks")?
+    same(errors, ["transaction"], "one of two tasks loses")?
+    let failed: Result<Int, sql.SqlError> = sql.withTransaction(pool) { tx in
+        _ = sql.exec(tx, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")?
+        _ = sql.queryOne(tx, "SELECT SUM(n) AS n FROM finch_locks") { row in row.get("n") }?
+        // Another session changes and reads the same rows in between.
+        _ = sql.withTransaction(pool) { other in
+            _ = sql.exec(other, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")?
+            _ = sql.queryOne(other, "SELECT SUM(n) AS n FROM finch_locks") { row in row.get("n") }?
+            return sql.exec(other, "UPDATE finch_locks SET n = n + 1 WHERE id = 1")
+        }?
+        _ = sql.exec(tx, "UPDATE finch_locks SET n = n + 1 WHERE id = 2")?
+        return .ok(1)
+    }
+    _ = fails(failed, "transaction", "serialization failure")?
+    same(pool.evictedCount(), 0, "evicted connections")?
+    _ = run(pool, "DROP TABLE finch_locks")?
+    pool.close()
+    return .ok(())
+}
+
+/// Two transactions lock two rows in opposite order. Returns the errors.
+func deadlock<DB: sql.SqlExecutor & Send>(_ pool: DB, _ table: String) -> Result<[String], String> {
+    _ = run(pool, f"DROP TABLE IF EXISTS {table}")?
+    _ = run(pool, f"CREATE TABLE {table} (id INT PRIMARY KEY, n INT)")?
+    _ = run(pool, f"INSERT INTO {table} VALUES (1, 0), (2, 0)")?
+    let cross = { (first: Int, second: Int) -> Result<Int, sql.SqlError> in
+        sql.withTransaction(pool) { tx in
+            _ = sql.exec(tx, f"UPDATE {table} SET n = n + 1 WHERE id = {first}")?
+            tasks.sleep(milliseconds: 500)
+            _ = sql.exec(tx, f"UPDATE {table} SET n = n + 1 WHERE id = {second}")?
+            return .ok(first)
+        }
+    }
+    par let a = cross(1, 2)
+    par let b = cross(2, 1)
+    var errors: [String] = []
+    for result in [a, b] { if let error = result.err() { errors = errors.appending(kind(error)) } }
+    same(one(pool, f"SELECT COUNT(*) FROM {table} WHERE n = 1")?, .int(2), "rows the winner changed")?
+    return .ok(errors)
+}
+
+func pgSimple(_ s: Settings) -> Result<Void, String> {
+    let db = pgAdmin(s)?
+    let two = done(db.simpleQuery("SELECT 1 AS a, 2 AS b UNION ALL SELECT 3, 4; SELECT 'x' AS c"), "two results")?
+    same(two.columnNames(), ["c"], "columns of the last result")?
+    same(two.rows.map { r in r.values }, [[.text("x")]], "rows of the last result")?
+    let half = db.simpleQuery("SELECT 1 AS a; SELECT 1 / 0")
+    that(half.isErr, "an error in the second statement")?
+    alive(db, "an error in the second statement")?
+    same((done(db.simpleQuery(""), "an empty statement")?).count(), 0, "rows of an empty statement")?
+    // COPY would take over the connection. It must fail and not leave data behind.
+    that(db.simpleQuery("COPY (SELECT 1) TO STDOUT").isErr, "COPY")?
+    match echo(db, 9) {
+        case .ok(9) | .err(.closed) => {}
+        case let other => { return .err(f"after COPY: {other!r}") }
+    }
+    return .ok(())
+}
+
+/// Notifications arrive between and inside replies and belong to neither.
+func pgNotifications(_ s: Settings) -> Result<Void, String> {
+    let db = pgAdmin(s)?
+    let other = pgAdmin(s)?
+    _ = run(db, "LISTEN finch_news")?
+    for n in 0..<5 {
+        _ = run(other, f"NOTIFY finch_news, '{n}'")?
+        tasks.sleep(milliseconds: 20)
+        same(echo(db, n), .ok(n), "after a notification")?
+    }
+    return .ok(())
+}
+
+func pgQuotes(_ s: Settings) -> Result<Void, String> {
+    let db = pgAdmin(s)?
+    let text = "SELECT E'a\\'?' AS a, 'b\\' AS b, $$?$$ AS c, $a$ $1 $b$ ? $a$ AS d /* /* ? */ ? */, ? AS e -- ? it's"
+    let row = (done(db.query(text, params: [.int(7)]), "quotes")?).rows[0]
+    same(row.values, [.text("a'?"), .text("b\\"), .text("?"), .text(" $1 $b$ ? "), .int(7)], "quotes and comments")?
+    let known = one(db, "SELECT '{\"a\": 1}'::jsonb ? $1", [.text("a")])?
+    same(known, .bool(true), "an operator with a question mark")?
+    same(one(db, "SELECT E'a'\n '\\'?' || ?", [.text("b")])?, .text("a'?b"), "a text on two lines")?
+    // The driver follows this setting of the session.
+    if db.simpleQuery("SET standard_conforming_strings = off").isOk {
+        same(one(db, "SELECT 'a\\'?' || ?", [.text("b")])?, .text("a'?b"), "backslash escapes on")?
+        _ = run(db, "SET standard_conforming_strings = on")?
+    }
+    same(one(db, "SELECT 'a\\' || ?", [.text("b")])?, .text("a\\b"), "backslash escapes off")?
+    return alive(db, "quotes")
+}
+
+func pgNulStatement(_ s: Settings) -> Result<Void, String> {
+    let db = pgAdmin(s)?
+    // A NUL would end the statement early on the wire.
+    _ = fails(db.simpleQuery("SELECT 1\0 AS a"), "syntax", "simple")?
+    alive(db, "a NUL in a simple statement")?
+    _ = fails(db.query("SELECT 1\0 AS a", params: none), "syntax", "extended")?
+    return alive(db, "a NUL in a statement")
+}
+
+func pgLogin(_ s: Settings, _ user: String, _ password: String, tls: sql.WireTlsPolicy? = nil) -> Result<Void, String> {
+    let plain = pgConfig(s, user: .some(user), password: .some(password))
+    let config = if let policy = tls { plain.withTls(policy) } else { plain }
+    let db = done(postgres.PostgresConn.connect(config), user)?
+    same(one(db, "SELECT current_user::text")?, .text(user), "current_user")?
+    db.close()
+    return .ok(())
+}
+
+func pgLogins(_ s: Settings) -> Result<Void, String> {
+    for user in ["trust_user", "clear_user", "plain_user"] { pgLogin(s, user, s.password)? }
+    for user in ["clear_user", "plain_user"] {
+        for password in ["wrong", ""] {
+            let config = pgConfig(s, user: .some(user), password: .some(password))
+            let got = fails(postgres.PostgresConn.connect(config), "auth", f"{user} with a wrong password")?
+            that(!got.contains(s.password), "the error shows the password")?
+        }
+    }
+    let md5 = fails(postgres.PostgresConn.connect(pgConfig(s, user: .some("md5_user"))), "auth", "md5_user")?
+    that(md5.contains("unsupported"), md5)?
+    _ = fails(postgres.PostgresConn.connect(pgConfig(s, user: .some("nobody"))), "auth", "an unknown user")?
+    _ = fails(postgres.PostgresConn.connect(pgConfig(s, database: .some("nowhere"))), "syntax", "an unknown database")?
+    return .ok(())
+}
+
+func pgLimit(_ s: Settings) -> Result<Void, String> {
+    let config = pgConfig(s, user: .some("limited_user"))
+    let first = done(postgres.PostgresConn.connect(config), "first")?
+    let second = done(postgres.PostgresConn.connect(config), "second")?
+    _ = fails(postgres.PostgresConn.connect(config), "connection", "third")?
+    alive(first, "the limit")?
+    second.close()
+    var again = postgres.PostgresConn.connect(config)
+    for _ in 0..<50 {
+        if again.isOk { break }
+        tasks.sleep(milliseconds: 100)
+        again = postgres.PostgresConn.connect(config)
+    }
+    _ = done(again, "after one closed")?
+    first.close()
+    return .ok(())
+}
+
+func pgPermission(_ s: Settings) -> Result<Void, String> {
+    let admin = pgAdmin(s)?
+    _ = run(admin, "DROP TABLE IF EXISTS finch_secret")?
+    _ = run(admin, "CREATE TABLE finch_secret (id int)")?
+    let pool = postgres.PostgresPool.create(pgConfig(s, user: .some("plain_user")), maxConnections: 1)
+    that((fails(pool.query("SELECT * FROM finch_secret", params: none), "server", "SELECT")?).contains("42501"), "no code 42501")?
+    alive(pool, "a refused table")?
+    same(pool.evictedCount(), 0, "evicted connections")?
+    pool.close()
+    _ = run(admin, "DROP TABLE finch_secret")?
+    return .ok(())
+}
+
+/// Trust only this authority, not the public ones.
+func trusting(_ s: Settings, _ file: String = "ca.crt") -> Result<tls.TlsClientConfig, String> {
+    let pem = s.certificate(file)?
+    return .ok(tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(pem))
+}
+
+func pgTls(_ s: Settings) -> Result<Void, String> {
+    let trust = trusting(s)?
+    for name in ["localhost", "127.0.0.1"] {
+        let policy = sql.WireTlsPolicy.verified(serverName: name, config: .some(trust))
+        pgLogin(s, "tls_user", s.password, tls: .some(policy))?
+        let db = done(postgres.PostgresConn.connect(pgConfig(s).withTls(policy)), name)?
+        same(one(db, "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()")?, .bool(true), "ssl")?
+        largeResult(db)?
+        let text = "x".repeating(3_000_000)
+        that(one(db, "SELECT $1 AS t", [.text(text)])? == .text(text), "3 MB over TLS")?
+    }
+    let prefer = sql.WireTlsPolicy.prefer(sql.TlsWireUpgrader(config: trust), serverName: "localhost")
+    pgLogin(s, "tls_user", s.password, tls: .some(prefer))?
+    _ = fails(postgres.PostgresConn.connect(pgConfig(s, user: .some("tls_user"))), "auth", "tls_user without TLS")?
+    let other = sql.WireTlsPolicy.verified(serverName: "db.invalid", config: .some(trust))
+    _ = fails(postgres.PostgresConn.connect(pgConfig(s).withTls(other)), "connection", "another server name")?
+    let stranger = sql.WireTlsPolicy.verified(serverName: "localhost", config: .some(trusting(s, "other-ca.crt")?))
+    _ = fails(postgres.PostgresConn.connect(pgConfig(s).withTls(stranger)), "connection", "an unknown authority")?
+    _ = fails(postgres.PostgresConn.connect(pgConfig(s).withTls(sql.WireTlsPolicy.verified(serverName: "localhost"))), "connection", "public authorities only")?
+    let identity = trust.withClientIdentity(certPem: s.certificate("client.crt")?, keyPem: s.certificate("client.key")?)
+    pgLogin(s, "cert_user", "", tls: .some(sql.WireTlsPolicy.verified(serverName: "localhost", config: .some(identity))))?
+    let anonymous = pgConfig(s, user: .some("cert_user")).withTls(sql.WireTlsPolicy.verified(serverName: "localhost", config: .some(trust)))
+    that(postgres.PostgresConn.connect(anonymous).isErr, "cert_user without a certificate")?
+    let pool = postgres.PostgresPool.create(pgConfig(s).withTls(prefer), maxConnections: 3)
+    let answers = upTo(60).parMapOrdered(limit: 12) { n in echo(pool, n) }
+    same(answers.map { a in a.unwrapOr(-1) }, upTo(60), "a pool over TLS")?
+    pool.close()
+    return .ok(())
+}
+
+func pgWithoutTls(_ s: Settings) -> Result<Void, String> {
+    let admin = pgAdmin(s)?
+    let change = { (value: String) -> Result<Void, String> in
+        _ = run(admin, f"ALTER SYSTEM SET ssl = {value}")?
+        _ = run(admin, "SELECT pg_reload_conf()")?
+        tasks.sleep(milliseconds: 1000)
+        return .ok(())
+    }
+    change("off")?
+    let trust = trusting(s)?
+    let must = postgres.PostgresConn.connect(pgConfig(s).withTls(sql.WireTlsPolicy.verified(serverName: "localhost", config: .some(trust))))
+    let may = postgres.PostgresConn.connect(pgConfig(s).withTls(sql.WireTlsPolicy.prefer(sql.TlsWireUpgrader(config: trust), serverName: "localhost")))
+    change("on")?
+    _ = fails(must, "connection", "TLS required")?
+    return alive(done(may, "TLS preferred")?, "a plain login")
+}

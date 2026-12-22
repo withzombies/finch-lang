@@ -5,3 +5,4 @@
 *.dSYM
 .idea/
 .DS_Store
+/stress/databases/target/

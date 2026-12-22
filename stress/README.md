@@ -105,6 +105,47 @@ the request checks in [HTTPX](https://github.com/encode/httpx/blob/master/tests/
 as inspiration. Finch defines its own [redirect policy](../guide/src/stdlib/tls-and-http.md#how-redirects-change-a-request).
 The tests check each hop, including which body headers survive a method change.
 
+### Database drivers against real servers
+
+`scripts/test-databases.py` runs the PostgreSQL, MySQL, Redis and SQLite
+drivers against PostgreSQL 19 and 15, MySQL 8.4, MariaDB 11.8, Redis 8.12,
+Valkey 9.2 and the SQLite library of this machine. It needs Docker or Podman
+and the release tools. The servers are tested at the same time, which takes
+three to five minutes.
+
+```sh
+cargo build --release --locked -p finch-pkg -p finchc -p finch-rt
+python3 -I scripts/test-databases.py
+python3 -I scripts/test-databases.py --only postgres,mysql-8.4 --filter transaction
+python3 -I scripts/test-databases.py --only sqlite # needs no Docker
+```
+
+Each server is a pinned official image in a container of its own, with a
+password for this run and a port on 127.0.0.1. The script removes its
+containers when it ends, also after Ctrl-C, and touches no others. The images
+stay for the next run. `docker rm -fv $(docker ps -aq --filter
+label=finch-test-databases)` removes containers left behind by `kill -9`.
+
+To test a server that is already running, pass its address. The checks create
+and drop tables, change settings and end sessions, so use one without other
+data. Checks that need test accounts, certificates or the server's own client
+are reported as skipped.
+
+```sh
+python3 -I scripts/test-databases.py --server postgres=postgresql://me:pw@127.0.0.1:5432/scratch
+```
+
+The exit status is 0 if every chosen server was tested and passed, 1 after a
+failure and 77 if a server was skipped, for example without Docker. A line
+with `gap` describes wanted behavior that the drivers do not have yet. The
+check fails once it starts to work, so that the mark is removed.
+
+The programs are in `stress/databases/src`. `contract.finch` and `pools.finch`
+hold the checks that every SQL driver must pass. A file for each driver covers
+its types, logins, TLS and errors, and compares values with `psql`, `mysql` or
+`redis-cli` in the container. After fixing a driver, also add a fast test with
+the captured bytes to the module's own `*_tests.finch`.
+
 ### Archive interoperability
 
 The [archive check](../scripts/test-archives.py) writes a ZIP file with

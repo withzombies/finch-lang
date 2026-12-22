@@ -1,0 +1,15 @@
+// Check the SQL and Redis drivers against one real server. Start it with
+// `python3 -I scripts/test-databases.py`, which prepares the servers.
+
+func main() -> Result<Void, String> {
+    let settings = Settings.fromEnvironment()
+    let report = Report(filter: process.envVar("FINCH_DB_FILTER") ?? "")
+    match settings.kind {
+        case "sqlite" => checkSqlite(report, settings)
+        case "postgres" => checkPostgres(report, settings)
+        case "mysql" => checkMySql(report, settings)
+        case "redis" => checkRedis(report, settings)
+        case let other => { return .err(f"unknown FINCH_DB_KIND '{other}'") }
+    }
+    return if report.finish() { .ok(()) } else { .err("some checks failed") }
+}

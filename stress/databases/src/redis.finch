@@ -1,0 +1,464 @@
+// Redis and Valkey: every public command and reply type, in RESP2 and RESP3.
+
+import redis
+
+func rdOptions(_ s: Settings, _ version: Int) -> redis.RedisOptions {
+    let plain = redis.RedisOptions.resp2().withProtocolVersion(version)
+    return if s.password.isEmpty { plain } else { plain.withPassword(s.password) }
+}
+
+func rdConnect(_ s: Settings, _ version: Int) -> Result<redis.RedisConn, redis.RedisError> {
+    redis.RedisConn.connect(f"{s.host}:{s.port}", options: rdOptions(s, version), dialer: redis.RedisDialer.tcp())
+}
+
+func rdPool(_ s: Settings, _ version: Int, _ size: Int) -> redis.RedisPool {
+    redis.RedisPool.create(f"{s.host}:{s.port}", options: rdOptions(s, version), dialer: redis.RedisDialer.tcp(), maxConnections: size)
+}
+
+func checkRedis(_ report: Report, _ s: Settings) {
+    for version in [2, 3] {
+        let label = f"RESP{version}"
+        report.check(label + " connect") {
+            let db = done(rdConnect(s, version), "connect")?
+            let info = (done(db.command(["INFO", "server"]), "INFO")?).asText() ?? ""
+            for line in info.split(separator: "\r\n") {
+                if line.hasPrefix("redis_version:") || line.hasPrefix("valkey_version:") { print("server " + line) }
+            }
+            return same(db.connectionOptions(), rdOptions(s, version), "options")
+        }
+        report.check(label + " commands on a connection") { rdStore(done(rdConnect(s, version), "connect")?, label) }
+        report.check(label + " commands on a pool") {
+            let pool = rdPool(s, version, 2)
+            rdStore(pool, label + "p")?
+            same(pool.openedCount(), 1, "opened connections")?
+            pool.close()
+            return .ok(())
+        }
+        report.check(label + " reply types") { rdReplies(done(rdConnect(s, version), "connect")?, version) }
+        report.check(label + " text and large values") { rdValues(done(rdConnect(s, version), "connect")?, label) }
+        report.check(label + " pipelines") { rdPipelines(done(rdConnect(s, version), "connect")?, label) }
+        report.check(label + " transactions") { rdTransactions(s, version) }
+        report.check(label + " errors") { rdErrors(s, version) }
+        report.check(label + " shared connection") { rdShared(s, version) }
+        report.check(label + " cancel a blocking command") { rdCancel(s, version) }
+        report.check(label + " pool") { rdPoolLoad(s, version) }
+        report.check(label + " killed session") { rdKilled(s, version) }
+        report.check(label + " subscriptions") { rdSubscribe(s, version) }
+        report.check(label + " state left on a pool") { rdPoolState(s, version) }
+        report.gap(label + " values that are not UTF-8", because: "RespValue.bulkString holds a String, and there is no API for bytes") {
+            let db = done(rdConnect(s, version), "connect")?
+            // The script returns the bytes FF 41.
+            _ = done(db.command(["EVAL", "return string.char(255) .. 'A'", "0"]), "bytes")?
+            return .ok(())
+        }
+    }
+    report.check("databases") { rdDatabases(s) }
+    if s.prepared.isEmpty {
+        report.skip("logins, TLS and connection limit", because: "needs the accounts of a prepared server")
+        report.skip("server restart", because: "needs a container")
+        return
+    }
+    report.check("values match redis-cli") { rdMatchesClient(s) }
+    report.check("logins") { rdLogins(s) }
+    report.check("TLS") { rdTls(s) }
+    report.check("connection limit") { rdLimit(s) }
+    report.check("server restart") { rdRestart(s) }
+}
+
+/// Every method of `KvStore`.
+func rdStore<S: redis.KvStore>(_ db: S, _ label: String) -> Result<Void, String> {
+    let key = { (name: String) -> String in f"finch:{label}:{name}" }
+    let names = ["text", "ttl", "once", "n", "hash", "list", "set", "none"].map(key)
+    _ = done(db.del(names), "DEL")?
+    same(db.ping(), .ok("PONG"), "PING")?
+    same(db.get(key("text")), .ok(nil), "GET without a value")?
+    same(db.set(key("text"), value: "é 🐦"), .ok(()), "SET")?
+    same(db.get(key("text")), .ok(.some("é 🐦")), "GET")?
+    same(db.set(key("text"), value: ""), .ok(()), "SET empty")?
+    same(db.get(key("text")), .ok(.some("")), "GET empty")?
+    same(db.setEx(key("ttl"), value: "soon", seconds: 1), .ok(()), "SETEX")?
+    same(db.get(key("ttl")), .ok(.some("soon")), "before the end")?
+    that((done(db.command(["PTTL", key("ttl")]), "PTTL")?).asInt() ?? -5 > 0, "PTTL")?
+    tasks.sleep(milliseconds: 1200)
+    same(db.get(key("ttl")), .ok(nil), "after the end")?
+    same(db.exists([key("ttl"), key("text"), key("text")]), .ok(2), "EXISTS")?
+    same(db.setNx(key("once"), value: "a"), .ok(true), "SETNX")?
+    same(db.setNx(key("once"), value: "b"), .ok(false), "SETNX again")?
+    same(db.incrBy(key("n"), by: Int.max), .ok(Int.max), "INCRBY to the largest number")?
+    that(db.incrBy(key("n"), by: 1).isErr, "INCRBY beyond the largest number")?
+    same(db.incrBy(key("n"), by: -5), .ok(Int.max - 5), "INCRBY down")?
+    same(db.hset(key("hash"), field: "a", value: "1"), .ok(true), "HSET")?
+    same(db.hset(key("hash"), field: "a", value: "2"), .ok(false), "HSET again")?
+    same(db.hset(key("hash"), field: "", value: ""), .ok(true), "HSET empty")?
+    same(db.hget(key("hash"), field: "a"), .ok(.some("2")), "HGET")?
+    same(db.hget(key("hash"), field: "b"), .ok(nil), "HGET without a value")?
+    same(db.hgetall(key("hash")), .ok(["a": "2", "": ""]), "HGETALL")?
+    same(db.hgetall(key("none")), .ok([:]), "HGETALL without a value")?
+    same(db.rpush(key("list"), values: ["b", "c"]), .ok(2), "RPUSH")?
+    same(db.lpush(key("list"), values: ["a", "z"]), .ok(4), "LPUSH")?
+    same(db.lrange(key("list"), start: 0, stop: -1), .ok(["z", "a", "b", "c"]), "LRANGE")?
+    same(db.lrange(key("list"), start: 9, stop: 10), .ok([]), "LRANGE outside")?
+    same(db.lpop(key("list")), .ok(.some("z")), "LPOP")?
+    same(db.rpop(key("list")), .ok(.some("c")), "RPOP")?
+    same(db.lpop(key("none")), .ok(nil), "LPOP without a value")?
+    same(db.rpop(key("none")), .ok(nil), "RPOP without a value")?
+    same(db.sadd(key("set"), members: ["x", "y", "x"]), .ok(2), "SADD")?
+    same(db.smembers(key("set")).map { items in items.sorted() }, .ok(["x", "y"]), "SMEMBERS")?
+    same(db.smembers(key("none")), .ok([]), "SMEMBERS without a value")?
+    return same(db.del(names), .ok(6), "DEL")
+}
+
+func rdReplies(_ db: redis.RedisConn, _ version: Int) -> Result<Void, String> {
+    let ask = { (kind: String) -> Result<redis.RespValue, String> in done(db.command(["DEBUG", "PROTOCOL", kind]), kind) }
+    let modern = version == 3
+    same(ask("string")?, .bulkString("Hello World"), "string")?
+    same(ask("integer")?, .integer(12345), "integer")?
+    same(ask("array")?, .array([.integer(0), .integer(1), .integer(2)]), "array")?
+    same(ask("null")?, .nullValue, "null")?
+    same(ask("double")?, if modern { .double(3.141) } else { .bulkString("3.141") }, "double")?
+    same(ask("set")?, if modern { .set([.integer(0), .integer(1), .integer(2)]) } else { .array([.integer(0), .integer(1), .integer(2)]) }, "set")?
+    let pairs = [(0, false), (1, true), (2, false)]
+    let entries = pairs.map { p in redis.RespEntry(key: .integer(p.0), value: .boolean(p.1)) }
+    let flat: [redis.RespValue] = [.integer(0), .integer(0), .integer(1), .integer(1), .integer(2), .integer(0)]
+    same(ask("map")?, if modern { .map(entries) } else { .array(flat) }, "map")?
+    same(ask("true")?, if modern { .boolean(true) } else { .integer(1) }, "true")?
+    same(ask("false")?, if modern { .boolean(false) } else { .integer(0) }, "false")?
+    let big = "1234567999999999999999999999999999999"
+    same(ask("bignum")?, if modern { .bigNumber(big) } else { .bulkString(big) }, "bignum")?
+    let verbatim = "This is a verbatim\nstring"
+    same(ask("verbatim")?, if modern { .verbatim("txt", verbatim) } else { .bulkString(verbatim) }, "verbatim")?
+    // Attributes and pushes come before the reply and are not the reply.
+    let attrib = ask("attrib")?
+    same(attrib, .bulkString("Some real reply following the attribute"), "attribute")?
+    if modern { _ = ask("push")? }
+    same(db.ping(), .ok("PONG"), "PING after every type")?
+    let nested = done(db.command(["EVAL", "return {1, {2, {3, 'x', false}}, 'y'}", "0"]), "nested")?
+    let inner: redis.RespValue = .array([.integer(3), .bulkString("x"), .nullValue])
+    return same(nested, .array([.integer(1), .array([.integer(2), inner]), .bulkString("y")]), "nested")
+}
+
+func rdValues(_ db: redis.RedisConn, _ label: String) -> Result<Void, String> {
+    let key = f"finch:{label}:value"
+    for text in ["a\0b", "\r\n", "$5\r\nhello\r\n", "\u{7FF}\u{800}\u{10FFFF}", " ", "x".repeating(65_536), "é".repeating(524_288), "z".repeating(17_000_000)] {
+        same(db.set(key, value: text), .ok(()), "SET")?
+        that(db.get(key) == .ok(.some(text)), f"a value of {text.utf8.count} bytes changed")?
+        guard text.utf8.count < 100 else { continue }
+        // The same bytes as a key.
+        same(db.set(f"finch:{text}", value: "k"), .ok(()), "SET a key")?
+        same(db.get(f"finch:{text}"), .ok(.some("k")), "GET a key")?
+        _ = done(db.del([f"finch:{text}"]), "DEL")?
+    }
+    _ = done(db.del([key]), "DEL")?
+    let items = upTo(100_000).map { n in f"item {n}" }
+    same(db.rpush(key, values: items), .ok(100_000), "RPUSH")?
+    let start = trace.Instant.now()
+    that(db.lrange(key, start: 0, stop: -1) == .ok(items), "100,000 items changed")?
+    that(millisSince(start) < 20_000, f"100,000 items took {millisSince(start)} ms")?
+    _ = done(db.del([key]), "DEL")?
+    return .ok(())
+}
+
+func rdPipelines(_ db: redis.RedisConn, _ label: String) -> Result<Void, String> {
+    let key = f"finch:{label}:pipe"
+    same(db.pipeline([]), .ok([]), "an empty pipeline")?
+    let replies = done(db.pipeline([["SET", key, "x"], ["INCR", key], ["GET", key], ["DEL", key]]), "pipeline")?
+    same(replies.count, 4, "replies")?
+    same(replies[0], .simpleString("OK"), "SET")?
+    guard case let .serverError(why) = replies[1], why.contains("not an integer") else { return .err(f"INCR: {replies[1]!r}") }
+    same([replies[2], replies[3]], [.bulkString("x"), .integer(1)], "after the error")?
+    let many = done(db.pipeline(upTo(20_000).map { n in ["ECHO", f"{n}"] }), "20,000 commands")?
+    same(many, upTo(20_000).map { n in redis.RespValue.bulkString(f"{n}") }, "20,000 replies")?
+    let large = "v".repeating(1_000_000)
+    let echoes = done(db.pipeline(upTo(40).map { _ in ["ECHO", large] }), "40 MB each way")?
+    return that(echoes.count == 40 && echoes.filter({ r in r != .bulkString(large) }).isEmpty, "large replies changed")
+}
+
+func rdTransactions(_ s: Settings, _ version: Int) -> Result<Void, String> {
+    let db = done(rdConnect(s, version), "connect")?
+    let other = done(rdConnect(s, version), "connect")?
+    let key = f"finch:{version}:tx"
+    _ = done(db.del([key]), "DEL")?
+    let queued: redis.RespValue = .simpleString("QUEUED")
+    let replies = done(db.pipeline([["MULTI"], ["INCRBY", key, "5"], ["LPUSH", key, "x"], ["GET", key], ["EXEC"]]), "MULTI")?
+    same(replies.prefix(4), [.simpleString("OK"), queued, queued, queued], "queued")?
+    guard case let .array(results) = replies[4], results.count == 3 else { return .err(f"EXEC: {replies[4]!r}") }
+    same([results[0], results[2]], [.integer(5), .bulkString("5")], "results")?
+    guard case let .serverError(why) = results[1], why.contains("WRONGTYPE") else { return .err(f"LPUSH: {results[1]!r}") }
+    // A watched key that changed cancels the transaction.
+    _ = done(db.command(["WATCH", key]), "WATCH")?
+    _ = done(other.set(key, value: "9"), "SET")?
+    let lost = done(db.pipeline([["MULTI"], ["SET", key, "1"], ["EXEC"]]), "MULTI")?
+    same(lost[2], .nullValue, "EXEC after a change")?
+    same(db.get(key), .ok(.some("9")), "value")?
+    let bad = done(db.pipeline([["MULTI"], ["NOSUCH"], ["EXEC"]]), "MULTI")?
+    guard case let .serverError(abort) = bad[2], abort.contains("EXECABORT") else { return .err(f"EXEC: {bad[2]!r}") }
+    _ = done(db.pipeline([["MULTI"], ["SET", key, "1"], ["DISCARD"]]), "DISCARD")?
+    same(db.get(key), .ok(.some("9")), "value after DISCARD")?
+    _ = done(db.del([key]), "DEL")?
+    return .ok(())
+}
+
+func rdErrors(_ s: Settings, _ version: Int) -> Result<Void, String> {
+    let pool = rdPool(s, version, 1)
+    let key = f"finch:{version}:wrong"
+    same(pool.set(key, value: "text"), .ok(()), "SET")?
+    let wrong = [["LPUSH", key, "x"], ["HGET", key, "x"], ["INCR", key], ["NOSUCH"], ["GET"], ["EVAL", "return redis.error_reply('MY own')", "0"]]
+    for args in wrong {
+        match pool.command(args) {
+            case .err(.server(_)) => {}
+            case let other => { return .err(f"{args!r}: {other!r}") }
+        }
+        same(pool.ping(), .ok("PONG"), "after an error")?
+    }
+    // The reply is valid but is not what this method returns.
+    match pool.lrange(key, start: 0, stop: 1) {
+        case let .err(.server(why)) => that(why.contains("WRONGTYPE"), why)?
+        case let other => { return .err(f"LRANGE of text: {other!r}") }
+    }
+    same(pool.openedCount(), 1, "opened connections")?
+    same(pool.evictedCount(), 0, "evicted connections")?
+    _ = done(pool.del([key]), "DEL")?
+    pool.close()
+    return .ok(())
+}
+
+func rdShared(_ s: Settings, _ version: Int) -> Result<Void, String> {
+    let db = done(rdConnect(s, version), "connect")?
+    let answers = tasks.withTimeout(milliseconds: 60_000) { () -> Result<[Bool], Never> in
+        .ok(upTo(400).parMapOrdered(limit: 16) { n in
+            let text = f"{n} " + "x".repeating(n * 97)
+            let one = db.command(["ECHO", text]) == .ok(.bulkString(text))
+            let two = db.pipeline([["ECHO", text], ["PING"]]) == .ok([.bulkString(text), .simpleString("PONG")])
+            return one && two
+        })
+    }
+    guard case let .ok(right) = answers else { return .err("the tasks wait for each other") }
+    same(right.filter { ok in !ok }.count, 0, "wrong answers")?
+    // Cancel one task while it waits for its turn.
+    par let slow = db.command(["BLPOP", "finch:nothing", "1"])
+    par let gone = later(100) { tasks.withTimeout(milliseconds: 200) { db.command(["ECHO", "gone"]) } }
+    par let third = later(200) { db.command(["ECHO", "third"]) }
+    that(match gone { case .err(.expired) => true case _ => false }, "the waiting task did not expire")?
+    same(slow, .ok(.nullValue), "the blocking command")?
+    same(third, .ok(.bulkString("third")), "the task behind it")?
+    return same(db.command(["ECHO", "next"]), .ok(.bulkString("next")), "the next command")
+}
+
+func rdCancel(_ s: Settings, _ version: Int) -> Result<Void, String> {
+    let db = done(rdConnect(s, version), "connect")?
+    let start = trace.Instant.now()
+    let gone = tasks.withTimeout(milliseconds: 200) { db.command(["BLPOP", "finch:nothing", "3"]) }
+    that(match gone { case .err(.expired) => true case _ => false }, "BLPOP did not expire")?
+    that(millisSince(start) < 2500, f"the deadline took {millisSince(start)} ms")?
+    // The late reply must not answer another command.
+    same(db.command(["ECHO", "a"]), .err(.closed), "the next command")?
+    let pool = rdPool(s, version, 1)
+    let again = tasks.withTimeout(milliseconds: 200) { pool.command(["BLPOP", "finch:nothing", "3"]) }
+    that(match again { case .err(.expired) => true case _ => false }, "BLPOP on a pool did not expire")?
+    for n in 0..<20 { same(pool.command(["ECHO", f"{n}"]), .ok(.bulkString(f"{n}")), "the next caller")? }
+    // A blocking command that is answered.
+    par let popped = pool.command(["BLPOP", "finch:queue", "5"])
+    par let pushed = later(200) { rdConnect(s, version).andThen { c in c.rpush("finch:queue", values: ["job"]) } }
+    same(pushed, .ok(1), "RPUSH")?
+    same(popped, .ok(.array([.bulkString("finch:queue"), .bulkString("job")])), "BLPOP")?
+    pool.close()
+    return .ok(())
+}
+
+func rdPoolLoad(_ s: Settings, _ version: Int) -> Result<Void, String> {
+    let pool = rdPool(s, version, 5)
+    let answers = upTo(2000).parMapOrdered(limit: 60) { n in pool.command(["ECHO", f"{n}"]) }
+    same(answers, upTo(2000).map { n in Result<redis.RespValue, redis.RedisError>.ok(.bulkString(f"{n}")) }, "answers")?
+    that(pool.openedCount() <= 5, f"opened {pool.openedCount()} connections")?
+    same(pool.idleCount(), pool.openedCount(), "idle connections")?
+    let one = rdPool(s, version, 1)
+    par let slow = one.command(["BLPOP", "finch:nothing", "0.5"])
+    par let gone = later(100) { tasks.withTimeout(milliseconds: 100) { one.ping() } }
+    par let waits = later(100) { one.ping() }
+    that(match gone { case .err(.expired) => true case _ => false }, "waiting did not expire")?
+    same(slow, .ok(.nullValue), "the holder")?
+    same(waits, .ok("PONG"), "the waiter")?
+    same(one.openedCount(), 1, "opened connections")?
+    pool.close()
+    one.close()
+    return same(pool.ping(), .err(.closed), "after close")
+}
+
+func rdKilled(_ s: Settings, _ version: Int) -> Result<Void, String> {
+    let pool = rdPool(s, version, 1)
+    let admin = done(rdConnect(s, version), "connect")?
+    let id = (done(pool.command(["CLIENT", "ID"]), "CLIENT ID")?).asInt() ?? 0
+    _ = done(admin.command(["CLIENT", "KILL", "ID", f"{id}"]), "CLIENT KILL")?
+    tasks.sleep(milliseconds: 100)
+    match pool.ping() {
+        case .err(.connection(_)) | .err(.closed) => {}
+        case let other => { return .err(f"the first command: {other!r}") }
+    }
+    same(pool.ping(), .ok("PONG"), "the second command")?
+    same(pool.evictedCount(), 1, "evicted connections")?
+    pool.close()
+    return .ok(())
+}
+
+func rdRefuses<T: Debug>(_ result: Result<T, tasks.TimeoutError<redis.RedisError>>, _ what: String) -> Result<Void, String> {
+    match result {
+        case .err(.operation(.unsupported(_))) => .ok(())
+        case let other => .err(f"{what}: {other!r}")
+    }
+}
+
+/// The library has no API for messages. A subscription must not hang the caller
+/// or mix messages with replies.
+func rdSubscribe(_ s: Settings, _ version: Int) -> Result<Void, String> {
+    let db = done(rdConnect(s, version), "connect")?
+    for args in [["SUBSCRIBE", "finch:news"], ["PSUBSCRIBE", "*"], ["SSUBSCRIBE", "a"], ["UNSUBSCRIBE"], ["MONITOR"], ["CLIENT", "REPLY", "OFF"]] {
+        rdRefuses(tasks.withTimeout(milliseconds: 2000) { db.command(args) }, args.join(" "))?
+        same(db.ping(), .ok("PONG"), f"after {args[0]}")?
+    }
+    return .ok(())
+}
+
+/// A pooled connection goes to another caller, who must not inherit its state.
+func rdPoolState(_ s: Settings, _ version: Int) -> Result<Void, String> {
+    let admin = done(rdConnect(s, version), "connect")?
+    let refused = [["MULTI"], ["EXEC"], ["DISCARD"], ["WATCH", "a"], ["UNWATCH"], ["SELECT", "3"], ["AUTH", "x"], ["HELLO", "2"], ["RESET"], ["QUIT"], ["CLIENT", "SETNAME", "x"], ["CLIENT", "REPLY", "SKIP"], ["SUBSCRIBE", "a"]]
+    let one = rdPool(s, version, 1)
+    for args in refused {
+        rdRefuses(tasks.withTimeout(milliseconds: 1000) { one.command(args) }, args.join(" "))?
+        same(one.ping(), .ok("PONG"), f"after {args[0]}")?
+    }
+    same(one.openedCount(), 1, "connections after refused commands")?
+    // A whole transaction in one pipeline leaves nothing behind.
+    _ = done(one.pipeline([["MULTI"], ["PING"], ["EXEC"]]), "MULTI")?
+    same(one.openedCount(), 1, "connections after a transaction")?
+    // Whatever a borrower leaves, the next one starts fresh.
+    for args in [["MULTI"], ["WATCH", "a"], ["SELECT", "3"], ["CLIENT", "SETNAME", "x"], ["CLIENT", "TRACKING", "ON"]] {
+        let before = one.openedCount()
+        let left: Result<redis.RespValue, redis.RedisError> = one.withConnection { db in db.command(args) }
+        _ = left
+        same(one.set("finch:state", value: args[0]), .ok(()), f"after {args[0]}")?
+        same(admin.get("finch:state"), .ok(.some(args[0])), f"the value after {args[0]}")?
+        same(one.openedCount(), before + 1, f"connections after {args[0]}")?
+    }
+    _ = done(admin.del(["finch:state"]), "DEL")?
+    one.close()
+    return .ok(())
+}
+
+func rdDatabases(_ s: Settings) -> Result<Void, String> {
+    let address = f"{s.host}:{s.port}"
+    let options = rdOptions(s, 3)
+    let third = done(redis.RedisConn.connect(address, options: options.withDatabase(3), dialer: redis.RedisDialer.tcp()), "connect")?
+    let first = done(redis.RedisConn.connect(address, options: options, dialer: redis.RedisDialer.tcp()), "connect")?
+    same(third.set("finch:where", value: "3"), .ok(()), "SET")?
+    same(first.get("finch:where"), .ok(nil), "another database")?
+    same(third.del(["finch:where"]), .ok(1), "DEL")?
+    let bad = redis.RedisConn.connect(address, options: options.withDatabase(99), dialer: redis.RedisDialer.tcp())
+    return that(match bad { case .err(.server(_)) => true case _ => false }, f"database 99: {bad.err()!r}")
+}
+
+func rdMatchesClient(_ s: Settings) -> Result<Void, String> {
+    let db = done(rdConnect(s, 3), "connect")?
+    let text = "été\n\0🐦"
+    same(db.set("finch:seen", value: text), .ok(()), "SET")?
+    same(s.ask(["--no-raw", "STRLEN", "finch:seen"])?, f"(integer) {text.utf8.count}", "STRLEN")?
+    same(s.ask(["GET", "finch:seen"])?, text, "GET")?
+    _ = s.ask(["SET", "finch:seen", "naïve 🐦"])?
+    same(db.get("finch:seen"), .ok(.some("naïve 🐦")), "written by redis-cli")?
+    _ = done(db.del(["finch:seen"]), "DEL")?
+    return .ok(())
+}
+
+func rdLogins(_ s: Settings) -> Result<Void, String> {
+    let address = f"{s.host}:{s.port}"
+    let connect = { (options: redis.RedisOptions) -> Result<redis.RedisConn, redis.RedisError> in
+        redis.RedisConn.connect(address, options: options, dialer: redis.RedisDialer.tcp())
+    }
+    for version in [2, 3] {
+        let plain = redis.RedisOptions.resp2().withProtocolVersion(version)
+        let reader = done(connect(plain.withAuth(username: "reader", password: s.password)), "reader")?
+        same(reader.command(["ACL", "WHOAMI"]).isOk, version == 9, "ACL WHOAMI is not allowed for this user")?
+        same(reader.get("r:none"), .ok(nil), "an allowed key")?
+        for refused in [reader.command(["GET", "other"]), reader.command(["SET", "r:x", "1"])] {
+            match refused {
+                case let .err(.server(why)) => that(why.contains("NOPERM"), why)?
+                case let other => { return .err(f"a refused command: {other!r}") }
+            }
+        }
+        for options in [plain.withPassword("wrong"), plain.withAuth(username: "nobody", password: s.password), plain] {
+            match connect(options) {
+                case let .err(.auth(why)) => that(!why.contains(s.password), "the error shows the password")?
+                case let .err(e) => { return .err(f"RESP{version} wrong login: {e!r}") }
+                case let .ok(db) => {
+                    // RESP2 without a password sends nothing at first.
+                    match db.ping() {
+                        case .err(.auth(_)) => {}
+                        case let other => { return .err(f"RESP{version} without a login: {other!r}") }
+                    }
+                }
+            }
+        }
+    }
+    return .ok(())
+}
+
+func rdTls(_ s: Settings) -> Result<Void, String> {
+    let trust = trusting(s)?
+    let address = f"{s.host}:{s.tlsPort}"
+    for version in [2, 3] {
+        let dialer = redis.RedisDialer.tcp().withTls(serverName: "localhost", config: .some(trust))
+        let pool = redis.RedisPool.create(address, options: rdOptions(s, version), dialer: dialer, maxConnections: 2)
+        let text = "x".repeating(3_000_000)
+        that(pool.command(["ECHO", text]) == .ok(.bulkString(text)), "3 MB over TLS")?
+        let answers = upTo(50).parMapOrdered(limit: 10) { n in pool.command(["ECHO", f"{n}"]) }
+        same(answers[49], .ok(.bulkString("49")), "over TLS")?
+        pool.close()
+    }
+    let wrong = [("db.invalid", trust), ("localhost", trusting(s, "other-ca.crt")?)]
+    for (name, config) in wrong {
+        let result = redis.RedisConn.connect(address, options: rdOptions(s, 3), dialer: redis.RedisDialer.tcp().withTls(serverName: name, config: .some(config)))
+        that(match result { case .err(.connection(_)) => true case _ => false }, f"a bad certificate: {result.err()!r}")?
+    }
+    let plain = tasks.withTimeout(milliseconds: 5000) {
+        redis.RedisConn.connect(address, options: rdOptions(s, 3), dialer: redis.RedisDialer.tcp())
+    }
+    return that(plain.isErr, "plain text on the TLS port")
+}
+
+func rdLimit(_ s: Settings) -> Result<Void, String> {
+    var held: [redis.RedisConn] = []
+    var refused: redis.RedisError? = nil
+    for _ in 0..<70 {
+        match rdConnect(s, 3) {
+            case let .ok(db) => { held = held.appending(db) }
+            case let .err(e) => { refused = .some(e); break }
+        }
+    }
+    for db in held { db.close() }
+    guard let error = refused else { return .err("no limit") }
+    that(error.description().contains("max number of clients"), f"the message of the server is lost: {error!r}")?
+    for _ in 0..<50 {
+        if rdConnect(s, 3).isOk { return .ok(()) }
+        tasks.sleep(milliseconds: 100)
+    }
+    return .err("no connection after the others closed")
+}
+
+func rdRestart(_ s: Settings) -> Result<Void, String> {
+    let pool = rdPool(s, 3, 3)
+    _ = [1, 2, 3].parMapOrdered(limit: 3) { _ in pool.command(["BLPOP", "finch:nothing", "0.3"]) }
+    let idle = pool.idleCount()
+    s.restart()?
+    for _ in 0..<240 {
+        if rdConnect(s, 3).andThen({ c in c.ping() }).isOk { break }
+        tasks.sleep(milliseconds: 250)
+    }
+    var failed = 0
+    while pool.ping().isErr {
+        failed += 1
+        that(failed <= idle, f"{failed} failures for {idle} idle connections")?
+    }
+    for _ in 0..<20 { same(pool.ping(), .ok("PONG"), "after the restart")? }
+    pool.close()
+    return .ok(())
+}
