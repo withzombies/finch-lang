@@ -13,8 +13,8 @@ use super::LowerCtx;
 use super::fn_lower::{CleanupFrame, FnLowerer, LoopFrame};
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG};
 use crate::ir::{
-    AggregateKind, BinaryOp, ClassKind, FieldDef, LocalId, MirCallee, MirType, Operand, Place,
-    Rvalue,
+    AggregateKind, BinaryOp, BlockId, ClassKind, FieldDef, LocalId, MirCallee, MirType, Operand,
+    Place, Rvalue,
 };
 
 pub(super) fn iter_of(ty: &Ty) -> Ty {
@@ -302,6 +302,23 @@ impl FnLowerer<'_, '_> {
             self.call_into(next, cursor, Some(out), Self::cancel_edge, span);
             return out;
         }
+        let (value, none) = self.read_position(cur, source, item, span);
+        let blocks = (self.b.current_block(), none);
+        let some = Rvalue::variant(eid, OPT_SOME_TAG, vec![Operand::move_local(value)]);
+        let none = Rvalue::variant(eid, OPT_NONE_TAG, vec![]);
+        self.b.choose(out, blocks, (some, none), span);
+        out
+    }
+
+    /// Read the next value of a cursor over a range or a collection. Return
+    /// the value and the block for a cursor without one.
+    fn read_position(
+        &mut self,
+        cur: LocalId,
+        source: &Ty,
+        item: &Ty,
+        span: Span,
+    ) -> (LocalId, BlockId) {
         let field = |n| Place::local(cur).class_field(n);
         let some = self.b.new_block();
         let none = self.b.new_block();
@@ -399,11 +416,7 @@ impl FnLowerer<'_, '_> {
                 span,
             );
         }
-        let blocks = (self.b.current_block(), none);
-        let some = Rvalue::variant(eid, OPT_SOME_TAG, vec![Operand::move_local(value)]);
-        let none = Rvalue::variant(eid, OPT_NONE_TAG, vec![]);
-        self.b.choose(out, blocks, (some, none), span);
-        out
+        (value, none)
     }
 
     /// Only fresh traversals can own work. A borrowed cursor never gains
@@ -457,29 +470,31 @@ impl FnLowerer<'_, '_> {
         let cursor_ty = self.resolve_ty(&iter_of(&ty));
         let item = self.resolve_ty(item_ty);
         let header = self.b.new_block();
-        let some = self.b.new_block();
         let advance = self.b.new_block();
-        let done = self.b.new_block();
         self.b.goto(header, span);
         self.b.switch_to_block(header);
-        let opt = self.pull_position(cur, &cursor_ty, &item, span);
-        let discr = self.b.tag(opt, span);
-        self.b.switch_int(
-            Operand::move_local(discr),
-            vec![(i128::from(OPT_SOME_TAG), some)],
-            done,
-            span,
-        );
-        self.b.switch_to_block(some);
-        let item_mty = self.ctx.lower_ty(&item);
-        let payload = if item_mty.is_void() {
-            Operand::const_void()
-        } else {
-            // The optional still owns its payload until it is dropped.
-            Operand::payload(opt, OPT_SOME_TAG)
+        let built_in = cursor_source(&cursor_ty).filter(|source| !is_stream(source));
+        let (value, done, optional) = match built_in {
+            Some(source) => {
+                let (value, done) = self.read_position(cur, source, &item, span);
+                (value, done, None)
+            }
+            None => {
+                let optional = self.pull_position(cur, &cursor_ty, &item, span);
+                let (some, done) = self.b.branch_on_tag(optional, OPT_SOME_TAG, span);
+                self.b.switch_to_block(some);
+                let item_mty = self.ctx.lower_ty(&item);
+                let payload = if item_mty.is_void() {
+                    Operand::const_void()
+                } else {
+                    // The optional still owns its payload until it is dropped.
+                    Operand::payload(optional, OPT_SOME_TAG)
+                };
+                let value = self.b.save_as("loop_item", payload, item_mty, span);
+                self.b.storage_dead(optional, span);
+                (value, done, Some(optional))
+            }
         };
-        let value = self.b.save_as("loop_item", payload, item_mty, span);
-        self.b.storage_dead(opt, span);
         let binding_depth = self.binding_depth();
         self.loop_stack.push(LoopFrame {
             binding_depth,
@@ -498,7 +513,9 @@ impl FnLowerer<'_, '_> {
         self.b.switch_to_block(advance);
         self.poll_loop_back_edge(header, span);
         self.b.switch_to_block(done);
-        self.b.storage_dead(opt, span);
+        if let Some(optional) = optional {
+            self.b.storage_dead(optional, span);
+        }
         self.end_traversal(depth, cur, span);
     }
 
