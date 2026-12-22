@@ -112,13 +112,17 @@ func writePacket(_ stream: sql.WireStream, seq: UInt8, payload: [UInt8]) -> Resu
     return .ok(())
 }
 
+// Everything in a login is short. A server that is not trusted yet may not make
+// the client store more.
+let MYSQL_LOGIN_LIMIT: Int = 65_536
+
 // Returns the whole message and the number of its last packet.
-func readPacket(_ stream: sql.WireStream) -> Result<(UInt8, [UInt8]), sql.SqlError> {
+func readPacket(_ stream: sql.WireStream, limit: Int = 1_073_741_824) -> Result<(UInt8, [UInt8]), sql.SqlError> {
     var message: [UInt8] = []
     while true {
         let head = stream.readExact(4).mapError { e in sql.sqlErrorFromIO(e) }?
         let count = Int(head[0]) + Int(head[1]) * 256 + Int(head[2]) * 65536
-        if message.count + count > MYSQL_MESSAGE_LIMIT { return .err(.protocolError("mysql message exceeds 1 GiB")) }
+        if message.count + count > limit { return .err(.protocolError(f"mysql message exceeds {limit} bytes")) }
         let part = stream.readExact(count).mapError { e in sql.sqlErrorFromIO(e) }?
         message = if message.isEmpty { part } else { message.appending(contentsOf: part) }
         if count < MYSQL_PACKET_LIMIT { return .ok((head[3], message)) }

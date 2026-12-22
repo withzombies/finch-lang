@@ -79,7 +79,7 @@ func requestSealedPassword(
     seq: UInt8
 ) -> Result<(UInt8, [UInt8]), sql.SqlError> {
     writePacket(stream, seq: seq, payload: [2])?
-    let reply = readPacket(stream)?
+    let reply = readPacket(stream, limit: MYSQL_LOGIN_LIMIT)?
     if reply.1.isEmpty { return .err(.protocolError("empty mysql public key")) }
     if reply.1[0] == 255 { return .err(parseErrPacket(reply.1)) }
     if reply.1[0] != 1 { return .err(.protocolError("expected the mysql public key")) }

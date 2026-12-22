@@ -58,7 +58,7 @@ struct MySqlLogin {
 
 impl MySqlLogin {
     static func greet(_ stream: sql.WireStream, _ config: MySqlConfig) -> Result<MySqlLogin, sql.SqlError> {
-        let (_, greeting) = readPacket(stream)?
+        let (_, greeting) = readPacket(stream, limit: MYSQL_LOGIN_LIMIT)?
         let server = parseInitialHandshake(greeting)?
         var capabilities = CLIENT_LONG_PASSWORD | CLIENT_FOUND_ROWS | CLIENT_LONG_FLAG | CLIENT_PROTOCOL_41 | CLIENT_TRANSACTIONS | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH
         if !config.database.isEmpty { capabilities = capabilities | CLIENT_CONNECT_WITH_DB }
@@ -86,27 +86,46 @@ impl MySqlLogin {
     }
 
     func authenticate(_ config: MySqlConfig) -> Result<Void, sql.SqlError> {
-        let proof = if self.server.authPlugin == "caching_sha2_password" {
-            cachingSha2Scramble(password: config.password, nonce: self.server.nonce)
-        } else {
-            mysqlNativeScramble(password: config.password, nonce: self.server.nonce)
+        // Both names end at the first zero byte of the message.
+        if config.user.contains("\u{0}") || config.database.contains("\u{0}") {
+            return .err(.syntax("a mysql user or database name contains a NUL character"))
         }
+        // The server names its default method. It asks for another one after it
+        // has seen the user, so an unknown default is not an error yet.
+        var method = self.server.authPlugin
+        var nonce = self.server.nonce
+        if mysqlProof(method, config.password, nonce: nonce).isErr { method = "mysql_native_password" }
+        let proof = mysqlProof(method, config.password, nonce: nonce)?
         let response = self.header()
         writeNullTerm(response, config.user)
         response.writeU8(UInt8(proof.count))
         response.writeBytes(proof)
         if !config.database.isEmpty { writeNullTerm(response, config.database) }
-        writeNullTerm(response, self.server.authPlugin)
+        writeNullTerm(response, method)
         writePacket(self.stream, seq: self.nextSeq, payload: response.toBytes())?
 
-        // Read the result: OK, ERR or caching_sha2 AuthMoreData (0x01).
+        // The server accepts, refuses, asks for another method or wants more.
+        var switched = false
         while true {
-            let (seq, body) = readPacket(self.stream)?
+            let (seq, body) = readPacket(self.stream, limit: MYSQL_LOGIN_LIMIT)?
             if body.isEmpty { return .err(.protocolError("empty mysql auth response")) }
             let tag = body[0]
             if tag == 0 { return .ok(()) }
             if tag == 255 { return .err(parseErrPacket(body)) }
-            if tag != 1 || body.count < 2 {
+            if tag == 254 {
+                // One request is enough. More would collect proofs or never end.
+                if switched { return .err(.protocolError("mysql server asked twice for another login method")) }
+                switched = true
+                // One byte alone asks for the method of MySQL 4.0.
+                if body.count == 1 { return .err(.auth("unsupported mysql authentication method mysql_old_password")) }
+                let request = bytes.ByteReader.fromBytes(body.dropFirst(1))
+                method = readNullTerm(request)?
+                nonce = request.readExact(request.remaining()).unwrapOr([])
+                if nonce.last == .some(0) { nonce = nonce.dropLast(1) }
+                writePacket(self.stream, seq: seq &+ 1, payload: mysqlProof(method, config.password, nonce: nonce)?)?
+                continue
+            }
+            if tag != 1 || body.count < 2 || method != "caching_sha2_password" {
                 return .err(.protocolError(f"unexpected mysql handshake reply tag {Int(tag)}"))
             }
             // Fast authentication succeeded. The next packet is OK.
@@ -122,12 +141,21 @@ impl MySqlLogin {
                 if !config.dialer.reachesLoopback(self.stream) {
                     return .err(.auth("this mysql login requires TLS, except on a direct loopback connection; use withTls"))
                 }
-                let sealed = requestSealedPassword(self.stream, config.password, nonce: self.server.nonce, seq: sendSeq)?
+                let sealed = requestSealedPassword(self.stream, config.password, nonce: nonce, seq: sendSeq)?
                 sendSeq = sealed.0
                 secret = sealed.1
             }
             writePacket(self.stream, seq: sendSeq, payload: secret)?
         }
         return .err(.closed)
+    }
+}
+
+// Shows that the client knows the password without sending it.
+func mysqlProof(_ method: String, _ password: String, nonce: [UInt8]) -> Result<[UInt8], sql.SqlError> {
+    match method {
+        case "caching_sha2_password" => .ok(cachingSha2Scramble(password: password, nonce: nonce))
+        case "mysql_native_password" => .ok(mysqlNativeScramble(password: password, nonce: nonce))
+        case _ => .err(.auth(f"unsupported mysql authentication method {method}"))
     }
 }

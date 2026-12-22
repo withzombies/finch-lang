@@ -103,3 +103,51 @@ func fullLoginWithoutTlsNeedsADirectLoopbackConnection() -> Result<Void, IOError
     #expect(explained)
     return .ok(())
 }
+
+// The server greets with one method and asks for another after it knows the user.
+func switchLogin(to method: String) -> (Result<Void, sql.SqlError>, [UInt8]) {
+    let (client, server) = sql.WireStream.memoryPair()
+    let config = MySqlConfig.connect(host: "db", port: 3306, user: "u", password: "pw", database: "app")
+    let greeting = MySqlHandshake(
+        serverVersion: "8.4.13", connectionId: 1, capabilities: 0,
+        nonce: "0123456789abcdefghij".utf8.toArray(), authPlugin: "caching_sha2_password"
+    )
+    let login = MySqlLogin(stream: client, server: greeting, capabilities: 0, nextSeq: 1, encrypted: false)
+    let request: [UInt8] = [254]
+    let nonce = "abcdefghij0123456789".utf8.toArray().appending(0)
+    par let result = login.authenticate(config)
+    _ = readPacket(server)
+    _ = writePacket(server, seq: 2, payload: request.appending(contentsOf: method.utf8.toArray()).appending(0).appending(contentsOf: nonce))
+    if method != "mysql_native_password" { return (result, []) }
+    let answer = readPacket(server).map { packet in packet.1 }.unwrapOr([])
+    _ = writePacket(server, seq: 4, payload: myBuildOkPacket(affected: 0, lastId: 0))
+    return (result, answer)
+}
+
+@Test
+func mysqlServerCanAskForAnotherLoginMethod() {
+    let (result, proof) = switchLogin(to: "mysql_native_password")
+    #expect(result == .ok(()))
+    #expect(proof == mysqlNativeScramble(password: "pw", nonce: "abcdefghij0123456789".utf8.toArray()))
+    let (refused, _) = switchLogin(to: "client_ed25519")
+    #expect(refused == .err(.auth("unsupported mysql authentication method client_ed25519")))
+}
+
+@Test
+func mysqlServerCannotRepeatALoginRequestOrSendALongOne() {
+    let (client, server) = sql.WireStream.memoryPair()
+    let config = MySqlConfig.connect(host: "db", port: 3306, user: "u", password: "pw", database: "app")
+    let greeting = MySqlHandshake(
+        serverVersion: "8.4.13", connectionId: 1, capabilities: 0,
+        nonce: "0123456789abcdefghij".utf8.toArray(), authPlugin: "caching_sha2_password"
+    )
+    let login = MySqlLogin(stream: client, server: greeting, capabilities: 0, nextSeq: 1, encrypted: false)
+    let request: [UInt8] = [254]
+    let again = request.appending(contentsOf: "mysql_native_password\u{0}abcdefghij0123456789\u{0}".utf8.toArray())
+    _ = writePacket(server, seq: 2, payload: again)
+    _ = writePacket(server, seq: 4, payload: again)
+    #expect(login.authenticate(config) == .err(.protocolError("mysql server asked twice for another login method")))
+    // The size is refused before the body is read.
+    _ = server.writeAll([1, 0, 1, 6])
+    #expect(login.authenticate(config) == .err(.protocolError("mysql message exceeds 65536 bytes")))
+}
