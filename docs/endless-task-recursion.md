@@ -50,10 +50,11 @@ tests. A watchdog killed example 4 at 6 GiB and example 5 at 20 GiB.
 
 Example 3 uses more because every level also opens a scope on the heap.
 
-In example 4 the `spawn` is in a loop, so the compiler cannot tell which
-one is last. Other workers sometimes take the child before its parent can. Each time the chain moves to a new stack, so no single stack
-reaches its limit. Example 5 keeps one deep stack on each worker. With 18
-workers that alone allows about 25 GiB, plus the queued tasks.
+In example 4 the `spawn` is in a loop, so the compiler cannot tell which one
+is last. Other workers sometimes take the child before its parent can. Each
+time the chain moves to a new stack, so no single stack reaches its limit.
+Example 5 keeps one deep stack on each worker. With 18 workers that alone
+allows about 25 GiB, plus the queued tasks.
 
 Programs that end use much less memory:
 
