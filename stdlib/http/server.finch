@@ -49,7 +49,7 @@ impl Server {
             let probe = tls.TlsSession.server(config: config).mapError { e in HttpError.transport(e.description()) }?
             probe.close()
         }
-        let listener = Listener.bind(address).mapError { e in HttpError.transport(io.errorMessage(e)) }?
+        let listener = Listener.bind(address).mapError(httpLinkError)?
         return .ok(Server(listener: listener, maxInFlight: maxInFlight,
             maxHeaderBytes: maxHeaderBytes, maxBodyBytes: maxBodyBytes, graceMs: graceMs, readTimeoutMs: readTimeoutMs,
             identity: identity.map { config in config.withAlpn(["http/1.1"]) }))
@@ -189,10 +189,7 @@ pub func writeHttp1Response(
     chunked: Bool = false
 ) -> Result<Void, HttpError> {
     let wire = http1SerializeResponse(response, chunked: chunked)
-    return match socket.writeBytes(wire) {
-        case .ok(_) => .ok(())
-        case let .err(e) => .err(.transport(io.errorMessage(e)))
-    }
+    return socket.writeBytes(wire).mapError(httpLinkError)
 }
 
 /// Write a response as bounded HTTP/1.1 chunks. Each write must
@@ -205,21 +202,17 @@ pub func writeHttp1Body<R: io.ByteReader>(
         return .err(.protocolError("status cannot carry a streaming body"))
     }
     let headers = head.headers.removing("content-length").set("Transfer-Encoding", "chunked")
-    socket.writeBytes(http1ResponseHeader(head.status, headers))
-        .mapError { e in HttpError.transport(io.errorMessage(e)) }?
+    socket.writeBytes(http1ResponseHeader(head.status, headers)).mapError(httpLinkError)?
     while true {
-        let data = body.read(16384).mapError { e in HttpError.transport(io.errorMessage(e)) }?
+        let data = body.read(16384).mapError(httpLinkError)?
         if data.isEmpty { break }
         if data.count > 16384 { return .err(.protocolError("body source exceeded requested size")) }
         let size = httpFormatHex(data.count)
-        socket.writeBytes("\(size)\r\n".utf8.toArray())
-            .mapError { e in HttpError.transport(io.errorMessage(e)) }?
-        socket.writeBytes(data).mapError { e in HttpError.transport(io.errorMessage(e)) }?
-        socket.writeBytes("\r\n".utf8.toArray())
-            .mapError { e in HttpError.transport(io.errorMessage(e)) }?
+        socket.writeBytes("\(size)\r\n".utf8.toArray()).mapError(httpLinkError)?
+        socket.writeBytes(data).mapError(httpLinkError)?
+        socket.writeBytes("\r\n".utf8.toArray()).mapError(httpLinkError)?
     }
-    return socket.writeBytes("0\r\n\r\n".utf8.toArray())
-        .mapError { e in HttpError.transport(io.errorMessage(e)) }
+    return socket.writeBytes("0\r\n\r\n".utf8.toArray()).mapError(httpLinkError)
 }
 
 /// Accepts one connection on `listener`, invokes `handler`, writes the HTTP/1.1 response, and closes.
@@ -383,5 +376,5 @@ func http1WriteReply(_ socket: tls.SocketLink, method: Method, response: Respons
         value.lowercased() == "chunked"
     }.unwrapOr(false)
     let wire = http1SerializeResponse(response, chunked: chunked, isHead: method == .head)
-    return socket.writeBytes(wire).mapError { e in HttpError.transport(io.errorMessage(e)) }
+    return socket.writeBytes(wire).mapError(httpLinkError)
 }

@@ -200,7 +200,7 @@ func http1StartExchange(
     _ request: Request, _ parsed: Url, _ socket: tls.SocketLink
 ) -> Result<ResponseStream, HttpError> {
     let encoded = http1SerializeRequest(request, parsed)
-    socket.writeBytes(encoded).mapError { e in HttpError.transport(io.errorMessage(e)) }?
+    socket.writeBytes(encoded).mapError(httpLinkError)?
     let reader = HttpBufReader.create({ n in socket.read(maxBytes: n) })
     return http1OpenStream(reader, socket: socket, isHead: request.method == .head)
 }
