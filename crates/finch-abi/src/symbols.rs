@@ -156,6 +156,8 @@ pub const RT_ARRAY_GET: &str = "rt_array_get";
 pub const RT_ARRAY_SET: &str = "rt_array_set";
 pub const RT_ARRAY_PUSH: &str = "rt_array_push";
 pub const RT_ARRAY_POP: &str = "rt_array_pop";
+pub const RT_ARRAY_INSERT: &str = "rt_array_insert";
+pub const RT_ARRAY_REMOVE: &str = "rt_array_remove";
 pub const RT_ARRAY_SLICE: &str = "rt_array_slice";
 pub const RT_DICT_NEW: &str = "rt_dict_new";
 pub const RT_DICT_LEN: &str = "rt_dict_len";
@@ -749,6 +751,18 @@ pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
     },
     RuntimeSymbol {
         name: RT_ARRAY_POP,
+        category: SymbolCategory::Collection,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_ARRAY_INSERT,
+        category: SymbolCategory::Collection,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_ARRAY_REMOVE,
         category: SymbolCategory::Collection,
         may_park: false,
         may_trap: false,

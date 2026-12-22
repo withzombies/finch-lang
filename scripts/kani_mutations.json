@@ -3677,5 +3677,45 @@
     "after": "next >= DEEP",
     "harness": "kani_proofs::task_contracts::proof_task_nesting_contract",
     "expect": "|out: &(u32, bool)| { let next = u64::from(parent) + 1; u64::from(out.0) == next.min(u64::from(u32::MAX)) && out.1 == (next >= u64::from(DEEP) && !warned) }"
+  },
+  {
+    "id": "array-insert-past-end",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "map_or(0, |at| at.min(len))",
+    "after": "map_or(0, |at| at)",
+    "harness": "kani_proofs::array::edit::proof_insertion_index_contract",
+    "expect": "|at: &usize| *at as i128 == (index as i128).clamp(0, len as i128)"
+  },
+  {
+    "id": "array-insert-short-shift",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "(last - index) * size);",
+    "after": "(last - index - 1) * size);",
+    "harness": "kani_proofs::array::edit::proof_array_insert_order",
+    "expect": "insert lost the order"
+  },
+  {
+    "id": "array-remove-stale-length",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "(*buf).len = last;",
+    "after": "(*buf).len = last + 1;",
+    "harness": "kani_proofs::array::edit::proof_array_remove_claims",
+    "expect": "remove kept the wrong element"
+  },
+  {
+    "id": "array-remove-skips-release",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "release(removed);",
+    "after": "let _ = (release, removed);",
+    "harness": "kani_proofs::array::edit::proof_array_remove_claims",
+    "expect": "remove changed wrong claims"
+  },
+  {
+    "id": "array-remove-skips-retain",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "retain(slot);",
+    "after": "let _ = (retain, slot);",
+    "harness": "kani_proofs::array::edit::proof_array_remove_claims",
+    "expect": "remove changed wrong claims"
   }
 ]

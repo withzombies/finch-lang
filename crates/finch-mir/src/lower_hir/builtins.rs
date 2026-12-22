@@ -5493,10 +5493,15 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let idx = self.b.new_temp(MirType::i64(), None, span);
         self.b.assign(idx, Rvalue::Use(idx_op), span);
 
+        Operand::move_local(self.array_element(arr_tmp, idx, span))
+    }
+
+    /// The element at `idx` as an optional with its own claim.
+    pub(super) fn array_element(&mut self, array: LocalId, idx: LocalId, span: Span) -> LocalId {
         let len = self.b.new_temp(MirType::i64(), None, span);
         self.emit_runtime_call(
             symbols::RT_ARRAY_LEN,
-            vec![Operand::copy_local(arr_tmp)],
+            vec![Operand::copy_local(array)],
             Some(Place::local(len)),
             span,
         );
@@ -5531,11 +5536,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             span,
         );
 
-        let out_mty = self.lower_ty(ret_ty);
-        let MirType::Enum(out_eid) = out_mty else {
-            return Operand::const_void();
+        let elem_mty = match &self.b.func().locals[array.index()].ty {
+            MirType::Array(element) => (**element).clone(),
+            other => other.clone(),
         };
-        let out = self.b.new_temp(out_mty, None, span);
+        let out_eid = self.ctx.ensure_optional_mir(&elem_mty);
+        let out = self.b.new_temp(MirType::Enum(out_eid), None, span);
         let bb_some = self.b.new_block();
         let bb_none = self.b.new_block();
         let bb_join = self.b.new_block();
@@ -5543,11 +5549,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             .switch_int(Operand::move_local(ok), vec![(1, bb_some)], bb_none, span);
 
         self.b.switch_to_block(bb_some);
-        let elem_mty = self.seq_elem_mty(&arr_ty);
         let elem = self.b.new_temp(elem_mty, None, span);
         self.b.assign(
             elem,
-            Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
+            Rvalue::Use(Operand::Copy(Place::local(array).index(idx))),
             span,
         );
         self.b.assign(
@@ -5578,7 +5583,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.b.goto(bb_join, span);
 
         self.b.switch_to_block(bb_join);
-        Operand::move_local(out)
+        out
     }
 
     fn lower_array_slice(
@@ -5789,7 +5794,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let Some((array, element)) = self.array_input(receiver, span) else {
+        let Some((array, _)) = self.array_input(receiver, span) else {
             return Operand::const_void();
         };
         let Some(value) = self.collection_argument(&args[0]) else {
@@ -5798,42 +5803,32 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let Some(at) = self.collection_argument(&args[1]) else {
             return Operand::const_void();
         };
-        let ty = self.ctx.lower_ty(&element);
-        let out_ty = self.lower_ty(ret_ty);
-        let result = self.empty_buffer(out_ty, span);
-        let len = self.array_length(array, span);
+        self.array_insert(
+            Operand::move_local(array),
+            Operand::move_local(value),
+            Operand::move_local(at),
+            ret_ty,
+            span,
+        )
+    }
 
-        // Stop at either the insertion point or the end. The position reached
-        // by the prefix loop is the start of the suffix, even for at < 0.
-        let prefix = self.begin_indexed_loop(Operand::const_i64(0), len, span);
-        let split = prefix.index;
-        let before = self.b.new_temp(MirType::Bool, None, span);
-        let copy = self.b.new_block();
-        self.b.assign(
-            before,
-            Rvalue::BinaryOp {
-                op: BinaryOp::Lt,
-                lhs: Operand::copy_local(split),
-                rhs: Operand::copy_local(at),
-            },
+    /// The runtime clamps `at` to the bounds of the array.
+    pub(super) fn array_insert(
+        &mut self,
+        array: Operand,
+        element: Operand,
+        at: Operand,
+        ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let ty = self.lower_ty(ty);
+        let result = self.b.new_temp(ty, None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_INSERT,
+            vec![array, element, at],
+            Some(Place::local(result)),
             span,
         );
-        self.b.switch_int(
-            Operand::move_local(before),
-            vec![(1, copy)],
-            prefix.done,
-            span,
-        );
-        self.b.switch_to_block(copy);
-        let item = self.array_item(array, split, ty.clone(), span);
-        self.push_array_item(result, Operand::move_local(item), span);
-        self.finish_indexed_loop(prefix, span);
-        self.push_array_item(result, Operand::move_local(value), span);
-
-        let suffix = self.begin_indexed_loop(Operand::copy_local(split), len, span);
-        let item = self.array_item(array, suffix.index, ty, span);
-        self.push_array_item(result, Operand::move_local(item), span);
-        self.finish_indexed_loop(suffix, span);
         Operand::move_local(result)
     }
 
@@ -5844,37 +5839,18 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let Some((array, element)) = self.array_input(receiver, span) else {
+        let Some((array, _)) = self.array_input(receiver, span) else {
             return Operand::const_void();
         };
         let Some(at) = self.collection_argument(&args[0]) else {
             return Operand::const_void();
         };
-        let ty = self.ctx.lower_ty(&element);
-        let out_ty = self.lower_ty(ret_ty);
-        let result = self.empty_buffer(out_ty, span);
-        let scan = self.begin_array_loop(array, span);
-        let skip = self.b.new_temp(MirType::Bool, None, span);
-        self.b.assign(
-            skip,
-            Rvalue::BinaryOp {
-                op: BinaryOp::Eq,
-                lhs: Operand::copy_local(scan.index),
-                rhs: Operand::copy_local(at),
-            },
+        self.array_remove(
+            Operand::move_local(array),
+            Operand::move_local(at),
+            ret_ty,
             span,
-        );
-        let copy = self.b.new_block();
-        let advance = self.b.new_block();
-        self.b
-            .switch_int(Operand::move_local(skip), vec![(1, advance)], copy, span);
-        self.b.switch_to_block(copy);
-        let item = self.array_item(array, scan.index, ty, span);
-        self.push_array_item(result, Operand::move_local(item), span);
-        self.b.goto(advance, span);
-        self.b.switch_to_block(advance);
-        self.finish_indexed_loop(scan, span);
-        Operand::move_local(result)
+        )
     }
 
     fn lower_array_removing_end(
@@ -5884,32 +5860,49 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let Some((array, element)) = self.array_input(receiver, span) else {
+        let Some((array, _)) = self.array_input(receiver, span) else {
             return Operand::const_void();
         };
-        let ty = self.ctx.lower_ty(&element);
-        let out_ty = self.lower_ty(ret_ty);
-        let result = self.empty_buffer(out_ty, span);
-        let len = self.array_length(array, span);
-        let (start, end) = if remove_first {
-            (1, len)
+        let at = if remove_first {
+            Operand::const_i64(0)
         } else {
-            let end = self.b.new_temp(MirType::i64(), None, span);
-            self.b.assign(
-                end,
-                Rvalue::BinaryOp {
-                    op: BinaryOp::WrapSub,
-                    lhs: Operand::copy_local(len),
-                    rhs: Operand::const_i64(1),
-                },
-                span,
-            );
-            (0, end)
+            Operand::move_local(self.array_last_index(array, span))
         };
-        let scan = self.begin_indexed_loop(Operand::const_i64(start), end, span);
-        let item = self.array_item(array, scan.index, ty, span);
-        self.push_array_item(result, Operand::move_local(item), span);
-        self.finish_indexed_loop(scan, span);
+        self.array_remove(Operand::move_local(array), at, ret_ty, span)
+    }
+
+    /// The index of the last element, or -1 for an empty array.
+    pub(super) fn array_last_index(&mut self, array: LocalId, span: Span) -> LocalId {
+        let len = self.array_length(array, span);
+        let last = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(
+            last,
+            Rvalue::BinaryOp {
+                op: BinaryOp::WrapSub,
+                lhs: Operand::copy_local(len),
+                rhs: Operand::const_i64(1),
+            },
+            span,
+        );
+        last
+    }
+
+    /// The runtime returns the array unchanged if there is no element `at`.
+    pub(super) fn array_remove(
+        &mut self,
+        array: Operand,
+        at: Operand,
+        ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let ty = self.lower_ty(ty);
+        let result = self.b.new_temp(ty, None, span);
+        self.emit_runtime_call(
+            symbols::RT_ARRAY_REMOVE,
+            vec![array, at],
+            Some(Place::local(result)),
+            span,
+        );
         Operand::move_local(result)
     }
 

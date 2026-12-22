@@ -397,6 +397,11 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
             &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
             &[PTR_CLIF_TYPE],
         ),
+        symbols::RT_ARRAY_INSERT => make(
+            &[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE, types::I64],
+            &[PTR_CLIF_TYPE],
+        ),
+        symbols::RT_ARRAY_REMOVE => make(&[PTR_CLIF_TYPE, types::I64], &[PTR_CLIF_TYPE]),
         symbols::RT_ARRAY_SLICE => make(&[PTR_CLIF_TYPE, types::I64, types::I64], &[PTR_CLIF_TYPE]),
         "rt_array_data_ptr" => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
 

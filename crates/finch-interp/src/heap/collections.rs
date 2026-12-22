@@ -118,6 +118,28 @@ impl Heap<'_> {
         Ok(Value::Ref(id))
     }
 
+    /// Append, then move the new element to its clamped position.
+    pub fn insert(&mut self, array: Value, at: i64, value: Value) -> Eval<Value> {
+        let len = self.items(&array)?.len();
+        let at = usize::try_from(at).map_or(0, |at| at.min(len));
+        let array = self.update(array, None, value)?;
+        self.buffer_mut(array.id()?)?.items[at..].rotate_right(1);
+        Ok(array)
+    }
+
+    /// An index outside the array leaves it unchanged.
+    pub fn take_out(&mut self, array: Value, at: i64) -> Eval<Value> {
+        let len = self.items(&array)?.len();
+        let Some(at) = usize::try_from(at).ok().filter(|&at| at < len) else {
+            return Ok(array);
+        };
+        let id = self.writable(array)?;
+        let removed = self.buffer_mut(id)?.items.remove(at);
+        self.values -= 1;
+        self.release(&removed)?;
+        Ok(Value::Ref(id))
+    }
+
     pub(super) fn buffer_mut(&mut self, id: Id) -> Eval<&mut Buffer> {
         match &mut self.object_mut(id)?.data {
             Data::Buffer(buffer) => Ok(buffer),

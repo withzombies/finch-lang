@@ -92,7 +92,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             let mut transfer = None;
             let (ty, operand) = if consuming && ty.needs_arc(&self.ctx.module) {
                 let optional = if let Some(cell) = cell {
-                    self.ctx.optional_mutable_box(cell)
+                    self.ctx.ensure_optional_mir(&MirType::Class(cell))
                 } else {
                     self.ctx.ensure_optional_enum(&resolved_ty)
                 };

@@ -919,7 +919,7 @@ fn lower_specialized_runtime_call(
             fb.ins().brif(granted, ok_bb, &[], cancelled, &[]);
             Ok(true)
         }
-        symbols::RT_ARRAY_PUSH if lowered_args.len() >= 2 => {
+        symbols::RT_ARRAY_PUSH | symbols::RT_ARRAY_INSERT if lowered_args.len() >= 2 => {
             let elem_ty = match dest_ty {
                 MirType::Array(inner) => (**inner).clone(),
                 _ => match &lowered_args[0].1 {
@@ -927,7 +927,7 @@ fn lower_specialized_runtime_call(
                     _ => lowered_args[1].1.clone(),
                 },
             };
-            let buf_ptr = fl.expect_scalar(lowered_args[0].0, "rt_array_push buf", span)?;
+            let buf_ptr = fl.expect_scalar(lowered_args[0].0, "array edit buf", span)?;
             let elem_ptr = spill_value_to_ptr(fl, fb, lowered_args[1].0, &elem_ty);
             let ops_data_id = *fl
                 .cg
@@ -947,8 +947,19 @@ fn lower_specialized_runtime_call(
                 .declare_data_in_func(ops_data_id, fb.func);
             let ops_ptr = fb.ins().symbol_value(PTR_CLIF_TYPE, ops_gv);
 
-            let fref = fl.runtime_func_ref(fb, symbols::RT_ARRAY_PUSH)?;
-            let call_inst = fb.ins().call(fref, &[buf_ptr, elem_ptr, ops_ptr]);
+            let mut args = vec![buf_ptr, elem_ptr, ops_ptr];
+            if name == symbols::RT_ARRAY_INSERT {
+                let at = lowered_args
+                    .get(2)
+                    .ok_or_else(|| CodegenError::InvalidMir {
+                        function: fl.mir_fn.symbol.clone(),
+                        message: "array insertion needs an index".into(),
+                        span,
+                    })?;
+                args.push(fl.expect_scalar(at.0, "array insertion index", span)?);
+            }
+            let fref = fl.runtime_func_ref(fb, name)?;
+            let call_inst = fb.ins().call(fref, &args);
             let results: Vec<Value> = fb.inst_results(call_inst).to_vec();
             write_direct_call_dest(fl, fb, dest, dest_layout, &results, None, span)?;
             fb.ins().jump(ok_bb, &[]);

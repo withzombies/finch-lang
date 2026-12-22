@@ -3,6 +3,7 @@
 //! The element callbacks, ARC counts, layout,
 //! allocation, pointer operations and deallocation all run in the proofs.
 //! See `fixtures::specialize` for the checked metadata projection on erased callbacks.
+pub(super) mod edit;
 mod fixtures;
 use crate::arc::header::rt_rc_dec;
 use crate::collections::array::{
@@ -33,6 +34,7 @@ pub(super) fn run_smoke_proofs() {
     proof_array_pop_transfer();
     proof_array_slice_claims();
     proof_array_temporary_storage();
+    edit::run_smoke_proofs();
 }
 
 /// Exercise both sides of the 128-byte threshold and the heap guard's Drop.

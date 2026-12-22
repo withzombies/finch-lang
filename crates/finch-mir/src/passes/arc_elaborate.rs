@@ -831,6 +831,8 @@ impl CallConventions {
                 symbols::RT_ARRAY_PUSH
                 | symbols::RT_ARRAY_SET
                 | symbols::RT_ARRAY_POP
+                | symbols::RT_ARRAY_INSERT
+                | symbols::RT_ARRAY_REMOVE
                 | symbols::RT_DICT_INSERT
                 | symbols::RT_DICT_REMOVE
                 | "rt_dict_merge"

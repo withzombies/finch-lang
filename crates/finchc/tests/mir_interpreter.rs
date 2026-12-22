@@ -612,3 +612,29 @@ func main() {
     let stats = String::from_utf8_lossy(&out.stderr);
     assert_eq!(stats.matches("drops=1").count(), 2, "{stats}");
 }
+
+#[test]
+fn array_and_keyed_edits_agree_on_order_and_missing_positions() {
+    let source = r#"
+class Node { let id: Int }
+struct Key: Equatable, Hashable { let id: Int }
+class Box { var nodes: [Node] = []
+  var keyed: [Key: Node] = [:] }
+func main() {
+    let box = Box()
+    for i in 0..<4 { box.nodes = box.nodes.inserting(Node(id: i), at: i / 2) }
+    let old = box.nodes
+    box.nodes = box.nodes.removing(at: 1).removingFirst()
+    box.nodes = box.nodes.removing(at: 9).inserting(Node(id: 8), at: -3)
+    box.nodes = box.nodes.replacing(at: 1, with: Node(id: 7))
+    box.nodes = box.nodes.removingLast()
+    print(old.map { n in f"{n.id}" }.join(","))
+    print(box.nodes.map { n in f"{n.id}" }.join(","))
+    box.keyed = box.keyed.inserting(Node(id: 1), forKey: Key(id: 1))
+    box.keyed[Key(id: 1)] = Node(id: 2)
+    box.keyed = box.keyed.removing(Key(id: 1))
+    print(f"{box.keyed.count} {box.nodes.removingLast().removingLast().count}")
+}
+"#;
+    both_backends("collection_edits", source, "1,3,2,0\n8,7\n0 0\n");
+}

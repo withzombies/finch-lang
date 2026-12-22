@@ -79,7 +79,8 @@ impl FnLowerer<'_, '_> {
             && let Some(method) = WellKnown::from_def_id(*def_id)
             && self.updates_in_place(method, place, receiver)
         {
-            let Some(updated) = self.update_field(method, place, receiver, args, value, span)
+            let Some(updated) =
+                self.update_field(method, place, receiver, args, value, &mut receivers, span)
             else {
                 return;
             };
@@ -105,34 +106,88 @@ impl FnLowerer<'_, '_> {
     /// Updates that never run user code between reading the old collection
     /// and storing the new one. Only then can its slot be empty meanwhile.
     fn updates_in_place(&mut self, method: WellKnown, place: &Place, receiver: &HirExpr) -> bool {
-        if method == WellKnown::ArrayAppendingMethod {
-            return self.needs_append_snapshot(place, receiver);
-        }
-        let ty = self.lower_ty(&receiver.ty);
-        matches!(place.projections.as_slice(), [Projection::ClassField(_)])
-            && match method {
-                // Adding elements releases none.
-                WellKnown::ArrayAppendingContentsOfMethod => true,
-                WellKnown::ArrayReplacingAtWithMethod => {
-                    !ty.release_is_observable(&self.ctx.module)
-                }
-                WellKnown::DictInsertingForKeyMethod
-                | WellKnown::DictRemovingMethod
-                | WellKnown::SetInsertingMethod
-                | WellKnown::SetRemovingMethod => self.edits_quietly(&ty),
-                _ => false,
+        match method {
+            WellKnown::ArrayAppendingMethod
+            | WellKnown::ArrayAppendingContentsOfMethod
+            | WellKnown::ArrayReplacingAtWithMethod
+            | WellKnown::ArrayInsertingAtMethod
+            | WellKnown::ArrayRemovingAtMethod
+            | WellKnown::ArrayRemovingFirstMethod
+            | WellKnown::ArrayRemovingLastMethod => self.needs_snapshot(place, receiver),
+            WellKnown::DictInsertingForKeyMethod
+            | WellKnown::DictRemovingMethod
+            | WellKnown::SetInsertingMethod
+            | WellKnown::SetRemovingMethod => {
+                let ty = self.lower_ty(&receiver.ty);
+                self.edits_quietly(&ty) && self.needs_snapshot(place, receiver)
             }
+            _ => false,
+        }
     }
 
-    /// Hashing, equality or dropping a displaced value could run a user
-    /// method that observes the field.
+    /// Hashing, equality or dropping a key could run a user method that
+    /// observes the field. A displaced value is kept until after the store.
     fn edits_quietly(&self, ty: &MirType) -> bool {
-        matches!(ty, MirType::Dict(key, _) | MirType::Set(key) if uses_runtime_key_ops(key))
-            && !ty.release_is_observable(&self.ctx.module)
+        matches!(ty, MirType::Dict(key, _) | MirType::Set(key)
+            if uses_runtime_key_ops(key) || self.ctx.derived_keys.contains(&**key))
     }
 
-    /// Named arrays with observable elements, mutable captures and stored
+    /// Take a claim on the value an update is about to displace, if dropping
+    /// it could run a user method. The caller releases it after the store.
+    fn save_displaced(
+        &mut self,
+        method: WellKnown,
+        collection: LocalId,
+        args: &[LocalId],
+        span: Span,
+    ) -> Option<LocalId> {
+        let ty = self.b.func().locals[collection.index()].ty.clone();
+        if !ty.release_is_observable(&self.ctx.module) {
+            return None;
+        }
+        match (method, args) {
+            (WellKnown::ArrayReplacingAtWithMethod, [at, _])
+            | (WellKnown::ArrayRemovingAtMethod, [at]) => {
+                Some(self.array_element(collection, *at, span))
+            }
+            (WellKnown::ArrayRemovingFirstMethod, []) => {
+                let first = self.b.new_temp(MirType::i64(), None, span);
+                self.b
+                    .assign(first, Rvalue::Use(Operand::const_i64(0)), span);
+                Some(self.array_element(collection, first, span))
+            }
+            (WellKnown::ArrayRemovingLastMethod, []) => {
+                let last = self.array_last_index(collection, span);
+                Some(self.array_element(collection, last, span))
+            }
+            (WellKnown::DictInsertingForKeyMethod, [_, key])
+            | (WellKnown::DictRemovingMethod, [key]) => {
+                Some(self.dict_value(collection, *key, span))
+            }
+            _ => None,
+        }
+    }
+
+    /// The value stored for `key`, as an optional with its own claim.
+    fn dict_value(&mut self, dict: LocalId, key: LocalId, span: Span) -> LocalId {
+        let value = match &self.b.func().locals[dict.index()].ty {
+            MirType::Dict(_, value) => (**value).clone(),
+            other => other.clone(),
+        };
+        let optional = MirType::Enum(self.ctx.ensure_optional_mir(&value));
+        let found = self.b.new_temp(optional, None, span);
+        self.emit_runtime_call(
+            symbols::RT_DICT_GET,
+            vec![Operand::copy_local(dict), Operand::copy_local(key)],
+            Some(Place::local(found)),
+            span,
+        );
+        found
+    }
+
+    /// Named collections with observable elements, mutable captures and stored
     /// fields must stay owned until every argument succeeds.
+    #[allow(clippy::too_many_arguments)]
     fn update_field(
         &mut self,
         method: WellKnown,
@@ -140,6 +195,7 @@ impl FnLowerer<'_, '_> {
         receiver: &HirExpr,
         args: &[HirExpr],
         call: &HirExpr,
+        receivers: &mut Vec<LocalId>,
         span: Span,
     ) -> Option<Operand> {
         let snapshot = self.save_expr(receiver)?;
@@ -147,6 +203,7 @@ impl FnLowerer<'_, '_> {
         for arg in args {
             values.push(self.save_expr(arg)?);
         }
+        receivers.extend(self.save_displaced(method, snapshot, &values, call.span));
         self.release_matching_buffer(place, snapshot, span);
         let old = Operand::move_local(snapshot);
         let none = Operand::Const(MirConst::NullPtr);
@@ -160,6 +217,22 @@ impl FnLowerer<'_, '_> {
             }
             (WellKnown::ArrayReplacingAtWithMethod, [at, element]) => {
                 return Some(self.array_replace(old, *at, *element, &call.ty, call.span));
+            }
+            (WellKnown::ArrayInsertingAtMethod, [element, at]) => {
+                let element = Operand::move_local(*element);
+                let at = Operand::move_local(*at);
+                return Some(self.array_insert(old, element, at, &call.ty, call.span));
+            }
+            (WellKnown::ArrayRemovingAtMethod, [at]) => {
+                let at = Operand::move_local(*at);
+                return Some(self.array_remove(old, at, &call.ty, call.span));
+            }
+            (WellKnown::ArrayRemovingFirstMethod, []) => {
+                return Some(self.array_remove(old, Operand::const_i64(0), &call.ty, call.span));
+            }
+            (WellKnown::ArrayRemovingLastMethod, []) => {
+                let last = Operand::move_local(self.array_last_index(snapshot, call.span));
+                return Some(self.array_remove(old, last, &call.ty, call.span));
             }
             (WellKnown::DictInsertingForKeyMethod, [value, key]) => (
                 symbols::RT_DICT_INSERT,
@@ -193,12 +266,16 @@ impl FnLowerer<'_, '_> {
         Some(Operand::move_local(updated))
     }
 
-    fn needs_append_snapshot(&self, place: &Place, receiver: &HirExpr) -> bool {
-        if matches!(place.projections.as_slice(), [Projection::ClassField(_)]) {
-            return true;
+    fn needs_snapshot(&self, place: &Place, receiver: &HirExpr) -> bool {
+        // Updating through an array index would copy the array holding it.
+        if !place.is_local() {
+            return !place
+                .projections
+                .iter()
+                .any(|step| matches!(step, Projection::Index(_)));
         }
         // Unlike a class field, an unrelated local can be uninitialized.
-        // Inspect it only for a self-append. Resolving an unrelated source
+        // Inspect it only for a self-update. Resolving an unrelated source
         // with local_place would also emit a capture load or a par let join.
         if place.is_local()
             && let HirExprKind::Local(id) = receiver.kind
@@ -423,19 +500,26 @@ impl FnLowerer<'_, '_> {
         let Some(Access { place, parents }) = self.access(path, span) else {
             return;
         };
+        let mut displaced = None;
         let replacement = if let Some(key) = dict_key {
             let Some(ty) = self.ctx.module.place_ty(self.b.func(), &place) else {
                 self.emit_internal_error("missing dictionary storage", span);
                 return;
             };
+            let quiet = self.edits_quietly(&ty);
             let current = self.read_projected_place(place.clone(), ty.clone(), None, span);
             // Unlike appending, a subscript write reads its container *after*
             // the RHS. The saved handle therefore still matches. Retain the
-            // field whenever hashing, equality or dropping a displaced value
-            // could run a user method that observes the dictionary.
-            if matches!(place.projections.as_slice(), [Projection::ClassField(_)])
-                && self.edits_quietly(&ty)
-            {
+            // field whenever hashing or equality could run a user method that
+            // observes the dictionary. A plain local needs this only if its
+            // values are observable. Otherwise the last use moves it.
+            let ty_is_observable = ty.release_is_observable(&self.ctx.module);
+            if quiet && (!place.is_local() || ty_is_observable) {
+                displaced =
+                    self.save_displaced(WellKnown::DictRemovingMethod, current, &[key], span);
+                if let Some((slot, row)) = parents.last() {
+                    self.clear_buffer(slot, *row, span);
+                }
                 self.clear_buffer(&place, current, span);
             }
             let updated = self.b.new_temp(ty, Some("cow_updated".into()), span);
@@ -455,15 +539,16 @@ impl FnLowerer<'_, '_> {
             // For rows[i][j], access just retained the current row after
             // evaluating the RHS. Release the slot's claim before the inner
             // write so a unique row stays unique. Real snapshots still force
-            // CoW. Keep the slot intact for deferred reads and any element
-            // whose release could run user code before we reinstall the row.
+            // CoW. Keep the slot intact for deferred reads, and any element
+            // whose release could run user code until we reinstall the row.
             if let Some((slot, row)) = parents.last()
                 && matches!(place.projections.as_slice(), [Projection::Index(_)])
                 && value.place().is_none_or(Place::is_local)
-                && !self.b.func().locals[row.index()]
-                    .ty
-                    .release_is_observable(&self.ctx.module)
             {
+                if let [Projection::Index(at)] = place.projections.as_slice() {
+                    displaced =
+                        self.save_displaced(WellKnown::ArrayRemovingAtMethod, *row, &[*at], span);
+                }
                 self.clear_buffer(slot, *row, span);
             }
             value
@@ -472,6 +557,9 @@ impl FnLowerer<'_, '_> {
         for (parent, element) in parents.into_iter().rev() {
             self.b
                 .assign(parent, Rvalue::Use(Operand::move_local(element)), span);
+        }
+        if let Some(displaced) = displaced {
+            self.release_assignment_snapshot(displaced, span);
         }
     }
 }

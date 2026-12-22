@@ -49,6 +49,7 @@ DIRECT = {
         "kani_proofs::string::proof_string_layout_contract": "crate::collections::string::string_buffer_layout",
         "kani_proofs::string::proof_string_slice_contract": "crate::collections::string::validate_utf8_slice_range",
         "kani_proofs::ffi_and_io::proof_socket_address_contract": "crate::io::socket::native::connect_address",
+        "kani_proofs::array::edit::proof_insertion_index_contract": "crate::collections::array_edit::insertion_index",
         "kani_proofs::array_claims::proof_array_chunk_contract": "crate::collections::array_par::chunk_range",
         "kani_proofs::actor_edges::proof_actor_edges_count_contract": "crate::arc::actors::exclusively_internal",
         "kani_proofs::retire::proof_retire_pin_contract": "crate::arc::retire::reserve_teardown",

@@ -856,3 +856,185 @@ func main() {
 "#;
     check_both("field_growth", source, "59998 30000 30000\n0 0\n");
 }
+
+/// The same updates with values that run user code when they are dropped,
+/// keys with generated and handwritten hashing, and shifted elements. Each
+/// `drop` must see the finished collection, never an empty field.
+#[test]
+fn displaced_values_are_dropped_after_the_update_is_stored() {
+    let source = r##"import sync
+
+let drops = Atomic(0)
+let seen = Atomic(0)
+
+class Token {
+    let id: Int
+    weak var bag: Bag?
+}
+impl Drop for Token {
+    func drop() {
+        _ = drops.add(1)
+        // The field must already hold the finished collection.
+        if let bag = self.bag { _ = seen.add(bag.tokens.count + bag.byId.count + bag.rows.count) }
+    }
+}
+struct Loose { let n: Int }
+impl Equatable for Loose { func equals(_ other: Loose) -> Bool { self.n % 10 == other.n % 10 } }
+impl Hashable for Loose { func hash(into hasher: Hasher) { hasher.combine(self.n % 10) } }
+struct Name: Equatable, Hashable { let parts: [String]
+    let tag: Tag? }
+enum Tag: Equatable, Hashable { case none
+    case number(Int) }
+struct Wrap: Equatable, Hashable { let inner: Loose }
+class Bag {
+    var tokens: [Token] = []
+    var byId: [Int: Token] = [:]
+    var rows: [[Token]] = []
+    var ints: [Int] = [1, 2, 3]
+    var names: [Name: Int] = [:]
+    var loose: [Loose: Int] = [:]
+    var wraps: Set<Wrap> = Set()
+    var maps: [[String: [Int]]] = [[:]]
+}
+func check(_ what: String, _ dropped: Int, _ held: Int) {
+    let d = drops.read()
+    let s = seen.read()
+    if d != dropped || s != held { print(f"{what}: {d} drops, {s} seen, expected {dropped} {held}") }
+    _ = drops.add(-d)
+    _ = seen.add(-s)
+}
+impl Bag {
+    func t(_ id: Int) -> Token { Token(id: id, bag: .some(self)) }
+    func fill() { self.tokens = [self.t(1), self.t(2), self.t(3)] }
+    func ids() -> [Int] { self.tokens.map { token in token.id } }
+    func reset() -> Int { self.ints = [7]
+        return 1 }
+}
+func fails(_ fail: Bool) -> Result<Int, String> { if fail { .err("no") } else { .ok(0) } }
+func early(_ bag: Bag, _ fail: Bool) -> Result<Void, String> {
+    bag.ints = bag.ints.inserting(fails(fail)?, at: 0)
+    bag.ints = bag.ints.removing(at: fails(fail)?)
+    return .ok(())
+}
+func main() {
+    let bag = Bag()
+    bag.fill()
+    bag.tokens = bag.tokens.inserting(bag.t(4), at: 1).inserting(bag.t(5), at: -9)
+    assert(bag.ids() == [5, 1, 4, 2, 3])
+    check("insert", 0, 0)
+    bag.tokens = bag.tokens.inserting(bag.t(6), at: 99)
+    bag.tokens = bag.tokens.removing(at: 1)
+    assert(bag.ids() == [5, 4, 2, 3, 6])
+    check("remove", 1, 5)
+    bag.tokens = bag.tokens.removingFirst()
+    check("first", 1, 4)
+    bag.tokens = bag.tokens.removingLast()
+    check("last", 1, 3)
+    bag.tokens = bag.tokens.removing(at: 3)
+    bag.tokens = bag.tokens.removing(at: -1)
+    assert(bag.ids() == [4, 2, 3])
+    check("outside", 0, 0)
+    let old = bag.tokens
+    bag.tokens = bag.tokens.replacing(at: 0, with: bag.t(9))
+    bag.tokens = bag.tokens.removing(at: 1)
+    assert(bag.ids() == [9, 3] && old.map { t in t.id } == [4, 2, 3])
+    check("snapshot", 0, 0)
+    bag.tokens = bag.tokens.replacing(at: 0, with: bag.t(8))
+    check("replace", 1, 2)
+    bag.byId[1] = bag.t(1)
+    bag.byId[1] = bag.t(2)
+    check("subscript", 1, 3)
+    bag.byId = bag.byId.inserting(bag.t(3), forKey: 1)
+    check("dict insert", 1, 3)
+    bag.byId = bag.byId.removing(5)
+    check("dict miss", 0, 0)
+    bag.byId = bag.byId.removing(1)
+    check("dict remove", 1, 2)
+    bag.rows = [[bag.t(1), bag.t(2)], []]
+    bag.rows[0][1] = bag.t(3)
+    check("row", 1, 4)
+    let saved = bag.rows
+    bag.rows[0][0] = bag.t(4)
+    assert(saved[0][0].id == 1 && bag.rows[0][0].id == 4)
+    check("shared row", 0, 0)
+    assert(bag.ints.inserting(0, at: 0) == [0, 1, 2, 3] && bag.ints == [1, 2, 3])
+    bag.ints = bag.ints.removing(at: bag.reset())
+    assert(bag.ints == [1, 3])
+    bag.ints = [1, 2]
+    assert(early(bag, true).isErr && bag.ints == [1, 2])
+    assert(early(bag, false).isOk && bag.ints == [1, 2])
+    bag.ints = bag.ints.removingLast().removingLast().removingLast().removingFirst()
+    assert(bag.ints.isEmpty && bag.ints == [])
+    bag.ints = bag.ints.inserting(4, at: 7)
+    assert(bag.ints == [4])
+    for i in 0..<20 {
+        bag.names[Name(parts: [f"{i}"], tag: .some(.number(i)))] = i
+        bag.names = bag.names.inserting(i, forKey: Name(parts: [f"{i}"], tag: nil))
+        bag.loose[Loose(n: i)] = i
+        bag.loose = bag.loose.inserting(i + 100, forKey: Loose(n: i))
+        bag.wraps = bag.wraps.inserting(Wrap(inner: Loose(n: i)))
+        bag.maps[0][f"{i % 5}"] = [i]
+    }
+    bag.names = bag.names.removing(Name(parts: ["3"], tag: nil))
+    assert(bag.names.count == 39 && bag.loose.count == 10 && bag.wraps.count == 10)
+    assert(bag.loose[Loose(n: 3)] == .some(113) && bag.maps[0]["4"] == .some([19]) && bag.maps[0].count == 5)
+    var local = [bag.t(1), bag.t(2)]
+    local = local.replacing(at: 0, with: bag.t(3))
+    local = local.removingLast()
+    local = local.inserting(bag.t(5), at: 0)
+    assert(local.map { t in t.id } == [5, 3])
+    print("ok")
+}
+"##;
+    check_both("displaced_values", source, "ok\n");
+}
+
+/// Copying on every call would take minutes for these shapes.
+#[test]
+fn repeated_updates_of_class_instances_and_struct_keys_stay_in_place() {
+    let source = r#"
+class Node { let id: Int }
+
+struct Key: Equatable, Hashable {
+    let id: Int
+    let name: String
+}
+
+class Box {
+    var nodes: [Node] = []
+    var byId: [Int: Node] = [:]
+    var keyed: [Key: Int] = [:]
+    var rows: [[Node]] = [[]]
+    var maps: [[Int: Int]] = [[:]]
+}
+
+func main() {
+    let count = 20_000
+    let box = Box()
+    var local: [Int: Node] = [:]
+    for i in 0..<count {
+        box.nodes = box.nodes.inserting(Node(id: i), at: i)
+        box.nodes = box.nodes.replacing(at: i, with: Node(id: i + 1))
+        box.byId = box.byId.inserting(Node(id: i), forKey: i)
+        box.byId[i] = Node(id: i + 2)
+        box.keyed = box.keyed.inserting(i, forKey: Key(id: i, name: "k"))
+        box.maps[0][i] = i
+        local[i] = Node(id: i)
+    }
+    box.rows = [box.nodes]
+    for i in 0..<count { box.rows[0][i] = Node(id: i) }
+    print(f"{box.nodes[count - 1].id} {box.byId.count} {box.keyed.count} {box.maps[0].count} {local.count}")
+    for i in 0..<count {
+        box.nodes = box.nodes.removingLast()
+        box.byId = box.byId.removing(i)
+        box.keyed = box.keyed.removing(Key(id: i, name: "k"))
+    }
+    print(f"{box.nodes.count} {box.byId.count} {box.keyed.count} {box.rows[0].count}")
+}
+"#;
+    check_both(
+        "element_growth",
+        source,
+        "20000 20000 20000 20000 20000\n0 0 0 20000\n",
+    );
+}

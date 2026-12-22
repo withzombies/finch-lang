@@ -188,14 +188,15 @@ assert(tags.count == 3)
 
 Assigning the result back to the same variable or class field, as in
 `self.tags = self.tags.appending(tag)`, updates the storage in place if
-nothing else holds it. This covers `appending`, `replacing(at:with:)`, and
-`inserting` and `removing` on dictionaries and sets. Some updates of a class
-field still copy the whole collection:
+nothing else holds it. This covers `appending`, `replacing(at:with:)`,
+`inserting`, `removing`, `removingFirst()` and `removingLast()`. Inserting or
+removing in the middle of an array still moves the elements after that
+position, so prefer the end of a large array.
 
-- Replacing or removing values that contain a class instance, closure or
-  trait object.
-- Keys of a type other than `String`, `Bool` or an integer.
-- Array `inserting(_:at:)` and `removing(at:)`, which move the elements.
+A class field that is a dictionary or set copies the whole collection on each
+update if its keys have a handwritten `Hashable` or `Equatable`. That code
+could read the field during the update. Keys that request both in their
+header, as in `struct Key: Equatable, Hashable`, avoid the copy.
 
 Use `appending(contentsOf:)` to combine two arrays. The order within
 each array stays the same.

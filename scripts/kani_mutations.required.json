@@ -79,6 +79,17 @@
     "cycle-retire-live",
     "cycle-retire-shared"
   ],
+  "kani_proofs::array::edit::proof_array_insert_order": [
+    "array-insert-short-shift"
+  ],
+  "kani_proofs::array::edit::proof_array_remove_claims": [
+    "array-remove-skips-release",
+    "array-remove-skips-retain",
+    "array-remove-stale-length"
+  ],
+  "kani_proofs::array::edit::proof_insertion_index_contract": [
+    "array-insert-past-end"
+  ],
   "kani_proofs::array::proof_array_owned_edges": [
     "array-get-skips-retain"
   ],

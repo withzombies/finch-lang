@@ -222,6 +222,10 @@ impl<'a> Runtime<'a> {
             (RT_ARRAY_PUSH, [a, value] | [a, value, Null]) => {
                 heap.update(a.clone(), None, value.clone())
             }
+            (RT_ARRAY_INSERT, [a, value, i]) => {
+                heap.insert(a.clone(), i.signed_word()?, value.clone())
+            }
+            (RT_ARRAY_REMOVE, [a, i]) => heap.take_out(a.clone(), i.signed_word()?),
             (RT_ARRAY_SET, [a, i, value]) => {
                 heap.update(a.clone(), Some(i.index()?), value.clone())
             }

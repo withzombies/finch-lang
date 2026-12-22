@@ -2,6 +2,7 @@
 //! and FFI buffer borrow pinning (`rt_buffer_borrow_pin`, `rt_buffer_borrow_unpin`).
 
 pub mod array;
+pub mod array_edit;
 pub mod array_par;
 pub mod dict;
 mod ownership;
@@ -15,6 +16,7 @@ pub use array::{
     array_elem_ops_rc, rt_array_get, rt_array_len, rt_array_new, rt_array_pop, rt_array_push,
     rt_array_set, rt_array_slice,
 };
+pub use array_edit::{rt_array_insert, rt_array_remove};
 pub use dict::{
     DictOps, KeyEqFn, KeyHashFn, dict_entries, dict_ops_i64_key, dict_ops_string_key, rt_dict_get,
     rt_dict_insert, rt_dict_len, rt_dict_new, rt_dict_remove,

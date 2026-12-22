@@ -3,12 +3,15 @@
 //! layout of its field and always uses the indirect aggregate ABI. Thus
 //! even a scalar UInt16 or a boxed class key is passed by slot address.
 
+use std::collections::HashSet;
+
 use finch_diagnostics::Span;
 use finch_sema::Ty;
 
 use super::LowerCtx;
 use crate::builder::MirBuilder;
 use crate::ir::{BinaryOp, FuncId, LocalId, MirConst, MirModule, MirType, Operand, Place, Rvalue};
+use finch_sema::WellKnown;
 
 /// The SplitMix64 finalizer used by `Hasher.finish()`, before casting to Int.
 /// Set members use the same finalizer before combining their contributions.
@@ -80,12 +83,66 @@ impl LowerCtx<'_> {
     pub(super) fn lower_key_type(&mut self, ty: &Ty) -> MirType {
         let key = self.lower_ty(ty);
         if !uses_runtime_key_ops(&key)
+            && !self.derived_keys.contains(&key)
+            && self.has_derived_key_ops(ty, &mut HashSet::new())
+        {
+            self.derived_keys.insert(key.clone());
+        }
+        if !uses_runtime_key_ops(&key)
             && !self.module.key_callbacks.contains_key(&key)
             && !self.pending_keys.iter().any(|(pending, _)| pending == &key)
         {
             self.pending_keys.push_back((key.clone(), ty.clone()));
         }
         key
+    }
+
+    /// Hashing and equality only ever run code the compiler generated, for
+    /// this type and everything it stores. A handwritten method or a class
+    /// can run any code, so both make the whole key unsuitable.
+    fn has_derived_key_ops(&self, ty: &Ty, seen: &mut HashSet<Ty>) -> bool {
+        match ty {
+            Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
+            Ty::Optional(item) | Ty::Array(item) | Ty::Set(item) => {
+                self.has_derived_key_ops(item, seen)
+            }
+            Ty::Tuple(fields) => fields
+                .iter()
+                .all(|field| self.has_derived_key_ops(&field.ty, seen)),
+            Ty::Struct { .. } | Ty::Enum { .. } => {
+                if !seen.insert(ty.clone()) {
+                    return true;
+                }
+                let derived = |wanted: WellKnown| {
+                    self.find_conformance(ty, wanted.def_id())
+                        .is_some_and(|(found, _)| found.is_synthesized)
+                };
+                derived(WellKnown::Hashable)
+                    && derived(WellKnown::Equatable)
+                    && self.stored_types(ty).is_some_and(|stored| {
+                        stored.iter().all(|ty| self.has_derived_key_ops(ty, seen))
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// Every type a struct's fields or an enum's cases can hold.
+    fn stored_types(&self, ty: &Ty) -> Option<Vec<Ty>> {
+        let def = ty.nominal_def()?;
+        let subst = self.build_owner_subst(ty);
+        let stored: Vec<&Ty> = if let Some(record) = self.structs.get(&def) {
+            record.fields.iter().map(|field| &field.ty).collect()
+        } else {
+            let record = self.enums.get(&def)?;
+            record.cases.iter().flat_map(|case| &case.payload).collect()
+        };
+        Some(
+            stored
+                .into_iter()
+                .map(|ty_| self.resolve_ty(ty_, &subst, Some(ty)))
+                .collect(),
+        )
     }
 
     pub(super) fn lower_key_callbacks(&mut self, key: MirType, ty: &Ty) {
