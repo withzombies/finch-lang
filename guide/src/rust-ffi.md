@@ -122,8 +122,8 @@ import text
 
 func describe(_ name: String) -> String {
     return match text.byteCount(name) {
-        case let .ok(count) => "\(count) bytes"
-        case let .err(message) => "Rejected: \(message)"
+        case let .ok(count) => f"{count} bytes"
+        case let .err(message) => f"Rejected: {message}"
     }
 }
 

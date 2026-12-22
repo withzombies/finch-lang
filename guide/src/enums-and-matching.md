@@ -121,9 +121,9 @@ a complete `Chain`. A class reference or an array breaks the cycle.
 func describe(_ status: JobStatus) -> String {
     return match status {
         case .queued => "waiting in queue"
-        case let .running(workerId) => "running on worker #\(workerId)"
-        case let .completed(items) => "finished \(items) items"
-        case let .failed(reason) => "failed: \(reason)"
+        case let .running(workerId) => f"running on worker #{workerId}"
+        case let .completed(items) => f"finished {items} items"
+        case let .failed(reason) => f"failed: {reason}"
     }
 }
 ```
@@ -238,8 +238,8 @@ func status(_ job: Job, on worker: Int) -> String {
         case Job.waiting => "queued"
         case let Job.running(id) if id == worker => "running here"
         case let .running(id) => {
-            let location = "worker \(id)"
-            "running on \(location)"
+            let location = f"worker {id}"
+            f"running on {location}"
         }
         case .finished => "done"
     }
@@ -350,7 +350,7 @@ func isReadOnly(_ method: HttpMethod) -> Bool {
 func logStatus(_ status: JobStatus) {
     match status {
         case let .failed(reason) => {
-            print("ERROR: \(reason)")
+            print(f"ERROR: {reason}")
         }
         case _ => {
             print("status ok")
@@ -455,9 +455,9 @@ Patterns compose cleanly across nested enums, tuples, and `Result` / `Optional` 
 ```finch
 # func describeOutcome(_ outcome: Result<String?, String>) -> String {
 match outcome {
-    case let .ok(.some(name)) => "found \(name)"
+    case let .ok(.some(name)) => f"found {name}"
     case .ok(.none) => "not found"
-    case let .err(reason) => "error: \(reason)"
+    case let .err(reason) => f"error: {reason}"
 }
 # }
 ```
@@ -483,7 +483,7 @@ func formatBadge(_ nickname: String?) -> String {
         return "[guest]"
     }
     // `nickname` has type `String` here
-    return "[\(nickname)]"
+    return f"[{nickname}]"
 }
 ```
 
@@ -496,9 +496,9 @@ Use `if let` when the unwrapped value is only needed inside one branch:
 ```finch
 func greetIfPresent(_ name: String?, fallback: String?) {
     if let name {
-        print("Hello, \(name)!")
+        print(f"Hello, {name}!")
     } else if let fallback {
-        print("Hello, \(fallback)!")
+        print(f"Hello, {fallback}!")
     } else {
         print("Hello, traveler!")
     }

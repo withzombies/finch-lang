@@ -47,9 +47,9 @@ func main() {
     let rome = Trip(city: "Rome", nights: 3)
     let paris = rome.copy(city: "Paris")
     match quote(for: paris) {
-        case let .ok(total) => print("Paris total: \(total)")
-        case let .err(.noFlight(c)) => print("No flight to \(c)")
-        case let .err(.noHotel(c)) => print("No hotel in \(c)")
+        case let .ok(total) => print(f"Paris total: {total}")
+        case let .err(.noFlight(c)) => print(f"No flight to {c}")
+        case let .err(.noHotel(c)) => print(f"No hotel in {c}")
     }
 }
 ```

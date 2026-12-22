@@ -18,7 +18,7 @@ import path
 
 func tagged(_ file: String, tag: String) -> String {
     let p = path.parse(file)
-    return path.join(p.dir, "\(p.stem)_\(tag)\(p.ext)")
+    return path.join(p.dir, f"{p.stem}_{tag}{p.ext}")
 }
 
 func main() {

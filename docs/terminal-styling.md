@@ -20,7 +20,7 @@ func fetched(_ path: String, status: Int) -> term.Line {
     row.append("GET ")
     row.append(path, style: target)
     row.append(" ")
-    row.append("\(status)", style: code)
+    row.append(f"{status}", style: code)
     return row.build()
 }
 
@@ -73,7 +73,7 @@ import term
 
 func summary(_ count: Int) -> term.Line {
     let key = term.Span.text("pages", style: Style.new().fg(.cyan))
-    let value = term.Span.text("\(count)", style: Style.new().bold())
+    let value = term.Span.text(f"{count}", style: Style.new().bold())
     return term.Line.from([key, term.Span.text(" "), value])
 }
 

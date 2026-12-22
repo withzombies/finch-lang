@@ -52,13 +52,49 @@ Sent 2 of 3 files
 save it, or print it later. Building the string writes nothing to the
 terminal.
 
-You may also see `"Sent \(sent) of \(total) files"`. This form of
-interpolation works in ordinary strings and accepts any value. An array,
-dictionary, set or `Result` shows its contents, and a `UnicodeScalar`
-shows its character. A type with neither `Display` nor `Debug` shows only
-its name. Use `f"…"` to have the compiler reject such a value, or when you
-want to control how the values look. To include literal braces in an f-string,
-double them. For example, `f"{{done}}"` produces `{done}`.
+To include literal braces in an f-string, double them. For example,
+`f"{{done}}"` produces `{done}`. Without the `f`, braces are ordinary
+characters and `"{sent}"` prints exactly those six characters.
+
+An f-string is the only way to put a value inside text.
+
+**Reject** `\(value)`, the form that Swift uses.
+
+```finch,compile_fail
+func main() {
+    let name = "Wren"
+    print("Hello, \(name)")
+}
+```
+
+The error points at the value and shows the string to write.
+
+```text
+error[E0014]: `\(` does not insert a value
+ --> main.finch:3:19
+  |
+3 |     print("Hello, \(name)")
+  |                   ^^^^^^^ use an f-string
+  |
+  = help: write `f"Hello, {name}"`
+```
+
+A field needs a value with [`Display`](stdlib/prelude.md#display). An
+optional, an array or a `Result` has only a debug form. Add `!r` to show it,
+or say what a reader should see when a value is missing.
+
+```finch
+func main() {
+    let nickname: String? = nil
+    print(f"Hello, {nickname ?? "friend"}")
+    print(f"{nickname!r} {[1, 2]!r}")
+}
+```
+
+```text
+Hello, friend
+nil [1, 2]
+```
 
 **Reject** a call with two arguments. `print` takes a single value.
 Write `print(f"Sent {sent} files")` to combine the pieces.

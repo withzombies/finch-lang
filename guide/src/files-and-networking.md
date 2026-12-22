@@ -214,7 +214,7 @@ func handleConnection(_ connection: Socket, handled: Atomic<Int>) {
                 let _ = socket.writeAll("BYE\n")
                 break
             }
-            let _ = socket.writeAll("ECHO: \(line)\n")
+            let _ = socket.writeAll(f"ECHO: {line}\n")
         }
     }
     _ = handled.add(1)
@@ -225,7 +225,7 @@ func serveEcho(maxClients: Int) -> Result<Int, IOError> {
     // Port 0 lets the OS choose an available port.
     return io.withListener("127.0.0.1:0") { listener in
         let port = listener.localPort()
-        print("Echo server listening on 127.0.0.1:\(port)")
+        print(f"Echo server listening on 127.0.0.1:{port}")
 
         withScope { scope in
             for _ in 0..<maxClients {
@@ -280,11 +280,11 @@ func ping(_ socket: Socket) -> Result<Int, IOError> {
 }
 
 func runClient(port: Int) -> Result<String, IOError> {
-    io.withConnection("127.0.0.1:\(port)") { client in
+    io.withConnection(f"127.0.0.1:{port}") { client in
         let replyByte = ping(client)?
         client.writeAll("hello finch\n")?
         let response = client.readLine()?
-        return .ok("byte=\(replyByte), reply=\(response)")
+        return .ok(f"byte={replyByte}, reply={response}")
     }
 }
 ```

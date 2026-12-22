@@ -347,7 +347,7 @@ func main() -> Result<Void, fs.FsError> {
                     print("Re-read all watched paths")
                     print(fs.readString(file)?)
                 } else {
-                    print("\(event.kind) \(event.path)")
+                    print(f"{event.kind} {event.path}")
                 }
             }
             return .ok(())

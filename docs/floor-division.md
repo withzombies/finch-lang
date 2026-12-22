@@ -19,7 +19,7 @@ func splitDay(_ seconds: Int) -> Result<(Int, Int), MathError> {
 
 func main() {
     match splitDay(-1) {
-        case let .ok(pair) => print("\(pair.0) \(pair.1)")
+        case let .ok(pair) => print(f"{pair.0} {pair.1}")
         case .err(_) => print("bad divisor")
     }
 }

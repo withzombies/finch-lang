@@ -50,7 +50,7 @@ pub struct Uri: Equatable, Hashable, Debug, Encode, Decode {
 | `.invalidPercentEncoding(String)` | `%XX` escape was incomplete, non-hex, or invalid UTF-8. |
 | `.relativeWithoutBase(String)` | A relative URI reference was passed where an absolute URI is required. |
 
-Call `err.message()` (or interpolate `"\(err)"`) for a human-readable diagnostic.
+Call `err.message()` (or write `f"{err}"`) for a human-readable diagnostic.
 
 ---
 

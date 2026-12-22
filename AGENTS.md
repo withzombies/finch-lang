@@ -41,7 +41,8 @@ the cost of parallel work visible. Prefer one spelling per operation.
 - Keep the [function prelude](guide/src/stdlib/prelude.md) to `print`,
   `assert`, `precondition`, `scoped` and `withScope`. Identify compiler
   support by declaration identity. Prefer a library method over a keyword.
-  Use [f-strings](guide/src/printing-and-formatting.md) for formatted output.
+  Put values in text with [f-strings](guide/src/printing-and-formatting.md).
+  `"\(value)"` is an error.
 - Use checked arithmetic by default, `&+`, `&-` and `&*` for wrapping and
   named bounds such as `Int.max`. Prefer typed units and named constants.
 - [Strings](guide/src/strings-and-collections.md) compare and hash by exact

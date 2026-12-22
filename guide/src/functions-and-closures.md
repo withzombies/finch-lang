@@ -8,7 +8,7 @@ Declare a function with `func`, explicit parameter types, and a return type afte
 
 ```finch
 func greet(person: String, times: Int) -> String {
-    let line = "Hello, \(person)!\n"
+    let line = f"Hello, {person}!\n"
     return line.repeating(times)
 }
 
@@ -74,7 +74,7 @@ Sometimes a call reads more naturally with a preposition at the call site and a 
 
 ```finch
 func send(_ message: String, to recipient: String, retryCount: Int = 3) {
-    print("Sending '\(message)' to \(recipient) (retries=\(retryCount))")
+    print(f"Sending '{message}' to {recipient} (retries={retryCount})")
 }
 
 func main() {
@@ -186,8 +186,8 @@ By contrast, declaring two functions with the **same base name and the same labe
 ```finch,compile_fail
 // Compile-time error: duplicate declaration `format(_:)`
 // Finch does not overload by parameter type.
-func format(_ value: Int) -> String { "\(value)" }
-func format(_ value: Float64) -> String { "\(value)" }
+func format(_ value: Int) -> String { f"{value}" }
+func format(_ value: Float64) -> String { f"{value}" }
 ```
 
 Instead, give each operation a descriptive label or name — such as `format(int:)` and `format(float:)`, or define a trait (see [Traits, Generics, and Existentials](traits-and-generics.md)). The standard library follows this exact rule: `Array.contains(_:)` checks for an element equal to a value, while `Array.contains(where:)` takes a predicate closure.
@@ -333,7 +333,7 @@ func main() {
         visits += 1
         return n % 2 == 0
     }
-    print("visited=\(visits), evens=\(evens)") // visited=6, evens=3
+    print(f"visited={visits}, evens={evens}") // visited=6, evens=3
 }
 ```
 

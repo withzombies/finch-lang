@@ -29,7 +29,7 @@ func main() {
     let decoded: Result<Point, JsonError> = json.decode(jsonText)
     match decoded {
         case let .ok(roundTripped) => assert(roundTripped == p)
-        case let .err(err) => print("decode failed: \(err)")
+        case let .err(err) => print(f"decode failed: {err}")
     }
 }
 ```

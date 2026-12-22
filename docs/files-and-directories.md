@@ -17,7 +17,7 @@ import fs
 func main() -> Result<Void, fs.FsError> {
     fs.createDirAll("backups")?
     let copied = fs.copyTree(from: "reports", to: "backups/may", ignoring: [".cache"])?
-    print("\(copied.files) files, \(copied.bytes) bytes")
+    print(f"{copied.files} files, {copied.bytes} bytes")
     return .ok(())
 }
 ```
@@ -56,7 +56,7 @@ func main() -> Result<Void, fs.FsError> {
             guard let name = io.fileName(file) else { continue }
             let saved = io.joinPath(backup, name)
             let bytes = fs.copyFile(from: file, to: saved)?
-            print("\(name) \(bytes)")
+            print(f"{name} {bytes}")
         }
 
         precondition(fs.readString(dir.childPath("copies/may.csv"))? == "id\n1\n")

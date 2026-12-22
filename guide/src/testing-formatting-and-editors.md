@@ -462,8 +462,8 @@ func findHeader(_ name: String, _ value: String) -> HeaderMatch {
 func main() {
     let matchAt = findHeader(":path", "/guide")
     let description = match matchAt {
-        case let .exact(i) => "use row \(i)"
-        case let .nameOnly(i) => "use name \(i) and send the value"
+        case let .exact(i) => f"use row {i}"
+        case let .nameOnly(i) => f"use name {i} and send the value"
         case .missing => "send both fields"
     }
     precondition(description == "use name 0 and send the value")

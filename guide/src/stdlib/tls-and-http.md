@@ -492,7 +492,7 @@ func main() -> Result<Void, http.HttpError> {
     let stop = tasks.Cancellation()
     par let serving = server.serve(router, until: stop)
     let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
-    let reply = client.get("http://127.0.0.1:\(server.localPort())/health")
+    let reply = client.get(f"http://127.0.0.1:{server.localPort()}/health")
     stop.cancel()
     serving?
     precondition((reply?).status == 200)

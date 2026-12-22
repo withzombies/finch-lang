@@ -11,7 +11,7 @@ pub trait Scored {
     func points() -> Int
 
     func label() -> String {
-        "\(self.points()) points"
+        f"{self.points()} points"
     }
 }
 ```
@@ -21,7 +21,7 @@ Implement a trait for a type with `impl Trait for Type`. Any method whose signat
 ```finch
 # pub trait Scored {
 #     func points() -> Int
-#     func label() -> String { "\(self.points()) points" }
+#     func label() -> String { f"{self.points()} points" }
 # }
 pub struct Bonus {
     pub let amount: Int
@@ -110,9 +110,9 @@ func twice<T: Scored>(_ item: T) -> Int {
 
 func describeAndCompare<T: Equatable & Debug>(_ a: T, _ b: T) -> String {
     if a == b {
-        return "equal: \(a.debugDescription())"
+        return f"equal: {a.debugDescription()}"
     }
-    return "different: \(a.debugDescription()) vs \(b.debugDescription())"
+    return f"different: {a.debugDescription()} vs {b.debugDescription()}"
 }
 ```
 

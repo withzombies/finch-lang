@@ -43,7 +43,7 @@ func greet(_ name: String?) -> String {
     guard let name else {
         return "Hello, guest"
     }
-    return "Hello, \(name)"
+    return f"Hello, {name}"
 }
 ```
 

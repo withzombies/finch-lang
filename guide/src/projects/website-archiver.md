@@ -167,7 +167,7 @@ func parseCliArgs(_ args: [String]) -> Result<ArchiveConfig, cli.CliError> {
     let seedUrl = m.arg("url")
     if !m.helpRequested {
         let parsed = uri.parse(seedUrl).mapError { e in
-            cli.CliError.validation("invalid seed URL '\(seedUrl)': \(e)")
+            cli.CliError.validation(f"invalid seed URL '{seedUrl}': {e}")
         }?
         guard parsed.isHttp() && !parsed.host.isEmpty else {
             return .err(.validation("expected an HTTP or HTTPS URL with a host"))
@@ -333,13 +333,13 @@ func webRootPrefix(_ seed: uri.Uri) -> String {
     }
     let parts = normalized.split(separator: "/").filter { part in !part.isEmpty }
     if parts.count == 1 && uri.fileExtension(normalized) == nil {
-        return "\(normalized)/"
+        return f"{normalized}/"
     }
     let parent = uri.parentPath(normalized)
     if parent == "/" {
         return "/"
     }
-    return "\(parent)/"
+    return f"{parent}/"
 }
 
 func localPathFor(_ url: String) -> String {
@@ -348,7 +348,7 @@ func localPathFor(_ url: String) -> String {
     }
     let relative = strings.trimPrefix(uri.normalizePath(parsed.path), prefix: "/")
     if relative.isEmpty || relative.hasSuffix("/") { return relative + "index.html" }
-    if uri.fileExtension(relative) == nil { return "\(relative)/index.html" }
+    if uri.fileExtension(relative) == nil { return f"{relative}/index.html" }
     return relative
 }
 
@@ -405,7 +405,7 @@ import strings
 
 pub func urlDedupKey(_ canonicalUrl: String) -> String {
     if !canonicalUrl.contains("?") && canonicalUrl.hasSuffix("/index.html") {
-        return "\(strings.trimSuffix(canonicalUrl, suffix: "/index.html"))/"
+        return f"{strings.trimSuffix(canonicalUrl, suffix: "/index.html")}/"
     }
     return canonicalUrl
 }
@@ -563,9 +563,9 @@ impl log.LogFormatter for BadgeFormatter {
         let row = term.LineBuilder.new()
         row.append(span: badge)
         row.append(" ")
-        row.append("[\(self.tag)]", style: term.Style.new().dim())
-        row.append(" \(record.message)")
-        for attr in record.attrs { row.append(" \(attr.key)=\(attr.value)") }
+        row.append(f"[{self.tag}]", style: term.Style.new().dim())
+        row.append(f" {record.message}")
+        for attr in record.attrs { row.append(f" {attr.key}={attr.value}") }
         return row.build().render(mode: .auto, to: .stdout)
     }
 }
@@ -576,7 +576,7 @@ func formatSummaryLine(path: String, totalBytes: Int, childMs: Int, wallMs: Int)
     row.append(line: label.truncated(to: 12).paddedRight(to: 12))
     row.append(f" {fmt.bytes(totalBytes):>8}  |")
     row.append(span: term.barSpan(startCol: 1, spanCols: 4, width: 8, style: term.Style.new().dim()))
-    row.append("|  \(fmt.ratio(childMs, wallMs))x")
+    row.append(f"|  {fmt.ratio(childMs, wallMs)}x")
     return row.build().plain()
 }
 
@@ -913,17 +913,17 @@ func verifyOfflineStack() -> Result<Int, String> {
     let client = http.clientWithTransport(mock)
         .withUserAgent("finch-web-archiver/0.1")
         .withRetries(maxAttempts: 3, delayMs: 0)
-    let resp = client.get("https://example.test/").mapError { e in "\(e)" }?
+    let resp = client.get("https://example.test/").mapError { e in f"{e}" }?
     precondition(resp.status == 200 && mock.requestCount() == 2)
 
     let mem = fs.MemFs.empty()
-    mem.createDirAll("/snap").mapError { e in "\(e)" }?
-    mem.atomicWriteBytes("/snap/index.html", resp.body).mapError { e in "\(e)" }?
+    mem.createDirAll("/snap").mapError { e in f"{e}" }?
+    mem.atomicWriteBytes("/snap/index.html", resp.body).mapError { e in f"{e}" }?
 
-    let db = sqlite.inMemory().mapError { e in "\(e)" }?
-    let _ = sql.exec(db, "CREATE TABLE pages (url TEXT NOT NULL, status INTEGER NOT NULL)").mapError { e in "\(e)" }?
-    let _ = sql.exec(db, "INSERT INTO pages VALUES ($1, $2)", params: [.text("https://example.test/"), .int(resp.status)]).mapError { e in "\(e)" }?
-    return sql.queryOne(db, "SELECT COUNT(*) AS n FROM pages", decodeRow: { r in r.int("n") }).mapError { e in "\(e)" }
+    let db = sqlite.inMemory().mapError { e in f"{e}" }?
+    let _ = sql.exec(db, "CREATE TABLE pages (url TEXT NOT NULL, status INTEGER NOT NULL)").mapError { e in f"{e}" }?
+    let _ = sql.exec(db, "INSERT INTO pages VALUES ($1, $2)", params: [.text("https://example.test/"), .int(resp.status)]).mapError { e in f"{e}" }?
+    return sql.queryOne(db, "SELECT COUNT(*) AS n FROM pages", decodeRow: { r in r.int("n") }).mapError { e in f"{e}" }
 }
 # func main() {
 #     assert(verifyOfflineStack() == .ok(1))

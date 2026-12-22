@@ -400,7 +400,7 @@ enum FetchError: Equatable, Debug {
     case offline
 }
 
-# func fetchRemoteRecord(_ id: Int) -> Result<String, FetchError> { .ok("record-\(id)") }
+# func fetchRemoteRecord(_ id: Int) -> Result<String, FetchError> { .ok(f"record-{id}") }
 func fetchWithStop(_ id: Int, stop: Cancellation) -> Result<String, CancellationError<FetchError>> {
     tasks.withCancellation(stop) {
         fetchRemoteRecord(id)
@@ -455,7 +455,7 @@ Bound any operation by wall-clock time using `tasks.withTimeout(milliseconds:)`:
 import tasks
 
 # enum FetchError { case offline }
-# func fetchRemoteRecord(_ id: Int) -> Result<String, FetchError> { .ok("record-\(id)") }
+# func fetchRemoteRecord(_ id: Int) -> Result<String, FetchError> { .ok(f"record-{id}") }
 func fetchBounded(_ id: Int) -> Result<String, TimeoutError<FetchError>> {
     tasks.withTimeout(milliseconds: 250) {
         fetchRemoteRecord(id)

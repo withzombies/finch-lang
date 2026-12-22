@@ -281,7 +281,7 @@ pub trait Display {
 }
 ```
 
-Formats a value for user-facing output (`print(_:)` and string interpolation `"\(value)"`).
+Formats a value for user-facing output (`print(_:)` and f-string fields such as `f"{value}"`).
 
 - **Standard conformances**: `Bool`, all integer types, `Float64`, and `String`.
 - **Existentials**: Object-safe (`any Display` and `any Display & Send` are valid).

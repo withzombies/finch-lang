@@ -24,7 +24,7 @@ pub struct Trip {
 
 impl Trip {
     pub func summary() -> String {
-        "\(self.city) for \(self.nights) nights"
+        f"{self.city} for {self.nights} nights"
     }
 
     pub func extending(by extraNights: Int) -> Trip {

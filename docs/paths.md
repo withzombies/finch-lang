@@ -25,7 +25,7 @@ func main() {
     print(p.stem)     // app.min
     print(p.ext)      // .js
 
-    let backup = path.join(p.dir, "\(p.stem).old\(p.ext)")
+    let backup = path.join(p.dir, f"{p.stem}.old{p.ext}")
     print(backup)     // archive/v1.2/assets/app.min.old.js
 
     let parts = path.split(file)
@@ -66,7 +66,7 @@ func appendQueryHash(_ rel: String, query: String?) -> String {
 
     let tag = hash.sha256Hex(q.utf8.toArray()).prefix(8)
     let p = path.parse(rel)
-    return path.join(p.dir, "\(p.stem)_q_\(tag)\(p.ext)")
+    return path.join(p.dir, f"{p.stem}_q_{tag}{p.ext}")
 }
 
 func main() {

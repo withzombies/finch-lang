@@ -32,9 +32,9 @@ When a function returns `Result<T, E>`, the caller sees every failure mode right
 #     return .ok(raw)
 # }
 match validatePort(8080) {
-    case let .ok(port) => print("listening on :\(port)")
+    case let .ok(port) => print(f"listening on :{port}")
     case .err(.empty) => print("no port supplied")
-    case let .err(.outOfRange(bad)) => print("invalid port: \(bad)")
+    case let .err(.outOfRange(bad)) => print(f"invalid port: {bad}")
 }
 ```
 
@@ -123,8 +123,8 @@ func main() -> Result<Void, String> {
 This prints `Reserved` and succeeds. Change the argument to `0` and
 the command writes `Choose at least one seat` to stderr. The `?` ends
 `main` before it can print `Reserved`. For a domain error, implement
-`Display` to choose the message. Finch uses the same conversion as
-string interpolation, including the `Debug` fallback.
+`Display` to choose the message. An error without `Display` shows its
+`Debug` text, and one with neither shows only the name of its type.
 
 **Reject** propagating a `String` error into a function that promises
 `IOError`. The entry point follows the ordinary error type rules.
@@ -168,7 +168,7 @@ func loadPort(_ raw: Int) -> Result<Int, ConfigError> {
 
 func describePort(_ raw: Int) -> String {
     let formatted = validatePort(raw)
-        .map { port in "port=\(port)" }
+        .map { port in f"port={port}" }
         .unwrapOr("port=default")
     return formatted
 }

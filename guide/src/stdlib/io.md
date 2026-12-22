@@ -271,7 +271,7 @@ import io
 
 func main() -> Result<Void, IOError> {
     return io.withListener("127.0.0.1:0") { listener in
-        let address = "127.0.0.1:\(listener.localPort())"
+        let address = f"127.0.0.1:{listener.localPort()}"
         par let server = listener.accept()?
         par let client = io.Socket.connect(address)?
         client.use { socket in socket.writeAll("\r\nlast") }?
@@ -298,7 +298,7 @@ func acceptAndEcho(_ listener: Listener) -> Result<String, IOError> {
 }
 
 func sendHello(port: Int) -> Result<String, IOError> {
-    io.withConnection("127.0.0.1:\(port)") { client in
+    io.withConnection(f"127.0.0.1:{port}") { client in
         io.sendAndReceiveLine(client, line: "hello")
     }
 }

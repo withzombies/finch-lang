@@ -1,7 +1,8 @@
 # RFC — Remove `"\(value)"` and keep f-strings
 
-**Status** — Proposed and preferred, not implemented. Both forms compile
-today. *Today* describes the compiler at `91738a1` (December 2026).
+**Status** — Implemented. See [Using `print` and f-strings](../guide/src/printing-and-formatting.md).
+*Today* and the examples of the old form describe the compiler at `91738a1`
+(December 2026), before the change.
 
 ## Summary
 
@@ -24,7 +25,7 @@ A string without the `f` prefix would always mean exactly what it says.
 `"\(value)"` accepts any type. When a type has no text form, it prints the
 type's name:
 
-```finch
+```finch,ignore
 struct Money { let cents: Int }
 class Counter { let start: Int = 1 }
 
@@ -115,7 +116,7 @@ Someone who writes the old form gets the new one back:
 
 ```text
 error[E0014]: `\(` does not insert a value
- --> main.finch:3:17
+ --> main.finch:3:19
   |
 3 |     print("Hello, \(name)")
   |                   ^^^^^^^ use an f-string
@@ -140,6 +141,12 @@ Performance should not change, since both forms use the same builder. Check
 this rather than assume it.
 
 ### Migration
+
+**What happened.** The old form was removed in one step, without the lint or
+a transition period. A script converted the repository. It added the `f`,
+doubled literal braces and listed what it could not convert. Comparing syntax
+trees before and after showed that every other string kept its exact parts.
+The text below is the plan as proposed.
 
 `finch lint --fix` would rewrite each string:
 

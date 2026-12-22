@@ -78,7 +78,7 @@ func main() {
 
     let label = f"{row}{number:02d}"
     precondition(label == "C07")
-    precondition("Seat \(label)" == "Seat C07")
+    precondition(f"Seat {label}" == "Seat C07")
     precondition(#"row\seat"# == "row\\seat")
 }
 ```
@@ -86,8 +86,8 @@ func main() {
 A dictionary lookup returns an optional. Here `?? []` supplies an empty
 array if the row is missing. Use `[:]` for an empty dictionary.
 In [formatted strings](strings-and-collections.md#formatting-with-f-strings),
-`02d` pads a decimal integer to two digits. Ordinary strings support
-`\(expression)`. The raw string `#"row\seat"#` keeps the backslash.
+`02d` pads a decimal integer to two digits. Without the `f`,
+braces are ordinary characters. The raw string `#"row\seat"#` keeps the backslash.
 
 Integer literals can use separators (`12_000`), hexadecimal (`0xFF`),
 binary (`0b1010`) or octal (`0o755`). Write `0.5` for a `Float64`.

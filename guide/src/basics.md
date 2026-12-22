@@ -14,7 +14,7 @@ func main() {
     var attempt = 0
     attempt += 1
 
-    print("\(serviceName): attempt \(attempt) of \(maxRetries)")
+    print(f"{serviceName}: attempt {attempt} of {maxRetries}")
 }
 ```
 
@@ -355,7 +355,7 @@ Use `while` for condition-driven loops and `for ... in` to iterate over ranges, 
 ```finch
 var remaining = 3
 while remaining > 0 {
-    print("countdown: \(remaining)")
+    print(f"countdown: {remaining}")
     remaining -= 1
 }
 
@@ -364,7 +364,7 @@ for name in names {
     if name == "Grace" {
         continue
     }
-    print("hello \(name)")
+    print(f"hello {name}")
 }
 ```
 

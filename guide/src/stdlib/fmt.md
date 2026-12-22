@@ -108,9 +108,9 @@ func main() {
     assert(fmt.percent(7, 8, decimals: 1) == "87.5%")
     assert(fmt.intWithCommas(1234567) == "1,234,567")
 
-    let tags = fmt.joinMapped([1, 2, 3], separator: ", ") { n in "#\(n)" }
+    let tags = fmt.joinMapped([1, 2, 3], separator: ", ") { n in f"#{n}" }
     assert(tags == "#1, #2, #3")
-    assert(fmt.joinMapped([1, 2, 3]) { n in "\(n)" } == "123")
+    assert(fmt.joinMapped([1, 2, 3]) { n in f"{n}" } == "123")
 
     let table = fmt.renderTable(
         headers: ["Name", "Size"],

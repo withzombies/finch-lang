@@ -234,7 +234,7 @@ Edit `src/main.finch` to add a helper function and a unit test marked with `@Tes
 
 ```finch
 func greeting(for name: String) -> String {
-    "Hello, \(name)!"
+    f"Hello, {name}!"
 }
 
 func main() {

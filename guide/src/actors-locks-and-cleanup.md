@@ -590,7 +590,7 @@ func demoStreams() {
 
     // 2. Lock-step pairing: stops when the shorter input ends
     for (name, score) in streams.zip(["Ada", "Lin"], [10, 20, 30]) {
-        print("\(name)=\(score)")
+        print(f"{name}={score}")
     }
 
     // 3. Concurrent merge: delivers ready items first without head-of-line blocking
@@ -598,8 +598,8 @@ func demoStreams() {
     let tags = ["alpha", "beta"].buffer(capacity: 4).map { s in FeedEvent.tag(s) }
     for event in streams.merge(metrics, tags) {
         match event {
-            case let .metric(v) => print("metric \(v)")
-            case let .tag(s) => print("tag \(s)")
+            case let .metric(v) => print(f"metric {v}")
+            case let .tag(s) => print(f"tag {s}")
         }
     }
 }

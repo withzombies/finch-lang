@@ -6,15 +6,15 @@ Strings, arrays, dictionaries, and sets in Finch are all **value types** backed 
 
 Every Finch `String` is guaranteed to hold valid UTF-8 bytes.
 
-### Literals, interpolation, and raw strings
+### Literals, f-strings and raw strings
 
 ```finch
 let name = "Finch"
-let greeting = "Hello, \(name)! 2 + 2 = \(2 + 2)"
+let greeting = f"Hello, {name}! 2 + 2 = {2 + 2}"
 
-// Raw strings ignore backslashes unless preceded by `#`
+// Raw strings keep backslashes. There is no raw f-string, so escape them there
 let regex = #"^\d{4}-\d{2}-\d{2}$"#
-let rawInterp = #"path=\#(name)\data"#
+let folder = f"path={name}\\data"
 
 // Multiline strings strip common leading indentation matching the closing `"""`
 let banner = """
@@ -30,9 +30,8 @@ start with [`print` and f-strings](printing-and-formatting.md).
 
 Place `f` immediately before a single-line or multiline string to put
 Finch expressions in braces. Double a literal brace as `{{` or `}}`. You
-can still use escapes such as `\n` and `\u{301}`. Keep `\(value)` for
-ordinary strings. A field can contain a call, subscript, closure or
-another string.
+can still use escapes such as `\n` and `\u{301}`. A field can contain a
+call, subscript, closure or another string. `\(value)` is an error.
 
 ```finch
 let name = "fetch"
@@ -130,9 +129,9 @@ Choose the unit that matches the operation.
 ```finch
 let text = "e\u{301}👩🏽‍💻"
 
-print("clusters=\(text.count)")         // 2
-print("scalars=\(text.scalars.count)")  // 6
-print("bytes=\(text.utf8.count)")       // 18
+print(f"clusters={text.count}")         // 2
+print(f"scalars={text.scalars.count}")  // 6
+print(f"bytes={text.utf8.count}")       // 18
 # precondition(text.count == 2 && text.scalars.count == 6 && text.utf8.count == 18)
 
 for ch in text {
@@ -345,7 +344,7 @@ let sum = nums.reduce(0) { acc, n in acc + n }
 let sorted = nums.sorted()
 let descending = nums.sorted(by: { a, b in a > b })
 
-let csv = nums.map { n in "\(n)" }.join(", ")
+let csv = nums.map { n in f"{n}" }.join(", ")
 
 assert(csv == "5, 1, 4, 2, 3")
 assert(nums.contains(4))
@@ -439,7 +438,7 @@ scores["Ada"] = .some(42)
 scores["Ada"] = nil          // stores nil under "Ada" (does NOT delete the key)
 
 match scores["Ada"] {
-    case let .some(.some(v)) => print("score: \(v)")
+    case let .some(.some(v)) => print(f"score: {v}")
     case .some(.none) => print("present, cleared")
     case .none => print("absent")
 }

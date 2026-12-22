@@ -37,6 +37,7 @@ Swift developers usually feel at home in Finch within minutes. Finch shares Swif
 - **No `async` / `await` function coloring.** Any ordinary function can wait on files, sockets, timers, locks, or services. Replace `async let` with `par let` and `withTaskGroup` with `withScope`—and drop `async`/`await` from every signature and call site ([Green Threads, `par let`, and Scoped Tasks](green-threads.md)).
 - **Explicit `Result<T, E>` + `?` instead of `throws` / `try` / `catch`.** Finch has no `try`, `catch`, `throw`, or `throws`. Fallible functions return `Result<T, E>` (always spelling both types), propagate with postfix `?`, and parenthesize member access after propagation: `(fetchUser(id)?).name`. Reserve `?.` strictly for optionals ([Typed Errors with `Result` and `?`](error-handling.md)).
 - **Immutable struct receivers and synthesized `.copy(...)` instead of `mutating func`.** Struct methods never mutate `self` in place; instead they return a replacement value, and the compiler synthesizes `.copy(...)` alongside memberwise initialization ([Structs, Synthesized `copy`, and Classes](structs-and-classes.md#memberwise-construction-and-synthesized-copy)).
+- **f-strings instead of `\(value)`.** Write `f"Hello, {name}"`. The [example below](#swift-string-interpolation) shows the error for the Swift form ([Using `print` and f-strings](printing-and-formatting.md)).
 - **Exhaustive `match` instead of `switch`.** Pattern matching uses `match expr { case ... => ... }` expressions with no implicit fallthrough ([Enums, Optionals, and Pattern Matching](enums-and-matching.md#exhaustive-match-expressions)).
 - **Explicit `impl Trait for Type` and header synthesis.** Implement traits in `impl Trait for Type { ... }` blocks rather than `extension`s. Request compiler synthesis directly on a struct or enum header (`struct Point: Equatable, Debug, Encode, Decode`), and omit a trait from the list when writing a custom `impl` ([Traits, Generics, and Existentials](traits-and-generics.md#compiler-synthesized-conformances)).
 - **Classes and actors have identity and no inheritance.** Share a class with fixed, shareable fields. A mutable class can change owners with `move`. An [actor](actors-locks-and-cleanup.md#one-turn-per-actor) serializes its methods even across a wait. Use [`Service<State>`](actors-locks-and-cleanup.md#actors-with-servicestate) for a scoped owner.
@@ -88,7 +89,7 @@ impl Profile {
 func loadSummary(id: Int) -> Result<String, AppError> {
     par let profile = fetchProfile(id: id)?
     par let count = fetchOrderCount(id: id)?
-    return .ok("\(profile.name): \(count) orders")
+    return .ok(f"{profile.name}: {count} orders")
 }
 # func main() {
 #     let p = Profile(name: "Ada", tags: ["core"]).bumpingRetries()
@@ -101,6 +102,37 @@ func loadSummary(id: Int) -> Result<String, AppError> {
 ```
 
 Notice how `loadSummary` stays a plain synchronous-looking function—no `async`, `await`, `try`, or `throws`—while still running `fetchProfile` and `fetchOrderCount` concurrently and cancelling the sibling immediately if either returns `.err`.
+
+### Swift string interpolation
+
+A string needs the prefix `f`, and a value goes in braces.
+
+| Swift | Finch |
+| --- | --- |
+| `"Hello, \(name)"` | `f"Hello, {name}"` |
+| `"{\"id\": \(id)}"` | `f"{{\"id\": {id}}}"` |
+| `String(format: "%.2f", cost)` | `f"{cost:.2f}"` |
+| `"\(nickname ?? "none")"` | `f"{nickname ?? "none"}"` |
+| `"\(items)"` | `f"{items!r}"` |
+
+**Reject** the Swift form. The help shows the string to write.
+
+```finch,compile_fail
+func main() {
+    let name = "Wren"
+    print("Hello, \(name)")
+}
+```
+
+```text
+error[E0014]: `\(` does not insert a value
+ --> main.finch:3:19
+  |
+3 |     print("Hello, \(name)")
+  |                   ^^^^^^^ use an f-string
+  |
+  = help: write `f"Hello, {name}"`
+```
 
 ---
 
@@ -200,7 +232,7 @@ Ruby developers love code that reads cleanly from left to right—expressive blo
 
 - **Block-oriented APIs via trailing closures.** Expressions like `withScope { scope in ... }`, `io.withFile(path) { file in ... }`, `items.filter { x in x > 0 }`, and `items.map { x in x * 2 }` bring the same clean flow as Ruby's `do |x| ... end` blocks ([Functions, Argument Labels, and Closures](functions-and-closures.md#closures)).
 - **Readable keyword-style calls.** Ordered argument labels like `padLeft("42", toLength: 5, with: "0")` and `user.copy(role: "admin")` make call sites self-documenting without looking up positional parameter order.
-- **String interpolation and grapheme-aware strings.** `"Hello, \(user.name)!"` works like `"Hello, #{user.name}!"`, and iterating a `String` yields extended grapheme clusters by default so emoji and accented characters are never split accidentally ([UTF-8 Strings and Copy-on-Write Collections](strings-and-collections.md#utf-8-strings)).
+- **String interpolation and grapheme-aware strings.** `f"Hello, {user.name}!"` works like `"Hello, #{user.name}!"`, and iterating a `String` yields extended grapheme clusters by default so emoji and accented characters are never split accidentally ([UTF-8 Strings and Copy-on-Write Collections](strings-and-collections.md#utf-8-strings)).
 - **Friendly integrated tooling.** `finch new`, `finch test` (`@Test` / `#expect`), and `finch fmt` keep project workflows cohesive out of the box ([Testing, Formatting, and Editor Setup](testing-formatting-and-editors.md)).
 
 ### Key differences and shifts
@@ -263,7 +295,7 @@ Python developers value clear, readable code with minimal syntax noise, convenie
 
 ### What feels immediately familiar
 
-- **Low-ceremony syntax without semicolons.** `for item in items`, `while`, `if`, string interpolation `"\(x)"` (just like Python f-strings `f"{x}"`), and concise literals for `[T]`, `[K: V]`, and `Set.from([...])` ([Variables, Types, and Control Flow](basics.md), [UTF-8 Strings and Copy-on-Write Collections](strings-and-collections.md)).
+- **Low-ceremony syntax without semicolons.** `for item in items`, `while`, `if`, f-strings such as `f"{x}"` and `f"{cost:.2f}"`, and concise literals for `[T]`, `[K: V]`, and `Set.from([...])` ([Variables, Types, and Control Flow](basics.md), [UTF-8 Strings and Copy-on-Write Collections](strings-and-collections.md)).
 - **Typed records and strict JSON decoding.** Declaring `struct Config: Equatable, Debug, Encode, Decode` gives you default field values, structural equality, debug formatting, and strict JSON encoding/decoding—similar to `@dataclass` + Pydantic, but checked completely at compile time with zero runtime reflection overhead ([JSON codecs](json-and-rust-interop.md)).
 - **Modern manifest-driven workflow.** `finch.toml` and `finch` (`new`, `check`, `run`, `test`, `fmt`) play the same unified role as `pyproject.toml` paired with `uv`, `pytest`, and `ruff` ([Installing & Your First Finch Project](getting-started.md)).
 - **Calling Rust crates when you need native libraries.** Just as Python projects wrap Rust libraries via PyO3, Finch packages can import Rust crates directly through `[rust.<module>]` in `finch.toml` with generated typed bindings ([Rust interop](rust-interop.md)).
@@ -318,7 +350,7 @@ func checkEndpoints(_ urls: [String]) -> [Result<Int, String>] {
             .map { url in fetchStatus(url) }
             .tryParMap { status -> Result<Int, String> in
                 if status >= 500 {
-                    return .err("server error: \(status)")
+                    return .err(f"server error: {status}")
                 }
                 return .ok(status)
             }

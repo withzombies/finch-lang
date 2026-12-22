@@ -1,6 +1,8 @@
 # RFC — Python-style f-strings for Finch
 
-**Status** — Implemented. See [Formatting with f-strings](../guide/src/strings-and-collections.md#formatting-with-f-strings)
+**Status** — Implemented. F-strings are now the only way to put a value
+inside text. [One string interpolation](one-string-interpolation.md) removed
+`"\(value)"`, which this document shows only as earlier code. See [Formatting with f-strings](../guide/src/strings-and-collections.md#formatting-with-f-strings)
 and [Debug](../guide/src/stdlib/prelude.md#debug).
 
 ## Summary
@@ -61,10 +63,11 @@ combining the number and unit as `elapsed`.
 | --- | --- |
 | `\(fmt.padLeft("\(row.durationUnit)\(unitLabel)", width: 8))` | `{elapsed:>8}` |
 
-Here is a complete, smaller version with the intermediate
-strings named so you can see how the columns fit.
+Here is a complete, smaller version of the earlier code with the
+intermediate strings named so you can see how the columns fit. It no
+longer compiles.
 
-```finch
+```finch,ignore
 import fmt
 
 func main() {
@@ -247,7 +250,7 @@ struct Point: Debug {
 
 impl Display for Point {
     func description() -> String {
-        return "(\(self.x), \(self.y))"
+        return f"({self.x}, {self.y})"
     }
 }
 
@@ -419,7 +422,7 @@ before formatting. The format itself remains a literal.
 
 ### Which strings recognize fields?
 
-Keep the behavior of [ordinary, raw and multiline strings](../guide/src/strings-and-collections.md#literals-interpolation-and-raw-strings).
+Keep the behavior of [ordinary, raw and multiline strings](../guide/src/strings-and-collections.md#literals-f-strings-and-raw-strings).
 Only an immediately adjacent lowercase `f` before `"` or `"""`
 enables brace fields. The letter `f` remains available as a variable
 name. An ordinary JSON string keeps its braces.
@@ -437,8 +440,7 @@ func main() {
 Inside an f-string, double a literal brace as `{{` or `}}`.
 Keep normal string escapes such as `\n` and `\u{301}`. The braces
 inside a Unicode escape belong to that escape. Use the usual
-indentation rule for multiline strings. Do not mix `\(expr)` and
-`{expr}` inside the same f-string. A raw f-string can wait.
+indentation rule for multiline strings. `\(expr)` is an error in every kind of string. A raw f-string can wait.
 
 ### Field grammar
 
@@ -500,10 +502,9 @@ Point to the offending character or expression inside the literal.
 
 **Why add the `f` prefix?** It lets the reader recognize Python-style
 fields immediately. Reinterpreting braces in every string would
-change existing JSON, regular expressions and templates. Keeping
-`\(expr)` for existing code means there are two ways to do plain
-interpolation. Reserve the formatting rules for f-strings alone and
-use f-strings in new formatting examples.
+change existing JSON, regular expressions and templates. This design
+first kept `\(expr)` for existing code, which left two ways to insert a
+value. [That form is gone](one-string-interpolation.md).
 
 **Why keep `fmt`?** A table can measure all rows before choosing a
 width. A duration formatter can pick a unit. Neither decision belongs

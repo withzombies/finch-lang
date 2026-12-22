@@ -159,8 +159,9 @@ Details that commonly cost a compile:
 - Arithmetic traps on overflow. Use `&+`, `&-` and `&*` to wrap. Convert
   number types explicitly with `Int(x)`.
 - `f"{price:.2f}"` formats and `f"{name:<{width}}"` pads. `f"{items!r}"`
-  prints collections and `Debug` types. Avoid `"\(value)"`, which prints
-  only the type name when a value has neither `Display` nor `Debug`.
+  prints collections and `Debug` types. `"\(value)"` is an
+  error (E0014). A plain field needs `Display`, so write `{name ?? "none"}`
+  or `{name!r}` for an optional. Without the `f`, `"{x}"` prints as written.
 - Strings compare by bytes and iterate by visible character.
 - The generated initializer of a public type is private to its module if a
   field without a default is private, and for every class and actor. Offer

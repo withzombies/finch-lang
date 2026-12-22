@@ -1775,7 +1775,7 @@ func crawl<DB: sql.SqlExecutor>(
             }
             guard !rows.isEmpty else { continue }
             inserted += store.insertBatch(rows).mapError { error in
-                "failed to insert manifest rows: \(error)"
+                f"failed to insert manifest rows: {error}"
             }?
             entries = entries.appending(contentsOf: rows)
         }

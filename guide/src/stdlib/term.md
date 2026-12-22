@@ -32,7 +32,7 @@ func fetched(_ path: String, status: Int) -> term.Line {
     row.append("GET ")
     row.append(path, style: Style.new().dim())
     row.append(" ")
-    row.append("\(status)", style: Style.new().fg(color).bold())
+    row.append(f"{status}", style: Style.new().fg(color).bold())
     return row.build()
 }
 
@@ -67,7 +67,7 @@ a line first or let each worker use its own builder.
 ```finch,compile_fail
 import term
 let builder = LineBuilder.new()
-[1, 2].parEach { n in builder.append("\(n)") }
+[1, 2].parEach { n in builder.append(f"{n}") }
 ```
 
 ## Rendering and output
@@ -204,7 +204,7 @@ func main() {
     assert(term.badge("PASS", color: .green) == "\u{001B}[1;32m[PASS]\u{001B}[0m")
     assert(term.badge("INFO", color: .cyan, enabled: false) == "[INFO]")
 
-    let colored = "\(term.green("OK")) \(term.gray("12ms"))"
+    let colored = f"{term.green("OK")} {term.gray("12ms")}"
     assert(term.stripAnsi(colored) == "OK 12ms")
     assert(term.visibleWidth(colored) == 7)
     assert(term.visibleWidth(term.padVisibleRight(colored, width: 10)) == 10)
