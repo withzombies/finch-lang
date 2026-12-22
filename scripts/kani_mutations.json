@@ -789,7 +789,7 @@
     "before": "required.max(SEGMENT_BYTES)",
     "after": "required.max(SEGMENT_BYTES + 1)",
     "harness": "kani_proofs::sched::proof_guarded_segment_handoff",
-    "expect": "ordinary frames must fit the reusable segment"
+    "expect": "|out: &Option<usize>| match *out { Some(size) => size >= SEGMENT_BYTES && size - RESERVE >= needed && (size == SEGMENT_BYTES || size - RESERVE == needed) && size <= isize::MAX as usize, None => needed > isize::MAX as usize - RESERVE, }"
   },
   {
     "id": "segment-reject-limit",
@@ -797,7 +797,7 @@
     "before": "required <= isize::MAX as usize",
     "after": "required < isize::MAX as usize",
     "harness": "kani_proofs::sched::proof_guarded_segment_handoff",
-    "expect": "large frames need exactly the frame and reserve"
+    "expect": "|out: &Option<usize>| match *out { Some(size) => size >= SEGMENT_BYTES && size - RESERVE >= needed && (size == SEGMENT_BYTES || size - RESERVE == needed) && size <= isize::MAX as usize, None => needed > isize::MAX as usize - RESERVE, }"
   },
   {
     "id": "segment-expose-reserve",
@@ -824,10 +824,7 @@
     "before": "*total <= TASK_LIMIT",
     "after": "*total <= TASK_LIMIT + 1",
     "harness": "kani_proofs::sched::proof_guarded_segment_handoff",
-    "expect": "count every extension the task holds",
-    "related": [
-      "refuse only growth past the limit"
-    ]
+    "expect": "|out: &Option<usize>| match *out { Some(total) => total <= TASK_LIMIT && total >= size && total - size == used, None => used > TASK_LIMIT || size > TASK_LIMIT - used, }"
   },
   {
     "id": "segment-refuse-at-limit",
@@ -835,7 +832,7 @@
     "before": "*total <= TASK_LIMIT",
     "after": "*total < TASK_LIMIT",
     "harness": "kani_proofs::sched::proof_guarded_segment_handoff",
-    "expect": "refuse only growth past the limit"
+    "expect": "|out: &Option<usize>| match *out { Some(total) => total <= TASK_LIMIT && total >= size && total - size == used, None => used > TASK_LIMIT || size > TASK_LIMIT - used, }"
   },
   {
     "id": "segment-reuse-too-small",

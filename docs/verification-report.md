@@ -266,11 +266,12 @@ The command fails unless every change is caught and all the clean checks
 pass. It prints a directory under `target/`. Pass `--output` to choose a
 new directory. Read `results.json` alongside each named log. The final
 `summary.json` is written only after the restored proofs pass. The Linux
-x64 toolchain workflow keeps these files in the `kani-mutations` artifact.
+x64 toolchain workflow runs the catalog in three jobs with `--part 1/3` to
+`--part 3/3` and keeps the files of each in a `kani-mutations-N` artifact.
 
 ### Checking the saved evidence
 
-Use the same checkout as the run. If you downloaded the artifact, unpack
+Use the same checkout and the same `--part` as the run. If you downloaded an artifact, unpack
 it so that `results.json` and `summary.json` sit in the directory you
 pass to `--replay`.
 

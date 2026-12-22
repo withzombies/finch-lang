@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from kani_mutations import CATALOG, FAILED, cases, classify, clean_result, minimum, production_source, replay, run
+from kani_mutations import CATALOG, FAILED, cases, classify, clean_result, minimum, part, production_source, replay, run
 
 
 class MutationGate(unittest.TestCase):
@@ -239,6 +239,18 @@ Verification failed for - {name}
                 catalog.write_text(json.dumps([*rows, duplicate]))
                 with self.assertRaisesRegex(ValueError, "duplicates"):
                     cases()
+
+    def test_parts_cover_every_case_once(self):
+        entries = cases()
+        for count in (1, 3, 4):
+            parts = [part(entries, f"{n}/{count}") for n in range(1, count + 1)]
+            ids = [case.id for selected in parts for case in selected]
+            self.assertCountEqual(ids, [case.id for case in entries])
+            proofs = [{case.harness for case in selected} for selected in parts]
+            self.assertEqual(sum(map(len, proofs)), len(set.union(*proofs)))
+        for spec in ("0/3", "4/3", "1", "1/0", "1/9999", "-1/3"):
+            with self.subTest(spec=spec), self.assertRaisesRegex(ValueError, "invalid part"):
+                part(entries, spec)
 
     def test_no_op_ambiguous_and_stale_edits_are_invalid(self):
         edit = replace(self.case, before="old", after="new")

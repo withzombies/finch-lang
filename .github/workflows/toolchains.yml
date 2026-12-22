@@ -186,11 +186,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [native-miri, runtime, scheduler, compiler, mutations]
+        check: [native-miri, runtime, scheduler, compiler, mutations-1, mutations-2, mutations-3]
     runs-on: ubuntu-24.04
-    # Mutations run serially between clean and restored proof batches.
+    # Mutations run serially between clean and restored proof batches, so
+    # three jobs share the cases. Together they run every case.
     # Each individual harness still has the same five-minute deadline.
-    timeout-minutes: ${{ matrix.check == 'mutations' && 180 || 120 }}
+    timeout-minutes: ${{ startsWith(matrix.check, 'mutations') && 180 || 120 }}
     env:
       FINCH_MIRI_TOOLCHAIN: nightly-2025-06-30
     steps:
@@ -223,7 +224,7 @@ jobs:
           cargo kani setup
           cargo kani --version
       - name: Check bounded proofs
-        if: matrix.check != 'native-miri' && matrix.check != 'mutations'
+        if: matrix.check != 'native-miri' && !startsWith(matrix.check, 'mutations')
         env:
           PROOF_GROUP: ${{ matrix.check }}
         run: /usr/bin/time -v ./scripts/verify-kani.sh "$PROOF_GROUP"
@@ -238,16 +239,19 @@ jobs:
           path: target/kani-reach/
           if-no-files-found: error
       - name: Check the proofs against deliberate implementation errors
-        if: matrix.check == 'mutations'
+        if: startsWith(matrix.check, 'mutations')
+        env:
+          CHECK: ${{ matrix.check }}
         run: |
+          part="${CHECK#mutations-}/3"
           python3 -I scripts/test-kani-mutations.py
-          /usr/bin/time -v python3 -I scripts/kani_mutations.py --output target/kani-mutations
-          python3 -I scripts/kani_mutations.py --replay target/kani-mutations
+          /usr/bin/time -v python3 -I scripts/kani_mutations.py --part "$part" --output target/kani-mutations
+          python3 -I scripts/kani_mutations.py --part "$part" --replay target/kani-mutations
       - name: Keep mutation results and proof logs
-        if: always() && matrix.check == 'mutations'
+        if: always() && startsWith(matrix.check, 'mutations')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: kani-mutations
+          name: kani-${{ matrix.check }}
           path: target/kani-mutations/
           if-no-files-found: error
 

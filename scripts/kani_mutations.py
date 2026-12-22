@@ -99,6 +99,17 @@ def cases():
     return entries
 
 
+def part(entries, spec):
+    """Take one share of the cases, such as 2/3. The cases of a proof stay together."""
+    match = re.fullmatch(r"([1-9]\d*)/([1-9]\d*)", spec)
+    number, count = map(int, match.groups()) if match else (0, 0)
+    harnesses = sorted({case.harness for case in entries})
+    if not 1 <= number <= count <= len(harnesses):
+        raise ValueError(f"invalid part {spec}, expected a value such as 1/3")
+    chosen = set(harnesses[number - 1::count])
+    return [case for case in entries if case.harness in chosen]
+
+
 def minimum(harness):
     return max(group.get(harness, 0) for group in REQUIRED.values())
 
@@ -314,7 +325,9 @@ def run(work, selected, out, timeout):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", action="append", help="run only this case (repeatable)")
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("--case", action="append", help="run only this case (repeatable)")
+    choice.add_argument("--part", help="run one share of the cases, such as 1/3")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true", help="validate the catalog without running Kani")
     mode.add_argument("--output", type=Path, help="new directory for logs and results")
@@ -326,6 +339,8 @@ def main():
         selected = [c for c in selected if c.id in args.case]
         if not selected or len(selected) != len(args.case):
             parser.error("unknown or repeated mutation name")
+    if args.part:
+        selected = part(selected, args.part)
     if args.list:
         for case in selected:
             print(case.id, case.harness)
