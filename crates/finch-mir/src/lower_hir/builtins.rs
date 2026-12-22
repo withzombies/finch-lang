@@ -689,7 +689,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     Operand::const_i64(1)
                 };
                 let out = self.b.runtime_value(
-                    "rt_string_drop_first",
+                    symbols::RT_STRING_DROP_FIRST,
                     vec![rec, n],
                     MirType::String,
                     span,
@@ -710,7 +710,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     Operand::const_i64(1)
                 };
                 let out = self.b.runtime_value(
-                    "rt_string_drop_last",
+                    symbols::RT_STRING_DROP_LAST,
                     vec![rec, n],
                     MirType::String,
                     span,
@@ -727,7 +727,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 };
                 let needle = self.lower_expr(&args[0]);
                 let out = self.b.runtime_value(
-                    "rt_string_has_prefix",
+                    symbols::RT_STRING_HAS_PREFIX,
                     vec![rec, needle],
                     MirType::Bool,
                     span,
@@ -744,7 +744,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 };
                 let needle = self.lower_expr(&args[0]);
                 let out = self.b.runtime_value(
-                    "rt_string_has_suffix",
+                    symbols::RT_STRING_HAS_SUFFIX,
                     vec![rec, needle],
                     MirType::Bool,
                     span,
@@ -761,7 +761,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 };
                 let needle = self.lower_expr(&args[0]);
                 let out = self.b.runtime_value(
-                    "rt_string_contains",
+                    symbols::RT_STRING_CONTAINS,
                     vec![rec, needle],
                     MirType::Bool,
                     span,
@@ -779,7 +779,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let needle = self.lower_expr(&args[0]);
                 let out_mty = self.lower_ty(ret_ty);
                 let out = self.b.runtime_value(
-                    "rt_string_byte_offset_of",
+                    symbols::RT_STRING_BYTE_OFFSET_OF,
                     vec![rec, needle],
                     out_mty,
                     span,
@@ -794,9 +794,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         span,
                     );
                 };
-                let out =
-                    self.b
-                        .runtime_value("rt_string_trimmed", vec![rec], MirType::String, span);
+                let out = self.b.runtime_value(
+                    symbols::RT_STRING_TRIMMED,
+                    vec![rec],
+                    MirType::String,
+                    span,
+                );
                 Operand::move_local(out)
             }
             WellKnown::StringLowercasedMethod => {
@@ -807,9 +810,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         span,
                     );
                 };
-                let out =
-                    self.b
-                        .runtime_value("rt_string_lowercased", vec![rec], MirType::String, span);
+                let out = self.b.runtime_value(
+                    symbols::RT_STRING_LOWERCASED,
+                    vec![rec],
+                    MirType::String,
+                    span,
+                );
                 Operand::move_local(out)
             }
             WellKnown::StringUppercasedMethod => {
@@ -820,9 +826,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         span,
                     );
                 };
-                let out =
-                    self.b
-                        .runtime_value("rt_string_uppercased", vec![rec], MirType::String, span);
+                let out = self.b.runtime_value(
+                    symbols::RT_STRING_UPPERCASED,
+                    vec![rec],
+                    MirType::String,
+                    span,
+                );
                 Operand::move_local(out)
             }
             WellKnown::StringReplacingMethod => {
@@ -836,7 +845,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let target = self.lower_expr(&args[0]);
                 let repl = self.lower_expr(&args[1]);
                 let out = self.b.runtime_value(
-                    "rt_string_replacing",
+                    symbols::RT_STRING_REPLACING,
                     vec![rec, target, repl],
                     MirType::String,
                     span,
@@ -853,9 +862,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 };
                 let sep = self.lower_expr(&args[0]);
                 let out_mty = self.lower_ty(ret_ty);
-                let out = self
-                    .b
-                    .runtime_value("rt_string_split", vec![rec, sep], out_mty, span);
+                let out =
+                    self.b
+                        .runtime_value(symbols::RT_STRING_SPLIT, vec![rec, sep], out_mty, span);
                 Operand::move_local(out)
             }
             WellKnown::StringLinesMethod => {
@@ -869,7 +878,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let out_mty = self.lower_ty(ret_ty);
                 let out = self
                     .b
-                    .runtime_value("rt_string_lines", vec![rec], out_mty, span);
+                    .runtime_value(symbols::RT_STRING_LINES, vec![rec], out_mty, span);
                 Operand::move_local(out)
             }
             WellKnown::StringRepeatingMethod => {
@@ -882,7 +891,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 };
                 let n = self.lower_expr(&args[0]);
                 let out = self.b.runtime_value(
-                    "rt_string_repeating",
+                    symbols::RT_STRING_REPEATING,
                     vec![rec, n],
                     MirType::String,
                     span,
@@ -940,9 +949,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 }
                 let out = self.b.new_temp(out_mty, None, span);
                 let symbol = if wk == WellKnown::Utf8ViewToArrayMethod {
-                    "rt_string_utf8_to_array"
+                    symbols::RT_STRING_UTF8_TO_ARRAY
                 } else {
-                    "rt_string_scalars_to_array"
+                    symbols::RT_STRING_SCALARS_TO_ARRAY
                 };
                 self.emit_runtime_call(symbol, vec![string], Some(Place::local(out)), span);
                 Operand::move_local(out)
@@ -975,7 +984,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 };
                 let sep = self.lower_expr(&args[0]);
                 let out = self.b.runtime_value(
-                    "rt_array_join_strings",
+                    symbols::RT_ARRAY_JOIN_STRINGS,
                     vec![rec, sep],
                     MirType::String,
                     span,
@@ -995,7 +1004,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 };
                 let key = self.lower_expr(&args[0]);
                 let out = self.b.runtime_value(
-                    "rt_dict_contains_key",
+                    symbols::RT_DICT_CONTAINS_KEY,
                     vec![rec, key],
                     MirType::Bool,
                     span,
@@ -1013,9 +1022,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     return self.internal_error_operand("missing Dict.keys receiver", ret_ty, span);
                 };
                 let out_mty = self.lower_ty(ret_ty);
-                let out = self
-                    .b
-                    .runtime_value("rt_dict_keys_array", vec![rec], out_mty, span);
+                let out =
+                    self.b
+                        .runtime_value(symbols::RT_DICT_KEYS_ARRAY, vec![rec], out_mty, span);
                 Operand::move_local(out)
             }
             WellKnown::DictValuesMethod => {
@@ -1027,9 +1036,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     );
                 };
                 let out_mty = self.lower_ty(ret_ty);
-                let out = self
-                    .b
-                    .runtime_value("rt_dict_values_array", vec![rec], out_mty, span);
+                let out =
+                    self.b
+                        .runtime_value(symbols::RT_DICT_VALUES_ARRAY, vec![rec], out_mty, span);
                 Operand::move_local(out)
             }
 
@@ -1086,9 +1095,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     );
                 };
                 let other = self.lower_expr(&args[0]);
-                let out =
-                    self.b
-                        .runtime_value("rt_set_is_subset", vec![rec, other], MirType::Bool, span);
+                let out = self.b.runtime_value(
+                    symbols::RT_SET_IS_SUBSET,
+                    vec![rec, other],
+                    MirType::Bool,
+                    span,
+                );
                 Operand::move_local(out)
             }
             WellKnown::SetIsSupersetOfMethod => {
@@ -1100,9 +1112,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     );
                 };
                 let other = self.lower_expr(&args[0]);
-                let out =
-                    self.b
-                        .runtime_value("rt_set_is_subset", vec![other, rec], MirType::Bool, span);
+                let out = self.b.runtime_value(
+                    symbols::RT_SET_IS_SUBSET,
+                    vec![other, rec],
+                    MirType::Bool,
+                    span,
+                );
                 Operand::move_local(out)
             }
             WellKnown::SetIsDisjointWithMethod => {
@@ -1115,7 +1130,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 };
                 let other = self.lower_expr(&args[0]);
                 let out = self.b.runtime_value(
-                    "rt_set_is_disjoint",
+                    symbols::RT_SET_IS_DISJOINT,
                     vec![rec, other],
                     MirType::Bool,
                     span,
@@ -1133,7 +1148,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let out_mty = self.lower_ty(ret_ty);
                 let out = self
                     .b
-                    .runtime_value("rt_set_to_array", vec![rec], out_mty, span);
+                    .runtime_value(symbols::RT_SET_TO_ARRAY, vec![rec], out_mty, span);
                 Operand::move_local(out)
             }
             WellKnown::FileOpenMethod
@@ -4890,13 +4905,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             .b
             .new_temp(MirType::Array(value_ty.clone()), None, span);
         self.emit_runtime_call(
-            "rt_dict_keys_array",
+            symbols::RT_DICT_KEYS_ARRAY,
             vec![Operand::copy_local(dict)],
             Some(Place::local(keys)),
             span,
         );
         self.emit_runtime_call(
-            "rt_dict_values_array",
+            symbols::RT_DICT_VALUES_ARRAY,
             vec![Operand::copy_local(dict)],
             Some(Place::local(values)),
             span,
@@ -5474,37 +5489,37 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
 
         let (sym, is_cancellable_io) = match wk {
-            WellKnown::ListenerBindMethod => ("rt_finch_listener_bind", true),
-            WellKnown::ListenerAcceptMethod => ("rt_finch_listener_accept", true),
-            WellKnown::ListenerLocalPortMethod => ("rt_finch_listener_local_port", false),
-            WellKnown::ListenerCloseMethod => ("rt_finch_listener_close", false),
-            WellKnown::UdpBind => ("rt_finch_udp_bind", true),
-            WellKnown::UdpConnect => ("rt_finch_udp_connect", true),
-            WellKnown::UdpLocal => ("rt_finch_udp_local", true),
-            WellKnown::UdpPeer => ("rt_finch_udp_peer", true),
-            WellKnown::UdpSend => ("rt_finch_udp_send", true),
-            WellKnown::UdpSendTo => ("rt_finch_udp_send_to", true),
-            WellKnown::UdpReceive => ("rt_finch_udp_receive", true),
-            WellKnown::UdpClose => ("rt_finch_udp_close", false),
-            WellKnown::SocketConnectMethod => ("rt_finch_socket_connect", true),
-            WellKnown::SocketConnectHostMethod => ("rt_finch_socket_connect_host", true),
-            WellKnown::SocketPeerEndpointMethod => ("rt_finch_socket_peer_endpoint", true),
-            WellKnown::SocketReadMethod => ("rt_finch_socket_read", true),
-            WellKnown::SocketReadByteMethod => ("rt_finch_socket_read_byte", true),
-            WellKnown::SocketReadLineMethod => ("rt_finch_socket_read_line", true),
-            WellKnown::SocketWriteAllMethod => ("rt_finch_socket_write_all", true),
-            WellKnown::SocketWriteBytesMethod => ("rt_finch_socket_write_bytes", true),
-            WellKnown::SocketCloseMethod => ("rt_finch_socket_close", false),
-            WellKnown::FileOpenMethod => ("rt_finch_file_open", true),
-            WellKnown::FileOpenReadOnlyMethod => ("rt_finch_file_open_read_only", true),
-            WellKnown::FileReadLineMethod => ("rt_finch_file_read_line", true),
-            WellKnown::FileReadAllMethod => ("rt_finch_file_read_all", true),
-            WellKnown::FileWriteAllMethod => ("rt_finch_file_write_all", true),
-            WellKnown::FileWriteBytesMethod => ("rt_finch_file_write_bytes", true),
-            WellKnown::FileReaderMethod => ("rt_finch_file_reader", true),
-            WellKnown::FileCloseMethod => ("rt_finch_file_close", false),
-            WellKnown::ReaderReadLineMethod => ("rt_finch_reader_read_line", true),
-            WellKnown::ReaderReadBytesMethod => ("rt_finch_reader_read_bytes", true),
+            WellKnown::ListenerBindMethod => (symbols::RT_FINCH_LISTENER_BIND, true),
+            WellKnown::ListenerAcceptMethod => (symbols::RT_FINCH_LISTENER_ACCEPT, true),
+            WellKnown::ListenerLocalPortMethod => (symbols::RT_FINCH_LISTENER_LOCAL_PORT, false),
+            WellKnown::ListenerCloseMethod => (symbols::RT_FINCH_LISTENER_CLOSE, false),
+            WellKnown::UdpBind => (symbols::RT_FINCH_UDP_BIND, true),
+            WellKnown::UdpConnect => (symbols::RT_FINCH_UDP_CONNECT, true),
+            WellKnown::UdpLocal => (symbols::RT_FINCH_UDP_LOCAL, true),
+            WellKnown::UdpPeer => (symbols::RT_FINCH_UDP_PEER, true),
+            WellKnown::UdpSend => (symbols::RT_FINCH_UDP_SEND, true),
+            WellKnown::UdpSendTo => (symbols::RT_FINCH_UDP_SEND_TO, true),
+            WellKnown::UdpReceive => (symbols::RT_FINCH_UDP_RECEIVE, true),
+            WellKnown::UdpClose => (symbols::RT_FINCH_UDP_CLOSE, false),
+            WellKnown::SocketConnectMethod => (symbols::RT_FINCH_SOCKET_CONNECT, true),
+            WellKnown::SocketConnectHostMethod => (symbols::RT_FINCH_SOCKET_CONNECT_HOST, true),
+            WellKnown::SocketPeerEndpointMethod => (symbols::RT_FINCH_SOCKET_PEER_ENDPOINT, true),
+            WellKnown::SocketReadMethod => (symbols::RT_FINCH_SOCKET_READ, true),
+            WellKnown::SocketReadByteMethod => (symbols::RT_FINCH_SOCKET_READ_BYTE, true),
+            WellKnown::SocketReadLineMethod => (symbols::RT_FINCH_SOCKET_READ_LINE, true),
+            WellKnown::SocketWriteAllMethod => (symbols::RT_FINCH_SOCKET_WRITE_ALL, true),
+            WellKnown::SocketWriteBytesMethod => (symbols::RT_FINCH_SOCKET_WRITE_BYTES, true),
+            WellKnown::SocketCloseMethod => (symbols::RT_FINCH_SOCKET_CLOSE, false),
+            WellKnown::FileOpenMethod => (symbols::RT_FINCH_FILE_OPEN, true),
+            WellKnown::FileOpenReadOnlyMethod => (symbols::RT_FINCH_FILE_OPEN_READ_ONLY, true),
+            WellKnown::FileReadLineMethod => (symbols::RT_FINCH_FILE_READ_LINE, true),
+            WellKnown::FileReadAllMethod => (symbols::RT_FINCH_FILE_READ_ALL, true),
+            WellKnown::FileWriteAllMethod => (symbols::RT_FINCH_FILE_WRITE_ALL, true),
+            WellKnown::FileWriteBytesMethod => (symbols::RT_FINCH_FILE_WRITE_BYTES, true),
+            WellKnown::FileReaderMethod => (symbols::RT_FINCH_FILE_READER, true),
+            WellKnown::FileCloseMethod => (symbols::RT_FINCH_FILE_CLOSE, false),
+            WellKnown::ReaderReadLineMethod => (symbols::RT_FINCH_READER_READ_LINE, true),
+            WellKnown::ReaderReadBytesMethod => (symbols::RT_FINCH_READER_READ_BYTES, true),
             _ => {
                 let out_mty = self.lower_ty(ret_ty);
                 let out = self.b.save(

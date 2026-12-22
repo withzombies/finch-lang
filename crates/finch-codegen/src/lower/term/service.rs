@@ -94,7 +94,7 @@ pub(super) fn lower(
         let state_ops = elem_ops_ptr(fl, fb, &state.ty, span)?;
         let error_ops = elem_ops_ptr(fl, fb, &failure.ty, span)?;
         let payload = fb.ins().iadd_imm_s(error_ptr, initialization.offset as i64);
-        let entry = fl.runtime_func_ref(fb, "rt_service_serve_closure")?;
+        let entry = fl.runtime_func_ref(fb, symbols::RT_SERVICE_SERVE_CLOSURE)?;
         let call = fb.ins().call(
             entry,
             &[
@@ -104,7 +104,7 @@ pub(super) fn lower(
         (call, Some(service.offset))
     } else {
         let payload = fb.ins().iadd_imm_s(result, reply.offset as i64);
-        let entry = fl.runtime_func_ref(fb, "rt_service_call_closure")?;
+        let entry = fl.runtime_func_ref(fb, symbols::RT_SERVICE_CALL_CLOSURE)?;
         let call = fb
             .ins()
             .call(entry, &[client, thunk, env, return_ops, payload, kind]);

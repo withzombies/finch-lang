@@ -51,8 +51,8 @@ impl Heap<'_> {
         for v in left.data {
             let present = right.find(self, v)?.is_some();
             let keep = match name {
-                "rt_set_is_subset" if !present => return Ok(Value::Bool(false)),
-                "rt_set_is_disjoint" if present => return Ok(Value::Bool(false)),
+                RT_SET_IS_SUBSET if !present => return Ok(Value::Bool(false)),
+                RT_SET_IS_DISJOINT if present => return Ok(Value::Bool(false)),
                 RT_SET_UNION => true,
                 RT_SET_INTERSECTION => present,
                 RT_SET_SUBTRACTING | RT_SET_SYMMETRIC_DIFFERENCE => !present,
@@ -62,7 +62,7 @@ impl Heap<'_> {
                 result.push(v.clone());
             }
         }
-        if matches!(name, "rt_set_is_subset" | "rt_set_is_disjoint") {
+        if matches!(name, RT_SET_IS_SUBSET | RT_SET_IS_DISJOINT) {
             return Ok(Value::Bool(true));
         }
         if matches!(name, RT_SET_UNION | RT_SET_SYMMETRIC_DIFFERENCE) {

@@ -248,7 +248,7 @@ impl<'a> Runtime<'a> {
                 }
                 heap.array((**ty).clone(), items)
             }
-            ("rt_array_join_strings", [a, separator]) => {
+            (RT_ARRAY_JOIN_STRINGS, [a, separator]) => {
                 let sep = heap.string(separator)?;
                 let mut result = String::new();
                 for (index, item) in heap.items(a)?.iter().enumerate() {
@@ -265,24 +265,24 @@ impl<'a> Runtime<'a> {
             }
 
             (RT_DICT_LEN | RT_SET_LEN, [t]) => heap.table_len(t, name == RT_DICT_LEN),
-            ("rt_dict_keys_array", [t]) => heap.snapshot(t, true, false),
-            ("rt_dict_values_array", [t]) => heap.snapshot(t, true, true),
+            (RT_DICT_KEYS_ARRAY, [t]) => heap.snapshot(t, true, false),
+            (RT_DICT_VALUES_ARRAY, [t]) => heap.snapshot(t, true, true),
             (
                 RT_SET_UNION
                 | RT_SET_INTERSECTION
                 | RT_SET_SUBTRACTING
                 | RT_SET_SYMMETRIC_DIFFERENCE
-                | "rt_set_is_disjoint"
-                | "rt_set_is_subset",
+                | RT_SET_IS_DISJOINT
+                | RT_SET_IS_SUBSET,
                 [a, b],
             ) => {
                 let result = heap.set_operation(name, a, b)?;
                 release_consumed(heap, name, a)?;
                 Ok(result)
             }
-            ("rt_set_to_array", [t]) => heap.snapshot(t, false, false),
+            (RT_SET_TO_ARRAY, [t]) => heap.snapshot(t, false, false),
 
-            ("rt_string_contains", [s, n]) => Ok(Bool(heap.string(s)?.contains(heap.string(n)?))),
+            (RT_STRING_CONTAINS, [s, n]) => Ok(Bool(heap.string(s)?.contains(heap.string(n)?))),
             (RT_STRING_NORMALIZE, [s, form]) => {
                 let text = heap.string(s)?;
                 heap.text(match form.integer()? {
@@ -293,14 +293,14 @@ impl<'a> Runtime<'a> {
                     _ => return Err(invalid("unknown Unicode normalization form")),
                 })
             }
-            ("rt_string_utf8_to_array", [s]) => {
+            (RT_STRING_UTF8_TO_ARRAY, [s]) => {
                 let text = heap.string(s)?;
                 if text.len() > MAX_VALUES {
                     return Err(limit("byte array is too large"));
                 }
                 heap.array(MirType::u8(), text.bytes().map(Value::byte).collect())
             }
-            ("rt_string_scalars_to_array", [s]) => {
+            (RT_STRING_SCALARS_TO_ARRAY, [s]) => {
                 let text = heap.string(s)?;
                 if text.chars().count() > MAX_VALUES {
                     return Err(limit("scalar array is too large"));
@@ -332,9 +332,7 @@ impl<'a> Runtime<'a> {
             (RT_STRING_CLUSTER_COUNT, [s]) => {
                 Ok(Value::int(heap.string(s)?.graphemes(true).count() as i64))
             }
-            ("rt_string_scalar_count", [s]) => {
-                Ok(Value::int(heap.string(s)?.chars().count() as i64))
-            }
+            (RT_STRING_SCALAR_COUNT, [s]) => Ok(Value::int(heap.string(s)?.chars().count() as i64)),
             (RT_STRING_CLUSTER_AT, [s, i]) => {
                 let suffix = heap
                     .string(s)?
@@ -391,7 +389,7 @@ impl<'a> Runtime<'a> {
                 };
                 heap.text(result)
             }
-            ("rt_string_repeating", [s, n]) => {
+            (RT_STRING_REPEATING, [s, n]) => {
                 let text = heap.string(s)?;
                 let n = n.integer()?.max(0) as usize;
                 if text.len().saturating_mul(n) > MAX_BYTES {

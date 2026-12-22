@@ -746,7 +746,7 @@ impl Scan<'_, '_, '_> {
             Search::Filter => {
                 let empty = Operand::empty(MirType::String);
                 Operand::move_local(self.call(
-                    MirCallee::runtime("rt_array_join_strings"),
+                    MirCallee::runtime(symbols::RT_ARRAY_JOIN_STRINGS),
                     vec![Operand::move_local(out), empty],
                     MirType::String,
                 ))

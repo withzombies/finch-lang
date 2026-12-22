@@ -74,7 +74,7 @@ fn invoke(
         let retain = fl.runtime_func_ref(fb, symbols::RT_RC_INC)?;
         fb.ins().call(retain, &[env]);
         let (_, code) = FuncLowering::alloc_temp_slot(fb, 1, 1);
-        let run = fl.runtime_func_ref(fb, "rt_timeout_call_three_exit")?;
+        let run = fl.runtime_func_ref(fb, symbols::RT_TIMEOUT_CALL_THREE_EXIT)?;
         fb.ins().call(run, &[arg, function, env, outcome, code]);
         return Ok(fb.ins().load(types::I8, flags, code, 0));
     }

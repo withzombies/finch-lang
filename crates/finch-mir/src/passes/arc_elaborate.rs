@@ -826,13 +826,14 @@ impl CallConventions {
             MirCallee::Builtin(id) => id.declaration().params.get(arg_idx).is_some_and(|param| {
                 param.ty.input_ownership() == finch_abi::builtins::Ownership::Owned
             }),
-            MirCallee::Runtime(sym) => match sym.as_str() {
-                name if symbols::consumes_first_argument(name) => arg_idx == 0,
-                // `rt_scope_signal_err(scope, err_val)` boxes `err_val` without `RcInc`.
-                symbols::RT_SCOPE_SIGNAL_ERR => arg_idx == 1,
-                // The other task owns a claim, even if the sender keeps a copy.
-                _ => callee.publication().is_some_and(|p| p.contains(arg_idx)),
-            },
+            // The other task owns a claim, even if the sender keeps a copy.
+            MirCallee::Runtime(name) => callee.publication().map_or_else(
+                || {
+                    symbols::lookup_runtime_symbol(name)
+                        .is_some_and(|symbol| symbol.takes == Some(arg_idx))
+                },
+                |publication| publication.contains(arg_idx),
+            ),
         }
     }
 }

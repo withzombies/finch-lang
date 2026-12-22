@@ -94,7 +94,7 @@ impl MirCallee {
     /// Resolve private builtins by declaration identity, never by spelling.
     pub fn may_block_or_suspend(&self) -> bool {
         match self {
-            Self::Runtime(name) => symbols::lookup_runtime_symbol(name).is_some_and(|s| s.may_park),
+            Self::Runtime(name) => symbols::lookup_runtime_symbol(name).is_some_and(|s| s.parks),
             Self::Builtin(id) => id.declaration().effects.may_block_or_suspend(),
             Self::Direct(_)
             | Self::Witness { .. }

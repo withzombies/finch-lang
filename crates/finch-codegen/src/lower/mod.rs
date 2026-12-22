@@ -532,7 +532,6 @@ impl<'a> ModuleCodegen<'a> {
                                     // Polymorphic runtime operations and the par error
                                     // pseudo-call expand during terminator lowering.
                                     None if runtime
-                                        && name != "rt_unpack_par_err"
                                         && finch_abi::lookup_runtime_symbol(name).is_none() =>
                                     {
                                         return Err(CodegenError::Module(format!(

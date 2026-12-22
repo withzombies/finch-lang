@@ -1,6 +1,7 @@
 //! JSON entry points. A user codec can return an error or be cancelled.
 //! Its borrowed runtime handle belongs to the root operation in either case.
 
+use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::{HirExpr, Ty, WellKnown};
 
@@ -17,8 +18,8 @@ struct JsonResult {
     join: BlockId,
 }
 
-const FREE_ENCODER: &str = "rt_codec_enc_free";
-const FREE_DECODER: &str = "rt_codec_dec_free";
+const FREE_ENCODER: &str = symbols::RT_CODEC_ENC_FREE;
+const FREE_DECODER: &str = symbols::RT_CODEC_DEC_FREE;
 
 impl FnLowerer<'_, '_> {
     pub fn lower_json_quote(&mut self, args: &[HirExpr], span: Span) -> Operand {
@@ -37,7 +38,7 @@ impl FnLowerer<'_, '_> {
             .b
             .new_temp(MirType::String, Some("jq_out".into()), span);
         self.emit_runtime_call(
-            "rt_codec_json_quote",
+            symbols::RT_CODEC_JSON_QUOTE,
             vec![text],
             Some(Place::local(out)),
             span,
@@ -80,7 +81,7 @@ impl FnLowerer<'_, '_> {
         let handle_ty = self.ctx.lower_ty(&writer_ty);
         let handle = self.b.new_temp(handle_ty, Some("codec_enc".into()), span);
         self.emit_runtime_call(
-            "rt_codec_enc_new",
+            symbols::RT_CODEC_ENC_NEW,
             vec![Operand::const_bool(false)],
             Some(Place::local(handle)),
             span,
@@ -112,7 +113,7 @@ impl FnLowerer<'_, '_> {
             .b
             .new_temp(MirType::String, Some("enc_str".into()), span);
         self.emit_runtime_call(
-            "rt_codec_enc_finish",
+            symbols::RT_CODEC_ENC_FINISH,
             vec![Operand::copy_local(handle)],
             Some(Place::local(encoded)),
             span,
@@ -177,7 +178,7 @@ impl FnLowerer<'_, '_> {
             .b
             .new_temp(MirType::Enum(parsed_ty), Some("parse_res".into()), span);
         self.emit_runtime_call(
-            "rt_codec_parse_json",
+            symbols::RT_CODEC_PARSE_JSON,
             vec![text],
             Some(Place::local(parsed)),
             span,
@@ -223,7 +224,7 @@ impl FnLowerer<'_, '_> {
         }
         let check_ty = self.ctx.ensure_result_enum(&Ty::Void, &err);
         let checked = self.b.runtime_value(
-            "rt_codec_dec_check_unknown",
+            symbols::RT_CODEC_DEC_CHECK_UNKNOWN,
             vec![Operand::copy_local(handle)],
             MirType::Enum(check_ty),
             span,

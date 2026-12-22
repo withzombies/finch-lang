@@ -238,13 +238,13 @@ impl FnLowerer<'_, '_> {
                 let keys_ty = MirType::array(self.ctx.lower_ty(k));
                 let values_ty = MirType::array(self.ctx.lower_ty(v));
                 let keys = self.cursor_call(
-                    "rt_dict_keys_array",
+                    symbols::RT_DICT_KEYS_ARRAY,
                     vec![Operand::copy_local(src)],
                     keys_ty,
                     span,
                 );
                 values = Some(self.cursor_call(
-                    "rt_dict_values_array",
+                    symbols::RT_DICT_VALUES_ARRAY,
                     vec![Operand::copy_local(src)],
                     values_ty,
                     span,
@@ -253,7 +253,12 @@ impl FnLowerer<'_, '_> {
             }
             Ty::Set(t) => {
                 let arr = MirType::array(self.ctx.lower_ty(t));
-                self.cursor_call("rt_set_to_array", vec![Operand::copy_local(src)], arr, span)
+                self.cursor_call(
+                    symbols::RT_SET_TO_ARRAY,
+                    vec![Operand::copy_local(src)],
+                    arr,
+                    span,
+                )
             }
             Ty::Opaque { def, .. } if *def == WellKnown::Utf16View.def_id() => {
                 let ty = MirType::array(MirType::u16());
@@ -272,7 +277,7 @@ impl FnLowerer<'_, '_> {
                 self.read_projected_place(Place::local(src).field(0), MirType::String, None, span)
             }
             Ty::Opaque { .. } => self.cursor_call(
-                "rt_string_scalars_to_array",
+                symbols::RT_STRING_SCALARS_TO_ARRAY,
                 vec![Operand::field(src, 0)],
                 MirType::array(MirType::u32()),
                 span,

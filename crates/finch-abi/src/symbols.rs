@@ -1,1420 +1,421 @@
-//! Canonical `rt_*` C ABI runtime symbol names and effect metadata.
+//! The runtime functions that compiled code calls, one row for each.
 //!
-//! Both `finch-codegen` (when importing runtime helpers into Cranelift modules)
-//! and `finch-rt` (when exporting `#[unsafe(no_mangle)] extern "C"` symbols)
-//! reference this single source of truth so symbol spellings never drift.
+//! A row gives the C name, the signature and the effects. MIR lowering, ARC,
+//! codegen, the interpreter and the runtime all read them from here.
 
-/// High-level runtime subsystem owning a `rt_*` symbol.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SymbolCategory {
-    /// Printing, assertions, preconditions, and traps.
-    Core,
-    /// Allocation, ARC, weak references, promotion, cycle collection, outcomes.
-    Memory,
-    /// Runtime bootstrap, cooperative polls, scopes, spawning, joining, cancellation.
-    Scheduler,
-    /// Native stack bridge and buffer borrow pinning.
-    Ffi,
-    /// UTF-8 Copy-on-Write string operations.
-    String,
-    /// Copy-on-Write `Array`, `Dictionary`, and `Set` operations.
-    Collection,
-    /// `Atomic`, `Mutex`, `Semaphore`, `Service`, and internal `Channel`.
-    Sync,
-    /// Non-blocking `File`, `Socket`, and `Listener` I/O.
-    Io,
-    /// TBB-inspired `Pool` quotas, `Stream` pipelines, worklists, adaptive
-    /// parallel `Array` kernels, `parRace`, and `Cancellation` shims.
-    Parallel,
-}
+use crate::builtins::Scalar::{self, F64, I8, I32, I64, Pointer as Ptr};
 
-/// Static metadata describing a canonical `rt_*` runtime symbol.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// The signature and effects of one runtime function.
+#[derive(Debug, Clone, Copy)]
 pub struct RuntimeSymbol {
-    /// Unprefixed C symbol name (e.g. `"rt_print_i64"`).
     pub name: &'static str,
-    /// Owning runtime subsystem.
-    pub category: SymbolCategory,
-    /// Whether this runtime call may cooperatively park the calling green thread.
-    pub may_park: bool,
-    /// Whether this runtime call may abort/trap the process on invariant failure.
-    pub may_trap: bool,
+    /// Parameters and results in the C calling convention. Codegen expands a
+    /// call to an operation without a signature here, or infers one from it.
+    pub signature: Option<(&'static [Scalar], &'static [Scalar])>,
+    /// May the call park the task?
+    pub parks: bool,
+    /// The argument whose claim passes from the caller to the runtime. A
+    /// collection or string without another owner is edited in place and
+    /// otherwise released after making a copy.
+    pub takes: Option<usize>,
 }
 
-// ---------------------------------------------------------------------------
-// Core / Prelude / Diagnostics
-// ---------------------------------------------------------------------------
+impl RuntimeSymbol {
+    const fn new(
+        name: &'static str,
+        signature: Option<(&'static [Scalar], &'static [Scalar])>,
+    ) -> Self {
+        Self {
+            name,
+            signature,
+            parks: false,
+            takes: None,
+        }
+    }
 
-pub const RT_PRINT_I64: &str = "rt_print_i64";
-pub const RT_PRINT_U64: &str = "rt_print_u64";
-pub const RT_PRINT_F64: &str = "rt_print_f64";
-pub const RT_PRINT_STR: &str = "rt_print_str";
-pub const RT_PRINT_BOOL: &str = "rt_print_bool";
-pub const RT_ASSERT_FAIL: &str = "rt_assert_fail";
-pub const RT_PRECONDITION_FAIL: &str = "rt_precondition_fail";
-pub const RT_TEST_CASE_INDEX: &str = "rt_test_case_index";
-pub const RT_TEST_CASE_PROGRESS: &str = "rt_test_case_progress";
+    const fn parks(mut self) -> Self {
+        self.parks = true;
+        self
+    }
+
+    const fn takes(mut self, argument: usize) -> Self {
+        self.takes = Some(argument);
+        self
+    }
+}
+
+macro_rules! runtime_symbols {
+    ($(#[$about:meta])* $list:ident, $find:ident;
+        $($(#[$doc:meta])* $symbol:ident $(($($param:ident),*) $(-> $result:ident)?)?
+            = $name:expr $(, $effect:ident $(($index:literal))?)*;)+
+    ) => {
+        $($(#[$doc])* pub const $symbol: &str = $name;)+
+
+        $(#[$about])*
+        pub const $list: &[RuntimeSymbol] = &[$(
+            RuntimeSymbol::new($symbol, runtime_symbols!(@signature $(($($param),*) $(-> $result)?)?))
+                $(.$effect($($index)?))*,
+        )+];
+
+        fn $find(name: &str) -> Option<&'static RuntimeSymbol> {
+            #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+            enum Row { $($symbol,)+ }
+            let row = match name {
+                $($symbol => Row::$symbol,)+
+                _ => return None,
+            };
+            $list.get(row as usize)
+        }
+    };
+    (@signature ($($param:ident),*) $(-> $result:ident)?) => { Some((&[$($param),*], &[$($result)?])) };
+    (@signature) => { None };
+}
+
+runtime_symbols! {
+    /// The functions that every runtime archive has to export.
+    ALL_RUNTIME_SYMBOLS, exported;
+
+    // Core / Prelude / Diagnostics
+    RT_PRINT_I64(I64) = "rt_print_i64";
+    RT_PRINT_U64(I64) = "rt_print_u64";
+    RT_PRINT_F64(F64) = "rt_print_f64";
+    RT_PRINT_STR(Ptr) = "rt_print_str";
+    RT_PRINT_BOOL(I8) = "rt_print_bool";
+    RT_ASSERT_FAIL(Ptr, I64, Ptr, I64, I32) = "rt_assert_fail";
+    RT_PRECONDITION_FAIL(Ptr, I64, Ptr, I64, I32) = "rt_precondition_fail";
+    RT_TEST_CASE_INDEX(I64) -> I64 = "rt_test_case_index";
+    RT_TEST_CASE_PROGRESS(I64) -> I8 = "rt_test_case_progress";
+
+    // Memory / ARC / Weak / Cycle Collection / Outcomes
+    RT_ALLOC_OBJ(Ptr) -> Ptr = "rt_alloc_obj";
+    RT_DEALLOC_OBJ(Ptr) = "rt_dealloc_obj";
+    RT_RC_INC(Ptr) = "rt_rc_inc";
+    RT_RC_DEC(Ptr) = "rt_rc_dec";
+    RT_RC_DEC_ACYCLIC(Ptr) = "rt_rc_dec_acyclic";
+    RT_RC_DEC_CYCLIC(Ptr) = "rt_rc_dec_cyclic";
+    RT_RC_IS_UNIQUE(Ptr) -> I8 = "rt_rc_is_unique";
+    RT_MAKE_SHARED(Ptr) = "rt_make_shared";
+    RT_MAKE_SHARED_LEAVES(Ptr) = "rt_make_shared_leaves";
+    RT_FLUSH_SUSPECTS(Ptr) -> I64 = "rt_flush_suspects";
+    RT_COLLECT_CYCLES(Ptr) -> I64 = "rt_collect_cycles";
+    RT_WEAK_STORE(Ptr, Ptr) = "rt_weak_store";
+    RT_WEAK_LOAD(Ptr) -> Ptr = "rt_weak_load";
+    RT_WEAK_CLEAR(Ptr) = "rt_weak_clear";
+    RT_WEAK_DESTROY(Ptr) = "rt_weak_destroy";
+    RT_OUTCOME_NEW(I32) -> Ptr = "rt_outcome_new";
+    RT_OUTCOME_FREE(Ptr) = "rt_outcome_free";
+
+    // Scheduler / Tasks / Scopes / Cancellation
+    /// Finch executables import this versioned entry point so the linker
+    /// rejects stale objects after a change to the runtime ABI.
+    RT_RUNTIME_MAIN(I32, Ptr, Ptr) -> I32 = crate::runtime_abi!(entry);
+    RT_STACK_REMAINING() -> Ptr = "rt_stack_remaining";
+    RT_STACK_CALL(Ptr, Ptr, Ptr) = "rt_stack_call", parks;
+    RT_POLL_CHECK(Ptr) -> I8 = "rt_poll_check", parks;
+    RT_YIELD_NOW(Ptr) -> I8 = "rt_yield_now", parks;
+    RT_SLEEP_MS(Ptr, I64) -> I8 = "rt_sleep_ms", parks;
+    RT_SCOPE_BEGIN(Ptr) -> Ptr = "rt_scope_begin";
+    RT_SCOPE_SPAWN = "rt_scope_spawn", parks;
+    RT_SIGNAL_REGISTER(I64, Ptr) -> I64 = "rt_signal_register";
+    RT_TASK_BIND(I64, Ptr, Ptr) -> I64 = "rt_task_bind";
+    RT_TASK_READ(I64, Ptr, Ptr, Ptr) = "rt_task_read";
+    RT_TASK_JOIN = "rt_task_join", parks;
+    /// The scope boxes the error without another retain.
+    RT_SCOPE_SIGNAL_ERR(Ptr, I64, I64) = "rt_scope_signal_err", takes(1);
+    RT_SCOPE_CANCEL(Ptr) = "rt_scope_cancel";
+    RT_SCOPE_HOLD_NEXT(Ptr) = "rt_scope_hold_next";
+    RT_SCOPE_DRAIN(Ptr, Ptr) -> I8 = "rt_scope_drain", parks;
+    RT_SCOPE_END(Ptr) = "rt_scope_end";
+    RT_SCOPE_WITH_TIMEOUT = "rt_scope_with_timeout", parks;
+    RT_SCOPED_MASK_SET(Ptr, I8) -> I8 = "rt_scoped_mask_set";
+    RT_CANCEL_IS_REQUESTED(Ptr) -> I8 = "rt_cancel_is_requested";
+
+    // FFI Bridge
+    RT_FFI_CALL(Ptr, Ptr) -> I32 = "rt_ffi_call";
+    RT_FFI_CALL_ASYNC(Ptr, Ptr) -> I32 = "rt_ffi_call_async", parks;
+    RT_RUST_TIMER_AFTER(I64, I64, Ptr) -> I64 = "rt_rust_timer_after";
+    RT_RUST_TIMER_CANCEL(I64) = "rt_rust_timer_cancel";
+    RT_RUST_SUBMIT(I64, Ptr) -> I32 = "rt_rust_submit";
+    RT_FFI_CALL_JOINED(Ptr, Ptr) -> I32 = "rt_ffi_call_joined", parks;
+    RT_FFI_CALL_BLOCKING = "rt_ffi_call_blocking", parks;
+    RT_BUFFER_BORROW_PIN(Ptr) = "rt_buffer_borrow_pin";
+    RT_BUFFER_BORROW_UNPIN(Ptr) = "rt_buffer_borrow_unpin";
+
+    // Strings
+    RT_STRING_FROM_UTF8(Ptr, I64, Ptr) -> I8 = "rt_string_from_utf8";
+    RT_STRING_FROM_UTF8_ARRAY(Ptr, Ptr) -> I8 = "rt_string_from_utf8_array";
+    RT_STRING_FROM_UTF8_LOSSY_ARRAY(Ptr) -> Ptr = "rt_string_from_utf8_lossy_array";
+    RT_STRING_BYTE_LEN(Ptr) -> I64 = "rt_string_byte_len";
+    RT_STRING_BYTE_AT(Ptr, I64) -> I8 = "rt_string_byte_at";
+    RT_STRING_BYTES_PTR(Ptr) -> Ptr = "rt_string_bytes_ptr";
+    RT_STRING_CONCAT(Ptr, Ptr) -> Ptr = "rt_string_concat", takes(0);
+    RT_STRING_EQ(Ptr, Ptr) -> I8 = "rt_string_eq";
+    RT_STRING_CMP(Ptr, Ptr) -> I32 = "rt_string_cmp";
+    RT_STRING_HASH(Ptr, I64, I64) -> I64 = "rt_string_hash";
+    RT_STRING_CLUSTER_COUNT(Ptr) -> I64 = "rt_string_cluster_count";
+    RT_STRING_CLUSTER_AT(Ptr, I64) -> Ptr = "rt_string_cluster_at";
+    RT_STRING_PREFIX(Ptr, I64) -> Ptr = "rt_string_prefix";
+    RT_STRING_SUFFIX(Ptr, I64) -> Ptr = "rt_string_suffix";
+    RT_STRING_SLICE_UTF8(Ptr, I64, I64, Ptr) -> I8 = "rt_string_slice_utf8";
+    RT_STRING_NORMALIZE(Ptr, I8) -> Ptr = "rt_string_normalize";
+    RT_STRING_FROM_I64(I64) -> Ptr = "rt_string_from_i64";
+    RT_STRING_FROM_BOOL(I8) -> Ptr = "rt_string_from_bool";
+
+    // Collections (Array, Dictionary, Set)
+    RT_ARRAY_NEW(I64, Ptr) -> Ptr = "rt_array_new";
+    RT_ARRAY_LEN(Ptr) -> I64 = "rt_array_len";
+    RT_ARRAY_GET(Ptr, I64, Ptr) = "rt_array_get";
+    RT_ARRAY_SET(Ptr, I64, Ptr) -> Ptr = "rt_array_set", takes(0);
+    RT_ARRAY_PUSH(Ptr, Ptr, Ptr) -> Ptr = "rt_array_push", takes(0);
+    RT_ARRAY_POP = "rt_array_pop", takes(0);
+    RT_ARRAY_INSERT(Ptr, Ptr, Ptr, I64) -> Ptr = "rt_array_insert", takes(0);
+    RT_ARRAY_REMOVE(Ptr, I64) -> Ptr = "rt_array_remove", takes(0);
+    RT_ARRAY_SLICE(Ptr, I64, I64) -> Ptr = "rt_array_slice";
+    RT_DICT_NEW(I64, Ptr) -> Ptr = "rt_dict_new";
+    RT_DICT_LEN(Ptr) -> I64 = "rt_dict_len";
+    RT_DICT_GET(Ptr, Ptr, Ptr) -> I8 = "rt_dict_get";
+    RT_DICT_INSERT(Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_dict_insert", takes(0);
+    RT_DICT_REMOVE(Ptr, Ptr) -> Ptr = "rt_dict_remove", takes(0);
+    RT_DICT_MERGE(Ptr, Ptr) -> Ptr = "rt_dict_merge", takes(0);
+    RT_SET_NEW(I64, Ptr) -> Ptr = "rt_set_new";
+    RT_SET_LEN(Ptr) -> I64 = "rt_set_len";
+    RT_SET_CONTAINS(Ptr, Ptr) -> I8 = "rt_set_contains";
+    RT_SET_INSERT(Ptr, Ptr, Ptr) -> Ptr = "rt_set_insert", takes(0);
+    RT_SET_REMOVE(Ptr, Ptr) -> Ptr = "rt_set_remove", takes(0);
+    RT_SET_UNION(Ptr, Ptr) -> Ptr = "rt_set_union", takes(0);
+    RT_SET_INTERSECTION(Ptr, Ptr) -> Ptr = "rt_set_intersection";
+    RT_SET_SUBTRACTING(Ptr, Ptr) -> Ptr = "rt_set_subtracting", takes(0);
+    RT_SET_SYMMETRIC_DIFFERENCE(Ptr, Ptr) -> Ptr = "rt_set_symmetric_difference", takes(0);
+
+    // Sync / Atomics / Mutex / Semaphore / Service / Internal Channel
+    RT_ATOMIC_NEW(I64) -> Ptr = "rt_atomic_new";
+    RT_MODULE_ATOMIC(Ptr, I64) -> Ptr = "rt_module_atomic";
+    RT_ATOMIC_READ(Ptr) -> I64 = "rt_atomic_read";
+    RT_ATOMIC_STORE(Ptr, I64) = "rt_atomic_store";
+    RT_ATOMIC_ADD(Ptr, I64) -> I64 = "rt_atomic_add";
+    RT_ATOMIC_FETCH_ADD(Ptr, I64) -> I64 = "rt_atomic_fetch_add";
+    RT_ACTOR_ENTER(Ptr, Ptr, I64) -> I8 = "rt_actor_enter", parks;
+    RT_ACTOR_EXIT(Ptr) = "rt_actor_exit";
+    RT_ACTOR_INLINE_ENTER() = "rt_actor_inline_enter";
+    RT_ACTOR_INLINE_EXIT() = "rt_actor_inline_exit";
+    RT_MUTEX_NEW(Ptr) -> Ptr = "rt_mutex_new";
+    RT_MUTEX_FREE(Ptr) = "rt_mutex_free";
+    RT_MUTEX_LOCK(Ptr) -> I8 = "rt_mutex_lock", parks;
+    RT_MUTEX_UNLOCK(Ptr) = "rt_mutex_unlock";
+    RT_MUTEX_LOCK_MULTI(Ptr, I64) -> I8 = "rt_mutex_lock_multi", parks;
+    RT_MUTEX_UNLOCK_MULTI(Ptr, I64) = "rt_mutex_unlock_multi";
+    RT_SEMAPHORE_NEW(I64) -> Ptr = "rt_semaphore_new";
+    RT_SEMAPHORE_ACQUIRE(Ptr) -> I8 = "rt_semaphore_acquire", parks;
+    RT_SEMAPHORE_TRY_ACQUIRE(Ptr) -> I8 = "rt_semaphore_try_acquire";
+    RT_SEMAPHORE_RELEASE(Ptr) = "rt_semaphore_release";
+    RT_SERVICE_NEW(I64) -> Ptr = "rt_service_new";
+    RT_MODULE_SERVICE(Ptr, I64) -> Ptr = "rt_module_service";
+    RT_SERVICE_SERVE = "rt_service_serve", parks;
+    RT_SERVICE_CALL = "rt_service_call", parks;
+    RT_SERVICE_CLOSE = "rt_service_close";
+    RT_CHANNEL_NEW = "rt_channel_new";
+    RT_CHANNEL_SEND = "rt_channel_send", parks;
+    RT_CHANNEL_RECV = "rt_channel_recv", parks;
+    RT_CHANNEL_CLOSE = "rt_channel_close";
+
+    // I/O (File, Socket, Listener)
+    RT_FILE_OPEN = "rt_file_open", parks;
+    RT_FILE_READ = "rt_file_read", parks;
+    RT_FILE_PREAD = "rt_file_pread", parks;
+    RT_FILE_WRITE = "rt_file_write", parks;
+    RT_FILE_CLOSE = "rt_file_close";
+    RT_SOCKET_CONNECT = "rt_socket_connect", parks;
+    RT_SOCKET_READ = "rt_socket_read", parks;
+    RT_SOCKET_WRITE = "rt_socket_write", parks;
+    RT_SOCKET_CLOSE = "rt_socket_close";
+    RT_LISTENER_BIND = "rt_listener_bind";
+    RT_LISTENER_ACCEPT = "rt_listener_accept", parks;
+    RT_LISTENER_LOCAL_PORT = "rt_listener_local_port";
+    RT_LISTENER_CLOSE = "rt_listener_close";
+
+    // TBB-inspired parallel engine: pools, streams, worklists, kernels, races
+    // (`crate::tbb` documents handle type IDs, thunk ABIs, and `+0`/`+1` rules)
+    RT_POOL_NEW(I64) -> Ptr = "rt_pool_new";
+    RT_POOL_LIMIT(Ptr) -> I64 = "rt_pool_limit";
+    RT_POOL_CURRENT() -> Ptr = "rt_pool_current";
+    RT_POOL_PUSH_AMBIENT(Ptr) -> Ptr = "rt_pool_push_ambient";
+    RT_POOL_POP_AMBIENT(Ptr) = "rt_pool_pop_ambient";
+    RT_POOL_ADMIT_SIBLING(Ptr, I8) -> I8 = "rt_pool_admit_sibling", parks;
+    RT_POOL_TRY_ACQUIRE_SIBLING() -> Ptr = "rt_pool_try_acquire_sibling", parks;
+    RT_POOL_SIBLING_ENTER(Ptr) = "rt_pool_sibling_enter";
+    RT_POOL_RELEASE_SIBLING(Ptr) = "rt_pool_release_sibling";
+    RT_POOL_ABANDON_SIBLING(Ptr) = "rt_pool_abandon_sibling";
+    RT_STREAM_OPEN_CURSOR(Ptr, Ptr) -> Ptr = "rt_stream_open_cursor";
+    RT_STREAM_CURSOR_NEXT(Ptr, Ptr, Ptr) -> I8 = "rt_stream_cursor_next", parks;
+    RT_STREAM_CURSOR_CLOSE(Ptr) = "rt_stream_cursor_close";
+    RT_STREAM_EMPTY() -> Ptr = "rt_stream_empty";
+    RT_STREAM_FROM_ARRAY(Ptr, Ptr) -> Ptr = "rt_stream_from_array";
+    RT_STREAM_FROM_SET(Ptr, Ptr, Ptr) -> Ptr = "rt_stream_from_set";
+    RT_STREAM_FROM_RANGE(I64, I64, I8) -> Ptr = "rt_stream_from_range";
+    RT_STREAM_FROM_PULL(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_from_pull";
+    RT_STREAM_MAP(Ptr, Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_map";
+    RT_STREAM_FILTER(Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_filter";
+    RT_STREAM_CHAIN(Ptr, Ptr, Ptr) -> Ptr = "rt_stream_chain";
+    RT_STREAM_ZIP(Ptr, Ptr, Ptr, Ptr, Ptr, I64) -> Ptr = "rt_stream_zip";
+    RT_STREAM_BATCHED(Ptr, I64, I64, Ptr, I8) -> Ptr = "rt_stream_batched";
+    RT_LISTENER_CONNECTIONS_STREAM(Ptr, Ptr, Ptr) -> Ptr = "rt_listener_connections_stream";
+    RT_STREAM_BUFFER(Ptr, I64, Ptr) -> Ptr = "rt_stream_buffer";
+    RT_STREAM_LATEST(Ptr, Ptr) -> Ptr = "rt_stream_latest";
+    RT_STREAM_MERGE_TWO(Ptr, Ptr, Ptr) -> Ptr = "rt_stream_merge_two";
+    RT_STREAM_MERGE_ARRAY(Ptr, Ptr) -> Ptr = "rt_stream_merge_array";
+    RT_STREAM_PAR_MAP(Ptr, I64, I64, I8, Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_par_map";
+    RT_STREAM_TO_ARRAY(Ptr, Ptr, I8, Ptr) -> I8 = "rt_stream_to_array", parks;
+    RT_STREAM_PAR_EACH(Ptr, I64, Ptr, Ptr, Ptr) -> I8 = "rt_stream_par_each", parks;
+    RT_STREAM_PAR_REDUCE(Ptr, I64, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_stream_par_reduce", parks;
+    RT_STREAM_WORKLIST(Ptr, I64, I64, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_worklist";
+    RT_FEEDER_PUSH(Ptr, Ptr) -> I8 = "rt_feeder_push", parks;
+    RT_FEEDER_PUSH_ALL(Ptr, Ptr) = "rt_feeder_push_all", parks;
+    RT_FEEDER_CLOSE(Ptr) = "rt_feeder_close";
+    RT_ARRAY_PAR_MAP(Ptr, I64, I8, Ptr, Ptr, Ptr, Ptr, I8, Ptr) -> I8 = "rt_array_par_map", parks;
+    RT_ARRAY_PAR_EACH(Ptr, I64, Ptr, Ptr, Ptr) -> I8 = "rt_array_par_each", parks;
+    RT_ARRAY_PAR_REDUCE(Ptr, I64, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_array_par_reduce", parks;
+    RT_TASKS_PAR_RACE(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_tasks_par_race", parks;
+    RT_CANCELLATION_NEW() -> Ptr = "rt_cancellation_new";
+    RT_CANCELLATION_CANCEL(Ptr) = "rt_cancellation_cancel";
+    RT_CANCELLATION_IS_CANCELLED(Ptr) -> I8 = "rt_cancellation_is_cancelled";
+    RT_TASKS_WITH_CANCELLATION_RUN(Ptr, Ptr, Ptr) -> I8 = "rt_tasks_with_cancellation_run", parks;
+}
+
+runtime_symbols! {
+    /// More functions that codegen calls. The archive check does not cover them.
+    HELPER_SYMBOLS, helper;
+
+    // Strings
+    RT_STRING_SCALAR_COUNT(Ptr) -> I64 = "rt_string_scalar_count";
+    RT_STRING_HAS_PREFIX(Ptr, Ptr) -> I8 = "rt_string_has_prefix";
+    RT_STRING_HAS_SUFFIX(Ptr, Ptr) -> I8 = "rt_string_has_suffix";
+    RT_STRING_CONTAINS(Ptr, Ptr) -> I8 = "rt_string_contains";
+    RT_STRING_BYTE_OFFSET_OF(Ptr, Ptr, Ptr) -> I8 = "rt_string_byte_offset_of";
+    RT_STRING_TRIMMED(Ptr) -> Ptr = "rt_string_trimmed";
+    RT_STRING_LOWERCASED(Ptr) -> Ptr = "rt_string_lowercased";
+    RT_STRING_UPPERCASED(Ptr) -> Ptr = "rt_string_uppercased";
+    RT_STRING_LINES(Ptr) -> Ptr = "rt_string_lines";
+    RT_STRING_UTF8_TO_ARRAY(Ptr) -> Ptr = "rt_string_utf8_to_array";
+    RT_STRING_SCALARS_TO_ARRAY(Ptr) -> Ptr = "rt_string_scalars_to_array";
+    RT_STRING_REPLACING(Ptr, Ptr, Ptr) -> Ptr = "rt_string_replacing";
+    RT_STRING_DROP_FIRST(Ptr, I64) -> Ptr = "rt_string_drop_first";
+    RT_STRING_DROP_LAST(Ptr, I64) -> Ptr = "rt_string_drop_last";
+    RT_STRING_REPEATING(Ptr, I64) -> Ptr = "rt_string_repeating";
+    RT_STRING_SPLIT(Ptr, Ptr) -> Ptr = "rt_string_split";
+
+    // Collections
+    RT_ARRAY_JOIN_STRINGS(Ptr, Ptr) -> Ptr = "rt_array_join_strings";
+    RT_ARRAY_DATA_PTR(Ptr) -> Ptr = "rt_array_data_ptr";
+    RT_DICT_CONTAINS_KEY(Ptr, Ptr) -> I8 = "rt_dict_contains_key";
+    RT_DICT_KEYS_ARRAY(Ptr) -> Ptr = "rt_dict_keys_array";
+    RT_DICT_VALUES_ARRAY(Ptr) -> Ptr = "rt_dict_values_array";
+    RT_SET_TO_ARRAY(Ptr) -> Ptr = "rt_set_to_array";
+    RT_SET_IS_SUBSET(Ptr, Ptr) -> I8 = "rt_set_is_subset";
+    RT_SET_IS_DISJOINT(Ptr, Ptr) -> I8 = "rt_set_is_disjoint";
+
+    // Tasks and services
+    RT_SERVICE_SERVE_CLOSURE(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_service_serve_closure", parks;
+    RT_SERVICE_CALL_CLOSURE(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_service_call_closure", parks;
+    RT_ALLOC_RAW(I64) -> Ptr = "rt_alloc_raw";
+    RT_FREE_RAW(Ptr, I64) = "rt_free_raw";
+    RT_SCOPE_SPAWN_CLOSURE_VOID(Ptr, Ptr, Ptr) -> I8 = "rt_scope_spawn_closure_void";
+    RT_PAR_SPAWN_RAW(Ptr, Ptr, Ptr, Ptr, I8) -> Ptr = "rt_par_spawn_raw";
+    RT_PAR_SPAWN_OWNED(Ptr, Ptr, Ptr, Ptr, Ptr, I8) -> Ptr = "rt_par_spawn_owned";
+    RT_PAR_INLINE_OWNED(Ptr, I8, Ptr, Ptr) -> Ptr = "rt_par_inline_owned";
+    RT_SCOPE_CLAIM_NEXT(Ptr) -> Ptr = "rt_scope_claim_next";
+    RT_PAR_CLAIM(Ptr) -> Ptr = "rt_par_claim";
+    RT_CLAIM_FINISH(Ptr, I8) = "rt_claim_finish";
+    /// Codegen expands this into a read of the boxed error.
+    RT_UNPACK_PAR_ERR = "rt_unpack_par_err";
+    RT_SCOPE_SIGNAL_OWNED_ERR(Ptr, Ptr, Ptr) = "rt_scope_signal_owned_err";
+    RT_PAR_JOIN_OWNED(Ptr, Ptr) -> I8 = "rt_par_join_owned", parks;
+    RT_PAR_JOIN_RAW(Ptr, Ptr) -> I8 = "rt_par_join_raw", parks;
+    RT_TIMEOUT_CALL_THREE_EXIT(I64, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_timeout_call_three_exit", parks;
+
+    // Files and sockets
+    RT_FINCH_LISTENER_BIND(Ptr, Ptr, Ptr) -> I32 = "rt_finch_listener_bind", parks;
+    RT_FINCH_LISTENER_ACCEPT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_listener_accept", parks;
+    RT_FINCH_UDP_BIND(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_bind", parks;
+    RT_FINCH_UDP_CONNECT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_connect", parks;
+    RT_FINCH_UDP_LOCAL(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_local", parks;
+    RT_FINCH_UDP_PEER(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_peer", parks;
+    RT_FINCH_SOCKET_CONNECT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_connect", parks;
+    RT_FINCH_SOCKET_PEER_ENDPOINT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_peer_endpoint", parks;
+    RT_FINCH_SOCKET_READ_BYTE(Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_read_byte", parks;
+    RT_FINCH_SOCKET_READ_LINE(Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_read_line", parks;
+    RT_FINCH_FILE_OPEN(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_open", parks;
+    RT_FINCH_FILE_OPEN_READ_ONLY(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_open_read_only", parks;
+    RT_FINCH_FILE_READ_LINE(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_read_line", parks;
+    RT_FINCH_FILE_READ_ALL(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_read_all", parks;
+    RT_FINCH_FILE_READER(Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_reader", parks;
+    RT_FINCH_READER_READ_LINE(Ptr, Ptr, Ptr) -> I32 = "rt_finch_reader_read_line", parks;
+    RT_FINCH_SOCKET_CONNECT_HOST(Ptr, I64, I64, Ptr, Ptr) -> I32 = "rt_finch_socket_connect_host", parks;
+    RT_FINCH_SOCKET_READ(Ptr, I64, Ptr, Ptr) -> I32 = "rt_finch_socket_read", parks;
+    RT_FINCH_UDP_RECEIVE(Ptr, I64, Ptr, Ptr) -> I32 = "rt_finch_udp_receive", parks;
+    RT_FINCH_READER_READ_BYTES(Ptr, I64, Ptr, Ptr) -> I32 = "rt_finch_reader_read_bytes", parks;
+    RT_FINCH_UDP_SEND_TO(Ptr, Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_send_to", parks;
+    RT_FINCH_UDP_SEND(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_send", parks;
+    RT_FINCH_SOCKET_WRITE_ALL(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_write_all", parks;
+    RT_FINCH_SOCKET_WRITE_BYTES(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_write_bytes", parks;
+    RT_FINCH_FILE_WRITE_ALL(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_write_all", parks;
+    RT_FINCH_FILE_WRITE_BYTES(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_write_bytes", parks;
+    RT_FINCH_LISTENER_LOCAL_PORT(Ptr) -> I64 = "rt_finch_listener_local_port";
+    RT_FINCH_LISTENER_CLOSE(Ptr) = "rt_finch_listener_close";
+    RT_FINCH_UDP_CLOSE(Ptr) = "rt_finch_udp_close";
+    RT_FINCH_SOCKET_CLOSE(Ptr) = "rt_finch_socket_close";
+    RT_FINCH_FILE_CLOSE(Ptr) = "rt_finch_file_close";
+
+    // Codecs
+    RT_CODEC_JSON_QUOTE(Ptr) -> Ptr = "rt_codec_json_quote";
+    RT_CODEC_ENC_FINISH(Ptr) -> Ptr = "rt_codec_enc_finish";
+    RT_CODEC_ENC_NEW(I8) -> Ptr = "rt_codec_enc_new";
+    RT_CODEC_ENC_FIELD_END(Ptr) = "rt_codec_enc_field_end";
+    RT_CODEC_ENC_LIST_ELEM(Ptr) = "rt_codec_enc_list_elem";
+    RT_CODEC_ENC_FREE(Ptr) = "rt_codec_enc_free";
+    RT_CODEC_DEC_FREE(Ptr) = "rt_codec_dec_free";
+    RT_CODEC_DEC_IS_NULL(Ptr) -> I8 = "rt_codec_dec_is_null";
+    RT_CODEC_REC_FIELD_DECODER(Ptr, Ptr) -> Ptr = "rt_codec_rec_field_decoder";
+    RT_CODEC_DEC_LIST_ELEM(Ptr, I64) -> Ptr = "rt_codec_dec_list_elem";
+    RT_CODEC_DEC_MAP_KEY(Ptr, I64) -> Ptr = "rt_codec_dec_map_key";
+    RT_CODEC_DEC_MAP_VAL(Ptr, I64) -> Ptr = "rt_codec_dec_map_val";
+    RT_CODEC_ENC_BEGIN_RECORD(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_begin_record";
+    RT_CODEC_ENC_FIELD_KEY(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_field_key";
+    RT_CODEC_ENC_STRING(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_string";
+    RT_CODEC_ENC_END_RECORD(Ptr, Ptr) -> I32 = "rt_codec_enc_end_record";
+    RT_CODEC_ENC_BEGIN_LIST(Ptr, Ptr) -> I32 = "rt_codec_enc_begin_list";
+    RT_CODEC_ENC_END_LIST(Ptr, Ptr) -> I32 = "rt_codec_enc_end_list";
+    RT_CODEC_ENC_NULL(Ptr, Ptr) -> I32 = "rt_codec_enc_null";
+    RT_CODEC_DEC_CHECK_UNKNOWN(Ptr, Ptr) -> I32 = "rt_codec_dec_check_unknown";
+    RT_CODEC_ENC_INTEGER(Ptr, I64, Ptr) -> I32 = "rt_codec_enc_integer";
+    RT_CODEC_ENC_UNSIGNED(Ptr, I64, Ptr) -> I32 = "rt_codec_enc_unsigned";
+    RT_CODEC_ENC_FLOAT(Ptr, F64, Ptr) -> I32 = "rt_codec_enc_float";
+    RT_CODEC_ENC_BOOLEAN(Ptr, I8, Ptr) -> I32 = "rt_codec_enc_boolean";
+    RT_CODEC_PARSE_JSON(Ptr, Ptr, Ptr) -> I32 = "rt_codec_parse_json";
+    RT_CODEC_PARSE_TINY(Ptr, Ptr, Ptr) -> I32 = "rt_codec_parse_tiny";
+    RT_CODEC_DEC_INTEGER(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_integer";
+    RT_CODEC_DEC_UNSIGNED(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_unsigned";
+    RT_CODEC_DEC_FLOAT(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_float";
+    RT_CODEC_DEC_STRING(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_string";
+    RT_CODEC_DEC_BOOLEAN(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_boolean";
+    RT_CODEC_DEC_LIST_LEN(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_list_len";
+    RT_CODEC_DEC_MAP_LEN(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_map_len";
+    RT_CODEC_DEC_RECORD(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_record";
+}
+
 /// Private append-only progress log for serial test subprocesses. Each
 /// entry holds a zero-based case index encoded as a little-endian i64.
 pub const TEST_CASE_PROGRESS_ENV: &str = "FINCH_INTERNAL_TEST_CASE_PROGRESS";
 /// Private child-process selector. Zero executes the whole suite in one process.
 pub const TEST_CASE_INDEX_ENV: &str = "FINCH_INTERNAL_TEST_CASE_INDEX";
 
-// ---------------------------------------------------------------------------
-// Memory / ARC / Weak / Cycle Collection / Outcomes
-// ---------------------------------------------------------------------------
-
-pub const RT_ALLOC_OBJ: &str = "rt_alloc_obj";
-pub const RT_DEALLOC_OBJ: &str = "rt_dealloc_obj";
-pub const RT_RC_INC: &str = "rt_rc_inc";
-pub const RT_RC_DEC: &str = "rt_rc_dec";
-pub const RT_RC_DEC_ACYCLIC: &str = "rt_rc_dec_acyclic";
-pub const RT_RC_DEC_CYCLIC: &str = "rt_rc_dec_cyclic";
-pub const RT_RC_IS_UNIQUE: &str = "rt_rc_is_unique";
-pub const RT_MAKE_SHARED: &str = "rt_make_shared";
-pub const RT_MAKE_SHARED_LEAVES: &str = "rt_make_shared_leaves";
-pub const RT_FLUSH_SUSPECTS: &str = "rt_flush_suspects";
-pub const RT_COLLECT_CYCLES: &str = "rt_collect_cycles";
-pub const RT_WEAK_STORE: &str = "rt_weak_store";
-pub const RT_WEAK_LOAD: &str = "rt_weak_load";
-pub const RT_WEAK_CLEAR: &str = "rt_weak_clear";
-pub const RT_WEAK_DESTROY: &str = "rt_weak_destroy";
-pub const RT_OUTCOME_NEW: &str = "rt_outcome_new";
-pub const RT_OUTCOME_FREE: &str = "rt_outcome_free";
-
-// ---------------------------------------------------------------------------
-// Scheduler / Tasks / Scopes / Cancellation
-// ---------------------------------------------------------------------------
-
-/// Finch executables import this versioned entry point so the linker
-/// rejects stale objects after a change to the runtime ABI.
-pub const RT_RUNTIME_MAIN: &str = crate::runtime_abi!(entry);
-pub const RT_STACK_REMAINING: &str = "rt_stack_remaining";
-pub const RT_STACK_CALL: &str = "rt_stack_call";
-pub const RT_POLL_CHECK: &str = "rt_poll_check";
-pub const RT_YIELD_NOW: &str = "rt_yield_now";
-pub const RT_SLEEP_MS: &str = "rt_sleep_ms";
-pub const RT_SCOPE_BEGIN: &str = "rt_scope_begin";
-pub const RT_SCOPE_SPAWN: &str = "rt_scope_spawn";
-pub const RT_SIGNAL_REGISTER: &str = "rt_signal_register";
-pub const RT_TASK_BIND: &str = "rt_task_bind";
-pub const RT_TASK_READ: &str = "rt_task_read";
-pub const RT_TASK_JOIN: &str = "rt_task_join";
-pub const RT_SCOPE_SIGNAL_ERR: &str = "rt_scope_signal_err";
-pub const RT_SCOPE_CANCEL: &str = "rt_scope_cancel";
-pub const RT_SCOPE_HOLD_NEXT: &str = "rt_scope_hold_next";
-pub const RT_SCOPE_DRAIN: &str = "rt_scope_drain";
-pub const RT_SCOPE_END: &str = "rt_scope_end";
-pub const RT_SCOPE_WITH_TIMEOUT: &str = "rt_scope_with_timeout";
-pub const RT_SCOPED_MASK_SET: &str = "rt_scoped_mask_set";
-pub const RT_CANCEL_IS_REQUESTED: &str = "rt_cancel_is_requested";
-
-// ---------------------------------------------------------------------------
-// FFI Bridge
-// ---------------------------------------------------------------------------
-
-pub const RT_FFI_CALL: &str = "rt_ffi_call";
-pub const RT_FFI_CALL_ASYNC: &str = "rt_ffi_call_async";
-pub const RT_RUST_TIMER_AFTER: &str = "rt_rust_timer_after";
-pub const RT_RUST_TIMER_CANCEL: &str = "rt_rust_timer_cancel";
-pub const RT_RUST_SUBMIT: &str = "rt_rust_submit";
-pub const RT_FFI_CALL_JOINED: &str = "rt_ffi_call_joined";
-pub const RT_FFI_CALL_BLOCKING: &str = "rt_ffi_call_blocking";
-pub const RT_BUFFER_BORROW_PIN: &str = "rt_buffer_borrow_pin";
-pub const RT_BUFFER_BORROW_UNPIN: &str = "rt_buffer_borrow_unpin";
-
-// ---------------------------------------------------------------------------
-// Strings
-// ---------------------------------------------------------------------------
-
-pub const RT_STRING_FROM_UTF8: &str = "rt_string_from_utf8";
-pub const RT_STRING_FROM_UTF8_ARRAY: &str = "rt_string_from_utf8_array";
-pub const RT_STRING_FROM_UTF8_LOSSY_ARRAY: &str = "rt_string_from_utf8_lossy_array";
-pub const RT_STRING_BYTE_LEN: &str = "rt_string_byte_len";
-pub const RT_STRING_BYTE_AT: &str = "rt_string_byte_at";
-pub const RT_STRING_BYTES_PTR: &str = "rt_string_bytes_ptr";
-pub const RT_STRING_CONCAT: &str = "rt_string_concat";
-pub const RT_STRING_EQ: &str = "rt_string_eq";
-pub const RT_STRING_CMP: &str = "rt_string_cmp";
-pub const RT_STRING_HASH: &str = "rt_string_hash";
-pub const RT_STRING_CLUSTER_COUNT: &str = "rt_string_cluster_count";
-pub const RT_STRING_CLUSTER_AT: &str = "rt_string_cluster_at";
-pub const RT_STRING_PREFIX: &str = "rt_string_prefix";
-pub const RT_STRING_SUFFIX: &str = "rt_string_suffix";
-pub const RT_STRING_SLICE_UTF8: &str = "rt_string_slice_utf8";
-pub const RT_STRING_NORMALIZE: &str = "rt_string_normalize";
-pub const RT_STRING_FROM_I64: &str = "rt_string_from_i64";
-pub const RT_STRING_FROM_BOOL: &str = "rt_string_from_bool";
-
-// ---------------------------------------------------------------------------
-// Collections (Array, Dictionary, Set)
-// ---------------------------------------------------------------------------
-
-pub const RT_ARRAY_NEW: &str = "rt_array_new";
-pub const RT_ARRAY_LEN: &str = "rt_array_len";
-pub const RT_ARRAY_GET: &str = "rt_array_get";
-pub const RT_ARRAY_SET: &str = "rt_array_set";
-pub const RT_ARRAY_PUSH: &str = "rt_array_push";
-pub const RT_ARRAY_POP: &str = "rt_array_pop";
-pub const RT_ARRAY_INSERT: &str = "rt_array_insert";
-pub const RT_ARRAY_REMOVE: &str = "rt_array_remove";
-pub const RT_ARRAY_SLICE: &str = "rt_array_slice";
-pub const RT_DICT_NEW: &str = "rt_dict_new";
-pub const RT_DICT_LEN: &str = "rt_dict_len";
-pub const RT_DICT_GET: &str = "rt_dict_get";
-pub const RT_DICT_INSERT: &str = "rt_dict_insert";
-pub const RT_DICT_REMOVE: &str = "rt_dict_remove";
-pub const RT_DICT_MERGE: &str = "rt_dict_merge";
-pub const RT_SET_NEW: &str = "rt_set_new";
-pub const RT_SET_LEN: &str = "rt_set_len";
-pub const RT_SET_CONTAINS: &str = "rt_set_contains";
-pub const RT_SET_INSERT: &str = "rt_set_insert";
-pub const RT_SET_REMOVE: &str = "rt_set_remove";
-pub const RT_SET_UNION: &str = "rt_set_union";
-pub const RT_SET_INTERSECTION: &str = "rt_set_intersection";
-pub const RT_SET_SUBTRACTING: &str = "rt_set_subtracting";
-pub const RT_SET_SYMMETRIC_DIFFERENCE: &str = "rt_set_symmetric_difference";
-
-// ---------------------------------------------------------------------------
-// Sync / Atomics / Mutex / Semaphore / Service / Internal Channel
-// ---------------------------------------------------------------------------
-
-pub const RT_ATOMIC_NEW: &str = "rt_atomic_new";
-pub const RT_MODULE_ATOMIC: &str = "rt_module_atomic";
-pub const RT_ATOMIC_READ: &str = "rt_atomic_read";
-pub const RT_ATOMIC_STORE: &str = "rt_atomic_store";
-pub const RT_ATOMIC_ADD: &str = "rt_atomic_add";
-pub const RT_ATOMIC_FETCH_ADD: &str = "rt_atomic_fetch_add";
-pub const RT_ACTOR_ENTER: &str = "rt_actor_enter";
-pub const RT_ACTOR_EXIT: &str = "rt_actor_exit";
-pub const RT_ACTOR_INLINE_ENTER: &str = "rt_actor_inline_enter";
-pub const RT_ACTOR_INLINE_EXIT: &str = "rt_actor_inline_exit";
-pub const RT_MUTEX_NEW: &str = "rt_mutex_new";
-pub const RT_MUTEX_FREE: &str = "rt_mutex_free";
-pub const RT_MUTEX_LOCK: &str = "rt_mutex_lock";
-pub const RT_MUTEX_UNLOCK: &str = "rt_mutex_unlock";
-pub const RT_MUTEX_LOCK_MULTI: &str = "rt_mutex_lock_multi";
-pub const RT_MUTEX_UNLOCK_MULTI: &str = "rt_mutex_unlock_multi";
-pub const RT_SEMAPHORE_NEW: &str = "rt_semaphore_new";
-pub const RT_SEMAPHORE_ACQUIRE: &str = "rt_semaphore_acquire";
-pub const RT_SEMAPHORE_TRY_ACQUIRE: &str = "rt_semaphore_try_acquire";
-pub const RT_SEMAPHORE_RELEASE: &str = "rt_semaphore_release";
-pub const RT_SERVICE_NEW: &str = "rt_service_new";
-pub const RT_MODULE_SERVICE: &str = "rt_module_service";
-pub const RT_SERVICE_SERVE: &str = "rt_service_serve";
-pub const RT_SERVICE_CALL: &str = "rt_service_call";
-pub const RT_SERVICE_CLOSE: &str = "rt_service_close";
-pub const RT_CHANNEL_NEW: &str = "rt_channel_new";
-pub const RT_CHANNEL_SEND: &str = "rt_channel_send";
-pub const RT_CHANNEL_RECV: &str = "rt_channel_recv";
-pub const RT_CHANNEL_CLOSE: &str = "rt_channel_close";
-
-// ---------------------------------------------------------------------------
-// I/O (File, Socket, Listener)
-// ---------------------------------------------------------------------------
-
-pub const RT_FILE_OPEN: &str = "rt_file_open";
-pub const RT_FILE_READ: &str = "rt_file_read";
-pub const RT_FILE_PREAD: &str = "rt_file_pread";
-pub const RT_FILE_WRITE: &str = "rt_file_write";
-pub const RT_FILE_CLOSE: &str = "rt_file_close";
-pub const RT_SOCKET_CONNECT: &str = "rt_socket_connect";
-pub const RT_SOCKET_READ: &str = "rt_socket_read";
-pub const RT_SOCKET_WRITE: &str = "rt_socket_write";
-pub const RT_SOCKET_CLOSE: &str = "rt_socket_close";
-pub const RT_LISTENER_BIND: &str = "rt_listener_bind";
-pub const RT_LISTENER_ACCEPT: &str = "rt_listener_accept";
-pub const RT_LISTENER_LOCAL_PORT: &str = "rt_listener_local_port";
-pub const RT_LISTENER_CLOSE: &str = "rt_listener_close";
-
-// ---------------------------------------------------------------------------
-// TBB-inspired parallel engine: pools, streams, worklists, kernels, races
-// (`crate::tbb` documents handle type IDs, thunk ABIs, and `+0`/`+1` rules)
-// ---------------------------------------------------------------------------
-
-pub const RT_POOL_NEW: &str = "rt_pool_new";
-pub const RT_POOL_LIMIT: &str = "rt_pool_limit";
-pub const RT_POOL_CURRENT: &str = "rt_pool_current";
-pub const RT_POOL_PUSH_AMBIENT: &str = "rt_pool_push_ambient";
-pub const RT_POOL_POP_AMBIENT: &str = "rt_pool_pop_ambient";
-pub const RT_POOL_ADMIT_SIBLING: &str = "rt_pool_admit_sibling";
-pub const RT_POOL_TRY_ACQUIRE_SIBLING: &str = "rt_pool_try_acquire_sibling";
-pub const RT_POOL_SIBLING_ENTER: &str = "rt_pool_sibling_enter";
-pub const RT_POOL_RELEASE_SIBLING: &str = "rt_pool_release_sibling";
-pub const RT_POOL_ABANDON_SIBLING: &str = "rt_pool_abandon_sibling";
-pub const RT_STREAM_OPEN_CURSOR: &str = "rt_stream_open_cursor";
-pub const RT_STREAM_CURSOR_NEXT: &str = "rt_stream_cursor_next";
-pub const RT_STREAM_CURSOR_CLOSE: &str = "rt_stream_cursor_close";
-pub const RT_STREAM_EMPTY: &str = "rt_stream_empty";
-pub const RT_STREAM_FROM_ARRAY: &str = "rt_stream_from_array";
-pub const RT_STREAM_FROM_SET: &str = "rt_stream_from_set";
-pub const RT_STREAM_FROM_RANGE: &str = "rt_stream_from_range";
-pub const RT_STREAM_FROM_PULL: &str = "rt_stream_from_pull";
-pub const RT_STREAM_MAP: &str = "rt_stream_map";
-pub const RT_STREAM_FILTER: &str = "rt_stream_filter";
-pub const RT_STREAM_CHAIN: &str = "rt_stream_chain";
-pub const RT_STREAM_ZIP: &str = "rt_stream_zip";
-pub const RT_STREAM_BATCHED: &str = "rt_stream_batched";
-pub const RT_LISTENER_CONNECTIONS_STREAM: &str = "rt_listener_connections_stream";
-pub const RT_STREAM_BUFFER: &str = "rt_stream_buffer";
-pub const RT_STREAM_LATEST: &str = "rt_stream_latest";
-pub const RT_STREAM_MERGE_TWO: &str = "rt_stream_merge_two";
-pub const RT_STREAM_MERGE_ARRAY: &str = "rt_stream_merge_array";
-pub const RT_STREAM_PAR_MAP: &str = "rt_stream_par_map";
-pub const RT_STREAM_TO_ARRAY: &str = "rt_stream_to_array";
-pub const RT_STREAM_PAR_EACH: &str = "rt_stream_par_each";
-pub const RT_STREAM_PAR_REDUCE: &str = "rt_stream_par_reduce";
-pub const RT_STREAM_WORKLIST: &str = "rt_stream_worklist";
-pub const RT_FEEDER_PUSH: &str = "rt_feeder_push";
-pub const RT_FEEDER_PUSH_ALL: &str = "rt_feeder_push_all";
-pub const RT_FEEDER_CLOSE: &str = "rt_feeder_close";
-pub const RT_ARRAY_PAR_MAP: &str = "rt_array_par_map";
-pub const RT_ARRAY_PAR_EACH: &str = "rt_array_par_each";
-pub const RT_ARRAY_PAR_REDUCE: &str = "rt_array_par_reduce";
-pub const RT_TASKS_PAR_RACE: &str = "rt_tasks_par_race";
-pub const RT_CANCELLATION_NEW: &str = "rt_cancellation_new";
-pub const RT_CANCELLATION_CANCEL: &str = "rt_cancellation_cancel";
-pub const RT_CANCELLATION_IS_CANCELLED: &str = "rt_cancellation_is_cancelled";
-pub const RT_TASKS_WITH_CANCELLATION_RUN: &str = "rt_tasks_with_cancellation_run";
-
-/// Complete registry of canonical Finch runtime symbols and their effect contracts.
-pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
-    // Core
-    RuntimeSymbol {
-        name: RT_PRINT_I64,
-        category: SymbolCategory::Core,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_PRINT_U64,
-        category: SymbolCategory::Core,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_PRINT_F64,
-        category: SymbolCategory::Core,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_PRINT_STR,
-        category: SymbolCategory::Core,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_PRINT_BOOL,
-        category: SymbolCategory::Core,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_TEST_CASE_INDEX,
-        category: SymbolCategory::Core,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_TEST_CASE_PROGRESS,
-        category: SymbolCategory::Core,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_ASSERT_FAIL,
-        category: SymbolCategory::Core,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_PRECONDITION_FAIL,
-        category: SymbolCategory::Core,
-        may_park: false,
-        may_trap: true,
-    },
-    // Memory
-    RuntimeSymbol {
-        name: RT_ALLOC_OBJ,
-        category: SymbolCategory::Memory,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_DEALLOC_OBJ,
-        category: SymbolCategory::Memory,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_RC_INC,
-        category: SymbolCategory::Memory,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_RC_DEC,
-        category: SymbolCategory::Memory,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_RC_DEC_ACYCLIC,
-        category: SymbolCategory::Memory,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_RC_DEC_CYCLIC,
-        category: SymbolCategory::Memory,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_RC_IS_UNIQUE,
-        category: SymbolCategory::Memory,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_MAKE_SHARED,
-        category: SymbolCategory::Memory,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_MAKE_SHARED_LEAVES,
-        category: SymbolCategory::Memory,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_FLUSH_SUSPECTS,
-        category: SymbolCategory::Memory,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_COLLECT_CYCLES,
-        category: SymbolCategory::Memory,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_WEAK_STORE,
-        category: SymbolCategory::Memory,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_WEAK_LOAD,
-        category: SymbolCategory::Memory,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_WEAK_CLEAR,
-        category: SymbolCategory::Memory,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_WEAK_DESTROY,
-        category: SymbolCategory::Memory,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_OUTCOME_NEW,
-        category: SymbolCategory::Memory,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_OUTCOME_FREE,
-        category: SymbolCategory::Memory,
-        may_park: false,
-        may_trap: false,
-    },
-    // Scheduler
-    RuntimeSymbol {
-        name: RT_RUNTIME_MAIN,
-        category: SymbolCategory::Scheduler,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STACK_REMAINING,
-        category: SymbolCategory::Scheduler,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_STACK_CALL,
-        category: SymbolCategory::Scheduler,
-        may_park: true,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_POLL_CHECK,
-        category: SymbolCategory::Scheduler,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_YIELD_NOW,
-        category: SymbolCategory::Scheduler,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_SLEEP_MS,
-        category: SymbolCategory::Scheduler,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_SCOPE_BEGIN,
-        category: SymbolCategory::Scheduler,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_SCOPE_SPAWN,
-        category: SymbolCategory::Scheduler,
-        // A `par let` uses this operation to wait for a bounded pool slot.
-        may_park: true,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_SIGNAL_REGISTER,
-        category: SymbolCategory::Scheduler,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_TASK_BIND,
-        category: SymbolCategory::Scheduler,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_TASK_READ,
-        category: SymbolCategory::Scheduler,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_TASK_JOIN,
-        category: SymbolCategory::Scheduler,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_SCOPE_SIGNAL_ERR,
-        category: SymbolCategory::Scheduler,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_SCOPE_CANCEL,
-        category: SymbolCategory::Scheduler,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_SCOPE_HOLD_NEXT,
-        category: SymbolCategory::Scheduler,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_SCOPE_DRAIN,
-        category: SymbolCategory::Scheduler,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_SCOPE_END,
-        category: SymbolCategory::Scheduler,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_SCOPE_WITH_TIMEOUT,
-        category: SymbolCategory::Scheduler,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_SCOPED_MASK_SET,
-        category: SymbolCategory::Scheduler,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_CANCEL_IS_REQUESTED,
-        category: SymbolCategory::Scheduler,
-        may_park: false,
-        may_trap: false,
-    },
-    // FFI
-    RuntimeSymbol {
-        name: RT_FFI_CALL,
-        category: SymbolCategory::Ffi,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_FFI_CALL_ASYNC,
-        category: SymbolCategory::Ffi,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_RUST_TIMER_AFTER,
-        category: SymbolCategory::Ffi,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_RUST_TIMER_CANCEL,
-        category: SymbolCategory::Ffi,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_RUST_SUBMIT,
-        category: SymbolCategory::Ffi,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_FFI_CALL_JOINED,
-        category: SymbolCategory::Ffi,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_FFI_CALL_BLOCKING,
-        category: SymbolCategory::Ffi,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_BUFFER_BORROW_PIN,
-        category: SymbolCategory::Ffi,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_BUFFER_BORROW_UNPIN,
-        category: SymbolCategory::Ffi,
-        may_park: false,
-        may_trap: true,
-    },
-    // Strings
-    RuntimeSymbol {
-        name: RT_STRING_FROM_UTF8,
-        category: SymbolCategory::String,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STRING_BYTE_LEN,
-        category: SymbolCategory::String,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_STRING_BYTE_AT,
-        category: SymbolCategory::String,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STRING_BYTES_PTR,
-        category: SymbolCategory::String,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_STRING_CONCAT,
-        category: SymbolCategory::String,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STRING_EQ,
-        category: SymbolCategory::String,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_STRING_CMP,
-        category: SymbolCategory::String,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_STRING_HASH,
-        category: SymbolCategory::String,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_STRING_CLUSTER_COUNT,
-        category: SymbolCategory::String,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_STRING_CLUSTER_AT,
-        category: SymbolCategory::String,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STRING_PREFIX,
-        category: SymbolCategory::String,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STRING_SUFFIX,
-        category: SymbolCategory::String,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STRING_SLICE_UTF8,
-        category: SymbolCategory::String,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STRING_FROM_UTF8_ARRAY,
-        category: SymbolCategory::String,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STRING_FROM_UTF8_LOSSY_ARRAY,
-        category: SymbolCategory::String,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STRING_NORMALIZE,
-        category: SymbolCategory::String,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STRING_FROM_I64,
-        category: SymbolCategory::String,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STRING_FROM_BOOL,
-        category: SymbolCategory::String,
-        may_park: false,
-        may_trap: false,
-    },
-    // Collections
-    RuntimeSymbol {
-        name: RT_ARRAY_NEW,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_ARRAY_LEN,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_ARRAY_GET,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_ARRAY_SET,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_ARRAY_PUSH,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_ARRAY_POP,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_ARRAY_INSERT,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_ARRAY_REMOVE,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_ARRAY_SLICE,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_DICT_NEW,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_DICT_LEN,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_DICT_GET,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_DICT_INSERT,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_DICT_REMOVE,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_DICT_MERGE,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_SET_NEW,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_SET_LEN,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_SET_CONTAINS,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_SET_INSERT,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_SET_REMOVE,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_SET_UNION,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_SET_INTERSECTION,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_SET_SUBTRACTING,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_SET_SYMMETRIC_DIFFERENCE,
-        category: SymbolCategory::Collection,
-        may_park: false,
-        may_trap: true,
-    },
-    // Sync
-    RuntimeSymbol {
-        name: RT_MODULE_ATOMIC,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_ATOMIC_NEW,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_ATOMIC_READ,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_ATOMIC_STORE,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_ATOMIC_ADD,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_ATOMIC_FETCH_ADD,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_ACTOR_ENTER,
-        category: SymbolCategory::Sync,
-        may_park: true,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_ACTOR_EXIT,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_ACTOR_INLINE_ENTER,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_ACTOR_INLINE_EXIT,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_MUTEX_FREE,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_MUTEX_NEW,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_MUTEX_LOCK,
-        category: SymbolCategory::Sync,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_MUTEX_UNLOCK,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_MUTEX_LOCK_MULTI,
-        category: SymbolCategory::Sync,
-        may_park: true,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_MUTEX_UNLOCK_MULTI,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_SEMAPHORE_NEW,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_SEMAPHORE_ACQUIRE,
-        category: SymbolCategory::Sync,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_SEMAPHORE_TRY_ACQUIRE,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_SEMAPHORE_RELEASE,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_MODULE_SERVICE,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_SERVICE_NEW,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_SERVICE_SERVE,
-        category: SymbolCategory::Sync,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_SERVICE_CALL,
-        category: SymbolCategory::Sync,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_SERVICE_CLOSE,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_CHANNEL_NEW,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_CHANNEL_SEND,
-        category: SymbolCategory::Sync,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_CHANNEL_RECV,
-        category: SymbolCategory::Sync,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_CHANNEL_CLOSE,
-        category: SymbolCategory::Sync,
-        may_park: false,
-        may_trap: false,
-    },
-    // I/O
-    RuntimeSymbol {
-        name: RT_FILE_OPEN,
-        category: SymbolCategory::Io,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_FILE_READ,
-        category: SymbolCategory::Io,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_FILE_PREAD,
-        category: SymbolCategory::Io,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_FILE_WRITE,
-        category: SymbolCategory::Io,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_FILE_CLOSE,
-        category: SymbolCategory::Io,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_SOCKET_CONNECT,
-        category: SymbolCategory::Io,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_SOCKET_READ,
-        category: SymbolCategory::Io,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_SOCKET_WRITE,
-        category: SymbolCategory::Io,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_SOCKET_CLOSE,
-        category: SymbolCategory::Io,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_LISTENER_BIND,
-        category: SymbolCategory::Io,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_LISTENER_ACCEPT,
-        category: SymbolCategory::Io,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_LISTENER_LOCAL_PORT,
-        category: SymbolCategory::Io,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_LISTENER_CLOSE,
-        category: SymbolCategory::Io,
-        may_park: false,
-        may_trap: false,
-    },
-    // Parallel engine (TBB-inspired)
-    RuntimeSymbol {
-        name: RT_POOL_NEW,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_POOL_LIMIT,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_POOL_CURRENT,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_POOL_PUSH_AMBIENT,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_POOL_POP_AMBIENT,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_POOL_ADMIT_SIBLING,
-        category: SymbolCategory::Parallel,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_POOL_TRY_ACQUIRE_SIBLING,
-        category: SymbolCategory::Parallel,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_POOL_SIBLING_ENTER,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_POOL_RELEASE_SIBLING,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_POOL_ABANDON_SIBLING,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_OPEN_CURSOR,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_CURSOR_NEXT,
-        category: SymbolCategory::Parallel,
-        may_park: true,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_CURSOR_CLOSE,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_EMPTY,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_FROM_ARRAY,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_FROM_SET,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_FROM_RANGE,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_FROM_PULL,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_MAP,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_FILTER,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_CHAIN,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_ZIP,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_BATCHED,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_LISTENER_CONNECTIONS_STREAM,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_BUFFER,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_LATEST,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_MERGE_TWO,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_MERGE_ARRAY,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_PAR_MAP,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_TO_ARRAY,
-        category: SymbolCategory::Parallel,
-        may_park: true,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_PAR_EACH,
-        category: SymbolCategory::Parallel,
-        may_park: true,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_PAR_REDUCE,
-        category: SymbolCategory::Parallel,
-        may_park: true,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_STREAM_WORKLIST,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_FEEDER_PUSH,
-        category: SymbolCategory::Parallel,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_FEEDER_PUSH_ALL,
-        category: SymbolCategory::Parallel,
-        may_park: true,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_FEEDER_CLOSE,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_ARRAY_PAR_MAP,
-        category: SymbolCategory::Parallel,
-        may_park: true,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_ARRAY_PAR_EACH,
-        category: SymbolCategory::Parallel,
-        may_park: true,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_ARRAY_PAR_REDUCE,
-        category: SymbolCategory::Parallel,
-        may_park: true,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_TASKS_PAR_RACE,
-        category: SymbolCategory::Parallel,
-        may_park: true,
-        may_trap: true,
-    },
-    RuntimeSymbol {
-        name: RT_CANCELLATION_NEW,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_CANCELLATION_CANCEL,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_CANCELLATION_IS_CANCELLED,
-        category: SymbolCategory::Parallel,
-        may_park: false,
-        may_trap: false,
-    },
-    RuntimeSymbol {
-        name: RT_TASKS_WITH_CANCELLATION_RUN,
-        category: SymbolCategory::Parallel,
-        may_park: true,
-        may_trap: false,
-    },
-];
-
-/// Looks up static metadata for a runtime C symbol name.
+/// The declaration of a runtime function.
 pub fn lookup_runtime_symbol(name: &str) -> Option<&'static RuntimeSymbol> {
-    ALL_RUNTIME_SYMBOLS.iter().find(|sym| sym.name == name)
+    exported(name).or_else(|| helper(name))
 }
 
-/// Whether a runtime call takes over the caller's claim on its first
-/// argument, a collection or string. It edits storage without another owner
-/// in place and otherwise releases the claim after making a copy.
+/// Does this call edit or release the collection or string in argument 0?
 pub fn consumes_first_argument(name: &str) -> bool {
-    matches!(
-        name,
-        RT_ARRAY_PUSH
-            | RT_ARRAY_SET
-            | RT_ARRAY_POP
-            | RT_ARRAY_INSERT
-            | RT_ARRAY_REMOVE
-            | RT_DICT_INSERT
-            | RT_DICT_REMOVE
-            | RT_DICT_MERGE
-            | RT_SET_INSERT
-            | RT_SET_REMOVE
-            | RT_SET_UNION
-            | RT_SET_SUBTRACTING
-            | RT_SET_SYMMETRIC_DIFFERENCE
-            | RT_STRING_CONCAT
-    )
+    lookup_runtime_symbol(name).is_some_and(|symbol| symbol.takes == Some(0))
 }
 
 #[cfg(test)]
@@ -1426,7 +427,7 @@ mod tests {
     #[test]
     fn all_runtime_symbols_are_unique_and_well_formed() {
         let mut seen = HashSet::new();
-        for sym in ALL_RUNTIME_SYMBOLS {
+        for sym in ALL_RUNTIME_SYMBOLS.iter().chain(HELPER_SYMBOLS) {
             assert!(
                 sym.name.starts_with("rt_"),
                 "symbol `{}` must start with `rt_`",
@@ -1489,19 +490,15 @@ mod tests {
         }
 
         // Exit-action invariants: unlock/release/mask helpers must not park.
-        assert!(!lookup_runtime_symbol(RT_MUTEX_UNLOCK).unwrap().may_park);
-        assert!(
-            !lookup_runtime_symbol(RT_SEMAPHORE_RELEASE)
-                .unwrap()
-                .may_park
-        );
-        assert!(!lookup_runtime_symbol(RT_SCOPED_MASK_SET).unwrap().may_park);
-        assert!(!lookup_runtime_symbol(RT_RC_DEC).unwrap().may_park);
+        assert!(!lookup_runtime_symbol(RT_MUTEX_UNLOCK).unwrap().parks);
+        assert!(!lookup_runtime_symbol(RT_SEMAPHORE_RELEASE).unwrap().parks);
+        assert!(!lookup_runtime_symbol(RT_SCOPED_MASK_SET).unwrap().parks);
+        assert!(!lookup_runtime_symbol(RT_RC_DEC).unwrap().parks);
 
         // Blocking/parking invariants: join, drain, mutex lock, socket read may park.
-        assert!(lookup_runtime_symbol(RT_TASK_JOIN).unwrap().may_park);
-        assert!(lookup_runtime_symbol(RT_SCOPE_DRAIN).unwrap().may_park);
-        assert!(lookup_runtime_symbol(RT_MUTEX_LOCK).unwrap().may_park);
-        assert!(lookup_runtime_symbol(RT_SOCKET_READ).unwrap().may_park);
+        assert!(lookup_runtime_symbol(RT_TASK_JOIN).unwrap().parks);
+        assert!(lookup_runtime_symbol(RT_SCOPE_DRAIN).unwrap().parks);
+        assert!(lookup_runtime_symbol(RT_MUTEX_LOCK).unwrap().parks);
+        assert!(lookup_runtime_symbol(RT_SOCKET_READ).unwrap().parks);
     }
 }

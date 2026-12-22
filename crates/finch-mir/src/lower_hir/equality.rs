@@ -410,10 +410,10 @@ impl LowerCtx<'_> {
                     ))
                 };
                 let (items, values) = match ty {
-                    Ty::Set(_) => (snapshot("rt_set_to_array", item), None),
+                    Ty::Set(_) => (snapshot(symbols::RT_SET_TO_ARRAY, item), None),
                     Ty::Dict(_, v) => (
-                        snapshot("rt_dict_keys_array", item),
-                        Some((snapshot("rt_dict_values_array", v), v)),
+                        snapshot(symbols::RT_DICT_KEYS_ARRAY, item),
+                        Some((snapshot(symbols::RT_DICT_VALUES_ARRAY, v), v)),
                     ),
                     _ => (lhs, None),
                 };

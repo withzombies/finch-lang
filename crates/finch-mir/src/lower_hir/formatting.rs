@@ -311,10 +311,10 @@ impl LowerCtx<'_> {
         };
         // Keys and values walk the same immutable dictionary in slot order.
         let (items, values) = match ty {
-            Ty::Set(_) => (snapshot("rt_set_to_array", item), None),
+            Ty::Set(_) => (snapshot(symbols::RT_SET_TO_ARRAY, item), None),
             Ty::Dict(_, _) => (
-                snapshot("rt_dict_keys_array", item),
-                dict_value.map(|value| (snapshot("rt_dict_values_array", value), value)),
+                snapshot(symbols::RT_DICT_KEYS_ARRAY, item),
+                dict_value.map(|value| (snapshot(symbols::RT_DICT_VALUES_ARRAY, value), value)),
             ),
             _ => (source, None),
         };

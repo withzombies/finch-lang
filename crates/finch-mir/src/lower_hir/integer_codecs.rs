@@ -2,6 +2,7 @@
 //! The runtime also accepts an unsigned word, so JSON can preserve every
 //! `UInt64` without converting through a floating-point number.
 
+use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::{IntKind, Ty, WellKnown};
 
@@ -23,7 +24,10 @@ impl LowerCtx<'_> {
         let runtime =
             matches!(enc_ty, Ty::Opaque { def, .. } if *def == WellKnown::Encoder.def_id());
         let (word, callee) = if runtime && !kind.is_signed() {
-            (IntKind::UInt, MirCallee::runtime("rt_codec_enc_unsigned"))
+            (
+                IntKind::UInt,
+                MirCallee::runtime(symbols::RT_CODEC_ENC_UNSIGNED),
+            )
         } else {
             let Some(id) = self.resolve_trait_method_func(
                 WellKnown::Encoder.def_id(),
@@ -69,7 +73,10 @@ impl LowerCtx<'_> {
         let runtime =
             matches!(dec_ty, Ty::Opaque { def, .. } if *def == WellKnown::Decoder.def_id());
         let (word, callee) = if runtime && !kind.is_signed() {
-            (IntKind::UInt, MirCallee::runtime("rt_codec_dec_unsigned"))
+            (
+                IntKind::UInt,
+                MirCallee::runtime(symbols::RT_CODEC_DEC_UNSIGNED),
+            )
         } else {
             let Some(id) = self.resolve_trait_method_func(
                 WellKnown::Decoder.def_id(),

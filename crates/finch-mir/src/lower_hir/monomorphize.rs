@@ -1356,7 +1356,7 @@ impl<'pkg> LowerCtx<'pkg> {
                 let unordered = matches!(val_ty, Ty::Set(_));
                 if unordered {
                     b.call_next(
-                        MirCallee::runtime("rt_set_to_array"),
+                        MirCallee::runtime(symbols::RT_SET_TO_ARRAY),
                         vec![val],
                         Some(Place::local(arr_tmp)),
                         span,
@@ -1560,7 +1560,7 @@ impl<'pkg> LowerCtx<'pkg> {
             && is_rt_enc
         {
             let begin_res = b.runtime_value(
-                "rt_codec_enc_begin_list",
+                symbols::RT_CODEC_ENC_BEGIN_LIST,
                 vec![Operand::copy_local(enc_local)],
                 MirType::Enum(res_eid),
                 span,
@@ -1593,7 +1593,7 @@ impl<'pkg> LowerCtx<'pkg> {
 
             b.switch_to_block(bb_body);
             b.call_next(
-                MirCallee::runtime("rt_codec_enc_list_elem"),
+                MirCallee::runtime(symbols::RT_CODEC_ENC_LIST_ELEM),
                 vec![Operand::copy_local(enc_local)],
                 None,
                 span,
@@ -1638,7 +1638,7 @@ impl<'pkg> LowerCtx<'pkg> {
 
             b.switch_to_block(bb_end);
             b.call_next(
-                MirCallee::runtime("rt_codec_enc_end_list"),
+                MirCallee::runtime(symbols::RT_CODEC_ENC_END_LIST),
                 vec![Operand::copy_local(enc_local)],
                 Some(Place::local(LocalId::RETURN_PLACE)),
                 span,
@@ -1654,7 +1654,7 @@ impl<'pkg> LowerCtx<'pkg> {
         {
             let map_name = b.save(Operand::const_str("Map"), MirType::String, span);
             let begin_res = b.runtime_value(
-                "rt_codec_enc_begin_record",
+                symbols::RT_CODEC_ENC_BEGIN_RECORD,
                 vec![
                     Operand::copy_local(enc_local),
                     Operand::move_local(map_name),
@@ -1667,7 +1667,7 @@ impl<'pkg> LowerCtx<'pkg> {
             let v_mty = self.lower_ty(v_ty);
             let keys = b.new_temp(MirType::array(MirType::String), Some("mkeys".into()), span);
             b.call_next(
-                MirCallee::runtime("rt_dict_keys_array"),
+                MirCallee::runtime(symbols::RT_DICT_KEYS_ARRAY),
                 vec![Operand::copy_local(self_local)],
                 Some(Place::local(keys)),
                 span,
@@ -1675,7 +1675,7 @@ impl<'pkg> LowerCtx<'pkg> {
 
             let vals = b.new_temp(MirType::array(v_mty.clone()), Some("mvals".into()), span);
             b.call_next(
-                MirCallee::runtime("rt_dict_values_array"),
+                MirCallee::runtime(symbols::RT_DICT_VALUES_ARRAY),
                 vec![Operand::copy_local(self_local)],
                 Some(Place::local(vals)),
                 span,
@@ -1712,7 +1712,7 @@ impl<'pkg> LowerCtx<'pkg> {
                 span,
             );
             let key_res = b.runtime_value(
-                "rt_codec_enc_field_key",
+                symbols::RT_CODEC_ENC_FIELD_KEY,
                 vec![Operand::copy_local(enc_local), Operand::move_local(k_val)],
                 MirType::Enum(res_eid),
                 span,
@@ -1737,7 +1737,7 @@ impl<'pkg> LowerCtx<'pkg> {
                 self.check_res_or_return_err(b, v_res, res_eid, span);
             }
             b.call_next(
-                MirCallee::runtime("rt_codec_enc_field_end"),
+                MirCallee::runtime(symbols::RT_CODEC_ENC_FIELD_END),
                 vec![Operand::copy_local(enc_local)],
                 None,
                 span,
@@ -1757,7 +1757,7 @@ impl<'pkg> LowerCtx<'pkg> {
 
             b.switch_to_block(bb_end);
             b.call_next(
-                MirCallee::runtime("rt_codec_enc_end_record"),
+                MirCallee::runtime(symbols::RT_CODEC_ENC_END_RECORD),
                 vec![Operand::copy_local(enc_local)],
                 Some(Place::local(LocalId::RETURN_PLACE)),
                 span,
@@ -1910,7 +1910,7 @@ impl<'pkg> LowerCtx<'pkg> {
         {
             let len_res_eid = self.ensure_result_enum(&Ty::int(), &dec_err_ty);
             let len_res = b.runtime_value(
-                "rt_codec_dec_list_len",
+                symbols::RT_CODEC_DEC_LIST_LEN,
                 vec![Operand::copy_local(dec_local)],
                 MirType::Enum(len_res_eid),
                 span,
@@ -1947,7 +1947,7 @@ impl<'pkg> LowerCtx<'pkg> {
             let rt_dec_mty = self.lower_ty(dec_ty);
             let child_dec = b.new_temp(rt_dec_mty, Some("elem_dec".into()), span);
             b.call_next(
-                MirCallee::runtime("rt_codec_dec_list_elem"),
+                MirCallee::runtime(symbols::RT_CODEC_DEC_LIST_ELEM),
                 vec![Operand::copy_local(dec_local), Operand::copy_local(idx)],
                 Some(Place::local(child_dec)),
                 span,
@@ -2013,7 +2013,7 @@ impl<'pkg> LowerCtx<'pkg> {
         {
             let len_res_eid = self.ensure_result_enum(&Ty::int(), &dec_err_ty);
             let len_res = b.runtime_value(
-                "rt_codec_dec_map_len",
+                symbols::RT_CODEC_DEC_MAP_LEN,
                 vec![Operand::copy_local(dec_local)],
                 MirType::Enum(len_res_eid),
                 span,
@@ -2049,7 +2049,7 @@ impl<'pkg> LowerCtx<'pkg> {
             b.switch_to_block(bb_body);
             let k_val = b.new_temp(MirType::String, Some("map_k".into()), span);
             b.call_next(
-                MirCallee::runtime("rt_codec_dec_map_key"),
+                MirCallee::runtime(symbols::RT_CODEC_DEC_MAP_KEY),
                 vec![Operand::copy_local(dec_local), Operand::copy_local(idx)],
                 Some(Place::local(k_val)),
                 span,
@@ -2058,7 +2058,7 @@ impl<'pkg> LowerCtx<'pkg> {
             let rt_dec_mty = self.lower_ty(dec_ty);
             let v_dec = b.new_temp(rt_dec_mty, Some("map_vdec".into()), span);
             b.call_next(
-                MirCallee::runtime("rt_codec_dec_map_val"),
+                MirCallee::runtime(symbols::RT_CODEC_DEC_MAP_VAL),
                 vec![Operand::copy_local(dec_local), Operand::copy_local(idx)],
                 Some(Place::local(v_dec)),
                 span,
@@ -2163,7 +2163,7 @@ impl<'pkg> LowerCtx<'pkg> {
         match WellKnown::from_def_id(method_def) {
             Some(WellKnown::EncoderBeginRecordMethod) => {
                 b.call_next(
-                    MirCallee::runtime("rt_codec_enc_begin_record"),
+                    MirCallee::runtime(symbols::RT_CODEC_ENC_BEGIN_RECORD),
                     vec![
                         Operand::copy_local(enc_local),
                         Operand::copy_local(LocalId::new(2)),
@@ -2177,7 +2177,7 @@ impl<'pkg> LowerCtx<'pkg> {
                 let name_local = LocalId::new(2);
                 let val_local = LocalId::new(3);
                 let key_res = b.runtime_value(
-                    "rt_codec_enc_field_key",
+                    symbols::RT_CODEC_ENC_FIELD_KEY,
                     vec![
                         Operand::copy_local(enc_local),
                         Operand::copy_local(name_local),
@@ -2211,7 +2211,7 @@ impl<'pkg> LowerCtx<'pkg> {
                 }
 
                 b.call_next(
-                    MirCallee::runtime("rt_codec_enc_field_end"),
+                    MirCallee::runtime(symbols::RT_CODEC_ENC_FIELD_END),
                     vec![Operand::copy_local(enc_local)],
                     None,
                     span,
@@ -2220,7 +2220,7 @@ impl<'pkg> LowerCtx<'pkg> {
             }
             Some(WellKnown::EncoderEndRecordMethod) => {
                 b.call_next(
-                    MirCallee::runtime("rt_codec_enc_end_record"),
+                    MirCallee::runtime(symbols::RT_CODEC_ENC_END_RECORD),
                     vec![Operand::copy_local(enc_local)],
                     Some(Place::local(LocalId::RETURN_PLACE)),
                     span,
@@ -2229,7 +2229,7 @@ impl<'pkg> LowerCtx<'pkg> {
             }
             Some(WellKnown::EncoderIntegerMethod) => {
                 b.call_next(
-                    MirCallee::runtime("rt_codec_enc_integer"),
+                    MirCallee::runtime(symbols::RT_CODEC_ENC_INTEGER),
                     vec![
                         Operand::copy_local(enc_local),
                         Operand::copy_local(LocalId::new(2)),
@@ -2241,7 +2241,7 @@ impl<'pkg> LowerCtx<'pkg> {
             }
             Some(WellKnown::EncoderStringMethod) => {
                 b.call_next(
-                    MirCallee::runtime("rt_codec_enc_string"),
+                    MirCallee::runtime(symbols::RT_CODEC_ENC_STRING),
                     vec![
                         Operand::copy_local(enc_local),
                         Operand::copy_local(LocalId::new(2)),
@@ -2253,7 +2253,7 @@ impl<'pkg> LowerCtx<'pkg> {
             }
             Some(WellKnown::EncoderFloatMethod) => {
                 b.call_next(
-                    MirCallee::runtime("rt_codec_enc_float"),
+                    MirCallee::runtime(symbols::RT_CODEC_ENC_FLOAT),
                     vec![
                         Operand::copy_local(enc_local),
                         Operand::copy_local(LocalId::new(2)),
@@ -2265,7 +2265,7 @@ impl<'pkg> LowerCtx<'pkg> {
             }
             Some(WellKnown::EncoderBooleanMethod) => {
                 b.call_next(
-                    MirCallee::runtime("rt_codec_enc_boolean"),
+                    MirCallee::runtime(symbols::RT_CODEC_ENC_BOOLEAN),
                     vec![
                         Operand::copy_local(enc_local),
                         Operand::copy_local(LocalId::new(2)),
@@ -2277,7 +2277,7 @@ impl<'pkg> LowerCtx<'pkg> {
             }
             Some(WellKnown::EncoderNullMethod) => {
                 b.call_next(
-                    MirCallee::runtime("rt_codec_enc_null"),
+                    MirCallee::runtime(symbols::RT_CODEC_ENC_NULL),
                     vec![Operand::copy_local(enc_local)],
                     Some(Place::local(LocalId::RETURN_PLACE)),
                     span,
@@ -2301,7 +2301,7 @@ impl<'pkg> LowerCtx<'pkg> {
         match WellKnown::from_def_id(method_def) {
             Some(WellKnown::DecoderRecordMethod) => {
                 b.call_next(
-                    MirCallee::runtime("rt_codec_dec_record"),
+                    MirCallee::runtime(symbols::RT_CODEC_DEC_RECORD),
                     vec![
                         Operand::copy_local(dec_local),
                         Operand::copy_local(LocalId::new(2)),
@@ -2313,7 +2313,7 @@ impl<'pkg> LowerCtx<'pkg> {
             }
             Some(WellKnown::DecoderIntegerMethod) => {
                 b.call_next(
-                    MirCallee::runtime("rt_codec_dec_integer"),
+                    MirCallee::runtime(symbols::RT_CODEC_DEC_INTEGER),
                     vec![Operand::copy_local(dec_local)],
                     Some(Place::local(LocalId::RETURN_PLACE)),
                     span,
@@ -2322,7 +2322,7 @@ impl<'pkg> LowerCtx<'pkg> {
             }
             Some(WellKnown::DecoderStringMethod) => {
                 b.call_next(
-                    MirCallee::runtime("rt_codec_dec_string"),
+                    MirCallee::runtime(symbols::RT_CODEC_DEC_STRING),
                     vec![Operand::copy_local(dec_local)],
                     Some(Place::local(LocalId::RETURN_PLACE)),
                     span,
@@ -2331,7 +2331,7 @@ impl<'pkg> LowerCtx<'pkg> {
             }
             Some(WellKnown::DecoderFloatMethod) => {
                 b.call_next(
-                    MirCallee::runtime("rt_codec_dec_float"),
+                    MirCallee::runtime(symbols::RT_CODEC_DEC_FLOAT),
                     vec![Operand::copy_local(dec_local)],
                     Some(Place::local(LocalId::RETURN_PLACE)),
                     span,
@@ -2340,7 +2340,7 @@ impl<'pkg> LowerCtx<'pkg> {
             }
             Some(WellKnown::DecoderBooleanMethod) => {
                 b.call_next(
-                    MirCallee::runtime("rt_codec_dec_boolean"),
+                    MirCallee::runtime(symbols::RT_CODEC_DEC_BOOLEAN),
                     vec![Operand::copy_local(dec_local)],
                     Some(Place::local(LocalId::RETURN_PLACE)),
                     span,
@@ -2355,7 +2355,7 @@ impl<'pkg> LowerCtx<'pkg> {
                 let ret_res_eid = self.ensure_result_enum(&opt_ty, &dec_err_ty);
 
                 let is_null = b.runtime_value(
-                    "rt_codec_dec_is_null",
+                    symbols::RT_CODEC_DEC_IS_NULL,
                     vec![Operand::copy_local(dec_local)],
                     MirType::Bool,
                     span,
@@ -2447,7 +2447,7 @@ impl<'pkg> LowerCtx<'pkg> {
 
         let child_dec = b.new_temp(rt_dec_mty, Some("child_dec".into()), span);
         b.call_next(
-            MirCallee::runtime("rt_codec_rec_field_decoder"),
+            MirCallee::runtime(symbols::RT_CODEC_REC_FIELD_DECODER),
             vec![
                 Operand::copy_local(rec_local),
                 Operand::copy_local(name_local),

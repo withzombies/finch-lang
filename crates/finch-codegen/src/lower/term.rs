@@ -1034,7 +1034,7 @@ fn lower_specialized_runtime_call(
             Ok(true)
         }
 
-        symbols::RT_DICT_REMOVE | "rt_dict_contains_key" if lowered_args.len() == 2 => {
+        symbols::RT_DICT_REMOVE | symbols::RT_DICT_CONTAINS_KEY if lowered_args.len() == 2 => {
             let k_ty = match &lowered_args[0].1 {
                 MirType::Dict(k, _) => (**k).clone(),
                 _ => lowered_args[1].1.clone(),
@@ -1153,7 +1153,7 @@ fn lower_specialized_runtime_call(
             Ok(true)
         }
 
-        "rt_string_byte_offset_of" if lowered_args.len() == 2 => {
+        symbols::RT_STRING_BYTE_OFFSET_OF if lowered_args.len() == 2 => {
             let s_ptr = fl.expect_scalar(lowered_args[0].0, "byte_offset str", span)?;
             let needle_ptr = fl.expect_scalar(lowered_args[1].0, "byte_offset needle", span)?;
             let (_, out_off_addr) = FuncLowering::alloc_temp_slot(fb, 8, 8);
@@ -1161,7 +1161,7 @@ fn lower_specialized_runtime_call(
             fb.ins()
                 .store(MemFlagsData::trusted(), zero, out_off_addr, 0);
 
-            let fref = fl.runtime_func_ref(fb, "rt_string_byte_offset_of")?;
+            let fref = fl.runtime_func_ref(fb, symbols::RT_STRING_BYTE_OFFSET_OF)?;
             let call_inst = fb.ins().call(fref, &[s_ptr, needle_ptr, out_off_addr]);
             let found_i8 = fb.inst_results(call_inst)[0];
             let i64_layout = fl.type_layout(&MirType::i64());
@@ -1189,7 +1189,7 @@ fn lower_specialized_runtime_call(
             let wait = fb.create_block();
             fb.ins().jump(next, &[]);
             fb.switch_to_block(next);
-            let claim_ref = fl.runtime_func_ref(fb, "rt_scope_claim_next")?;
+            let claim_ref = fl.runtime_func_ref(fb, symbols::RT_SCOPE_CLAIM_NEXT)?;
             let call = fb.ins().call(claim_ref, &[scope_ptr]);
             let claim = fb.inst_results(call)[0];
             fb.ins().brif(claim, run, &[], wait, &[]);
@@ -1262,7 +1262,7 @@ fn lower_specialized_runtime_call(
             Ok(true)
         }
 
-        "rt_unpack_par_err" if lowered_args.len() == 1 => {
+        symbols::RT_UNPACK_PAR_ERR if lowered_args.len() == 1 => {
             let err_box_ptr = fl.expect_scalar(lowered_args[0].0, "rt_unpack_par_err box", span)?;
             if let Some(place) = dest
                 && dest_layout.size > 0
@@ -1287,7 +1287,7 @@ fn lower_specialized_runtime_call(
             let total_sz = fb
                 .ins()
                 .load(types::I64, MemFlagsData::trusted(), err_box_ptr, 0);
-            let free_ref = fl.runtime_func_ref(fb, "rt_free_raw")?;
+            let free_ref = fl.runtime_func_ref(fb, symbols::RT_FREE_RAW)?;
             fb.ins().call(free_ref, &[err_box_ptr, total_sz]);
             fb.ins().jump(ok_bb, &[]);
             Ok(true)
@@ -1299,7 +1299,7 @@ fn lower_specialized_runtime_call(
             let buf_ptr = fl.expect_scalar(lowered_args[0].0, "mutex multi buf", span)?;
             let count = fl.expect_scalar(lowered_args[1].0, "mutex multi count", span)?;
             let data_ptr = if matches!(lowered_args[0].1, MirType::Array(_)) {
-                let dref = fl.runtime_func_ref(fb, "rt_array_data_ptr")?;
+                let dref = fl.runtime_func_ref(fb, symbols::RT_ARRAY_DATA_PTR)?;
                 let dcall = fb.ins().call(dref, &[buf_ptr]);
                 fb.inst_results(dcall)[0]
             } else {
@@ -1322,7 +1322,7 @@ fn lower_specialized_runtime_call(
             let (err_val, err_ty) = lowered_args[1].clone();
             let err_layout = fl.type_layout(&err_ty);
             let box_total_size = align_up(8 + err_layout.size, 16);
-            let alloc_ref = fl.runtime_func_ref(fb, "rt_alloc_raw")?;
+            let alloc_ref = fl.runtime_func_ref(fb, symbols::RT_ALLOC_RAW)?;
             let box_sz_v = fb.ins().iconst(types::I64, box_total_size as i64);
             let alloc_call = fb.ins().call(alloc_ref, &[box_sz_v]);
             let err_box_ptr = fb.inst_results(alloc_call)[0];
@@ -1366,7 +1366,7 @@ fn lower_specialized_runtime_call(
                 emit_par_cleanup(fl.cg, box_total_size, &[(8, err_ty)], ParCleanup::Error)?;
             let cleanup_ref = fl.func_ref(fb, cleanup);
             let cleanup_addr = fb.ins().func_addr(PTR_CLIF_TYPE, cleanup_ref);
-            let fref = fl.runtime_func_ref(fb, "rt_scope_signal_owned_err")?;
+            let fref = fl.runtime_func_ref(fb, symbols::RT_SCOPE_SIGNAL_OWNED_ERR)?;
             fb.ins().call(fref, &[scope_ptr, err_box_ptr, cleanup_addr]);
             fb.ins().jump(ok_bb, &[]);
             Ok(true)
@@ -1399,7 +1399,7 @@ fn lower_specialized_runtime_call(
             // MIR already selected full or leaf-only promotion for spawn.
             // Ownership (`+1`) of `env_ptr` is transferred directly by ARC elaboration
             // (`callee_consumes_arg(RT_SCOPE_SPAWN, 1) == true`).
-            let fref = fl.runtime_func_ref(fb, "rt_scope_spawn_closure_void")?;
+            let fref = fl.runtime_func_ref(fb, symbols::RT_SCOPE_SPAWN_CLOSURE_VOID)?;
             let call = fb.ins().call(fref, &[scope_ptr, fn_ptr, env_ptr]);
             let status = fb.inst_results(call)[0];
             dispatch_status_only(fb, status, ok_bb, err_bb, cancel_bb);
@@ -1427,7 +1427,7 @@ fn lower_specialized_runtime_call(
             }
             let scope_ptr = fl.expect_scalar(lowered_args[0].0, "par_let spawn scope", span)?;
 
-            let alloc_ref = fl.runtime_func_ref(fb, "rt_alloc_raw")?;
+            let alloc_ref = fl.runtime_func_ref(fb, symbols::RT_ALLOC_RAW)?;
             let out_sz_val = fb.ins().iconst(types::I64, entry_info.outcome_size as i64);
             let out_call = fb.ins().call(alloc_ref, &[out_sz_val]);
             let outcome_ptr = fb.inst_results(out_call)[0];
@@ -1536,7 +1536,7 @@ fn lower_specialized_runtime_call(
                 .jump(bb_done, &[cranelift_codegen::ir::BlockArg::Value(zero_ptr)]);
 
             fb.switch_to_block(bb_spawn);
-            let spawn_ref = fl.runtime_func_ref(fb, "rt_par_spawn_owned")?;
+            let spawn_ref = fl.runtime_func_ref(fb, symbols::RT_PAR_SPAWN_OWNED)?;
             let call_inst = fb.ins().call(
                 spawn_ref,
                 &[
@@ -1578,7 +1578,7 @@ fn lower_specialized_runtime_call(
                 args,
             );
             fb.ins().call(restore, &[]);
-            let register = fl.runtime_func_ref(fb, "rt_par_inline_owned")?;
+            let register = fl.runtime_func_ref(fb, symbols::RT_PAR_INLINE_OWNED)?;
             let registered = fb
                 .ins()
                 .call(register, &[scope_ptr, inline_st, outcome_ptr, discard_addr]);
@@ -1610,7 +1610,7 @@ fn lower_specialized_runtime_call(
         // `par let` lazy join — 1 arg `(par_task)` -> `value`
         symbols::RT_TASK_JOIN if lowered_args.len() == 1 => {
             let par_task = fl.expect_scalar(lowered_args[0].0, "rt_task_join handle", span)?;
-            let free_ref = fl.runtime_func_ref(fb, "rt_free_raw")?;
+            let free_ref = fl.runtime_func_ref(fb, symbols::RT_FREE_RAW)?;
             let (_, out_word_addr) = FuncLowering::alloc_temp_slot(fb, PTR_SIZE, PTR_ALIGN);
             let zero = fb.ins().iconst(PTR_CLIF_TYPE, 0);
             fb.ins()
@@ -1619,7 +1619,7 @@ fn lower_specialized_runtime_call(
             // The child may still be queued. Run it here instead of waiting.
             let run = fb.create_block();
             let read = fb.create_block();
-            let claim_ref = fl.runtime_func_ref(fb, "rt_par_claim")?;
+            let claim_ref = fl.runtime_func_ref(fb, symbols::RT_PAR_CLAIM)?;
             let call = fb.ins().call(claim_ref, &[par_task]);
             let claim = fb.inst_results(call)[0];
             fb.ins().brif(claim, run, &[], read, &[]);
@@ -1629,7 +1629,7 @@ fn lower_specialized_runtime_call(
             fb.ins().jump(read, &[]);
             fb.switch_to_block(read);
 
-            let join_ref = fl.runtime_func_ref(fb, "rt_par_join_owned")?;
+            let join_ref = fl.runtime_func_ref(fb, symbols::RT_PAR_JOIN_OWNED)?;
             let call_inst = fb.ins().call(join_ref, &[par_task, out_word_addr]);
             let status = fb.inst_results(call_inst)[0];
             let outcome_ptr =
@@ -1732,35 +1732,35 @@ fn lower_specialized_runtime_call(
             Ok(true)
         }
 
-        "rt_finch_listener_bind"
-        | "rt_finch_listener_accept"
-        | "rt_finch_udp_bind"
-        | "rt_finch_udp_connect"
-        | "rt_finch_udp_local"
-        | "rt_finch_udp_peer"
-        | "rt_finch_udp_send"
-        | "rt_finch_udp_send_to"
-        | "rt_finch_udp_receive"
-        | "rt_finch_socket_connect"
-        | "rt_finch_socket_connect_host"
-        | "rt_finch_socket_peer_endpoint"
-        | "rt_finch_socket_read"
-        | "rt_finch_socket_read_byte"
-        | "rt_finch_socket_read_line"
-        | "rt_finch_socket_write_all"
-        | "rt_finch_socket_write_bytes"
-        | "rt_finch_file_open"
-        | "rt_finch_file_open_read_only"
-        | "rt_finch_file_read_line"
-        | "rt_finch_file_read_all"
-        | "rt_finch_file_write_all"
-        | "rt_finch_file_write_bytes"
-        | "rt_finch_file_reader"
-        | "rt_finch_reader_read_line"
-        | "rt_finch_reader_read_bytes" => {
+        symbols::RT_FINCH_LISTENER_BIND
+        | symbols::RT_FINCH_LISTENER_ACCEPT
+        | symbols::RT_FINCH_UDP_BIND
+        | symbols::RT_FINCH_UDP_CONNECT
+        | symbols::RT_FINCH_UDP_LOCAL
+        | symbols::RT_FINCH_UDP_PEER
+        | symbols::RT_FINCH_UDP_SEND
+        | symbols::RT_FINCH_UDP_SEND_TO
+        | symbols::RT_FINCH_UDP_RECEIVE
+        | symbols::RT_FINCH_SOCKET_CONNECT
+        | symbols::RT_FINCH_SOCKET_CONNECT_HOST
+        | symbols::RT_FINCH_SOCKET_PEER_ENDPOINT
+        | symbols::RT_FINCH_SOCKET_READ
+        | symbols::RT_FINCH_SOCKET_READ_BYTE
+        | symbols::RT_FINCH_SOCKET_READ_LINE
+        | symbols::RT_FINCH_SOCKET_WRITE_ALL
+        | symbols::RT_FINCH_SOCKET_WRITE_BYTES
+        | symbols::RT_FINCH_FILE_OPEN
+        | symbols::RT_FINCH_FILE_OPEN_READ_ONLY
+        | symbols::RT_FINCH_FILE_READ_LINE
+        | symbols::RT_FINCH_FILE_READ_ALL
+        | symbols::RT_FINCH_FILE_WRITE_ALL
+        | symbols::RT_FINCH_FILE_WRITE_BYTES
+        | symbols::RT_FINCH_FILE_READER
+        | symbols::RT_FINCH_READER_READ_LINE
+        | symbols::RT_FINCH_READER_READ_BYTES => {
             // A datagram returns an owned byte buffer and sender string in
             // the same operation. Other I/O results fit in one machine word.
-            let ok_capacity = if name == "rt_finch_udp_receive" {
+            let ok_capacity = if name == symbols::RT_FINCH_UDP_RECEIVE {
                 16
             } else {
                 8
@@ -1901,18 +1901,18 @@ fn lower_specialized_runtime_call(
             Ok(true)
         }
 
-        "rt_codec_enc_begin_record"
-        | "rt_codec_enc_field_key"
-        | "rt_codec_enc_end_record"
-        | "rt_codec_enc_begin_list"
-        | "rt_codec_enc_end_list"
-        | "rt_codec_enc_integer"
-        | "rt_codec_enc_unsigned"
-        | "rt_codec_enc_float"
-        | "rt_codec_enc_string"
-        | "rt_codec_enc_boolean"
-        | "rt_codec_enc_null"
-        | "rt_codec_dec_check_unknown" => {
+        symbols::RT_CODEC_ENC_BEGIN_RECORD
+        | symbols::RT_CODEC_ENC_FIELD_KEY
+        | symbols::RT_CODEC_ENC_END_RECORD
+        | symbols::RT_CODEC_ENC_BEGIN_LIST
+        | symbols::RT_CODEC_ENC_END_LIST
+        | symbols::RT_CODEC_ENC_INTEGER
+        | symbols::RT_CODEC_ENC_UNSIGNED
+        | symbols::RT_CODEC_ENC_FLOAT
+        | symbols::RT_CODEC_ENC_STRING
+        | symbols::RT_CODEC_ENC_BOOLEAN
+        | symbols::RT_CODEC_ENC_NULL
+        | symbols::RT_CODEC_DEC_CHECK_UNKNOWN => {
             let (_, out_err_msg_addr) = FuncLowering::alloc_temp_slot(fb, 8, 8);
             let zero64 = fb.ins().iconst(types::I64, 0);
             fb.ins()
@@ -1982,7 +1982,7 @@ fn lower_specialized_runtime_call(
                     .map(|f| &f.ty)
                 {
                     let err_el = fl.cg.layouts.enum_layout(fl.cg.mir, *inner_err_eid).clone();
-                    let err_tag_val = if name == "rt_codec_dec_check_unknown" {
+                    let err_tag_val = if name == symbols::RT_CODEC_DEC_CHECK_UNKNOWN {
                         let unk_tag = fl
                             .cg
                             .mir
@@ -2030,16 +2030,16 @@ fn lower_specialized_runtime_call(
             Ok(true)
         }
 
-        "rt_codec_parse_json"
-        | "rt_codec_parse_tiny"
-        | "rt_codec_dec_record"
-        | "rt_codec_dec_integer"
-        | "rt_codec_dec_unsigned"
-        | "rt_codec_dec_float"
-        | "rt_codec_dec_string"
-        | "rt_codec_dec_boolean"
-        | "rt_codec_dec_list_len"
-        | "rt_codec_dec_map_len" => {
+        symbols::RT_CODEC_PARSE_JSON
+        | symbols::RT_CODEC_PARSE_TINY
+        | symbols::RT_CODEC_DEC_RECORD
+        | symbols::RT_CODEC_DEC_INTEGER
+        | symbols::RT_CODEC_DEC_UNSIGNED
+        | symbols::RT_CODEC_DEC_FLOAT
+        | symbols::RT_CODEC_DEC_STRING
+        | symbols::RT_CODEC_DEC_BOOLEAN
+        | symbols::RT_CODEC_DEC_LIST_LEN
+        | symbols::RT_CODEC_DEC_MAP_LEN => {
             let (_, out_ok_addr) = FuncLowering::alloc_temp_slot(fb, 8, 8);
             let (_, out_err_msg_addr) = FuncLowering::alloc_temp_slot(fb, 8, 8);
             let zero64 = fb.ins().iconst(types::I64, 0);
@@ -2096,7 +2096,7 @@ fn lower_specialized_runtime_call(
                     out_el.tag_offset as i32,
                 );
                 let ok_dst = fb.ins().iadd_imm_s(tmp_dest, out_el.payload_offset as i64);
-                if name == "rt_codec_dec_boolean" {
+                if name == symbols::RT_CODEC_DEC_BOOLEAN {
                     let b = fb
                         .ins()
                         .load(types::I8, MemFlagsData::trusted(), out_ok_addr, 0);
@@ -2125,8 +2125,8 @@ fn lower_specialized_runtime_call(
                     .map(|f| &f.ty)
                 {
                     let err_el = fl.cg.layouts.enum_layout(fl.cg.mir, *inner_err_eid).clone();
-                    let err_tag_val = if name == "rt_codec_parse_json"
-                        || name == "rt_codec_parse_tiny"
+                    let err_tag_val = if name == symbols::RT_CODEC_PARSE_JSON
+                        || name == symbols::RT_CODEC_PARSE_TINY
                     {
                         let syn_tag = fl
                             .cg
@@ -2229,7 +2229,7 @@ fn emit_par_cleanup(
         .object_module
         .declare_anonymous_function(&sig)
         .map_err(|e| CodegenError::Module(e.to_string()))?;
-    let free = cg.ensure_known_runtime_import("rt_free_raw")?;
+    let free = cg.ensure_known_runtime_import(symbols::RT_FREE_RAW)?;
     let abandon_slot = cg.ensure_known_runtime_import(symbols::RT_POOL_ABANDON_SIBLING)?;
     let dec = cg.ensure_known_runtime_import(symbols::RT_RC_DEC)?;
     let acyclic = cg.ensure_known_runtime_import(symbols::RT_RC_DEC_ACYCLIC)?;
@@ -2340,7 +2340,7 @@ fn call_claimed_child(
     let sig = fb.import_signature(sig);
     let call = fb.ins().call_indirect(sig, entry, &args);
     let status = fb.inst_results(call)[0];
-    let finish = fl.runtime_func_ref(fb, "rt_claim_finish")?;
+    let finish = fl.runtime_func_ref(fb, symbols::RT_CLAIM_FINISH)?;
     fb.ins().call(finish, &[claim, status]);
     Ok(())
 }
@@ -2419,7 +2419,7 @@ fn ensure_par_thunk_entry(
         .declare_function(&wrapper_sym, Linkage::Local, &sig)
         .map_err(|e| CodegenError::Module(e.to_string()))?;
 
-    let free_id = cg.ensure_known_runtime_import("rt_free_raw")?;
+    let free_id = cg.ensure_known_runtime_import(symbols::RT_FREE_RAW)?;
     let enter_id = cg.ensure_known_runtime_import(symbols::RT_POOL_SIBLING_ENTER)?;
     let release_id = cg.ensure_known_runtime_import(symbols::RT_POOL_RELEASE_SIBLING)?;
     let dec_id = cg.ensure_known_runtime_import(symbols::RT_RC_DEC_ACYCLIC)?;
@@ -3357,7 +3357,7 @@ fn ensure_tbb_accept_thunk(
         .object_module
         .declare_function("__finch_tbb_accept_thunk", Linkage::Local, &sig)
         .map_err(|e| CodegenError::Module(e.to_string()))?;
-    let accept_id = cg.ensure_known_runtime_import("rt_finch_listener_accept")?;
+    let accept_id = cg.ensure_known_runtime_import(symbols::RT_FINCH_LISTENER_ACCEPT)?;
     let rc_dec_id = cg.ensure_known_runtime_import(symbols::RT_RC_DEC_ACYCLIC)?;
 
     let mut ctx = cg.object_module.make_context();

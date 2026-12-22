@@ -862,7 +862,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     let symbol = if empty || *def == WellKnown::Utf8View.def_id() {
                         symbols::RT_STRING_BYTE_LEN
                     } else {
-                        "rt_string_scalar_count"
+                        symbols::RT_STRING_SCALAR_COUNT
                     };
                     self.lower_size_property(text, symbol, empty, span)
                 };

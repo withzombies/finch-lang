@@ -41,7 +41,7 @@ pub use status::{
     OUTCOME_SCOPE_ID_OFFSET, OUTCOME_STATUS_OFFSET, OutcomeHeader, REGISTER_PAYLOAD_MAX_BYTES,
     STACK_ALIGNMENT_BYTES,
 };
-pub use symbols::{ALL_RUNTIME_SYMBOLS, RuntimeSymbol, SymbolCategory, lookup_runtime_symbol};
+pub use symbols::{ALL_RUNTIME_SYMBOLS, RuntimeSymbol, lookup_runtime_symbol};
 pub use target::{ObjectFormat, PollerKind, SupportedTarget, TargetError};
 pub use tbb::{
     CANCELLATION_TYPE_ID, FEEDER_TYPE_ID, POOL_TYPE_ID, RtAcceptThunk, RtBinaryThunk, RtBodyThunk,

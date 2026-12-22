@@ -254,7 +254,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             self.finish_cleanup(*outer, span);
         }
         self.b.call(
-            MirCallee::runtime("rt_unpack_par_err"),
+            MirCallee::runtime(symbols::RT_UNPACK_PAR_ERR),
             vec![Operand::copy_local(err_box_local)],
             Some(Place::local(err_local)),
             bb_err_ret,
