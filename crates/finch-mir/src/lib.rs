@@ -10,6 +10,7 @@
 //! MIR/Cranelift compiler notes).
 
 pub mod builder;
+mod emit;
 pub mod ir;
 pub mod lower_hir;
 pub mod passes;

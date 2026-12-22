@@ -12,22 +12,18 @@ use finch_sema::{DefId, Ty, WellKnown};
 
 use super::LowerCtx;
 use crate::builder::MirBuilder;
-use crate::ir::{BinaryOp, FuncId, LocalId, MirConst, MirModule, MirType, Operand, Place, Rvalue};
+use crate::ir::{BinaryOp, FuncId, LocalId, MirModule, MirType, Operand, Place, Rvalue};
 
 /// The SplitMix64 finalizer used by `Hasher.finish()`, before casting to Int.
 /// Set members use the same finalizer before combining their contributions.
 pub(super) fn finish_hash_word(b: &mut MirBuilder, hasher: LocalId, span: Span) -> LocalId {
     let mut state = b.new_temp(MirType::u64(), None, span);
-    b.assign(
+    b.set(
         state,
-        Rvalue::Use(Operand::Copy(Place::local(hasher).class_field(0))),
+        Operand::Copy(Place::local(hasher).class_field(0)),
         span,
     );
-    let mut binary = |op, lhs, rhs| {
-        let result = b.new_temp(MirType::u64(), None, span);
-        b.assign(result, Rvalue::BinaryOp { op, lhs, rhs }, span);
-        result
-    };
+    let mut binary = |op, lhs, rhs| b.compute(MirType::u64(), Rvalue::binary(op, lhs, rhs), span);
     for (shift, multiplier) in [
         (30, Some(0xbf58_476d_1ce4_e5b9)),
         (27, Some(0x94d0_49bb_1331_11eb)),
@@ -36,7 +32,7 @@ pub(super) fn finish_hash_word(b: &mut MirBuilder, hasher: LocalId, span: Span) 
         let shifted = binary(
             BinaryOp::Shr,
             Operand::copy_local(state),
-            Operand::Const(MirConst::u64(shift)),
+            Operand::const_u64(shift),
         );
         state = binary(
             BinaryOp::BitXor,
@@ -47,7 +43,7 @@ pub(super) fn finish_hash_word(b: &mut MirBuilder, hasher: LocalId, span: Span) 
             state = binary(
                 BinaryOp::WrapMul,
                 Operand::move_local(state),
-                Operand::Const(MirConst::u64(multiplier)),
+                Operand::const_u64(multiplier),
             );
         }
     }
@@ -183,23 +179,15 @@ impl LowerCtx<'_> {
             }
         } else if hash {
             let cid = self.ensure_hasher_class();
-            let hasher = b.new_temp(MirType::Class(cid), None, span);
-            b.assign(
-                hasher,
+            let hasher = b.compute(
+                MirType::Class(cid),
                 Rvalue::AllocClass {
                     class_id: cid,
                     fields: vec![Operand::copy_local(right)],
                 },
                 span,
             );
-            self.emit_hash_value(
-                &mut b,
-                hasher,
-                Operand::Copy(Place::local(left).field(0)),
-                ty,
-                None,
-                span,
-            );
+            self.emit_hash_value(&mut b, hasher, Operand::field(left, 0), ty, None, span);
             self.emit_hasher_mix_u64(&mut b, hasher, Operand::copy_local(LocalId::new(3)), span);
             Operand::Copy(Place::local(hasher).class_field(0))
         } else {
@@ -212,7 +200,7 @@ impl LowerCtx<'_> {
                 span,
             ))
         };
-        b.assign(LocalId::RETURN_PLACE, Rvalue::Use(value), span);
+        b.set(LocalId::RETURN_PLACE, value, span);
         b.set_cancel_mask(false, span);
         b.ret(span);
         self.module.functions[id.index()] = b.finish();

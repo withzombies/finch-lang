@@ -10,8 +10,8 @@ use finch_sema::{DefId, FuncKind, HirFunction, Ty, TypeParamId, WellKnown};
 
 use crate::builder::MirBuilder;
 use crate::ir::{
-    AggregateKind, BinaryOp, BlockId, ClassId, ClassKind, FuncId, LocalId, MirCallee, MirConst,
-    MirType, Operand, Place, Rvalue,
+    AggregateKind, BinaryOp, BlockId, ClassId, ClassKind, FuncId, LocalId, MirCallee, MirType,
+    Operand, Place, Rvalue,
 };
 
 use super::LowerCtx;
@@ -77,20 +77,13 @@ pub struct PendingMono {
 /// No case can run after losing the progress log. On a write error the
 /// parent sees a successful exit without a final record and stops the suite.
 fn record_progress(b: &mut MirBuilder, index: usize, next: BlockId, done: BlockId, span: Span) {
-    let written = b.new_temp(MirType::Bool, None, span);
-    let check = b.new_block();
-    b.call(
-        MirCallee::runtime(symbols::RT_TEST_CASE_PROGRESS),
+    let written = b.runtime_value(
+        symbols::RT_TEST_CASE_PROGRESS,
         vec![Operand::const_i64(index as i64)],
-        Some(Place::local(written)),
-        check,
-        None,
-        None,
-        false,
+        MirType::Bool,
         span,
     );
-    b.switch_to_block(check);
-    b.switch_int(Operand::move_local(written), vec![(1, next)], done, span);
+    b.branch(Operand::move_local(written), next, done, span);
 }
 
 impl<'pkg> LowerCtx<'pkg> {
@@ -177,7 +170,7 @@ impl<'pkg> LowerCtx<'pkg> {
         b.func_mut().is_cancellable = true;
         let result = b.new_temp(result_ty, Some("result".into()), span);
         let inspect = b.new_block();
-        let cancelled = b.new_block();
+        let cancelled = b.propagate_cancel_block(span);
         b.call(
             MirCallee::Direct(main),
             Vec::new(),
@@ -188,25 +181,16 @@ impl<'pkg> LowerCtx<'pkg> {
             false,
             span,
         );
-        b.switch_to_block(cancelled);
-        b.propagate_cancel(span);
-
         b.switch_to_block(inspect);
         let Some(error_ty) = error_ty else {
-            b.assign(
-                LocalId::RETURN_PLACE,
-                Rvalue::Use(Operand::const_i64(0)),
-                span,
-            );
-            b.ret(span);
+            b.return_value(Operand::const_i64(0), span);
             self.module.functions[entry.index()] = b.finish();
             return;
         };
         let success = b.new_block();
         let failure = b.new_block();
         let reported = b.new_block();
-        let tag = b.new_temp(MirType::i64(), None, span);
-        b.assign(tag, Rvalue::Discriminant(Place::local(result)), span);
+        let tag = b.tag(result, span);
         b.switch_int(
             Operand::move_local(tag),
             vec![(i128::from(RES_OK_TAG), success)],
@@ -215,17 +199,12 @@ impl<'pkg> LowerCtx<'pkg> {
         );
 
         b.switch_to_block(success);
-        b.assign(
-            LocalId::RETURN_PLACE,
-            Rvalue::Use(Operand::const_i64(0)),
-            span,
-        );
-        b.ret(span);
+        b.return_value(Operand::const_i64(0), span);
 
         b.switch_to_block(failure);
         let text = self.emit_to_string_with_cancel(
             &mut b,
-            Operand::Copy(Place::local(result).variant_payload(RES_ERR_TAG, 0)),
+            Operand::payload(result, RES_ERR_TAG),
             error_ty,
             Some(cancelled),
             span,
@@ -243,12 +222,7 @@ impl<'pkg> LowerCtx<'pkg> {
             span,
         );
         b.switch_to_block(reported);
-        b.assign(
-            LocalId::RETURN_PLACE,
-            Rvalue::Use(Operand::const_i64(1)),
-            span,
-        );
-        b.ret(span);
+        b.return_value(Operand::const_i64(1), span);
         self.module.functions[entry.index()] = b.finish();
     }
 
@@ -270,11 +244,7 @@ impl<'pkg> LowerCtx<'pkg> {
         b.func_mut().is_cancellable = true;
 
         let passed_count = b.new_local(MirType::i64(), true, Some("passed".into()), Span::DUMMY);
-        b.assign(
-            passed_count,
-            Rvalue::Use(Operand::const_i64(0)),
-            Span::DUMMY,
-        );
+        b.set(passed_count, Operand::const_i64(0), Span::DUMMY);
 
         // A direct invocation prints its own banners and summary. A worker
         // runs one case. The serial runner consumes private progress records
@@ -300,11 +270,11 @@ impl<'pkg> LowerCtx<'pkg> {
         b.switch_to_block(dispatch);
         b.assign(
             serial,
-            Rvalue::BinaryOp {
-                op: BinaryOp::Gt,
-                lhs: Operand::copy_local(selected),
-                rhs: Operand::const_i64(count as i64),
-            },
+            Rvalue::binary(
+                BinaryOp::Gt,
+                Operand::copy_local(selected),
+                Operand::const_i64(count as i64),
+            ),
             Span::DUMMY,
         );
         b.switch_int(
@@ -331,20 +301,15 @@ impl<'pkg> LowerCtx<'pkg> {
 
             let bb_banner = b.new_block();
             let bb_record = b.new_block();
-            b.switch_int(
-                Operand::copy_local(serial),
-                vec![(1, bb_record)],
-                bb_banner,
-                span,
-            );
+            b.branch(Operand::copy_local(serial), bb_record, bb_banner, span);
             b.switch_to_block(bb_record);
             record_progress(&mut b, index, bb_banner, done, span);
 
             b.switch_to_block(bb_banner);
-            let banner = b.new_temp(MirType::String, Some("test_name".into()), span);
-            b.assign(
-                banner,
-                Rvalue::Use(Operand::const_str(format!("test {name} ..."))),
+            let banner = b.save_as(
+                "test_name",
+                Operand::const_str(format!("test {name} ...")),
+                MirType::String,
                 span,
             );
             b.call(
@@ -376,21 +341,16 @@ impl<'pkg> LowerCtx<'pkg> {
 
             // Increment passed count.
             b.switch_to_block(bb_after_test);
-            let next_cnt = b.new_temp(MirType::i64(), None, span);
-            b.assign(
-                next_cnt,
-                Rvalue::BinaryOp {
-                    op: BinaryOp::Add,
-                    lhs: Operand::copy_local(passed_count),
-                    rhs: Operand::const_i64(1),
-                },
+            let next_cnt = b.compute(
+                MirType::i64(),
+                Rvalue::binary(
+                    BinaryOp::Add,
+                    Operand::copy_local(passed_count),
+                    Operand::const_i64(1),
+                ),
                 span,
             );
-            b.assign(
-                passed_count,
-                Rvalue::Use(Operand::move_local(next_cnt)),
-                span,
-            );
+            b.set(passed_count, Operand::move_local(next_cnt), span);
             let next = starts.get(index + 1).copied().unwrap_or(finished);
             // Only a worker selecting this exact case exits early.
             b.switch_int(
@@ -403,36 +363,23 @@ impl<'pkg> LowerCtx<'pkg> {
 
         b.switch_to_block(finished);
         let bb_record = b.new_block();
-        b.switch_int(
-            Operand::copy_local(serial),
-            vec![(1, bb_record)],
-            summary,
-            Span::DUMMY,
-        );
+        b.branch(Operand::copy_local(serial), bb_record, summary, Span::DUMMY);
         b.switch_to_block(bb_record);
         record_progress(&mut b, count, done, done, Span::DUMMY);
 
         // Print summary count.
         b.switch_to_block(summary);
-        let summary_hdr = b.new_temp(MirType::String, None, Span::DUMMY);
-        b.assign(
-            summary_hdr,
-            Rvalue::Use(Operand::const_str("tests passed:")),
+        let summary_hdr = b.save(
+            Operand::const_str("tests passed:"),
+            MirType::String,
             Span::DUMMY,
         );
-        let bb_print_cnt = b.new_block();
-        b.call(
+        b.call_next(
             MirCallee::runtime(symbols::RT_PRINT_STR),
             vec![Operand::move_local(summary_hdr)],
             None,
-            bb_print_cnt,
-            None,
-            None,
-            false,
             Span::DUMMY,
         );
-
-        b.switch_to_block(bb_print_cnt);
         b.call(
             MirCallee::runtime(symbols::RT_PRINT_I64),
             vec![Operand::move_local(passed_count)],
@@ -445,11 +392,7 @@ impl<'pkg> LowerCtx<'pkg> {
         );
 
         b.switch_to_block(done);
-        b.assign(
-            LocalId::RETURN_PLACE,
-            Rvalue::Use(Operand::const_void()),
-            Span::DUMMY,
-        );
+        b.set(LocalId::RETURN_PLACE, Operand::const_void(), Span::DUMMY);
         b.ret(Span::DUMMY);
 
         self.module.functions[harness_id.index()] = b.finish();
@@ -1195,11 +1138,7 @@ impl<'pkg> LowerCtx<'pkg> {
 
         b.switch_to_block(bb_ok);
         if b.func().return_ty.is_void() {
-            b.assign(
-                LocalId::RETURN_PLACE,
-                Rvalue::Use(Operand::const_void()),
-                span,
-            );
+            b.set(LocalId::RETURN_PLACE, Operand::const_void(), span);
         }
         b.ret(span);
 
@@ -1250,12 +1189,7 @@ impl<'pkg> LowerCtx<'pkg> {
                 } else {
                     self.emit_to_string_with_cancel(&mut b, receiver, &target_ty, None, span)
                 };
-                b.assign(
-                    LocalId::RETURN_PLACE,
-                    Rvalue::Use(Operand::move_local(rendered)),
-                    span,
-                );
-                b.ret(span);
+                b.return_value(Operand::move_local(rendered), span);
             }
             Some(codec @ (WellKnown::Encode | WellKnown::Decode)) => {
                 let [format] = type_args.as_slice() else {
@@ -1308,12 +1242,7 @@ impl<'pkg> LowerCtx<'pkg> {
                 self.emit_rt_record_decoder_method(&mut b, method_def, &type_args, span);
             }
             _ => {
-                b.assign(
-                    LocalId::RETURN_PLACE,
-                    Rvalue::Use(Operand::const_void()),
-                    span,
-                );
-                b.ret(span);
+                b.return_value(Operand::const_void(), span);
             }
         }
 
@@ -1328,40 +1257,25 @@ impl<'pkg> LowerCtx<'pkg> {
         word: Operand,
         span: Span,
     ) {
-        let cur = b.new_temp(MirType::u64(), None, span);
-        b.assign(
-            cur,
-            Rvalue::Use(Operand::Copy(Place::local(hasher_local).class_field(0))),
+        let cur = b.save(
+            Operand::Copy(Place::local(hasher_local).class_field(0)),
+            MirType::u64(),
             span,
         );
-        let xored = b.new_temp(MirType::u64(), None, span);
-        b.assign(
-            xored,
-            Rvalue::BinaryOp {
-                op: BinaryOp::BitXor,
-                lhs: Operand::move_local(cur),
-                rhs: word,
-            },
+        let xored = b.compute(
+            MirType::u64(),
+            Rvalue::binary(BinaryOp::BitXor, Operand::move_local(cur), word),
             span,
         );
-        let prime = Operand::Const(MirConst::Int {
-            value: 0x0000_0100_0000_01b3,
-            bits: 64,
-            signed: false,
-        });
-        let next = b.new_temp(MirType::u64(), None, span);
-        b.assign(
-            next,
-            Rvalue::BinaryOp {
-                op: BinaryOp::WrapMul,
-                lhs: Operand::move_local(xored),
-                rhs: prime,
-            },
+        let prime = Operand::const_u64(0x0000_0100_0000_01b3);
+        let next = b.compute(
+            MirType::u64(),
+            Rvalue::binary(BinaryOp::WrapMul, Operand::move_local(xored), prime),
             span,
         );
-        b.assign(
+        b.set(
             Place::local(hasher_local).class_field(0),
-            Rvalue::Use(Operand::move_local(next)),
+            Operand::move_local(next),
             span,
         );
     }
@@ -1380,56 +1294,27 @@ impl<'pkg> LowerCtx<'pkg> {
             Ty::Void | Ty::Never => {}
             Ty::Bool => {
                 let w = b.new_temp(MirType::u64(), None, span);
-                let bt = b.new_temp(MirType::Bool, None, span);
-                b.assign(bt, Rvalue::Use(val), span);
+                let bt = b.save(val, MirType::Bool, span);
                 let bb_t = b.new_block();
                 let bb_f = b.new_block();
                 let bb_j = b.new_block();
-                b.switch_int(Operand::move_local(bt), vec![(1, bb_t)], bb_f, span);
+                b.branch(Operand::move_local(bt), bb_t, bb_f, span);
                 b.switch_to_block(bb_t);
-                b.assign(
-                    w,
-                    Rvalue::Use(Operand::Const(MirConst::Int {
-                        value: 1,
-                        bits: 64,
-                        signed: false,
-                    })),
-                    span,
-                );
+                b.set(w, Operand::const_u64(1), span);
                 b.goto(bb_j, span);
                 b.switch_to_block(bb_f);
-                b.assign(
-                    w,
-                    Rvalue::Use(Operand::Const(MirConst::Int {
-                        value: 0,
-                        bits: 64,
-                        signed: false,
-                    })),
-                    span,
-                );
+                b.set(w, Operand::const_u64(0), span);
                 b.goto(bb_j, span);
                 b.switch_to_block(bb_j);
                 self.emit_hasher_mix_u64(b, hasher_local, Operand::move_local(w), span);
             }
             Ty::Int(_) => {
-                let w = b.new_temp(MirType::u64(), None, span);
-                b.assign(
-                    w,
-                    Rvalue::UnaryOp {
-                        op: crate::ir::UnaryOp::IntCast {
-                            to_bits: 64,
-                            to_signed: false,
-                        },
-                        operand: val,
-                    },
-                    span,
-                );
+                let w = b.compute(MirType::u64(), Rvalue::int_cast(64, false, val), span);
                 self.emit_hasher_mix_u64(b, hasher_local, Operand::move_local(w), span);
             }
             Ty::Float64 => {
-                let w = b.new_temp(MirType::u64(), None, span);
-                b.assign(
-                    w,
+                let w = b.compute(
+                    MirType::u64(),
                     Rvalue::UnaryOp {
                         op: crate::ir::UnaryOp::FloatToBits,
                         operand: val,
@@ -1439,42 +1324,26 @@ impl<'pkg> LowerCtx<'pkg> {
                 self.emit_hasher_mix_u64(b, hasher_local, Operand::move_local(w), span);
             }
             Ty::String => {
-                let h = b.new_temp(MirType::u64(), None, span);
-                let bb_next = b.new_block();
-                b.call(
-                    MirCallee::runtime(symbols::RT_STRING_HASH),
+                let h = b.runtime_value(
+                    symbols::RT_STRING_HASH,
                     vec![
                         val,
-                        Operand::Const(MirConst::Int {
-                            value: 0x0706_0504_0302_0100,
-                            bits: 64,
-                            signed: false,
-                        }),
-                        Operand::Const(MirConst::Int {
-                            value: 0x0f0e_0d0c_0b0a_0908,
-                            bits: 64,
-                            signed: false,
-                        }),
+                        Operand::const_u64(0x0706_0504_0302_0100),
+                        Operand::const_u64(0x0f0e_0d0c_0b0a_0908),
                     ],
-                    Some(Place::local(h)),
-                    bb_next,
-                    None,
-                    None,
-                    false,
+                    MirType::u64(),
                     span,
                 );
-                b.switch_to_block(bb_next);
                 self.emit_hasher_mix_u64(b, hasher_local, Operand::move_local(h), span);
             }
             Ty::Tuple(fields) => {
                 let mty = self.lower_ty(val_ty);
-                let tmp = b.new_temp(mty, None, span);
-                b.assign(tmp, Rvalue::Use(val), span);
+                let tmp = b.save(val, mty, span);
                 for (i, f) in fields.iter().enumerate() {
                     self.emit_hash_value(
                         b,
                         hasher_local,
-                        Operand::Copy(Place::local(tmp).field(i)),
+                        Operand::field(tmp, i),
                         &f.ty,
                         on_cancel,
                         span,
@@ -1486,44 +1355,24 @@ impl<'pkg> LowerCtx<'pkg> {
                 let arr_tmp = b.new_temp(MirType::array(item_ty.clone()), None, span);
                 let unordered = matches!(val_ty, Ty::Set(_));
                 if unordered {
-                    let ready = b.new_block();
-                    b.call(
+                    b.call_next(
                         MirCallee::runtime("rt_set_to_array"),
                         vec![val],
                         Some(Place::local(arr_tmp)),
-                        ready,
-                        None,
-                        None,
-                        false,
                         span,
                     );
-                    b.switch_to_block(ready);
                 } else {
-                    b.assign(arr_tmp, Rvalue::Use(val), span);
+                    b.set(arr_tmp, val, span);
                 }
-                let len = b.new_temp(MirType::i64(), None, span);
-                let bb_len = b.new_block();
-                b.call(
-                    MirCallee::runtime(symbols::RT_ARRAY_LEN),
+                let len = b.runtime_value(
+                    symbols::RT_ARRAY_LEN,
                     vec![Operand::copy_local(arr_tmp)],
-                    Some(Place::local(len)),
-                    bb_len,
-                    None,
-                    None,
-                    false,
+                    MirType::i64(),
                     span,
                 );
-                b.switch_to_block(bb_len);
-                let len_u = b.new_temp(MirType::u64(), None, span);
-                b.assign(
-                    len_u,
-                    Rvalue::UnaryOp {
-                        op: crate::ir::UnaryOp::IntCast {
-                            to_bits: 64,
-                            to_signed: false,
-                        },
-                        operand: Operand::copy_local(len),
-                    },
+                let len_u = b.compute(
+                    MirType::u64(),
+                    Rvalue::int_cast(64, false, Operand::copy_local(len)),
                     span,
                 );
                 self.emit_hasher_mix_u64(b, hasher_local, Operand::move_local(len_u), span);
@@ -1532,50 +1381,43 @@ impl<'pkg> LowerCtx<'pkg> {
                 // sum. Allocate one scratch Hasher for the entire snapshot.
                 let set_hash = unordered.then(|| {
                     let cid = self.ensure_hasher_class();
-                    let scratch = b.new_temp(MirType::Class(cid), None, span);
-                    b.assign(
-                        scratch,
+                    let scratch = b.compute(
+                        MirType::Class(cid),
                         Rvalue::AllocClass {
                             class_id: cid,
-                            fields: vec![Operand::Const(MirConst::u64(0))],
+                            fields: vec![Operand::const_u64(0)],
                         },
                         span,
                     );
-                    let sum = b.new_temp(MirType::u64(), None, span);
-                    b.assign(sum, Rvalue::Use(Operand::Const(MirConst::u64(0))), span);
+                    let sum = b.save(Operand::const_u64(0), MirType::u64(), span);
                     (scratch, sum)
                 });
                 let idx = b.new_local(MirType::i64(), true, None, span);
-                b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+                b.set(idx, Operand::const_i64(0), span);
                 let bb_hdr = b.new_block();
                 let bb_body = b.new_block();
                 let bb_done = b.new_block();
                 b.goto(bb_hdr, span);
                 b.switch_to_block(bb_hdr);
-                let cond = b.new_temp(MirType::Bool, None, span);
-                b.assign(
-                    cond,
-                    Rvalue::BinaryOp {
-                        op: BinaryOp::Lt,
-                        lhs: Operand::copy_local(idx),
-                        rhs: Operand::copy_local(len),
-                    },
+                let cond = b.test(
+                    BinaryOp::Lt,
+                    Operand::copy_local(idx),
+                    Operand::copy_local(len),
                     span,
                 );
-                b.switch_int(Operand::move_local(cond), vec![(1, bb_body)], bb_done, span);
+                b.branch(Operand::move_local(cond), bb_body, bb_done, span);
                 b.switch_to_block(bb_body);
                 // Indexed loads return owned elements. Give ARC a slot to
                 // release on the back edge or if a user witness cancels.
-                let item = b.new_temp(item_ty, None, span);
-                b.assign(
-                    item,
-                    Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
+                let item = b.save(
+                    Operand::Copy(Place::local(arr_tmp).index(idx)),
+                    item_ty,
                     span,
                 );
                 let item_hasher = if let Some((scratch, _)) = set_hash {
-                    b.assign(
+                    b.set(
                         Place::local(scratch).class_field(0),
-                        Rvalue::Use(Operand::Copy(Place::local(hasher_local).class_field(0))),
+                        Operand::Copy(Place::local(hasher_local).class_field(0)),
                         span,
                     );
                     scratch
@@ -1594,25 +1436,24 @@ impl<'pkg> LowerCtx<'pkg> {
                     let word = super::keys::finish_hash_word(b, scratch, span);
                     b.assign(
                         sum,
-                        Rvalue::BinaryOp {
-                            op: BinaryOp::WrapAdd,
-                            lhs: Operand::copy_local(sum),
-                            rhs: Operand::move_local(word),
-                        },
+                        Rvalue::binary(
+                            BinaryOp::WrapAdd,
+                            Operand::copy_local(sum),
+                            Operand::move_local(word),
+                        ),
                         span,
                     );
                 }
-                let next_i = b.new_temp(MirType::i64(), None, span);
-                b.assign(
-                    next_i,
-                    Rvalue::BinaryOp {
-                        op: BinaryOp::WrapAdd,
-                        lhs: Operand::copy_local(idx),
-                        rhs: Operand::const_i64(1),
-                    },
+                let next_i = b.compute(
+                    MirType::i64(),
+                    Rvalue::binary(
+                        BinaryOp::WrapAdd,
+                        Operand::copy_local(idx),
+                        Operand::const_i64(1),
+                    ),
                     span,
                 );
-                b.assign(idx, Rvalue::Use(Operand::move_local(next_i)), span);
+                b.set(idx, Operand::move_local(next_i), span);
                 b.goto(bb_hdr, span);
                 b.switch_to_block(bb_done);
                 if let Some((_, sum)) = set_hash {
@@ -1621,50 +1462,23 @@ impl<'pkg> LowerCtx<'pkg> {
             }
             Ty::Optional(inner_ty) => {
                 let mty = self.lower_ty(val_ty);
-                let tmp = b.new_temp(mty, None, span);
-                b.assign(tmp, Rvalue::Use(val), span);
-                let discr = b.new_temp(MirType::i64(), None, span);
-                b.assign(discr, Rvalue::Discriminant(Place::local(tmp)), span);
-                let bb_some = b.new_block();
-                let bb_none = b.new_block();
+                let tmp = b.save(val, mty, span);
+                let (bb_some, bb_none) = b.branch_on_tag(tmp, super::types::OPT_SOME_TAG, span);
                 let bb_done = b.new_block();
-                b.switch_int(
-                    Operand::move_local(discr),
-                    vec![(i128::from(super::types::OPT_SOME_TAG), bb_some)],
-                    bb_none,
-                    span,
-                );
+
                 b.switch_to_block(bb_some);
-                self.emit_hasher_mix_u64(
-                    b,
-                    hasher_local,
-                    Operand::Const(MirConst::Int {
-                        value: 1,
-                        bits: 64,
-                        signed: false,
-                    }),
-                    span,
-                );
+                self.emit_hasher_mix_u64(b, hasher_local, Operand::const_u64(1), span);
                 self.emit_hash_value(
                     b,
                     hasher_local,
-                    Operand::Copy(Place::local(tmp).variant_payload(super::types::OPT_SOME_TAG, 0)),
+                    Operand::payload(tmp, super::types::OPT_SOME_TAG),
                     inner_ty,
                     on_cancel,
                     span,
                 );
                 b.goto(bb_done, span);
                 b.switch_to_block(bb_none);
-                self.emit_hasher_mix_u64(
-                    b,
-                    hasher_local,
-                    Operand::Const(MirConst::Int {
-                        value: 0,
-                        bits: 64,
-                        signed: false,
-                    }),
-                    span,
-                );
+                self.emit_hasher_mix_u64(b, hasher_local, Operand::const_u64(0), span);
                 b.goto(bb_done, span);
                 b.switch_to_block(bb_done);
             }
@@ -1722,24 +1536,16 @@ impl<'pkg> LowerCtx<'pkg> {
             && let Some(mfid) =
                 self.resolve_trait_method_func(WellKnown::Encoder.def_id(), mdef, enc_ty, &[])
         {
-            let bb_after = b.new_block();
-            let bb_cancel = b.new_block();
-            b.call(
+            b.call_finch(
                 MirCallee::Direct(mfid),
                 vec![
                     Operand::copy_local(enc_local),
                     Operand::copy_local(self_local),
                 ],
                 Some(Place::local(LocalId::RETURN_PLACE)),
-                bb_after,
                 None,
-                Some(bb_cancel),
-                false,
                 span,
             );
-            b.switch_to_block(bb_cancel);
-            b.propagate_cancel(span);
-            b.switch_to_block(bb_after);
             b.ret(span);
             return;
         }
@@ -1753,79 +1559,50 @@ impl<'pkg> LowerCtx<'pkg> {
         if let Ty::Array(elem_ty) = target_ty
             && is_rt_enc
         {
-            let begin_res = b.new_temp(MirType::Enum(res_eid), None, span);
-            let bb_after_begin = b.new_block();
-            b.call(
-                MirCallee::runtime("rt_codec_enc_begin_list"),
+            let begin_res = b.runtime_value(
+                "rt_codec_enc_begin_list",
                 vec![Operand::copy_local(enc_local)],
-                Some(Place::local(begin_res)),
-                bb_after_begin,
-                None,
-                None,
-                false,
+                MirType::Enum(res_eid),
                 span,
             );
-            b.switch_to_block(bb_after_begin);
             self.check_res_or_return_err(b, begin_res, res_eid, span);
 
             let len = b.new_temp(MirType::i64(), Some("list_len".into()), span);
-            let bb_after_len = b.new_block();
-            b.call(
+            b.call_next(
                 MirCallee::runtime(symbols::RT_ARRAY_LEN),
                 vec![Operand::copy_local(self_local)],
                 Some(Place::local(len)),
-                bb_after_len,
-                None,
-                None,
-                false,
                 span,
             );
-            b.switch_to_block(bb_after_len);
 
             let idx = b.new_local(MirType::i64(), true, Some("idx".into()), span);
-            b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+            b.set(idx, Operand::const_i64(0), span);
             let bb_hdr = b.new_block();
             let bb_body = b.new_block();
             let bb_end = b.new_block();
             b.goto(bb_hdr, span);
 
             b.switch_to_block(bb_hdr);
-            let has_next = b.new_temp(MirType::Bool, None, span);
-            b.assign(
-                has_next,
-                Rvalue::BinaryOp {
-                    op: BinaryOp::Lt,
-                    lhs: Operand::copy_local(idx),
-                    rhs: Operand::copy_local(len),
-                },
+            let has_next = b.test(
+                BinaryOp::Lt,
+                Operand::copy_local(idx),
+                Operand::copy_local(len),
                 span,
             );
-            b.switch_int(
-                Operand::move_local(has_next),
-                vec![(1, bb_body)],
-                bb_end,
-                span,
-            );
+            b.branch(Operand::move_local(has_next), bb_body, bb_end, span);
 
             b.switch_to_block(bb_body);
-            let bb_after_sep = b.new_block();
-            b.call(
+            b.call_next(
                 MirCallee::runtime("rt_codec_enc_list_elem"),
                 vec![Operand::copy_local(enc_local)],
                 None,
-                bb_after_sep,
-                None,
-                None,
-                false,
                 span,
             );
-            b.switch_to_block(bb_after_sep);
 
             let elem_mty = self.lower_ty(elem_ty);
-            let elem_val = b.new_temp(elem_mty, None, span);
-            b.assign(
-                elem_val,
-                Rvalue::Use(Operand::Copy(Place::local(self_local).index(idx))),
+            let elem_val = b.save(
+                Operand::Copy(Place::local(self_local).index(idx)),
+                elem_mty,
                 span,
             );
             if let Some(elem_enc_fid) = self.resolve_trait_method_func(
@@ -1835,52 +1612,37 @@ impl<'pkg> LowerCtx<'pkg> {
                 std::slice::from_ref(enc_ty),
             ) {
                 let elem_res = b.new_temp(MirType::Enum(res_eid), None, span);
-                let bb_after_elem = b.new_block();
-                let bb_cancel = b.new_block();
-                b.call(
+                b.call_finch(
                     MirCallee::Direct(elem_enc_fid),
                     vec![
                         Operand::move_local(elem_val),
                         Operand::copy_local(enc_local),
                     ],
                     Some(Place::local(elem_res)),
-                    bb_after_elem,
                     None,
-                    Some(bb_cancel),
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_cancel);
-                b.propagate_cancel(span);
-                b.switch_to_block(bb_after_elem);
                 self.check_res_or_return_err(b, elem_res, res_eid, span);
             }
-            let next_idx = b.new_temp(MirType::i64(), None, span);
-            b.assign(
-                next_idx,
-                Rvalue::BinaryOp {
-                    op: BinaryOp::Add,
-                    lhs: Operand::copy_local(idx),
-                    rhs: Operand::const_i64(1),
-                },
+            let next_idx = b.compute(
+                MirType::i64(),
+                Rvalue::binary(
+                    BinaryOp::Add,
+                    Operand::copy_local(idx),
+                    Operand::const_i64(1),
+                ),
                 span,
             );
-            b.assign(idx, Rvalue::Use(Operand::move_local(next_idx)), span);
+            b.set(idx, Operand::move_local(next_idx), span);
             b.goto(bb_hdr, span);
 
             b.switch_to_block(bb_end);
-            let bb_ok = b.new_block();
-            b.call(
+            b.call_next(
                 MirCallee::runtime("rt_codec_enc_end_list"),
                 vec![Operand::copy_local(enc_local)],
                 Some(Place::local(LocalId::RETURN_PLACE)),
-                bb_ok,
-                None,
-                None,
-                false,
                 span,
             );
-            b.switch_to_block(bb_ok);
             b.ret(span);
             return;
         }
@@ -1890,122 +1652,74 @@ impl<'pkg> LowerCtx<'pkg> {
             && **k_ty == Ty::String
             && is_rt_enc
         {
-            let map_name = b.new_temp(MirType::String, None, span);
-            b.assign(map_name, Rvalue::Use(Operand::const_str("Map")), span);
-            let begin_res = b.new_temp(MirType::Enum(res_eid), None, span);
-            let bb_after_begin = b.new_block();
-            b.call(
-                MirCallee::runtime("rt_codec_enc_begin_record"),
+            let map_name = b.save(Operand::const_str("Map"), MirType::String, span);
+            let begin_res = b.runtime_value(
+                "rt_codec_enc_begin_record",
                 vec![
                     Operand::copy_local(enc_local),
                     Operand::move_local(map_name),
                 ],
-                Some(Place::local(begin_res)),
-                bb_after_begin,
-                None,
-                None,
-                false,
+                MirType::Enum(res_eid),
                 span,
             );
-            b.switch_to_block(bb_after_begin);
             self.check_res_or_return_err(b, begin_res, res_eid, span);
 
             let v_mty = self.lower_ty(v_ty);
             let keys = b.new_temp(MirType::array(MirType::String), Some("mkeys".into()), span);
-            let bb_after_keys = b.new_block();
-            b.call(
+            b.call_next(
                 MirCallee::runtime("rt_dict_keys_array"),
                 vec![Operand::copy_local(self_local)],
                 Some(Place::local(keys)),
-                bb_after_keys,
-                None,
-                None,
-                false,
                 span,
             );
-            b.switch_to_block(bb_after_keys);
 
             let vals = b.new_temp(MirType::array(v_mty.clone()), Some("mvals".into()), span);
-            let bb_after_vals = b.new_block();
-            b.call(
+            b.call_next(
                 MirCallee::runtime("rt_dict_values_array"),
                 vec![Operand::copy_local(self_local)],
                 Some(Place::local(vals)),
-                bb_after_vals,
-                None,
-                None,
-                false,
                 span,
             );
-            b.switch_to_block(bb_after_vals);
 
             let len = b.new_temp(MirType::i64(), Some("map_len".into()), span);
-            let bb_after_len = b.new_block();
-            b.call(
+            b.call_next(
                 MirCallee::runtime(symbols::RT_ARRAY_LEN),
                 vec![Operand::copy_local(keys)],
                 Some(Place::local(len)),
-                bb_after_len,
-                None,
-                None,
-                false,
                 span,
             );
-            b.switch_to_block(bb_after_len);
 
             let idx = b.new_local(MirType::i64(), true, Some("idx".into()), span);
-            b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+            b.set(idx, Operand::const_i64(0), span);
             let bb_hdr = b.new_block();
             let bb_body = b.new_block();
             let bb_end = b.new_block();
             b.goto(bb_hdr, span);
 
             b.switch_to_block(bb_hdr);
-            let has_next = b.new_temp(MirType::Bool, None, span);
-            b.assign(
-                has_next,
-                Rvalue::BinaryOp {
-                    op: BinaryOp::Lt,
-                    lhs: Operand::copy_local(idx),
-                    rhs: Operand::copy_local(len),
-                },
+            let has_next = b.test(
+                BinaryOp::Lt,
+                Operand::copy_local(idx),
+                Operand::copy_local(len),
                 span,
             );
-            b.switch_int(
-                Operand::move_local(has_next),
-                vec![(1, bb_body)],
-                bb_end,
-                span,
-            );
+            b.branch(Operand::move_local(has_next), bb_body, bb_end, span);
 
             b.switch_to_block(bb_body);
-            let k_val = b.new_temp(MirType::String, None, span);
-            b.assign(
-                k_val,
-                Rvalue::Use(Operand::Copy(Place::local(keys).index(idx))),
+            let k_val = b.save(
+                Operand::Copy(Place::local(keys).index(idx)),
+                MirType::String,
                 span,
             );
-            let key_res = b.new_temp(MirType::Enum(res_eid), None, span);
-            let bb_after_key = b.new_block();
-            b.call(
-                MirCallee::runtime("rt_codec_enc_field_key"),
+            let key_res = b.runtime_value(
+                "rt_codec_enc_field_key",
                 vec![Operand::copy_local(enc_local), Operand::move_local(k_val)],
-                Some(Place::local(key_res)),
-                bb_after_key,
-                None,
-                None,
-                false,
+                MirType::Enum(res_eid),
                 span,
             );
-            b.switch_to_block(bb_after_key);
             self.check_res_or_return_err(b, key_res, res_eid, span);
 
-            let v_val = b.new_temp(v_mty, None, span);
-            b.assign(
-                v_val,
-                Rvalue::Use(Operand::Copy(Place::local(vals).index(idx))),
-                span,
-            );
+            let v_val = b.save(Operand::Copy(Place::local(vals).index(idx)), v_mty, span);
             if let Some(v_enc_fid) = self.resolve_trait_method_func(
                 WellKnown::Encode.def_id(),
                 WellKnown::EncodeMethod.def_id(),
@@ -2013,78 +1727,48 @@ impl<'pkg> LowerCtx<'pkg> {
                 std::slice::from_ref(enc_ty),
             ) {
                 let v_res = b.new_temp(MirType::Enum(res_eid), None, span);
-                let bb_after_v = b.new_block();
-                let bb_cancel = b.new_block();
-                b.call(
+                b.call_finch(
                     MirCallee::Direct(v_enc_fid),
                     vec![Operand::move_local(v_val), Operand::copy_local(enc_local)],
                     Some(Place::local(v_res)),
-                    bb_after_v,
                     None,
-                    Some(bb_cancel),
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_cancel);
-                b.propagate_cancel(span);
-                b.switch_to_block(bb_after_v);
                 self.check_res_or_return_err(b, v_res, res_eid, span);
             }
-            let bb_after_fend = b.new_block();
-            b.call(
+            b.call_next(
                 MirCallee::runtime("rt_codec_enc_field_end"),
                 vec![Operand::copy_local(enc_local)],
                 None,
-                bb_after_fend,
-                None,
-                None,
-                false,
                 span,
             );
-            b.switch_to_block(bb_after_fend);
 
-            let next_idx = b.new_temp(MirType::i64(), None, span);
-            b.assign(
-                next_idx,
-                Rvalue::BinaryOp {
-                    op: BinaryOp::Add,
-                    lhs: Operand::copy_local(idx),
-                    rhs: Operand::const_i64(1),
-                },
+            let next_idx = b.compute(
+                MirType::i64(),
+                Rvalue::binary(
+                    BinaryOp::Add,
+                    Operand::copy_local(idx),
+                    Operand::const_i64(1),
+                ),
                 span,
             );
-            b.assign(idx, Rvalue::Use(Operand::move_local(next_idx)), span);
+            b.set(idx, Operand::move_local(next_idx), span);
             b.goto(bb_hdr, span);
 
             b.switch_to_block(bb_end);
-            let bb_ok = b.new_block();
-            b.call(
+            b.call_next(
                 MirCallee::runtime("rt_codec_enc_end_record"),
                 vec![Operand::copy_local(enc_local)],
                 Some(Place::local(LocalId::RETURN_PLACE)),
-                bb_ok,
-                None,
-                None,
-                false,
                 span,
             );
-            b.switch_to_block(bb_ok);
             b.ret(span);
             return;
         }
 
         // Optional<Inner> (including nested Optional<Optional<Leaf>> -> .ambiguousNull on .some(nil))
         if let Ty::Optional(inner_ty) = target_ty {
-            let tag = b.new_temp(MirType::i64(), None, span);
-            b.assign(tag, Rvalue::Discriminant(Place::local(self_local)), span);
-            let bb_none = b.new_block();
-            let bb_some = b.new_block();
-            b.switch_int(
-                Operand::move_local(tag),
-                vec![(i128::from(OPT_NONE_TAG), bb_none)],
-                bb_some,
-                span,
-            );
+            let (bb_none, bb_some) = b.branch_on_tag(self_local, OPT_NONE_TAG, span);
 
             // `.none` -> `encoder.null()`
             b.switch_to_block(bb_none);
@@ -2094,21 +1778,13 @@ impl<'pkg> LowerCtx<'pkg> {
                 enc_ty,
                 &[],
             ) {
-                let bb_after = b.new_block();
-                let bb_cancel = b.new_block();
-                b.call(
+                b.call_finch(
                     MirCallee::Direct(null_fid),
                     vec![Operand::copy_local(enc_local)],
                     Some(Place::local(LocalId::RETURN_PLACE)),
-                    bb_after,
                     None,
-                    Some(bb_cancel),
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_cancel);
-                b.propagate_cancel(span);
-                b.switch_to_block(bb_after);
                 b.ret(span);
             } else {
                 self.reject_encoding(b, "null", span);
@@ -2117,90 +1793,46 @@ impl<'pkg> LowerCtx<'pkg> {
             // `.some(inner)`
             b.switch_to_block(bb_some);
             let inner_mty = self.lower_ty(inner_ty);
-            let inner_val = b.new_temp(inner_mty, None, span);
-            b.assign(
-                inner_val,
-                Rvalue::Use(Operand::Copy(
-                    Place::local(self_local).variant_payload(OPT_SOME_TAG, 0),
-                )),
-                span,
-            );
+            let inner_val = b.save(Operand::payload(self_local, OPT_SOME_TAG), inner_mty, span);
             if let Ty::Optional(leaf_ty) = inner_ty.as_ref() {
-                let itag = b.new_temp(MirType::i64(), None, span);
-                b.assign(itag, Rvalue::Discriminant(Place::local(inner_val)), span);
-                let bb_ambig = b.new_block();
-                let bb_leaf = b.new_block();
-                b.switch_int(
-                    Operand::move_local(itag),
-                    vec![(i128::from(OPT_NONE_TAG), bb_ambig)],
-                    bb_leaf,
-                    span,
-                );
+                let (bb_ambig, bb_leaf) = b.branch_on_tag(inner_val, OPT_NONE_TAG, span);
 
                 b.switch_to_block(bb_ambig);
                 let enc_err_eid = self.ensure_enum(WellKnown::EncodeError.def_id(), &[]);
                 let Some(ambig_tag) = self.required_tag(enc_err_eid, "ambiguousNull", span) else {
                     return;
                 };
-                let err_val = b.new_temp(MirType::Enum(enc_err_eid), None, span);
-                b.assign(
-                    err_val,
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Enum {
-                            enum_id: enc_err_eid,
-                            tag: ambig_tag,
-                        },
-                        operands: Vec::new(),
-                    },
+                let err_val = b.compute(
+                    MirType::Enum(enc_err_eid),
+                    Rvalue::variant(enc_err_eid, ambig_tag, Vec::new()),
                     span,
                 );
-                b.assign(
-                    LocalId::RETURN_PLACE,
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Enum {
-                            enum_id: res_eid,
-                            tag: RES_ERR_TAG,
-                        },
-                        operands: vec![Operand::move_local(err_val)],
-                    },
+                b.return_variant(
+                    res_eid,
+                    RES_ERR_TAG,
+                    vec![Operand::move_local(err_val)],
                     span,
                 );
-                b.ret(span);
 
                 b.switch_to_block(bb_leaf);
                 let leaf_mty = self.lower_ty(leaf_ty);
-                let leaf_val = b.new_temp(leaf_mty, None, span);
-                b.assign(
-                    leaf_val,
-                    Rvalue::Use(Operand::Copy(
-                        Place::local(inner_val).variant_payload(OPT_SOME_TAG, 0),
-                    )),
-                    span,
-                );
+                let leaf_val = b.save(Operand::payload(inner_val, OPT_SOME_TAG), leaf_mty, span);
                 if let Some(enc_fid) = self.resolve_trait_method_func(
                     WellKnown::Encode.def_id(),
                     WellKnown::EncodeMethod.def_id(),
                     leaf_ty,
                     std::slice::from_ref(enc_ty),
                 ) {
-                    let bb_after = b.new_block();
-                    let bb_cancel = b.new_block();
-                    b.call(
+                    b.call_finch(
                         MirCallee::Direct(enc_fid),
                         vec![
                             Operand::move_local(leaf_val),
                             Operand::copy_local(enc_local),
                         ],
                         Some(Place::local(LocalId::RETURN_PLACE)),
-                        bb_after,
                         None,
-                        Some(bb_cancel),
-                        false,
                         span,
                     );
-                    b.switch_to_block(bb_cancel);
-                    b.propagate_cancel(span);
-                    b.switch_to_block(bb_after);
                     b.ret(span);
                     return;
                 }
@@ -2210,24 +1842,16 @@ impl<'pkg> LowerCtx<'pkg> {
                 inner_ty,
                 std::slice::from_ref(enc_ty),
             ) {
-                let bb_after = b.new_block();
-                let bb_cancel = b.new_block();
-                b.call(
+                b.call_finch(
                     MirCallee::Direct(enc_fid),
                     vec![
                         Operand::move_local(inner_val),
                         Operand::copy_local(enc_local),
                     ],
                     Some(Place::local(LocalId::RETURN_PLACE)),
-                    bb_after,
                     None,
-                    Some(bb_cancel),
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_cancel);
-                b.propagate_cancel(span);
-                b.switch_to_block(bb_after);
                 b.ret(span);
                 return;
             }
@@ -2264,21 +1888,13 @@ impl<'pkg> LowerCtx<'pkg> {
             && let Some(mfid) =
                 self.resolve_trait_method_func(WellKnown::Decoder.def_id(), mdef, dec_ty, &[])
         {
-            let bb_after = b.new_block();
-            let bb_cancel = b.new_block();
-            b.call(
+            b.call_finch(
                 MirCallee::Direct(mfid),
                 vec![Operand::copy_local(dec_local)],
                 Some(Place::local(LocalId::RETURN_PLACE)),
-                bb_after,
                 None,
-                Some(bb_cancel),
-                false,
                 span,
             );
-            b.switch_to_block(bb_cancel);
-            b.propagate_cancel(span);
-            b.switch_to_block(bb_after);
             b.ret(span);
             return;
         }
@@ -2293,38 +1909,25 @@ impl<'pkg> LowerCtx<'pkg> {
             && is_rt_dec
         {
             let len_res_eid = self.ensure_result_enum(&Ty::int(), &dec_err_ty);
-            let len_res = b.new_temp(MirType::Enum(len_res_eid), None, span);
-            let bb_after_len = b.new_block();
-            b.call(
-                MirCallee::runtime("rt_codec_dec_list_len"),
+            let len_res = b.runtime_value(
+                "rt_codec_dec_list_len",
                 vec![Operand::copy_local(dec_local)],
-                Some(Place::local(len_res)),
-                bb_after_len,
-                None,
-                None,
-                false,
+                MirType::Enum(len_res_eid),
                 span,
             );
-            b.switch_to_block(bb_after_len);
             self.check_res_or_return_err_into(b, len_res, len_res_eid, res_eid, span);
 
-            let len = b.new_temp(MirType::i64(), Some("list_len".into()), span);
-            b.assign(
-                len,
-                Rvalue::Use(Operand::Copy(
-                    Place::local(len_res).variant_payload(RES_OK_TAG, 0),
-                )),
+            let len = b.save_as(
+                "list_len",
+                Operand::payload(len_res, RES_OK_TAG),
+                MirType::i64(),
                 span,
             );
             let arr_mty = self.lower_ty(target_ty);
             let out_arr = b.new_local(arr_mty.clone(), true, Some("dec_arr".into()), span);
-            b.assign(
-                out_arr,
-                Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(arr_mty.clone()))),
-                span,
-            );
+            b.set(out_arr, Operand::empty(arr_mty.clone()), span);
             let idx = b.new_local(MirType::i64(), true, Some("idx".into()), span);
-            b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+            b.set(idx, Operand::const_i64(0), span);
 
             let bb_hdr = b.new_block();
             let bb_body = b.new_block();
@@ -2332,38 +1935,23 @@ impl<'pkg> LowerCtx<'pkg> {
             b.goto(bb_hdr, span);
 
             b.switch_to_block(bb_hdr);
-            let has_next = b.new_temp(MirType::Bool, None, span);
-            b.assign(
-                has_next,
-                Rvalue::BinaryOp {
-                    op: BinaryOp::Lt,
-                    lhs: Operand::copy_local(idx),
-                    rhs: Operand::copy_local(len),
-                },
+            let has_next = b.test(
+                BinaryOp::Lt,
+                Operand::copy_local(idx),
+                Operand::copy_local(len),
                 span,
             );
-            b.switch_int(
-                Operand::move_local(has_next),
-                vec![(1, bb_body)],
-                bb_end,
-                span,
-            );
+            b.branch(Operand::move_local(has_next), bb_body, bb_end, span);
 
             b.switch_to_block(bb_body);
             let rt_dec_mty = self.lower_ty(dec_ty);
             let child_dec = b.new_temp(rt_dec_mty, Some("elem_dec".into()), span);
-            let bb_after_child = b.new_block();
-            b.call(
+            b.call_next(
                 MirCallee::runtime("rt_codec_dec_list_elem"),
                 vec![Operand::copy_local(dec_local), Operand::copy_local(idx)],
                 Some(Place::local(child_dec)),
-                bb_after_child,
-                None,
-                None,
-                false,
                 span,
             );
-            b.switch_to_block(bb_after_child);
 
             if let Some(elem_dec_fid) = self.resolve_trait_method_func(
                 WellKnown::Decode.def_id(),
@@ -2373,77 +1961,48 @@ impl<'pkg> LowerCtx<'pkg> {
             ) {
                 let elem_res_eid = self.ensure_result_enum(elem_ty, &dec_err_ty);
                 let elem_res = b.new_temp(MirType::Enum(elem_res_eid), None, span);
-                let bb_after_elem = b.new_block();
-                let bb_cancel = b.new_block();
-                b.call(
+                b.call_finch(
                     MirCallee::Direct(elem_dec_fid),
                     vec![Operand::move_local(child_dec)],
                     Some(Place::local(elem_res)),
-                    bb_after_elem,
                     None,
-                    Some(bb_cancel),
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_cancel);
-                b.propagate_cancel(span);
-                b.switch_to_block(bb_after_elem);
                 self.check_res_or_return_err_into(b, elem_res, elem_res_eid, res_eid, span);
 
                 let elem_mty = self.lower_ty(elem_ty);
-                let elem_val = b.new_temp(elem_mty, None, span);
-                b.assign(
-                    elem_val,
-                    Rvalue::Use(Operand::Copy(
-                        Place::local(elem_res).variant_payload(RES_OK_TAG, 0),
-                    )),
-                    span,
-                );
-                let next_arr = b.new_temp(arr_mty.clone(), None, span);
-                let bb_after_push = b.new_block();
-                b.call(
-                    MirCallee::runtime(symbols::RT_ARRAY_PUSH),
+                let elem_val = b.save(Operand::payload(elem_res, RES_OK_TAG), elem_mty, span);
+                let next_arr = b.runtime_value(
+                    symbols::RT_ARRAY_PUSH,
                     vec![
                         Operand::copy_local(out_arr),
                         Operand::move_local(elem_val),
-                        Operand::Const(MirConst::NullPtr),
+                        Operand::NULL,
                     ],
-                    Some(Place::local(next_arr)),
-                    bb_after_push,
-                    None,
-                    None,
-                    false,
+                    arr_mty.clone(),
                     span,
                 );
-                b.switch_to_block(bb_after_push);
-                b.assign(out_arr, Rvalue::Use(Operand::move_local(next_arr)), span);
+                b.set(out_arr, Operand::move_local(next_arr), span);
             }
-            let next_idx = b.new_temp(MirType::i64(), None, span);
-            b.assign(
-                next_idx,
-                Rvalue::BinaryOp {
-                    op: BinaryOp::Add,
-                    lhs: Operand::copy_local(idx),
-                    rhs: Operand::const_i64(1),
-                },
+            let next_idx = b.compute(
+                MirType::i64(),
+                Rvalue::binary(
+                    BinaryOp::Add,
+                    Operand::copy_local(idx),
+                    Operand::const_i64(1),
+                ),
                 span,
             );
-            b.assign(idx, Rvalue::Use(Operand::move_local(next_idx)), span);
+            b.set(idx, Operand::move_local(next_idx), span);
             b.goto(bb_hdr, span);
 
             b.switch_to_block(bb_end);
-            b.assign(
-                LocalId::RETURN_PLACE,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: res_eid,
-                        tag: RES_OK_TAG,
-                    },
-                    operands: vec![Operand::move_local(out_arr)],
-                },
+            b.return_variant(
+                res_eid,
+                RES_OK_TAG,
+                vec![Operand::move_local(out_arr)],
                 span,
             );
-            b.ret(span);
             return;
         }
 
@@ -2453,38 +2012,25 @@ impl<'pkg> LowerCtx<'pkg> {
             && is_rt_dec
         {
             let len_res_eid = self.ensure_result_enum(&Ty::int(), &dec_err_ty);
-            let len_res = b.new_temp(MirType::Enum(len_res_eid), None, span);
-            let bb_after_len = b.new_block();
-            b.call(
-                MirCallee::runtime("rt_codec_dec_map_len"),
+            let len_res = b.runtime_value(
+                "rt_codec_dec_map_len",
                 vec![Operand::copy_local(dec_local)],
-                Some(Place::local(len_res)),
-                bb_after_len,
-                None,
-                None,
-                false,
+                MirType::Enum(len_res_eid),
                 span,
             );
-            b.switch_to_block(bb_after_len);
             self.check_res_or_return_err_into(b, len_res, len_res_eid, res_eid, span);
 
-            let len = b.new_temp(MirType::i64(), Some("map_len".into()), span);
-            b.assign(
-                len,
-                Rvalue::Use(Operand::Copy(
-                    Place::local(len_res).variant_payload(RES_OK_TAG, 0),
-                )),
+            let len = b.save_as(
+                "map_len",
+                Operand::payload(len_res, RES_OK_TAG),
+                MirType::i64(),
                 span,
             );
             let dict_mty = self.lower_ty(target_ty);
             let out_dict = b.new_local(dict_mty.clone(), true, Some("dec_dict".into()), span);
-            b.assign(
-                out_dict,
-                Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(dict_mty.clone()))),
-                span,
-            );
+            b.set(out_dict, Operand::empty(dict_mty.clone()), span);
             let idx = b.new_local(MirType::i64(), true, Some("idx".into()), span);
-            b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+            b.set(idx, Operand::const_i64(0), span);
 
             let bb_hdr = b.new_block();
             let bb_body = b.new_block();
@@ -2492,52 +2038,31 @@ impl<'pkg> LowerCtx<'pkg> {
             b.goto(bb_hdr, span);
 
             b.switch_to_block(bb_hdr);
-            let has_next = b.new_temp(MirType::Bool, None, span);
-            b.assign(
-                has_next,
-                Rvalue::BinaryOp {
-                    op: BinaryOp::Lt,
-                    lhs: Operand::copy_local(idx),
-                    rhs: Operand::copy_local(len),
-                },
+            let has_next = b.test(
+                BinaryOp::Lt,
+                Operand::copy_local(idx),
+                Operand::copy_local(len),
                 span,
             );
-            b.switch_int(
-                Operand::move_local(has_next),
-                vec![(1, bb_body)],
-                bb_end,
-                span,
-            );
+            b.branch(Operand::move_local(has_next), bb_body, bb_end, span);
 
             b.switch_to_block(bb_body);
             let k_val = b.new_temp(MirType::String, Some("map_k".into()), span);
-            let bb_after_k = b.new_block();
-            b.call(
+            b.call_next(
                 MirCallee::runtime("rt_codec_dec_map_key"),
                 vec![Operand::copy_local(dec_local), Operand::copy_local(idx)],
                 Some(Place::local(k_val)),
-                bb_after_k,
-                None,
-                None,
-                false,
                 span,
             );
-            b.switch_to_block(bb_after_k);
 
             let rt_dec_mty = self.lower_ty(dec_ty);
             let v_dec = b.new_temp(rt_dec_mty, Some("map_vdec".into()), span);
-            let bb_after_vdec = b.new_block();
-            b.call(
+            b.call_next(
                 MirCallee::runtime("rt_codec_dec_map_val"),
                 vec![Operand::copy_local(dec_local), Operand::copy_local(idx)],
                 Some(Place::local(v_dec)),
-                bb_after_vdec,
-                None,
-                None,
-                false,
                 span,
             );
-            b.switch_to_block(bb_after_vdec);
 
             if let Some(v_dec_fid) = self.resolve_trait_method_func(
                 WellKnown::Decode.def_id(),
@@ -2547,78 +2072,49 @@ impl<'pkg> LowerCtx<'pkg> {
             ) {
                 let v_res_eid = self.ensure_result_enum(v_ty, &dec_err_ty);
                 let v_res = b.new_temp(MirType::Enum(v_res_eid), None, span);
-                let bb_after_v = b.new_block();
-                let bb_cancel = b.new_block();
-                b.call(
+                b.call_finch(
                     MirCallee::Direct(v_dec_fid),
                     vec![Operand::move_local(v_dec)],
                     Some(Place::local(v_res)),
-                    bb_after_v,
                     None,
-                    Some(bb_cancel),
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_cancel);
-                b.propagate_cancel(span);
-                b.switch_to_block(bb_after_v);
                 self.check_res_or_return_err_into(b, v_res, v_res_eid, res_eid, span);
 
                 let v_mty = self.lower_ty(v_ty);
-                let v_val = b.new_temp(v_mty, None, span);
-                b.assign(
-                    v_val,
-                    Rvalue::Use(Operand::Copy(
-                        Place::local(v_res).variant_payload(RES_OK_TAG, 0),
-                    )),
-                    span,
-                );
-                let next_dict = b.new_temp(dict_mty.clone(), None, span);
-                let bb_after_ins = b.new_block();
-                b.call(
-                    MirCallee::runtime(symbols::RT_DICT_INSERT),
+                let v_val = b.save(Operand::payload(v_res, RES_OK_TAG), v_mty, span);
+                let next_dict = b.runtime_value(
+                    symbols::RT_DICT_INSERT,
                     vec![
                         Operand::copy_local(out_dict),
                         Operand::move_local(k_val),
                         Operand::move_local(v_val),
-                        Operand::Const(MirConst::NullPtr),
+                        Operand::NULL,
                     ],
-                    Some(Place::local(next_dict)),
-                    bb_after_ins,
-                    None,
-                    None,
-                    false,
+                    dict_mty.clone(),
                     span,
                 );
-                b.switch_to_block(bb_after_ins);
-                b.assign(out_dict, Rvalue::Use(Operand::move_local(next_dict)), span);
+                b.set(out_dict, Operand::move_local(next_dict), span);
             }
-            let next_idx = b.new_temp(MirType::i64(), None, span);
-            b.assign(
-                next_idx,
-                Rvalue::BinaryOp {
-                    op: BinaryOp::Add,
-                    lhs: Operand::copy_local(idx),
-                    rhs: Operand::const_i64(1),
-                },
+            let next_idx = b.compute(
+                MirType::i64(),
+                Rvalue::binary(
+                    BinaryOp::Add,
+                    Operand::copy_local(idx),
+                    Operand::const_i64(1),
+                ),
                 span,
             );
-            b.assign(idx, Rvalue::Use(Operand::move_local(next_idx)), span);
+            b.set(idx, Operand::move_local(next_idx), span);
             b.goto(bb_hdr, span);
 
             b.switch_to_block(bb_end);
-            b.assign(
-                LocalId::RETURN_PLACE,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: res_eid,
-                        tag: RES_OK_TAG,
-                    },
-                    operands: vec![Operand::move_local(out_dict)],
-                },
+            b.return_variant(
+                res_eid,
+                RES_OK_TAG,
+                vec![Operand::move_local(out_dict)],
                 span,
             );
-            b.ret(span);
             return;
         }
 
@@ -2631,21 +2127,13 @@ impl<'pkg> LowerCtx<'pkg> {
                 std::slice::from_ref(inner_ty.as_ref()),
             )
         {
-            let bb_after = b.new_block();
-            let bb_cancel = b.new_block();
-            b.call(
+            b.call_finch(
                 MirCallee::Direct(opt_fid),
                 vec![Operand::copy_local(dec_local)],
                 Some(Place::local(LocalId::RETURN_PLACE)),
-                bb_after,
                 None,
-                Some(bb_cancel),
-                false,
                 span,
             );
-            b.switch_to_block(bb_cancel);
-            b.propagate_cancel(span);
-            b.switch_to_block(bb_after);
             b.ret(span);
             return;
         }
@@ -2674,42 +2162,29 @@ impl<'pkg> LowerCtx<'pkg> {
 
         match WellKnown::from_def_id(method_def) {
             Some(WellKnown::EncoderBeginRecordMethod) => {
-                let bb_ok = b.new_block();
-                b.call(
+                b.call_next(
                     MirCallee::runtime("rt_codec_enc_begin_record"),
                     vec![
                         Operand::copy_local(enc_local),
                         Operand::copy_local(LocalId::new(2)),
                     ],
                     Some(Place::local(LocalId::RETURN_PLACE)),
-                    bb_ok,
-                    None,
-                    None,
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_ok);
                 b.ret(span);
             }
             Some(WellKnown::EncoderFieldMethod) => {
                 let name_local = LocalId::new(2);
                 let val_local = LocalId::new(3);
-                let key_res = b.new_temp(MirType::Enum(res_eid), None, span);
-                let bb_after_key = b.new_block();
-                b.call(
-                    MirCallee::runtime("rt_codec_enc_field_key"),
+                let key_res = b.runtime_value(
+                    "rt_codec_enc_field_key",
                     vec![
                         Operand::copy_local(enc_local),
                         Operand::copy_local(name_local),
                     ],
-                    Some(Place::local(key_res)),
-                    bb_after_key,
-                    None,
-                    None,
-                    false,
+                    MirType::Enum(res_eid),
                     span,
                 );
-                b.switch_to_block(bb_after_key);
                 self.check_res_or_return_err(b, key_res, res_eid, span);
 
                 if let Some(val_ty) = type_args.first() {
@@ -2721,168 +2196,96 @@ impl<'pkg> LowerCtx<'pkg> {
                         &[rt_enc_ty],
                     ) {
                         let val_res = b.new_temp(MirType::Enum(res_eid), None, span);
-                        let bb_after_val = b.new_block();
-                        let bb_cancel = b.new_block();
-                        b.call(
+                        b.call_finch(
                             MirCallee::Direct(enc_fid),
                             vec![
                                 Operand::copy_local(val_local),
                                 Operand::copy_local(enc_local),
                             ],
                             Some(Place::local(val_res)),
-                            bb_after_val,
                             None,
-                            Some(bb_cancel),
-                            false,
                             span,
                         );
-                        b.switch_to_block(bb_cancel);
-                        b.propagate_cancel(span);
-                        b.switch_to_block(bb_after_val);
                         self.check_res_or_return_err(b, val_res, res_eid, span);
                     }
                 }
 
-                let bb_done = b.new_block();
-                b.call(
+                b.call_next(
                     MirCallee::runtime("rt_codec_enc_field_end"),
                     vec![Operand::copy_local(enc_local)],
                     None,
-                    bb_done,
-                    None,
-                    None,
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_done);
-                b.assign(
-                    LocalId::RETURN_PLACE,
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Enum {
-                            enum_id: res_eid,
-                            tag: RES_OK_TAG,
-                        },
-                        operands: vec![Operand::const_void()],
-                    },
-                    span,
-                );
-                b.ret(span);
+                b.return_variant(res_eid, RES_OK_TAG, vec![Operand::const_void()], span);
             }
             Some(WellKnown::EncoderEndRecordMethod) => {
-                let bb_ok = b.new_block();
-                b.call(
+                b.call_next(
                     MirCallee::runtime("rt_codec_enc_end_record"),
                     vec![Operand::copy_local(enc_local)],
                     Some(Place::local(LocalId::RETURN_PLACE)),
-                    bb_ok,
-                    None,
-                    None,
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_ok);
                 b.ret(span);
             }
             Some(WellKnown::EncoderIntegerMethod) => {
-                let bb_ok = b.new_block();
-                b.call(
+                b.call_next(
                     MirCallee::runtime("rt_codec_enc_integer"),
                     vec![
                         Operand::copy_local(enc_local),
                         Operand::copy_local(LocalId::new(2)),
                     ],
                     Some(Place::local(LocalId::RETURN_PLACE)),
-                    bb_ok,
-                    None,
-                    None,
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_ok);
                 b.ret(span);
             }
             Some(WellKnown::EncoderStringMethod) => {
-                let bb_ok = b.new_block();
-                b.call(
+                b.call_next(
                     MirCallee::runtime("rt_codec_enc_string"),
                     vec![
                         Operand::copy_local(enc_local),
                         Operand::copy_local(LocalId::new(2)),
                     ],
                     Some(Place::local(LocalId::RETURN_PLACE)),
-                    bb_ok,
-                    None,
-                    None,
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_ok);
                 b.ret(span);
             }
             Some(WellKnown::EncoderFloatMethod) => {
-                let bb_ok = b.new_block();
-                b.call(
+                b.call_next(
                     MirCallee::runtime("rt_codec_enc_float"),
                     vec![
                         Operand::copy_local(enc_local),
                         Operand::copy_local(LocalId::new(2)),
                     ],
                     Some(Place::local(LocalId::RETURN_PLACE)),
-                    bb_ok,
-                    None,
-                    None,
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_ok);
                 b.ret(span);
             }
             Some(WellKnown::EncoderBooleanMethod) => {
-                let bb_ok = b.new_block();
-                b.call(
+                b.call_next(
                     MirCallee::runtime("rt_codec_enc_boolean"),
                     vec![
                         Operand::copy_local(enc_local),
                         Operand::copy_local(LocalId::new(2)),
                     ],
                     Some(Place::local(LocalId::RETURN_PLACE)),
-                    bb_ok,
-                    None,
-                    None,
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_ok);
                 b.ret(span);
             }
             Some(WellKnown::EncoderNullMethod) => {
-                let bb_ok = b.new_block();
-                b.call(
+                b.call_next(
                     MirCallee::runtime("rt_codec_enc_null"),
                     vec![Operand::copy_local(enc_local)],
                     Some(Place::local(LocalId::RETURN_PLACE)),
-                    bb_ok,
-                    None,
-                    None,
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_ok);
                 b.ret(span);
             }
             _ => {
-                b.assign(
-                    LocalId::RETURN_PLACE,
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Enum {
-                            enum_id: res_eid,
-                            tag: RES_OK_TAG,
-                        },
-                        operands: vec![Operand::const_void()],
-                    },
-                    span,
-                );
-                b.ret(span);
+                b.return_variant(res_eid, RES_OK_TAG, vec![Operand::const_void()], span);
             }
         }
     }
@@ -2897,81 +2300,51 @@ impl<'pkg> LowerCtx<'pkg> {
         let dec_local = LocalId::new(1);
         match WellKnown::from_def_id(method_def) {
             Some(WellKnown::DecoderRecordMethod) => {
-                let bb_ok = b.new_block();
-                b.call(
+                b.call_next(
                     MirCallee::runtime("rt_codec_dec_record"),
                     vec![
                         Operand::copy_local(dec_local),
                         Operand::copy_local(LocalId::new(2)),
                     ],
                     Some(Place::local(LocalId::RETURN_PLACE)),
-                    bb_ok,
-                    None,
-                    None,
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_ok);
                 b.ret(span);
             }
             Some(WellKnown::DecoderIntegerMethod) => {
-                let bb_ok = b.new_block();
-                b.call(
+                b.call_next(
                     MirCallee::runtime("rt_codec_dec_integer"),
                     vec![Operand::copy_local(dec_local)],
                     Some(Place::local(LocalId::RETURN_PLACE)),
-                    bb_ok,
-                    None,
-                    None,
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_ok);
                 b.ret(span);
             }
             Some(WellKnown::DecoderStringMethod) => {
-                let bb_ok = b.new_block();
-                b.call(
+                b.call_next(
                     MirCallee::runtime("rt_codec_dec_string"),
                     vec![Operand::copy_local(dec_local)],
                     Some(Place::local(LocalId::RETURN_PLACE)),
-                    bb_ok,
-                    None,
-                    None,
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_ok);
                 b.ret(span);
             }
             Some(WellKnown::DecoderFloatMethod) => {
-                let bb_ok = b.new_block();
-                b.call(
+                b.call_next(
                     MirCallee::runtime("rt_codec_dec_float"),
                     vec![Operand::copy_local(dec_local)],
                     Some(Place::local(LocalId::RETURN_PLACE)),
-                    bb_ok,
-                    None,
-                    None,
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_ok);
                 b.ret(span);
             }
             Some(WellKnown::DecoderBooleanMethod) => {
-                let bb_ok = b.new_block();
-                b.call(
+                b.call_next(
                     MirCallee::runtime("rt_codec_dec_boolean"),
                     vec![Operand::copy_local(dec_local)],
                     Some(Place::local(LocalId::RETURN_PLACE)),
-                    bb_ok,
-                    None,
-                    None,
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_ok);
                 b.ret(span);
             }
             Some(WellKnown::DecoderOptionalMethod) => {
@@ -2981,54 +2354,29 @@ impl<'pkg> LowerCtx<'pkg> {
                 let opt_eid = self.ensure_optional_enum(&inner_ty);
                 let ret_res_eid = self.ensure_result_enum(&opt_ty, &dec_err_ty);
 
-                let is_null = b.new_temp(MirType::Bool, None, span);
-                let bb_check = b.new_block();
-                b.call(
-                    MirCallee::runtime("rt_codec_dec_is_null"),
+                let is_null = b.runtime_value(
+                    "rt_codec_dec_is_null",
                     vec![Operand::copy_local(dec_local)],
-                    Some(Place::local(is_null)),
-                    bb_check,
-                    None,
-                    None,
-                    false,
+                    MirType::Bool,
                     span,
                 );
-                b.switch_to_block(bb_check);
                 let bb_null = b.new_block();
                 let bb_non_null = b.new_block();
-                b.switch_int(
-                    Operand::move_local(is_null),
-                    vec![(1, bb_null)],
-                    bb_non_null,
-                    span,
-                );
+                b.branch(Operand::move_local(is_null), bb_null, bb_non_null, span);
 
                 // `null` -> `.ok(nil)`
                 b.switch_to_block(bb_null);
-                let none_v = b.new_temp(MirType::Enum(opt_eid), None, span);
-                b.assign(
-                    none_v,
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Enum {
-                            enum_id: opt_eid,
-                            tag: OPT_NONE_TAG,
-                        },
-                        operands: Vec::new(),
-                    },
+                let none_v = b.compute(
+                    MirType::Enum(opt_eid),
+                    Rvalue::variant(opt_eid, OPT_NONE_TAG, Vec::new()),
                     span,
                 );
-                b.assign(
-                    LocalId::RETURN_PLACE,
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Enum {
-                            enum_id: ret_res_eid,
-                            tag: RES_OK_TAG,
-                        },
-                        operands: vec![Operand::move_local(none_v)],
-                    },
+                b.return_variant(
+                    ret_res_eid,
+                    RES_OK_TAG,
+                    vec![Operand::move_local(none_v)],
                     span,
                 );
-                b.ret(span);
 
                 // Non-null -> `Inner.decode(from: self)` -> `.ok(.some(v))`
                 b.switch_to_block(bb_non_null);
@@ -3041,21 +2389,13 @@ impl<'pkg> LowerCtx<'pkg> {
                 ) {
                     let inner_res_eid = self.ensure_result_enum(&inner_ty, &dec_err_ty);
                     let inner_res = b.new_temp(MirType::Enum(inner_res_eid), None, span);
-                    let bb_after = b.new_block();
-                    let bb_cancel = b.new_block();
-                    b.call(
+                    b.call_finch(
                         MirCallee::Direct(inner_dec_fid),
                         vec![Operand::copy_local(dec_local)],
                         Some(Place::local(inner_res)),
-                        bb_after,
                         None,
-                        Some(bb_cancel),
-                        false,
                         span,
                     );
-                    b.switch_to_block(bb_cancel);
-                    b.propagate_cancel(span);
-                    b.switch_to_block(bb_after);
                     self.check_res_or_return_err_into(
                         b,
                         inner_res,
@@ -3064,43 +2404,27 @@ impl<'pkg> LowerCtx<'pkg> {
                         span,
                     );
 
-                    let some_v = b.new_temp(MirType::Enum(opt_eid), None, span);
-                    b.assign(
-                        some_v,
-                        Rvalue::Aggregate {
-                            kind: AggregateKind::Enum {
-                                enum_id: opt_eid,
-                                tag: OPT_SOME_TAG,
-                            },
-                            operands: vec![Operand::Copy(
-                                Place::local(inner_res).variant_payload(RES_OK_TAG, 0),
-                            )],
-                        },
+                    let some_v = b.compute(
+                        MirType::Enum(opt_eid),
+                        Rvalue::variant(
+                            opt_eid,
+                            OPT_SOME_TAG,
+                            vec![Operand::payload(inner_res, RES_OK_TAG)],
+                        ),
                         span,
                     );
-                    b.assign(
-                        LocalId::RETURN_PLACE,
-                        Rvalue::Aggregate {
-                            kind: AggregateKind::Enum {
-                                enum_id: ret_res_eid,
-                                tag: RES_OK_TAG,
-                            },
-                            operands: vec![Operand::move_local(some_v)],
-                        },
+                    b.return_variant(
+                        ret_res_eid,
+                        RES_OK_TAG,
+                        vec![Operand::move_local(some_v)],
                         span,
                     );
-                    b.ret(span);
                 } else {
                     b.terminate(crate::ir::TerminatorKind::Unreachable, span);
                 }
             }
             _ => {
-                b.assign(
-                    LocalId::RETURN_PLACE,
-                    Rvalue::Use(Operand::const_void()),
-                    span,
-                );
-                b.ret(span);
+                b.return_value(Operand::const_void(), span);
             }
         }
     }
@@ -3122,39 +2446,24 @@ impl<'pkg> LowerCtx<'pkg> {
             WellKnown::from_def_id(method_def) == Some(WellKnown::RecordDecoderRequiredMethod);
 
         let child_dec = b.new_temp(rt_dec_mty, Some("child_dec".into()), span);
-        let bb_check = b.new_block();
-        b.call(
+        b.call_next(
             MirCallee::runtime("rt_codec_rec_field_decoder"),
             vec![
                 Operand::copy_local(rec_local),
                 Operand::copy_local(name_local),
             ],
             Some(Place::local(child_dec)),
-            bb_check,
-            None,
-            None,
-            false,
             span,
         );
-        b.switch_to_block(bb_check);
-        let is_null = b.new_temp(MirType::Bool, None, span);
-        b.assign(
-            is_null,
-            Rvalue::BinaryOp {
-                op: BinaryOp::Eq,
-                lhs: Operand::copy_local(child_dec),
-                rhs: Operand::Const(crate::ir::MirConst::NullPtr),
-            },
+        let is_null = b.test(
+            BinaryOp::Eq,
+            Operand::copy_local(child_dec),
+            Operand::NULL,
             span,
         );
         let bb_missing = b.new_block();
         let bb_present = b.new_block();
-        b.switch_int(
-            Operand::move_local(is_null),
-            vec![(1, bb_missing)],
-            bb_present,
-            span,
-        );
+        b.branch(Operand::move_local(is_null), bb_missing, bb_present, span);
 
         if is_required {
             let ret_res_eid = self.ensure_result_enum(&inner_ty, &dec_err_ty);
@@ -3164,30 +2473,21 @@ impl<'pkg> LowerCtx<'pkg> {
             };
 
             b.switch_to_block(bb_missing);
-            let err_v = b.new_temp(MirType::Enum(dec_err_eid), None, span);
-            b.assign(
-                err_v,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: dec_err_eid,
-                        tag: missing_tag,
-                    },
-                    operands: vec![Operand::copy_local(name_local)],
-                },
+            let err_v = b.compute(
+                MirType::Enum(dec_err_eid),
+                Rvalue::variant(
+                    dec_err_eid,
+                    missing_tag,
+                    vec![Operand::copy_local(name_local)],
+                ),
                 span,
             );
-            b.assign(
-                LocalId::RETURN_PLACE,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: ret_res_eid,
-                        tag: RES_ERR_TAG,
-                    },
-                    operands: vec![Operand::move_local(err_v)],
-                },
+            b.return_variant(
+                ret_res_eid,
+                RES_ERR_TAG,
+                vec![Operand::move_local(err_v)],
                 span,
             );
-            b.ret(span);
 
             b.switch_to_block(bb_present);
             if let Some(inner_dec_fid) = self.resolve_trait_method_func(
@@ -3196,21 +2496,13 @@ impl<'pkg> LowerCtx<'pkg> {
                 &inner_ty,
                 &[rt_dec_ty],
             ) {
-                let bb_after = b.new_block();
-                let bb_cancel = b.new_block();
-                b.call(
+                b.call_finch(
                     MirCallee::Direct(inner_dec_fid),
                     vec![Operand::copy_local(child_dec)],
                     Some(Place::local(LocalId::RETURN_PLACE)),
-                    bb_after,
                     None,
-                    Some(bb_cancel),
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_cancel);
-                b.propagate_cancel(span);
-                b.switch_to_block(bb_after);
                 b.ret(span);
             } else {
                 b.terminate(crate::ir::TerminatorKind::Unreachable, span);
@@ -3228,30 +2520,17 @@ impl<'pkg> LowerCtx<'pkg> {
             };
 
             b.switch_to_block(bb_missing);
-            let miss_v = b.new_temp(MirType::Enum(field_eid), None, span);
-            b.assign(
-                miss_v,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: field_eid,
-                        tag: missing,
-                    },
-                    operands: Vec::new(),
-                },
+            let miss_v = b.compute(
+                MirType::Enum(field_eid),
+                Rvalue::variant(field_eid, missing, Vec::new()),
                 span,
             );
-            b.assign(
-                LocalId::RETURN_PLACE,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: ret_res_eid,
-                        tag: RES_OK_TAG,
-                    },
-                    operands: vec![Operand::move_local(miss_v)],
-                },
+            b.return_variant(
+                ret_res_eid,
+                RES_OK_TAG,
+                vec![Operand::move_local(miss_v)],
                 span,
             );
-            b.ret(span);
 
             b.switch_to_block(bb_present);
             if let Some(inner_dec_fid) = self.resolve_trait_method_func(
@@ -3262,49 +2541,30 @@ impl<'pkg> LowerCtx<'pkg> {
             ) {
                 let inner_res_eid = self.ensure_result_enum(&inner_ty, &dec_err_ty);
                 let inner_res = b.new_temp(MirType::Enum(inner_res_eid), None, span);
-                let bb_after = b.new_block();
-                let bb_cancel = b.new_block();
-                b.call(
+                b.call_finch(
                     MirCallee::Direct(inner_dec_fid),
                     vec![Operand::copy_local(child_dec)],
                     Some(Place::local(inner_res)),
-                    bb_after,
                     None,
-                    Some(bb_cancel),
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_cancel);
-                b.propagate_cancel(span);
-                b.switch_to_block(bb_after);
                 self.check_res_or_return_err_into(b, inner_res, inner_res_eid, ret_res_eid, span);
 
-                let pres_v = b.new_temp(MirType::Enum(field_eid), None, span);
-                b.assign(
-                    pres_v,
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Enum {
-                            enum_id: field_eid,
-                            tag: present,
-                        },
-                        operands: vec![Operand::Copy(
-                            Place::local(inner_res).variant_payload(RES_OK_TAG, 0),
-                        )],
-                    },
+                let pres_v = b.compute(
+                    MirType::Enum(field_eid),
+                    Rvalue::variant(
+                        field_eid,
+                        present,
+                        vec![Operand::payload(inner_res, RES_OK_TAG)],
+                    ),
                     span,
                 );
-                b.assign(
-                    LocalId::RETURN_PLACE,
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Enum {
-                            enum_id: ret_res_eid,
-                            tag: RES_OK_TAG,
-                        },
-                        operands: vec![Operand::move_local(pres_v)],
-                    },
+                b.return_variant(
+                    ret_res_eid,
+                    RES_OK_TAG,
+                    vec![Operand::move_local(pres_v)],
                     span,
                 );
-                b.ret(span);
             } else {
                 b.terminate(crate::ir::TerminatorKind::Unreachable, span);
             }
@@ -3329,72 +2589,42 @@ impl<'pkg> LowerCtx<'pkg> {
         dst_res_eid: crate::ir::EnumId,
         span: Span,
     ) {
-        let tag = b.new_temp(MirType::i64(), None, span);
-        b.assign(tag, Rvalue::Discriminant(Place::local(res_local)), span);
-        let bb_ok = b.new_block();
-        let bb_err = b.new_block();
-        b.switch_int(
-            Operand::move_local(tag),
-            vec![(i128::from(RES_OK_TAG), bb_ok)],
-            bb_err,
-            span,
-        );
+        let (bb_ok, bb_err) = b.branch_on_tag(res_local, RES_OK_TAG, span);
 
         b.switch_to_block(bb_err);
-        let err_val = b.new_temp(
+        let err_val = b.save(
+            Operand::payload(res_local, RES_ERR_TAG),
             self.module
                 .enum_def(src_res_eid)
                 .and_then(|e| e.variant_by_tag(RES_ERR_TAG))
                 .and_then(|v| v.fields.first())
                 .cloned()
                 .unwrap_or(MirType::Void),
-            None,
             span,
         );
-        b.assign(
-            err_val,
-            Rvalue::Use(Operand::Copy(
-                Place::local(res_local).variant_payload(RES_ERR_TAG, 0),
-            )),
+        b.return_variant(
+            dst_res_eid,
+            RES_ERR_TAG,
+            vec![Operand::move_local(err_val)],
             span,
         );
-        b.assign(
-            LocalId::RETURN_PLACE,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum {
-                    enum_id: dst_res_eid,
-                    tag: RES_ERR_TAG,
-                },
-                operands: vec![Operand::move_local(err_val)],
-            },
-            span,
-        );
-        b.ret(span);
 
         b.switch_to_block(bb_ok);
     }
 
     pub fn append_str_const(&self, b: &mut MirBuilder, acc: LocalId, s: String, span: Span) {
-        let lit = b.new_temp(MirType::String, None, span);
-        b.assign(lit, Rvalue::Use(Operand::const_str(s)), span);
+        let lit = b.save(Operand::const_str(s), MirType::String, span);
         self.append_str_local(b, acc, lit, span);
     }
 
     pub fn append_str_local(&self, b: &mut MirBuilder, acc: LocalId, rhs: LocalId, span: Span) {
-        let combined = b.new_temp(MirType::String, None, span);
-        let bb_next = b.new_block();
-        b.call(
-            MirCallee::runtime(symbols::RT_STRING_CONCAT),
+        let combined = b.runtime_value(
+            symbols::RT_STRING_CONCAT,
             vec![Operand::move_local(acc), Operand::move_local(rhs)],
-            Some(Place::local(combined)),
-            bb_next,
-            None,
-            None,
-            false,
+            MirType::String,
             span,
         );
-        b.switch_to_block(bb_next);
-        b.assign(acc, Rvalue::Use(Operand::move_local(combined)), span);
+        b.set(acc, Operand::move_local(combined), span);
     }
 
     pub fn emit_to_string_with_cancel(
@@ -3411,59 +2641,34 @@ impl<'pkg> LowerCtx<'pkg> {
         let out = b.new_temp(MirType::String, Some("str_val".into()), span);
         match ty {
             Ty::String => {
-                b.assign(out, Rvalue::Use(op), span);
+                b.set(out, op, span);
             }
             Ty::Int(kind) => {
                 let i64_op = if kind.bits() == 64 && kind.is_signed() {
                     op
                 } else {
-                    let cast = b.new_temp(MirType::i64(), None, span);
-                    b.assign(
-                        cast,
-                        Rvalue::UnaryOp {
-                            op: crate::ir::UnaryOp::IntCast {
-                                to_bits: 64,
-                                to_signed: true,
-                            },
-                            operand: op,
-                        },
-                        span,
-                    );
+                    let cast = b.compute(MirType::i64(), Rvalue::int_cast(64, true, op), span);
                     Operand::move_local(cast)
                 };
-                let bb_next = b.new_block();
-                b.call(
+                b.call_next(
                     MirCallee::runtime(symbols::RT_STRING_FROM_I64),
                     vec![i64_op],
                     Some(Place::local(out)),
-                    bb_next,
-                    None,
-                    None,
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_next);
             }
             Ty::Bool => {
-                let bb_next = b.new_block();
-                b.call(
+                b.call_next(
                     MirCallee::runtime(symbols::RT_STRING_FROM_BOOL),
                     vec![op],
                     Some(Place::local(out)),
-                    bb_next,
-                    None,
-                    None,
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_next);
             }
             Ty::Optional(inner) => {
                 let mty = self.lower_ty(ty);
-                let opt_tmp = b.new_temp(mty, None, span);
-                b.assign(opt_tmp, Rvalue::Use(op), span);
-                let tag = b.new_temp(MirType::i64(), None, span);
-                b.assign(tag, Rvalue::Discriminant(Place::local(opt_tmp)), span);
+                let opt_tmp = b.save(op, mty, span);
+                let tag = b.tag(opt_tmp, span);
                 let bb_some = b.new_block();
                 let bb_none = b.new_block();
                 let bb_join = b.new_block();
@@ -3474,18 +2679,18 @@ impl<'pkg> LowerCtx<'pkg> {
                     span,
                 );
                 b.switch_to_block(bb_none);
-                b.assign(out, Rvalue::Use(Operand::const_str("nil")), span);
+                b.set(out, Operand::const_str("nil"), span);
                 b.goto(bb_join, span);
 
                 b.switch_to_block(bb_some);
                 let inner_s = self.emit_to_string_with_cancel(
                     b,
-                    Operand::Copy(Place::local(opt_tmp).variant_payload(OPT_SOME_TAG, 0)),
+                    Operand::payload(opt_tmp, OPT_SOME_TAG),
                     inner,
                     cancel_block,
                     span,
                 );
-                b.assign(out, Rvalue::Use(Operand::move_local(inner_s)), span);
+                b.set(out, Operand::move_local(inner_s), span);
                 b.goto(bb_join, span);
                 b.switch_to_block(bb_join);
             }
@@ -3494,27 +2699,20 @@ impl<'pkg> LowerCtx<'pkg> {
                 return self.emit_debug_with_cancel(b, op, ty, cancel_block, span);
             }
             _ if ty.is_unicode_scalar() => {
-                let scalars = b.new_temp(self.lower_ty(&Ty::array(ty.clone())), None, span);
-                b.assign(
-                    scalars,
+                let scalars = b.compute(
+                    self.lower_ty(&Ty::array(ty.clone())),
                     Rvalue::Aggregate {
                         kind: AggregateKind::Array(MirType::u32()),
                         operands: vec![op],
                     },
                     span,
                 );
-                let bb_next = b.new_block();
-                b.call(
+                b.call_next(
                     MirCallee::Builtin(finch_abi::builtins::BuiltinId::rt_text_from_scalars),
                     vec![Operand::move_local(scalars)],
                     Some(Place::local(out)),
-                    bb_next,
-                    None,
-                    None,
-                    false,
                     span,
                 );
-                b.switch_to_block(bb_next);
             }
             _ => {
                 // Try Display.description(), then Debug.debugDescription(), else type display fallback.
@@ -3555,11 +2753,7 @@ impl<'pkg> LowerCtx<'pkg> {
                     );
                     b.switch_to_block(bb_next);
                 } else {
-                    b.assign(
-                        out,
-                        Rvalue::Use(Operand::const_str(self.package.display_ty(ty))),
-                        span,
-                    );
+                    b.set(out, Operand::const_str(self.package.display_ty(ty)), span);
                 }
             }
         }

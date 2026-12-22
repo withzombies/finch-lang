@@ -932,13 +932,13 @@ impl<'pkg> LowerCtx<'pkg> {
             }),
             MirType::Float64 => Operand::Const(MirConst::Float64(0)),
             MirType::String | MirType::Array(_) | MirType::Dict(_, _) | MirType::Set(_) => {
-                Operand::Const(MirConst::EmptyBuffer(ty.clone()))
+                Operand::empty(ty.clone())
             }
             MirType::RawPtr
             | MirType::OpaqueHandle(_)
             | MirType::Stream(_)
-            | MirType::FnPtr { .. } => Operand::Const(MirConst::NullPtr),
-            _ => Operand::Const(MirConst::NullPtr),
+            | MirType::FnPtr { .. } => Operand::NULL,
+            _ => Operand::NULL,
         }
     }
 }

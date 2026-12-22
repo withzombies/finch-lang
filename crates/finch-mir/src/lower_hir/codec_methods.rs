@@ -8,7 +8,7 @@ use finch_sema::{DefId, Ty, WellKnown};
 use super::LowerCtx;
 use super::types::{RES_ERR_TAG, RES_OK_TAG};
 use crate::builder::MirBuilder;
-use crate::ir::{AggregateKind, EnumId, LocalId, MirCallee, MirType, Operand, Place, Rvalue};
+use crate::ir::{LocalId, MirCallee, MirType, Operand, Place};
 
 pub(super) enum DefaultMethod {
     UnsupportedEncoding(&'static str),
@@ -29,13 +29,6 @@ pub(super) fn default_method(method: DefId) -> Option<DefaultMethod> {
     })
 }
 
-pub(super) fn variant(enum_id: EnumId, tag: u32, payload: Operand) -> Rvalue {
-    Rvalue::Aggregate {
-        kind: AggregateKind::Enum { enum_id, tag },
-        operands: vec![payload],
-    }
-}
-
 /// Rust entry points complete synchronously. A Finch implementation of a
 /// codec trait can suspend or propagate cancellation.
 pub(super) fn call(
@@ -45,23 +38,12 @@ pub(super) fn call(
     dest: LocalId,
     span: Span,
 ) {
-    let next = b.new_block();
-    let cancel = matches!(target, MirCallee::Direct(_)).then(|| b.new_block());
-    b.call(
-        target,
-        args,
-        Some(Place::local(dest)),
-        next,
-        None,
-        cancel,
-        false,
-        span,
-    );
-    if let Some(block) = cancel {
-        b.switch_to_block(block);
-        b.propagate_cancel(span);
+    let dest = Some(Place::local(dest));
+    if matches!(target, MirCallee::Direct(_)) {
+        b.call_finch(target, args, dest, None, span);
+    } else {
+        b.call_next(target, args, dest, span);
     }
-    b.switch_to_block(next);
 }
 
 impl LowerCtx<'_> {
@@ -119,14 +101,7 @@ impl LowerCtx<'_> {
         let Some(tag) = self.required_tag(id, case, span) else {
             return;
         };
-        let reason = b.new_temp(MirType::Enum(id), None, span);
-        b.assign(reason, variant(id, tag, detail), span);
-        b.assign(
-            LocalId::RETURN_PLACE,
-            variant(result, RES_ERR_TAG, Operand::move_local(reason)),
-            span,
-        );
-        b.ret(span);
+        b.return_nested((result, RES_ERR_TAG), (id, tag), vec![detail], span);
     }
 
     /// `required<T>(name)` calls `field<T>(name)?` once. Only `.missing`
@@ -165,8 +140,7 @@ impl LowerCtx<'_> {
         self.check_res_or_return_err_into(b, response, source, result, span);
 
         let value = Place::local(response).variant_payload(RES_OK_TAG, 0);
-        let tag = b.new_temp(MirType::i64(), None, span);
-        b.assign(tag, Rvalue::Discriminant(value.clone()), span);
+        let tag = b.tag(value.clone(), span);
         let found = b.new_block();
         let missing = b.new_block();
         b.switch_int(
@@ -184,15 +158,7 @@ impl LowerCtx<'_> {
             span,
         );
         b.switch_to_block(found);
-        b.assign(
-            LocalId::RETURN_PLACE,
-            variant(
-                result,
-                RES_OK_TAG,
-                Operand::Copy(value.variant_payload(present, 0)),
-            ),
-            span,
-        );
-        b.ret(span);
+        let value = Operand::Copy(value.variant_payload(present, 0));
+        b.return_variant(result, RES_OK_TAG, vec![value], span);
     }
 }

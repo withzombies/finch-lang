@@ -6,11 +6,11 @@ use finch_diagnostics::Span;
 use finch_sema::{IntKind, Ty, WellKnown};
 
 use super::LowerCtx;
-use super::codec_methods::{call, variant};
+use super::codec_methods::call;
 use super::numeric::checked_integer_bits;
 use super::types::RES_OK_TAG;
 use crate::builder::MirBuilder;
-use crate::ir::{EnumId, LocalId, MirCallee, MirType, Operand, Place};
+use crate::ir::{EnumId, LocalId, MirCallee, MirType, Operand};
 
 impl LowerCtx<'_> {
     pub(super) fn emit_integer_encode(
@@ -95,14 +95,9 @@ impl LowerCtx<'_> {
         let tmp = b.new_temp(MirType::Enum(source), None, span);
         call(b, callee, args, tmp, span);
         self.check_res_or_return_err_into(b, tmp, source, result, span);
-        let payload = Operand::Copy(Place::local(tmp).variant_payload(RES_OK_TAG, 0));
+        let payload = Operand::payload(tmp, RES_OK_TAG);
         let (value, failure) = checked_integer_bits(b, payload, word, kind, span);
-        b.assign(
-            LocalId::RETURN_PLACE,
-            variant(result, RES_OK_TAG, value),
-            span,
-        );
-        b.ret(span);
+        b.return_variant(result, RES_OK_TAG, vec![value], span);
         if let Some(bad) = failure {
             b.switch_to_block(bad);
             self.codec_error(

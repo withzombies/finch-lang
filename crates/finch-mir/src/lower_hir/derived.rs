@@ -7,7 +7,7 @@ use finch_sema::hir::{HirEnumCase, HirField};
 
 use super::LowerCtx;
 use crate::builder::MirBuilder;
-use crate::ir::{BlockId, LocalId, MirConst, MirType, Operand, Place, Rvalue, TerminatorKind};
+use crate::ir::{BlockId, LocalId, MirConst, MirType, Operand, Place, TerminatorKind};
 
 pub(super) struct CaseArm<'pkg> {
     pub block: BlockId,
@@ -98,8 +98,7 @@ impl<'pkg> LowerCtx<'pkg> {
                 }
             }
             Ty::Enum { .. } => {
-                let tag = b.new_temp(MirType::i64(), None, span);
-                b.assign(tag, Rvalue::Discriminant(value.clone()), span);
+                let tag = b.tag(value.clone(), span);
                 let done = b.new_block();
                 for arm in self.case_arms(b, ty, tag, span) {
                     b.switch_to_block(arm.block);
@@ -123,12 +122,7 @@ impl<'pkg> LowerCtx<'pkg> {
             }
             _ => self.emit_internal_error("unsupported type for Hashable synthesis", span),
         }
-        b.assign(
-            LocalId::RETURN_PLACE,
-            Rvalue::Use(Operand::const_void()),
-            span,
-        );
-        b.ret(span);
+        b.return_value(Operand::const_void(), span);
     }
 
     pub(super) fn emit_synth_debug(&mut self, b: &mut MirBuilder, ty: &Ty, span: Span) {
@@ -137,11 +131,7 @@ impl<'pkg> LowerCtx<'pkg> {
         match ty {
             Ty::Struct { def, .. } => {
                 let name = self.package.def_name(*def);
-                b.assign(
-                    acc,
-                    Rvalue::Use(Operand::const_str(format!("{name}("))),
-                    span,
-                );
+                b.set(acc, Operand::const_str(format!("{name}(")), span);
                 for (index, (field, field_ty)) in
                     self.record_fields(ty, span).into_iter().enumerate()
                 {
@@ -155,14 +145,13 @@ impl<'pkg> LowerCtx<'pkg> {
             }
             Ty::Enum { def, .. } => {
                 let name = self.package.def_name(*def);
-                let tag = b.new_temp(MirType::i64(), None, span);
-                b.assign(tag, Rvalue::Discriminant(value.clone()), span);
+                let tag = b.tag(value.clone(), span);
                 let done = b.new_block();
                 for arm in self.case_arms(b, ty, tag, span) {
                     b.switch_to_block(arm.block);
                     let open = if arm.payload.is_empty() { "" } else { "(" };
                     let prefix = format!("{name}.{}{open}", arm.case.name);
-                    b.assign(acc, Rvalue::Use(Operand::const_str(prefix)), span);
+                    b.set(acc, Operand::const_str(prefix), span);
                     for (index, field) in arm.payload.iter().enumerate() {
                         if index > 0 {
                             self.append_str_const(b, acc, ", ".into(), span);
@@ -180,11 +169,6 @@ impl<'pkg> LowerCtx<'pkg> {
             }
             _ => self.emit_internal_error("unsupported type for Debug synthesis", span),
         }
-        b.assign(
-            LocalId::RETURN_PLACE,
-            Rvalue::Use(Operand::move_local(acc)),
-            span,
-        );
-        b.ret(span);
+        b.return_value(Operand::move_local(acc), span);
     }
 }

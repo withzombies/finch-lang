@@ -4,9 +4,7 @@
 use finch_diagnostics::Span;
 use finch_sema::{HirExpr, Ty, WellKnown};
 
-use crate::ir::{
-    AggregateKind, BlockId, EnumId, LocalId, MirType, Operand, Place, Rvalue, TerminatorKind,
-};
+use crate::ir::{BlockId, EnumId, LocalId, MirType, Operand, Place, TerminatorKind};
 
 use super::fn_lower::{CleanupFrame, FnLowerer};
 use super::types::{RES_ERR_TAG, RES_OK_TAG};
@@ -146,14 +144,12 @@ impl FnLowerer<'_, '_> {
         // Evaluate both arguments, in order, before parsing or acquiring a
         // decoder handle. A policy expression may itself return or suspend.
         let (text, ignore_unknown) = if let [option] = policy {
-            let saved = self.b.new_temp(MirType::String, None, span);
-            self.b.assign(saved, Rvalue::Use(text), span);
+            let saved = self.b.save(text, MirType::String, span);
             let flag = self.lower_expr(option);
             if !self.is_live() {
                 return Operand::const_void();
             }
-            let saved_flag = self.b.new_temp(MirType::Bool, None, span);
-            self.b.assign(saved_flag, Rvalue::Use(flag), span);
+            let saved_flag = self.b.save(flag, MirType::Bool, span);
             (
                 Operand::move_local(saved),
                 Some(Operand::move_local(saved_flag)),
@@ -189,9 +185,9 @@ impl FnLowerer<'_, '_> {
         self.check_json_step(out, parsed, span);
 
         let handle_ty = self.ctx.lower_ty(&reader);
-        let handle = self.b.new_temp(handle_ty, Some("root_dec".into()), span);
-        self.b
-            .assign(handle, Rvalue::Use(payload(parsed, RES_OK_TAG)), span);
+        let handle = self
+            .b
+            .save_as("root_dec", payload(parsed, RES_OK_TAG), handle_ty, span);
 
         let error = Ty::well_known_enum(WellKnown::DecodeError, vec![]);
         let result = self.ctx.ensure_result_enum(target, &error);
@@ -219,18 +215,17 @@ impl FnLowerer<'_, '_> {
         if let Some(ignore) = ignore_unknown {
             let accept = self.b.new_block();
             let strict = self.b.new_block();
-            self.b.switch_int(ignore, vec![(1, accept)], strict, span);
+            self.b.branch(ignore, accept, strict, span);
             self.b.switch_to_block(accept);
             self.free_codec_handle(FREE_DECODER, handle, span);
             self.finish_json(out, RES_OK_TAG, payload(decoded, RES_OK_TAG), span);
             self.b.switch_to_block(strict);
         }
         let check_ty = self.ctx.ensure_result_enum(&Ty::Void, &err);
-        let checked = self.b.new_temp(MirType::Enum(check_ty), None, span);
-        self.emit_runtime_call(
+        let checked = self.b.runtime_value(
             "rt_codec_dec_check_unknown",
             vec![Operand::copy_local(handle)],
-            Some(Place::local(checked)),
+            MirType::Enum(check_ty),
             span,
         );
         self.free_codec_handle(FREE_DECODER, handle, span);
@@ -261,17 +256,7 @@ impl FnLowerer<'_, '_> {
     }
 
     fn finish_json(&mut self, out: JsonResult, tag: u32, value: Operand, span: Span) {
-        self.b.assign(
-            out.slot,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum {
-                    enum_id: out.ty,
-                    tag,
-                },
-                operands: vec![value],
-            },
-            span,
-        );
+        self.b.set_variant(out.slot, out.ty, tag, vec![value], span);
         self.b.goto(out.join, span);
     }
 
@@ -293,12 +278,10 @@ impl FnLowerer<'_, '_> {
             self.b.terminate(TerminatorKind::Unreachable, span);
             return;
         };
-        let error = self.b.new_temp(MirType::Enum(src_id), None, span);
-        self.b
-            .assign(error, Rvalue::Use(payload(result, RES_ERR_TAG)), span);
-        let discr = self.b.new_temp(MirType::i64(), None, span);
-        self.b
-            .assign(discr, Rvalue::Discriminant(Place::local(error)), span);
+        let error = self
+            .b
+            .save(payload(result, RES_ERR_TAG), MirType::Enum(src_id), span);
+        let discr = self.b.tag(error, span);
         let mapped = self.b.new_temp(MirType::Enum(dst_id), None, span);
         let invalid = self.b.new_block();
         let done = self.b.new_block();
@@ -311,17 +294,7 @@ impl FnLowerer<'_, '_> {
             let operands = (0..arity)
                 .map(|i| Operand::Copy(Place::local(error).variant_payload(src_tag, i)))
                 .collect();
-            self.b.assign(
-                mapped,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: dst_id,
-                        tag,
-                    },
-                    operands,
-                },
-                span,
-            );
+            self.b.set_variant(mapped, dst_id, tag, operands, span);
             self.b.goto(done, span);
         }
         self.b.switch_to_block(dispatch);
@@ -354,5 +327,5 @@ impl FnLowerer<'_, '_> {
 }
 
 fn payload(result: LocalId, tag: u32) -> Operand {
-    Operand::Copy(Place::local(result).variant_payload(tag, 0))
+    Operand::payload(result, tag)
 }

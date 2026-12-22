@@ -167,37 +167,31 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 );
             }
             HirPatLiteral::FloatBits(bits) => {
-                let cmp = self.b.new_temp(MirType::Bool, None, span);
-                self.b.assign(
-                    cmp,
-                    Rvalue::BinaryOp {
-                        op: BinaryOp::Eq,
-                        lhs: Operand::Copy(place),
-                        rhs: Operand::Const(MirConst::Float64(*bits)),
-                    },
+                let cmp = self.b.test(
+                    BinaryOp::Eq,
+                    Operand::Copy(place),
+                    Operand::Const(MirConst::Float64(*bits)),
                     span,
                 );
                 self.b
-                    .switch_int(Operand::move_local(cmp), vec![(1, on_match)], on_fail, span);
+                    .branch(Operand::move_local(cmp), on_match, on_fail, span);
             }
             HirPatLiteral::String(s) => {
-                let lit_tmp = self.b.new_temp(MirType::String, None, span);
-                self.b
-                    .assign(lit_tmp, Rvalue::Use(Operand::const_str(s.clone())), span);
-                let eq = self.b.new_temp(MirType::Bool, None, span);
-                self.emit_runtime_call(
+                let lit_tmp = self
+                    .b
+                    .save(Operand::const_str(s.clone()), MirType::String, span);
+                let eq = self.b.runtime_value(
                     symbols::RT_STRING_EQ,
                     vec![Operand::Copy(place), Operand::move_local(lit_tmp)],
-                    Some(Place::local(eq)),
+                    MirType::Bool,
                     span,
                 );
                 self.b
-                    .switch_int(Operand::move_local(eq), vec![(1, on_match)], on_fail, span);
+                    .branch(Operand::move_local(eq), on_match, on_fail, span);
             }
             HirPatLiteral::Nil => {
                 let _ = pat_ty;
-                let discr = self.b.new_temp(MirType::i64(), None, span);
-                self.b.assign(discr, Rvalue::Discriminant(place), span);
+                let discr = self.b.tag(place, span);
                 self.b.switch_int(
                     Operand::move_local(discr),
                     vec![(i128::from(OPT_NONE_TAG), on_match)],
@@ -234,7 +228,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 HirCondition::Expr(e) => {
                     let val = self.lower_expr(e);
                     if self.is_live() {
-                        self.b.switch_int(val, vec![(1, next_bb)], on_fail, e.span);
+                        self.b.branch(val, next_bb, on_fail, e.span);
                     }
                 }
                 HirCondition::Let { local, value } => {
@@ -243,16 +237,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         return;
                     }
                     let opt_mty = self.lower_ty(&value.ty);
-                    let opt_tmp =
-                        self.b
-                            .new_temp(opt_mty.clone(), Some("cond_opt".into()), value.span);
-                    self.b.assign(opt_tmp, Rvalue::Use(opt_val), value.span);
-                    let discr = self.b.new_temp(MirType::i64(), None, value.span);
-                    self.b.assign(
-                        discr,
-                        Rvalue::Discriminant(Place::local(opt_tmp)),
-                        value.span,
-                    );
+                    let opt_tmp = self
+                        .b
+                        .save_as("cond_opt", opt_val, opt_mty.clone(), value.span);
+                    let discr = self.b.tag(opt_tmp, value.span);
                     let bb_some = self.b.new_block();
                     let bb_none = if opt_mty.needs_arc(&self.ctx.module) {
                         self.b.new_block()
@@ -294,10 +282,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     }
                     let subj_mty = self.lower_ty(&value.ty);
                     let managed = subj_mty.needs_arc(&self.ctx.module);
-                    let subj_tmp = self
-                        .b
-                        .new_temp(subj_mty, Some("case_subj".into()), value.span);
-                    self.b.assign(subj_tmp, Rvalue::Use(subj_val), value.span);
+                    let subj_tmp = self.b.save_as("case_subj", subj_val, subj_mty, value.span);
                     // Only the bindings escape a successful guard, never
                     // the whole subject (which can own ignored fields).
                     if managed {
@@ -347,9 +332,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let subj_mty = self.ctx.lower_ty(&subj_resolved);
         let subj_local = self
             .b
-            .new_temp(subj_mty, Some("match_subj".into()), subject.span);
-        self.b
-            .assign(subj_local, Rvalue::Use(subj_op), subject.span);
+            .save_as("match_subj", subj_op, subj_mty, subject.span);
 
         // Matching an uninhabited `Never` with 0 arms is statically unreachable.
         if arms.is_empty() || subj_resolved.is_never() {
@@ -386,8 +369,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let gval = self.lower_expr(guard);
                 if self.is_live() {
                     let bb_guarded = self.b.new_block();
-                    self.b
-                        .switch_int(gval, vec![(1, bb_guarded)], bb_next_arm, guard.span);
+                    self.b.branch(gval, bb_guarded, bb_next_arm, guard.span);
                     self.b.switch_to_block(bb_guarded);
                 }
             }
@@ -396,7 +378,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let body_val = self.lower_expr(&arm.body);
                 if self.is_live() {
                     if let Some(rl) = res_local {
-                        self.b.assign(rl, Rvalue::Use(body_val), arm.span);
+                        self.b.set(rl, body_val, arm.span);
                     }
                     self.end_bindings_on_edge(arm_depth, arm.span);
                     self.b.goto(bb_join, arm.span);

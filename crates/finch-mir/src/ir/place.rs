@@ -213,6 +213,10 @@ pub enum Operand {
 }
 
 impl Operand {
+    /// The null pointer. As a task argument it selects the running task, and
+    /// codegen replaces it with the descriptor that a collection call needs.
+    pub const NULL: Self = Self::Const(MirConst::NullPtr);
+
     /// Creates a `Void` constant operand.
     pub const fn const_void() -> Self {
         Self::Const(MirConst::Void)
@@ -228,9 +232,19 @@ impl Operand {
         Self::Const(MirConst::i64(value))
     }
 
+    /// Creates a 64-bit unsigned constant operand.
+    pub const fn const_u64(value: u64) -> Self {
+        Self::Const(MirConst::u64(value))
+    }
+
     /// Creates a `String` literal constant operand.
     pub fn const_str(value: impl Into<String>) -> Self {
         Self::Const(MirConst::String(value.into()))
+    }
+
+    /// Creates the empty value of a string or collection type.
+    pub const fn empty(ty: MirType) -> Self {
+        Self::Const(MirConst::EmptyBuffer(ty))
     }
 
     /// Creates a `Copy` operand for a whole local.
@@ -241,6 +255,16 @@ impl Operand {
     /// Creates a `Move` operand for a whole local.
     pub const fn move_local(local: LocalId) -> Self {
         Self::Move(Place::local(local))
+    }
+
+    /// Copies one field of a tuple or struct.
+    pub fn field(value: LocalId, index: usize) -> Self {
+        Self::Copy(Place::local(value).field(index))
+    }
+
+    /// Copies the only payload of an enum case.
+    pub fn payload(value: LocalId, tag: u32) -> Self {
+        Self::Copy(Place::local(value).variant_payload(tag, 0))
     }
 
     /// Returns the referenced [`Place`] if this operand is `Copy` or `Move`.

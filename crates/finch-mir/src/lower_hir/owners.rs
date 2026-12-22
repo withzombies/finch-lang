@@ -10,7 +10,7 @@ use finch_diagnostics::Span;
 use super::assignment::Target;
 use super::fn_lower::FnLowerer;
 use super::types::OPT_SOME_TAG;
-use crate::ir::{BlockId, LocalId, MirConst, MirType, Operand, Place, Projection, Rvalue};
+use crate::ir::{BlockId, LocalId, MirType, Operand, Place, Projection, Rvalue};
 
 /// Storage that holds a value for the last time: an assignment target and
 /// the way to the value inside it. For a target that is read and written as
@@ -113,8 +113,7 @@ impl FnLowerer<'_, '_> {
                     local: place.local,
                     projections: place.projections[..index].to_vec(),
                 };
-                let active = self.b.new_temp(MirType::i64(), None, span);
-                self.b.assign(active, Rvalue::Discriminant(whole), span);
+                let active = self.b.tag(whole, span);
                 self.branch_or(active, tag.into(), other, span);
             }
         }
@@ -136,10 +135,6 @@ impl FnLowerer<'_, '_> {
     /// Leave an empty value of the same type as `held` in `place`.
     pub(super) fn clear_buffer(&mut self, place: &Place, held: LocalId, span: Span) {
         let ty = self.b.func().locals[held.index()].ty.clone();
-        self.b.assign(
-            place.clone(),
-            Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(ty))),
-            span,
-        );
+        self.b.set(place.clone(), Operand::empty(ty), span);
     }
 }

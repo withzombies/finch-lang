@@ -214,18 +214,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             None
         };
         if cancel_first {
-            let bb_after_cancel = self.b.new_block();
-            self.b.call(
+            self.b.call_next(
                 MirCallee::runtime(symbols::RT_SCOPE_CANCEL),
                 vec![Operand::copy_local(scope_local)],
                 None,
-                bb_after_cancel,
-                None,
-                None,
-                false,
                 span,
             );
-            self.b.switch_to_block(bb_after_cancel);
         }
 
         let Some((res_eid, err_mty)) = res_err_info else {
@@ -273,23 +267,14 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let err_res = self
             .b
             .new_temp(MirType::Enum(res_eid), Some("par_prop_err".into()), span);
-        self.b.assign(
+        self.b.set_variant(
             err_res,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum {
-                    enum_id: res_eid,
-                    tag: RES_ERR_TAG,
-                },
-                operands: vec![Operand::move_local(err_local)],
-            },
+            res_eid,
+            RES_ERR_TAG,
+            vec![Operand::move_local(err_local)],
             span,
         );
-        self.b.assign(
-            LocalId::RETURN_PLACE,
-            Rvalue::Use(Operand::move_local(err_res)),
-            span,
-        );
-        self.b.ret(span);
+        self.b.return_value(Operand::move_local(err_res), span);
 
         self.b.switch_to_block(bb_ok);
     }
@@ -454,18 +439,24 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         dest: Option<Place>,
         span: Span,
     ) {
-        let bb_ok = self.b.new_block();
-        self.b.call(
-            MirCallee::runtime(symbol),
-            args,
-            dest,
-            bb_ok,
-            None,
-            None,
-            false,
-            span,
-        );
-        self.b.switch_to_block(bb_ok);
+        self.b
+            .call_next(MirCallee::runtime(symbol), args, dest, span);
+    }
+
+    /// Call something that can suspend or observe cancellation. A cancelled
+    /// call runs the active cleanups on its way out.
+    pub(super) fn call_or_cancel(
+        &mut self,
+        callee: MirCallee,
+        args: Vec<Operand>,
+        dest: Option<Place>,
+        span: Span,
+    ) {
+        let next = self.b.new_block();
+        let cancel = self.make_cancel_block(span);
+        self.b
+            .call(callee, args, dest, next, None, Some(cancel), false, span);
+        self.b.switch_to_block(next);
     }
 
     /// Allocates MIR storage for a semantic local if not already bound.
@@ -516,7 +507,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let binding = self.ensure_local(sema_id, span);
         match binding {
             LocalBinding::Direct(lid) => {
-                self.b.assign(lid, Rvalue::Use(val), span);
+                self.b.set(lid, val, span);
             }
             LocalBinding::MutableBox {
                 box_local,
@@ -538,10 +529,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 is_boxed,
             } => {
                 let place = self.capture_place(env_local, field_idx, is_boxed, span);
-                self.b.assign(place, Rvalue::Use(val), span);
+                self.b.set(place, val, span);
             }
             LocalBinding::ParLet { slot } => {
-                self.b.assign(slot.value_local, Rvalue::Use(val), span);
+                self.b.set(slot.value_local, val, span);
             }
             LocalBinding::InitSelf { .. } => {}
         }
@@ -795,15 +786,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         span: Span,
     ) -> LocalId {
         if !place.is_local() && mty.needs_arc(&self.ctx.module) {
-            let raw = self.b.new_temp(mty.clone(), None, span);
-            self.b.assign(raw, Rvalue::Use(Operand::Copy(place)), span);
+            let raw = self.b.save(Operand::Copy(place), mty.clone(), span);
             let clean = self.b.new_temp(mty, name, span);
-            self.b
-                .assign(clean, Rvalue::Use(Operand::move_local(raw)), span);
+            self.b.set(clean, Operand::move_local(raw), span);
             clean
         } else {
             let out = self.b.new_temp(mty, name, span);
-            self.b.assign(out, Rvalue::Use(Operand::Copy(place)), span);
+            self.b.set(out, Operand::Copy(place), span);
             out
         }
     }
@@ -856,20 +845,14 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         if self.is_init {
             if let Some(self_id) = self.self_sema_local {
                 let self_lid = self.materialize_init_self(self_id, span);
-                self.b.assign(
-                    LocalId::RETURN_PLACE,
-                    Rvalue::Use(Operand::copy_local(self_lid)),
-                    span,
-                );
+                self.b
+                    .set(LocalId::RETURN_PLACE, Operand::copy_local(self_lid), span);
             }
         } else if let Some(v) = val {
-            self.b.assign(LocalId::RETURN_PLACE, Rvalue::Use(v), span);
+            self.b.set(LocalId::RETURN_PLACE, v, span);
         } else if self.b.func().return_ty.is_void() {
-            self.b.assign(
-                LocalId::RETURN_PLACE,
-                Rvalue::Use(Operand::const_void()),
-                span,
-            );
+            self.b
+                .set(LocalId::RETURN_PLACE, Operand::const_void(), span);
         }
 
         // Drain any active child scopes before returning!
@@ -888,22 +871,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             let err_result = self
                 .b
                 .new_temp(MirType::Enum(res_eid), Some("prop_err".into()), span);
-            self.b.assign(
-                err_result,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: res_eid,
-                        tag: RES_ERR_TAG,
-                    },
-                    operands: vec![err_op],
-                },
-                span,
-            );
-            self.b.assign(
-                LocalId::RETURN_PLACE,
-                Rvalue::Use(Operand::move_local(err_result)),
-                span,
-            );
+            self.b
+                .set_variant(err_result, res_eid, RES_ERR_TAG, vec![err_op], span);
+            self.b
+                .set(LocalId::RETURN_PLACE, Operand::move_local(err_result), span);
             self.drain_child_scopes_to(0, span);
             self.b.ret(span);
         } else {
@@ -961,12 +932,7 @@ impl<'pkg> LowerCtx<'pkg> {
         // If `body` is absent (e.g. trait requirement without default), emit unreachable/void return.
         let Some(body) = &hf.body else {
             if b.func().return_ty.is_void() {
-                b.assign(
-                    LocalId::RETURN_PLACE,
-                    Rvalue::Use(Operand::const_void()),
-                    span,
-                );
-                b.ret(span);
+                b.return_value(Operand::const_void(), span);
             } else {
                 b.terminate(TerminatorKind::Unreachable, span);
             }
@@ -1078,7 +1044,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 if !self.is_live() {
                     return;
                 }
-                self.b.assign(local, Rvalue::Use(op), field.span);
+                self.b.set(local, op, field.span);
             }
             field_locals.push(local);
         }
@@ -1147,8 +1113,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             && let Some(ty) = self.ctx.module.place_ty(self.b.func(), place)
             && let Some(value) = tail.take()
         {
-            let slot = self.b.new_temp(ty, Some("block_result".into()), block.span);
-            self.b.assign(slot, Rvalue::Use(value), block.span);
+            let slot = self.b.save_as("block_result", value, ty, block.span);
             tail = Some(Operand::move_local(slot));
         }
         self.leave_bindings(depth, block.span);
@@ -1169,7 +1134,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     .new_temp(MirType::RawPtr, Some("par_scope".into()), block.span);
             self.emit_runtime_call(
                 symbols::RT_SCOPE_BEGIN,
-                vec![Operand::Const(crate::ir::MirConst::NullPtr)],
+                vec![Operand::NULL],
                 Some(Place::local(scope_local)),
                 block.span,
             );

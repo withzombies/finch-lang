@@ -221,7 +221,7 @@ impl MirBuilder {
         self.call(
             MirCallee::runtime(symbols::RT_POLL_CHECK),
             // A null task selects the current worker's active task.
-            vec![Operand::Const(MirConst::NullPtr)],
+            vec![Operand::NULL],
             None,
             next,
             None,
@@ -246,24 +246,13 @@ impl MirBuilder {
         span: Span,
     ) {
         let flag = self.new_temp(MirType::Bool, Some("cancel_pending".into()), span);
-        let check = self.new_block();
-        self.call(
+        self.call_next(
             MirCallee::runtime(symbols::RT_CANCEL_IS_REQUESTED),
-            vec![Operand::Const(MirConst::NullPtr)],
+            vec![Operand::NULL],
             Some(Place::local(flag)),
-            check,
-            None,
-            None,
-            false,
             span,
         );
-        self.switch_to_block(check);
-        self.switch_int(
-            Operand::move_local(flag),
-            vec![(1, cancelled)],
-            active,
-            span,
-        );
+        self.branch(Operand::move_local(flag), cancelled, active, span);
     }
 
     /// Sets the terminator of the current block.
@@ -374,18 +363,12 @@ impl MirBuilder {
     /// An abnormal exit already has a destination. Cancel the children and
     /// drain them before carrying on with the enclosing cleanup.
     pub fn emit_scope_exit_drain(&mut self, scope_local: LocalId, span: Span) -> BlockId {
-        let bb_drain = self.new_block();
-        self.call(
+        self.call_next(
             MirCallee::runtime(symbols::RT_SCOPE_CANCEL),
             vec![Operand::copy_local(scope_local)],
             None,
-            bb_drain,
-            None,
-            None,
-            false,
             span,
         );
-        self.switch_to_block(bb_drain);
         self.emit_scope_drain(scope_local, None, None, span)
     }
 
@@ -423,20 +406,14 @@ impl MirBuilder {
     }
 
     fn end_masked_scope(&mut self, scope_local: LocalId, span: Span) -> BlockId {
-        let done = self.new_block();
-        self.call(
+        self.call_next(
             MirCallee::runtime(symbols::RT_SCOPE_END),
             vec![Operand::move_local(scope_local)],
             None,
-            done,
-            None,
-            None,
-            false,
             span,
         );
-        self.switch_to_block(done);
         self.set_cancel_mask(false, span);
-        done
+        self.current_block()
     }
 
     // -----------------------------------------------------------------------
@@ -697,11 +674,9 @@ impl MirBuilder {
         // Its payload still owns a claim. Copying the projection lets ARC
         // retain the loop binding independently, including on break/return.
         self.switch_to_block(bb_body);
-        self.assign(
+        self.set(
             item_local,
-            Rvalue::Use(Operand::Copy(
-                Place::local(next_opt_local).variant_payload(spec.some_tag, 0),
-            )),
+            Operand::Copy(Place::local(next_opt_local).variant_payload(spec.some_tag, 0)),
             span,
         );
         build_body(
@@ -915,7 +890,7 @@ impl MirBuilder {
             span,
         );
 
-        self.assign(resolved_flag, Rvalue::Use(Operand::const_bool(false)), span);
+        self.set(resolved_flag, Operand::const_bool(false), span);
 
         let bb_after_spawn = self.new_block();
 
@@ -966,9 +941,9 @@ impl MirBuilder {
         let bb_store = self.new_block();
         let bb_ready = self.new_block();
 
-        self.switch_int(
+        self.branch(
             Operand::copy_local(slot.resolved_flag),
-            vec![(1, bb_ready)],
+            bb_ready,
             bb_join,
             span,
         );
@@ -986,11 +961,7 @@ impl MirBuilder {
         );
 
         self.switch_to_block(bb_store);
-        self.assign(
-            slot.resolved_flag,
-            Rvalue::Use(Operand::const_bool(true)),
-            span,
-        );
+        self.set(slot.resolved_flag, Operand::const_bool(true), span);
         self.goto(bb_ready, span);
 
         self.switch_to_block(bb_ready);

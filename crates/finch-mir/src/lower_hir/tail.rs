@@ -14,7 +14,7 @@ use finch_sema::{
 
 use super::LowerCtx;
 use super::fn_lower::{FnLowerer, LocalBinding};
-use crate::ir::{LocalId, Operand, Rvalue};
+use crate::ir::{LocalId, Operand};
 
 #[derive(Clone, Copy)]
 pub(super) struct TailCall<'a> {
@@ -195,13 +195,11 @@ impl FnLowerer<'_, '_> {
         for arg in args {
             let value = self.lower_expr(arg);
             let ty = self.lower_ty(&arg.ty);
-            let tmp = self.b.new_temp(ty, None, arg.span);
-            self.b.assign(tmp, Rvalue::Use(value), arg.span);
+            let tmp = self.b.save(value, ty, arg.span);
             values.push(tmp);
         }
         for ((&slot, tmp), arg) in slots.iter().zip(values).zip(args) {
-            self.b
-                .assign(slot, Rvalue::Use(Operand::move_local(tmp)), arg.span);
+            self.b.set(slot, Operand::move_local(tmp), arg.span);
         }
     }
 }

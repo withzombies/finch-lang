@@ -13,7 +13,7 @@ use finch_sema::updates::{Operands, UpdateKind};
 
 use super::builtins::IndexedLoop;
 use super::fn_lower::FnLowerer;
-use crate::ir::{BinaryOp, LocalId, MirConst, MirType, Operand, Place, Rvalue};
+use crate::ir::{BinaryOp, LocalId, MirType, Operand, Place, Rvalue};
 
 impl FnLowerer<'_, '_> {
     /// Update a receiver that is already evaluated.
@@ -54,9 +54,7 @@ impl FnLowerer<'_, '_> {
     }
 
     pub(super) fn save_operand(&mut self, value: Operand, ty: MirType, span: Span) -> LocalId {
-        let saved = self.b.new_temp(ty, None, span);
-        self.b.assign(saved, Rvalue::Use(value), span);
-        saved
+        self.b.save(value, ty, span)
     }
 
     /// Evaluate operands in source order. `None` means that one diverged.
@@ -122,7 +120,7 @@ impl FnLowerer<'_, '_> {
         parts: &[HirStringPart],
         span: Span,
     ) -> Operand {
-        let empty = Operand::Const(MirConst::EmptyBuffer(MirType::String));
+        let empty = Operand::empty(MirType::String);
         let mut text = self.save_operand(empty, MirType::String, span);
         let mut pieces = Vec::new();
         for part in parts {
@@ -158,7 +156,7 @@ impl FnLowerer<'_, '_> {
     ) -> LocalId {
         let taken = Operand::move_local;
         // Codegen supplies the descriptor of the elements.
-        let descriptor = Operand::Const(MirConst::NullPtr);
+        let descriptor = Operand::NULL;
         let (symbol, inputs) = match (kind, args) {
             (UpdateKind::ArrayAppend, &[element]) => {
                 (symbols::RT_ARRAY_PUSH, vec![taken(element), descriptor])
@@ -235,8 +233,7 @@ impl FnLowerer<'_, '_> {
     fn reopen(&mut self, old: LocalId, span: Span) -> LocalId {
         let ty = self.b.func().locals[old.index()].ty.clone();
         let result = self.b.new_local(ty, true, None, span);
-        self.b
-            .assign(result, Rvalue::Use(Operand::move_local(old)), span);
+        self.b.set(result, Operand::move_local(old), span);
         result
     }
 
@@ -315,13 +312,12 @@ impl FnLowerer<'_, '_> {
             }
         };
         let optional = MirType::Enum(self.ctx.ensure_optional_mir(&value));
-        let found = self.b.new_temp(optional, None, span);
-        self.emit_runtime_call(
+
+        self.b.runtime_value(
             symbols::RT_DICT_GET,
             vec![Operand::Copy(dict.clone()), Operand::copy_local(key)],
-            Some(Place::local(found)),
+            optional,
             span,
-        );
-        found
+        )
     }
 }

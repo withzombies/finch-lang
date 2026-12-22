@@ -10,7 +10,7 @@ use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
 use super::{LowerCtx, fn_lower::FnLowerer};
 use crate::builder::MirBuilder;
 use crate::ir::{
-    BinaryOp, BlockId, LocalId, MirCallee, MirType, Operand, Place, Rvalue, TrapReason, UnaryOp,
+    BinaryOp, BlockId, LocalId, MirCallee, MirType, Operand, Place, Rvalue, TrapReason,
 };
 
 pub(super) struct FieldOptions {
@@ -47,18 +47,8 @@ impl FieldOptions {
                 let widened = if kind.bits() == 64 && kind.is_signed() {
                     value
                 } else {
-                    let tmp = builder.new_temp(MirType::i64(), None, span);
-                    builder.assign(
-                        tmp,
-                        Rvalue::UnaryOp {
-                            op: UnaryOp::IntCast {
-                                to_bits: 64,
-                                to_signed: true,
-                            },
-                            operand: value,
-                        },
-                        span,
-                    );
+                    let tmp =
+                        builder.compute(MirType::i64(), Rvalue::int_cast(64, true, value), span);
                     Operand::move_local(tmp)
                 };
                 (BuiltinId::rt_format_int, widened)
@@ -67,8 +57,7 @@ impl FieldOptions {
             _ => (BuiltinId::rt_format_text, value),
         };
         let output = builder.new_temp(MirType::String, Some("formatted".into()), span);
-        let next = builder.new_block();
-        builder.call(
+        builder.call_next(
             MirCallee::Builtin(id),
             vec![
                 operand,
@@ -78,13 +67,8 @@ impl FieldOptions {
                 self.precision,
             ],
             Some(Place::local(output)),
-            next,
-            None,
-            None,
-            false,
             span,
         );
-        builder.switch_to_block(next);
         output
     }
 }
@@ -100,27 +84,21 @@ impl FnLowerer<'_, '_> {
             return Some(value);
         }
         let ty = self.lower_ty(&expr.ty);
-        let local = self.b.new_temp(ty, None, expr.span);
-        self.b.assign(local, Rvalue::Use(value), expr.span);
+        let local = self.b.save(value, ty, expr.span);
         Some(Operand::move_local(local))
     }
 
     fn check_dimension(&mut self, value: &Operand, name: &str, span: Span) {
         let Some(place) = value.place() else { return };
-        let valid = self.b.new_temp(MirType::Bool, None, span);
-        self.b.assign(
-            valid,
-            Rvalue::BinaryOp {
-                op: BinaryOp::Ge,
-                lhs: Operand::Copy(place.clone()),
-                rhs: Operand::const_i64(0),
-            },
+        let valid = self.b.test(
+            BinaryOp::Ge,
+            Operand::Copy(place.clone()),
+            Operand::const_i64(0),
             span,
         );
         let ok = self.b.new_block();
         let fail = self.b.new_block();
-        self.b
-            .switch_int(Operand::move_local(valid), vec![(1, ok)], fail, span);
+        self.b.branch(Operand::move_local(valid), ok, fail, span);
         self.b.switch_to_block(fail);
         self.emit_assert_fail_call(
             symbols::RT_PRECONDITION_FAIL,
@@ -234,11 +212,7 @@ impl LowerCtx<'_> {
                 self.debug_collection(b, op, ty, key, Some(value), cancel, span)
             }
             Ty::Optional(_) | Ty::Result { .. } => self.debug_variant(b, op, ty, cancel, span),
-            Ty::Void => {
-                let result = b.new_temp(MirType::String, None, span);
-                b.assign(result, Rvalue::Use(Operand::const_str("()")), span);
-                result
-            }
+            Ty::Void => b.save(Operand::const_str("()"), MirType::String, span),
             _ => {
                 if let Some(fid) = self.resolve_trait_method_func(
                     WellKnown::Debug.def_id(),
@@ -287,10 +261,8 @@ impl LowerCtx<'_> {
             ),
             _ => return self.emit_to_string_with_cancel(b, op, ty, cancel, span),
         };
-        let source = b.new_temp(self.lower_ty(ty), None, span);
-        b.assign(source, Rvalue::Use(op), span);
-        let tag = b.new_temp(MirType::i64(), None, span);
-        b.assign(tag, Rvalue::Discriminant(Place::local(source)), span);
+        let source = b.save(op, self.lower_ty(ty), span);
+        let tag = b.tag(source, span);
         let result = b.new_local(MirType::String, true, None, span);
         let left = b.new_block();
         let right = b.new_block();
@@ -303,10 +275,10 @@ impl LowerCtx<'_> {
         );
         for (block, (tag, name, inner)) in [(left, first), (right, second)] {
             b.switch_to_block(block);
-            b.assign(result, Rvalue::Use(Operand::const_str(name)), span);
+            b.set(result, Operand::const_str(name), span);
             if let Some(inner) = inner {
                 self.append_str_const(b, result, "(".into(), span);
-                let value = Operand::Copy(Place::local(source).variant_payload(tag, 0));
+                let value = Operand::payload(source, tag);
                 let rendered = self.emit_debug_with_cancel(b, value, inner, cancel, span);
                 self.append_str_local(b, result, rendered, span);
                 self.append_str_const(b, result, ")".into(), span);
@@ -328,23 +300,14 @@ impl LowerCtx<'_> {
         cancel: Option<BlockId>,
         span: Span,
     ) -> LocalId {
-        let source = b.new_temp(self.lower_ty(ty), None, span);
-        b.assign(source, Rvalue::Use(op), span);
+        let source = b.save(op, self.lower_ty(ty), span);
         let mut snapshot = |symbol: &str, item: &Ty| {
-            let array = b.new_temp(MirType::array(self.lower_ty(item)), None, span);
-            let next = b.new_block();
-            b.call(
-                MirCallee::runtime(symbol),
+            b.runtime_value(
+                symbol,
                 vec![Operand::copy_local(source)],
-                Some(Place::local(array)),
-                next,
-                None,
-                None,
-                false,
+                MirType::array(self.lower_ty(item)),
                 span,
-            );
-            b.switch_to_block(next);
-            array
+            )
         };
         // Keys and values walk the same immutable dictionary in slot order.
         let (items, values) = match ty {
@@ -356,22 +319,15 @@ impl LowerCtx<'_> {
             _ => (source, None),
         };
         let result = b.new_local(MirType::String, true, None, span);
-        b.assign(result, Rvalue::Use(Operand::const_str("[")), span);
-        let len = b.new_temp(MirType::i64(), None, span);
-        let start = b.new_block();
-        b.call(
-            MirCallee::runtime(symbols::RT_ARRAY_LEN),
+        b.set(result, Operand::const_str("["), span);
+        let len = b.runtime_value(
+            symbols::RT_ARRAY_LEN,
             vec![Operand::copy_local(items)],
-            Some(Place::local(len)),
-            start,
-            None,
-            None,
-            false,
+            MirType::i64(),
             span,
         );
-        b.switch_to_block(start);
         let index = b.new_local(MirType::i64(), true, None, span);
-        b.assign(index, Rvalue::Use(Operand::const_i64(0)), span);
+        b.set(index, Operand::const_i64(0), span);
         let head = b.new_block();
         let body = b.new_block();
         let comma = b.new_block();
@@ -379,17 +335,13 @@ impl LowerCtx<'_> {
         let done = b.new_block();
         b.goto(head, span);
         b.switch_to_block(head);
-        let has_next = b.new_temp(MirType::Bool, None, span);
-        b.assign(
-            has_next,
-            Rvalue::BinaryOp {
-                op: BinaryOp::Lt,
-                lhs: Operand::copy_local(index),
-                rhs: Operand::copy_local(len),
-            },
+        let has_next = b.test(
+            BinaryOp::Lt,
+            Operand::copy_local(index),
+            Operand::copy_local(len),
             span,
         );
-        b.switch_int(Operand::move_local(has_next), vec![(1, body)], done, span);
+        b.branch(Operand::move_local(has_next), body, done, span);
         b.switch_to_block(body);
         b.switch_int(Operand::copy_local(index), vec![(0, element)], comma, span);
         b.switch_to_block(comma);
@@ -417,11 +369,11 @@ impl LowerCtx<'_> {
         }
         b.assign(
             index,
-            Rvalue::BinaryOp {
-                op: BinaryOp::Add,
-                lhs: Operand::copy_local(index),
-                rhs: Operand::const_i64(1),
-            },
+            Rvalue::binary(
+                BinaryOp::Add,
+                Operand::copy_local(index),
+                Operand::const_i64(1),
+            ),
             span,
         );
         b.poll_or_cancel(head, cancel, span);

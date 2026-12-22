@@ -8,8 +8,7 @@ use finch_sema::{HirExpr, Ty, WellKnown};
 use super::fn_lower::FnLowerer;
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG};
 use crate::ir::{
-    AggregateKind, BinaryOp, BlockId, EnumId, LocalId, MirCallee, MirConst, MirType, Operand,
-    Place, Rvalue,
+    AggregateKind, BinaryOp, BlockId, EnumId, LocalId, MirCallee, MirType, Operand, Place, Rvalue,
 };
 
 #[derive(Clone, Copy)]
@@ -139,17 +138,11 @@ impl FnLowerer<'_, '_> {
             return self.internal_error_operand("missing search receiver", result, span);
         };
         let recv_ty = self.lower_ty(&ty);
-        let saved = self.b.new_temp(recv_ty, None, span);
-        self.b.assign(saved, Rvalue::Use(value), span);
+        let saved = self.b.save(value, recv_ty, span);
         let (units, buffer, item) = match &ty {
             Ty::Array(element) => (Units::Array, saved, (**element).clone()),
             Ty::Opaque { def, .. } if *def == WellKnown::Utf8View.def_id() => {
-                let text = self.b.new_temp(MirType::String, None, span);
-                self.b.assign(
-                    text,
-                    Rvalue::Use(Operand::Copy(Place::local(saved).field(0))),
-                    span,
-                );
+                let text = self.b.save(Operand::field(saved, 0), MirType::String, span);
                 (Units::Bytes, text, Ty::u8())
             }
             Ty::String => (Units::Clusters, saved, Ty::String),
@@ -163,8 +156,7 @@ impl FnLowerer<'_, '_> {
                 return Operand::const_void();
             }
             let ty = self.lower_ty(&arg.ty);
-            let local = self.b.new_temp(ty, None, arg.span);
-            self.b.assign(local, Rvalue::Use(op), arg.span);
+            let local = self.b.save(op, ty, arg.span);
             inputs.push(local);
         }
         let length = self.b.new_temp(MirType::i64(), None, span);
@@ -214,9 +206,7 @@ impl FnLowerer<'_, '_> {
 
 impl Scan<'_, '_, '_> {
     fn temp(&mut self, ty: MirType, value: Rvalue) -> LocalId {
-        let id = self.f.b.new_temp(ty, None, self.span);
-        self.f.b.assign(id, value, self.span);
-        id
+        self.f.b.compute(ty, value, self.span)
     }
 
     fn number(&mut self, value: Operand) -> LocalId {
@@ -229,12 +219,9 @@ impl Scan<'_, '_, '_> {
 
     fn branch(&mut self, op: BinaryOp, lhs: Operand, rhs: Operand, yes: BlockId, no: BlockId) {
         let condition = self.temp(MirType::Bool, Rvalue::BinaryOp { op, lhs, rhs });
-        self.f.b.switch_int(
-            Operand::move_local(condition),
-            vec![(1, yes)],
-            no,
-            self.span,
-        );
+        self.f
+            .b
+            .branch(Operand::move_local(condition), yes, no, self.span);
     }
 
     fn skip_if(&mut self, op: BinaryOp, lhs: Operand, rhs: Operand, exit: BlockId) {
@@ -264,8 +251,8 @@ impl Scan<'_, '_, '_> {
 
     fn bounds(&mut self, range: Option<LocalId>) -> (LocalId, LocalId) {
         if let Some(bounds) = range {
-            let lo = self.number(Operand::Copy(Place::local(bounds).field(0)));
-            let hi = self.number(Operand::Copy(Place::local(bounds).field(1)));
+            let lo = self.number(Operand::field(bounds, 0));
+            let hi = self.number(Operand::field(bounds, 1));
             (lo, hi)
         } else {
             (self.number(Operand::const_i64(0)), self.length)
@@ -280,32 +267,16 @@ impl Scan<'_, '_, '_> {
             .f
             .b
             .new_local(MirType::Enum(enum_id), true, None, self.span);
-        self.f.b.assign(
-            out,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum {
-                    enum_id,
-                    tag: OPT_NONE_TAG,
-                },
-                operands: vec![],
-            },
-            self.span,
-        );
+        self.f
+            .b
+            .set_variant(out, enum_id, OPT_NONE_TAG, vec![], self.span);
         Some((out, enum_id))
     }
 
     fn some(&mut self, out: LocalId, enum_id: EnumId, value: Operand) {
-        self.f.b.assign(
-            out,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum {
-                    enum_id,
-                    tag: OPT_SOME_TAG,
-                },
-                operands: vec![value],
-            },
-            self.span,
-        );
+        self.f
+            .b
+            .set_variant(out, enum_id, OPT_SOME_TAG, vec![value], self.span);
     }
 
     fn offset(
@@ -474,9 +445,9 @@ impl Scan<'_, '_, '_> {
             );
         }
         let index = self.f.b.new_local(MirType::i64(), true, None, span);
-        self.f.b.assign(
+        self.f.b.set(
             index,
-            Rvalue::Use(Operand::copy_local(if reverse { hi } else { lo })),
+            Operand::copy_local(if reverse { hi } else { lo }),
             span,
         );
         let header = self.f.b.new_block();
@@ -492,11 +463,11 @@ impl Scan<'_, '_, '_> {
             if self.units != Units::Clusters {
                 self.f.b.assign(
                     index,
-                    Rvalue::BinaryOp {
-                        op: BinaryOp::Sub,
-                        lhs: Operand::copy_local(index),
-                        rhs: Operand::const_i64(1),
-                    },
+                    Rvalue::binary(
+                        BinaryOp::Sub,
+                        Operand::copy_local(index),
+                        Operand::const_i64(1),
+                    ),
                     span,
                 );
             }
@@ -542,7 +513,7 @@ impl Scan<'_, '_, '_> {
         let advance = self.f.b.new_block();
         self.f
             .b
-            .switch_int(Operand::move_local(matched), vec![(1, hit)], advance, span);
+            .branch(Operand::move_local(matched), hit, advance, span);
         self.f.b.switch_to_block(hit);
         let value = match result {
             Match::Element => Operand::move_local(item),
@@ -561,11 +532,7 @@ impl Scan<'_, '_, '_> {
             };
             self.f.b.assign(
                 index,
-                Rvalue::BinaryOp {
-                    op,
-                    lhs: Operand::copy_local(index),
-                    rhs: step,
-                },
+                Rvalue::binary(op, Operand::copy_local(index), step),
                 span,
             );
         }
@@ -580,9 +547,9 @@ impl Scan<'_, '_, '_> {
     fn ends(&mut self, suffix: bool, drop: bool, arg: Option<LocalId>) -> Operand {
         let span = self.span;
         let count = self.f.b.new_local(MirType::i64(), true, None, span);
-        self.f.b.assign(
+        self.f.b.set(
             count,
-            Rvalue::Use(arg.map_or(Operand::const_i64(1), Operand::copy_local)),
+            arg.map_or(Operand::const_i64(1), Operand::copy_local),
             span,
         );
         let zero = self.f.b.new_block();
@@ -597,9 +564,7 @@ impl Scan<'_, '_, '_> {
             upper,
         );
         self.f.b.switch_to_block(zero);
-        self.f
-            .b
-            .assign(count, Rvalue::Use(Operand::const_i64(0)), span);
+        self.f.b.set(count, Operand::const_i64(0), span);
         self.f.b.goto(clamped, span);
         self.f.b.switch_to_block(upper);
         self.branch(
@@ -610,9 +575,7 @@ impl Scan<'_, '_, '_> {
             clamped,
         );
         self.f.b.switch_to_block(all);
-        self.f
-            .b
-            .assign(count, Rvalue::Use(Operand::copy_local(self.length)), span);
+        self.f.b.set(count, Operand::copy_local(self.length), span);
         self.f.b.goto(clamped, span);
         self.f.b.switch_to_block(clamped);
 
@@ -648,9 +611,7 @@ impl Scan<'_, '_, '_> {
         );
         let done = self.f.b.new_block();
         let out = self.f.b.new_local(MirType::Bool, true, None, span);
-        self.f
-            .b
-            .assign(out, Rvalue::Use(Operand::const_bool(false)), span);
+        self.f.b.set(out, Operand::const_bool(false), span);
         self.skip_if(
             BinaryOp::Gt,
             Operand::copy_local(len),
@@ -667,7 +628,7 @@ impl Scan<'_, '_, '_> {
             self.number(Operand::const_i64(0))
         };
         let i = self.f.b.new_local(MirType::i64(), true, None, span);
-        self.f.b.assign(i, Rvalue::Use(Operand::const_i64(0)), span);
+        self.f.b.set(i, Operand::const_i64(0), span);
         let header = self.f.b.new_block();
         let success = self.f.b.new_block();
         self.f.b.goto(header, span);
@@ -696,22 +657,16 @@ impl Scan<'_, '_, '_> {
         let advance = self.f.b.new_block();
         self.f
             .b
-            .switch_int(Operand::move_local(matches), vec![(1, advance)], done, span);
+            .branch(Operand::move_local(matches), advance, done, span);
         self.f.b.switch_to_block(advance);
         self.f.b.assign(
             i,
-            Rvalue::BinaryOp {
-                op: BinaryOp::Add,
-                lhs: Operand::copy_local(i),
-                rhs: Operand::const_i64(1),
-            },
+            Rvalue::binary(BinaryOp::Add, Operand::copy_local(i), Operand::const_i64(1)),
             span,
         );
         self.next_comparison(i, header);
         self.f.b.switch_to_block(success);
-        self.f
-            .b
-            .assign(out, Rvalue::Use(Operand::const_bool(true)), span);
+        self.f.b.set(out, Operand::const_bool(true), span);
         self.f.b.goto(done, span);
         self.f.b.switch_to_block(done);
         Operand::move_local(out)
@@ -728,15 +683,9 @@ impl Scan<'_, '_, '_> {
         };
         let array_ty = MirType::array(elem.clone());
         let out = self.f.b.new_local(array_ty.clone(), true, None, span);
-        self.f.b.assign(
-            out,
-            Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(array_ty.clone()))),
-            span,
-        );
+        self.f.b.set(out, Operand::empty(array_ty.clone()), span);
         let index = self.f.b.new_local(MirType::i64(), true, None, span);
-        self.f
-            .b
-            .assign(index, Rvalue::Use(Operand::const_i64(0)), span);
+        self.f.b.set(index, Operand::const_i64(0), span);
         let header = self.f.b.new_block();
         let advance = self.f.b.new_block();
         let done = self.f.b.new_block();
@@ -764,7 +713,7 @@ impl Scan<'_, '_, '_> {
                 let push = self.f.b.new_block();
                 self.f
                     .b
-                    .switch_int(Operand::move_local(keep), vec![(1, push)], advance, span);
+                    .branch(Operand::move_local(keep), push, advance, span);
                 self.f.b.switch_to_block(push);
                 cluster
             }
@@ -775,29 +724,27 @@ impl Scan<'_, '_, '_> {
             vec![
                 Operand::move_local(out),
                 Operand::move_local(item),
-                Operand::Const(MirConst::NullPtr),
+                Operand::NULL,
             ],
             array_ty,
         );
-        self.f
-            .b
-            .assign(out, Rvalue::Use(Operand::move_local(appended)), span);
+        self.f.b.set(out, Operand::move_local(appended), span);
         self.f.b.goto(advance, span);
         self.f.b.switch_to_block(advance);
         self.f.b.assign(
             index,
-            Rvalue::BinaryOp {
-                op: BinaryOp::Add,
-                lhs: Operand::copy_local(index),
-                rhs: Operand::move_local(width),
-            },
+            Rvalue::binary(
+                BinaryOp::Add,
+                Operand::copy_local(index),
+                Operand::move_local(width),
+            ),
             span,
         );
         self.f.poll_loop_back_edge(header, span);
         self.f.b.switch_to_block(done);
         match method {
             Search::Filter => {
-                let empty = Operand::Const(MirConst::EmptyBuffer(MirType::String));
+                let empty = Operand::empty(MirType::String);
                 Operand::move_local(self.call(
                     MirCallee::runtime("rt_array_join_strings"),
                     vec![Operand::move_local(out), empty],

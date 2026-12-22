@@ -33,22 +33,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
     pub(super) fn lower_nil(&mut self, ty: &Ty, span: Span) -> Operand {
         let MirType::Enum(eid) = self.lower_ty(ty) else {
-            return Operand::Const(MirConst::NullPtr);
+            return Operand::NULL;
         };
         let tmp = self
             .b
             .new_temp(MirType::Enum(eid), Some("nil".into()), span);
-        self.b.assign(
-            tmp,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum {
-                    enum_id: eid,
-                    tag: OPT_NONE_TAG,
-                },
-                operands: Vec::new(),
-            },
-            span,
-        );
+        self.b.set_variant(tmp, eid, OPT_NONE_TAG, Vec::new(), span);
         Operand::move_local(tmp)
     }
 
@@ -108,12 +98,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let resolved = self.resolve_ty(&expr.ty);
                 let mty = self.ctx.lower_ty(&resolved);
                 if elems.is_empty() {
-                    let tmp = self.b.new_temp(mty.clone(), Some("empty_arr".into()), span);
-                    self.b.assign(
-                        tmp,
-                        Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(mty))),
-                        span,
-                    );
+                    let tmp = self
+                        .b
+                        .save_as("empty_arr", Operand::empty(mty.clone()), mty, span);
                     return Operand::move_local(tmp);
                 }
                 let elem_sema_ty = match &resolved {
@@ -156,12 +143,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     _ => (None, None),
                 };
                 let mty = self.ctx.lower_ty(&resolved);
-                let tmp = self.b.new_temp(mty.clone(), Some("dict_lit".into()), span);
-                self.b.assign(
-                    tmp,
-                    Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(mty.clone()))),
-                    span,
-                );
+                let tmp =
+                    self.b
+                        .save_as("dict_lit", Operand::empty(mty.clone()), mty.clone(), span);
                 for (k, v) in entries {
                     let kop = self.lower_expr(k);
                     let vop = self.lower_expr(v);
@@ -178,20 +162,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     } else {
                         vop
                     };
-                    let next = self.b.new_temp(mty.clone(), None, span);
-                    self.emit_runtime_call(
+                    let next = self.b.runtime_value(
                         symbols::RT_DICT_INSERT,
-                        vec![
-                            Operand::copy_local(tmp),
-                            kop,
-                            vop,
-                            Operand::Const(MirConst::NullPtr),
-                        ],
-                        Some(Place::local(next)),
+                        vec![Operand::copy_local(tmp), kop, vop, Operand::NULL],
+                        mty.clone(),
                         span,
                     );
-                    self.b
-                        .assign(tmp, Rvalue::Use(Operand::move_local(next)), span);
+                    self.b.set(tmp, Operand::move_local(next), span);
                 }
                 Operand::move_local(tmp)
             }
@@ -207,9 +184,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     AstUnOp::BitNot => UnaryOp::BitNot,
                 };
                 let mty = self.lower_ty(&expr.ty);
-                let tmp = self.b.new_temp(mty, None, span);
-                self.b.assign(
-                    tmp,
+                let tmp = self.b.compute(
+                    mty,
                     Rvalue::UnaryOp {
                         op: mir_op,
                         operand: val,
@@ -290,16 +266,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             HirExprKind::EnumUnit { enum_def: _, tag } => {
                 let mty = self.lower_ty(&expr.ty);
                 if let MirType::Enum(eid) = mty {
-                    let tmp = self.b.new_temp(MirType::Enum(eid), None, span);
-                    self.b.assign(
-                        tmp,
-                        Rvalue::Aggregate {
-                            kind: AggregateKind::Enum {
-                                enum_id: eid,
-                                tag: *tag,
-                            },
-                            operands: Vec::new(),
-                        },
+                    let tmp = self.b.compute(
+                        MirType::Enum(eid),
+                        Rvalue::variant(eid, *tag, Vec::new()),
                         span,
                     );
                     Operand::move_local(tmp)
@@ -405,7 +374,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             // sharing them never race on non-atomic local refcounts.
             if self.is_live() && mty.needs_arc(&self.ctx.module) {
                 let tmp = self.b.new_temp(mty, Some(ml.name.clone()), span);
-                self.b.assign(tmp, Rvalue::Use(op), span);
+                self.b.set(tmp, op, span);
                 self.b.make_shared(tmp, span);
                 return Operand::move_local(tmp);
             }
@@ -421,8 +390,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             return None;
         }
         let ty = self.lower_ty(&expr.ty);
-        let saved = self.b.new_temp(ty, None, expr.span);
-        self.b.assign(saved, Rvalue::Use(value), expr.span);
+        let saved = self.b.save(value, ty, expr.span);
         Some(saved)
     }
 
@@ -479,12 +447,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
         let pass = self.b.new_block();
         let fail = self.b.new_block();
-        self.b.switch_int(result, vec![(1, pass)], fail, span);
+        self.b.branch(result, pass, fail, span);
         self.b.switch_to_block(fail);
         let msg = self.b.new_local(MirType::String, true, None, span);
-        self.b.assign(
+        self.b.set(
             msg,
-            Rvalue::Use(Operand::const_str(format!("#expect({source}) failed"))),
+            Operand::const_str(format!("#expect({source}) failed")),
             span,
         );
         if let Some((label, op, left, left_ty, right, right_ty)) = saved {
@@ -530,22 +498,20 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             let bb_short = self.b.new_block();
             let bb_join = self.b.new_block();
             if op == AstBinOp::And {
-                self.b.switch_int(lval, vec![(1, bb_rhs)], bb_short, span);
+                self.b.branch(lval, bb_rhs, bb_short, span);
                 self.b.switch_to_block(bb_short);
-                self.b
-                    .assign(out, Rvalue::Use(Operand::const_bool(false)), span);
+                self.b.set(out, Operand::const_bool(false), span);
                 self.b.goto(bb_join, span);
             } else {
-                self.b.switch_int(lval, vec![(1, bb_short)], bb_rhs, span);
+                self.b.branch(lval, bb_short, bb_rhs, span);
                 self.b.switch_to_block(bb_short);
-                self.b
-                    .assign(out, Rvalue::Use(Operand::const_bool(true)), span);
+                self.b.set(out, Operand::const_bool(true), span);
                 self.b.goto(bb_join, span);
             }
             self.b.switch_to_block(bb_rhs);
             let rval = self.lower_expr(rhs);
             if self.is_live() {
-                self.b.assign(out, Rvalue::Use(rval), span);
+                self.b.set(out, rval, span);
                 self.b.goto(bb_join, span);
             }
             self.b.switch_to_block(bb_join);
@@ -559,25 +525,24 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 return Operand::const_void();
             }
             let opt_mty = self.lower_ty(&lhs.ty);
-            let opt_tmp = self.b.new_temp(opt_mty, Some("coal_opt".into()), lhs.span);
-            self.b.assign(opt_tmp, Rvalue::Use(lval), lhs.span);
+            let opt_tmp = self.b.save_as("coal_opt", lval, opt_mty, lhs.span);
 
             let res_mty = self.lower_ty(res_ty);
             let out = self
                 .b
                 .new_temp(res_mty.clone(), Some("coal_res".into()), span);
-            let (bb_some, bb_none) = self.branch_on_tag(opt_tmp, OPT_SOME_TAG, span);
+            let (bb_some, bb_none) = self.b.branch_on_tag(opt_tmp, OPT_SOME_TAG, span);
             let bb_join = self.b.new_block();
             self.b.switch_to_block(bb_some);
             let payload = self.take_payload(opt_tmp, OPT_SOME_TAG, res_mty, span);
-            self.b.assign(out, Rvalue::Use(payload), span);
+            self.b.set(out, payload, span);
             self.b.goto(bb_join, span);
 
             self.b.switch_to_block(bb_none);
             self.b.storage_dead(opt_tmp, span);
             let rval = self.lower_expr(rhs);
             if self.is_live() {
-                self.b.assign(out, Rvalue::Use(rval), span);
+                self.b.set(out, rval, span);
                 self.b.goto(bb_join, span);
             }
 
@@ -643,23 +608,16 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             && !matches!(lhs_ty, Ty::Bool | Ty::Int(_) | Ty::Float64)
         {
             let eq = if lhs_ty == Ty::String {
-                let out = self.b.new_temp(MirType::Bool, None, span);
-                self.emit_runtime_call(
-                    symbols::RT_STRING_EQ,
-                    vec![lval, rval],
-                    Some(Place::local(out)),
-                    span,
-                );
-                out
+                self.b
+                    .runtime_value(symbols::RT_STRING_EQ, vec![lval, rval], MirType::Bool, span)
             } else {
                 self.lower_value_equality(&lhs_ty, (lval, lhs_span), (rval, rhs_span), span)
             };
             if op == AstBinOp::Eq {
                 return Operand::move_local(eq);
             }
-            let ne = self.b.new_temp(MirType::Bool, None, span);
-            self.b.assign(
-                ne,
+            let ne = self.b.compute(
+                MirType::Bool,
                 Rvalue::UnaryOp {
                     op: UnaryOp::Not,
                     operand: Operand::move_local(eq),
@@ -715,16 +673,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             return Operand::move_local(self.relation(mir_op, &lhs_ty, lval, rval, span));
         }
         let mty = self.lower_ty(res_ty);
-        let out = self.b.new_temp(mty, None, span);
-        self.b.assign(
-            out,
-            Rvalue::BinaryOp {
-                op: mir_op,
-                lhs: lval,
-                rhs: rval,
-            },
-            span,
-        );
+        let out = self
+            .b
+            .compute(mty, Rvalue::binary(mir_op, lval, rval), span);
         Operand::move_local(out)
     }
 
@@ -742,14 +693,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         if !empty {
             return Operand::move_local(len);
         }
-        let out = self.b.new_temp(MirType::Bool, None, span);
-        self.b.assign(
-            out,
-            Rvalue::BinaryOp {
-                op: BinaryOp::Eq,
-                lhs: Operand::move_local(len),
-                rhs: Operand::const_i64(0),
-            },
+        let out = self.b.test(
+            BinaryOp::Eq,
+            Operand::move_local(len),
+            Operand::const_i64(0),
             span,
         );
         Operand::move_local(out)
@@ -771,20 +718,15 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 if *def == WellKnown::Range.def_id() || *def == WellKnown::ClosedRange.def_id() =>
             {
                 let mty = self.lower_ty(&rec_ty);
-                let range = self.b.new_temp(mty, Some("range".into()), span);
-                self.b.assign(range, Rvalue::Use(rec_op), span);
-                let out = self.b.new_temp(MirType::Bool, None, span);
-                self.b.assign(
-                    out,
-                    Rvalue::BinaryOp {
-                        op: if *def == WellKnown::Range.def_id() {
-                            BinaryOp::Ge
-                        } else {
-                            BinaryOp::Gt
-                        },
-                        lhs: Operand::Copy(Place::local(range).field(0)),
-                        rhs: Operand::Copy(Place::local(range).field(1)),
+                let range = self.b.save_as("range", rec_op, mty, span);
+                let out = self.b.test(
+                    if *def == WellKnown::Range.def_id() {
+                        BinaryOp::Ge
+                    } else {
+                        BinaryOp::Gt
                     },
+                    Operand::field(range, 0),
+                    Operand::field(range, 1),
                     span,
                 );
                 return Operand::move_local(out);
@@ -821,11 +763,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             }
             (Ty::Optional(_), "isSome" | "isNone") | (Ty::Result { .. }, "isOk" | "isErr") => {
                 let ty = self.ctx.lower_ty(&rec_ty);
-                let snapshot = self.b.new_temp(ty.clone(), None, span);
-                self.b.assign(snapshot, Rvalue::Use(rec_op), span);
-                let discr = self.b.new_temp(MirType::i64(), None, span);
-                self.b
-                    .assign(discr, Rvalue::Discriminant(Place::local(snapshot)), span);
+                let snapshot = self.b.save(rec_op, ty.clone(), span);
+                let discr = self.b.tag(snapshot, span);
                 self.release_snapshot(snapshot, &ty, span);
                 let tag = match field_name {
                     "isSome" => OPT_SOME_TAG,
@@ -833,37 +772,27 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     "isOk" => RES_OK_TAG,
                     _ => RES_ERR_TAG,
                 };
-                let out = self.b.new_temp(MirType::Bool, None, span);
-                self.b.assign(
-                    out,
-                    Rvalue::BinaryOp {
-                        op: BinaryOp::Eq,
-                        lhs: Operand::move_local(discr),
-                        rhs: Operand::const_i64(i64::from(tag)),
-                    },
+                let out = self.b.test(
+                    BinaryOp::Eq,
+                    Operand::move_local(discr),
+                    Operand::const_i64(i64::from(tag)),
                     span,
                 );
                 return Operand::move_local(out);
             }
             (Ty::Array(elem_ty), "first" | "last") => {
                 let arr_mty = self.ctx.lower_ty(&rec_ty);
-                let arr_tmp = self.b.new_temp(arr_mty.clone(), None, span);
-                self.b.assign(arr_tmp, Rvalue::Use(rec_op), span);
-                let len = self.b.new_temp(MirType::i64(), None, span);
-                self.emit_runtime_call(
+                let arr_tmp = self.b.save(rec_op, arr_mty.clone(), span);
+                let len = self.b.runtime_value(
                     symbols::RT_ARRAY_LEN,
                     vec![Operand::copy_local(arr_tmp)],
-                    Some(Place::local(len)),
+                    MirType::i64(),
                     span,
                 );
-                let is_empty = self.b.new_temp(MirType::Bool, None, span);
-                self.b.assign(
-                    is_empty,
-                    Rvalue::BinaryOp {
-                        op: BinaryOp::Eq,
-                        lhs: Operand::copy_local(len),
-                        rhs: Operand::const_i64(0),
-                    },
+                let is_empty = self.b.test(
+                    BinaryOp::Eq,
+                    Operand::copy_local(len),
+                    Operand::const_i64(0),
                     span,
                 );
                 let opt_eid = self.ctx.ensure_optional_enum(elem_ty);
@@ -873,58 +802,40 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let bb_none = self.b.new_block();
                 let bb_some = self.b.new_block();
                 let bb_join = self.b.new_block();
-                self.b.switch_int(
-                    Operand::move_local(is_empty),
-                    vec![(1, bb_none)],
-                    bb_some,
-                    span,
-                );
+                self.b
+                    .branch(Operand::move_local(is_empty), bb_none, bb_some, span);
 
                 self.b.switch_to_block(bb_none);
-                self.b.assign(
-                    out,
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Enum {
-                            enum_id: opt_eid,
-                            tag: OPT_NONE_TAG,
-                        },
-                        operands: Vec::new(),
-                    },
-                    span,
-                );
+                self.b
+                    .set_variant(out, opt_eid, OPT_NONE_TAG, Vec::new(), span);
                 self.b.goto(bb_join, span);
 
                 self.b.switch_to_block(bb_some);
                 let idx = self.b.new_temp(MirType::i64(), None, span);
                 if field_name == "first" {
-                    self.b.assign(idx, Rvalue::Use(Operand::const_i64(0)), span);
+                    self.b.set(idx, Operand::const_i64(0), span);
                 } else {
                     self.b.assign(
                         idx,
-                        Rvalue::BinaryOp {
-                            op: BinaryOp::Sub,
-                            lhs: Operand::copy_local(len),
-                            rhs: Operand::const_i64(1),
-                        },
+                        Rvalue::binary(
+                            BinaryOp::Sub,
+                            Operand::copy_local(len),
+                            Operand::const_i64(1),
+                        ),
                         span,
                     );
                 }
                 let elem_mty = self.ctx.lower_ty(elem_ty);
-                let elem_val = self.b.new_temp(elem_mty, None, span);
-                self.b.assign(
-                    elem_val,
-                    Rvalue::Use(Operand::Copy(Place::local(arr_tmp).index(idx))),
+                let elem_val = self.b.save(
+                    Operand::Copy(Place::local(arr_tmp).index(idx)),
+                    elem_mty,
                     span,
                 );
-                self.b.assign(
+                self.b.set_variant(
                     out,
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Enum {
-                            enum_id: opt_eid,
-                            tag: OPT_SOME_TAG,
-                        },
-                        operands: vec![Operand::move_local(elem_val)],
-                    },
+                    opt_eid,
+                    OPT_SOME_TAG,
+                    vec![Operand::move_local(elem_val)],
                     span,
                 );
                 self.b.goto(bb_join, span);
@@ -937,9 +848,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             }
             (Ty::Opaque { def, .. }, "count" | "isEmpty") if WellKnown::is_string_view(*def) => {
                 let view_mty = self.ctx.lower_ty(&rec_ty);
-                let view = self.b.new_temp(view_mty.clone(), None, span);
-                self.b.assign(view, Rvalue::Use(rec_op), span);
-                let text = Operand::Copy(Place::local(view).field(0));
+                let view = self.b.save(rec_op, view_mty.clone(), span);
+                let text = Operand::field(view, 0);
                 let empty = field_name == "isEmpty";
                 let result = if !empty && *def == WellKnown::Utf16View.def_id() {
                     self.unicode_call(
@@ -985,8 +895,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         span: Span,
     ) -> Operand {
         let rec_mty = self.ctx.lower_ty(rec_ty);
-        let rec_tmp = self.b.new_temp(rec_mty.clone(), None, span);
-        self.b.assign(rec_tmp, Rvalue::Use(rec_op), span);
+        let rec_tmp = self.b.save(rec_op, rec_mty.clone(), span);
         let place = if is_class_field {
             Place::local(rec_tmp).class_field(field_index)
         } else {
@@ -994,9 +903,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         };
         let out_mty = self.lower_ty(expr_ty);
         let out = if is_weak {
-            let out = self.b.new_temp(out_mty, None, span);
-            self.b.assign(out, Rvalue::WeakLoad(place), span);
-            out
+            self.b.compute(out_mty, Rvalue::WeakLoad(place), span)
         } else {
             self.read_projected_place(place, out_mty, None, span)
         };
@@ -1037,11 +944,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         if let Ty::Opaque { def, .. } = &rec_ty
             && *def == WellKnown::Utf8View.def_id()
         {
-            let byte = self.b.new_temp(out_mty, None, span);
-            self.emit_runtime_call(
+            let byte = self.b.runtime_value(
                 symbols::RT_STRING_BYTE_AT,
-                vec![Operand::Copy(Place::local(base).field(0)), idx_op],
-                Some(Place::local(byte)),
+                vec![Operand::field(base, 0), idx_op],
+                out_mty,
                 span,
             );
             let view_mty = self.ctx.lower_ty(&rec_ty);
@@ -1063,12 +969,11 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
         // Array indexing via `Place::index` (bounds-checked by Cranelift lowering!).
         let idx_mty = self.lower_ty(&index.ty);
-        let idx_tmp = self.b.new_temp(idx_mty, Some("arr_idx".into()), span);
-        self.b.assign(idx_tmp, Rvalue::Use(idx_op), span);
-        let out = self.b.new_temp(out_mty, Some("arr_elem".into()), span);
-        self.b.assign(
-            out,
-            Rvalue::Use(Operand::Copy(Place::local(base).index(idx_tmp))),
+        let idx_tmp = self.b.save_as("arr_idx", idx_op, idx_mty, span);
+        let out = self.b.save_as(
+            "arr_elem",
+            Operand::Copy(Place::local(base).index(idx_tmp)),
+            out_mty,
             span,
         );
         // rt_array_get returned an owned element. A lingering claim on the
@@ -1092,34 +997,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
         let res_resolved = self.resolve_ty(&inner.ty);
         let res_mty = self.ctx.lower_ty(&res_resolved);
-        let res_tmp = self.b.new_temp(res_mty, Some("try_res".into()), span);
-        self.b.assign(res_tmp, Rvalue::Use(res_op), span);
+        let res_tmp = self.b.save_as("try_res", res_op, res_mty, span);
         self.propagate_result(res_tmp, &res_resolved, ok_ty, span)
     }
 
     /// Return the success and error successors of a checked Result.
     pub(super) fn branch_on_result(&mut self, res_tmp: LocalId, span: Span) -> (BlockId, BlockId) {
-        self.branch_on_tag(res_tmp, RES_OK_TAG, span)
-    }
-
-    pub(super) fn branch_on_tag(
-        &mut self,
-        slot: LocalId,
-        tag: u32,
-        span: Span,
-    ) -> (BlockId, BlockId) {
-        let discr = self.b.new_temp(MirType::i64(), None, span);
-        self.b
-            .assign(discr, Rvalue::Discriminant(Place::local(slot)), span);
-        let present = self.b.new_block();
-        let other = self.b.new_block();
-        self.b.switch_int(
-            Operand::move_local(discr),
-            vec![(i128::from(tag), present)],
-            other,
-            span,
-        );
-        (present, other)
+        self.b.branch_on_tag(res_tmp, RES_OK_TAG, span)
     }
 
     /// Take the sole payload of a checked Optional or Result snapshot.
@@ -1187,10 +1071,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             return Operand::const_void();
         }
         let opt_mty = self.lower_ty(&inner.ty);
-        let opt_tmp = self.b.new_temp(opt_mty, Some("unwrap_opt".into()), span);
-        self.b.assign(opt_tmp, Rvalue::Use(opt_op), span);
+        let opt_tmp = self.b.save_as("unwrap_opt", opt_op, opt_mty, span);
 
-        let (bb_some, bb_none) = self.branch_on_tag(opt_tmp, OPT_SOME_TAG, span);
+        let (bb_some, bb_none) = self.b.branch_on_tag(opt_tmp, OPT_SOME_TAG, span);
         self.b.switch_to_block(bb_none);
         self.b.trap(TrapReason::ForceUnwrapNil, span);
 
@@ -1227,7 +1110,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let then_val = self.lower_block_value(then_branch);
         if self.is_live() {
             if let (Some(rl), Some(v)) = (res_local, then_val) {
-                self.b.assign(rl, Rvalue::Use(v), then_branch.span);
+                self.b.set(rl, v, then_branch.span);
             }
             self.end_bindings_on_edge(depth, then_branch.span);
             self.b.goto(bb_join, then_branch.span);
@@ -1240,7 +1123,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             let else_val = self.lower_expr(eb);
             if self.is_live() {
                 if let Some(rl) = res_local {
-                    self.b.assign(rl, Rvalue::Use(else_val), eb.span);
+                    self.b.set(rl, else_val, eb.span);
                 }
                 self.b.goto(bb_join, eb.span);
                 any_reaches_join = true;
@@ -1567,11 +1450,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let callee_ty = self.resolve_ty(&expr.ty);
                 let callee_span = expr.span;
                 let callee_mty = self.ctx.lower_ty(&callee_ty);
-                let callee_local = self
-                    .b
-                    .new_temp(callee_mty, Some("callee".into()), callee_span);
-                self.b
-                    .assign(callee_local, Rvalue::Use(callee_op), callee_span);
+                let callee_local = self.b.save_as("callee", callee_op, callee_mty, callee_span);
                 let mut call_args = Vec::with_capacity(args.len());
                 let Ty::Fn { params, .. } = callee_ty else {
                     return self.internal_error_operand(
@@ -1650,8 +1529,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 return None;
             }
             let ty = self.lower_ty(&arg.ty);
-            let local = self.b.new_temp(ty, None, arg.span);
-            self.b.assign(local, Rvalue::Use(op), arg.span);
+            let local = self.b.save(op, ty, arg.span);
             *slot = Some(Operand::move_local(local));
         }
         Some(values)
@@ -1782,10 +1660,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let mut buffers = Vec::new();
         if let Some((rec_op, rec_ty)) = eval_rec {
             let rec_mty = self.ctx.lower_ty(&rec_ty);
-            let rec_tmp = self
-                .b
-                .new_temp(rec_mty.clone(), Some("ffi_self".into()), span);
-            self.b.assign(rec_tmp, Rvalue::Use(rec_op), span);
+            let rec_tmp = self.b.save_as("ffi_self", rec_op, rec_mty.clone(), span);
             if matches!(rec_mty, MirType::String | MirType::Array(_)) {
                 buffers.push((rec_tmp, span));
             }
@@ -1797,10 +1672,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 return Operand::const_void();
             }
             let amty = self.lower_ty(&a.ty);
-            let tmp = self
-                .b
-                .new_temp(amty.clone(), Some("ffi_arg".into()), a.span);
-            self.b.assign(tmp, Rvalue::Use(op), a.span);
+            let tmp = self.b.save_as("ffi_arg", op, amty.clone(), a.span);
             if matches!(amty, MirType::String | MirType::Array(_)) {
                 buffers.push((tmp, a.span));
             }
@@ -1874,36 +1746,31 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
     /// Emits `rt_assert_fail` / `rt_precondition_fail` call with UTF-8 diagnostic message.
     pub fn emit_assert_fail_call(&mut self, symbol: &str, msg: String, span: Span) {
-        let msg_tmp = self.b.new_temp(MirType::String, None, span);
-        self.b
-            .assign(msg_tmp, Rvalue::Use(Operand::const_str(msg)), span);
+        let msg_tmp = self.b.save(Operand::const_str(msg), MirType::String, span);
         self.emit_assert_fail_value(symbol, msg_tmp, span);
     }
 
     fn emit_assert_fail_value(&mut self, symbol: &str, msg_tmp: LocalId, span: Span) {
-        let msg_ptr = self.b.new_temp(MirType::RawPtr, None, span);
-        self.emit_runtime_call(
+        let msg_ptr = self.b.runtime_value(
             symbols::RT_STRING_BYTES_PTR,
             vec![Operand::copy_local(msg_tmp)],
-            Some(Place::local(msg_ptr)),
+            MirType::RawPtr,
             span,
         );
-        let msg_len = self.b.new_temp(MirType::i64(), None, span);
-        self.emit_runtime_call(
+        let msg_len = self.b.runtime_value(
             symbols::RT_STRING_BYTE_LEN,
             vec![Operand::copy_local(msg_tmp)],
-            Some(Place::local(msg_len)),
+            MirType::i64(),
             span,
         );
-        let file_ptr = Operand::Const(MirConst::NullPtr);
+        let file_ptr = Operand::NULL;
         let file_len = Operand::const_i64(0);
         let line = Operand::Const(MirConst::Int {
             value: i128::from(span.start.raw()),
             bits: 32,
             signed: false,
         });
-        let bb_after = self.b.new_block();
-        self.b.call(
+        self.b.call_next(
             MirCallee::runtime(symbol),
             vec![
                 Operand::move_local(msg_ptr),
@@ -1913,12 +1780,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 line,
             ],
             None,
-            bb_after,
-            None,
-            None,
-            false,
             span,
         );
-        self.b.switch_to_block(bb_after);
     }
 }

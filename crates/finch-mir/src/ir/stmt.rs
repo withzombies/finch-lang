@@ -195,6 +195,23 @@ pub enum Rvalue {
 }
 
 impl Rvalue {
+    /// Combine two operands.
+    pub const fn binary(op: BinaryOp, lhs: Operand, rhs: Operand) -> Self {
+        Self::BinaryOp { op, lhs, rhs }
+    }
+
+    /// Widen or narrow an integer.
+    pub const fn int_cast(to_bits: u8, to_signed: bool, operand: Operand) -> Self {
+        let op = UnaryOp::IntCast { to_bits, to_signed };
+        Self::UnaryOp { op, operand }
+    }
+
+    /// Construct an enum case from its payload.
+    pub const fn variant(enum_id: EnumId, tag: u32, operands: Vec<Operand>) -> Self {
+        let kind = AggregateKind::Enum { enum_id, tag };
+        Self::Aggregate { kind, operands }
+    }
+
     /// All reads, including borrowed places that do not take an ARC claim.
     pub fn for_each_place<'a>(&'a self, mut f: impl FnMut(&'a Place)) {
         match self {

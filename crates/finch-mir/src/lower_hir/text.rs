@@ -6,7 +6,7 @@ use finch_sema::{HirExpr, Ty, WellKnown};
 
 use super::fn_lower::FnLowerer;
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG};
-use crate::ir::{AggregateKind, MirCallee, MirType, Operand, Place, Rvalue, UnaryOp};
+use crate::ir::{MirCallee, MirType, Operand, Place, Rvalue};
 
 impl FnLowerer<'_, '_> {
     pub(super) fn unicode_call(
@@ -17,18 +17,12 @@ impl FnLowerer<'_, '_> {
         span: Span,
     ) -> Operand {
         let out = self.b.new_temp(ty, None, span);
-        let next = self.b.new_block();
-        self.b.call(
+        self.b.call_next(
             MirCallee::Builtin(id),
             vec![input],
             Some(Place::local(out)),
-            next,
-            None,
-            None,
-            false,
             span,
         );
-        self.b.switch_to_block(next);
         Operand::move_local(out)
     }
 
@@ -37,8 +31,7 @@ impl FnLowerer<'_, '_> {
         if !self.is_live() {
             return Operand::const_void();
         }
-        let saved = self.b.new_temp(MirType::i64(), None, span);
-        self.b.assign(saved, Rvalue::Use(number), span);
+        let saved = self.b.save(number, MirType::i64(), span);
         let valid = self.unicode_call(
             BuiltinId::rt_text_valid_scalar,
             Operand::copy_local(saved),
@@ -51,44 +44,23 @@ impl FnLowerer<'_, '_> {
         let some = self.b.new_block();
         let none = self.b.new_block();
         let end = self.b.new_block();
-        self.b.switch_int(valid, vec![(1, some)], none, span);
+        self.b.branch(valid, some, none, span);
         self.b.switch_to_block(some);
-        let scalar = self.b.new_temp(MirType::u32(), None, span);
-        self.b.assign(
-            scalar,
-            Rvalue::UnaryOp {
-                op: UnaryOp::IntCast {
-                    to_bits: 32,
-                    to_signed: false,
-                },
-                operand: Operand::move_local(saved),
-            },
+        let scalar = self.b.compute(
+            MirType::u32(),
+            Rvalue::int_cast(32, false, Operand::move_local(saved)),
             span,
         );
-        self.b.assign(
+        self.b.set_variant(
             out,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum {
-                    enum_id,
-                    tag: OPT_SOME_TAG,
-                },
-                operands: vec![Operand::move_local(scalar)],
-            },
+            enum_id,
+            OPT_SOME_TAG,
+            vec![Operand::move_local(scalar)],
             span,
         );
         self.b.goto(end, span);
         self.b.switch_to_block(none);
-        self.b.assign(
-            out,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum {
-                    enum_id,
-                    tag: OPT_NONE_TAG,
-                },
-                operands: vec![],
-            },
-            span,
-        );
+        self.b.set_variant(out, enum_id, OPT_NONE_TAG, vec![], span);
         self.b.goto(end, span);
         self.b.switch_to_block(end);
         Operand::move_local(out)

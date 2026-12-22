@@ -138,9 +138,9 @@ impl Sort<'_, '_, '_> {
         let item = self
             .f
             .array_item(self.source, selected, self.item_ty.clone(), span);
-        self.f.b.assign(
+        self.f.b.set(
             Place::local(dest).index(output.index),
-            Rvalue::Use(Operand::move_local(item)),
+            Operand::move_local(item),
             span,
         );
         self.f.finish_indexed_loop(output, span);
@@ -180,17 +180,13 @@ impl Sort<'_, '_, '_> {
     }
 
     fn set(&mut self, target: LocalId, value: Operand) {
-        self.f.b.assign(target, Rvalue::Use(value), self.span);
+        self.f.b.set(target, value, self.span);
     }
 
     fn calculate(&mut self, target: LocalId, op: BinaryOp, left: LocalId, rhs: Operand) {
         self.f.b.assign(
             target,
-            Rvalue::BinaryOp {
-                op,
-                lhs: Operand::copy_local(left),
-                rhs,
-            },
+            Rvalue::binary(op, Operand::copy_local(left), rhs),
             self.span,
         );
     }
@@ -204,6 +200,6 @@ impl Sort<'_, '_, '_> {
     fn branch(&mut self, test: LocalId, yes: BlockId, no: BlockId) {
         self.f
             .b
-            .switch_int(Operand::move_local(test), vec![(1, yes)], no, self.span);
+            .branch(Operand::move_local(test), yes, no, self.span);
     }
 }
