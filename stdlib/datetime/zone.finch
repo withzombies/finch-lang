@@ -31,6 +31,10 @@ pub struct TimeZone: Equatable, Debug {
     let posixFooter: PosixTzRule?
 }
 
+impl Display for TimeZone {
+    func description() -> String { self.name() }
+}
+
 impl TimeZone {
     /// Returns the UTC time zone (`+00:00`, named `"UTC"`).
     pub static func utc() -> TimeZone {

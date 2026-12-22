@@ -21,7 +21,7 @@ import http
 import tasks
 
 /// Limits and policy for connections accepted by a server.
-pub struct AcceptOptions {
+pub struct AcceptOptions: Debug {
     /// Supported subprotocols in preference order. The first one the client also
     /// offered is selected. Without a match the connection has no subprotocol.
     pub let protocols: [String] = []

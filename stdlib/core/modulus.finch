@@ -13,7 +13,7 @@
 
 /// A positive modulus. All results lie in the half-open interval from zero
 /// to the modulus. Arithmetic is intended for ordinary clocks and counters.
-pub struct Modulus {
+pub struct Modulus: Debug {
     let value: Int
 }
 

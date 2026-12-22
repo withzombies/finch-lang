@@ -20,6 +20,12 @@ pub struct Pair<A, B> {
     pub let second: B
 }
 
+impl<A: Debug, B: Debug> Debug for Pair<A, B> {
+    func debugDescription() -> String {
+        f"Pair(first: {self.first!r}, second: {self.second!r})"
+    }
+}
+
 /// Returns a new pair with `first` transformed by `transform` and `second` preserved.
 pub func mapFirst<A, B, C>(_ pair: Pair<A, B>, _ transform: (A) -> C) -> Pair<C, B> {
     Pair(first: transform(pair.first), second: pair.second)
@@ -41,6 +47,15 @@ pub enum Either<L, R> {
     case left(L)
     /// The right variant carrying a value of type `R`.
     case right(R)
+}
+
+impl<L: Debug, R: Debug> Debug for Either<L, R> {
+    func debugDescription() -> String {
+        match self {
+            case let .left(value) => f"Either.left({value!r})"
+            case let .right(value) => f"Either.right({value!r})"
+        }
+    }
 }
 
 impl<L, R> Either<L, R> {

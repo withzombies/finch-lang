@@ -18,7 +18,7 @@
 // ```
 
 /// Select when the destination changes. Only atomicReplace stages the write.
-pub enum WriteMode {
+pub enum WriteMode: Debug {
     /// Fail if the destination already exists.
     case createNew
     /// Empty the destination on open, creating a file if needed.

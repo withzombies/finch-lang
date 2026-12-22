@@ -182,6 +182,12 @@ pub struct WireTlsPolicy {
     let upgrader: any WireUpgrader & Send
 }
 
+impl Debug for WireTlsPolicy {
+    func debugDescription() -> String {
+        f"WireTlsPolicy(mode: {self.mode!r}, serverName: {self.serverName!r})"
+    }
+}
+
 impl WireTlsPolicy {
     /// Plaintext only.
     pub static func disabled() -> WireTlsPolicy {

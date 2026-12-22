@@ -17,7 +17,7 @@
 
 /// An ordered multipart/form-data body. Repeating a name adds another part.
 /// File paths are opened when sending. Plain fields use UTF-8.
-pub struct MultipartForm {
+pub struct MultipartForm: Debug {
     let parts: [FormPart]
 }
 
@@ -50,7 +50,7 @@ impl MultipartForm {
 
 /// A request with a streaming body. Pass it to `upload`. A transport that
 /// only knows how to send buffered requests cannot drop the file by mistake.
-pub struct UploadRequest {
+pub struct UploadRequest: Debug {
     let request: Request
     let source: UploadSource
 }
@@ -146,13 +146,13 @@ impl<T: UploadTransport> Client<T> {
     }
 }
 
-enum FormPart {
+enum FormPart: Debug {
     case field(String, String)
     case file(String, String, String?, String)
     case bytes(String, [UInt8], String, String)
 }
 
-enum UploadSource {
+enum UploadSource: Debug {
     case file(String, String)
     case form(MultipartForm)
 }

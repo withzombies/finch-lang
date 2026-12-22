@@ -141,3 +141,13 @@ pub enum PairOrSide<A, B> {
     /// Only the right input had an element at this position.
     case rightOnly(B)
 }
+
+impl<A: Debug, B: Debug> Debug for PairOrSide<A, B> {
+    func debugDescription() -> String {
+        match self {
+            case let .both(left, right) => f"PairOrSide.both({left!r}, {right!r})"
+            case let .leftOnly(left) => f"PairOrSide.leftOnly({left!r})"
+            case let .rightOnly(right) => f"PairOrSide.rightOnly({right!r})"
+        }
+    }
+}

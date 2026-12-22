@@ -64,7 +64,7 @@ pub func encodeWithJsonWriter<T: Encode>(_ value: T) -> Result<String, EncodeErr
 }
 
 /// In-memory structured value tree for testing custom `Decoder` and `RecordDecoder` pipelines.
-pub enum CodecValue {
+pub enum CodecValue: Debug {
     /// JSON / codec null value.
     case null
     /// Boolean value.

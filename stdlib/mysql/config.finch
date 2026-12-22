@@ -27,6 +27,14 @@ pub struct MySqlConfig {
     pub let tls: sql.WireTlsPolicy
 }
 
+impl Debug for MySqlConfig {
+    func debugDescription() -> String {
+        // A dialer can hold proxy credentials, so leave it out.
+        let account = f"user: {self.user!r}, password: [REDACTED], database: {self.database!r}"
+        return f"MySqlConfig(host: {self.host!r}, port: {self.port}, {account}, tls: {self.tls!r})"
+    }
+}
+
 impl MySqlConfig {
     /// Builds a direct-TCP plaintext MySQL configuration.
     pub static func connect(

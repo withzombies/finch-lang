@@ -35,7 +35,7 @@ pub func randomU64() -> Result<UInt64, CryptoError> {
 /// Pure interval mapping shared by OS draws and repeatable simulations.
 /// Flipping the sign bit maps Int.min...Int.max to 0...UInt64.max in order.
 /// A width of zero is reserved for the entire 64-bit domain.
-pub struct RandomIntBounds {
+pub struct RandomIntBounds: Debug {
     let base: UInt64
     let width: UInt64
     let threshold: UInt64

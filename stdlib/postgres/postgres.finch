@@ -31,6 +31,14 @@ pub struct PostgresConfig {
     pub let tls: sql.WireTlsPolicy
 }
 
+impl Debug for PostgresConfig {
+    func debugDescription() -> String {
+        // A dialer can hold proxy credentials, so leave it out.
+        let account = f"user: {self.user!r}, password: [REDACTED], database: {self.database!r}"
+        return f"PostgresConfig(host: {self.host!r}, port: {self.port}, {account}, tls: {self.tls!r})"
+    }
+}
+
 impl PostgresConfig {
     /// Builds a direct-TCP plaintext configuration.
     pub static func connect(

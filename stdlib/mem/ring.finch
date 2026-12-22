@@ -23,6 +23,12 @@ pub class RingBuffer<T> {
     let mask: Int
 }
 
+impl<T: Debug> Debug for RingBuffer<T> {
+    func debugDescription() -> String {
+        f"RingBuffer({ringToArray(self)!r})"
+    }
+}
+
 impl<T> RingBuffer<T> {
     /// Returns the power-of-two slot capacity of the ring buffer.
     pub func capacity() -> Int {

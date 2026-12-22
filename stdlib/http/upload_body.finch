@@ -16,7 +16,7 @@ import fs
 
 /// A streaming request payload with a known size. File parts retain their paths,
 /// never their contents. Keep the source files unchanged until the call returns.
-pub struct UploadBody {
+pub struct UploadBody: Debug {
     /// Exact number of HTTP body bytes including multipart framing.
     pub let byteCount: Int
     let segments: [UploadSegment]
@@ -48,7 +48,7 @@ impl UploadBody {
     }
 }
 
-enum UploadSegment {
+enum UploadSegment: Debug {
     case data([UInt8])
     case file(String, Int)
 }

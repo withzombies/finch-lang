@@ -32,6 +32,13 @@ pub struct RoutedRequest {
     let parameters: [(String, String)]
 }
 
+impl Debug for RoutedRequest {
+    func debugDescription() -> String {
+        let parameters = self.parameters.map { pair in f"{pair.0}: {pair.1!r}" }.join(", ")
+        return f"RoutedRequest(request: {self.request!r}, parameters: [{parameters}])"
+    }
+}
+
 impl RoutedRequest {
     /// Look up a decoded capture by its name. A parameter absent from the matched
     /// pattern returns `nil`.

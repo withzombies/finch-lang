@@ -17,7 +17,7 @@
 
 /// Response headers and the first bytes of an upgraded protocol. Consume
 /// `pending` before reading more bytes from the borrowed transport.
-pub struct UpgradeResponse {
+pub struct UpgradeResponse: Debug {
     /// The validated HTTP/1.1 101 response.
     pub let head: ResponseHead
     /// Data received in the same read as the upgrade response.

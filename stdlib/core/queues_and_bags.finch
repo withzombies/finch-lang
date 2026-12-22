@@ -22,6 +22,13 @@ pub struct Queue<T> {
     let back: [T]
 }
 
+impl<T: Debug> Debug for Queue<T> {
+    func debugDescription() -> String {
+        // Equal queues can divide their items differently between the two arrays.
+        return f"Queue({queueToArray(self)!r})"
+    }
+}
+
 impl<T> Queue<T> {
     /// Returns `true` when the queue contains no elements.
     pub func isEmpty() -> Bool {
@@ -92,6 +99,12 @@ pub struct Stack<T> {
     let items: [T]
 }
 
+impl<T: Debug> Debug for Stack<T> {
+    func debugDescription() -> String {
+        f"Stack({self.items!r})"
+    }
+}
+
 impl<T> Stack<T> {
     /// Returns `true` when the stack contains no elements.
     pub func isEmpty() -> Bool {
@@ -148,6 +161,12 @@ pub class StackCursor<T> {
 /// An immutable multiset / frequency bag mapping hashable items to positive integer counts.
 pub struct Counter<T: Hashable> {
     let counts: Map<T, Int>
+}
+
+impl<T: Hashable & Debug> Debug for Counter<T> {
+    func debugDescription() -> String {
+        f"Counter({self.counts!r})"
+    }
 }
 
 impl<T: Hashable> Counter<T> {
@@ -228,6 +247,12 @@ pub func counterRemoving<T: Hashable>(_ counter: Counter<T>, _ item: T) -> Count
 /// An immutable map associating each hashable key with an ordered list of values.
 pub struct MultiMap<K: Hashable, V> {
     let entries: Map<K, [V]>
+}
+
+impl<K: Hashable & Debug, V: Debug> Debug for MultiMap<K, V> {
+    func debugDescription() -> String {
+        f"MultiMap({self.entries!r})"
+    }
 }
 
 impl<K: Hashable, V> MultiMap<K, V> {

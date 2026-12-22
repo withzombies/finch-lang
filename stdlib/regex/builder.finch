@@ -16,7 +16,7 @@
 
 /// A piece of a pattern for `Regex.build`. Adjacent pieces match in order.
 /// Text and choices are literal. Only `raw` interprets regex syntax.
-pub enum RegexPart {
+pub enum RegexPart: Debug {
     /// Start of input, even in multiline mode.
     case start
     /// End of input, even in multiline mode.
