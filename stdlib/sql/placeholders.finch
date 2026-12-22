@@ -106,18 +106,8 @@ pub func rewritePlaceholders(_ query: String, to target: SqlDialect) -> Result<(
                 maxDollar = num
             }
             parts = parts.appending(query.slice(utf8: segStart..<i) ?? "")
-            match target {
-                case .postgres => {
-                    parts = parts.appending(f"${num}")
-                }
-                case .sqlite => {
-                    parts = parts.appending(f"?{num}")
-                }
-                case .mysql => {
-                    parts = parts.appending("?")
-                    order = order.appending(num - 1)
-                }
-            }
+            parts = parts.appending(target.placeholder(num))
+            if target == .mysql { order = order.appending(num - 1) }
             segStart = j
             i = j
         } else if c == 63 {
@@ -130,17 +120,7 @@ pub func rewritePlaceholders(_ query: String, to target: SqlDialect) -> Result<(
             sawQuestion = true
             questionCount += 1
             parts = parts.appending(query.slice(utf8: segStart..<i) ?? "")
-            match target {
-                case .postgres => {
-                    parts = parts.appending(f"${questionCount}")
-                }
-                case .sqlite => {
-                    parts = parts.appending(f"?{questionCount}")
-                }
-                case .mysql => {
-                    parts = parts.appending("?")
-                }
-            }
+            parts = parts.appending(target.placeholder(questionCount))
             order = order.appending(questionCount - 1)
             segStart = i + 1
             i += 1

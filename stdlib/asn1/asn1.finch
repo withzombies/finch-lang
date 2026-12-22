@@ -40,12 +40,7 @@ pub func parseBer(_ bytes: [UInt8]) -> Result<Asn1Value, Asn1Error> {
 /// `SEQUENCE` of `(UTF8String fieldName, value)` pairs.
 pub func encodeRecordDer<T: Encode>(_ value: T) -> Result<[UInt8], CodecError> {
     let encoder = Asn1Encoder(frames: [], lastValue: nil)
-    match value.encode(to: encoder) {
-        case .ok(_) => {}
-        case let .err(e) => {
-            return .err(mapEncodeError(e))
-        }
-    }
+    value.encode(to: encoder).mapError(mapEncodeError)?
     guard let root = encoder.lastValue else {
         return .err(.failed("encoder produced no ASN.1 root value"))
     }

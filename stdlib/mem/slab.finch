@@ -52,13 +52,7 @@ impl<T> Slab<T> {
 
     /// Returns `true` if `key` currently points to a live entry with matching generation.
     pub func contains(_ key: SlabKey) -> Bool {
-        if key.index < 0 || key.index >= self.slots.count {
-            return false
-        }
-        if self.generations[key.index] != key.generation {
-            return false
-        }
-        return self.slots[key.index].isSome
+        slabGet(self, key).isSome
     }
 
     /// Returns all currently live `SlabKey`s in slot-index order.
@@ -121,15 +115,7 @@ pub func slabReplace<T>(_ slab: Slab<T>, _ key: SlabKey, with value: T) -> Bool 
 
 /// Removes and returns the entry for `key` from `slab`, bumping the slot's generation to invalidate stale keys.
 pub func slabRemove<T>(_ slab: Slab<T>, _ key: SlabKey) -> T? {
-    if key.index < 0 || key.index >= slab.slots.count {
-        return nil
-    }
-    if slab.generations[key.index] != key.generation {
-        return nil
-    }
-    guard let existing = slab.slots[key.index] else {
-        return nil
-    }
+    guard let existing = slabGet(slab, key) else { return nil }
     let nextGen = slab.generations[key.index] + 1
     slab.generations = slab.generations.replacing(at: key.index, with: nextGen)
     slab.slots = slab.slots.replacing(at: key.index, with: nil)

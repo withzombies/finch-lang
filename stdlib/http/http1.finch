@@ -59,7 +59,7 @@ impl HttpBufReader {
     func fillMore(maxBytes: Int) -> Result<Bool, HttpError> {
         if self.eof { return .ok(false) }
         let rf = self.readFn
-        let chunk = rf(maxBytes).mapError { e in HttpError.transport(io.errorMessage(e)) }?
+        let chunk = rf(maxBytes).mapError(httpLinkError)?
         if chunk.isEmpty {
             self.eof = true
             return .ok(false)
@@ -414,10 +414,6 @@ func http1ReadRequestFromReader(_ reader: HttpBufReader) -> Result<Request, Http
             followRedirects: false
         )
     )
-}
-
-func httpSocketWrite(_ socket: Socket, _ bytes: [UInt8]) -> Result<Void, IOError> {
-    socket.writeBytes(bytes)
 }
 
 func httpParseNonNegInt(_ text: String) -> Int? {

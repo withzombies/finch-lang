@@ -79,6 +79,11 @@ func readLenEncBytes(_ r: bytes.ByteReader) -> Result<[UInt8], sql.SqlError> {
     return r.readExact(len).mapError { _ in sql.SqlError.protocolError("truncated mysql len-enc bytes") }
 }
 
+func writeNullTerm(_ w: bytes.ByteWriter, _ text: String) {
+    w.writeBytes(text.utf8.toArray())
+    w.writeU8(0)
+}
+
 func readNullTerm(_ r: bytes.ByteReader) -> Result<String, sql.SqlError> {
     let raw = r.readCStringBytes().mapError { _ in sql.SqlError.protocolError("unterminated mysql NUL string") }?
     return .ok(String.fromUtf8Lossy(raw))

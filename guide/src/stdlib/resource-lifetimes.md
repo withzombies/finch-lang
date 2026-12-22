@@ -128,7 +128,7 @@ file. Direct creation, truncation and append can leave partial output.
 | `sqlite.SqlitePool`, `mysql.MySqlPool`, `postgres.PostgresPool` and `sql.SqlPool` | Pass the driver pool to a query. Driver authors can use `sql.poolWithConnection`. | A query borrows a connection and releases its permit. Pool shutdown closes idle connections and refuses new work. |
 | `redis.RedisConn` and `redis.RedisPool` | `conn.use` for an owned connection. Call pool methods or `pool.withConnection` for a loan. | Leave borrowed connections open. The pool discards an interrupted exchange. `pool.close()` shuts down the whole pool. |
 | `sql.WireStream`, `sql.WireListener`, `sql.MemoryListener`, `redis.RedisStream` and `redis.MemoryHub` | `.use` | The block closes the owned endpoint. `wire.exchange` keeps a successful connection for reuse and discards it on cancellation. |
-| `sql.MemoryPipe` | `pipe.use` | A memory stream handles this internally. When the producer stops, the reader can drain the last bytes before it sees end of stream. |
+| `io.MemoryPipe`, also available as `sql.MemoryPipe` and `redis.MemoryPipe`, and `io.MemoryQueue` | `pipe.use` or `queue.use` | A memory stream or listener handles this internally. When the producer stops, the reader can drain the last bytes before it sees end of stream. |
 
 **Custom transports.** `io.ByteTransport`, `sql.WireTransport` and
 `redis.RedisTransport` can wrap user code. A cancellation hook cannot

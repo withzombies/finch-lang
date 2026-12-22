@@ -274,18 +274,14 @@ func sameOrigin(_ source: Url, _ target: Url) -> Bool {
     source.scheme == target.scheme && source.authority() == target.authority()
 }
 
+func httpLinkError(_ error: IOError) -> HttpError { .transport(io.errorMessage(error)) }
+
 func httpConnectSocket(_ address: String) -> Result<Socket, HttpError> {
-    match io.Socket.connect(address) {
-        case let .ok(s) => .ok(s)
-        case let .err(e) => .err(.transport(io.errorMessage(e)))
-    }
+    io.Socket.connect(address).mapError(httpLinkError)
 }
 
 func httpAcceptSocket(_ listener: Listener) -> Result<Socket, HttpError> {
-    match listener.accept() {
-        case let .ok(s) => .ok(s)
-        case let .err(e) => .err(.transport(io.errorMessage(e)))
-    }
+    listener.accept().mapError(httpLinkError)
 }
 
 func httpMapPackErr<T>(_ res: Result<T, PackError>, _ msg: String) -> Result<T, HttpError> {
@@ -344,17 +340,7 @@ func httpSocks5Tunnel(
     let (host, explicitPort) = httpSplitUrlAuthority(authority)?
     let port = explicitPort ?? 80
     let useAuth = !username.isEmpty
-    let greeting: [UInt8] = if useAuth {
-        [UInt8(5), UInt8(1), UInt8(2)]
-    } else {
-        [UInt8(5), UInt8(1), UInt8(0)]
-    }
-    match httpSocketWrite(sock, greeting) {
-        case .ok(_) => {}
-        case let .err(e) => {
-            return .err(.transport(io.errorMessage(e)))
-        }
-    }
+    sock.writeBytes([5, 1, if useAuth { 2 } else { 0 }]).mapError(httpLinkError)?
     let reader = HttpBufReader.create({ n in sock.read(maxBytes: n) })
     let choice = reader.readExact(2)?
     if choice[0] != UInt8(5) || choice[1] == UInt8(255) {
@@ -366,25 +352,14 @@ func httpSocks5Tunnel(
         let auth = [UInt8(1), UInt8(u.count)].appending(contentsOf: u)
             .appending(UInt8(p.count))
             .appending(contentsOf: p)
-        match httpSocketWrite(sock, auth) {
-            case .ok(_) => {}
-            case let .err(e) => {
-                return .err(.transport(io.errorMessage(e)))
-            }
-        }
+        sock.writeBytes(auth).mapError(httpLinkError)?
         let status = reader.readExact(2)?
         if status[1] != UInt8(0) {
             return .err(.transport("socks5 authentication failed"))
         }
     }
-    let req = io.socks5ConnectRequest(host: host, port: port)
-        .mapError { e in HttpError.transport(io.errorMessage(e)) }?
-    match httpSocketWrite(sock, req) {
-        case .ok(_) => {}
-        case let .err(e) => {
-            return .err(.transport(io.errorMessage(e)))
-        }
-    }
+    let req = io.socks5ConnectRequest(host: host, port: port).mapError(httpLinkError)?
+    sock.writeBytes(req).mapError(httpLinkError)?
     let head = reader.readExact(4)?
     if head[0] != UInt8(5) || head[1] != UInt8(0) {
         return .err(.transport(f"socks5 CONNECT failed with code {Int(head[1])}"))
@@ -413,12 +388,7 @@ func httpConnectTunnel(
         req = req + f"Proxy-Authorization: Basic {b64}\r\n"
     }
     req = req + "\r\n"
-    match httpSocketWrite(sock, req.utf8.toArray()) {
-        case .ok(_) => {}
-        case let .err(e) => {
-            return .err(.transport(io.errorMessage(e)))
-        }
-    }
+    sock.writeBytes(req.utf8.toArray()).mapError(httpLinkError)?
     let reader = HttpBufReader.create({ n in sock.read(maxBytes: n) })
     let statusLine = reader.readHeaderLine()?
     let parts = statusLine.split(separator: " ")

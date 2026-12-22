@@ -1,5 +1,7 @@
 // Check authentication, command pipelining and pool use on loopback connections.
 
+@Test import tasks
+
 @Test
 func testLoopbackAuthAndSelectIsolation() {
     guard case let .ok(listener) = io.Listener.bind("127.0.0.1:0") else {

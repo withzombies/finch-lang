@@ -58,9 +58,8 @@ pub func upgrade<T: io.ByteTransport>(
         request.version == .auto || request.version == .http1_1 else {
         return .err(.protocolError("expected an HTTP/1.1 Upgrade request"))
     }
-    transport.writeAll(http1SerializeRequest(request, url))
-        .mapError { e in HttpError.transport(io.errorMessage(e)) }?
-    transport.flush().mapError { e in HttpError.transport(io.errorMessage(e)) }?
+    transport.writeAll(http1SerializeRequest(request, url)).mapError(httpLinkError)?
+    transport.flush().mapError(httpLinkError)?
     let reader = HttpBufReader.create({ n in transport.read(n) })
     let head = http1ReadHead(reader, allowUpgrade: true)?
     if head.status != 101 { return .err(.statusError(head.status, "upgrade declined")) }
@@ -94,8 +93,7 @@ func answerRequest<H: HttpHandler>(
                     _ = http1WriteReply(socket, method: request.method, response: Response.statusOnly(500))
                     return .err(.protocolError("invalid protocol switch headers"))
                 }
-                socket.writeBytes(http1ResponseHeader(101, head))
-                    .mapError { e in HttpError.transport(io.errorMessage(e)) }?
+                socket.writeBytes(http1ResponseHeader(101, head)).mapError(httpLinkError)?
                 run(UpgradedSocket(socket: socket, pending: reader.takePending(), stopping: stopping))
                 return .ok(())
             }

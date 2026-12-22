@@ -51,46 +51,14 @@ impl BigInt {
 
     /// Parses a signed integer with optional `+`/`-` sign, optional `0x`/`0b`/`0o` prefix, and `_` separators.
     pub static func parse(_ s: String) -> Result<BigInt, BigNumError> {
-        if s.isEmpty {
-            return .err(.invalidSyntax(s))
-        }
-        var sign = 1
-        var body = s
-        if s.hasPrefix("-") {
-            sign = -1
-            guard let rest = s.slice(utf8: 1..<s.utf8.count) else {
-                return .err(.invalidSyntax(s))
-            }
-            body = rest
-        } else if s.hasPrefix("+") {
-            guard let rest = s.slice(utf8: 1..<s.utf8.count) else {
-                return .err(.invalidSyntax(s))
-            }
-            body = rest
-        }
+        guard case let .some((sign, body)) = splitSign(s) else { return .err(.invalidSyntax(s)) }
         let mag = BigUInt.parse(body)?
         return .ok(canonicalBigInt(sign, mag))
     }
 
     /// Parses a signed integer in the given `radix` (`2...36`).
     pub static func parseRadix(_ s: String, radix: Int) -> Result<BigInt, BigNumError> {
-        if s.isEmpty {
-            return .err(.invalidSyntax(s))
-        }
-        var sign = 1
-        var body = s
-        if s.hasPrefix("-") {
-            sign = -1
-            guard let rest = s.slice(utf8: 1..<s.utf8.count) else {
-                return .err(.invalidSyntax(s))
-            }
-            body = rest
-        } else if s.hasPrefix("+") {
-            guard let rest = s.slice(utf8: 1..<s.utf8.count) else {
-                return .err(.invalidSyntax(s))
-            }
-            body = rest
-        }
+        guard case let .some((sign, body)) = splitSign(s) else { return .err(.invalidSyntax(s)) }
         let mag = BigUInt.parseRadix(body, radix: radix)?
         return .ok(canonicalBigInt(sign, mag))
     }
@@ -369,6 +337,15 @@ impl Decode for BigInt {
 func hashBigInt64(_ sign: Int, _ mag: BigUInt) -> Int {
     let h = (1_469_598_103_934_665_603 ^ sign) &* 1_099_511_628_211
     return (h ^ mag.hashTag) &* 1_099_511_628_211
+}
+
+// The sign and the text after it, or nil for an empty string.
+func splitSign(_ s: String) -> (Int, String)? {
+    if s.isEmpty { return nil }
+    let negative = s.hasPrefix("-")
+    if !negative && !s.hasPrefix("+") { return .some((1, s)) }
+    guard let body = s.slice(utf8: 1..<s.utf8.count) else { return nil }
+    return .some((if negative { -1 } else { 1 }, body))
 }
 
 func canonicalBigInt(_ sign: Int, _ mag: BigUInt) -> BigInt {

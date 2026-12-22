@@ -43,12 +43,11 @@ impl MemoryNetwork {
     /// Starts listening on `endpoint` (any string, e.g. `"db:5432"`).
     pub func listen(_ endpoint: String) -> MemoryListener {
         let queue = self.endpoints.withLock { items in
-            let open = items.filter { item in item.closed.read() == 0 }
+            let open = items.filter { item in !item.pending.isClosed() }
             for item in open {
                 if item.endpoint == endpoint { return (open, item) }
             }
-            let pending: [MemoryPendingConnection] = []
-            let created = MemoryAcceptQueue(endpoint: endpoint, pending: Mutex(pending), closed: Atomic(0))
+            let created = MemoryAcceptQueue(endpoint: endpoint, pending: io.MemoryQueue.create())
             return (open.appending(created), created)
         }
         return MemoryListener(endpoint: endpoint, network: self, queue: queue)
@@ -61,13 +60,7 @@ impl MemoryNetwork {
         }
         let pair = WireStream.memoryPair()
         let item = MemoryPendingConnection(endpoint: endpoint, stream: pair.1)
-        let accepted = queue.pending.withLock { items in
-            if queue.closed.read() > 0 {
-                return (items, false)
-            }
-            return (items.appending(item), true)
-        }
-        if !accepted {
+        if !queue.pending.push(item) {
             return .err(.other(f"connection refused: {endpoint}"))
         }
         return .ok(pair.0)
@@ -75,7 +68,7 @@ impl MemoryNetwork {
 
     func activeQueue(_ endpoint: String) -> MemoryAcceptQueue? {
         for queue in self.endpoints.read() {
-            if queue.endpoint == endpoint && queue.closed.read() == 0 {
+            if queue.endpoint == endpoint && !queue.pending.isClosed() {
                 return .some(queue)
             }
         }
@@ -92,43 +85,21 @@ impl MemoryListener {
             self.close()
             return value
         } onExit: {
-            if self.queue.closed.read() == 0 { _ = self.queue.closed.add(1) }
+            self.queue.pending.close()
         }
     }
 
     /// Drains connections admitted before `close()`, then returns `.closed`.
     pub func accept() -> Result<WireStream, IOError> {
-        while true {
-            let closed = self.queue.closed.read() > 0
-            let found: MemoryPendingConnection? = self.queue.pending.withLock { items in
-                if items.isEmpty {
-                    let none: MemoryPendingConnection? = nil
-                    return (items, none)
-                }
-                return (items.removingFirst(), items.first)
-            }
-            if let connection = found {
-                return .ok(connection.stream)
-            }
-            if closed {
-                return .err(.closed)
-            }
-            tasks.yieldNow()
-        }
-        return .err(.closed)
+        guard let connection = self.queue.pending.next() else { return .err(.closed) }
+        return .ok(connection.stream)
     }
 
     /// Stops listening and wakes pending `accept()` calls.
     pub func close() {
-        _ = self.queue.closed.add(1)
+        self.queue.pending.close()
         _ = self.network.endpoints.update { items in
-            var open: [MemoryAcceptQueue] = []
-            for item in items {
-                if item.closed.read() == 0 {
-                    open = open.appending(item)
-                }
-            }
-            return open
+            items.filter { item in !item.pending.isClosed() }
         }
     }
 }
@@ -187,6 +158,5 @@ impl WireListener {
 // name cannot redirect an in-flight connect or another listener's accept.
 class MemoryAcceptQueue {
     let endpoint: String
-    let pending: Mutex<[MemoryPendingConnection]>
-    let closed: Atomic<Int>
+    let pending: io.MemoryQueue<MemoryPendingConnection>
 }

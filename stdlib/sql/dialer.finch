@@ -238,63 +238,52 @@ impl WireConnector for Socks5WireConnector {
         let target = splitHostPort(endpoint)?
         let req = io.socks5ConnectRequest(host: target.0, port: target.1)?
         let stream = self.inner.dial(self.proxyAddr)?
-        let useAuth = !self.username.isEmpty
-        if useAuth {
-            stream.writeAll([5, 2, 0, 2])?
-        } else {
-            stream.writeAll([5, 1, 0])?
-        }
+        return closingOnError(stream, self.handshake(stream, req))
+    }
+}
+
+impl Socks5WireConnector {
+    func handshake(_ stream: WireStream, _ request: [UInt8]) -> Result<Void, IOError> {
+        stream.writeAll(if self.username.isEmpty { [5, 1, 0] } else { [5, 2, 0, 2] })?
         let choice = stream.readExact(2)?
-        if Int(choice[0]) != 5 {
-            stream.close()
+        if choice[0] != 5 {
             return .err(.other(f"SOCKS5 proxy replied with version {Int(choice[0])}"))
         }
-        let method = Int(choice[1])
-        if method == 2 {
+        if choice[1] == 2 {
             let user = self.username.utf8.toArray()
             let pass = self.password.utf8.toArray()
             if user.count > 255 || pass.count > 255 {
-                stream.close()
                 return .err(.other("SOCKS5 credentials exceed 255 bytes"))
             }
-            var auth: [UInt8] = [1, UInt8(user.count)]
-            auth = auth.appending(contentsOf: user)
-            auth = auth.appending(UInt8(pass.count))
-            auth = auth.appending(contentsOf: pass)
-            stream.writeAll(auth)?
-            let status = stream.readExact(2)?
-            if Int(status[1]) != 0 {
-                stream.close()
+            stream.writeAll([UInt8(1), UInt8(user.count)]
+                .appending(contentsOf: user)
+                .appending(UInt8(pass.count))
+                .appending(contentsOf: pass))?
+            if stream.readExact(2)?[1] != 0 {
                 return .err(.other("SOCKS5 authentication rejected"))
             }
-        } else if method != 0 {
-            stream.close()
+        } else if choice[1] != 0 {
             return .err(.other("SOCKS5 proxy accepted no offered auth method"))
         }
-        stream.writeAll(req)?
+        stream.writeAll(request)?
         let head = stream.readExact(4)?
-        if Int(head[0]) != 5 {
-            stream.close()
-            return .err(.other("malformed SOCKS5 reply"))
-        }
+        if head[0] != 5 { return .err(.other("malformed SOCKS5 reply")) }
         let rep = Int(head[1])
         if rep != 0 {
-            stream.close()
             return .err(.other(f"SOCKS5 CONNECT failed: {socks5ReplyText(rep)}"))
         }
         let atyp = Int(head[3])
         if atyp == 1 {
-            let _ = stream.readExact(6)?
+            _ = stream.readExact(6)?
         } else if atyp == 4 {
-            let _ = stream.readExact(18)?
+            _ = stream.readExact(18)?
         } else if atyp == 3 {
             let len = stream.readByte()?
-            let _ = stream.readExact(Int(len) + 2)?
+            _ = stream.readExact(Int(len) + 2)?
         } else {
-            stream.close()
             return .err(.other(f"SOCKS5 reply has unknown address type {atyp}"))
         }
-        return .ok(stream)
+        return .ok(())
     }
 }
 
@@ -307,24 +296,7 @@ impl WireConnector for HttpConnectWireConnector {
             req = req + f"Proxy-Authorization: {self.proxyAuthorization}\r\n"
         }
         req = req + "\r\n"
-        stream.writeText(req)?
-        let status = stream.readLine()?
-        let fields = status.split(separator: " ")
-        if fields.count < 2 || !fields[0].hasPrefix("HTTP/1.") {
-            stream.close()
-            return .err(.other(f"malformed HTTP CONNECT response: {status}"))
-        }
-        if fields[1] != "200" {
-            stream.close()
-            return .err(.other(f"HTTP CONNECT refused: {status}"))
-        }
-        while true {
-            let line = stream.readLine()?
-            if line.isEmpty {
-                break
-            }
-        }
-        return .ok(stream)
+        return closingOnError(stream, httpConnectHandshake(stream, req))
     }
 }
 
@@ -354,6 +326,25 @@ impl WireUpgrader for XorWireUpgrader {
 }
 
 // Private helpers
+
+func closingOnError(_ stream: WireStream, _ opened: Result<Void, IOError>) -> Result<WireStream, IOError> {
+    if opened.isErr { stream.close() }
+    return opened.map { _ in stream }
+}
+
+func httpConnectHandshake(_ stream: WireStream, _ request: String) -> Result<Void, IOError> {
+    stream.writeText(request)?
+    let status = stream.readLine()?
+    let fields = status.split(separator: " ")
+    if fields.count < 2 || !fields[0].hasPrefix("HTTP/1.") {
+        return .err(.other(f"malformed HTTP CONNECT response: {status}"))
+    }
+    if fields[1] != "200" {
+        return .err(.other(f"HTTP CONNECT refused: {status}"))
+    }
+    while !(stream.readLine()?).isEmpty {}
+    return .ok(())
+}
 
 func socks5ReplyText(_ code: Int) -> String {
     match code {

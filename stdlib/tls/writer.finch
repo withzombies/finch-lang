@@ -35,10 +35,7 @@ impl TlsWriter {
     /// interrupted write ends the connection, since a record may be incomplete.
     pub func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
         if bytes.isEmpty { return if self.isClosed() { .err(.closed) } else { .ok(()) } }
-        return self.turn.withPermit {
-            if self.isClosed() { return .err(.closed) }
-            return self.send(self.session.writePlaintext(bytes))
-        }
+        return self.inTurn { self.session.writePlaintext(bytes) }
     }
 
     /// True once the connection has ended for every task that uses it.
@@ -48,41 +45,43 @@ impl TlsWriter {
     /// block a write, and must not stop this task from reading. While another
     /// task writes, any reply stays queued and precedes the next record.
     func receive(_ ciphertext: [UInt8]) -> Result<TlsStepResult, IOError> {
-        if self.turn.tryAcquire() == .busy {
-            return self.session.feed(ciphertext, holdOutput: true).mapError(tlsTransportError)
-        }
-        return scoped {
+        let answered = self.ifFree { () -> Result<TlsStepResult, IOError> in
             let step = self.session.feed(ciphertext, holdOutput: false).mapError(tlsTransportError)?
             if !step.outboundCiphertext.isEmpty { self.put(step.outboundCiphertext)? }
             return .ok(step)
-        } onExit: {
-            self.turn.release()
         }
+        return answered ?? self.session.feed(ciphertext, holdOutput: true).mapError(tlsTransportError)
     }
 
     /// Tell the peer that no more data follows. Later writes fail.
     func finish() -> Result<Void, IOError> {
-        self.turn.withPermit {
-            if self.isClosed() { return .err(.closed) }
-            return self.send(self.session.sendCloseNotify())
-        }
+        self.inTurn { self.session.sendCloseNotify() }
     }
 
     /// As `finish`, but skip the alert if a write is stuck, and end the connection.
     func close() {
-        if !self.isClosed() && self.turn.tryAcquire() == .granted {
-            scoped {
-                _ = self.send(self.session.sendCloseNotify())
-            } onExit: {
-                self.turn.release()
-            }
-        }
+        if !self.isClosed() { _ = self.ifFree { self.send(self.session.sendCloseNotify()) } }
         self.abort()
     }
 
     func abort() {
         _ = self.ended.add(1)
         if let socket = self.socket { socket.close() }
+    }
+
+    // Wait for the turn, then make the records. Another task may have ended the
+    // connection meanwhile.
+    func inTurn(_ records: () -> Result<[UInt8], TlsError>) -> Result<Void, IOError> {
+        self.turn.withPermit {
+            if self.isClosed() { return .err(.closed) }
+            return self.send(records())
+        }
+    }
+
+    // Take the turn without waiting. Returns nil while another task writes.
+    func ifFree<T>(_ body: () -> T) -> T? {
+        if self.turn.tryAcquire() == .busy { return nil }
+        return scoped { .some(body()) } onExit: { self.turn.release() }
     }
 
     func send(_ records: Result<[UInt8], TlsError>) -> Result<Void, IOError> {

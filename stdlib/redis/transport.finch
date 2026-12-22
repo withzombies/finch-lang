@@ -9,7 +9,6 @@
 // ```
 
 import io
-import tasks
 import tls
 
 /// A byte transport a `RedisStream` reads from and writes to. Implementations
@@ -36,19 +35,9 @@ impl TcpTransport {
 }
 
 /// One direction of an in-memory duplex pipe.
-pub class MemoryPipe {
-    let buf: Mutex<RedisBytes>
-    let closed: Atomic<Int>
-}
+pub typealias MemoryPipe = io.MemoryPipe
 
-impl MemoryPipe {
-    /// Creates an empty open pipe.
-    pub static func create() -> MemoryPipe {
-        MemoryPipe(buf: Mutex(RedisBytes()), closed: Atomic(0))
-    }
-}
-
-/// One end of an in-memory duplex connection (polls with `tasks.yieldNow()`).
+/// One end of an in-memory duplex connection.
 pub struct MemoryTransport {
     let endpoint: MemoryEndpoint
 }
@@ -69,8 +58,8 @@ impl Drop for MemoryEndpoint {
 }
 
 func closePipes(_ inbox: MemoryPipe, _ outbox: MemoryPipe) {
-    _ = outbox.closed.add(1)
-    _ = inbox.closed.add(1)
+    outbox.close()
+    inbox.close()
 }
 
 /// Creates two connected in-memory transports.
@@ -92,7 +81,7 @@ pub func memoryStreamPair() -> (RedisStream, RedisStream) {
 /// a pool's idle list, but it should be driven by one task at a time.
 pub class RedisStream {
     let transport: any RedisTransport & Send
-    let rbuf: Mutex<RedisBytes> = Mutex(RedisBytes())
+    let unread: io.ReadAhead = io.ReadAhead.new()
     let closed: Atomic<Int> = Atomic(0)
     let cleanup: StreamCleanup = .custom
 }
@@ -173,14 +162,14 @@ impl RedisStream {
     pub func readValue() -> Result<RespValue, RedisError> {
         if self.isClosed() { return .err(.closed) }
         while true {
-            let snapshot = self.rbuf.read()
-            match parseFrame(snapshot.bytes, from: snapshot.start, depthLimit: .some(RESP_STREAM_MAX_DEPTH)) {
-                case let .complete(value, end) => {
-                    _ = self.rbuf.update { items in items.advanced(to: end) }
-                    return .ok(value)
-                }
+            let frame = self.unread.consume { bytes, start in
+                let step = parseFrame(bytes, from: start, depthLimit: .some(RESP_STREAM_MAX_DEPTH))
+                return if case let .complete(_, end) = step { (end - start, step) } else { (0, step) }
+            }
+            match frame {
+                case let .complete(value, _) => { return .ok(value) }
                 case .incomplete => {
-                    self.fill()?
+                    liftIO(self.unread.fill(chunk: 65536, from: { n in self.transport.readSome(n) }))?
                 }
                 case let .invalid(m) => {
                     return .err(.protocolError(m))
@@ -193,20 +182,13 @@ impl RedisStream {
     /// Reads exactly `count` bytes.
     pub func readExact(_ count: Int) -> Result<[UInt8], RedisError> {
         if self.isClosed() { return .err(.closed) }
-        if count <= 0 { return .ok([]) }
-        while self.rbuf.read().remaining() < count {
-            self.fill()?
-        }
-        return .ok(self.take(count))
+        return liftIO(self.unread.readExact(count, chunk: 65536, from: { n in self.transport.readSome(n) }))
     }
 
     /// Returns up to a positive limit, preferring buffered bytes to a new transport read.
     pub func readAvailable(_ maxBytes: Int) -> Result<[UInt8], RedisError> {
         if self.isClosed() { return .err(.closed) }
-        guard maxBytes > 0 else { return .err(ioToRedis(.other("read size must be positive"))) }
-        let buffered = self.take(maxBytes)
-        if !buffered.isEmpty { return .ok(buffered) }
-        return liftIO(self.transport.readSome(maxBytes))
+        return liftIO(self.unread.read(maxBytes, from: { n in self.transport.readSome(n) }))
     }
 
     /// Reads through the first nonempty `delimiter`. Its final byte must fall
@@ -218,18 +200,22 @@ impl RedisStream {
         }
         var next = 0
         while true {
-            let snapshot = self.rbuf.read()
-            let size = if snapshot.remaining() < limit { snapshot.remaining() } else { limit }
-            if let end = snapshot.delimiterEnd(delimiter, from: next, size: size) {
-                return .ok(self.take(end))
+            let (found, size) = self.unread.consume { bytes, start -> (Int, ([UInt8]?, Int)) in
+                let held = bytes.count - start
+                let size = if held < limit { held } else { limit }
+                guard let end = delimiterEnd(bytes, delimiter, in: (start + next)..<(start + size)) else {
+                    return (0, (nil, size))
+                }
+                return (end - start, (.some(bytes.slice(start..<end)), size))
             }
+            if let bytes = found { return .ok(bytes) }
             if size == limit {
                 return .err(.protocolError(f"delimiter not found within {limit} bytes"))
             }
             // A new match can only start inside the last partial delimiter
             // or the next chunk. Offsets are relative to the unread prefix.
             next = if size < delimiter.count { 0 } else { size - delimiter.count + 1 }
-            self.fill()?
+            liftIO(self.unread.fill(chunk: 65536, from: { n in self.transport.readSome(n) }))?
         }
         return .err(.closed)
     }
@@ -237,19 +223,6 @@ impl RedisStream {
     /// Closes the underlying transport.
     pub func close() {
         if self.closed.fetchAdd(1) == 0 { self.transport.close() }
-    }
-
-    func take(_ maxBytes: Int) -> [UInt8] {
-        self.rbuf.withLock { items in items.take(maxBytes) }
-    }
-
-    func fill() -> Result<Void, RedisError> {
-        let more = liftIO(self.transport.readSome(65536))?
-        if more.isEmpty {
-            return .err(.closed)
-        }
-        _ = self.rbuf.update { items in items.appending(more) }
-        return .ok(())
     }
 }
 
@@ -264,7 +237,7 @@ impl RedisTransport for TcpTransport {
     }
 
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        socketWriteBytes(self.socket, bytes)
+        self.socket.writeBytes(bytes)
     }
 
     func close() {
@@ -311,34 +284,12 @@ impl RedisTransport for SecureTransport {
 
 impl RedisTransport for MemoryTransport {
     func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
-        while true {
-            // The peer may write and close between these two observations.
-            // Only an empty drain after seeing close is terminal.
-            let closed = self.endpoint.inbox.closed.read() > 0
-            let got = self.endpoint.inbox.buf.withLock { items in items.take(maxBytes) }
-            if !got.isEmpty {
-                return .ok(got)
-            }
-            if closed {
-                return .err(.closed)
-            }
-            tasks.yieldNow()
-        }
-        return .err(.closed)
+        let got = self.endpoint.inbox.read(maxBytes)?
+        return if got.isEmpty { .err(.closed) } else { .ok(got) }
     }
 
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        let accepted = self.endpoint.outbox.buf.withLock { items in
-            if self.endpoint.outbox.closed.read() > 0 {
-                return (items, false)
-            }
-            return (items.appending(bytes), true)
-        }
-        if !accepted {
-            return .err(.closed)
-        }
-        return .ok(())
+        self.endpoint.outbox.write(bytes)
     }
 
     func close() {
@@ -348,57 +299,20 @@ impl RedisTransport for MemoryTransport {
 
 // Private helpers
 
-func socketWriteBytes(_ socket: Socket, _ bytes: [UInt8]) -> Result<Void, IOError> {
-    socket.writeBytes(bytes)
-}
-
 // Bound partial replies from peers independently of the in-memory parser.
 let RESP_STREAM_MAX_DEPTH = 64
 
-// An offset keeps pipelined frames and short reads from copying every
-// remaining byte. Refill compacts the unread prefix.
-struct RedisBytes {
-    let bytes: [UInt8] = []
-    let start: Int = 0
-}
-
-impl RedisBytes {
-    func remaining() -> Int { self.bytes.count - self.start }
-
-    func appending(_ more: [UInt8]) -> RedisBytes {
-        if self.remaining() == 0 { return RedisBytes(bytes: more) }
-        let tail = if self.start == 0 { self.bytes } else { self.bytes.slice(self.start..<self.bytes.count) }
-        return RedisBytes(bytes: tail.appending(contentsOf: more))
-    }
-
-    func advanced(to end: Int) -> RedisBytes {
-        if end == self.bytes.count { return RedisBytes() }
-        if end >= 65536 && end >= self.bytes.count - end {
-            return RedisBytes(bytes: self.bytes.slice(end..<self.bytes.count))
+// Search only complete candidates. The result is the offset after the match.
+func delimiterEnd(_ bytes: [UInt8], _ needle: [UInt8], in range: Range<Int>) -> Int? {
+    let stop = range.upperBound - needle.count + 1
+    var i = range.lowerBound
+    while i < stop, let first = bytes.firstIndex(of: needle[0], in: i..<stop) {
+        var j = 1
+        while j < needle.count && bytes[first + j] == needle[j] {
+            j += 1
         }
-        return RedisBytes(bytes: self.bytes, start: end)
+        if j == needle.count { return .some(first + j) }
+        i = first + 1
     }
-
-    func take(_ maxBytes: Int) -> (RedisBytes, [UInt8]) {
-        if self.start == 0 && self.bytes.count <= maxBytes { return (RedisBytes(), self.bytes) }
-        let n = if maxBytes < self.remaining() { maxBytes } else { self.remaining() }
-        let end = self.start + n
-        return (self.advanced(to: end), self.bytes.slice(self.start..<end))
-    }
-
-    // Search only complete candidates inside the caller's remaining budget.
-    func delimiterEnd(_ needle: [UInt8], from next: Int, size: Int) -> Int? {
-        if size < needle.count { return nil }
-        let stop = self.start + (size - needle.count) + 1
-        var i = self.start + next
-        while let first = self.bytes.firstIndex(of: needle[0], in: i..<stop) {
-            var j = 1
-            while j < needle.count && self.bytes[first + j] == needle[j] {
-                j += 1
-            }
-            if j == needle.count { return .some(first - self.start + j) }
-            i = first + 1
-        }
-        return nil
-    }
+    return nil
 }

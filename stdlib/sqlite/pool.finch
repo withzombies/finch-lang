@@ -53,15 +53,7 @@ impl SqlitePool {
 
     /// Runs `ddl` on a checked-out connection.
     pub func execBatch(_ ddl: String) -> Result<sql.ExecOutcome, sql.SqlError> {
-        if let conn = self.pinnedConn {
-            return conn.execBatch(ddl)
-        }
-        return sql.poolWithConnection(
-            self.pool,
-            open: { self.openOne() },
-            discard: { c in c.close() },
-            body: { c in c.execBatch(ddl) }
-        )
+        self.lend { conn in conn.execBatch(ddl) }
     }
 
     /// Number of currently idle SQLite handles in this pool.
@@ -77,6 +69,17 @@ impl SqlitePool {
     /// Closes all idle connections and rejects further checkouts with `.closed`.
     pub func close() {
         sql.poolClose(self.pool, discard: { c in c.close() })
+    }
+
+    // A transaction already holds its connection. Anything else borrows one.
+    func lend<T>(_ body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+        if let conn = self.pinnedConn { return body(conn) }
+        return sql.poolWithConnection(
+            self.pool,
+            open: { self.openOne() },
+            discard: { c in c.close() },
+            body: body
+        )
     }
 
     func openOne() -> Result<SqliteDb, sql.SqlError> {
@@ -122,41 +125,18 @@ impl sql.SqlExecutor for SqlitePool {
     }
 
     func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
-        if let conn = self.pinnedConn {
-            return conn.execute(sqlText, params: params)
-        }
-        return sql.poolWithConnection(
-            self.pool,
-            open: { self.openOne() },
-            discard: { c in c.close() },
-            body: { c in c.execute(sqlText, params: params) }
-        )
+        self.lend { conn in conn.execute(sqlText, params: params) }
     }
 
     func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        if let conn = self.pinnedConn {
-            return conn.query(sqlText, params: params)
-        }
-        return sql.poolWithConnection(
-            self.pool,
-            open: { self.openOne() },
-            discard: { c in c.close() },
-            body: { c in c.query(sqlText, params: params) }
-        )
+        self.lend { conn in conn.query(sqlText, params: params) }
     }
 
     func pinned<T>(_ body: (SqlitePool) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        if self.pinnedConn.isSome {
-            return body(self)
+        if self.pinnedConn.isSome { return body(self) }
+        return self.lend { conn in
+            let leased = SqlitePool(path: self.path, openFlags: self.openFlags, pool: self.pool, pinnedConn: .some(conn))
+            return conn.pinned { _ in body(leased) }
         }
-        return sql.poolWithConnection(
-            self.pool,
-            open: { self.openOne() },
-            discard: { c in c.close() },
-            body: { c in
-                let leased = SqlitePool(path: self.path, openFlags: self.openFlags, pool: self.pool, pinnedConn: .some(c))
-                return c.pinned { _ in body(leased) }
-            }
-        )
     }
 }

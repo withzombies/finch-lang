@@ -36,19 +36,11 @@ pub func stringify(_ value: TomlValue) -> Result<String, TomlError> {
 /// Encodes any Finch `Encode` record (synthesized or handwritten) into canonical TOML text.
 pub func encode<T: Encode>(_ value: T) -> Result<String, CodecError> {
     let encoder = TomlEncoder(frames: [], lastValue: nil, lastWasNull: false)
-    match value.encode(to: encoder) {
-        case .ok(_) => {}
-        case let .err(e) => {
-            return .err(mapEncodeError(e))
-        }
-    }
+    value.encode(to: encoder).mapError(mapEncodeError)?
     guard let root = encoder.lastValue else {
         return .err(.failed("encoder produced no TOML root value"))
     }
-    return match stringify(root) {
-        case let .ok(text) => .ok(text)
-        case let .err(e) => .err(mapTomlError(e))
-    }
+    return stringify(root).mapError(mapTomlError)
 }
 
 /// Decodes a TOML document into any Finch `Decode` record (synthesized or handwritten),

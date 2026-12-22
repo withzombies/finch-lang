@@ -1,0 +1,106 @@
+// Hold bytes that arrived in pieces until a protocol asks for them. Add at one end
+// and take from the other without copying what stays behind.
+//
+// ```finch
+// import bytes
+//
+// func main() {
+//     let held = bytes.ByteQueue().appending("HELLO\nwor".utf8.toArray()).appending("ld".utf8.toArray())
+//     let line = held.index(of: 10) ?? 0
+//     let (rest, first) = held.take(line + 1)
+//     precondition(first == "HELLO\n".utf8.toArray())
+//     precondition(rest.take(5).1 == "world".utf8.toArray())
+// }
+// ```
+
+/// Unread bytes in arrival order. Reading n bytes in total copies about n bytes,
+/// however many calls add and take them.
+pub struct ByteQueue {
+    // The unread part of `front` starts at `start`. Later pieces wait until a
+    // read needs them, so one large read joins them once.
+    let front: [UInt8] = []
+    let start: Int = 0
+    let later: [[UInt8]] = []
+    let size: Int = 0
+}
+
+impl ByteQueue {
+    /// The number of unread bytes.
+    pub func count() -> Int { self.size }
+
+    /// Adds `more` after the bytes already held.
+    pub func appending(_ more: [UInt8]) -> ByteQueue {
+        if more.isEmpty { return self }
+        if self.size == 0 { return ByteQueue(front: more, size: more.count) }
+        return self.copy(later: self.later.appending(more), size: self.size + more.count)
+    }
+
+    /// Splits off up to `limit` bytes. Returns the queue that remains and those bytes.
+    pub func take(_ limit: Int) -> (ByteQueue, [UInt8]) {
+        if limit <= 0 { return (self, []) }
+        let end = self.start + (if limit < self.size { limit } else { self.size })
+        if end > self.front.count { return self.joined().take(limit) }
+        let taken = if self.start == 0 && end == self.front.count { self.front } else { self.front.slice(self.start..<end) }
+        return (self.advanced(to: end), taken)
+    }
+
+    /// Passes every unread byte to `parse` as one array and the offset of the first.
+    /// Returns the queue without as many bytes as `parse` reports, and its other result.
+    pub func consume<T>(_ parse: ([UInt8], Int) -> (Int, T)) -> (ByteQueue, T) {
+        if !self.later.isEmpty { return self.joined().consume(parse) }
+        let (used, value) = parse(self.front, self.start)
+        if used <= 0 { return (self, value) }
+        return (if used < self.size { self.advanced(to: self.start + used) } else { ByteQueue() }, value)
+    }
+
+    /// The unread byte at `offset`, or nil if it has not arrived.
+    pub func byte(at offset: Int) -> UInt8? {
+        if offset < 0 || offset >= self.size { return nil }
+        let i = self.start + offset
+        return if i < self.front.count { .some(self.front[i]) } else { self.joined().byte(at: offset) }
+    }
+
+    /// The offset of the first unread `byte` at or after `from` and before `limit`.
+    pub func index(of byte: UInt8, from: Int = 0, limit: Int = Int.max) -> Int? {
+        let stop = if limit < self.size { limit } else { self.size }
+        // Offsets count from the first unread byte. `base` is where a piece begins.
+        var base = -self.start
+        var piece = self.front
+        var next = 0
+        while true {
+            let low = if from > base { from - base } else { 0 }
+            let high = if stop - base < piece.count { stop - base } else { piece.count }
+            if low < high, let found = piece.firstIndex(of: byte, in: low..<high) {
+                return .some(base + found)
+            }
+            base += piece.count
+            if base >= stop || next == self.later.count { return nil }
+            piece = self.later[next]
+            next += 1
+        }
+        return nil
+    }
+
+    // The same bytes in one array.
+    func joined() -> ByteQueue {
+        if self.later.isEmpty { return self }
+        var all = self.unreadFront()
+        for piece in self.later { all = all.appending(contentsOf: piece) }
+        return ByteQueue(front: all, size: self.size)
+    }
+
+    func unreadFront() -> [UInt8] {
+        if self.start == 0 { self.front } else { self.front.slice(self.start..<self.front.count) }
+    }
+
+    // Move an offset instead of the bytes after it. Release a large array once
+    // most of it has been read.
+    func advanced(to end: Int) -> ByteQueue {
+        let left = self.size - (end - self.start)
+        if end == self.front.count { return ByteQueue(later: self.later, size: left) }
+        if end >= 16384 && end >= self.front.count - end {
+            return ByteQueue(front: self.front.slice(end..<self.front.count), later: self.later, size: left)
+        }
+        return self.copy(start: end, size: left)
+    }
+}

@@ -87,6 +87,17 @@ func parsePosixAbbrev(_ raw: [UInt8], start: Int) -> (String, Int)? {
     return .some((asciiBytesToString(raw.slice(start..<end)), end))
 }
 
+// The number in up to `limit` digits, and the index after them.
+func leadingNumber(_ raw: [UInt8], start: Int, limit: Int) -> (Int, Int) {
+    var value = 0
+    var i = start
+    while i < raw.count && i < start + limit && raw[i] >= 48 && raw[i] <= 57 {
+        value = value * 10 + Int(raw[i]) - 48
+        i += 1
+    }
+    return (value, i)
+}
+
 func parsePosixSignedOffsetSeconds(_ raw: [UInt8], start: Int, invertSign: Bool) -> (Int, Int)? {
     if start >= raw.count {
         return nil
@@ -100,21 +111,11 @@ func parsePosixSignedOffsetSeconds(_ raw: [UInt8], start: Int, invertSign: Bool)
         sign = -1
         idx += 1
     }
-    var hh = 0
-    var hDigits = 0
-    while idx < raw.count && hDigits < 3 {
-        let c = Int(raw[idx])
-        if c >= 48 && c <= 57 {
-            hh = hh * 10 + (c - 48)
-            hDigits += 1
-            idx += 1
-        } else {
-            break
-        }
-    }
-    if hDigits == 0 {
+    let (hh, afterHours) = leadingNumber(raw, start: idx, limit: 3)
+    if afterHours == idx {
         return nil
     }
+    idx = afterHours
     var mm = 0
     var ss = 0
     if idx < raw.count && Int(raw[idx]) == 58 { // ':'
@@ -143,20 +144,9 @@ func parsePosixMDate(_ raw: [UInt8], start: Int) -> (PosixDstDate, Int)? {
     if start >= raw.count || Int(raw[start]) != 77 { // 'M'
         return nil
     }
-    var idx = start + 1
-    var month = 0
-    var mDigits = 0
-    while idx < raw.count && mDigits < 2 {
-        let c = Int(raw[idx])
-        if c >= 48 && c <= 57 {
-            month = month * 10 + (c - 48)
-            mDigits += 1
-            idx += 1
-        } else {
-            break
-        }
-    }
-    if mDigits == 0 || month < 1 || month > 12 || idx >= raw.count || Int(raw[idx]) != 46 {
+    let (month, afterMonth) = leadingNumber(raw, start: start + 1, limit: 2)
+    var idx = afterMonth
+    if month < 1 || month > 12 || idx >= raw.count || Int(raw[idx]) != 46 {
         return nil
     }
     idx += 1 // '.'

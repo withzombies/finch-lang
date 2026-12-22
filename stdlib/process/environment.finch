@@ -30,12 +30,8 @@ pub func currentDir() -> String {
 
 /// Looks up environment variable `key`, returning `nil` if unset.
 pub func envVar(_ key: String) -> String? {
-    let wire = rt_process_env_var(key)
-    if wire.count < 2 || wire[0] != UInt8(1) || wire[1] == UInt8(0) {
-        return nil
-    }
-    let valBytes: [UInt8] = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
-    return .some(String.fromUtf8Lossy(valBytes))
+    guard case let .ok(.some(found)) = decodeBytes(rt_process_env_var(key)) else { return nil }
+    return .some(String.fromUtf8Lossy(found))
 }
 
 /// Returns a snapshot dictionary of all environment variables in the current process.
@@ -79,12 +75,8 @@ pub func args() -> [String] {
 
 /// Searches `PATH` (and `PATHEXT` on Windows) for an executable named `binary`.
 pub func which(_ binary: String) -> String? {
-    let wire = rt_process_which(binary)
-    if wire.count < 2 || wire[0] != UInt8(1) || wire[1] == UInt8(0) {
-        return nil
-    }
-    let pathBytes: [UInt8] = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
-    return .some(String.fromUtf8Lossy(pathBytes))
+    guard case let .ok(.some(found)) = decodeBytes(rt_process_which(binary)) else { return nil }
+    return .some(String.fromUtf8Lossy(found))
 }
 
 /// Host operating system family normalized for cross-platform shell and path logic.

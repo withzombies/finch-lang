@@ -90,13 +90,7 @@ pub func qpackDecode(_ block: [UInt8]) -> Result<[HeaderField], HttpError> {
             if nameLen < 0 || nameLen > block.count - p2 {
                 return .err(.protocolError("truncated QPACK literal name"))
             }
-            let rawName = block.slice(p2..<(p2 + nameLen))
-            let nameBytes = if isHuffman {
-                hpDecodeHuffman(rawName)?
-            } else {
-                rawName
-            }
-            let name = hpBytesToString(nameBytes)?
+            let name = hpText(block.slice(p2..<(p2 + nameLen)), isHuffman: isHuffman)?
             let (value, p3) = hpDecodeString(block, offset: p2 + nameLen)?
             out = out.appending(HeaderField(name: name, value: value))
             pos = p3

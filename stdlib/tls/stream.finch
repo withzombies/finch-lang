@@ -24,9 +24,8 @@ pub class TlsStream {
     // A known socket has a writer that tasks can share, and may be closed on
     // cancellation. An arbitrary transport callback could park the task.
     var output: TlsWriter? = nil
-    var plainBuf: [UInt8]
-    var peerClosed: Bool
-    var closed: Bool
+    let input: TlsInput
+    var closed: Bool = false
 }
 
 impl TlsStream {
@@ -46,23 +45,10 @@ impl TlsStream {
         serverName: String,
         config: TlsClientConfig
     ) -> Result<TlsStream, TlsError> {
-        let sockRes = io.Socket.connect(address)
-        match sockRes {
-            case let .ok(socket) => {
-                match TlsStream.upgradeClient(socket, serverName: serverName, config: config) {
-                    case let .ok(stream) => {
-                        return .ok(stream)
-                    }
-                    case let .err(e) => {
-                        socket.close()
-                        return .err(e)
-                    }
-                }
-            }
-            case let .err(e) => {
-                return .err(.io(io.errorMessage(e)))
-            }
-        }
+        let socket = io.Socket.connect(address).mapError(tlsLinkError)?
+        let opened = TlsStream.upgradeClient(socket, serverName: serverName, config: config)
+        if opened.isErr { socket.close() }
+        return opened
     }
 
     /// Upgrades an existing open `io.Socket` (STARTTLS) using default `webpki-roots`.
@@ -80,15 +66,8 @@ impl TlsStream {
         serverName: String,
         config: TlsClientConfig
     ) -> Result<TlsStream, TlsError> {
-        let stream = TlsStream.upgradeClientWith(
-            serverName: serverName,
-            config: config,
-            readFn: { n in socket.read(maxBytes: n) },
-            writeFn: { b in socket.writeBytes(b) },
-            closeFn: { socket.close() }
-        )?
-        stream.output = .some(TlsWriter.over(socket, session: stream.session))
-        return .ok(stream)
+        let (session, hello) = TlsSession.client(serverName: serverName, config: config)?
+        return TlsStream.over(socket, session, hello)
     }
 
     /// Upgrades an existing open `io.Socket` into a server-side `TlsStream`.
@@ -96,14 +75,7 @@ impl TlsStream {
         _ socket: Socket,
         config: TlsServerConfig
     ) -> Result<TlsStream, TlsError> {
-        let stream = TlsStream.acceptServerWith(
-            config: config,
-            readFn: { n in socket.read(maxBytes: n) },
-            writeFn: { b in socket.writeBytes(b) },
-            closeFn: { socket.close() }
-        )?
-        stream.output = .some(TlsWriter.over(socket, session: stream.session))
-        return .ok(stream)
+        TlsStream.over(socket, TlsSession.server(config: config)?, [])
     }
 
     /// Performs a client-side TLS handshake over arbitrary `(readFn, writeFn, closeFn)`
@@ -115,31 +87,8 @@ impl TlsStream {
         writeFn: ([UInt8]) -> Result<Void, IOError>,
         closeFn: () -> Void
     ) -> Result<TlsStream, TlsError> {
-        let (session, clientHello) = TlsSession.client(serverName: serverName, config: config)?
-        match tlsWriteTransport(writeFn, clientHello) {
-            case .ok(_) => {}
-            case let .err(e) => {
-                session.close()
-                return .err(e)
-            }
-        }
-        match tlsDriveHandshake(session, readFn, writeFn) {
-            case let .ok(earlyPlain) => {
-                return .ok(TlsStream(
-                    session: session,
-                    readFn: readFn,
-                    writeFn: writeFn,
-                    closeFn: closeFn,
-                    plainBuf: earlyPlain,
-                    peerClosed: false,
-                    closed: false
-                ))
-            }
-            case let .err(e) => {
-                session.close()
-                return .err(e)
-            }
-        }
+        let (session, hello) = TlsSession.client(serverName: serverName, config: config)?
+        return TlsStream.start(session, hello, readFn, writeFn, closeFn)
     }
 
     /// Performs a server-side TLS handshake over arbitrary `(readFn, writeFn, closeFn)`
@@ -150,18 +99,27 @@ impl TlsStream {
         writeFn: ([UInt8]) -> Result<Void, IOError>,
         closeFn: () -> Void
     ) -> Result<TlsStream, TlsError> {
-        let session = TlsSession.server(config: config)?
-        match tlsDriveHandshake(session, readFn, writeFn) {
-            case let .ok(earlyPlain) => {
-                return .ok(TlsStream(
-                    session: session,
-                    readFn: readFn,
-                    writeFn: writeFn,
-                    closeFn: closeFn,
-                    plainBuf: earlyPlain,
-                    peerClosed: false,
-                    closed: false
-                ))
+        TlsStream.start(TlsSession.server(config: config)?, [], readFn, writeFn, closeFn)
+    }
+
+    static func over(_ socket: Socket, _ session: TlsSession, _ hello: [UInt8]) -> Result<TlsStream, TlsError> {
+        let stream = TlsStream.start(
+            session, hello, { n in socket.read(maxBytes: n) }, { b in socket.writeBytes(b) }, { socket.close() }
+        )?
+        stream.output = .some(TlsWriter.over(socket, session: session))
+        return .ok(stream)
+    }
+
+    static func start(
+        _ session: TlsSession,
+        _ hello: [UInt8],
+        _ readFn: (Int) -> Result<[UInt8], IOError>,
+        _ writeFn: ([UInt8]) -> Result<Void, IOError>,
+        _ closeFn: () -> Void
+    ) -> Result<TlsStream, TlsError> {
+        match tlsDriveHandshake(session, hello, readFn, writeFn) {
+            case let .ok(input) => {
+                return .ok(TlsStream(session: session, readFn: readFn, writeFn: writeFn, closeFn: closeFn, input: input))
             }
             case let .err(e) => {
                 session.close()
@@ -226,55 +184,21 @@ impl TlsStream {
         return tlsWriteTransport(wf, alert)
     }
 
-    func pumpMorePlaintext() -> Result<Bool, IOError> {
-        if self.peerClosed {
-            return .ok(false)
-        }
-        let rf = self.readFn
-        let wf = self.writeFn
-        // readLine and readExact may already hold a partial result. Success
-        // means this call appended data, even across control-only records.
-        let before = self.plainBuf.count
-        while self.plainBuf.count == before {
-            let chunk = rf(16384)?
-            if chunk.isEmpty {
-                self.peerClosed = true
-                return .ok(false)
-            }
-            let step = if let output = self.output {
-                output.receive(chunk)?
-            } else {
-                let step = self.session.feedCiphertext(chunk).mapError(tlsTransportError)?
-                if !step.outboundCiphertext.isEmpty { wf(step.outboundCiphertext)? }
-                step
-            }
-            self.plainBuf = self.plainBuf.appending(contentsOf: step.plaintext)
-            if step.state == 2 {
-                self.peerClosed = true
-                return .ok(self.plainBuf.count > before)
-            }
-        }
-        return .ok(true)
+    func decryptMore() -> Result<[UInt8], IOError> {
+        self.input.more(from: self.readFn, decrypt: { records in
+            if let output = self.output { return output.receive(records) }
+            let step = self.session.feedCiphertext(records).mapError(tlsTransportError)?
+            let wf = self.writeFn
+            if !step.outboundCiphertext.isEmpty { wf(step.outboundCiphertext)? }
+            return .ok(step)
+        })
     }
 }
 
 impl ByteReader for TlsStream {
     func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        if self.closed {
-            return .err(.closed)
-        }
-        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
-        if self.plainBuf.isEmpty {
-            let gotMore = self.pumpMorePlaintext()?
-            if !gotMore && self.plainBuf.isEmpty {
-                let empty: [UInt8] = []
-                return .ok(empty)
-            }
-        }
-        let take = if self.plainBuf.count < maxBytes { self.plainBuf.count } else { maxBytes }
-        let out = self.plainBuf.slice(0..<take)
-        self.plainBuf = self.plainBuf.slice(take..<self.plainBuf.count)
-        return .ok(out)
+        if self.closed { return .err(.closed) }
+        return self.input.held.read(maxBytes, from: { _ in self.decryptMore() })
     }
 }
 
@@ -301,51 +225,13 @@ impl ByteWriter for TlsStream {
 
 impl ByteTransport for TlsStream {
     func readExact(_ count: Int) -> Result<[UInt8], IOError> {
-        if self.closed {
-            return .err(.closed)
-        }
-        if count <= 0 {
-            let empty: [UInt8] = []
-            return .ok(empty)
-        }
-        // Consume only once the request can succeed. On EOF or error the
-        // next, smaller read still sees the complete prefix.
-        while self.plainBuf.count < count {
-            let advanced = self.pumpMorePlaintext()?
-            if !advanced { return .err(.closed) }
-        }
-        return self.read(count)
+        if self.closed { return .err(.closed) }
+        return self.input.held.readExact(count, from: { _ in self.decryptMore() })
     }
 
     func readLine() -> Result<String, IOError> {
-        if self.closed {
-            return .err(.closed)
-        }
-        let limit = 1_048_576
-        var scanFrom = 0
-        while true {
-            let newline = self.plainBuf.firstIndex(of: 10, in: scanFrom..<self.plainBuf.count)
-            let size = newline ?? self.plainBuf.count
-            let cr = size > 0 && self.plainBuf[size - 1] == UInt8(13)
-            // A final CR is payload unless the next byte turns it into CRLF.
-            if size > limit && !(size == limit + 1 && cr && (newline.isSome || !self.peerClosed)) {
-                return .err(.other("TLS line exceeds 1 MiB"))
-            }
-            if newline.isSome || self.peerClosed {
-                if self.plainBuf.isEmpty { return .err(.closed) }
-                let end = if cr && newline.isSome { size - 1 } else { size }
-                let consumed = if newline.isSome { size + 1 } else { size }
-                let bytes = self.plainBuf.prefix(end)
-                self.plainBuf = self.plainBuf.slice(consumed..<self.plainBuf.count)
-                guard let text = String.fromUtf8(bytes) else {
-                    return .err(.other("invalid UTF-8 in TLS line"))
-                }
-                return .ok(text)
-            }
-            scanFrom = size
-            let _ = self.pumpMorePlaintext()?
-        }
-        return .err(.closed)
+        if self.closed { return .err(.closed) }
+        return self.input.held.readLine(name: "TLS line", from: { _ in self.decryptMore() })
     }
 
     func flush() -> Result<Void, IOError> {
@@ -381,49 +267,61 @@ impl ByteTransport for TlsStream {
 
 // Private helpers
 
-func tlsWriteTransport(_ writeFn: ([UInt8]) -> Result<Void, IOError>, _ bytes: [UInt8]) -> Result<Void, TlsError> {
-    if bytes.isEmpty {
-        return .ok(())
-    }
-    return match writeFn(bytes) {
-        case .ok(_) => .ok(())
-        case let .err(e) => .err(.io(io.errorMessage(e)))
+// Decrypted bytes that no caller has read yet. The peer ends its data with an
+// alert or by closing the link.
+class TlsInput {
+    let held: io.ReadAhead = io.ReadAhead.new()
+    let ended: Atomic<Int> = Atomic(0)
+}
+
+impl TlsInput {
+    // Records can carry only control messages, so read until one has data. An
+    // empty result means the peer has finished.
+    func more(
+        from link: (Int) -> Result<[UInt8], IOError>,
+        decrypt: ([UInt8]) -> Result<TlsStepResult, IOError>
+    ) -> Result<[UInt8], IOError> {
+        while self.ended.read() == 0 {
+            let records = link(16384)?
+            if records.isEmpty {
+                _ = self.ended.add(1)
+                break
+            }
+            let step = decrypt(records)?
+            if step.isPeerClosed() { _ = self.ended.add(1) }
+            if !step.plaintext.isEmpty { return .ok(step.plaintext) }
+        }
+        return .ok([])
     }
 }
 
+func tlsLinkError(_ error: IOError) -> TlsError { .io(io.errorMessage(error)) }
+
+func tlsWriteTransport(_ writeFn: ([UInt8]) -> Result<Void, IOError>, _ bytes: [UInt8]) -> Result<Void, TlsError> {
+    if bytes.isEmpty { return .ok(()) }
+    return writeFn(bytes).mapError(tlsLinkError)
+}
+
+// Send `hello`, then exchange records until the session is ready. The input can
+// already hold data that arrived with the last handshake record.
 func tlsDriveHandshake(
     _ session: TlsSession,
+    _ hello: [UInt8],
     _ readFn: (Int) -> Result<[UInt8], IOError>,
     _ writeFn: ([UInt8]) -> Result<Void, IOError>
-) -> Result<[UInt8], TlsError> {
-    var earlyPlain: [UInt8] = []
-    var ready = false
-    while !ready {
-        let chunkRes = readFn(16384)
-        var chunk: [UInt8] = []
-        match chunkRes {
-            case let .ok(b) => {
-                chunk = b
-            }
-            case let .err(e) => {
-                return .err(.io(io.errorMessage(e)))
-            }
-        }
-        if chunk.isEmpty {
-            return .err(.handshakeFailed("unexpected EOF during TLS handshake"))
-        }
-        let step = session.feedCiphertext(chunk)?
-        if !step.outboundCiphertext.isEmpty {
-            tlsWriteTransport(writeFn, step.outboundCiphertext)?
-        }
-        if !step.plaintext.isEmpty {
-            earlyPlain = earlyPlain.appending(contentsOf: step.plaintext)
-        }
-        if step.state == 1 {
-            ready = true
-        } else if step.state == 2 {
+) -> Result<TlsInput, TlsError> {
+    tlsWriteTransport(writeFn, hello)?
+    let input = TlsInput()
+    while true {
+        let records = readFn(16384).mapError(tlsLinkError)?
+        if records.isEmpty { return .err(.handshakeFailed("unexpected EOF during TLS handshake")) }
+        let step = session.feedCiphertext(records)?
+        tlsWriteTransport(writeFn, step.outboundCiphertext)?
+        input.held.append(step.plaintext)
+        if step.state == 1 { return .ok(input) }
+        if step.isPeerClosed() {
             return .err(.handshakeFailed("peer closed connection during TLS handshake"))
         }
     }
-    return .ok(earlyPlain)
+    return .err(.closed)
 }
