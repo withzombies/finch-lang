@@ -553,6 +553,34 @@ mod tests {
     }
 
     #[test]
+    fn a_freed_session_releases_its_connection_and_its_number() -> Result<(), String> {
+        let identity = rcgen::generate_simple_self_signed(vec!["localhost".into()])
+            .map_err(|e| e.to_string())?;
+        let cert = identity.cert.pem();
+        let key = identity.signing_key.serialize_pem();
+        let server = payload(tls_server_new(cert.as_bytes(), key.as_bytes(), &[0, 0]));
+        let id = i64::from_be_bytes(server[..8].try_into().map_err(|_| "id")?);
+        let session = SESSIONS.get(id).map(|shared| Arc::downgrade(&shared));
+        assert!(
+            session
+                .as_ref()
+                .is_some_and(|weak| weak.strong_count() == 1)
+        );
+        for _ in 0..2 {
+            // SAFETY: This takes only a number. A repeated free is allowed.
+            assert!(payload(unsafe { rt_tls_free(id) }).is_empty());
+            assert!(SESSIONS.get(id).is_none(), "the number names nothing now");
+            assert!(
+                session
+                    .as_ref()
+                    .is_some_and(|weak| weak.strong_count() == 0),
+                "the connection and its keys are gone"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn pem_bundle_selects_only_matching_sections() -> Result<(), String> {
         let identity = rcgen::generate_simple_self_signed(vec!["localhost".into()])
             .map_err(|e| e.to_string())?;
