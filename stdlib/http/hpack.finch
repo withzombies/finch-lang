@@ -98,20 +98,6 @@ impl HpackDecoder {
                 let entry = self.lookupIndex(idx)?
                 out = out.appending(entry)
                 pos = nextPos
-            } else if (b & 192) == 64 {
-                // Literal Header Field with Incremental Indexing (01xxxxxx, 6-bit prefix)
-                allowSizeUpdate = false
-                let (idx, p1) = hpackDecodeInt(block, offset: pos, prefixBits: 6)?
-                let (name, p2) = if idx == 0 {
-                    hpDecodeString(block, offset: p1)?
-                } else {
-                    ((self.lookupIndex(idx)?).name, p1)
-                }
-                let (value, p3) = hpDecodeString(block, offset: p2)?
-                let field = HeaderField(name: name, value: value)
-                self.insertDynamic(field)
-                out = out.appending(field)
-                pos = p3
             } else if (b & 224) == 32 {
                 // Dynamic Table Size Update (001xxxxx, 5-bit prefix)
                 if !allowSizeUpdate {
@@ -125,16 +111,20 @@ impl HpackDecoder {
                 self.evictToFit(0)
                 pos = nextPos
             } else {
-                // Literal Header Field without Indexing (0000xxxx) or Never Indexed (0001xxxx)
+                // Literal Header Field with Incremental Indexing (01xxxxxx), without
+                // Indexing (0000xxxx) or Never Indexed (0001xxxx)
                 allowSizeUpdate = false
-                let (idx, p1) = hpackDecodeInt(block, offset: pos, prefixBits: 4)?
+                let indexed = (b & 192) == 64
+                let (idx, p1) = hpackDecodeInt(block, offset: pos, prefixBits: if indexed { 6 } else { 4 })?
                 let (name, p2) = if idx == 0 {
                     hpDecodeString(block, offset: p1)?
                 } else {
                     ((self.lookupIndex(idx)?).name, p1)
                 }
                 let (value, p3) = hpDecodeString(block, offset: p2)?
-                out = out.appending(HeaderField(name: name, value: value))
+                let field = HeaderField(name: name, value: value)
+                if indexed { self.insertDynamic(field) }
+                out = out.appending(field)
                 pos = p3
             }
         }
@@ -143,25 +133,20 @@ impl HpackDecoder {
 
     func evictToFit(_ needed: Int) {
         while self.currentSize + needed > self.maxSize && !self.entries.isEmpty {
-            let lastIdx = self.entries.count - 1
-            let removed = self.entries[lastIdx]
-            self.currentSize -= hpEntrySize(removed)
-            self.entries = self.entries.slice(0..<lastIdx)
+            self.currentSize -= hpEntrySize(self.entries[self.entries.count - 1])
+            self.entries = self.entries.removingLast()
         }
     }
 
     func insertDynamic(_ field: HeaderField) {
         let entrySize = hpEntrySize(field)
         if entrySize > self.maxSize {
-            let empty: [HeaderField] = []
-            self.entries = empty
+            self.entries = []
             self.currentSize = 0
             return
         }
         self.evictToFit(entrySize)
-        var next: [HeaderField] = [field]
-        next = next.appending(contentsOf: self.entries)
-        self.entries = next
+        self.entries = self.entries.inserting(field, at: 0)
         self.currentSize += entrySize
     }
 
@@ -245,6 +230,10 @@ pub func hpackDecodeInt(
 }
 
 // Private helpers
+
+func hpText(_ raw: [UInt8], isHuffman: Bool) -> Result<String, HttpError> {
+    hpBytesToString(if isHuffman { hpDecodeHuffman(raw)? } else { raw })
+}
 
 func hpBytesToString(_ bytes: [UInt8]) -> Result<String, HttpError> {
     strings.decode(bytes, as: .ascii).mapError { _ in
@@ -335,13 +324,7 @@ func hpDecodeString(_ bytes: [UInt8], offset: Int) -> Result<(String, Int), Http
     if strLen < 0 || strLen > bytes.count - dataStart {
         return .err(.protocolError("truncated HPACK string payload"))
     }
-    let raw = bytes.slice(dataStart..<(dataStart + strLen))
-    let decodedBytes = if isHuffman {
-        hpDecodeHuffman(raw)?
-    } else {
-        raw
-    }
-    let s = hpBytesToString(decodedBytes)?
+    let s = hpText(bytes.slice(dataStart..<(dataStart + strLen)), isHuffman: isHuffman)?
     return .ok((s, dataStart + strLen))
 }
 
