@@ -43,6 +43,8 @@ pub func withReader<T>(
 pub typealias WriteMode = fs.WriteMode
 
 /// An output is usable only inside its withWriter call.
+/// Task-local, because every write goes to the end. Let other tasks prepare the
+/// chunks, or open an output per task.
 pub class FileWriter {
     let file: fs.PendingFile
 }
@@ -81,6 +83,8 @@ pub func withWriter<T>(
 
 /// Once the exact limit is reached, probe just one byte before reporting EOF.
 /// End of stream and limit failures are sticky across subsequent reads.
+/// Task-local, because every read uses up part of one limit. Use a reader per
+/// source.
 pub class LimitedReader<R: ByteReader> {
     let source: R
     var remaining: Int

@@ -18,12 +18,16 @@
 
 /// Pure-Finch `Encoder` encoding Finch records as ASN.1 DER `SEQUENCE` of
 /// `SEQUENCE { UTF8String fieldName, value }` pairs.
+/// Task-local, because fields go out in order. Encode each value on its own and
+/// join the results.
 pub class Asn1Encoder {
     var frames: [Asn1RecordFrame]
     var lastValue: Asn1Value?
 }
 
 /// Pure-Finch `RecordDecoder` backed by an ASN.1 `SEQUENCE` of `(UTF8String, value)` pairs.
+/// Task-local, because it remembers which fields it has read. The `Asn1Value`
+/// it reads can be shared.
 pub class Asn1RecordDecoder {
     let entries: [Asn1FieldEntry]
     var consumed: [String]
@@ -31,6 +35,8 @@ pub class Asn1RecordDecoder {
 }
 
 /// Pure-Finch `Decoder` backed by a parsed `Asn1Value`.
+/// Task-local, because it remembers which fields it has read. The `Asn1Value`
+/// it reads can be shared.
 pub class Asn1Decoder {
     let value: Asn1Value
     let tracker: Asn1DecodeTracker

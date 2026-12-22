@@ -27,12 +27,16 @@ pub trait StepSource {
 
 /// A cursor backed by a closure. `next()`, `nextStep()` and `for` all
 /// advance the same cursor. Once the closure returns `nil` it never runs again.
+/// Task-local, because every step moves its one position. Collect the items and
+/// use `parMap` to work on them in parallel.
 pub class PullSource<T> {
     let stepFn: () -> T?
     var exhausted: Bool = false
 }
 
 /// A sequence that opens a new cursor from its factory on every traversal.
+/// Task-local, because the factory may use captured variables. Collect the items
+/// and use `parMap` to work on them in parallel.
 pub struct PullIterable<T> {
     let makeSource: () -> PullSource<T>
 }

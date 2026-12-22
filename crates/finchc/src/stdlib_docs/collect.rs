@@ -79,6 +79,13 @@ pub(super) fn analyze(
     Ok((loaded, analysis))
 }
 
+pub(super) fn public(ctx: &SemaContext) -> impl Iterator<Item = &DefInfo> {
+    // Channel is a private primitive made visible to trusted modules only.
+    ctx.defs
+        .values()
+        .filter(|d| d.vis.is_pub() && d.name != "Channel")
+}
+
 struct Catalog<'a> {
     ctx: &'a SemaContext,
     map: &'a SourceMap,
@@ -91,16 +98,8 @@ impl Catalog<'_> {
         &self.ctx.modules[&def.module_id].name
     }
 
-    fn public(&self) -> impl Iterator<Item = &DefInfo> {
-        // Channel is a private primitive made visible to trusted modules only.
-        self.ctx
-            .defs
-            .values()
-            .filter(|d| d.vis.is_pub() && d.name != "Channel")
-    }
-
     fn types(&self, modules: &mut Modules) -> Result<(), String> {
-        for def in self.public() {
+        for def in public(self.ctx) {
             let kind = match def.kind {
                 DefKind::Struct => Kind::Struct,
                 DefKind::Class if self.ctx.classes[&def.id].is_actor => Kind::Actor,
@@ -237,7 +236,7 @@ impl Catalog<'_> {
     }
 
     fn functions(&self, modules: &mut Modules) -> Result<(), String> {
-        for def in self.public() {
+        for def in public(self.ctx) {
             let kind = match def.kind {
                 DefKind::FreeFunc => Kind::Function,
                 DefKind::Init | DefKind::SynthesizedInit => Kind::Initializer,

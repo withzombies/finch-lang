@@ -27,6 +27,8 @@ pub struct SlabKey: Equatable, Hashable, Debug {
 }
 
 /// Generational slot-reuse arena mapping `SlabKey` handles to stored values of type `T`.
+/// Task-local, because it changes in place without a lock. Keep it in an actor to
+/// share it.
 pub class Slab<T> {
     var slots: [T?]
     var generations: [Int]

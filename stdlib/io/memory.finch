@@ -15,7 +15,8 @@ import bytes
 /// `MemoryDuplexTransport.pair()`; bytes written on one end are read on the other.
 ///
 /// Both ends are `Send`, so client and server tasks in `par let` or `scope.spawn` can
-/// speak arbitrary binary protocols with no OS sockets. `close()` on either end ends the
+/// speak arbitrary binary protocols with no OS sockets. Tasks that read one end at
+/// once take turns. `close()` on either end ends the
 /// stream for the peer once queued bytes are drained. The last reference
 /// to an end going away has the same effect.
 pub class MemoryDuplexTransport {

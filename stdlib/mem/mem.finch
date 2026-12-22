@@ -18,6 +18,8 @@
 /// and supports constant-time equality. Call `wipe()` to zero the bytes when you
 /// are done. The final release frees the buffer without zeroing it, because the
 /// time to wipe depends on the length and a `Drop` hook must be bounded.
+/// Task-local, because `wipe()` must not overlap a read and `clearForDrop()` cannot
+/// wait for one. Use `Secret` for a value that several tasks read.
 pub class SecretBytes {
     var raw: [UInt8]
     var wiped: Bool

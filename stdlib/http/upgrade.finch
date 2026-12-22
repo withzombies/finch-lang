@@ -37,6 +37,8 @@ pub struct UpgradedSocket {
 }
 
 /// A server's answer to a request that asked to change protocols.
+/// Task-local, because its callback may change captured variables. The server
+/// runs it once, on the task that holds the connection.
 pub enum UpgradeReply {
     /// Send 101 with these headers, then give the connection to the callback.
     /// Include `Upgrade`. The server supplies `Connection: Upgrade`.

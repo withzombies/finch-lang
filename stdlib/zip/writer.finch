@@ -20,6 +20,8 @@
 
 /// A sequential ZIP writer that retains entry metadata until `finish()` writes the
 /// directory.
+/// Task-local, because entries follow each other in the output. Other tasks can
+/// prepare their contents.
 pub class ZipWriter<W: io.ByteWriter> {
     let output: W
     let limits: Limits

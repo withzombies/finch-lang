@@ -44,6 +44,8 @@ pub func withPooledBuffer<P: BufferPool, R>(
 
 /// Bounded best-fit byte buffer pool that zeroes buffers on check-in to prevent
 /// cross-caller data leakage and caps both pool size and maximum retained buffer size.
+/// Task-local, because a lock would cost more than lending a small buffer. Use
+/// one pool per task.
 pub class BytePool {
     let maxPooled: Int
     let maxBufferSize: Int

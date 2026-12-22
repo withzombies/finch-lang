@@ -57,6 +57,7 @@ pub enum CsvErrorReason: Equatable, Debug {
 
 /// A task-local parser. Each push returns completed records and retains
 /// only the current incomplete record. Finish exactly once at EOF.
+/// Use one parser per input and hand the records to other tasks.
 pub class CsvParser {
     var state: CsvState
     var data: [UInt8]

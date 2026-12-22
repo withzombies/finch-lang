@@ -18,6 +18,8 @@
 
 /// Pure-Finch `Encoder` building a `TomlValue` tree for compiler-synthesized or
 /// handwritten `Encode` types.
+/// Task-local, because fields go out in order. Encode each value on its own and
+/// join the results.
 pub class TomlEncoder {
     var frames: [TomlRecordFrame]
     var lastValue: TomlValue?
@@ -26,6 +28,8 @@ pub class TomlEncoder {
 
 /// Pure-Finch `RecordDecoder` backed by a parsed TOML table with strict consumed-key
 /// tracking for unknown-key rejection.
+/// Task-local, because it remembers which keys it has read. The `TomlValue` it
+/// reads can be shared.
 pub class TomlRecordDecoder {
     let entries: [(String, TomlValue)]
     var consumed: [String]
@@ -33,6 +37,8 @@ pub class TomlRecordDecoder {
 }
 
 /// Pure-Finch `Decoder` backed by a parsed `TomlValue`.
+/// Task-local, because it remembers which keys it has read. The `TomlValue` it
+/// reads can be shared.
 pub class TomlDecoder {
     let value: TomlValue
     let tracker: TomlDecodeTracker

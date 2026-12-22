@@ -13,6 +13,8 @@
 
 /// Mutable binary encoder writing integers, IEEE-754 floats, varints, C-strings,
 /// length-prefixed blobs, and alignment padding into a byte buffer.
+/// Task-local, because every write goes to the end. Let each task fill its own
+/// writer and join the bytes.
 pub class ByteWriter {
     var buffer: [UInt8]
 }

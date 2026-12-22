@@ -16,6 +16,8 @@
 
 /// Stateful cursor-based binary decoder reading typed integers, IEEE-754 floats,
 /// varints, delimited frames, and C-strings with bounds checking.
+/// Task-local, because every read moves its one position. Several readers can
+/// start from the same bytes.
 pub class ByteReader {
     let data: [UInt8]
     var cursor: Int

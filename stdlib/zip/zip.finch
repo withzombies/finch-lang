@@ -62,6 +62,8 @@ pub func writer<W: io.ByteWriter>(_ output: W, limits: Limits) -> ZipWriter<W> {
 
 /// A sequential view of the entries in a seekable ZIP archive. Call `next()` to
 /// select an entry and `read(_:)` to consume its bytes.
+/// Task-local, because every read moves its one position. Tasks that extract in
+/// parallel each open a reader on the same file or bytes.
 pub class ZipReader<R: SeekableByteReader> {
     let source: R
     let records: [Record]

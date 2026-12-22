@@ -58,11 +58,14 @@ pub func reverseClosed(_ source: ClosedRange<Int>) -> ReversibleView<Int> {
 }
 
 /// A view reopens the captured source. A captured cursor keeps its position.
+/// Task-local, because the source may be a cursor and the callbacks may use
+/// captured variables. Call `toArray()` and share the array.
 pub struct View<T> {
     let open: () -> iter.PullSource<T>
 }
 
 /// A view that can start at either end without collecting its source.
+/// Task-local like `View`. Call `toArray()` and share the array.
 pub struct ReversibleView<T> {
     let open: (Bool, Int) -> iter.PullSource<T>
     let backward: Bool = false

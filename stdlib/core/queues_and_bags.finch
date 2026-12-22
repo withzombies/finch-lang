@@ -82,6 +82,7 @@ pub func queueToArray<T>(_ queue: Queue<T>) -> [T] {
 }
 
 /// Task-local pull cursor traversing a `Queue<T>` snapshot in FIFO order.
+/// The queue itself can be shared, and each task can open its own cursor.
 pub class QueueCursor<T> {
     let items: [T]
     var index: Int = 0
@@ -142,6 +143,7 @@ pub func stackToArray<T>(_ stack: Stack<T>) -> [T] {
 }
 
 /// Task-local pull cursor traversing a `Stack<T>` snapshot from top to bottom.
+/// The stack itself can be shared, and each task can open its own cursor.
 pub class StackCursor<T> {
     let items: [T]
     var index: Int

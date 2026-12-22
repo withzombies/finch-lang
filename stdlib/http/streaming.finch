@@ -59,6 +59,7 @@ impl<E: Display> Display for BodyError<E> {
 
 /// A task-local reader for one response block. Only a successful empty
 /// read indicates EOF. Leaving the block closes this reader.
+/// Other tasks can process the chunks, or send requests of their own.
 pub class BodyReader {
     let pull: (Int) -> Result<[UInt8], IOError>
     var open: Bool = true
@@ -67,6 +68,8 @@ pub class BodyReader {
 
 /// A transport returns the response without draining it. Use `use` to
 /// read the body and close the stream when the block exits.
+/// Task-local, because it lends one `BodyReader`. The client that opened it can
+/// send other requests at the same time.
 pub class ResponseStream {
     /// Status, version and headers available without consuming the body.
     pub let head: ResponseHead

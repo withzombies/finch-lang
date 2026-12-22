@@ -191,6 +191,7 @@ pub trait RandomSource {
 }
 
 /// SplitMix64 by Sebastiano Vigna. Start at the supplied seed, including zero.
+/// Task-local, because every draw changes its state. Seed one generator per task.
 pub class SplitMix64 {
     var state: UInt64
 }
@@ -201,6 +202,7 @@ impl SplitMix64 {
 }
 
 /// xoshiro256++ 1.0 by David Blackman and Sebastiano Vigna.
+/// Task-local, because every draw changes its state. Seed one generator per task.
 pub class Xoshiro256PlusPlus {
     var a: UInt64
     var b: UInt64

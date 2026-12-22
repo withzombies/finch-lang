@@ -32,6 +32,8 @@ pub func gzipReader<R: io.ByteReader>(_ source: R) -> GzipReader<R> {
 
 /// Compresses chunks as written and forwards compressed bytes to a sink.
 /// Use `use` for a complete stream or call `finish()` after the last chunk.
+/// Task-local, because the compressed bytes depend on everything written before.
+/// Use a writer per stream. A gzip file can hold several streams in a row.
 pub class GzipWriter<W: io.ByteWriter> {
     let sink: W
     let encoder: CodecHandle
@@ -78,6 +80,7 @@ impl<W: io.ByteWriter> GzipWriter<W> {
 }
 
 /// A bounded, pull-based decoder. Read through EOF to validate every trailer.
+/// Task-local, because every read moves its one position. Use a reader per stream.
 pub class GzipReader<R: io.ByteReader> {
     let source: R
     let decoder: CodecHandle

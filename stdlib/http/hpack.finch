@@ -38,6 +38,8 @@ pub func hpackEncode(_ fields: [HeaderField]) -> [UInt8] {
 }
 
 /// Stateful HPACK decoder maintaining an RFC 7541 dynamic header table.
+/// Task-local, because each block can change the table for the next. Use one
+/// decoder per connection.
 pub class HpackDecoder {
     var entries: [HeaderField]
     var currentSize: Int

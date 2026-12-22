@@ -16,6 +16,8 @@
 /// Supports both immediate TLS connections (`TlsStream.connect`) and mid-stream
 /// STARTTLS upgrades on an already-open plaintext socket (`TlsStream.upgradeClient`
 /// / `TlsStream.acceptServer`), and implements `io.ByteTransport`.
+/// Task-local, because its callbacks may use captured variables. Other tasks can
+/// write through `writer()`, or share a whole `TlsConnection`.
 pub class TlsStream {
     let session: TlsSession
     let readFn: (Int) -> Result<[UInt8], IOError>

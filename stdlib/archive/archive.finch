@@ -117,6 +117,8 @@ pub struct ArchiveError: Equatable, Debug {
 
 /// Check path components and byte budgets once per entry, before reading its body.
 /// A directory may be named after a child created it implicitly.
+/// Task-local, because each entry counts against what the others left. Use one
+/// index per archive.
 pub class Index {
     let limits: Limits
     var names: [String: Destination] = [:]

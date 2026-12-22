@@ -75,6 +75,8 @@ pub struct Walk<F: FileSystem> {
 
 /// A position in a sorted depth-first walk. Only siblings of active
 /// ancestors are kept. An unreadable directory is one final error item.
+/// Task-local, because every step moves its one position. The paths it yields
+/// can go to other tasks.
 pub class WalkCursor<F: FileSystem> {
     let files: F
     let ignoring: [String]

@@ -497,6 +497,26 @@ of a ticket that contains a shareable actor handle is safe. Giving away
 the actor itself while that ticket can still use it is a different
 operation.
 
+## Types that stay on one task
+
+Values and handles of the standard library can be used from several tasks.
+These types are the exceptions. The documentation of each one repeats its
+reason. A type that contains one of them stays on one task too.
+
+| Types | Why they stay on one task | For parallel work |
+| --- | --- | --- |
+| `File`, `Reader`, `bytes.ByteReader`, `io.LimitedReader`, `compress.GzipReader`, `tar.TarReader`, `zip.ZipReader` | Every read moves one position. | Open a reader in each task, or read in one task and hand on what it returns. |
+| `iter.PullSource`, `collections.QueueCursor`, `collections.StackCursor`, `mem.RingBufferCursor`, `fs.WalkCursor`, `watch.BatchCursor`, `watch.WatchStreamCursor` | Every step moves one position. | Open a cursor in each task, or collect the items and use `parMap`. |
+| `bytes.ByteWriter`, `io.FileWriter`, `fs.PendingFile`, `compress.GzipWriter`, `tar.TarWriter`, `zip.ZipWriter`, `asn1.Asn1Encoder`, `toml.TomlEncoder`, `term.LineBuilder` | The output depends on the order of the writes. | Prepare the parts in several tasks and write them in one. |
+| `Hasher`, `hash.Sha256Writer`, `encoding.CsvParser`, `strings.TextDecoder`, `http.HpackDecoder`, `asn1.Asn1Decoder`, `asn1.Asn1RecordDecoder`, `toml.TomlDecoder`, `toml.TomlRecordDecoder`, `archive.Index` | Each call depends on the input before it. | Use one for each input. |
+| `random.Xoshiro256PlusPlus`, `random.SplitMix64` | Every draw changes the state. | Seed one generator in each task. |
+| `mem.RingBuffer`, `mem.Slab`, `mem.BytePool` | They change in place without a lock. | Keep a buffer or slab in an actor. Use one pool in each task. |
+| `mem.SecretBytes` | Wiping must not overlap a read. | Use `mem.Secret` for a value that several tasks read. |
+| `Scope`, `http.BodyReader`, `http.ResponseStream` | They are valid only in the block that lends them. | Open a scope or send a request in each task. |
+| `iter.PullIterable`, `ranges.View`, `ranges.ReversibleView`, `http.UpgradeReply` | Their callbacks may use captured variables. | Call `toArray()` on a view and share the array. The server runs an upgrade on the task of its connection. |
+| `tls.TlsStream`, `websocket.Connection` | One task owns the connection and its input. | Write from other tasks through `writer()` or `sender()`, or share a `tls.TlsConnection`. |
+| `sql.MockSqlDb` | It records calls in order without a lock. | Use one mock in each task. |
+
 ## Reading compiler isolation diagnostics
 
 | What failed | How to fix it |

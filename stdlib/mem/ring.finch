@@ -16,6 +16,8 @@
 
 /// Fixed-capacity power-of-two circular ring buffer supporting O(1) index masking,
 /// double-ended push/pop/peek, overwriting push, and `Iterable` traversal.
+/// Task-local, because it changes in place without a lock. Keep it in an actor to
+/// share it, or use `sync.BoundedQueue`.
 pub class RingBuffer<T> {
     var slots: [T?]
     var head: Int
@@ -165,6 +167,7 @@ pub func ringToArray<T>(_ ring: RingBuffer<T>) -> [T] {
 }
 
 /// Task-local pull cursor iterating over a `RingBuffer<T>` snapshot in FIFO order.
+/// It reads a snapshot, whose items can go to other tasks.
 pub class RingBufferCursor<T> {
     let items: [T]
     var index: Int = 0

@@ -73,6 +73,8 @@ pub struct WatchBatches<W: FileWatcher> {
 
 /// Traverse one registration. A registration or read error is the last result the
 /// cursor yields.
+/// Task-local, because every step moves its one position. Each traversal of the
+/// shared watcher opens a registration of its own.
 pub class BatchCursor<W: FileWatcher> {
     let watcher: W
     let opened: Result<Subscription?, fs.FsError>
@@ -81,6 +83,7 @@ pub class BatchCursor<W: FileWatcher> {
 }
 
 /// Compatibility cursor for code that ends a traversal on a watch error.
+/// Task-local like `BatchCursor`.
 pub class WatchStreamCursor<W: FileWatcher> {
     let input: BatchCursor<W>
     let maxPolls: Int

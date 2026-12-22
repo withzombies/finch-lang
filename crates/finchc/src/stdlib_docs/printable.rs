@@ -1,17 +1,15 @@
-//! Which public library types can be printed. The checks read the compiler's
-//! own tables, so a new type is covered without being named here.
+//! Which public library types can be printed.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::BTreeSet;
 
 use finch_sema::{
-    DefId, SupportedTarget, Ty, WellKnown,
-    collect::{DefInfo, SemaContext},
-    module_loader::STDLIB_MODULES,
+    DefId, Ty, WellKnown,
+    collect::{DefKind, SemaContext},
     traits::satisfies_builtin_trait,
 };
 
-use super::collect;
+use super::audit::{assert_reviewed, library, public_types, qualified};
 
 /// Structs and enums with neither `Display` nor `Debug`, and why.
 const NOT_DATA: &[(&str, &[&str])] = &[
@@ -93,20 +91,6 @@ const NOT_DATA: &[(&str, &[&str])] = &[
     ),
 ];
 
-fn library() -> SemaContext {
-    let imports = STDLIB_MODULES
-        .iter()
-        .map(|(name, _)| format!("import {name}\n"))
-        .collect();
-    let (_, analysis) = collect::analyze(SupportedTarget::MacOsArm64, imports).unwrap();
-    analysis.ctx
-}
-
-fn qualified(ctx: &SemaContext, id: DefId) -> String {
-    let def = &ctx.defs[&id];
-    format!("{}.{}", ctx.modules[&def.module_id].name, def.name)
-}
-
 /// A conditional implementation counts. Its bounds name what the type
 /// arguments need, for example `BodyError<E>` where `E` is printable.
 fn has(ctx: &SemaContext, id: DefId, wanted: WellKnown) -> bool {
@@ -150,11 +134,8 @@ fn errors(ty: &Ty, in_error: bool, out: &mut BTreeSet<DefId>) {
     }
 }
 
-fn public_data(ctx: &SemaContext) -> impl Iterator<Item = &DefInfo> {
-    ctx.defs.values().filter(|def| {
-        def.vis.is_pub() && (ctx.structs.contains_key(&def.id) || ctx.enums.contains_key(&def.id))
-    })
-}
+/// The types that hold data. A class or an actor has an identity instead.
+const DATA: &[DefKind] = &[DefKind::Struct, DefKind::Enum];
 
 #[test]
 fn every_public_error_can_be_printed() {
@@ -210,7 +191,7 @@ fn public_data_types_have_a_text_form_or_a_reason() {
         .iter()
         .flat_map(|(_, names)| names.iter().map(ToString::to_string))
         .collect();
-    let silent: BTreeSet<_> = public_data(&ctx)
+    let silent: BTreeSet<_> = public_types(&ctx, DATA)
         .filter(|def| {
             def.id != WellKnown::Never.def_id()
                 && !has(&ctx, def.id, WellKnown::Display)
@@ -218,13 +199,7 @@ fn public_data_types_have_a_text_form_or_a_reason() {
         })
         .map(|def| qualified(&ctx, def.id))
         .collect();
-    let missing: Vec<_> = silent.difference(&excused).collect();
-    assert!(
-        missing.is_empty(),
-        "derive Debug for these types or add a reason to NOT_DATA: {missing:?}"
-    );
-    let stale: Vec<_> = excused.difference(&silent).collect();
-    assert!(stale.is_empty(), "remove from NOT_DATA: {stale:?}");
+    assert_reviewed(&silent, &excused, "NOT_DATA", "derive Debug");
 }
 
 /// A synthesized `Debug` prints every stored field. These types hold a field
@@ -243,7 +218,7 @@ fn types_that_hold_a_secret_write_their_own_debug() {
         "tls.TlsClientConfig",
         "tls.TlsServerConfig",
     ] {
-        let def = public_data(&ctx)
+        let def = public_types(&ctx, DATA)
             .find(|def| qualified(&ctx, def.id) == name)
             .unwrap();
         let debug = ctx

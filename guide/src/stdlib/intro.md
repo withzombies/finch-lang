@@ -61,7 +61,7 @@ lock or actor turn.
 
 - A copy of a value preserves references stored inside it. Two copies of a struct can refer to the same class.
 - `String`, `Array`, `Dictionary` and `Set` use copy-on-write buffers. Copying the collection initially shares the buffer. Mutation can reuse it when exclusive or copy it when another value still needs it. The runtime can switch an exclusive buffer to local reference counting and promote it again before sharing.
-- Handles such as `Scope` and `Reader` stay in one task. Shareable handles include `Atomic<Int>`, `Mutex<T>` when `T: Send`, `Semaphore`, `Service<State>`, `Pool`, `Cancellation`, `Socket` and `Listener`.
+- A few types such as `Scope` and `Reader` stay on one task. See [the list and its reasons](../isolation-and-sending.md#types-that-stay-on-one-task). Shareable handles include `Atomic<Int>`, `Mutex<T>` when `T: Send`, `Semaphore`, `Service<State>`, `Pool`, `Cancellation`, `Socket` and `Listener`.
 
 ## `Send` and Isolation Contracts
 

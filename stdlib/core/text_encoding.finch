@@ -59,6 +59,7 @@ pub func decodeUtf32(_ units: [UInt32]) -> Result<String, TextError> {
 
 /// A task-local incremental decoder. Only an unfinished code point survives
 /// a successful call. A failure or finish permanently closes the decoder.
+/// Use one decoder per input.
 pub class TextDecoder {
     let encoding: TextEncoding
     let mode: TextDecodingMode

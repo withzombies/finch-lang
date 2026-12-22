@@ -92,7 +92,7 @@ review:
   tasks call a shared handle at once, or wait for a turn. Return `.busy`
   only where waiting could never end. Keep a type or a callback on one
   task only for a specific reason, and write that reason in its
-  documentation.
+  documentation. List such a type in [the guide's table](guide/src/isolation-and-sending.md#types-that-stay-on-one-task).
 - **Let tasks move.** Tie nothing to an OS thread. Hold no thread-local
   state or thread-owned lock across a wait. Name the foreign API or
   invariant behind every exception.

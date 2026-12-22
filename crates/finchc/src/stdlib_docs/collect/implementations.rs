@@ -40,7 +40,7 @@ impl Catalog<'_> {
         let Some(prelude) = modules.get_mut("prelude") else {
             return;
         };
-        for def in self.public() {
+        for def in super::public(self.ctx) {
             let args = vec![];
             let ty = if self.ctx.enums.contains_key(&def.id) {
                 Ty::Enum { def: def.id, args }

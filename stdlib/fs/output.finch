@@ -31,6 +31,7 @@ pub enum WriteMode: Debug {
 
 /// A task-local destination used by io.withWriter and archive extraction.
 /// After finish or discard, every reference to the same output is closed.
+/// Several tasks can stage a file each below one shared `Root`.
 pub class PendingFile {
     let storage: OutputStorage
     var closed: Bool = false

@@ -2,11 +2,15 @@
 //! Analyze the production import graph once per book, then feed the examples
 //! through the very same doctest path as handwritten chapters.
 
+#[cfg(test)]
+mod audit;
 mod collect;
 mod native;
 #[cfg(test)]
 mod printable;
 mod render;
+#[cfg(test)]
+mod sendable;
 mod source;
 #[cfg(test)]
 mod tests;

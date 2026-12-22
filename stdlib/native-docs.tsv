@@ -113,7 +113,7 @@ Feeder.pushAll	Offers items in array order, skipping any the worklist rejects.
 Field	Distinguishes a missing record field from a present value, including an explicit null.
 Field.case.missing	The record did not contain this field.
 Field.case.present	The record contained this field. An optional value can be explicitly `nil`.
-File	A task-local open file. Aliases share the file position and the same close operation.
+File	A task-local open file. Aliases share the file position and the same close operation. Tasks that read in parallel each open the file.
 File.close	Closes the file for all aliases. Repeated closes are harmless.
 File.open	Opens an existing file. If write access is denied or the filesystem is read-only, retries with read access alone.
 File.openReadOnly	Opens an existing file for reading without requesting write access.
@@ -129,7 +129,7 @@ Float64.isSignNegative	Tests the sign bit, including on negative zero and NaNs.
 Float64.toBits	Returns the raw IEEE 754 binary64 bits, preserving signed zero and NaN payloads.
 Hashable	Defines how a value contributes to a hash. Equal values must hash alike.
 Hashable.hash	Feeds this value's equality-relevant parts into the supplied hasher.
-Hasher	A task-local accumulator for combining hashable values.
+Hasher	A task-local accumulator for combining hashable values. The result depends on their order.
 Hasher.combine	Mixes one hashable value into the running hash.
 Hasher.finish	Returns the accumulated hash as an `Int`.
 IOError	Reports a closed handle, missing file, unsupported operation, exceeded limit or other I/O failure.
@@ -165,7 +165,7 @@ JsonError.case.invalidValue	The JSON value does not satisfy the requested type.
 JsonError.case.missingKey	The JSON object omits a required field.
 JsonError.case.unknownKey	The JSON object has a key the requested type does not declare.
 Listener	A shareable TCP listener. Accepted connections have their own sockets.
-Listener.accept	Waits for one incoming connection and returns its socket.
+Listener.accept	Waits for one incoming connection and returns its socket. Several tasks can wait at once, and each connection goes to one of them.
 Listener.bind	Starts listening at an address. Port zero asks the system to choose a free port.
 Listener.close	Stops accepting connections for every alias of this listener. Repeated closes are harmless.
 Listener.connections	Produces a lazy stream of accepted sockets.
@@ -200,7 +200,7 @@ Range	A half-open interval from its lower bound up to, but excluding, its upper 
 Range.contains	Tests whether the value is at least the lower bound and below the upper bound.
 Range.exactCount	Counts the integers before the upper bound. Returns `nil` if the count cannot fit in `Int`.
 Range.stream	Yields integers in order up to but excluding the upper bound.
-Reader	A task-local file reader whose byte offset advances independently of the original file.
+Reader	A task-local file reader whose byte offset advances independently of the original file. Its lines can go to other tasks.
 Reader.readBytes	Reads up to the byte limit and advances this reader's position. An empty array signals end of file for a positive limit.
 Reader.readLine	Reads a line at this reader's position. A blank line and end of file can both return `.ok("")`.
 RecordDecoder	Reads named fields while keeping a missing key distinct from an explicit null.
@@ -217,7 +217,7 @@ Result.ok	Returns the success payload as an optional, or `nil` on failure.
 Result.unwrapOr	Returns the success value or uses the supplied fallback on failure.
 ScalarView	A view of a string's Unicode scalar values. A single grapheme can contain several scalars.
 ScalarView.toArray	Collects the Unicode scalars in text order.
-Scope	Owns a group of child tasks and waits for them to finish before leaving the scope.
+Scope	Owns a group of child tasks and waits for them to finish before leaving the scope. Task-local, because it is valid only in its block. A child opens a scope of its own.
 Scope.serve	Starts an owner task for a service and waits for its state factory to succeed or fail.
 Scope.spawn	Starts a child in this scope. The scope waits for it even if the parent returns early.
 Semaphore	Limits concurrent access with a shared count of available permits. Start with at least one permit. Releasing more than were acquired traps.
@@ -256,7 +256,7 @@ Socket.close	Closes the connection for all aliases. Repeated closes are harmless
 Socket.connect	Opens a TCP connection. The timed host overload shares its deadline across lookup and connection attempts.
 Socket.isQuiet	Whether the peer has neither closed the connection nor sent anything still unread. Looks once and never waits. A pool uses it to find a connection that the server closed.
 Socket.peerEndpoint	Returns the connected peer's numeric address and port as text.
-Socket.read	Reads up to the byte limit. With a positive limit, an empty array signals end of stream.
+Socket.read	Reads up to the byte limit. With a positive limit, an empty array signals end of stream. Tasks that read at once take turns.
 Socket.readByte	Returns one byte as an integer from 0 through 255, or `.err(.closed)` at end of stream.
 Socket.readLine	Removes the LF or CRLF terminator. Returns any final unterminated line, then `.err(.closed)`.
 Socket.writeAll	Writes all UTF-8 bytes, waiting for socket capacity as needed.

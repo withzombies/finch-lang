@@ -48,6 +48,8 @@ pub func writer<W: io.ByteWriter>(_ output: W, limits: Limits) -> TarWriter<W> {
 
 /// A forward-only tar reader. Call `next()` for an entry, then `read(_:)` for its
 /// contents. Advancing skips any unread bytes.
+/// Task-local, because every read moves its one position. The contents of an
+/// entry can go to another task.
 pub class TarReader<R: io.ByteReader> {
     let source: R
     let index: archive.Index
@@ -62,6 +64,8 @@ pub class TarReader<R: io.ByteReader> {
 
 /// Write tar entries to a sink. A successful `use` block finishes after the last
 /// entry.
+/// Task-local, because entries follow each other in the output. Other tasks can
+/// prepare their contents.
 pub class TarWriter<W: io.ByteWriter> {
     let output: W
     let index: archive.Index

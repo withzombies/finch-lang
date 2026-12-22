@@ -179,6 +179,7 @@ pub struct Sha256: Equatable, Debug {
 }
 
 /// A task-local writer that computes one SHA-256 digest incrementally.
+/// The digest depends on the order of the bytes, so use one writer per input.
 pub class Sha256Writer {
     let id: Int
     var digest: [UInt8]? = nil

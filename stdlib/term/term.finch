@@ -180,6 +180,7 @@ impl Line {
 
 /// Task-local construction. `build()` leaves the builder available for
 /// further appends, and `clear()` cannot affect an earlier snapshot.
+/// The finished `Line` can be shared.
 pub class LineBuilder {
     var spans: [Span]
 }
