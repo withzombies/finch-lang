@@ -123,7 +123,6 @@ pub type StringPart = Interpolation<Expr>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Interpolation<E> {
     Literal(String),
-    Expr(E),
     Formatted(Box<FormatField<E>>),
 }
 
@@ -132,7 +131,6 @@ impl<E> Interpolation<E> {
     pub fn expressions(&self) -> impl Iterator<Item = &E> {
         match self {
             Self::Literal(_) => [None, None, None],
-            Self::Expr(value) => [Some(value), None, None],
             Self::Formatted(field) => [
                 Some(&field.value),
                 field.width.as_ref(),
@@ -147,7 +145,6 @@ impl<E> Interpolation<E> {
     pub fn expressions_mut(&mut self) -> impl Iterator<Item = &mut E> {
         match self {
             Self::Literal(_) => [None, None, None],
-            Self::Expr(value) => [Some(value), None, None],
             Self::Formatted(field) => [
                 Some(&mut field.value),
                 field.width.as_mut(),

@@ -145,7 +145,6 @@ pub fn update(expr: &HirExpr) -> Option<Update<'_>> {
         HirExprKind::InterpolatedString(parts) => {
             let (first, rest) = parts.split_first()?;
             let first = match first {
-                HirStringPart::Expr(value) => value,
                 HirStringPart::Formatted(field)
                     if field.label.is_none()
                         && field.spec.colon.is_none()

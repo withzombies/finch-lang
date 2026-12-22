@@ -63,19 +63,8 @@ fn proof_closing_hashes() {
     }
 }
 
-// The body below contains no escape introducer. Entering the independent
-// recursive interpolation parser must fail this proof.
-#[cfg(kani)]
-fn unexpected_interpolation(_: &mut ScanCursor<'_>) {
-    panic!("plain text cannot enter interpolation");
-}
-
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::stub_verified(super::has_closing_hashes))]
-#[cfg_attr(
-    kani,
-    kani::stub(super::skip_interpolation_body, unexpected_interpolation)
-)]
 #[cfg_attr(kani, kani::unwind(9))]
 #[cfg_attr(not(kani), test)]
 fn proof_raw_body_boundary() {

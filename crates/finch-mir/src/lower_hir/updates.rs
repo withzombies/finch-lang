@@ -104,14 +104,6 @@ impl FnLowerer<'_, '_> {
                 }
                 out.push(value);
             }
-            HirStringPart::Expr(expr) => {
-                let value = self.lower_expr(expr);
-                if !self.is_live() {
-                    return None;
-                }
-                let ty = self.resolve_ty(&expr.ty);
-                out.push(self.emit_to_string(value, &ty, expr.span));
-            }
         }
         Some(())
     }

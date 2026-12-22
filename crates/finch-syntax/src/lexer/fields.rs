@@ -78,32 +78,24 @@ pub(super) fn literal_brace(cursor: &mut Cursor<'_>, bag: &mut DiagnosticBag) ->
     None
 }
 
-pub(super) fn interpolation(
-    cursor: &mut Cursor<'_>,
-    bag: &mut DiagnosticBag,
-    brace: bool,
-    formatted: bool,
-    open: Span,
-) -> (Vec<Token>, Span) {
-    if formatted && !brace {
-        bag.emit(
-            Diagnostic::error("parenthesized interpolation is unavailable in f-strings")
-                .with_code("E0014")
-                .with_primary_label(open, "use `{expression}` in an f-string"),
-        );
-    }
+/// One inserted expression and its delimiters.
+pub(super) struct FieldTokens {
+    pub open: Span,
+    pub tokens: Vec<Token>,
+    pub close: Span,
+}
+
+/// Read a field up to its closing brace. The opening brace is consumed.
+pub(super) fn field(cursor: &mut Cursor<'_>, bag: &mut DiagnosticBag) -> FieldTokens {
+    let end = cursor.pos();
+    let open = cursor.span(end.saturating_sub(1), end);
     let mut tokens = Vec::new();
-    let close = lex_loop(
-        cursor,
-        &mut tokens,
-        bag,
-        if brace {
-            Mode::Field
-        } else {
-            Mode::Interpolation
-        },
-    );
-    (tokens, close)
+    let close = lex_loop(cursor, &mut tokens, bag, Mode::Field);
+    FieldTokens {
+        open,
+        tokens,
+        close,
+    }
 }
 
 pub(super) fn lex_spec(
@@ -121,7 +113,7 @@ pub(super) fn lex_spec(
             Some('{') => {
                 cursor.bump();
                 out.push(Token::new(
-                    TokenKind::InterpStart,
+                    TokenKind::DimensionStart,
                     cursor.span_from(start),
                     false,
                     false,
@@ -129,7 +121,7 @@ pub(super) fn lex_spec(
                 let mut tokens = Vec::new();
                 let close = lex_loop(cursor, &mut tokens, bag, Mode::Dimension);
                 out.extend(tokens);
-                out.push(Token::new(TokenKind::InterpEnd, close, false, false));
+                out.push(Token::new(TokenKind::DimensionEnd, close, false, false));
             }
             Some('"' | '\n' | '\r') | None => {
                 missing_brace(cursor, bag);

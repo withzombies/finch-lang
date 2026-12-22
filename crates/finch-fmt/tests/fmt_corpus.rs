@@ -327,8 +327,8 @@ fn preserves_raw_multiline_and_interpolated_strings_byte_for_byte() {
     let src = "\
 func strings() {
 let raw = #\"\\d+\\.finch   \"#
-let interp = \"sum=\\(a+b) nested=\\(items.join(\" | \"))\"
-let rawInterp = #\"Name: \"\\#(label)\"\"#
+let interp = f\"sum={a+b} nested={items.join(\" | \")}\"
+let quoted = #\"Name: \"\\(label)\"\"#
 let multi = \"\"\"
         indented line   
           more indented
@@ -338,8 +338,8 @@ let multi = \"\"\"
     let expected = "\
 func strings() {
     let raw = #\"\\d+\\.finch   \"#
-    let interp = \"sum=\\(a+b) nested=\\(items.join(\" | \"))\"
-    let rawInterp = #\"Name: \"\\#(label)\"\"#
+    let interp = f\"sum={a+b} nested={items.join(\" | \")}\"
+    let quoted = #\"Name: \"\\(label)\"\"#
     let multi = \"\"\"
         indented line   
           more indented

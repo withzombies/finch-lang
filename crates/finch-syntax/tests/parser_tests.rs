@@ -333,7 +333,7 @@ trait Decode {
 trait Scored {
     func points() -> Int
     func label() -> String {
-        "\(self.points()) points"
+        f"{self.points()} points"
     }
 }
 "#,
@@ -1374,12 +1374,12 @@ impl Encode for User {
 }
 
 func run() -> Result<String, AppError> {
-    let welcome = """
-        Hello, \(name)
+    let welcome = f"""
+        Hello, {name}
         Ready.
         """
     let pattern = #"\d+\.finch"#
-    let quoted = #"The name is "\#(name)"."#
+    let quoted = f"The name is \"{name}\"."
     let scores: [String: Int?] = [:]
     let empty: [Int] = []
     let page = retry(attempts: 3) {
@@ -1410,8 +1410,8 @@ fn panic_free_recovery_on_malformed_tokens_and_ast_edge_cases() {
         "#if os(Windows) && (\nfunc f() {}\n",
         "#else\n#endif\n#elseif arch(arm64)",
         // Unterminated strings, raw strings, interpolations, block comments
-        "func f() { let s = \"hello \\(1 + 2 }",
-        "func f() { let s = #\"unterminated \\#(x }",
+        "func f() { let s = f\"hello {1 + 2 }",
+        "func f() { let s = #\"unterminated }",
         "func f() { /* nested /* unterminated",
         // Malformed tuples, types, closures, weak fields, selectors
         "struct S { weak var x: Int { 1 } }",
@@ -1525,7 +1525,6 @@ fn f_string_errors_have_local_spans_and_recover() {
         r#"f"{n:>2.}""#,
         r#"f"{n:{w:04d}}""#,
         r#"f"{n:{}}""#,
-        r#"f"bad \(n)""#,
         r#"f"{n:1234567890123456789012345}""#,
     ] {
         let input = format!("let n = {literal}\nlet next = 1");

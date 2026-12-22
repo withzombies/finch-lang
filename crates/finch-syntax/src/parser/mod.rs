@@ -44,7 +44,7 @@ pub struct Parser<'src> {
     /// When a `>>` token is split to close nested generic lists (`A<B<C>>`),
     /// holds the span of the remaining second `>` token.
     pending_gt: Option<Span>,
-    /// Depth of enclosing `(...)`, `[...]`, and `\(...\)` groupings (reset inside `{ ... }`).
+    /// Depth of enclosing `(...)`, `[...]` and f-string field groupings (reset inside `{ ... }`).
     grouping_depth: usize,
     /// Whether `{` may attach as a trailing closure to a call expression.
     /// Set to `false` inside outer `if`, `while`, `for`, `match` headers.

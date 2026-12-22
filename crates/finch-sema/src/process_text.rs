@@ -48,7 +48,6 @@ fn fixed(expr: &Expr) -> bool {
         ExprKind::Binary { lhs, rhs, .. } => fixed(lhs) && fixed(rhs),
         ExprKind::InterpolatedString(parts) => parts.iter().all(|part| match part {
             StringPart::Literal(_) => true,
-            StringPart::Expr(value) => fixed(value),
             StringPart::Formatted(field) => fixed(&field.value),
         }),
         _ => false,
@@ -92,7 +91,6 @@ fn inspect(expr: &Expr, shell: bool, bag: &mut DiagnosticBag) {
             for part in parts {
                 let value = match part {
                     StringPart::Literal(_) => continue,
-                    StringPart::Expr(value) => value,
                     StringPart::Formatted(field) => &field.value,
                 };
                 if fixed(value) {

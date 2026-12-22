@@ -337,19 +337,13 @@ fn lex_raw_strings_single_and_double_hash() {
 }
 
 #[test]
-fn lex_raw_string_with_interpolation() {
-    let src = r###"#"The name is "\#(name)"."#"###;
-    let kinds = lex_kinds(src);
+fn lex_raw_string_keeps_a_plain_backslash_and_parenthesis() {
+    let kinds = lex_kinds(r###"#"\((\d+)\)"# #"name \(name)"#"###);
     assert_eq!(
         kinds,
         vec![
-            TokenKind::StringStart,
-            TokenKind::StringSegment("The name is \"".into()),
-            TokenKind::InterpStart,
-            TokenKind::Ident("name".into()),
-            TokenKind::InterpEnd,
-            TokenKind::StringSegment("\"".to_string() + "."),
-            TokenKind::StringEnd,
+            TokenKind::StringLit(r"\((\d+)\)".into()),
+            TokenKind::StringLit(r"name \(name)".into()),
             TokenKind::Eof,
         ]
     );
@@ -357,17 +351,17 @@ fn lex_raw_string_with_interpolation() {
 
 #[test]
 fn lex_nested_string_interpolation() {
-    let src = r#""outer \("inner \(x + 1)") end""#;
+    let src = r#"f"outer {f"inner {x + 1}"} end""#;
     let kinds = lex_kinds(src);
     assert_eq!(
         kinds,
         vec![
             TokenKind::StringStart,
             TokenKind::StringSegment("outer ".into()),
-            TokenKind::InterpStart,
+            TokenKind::FieldStart,
             TokenKind::StringStart,
             TokenKind::StringSegment("inner ".into()),
-            TokenKind::InterpStart,
+            TokenKind::FieldStart,
             TokenKind::Ident("x".into()),
             TokenKind::Plus,
             TokenKind::IntLit {
@@ -375,9 +369,9 @@ fn lex_nested_string_interpolation() {
                 value: 1,
                 base: IntBase::Decimal
             },
-            TokenKind::InterpEnd,
+            TokenKind::FieldEnd,
             TokenKind::StringEnd,
-            TokenKind::InterpEnd,
+            TokenKind::FieldEnd,
             TokenKind::StringSegment(" end".into()),
             TokenKind::StringEnd,
             TokenKind::Eof,
@@ -400,16 +394,16 @@ fn lex_multiline_string_strips_closing_indentation() {
 
 #[test]
 fn lex_multiline_string_with_interpolation() {
-    let src = "\"\"\"\n    Hello, \\(name)\n    Ready.\n    \"\"\"";
+    let src = "f\"\"\"\n    Hello, {name}\n    Ready.\n    \"\"\"";
     let kinds = lex_kinds(src);
     assert_eq!(
         kinds,
         vec![
             TokenKind::StringStart,
             TokenKind::StringSegment("Hello, ".into()),
-            TokenKind::InterpStart,
+            TokenKind::FieldStart,
             TokenKind::Ident("name".into()),
-            TokenKind::InterpEnd,
+            TokenKind::FieldEnd,
             TokenKind::StringSegment("\nReady.".into()),
             TokenKind::StringEnd,
             TokenKind::Eof,

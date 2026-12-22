@@ -773,8 +773,10 @@ fn consume_until_stmt_end(tokens: &[Token], start: usize) -> usize {
             TokenKind::RBrace => {
                 brace_depth = brace_depth.saturating_sub(1);
             }
-            TokenKind::LParen | TokenKind::InterpStart | TokenKind::FieldStart => paren_depth += 1,
-            TokenKind::RParen | TokenKind::InterpEnd | TokenKind::FieldEnd => {
+            TokenKind::LParen | TokenKind::DimensionStart | TokenKind::FieldStart => {
+                paren_depth += 1
+            }
+            TokenKind::RParen | TokenKind::DimensionEnd | TokenKind::FieldEnd => {
                 paren_depth = paren_depth.saturating_sub(1);
             }
             TokenKind::LBracket => bracket_depth += 1,

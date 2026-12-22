@@ -223,7 +223,7 @@ impl<'pkg> LowerCtx<'pkg> {
         b.ret(span);
 
         b.switch_to_block(failure);
-        let text = self.emit_to_string_with_cancel(
+        let text = self.emit_report_with_cancel(
             &mut b,
             Operand::Copy(Place::local(result).variant_payload(RES_ERR_TAG, 0)),
             error_ty,
@@ -3397,6 +3397,7 @@ impl<'pkg> LowerCtx<'pkg> {
         b.assign(acc, Rvalue::Use(Operand::move_local(combined)), span);
     }
 
+    /// The text of a type that has `Display`.
     pub fn emit_to_string_with_cancel(
         &mut self,
         b: &mut MirBuilder,
@@ -3458,41 +3459,6 @@ impl<'pkg> LowerCtx<'pkg> {
                 );
                 b.switch_to_block(bb_next);
             }
-            Ty::Optional(inner) => {
-                let mty = self.lower_ty(ty);
-                let opt_tmp = b.new_temp(mty, None, span);
-                b.assign(opt_tmp, Rvalue::Use(op), span);
-                let tag = b.new_temp(MirType::i64(), None, span);
-                b.assign(tag, Rvalue::Discriminant(Place::local(opt_tmp)), span);
-                let bb_some = b.new_block();
-                let bb_none = b.new_block();
-                let bb_join = b.new_block();
-                b.switch_int(
-                    Operand::move_local(tag),
-                    vec![(i128::from(OPT_NONE_TAG), bb_none)],
-                    bb_some,
-                    span,
-                );
-                b.switch_to_block(bb_none);
-                b.assign(out, Rvalue::Use(Operand::const_str("nil")), span);
-                b.goto(bb_join, span);
-
-                b.switch_to_block(bb_some);
-                let inner_s = self.emit_to_string_with_cancel(
-                    b,
-                    Operand::Copy(Place::local(opt_tmp).variant_payload(OPT_SOME_TAG, 0)),
-                    inner,
-                    cancel_block,
-                    span,
-                );
-                b.assign(out, Rvalue::Use(Operand::move_local(inner_s)), span);
-                b.goto(bb_join, span);
-                b.switch_to_block(bb_join);
-            }
-            // These have no Display. Their type name would hide the contents.
-            Ty::Array(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Result { .. } => {
-                return self.emit_debug_with_cancel(b, op, ty, cancel_block, span);
-            }
             _ if ty.is_unicode_scalar() => {
                 let scalars = b.new_temp(self.lower_ty(&Ty::array(ty.clone())), None, span);
                 b.assign(
@@ -3517,50 +3483,21 @@ impl<'pkg> LowerCtx<'pkg> {
                 b.switch_to_block(bb_next);
             }
             _ => {
-                // Try Display.description(), then Debug.debugDescription(), else type display fallback.
-                let display_fid = self
-                    .resolve_trait_method_func(
-                        WellKnown::Display.def_id(),
-                        WellKnown::DisplayDescriptionMethod.def_id(),
-                        ty,
-                        &[],
-                    )
-                    .or_else(|| {
-                        self.resolve_trait_method_func(
-                            WellKnown::Debug.def_id(),
-                            WellKnown::DebugDescriptionMethod.def_id(),
-                            ty,
-                            &[],
-                        )
-                    });
-                if let Some(fid) = display_fid {
-                    let bb_next = b.new_block();
-                    let bb_cancel = cancel_block.unwrap_or_else(|| {
-                        let cur = b.current_block();
-                        let c = b.new_block();
-                        b.switch_to_block(c);
-                        b.propagate_cancel(span);
-                        b.switch_to_block(cur);
-                        c
-                    });
-                    b.call(
-                        MirCallee::Direct(fid),
-                        vec![op],
-                        Some(Place::local(out)),
-                        bb_next,
-                        None,
-                        Some(bb_cancel),
-                        false,
-                        span,
-                    );
-                    b.switch_to_block(bb_next);
-                } else {
-                    b.assign(
-                        out,
-                        Rvalue::Use(Operand::const_str(self.package.display_ty(ty))),
-                        span,
-                    );
+                let trait_def = WellKnown::Display.def_id();
+                let method = WellKnown::DisplayDescriptionMethod.def_id();
+                if let Some(description) =
+                    self.resolve_trait_method_func(trait_def, method, ty, &[])
+                {
+                    return Self::call_description(b, description, op, cancel_block, span);
                 }
+                self.diagnostics.emit(
+                    finch_diagnostics::Diagnostic::error(format!(
+                        "`{}` has no text form",
+                        self.package.display_ty(ty)
+                    ))
+                    .with_code("E9001")
+                    .with_primary_label(span, "expected a `Display` implementation"),
+                );
             }
         }
         out

@@ -2,7 +2,7 @@
 //!
 //! A newline terminates a statement at block/top level (`grouping_depth == 0`)
 //! unless:
-//! - We are inside `(...)`, `[...]`, or string interpolation `\(...\)`.
+//! - We are inside `(...)`, `[...]`, or an f-string field.
 //! - The previous token forces continuation (trailing binary/assignment
 //!   operators, commas, `:`, `->`, `=>`, `.`, `?.`, opening delimiters, etc.).
 //! - The next token forces continuation (leading `.`, `?.`, `where`, `->`).
@@ -63,7 +63,7 @@ pub fn is_trailing_continuation(kind: &TokenKind) -> bool {
             | TokenKind::Semi
             | TokenKind::VirtualSemi
             | TokenKind::StringStart
-            | TokenKind::InterpStart | TokenKind::FieldStart
+            | TokenKind::DimensionStart | TokenKind::FieldStart
             | TokenKind::DocComment(_)
     )
 }
@@ -81,7 +81,7 @@ pub fn is_leading_continuation(kind: &TokenKind) -> bool {
             | TokenKind::RBrace
             | TokenKind::Semi
             | TokenKind::VirtualSemi
-            | TokenKind::InterpEnd
+            | TokenKind::DimensionEnd
             | TokenKind::FieldEnd
             | TokenKind::StringEnd
             | TokenKind::Eof
@@ -89,7 +89,7 @@ pub fn is_leading_continuation(kind: &TokenKind) -> bool {
 }
 
 /// Determines whether a newline between `prev` and `next` terminates a statement
-/// at the given `(...)`/`[...]`/`\(...\)` grouping depth.
+/// at the given `(...)`, `[...]` and f-string field grouping depth.
 pub fn newline_terminates_stmt(prev: &TokenKind, next: &TokenKind, grouping_depth: usize) -> bool {
     if grouping_depth > 0 {
         return false;
@@ -120,13 +120,13 @@ pub fn insert_virtual_semicolons(tokens: Vec<Token>) -> Vec<Token> {
         match tok.kind {
             TokenKind::LParen
             | TokenKind::LBracket
-            | TokenKind::InterpStart
+            | TokenKind::DimensionStart
             | TokenKind::FieldStart => {
                 grouping_depth += 1;
             }
             TokenKind::RParen
             | TokenKind::RBracket
-            | TokenKind::InterpEnd
+            | TokenKind::DimensionEnd
             | TokenKind::FieldEnd => {
                 grouping_depth = grouping_depth.saturating_sub(1);
             }

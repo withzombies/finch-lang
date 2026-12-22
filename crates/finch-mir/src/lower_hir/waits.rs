@@ -147,7 +147,6 @@ fn expr(value: &HirExpr, child: SemaLocalId) -> Next {
             .iter()
             .find_map(|part| match part {
                 HirStringPart::Literal(_) => None,
-                HirStringPart::Expr(value) => Some(expr(value, child)),
                 HirStringPart::Formatted(field) => Some(expr(&field.value, child)),
             })
             .map_or(Next::Works, Next::before_work),

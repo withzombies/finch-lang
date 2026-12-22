@@ -6,6 +6,7 @@ pub mod cursor;
 mod fields;
 pub mod newlines;
 pub mod numbers;
+mod parenthesized;
 pub mod strings;
 pub mod token;
 
@@ -34,12 +35,13 @@ pub fn lex(file_id: FileId, source: &str, bag: &mut DiagnosticBag) -> Vec<Token>
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     File,
-    Interpolation,
+    /// The former `\(expr)`, which is always an error.
+    OldField,
     Field,
     Dimension,
 }
 
-/// Reuse normal expression lexing inside interpolations and format fields.
+/// Reuse normal expression lexing inside format fields and their dimensions.
 /// A nested call, subscript, dictionary or closure owns its delimiters.
 fn lex_loop(
     cursor: &mut Cursor<'_>,
@@ -72,7 +74,7 @@ fn lex_tokens(
 
         let start = cursor.pos();
         let Some(ch) = cursor.peek() else {
-            if mode == Mode::Interpolation {
+            if mode == Mode::OldField {
                 bag.emit(
                     Diagnostic::error("unterminated string interpolation; expected `)`")
                         .with_code("E0003")
@@ -85,8 +87,7 @@ fn lex_tokens(
             return cursor.span(start, start);
         };
 
-        // Handle closing `)` of string interpolation
-        if mode == Mode::Interpolation && ch == ')' && depth == 0 {
+        if mode == Mode::OldField && ch == ')' && depth == 0 {
             cursor.bump();
             return cursor.span_from(start);
         }

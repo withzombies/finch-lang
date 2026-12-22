@@ -141,11 +141,11 @@ fn multiline_string_edge_cases_empty_continuation_raw_and_interp_boundaries() {
     let ast = parse_ok(
         r#"
 func ml(_ name: String) {
-    let a = """
-        \(name)
+    let a = f"""
+        {name}
         """
-    let b = """
-        Hello, \(name)
+    let b = f"""
+        Hello, {name}
         """
 }
 "#,
@@ -172,12 +172,12 @@ fn interpolated_string_parses_nested_and_multiline_expressions() {
     let stmts = first_fn_stmts(
         r#"
 func interp(_ a: Int, _ b: Int) {
-    let s1 = "sum = \(a + b)"
-    let s2 = "outer \("inner \(a)")"
-    let s3 = "multi \(
+    let s1 = f"sum = {a + b}"
+    let s2 = f"outer {f"inner {a}"}"
+    let s3 = f"multi {
         a
         + b
-    )"
+    }"
 }
 "#,
     );
@@ -190,7 +190,7 @@ func interp(_ a: Int, _ b: Int) {
             assert_eq!(parts.len(), 2);
             assert!(matches!(&parts[0], StringPart::Literal(l) if l == "sum = "));
             assert!(
-                matches!(&parts[1], StringPart::Expr(e) if matches!(e.kind, ExprKind::Binary { op: BinaryOp::Add, .. }))
+                matches!(&parts[1], StringPart::Formatted(f) if matches!(f.value.kind, ExprKind::Binary { op: BinaryOp::Add, .. }))
             );
         }
         other => panic!("expected InterpolatedString, got {other:?}"),

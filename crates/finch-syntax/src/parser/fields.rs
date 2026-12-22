@@ -108,7 +108,7 @@ impl Parser<'_> {
     fn field_expression(&mut self, bag: &mut DiagnosticBag) -> Expr {
         if matches!(
             self.cur_kind(),
-            TokenKind::FieldEnd | TokenKind::InterpEnd | TokenKind::Colon | TokenKind::Eq
+            TokenKind::FieldEnd | TokenKind::DimensionEnd | TokenKind::Colon | TokenKind::Eq
         ) {
             let span = self.cur_span();
             bag.emit(
@@ -138,9 +138,9 @@ impl Parser<'_> {
     }
 
     fn format_dimension(&mut self, bag: &mut DiagnosticBag) -> Option<Expr> {
-        if self.eat(&TokenKind::InterpStart).is_some() {
+        if self.eat(&TokenKind::DimensionStart).is_some() {
             let expr = self.field_expression(bag);
-            if !self.at(&TokenKind::InterpEnd) {
+            if !self.at(&TokenKind::DimensionEnd) {
                 bag.emit(
                     Diagnostic::error("invalid dynamic width or precision")
                         .with_code("E0114")
@@ -154,7 +154,7 @@ impl Parser<'_> {
                 );
                 while !matches!(
                     self.cur_kind(),
-                    TokenKind::InterpEnd
+                    TokenKind::DimensionEnd
                         | TokenKind::FieldEnd
                         | TokenKind::StringEnd
                         | TokenKind::Eof
@@ -162,7 +162,7 @@ impl Parser<'_> {
                     self.bump();
                 }
             }
-            self.eat(&TokenKind::InterpEnd);
+            self.eat(&TokenKind::DimensionEnd);
             return Some(expr);
         }
         let (digit, mut span) = self.format_flag("0123456789")?;

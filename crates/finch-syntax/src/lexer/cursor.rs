@@ -9,6 +9,8 @@ pub struct Cursor<'a> {
     src: &'a str,
     pos: usize,
     pub(super) nesting: usize,
+    /// Inside `\(...)`, which the outermost use may have to read again.
+    pub(super) in_old_field: bool,
 }
 
 impl<'a> Cursor<'a> {
@@ -19,6 +21,7 @@ impl<'a> Cursor<'a> {
             src,
             pos: 0,
             nesting: 0,
+            in_old_field: false,
         }
     }
 
@@ -40,6 +43,12 @@ impl<'a> Cursor<'a> {
     /// Returns the remaining unread source slice.
     pub fn rest(&self) -> &'a str {
         self.src.get(self.pos..).unwrap_or("")
+    }
+
+    /// Returns to an earlier offset at a character boundary.
+    pub(super) fn go_back(&mut self, pos: usize) {
+        debug_assert!(pos <= self.pos && self.src.is_char_boundary(pos));
+        self.pos = pos;
     }
 
     /// Returns `true` if the cursor has reached the end of input.
@@ -178,8 +187,8 @@ mod tests {
         let src = r##"
 /* outer /* nested */ comment */
 let hex = 0xFF_01
-let raw = #"café 🦀 \#(hex)"#
-let interp = "v=\(hex &+ 1)"
+let raw = #"café 🦀 \(hex)"#
+let interp = f"v={hex &+ 1}"
 "##;
         let mut bag = DiagnosticBag::new();
         let tokens = lex(FileId::new(0), src, &mut bag);

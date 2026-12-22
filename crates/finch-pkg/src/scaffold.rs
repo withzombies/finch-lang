@@ -144,7 +144,7 @@ fn scaffold_into_dir(
         TemplateKind::Bin => (
             src_dir.join("main.finch"),
             format!(
-                "func answer() -> Int {{\n    return 42\n}}\n\nfunc main() {{\n    print(\"Hello from {package_name}! answer=\\(answer())\")\n}}\n\n@Test\nfunc testAnswer() {{\n    #expect(answer() == 42)\n}}\n"
+                "func answer() -> Int {{\n    return 42\n}}\n\nfunc main() {{\n    print(f\"Hello from {package_name}! answer={{answer()}}\")\n}}\n\n@Test\nfunc testAnswer() {{\n    #expect(answer() == 42)\n}}\n"
             ),
         ),
         TemplateKind::Lib => (

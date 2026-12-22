@@ -267,15 +267,15 @@ fn proof_scan_comments_classification_and_lossless() {
     }
 }
 
-/// 4. Scanner handles standard, raw, multiline, interpolated, and unterminated strings losslessly.
+/// 4. Scanner handles standard, raw, multiline, formatted and unterminated strings losslessly.
 #[cfg_attr(kani, kani::proof)]
 fn proof_scan_strings_raw_multiline_interpolated_lossless() {
     const CASES: [&str; 6] = [
         "\"hello\"",
-        "#\"raw \"quote\" \\#(x)\"#",
+        "#\"raw \"quote\" \\(x)\"#",
         "##\"a \"# b\"##",
         "\"\"\"\n  hi\n  \"\"\"",
-        "\"a \\(1 + (2)) b\"",
+        "f\"a {1 + (2)} b\"",
         "\"unterminated",
     ];
     let idx = any_usize_below(CASES.len());
@@ -655,12 +655,12 @@ fn proof_idempotent_par_let_and_control_flow() {
     }
 }
 
-/// 20. Idempotence on raw strings, multiline strings, and interpolated strings.
+/// 20. Idempotence on raw strings, multiline strings and f-strings.
 #[cfg_attr(kani, kani::proof)]
 fn proof_idempotent_strings_raw_multiline_interpolated() {
     const SAMPLES: [&str; 3] = [
         "func s()->String{\nlet r = #\"raw \"quote\" \\n\"#\nreturn r\n}",
-        "func s( _ a : Int )->String{\nreturn \"val=\\(a + 1)\"\n}",
+        "func s( _ a : Int )->String{\nreturn f\"val={a + 1}\"\n}",
         "func s()->String{\nreturn \"\"\"\n    hello\n    world\n    \"\"\"\n}",
     ];
     let idx = any_usize_below(SAMPLES.len());
@@ -774,13 +774,13 @@ fn proof_preserves_nested_block_comments() {
     }
 }
 
-/// 26. Formatting preserves raw and interpolated string literal slices byte-for-byte.
+/// 26. Formatting preserves raw string and f-string slices byte-for-byte.
 #[cfg_attr(kani, kani::proof)]
 fn proof_preserves_raw_and_interpolated_string_literals() {
     const LITS: [&str; 3] = [
-        "#\"raw \"quote\" \\n \\#(x)\"#",
+        "#\"raw \"quote\" \\n \\(x)\"#",
         "##\"keep \"# inside\"##",
-        "\"hi \\(a + 1)!\"",
+        "f\"hi {a + 1}!\"",
     ];
     let idx = any_usize_below(LITS.len());
     if let Some(&lit) = LITS.get(idx) {
@@ -795,7 +795,7 @@ fn proof_preserves_raw_and_interpolated_string_literals() {
             .any(|i| i.kind == ItemKind::StringLit && i.text == lit);
         kani_assert(
             preserved,
-            "raw/interpolated string literal text must be preserved verbatim",
+            "raw string or f-string text must be preserved verbatim",
         );
     }
 }

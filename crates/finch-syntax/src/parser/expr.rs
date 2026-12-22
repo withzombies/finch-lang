@@ -281,14 +281,6 @@ impl<'src> Parser<'src> {
                     )));
                     self.grouping_depth = self.grouping_depth.saturating_sub(1);
                 }
-                TokenKind::InterpStart => {
-                    self.bump();
-                    self.grouping_depth += 1;
-                    let expr = self.parse_expr(bag);
-                    parts.push(StringPart::Expr(expr));
-                    self.expect(&TokenKind::InterpEnd, bag);
-                    self.grouping_depth = self.grouping_depth.saturating_sub(1);
-                }
                 _ => {
                     let span = self.cur_span();
                     bag.emit(

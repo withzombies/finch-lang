@@ -1,10 +1,12 @@
 //! String literal lexing: standard `"..."`, multiline `"""..."""`, raw `#"..."#`,
-//! Unicode escapes `\u{HEX}`, and nested `\(expr)` / `\#(expr)` interpolation.
+//! Unicode escapes `\u{HEX}`, and the fields of f-strings. The former spellings
+//! `\(expr)` and `\#(expr)` are read whole so that they give one error.
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag};
 
 use super::cursor::Cursor;
-use super::fields;
+use super::fields::{self, FieldTokens};
+use super::parenthesized::OldFields;
 use super::token::{Token, TokenKind};
 
 /// Internal piece collected while scanning a string literal before emitting tokens.
@@ -16,12 +18,7 @@ enum RawPart {
         /// Raw lines before indentation stripping (only used for multiline strings).
         raw_lines: Vec<RawLine>,
     },
-    Interp {
-        formatted: bool,
-        open_span: Span,
-        tokens: Vec<Token>,
-        close_span: Span,
-    },
+    Interp(FieldTokens),
 }
 
 /// One raw segment of a multiline string line, keeping escape vs literal distinction
@@ -110,6 +107,7 @@ fn lex_singleline_string(
     let mut buf = String::new();
     let mut seg_start = open_end;
     let mut has_interp = false;
+    let mut old = OldFields::new(start, open_end, hash_count, formatted);
 
     while let Some(ch) = cursor.peek() {
         if ch == '"' && has_closing_hashes(cursor, 1, hash_count) {
@@ -119,6 +117,7 @@ fn lex_singleline_string(
                 cursor.bump();
             }
             let close_end = cursor.pos();
+            old.report(cursor, close_start, bag);
 
             if !has_interp {
                 out.push(Token::new(
@@ -167,9 +166,16 @@ fn lex_singleline_string(
             for _ in 0..hash_count {
                 cursor.bump();
             }
-            if field || cursor.eat('(') {
+            let body = if field {
+                Some(fields::field(cursor, bag))
+            } else if cursor.eat('(') {
+                old.read(cursor, esc_start, bag)
+            } else {
+                parse_escape_body(cursor, esc_start, &mut buf, bag);
+                None
+            };
+            if let Some(body) = body {
                 has_interp = true;
-                let open_interp_span = cursor.span(esc_start, cursor.pos());
                 if !buf.is_empty() {
                     parts.push(RawPart::Text {
                         text: std::mem::take(&mut buf),
@@ -177,17 +183,8 @@ fn lex_singleline_string(
                         raw_lines: Vec::new(),
                     });
                 }
-                let (interp_tokens, close_interp_span) =
-                    fields::interpolation(cursor, bag, field, formatted, open_interp_span);
-                parts.push(RawPart::Interp {
-                    formatted: field,
-                    open_span: open_interp_span,
-                    tokens: interp_tokens,
-                    close_span: close_interp_span,
-                });
+                parts.push(RawPart::Interp(body));
                 seg_start = cursor.pos();
-            } else {
-                parse_escape_body(cursor, esc_start, &mut buf, bag);
             }
         } else {
             cursor.bump();
@@ -197,6 +194,7 @@ fn lex_singleline_string(
 
     // Unterminated single-line string literal
     let end = cursor.pos();
+    old.report(cursor, end, bag);
     bag.emit(
         Diagnostic::error("unterminated string literal")
             .with_code("E0003")
@@ -271,6 +269,7 @@ fn lex_multiline_string(
         continues_to_interp: false,
     };
     let mut has_interp = false;
+    let mut old = OldFields::new(start, open_end, hash_count, formatted);
     let mut closing_indent: Option<String> = None;
     let mut close_start = cursor.pos();
     let mut close_end = cursor.pos();
@@ -359,10 +358,17 @@ fn lex_multiline_string(
             }
             *cursor = saved;
 
-            if field || cursor.eat('(') {
+            cur_line.has_content = true;
+            let body = if field {
+                Some(fields::field(cursor, bag))
+            } else if cursor.eat('(') {
+                old.read(cursor, esc_start, bag)
+            } else {
+                parse_escape_body(cursor, esc_start, &mut cur_line.rest, bag);
+                None
+            };
+            if let Some(body) = body {
                 has_interp = true;
-                let open_interp_span = cursor.span(esc_start, cursor.pos());
-                cur_line.has_content = true;
                 cur_line.continues_to_interp = true;
                 current_lines.push(cur_line);
                 parts.push(RawPart::Text {
@@ -370,15 +376,7 @@ fn lex_multiline_string(
                     line_spans: vec![(seg_start, esc_start)],
                     raw_lines: std::mem::take(&mut current_lines),
                 });
-
-                let (interp_tokens, close_interp_span) =
-                    fields::interpolation(cursor, bag, field, formatted, open_interp_span);
-                parts.push(RawPart::Interp {
-                    formatted: field,
-                    open_span: open_interp_span,
-                    tokens: interp_tokens,
-                    close_span: close_interp_span,
-                });
+                parts.push(RawPart::Interp(body));
 
                 seg_start = cursor.pos();
                 cur_line = RawLine {
@@ -390,9 +388,6 @@ fn lex_multiline_string(
                     ends_with_newline: false,
                     continues_to_interp: false,
                 };
-            } else {
-                cur_line.has_content = true;
-                parse_escape_body(cursor, esc_start, &mut cur_line.rest, bag);
             }
             continue;
         }
@@ -423,6 +418,7 @@ fn lex_multiline_string(
             String::new()
         }
     };
+    old.report(cursor, close_start, bag);
 
     if !current_lines.is_empty() {
         parts.push(RawPart::Text {
@@ -494,7 +490,7 @@ fn lex_multiline_string(
             .into_iter()
             .filter_map(|p| match p {
                 RawPart::Text { text, .. } => Some(text),
-                RawPart::Interp { .. } => None,
+                RawPart::Interp(_) => None,
             })
             .collect::<String>();
         out.push(Token::new(
@@ -555,33 +551,14 @@ fn emit_interpolated(
                     ));
                 }
             }
-            RawPart::Interp {
-                formatted,
-                open_span,
+            RawPart::Interp(FieldTokens {
+                open,
                 tokens,
-                close_span,
-            } => {
-                out.push(Token::new(
-                    if formatted {
-                        TokenKind::FieldStart
-                    } else {
-                        TokenKind::InterpStart
-                    },
-                    open_span,
-                    false,
-                    false,
-                ));
+                close,
+            }) => {
+                out.push(Token::new(TokenKind::FieldStart, open, false, false));
                 out.extend(tokens);
-                out.push(Token::new(
-                    if formatted {
-                        TokenKind::FieldEnd
-                    } else {
-                        TokenKind::InterpEnd
-                    },
-                    close_span,
-                    false,
-                    false,
-                ));
+                out.push(Token::new(TokenKind::FieldEnd, close, false, false));
             }
         }
     }

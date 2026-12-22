@@ -373,9 +373,9 @@ fn proof_lex_all_spans_monotonic_non_overlapping() {
 fn proof_lex_multiline_interp_spans_and_multibyte_e0005_boundary() {
     let pick = any_usize_below(3);
     let interp_src = match pick {
-        0 => "\"\"\"\na\\(x)\n\"\"\"",
-        1 => "\"\"\"\n  hi \\(name)!\n  bye \\(other)\n  \"\"\"",
-        _ => "\"\"\"\n\\(a)mid\\(b)\n\"\"\"",
+        0 => "f\"\"\"\na{x}\n\"\"\"",
+        1 => "f\"\"\"\n  hi {name}!\n  bye {other}\n  \"\"\"",
+        _ => "f\"\"\"\n{a}mid{b}\n\"\"\"",
     };
     let (tokens, bag) = lex_str(interp_src);
     kani_assert(
@@ -1100,14 +1100,14 @@ fn proof_lex_string_escapes_and_unicode_scalars() {
     }
 }
 
-/// 32. String interpolation `\(...)` balances nested parentheses before emitting `InterpEnd`.
+/// 32. An f-string field balances nested parentheses before emitting `FieldEnd`.
 #[cfg_attr(kani, kani::proof)]
 fn proof_lex_string_interpolation_balanced_parens() {
     const CASES: [&str; 4] = [
-        "\"\\(x)\"",
-        "\"\\((x))\"",
-        "\"a\\(((x + 1)))b\"",
-        "\"\\(f(a, (b)))\"",
+        "f\"{x}\"",
+        "f\"{(x)}\"",
+        "f\"a{((x + 1))}b\"",
+        "f\"{f(a, (b))}\"",
     ];
     let idx = any_usize_below(CASES.len());
     if let Some(&src) = CASES.get(idx) {
@@ -1123,15 +1123,15 @@ fn proof_lex_string_interpolation_balanced_parens() {
             .count();
         let istarts = toks
             .iter()
-            .filter(|t| t.kind == TokenKind::InterpStart)
+            .filter(|t| t.kind == TokenKind::FieldStart)
             .count();
         let iends = toks
             .iter()
-            .filter(|t| t.kind == TokenKind::InterpEnd)
+            .filter(|t| t.kind == TokenKind::FieldEnd)
             .count();
         kani_assert(
             starts == 1 && ends == 1 && istarts == 1 && iends == 1,
-            "balanced interpolation must pair StringStart/End and InterpStart/End",
+            "balanced interpolation must pair StringStart/End and FieldStart/End",
         );
         kani_assert(
             check_lex_span_invariants(src, &toks, true),
@@ -1140,24 +1140,26 @@ fn proof_lex_string_interpolation_balanced_parens() {
     }
 }
 
-/// 33. Raw string `\#(expr)` interpolates while `\(expr)` stays literal; nested strings work.
+/// 33. `\(` stays literal in a raw string and is an error in an ordinary one; nested strings work.
 #[cfg_attr(kani, kani::proof)]
 fn proof_lex_string_interpolation_raw_and_nested_string() {
     if any_bool() {
-        let (toks, bag) = lex_str("#\"\\(lit) \\#(x)\"#");
-        kani_assert(!bag.has_errors(), "raw interpolation must lex cleanly");
-        let has_lit_seg = toks
-            .iter()
-            .any(|t| matches!(&t.kind, TokenKind::StringSegment(s) if s == "\\(lit) "));
-        let has_ident = toks
-            .iter()
-            .any(|t| matches!(&t.kind, TokenKind::Ident(s) if s == "x"));
+        let (toks, bag) = lex_str("#\"\\(lit)\"#");
         kani_assert(
-            has_lit_seg && has_ident,
-            "raw string must keep `\\(lit)` literal and interpolate `\\#(x)`",
+            !bag.has_errors(),
+            "plain escape in a raw string must lex cleanly",
+        );
+        let literal = toks
+            .iter()
+            .any(|t| matches!(&t.kind, TokenKind::StringLit(s) if s == "\\(lit)"));
+        kani_assert(literal, "raw string must keep `\\(lit)` literal");
+        let (toks, bag) = lex_str("\"\\(x\"");
+        kani_assert(
+            bag.error_count() == 1 && has_diag_code(&bag, "E0014") && toks.len() == 2,
+            "an unclosed parenthesis must stay inside its string and give one E0014",
         );
     } else {
-        let (toks, bag) = lex_str("\"outer \\(\"inner\")\"");
+        let (toks, bag) = lex_str("f\"outer {\"inner\"}\"");
         kani_assert(
             !bag.has_errors(),
             "nested string in interpolation must lex cleanly",
@@ -1172,7 +1174,7 @@ fn proof_lex_string_interpolation_raw_and_nested_string() {
     }
 }
 
-/// 34. Unterminated strings and unterminated interpolations emit `E0003` without panicking.
+/// 34. Unterminated strings and unterminated fields emit `E0003` without panicking.
 #[cfg_attr(kani, kani::proof)]
 fn proof_lex_string_interpolation_unterminated_resilience() {
     const BAD: [&str; 5] = ["\"", "\"abc", "\"\\(", "\"\\(x", "\"\\((x)"];

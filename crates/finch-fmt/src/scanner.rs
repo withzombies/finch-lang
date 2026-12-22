@@ -4,7 +4,7 @@
 //! whitespace, and raw literal spellings, this scanner preserves every byte of
 //! the input as a stream of lossless [`Item`] spans so the formatter can
 //! normalize whitespace and indentation while keeping comments, `#if`
-//! directives, strings (including multiline, raw, and interpolated strings),
+//! directives, strings (including multiline, raw strings and f-strings),
 //! and numeric literals completely intact.
 
 #[cfg(any(kani, test))]
@@ -425,11 +425,7 @@ fn skip_singleline_string_body(cursor: &mut ScanCursor<'_>, hash_count: usize) {
             for _ in 0..hash_count {
                 let _ = cursor.bump();
             }
-            if cursor.eat('(') {
-                skip_interpolation_body(cursor);
-            } else {
-                skip_escape_tail(cursor);
-            }
+            skip_escape_tail(cursor);
             continue;
         }
         let _ = cursor.bump();
@@ -491,14 +487,8 @@ fn skip_multiline_string_body(cursor: &mut ScanCursor<'_>, hash_count: usize) {
             }
             *cursor = saved;
 
-            if cursor.eat('(') {
-                skip_interpolation_body(cursor);
-                starts_at_newline = false;
-                has_content = true;
-            } else {
-                has_content = true;
-                skip_escape_tail(cursor);
-            }
+            has_content = true;
+            skip_escape_tail(cursor);
             continue;
         }
 
@@ -518,47 +508,6 @@ fn skip_escape_tail(cursor: &mut ScanCursor<'_>) {
     {
         cursor.eat_while(|c| c != '}' && c != '\n' && c != '\r');
         let _ = cursor.eat('}');
-    }
-}
-
-fn skip_interpolation_body(cursor: &mut ScanCursor<'_>) {
-    let mut paren_depth: usize = 0;
-
-    while let Some(ch) = cursor.peek() {
-        if ch == ')' && paren_depth == 0 {
-            let _ = cursor.bump();
-            return;
-        }
-        if ch == '/' && cursor.peek_second() == Some('/') {
-            cursor.eat_while(|c| c != '\n' && c != '\r');
-            continue;
-        }
-        if ch == '/' && cursor.peek_second() == Some('*') {
-            skip_block_comment(cursor);
-            continue;
-        }
-        if ch == '#' {
-            let hash_count = count_raw_string_hashes(cursor);
-            if hash_count > 0 {
-                skip_string_literal(cursor, hash_count);
-                continue;
-            }
-        }
-        if ch == '"' || cursor.starts_with("f\"") {
-            skip_string_literal(cursor, 0);
-            continue;
-        }
-        if ch == '(' {
-            paren_depth = paren_depth.saturating_add(1);
-            let _ = cursor.bump();
-            continue;
-        }
-        if ch == ')' {
-            paren_depth = paren_depth.saturating_sub(1);
-            let _ = cursor.bump();
-            continue;
-        }
-        let _ = cursor.bump();
     }
 }
 
@@ -666,7 +615,7 @@ mod tests {
 
     #[test]
     fn scan_is_100_percent_lossless() {
-        let sample = "/// doc\n// line\n/* outer /* inner */ */\nfunc f() -> String {\n    let r = #\"raw \\#(x)\"#\n    return \"hi \\(a + \"nested\")\"\n}\n";
+        let sample = "/// doc\n// line\n/* outer /* inner */ */\nfunc f() -> String {\n    let r = #\"raw \\(x)\"#\n    return f\"hi {a + \"nested\"}\"\n}\n";
         let items = scan(sample);
         let reconstructed: String = items.iter().map(|i| i.text).collect();
         assert_eq!(reconstructed, sample);

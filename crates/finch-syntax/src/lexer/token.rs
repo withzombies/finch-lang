@@ -156,24 +156,23 @@ pub enum TokenKind {
     FloatLit {
         raw: String,
     },
-    /// Plain string literal without interpolation.
+    /// String literal without fields.
     StringLit(String),
-    /// Opening delimiter of an interpolated string literal.
+    /// Opening delimiter of an f-string.
     StringStart,
-    /// Literal text segment inside an interpolated string literal.
+    /// Literal text segment inside an f-string.
     StringSegment(String),
-    /// Opening `\(` or `\#(` of an interpolated expression.
-    InterpStart,
-    /// Closing `)` of an interpolated expression.
-    InterpEnd,
-    /// Brace delimiters of a formatted field.
+    /// Brace delimiters of a field.
     FieldStart,
     FieldEnd,
+    /// Brace delimiters of a computed width or precision inside a field.
+    DimensionStart,
+    DimensionEnd,
     /// A conversion suffix such as `!r`, kept distinct from force unwrap.
     FormatConversion(char),
     /// A single grapheme in the literal portion of a format specification.
     FormatAtom(String),
-    /// Closing delimiter of an interpolated string literal.
+    /// Closing delimiter of an f-string.
     StringEnd,
 
     /// Single `///` documentation comment line (trimmed of `///` and one optional leading space).
@@ -248,10 +247,10 @@ impl TokenKind {
             Self::FloatLit { .. } => "float literal",
             Self::StringLit(_) | Self::StringStart => "string literal",
             Self::StringSegment(_) => "string segment",
-            Self::InterpStart => "`\\(`",
-            Self::InterpEnd => "`)`",
             Self::FieldStart => "opening field brace",
             Self::FieldEnd => "closing field brace",
+            Self::DimensionStart => "opening width or precision brace",
+            Self::DimensionEnd => "closing width or precision brace",
             Self::FormatConversion(_) => "format conversion",
             Self::FormatAtom(_) => "format character",
             Self::StringEnd => "closing quote",

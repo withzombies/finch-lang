@@ -10,7 +10,8 @@ use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
 use super::{LowerCtx, fn_lower::FnLowerer};
 use crate::builder::MirBuilder;
 use crate::ir::{
-    BinaryOp, BlockId, LocalId, MirCallee, MirType, Operand, Place, Rvalue, TrapReason, UnaryOp,
+    BinaryOp, BlockId, FuncId, LocalId, MirCallee, MirType, Operand, Place, Rvalue, TrapReason,
+    UnaryOp,
 };
 
 pub(super) struct FieldOptions {
@@ -246,26 +247,78 @@ impl LowerCtx<'_> {
                     ty,
                     &[],
                 ) {
-                    let out = b.new_temp(MirType::String, None, span);
-                    let next = b.new_block();
-                    let cancelled = cancel.unwrap_or_else(|| b.propagate_cancel_block(span));
-                    b.call(
-                        MirCallee::Direct(fid),
-                        vec![op],
-                        Some(Place::local(out)),
-                        next,
-                        None,
-                        Some(cancelled),
-                        false,
-                        span,
-                    );
-                    b.switch_to_block(next);
-                    out
+                    Self::call_description(b, fid, op, cancel, span)
                 } else {
-                    self.emit_to_string_with_cancel(b, op, ty, cancel, span)
+                    self.emit_report_with_cancel(b, op, ty, cancel, span)
                 }
             }
         }
+    }
+
+    /// Text for an error that leaves `main` or an operand of `#expect`. Both
+    /// accept any type, so one with neither `Display` nor `Debug` shows its
+    /// name. A field of an f-string never gets here without one of them.
+    pub(super) fn emit_report_with_cancel(
+        &mut self,
+        b: &mut MirBuilder,
+        op: Operand,
+        ty: &Ty,
+        cancel: Option<BlockId>,
+        span: Span,
+    ) -> LocalId {
+        match ty {
+            Ty::String | Ty::Bool | Ty::Int(_) | Ty::Float64 => {
+                self.emit_to_string_with_cancel(b, op, ty, cancel, span)
+            }
+            _ if ty.is_unicode_scalar() => self.emit_to_string_with_cancel(b, op, ty, cancel, span),
+            Ty::Array(_)
+            | Ty::Set(_)
+            | Ty::Dict(..)
+            | Ty::Optional(_)
+            | Ty::Result { .. }
+            | Ty::Void => self.emit_debug_with_cancel(b, op, ty, cancel, span),
+            _ => {
+                let methods = [
+                    (WellKnown::Display, WellKnown::DisplayDescriptionMethod),
+                    (WellKnown::Debug, WellKnown::DebugDescriptionMethod),
+                ];
+                for (trait_def, method) in methods {
+                    if let Some(description) =
+                        self.resolve_trait_method_func(trait_def.def_id(), method.def_id(), ty, &[])
+                    {
+                        return Self::call_description(b, description, op, cancel, span);
+                    }
+                }
+                let name = Operand::const_str(self.package.display_ty(ty));
+                let out = b.new_temp(MirType::String, None, span);
+                b.assign(out, Rvalue::Use(name), span);
+                out
+            }
+        }
+    }
+
+    pub(super) fn call_description(
+        b: &mut MirBuilder,
+        description: FuncId,
+        value: Operand,
+        cancel: Option<BlockId>,
+        span: Span,
+    ) -> LocalId {
+        let out = b.new_temp(MirType::String, None, span);
+        let next = b.new_block();
+        let cancelled = cancel.unwrap_or_else(|| b.propagate_cancel_block(span));
+        b.call(
+            MirCallee::Direct(description),
+            vec![value],
+            Some(Place::local(out)),
+            next,
+            None,
+            Some(cancelled),
+            false,
+            span,
+        );
+        b.switch_to_block(next);
+        out
     }
 
     fn debug_variant(
@@ -285,7 +338,7 @@ impl LowerCtx<'_> {
                 (RES_OK_TAG, "ok", Some(ok.as_ref())),
                 (RES_ERR_TAG, "err", Some(err.as_ref())),
             ),
-            _ => return self.emit_to_string_with_cancel(b, op, ty, cancel, span),
+            _ => return self.emit_report_with_cancel(b, op, ty, cancel, span),
         };
         let source = b.new_temp(self.lower_ty(ty), None, span);
         b.assign(source, Rvalue::Use(op), span);

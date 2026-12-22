@@ -2133,10 +2133,6 @@ impl<'a> FnChecker<'a> {
                             );
                             hparts.push(HirStringPart::Formatted(Box::new(checked)));
                         }
-                        StringPart::Expr(e) => {
-                            let he = self.check_expr(e, None);
-                            hparts.push(HirStringPart::Expr(Box::new(he)));
-                        }
                     }
                 }
                 HirExpr {
