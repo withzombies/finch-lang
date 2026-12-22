@@ -1,0 +1,127 @@
+// Several tasks use one connection. Each must get the answer to its own command,
+// and a pool must not pass on what a caller changed.
+
+// Answer every ECHO. Stop in the middle to let other tasks run.
+func echoCommands(_ server: RedisStream, pause: () -> Void) {
+    while case let .ok(.array(words)) = server.readValue() {
+        guard case let .bulkString(text) = words[words.count - 1] else { return }
+        _ = server.writeAll(f"${text.utf8.count}\r\n".utf8.toArray())
+        pause()
+        _ = server.writeAll((text + "\r\n").utf8.toArray())
+    }
+}
+
+func echoed(_ db: RedisConn, _ text: String) -> Result<String?, RedisError> {
+    db.command(["ECHO", text]).map { reply in reply.asText() }
+}
+
+@Test
+func redisTasksSharingAConnectionGetTheirOwnAnswers() {
+    let (client, server) = memoryStreamPair()
+    guard case let .ok(db) = RedisConn.open(client, options: RedisOptions.resp2()) else { #expect(false); return }
+    let names = ["a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg", "hhhhhhhh"]
+    withScope { scope in
+        scope.spawn { echoCommands(server, pause: { tasks.sleep(milliseconds: 1) }) }
+        let answers = tasks.withTimeout(milliseconds: 10_000) { () -> Result<[[RespValue]], RedisError> in
+            let all = names.parMapOrdered(limit: 8) { name in
+                [db.command(["ECHO", name]).unwrapOr(.nullValue)]
+                    .appending(contentsOf: db.pipeline([["ECHO", name], ["ECHO", "p" + name]]).unwrapOr([]))
+            }
+            return .ok(all)
+        }
+        let want = names.map { name in [RespValue.bulkString(name), .bulkString(name), .bulkString("p" + name)] }
+        #expect(answers == .ok(want))
+        db.close()
+    }
+}
+
+@Test
+func redisCancelledCommandClosesTheConnectionAndAWaiterDoesNot() {
+    let (client, server) = memoryStreamPair()
+    guard case let .ok(db) = RedisConn.open(client, options: RedisOptions.resp2()) else { #expect(false); return }
+    withScope { scope in
+        scope.spawn { echoCommands(server, pause: { tasks.sleep(milliseconds: 200) }) }
+        par let first = echoed(db, "first")
+        tasks.sleep(milliseconds: 20)
+        // This task gives up before its turn. It has sent nothing.
+        #expect(tasks.withTimeout(milliseconds: 20) { echoed(db, "waiter") } == .err(.expired))
+        #expect(first == .ok(.some("first")))
+        #expect(echoed(db, "second") == .ok(.some("second")))
+        // This one stops with its answer still on the way.
+        #expect(tasks.withTimeout(milliseconds: 50) { echoed(db, "late") } == .err(.expired))
+        #expect(echoed(db, "next") == .err(.closed))
+    }
+}
+
+@Test
+func redisInvalidReplyClosesTheConnection() {
+    let (client, server) = memoryStreamPair()
+    guard case let .ok(db) = RedisConn.open(client, options: RedisOptions.resp2()) else { #expect(false); return }
+    #expect(server.writeAll("?\r\n+late\r\n".utf8.toArray()).isOk)
+    #expect(match db.ping() { case .err(.protocolError(_)) => true case _ => false })
+    #expect(db.ping() == .err(.closed))
+}
+
+@Test(arguments: [
+    (["GET", "k"], ConnectionState()), (["multi"], ConnectionState(inTransaction: true)),
+    (["WATCH", "k"], ConnectionState(watching: true)), (["Select", "3"], ConnectionState(changed: true)),
+    (["CLIENT", "ID"], ConnectionState()), (["client", "tracking", "on"], ConnectionState(changed: true)),
+    (["SCRIPT", "LOAD", "x"], ConnectionState()), (["SCRIPT", "DEBUG", "YES"], ConnectionState(changed: true)),
+])
+func redisCommandsLeaveAKnownState(_ command: [String], _ want: ConnectionState) {
+    #expect(ConnectionState().after(effectOf(command)) == want)
+}
+
+@Test
+func redisTransactionsEndOnlyWhereTheServerEndsThem() {
+    let after = { (commands: [[String]]) -> ConnectionState in
+        commands.reduce(ConnectionState()) { state, command in state.after(effectOf(command)) }
+    }
+    #expect(after([["WATCH", "k"], ["MULTI"], ["EXEC"]]).isClean())
+    #expect(after([["MULTI"], ["DISCARD"]]).isClean())
+    #expect(after([["WATCH", "k"], ["UNWATCH"]]).isClean())
+    // The server refuses EXEC with an argument, and queues UNWATCH.
+    #expect(after([["MULTI"], ["EXEC", "now"]]).inTransaction)
+    #expect(after([["WATCH", "k"], ["MULTI"], ["UNWATCH"]]).watching)
+    // EXEC without MULTI fails and keeps the watched keys.
+    #expect(after([["WATCH", "k"], ["EXEC"]]).watching)
+}
+
+func isUnsupported<T>(_ result: Result<T, RedisError>) -> Bool {
+    match result { case .err(.unsupported(_)) => true case _ => false }
+}
+
+@Test
+func redisPoolRefusesCommandsThatChangeItsConnections() {
+    let hub = MemoryHub.create()
+    let pool = RedisPool.create("db", options: RedisOptions.resp2(), dialer: RedisDialer.memory(hub), maxConnections: 1)
+    for command in [["MULTI"], ["EXEC"], ["WATCH", "k"], ["SELECT", "3"], ["AUTH", "x"], ["HELLO", "3"], ["SUBSCRIBE", "c"], ["CLIENT", "REPLY", "OFF"], []] {
+        #expect(isUnsupported(pool.command(command)))
+    }
+    #expect(pool.openedCount() == 0)
+    let listening: Result<RespValue, RedisError> = pool.withConnection { db in db.command(["subscribe", "news"]) }
+    #expect(isUnsupported(listening))
+    #expect(isUnsupported(pool.pipeline([["PING"], ["MONITOR"]])))
+    // Nothing was sent, so the connection is still good.
+    #expect(pool.idleCount() == 1)
+}
+
+@Test
+func redisPoolClosesAConnectionThatACallerChanged() {
+    let hub = MemoryHub.create()
+    let engine = KvEngine.create()
+    withScope { scope in
+        scope.spawn { runHubRedisAcceptLoop(hub, engine, nil) }
+        let pool = RedisPool.create("db", options: RedisOptions.resp2(), dialer: RedisDialer.memory(hub), maxConnections: 1)
+        let moved: Result<RespValue, RedisError> = pool.withConnection { db in
+            _ = db.command(["SELECT", "3"])?
+            return db.command(["SET", "k", "three"])
+        }
+        #expect(moved == .ok(.simpleString("OK")))
+        #expect(pool.get("k") == .ok(nil))
+        #expect(pool.openedCount() == 2)
+        #expect(pool.evictedCount() == 1)
+        pool.close()
+        hub.close()
+    }
+}

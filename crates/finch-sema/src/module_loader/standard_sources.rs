@@ -281,6 +281,7 @@ standard_modules! {
         "redis/redis",
         "redis/store",
         "redis/session",
+        "redis/connection_state",
         "redis/resp",
         "redis/walk",
         "redis/parser",
@@ -295,6 +296,7 @@ standard_modules! {
         "redis/proxy_tests",
         "redis/tunnel_tests",
         "redis/tls_tests",
+        "redis/sharing_tests",
     ],
     "postgres" => STD_POSTGRES [
         "postgres/postgres",

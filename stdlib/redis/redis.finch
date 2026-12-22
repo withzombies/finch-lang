@@ -1,4 +1,4 @@
-// Open a `RedisConn` for a single task or share a bounded `RedisPool`. Both implement
+// Tasks take turns on a `RedisConn`. For concurrent commands share a bounded `RedisPool`. Both implement
 // `KvStore`, so the same application code can use the in-memory store in tests.
 // ```finch
 // import redis
@@ -8,7 +8,10 @@
 // precondition(defaults.database == 0 && defaults.protocolVersion == 2)
 // ```
 
-/// A single Redis connection owned by one task.
+/// A single Redis connection. Tasks can share it and take turns. A command that
+/// is cancelled or fails halfway closes it, because the late reply could answer
+/// another command. Transactions and `WATCH` belong to the connection, so give
+/// each task its own connection for those.
 pub class RedisConn {
     let stream: RedisStream
     let options: RedisOptions
@@ -36,7 +39,8 @@ impl RedisConn {
     /// Sends every command in one write and reads one reply per command, in order.
     /// Error replies stay inline as `.serverError` so one failure does not hide others.
     pub func pipeline(_ commands: [[String]]) -> Result<[RespValue], RedisError> {
-        pipelineOn(self.stream, commands)
+        for command in commands { checkReplies(command)? }
+        return self.stream.request(commands) { pipelineOn(self.stream, commands) }
     }
 
     /// The negotiated options.
@@ -93,22 +97,21 @@ impl RedisPool {
     }
 
     /// Check out a connection for `body`. Release the permit on every path.
-    /// Return a healthy link to the idle list after the call.
+    /// Afterwards the pool keeps the connection only if it is open and as it was.
+    /// It closes one that is still in a transaction, watches a key or has another
+    /// database, user or setting.
     pub func withConnection<T>(_ body: (RedisConn) -> Result<T, RedisError>) -> Result<T, RedisError> {
         return self.permits.withPermit {
             let link = self.checkout()?
             let conn = RedisConn(stream: link, options: self.options)
             let result = link.exchange { body(conn) }
-            let healthy = match result {
-                case let .err(e) => !isConnectionFatal(e)
-                case .ok(_) => true
-            }
-            self.checkin(link, healthy)
+            self.checkin(link)
             return result
         }
     }
 
-    /// Pipelines `commands` over one pooled connection.
+    /// Pipelines `commands` over one pooled connection. A whole transaction from
+    /// `MULTI` to `EXEC` fits in one pipeline.
     pub func pipeline(_ commands: [[String]]) -> Result<[RespValue], RedisError> {
         let result: Result<[RespValue], RedisError> = self.withConnection { conn in conn.pipeline(commands) }
         return result
@@ -124,7 +127,7 @@ impl RedisPool {
         self.opened.read()
     }
 
-    /// Number of links closed because they failed (or were returned after `close`).
+    /// Number of links closed because they failed, were changed by a caller or came back after `close`.
     pub func evictedCount() -> Int {
         self.evicted.read()
     }
@@ -167,8 +170,8 @@ impl RedisPool {
         return .ok(link)
     }
 
-    func checkin(_ link: RedisStream, _ healthy: Bool) {
-        if healthy && !link.isClosed() {
+    func checkin(_ link: RedisStream) {
+        if link.state.read().isClean() && !link.isClosed() {
             let kept = self.idle.withLock { items in
                 if self.shutdown.read() > 0 { return (items, false) }
                 return (items.appending(link), true)
@@ -266,6 +269,8 @@ pub enum RedisError: Equatable, Debug {
     case closed
     /// Authentication failed (`WRONGPASS`, `NOAUTH`).
     case auth(String)
+    /// This connection or pool cannot run the command. Nothing was sent.
+    case unsupported(String)
 }
 
 /// Classifies errors after which a connection can no longer be trusted.
@@ -280,12 +285,15 @@ pub func isConnectionFatal(_ error: RedisError) -> Bool {
 
 impl KvStore for RedisConn {
     func command(_ args: [String]) -> Result<RespValue, RedisError> {
-        runCommand(self.stream, args)
+        checkReplies(args)?
+        let reply = self.stream.request([args]) { roundTrip(self.stream, args) }?
+        return checkReply(reply)
     }
 }
 
 impl KvStore for RedisPool {
     func command(_ args: [String]) -> Result<RespValue, RedisError> {
+        checkPooled(args)?
         let result: Result<RespValue, RedisError> = self.withConnection { conn in conn.command(args) }
         return result
     }
@@ -299,6 +307,7 @@ impl Display for RedisError {
             case let .server(m) => "redis server error: " + m
             case let .typeMismatch(m) => "redis type mismatch: " + m
             case .closed => "redis connection closed"
+            case let .unsupported(m) => "redis command not supported here: " + m
             case let .auth(m) => "redis authentication failed: " + m
         }
     }

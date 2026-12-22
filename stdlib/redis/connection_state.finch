@@ -1,0 +1,93 @@
+// Redis keeps some state for each connection. These lists name the commands that
+// change it, so that a pool never hands a changed connection to another caller.
+// ```finch
+// import redis
+// let dialer = redis.RedisDialer.memory(redis.MemoryHub.create())
+// let pool = redis.RedisPool.create("local", options: redis.RedisOptions.resp3(), dialer: dialer, maxConnections: 1)
+// // Another command could use another connection. The pool refuses without dialing.
+// let moved = pool.command(["SELECT", "2"])
+// precondition(match moved { case .err(.unsupported(_)) => true case _ => false })
+// ```
+
+/// What a command does to the connection that sends it.
+enum ConnectionEffect: Equatable, Debug {
+    /// It answers once and leaves nothing behind.
+    case nothing
+    /// It has no single reply, so a request cannot tell where its answer ends.
+    case otherReplies
+    case beginsTransaction
+    case endsTransaction
+    case watches
+    case unwatches
+    /// It changes the database, user, protocol or another setting.
+    case changesSettings
+}
+
+/// The state that a caller left on a connection.
+struct ConnectionState: Equatable, Debug {
+    let inTransaction: Bool = false
+    let watching: Bool = false
+    let changed: Bool = false
+}
+
+// Taken from the connection, transactions, pubsub, cluster and server groups of
+// the command reference for Redis 8.12 and Valkey 9.2.
+func effectOf(_ args: [String]) -> ConnectionEffect {
+    let part = if args.count > 1 { args[1].uppercased() } else { "" }
+    return match (args.first ?? "").uppercased() {
+        case "SUBSCRIBE" | "PSUBSCRIBE" | "SSUBSCRIBE" => .otherReplies
+        case "UNSUBSCRIBE" | "PUNSUBSCRIBE" | "SUNSUBSCRIBE" => .otherReplies
+        case "MONITOR" | "SYNC" | "PSYNC" | "REPLCONF" => .otherReplies
+        case "MULTI" => .beginsTransaction
+        // With an argument both fail and leave the transaction open.
+        case "EXEC" | "DISCARD" => if args.count == 1 { .endsTransaction } else { .nothing }
+        case "WATCH" => .watches
+        case "UNWATCH" => .unwatches
+        case "SELECT" | "AUTH" | "HELLO" | "RESET" | "QUIT" => .changesSettings
+        case "READONLY" | "READWRITE" | "ASKING" => .changesSettings
+        case "SCRIPT" => if part == "DEBUG" { .changesSettings } else { .nothing }
+        case "CLIENT" => match part {
+            case "REPLY" => .otherReplies
+            case "SETNAME" | "SETINFO" | "TRACKING" | "CACHING" => .changesSettings
+            case "NO-EVICT" | "NO-TOUCH" | "CAPA" | "IMPORT-SOURCE" => .changesSettings
+            case _ => .nothing
+        }
+        case _ => .nothing
+    }
+}
+
+impl ConnectionState {
+    func isClean() -> Bool { self == ConnectionState() }
+
+    func after(_ effect: ConnectionEffect) -> ConnectionState {
+        match effect {
+            case .nothing | .otherReplies => self
+            case .beginsTransaction => self.copy(inTransaction: true)
+            case .endsTransaction => if self.inTransaction { self.copy(inTransaction: false, watching: false) } else { self }
+            case .watches => self.copy(watching: true)
+            // Inside a transaction the server only queues it.
+            case .unwatches => if self.inTransaction { self } else { self.copy(watching: false) }
+            case .changesSettings => self.copy(changed: true)
+        }
+    }
+}
+
+// A connection answers one request at a time.
+func checkReplies(_ args: [String]) -> Result<Void, RedisError> {
+    guard let name = args.first else { return .err(.unsupported("empty command")) }
+    if effectOf(args) != .otherReplies { return .ok(()) }
+    return .err(.unsupported(f"{name} does not answer with one reply; use a RedisStream and read each message"))
+}
+
+// A pool can run each command on another connection.
+func checkPooled(_ args: [String]) -> Result<Void, RedisError> {
+    checkReplies(args)?
+    let name = (args.first ?? "").uppercased()
+    let advice = match effectOf(args) {
+        case .nothing | .otherReplies => { return .ok(()) }
+        case .beginsTransaction | .endsTransaction => "send the whole transaction with pipeline, or use withConnection"
+        case .watches | .unwatches => "use withConnection for WATCH and its transaction"
+        case .changesSettings => "use withConnection, or set the user, database and protocol in RedisOptions"
+    }
+    return .err(.unsupported(f"{name} changes one connection of the pool; {advice}"))
+}

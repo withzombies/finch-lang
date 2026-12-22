@@ -347,7 +347,39 @@ func countVisits(_ pool: redis.RedisPool, page: String) -> Result<Int, redis.Red
 
 This keeps both calls on one connection. Other clients may still run
 between them. Cancellation discards that connection so the next borrower
-cannot receive a partial reply. Calling `pool.close()` shuts the pool down
+cannot receive a partial reply. The same is true for a `RedisConn` that
+several tasks share: they take turns, and a command that is cancelled
+halfway closes it.
+
+Some commands change the connection that sends them. A pool could run the
+next command on another one, so `pool.command` returns
+`.err(.unsupported(...))` for them and sends nothing:
+
+| Command | Use instead |
+| --- | --- |
+| `MULTI`, `EXEC`, `DISCARD` | One `pool.pipeline` with the whole transaction, or `withConnection` |
+| `WATCH`, `UNWATCH` | `withConnection` for the watch and its transaction |
+| `SELECT`, `AUTH`, `HELLO` | `RedisOptions`, or `withConnection` |
+| `RESET`, `QUIT`, `READONLY`, `READWRITE`, `ASKING`, `SCRIPT DEBUG`, and `CLIENT` with `SETNAME`, `SETINFO`, `TRACKING`, `CACHING`, `NO-EVICT`, `NO-TOUCH`, `CAPA` or `IMPORT-SOURCE` | `withConnection` |
+
+After `withConnection` the pool keeps the connection only if it is as it
+was before. It closes one with an open transaction, a watched key or a
+changed setting.
+
+`SUBSCRIBE` and its variants, `MONITOR`, `SYNC`, `PSYNC`, `REPLCONF` and
+`CLIENT REPLY` do not answer with one reply. `RedisConn` and `RedisPool` refuse
+them too. Open a `RedisStream`, call `redis.redisHandshake` and read each
+message with `readValue`.
+
+```finch
+import redis
+
+func rename(_ pool: redis.RedisPool, from old: String, to new: String) -> Result<[redis.RespValue], redis.RedisError> {
+    pool.pipeline([["MULTI"], ["RENAME", old, new], ["SET", "renamed", new], ["EXEC"]])
+}
+```
+
+Calling `pool.close()` shuts the pool down
 for everyone. It drains idle connections and prevents new checkouts.
 
 ### Writing a protocol test

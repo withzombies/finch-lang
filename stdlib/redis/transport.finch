@@ -78,12 +78,15 @@ pub func memoryStreamPair() -> (RedisStream, RedisStream) {
 }
 
 /// A buffered RESP stream over any `Send` transport. `Send`, so it can be parked in
-/// a pool's idle list, but it should be driven by one task at a time.
+/// a pool's idle list. `RedisConn` lets tasks take turns. Code that reads and
+/// writes the stream itself must use it from one task at a time.
 pub class RedisStream {
     let transport: any RedisTransport & Send
     let unread: io.ReadAhead = io.ReadAhead.new()
     let closed: Atomic<Int> = Atomic(0)
     let cleanup: StreamCleanup = .custom
+    let turn: Semaphore = Semaphore(1)
+    let state: Mutex<ConnectionState> = Mutex(ConnectionState())
 }
 
 // Cancellation needs a concrete, non-suspending operation. A user
@@ -148,6 +151,21 @@ impl RedisStream {
                     case .custom => {}
                 }
             }
+        }
+    }
+
+    // Send commands and read one reply for each. Tasks take turns, so each
+    // gets its own replies. If the exchange stops early, the rest could answer
+    // a later command, so close the stream. An error reply is a reply.
+    func request<T>(_ commands: [[String]], _ body: () -> Result<T, RedisError>) -> Result<T, RedisError> {
+        self.turn.withPermit {
+            if self.isClosed() { return .err(.closed) }
+            for command in commands {
+                _ = self.state.update { before in before.after(effectOf(command)) }
+            }
+            let result = self.exchange(body)
+            if result.isErr { self.close() }
+            return result
         }
     }
 
