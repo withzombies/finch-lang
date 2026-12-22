@@ -197,22 +197,8 @@ impl ByteEncoding for Base32Codec {
                 return .err(.invalidPadding)
             }
             dataLen = totalLen - padCount
-            var p = 0
-            while p < dataLen {
-                if Int(filteredBytes[p]) == 61 {
-                    return .err(.invalidPadding)
-                }
-                p += 1
-            }
-        } else {
-            var p = 0
-            while p < totalLen {
-                if Int(filteredBytes[p]) == 61 {
-                    return .err(.invalidPadding)
-                }
-                p += 1
-            }
         }
+        if filteredBytes.prefix(dataLen).contains(61) { return .err(.invalidPadding) }
 
         let remLen = dataLen % 8
         if remLen == 1 || remLen == 3 || remLen == 6 {

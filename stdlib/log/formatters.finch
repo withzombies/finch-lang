@@ -124,31 +124,13 @@ func formatFloat64Json(_ value: Float64) -> String {
     json.encode(value).unwrapOr("null")
 }
 
-func formatAttrScalarJson(_ value: AttrScalar) -> String {
-    match value {
-        case let .text(s) => json.quote(s)
-        case let .int(n) => f"{n}"
-        case let .float(f) => formatFloat64Json(f)
-        case let .flag(b) => if b { "true" } else { "false" }
-        case .nullValue => "null"
-    }
-}
-
-func formatAttrScalarListJson(_ items: [AttrScalar]) -> String {
-    var parts: [String] = []
-    for item in items {
-        parts = parts.appending(formatAttrScalarJson(item))
-    }
-    return "[" + parts.join(",") + "]"
-}
-
 func formatAttrValueJson(_ value: AttrValue) -> String {
     match value {
         case let .text(s) => json.quote(s)
         case let .int(n) => f"{n}"
         case let .float(f) => formatFloat64Json(f)
         case let .flag(b) => if b { "true" } else { "false" }
-        case let .list(items) => formatAttrScalarListJson(items)
+        case let .list(items) => f"[{items.map { item in formatAttrValueJson(item.asValue()) }.join(",")}]"
         case .nullValue => "null"
         case .redacted => json.quote(mem.redactedText)
     }

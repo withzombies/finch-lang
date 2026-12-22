@@ -208,9 +208,7 @@ impl Command {
             return applyOptionValue(opt, raw: eqPair.1, displayFlag: f"--{eqPair.0}", state: state)
         }
         if let fl = self.findFlagLong(body) {
-            var updated = state.flags
-            updated[fl.long] = true
-            state.flags = updated
+            state.flags = state.flags.inserting(true, forKey: fl.long)
             return .ok(())
         }
         guard let opt = self.findOptLong(body) else {
@@ -231,9 +229,7 @@ impl Command {
             return .ok(())
         }
         if let fl = self.findFlagShort(body) {
-            var updated = state.flags
-            updated[fl.long] = true
-            state.flags = updated
+            state.flags = state.flags.inserting(true, forKey: fl.long)
             return .ok(())
         }
         guard let opt = self.findOptShort(body) else {

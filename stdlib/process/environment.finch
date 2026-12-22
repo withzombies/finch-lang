@@ -36,41 +36,17 @@ pub func envVar(_ key: String) -> String? {
 
 /// Returns a snapshot dictionary of all environment variables in the current process.
 pub func envMap() -> [String: String] {
-    let wire = rt_process_env_map()
+    let texts = startupTexts(rt_process_env_map(), perItem: 2)
     var out: [String: String] = [:]
-    if wire.count < 5 || wire[0] != UInt8(1) {
-        return out
-    }
-    let r = bytes.ByteReader.fromBytes(wire)
-    let _ = r.skip(1)
-    let count = Int(r.readU32BE().unwrapOr(UInt32(0)))
-    var i = 0
-    while i < count {
-        let kb = r.readLengthPrefixedU32BE().unwrapOr([])
-        let vb = r.readLengthPrefixedU32BE().unwrapOr([])
-        out = out.inserting(String.fromUtf8Lossy(vb), forKey: String.fromUtf8Lossy(kb))
-        i += 1
+    for i in 0..<(texts.count / 2) {
+        out = out.inserting(texts[2 * i + 1], forKey: texts[2 * i])
     }
     return out
 }
 
 /// Returns the command-line arguments passed to the current Finch process.
 pub func args() -> [String] {
-    let wire = rt_process_args()
-    var out: [String] = []
-    if wire.count < 5 || wire[0] != UInt8(1) {
-        return out
-    }
-    let r = bytes.ByteReader.fromBytes(wire)
-    let _ = r.skip(1)
-    let count = Int(r.readU32BE().unwrapOr(UInt32(0)))
-    var i = 0
-    while i < count {
-        let ab = r.readLengthPrefixedU32BE().unwrapOr([])
-        out = out.appending(String.fromUtf8Lossy(ab))
-        i += 1
-    }
-    return out
+    startupTexts(rt_process_args(), perItem: 1)
 }
 
 /// Searches `PATH` (and `PATHEXT` on Windows) for an executable named `binary`.
@@ -126,4 +102,16 @@ func queryHostInfo() -> (PlatformOs, Int, String) {
         .other(osName)
     }
     return (os, pid, cwd)
+}
+
+// The runtime sends a tag, the number of items and then each text with its length.
+func startupTexts(_ wire: [UInt8], perItem: Int) -> [String] {
+    var out: [String] = []
+    if wire.count < 5 || wire[0] != UInt8(1) { return out }
+    let r = bytes.ByteReader.fromBytes(wire)
+    _ = r.skip(1)
+    for _ in 0..<(Int(r.readU32BE().unwrapOr(UInt32(0))) * perItem) {
+        out = out.appending(String.fromUtf8Lossy(r.readLengthPrefixedU32BE().unwrapOr([])))
+    }
+    return out
 }

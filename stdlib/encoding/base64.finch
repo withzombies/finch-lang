@@ -146,29 +146,11 @@ impl ByteEncoding for Base64Codec {
                 }
             }
             dataLen = totalLen - padCount
-            // Ensure no '=' appears before the trailing pad slots
-            var checkIdx = 0
-            while checkIdx < dataLen {
-                if Int(raw[checkIdx]) == 61 {
-                    return .err(.invalidPadding)
-                }
-                checkIdx += 1
-            }
-            if dataLen % 4 == 1 {
-                return .err(.invalidPadding)
-            }
-        } else {
-            // Unpadded mode rejects any '=' padding character
-            var checkIdx = 0
-            while checkIdx < totalLen {
-                if Int(raw[checkIdx]) == 61 {
-                    return .err(.invalidPadding)
-                }
-                checkIdx += 1
-            }
-            if totalLen % 4 == 1 {
-                return .err(.invalidLength(totalLen))
-            }
+        }
+        // Only the last slots of a padded text can hold '='.
+        if raw.prefix(dataLen).contains(61) { return .err(.invalidPadding) }
+        if dataLen % 4 == 1 {
+            return .err(if self.padded { .invalidPadding } else { .invalidLength(totalLen) })
         }
 
         var out: [UInt8] = []

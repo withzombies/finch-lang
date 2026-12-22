@@ -101,13 +101,7 @@ impl Display for Attr {
 
 impl Display for AttrScalar {
     func description() -> String {
-        match self {
-            case let .text(s) => s
-            case let .int(n) => f"{n}"
-            case let .float(f) => formatFloat64(f)
-            case let .flag(b) => if b { "true" } else { "false" }
-            case .nullValue => "null"
-        }
+        self.asValue().description()
     }
 }
 
@@ -118,7 +112,7 @@ impl Display for AttrValue {
             case let .int(n) => f"{n}"
             case let .float(f) => formatFloat64(f)
             case let .flag(b) => if b { "true" } else { "false" }
-            case let .list(items) => formatAttrScalarListDisplay(items)
+            case let .list(items) => f"[{items.map { item in item.description() }.join(", ")}]"
             case .nullValue => "null"
             case .redacted => mem.redactedText
         }
@@ -126,6 +120,19 @@ impl Display for AttrValue {
 }
 
 // Private helpers
+
+impl AttrScalar {
+    // An element of a list is written like the same value on its own.
+    func asValue() -> AttrValue {
+        match self {
+            case let .text(s) => .text(s)
+            case let .int(n) => .int(n)
+            case let .float(f) => .float(f)
+            case let .flag(b) => .flag(b)
+            case .nullValue => .nullValue
+        }
+    }
+}
 
 /// Formats a `Float64` cleanly as a decimal string (e.g. `0.75` -> `"0.75"`, `3.0` -> `"3.0"`).
 func formatFloat64(_ value: Float64) -> String {
@@ -138,31 +145,13 @@ func formatFloat64(_ value: Float64) -> String {
     return text
 }
 
-func formatAttrScalarText(_ value: AttrScalar) -> String {
-    match value {
-        case let .text(s) => formatTextScalar(s)
-        case let .int(n) => f"{n}"
-        case let .float(f) => formatFloat64(f)
-        case let .flag(b) => if b { "true" } else { "false" }
-        case .nullValue => "null"
-    }
-}
-
-func formatAttrScalarListText(_ items: [AttrScalar]) -> String {
-    var parts: [String] = []
-    for item in items {
-        parts = parts.appending(formatAttrScalarText(item))
-    }
-    return "[" + parts.join(",") + "]"
-}
-
 func formatAttrValueText(_ value: AttrValue) -> String {
     match value {
         case let .text(s) => formatTextScalar(s)
         case let .int(n) => f"{n}"
         case let .float(f) => formatFloat64(f)
         case let .flag(b) => if b { "true" } else { "false" }
-        case let .list(items) => formatAttrScalarListText(items)
+        case let .list(items) => f"[{items.map { item in formatAttrValueText(item.asValue()) }.join(",")}]"
         case .nullValue => "null"
         case .redacted => mem.redactedText
     }
@@ -177,12 +166,4 @@ func formatTextScalar(_ text: String) -> String {
         }
     }
     return text
-}
-
-func formatAttrScalarListDisplay(_ items: [AttrScalar]) -> String {
-    var parts: [String] = []
-    for item in items {
-        parts = parts.appending(item.description())
-    }
-    return "[" + parts.join(", ") + "]"
 }
