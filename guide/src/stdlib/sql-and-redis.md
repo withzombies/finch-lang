@@ -218,6 +218,11 @@ driver handles both [PostgreSQL text formats](https://www.postgresql.org/docs/cu
 For example, `\x00ff` in hex format and `\000\377` in escape format
 both give you `[0, 255]`. A binary result already contains the bytes.
 
+A column can hold text that is not UTF-8, for example in a PostgreSQL
+database with the encoding `SQL_ASCII`. Every driver then returns
+`.err(.decode("column 'name' holds text that is not UTF-8"))` and changes
+nothing. Cast the column to bytes in the query to read it as a blob.
+
 ### Who closes a connection?
 
 Finch releases the native connection when the last reference to a

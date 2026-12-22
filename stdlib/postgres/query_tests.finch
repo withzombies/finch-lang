@@ -370,3 +370,11 @@ func pgInvalidRowDrainsItsQueryBeforeTheNextOne() {
     client.close()
     pair.1.close()
 }
+
+@Test
+func pgTextThatIsNotUtf8NamesItsColumn() {
+    // A SQL_ASCII database sends whatever bytes it holds.
+    let name = PgColMeta(name: "name", oid: PG_OID_TEXT, format: 0)
+    let bad = parseDataRow([0, 1, 0, 0, 0, 2, 255, 65], cols: [name])
+    #expect(bad == .err(.decode("column 'name' holds text that is not UTF-8")))
+}

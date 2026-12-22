@@ -42,6 +42,7 @@ let SQLITE_AUTH = 23
 let SQLITE_NOTADB = 26
 
 // Reserved by finch-rt's sqlite_rt.rs for errors outside SQLite.
+let SQL_BRIDGE_TEXT = 0xFC
 let SQL_BRIDGE_INPUT = 0xFD
 let SQL_BRIDGE_FAILURE = 0xFE
 let SQL_BRIDGE_STATEMENT = 0xFF
@@ -50,6 +51,7 @@ func classifySqliteError(_ code: Int, _ msg: String) -> sql.SqlError {
     if code == SQLITE_CONSTRAINT { return .constraint(msg) }
     if code == SQLITE_AUTH { return .auth(msg) }
     if code == SQLITE_ERROR || code == SQL_BRIDGE_STATEMENT { return .syntax(msg) }
+    if code == SQL_BRIDGE_TEXT { return .decode(msg) }
     if code == SQL_BRIDGE_INPUT { return .protocolError(msg) }
     if code == SQLITE_BUSY || code == SQLITE_LOCKED || code == SQLITE_READONLY ||
         code == SQLITE_CANTOPEN || code == SQLITE_NOTADB || code == SQL_BRIDGE_FAILURE {

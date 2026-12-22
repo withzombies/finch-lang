@@ -384,8 +384,8 @@ pub(super) fn proof_batt_sys_sqlite_tlv_and_flags() {
     let rc: i32 = kani::any();
     let primary = rc as u8;
     let encoded = sqlite_rc_to_u8(rc);
-    assert!(encoded > 0 && encoded < 0xfd);
-    if primary > 0 && primary < 0xfd {
+    assert!(encoded > 0 && encoded < 0xfc);
+    if primary > 0 && primary < 0xfc {
         assert_eq!(encoded, primary);
     }
 
@@ -398,19 +398,22 @@ pub(super) fn proof_batt_sys_sqlite_tlv_and_flags() {
     // SAFETY: Null pointer and negative lengths are explicitly guarded.
     assert_eq!(
         unsafe { sqlite_text_from_raw(core::ptr::null(), 4) },
-        SqlValue::Text(String::new())
+        Some(SqlValue::Text(String::new()))
     );
     // SAFETY: Negative length is clamped to 0 before any pointer dereference.
     assert_eq!(
         unsafe { sqlite_text_from_raw(b"ok".as_ptr(), -1) },
-        SqlValue::Text(String::new())
+        Some(SqlValue::Text(String::new()))
     );
     let txt = *b"hi";
     // SAFETY: `txt` is valid for reads of 2 bytes.
     assert_eq!(
         unsafe { sqlite_text_from_raw(txt.as_ptr(), 2) },
-        SqlValue::Text("hi".to_owned())
+        Some(SqlValue::Text("hi".to_owned()))
     );
+    let bad = [0xff_u8, b'A'];
+    // SAFETY: `bad` is valid for reads of 2 bytes.
+    assert_eq!(unsafe { sqlite_text_from_raw(bad.as_ptr(), 2) }, None);
     // SAFETY: Null pointer and negative lengths are explicitly guarded.
     assert_eq!(
         unsafe { sqlite_blob_from_raw(core::ptr::null(), 4) },

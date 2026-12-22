@@ -496,15 +496,19 @@ fn miri_real_unsafe_http_and_sqlite_kernels() {
     // Directly exercise the real production `unsafe` SQLite column marshaling & statement splitter.
     assert_eq!(
         unsafe { sqlite_text_from_raw(core::ptr::null(), 5) },
-        SqlValue::Text(String::new())
+        Some(SqlValue::Text(String::new()))
     );
     assert_eq!(
         unsafe { sqlite_text_from_raw(b"abc".as_ptr(), -5) },
-        SqlValue::Text(String::new())
+        Some(SqlValue::Text(String::new()))
     );
     assert_eq!(
         unsafe { sqlite_text_from_raw(b"finch".as_ptr(), 5) },
-        SqlValue::Text("finch".to_owned())
+        Some(SqlValue::Text("finch".to_owned()))
+    );
+    assert_eq!(
+        unsafe { sqlite_text_from_raw([0xff, b'A'].as_ptr(), 2) },
+        None
     );
     assert_eq!(
         unsafe { sqlite_blob_from_raw(core::ptr::null(), 3) },

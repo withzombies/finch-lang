@@ -253,3 +253,11 @@ func writtenCell(_ raw: [UInt8]) -> [UInt8] {
     writeLenEncBytes(w, raw)
     return w.toBytes()
 }
+
+@Test
+func mysqlTextThatIsNotUtf8NamesItsColumn() {
+    let name = MySqlColDef(name: "name", colType: MYSQL_TYPE_VAR_STRING, charset: 45)
+    let want = Result<[sql.SqlValue], sql.SqlError>.err(.decode("column 'name' holds text that is not UTF-8"))
+    #expect(decodeTextRow([2, 255, 65], cols: [name]) == want)
+    #expect(decodeBinaryRow([0, 0, 2, 255, 65], cols: [name]) == want)
+}

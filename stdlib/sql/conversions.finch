@@ -10,6 +10,15 @@
 import encoding
 import strings
 
+/// Reads the text of `column` from the wire. A database can hold text in another
+/// encoding, so bytes that are not UTF-8 are an error and never change silently.
+pub func decodeUtf8(_ raw: [UInt8], column: String) -> Result<String, SqlError> {
+    guard let text = String.fromUtf8(raw) else {
+        return .err(.decode(f"column '{column}' holds text that is not UTF-8"))
+    }
+    return .ok(text)
+}
+
 /// Lowercase hexadecimal encoding of `bytes`.
 pub func hexLower(_ bytes: [UInt8]) -> String {
     encoding.encodeHex(bytes)

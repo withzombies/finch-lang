@@ -23,6 +23,7 @@ use crate::batteries_sys::wire_sys::{
 // Keep bridge failures separate from SQLite primary result codes. In
 // particular the filesystem's 5 and 6 mean SQLITE_BUSY and SQLITE_LOCKED
 // here. Mirror these private wire tags in stdlib/sqlite/wire.finch.
+pub const SQL_BRIDGE_TEXT: u8 = 0xfc;
 pub const SQL_BRIDGE_INPUT: u8 = 0xfd;
 pub const SQL_BRIDGE_FAILURE: u8 = 0xfe;
 pub const SQL_BRIDGE_STATEMENT: u8 = 0xff;
@@ -52,7 +53,7 @@ pub(crate) const fn map_sqlite_open_flags(flags: i64) -> Result<i32, &'static st
 /// or reserved wire tag falls back to SQLITE_ERROR.
 pub(crate) const fn sqlite_rc_to_u8(rc: i32) -> u8 {
     let primary = (rc & 0xFF) as u8;
-    if primary == 0 || primary >= SQL_BRIDGE_INPUT {
+    if primary == 0 || primary >= SQL_BRIDGE_TEXT {
         1
     } else {
         primary
@@ -72,20 +73,22 @@ pub(crate) fn resolve_sqlite_open_path(path: &str, flags: i64) -> Result<&str, &
 }
 
 /// Marshals a raw SQLite `SQLITE_TEXT` column pointer and byte count into [`SqlValue::Text`].
+/// SQLite stores any bytes as text. Returns `None` for bytes that are not UTF-8.
 ///
 /// # Safety
 /// If `ptr` is non-null and `n_bytes > 0`, `ptr` must be valid for reads of
 /// `n_bytes as usize` bytes for the duration of this call.
 // KANI: proof_batt_sys_sqlite_tlv_and_flags
-pub unsafe fn sqlite_text_from_raw(ptr: *const u8, n_bytes: i32) -> SqlValue {
+pub unsafe fn sqlite_text_from_raw(ptr: *const u8, n_bytes: i32) -> Option<SqlValue> {
     let len = usize::try_from(n_bytes).unwrap_or(0);
     if ptr.is_null() || len == 0 {
-        SqlValue::Text(String::new())
+        Some(SqlValue::Text(String::new()))
     } else {
         // SAFETY: Caller guarantees `ptr` points to `len` readable bytes.
         // KANI: proof_batt_sys_sqlite_tlv_and_flags
         let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
-        SqlValue::Text(String::from_utf8_lossy(bytes).into_owned())
+        let text = core::str::from_utf8(bytes).ok()?;
+        Some(SqlValue::Text(text.to_owned()))
     }
 }
 
@@ -751,7 +754,16 @@ mod os_impl {
                                 let n = unsafe { sqlite3_column_bytes(stmt_guard.0, c_idx) };
                                 // SAFETY: `ptr` points to `n` valid bytes owned by `stmt` when non-null and `n > 0`.
                                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                                unsafe { sqlite_text_from_raw(ptr, n) }
+                                match unsafe { sqlite_text_from_raw(ptr, n) } {
+                                    Some(text) => text,
+                                    None => {
+                                        let name = cols.get(c).map_or("", String::as_str);
+                                        return Err((
+                                            SQL_BRIDGE_TEXT,
+                                            format!("column '{name}' holds text that is not UTF-8"),
+                                        ));
+                                    }
+                                }
                             }
                             SQLITE_BLOB => {
                                 // SAFETY: `stmt_guard.0` is on a valid row; call blob before bytes.

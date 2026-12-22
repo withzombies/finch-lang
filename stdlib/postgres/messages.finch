@@ -184,7 +184,7 @@ func decodePgCell(_ meta: PgColMeta, _ raw: [UInt8]) -> Result<sql.SqlValue, sql
         if meta.format == 1 { return .ok(.blob(raw)) }
         return .ok(.blob(decodeByteaText(raw)?))
     }
-    let text = String.fromUtf8Lossy(raw)
+    let text = sql.decodeUtf8(raw, column: meta.name)?
     if meta.oid == PG_OID_BOOL {
         let lower = text.lowercased()
         if lower == "t" || lower == "true" || lower == "1" {

@@ -390,3 +390,14 @@ func sqlitePoolReportsALockedFileInsteadOfSkippingItsSettings() {
     }
     #expect(done.isOk)
 }
+
+@Test
+func sqliteTextThatIsNotUtf8NamesItsColumn() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    // A column can hold these bytes as text. They must not change on the way.
+    let bad = db.query("SELECT 1 AS id, CAST(x'ff41' AS TEXT) AS name", params: [])
+    #expect(bad == .err(.decode("column 'name' holds text that is not UTF-8")))
+    let raw = sql.queryOne(db, "SELECT CAST(CAST(x'ff41' AS TEXT) AS BLOB) AS name") { row in row.blob("name") }
+    #expect(raw == .ok([255, 65]))
+    return .ok(())
+}

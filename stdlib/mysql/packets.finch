@@ -253,7 +253,7 @@ func decodeTextCell(_ col: MySqlColDef, _ raw: [UInt8]) -> Result<sql.SqlValue, 
     if col.holdsBytes() {
         return .ok(.blob(raw))
     }
-    let text = String.fromUtf8Lossy(raw)
+    let text = sql.decodeUtf8(raw, column: col.name)?
     if col.colType == MYSQL_TYPE_TINY || col.colType == MYSQL_TYPE_SHORT || col.colType == MYSQL_TYPE_LONG || col.colType == MYSQL_TYPE_LONGLONG {
         match strings.parseInt(text) {
             case let .ok(n) => { return .ok(.int(n)) }
@@ -327,7 +327,7 @@ func decodeBinaryRow(_ body: [UInt8], cols: [MySqlColDef]) -> Result<[sql.SqlVal
             vals = vals.appending(.blob(raw))
         } else {
             let raw = readLenEncBytes(r)?
-            vals = vals.appending(.text(String.fromUtf8Lossy(raw)))
+            vals = vals.appending(.text(sql.decodeUtf8(raw, column: col.name)?))
         }
     }
     if !r.isAtEnd() { return .err(.protocolError("extra data after mysql binary row")) }
