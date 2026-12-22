@@ -143,7 +143,7 @@ Details that commonly cost a compile:
   `.mapError { e in AppError.io(e) }?`.
 - An ignored `Result` compiles. Only `finch lint` reports it.
 - Default arguments, struct field defaults and module constants must be
-  compile-time constants. `[:]`, `[1]` and any call are rejected. Pass the
+  compile-time constants. `[]` and `[:]` work. `[1]` and most calls are rejected. Pass the
   value when you build it. Class and actor fields accept them.
 - Writing an `init` for a struct removes its generated initializer and
   `copy`. Prefer a `static func` that builds the value.
