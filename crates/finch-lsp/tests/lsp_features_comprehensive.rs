@@ -1101,6 +1101,68 @@ func main() {
 // ===========================================================================
 
 #[test]
+fn references_reach_annotations_closures_and_the_assigned_member() {
+    let src = r#"struct Point { let x: Int }
+
+class Log { var size: Int = 0 }
+
+func total(_ log: Log) -> Int {
+    let run = {
+        var sum = 0
+        let point: Point = Point(x: 2)
+        let all: [Point] = [point]
+        sum = all[0].x
+        return sum
+    }
+    log.size = log.size + run()
+    return log.size
+}
+"#;
+    let (_dir, mut lsp, uri) = make_single_file_session(src);
+    let mut check = |needle: &str, nth: usize, len: u32, wanted: &[&str]| {
+        let found = lsp.references(&uri, find_nth_pos(src, needle, nth), true);
+        let wanted: Vec<_> = wanted.iter().map(|at| find_pos_after(src, at)).collect();
+        let starts: Vec<_> = found.iter().map(|hit| hit.range.start).collect();
+        assert_eq!(starts, wanted, "{needle}");
+        for hit in &found {
+            assert_eq!(hit.range.end.character - hit.range.start.character, len);
+        }
+    };
+    check(
+        "Point",
+        0,
+        5,
+        &[
+            "struct ",
+            "let point: ",
+            "let point: Point = ",
+            "let all: [",
+        ],
+    );
+    check(
+        "sum",
+        1,
+        3,
+        &[
+            "        var ",
+            "let all: [Point] = [point]\n        ",
+            "        return ",
+        ],
+    );
+    check(
+        "size",
+        2,
+        4,
+        &[
+            "class Log { var ",
+            "    }\n    log.",
+            "log.size = log.",
+            "    return log.",
+        ],
+    );
+}
+
+#[test]
 fn goto_and_refs_local_let_var_reads_and_writes() {
     let src = r#"func counter() -> Int {
     let step = 2

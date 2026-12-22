@@ -241,7 +241,7 @@ fn decl_to_document_symbol(src_file: &SourceFile, decl: &ast::Decl) -> Option<Do
             let sel = clamp_selection_range(range, span_to_range(src_file, imp.target_ty.span));
             let target_str = render_type_expr(&imp.target_ty);
             let name = match &imp.trait_ref {
-                Some(tr) => format!("impl {} for {target_str}", render_path(&tr.path)),
+                Some(tr) => format!("impl {} for {target_str}", tr.path.dotted()),
                 None => format!("impl {target_str}"),
             };
             let mut children = Vec::new();
@@ -449,14 +449,6 @@ fn render_param_list_brief(params: &[ast::Param]) -> String {
     format!("({})", parts.join(""))
 }
 
-fn render_path(path: &ast::Path) -> String {
-    path.segments
-        .iter()
-        .map(|s| s.name.as_str())
-        .collect::<Vec<_>>()
-        .join(".")
-}
-
 fn render_type_expr(ty: &ast::TypeExpr) -> String {
     match &ty.kind {
         TypeKind::Path { segments } => {
@@ -493,7 +485,7 @@ fn render_type_expr(ty: &ast::TypeExpr) -> String {
             format!("({}) -> {}", ps.join(", "), render_type_expr(ret))
         }
         TypeKind::Existential(bounds) => {
-            let parts: Vec<String> = bounds.iter().map(|b| render_path(&b.path)).collect();
+            let parts: Vec<String> = bounds.iter().map(|b| b.path.dotted()).collect();
             format!("any {}", parts.join(" & "))
         }
         TypeKind::Error => "<error>".to_string(),
