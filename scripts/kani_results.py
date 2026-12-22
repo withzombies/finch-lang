@@ -141,7 +141,6 @@ REQUIRED = {
         "kani_proofs::codec_handles::proof_codec_empty_input": 1,
         "kani_proofs::codec_handles::proof_codec_integer_root": 2,
         "kani_proofs::actor_edges::proof_actor_edges_identify": 3,
-        "kani_proofs::scope_and_sync::proof_mutex_pause": 2,
         "kani_proofs::actor_edges::proof_actor_edges_singleton": 2,
         "kani_proofs::storage::proof_buffer_storage_contract": 6,
         "kani_proofs::publication::proof_publication_shared_leaves": 1,
@@ -254,6 +253,7 @@ REQUIRED = {
     "scheduler": {
         "kani_proofs::scope_and_sync::proof_child_has_one_runner": 3,
         "kani_proofs::scope_and_sync::proof_claimed_call_frame": 2,
+        "kani_proofs::scope_and_sync::proof_mutex_pause": 2,
         "kani_proofs::ring_queue::proof_uring_reaped_completions": 4,
         "kani_proofs::ring_queue::proof_uring_sqe_retry": 4,
         "kani_proofs::ring_queue::proof_uring_submission_accepted": 1,
