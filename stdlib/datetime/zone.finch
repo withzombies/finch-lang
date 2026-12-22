@@ -175,9 +175,12 @@ impl TimeZone {
         disambiguation: Disambiguation
     ) -> Result<(Instant, UtcOffset), DateTimeError> {
         let localSecs = civilPartsToLocalEpochSeconds(dt)
+        let at = { (seconds: Int, offset: Int) in
+            (Instant(epochSeconds: seconds, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: offset))
+        }
         if let fixed = self.fixedOffset {
             let utcSecs = localSecs - fixed
-            return .ok((Instant(epochSeconds: utcSecs, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: fixed)))
+            return .ok(at(utcSecs, fixed))
         }
         // Probe ±26h around localSecs to bracket any nearby transition (including 24h dateline jumps).
         let probeWindow = 93600
@@ -193,27 +196,24 @@ impl TimeZone {
 
         // Case 1: Unambiguous match using earlier offset
         if valid1 && !valid2 {
-            return .ok((Instant(epochSeconds: u1, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: offLo)))
+            return .ok(at(u1, offLo))
         }
         // Case 2: Unambiguous match using later offset
         if !valid1 && valid2 {
-            return .ok((Instant(epochSeconds: u2, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: offHi)))
+            return .ok(at(u2, offHi))
         }
         // Case 3: Both probes valid
         if valid1 && valid2 {
             if offLo == offHi {
-                return .ok((Instant(epochSeconds: u1, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: offLo)))
+                return .ok(at(u1, offLo))
             }
             // Fall-back FOLD: local time occurred twice (`u1` earlier with `offLo`, `u2` later with `offHi`)
             match disambiguation {
-                case .compatible => {
-                    return .ok((Instant(epochSeconds: u1, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: offLo)))
-                }
-                case .earlier => {
-                    return .ok((Instant(epochSeconds: u1, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: offLo)))
+                case .compatible | .earlier => {
+                    return .ok(at(u1, offLo))
                 }
                 case .later => {
-                    return .ok((Instant(epochSeconds: u2, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: offHi)))
+                    return .ok(at(u2, offHi))
                 }
                 case .reject => {
                     return .err(
@@ -226,14 +226,11 @@ impl TimeZone {
         }
         // Case 4: Neither probe valid -> Spring-forward GAP (`u1` shifts forward into `actual1`, `u2` shifts back into `actual2`)
         match disambiguation {
-            case .compatible => {
-                return .ok((Instant(epochSeconds: u1, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: actual1)))
-            }
-            case .later => {
-                return .ok((Instant(epochSeconds: u1, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: actual1)))
+            case .compatible | .later => {
+                return .ok(at(u1, actual1))
             }
             case .earlier => {
-                return .ok((Instant(epochSeconds: u2, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: actual2)))
+                return .ok(at(u2, actual2))
             }
             case .reject => {
                 return .err(
