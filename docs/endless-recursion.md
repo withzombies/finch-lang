@@ -1,7 +1,7 @@
 # Bug — Endless recursion uses all memory instead of stopping
 
-**Status** — A fix is written and waiting for the full test run. It is not on
-`main` yet. Three limits of the fix are listed [below](#still-open).
+**Status** — Fixed on `main` in "Stop endless recursion and explain the
+remaining silent traps". Three limits remain, listed [below](#still-open).
 
 **Severity** — High. A one-line mistake can make the whole machine
 unresponsive. In a server, input that causes endless recursion could do
