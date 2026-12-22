@@ -58,3 +58,39 @@ func mysqlCancelledQueryClosesTheConnectionAndAWaiterDoesNot() {
         #expect(db.isClosed())
     }
 }
+
+@Test
+func mysqlMessagesOfSixteenMebibytesUseSeveralPackets() {
+    let (client, server) = sql.WireStream.memoryPair()
+    let db = sharedMyConn(client)
+    // With the command byte the first question fills one packet exactly, so an
+    // empty packet follows. The first byte of its answer looks like an EOF.
+    let sizes = [MYSQL_PACKET_LIMIT - 1, MYSQL_PACKET_LIMIT + 10]
+    withScope { scope in
+        scope.spawn { echoMyQueries(server, pause: {}) }
+        for size in sizes {
+            let answer = myEcho(db, "x".repeating(size))
+            #expect(answer.map { text in text.utf8.count } == .ok(size))
+        }
+        #expect(myEcho(db, "short") == .ok("short"))
+        db.close()
+    }
+}
+
+@Test
+func mysqlPacketNumbersContinueInALongMessage() {
+    let (client, server) = sql.WireStream.memoryPair()
+    par let sent = writePacket(client, seq: 255, payload: "x".repeating(MYSQL_PACKET_LIMIT).utf8.toArray())
+    #expect(server.readExact(4) == .ok([255, 255, 255, 255]))
+    #expect(server.readExact(MYSQL_PACKET_LIMIT).isOk)
+    #expect(server.readExact(4) == .ok([0, 0, 0, 0]))
+    #expect(sent.isOk)
+}
+
+@Test
+func mysqlLastPacketOfAResultCanCarryText() {
+    // An OK layout with 20 bytes of session information.
+    let last: [UInt8] = [254, 0, 0, 2, 0, 0, 0, 20]
+    let long = last.appending(contentsOf: "x".repeating(20).utf8.toArray())
+    #expect(isEofPacket(long, okLayout: true) && !isEofPacket(long, okLayout: false))
+}

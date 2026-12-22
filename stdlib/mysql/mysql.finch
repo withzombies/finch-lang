@@ -135,9 +135,13 @@ impl MySqlConn {
             }
         }
 
-        // 2. COM_STMT_EXECUTE
-        writePacket(self.stream, seq: 0, payload: buildStmtExecutePayload(stmtId, boundParams))?
-        let result = self.readQueryResult(.binary)?
+        // 2. COM_STMT_EXECUTE. The server would read a wrong count of values as garbage.
+        let result: Result<sql.QueryResult, sql.SqlError> = if numParams == boundParams.count {
+            writePacket(self.stream, seq: 0, payload: buildStmtExecutePayload(stmtId, boundParams))?
+            self.readQueryResult(.binary)?
+        } else {
+            .err(.syntax(f"mysql expects {numParams} parameters, not {boundParams.count}"))
+        }
 
         // 3. COM_STMT_CLOSE (no response expected)
         let closeW = bytes.ByteWriter.empty()
@@ -185,7 +189,7 @@ impl MySqlConn {
                 // The server can also give up between two rows.
                 case let .err(refused) => { return .ok(.err(refused)) }
             }
-            if isEofPacket(packet) {
+            if isEofPacket(packet, okLayout: self.deprecateEof) {
                 self.remember(statusFlags(packet, okLayout: self.deprecateEof)?)
                 break
             }

@@ -79,7 +79,7 @@ impl MySqlLogin {
     func header() -> bytes.ByteWriter {
         let out = bytes.ByteWriter.empty()
         out.writeU32LE(UInt32(self.capabilities))
-        out.writeU32LE(16777216)
+        out.writeU32LE(UInt32(MYSQL_MESSAGE_LIMIT))
         out.writeU8(45) // utf8mb4
         for _ in 0..<23 { out.writeU8(0) }
         return out

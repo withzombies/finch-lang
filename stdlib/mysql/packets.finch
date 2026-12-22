@@ -87,20 +87,43 @@ func readNullTerm(_ r: bytes.ByteReader) -> Result<String, sql.SqlError> {
     return .ok(String.fromUtf8Lossy(raw))
 }
 
+// A message of this size or more continues in the next packet. The last packet
+// is shorter and can be empty.
+let MYSQL_PACKET_LIMIT: Int = 16_777_215
+
+// The largest max_allowed_packet that a server can have.
+let MYSQL_MESSAGE_LIMIT: Int = 1_073_741_824
+
 func writePacket(_ stream: sql.WireStream, seq: UInt8, payload: [UInt8]) -> Result<Void, sql.SqlError> {
-    let w = bytes.ByteWriter.empty()
-    writeU24LE(w, payload.count)
-    w.writeU8(seq)
-    w.writeBytes(payload)
-    return stream.writeAll(w.toBytes()).mapError { e in sql.sqlErrorFromIO(e) }
+    var start = 0
+    var next = seq
+    while true {
+        let rest = payload.count - start
+        let count = if rest < MYSQL_PACKET_LIMIT { rest } else { MYSQL_PACKET_LIMIT }
+        let w = bytes.ByteWriter.empty()
+        writeU24LE(w, count)
+        w.writeU8(next)
+        w.writeBytes(if count == payload.count { payload } else { payload.slice(start..<(start + count)) })
+        stream.writeAll(w.toBytes()).mapError { e in sql.sqlErrorFromIO(e) }?
+        if count < MYSQL_PACKET_LIMIT { return .ok(()) }
+        start += count
+        next = next &+ 1
+    }
+    return .ok(())
 }
 
+// Returns the whole message and the number of its last packet.
 func readPacket(_ stream: sql.WireStream) -> Result<(UInt8, [UInt8]), sql.SqlError> {
-    let head = stream.readExact(4).mapError { e in sql.sqlErrorFromIO(e) }?
-    let len = Int(head[0]) + Int(head[1]) * 256 + Int(head[2]) * 65536
-    let seq = head[3]
-    let body = stream.readExact(len).mapError { e in sql.sqlErrorFromIO(e) }?
-    return .ok((seq, body))
+    var message: [UInt8] = []
+    while true {
+        let head = stream.readExact(4).mapError { e in sql.sqlErrorFromIO(e) }?
+        let count = Int(head[0]) + Int(head[1]) * 256 + Int(head[2]) * 65536
+        if message.count + count > MYSQL_MESSAGE_LIMIT { return .err(.protocolError("mysql message exceeds 1 GiB")) }
+        let part = stream.readExact(count).mapError { e in sql.sqlErrorFromIO(e) }?
+        message = if message.isEmpty { part } else { message.appending(contentsOf: part) }
+        if count < MYSQL_PACKET_LIMIT { return .ok((head[3], message)) }
+    }
+    return .err(.closed)
 }
 
 func classifyMySqlErr(_ code: Int, _ state: String, _ msg: String) -> sql.SqlError {
@@ -165,8 +188,11 @@ func statusFlags(_ body: [UInt8], okLayout: Bool) -> Result<Int, sql.SqlError> {
     return .ok(Int(flags))
 }
 
-func isEofPacket(_ body: [UInt8]) -> Bool {
-    !body.isEmpty && body[0] == 254 && body.count < 9
+// A row can start with the same byte if its first value has 16 MiB or more.
+// The OK layout can carry extra text, so only the size of such a row differs.
+func isEofPacket(_ body: [UInt8], okLayout: Bool) -> Bool {
+    let limit = if okLayout { MYSQL_PACKET_LIMIT } else { 9 }
+    return !body.isEmpty && body[0] == 254 && body.count < limit
 }
 
 struct MySqlHandshake {
