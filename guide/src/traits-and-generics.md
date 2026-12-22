@@ -70,6 +70,32 @@ func parseOrDefault<T: Parseable & Default>(_ text: String) -> T {
 }
 ```
 
+Inside a method, `Self.name(...)` calls a static method of the implementing
+type. A default body can call the trait's other requirements this way:
+
+```finch
+trait Model {
+    static func table() -> String
+    static func describe() -> String { f"table {Self.table()}" }
+}
+
+struct Bird {}
+impl Model for Bird {
+    static func table() -> String { "birds" }
+}
+
+assert(Bird.describe() == "table birds")
+```
+
+**Reject** a method that the trait does not declare. An implementation might
+not have it. Finch reports `E0358` at `count`.
+
+```finch,compile_fail
+trait Model {
+    static func describe() -> String { f"{Self.count()} rows" }
+}
+```
+
 ## Generics and inline bounds
 
 Declare named generic parameters inside `<...>` and place direct trait bounds inline:

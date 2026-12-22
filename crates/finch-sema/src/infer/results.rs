@@ -239,6 +239,7 @@ impl FnChecker<'_> {
         };
         let outer = std::mem::replace(&mut self.ret_ty, hint.clone());
         let outer_pending = std::mem::take(&mut self.pending_returns);
+        self.discards = *hint == Ty::Void;
         let mut body = self.check_block(body, Some(hint));
         let returned = std::mem::replace(&mut self.ret_ty, outer);
         let pending = std::mem::replace(&mut self.pending_returns, outer_pending);

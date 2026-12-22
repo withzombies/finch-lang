@@ -35,6 +35,9 @@ func startStatus(for worker: Int) -> JobStatus {
 }
 ```
 
+A leading dot selects a case. To call a static function that returns the enum,
+write the type name, such as `JobStatus.start(for: 1)`.
+
 ### Naming payload values
 
 Use labels to distinguish values of the same type. Supply them in order
@@ -353,6 +356,44 @@ func logStatus(_ status: JobStatus) {
             print("status ok")
         }
     }
+}
+```
+
+### Arms whose value is ignored
+
+The arms need one type only if something reads the result. A `match` used as
+a statement can mix them. The same applies to `if` and `else`.
+
+```finch
+class Report { var lines: [String] = [] }
+impl Report {
+    func add(_ line: String) -> Report {
+        self.lines = self.lines.appending(line)
+        return self
+    }
+}
+
+func record(_ code: Int, in report: Report) {
+    match code {
+        case 0 => report.add("ok")          // Report, ignored
+        case _ => print(f"code {code}")     // Void
+    }
+}
+
+let report = Report()
+record(0, in: report)
+assert(report.lines == ["ok"])
+```
+
+An ignored `Result` still gets the warning `L0018`.
+
+**Reject** mixed arms when the value is used. Finch reports `E0371` at the
+arm that differs.
+
+```finch,compile_fail
+let label = match 1 {
+    case 0 => "zero"
+    case _ => 1
 }
 ```
 

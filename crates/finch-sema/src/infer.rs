@@ -445,6 +445,8 @@ struct FnChecker<'a> {
     optional_hints: Vec<(Ty, Ty)>,
     next_closure: u32,
     in_loop: bool,
+    /// Nothing reads the value of the next block or expression.
+    discards: bool,
     bag: &'a mut DiagnosticBag,
 }
 
@@ -473,6 +475,7 @@ fn check_standalone_expr(
         optional_hints: Vec::new(),
         next_closure: 0,
         in_loop: false,
+        discards: false,
         bag,
     };
     let value = checker.check_expr(expr, expected);
@@ -577,6 +580,7 @@ fn check_callable(
         optional_hints: Vec::new(),
         next_closure: 0,
         in_loop: false,
+        discards: false,
         bag,
     };
 
@@ -634,6 +638,7 @@ fn check_callable(
     // Check body if present.
     let body = bodies.get(sig.def_id).map(|blk| {
         let expected_ret = if sig.kind == FuncKind::Init || sig.ret_ty == Ty::Void {
+            checker.discards = true;
             None
         } else {
             Some(sig.ret_ty.clone())
@@ -802,7 +807,14 @@ impl<'a> FnChecker<'a> {
         Ty::Infer(id)
     }
 
+    /// Loop bodies and similar blocks run only for their effects.
+    fn check_discarded_block(&mut self, block: &Block) -> HirBlock {
+        self.discards = true;
+        self.check_block(block, None)
+    }
+
     fn check_block(&mut self, blk: &Block, expected: Option<&Ty>) -> HirBlock {
+        let discards = std::mem::take(&mut self.discards);
         self.scopes.push(HashMap::new());
         let mut stmts = Vec::new();
         let mut tail_expr = None;
@@ -826,6 +838,7 @@ impl<'a> FnChecker<'a> {
                     }
                 )
             {
+                self.discards = discards;
                 let e = self.check_value(expr, expected);
                 tail_expr = Some(Box::new(e));
                 break;
@@ -1096,7 +1109,7 @@ impl<'a> FnChecker<'a> {
                 let hir_conds = self.check_conditions(conditions);
                 let bindings = self.scopes.pop();
 
-                let hir_else = self.check_block(else_body, None);
+                let hir_else = self.check_discarded_block(else_body);
                 if let (Some(outer), Some(bindings)) = (self.scopes.last_mut(), bindings) {
                     outer.extend(bindings);
                 }
@@ -1111,7 +1124,7 @@ impl<'a> FnChecker<'a> {
                 let hir_conds = self.check_conditions(conditions);
                 let prev_loop = self.in_loop;
                 self.in_loop = true;
-                let hir_body = self.check_block(body, None);
+                let hir_body = self.check_discarded_block(body);
                 self.in_loop = prev_loop;
                 self.scopes.pop();
                 HirStmtKind::While {
@@ -1133,7 +1146,7 @@ impl<'a> FnChecker<'a> {
                 let hir_pat = self.check_pattern(pattern, &item_ty, false);
                 let prev_loop = self.in_loop;
                 self.in_loop = true;
-                let hir_body = self.check_block(body, None);
+                let hir_body = self.check_discarded_block(body);
                 self.in_loop = prev_loop;
                 self.scopes.pop();
                 HirStmtKind::For {
@@ -1166,6 +1179,7 @@ impl<'a> FnChecker<'a> {
                 HirStmtKind::Continue
             }
             StmtKind::Expr { expr, .. } => {
+                self.discards = true;
                 let he = self.check_expr(expr, None);
                 HirStmtKind::Expr(he)
             }
@@ -2023,6 +2037,7 @@ impl<'a> FnChecker<'a> {
     }
 
     fn infer_expression(&mut self, expr: &Expr, expected: Option<&Ty>) -> HirExpr {
+        let discards = std::mem::take(&mut self.discards);
         let span = expr.span;
         let literal = self.literal_hint(expr, expected);
         let expected = literal.as_ref().or(expected);
@@ -2498,6 +2513,7 @@ impl<'a> FnChecker<'a> {
                 body,
             } => self.check_closure(params, ret_ty.as_deref(), body, expected, span),
             ExprKind::Block(blk) => {
+                self.discards = discards;
                 let hb = self.check_block(blk, expected);
                 let ty = hb.ty.clone();
                 HirExpr {
@@ -2513,13 +2529,16 @@ impl<'a> FnChecker<'a> {
             } => {
                 self.scopes.push(HashMap::new());
                 let hconds = self.check_conditions(conditions);
+                self.discards = discards || else_branch.is_none();
                 let mut hthen = self.check_block(then_branch, expected);
                 self.scopes.pop();
-                let else_expected =
-                    expected.or_else(|| (!hthen.ty.is_never()).then_some(&hthen.ty));
-                let mut helse = else_branch
-                    .as_ref()
-                    .map(|eb| Box::new(self.check_value(eb, else_expected)));
+                let mut helse = else_branch.as_ref().map(|eb| {
+                    let hint = expected
+                        .or_else(|| (!hthen.ty.is_never()).then_some(&hthen.ty))
+                        .filter(|_| !discards || needs_context(eb));
+                    self.discards = discards;
+                    Box::new(self.check_value(eb, hint))
+                });
                 let ty = match &mut helse {
                     Some(eb) => {
                         if !hthen.ty.is_error()
@@ -2529,6 +2548,10 @@ impl<'a> FnChecker<'a> {
                         {
                             results::complete_block(self.ctx, &mut hthen, &eb.ty);
                             results::complete_expr(self.ctx, eb, &hthen.ty);
+                            if discards && !self.is_assignable(&hthen.ty, &eb.ty) {
+                                ignore_block(&mut hthen);
+                                ignore_value(eb);
+                            }
                             self.check_assignable(&hthen.ty, &eb.ty, eb.span, "`else` branch");
                         }
                         if hthen.ty.is_never() {
@@ -2553,6 +2576,7 @@ impl<'a> FnChecker<'a> {
                 let hsubj = self.check_expr(subject, None);
                 let mut harms: Vec<HirMatchArm> = Vec::with_capacity(arms.len());
                 let mut arm_ty = expected.cloned();
+                let mut differ = false;
                 for arm in arms {
                     self.scopes.push(HashMap::new());
                     let hpat = self.check_pattern(&arm.pattern, &hsubj.ty, false);
@@ -2561,15 +2585,19 @@ impl<'a> FnChecker<'a> {
                         self.check_assignable(&Ty::Bool, &hg.ty, g.span, "match guard");
                         hg
                     });
+                    let hint = arm_ty
+                        .as_ref()
+                        .filter(|_| !discards || needs_context(&arm.body));
+                    self.discards = discards;
                     let hbody = if let ExprKind::Closure {
                         params,
                         ret_ty: None,
                         body,
                     } = &arm.body.kind
                         && params.is_empty()
-                        && !matches!(arm_ty, Some(Ty::Fn { .. }))
+                        && !matches!(hint, Some(Ty::Fn { .. }))
                     {
-                        let hb = self.check_block(body, arm_ty.as_ref());
+                        let hb = self.check_block(body, hint);
                         let ty = hb.ty.clone();
                         HirExpr {
                             kind: HirExprKind::Block(hb),
@@ -2577,10 +2605,15 @@ impl<'a> FnChecker<'a> {
                             span: arm.body.span,
                         }
                     } else {
-                        self.check_value(&arm.body, arm_ty.as_ref())
+                        self.check_value(&arm.body, hint)
                     };
                     self.scopes.pop();
-                    if let Some(at) = &mut arm_ty {
+                    if discards
+                        && let Some(at) = &arm_ty
+                        && !self.is_assignable(at, &hbody.ty)
+                    {
+                        differ = true;
+                    } else if let Some(at) = &mut arm_ty {
                         self.check_assignable(at, &hbody.ty, arm.body.span, "match arm");
                         if results::refine(at, &hbody.ty) {
                             for previous in &mut harms {
@@ -2596,6 +2629,11 @@ impl<'a> FnChecker<'a> {
                         body: hbody,
                         span: arm.span,
                     });
+                }
+
+                if differ {
+                    harms.iter_mut().for_each(|arm| ignore_value(&mut arm.body));
+                    arm_ty = None;
                 }
 
                 // Use the same concrete subject as check_subpattern. A where
@@ -3723,6 +3761,19 @@ impl<'a> FnChecker<'a> {
                 );
             }
 
+            // `Self.make(...)` names the implementing type.
+            if matches!(receiver.kind, ExprKind::SelfType) {
+                return self.check_self_call(
+                    field,
+                    &explicit_type_args,
+                    args,
+                    &arg_labels,
+                    &arg_spans,
+                    expected,
+                    span,
+                );
+            }
+
             // C3. Static method on generic type parameter `T.decode(from: reader)` (`guide/src/traits-and-generics.md#static-trait-methods`)!
             if let ExprKind::Ident(tp_ident) = &receiver.kind
                 && self.lookup_local(&tp_ident.name).is_none()
@@ -4262,15 +4313,25 @@ impl<'a> FnChecker<'a> {
             };
         }
 
-        self.bag.emit(
-            Diagnostic::error(format!(
-                "type `{}` has no case `.{}`",
-                self.ctx.display_ty(exp),
-                member.name
-            ))
+        let shown = self.ctx.display_ty(exp);
+        let mut error = Diagnostic::error(format!("type `{shown}` has no case `.{}`", member.name))
             .with_code("E0352")
-            .with_primary_label(span, "unknown enum case"),
-        );
+            .with_primary_label(span, "unknown enum case");
+        // A leading dot selects only cases, so name the type instead.
+        if let Some(methods) = exp
+            .nominal_def()
+            .and_then(|def| self.ctx.inherent_methods.get(&def))
+            && methods.iter().any(|method| {
+                let sig = &self.ctx.funcs[method];
+                sig.is_static && sig.name == member.name
+            })
+        {
+            error = error.with_help(format!(
+                "`{0}` is a static function; write `{shown}.{0}(...)`",
+                member.name
+            ));
+        }
+        self.bag.emit(error);
         HirExpr::error(span)
     }
 
@@ -5286,6 +5347,53 @@ impl<'a> FnChecker<'a> {
             span,
             self.bag,
         );
+    }
+
+    /// In a trait, only its requirements are known. An impl also sees the
+    /// cases and static methods of its own type.
+    #[allow(clippy::too_many_arguments)]
+    fn check_self_call(
+        &mut self,
+        member: &ast::Ident,
+        method_targs: &[Ty],
+        args: &[CallArg],
+        labels: &[Option<String>],
+        arg_spans: &[Span],
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> HirExpr {
+        let Some(owner) = self.self_ty.clone() else {
+            self.bag.emit(
+                Diagnostic::error("`Self` is only available in a method")
+                    .with_code("E0359")
+                    .with_primary_label(span, "name the type here"),
+            );
+            return HirExpr::error(span);
+        };
+        if let Some((def, targs)) = Self::nominal_parts(owner.clone()) {
+            return self.check_static_or_enum_call(
+                def,
+                &targs,
+                member,
+                method_targs,
+                args,
+                labels,
+                arg_spans,
+                expected,
+                span,
+            );
+        }
+        if let Some(call) =
+            self.try_static_trait_call(&owner, member, method_targs, args, labels, expected, span)
+        {
+            return call;
+        }
+        self.bag.emit(
+            Diagnostic::error(format!("`Self` has no static method `{}`", member.name))
+                .with_code("E0358")
+                .with_primary_label(member.span, "not found on the implementing type"),
+        );
+        HirExpr::error(span)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -7227,16 +7335,23 @@ impl<'a> FnChecker<'a> {
         }
     }
 
+    /// Whether a value can stand where another type is expected without a
+    /// conversion. Errors and diverging paths fit anywhere.
+    fn is_assignable(&self, expected: &Ty, actual: &Ty) -> bool {
+        let expected = self.where_env.normalize(self.ctx, expected);
+        let actual = self.where_env.normalize(self.ctx, actual);
+        expected.is_error()
+            || actual.is_error()
+            || actual.is_never()
+            || matches!(expected, Ty::Infer(_))
+            || (expected.contains_infer() && ty_matches_with_infer(&expected, &actual))
+            || self.where_env.are_equal(self.ctx, &expected, &actual)
+    }
+
     fn check_assignable(&mut self, expected: &Ty, actual: &Ty, span: Span, context: &str) {
         let ne = self.where_env.normalize(self.ctx, expected);
         let na = self.where_env.normalize(self.ctx, actual);
-        if ne.is_error() || na.is_error() || na.is_never() || matches!(ne, Ty::Infer(_)) {
-            return;
-        }
-        if ne.contains_infer() && ty_matches_with_infer(&ne, &na) {
-            return;
-        }
-        if self.where_env.are_equal(self.ctx, &ne, &na) {
+        if self.is_assignable(&ne, &na) {
             return;
         }
         // Existential boxing coercion: concrete `T` -> `any Trait [& Send]`!
@@ -7367,6 +7482,59 @@ fn supports_arithmetic(op: BinaryOp, ty: &Ty) -> bool {
         Ty::String => op == BinaryOp::Add,
         _ => ty.is_int(),
     }
+}
+
+/// Expressions such as `.ok(1)` and `nil` have no type of their own. Even if
+/// their value is ignored, a neighboring branch must supply the type.
+fn needs_context(expr: &Expr) -> bool {
+    let tail = |block: &Block| match block.stmts.last().map(|stmt| &stmt.kind) {
+        Some(StmtKind::Expr { expr, .. }) => needs_context(expr),
+        _ => false,
+    };
+    match &expr.kind {
+        ExprKind::ImplicitMember(_) | ExprKind::NilLit => true,
+        ExprKind::Call { callee, .. } => matches!(callee.kind, ExprKind::ImplicitMember(_)),
+        ExprKind::Grouped(inner) => needs_context(inner),
+        ExprKind::Block(block) => tail(block),
+        ExprKind::Closure { params, body, .. } => params.is_empty() && tail(body),
+        _ => false,
+    }
+}
+
+/// Keep the effects of a branch whose value nothing reads.
+fn ignore_block(block: &mut HirBlock) {
+    if let Some(value) = block.tail_expr.take() {
+        let span = value.span;
+        let kind = HirStmtKind::Expr(*value);
+        block.stmts.push(HirStmt { kind, span });
+    }
+    if !block.ty.is_never() {
+        block.ty = Ty::Void;
+    }
+}
+
+fn ignore_value(value: &mut HirExpr) {
+    if matches!(value.ty, Ty::Void | Ty::Never | Ty::Error) {
+        return;
+    }
+    if let HirExprKind::Block(block) = &mut value.kind {
+        ignore_block(block);
+        value.ty = Ty::Void;
+        return;
+    }
+    let span = value.span;
+    let inner = std::mem::replace(value, HirExpr::error(span));
+    let block = HirBlock {
+        stmts: vec![HirStmt {
+            kind: HirStmtKind::Expr(inner),
+            span,
+        }],
+        tail_expr: None,
+        ty: Ty::Void,
+        span,
+    };
+    value.kind = HirExprKind::Block(block);
+    value.ty = Ty::Void;
 }
 
 fn mentions_unbound_param(ty: &Ty, generics: &[crate::hir::HirGenericParam]) -> bool {
