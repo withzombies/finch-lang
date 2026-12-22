@@ -131,10 +131,19 @@ impl RtCodecEncoder {
     }
 }
 
+/// Room for the text of an ordinary record. A buffer that starts empty grows
+/// several times within the first line. On Linux each growth locks the malloc
+/// arena that the block came from. Blocks of one arena end up with many
+/// workers, so tasks that encode small records would wait for each other.
+const FIRST_CAPACITY: usize = 256;
+
 /// Allocates a new runtime encoder (`is_tiny == 0` for JSON, `1` for Tiny).
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_codec_enc_new(is_tiny: u8) -> *mut RtCodecEncoder {
-    Box::into_raw(Box::new(RtCodecEncoder::with_capacity(is_tiny != 0, 0)))
+    Box::into_raw(Box::new(RtCodecEncoder::with_capacity(
+        is_tiny != 0,
+        FIRST_CAPACITY,
+    )))
 }
 
 /// Begins encoding a record (`Encoder.beginRecord`).
@@ -1336,6 +1345,30 @@ mod tests {
     use super::*;
     use crate::collections::string::{string_as_str, string_from_str};
     use finch_abi::EMPTY_BUFFER_HANDLE;
+
+    /// Growth would make small encodings of different tasks wait for each
+    /// other. The stress script test-scaling.py measures the effect.
+    #[test]
+    fn a_small_record_fits_the_first_buffer() {
+        // SAFETY: The encoder is new, used by one thread and freed once.
+        unsafe {
+            let enc = rt_codec_enc_new(0);
+            let name = alloc_finch_str("name");
+            let no_error = std::ptr::null_mut();
+            rt_codec_enc_begin_record(enc, name, no_error);
+            for n in 0..10 {
+                rt_codec_enc_field_key(enc, name, no_error);
+                rt_codec_enc_integer(enc, 1_000_000 + n, no_error);
+                rt_codec_enc_field_end(enc);
+            }
+            rt_codec_enc_end_record(enc, no_error);
+            let text = &(&*enc).buf;
+            assert_eq!(text.capacity(), FIRST_CAPACITY);
+            assert!(text.len() > 100);
+            rt_codec_enc_free(enc);
+            crate::arc::rt_rc_dec(name.cast());
+        }
+    }
 
     #[test]
     fn codec_handles_null_and_empty_inputs_without_panicking() {
