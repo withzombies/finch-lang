@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SUPPORT = ROOT / "scripts/sanitizers"
 PROFILE = ROOT / "stress/rust_callbacks/profile"
 CURL_TEST = "native_http_exchange_real_libcurl_local_server"
+# Leaks on purpose in crates/finch-rt/tests/planted_leaks.rs.
+PLANTED = ("on_a_green_thread", "on_a_runtime_thread")
 DOCTEST = "doctest::tests::doctest_run_mode_executes_wrapped_and_main_blocks"
 COMPILER = (
     "finch-diagnostics", "finch-text", "finch-syntax", "finch-sema",
@@ -126,6 +128,17 @@ def curl_check(test, env, logs, work, total):
     return bool(actual)
 
 
+def planted_check(test, env, logs):
+    """The tool must report a leak from each kind of stack. It drops reports
+    without a usable stack, so a tool that cannot follow ours finds nothing."""
+    for name in PLANTED:
+        log = logs / f"planted-{name}.log"
+        status, text = command(log, [test, "--ignored", "--exact", name], env, 60, probe=True)
+        if status != 23 or "leak of 7777 byte(s) in 1 object(s)" not in text:
+            raise RuntimeError(f"The sanitizer missed a planted leak, see {log}")
+        print(f"The leak {name.replace('_', ' ')} was reported.")
+
+
 def test_binaries(log, packages, env, flags, integrations=False):
     # Use this invocation's artifacts. Other runs can share the Cargo cache.
     args = ["cargo", "test", *flags, "--no-run", "--lib", "--message-format=json-render-diagnostics"]
@@ -190,6 +203,9 @@ def rust_tests(args, flags, runtime_flags, env, link, logs, work):
         logs / "runtime-build.jsonl", ["finch-abi", "finch-rt", "finch-runtime"],
         env, runtime_flags, integrations=True,
     )
+    planted, _ = runtime.pop("planted_leaks")
+    if args.sanitizer == "address":
+        planted_check(planted, env, logs)
     system_leak = run_tests(runtime, args, env, link, logs, work)
     packages = ["finchc"]
     if args.compiler:

@@ -40,6 +40,17 @@ a temporary copy of the profile fixture. [cc](cc) links Finch programs
 with the selected nightly's compiler-rt. The Rust code is instrumented.
 These checks cannot detect every access in machine code emitted by Finch.
 
+## Planted leaks
+
+LeakSanitizer drops a leak whose stack it cannot read, and green threads
+have stacks of their own. An address run therefore starts with two
+[leaks on purpose](../../crates/finch-rt/tests/planted_leaks.rs), one on a
+green thread and one on a thread of the runtime. It stops if the tool does
+not report both. Do not link a leak checker with an ordinary runtime
+archive. That runtime does not announce its stack switches, and the tool
+then reports nothing at all. `fast_unwind_on_malloc=0` helps in that case,
+but on Linux the stress programs then took 5 to 9 times as long.
+
 ## macOS libcurl control
 
 AddressSanitizer runs with leak and stack-use-after-return detection.

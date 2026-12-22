@@ -69,6 +69,19 @@ class DriverTests(unittest.TestCase):
 
 
 class NativePrograms(unittest.TestCase):
+    def test_a_missed_planted_leak_stops_the_run(self):
+        check = driver["planted_check"]
+        report = "Direct leak of 7777 byte(s) in 1 object(s) allocated from:"
+        for result, passes in [((23, report), True), ((0, "test result: ok."), False),
+                               ((23, "Direct leak of 64 byte(s) in 1 object(s)"), False)]:
+            with self.subTest(result=result), patch("builtins.print"), \
+                    patch.dict(check.__globals__, command=lambda *_, **__: result):
+                if passes:
+                    check(Path("test"), {}, Path("logs"))
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "missed a planted leak"):
+                        check(Path("test"), {}, Path("logs"))
+
     def test_real_programs_have_distinct_logs(self):
         programs = driver["native_programs"]()
         names = {source.stem for source in programs}
