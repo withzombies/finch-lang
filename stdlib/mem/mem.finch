@@ -1,6 +1,6 @@
-// Wrap bytes in `SecretBytes` for redacted display and cleanup on final release. See
-// pool.finch for reusable buffers and ring.finch and slab.finch for storage with
-// stable capacity or keys.
+// Wrap bytes in `SecretBytes` for redacted display and call `wipe()` to zero them.
+// See secret.finch for a password or token held as text, pool.finch for reusable
+// buffers and ring.finch and slab.finch for storage with stable capacity or keys.
 //
 // ```finch
 // import mem
@@ -14,9 +14,10 @@
 // }
 // ```
 
-/// Reference-counted secret byte buffer that redacts itself in `Display`/`Debug`,
-/// supports constant-time equality, and automatically clears/zeroes its bytes on
-/// `wipe()` and deterministic final `Drop.drop()`.
+/// Reference-counted secret byte buffer that redacts itself in `Display`/`Debug`
+/// and supports constant-time equality. Call `wipe()` to zero the bytes when you
+/// are done. The final release frees the buffer without zeroing it, because the
+/// time to wipe depends on the length and a `Drop` hook must be bounded.
 pub class SecretBytes {
     var raw: [UInt8]
     var wiped: Bool
@@ -54,7 +55,7 @@ impl SecretBytes {
         self.raw.isEmpty
     }
 
-    /// Returns `true` after `wipe()` or `drop()` has scrubbed the buffer.
+    /// Returns `true` after `wipe()` zeroed the buffer or `clearForDrop()` released it.
     pub func isWiped() -> Bool {
         self.wiped
     }
@@ -71,7 +72,8 @@ impl SecretBytes {
 
     /// Overwrites every stored byte with `0` (volatile-scrubbing the backing
     /// buffer in place via `rt_mem_wipe_handle` when uniquely owned) and
-    /// marks the buffer as wiped.
+    /// marks the buffer as wiped. An array still held elsewhere, such as one
+    /// returned by `expose()`, keeps its bytes.
     pub func wipe() {
         let count = self.raw.count
         let prev = self.raw
@@ -81,7 +83,8 @@ impl SecretBytes {
         self.wiped = true
     }
 
-    /// Bounded, exit-safe scrub used by `Drop.drop()` to clear references without unbounded loops.
+    /// Releases the buffer without zeroing it. Unlike `wipe()`, this is allowed in
+    /// `onExit` and `Drop.drop()`.
     pub func clearForDrop() {
         self.raw = []
         self.wiped = true
@@ -141,8 +144,7 @@ impl Zeroize for SecretBytes {
 
 impl Drop for SecretBytes {
     func drop() {
-        // Bounded O(1) scrub satisfying Finch's static `onExit`/`Drop` verifier:
-        // replaces the internal byte storage with an empty zeroed buffer and marks wiped.
+        // `rt_mem_wipe_handle` scales with the length, so the `Drop` rules reject it here.
         self.raw = []
         self.wiped = true
     }

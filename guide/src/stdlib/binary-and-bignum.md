@@ -132,12 +132,12 @@ func main() {
 
 ## Secure Memory, Constant-Time Compare & Pooling (`import mem`)
 
-`mem` provides constant-time equality backed by `finch-rt`'s branchless XOR kernel, volatile zeroization (`write_volatile` + memory fence), `SecretBytes` (redacted `Display`/`Debug` + `Drop`), `RingBuffer<T>`, `BytePool`, generational `Slab<T>`, and `ByteSize`.
+`mem` provides constant-time equality backed by `finch-rt`'s branchless XOR kernel, volatile zeroization (`write_volatile` + memory fence), `SecretBytes` (redacted `Display`/`Debug` + `wipe()`), `Secret<T>`, `RingBuffer<T>`, `BytePool`, generational `Slab<T>`, and `ByteSize`.
 
 | API | Description |
 | :--- | :--- |
 | `mem.constantTimeEq(_:_:) -> Bool` | Branchless constant-time byte-slice comparison (prevents timing leaks on MACs and tokens). |
-| `SecretBytes` | Wrapper for sensitive key material that redacts output (`[REDACTED]`) and wipes storage on `.wipe()` / `Drop`. |
+| `SecretBytes` | Wrapper for sensitive key material that redacts output (`[REDACTED]`). Call `.wipe()` to zero it. The final release frees the storage without zeroing it. |
 | `Secret<T>` | Holds a password or token that must not be printed. See [Keep a value secret](observability.md#keep-a-value-secret). |
 | `RingBuffer<T>`, `BytePool`, `Slab<T>`, `ByteSize` | Bounded FIFO ring buffer, scrubbed reusable byte-buffer pool, ABA-safe generational arena, and human-readable byte sizes. |
 

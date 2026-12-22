@@ -145,7 +145,7 @@ The socket owner then handles cancellation even if the callback cannot run.
 | [Stream traversal](streams.md) | `for` or `withCursor` | The traversal owner stops and drains producers. Breaking an inner loop over an existing cursor leaves it ready to resume. `Feeder` lets you call `close()` to deliberately stop new work. |
 | Task context and signal handlers | `tasks.Scoped.withValue` and `process.withSignalCancel` | The previous binding returns and the signal registration ends. |
 | [Logging and tracing](observability.md) | `withLoggedOperation`, `withSpan` or `withFallibleSpan` | The library balances its activity counters and restores context. |
-| [`mem.BufferPool` and `mem.SecretBytes`](security-and-text.md) | `mem.withPooledBuffer` or a local secret owner | A returned buffer goes back to the pool. Cancellation releases the local buffer without recycling it. A secret owner clears its storage on final release. |
+| [`mem.BufferPool` and `mem.SecretBytes`](security-and-text.md) | `mem.withPooledBuffer` or a local secret owner | A returned buffer goes back to the pool. Cancellation releases the local buffer without recycling it. A secret owner frees its storage on final release. Call `wipe()` first to zero it. |
 
 ### Calls that produce a result
 
