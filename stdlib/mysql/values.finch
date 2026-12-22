@@ -1,0 +1,218 @@
+// Read column definitions and the values of a row in both row formats.
+// ```finch
+// import mysql
+// import sql
+// // Every number that fits becomes `.int`. A larger BIGINT UNSIGNED is `.text`,
+// // like DECIMAL, dates and times. BIT and spatial values are `.blob`.
+// func count(_ db: mysql.MySqlConn) -> Result<Int, sql.SqlError> {
+//     sql.queryOne(db, "SELECT COUNT(*) AS n FROM birds") { row in row.int("n") }
+// }
+// ```
+
+import strings
+
+// How a value of each type travels. The numbers are those of the protocol.
+enum MySqlKind {
+    case int(Int) // bytes in a binary row
+    case float
+    case double
+    case date
+    case dateTime
+    case time
+    case text
+    case textOrBytes
+    case bytes
+    case unknown
+}
+
+func mysqlKind(_ colType: UInt8) -> MySqlKind {
+    match colType {
+        case 1 => .int(1) // TINYINT
+        case 2 | 13 => .int(2) // SMALLINT, YEAR
+        case 3 | 9 => .int(4) // INT, MEDIUMINT
+        case 8 => .int(8) // BIGINT
+        case 4 => .float
+        case 5 => .double
+        case 10 => .date
+        case 7 | 12 => .dateTime // TIMESTAMP, DATETIME
+        case 11 => .time
+        case 0 | 245 | 246 | 247 | 248 => .text // DECIMAL, JSON, DECIMAL, ENUM, SET
+        case 15 | 249 | 250 | 251 | 252 | 253 | 254 => .textOrBytes // CHAR and TEXT, BINARY and BLOB
+        case 16 | 242 | 255 => .bytes // BIT, VECTOR, spatial types
+        case _ => .unknown
+    }
+}
+
+struct MySqlColDef {
+    let name: String
+    let colType: UInt8
+    let charset: UInt16
+    let flags: UInt16 = 0
+    // Digits after the point of a time. An expression can leave this open.
+    let decimals: UInt8 = 0
+}
+
+impl MySqlColDef {
+    func isUnsigned() -> Bool { (self.flags & MYSQL_UNSIGNED_FLAG) != 0 }
+
+    // A value that both formats send as counted bytes.
+    func decodeCounted(_ raw: [UInt8]) -> Result<sql.SqlValue, sql.SqlError> {
+        match mysqlKind(self.colType) {
+            case .bytes => { return .ok(.blob(raw)) }
+            // Only the character set tells TEXT from BLOB.
+            case .textOrBytes if self.charset == MYSQL_CHARSET_BINARY => { return .ok(.blob(raw)) }
+            case .unknown => {
+                return .err(.decode(f"column '{self.name}' has MySQL type {self.colType}, which this driver does not support"))
+            }
+            case _ => { return .ok(.text(sql.decodeUtf8(raw, column: self.name)?)) }
+        }
+    }
+
+    func decodeText(_ raw: [UInt8]) -> Result<sql.SqlValue, sql.SqlError> {
+        let value = self.decodeCounted(raw)?
+        guard case let .text(text) = value else { return .ok(value) }
+        match mysqlKind(self.colType) {
+            case .int(_) => {
+                if let n = strings.parseInt(text).ok() { return .ok(.int(n)) }
+                // The same rule as in a binary row for a number above Int.max.
+                if self.isUnsigned() && !raw.isEmpty && raw.filter({ byte in byte < 48 || byte > 57 }).isEmpty { return .ok(value) }
+                return .err(.protocolError(f"invalid mysql integer '{text}'"))
+            }
+            case .float | .double => {
+                guard let f = sql.parseFloat64(text) else { return .err(.protocolError(f"invalid mysql float '{text}'")) }
+                return .ok(.float(f))
+            }
+            case _ => { return .ok(value) }
+        }
+    }
+
+    func decodeBinary(_ r: bytes.ByteReader) -> Result<sql.SqlValue, sql.SqlError> {
+        let truncated = sql.SqlError.protocolError(f"truncated value in mysql column '{self.name}'")
+        match mysqlKind(self.colType) {
+            case let .int(width) => {
+                let raw = r.readExact(width).mapError { _ in truncated }?
+                var n: UInt64 = 0
+                for index in 0..<width { n = n | (UInt64(raw[index]) << UInt64(index * 8)) }
+                if self.isUnsigned() { return .ok(if n > UInt64(Int.max) { .text(f"{n}") } else { .int(Int(n)) }) }
+                if raw[width - 1] < 128 { return .ok(.int(Int(n))) }
+                // Fill the upper bytes with ones, as two's complement does.
+                for index in width..<8 { n = n | (UInt64(255) << UInt64(index * 8)) }
+                return .ok(.int(-1 - Int(n ^ UInt64.max)))
+            }
+            case .float => { return .ok(.float((r.readF32LE().mapError { _ in truncated }?).toFloat64())) }
+            case .double => { return .ok(.float(r.readF64LE().mapError { _ in truncated }?)) }
+            case .date | .dateTime => {
+                return self.decodeDate(bytes.ByteReader.fromBytes(readLenEncBytes(r)?)).mapError { _ in truncated }
+            }
+            case .time => {
+                return self.decodeTime(bytes.ByteReader.fromBytes(readLenEncBytes(r)?)).mapError { _ in truncated }
+            }
+            case _ => { return self.decodeCounted(readLenEncBytes(r)?) }
+        }
+    }
+
+    // The server leaves out trailing parts that are zero.
+    func decodeDate(_ r: bytes.ByteReader) -> Result<sql.SqlValue, bytes.PackError> {
+        let year = if r.isAtEnd() { UInt16(0) } else { r.readU16LE()? }
+        let month = nextPart(r)?
+        let day = nextPart(r)?
+        let date = f"{year:04d}-{month:02d}-{day:02d}"
+        if case .date = mysqlKind(self.colType) { return .ok(.text(date)) }
+        let clock = f"{nextPart(r)?:02d}:{nextPart(r)?:02d}:{nextPart(r)?:02d}"
+        return .ok(.text(date + " " + clock + self.fraction(r)?))
+    }
+
+    // TIME is a span of up to 838 hours, with a sign.
+    func decodeTime(_ r: bytes.ByteReader) -> Result<sql.SqlValue, bytes.PackError> {
+        let sign = if nextPart(r)? == 1 { "-" } else { "" }
+        let days = if r.isAtEnd() { UInt32(0) } else { r.readU32LE()? }
+        let hours = Int(days) * 24 + nextPart(r)?
+        let clock = f"{hours:02d}:{nextPart(r)?:02d}:{nextPart(r)?:02d}"
+        return .ok(.text(sign + clock + self.fraction(r)?))
+    }
+
+    func fraction(_ r: bytes.ByteReader) -> Result<String, bytes.PackError> {
+        let micros = if r.isAtEnd() { 0 } else { Int(r.readU32LE()?) }
+        let digits = f"{micros:06d}"
+        if self.decimals > 6 { return .ok(if micros == 0 { "" } else { "." + digits }) }
+        return .ok(if self.decimals == 0 { "" } else { "." + digits.prefix(Int(self.decimals)) })
+    }
+}
+
+func nextPart(_ r: bytes.ByteReader) -> Result<Int, bytes.PackError> {
+    if r.isAtEnd() { return .ok(0) }
+    return .ok(Int(r.readU8()?))
+}
+
+func parseColumnDef41(_ body: [UInt8]) -> Result<MySqlColDef, sql.SqlError> {
+    let r = bytes.ByteReader.fromBytes(body)
+    let _ = readLenEncBytes(r)? // catalog
+    let _ = readLenEncBytes(r)? // schema
+    let _ = readLenEncBytes(r)? // table
+    let _ = readLenEncBytes(r)? // org_table
+    let nameBytes = readLenEncBytes(r)? // name
+    let _ = readLenEncBytes(r)? // org_name
+    let _ = readLenEncInt(r)? // fixed-length fields len (0x0C)
+    let charset = r.readU16LE().mapError { _ in sql.SqlError.protocolError("truncated column character set") }?
+    let _ = r.readU32LE() // column length
+    let colType = r.readU8().mapError { _ in sql.SqlError.protocolError("truncated column type") }?
+    let flags = r.readU16LE().mapError { _ in sql.SqlError.protocolError("truncated column flags") }?
+    let decimals = r.readU8().mapError { _ in sql.SqlError.protocolError("truncated column decimals") }?
+    return .ok(MySqlColDef(
+        name: String.fromUtf8Lossy(nameBytes), colType: colType, charset: charset, flags: flags, decimals: decimals
+    ))
+}
+
+func decodeTextRow(_ body: [UInt8], cols: [MySqlColDef]) -> Result<[sql.SqlValue], sql.SqlError> {
+    let r = bytes.ByteReader.fromBytes(body)
+    var values: [sql.SqlValue] = []
+    for column in cols {
+        let first = r.readU8().mapError { _ in sql.SqlError.protocolError("truncated mysql text row") }?
+        if first == 0xfb {
+            values = values.appending(.nullValue)
+            continue
+        }
+        let length = readLenEncInt(r, first: first)?
+        let raw = r.readExact(length).mapError { _ in sql.SqlError.protocolError("truncated mysql text cell") }?
+        values = values.appending(column.decodeText(raw)?)
+    }
+    if !r.isAtEnd() { return .err(.protocolError("extra data after mysql text row")) }
+    return .ok(values)
+}
+
+func decodeBinaryRow(_ body: [UInt8], cols: [MySqlColDef]) -> Result<[sql.SqlValue], sql.SqlError> {
+    let r = bytes.ByteReader.fromBytes(body)
+    let header = r.readU8().mapError { _ in sql.SqlError.protocolError("empty mysql binary row") }?
+    if header != 0 {
+        return .err(.protocolError(f"expected 0x00 binary row header, got {Int(header)}"))
+    }
+    // The NULL bitmap of a row starts at bit two.
+    let bitmap = r.readExact((cols.count + 9) / 8).mapError { _ in sql.SqlError.protocolError("truncated mysql binary row NULL bitmap") }?
+    var values: [sql.SqlValue] = []
+    for i in 0..<cols.count {
+        let bit = i + 2
+        let isNull = ((Int(bitmap[bit / 8]) >> (bit % 8)) & 1) != 0
+        values = values.appending(if isNull { .nullValue } else { cols[i].decodeBinary(r)? })
+    }
+    if !r.isAtEnd() { return .err(.protocolError("extra data after mysql binary row")) }
+    return .ok(values)
+}
+
+// The "binary" character set marks values that are not text.
+let MYSQL_CHARSET_BINARY: UInt16 = 63
+let MYSQL_UNSIGNED_FLAG: UInt16 = 32
+
+let MYSQL_TYPE_TINY: UInt8 = 1
+let MYSQL_TYPE_SHORT: UInt8 = 2
+let MYSQL_TYPE_LONG: UInt8 = 3
+let MYSQL_TYPE_FLOAT: UInt8 = 4
+let MYSQL_TYPE_DOUBLE: UInt8 = 5
+let MYSQL_TYPE_NULL: UInt8 = 6
+let MYSQL_TYPE_LONGLONG: UInt8 = 8
+let MYSQL_TYPE_INT24: UInt8 = 9
+let MYSQL_TYPE_YEAR: UInt8 = 13
+let MYSQL_TYPE_VARCHAR: UInt8 = 15
+let MYSQL_TYPE_BIT: UInt8 = 16
+let MYSQL_TYPE_BLOB: UInt8 = 252
+let MYSQL_TYPE_VAR_STRING: UInt8 = 253
+let MYSQL_TYPE_STRING: UInt8 = 254

@@ -19,8 +19,6 @@
 // precondition(result.isErr)
 // ```
 
-import strings
-
 func writeU24LE(_ w: bytes.ByteWriter, _ v: Int) {
     w.writeU8(UInt8(v & 255))
     w.writeU8(UInt8((v >> 8) & 255))
@@ -233,121 +231,6 @@ func parseInitialHandshake(_ body: [UInt8]) -> Result<MySqlHandshake, sql.SqlErr
     return .ok(MySqlHandshake(serverVersion: version, connectionId: connId, capabilities: caps, nonce: nonce, authPlugin: plugin))
 }
 
-struct MySqlColDef {
-    let name: String
-    let colType: UInt8
-    let charset: UInt16
-}
-
-impl MySqlColDef {
-    // MySQL sends one type code for TEXT and BLOB, and one for VARCHAR and
-    // VARBINARY. Only the character set tells text from bytes.
-    func holdsBytes() -> Bool {
-        let either = [MYSQL_TYPE_BLOB, MYSQL_TYPE_VARCHAR, MYSQL_TYPE_VAR_STRING, MYSQL_TYPE_STRING]
-        return self.charset == MYSQL_CHARSET_BINARY && either.contains(self.colType)
-    }
-}
-
-func parseColumnDef41(_ body: [UInt8]) -> Result<MySqlColDef, sql.SqlError> {
-    let r = bytes.ByteReader.fromBytes(body)
-    let _ = readLenEncBytes(r)? // catalog
-    let _ = readLenEncBytes(r)? // schema
-    let _ = readLenEncBytes(r)? // table
-    let _ = readLenEncBytes(r)? // org_table
-    let nameBytes = readLenEncBytes(r)? // name
-    let _ = readLenEncBytes(r)? // org_name
-    let _ = readLenEncInt(r)? // fixed-length fields len (0x0C)
-    let charset = r.readU16LE().mapError { _ in sql.SqlError.protocolError("truncated column character set") }?
-    let _ = r.readU32LE() // column length
-    let colType = r.readU8().mapError { _ in sql.SqlError.protocolError("truncated column type") }?
-    return .ok(MySqlColDef(name: String.fromUtf8Lossy(nameBytes), colType: colType, charset: charset))
-}
-
-func decodeTextCell(_ col: MySqlColDef, _ raw: [UInt8]) -> Result<sql.SqlValue, sql.SqlError> {
-    if col.holdsBytes() {
-        return .ok(.blob(raw))
-    }
-    let text = sql.decodeUtf8(raw, column: col.name)?
-    if col.colType == MYSQL_TYPE_TINY || col.colType == MYSQL_TYPE_SHORT || col.colType == MYSQL_TYPE_LONG || col.colType == MYSQL_TYPE_LONGLONG {
-        match strings.parseInt(text) {
-            case let .ok(n) => { return .ok(.int(n)) }
-            case .err(_) => { return .err(.protocolError(f"invalid mysql integer '{text}'")) }
-        }
-    }
-    if col.colType == MYSQL_TYPE_FLOAT || col.colType == MYSQL_TYPE_DOUBLE {
-        guard let f = sql.parseFloat64(text) else {
-            return .err(.protocolError(f"invalid mysql float '{text}'"))
-        }
-        return .ok(.float(f))
-    }
-    return .ok(.text(text))
-}
-
-func decodeTextRow(_ body: [UInt8], cols: [MySqlColDef]) -> Result<[sql.SqlValue], sql.SqlError> {
-    let r = bytes.ByteReader.fromBytes(body)
-    var values: [sql.SqlValue] = []
-    for column in cols {
-        let first = r.readU8().mapError { _ in sql.SqlError.protocolError("truncated mysql text row") }?
-        if first == 0xfb {
-            values = values.appending(.nullValue)
-            continue
-        }
-        let length = readLenEncInt(r, first: first)?
-        let raw = r.readExact(length).mapError { _ in sql.SqlError.protocolError("truncated mysql text cell") }?
-        values = values.appending(decodeTextCell(column, raw)?)
-    }
-    if !r.isAtEnd() { return .err(.protocolError("extra data after mysql text row")) }
-    return .ok(values)
-}
-
-func decodeBinaryRow(_ body: [UInt8], cols: [MySqlColDef]) -> Result<[sql.SqlValue], sql.SqlError> {
-    let r = bytes.ByteReader.fromBytes(body)
-    let header = r.readU8().mapError { _ in sql.SqlError.protocolError("empty mysql binary row") }?
-    if header != 0 {
-        return .err(.protocolError(f"expected 0x00 binary row header, got {Int(header)}"))
-    }
-    // MySQL binary protocol row NULL-bitmap has offset of 2 bits: (colCount + 7 + 2) / 8 bytes
-    let bitmapLen = (cols.count + 9) / 8
-    let bitmap = r.readExact(bitmapLen).mapError { _ in sql.SqlError.protocolError("truncated mysql binary row NULL bitmap") }?
-    var vals: [sql.SqlValue] = []
-    for i in 0..<cols.count {
-        let col = cols[i]
-        let bitIndex = i + 2
-        let bytePos = bitIndex / 8
-        let bitPos = bitIndex % 8
-        let isNull = ((Int(bitmap[bytePos]) >> bitPos) & 1) != 0
-        if isNull {
-            vals = vals.appending(.nullValue)
-        } else if col.colType == MYSQL_TYPE_TINY {
-            let v = r.readI8().mapError { _ in sql.SqlError.protocolError("truncated mysql TINY") }?
-            vals = vals.appending(.int(Int(v)))
-        } else if col.colType == MYSQL_TYPE_SHORT {
-            let v = r.readI16LE().mapError { _ in sql.SqlError.protocolError("truncated mysql SHORT") }?
-            vals = vals.appending(.int(Int(v)))
-        } else if col.colType == MYSQL_TYPE_LONG {
-            let v = r.readI32LE().mapError { _ in sql.SqlError.protocolError("truncated mysql LONG") }?
-            vals = vals.appending(.int(Int(v)))
-        } else if col.colType == MYSQL_TYPE_LONGLONG {
-            let v = r.readI64LE().mapError { _ in sql.SqlError.protocolError("truncated mysql LONGLONG") }?
-            vals = vals.appending(.int(Int(v)))
-        } else if col.colType == MYSQL_TYPE_FLOAT {
-            let value = r.readF32LE().mapError { _ in sql.SqlError.protocolError("truncated mysql FLOAT") }?
-            vals = vals.appending(.float(value.toFloat64()))
-        } else if col.colType == MYSQL_TYPE_DOUBLE {
-            let value = r.readF64LE().mapError { _ in sql.SqlError.protocolError("truncated mysql DOUBLE") }?
-            vals = vals.appending(.float(value))
-        } else if col.holdsBytes() {
-            let raw = readLenEncBytes(r)?
-            vals = vals.appending(.blob(raw))
-        } else {
-            let raw = readLenEncBytes(r)?
-            vals = vals.appending(.text(sql.decodeUtf8(raw, column: col.name)?))
-        }
-    }
-    if !r.isAtEnd() { return .err(.protocolError("extra data after mysql binary row")) }
-    return .ok(vals)
-}
-
 func buildStmtExecutePayload(_ stmtId: Int, _ params: [sql.SqlValue]) -> [UInt8] {
     let w = bytes.ByteWriter.empty()
     w.writeU8(COM_STMT_EXECUTE)
@@ -438,28 +321,3 @@ let COM_STMT_PREPARE: UInt8 = 22
 let COM_STMT_EXECUTE: UInt8 = 23
 
 let COM_STMT_CLOSE: UInt8 = 25
-
-// The "binary" character set marks values that are not text.
-let MYSQL_CHARSET_BINARY: UInt16 = 63
-
-let MYSQL_TYPE_TINY: UInt8 = 1
-
-let MYSQL_TYPE_SHORT: UInt8 = 2
-
-let MYSQL_TYPE_LONG: UInt8 = 3
-
-let MYSQL_TYPE_FLOAT: UInt8 = 4
-
-let MYSQL_TYPE_DOUBLE: UInt8 = 5
-
-let MYSQL_TYPE_NULL: UInt8 = 6
-
-let MYSQL_TYPE_LONGLONG: UInt8 = 8
-
-let MYSQL_TYPE_VARCHAR: UInt8 = 15
-
-let MYSQL_TYPE_BLOB: UInt8 = 252
-
-let MYSQL_TYPE_VAR_STRING: UInt8 = 253
-
-let MYSQL_TYPE_STRING: UInt8 = 254

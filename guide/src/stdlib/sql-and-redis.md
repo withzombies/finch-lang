@@ -218,6 +218,13 @@ driver handles both [PostgreSQL text formats](https://www.postgresql.org/docs/cu
 For example, `\x00ff` in hex format and `\000\377` in escape format
 both give you `[0, 255]`. A binary result already contains the bytes.
 
+MySQL integers of every width become `.int`, with or without a sign, and so
+does `YEAR`. Only a `BIGINT UNSIGNED` above `Int.max` becomes `.text`, because
+no `Int` can hold it. `DATE`, `DATETIME`, `TIMESTAMP`, `TIME`, `DECIMAL` and
+`JSON` are `.text`, written as the MySQL client writes them. `BIT` and spatial
+values are `.blob`. A type that the driver does not know is a `.decode` error
+that names the column.
+
 A column can hold text that is not UTF-8, for example in a PostgreSQL
 database with the encoding `SQL_ASCII`. Every driver then returns
 `.err(.decode("column 'name' holds text that is not UTF-8"))` and changes
