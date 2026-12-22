@@ -410,6 +410,7 @@ fn check_set(value: u8, copy: bool, aliases: bool) {
 }
 
 /// A borrowed range gets independent storage and a claim for its selected slot.
+/// The whole array is shared instead, with one more claim on the buffer.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(2))]
 #[cfg_attr(
@@ -447,6 +448,12 @@ fn check_slice(value: u8, second: bool) {
             "wrong slice start"
         );
         retire(array);
+        assert!(rt_array_slice(original, 0, 2) == original);
+        assert!(
+            (*original).header.count.swap(1, Relaxed) == 2
+                && EVENTS.load(Relaxed) == if second { 2 } else { 1 },
+            "a whole slice takes one claim on the array"
+        );
         retire_original(original, first);
     }
     #[cfg(kani)]

@@ -1,10 +1,9 @@
 //! Interaction with a running owner. State locks never span an OS wait
 //! or callback. Only the owner signals and reaps PIDs.
 
-use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::os::fd::AsFd;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -13,30 +12,18 @@ use nix::sys::signal::Signal;
 
 use super::owner::{CHUNK, Job, Mode, Shared};
 use super::*;
+use crate::batteries::registry::Registry;
 
 struct Managed {
     shared: Arc<Shared>,
     worker: JoinHandle<()>,
 }
 
-struct Children {
-    serial: i64,
-    live: BTreeMap<i64, Managed>,
-}
-static TABLE: Mutex<Children> = Mutex::new(Children {
-    serial: 0,
-    live: BTreeMap::new(),
-});
-
-fn children() -> MutexGuard<'static, Children> {
-    TABLE.lock().unwrap_or_else(|e| e.into_inner())
-}
+static CHILDREN: Registry<Managed> = Registry::new();
 
 fn get(id: i64) -> Result<Arc<Shared>, Fault> {
-    children()
-        .live
-        .get(&id)
-        .map(|m| m.shared.clone())
+    CHILDREN
+        .read(id, |child| child.shared.clone())
         .ok_or_else(Fault::closed)
 }
 
@@ -57,26 +44,21 @@ pub(super) fn stream_spec(spec: ParsedProcessSpec) -> WireResult {
 }
 
 fn start(spec: ParsedProcessSpec, mode: Mode) -> WireResult {
-    let id = {
-        let mut table = children();
-        table.serial = table
-            .serial
-            .checked_add(1)
-            .ok_or_else(|| Fault::system("child handle limit"))?;
-        table.serial
-    };
+    let id = CHILDREN
+        .reserve()
+        .ok_or_else(|| Fault::system("child handle limit"))?;
     let job = Job::begin(spec, mode)?;
     let pid = job.pid();
     let shared = job.shared.clone();
     let worker = thread::Builder::new()
         .name("finch-process".into())
         .spawn(move || job.monitor())?;
-    children().live.insert(id, Managed { shared, worker });
+    CHILDREN.insert(id, Managed { shared, worker });
     Ok(encode_process_spawn_wire(id, pid))
 }
 
 fn stop(id: i64) -> Option<Managed> {
-    let handle = children().live.remove(&id)?;
+    let handle = CHILDREN.take(id)?;
     handle.shared.lock().stop = true;
     handle.shared.changed.notify_all();
     Some(handle)

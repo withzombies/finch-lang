@@ -79,10 +79,14 @@
     "cycle-retire-live",
     "cycle-retire-shared"
   ],
-  "kani_proofs::array::edit::proof_array_insert_order": [
-    "array-insert-ignores-index"
+  "kani_proofs::array::edit::proof_array_enlarge": [
+    "array-enlarge-stale-size"
   ],
-  "kani_proofs::array::edit::proof_array_move_last": [
+  "kani_proofs::array::edit::proof_array_insert_copy": [
+    "array-insert-copy-overlaps"
+  ],
+  "kani_proofs::array::edit::proof_array_insert_order": [
+    "array-insert-ignores-index",
     "array-insert-short-shift"
   ],
   "kani_proofs::array::edit::proof_array_push_second": [
@@ -91,8 +95,9 @@
     "array-push-growth-retains"
   ],
   "kani_proofs::array::edit::proof_array_remove_claims": [
+    "array-remove-claims-removed",
+    "array-remove-short-shift",
     "array-remove-skips-release",
-    "array-remove-skips-retain",
     "array-remove-stale-length"
   ],
   "kani_proofs::array::edit::proof_insertion_index_contract": [
@@ -701,6 +706,9 @@
   ],
   "kani_proofs::set::algebra::proof_set_union": [
     "set-ignore-right-input"
+  ],
+  "kani_proofs::set::algebra::proof_set_union_shared": [
+    "table-copy-forgets-count"
   ],
   "kani_proofs::set::proof_set_key_adapters": [
     "set-ignore-integer-rhs"

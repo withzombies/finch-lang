@@ -3,7 +3,6 @@
 //! `guide/src/stdlib/prelude.md#scoped`,
 //! historical design archive: `book/plan.md` lines 812–822 & 886–893).
 
-use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use finch_abi::{CallStatus, ObjHeader};
@@ -11,7 +10,8 @@ use finch_abi::{CallStatus, ObjHeader};
 use crate::arc::header::rt_rc_dec_acyclic;
 use crate::arc::rt_handle::{HandleDesc, handle_ref, new_handle};
 
-use crate::sync::bridge::{CancelMaskGuard, Interruption, TaskId, WaiterHandle, scheduler_hooks};
+use crate::sync::bridge::{CancelMaskGuard, Interruption, WaiterHandle, scheduler_hooks};
+use crate::sync::wait_list::{WaitList, Woken};
 
 /// Result of an immediate nonblocking [`Semaphore::try_acquire`] attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,22 +34,9 @@ pub struct SemaphoreStats {
     pub queued_waiters: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SemWaiterState {
-    Queued,
-    Granted,
-    Withdrawn,
-}
-
-struct SemWaiter {
-    _task_id: TaskId,
-    waiter: WaiterHandle,
-    state: SemWaiterState,
-}
-
 pub(crate) struct SemaphoreState {
     permits: PermitCounts,
-    waiters: VecDeque<Arc<Mutex<SemWaiter>>>,
+    waiters: WaitList<()>,
 }
 
 impl SemaphoreState {
@@ -57,23 +44,18 @@ impl SemaphoreState {
         assert!(capacity > 0, "Semaphore capacity must be positive");
         Self {
             permits: PermitCounts::new(capacity),
-            waiters: VecDeque::new(),
+            waiters: WaitList::new(),
         }
     }
 
     pub(crate) fn stats(&self) -> SemaphoreStats {
         self.permits.assert_conserved();
-        let queued_waiters = self
-            .waiters
-            .iter()
-            .filter(|w| w.lock().unwrap_or_else(|e| e.into_inner()).state == SemWaiterState::Queued)
-            .count();
         SemaphoreStats {
             capacity: self.permits.capacity,
             available: self.permits.available,
             held: self.permits.held,
             in_transit: self.permits.in_transit,
-            queued_waiters,
+            queued_waiters: self.waiters.len(),
         }
     }
 
@@ -83,15 +65,7 @@ impl SemaphoreState {
 
     /// Commit the grant under the mutex. The caller wakes the waiter after unlocking.
     pub(crate) fn release(&mut self) -> Option<WaiterHandle> {
-        let mut granted: Option<WaiterHandle> = None;
-        while let Some(front) = self.waiters.pop_front() {
-            let mut w = front.lock().unwrap_or_else(|e| e.into_inner());
-            if w.state == SemWaiterState::Queued {
-                w.state = SemWaiterState::Granted;
-                granted = Some(w.waiter);
-                break;
-            }
-        }
+        let granted = self.waiters.pop().map(|(waiter, ())| waiter);
         self.permits.release(granted.is_some());
         granted
     }
@@ -219,69 +193,39 @@ impl Semaphore {
         R: FnOnce(),
     {
         let hooks = scheduler_hooks();
-        let me = hooks.current_task_id();
 
         // Check cancellation BEFORE uncontended assignment.
         if let Some(intr) = hooks.check_interruption() {
             return Err(intr);
         }
 
-        let waiter_pair = {
+        let mut ticket = {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if st.waiters.is_empty() && st.permits.try_take() == PermitAttempt::Granted {
+            if st.waiters.len() == 0 && st.permits.try_take() == PermitAttempt::Granted {
                 drop(st);
                 on_after_uncontended_assign();
                 return Ok(PermitGuard { sem: self });
             }
-
-            let waiter = hooks.create_waiter();
-            let entry = Arc::new(Mutex::new(SemWaiter {
-                _task_id: me,
-                waiter,
-                state: SemWaiterState::Queued,
-            }));
-            st.waiters.push_back(Arc::clone(&entry));
-            (entry, waiter)
+            st.waiters.push(())
         };
-
-        let (entry, mut current_waiter) = waiter_pair;
         let mut resume_hook = Some(on_resume_after_park);
 
         loop {
-            let _ = hooks.park_waiter(&current_waiter, /* respect_cancel = */ true);
-            hooks.retire_waiter(&current_waiter);
-
+            ticket.park();
             if let Some(cb) = resume_hook.take() {
                 cb();
             }
 
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let mut w = entry.lock().unwrap_or_else(|e| e.into_inner());
-            match w.state {
-                SemWaiterState::Granted => {
+            match st.waiters.check(&mut ticket) {
+                Woken::Answered => {
                     // Transition committed in-transit permit to held!
                     st.permits.accept_grant();
                     return Ok(PermitGuard { sem: self });
                 }
-                SemWaiterState::Queued => {
-                    if let Some(intr) = hooks.check_interruption() {
-                        // Withdrew before grant: unlink cleanly and owe nothing.
-                        w.state = SemWaiterState::Withdrawn;
-                        drop(w);
-                        st.waiters.retain(|item| !Arc::ptr_eq(item, &entry));
-                        st.permits.assert_conserved();
-                        return Err(intr);
-                    }
-                    // Spurious wake while still queued: re-arm waiter.
-                    let fresh = hooks.create_waiter();
-                    w.waiter = fresh;
-                    current_waiter = fresh;
-                }
-                SemWaiterState::Withdrawn => {
-                    return Err(hooks
-                        .check_interruption()
-                        .unwrap_or(Interruption::Cancelled));
-                }
+                // Withdrew before a grant and owes nothing.
+                Woken::Interrupted(intr, ()) => return Err(intr),
+                Woken::Waiting => {}
             }
         }
     }

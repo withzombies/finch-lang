@@ -3,16 +3,17 @@
 //! [`with_locks_slice`] / `with_locks_2`..`with_locks_10` acquisition
 //! (`guide/src/stdlib/sync.md`, `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`, historical design archive: `book/plan.md` lines 838–893).
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use finch_abi::CallStatus;
 
 use crate::sync::bridge::{
-    CancelMaskGuard, Clock, Interruption, RuntimeClock, TaskId, WaiterHandle, scheduler_hooks,
+    CancelMaskGuard, Clock, Interruption, RuntimeClock, TaskId, scheduler_hooks,
 };
 use crate::sync::diagnostics::{LockDiagnostics, WaitReason, global_lock_diagnostics};
+use crate::sync::wait_list::{WaitList, Woken};
 
 static NEXT_MUTEX_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -34,24 +35,11 @@ pub enum MutexError {
     InvalidLockCount { count: usize },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WaiterState {
-    Queued,
-    Granted,
-    Withdrawn,
-}
-
-struct MutexWaiter {
-    task_id: TaskId,
-    waiter: WaiterHandle,
-    site: String,
-    state: WaiterState,
-}
-
 struct MutexQueueState {
     owner: Option<TaskId>,
     owner_site: String,
-    waiters: VecDeque<Arc<StdMutex<MutexWaiter>>>,
+    /// Each waiting task and where it asked for the lock.
+    waiters: WaitList<(TaskId, String)>,
 }
 
 /// Type-erased lock core shared by `Mutex<T>` and `with_locks_*` across
@@ -70,7 +58,7 @@ impl RawMutexCore {
             queue: StdMutex::new(MutexQueueState {
                 owner: None,
                 owner_site: String::new(),
-                waiters: VecDeque::new(),
+                waiters: WaitList::new(),
             }),
             diagnostics,
             clock,
@@ -91,10 +79,7 @@ impl RawMutexCore {
     /// Returns the current number of queued waiters.
     pub fn waiter_count(&self) -> usize {
         let st = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        st.waiters
-            .iter()
-            .filter(|w| w.lock().unwrap_or_else(|e| e.into_inner()).state == WaiterState::Queued)
-            .count()
+        st.waiters.len()
     }
 
     /// Checks whether `task_id` currently owns this mutex, returning its first
@@ -151,7 +136,7 @@ impl RawMutexCore {
             return Err(MutexError::Interrupted(intr));
         }
 
-        let waiter_entry = {
+        let mut ticket = {
             let mut st = self.queue.lock().unwrap_or_else(|e| e.into_inner());
             if st.owner == Some(me) {
                 return Err(MutexError::RecursiveAcquisition {
@@ -171,82 +156,42 @@ impl RawMutexCore {
             }
 
             // Contended path: register wait entry under queue lock.
-            let waiter = hooks.create_waiter();
-            let now_ns = self.clock.now_ns();
-            let entry = Arc::new(StdMutex::new(MutexWaiter {
-                task_id: me,
-                waiter,
-                site: site.to_string(),
-                state: WaiterState::Queued,
-            }));
-            st.waiters.push_back(Arc::clone(&entry));
-            self.diagnostics.record_wait_start(
-                me,
-                WaitReason::Mutex { mutex_id: self.id },
-                site,
-                now_ns,
-                waiter.generation,
-            );
-            (entry, waiter)
+            let ticket = st.waiters.push((me, site.to_string()));
+            self.record_wait_start(me, site, ticket.waiter.generation);
+            ticket
         };
-
-        let (entry, mut current_waiter) = waiter_entry;
         let mut resume_hook = Some(on_resume_after_park);
 
         loop {
             super::actor::waits::check_mutex_wait(me);
-            let _wait_res = hooks.park_waiter(&current_waiter, /* respect_cancel = */ true);
-            hooks.retire_waiter(&current_waiter);
-
+            ticket.park();
             if let Some(cb) = resume_hook.take() {
                 cb();
             }
 
             let mut st = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            let mut w = entry.lock().unwrap_or_else(|e| e.into_inner());
-            match w.state {
-                WaiterState::Granted => {
-                    // Ownership was ALREADY committed to us by `unlock`!
-                    // Do NOT withdraw even if cancellation is pending.
-                    self.diagnostics.record_wait_end(me, w.waiter.generation);
-                    return Ok(());
-                }
-                WaiterState::Queued => {
-                    if let Some(intr) = hooks.check_interruption() {
-                        // Withdrawal wins before grant: unlink cleanly and owe nothing.
-                        w.state = WaiterState::Withdrawn;
-                        let wait_gen = w.waiter.generation;
-                        drop(w);
-                        st.waiters.retain(|item| !Arc::ptr_eq(item, &entry));
-                        self.diagnostics.record_wait_end(me, wait_gen);
-                        return Err(MutexError::Interrupted(intr));
-                    }
-                    // Spurious wake while still queued: refresh waiter and park again.
-                    let old_gen = w.waiter.generation;
-                    let fresh = hooks.create_waiter();
-                    w.waiter = fresh;
-                    let site_copy = w.site.clone();
-                    drop(w);
-                    let now_ns = self.clock.now_ns();
-                    self.diagnostics.record_wait_end(me, old_gen);
-                    self.diagnostics.record_wait_start(
-                        me,
-                        WaitReason::Mutex { mutex_id: self.id },
-                        &site_copy,
-                        now_ns,
-                        fresh.generation,
-                    );
-                    current_waiter = fresh;
-                }
-                WaiterState::Withdrawn => {
-                    return Err(MutexError::Interrupted(
-                        hooks
-                            .check_interruption()
-                            .unwrap_or(Interruption::Cancelled),
-                    ));
-                }
+            let generation = ticket.waiter.generation;
+            let woken = st.waiters.check(&mut ticket);
+            self.diagnostics.record_wait_end(me, generation);
+            match woken {
+                // Ownership was ALREADY committed to us by `unlock`!
+                // Do NOT withdraw even if cancellation is pending.
+                Woken::Answered => return Ok(()),
+                // Withdrawal wins before grant and owes nothing.
+                Woken::Interrupted(intr, _) => return Err(MutexError::Interrupted(intr)),
+                Woken::Waiting => self.record_wait_start(me, site, ticket.waiter.generation),
             }
         }
+    }
+
+    fn record_wait_start(&self, task: TaskId, site: &str, generation: u64) {
+        self.diagnostics.record_wait_start(
+            task,
+            WaitReason::Mutex { mutex_id: self.id },
+            site,
+            self.clock.now_ns(),
+            generation,
+        );
     }
 
     /// Standard lock acquisition at source location `site`.
@@ -255,7 +200,7 @@ impl RawMutexCore {
     }
 
     /// Releases this mutex, either marking it free or handing ownership
-    /// directly to the next live waiter and waking it **outside** the queue lock.
+    /// directly to the next waiter and waking it **outside** the queue lock.
     ///
     /// Bounded, non-parking, free of user callbacks (`guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`).
     pub fn unlock(&self) {
@@ -271,39 +216,24 @@ impl RawMutexCore {
                 st.owner
             );
 
-            // Pop the front live waiter (withdrawn waiters already unlinked
-            // themselves, so this is O(1) in steady state).
-            let mut granted_waiter: Option<WaiterHandle> = None;
-            while let Some(front) = st.waiters.pop_front() {
-                let mut w = front.lock().unwrap_or_else(|e| e.into_inner());
-                if w.state == WaiterState::Queued {
-                    w.state = WaiterState::Granted;
-                    let next_owner = w.task_id;
-                    let next_site = w.site.clone();
-                    let next_handle = w.waiter;
-                    drop(w);
-
-                    let now_ns = self.clock.now_ns();
-                    st.owner = Some(next_owner);
-                    st.owner_site = next_site.clone();
-                    self.diagnostics.record_handoff(
-                        self.id,
-                        next_owner,
-                        &next_site,
-                        now_ns,
-                        next_handle.generation,
-                    );
-                    granted_waiter = Some(next_handle);
-                    break;
-                }
-            }
-
-            if granted_waiter.is_none() {
+            if let Some((waiter, (next_owner, next_site))) = st.waiters.pop() {
+                let now_ns = self.clock.now_ns();
+                self.diagnostics.record_handoff(
+                    self.id,
+                    next_owner,
+                    &next_site,
+                    now_ns,
+                    waiter.generation,
+                );
+                st.owner = Some(next_owner);
+                st.owner_site = next_site;
+                Some(waiter)
+            } else {
                 st.owner = None;
                 st.owner_site.clear();
                 self.diagnostics.record_unlock(self.id);
+                None
             }
-            granted_waiter
         };
 
         if let Some(waiter) = next_wake {

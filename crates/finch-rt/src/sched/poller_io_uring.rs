@@ -1044,18 +1044,12 @@ mod linux_impl {
                     wait_gen,
                     on_enqueue,
                 };
-                let previous = match direction {
-                    PollDirection::Read => slot.read_waiter.replace(waiter),
-                    PollDirection::Write => slot.write_waiter.replace(waiter),
-                };
+                let previous = slot.waiter(direction).replace(waiter);
                 match &self.backend {
                     Backend::IoUring(uring) => (slot.fd, uring),
                     Backend::Epoll(epoll) => {
                         if let Err(err) = epoll.sync_interest(token, slot) {
-                            match direction {
-                                PollDirection::Read => slot.read_waiter = previous,
-                                PollDirection::Write => slot.write_waiter = previous,
-                            }
+                            *slot.waiter(direction) = previous;
                             return Err(PollError::Os(err));
                         }
                         return Ok(());
@@ -1094,20 +1088,11 @@ mod linux_impl {
         ) {
             {
                 let mut table = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(slot) = table.slot_mut(token) {
-                    let waiter = match direction {
-                        PollDirection::Read => &mut slot.read_waiter,
-                        PollDirection::Write => &mut slot.write_waiter,
-                    };
-                    if waiter
-                        .as_ref()
-                        .is_some_and(|w| w.wait_gen == expected_wait_gen)
-                    {
-                        *waiter = None;
-                        if let Backend::Epoll(epoll) = &self.backend {
-                            let _ = epoll.sync_interest(token, slot);
-                        }
-                    }
+                if let Some(slot) = table.slot_mut(token)
+                    && slot.take_waiter(direction, expected_wait_gen).is_some()
+                    && let Backend::Epoll(epoll) = &self.backend
+                {
+                    let _ = epoll.sync_interest(token, slot);
                 }
             }
             if let Backend::IoUring(uring) = &self.backend {
@@ -1161,11 +1146,8 @@ mod linux_impl {
                     });
                 }
             }
-            if let Some(w) = read_w {
-                w.deliver(WakeReason::Closed);
-            }
-            if let Some(w) = write_w {
-                w.deliver(WakeReason::Closed);
+            for waiter in [read_w, write_w].into_iter().flatten() {
+                waiter.deliver(WakeReason::Closed);
             }
         }
 
@@ -1320,34 +1302,10 @@ mod linux_impl {
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .remove_by_op_id(payload);
-                        let waiter = if let Some((token, dir, wait_gen)) = entry {
+                        let waiter = entry.and_then(|(token, direction, wait_gen)| {
                             let mut table = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-                            if let Some(slot) = table.slot_mut(token) {
-                                match dir {
-                                    PollDirection::Read
-                                        if slot
-                                            .read_waiter
-                                            .as_ref()
-                                            .is_some_and(|w| w.wait_gen == wait_gen) =>
-                                    {
-                                        slot.read_waiter.take()
-                                    }
-                                    PollDirection::Write
-                                        if slot
-                                            .write_waiter
-                                            .as_ref()
-                                            .is_some_and(|w| w.wait_gen == wait_gen) =>
-                                    {
-                                        slot.write_waiter.take()
-                                    }
-                                    _ => None,
-                                }
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        };
+                            table.slot_mut(token)?.take_waiter(direction, wait_gen)
+                        });
                         if let Some(w) = waiter {
                             self.delivered_events.fetch_add(1, Ordering::Relaxed);
                             dispatched += 1;

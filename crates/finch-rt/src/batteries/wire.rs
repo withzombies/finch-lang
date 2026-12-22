@@ -9,11 +9,11 @@
 
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
 
-use crate::collections::array::alloc_array_buffer;
-use crate::collections::array::array_elem_ops_copy;
 use crate::collections::array::{
-    ARRAY_ACYCLIC_TYPE_ID, ARRAY_CYCLIC_TYPE_ID, array_elem_ptr, array_meta_ptr,
+    ARRAY_ACYCLIC_TYPE_ID, ARRAY_CYCLIC_TYPE_ID, alloc_array_buffer, array_elem_ops_copy,
+    array_elem_ptr, array_meta_ptr, fill,
 };
+use crate::collections::elem::Transfer;
 
 /// Error code for AEAD authentication failure (`[0, 1, .."authentication failed"]`).
 pub const ERR_AUTH_FAILED: u8 = 1;
@@ -63,31 +63,6 @@ impl RegexFlags {
 // Buffer Allocation Kernels (Verified Directly by Kani & Miri)
 // ---------------------------------------------------------------------------
 
-/// Copy up to three slices into a new Finch byte array. An append needs
-/// two slices, an in-place replacement in a value copy also keeps a suffix.
-///
-/// # Safety
-/// `bh` is a fresh, uniquely owned u8 array with capacity at least the
-/// checked total length. None of the inputs aliases that allocation.
-// KANI: proof_batteries_wire_read_and_alloc_u8_array
-unsafe fn fill_u8_array_from_parts(bh: *mut BufferHeader, parts: [&[u8]; 3]) {
-    // SAFETY: `bh` has u8 layout. Each successive destination begins
-    // inside the new allocation and fits in the remaining capacity.
-    // KANI: proof_batteries_wire_read_and_alloc_u8_array
-    unsafe {
-        let meta = *array_meta_ptr(bh);
-        let dst = array_elem_ptr(bh, &meta, 0);
-        let mut used = 0;
-        for part in parts {
-            if !part.is_empty() {
-                core::ptr::copy_nonoverlapping(part.as_ptr(), dst.add(used), part.len());
-                used += part.len();
-            }
-        }
-        (*bh).len = used;
-    }
-}
-
 fn array_len(parts: &[&[u8]; 3]) -> Option<usize> {
     let total = parts[0]
         .len()
@@ -96,18 +71,22 @@ fn array_len(parts: &[&[u8]; 3]) -> Option<usize> {
     (total != 0).then_some(total)
 }
 
-/// Allocate one local byte array without an intermediate vector.
+/// Copy up to three slices into a new Finch byte array without an
+/// intermediate vector. An append needs two slices. A replacement within a
+/// value also keeps a suffix.
 pub(crate) fn alloc_u8_array_parts(parts: [&[u8]; 3]) -> *mut ObjHeader {
     let Some(total) = array_len(&parts) else {
         return EMPTY_BUFFER_HANDLE.cast();
     };
-    let bh = alloc_array_buffer(total, array_elem_ops_copy::<u8>());
-    if !bh.is_null() {
-        // SAFETY: A fresh u8 array has capacity for every part.
+    let ops = array_elem_ops_copy::<u8>();
+    let bytes = alloc_array_buffer(total, ops);
+    for part in parts.iter().filter(|part| !part.is_empty()) {
+        // SAFETY: The new byte array has no other owner and room for each
+        // part, which is initialized and lies outside it.
         // KANI: proof_batteries_wire_read_and_alloc_u8_array
-        unsafe { fill_u8_array_from_parts(bh, parts) };
+        unsafe { fill(bytes, &ops, part.as_ptr(), part.len(), Transfer::Copy) };
     }
-    bh.cast()
+    bytes.cast()
 }
 
 pub(crate) fn alloc_u8_array_from_parts(prefix: &[u8], payload: &[u8]) -> *mut ObjHeader {
@@ -129,6 +108,26 @@ pub(crate) fn wire_ok(payload: &[u8]) -> *mut ObjHeader {
 #[cfg(any(kani, feature = "kani-check", feature = "batteries", test))]
 pub(crate) fn wire_err(err_code: u8, msg: &str) -> *mut ObjHeader {
     alloc_u8_array_from_parts(&[0u8, err_code], msg.as_bytes())
+}
+
+/// Why a request failed, as [`wire_err`] reports it.
+#[cfg(feature = "batteries")]
+pub(crate) struct Fault(pub(crate) u8, pub(crate) std::borrow::Cow<'static, str>);
+
+#[cfg(feature = "batteries")]
+impl<M: Into<std::borrow::Cow<'static, str>>> From<(u8, M)> for Fault {
+    fn from((code, message): (u8, M)) -> Self {
+        Self(code, message.into())
+    }
+}
+
+/// Runs a request whose checks return with `?`, and reports the first one
+/// that failed.
+#[cfg(feature = "batteries")]
+pub(crate) fn wire_reply(
+    request: impl FnOnce() -> Result<*mut ObjHeader, Fault>,
+) -> *mut ObjHeader {
+    request().unwrap_or_else(|Fault(code, message)| wire_err(code, &message))
 }
 
 // ---------------------------------------------------------------------------

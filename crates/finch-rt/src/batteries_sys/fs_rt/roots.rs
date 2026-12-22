@@ -3,11 +3,10 @@
 //! Every untrusted component gets its own no-follow lookup. A child is
 //! addressed relative to a held directory until publication completes.
 
-use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use rustix::fs::{
     self, AtFlags, CWD, Dir, FileType, Mode, OFlags, mkdirat, openat, statat, unlinkat,
@@ -16,6 +15,7 @@ use rustix::io::Errno;
 
 use super::handles::{check_cancel, finish};
 use super::{format_hex_128, validate_relative};
+use crate::batteries::registry::Registry;
 use crate::batteries_sys::wire_sys::{
     FS_KIND_DIR, FS_KIND_FILE, FS_KIND_OTHER, FS_KIND_SYMLINK, encode_fs_list_dir,
 };
@@ -125,60 +125,29 @@ pub(super) fn encoded_directory(dir: &File) -> io::Result<Vec<u8>> {
     encode_fs_list_dir(&directory_entries(dir)?).map_err(invalid)
 }
 
-struct Files {
-    serial: i64,
-    live: BTreeMap<i64, Arc<File>>,
+static ROOTS: Registry<Arc<File>> = Registry::new();
+static INPUTS: Registry<Arc<File>> = Registry::new();
+
+fn open_handle(table: &Registry<Arc<File>>, file: Arc<File>) -> io::Result<i64> {
+    table
+        .open(file)
+        .map_err(|_| io::Error::other("file handle limit"))
 }
-
-impl Files {
-    const fn new() -> Self {
-        Self {
-            serial: 0,
-            live: BTreeMap::new(),
-        }
-    }
-
-    fn register(&mut self, handle: Arc<File>) -> io::Result<i64> {
-        self.serial = self
-            .serial
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("file handle limit"))?;
-        self.live.insert(self.serial, handle);
-        Ok(self.serial)
-    }
-}
-
-static ROOTS: Mutex<Files> = Mutex::new(Files::new());
-static INPUTS: Mutex<Files> = Mutex::new(Files::new());
 
 pub(super) fn register(name: &str) -> io::Result<i64> {
     register_handle(Arc::new(open_directory(name)?))
 }
 
 pub(super) fn register_handle(handle: Arc<File>) -> io::Result<i64> {
-    ROOTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .register(handle)
+    open_handle(&ROOTS, handle)
 }
 
 pub(super) fn release(id: i64) {
-    let file = ROOTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .live
-        .remove(&id);
-    drop(file);
+    drop(ROOTS.take(id));
 }
 
 fn root(id: i64) -> io::Result<Arc<File>> {
-    ROOTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .live
-        .get(&id)
-        .cloned()
-        .ok_or_else(|| invalid("closed root"))
+    ROOTS.get(id).ok_or_else(|| invalid("closed root"))
 }
 
 fn directories(id: i64, path: &str, create: bool) -> io::Result<Arc<File>> {
@@ -219,20 +188,11 @@ pub(super) fn open_input(id: i64, path: &str, expected: &str) -> io::Result<i64>
     if !expected.is_empty() && token(identity(&file)?) != expected {
         return Err(invalid("file identity changed"));
     }
-    INPUTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .register(Arc::new(file))
+    open_handle(&INPUTS, Arc::new(file))
 }
 
 pub(super) fn read_chunk(id: i64) -> io::Result<Vec<u8>> {
-    let file = INPUTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .live
-        .get(&id)
-        .cloned()
-        .ok_or_else(|| invalid("closed input"))?;
+    let file = INPUTS.get(id).ok_or_else(|| invalid("closed input"))?;
     let mut bytes = vec![0; 1 + 16 * 1024];
     bytes[0] = 1;
     loop {
@@ -248,12 +208,7 @@ pub(super) fn read_chunk(id: i64) -> io::Result<Vec<u8>> {
 }
 
 pub(super) fn release_input(id: i64) {
-    let file = INPUTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .live
-        .remove(&id);
-    drop(file);
+    drop(INPUTS.take(id));
 }
 
 pub(super) fn read(id: i64, path: &str) -> io::Result<Vec<u8>> {

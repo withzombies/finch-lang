@@ -1,17 +1,17 @@
 //! Build a fresh directory under the chosen root and publish it with one
 //! exclusive rename. The output name never points at a partial extraction.
 
-use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fs::File;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, mkdirat, openat, statat, unlinkat};
 
 use super::handles::check_cancel;
 use super::roots::{self, Identity, identity, lookup};
 use super::writers::{invalid, publish_exclusive};
+use crate::batteries::registry::Registry;
 
 struct Pending {
     parent: Arc<File>,
@@ -21,7 +21,8 @@ struct Pending {
     identity: Identity,
 }
 
-static PENDING: Mutex<BTreeMap<i64, Pending>> = Mutex::new(BTreeMap::new());
+/// Each entry has the number of its directory among the open roots.
+static PENDING: Registry<Pending> = Registry::new();
 
 pub(super) fn remove_file(root: i64, name: &str) -> io::Result<()> {
     remove_matching(root, name, None)
@@ -76,10 +77,7 @@ pub(super) fn stage(root: i64, name: &str) -> io::Result<Vec<u8>> {
             return Err(e);
         }
     };
-    PENDING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(id, pending);
+    PENDING.insert(id, pending);
     let mut out = vec![1];
     out.extend_from_slice(&id.to_be_bytes());
     Ok(out)
@@ -176,9 +174,7 @@ impl Frame {
 
 fn take(id: i64) -> io::Result<Pending> {
     let item = PENDING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&id)
+        .take(id)
         .ok_or_else(|| invalid("closed staging directory"))?;
     roots::release(id);
     Ok(item)
@@ -232,13 +228,7 @@ mod tests {
         roots::write(child, "a/b/c", b"one", true, false).unwrap();
         assert!(!dir.join("new").exists());
         fs::create_dir(dir.join("new")).unwrap();
-        let name = PENDING
-            .lock()
-            .unwrap()
-            .get(&child)
-            .unwrap()
-            .temporary
-            .clone();
+        let name = PENDING.read(child, |p| p.temporary.clone()).unwrap();
         symlink(dir, dir.join(name).join("a/b/escape")).unwrap();
         fs::write(dir.join("protected"), b"original").unwrap();
         assert_eq!(

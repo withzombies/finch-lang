@@ -350,7 +350,7 @@ fn check_pair<O: TableOps, V: Copy + PartialEq>(ops: O, k1: i64, k2: i64, val: V
             *slot = match table.find(bytes(k)) {
                 Ok(found) => found,
                 Err(vacant) => {
-                    let out = table.insert(vacant, Entry::borrowed(bytes(k), bytes(&val)));
+                    let out = table.insert(vacant, Entry::borrowed(bytes(k), bytes(&val)), 0);
                     assert!(out == table.buf, "insert in place");
                     vacant
                 }
@@ -405,6 +405,13 @@ fn check_pair<O: TableOps, V: Copy + PartialEq>(ops: O, k1: i64, k2: i64, val: V
     kani,
     kani::stub(crate::collections::array::with_aligned_temp, super::table::word_temp)
 )]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::collections::table::edit::duplicate,
+        super::table::unexpected_copy
+    )
+)]
 pub(super) fn proof_dict_two_keys() {
     let ops = DictOps {
         key: array_elem_ops_copy::<i64>(),
@@ -434,6 +441,13 @@ pub(super) fn proof_dict_two_keys() {
 #[cfg_attr(
     kani,
     kani::stub(crate::collections::array::with_aligned_temp, super::table::word_temp)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::collections::table::edit::duplicate,
+        super::table::unexpected_copy
+    )
 )]
 pub(super) fn proof_set_two_keys() {
     let ops = SetOps {
@@ -589,8 +603,8 @@ pub(super) fn proof_string_cluster_counts() {
     let text = if kani::any() { "" } else { "é" };
     let input = string_from_str(text);
     let bits = i64::MIN as usize;
-    // SAFETY: Input and result are either the empty sentinel or fresh, live
-    // strings. Each nonempty buffer is deallocated exactly once below.
+    // SAFETY: Input and result are either the empty sentinel or the same live
+    // string, whose storage is deallocated exactly once below.
     unsafe {
         let output = match (from_end, drop) {
             (false, false) => rt_string_prefix(input, bits),
@@ -602,7 +616,8 @@ pub(super) fn proof_string_cluster_counts() {
         assert_eq!(string_as_str(output), expected);
         assert_eq!(output.is_null(), expected.is_empty());
         if !output.is_null() {
-            string_free_storage_only(output.cast::<ObjHeader>());
+            let shared = output == input && !(*input).is_uniquely_owned();
+            assert!(shared, "a whole string takes a claim, not a copy");
         }
         if !input.is_null() {
             string_free_storage_only(input.cast::<ObjHeader>());

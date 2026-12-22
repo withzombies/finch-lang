@@ -1,54 +1,193 @@
-//! Insert or remove one array element. Both consume the caller's claim and
-//! return the resulting owned handle. A unique buffer keeps its storage and
-//! shifts the elements after the edit. Any other owner forces a copy.
+//! Set, append, insert, pop or remove one array element. Each edit consumes
+//! the caller's claim and returns the claim on the result. A unique buffer
+//! keeps its storage or is enlarged. Any other owner forces a copy, which
+//! goes directly to the final places.
 
 use core::ptr::copy;
 
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader, buffer_len};
 
 use super::array::{
-    ArrayMeta, ElemOps, alloc_array_buffer, array_elem_ptr, copy_around, read_array_meta,
-    rt_array_push, with_aligned_temp,
+    ArrayMeta, ElemOps, alloc_array_buffer, array_elem_ptr, copy_range, copy_slots, enlarge,
+    next_growth_cap, read_array_meta, shared_cow_push_cap, with_aligned_temp,
 };
-use super::elem::{Transfer, release, transfer};
+use super::elem::{self, Transfer, release, transfer};
 use crate::arc::header::{rt_rc_dec, try_demote_unique_cow_buffer};
+
+/// Returns a CoW `Array` with `index` replaced by `*elem_ptr`.
+///
+/// Consumes one owned claim on `buf` and returns the resulting owned handle.
+/// Traps (aborts) if `index >= len`. Follows strict replacement ordering
+/// (`guide/src/actors-locks-and-cleanup.md#static-checks-on-onexit`): retains the new value
+/// and installs it completely before releasing the displaced old element.
+///
+/// # Safety
+/// - `buf` must be a live owned `Array` handle (1 claim transferred to this call).
+/// - `elem_ptr` must point to a valid readable element of the array's element type.
+#[unsafe(no_mangle)]
+// KANI: proof_array_set_snapshot
+pub unsafe extern "C" fn rt_array_set(
+    buf: *mut BufferHeader,
+    index: usize,
+    elem_ptr: *const u8,
+) -> *mut BufferHeader {
+    // SAFETY: `buffer_len` safely handles null.
+    // KANI: proof_array_set_snapshot
+    let len = unsafe { buffer_len(buf) };
+    if index >= len {
+        crate::trap::at_caller(format_args!(
+            "array index {index} out of bounds for length {len}"
+        ));
+    }
+    // SAFETY: `index < len` implies `buf` is non-null and live. Only a buffer
+    // without other owners is changed. The copy takes every element before
+    // the claim that keeps them alive is released, so `elem_ptr` may point
+    // into the old buffer.
+    // KANI: proof_array_set_snapshot
+    unsafe {
+        let meta = read_array_meta(buf);
+        if try_demote_unique_cow_buffer(buf) {
+            elem::replace(&meta.ops, array_elem_ptr(buf, &meta, index), elem_ptr);
+            return buf;
+        }
+        let next = alloc_array_buffer(len, meta.ops);
+        copy_with(buf, &meta, index, elem_ptr, index + 1, next);
+        next
+    }
+}
+
+/// Fills `next` with a copy of `*elem` at `index`, the elements before
+/// `index` and those from `rest` on, and releases the claim on `buf`.
+///
+/// # Safety
+/// - `buf` must be a live `Array` buffer with matching `meta`, a claim that
+///   belongs to the caller and `index <= rest <= (*buf).len`.
+/// - `elem` must hold an initialized element, which may be in `buf`.
+/// - `next` must be a new array for the same elements with room for them.
+// KANI: proof_array_push_second
+unsafe fn copy_with(
+    buf: *mut BufferHeader,
+    meta: &ArrayMeta,
+    index: usize,
+    elem: *const u8,
+    rest: usize,
+    next: *mut BufferHeader,
+) {
+    // SAFETY: The claim keeps every source element alive until the end. The
+    // new length covers its elements only after each owns its own claim.
+    // KANI: proof_array_push_second
+    unsafe {
+        let len = (*buf).len;
+        let slot = array_elem_ptr(next, meta, index);
+        transfer(&meta.ops, elem, slot, 1, Transfer::Copy);
+        copy_slots(buf, meta, 0..index, next, 0);
+        copy_slots(buf, meta, rest..len, next, index + 1);
+        (*next).len = index + 1 + (len - rest);
+        rt_rc_dec(buf.cast::<ObjHeader>());
+    }
+}
+
+/// Appends `*elem_ptr` to `buf` using Copy-on-Write semantics, consuming one
+/// owned claim on `buf` and returning the resulting owned handle.
+///
+/// # Safety
+/// - `buf` must be null or a live owned `Array` handle (1 claim transferred).
+/// - `elem_ptr` must point to a valid readable element of the array's type,
+///   which may be in `buf`.
+/// - `ops` must be a valid non-null pointer to [`ElemOps`] matching `buf`.
+#[unsafe(no_mangle)]
+// KANI: proof_array_push_second
+pub unsafe extern "C" fn rt_array_push(
+    buf: *mut BufferHeader,
+    elem_ptr: *const u8,
+    ops: *const ElemOps,
+) -> *mut BufferHeader {
+    if ops.is_null() {
+        eprintln!("finch runtime trap: rt_array_push called with null ElemOps");
+        std::process::abort();
+    }
+    // SAFETY: The caller satisfies the contract of an insertion.
+    // KANI: proof_array_push_second
+    unsafe {
+        if buf.is_null() {
+            let first = alloc_array_buffer(next_growth_cap(0, 1), *ops);
+            append(first, &read_array_meta(first), 0, elem_ptr);
+            return first;
+        }
+        let len = (*buf).len;
+        if len < (*buf).cap && try_demote_unique_cow_buffer(buf) {
+            append(buf, &read_array_meta(buf), len, elem_ptr);
+            return buf;
+        }
+        insert_at(buf, len, elem_ptr)
+    }
+}
+
+/// Stores a copy of `*elem` at `len` and makes it the last element.
+///
+/// # Safety
+/// - Only the caller may be able to reach `buf`, an array with matching `meta`,
+///   `len` elements and more than `len` slots.
+/// - `elem` must point to an initialized element for `ops`.
+#[inline]
+// KANI: proof_array_push_second
+unsafe fn append(buf: *mut BufferHeader, meta: &ArrayMeta, len: usize, elem: *const u8) {
+    // SAFETY: The slot at `len` is within the capacity and owns nothing yet.
+    // KANI: proof_array_push_second
+    unsafe {
+        let slot = array_elem_ptr(buf, meta, len);
+        transfer(&meta.ops, elem, slot, 1, Transfer::Copy);
+        (*buf).len = len + 1;
+    }
+}
+
+/// Returns `buf` with a copy of `*elem` before `index`, consuming the
+/// caller's claim.
+///
+/// # Safety
+/// - `buf` must be a live `Array` buffer with a claim that belongs to the
+///   caller and `index <= (*buf).len`.
+/// - `elem` must hold an initialized element, which may be in `buf`.
+// KANI: proof_array_push_second
+unsafe fn insert_at(
+    mut buf: *mut BufferHeader,
+    index: usize,
+    elem: *const u8,
+) -> *mut BufferHeader {
+    // SAFETY: Only a buffer without other owners is changed. The temporary
+    // slot owns the new element while the buffer moves and its elements are
+    // shifted, because `elem` may be one of them.
+    // KANI: proof_array_push_second
+    unsafe {
+        let meta = &read_array_meta(buf);
+        let (ops, size) = (&meta.ops, meta.ops.elem_size);
+        let (len, cap) = ((*buf).len, (*buf).cap);
+        if !try_demote_unique_cow_buffer(buf) {
+            let next = alloc_array_buffer(shared_cow_push_cap(len, cap), *ops);
+            copy_with(buf, meta, index, elem, index, next);
+            return next;
+        }
+        with_aligned_temp(size, ops.elem_align, |new| {
+            transfer(ops, elem, new, 1, Transfer::Copy);
+            if len == cap {
+                buf = enlarge(buf, meta, len + 1);
+            }
+            let slot = array_elem_ptr(buf, meta, index);
+            if size > 0 {
+                copy(slot, slot.add(size), (len - index) * size);
+            }
+            transfer(ops, new, slot, 1, Transfer::Move);
+            (*buf).len = len + 1;
+        });
+        buf
+    }
+}
 
 /// The position an insertion uses. One before the start or past the end moves
 /// to the nearest end.
 #[cfg_attr(kani, kani::ensures(|at: &usize| *at as i128 == (index as i128).clamp(0, len as i128)))]
 pub(crate) fn insertion_index(index: isize, len: usize) -> usize {
     usize::try_from(index).map_or(0, |at| at.min(len))
-}
-
-/// Moves the last element to `index` and every element from there up by one.
-///
-/// # Safety
-/// - `buf` must be a uniquely owned, live `Array` buffer with matching `meta`.
-/// - `index < (*buf).len`.
-// KANI: proof_array_move_last
-pub(crate) unsafe fn move_last_to(buf: *mut BufferHeader, meta: &ArrayMeta, index: usize) {
-    let size = meta.ops.elem_size;
-    // SAFETY: Every slot named here is below the length of a buffer that only
-    // the caller can reach. `copy` permits the overlap between the two ranges.
-    // KANI: proof_array_move_last
-    unsafe {
-        let last = (*buf).len - 1;
-        if size == 0 || index == last {
-            return;
-        }
-        let slot = array_elem_ptr(buf, meta, index);
-        with_aligned_temp(size, meta.ops.elem_align, |moved| {
-            transfer(
-                &meta.ops,
-                array_elem_ptr(buf, meta, last),
-                moved,
-                1,
-                Transfer::Move,
-            );
-            copy(slot, slot.add(size), (last - index) * size);
-            transfer(&meta.ops, moved, slot, 1, Transfer::Move);
-        });
-    }
 }
 
 /// Returns `buf` with `*elem_ptr` inserted before `index`. See
@@ -64,15 +203,64 @@ pub unsafe extern "C" fn rt_array_insert(
     ops: *const ElemOps,
     index: isize,
 ) -> *mut BufferHeader {
-    // SAFETY: The caller satisfies the append. Its result has only this owner
-    // and holds at least the new element, so the clamped index is below its length.
+    // SAFETY: The caller satisfies the insertion, and the clamped index is at
+    // most the length. In the empty array it is the end.
     // KANI: proof_array_insert_order
     unsafe {
-        let index = insertion_index(index, buffer_len(buf));
-        let buf = rt_array_push(buf, elem_ptr, ops);
-        move_last_to(buf, &read_array_meta(buf), index);
-        buf
+        if buf.is_null() {
+            return rt_array_push(buf, elem_ptr, ops);
+        }
+        insert_at(buf, insertion_index(index, (*buf).len), elem_ptr)
     }
+}
+
+/// Pops the last element of `*buf_inout` using Copy-on-Write semantics,
+/// writing the owned popped element to `out_elem` and updating `*buf_inout`.
+///
+/// Returns `true` if an element was popped, or `false` if the array was empty.
+///
+/// # Safety
+/// - `buf_inout` must be a valid non-null pointer holding an owned `Array` handle.
+/// - If the array is non-empty, `out_elem` must be valid and writable for
+///   `elem_size` bytes aligned to `elem_align`.
+#[unsafe(no_mangle)]
+// KANI: proof_array_pop_transfer
+pub unsafe extern "C" fn rt_array_pop(
+    buf_inout: *mut *mut BufferHeader,
+    out_elem: *mut u8,
+) -> bool {
+    if buf_inout.is_null() {
+        return false;
+    }
+    // SAFETY: Caller guarantees `buf_inout` is valid and readable.
+    // KANI: proof_array_pop_transfer
+    let buf = unsafe { *buf_inout };
+    // SAFETY: `buffer_len` safely handles null.
+    // KANI: proof_array_pop_transfer
+    let len = unsafe { buffer_len(buf) };
+    if len == 0 {
+        return false;
+    }
+
+    let last = len - 1;
+    // SAFETY: The array has an element, so `buf` is live. Its last element
+    // moves to the caller only if there is no other owner. Otherwise the
+    // caller gets a copy, and its slot is updated before the old claim is
+    // released.
+    // KANI: proof_array_pop_transfer
+    unsafe {
+        let meta = read_array_meta(buf);
+        let slot = array_elem_ptr(buf, &meta, last);
+        if try_demote_unique_cow_buffer(buf) {
+            transfer(&meta.ops, slot, out_elem, 1, Transfer::Move);
+            (*buf).len = last;
+        } else {
+            transfer(&meta.ops, slot, out_elem, 1, Transfer::Copy);
+            *buf_inout = copy_range(buf, &meta, 0..last);
+            rt_rc_dec(buf.cast::<ObjHeader>());
+        }
+    }
+    true
 }
 
 /// Returns `buf` without the element at `index`, or `buf` itself if there is
@@ -92,68 +280,50 @@ pub unsafe extern "C" fn rt_array_remove(
     let Some(index) = usize::try_from(index).ok().filter(|&at| at < len) else {
         return buf;
     };
-    // SAFETY: The array has an element, so `buf` is live and holds metadata.
+    let last = len - 1;
+    // SAFETY: The array has an element, so `buf` is live. Only a buffer
+    // without other owners is changed. The copy takes the elements that
+    // remain before the claim that keeps them alive is released.
     // KANI: proof_array_remove_claims
     unsafe {
         let meta = read_array_meta(buf);
         if try_demote_unique_cow_buffer(buf) {
             remove_in_place(buf, &meta, index);
-            buf
-        } else {
-            let rest = copy_without(buf, &meta, index);
-            rt_rc_dec(buf.cast::<ObjHeader>());
-            rest
+            return buf;
         }
+        let rest = if last == 0 {
+            EMPTY_BUFFER_HANDLE
+        } else {
+            let next = alloc_array_buffer(last, meta.ops);
+            copy_slots(buf, &meta, 0..index, next, 0);
+            copy_slots(buf, &meta, index + 1..len, next, index);
+            (*next).len = last;
+            next
+        };
+        rt_rc_dec(buf.cast::<ObjHeader>());
+        rest
     }
 }
 
 /// # Safety
-/// The same requirements as [`move_last_to`].
+/// `buf` must be a live `Array` buffer with matching `meta`,
+/// `index < (*buf).len` and no owner but the caller.
 // KANI: proof_array_remove_claims
 unsafe fn remove_in_place(buf: *mut BufferHeader, meta: &ArrayMeta, index: usize) {
-    let ops = &meta.ops;
+    let (ops, size) = (&meta.ops, meta.ops.elem_size);
     // SAFETY: The removed value moves to separate storage before its slot is
     // overwritten. The length then covers only the elements that remain.
     // KANI: proof_array_remove_claims
     unsafe {
         let last = (*buf).len - 1;
         let slot = array_elem_ptr(buf, meta, index);
-        with_aligned_temp(ops.elem_size, ops.elem_align, |removed| {
+        with_aligned_temp(size, ops.elem_align, |removed| {
             transfer(ops, slot, removed, 1, Transfer::Move);
-            if index < last && ops.elem_size > 0 {
-                copy(
-                    slot.add(ops.elem_size),
-                    slot,
-                    (last - index) * ops.elem_size,
-                );
+            if size > 0 {
+                copy(slot.add(size), slot, (last - index) * size);
             }
             (*buf).len = last;
             release(ops, removed);
         });
-    }
-}
-
-/// # Safety
-/// `buf` must be a live `Array` buffer with matching `meta` and
-/// `index < (*buf).len`. The caller keeps its claim.
-// KANI: proof_array_remove_claims
-unsafe fn copy_without(
-    buf: *mut BufferHeader,
-    meta: &ArrayMeta,
-    index: usize,
-) -> *mut BufferHeader {
-    // SAFETY: The caller's claim keeps every source element alive. The new
-    // buffer has one slot for each, and its length covers them only after
-    // each owns its claim.
-    // KANI: proof_array_remove_claims
-    unsafe {
-        let rest = (*buf).len - 1;
-        if rest == 0 {
-            return EMPTY_BUFFER_HANDLE;
-        }
-        let next = alloc_array_buffer(rest, meta.ops);
-        copy_around(buf, meta, index, next, index);
-        (*next).len = rest;
-        next
     }
 }

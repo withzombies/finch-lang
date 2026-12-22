@@ -61,7 +61,14 @@ unsafe fn check_edit(
 
 /// Runs `operation` on {1, 2} and on {2} or {2, 3}.
 fn check(operation: Operation, oracle: Oracle) {
-    both_choices(|shared| both_choices(|subset| check_operands(operation, oracle, shared, subset)));
+    both_choices(|shared| {
+        both_choices(|subset| check_operands(operation, oracle, shared, subset));
+        #[cfg(kani)]
+        {
+            kani::cover!(shared, "another owner");
+            kani::cover!(!shared, "no other owner");
+        }
+    });
 }
 
 fn check_operands(operation: Operation, oracle: Oracle, shared: bool, subset: bool) {
@@ -84,8 +91,6 @@ fn check_operands(operation: Operation, oracle: Oracle, shared: bool, subset: bo
     no_leak();
     #[cfg(kani)]
     {
-        kani::cover!(shared, "another owner");
-        kani::cover!(!shared, "no other owner");
         kani::cover!(subset, "every right element is common");
         kani::cover!(!subset, "each side has its own element");
     }
@@ -116,8 +121,42 @@ fn check_operands(operation: Operation, oracle: Oracle, shared: bool, subset: bo
     kani::stub(crate::collections::table::Table::allocate, arena::allocate)
 )]
 #[cfg_attr(kani, kani::stub(crate::collections::table::free_storage, arena::free))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::table::edit::duplicate, unexpected_copy)
+)]
 pub(in crate::kani_proofs) fn proof_set_union() {
-    check(rt_set_union, |a, b| a | b);
+    both_choices(|subset| check_operands(rt_set_union, |a, b| a | b, false, subset));
+}
+
+/// Another owner keeps the left set. The first new element copies it.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(9))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_final_release
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::with_aligned_temp, byte_temp)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::table::Table::allocate, arena::allocate)
+)]
+#[cfg_attr(kani, kani::stub(crate::collections::table::free_storage, arena::free))]
+pub(in crate::kani_proofs) fn proof_set_union_shared() {
+    both_choices(|subset| check_operands(rt_set_union, |a, b| a | b, true, subset));
 }
 
 #[cfg_attr(kani, kani::proof)]
@@ -145,6 +184,10 @@ pub(in crate::kani_proofs) fn proof_set_union() {
     kani::stub(crate::collections::table::Table::allocate, arena::allocate)
 )]
 #[cfg_attr(kani, kani::stub(crate::collections::table::free_storage, arena::free))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::table::edit::duplicate, unexpected_copy)
+)]
 pub(in crate::kani_proofs) fn proof_set_subtracting() {
     check(rt_set_subtracting, |a, b| a & !b);
 }
@@ -174,6 +217,10 @@ pub(in crate::kani_proofs) fn proof_set_subtracting() {
     kani::stub(crate::collections::table::Table::allocate, arena::allocate)
 )]
 #[cfg_attr(kani, kani::stub(crate::collections::table::free_storage, arena::free))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::table::edit::duplicate, unexpected_copy)
+)]
 pub(in crate::kani_proofs) fn proof_set_symmetric_difference() {
     check(rt_set_symmetric_difference, |a, b| a ^ b);
 }
@@ -408,6 +455,7 @@ pub(in crate::kani_proofs) fn proof_set_algebra_aliases() {
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn smoke() {
     proof_set_union();
+    proof_set_union_shared();
     proof_set_subtracting();
     proof_set_symmetric_difference();
     proof_set_intersection();

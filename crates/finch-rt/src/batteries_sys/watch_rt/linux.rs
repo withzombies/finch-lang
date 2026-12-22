@@ -4,6 +4,7 @@
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, poll};
 use nix::sys::inotify::{AddWatchFlags as Flags, InitFlags, Inotify, WatchDescriptor};
+use std::collections::BTreeMap;
 use std::os::fd::AsFd;
 
 use super::*;

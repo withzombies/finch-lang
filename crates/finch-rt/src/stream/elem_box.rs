@@ -6,8 +6,7 @@
 //! creating it from a borrowed slot copies the bytes and runs `retain`;
 //! dropping it runs `release` exactly once; moving it out transfers the claim.
 //!
-//! The byte-copy / retain / release / promotion steps are factored into small
-//! `pub(crate) unsafe fn` kernels so Kani and Miri verify the production code.
+//! The copy, retain and release steps are those of the collections.
 
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::mem::MaybeUninit;
@@ -15,6 +14,7 @@ use std::mem::MaybeUninit;
 use finch_abi::{ObjHeader, VisitCallbackFn};
 
 use crate::collections::array::{ElemOps, array_elem_ops_copy};
+use crate::collections::elem::{Transfer, release, transfer};
 
 /// Inline capacity in 8-byte words (elements up to 32 bytes, align `<= 8`).
 const INLINE_WORDS: usize = 4;
@@ -29,49 +29,6 @@ pub(crate) fn ops_layout_ok(ops: &ElemOps) -> bool {
     ops.elem_align != 0
         && ops.elem_align.is_power_of_two()
         && Layout::from_size_align(ops.elem_size, ops.elem_align).is_ok()
-}
-
-/// Copies `size` bytes from `src` to `dst` (no-op for zero-sized values).
-///
-/// # Safety
-/// `src` must be readable and `dst` writable for `size` bytes, non-overlapping.
-// KANI: proof_stream_elem_box_kernels
-#[inline]
-pub(crate) unsafe fn elem_copy_bytes(src: *const u8, dst: *mut u8, size: usize) {
-    if size > 0 {
-        // SAFETY: Caller guarantees both ranges are valid and disjoint.
-        // KANI: proof_stream_elem_box_kernels
-        unsafe { core::ptr::copy_nonoverlapping(src, dst, size) };
-    }
-}
-
-/// Acquires one additional claim on the value stored at `ptr`.
-///
-/// # Safety
-/// `ptr` must point to an initialized value described by `ops`.
-// KANI: proof_stream_elem_box_kernels
-#[inline]
-pub(crate) unsafe fn elem_retain(ptr: *const u8, ops: &ElemOps) {
-    if let Some(retain) = ops.retain {
-        // SAFETY: Caller guarantees `ptr` holds a live value of this type.
-        // KANI: proof_stream_elem_box_kernels
-        unsafe { retain(ptr) };
-    }
-}
-
-/// Releases the claim held by the value stored at `ptr` exactly once.
-///
-/// # Safety
-/// `ptr` must point to an initialized value described by `ops` whose claim
-/// is owned by the caller and never used again.
-// KANI: proof_stream_elem_box_kernels
-#[inline]
-pub(crate) unsafe fn elem_release(ptr: *mut u8, ops: &ElemOps) {
-    if let Some(release) = ops.release {
-        // SAFETY: Caller transfers the owned claim at `ptr` for release.
-        // KANI: proof_stream_elem_box_kernels
-        unsafe { release(ptr) };
-    }
 }
 
 extern "C" fn promote_child(child: *mut ObjHeader, _ctx: *mut u8) {
@@ -180,10 +137,7 @@ impl ElemBox {
         let mut b = Self::new_uninit(ops);
         // SAFETY: `b` has storage for one value; `src` is initialized.
         // KANI: proof_stream_elem_box_kernels
-        unsafe {
-            elem_copy_bytes(src, b.as_mut_ptr(), ops.elem_size);
-            elem_retain(b.as_ptr(), &ops);
-        }
+        unsafe { transfer(&ops, src, b.as_mut_ptr(), 1, Transfer::Copy) };
         b.live = true;
         b
     }
@@ -198,7 +152,7 @@ impl ElemBox {
         let mut b = Self::new_uninit(ops);
         // SAFETY: Moves the owned bytes into fresh storage.
         // KANI: proof_stream_elem_box_kernels
-        unsafe { elem_copy_bytes(src, b.as_mut_ptr(), ops.elem_size) };
+        unsafe { transfer(&ops, src, b.as_mut_ptr(), 1, Transfer::Move) };
         b.live = true;
         b
     }
@@ -287,7 +241,7 @@ impl ElemBox {
         if self.live {
             // SAFETY: Caller guarantees `dst` is writable; claim moves to `dst`.
             // KANI: proof_stream_elem_box_kernels
-            unsafe { elem_copy_bytes(self.as_ptr(), dst, self.ops.elem_size) };
+            unsafe { transfer(&self.ops, self.as_ptr(), dst, 1, Transfer::Move) };
             self.live = false;
         }
     }
@@ -301,10 +255,7 @@ impl ElemBox {
         if self.live {
             // SAFETY: Caller guarantees `dst` is writable; retain for the copy.
             // KANI: proof_stream_elem_box_kernels
-            unsafe {
-                elem_copy_bytes(self.as_ptr(), dst, self.ops.elem_size);
-                elem_retain(dst, &self.ops);
-            }
+            unsafe { transfer(&self.ops, self.as_ptr(), dst, 1, Transfer::Copy) };
         }
     }
 
@@ -334,7 +285,7 @@ impl Drop for ElemBox {
             let ops = self.ops;
             // SAFETY: The box owns exactly one claim on the live value.
             // KANI: proof_stream_elem_box_kernels
-            unsafe { elem_release(self.as_mut_ptr(), &ops) };
+            unsafe { release(&ops, self.as_mut_ptr()) };
         }
         if let Store::Heap(p, layout) = self.store
             && layout.size() > 0

@@ -1,17 +1,17 @@
 //! A writer owns its descriptor until finish or cancellation. A replacement
 //! also holds its parent directory and a private, exclusive sibling name.
 
-use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use rustix::fs::{AtFlags, FileType, Mode, RenameFlags, renameat, renameat_with, unlinkat};
 use rustix::io::Errno;
 
 use super::handles::{check_cancel, finish};
 use super::roots::{self, Identity, identity, lookup, new_file, reject_link, temp_name};
+use crate::batteries::registry::Registry;
 
 pub(super) fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
@@ -231,25 +231,16 @@ impl Writer {
     }
 }
 
-struct OpenWriters {
-    next: i64,
-    live: BTreeMap<i64, Writer>,
-}
-
-static WRITERS: Mutex<OpenWriters> = Mutex::new(OpenWriters {
-    next: 0,
-    live: BTreeMap::new(),
-});
+static WRITERS: Registry<Writer> = Registry::new();
 
 fn register(writer: Writer) -> io::Result<Vec<u8>> {
-    let mut table = WRITERS.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(id) = table.next.checked_add(1) else {
-        drop(table);
-        writer.complete(false)?;
-        return Err(io::Error::other("file writer limit"));
+    let id = match WRITERS.open(writer) {
+        Ok(id) => id,
+        Err(writer) => {
+            writer.complete(false)?;
+            return Err(io::Error::other("file writer limit"));
+        }
     };
-    table.next = id;
-    table.live.insert(id, writer);
     let mut out = vec![1u8];
     out.extend_from_slice(&id.to_be_bytes());
     Ok(out)
@@ -266,21 +257,14 @@ pub(super) fn stage(root: i64, path: &str, parents: bool, exclusive: bool) -> io
 
 fn take(id: i64) -> io::Result<Writer> {
     WRITERS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .live
-        .remove(&id)
+        .take(id)
         .ok_or_else(|| invalid("closed file writer"))
 }
 
 pub(super) fn file_token(id: i64) -> io::Result<String> {
     let writer = take(id)?;
     let result = identity(&writer.file).map(roots::token);
-    WRITERS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .live
-        .insert(id, writer);
+    WRITERS.insert(id, writer);
     result
 }
 
@@ -288,11 +272,7 @@ pub(super) fn write(id: i64, bytes: &[u8]) -> io::Result<()> {
     // The Finch type is task-local. No registry lock spans a disk call.
     let mut writer = take(id)?;
     let result = writer.write(bytes);
-    WRITERS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .live
-        .insert(id, writer);
+    WRITERS.insert(id, writer);
     result
 }
 

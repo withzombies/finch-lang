@@ -470,7 +470,8 @@ pub(super) fn proof_dict_shared_insert() {
 }
 
 /// A right-hand entry replaces a key beyond a collision, preserving the
-/// unrelated first key and the borrowed right table.
+/// unrelated first key and the borrowed right table. The empty dictionary
+/// takes a claim on the right one.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(10))]
 #[cfg_attr(
@@ -506,6 +507,10 @@ pub(super) fn proof_dict_merge_right_wins() {
         assert_eq!(left.vals[7], 15, "keep the unrelated left value");
         assert_eq!(left.vals[0], value, "right value wins on duplicate keys");
         assert_eq!(right.vals[7], value, "preserve borrowed right storage");
+        let same = rt_dict_merge(EMPTY_BUFFER_HANDLE, rhs);
+        assert!(same.cast_const() == rhs, "share the only operand");
+        assert_eq!(claims(same), 2, "a shared operand has another owner");
+        assert!(rt_dict_merge(lhs, EMPTY_BUFFER_HANDLE) == lhs);
     }
     #[cfg(kani)]
     {

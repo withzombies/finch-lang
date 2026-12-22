@@ -339,8 +339,8 @@ pub(super) fn check_growth(cap: usize, needed: usize) {
     assert!(grown >= needed, "the larger buffer holds the text");
     #[cfg(kani)]
     {
-        kani::cover!(cap == 4 && grown == 6, "half more");
-        kani::cover!(cap == 4 && needed == 9 && grown == 9, "a long addition");
+        kani::cover!(cap == 16 && needed == 17 && grown == 31, "half more");
+        kani::cover!(cap == 4 && needed == 9 && grown == 15, "a long addition");
         kani::cover!(cap > usize::MAX / 2 && grown == usize::MAX, "saturate");
     }
 }

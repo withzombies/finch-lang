@@ -209,16 +209,7 @@ pub unsafe extern "C" fn rt_dict_insert(
     // SAFETY: The caller transfers its claim on `buf` and keeps the new key
     // and value initialized until they have been copied.
     // KANI: proof_dict_unique_edit
-    unsafe {
-        let entry = Entry::borrowed(key_ptr, val_ptr);
-        let Some(table) = Table::<DictOps>::open(buf) else {
-            return Table::singleton(*ops, entry);
-        };
-        match table.find(key_ptr) {
-            Ok(slot) => table.replace(slot, val_ptr),
-            Err(vacant) => table.insert(vacant, entry),
-        }
-    }
+    unsafe { table::insert(buf, &*ops, Entry::borrowed(key_ptr, val_ptr), 0) }
 }
 
 /// Removes `key_ptr` from `buf` using Copy-on-Write semantics, consuming one
@@ -278,16 +269,7 @@ pub unsafe extern "C" fn rt_dict_merge(
     lhs: *mut BufferHeader,
     rhs: *const BufferHeader,
 ) -> *mut BufferHeader {
-    let mut out = lhs;
-    // SAFETY: `rhs` has its own claim, so an edit of `out` never writes to
-    // it. Each insertion consumes the previous result.
+    // SAFETY: The caller satisfies the same contract.
     // KANI: proof_dict_merge_right_wins
-    unsafe {
-        if let Some(table) = Table::<DictOps>::open(rhs) {
-            table.for_each(|entry| {
-                out = rt_dict_insert(out, entry.key, entry.val, &table.meta.ops);
-            });
-        }
-    }
-    out
+    unsafe { table::merge::<DictOps>(lhs, rhs) }
 }

@@ -8,8 +8,8 @@ use finch_abi::symbols::{
     consumes_first_argument,
 };
 use finch_rt::collections::set::{
-    rt_set_contains, rt_set_intersection, rt_set_len, rt_set_new, rt_set_subtracting,
-    rt_set_symmetric_difference, rt_set_union, set_ops_i64,
+    rt_set_contains, rt_set_intersection, rt_set_len, rt_set_new, rt_set_remove,
+    rt_set_subtracting, rt_set_symmetric_difference, rt_set_union, set_ops_i64,
 };
 use std::ops::Range;
 
@@ -78,6 +78,33 @@ fn set_algebra_keeps_other_owners_and_leaves_no_sparse_table() {
                 }
             }
         }
+    }
+    assert_eq!(snap.delta_live(), 0);
+}
+
+/// A copy of a nearly empty table is a small one. The other owner keeps its
+/// table with all the entries.
+#[test]
+fn removal_from_a_sparse_shared_set_copies_to_a_small_one() {
+    let _guard = lock_telemetry();
+    let snap = TelemetrySnapshot::capture();
+    // SAFETY: Each removal consumes one claim. The other is released below.
+    unsafe {
+        let middle = 1_i64;
+        let mut set = numbers(0..64);
+        for key in 3_i64..64 {
+            set = rt_set_remove(set, (&raw const key).cast());
+        }
+        rt_rc_inc(set.cast());
+        let rest = rt_set_remove(set, (&raw const middle).cast());
+        assert!((*set).cap > 8 && (*rest).cap == 8);
+        for key in 0_i64..64 {
+            let slot = (&raw const key).cast();
+            assert_eq!(rt_set_contains(set, slot), key < 3);
+            assert_eq!(rt_set_contains(rest, slot), key == 0 || key == 2);
+        }
+        rt_rc_dec(set.cast());
+        rt_rc_dec(rest.cast());
     }
     assert_eq!(snap.delta_live(), 0);
 }

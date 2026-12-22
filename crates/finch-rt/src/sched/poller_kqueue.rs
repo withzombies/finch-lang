@@ -109,6 +109,33 @@ pub(crate) struct DescriptorSlot<W = RegisteredWaiter> {
     fake_write_ready: bool,
 }
 
+impl<W> DescriptorSlot<W> {
+    pub(crate) fn waiter(&mut self, direction: PollDirection) -> &mut Option<W> {
+        match direction {
+            PollDirection::Read => &mut self.read_waiter,
+            PollDirection::Write => &mut self.write_waiter,
+        }
+    }
+
+    fn fake_ready(&mut self, direction: PollDirection) -> &mut bool {
+        match direction {
+            PollDirection::Read => &mut self.fake_read_ready,
+            PollDirection::Write => &mut self.fake_write_ready,
+        }
+    }
+}
+
+impl DescriptorSlot {
+    /// Takes the waiter of one wait. A later wait in its place stays.
+    pub(crate) fn take_waiter(
+        &mut self,
+        direction: PollDirection,
+        wait_gen: u64,
+    ) -> Option<RegisteredWaiter> {
+        self.waiter(direction).take_if(|w| w.wait_gen == wait_gen)
+    }
+}
+
 pub(crate) struct SlotTable<W = RegisteredWaiter> {
     slots: Vec<DescriptorSlot<W>>,
     free_list: Vec<u32>,
@@ -387,10 +414,7 @@ impl KqueuePoller {
                 wait_gen,
                 on_enqueue,
             };
-            match direction {
-                PollDirection::Read => slot.read_waiter = Some(waiter),
-                PollDirection::Write => slot.write_waiter = Some(waiter),
-            }
+            *slot.waiter(direction) = Some(waiter);
             slot.fd
         };
 
@@ -410,30 +434,7 @@ impl KqueuePoller {
         };
         if rc < 0 {
             let err = io::Error::last_os_error();
-            // Clear the stored waiter on registration error.
-            let mut table = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(slot) = table.slot_mut(token) {
-                match direction {
-                    PollDirection::Read => {
-                        if slot
-                            .read_waiter
-                            .as_ref()
-                            .is_some_and(|w| w.wait_gen == wait_gen)
-                        {
-                            slot.read_waiter = None;
-                        }
-                    }
-                    PollDirection::Write => {
-                        if slot
-                            .write_waiter
-                            .as_ref()
-                            .is_some_and(|w| w.wait_gen == wait_gen)
-                        {
-                            slot.write_waiter = None;
-                        }
-                    }
-                }
-            }
+            self.disarm_waiter(token, direction, wait_gen);
             return Err(PollError::Os(err));
         }
         Ok(())
@@ -448,26 +449,7 @@ impl KqueuePoller {
     ) {
         let mut table = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(slot) = table.slot_mut(token) {
-            match direction {
-                PollDirection::Read => {
-                    if slot
-                        .read_waiter
-                        .as_ref()
-                        .is_some_and(|w| w.wait_gen == expected_wait_gen)
-                    {
-                        slot.read_waiter = None;
-                    }
-                }
-                PollDirection::Write => {
-                    if slot
-                        .write_waiter
-                        .as_ref()
-                        .is_some_and(|w| w.wait_gen == expected_wait_gen)
-                    {
-                        slot.write_waiter = None;
-                    }
-                }
-            }
+            slot.take_waiter(direction, expected_wait_gen);
         }
     }
 
@@ -494,11 +476,8 @@ impl KqueuePoller {
                     std::ptr::null(),
                 );
             }
-            if let Some(w) = read_w {
-                w.deliver(WakeReason::Closed);
-            }
-            if let Some(w) = write_w {
-                w.deliver(WakeReason::Closed);
+            for waiter in [read_w, write_w].into_iter().flatten() {
+                waiter.deliver(WakeReason::Closed);
             }
         }
     }
@@ -630,14 +609,9 @@ impl KqueuePoller {
                     };
                     let waiter = {
                         let mut table = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-                        if let Some(slot) = table.slot_mut(token) {
-                            match direction {
-                                PollDirection::Read => slot.read_waiter.take(),
-                                PollDirection::Write => slot.write_waiter.take(),
-                            }
-                        } else {
-                            None
-                        }
+                        table
+                            .slot_mut(token)
+                            .and_then(|slot| slot.waiter(direction).take())
                     };
                     if let Some(w) = waiter {
                         self.delivered_events.fetch_add(1, Ordering::Relaxed);
@@ -739,6 +713,15 @@ impl FakePoller {
             .allocate(fd)
     }
 
+    fn deliver(&self, waiter: RegisteredWaiter, reason: WakeReason) -> WakeDecision {
+        self.delivered_events.fetch_add(1, Ordering::Relaxed);
+        let decision = waiter.deliver(reason);
+        if decision == WakeDecision::EnqueueOnce {
+            self.enqueued_wakes.fetch_add(1, Ordering::Relaxed);
+        }
+        decision
+    }
+
     /// Registers a waiter on `(token, direction)`.
     ///
     /// If level readiness was already injected *before* registration, delivers it
@@ -759,36 +742,16 @@ impl FakePoller {
                 wait_gen,
                 on_enqueue,
             };
-            let already_ready = match direction {
-                PollDirection::Read => {
-                    let r = slot.fake_read_ready;
-                    slot.fake_read_ready = false;
-                    r
-                }
-                PollDirection::Write => {
-                    let r = slot.fake_write_ready;
-                    slot.fake_write_ready = false;
-                    r
-                }
-            };
-            if already_ready {
+            if std::mem::take(slot.fake_ready(direction)) {
                 Some(waiter)
             } else {
-                match direction {
-                    PollDirection::Read => slot.read_waiter = Some(waiter),
-                    PollDirection::Write => slot.write_waiter = Some(waiter),
-                }
+                *slot.waiter(direction) = Some(waiter);
                 None
             }
         };
 
         if let Some(w) = immediate {
-            self.delivered_events.fetch_add(1, Ordering::Relaxed);
-            let decision = w.deliver(WakeReason::Ready);
-            if decision == WakeDecision::EnqueueOnce {
-                self.enqueued_wakes.fetch_add(1, Ordering::Relaxed);
-            }
-            Ok(Some(decision))
+            Ok(Some(self.deliver(w, WakeReason::Ready)))
         } else {
             Ok(None)
         }
@@ -803,26 +766,7 @@ impl FakePoller {
     ) {
         let mut table = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(slot) = table.slot_mut(token) {
-            match direction {
-                PollDirection::Read => {
-                    if slot
-                        .read_waiter
-                        .as_ref()
-                        .is_some_and(|w| w.wait_gen == expected_wait_gen)
-                    {
-                        slot.read_waiter = None;
-                    }
-                }
-                PollDirection::Write => {
-                    if slot
-                        .write_waiter
-                        .as_ref()
-                        .is_some_and(|w| w.wait_gen == expected_wait_gen)
-                    {
-                        slot.write_waiter = None;
-                    }
-                }
-            }
+            slot.take_waiter(direction, expected_wait_gen);
         }
     }
 
@@ -846,27 +790,16 @@ impl FakePoller {
                 self.ignored_stale_events.fetch_add(1, Ordering::Relaxed);
                 return WakeDecision::IgnoredStale;
             };
-            let existing = match direction {
-                PollDirection::Read => slot.read_waiter.take(),
-                PollDirection::Write => slot.write_waiter.take(),
-            };
+            let existing = slot.waiter(direction).take();
             if existing.is_none() && reason == WakeReason::Ready {
-                match direction {
-                    PollDirection::Read => slot.fake_read_ready = true,
-                    PollDirection::Write => slot.fake_write_ready = true,
-                }
+                *slot.fake_ready(direction) = true;
                 return WakeDecision::RecordedPending;
             }
             existing
         };
 
         if let Some(w) = waiter {
-            self.delivered_events.fetch_add(1, Ordering::Relaxed);
-            let decision = w.deliver(reason);
-            if decision == WakeDecision::EnqueueOnce {
-                self.enqueued_wakes.fetch_add(1, Ordering::Relaxed);
-            }
-            decision
+            self.deliver(w, reason)
         } else {
             self.ignored_stale_events.fetch_add(1, Ordering::Relaxed);
             WakeDecision::IgnoredStale
@@ -882,17 +815,8 @@ impl FakePoller {
             .unwrap_or_else(|e| e.into_inner())
             .close(token);
         if let Some((_fd, read_w, write_w)) = closed_info {
-            if let Some(w) = read_w {
-                self.delivered_events.fetch_add(1, Ordering::Relaxed);
-                if w.deliver(WakeReason::Closed) == WakeDecision::EnqueueOnce {
-                    self.enqueued_wakes.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-            if let Some(w) = write_w {
-                self.delivered_events.fetch_add(1, Ordering::Relaxed);
-                if w.deliver(WakeReason::Closed) == WakeDecision::EnqueueOnce {
-                    self.enqueued_wakes.fetch_add(1, Ordering::Relaxed);
-                }
+            for waiter in [read_w, write_w].into_iter().flatten() {
+                self.deliver(waiter, WakeReason::Closed);
             }
             true
         } else {

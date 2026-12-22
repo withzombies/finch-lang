@@ -16,6 +16,7 @@ pub use text_rt::*;
 pub(crate) mod input;
 pub mod math_rt;
 pub mod mem_rt;
+pub(crate) mod registry;
 pub mod wire;
 
 #[cfg(feature = "batteries")]

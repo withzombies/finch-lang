@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use finch_abi::CallStatus;
 
 use crate::sync::bridge::{Interruption, WaiterHandle, scheduler_hooks};
+use crate::sync::wait_list::{WaitList, Woken};
 
 /// Error returned by [`Channel::send`].
 ///
@@ -31,34 +32,26 @@ pub enum ChannelRecvError {
     Interrupted(Interruption),
 }
 
-enum SenderState<T> {
-    Pending(T),
-    Committed,
-    Rejected(T),
+/// Where a parked task and the one that answers it hand over a value. The
+/// channel's lock is held for every access. A receiver finds its value here,
+/// or nothing if the channel was closed. A sender finds its own value again
+/// if nobody took it.
+type Slot<T> = Arc<Mutex<Option<T>>>;
+
+fn slot<T>(value: Option<T>) -> Slot<T> {
+    Arc::new(Mutex::new(value))
 }
 
-enum ReceiverState<T> {
-    Pending,
-    Committed(T),
-    Rejected,
-}
-
-struct PendingSender<T> {
-    state: SenderState<T>,
-    waiter: WaiterHandle,
-}
-
-struct PendingReceiver<T> {
-    state: ReceiverState<T>,
-    waiter: WaiterHandle,
+fn take<T>(slot: &Slot<T>) -> Option<T> {
+    slot.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 struct ChannelState<T> {
     capacity: usize,
     closed: bool,
     buffer: VecDeque<T>,
-    senders: VecDeque<Arc<Mutex<PendingSender<T>>>>,
-    receivers: VecDeque<Arc<Mutex<PendingReceiver<T>>>>,
+    senders: WaitList<Slot<T>>,
+    receivers: WaitList<Slot<T>>,
 }
 
 /// Internal standard-library bounded (`capacity > 0`) or rendezvous
@@ -84,8 +77,8 @@ impl<T: Send> Channel<T> {
                 capacity,
                 closed: false,
                 buffer: VecDeque::with_capacity(capacity),
-                senders: VecDeque::new(),
-                receivers: VecDeque::new(),
+                senders: WaitList::new(),
+                receivers: WaitList::new(),
             })),
         }
     }
@@ -116,95 +109,39 @@ impl<T: Send> Channel<T> {
             return Err(ChannelSendError::Interrupted(intr, value));
         }
 
-        enum FastPath<T> {
-            Committed { wake_recv: Option<WaiterHandle> },
-            Closed(T),
-            Park(Arc<Mutex<PendingSender<T>>>, WaiterHandle),
-        }
-
-        let fast = {
+        let (mut ticket, slot) = {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if st.closed {
-                FastPath::Closed(value)
-            } else {
-                match try_pair_with_receiver(&mut st, value) {
-                    Ok(wake) => FastPath::Committed {
-                        wake_recv: Some(wake),
-                    },
-                    Err(returned_val) => {
-                        if st.buffer.len() < st.capacity {
-                            st.buffer.push_back(returned_val);
-                            FastPath::Committed { wake_recv: None }
-                        } else {
-                            let waiter = hooks.create_waiter();
-                            let entry = Arc::new(Mutex::new(PendingSender {
-                                state: SenderState::Pending(returned_val),
-                                waiter,
-                            }));
-                            st.senders.push_back(Arc::clone(&entry));
-                            FastPath::Park(entry, waiter)
-                        }
-                    }
-                }
+                drop(st);
+                return Err(ChannelSendError::Closed(value));
             }
-        };
-
-        let (entry, mut current_waiter) = match fast {
-            FastPath::Committed { wake_recv } => {
-                if let Some(w) = wake_recv {
-                    hooks.wake_waiter(&w);
-                }
+            if let Some((waiter, slot)) = st.receivers.pop() {
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(value);
+                drop(st);
+                hooks.wake_waiter(&waiter);
                 return Ok(());
             }
-            FastPath::Closed(v) => return Err(ChannelSendError::Closed(v)),
-            FastPath::Park(entry, w) => (entry, w),
+            if st.buffer.len() < st.capacity {
+                st.buffer.push_back(value);
+                return Ok(());
+            }
+            let slot = slot(Some(value));
+            (st.senders.push(Arc::clone(&slot)), slot)
         };
 
         loop {
-            let _ = hooks.park_waiter(&current_waiter, /* respect_cancel = */ true);
-            hooks.retire_waiter(&current_waiter);
-
+            ticket.park();
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let mut s = entry.lock().unwrap_or_else(|e| e.into_inner());
-            match &s.state {
-                SenderState::Committed => {
-                    return Ok(());
-                }
-                SenderState::Rejected(_) => {
-                    if let SenderState::Rejected(val) =
-                        std::mem::replace(&mut s.state, SenderState::Committed)
-                    {
-                        return Err(ChannelSendError::Closed(val));
-                    }
-                    return Ok(());
-                }
-                SenderState::Pending(_) => {
-                    if st.closed {
-                        if let SenderState::Pending(val) =
-                            std::mem::replace(&mut s.state, SenderState::Committed)
-                        {
-                            drop(s);
-                            st.senders.retain(|item| !Arc::ptr_eq(item, &entry));
-                            return Err(ChannelSendError::Closed(val));
-                        }
-                        return Ok(());
-                    }
-                    if let Some(intr) = hooks.check_interruption() {
-                        if let SenderState::Pending(val) =
-                            std::mem::replace(&mut s.state, SenderState::Committed)
-                        {
-                            drop(s);
-                            st.senders.retain(|item| !Arc::ptr_eq(item, &entry));
-                            return Err(ChannelSendError::Interrupted(intr, val));
-                        }
-                        return Ok(());
-                    }
-                    // Spurious wake while still pending: re-arm waiter.
-                    let fresh = hooks.create_waiter();
-                    s.waiter = fresh;
-                    current_waiter = fresh;
-                }
-            }
+            let interrupted = match st.senders.check(&mut ticket) {
+                Woken::Answered => None,
+                Woken::Interrupted(intr, _) => Some(intr),
+                Woken::Waiting => continue,
+            };
+            return match (take(&slot), interrupted) {
+                (None, _) => Ok(()),
+                (Some(value), None) => Err(ChannelSendError::Closed(value)),
+                (Some(value), Some(intr)) => Err(ChannelSendError::Interrupted(intr, value)),
+            };
         }
     }
 
@@ -220,90 +157,38 @@ impl<T: Send> Channel<T> {
             return Err(ChannelRecvError::Interrupted(intr));
         }
 
-        enum FastPath<T> {
-            Ready(T, Option<WaiterHandle>),
-            Closed,
-            Park(Arc<Mutex<PendingReceiver<T>>>, WaiterHandle),
-        }
-
-        let fast = {
+        let (mut ticket, slot) = {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(val) = st.buffer.pop_front() {
-                // Freed a buffer slot: promote the oldest pending sender if any!
-                let wake_sender = promote_waiting_sender_to_buffer(&mut st);
-                FastPath::Ready(val, wake_sender)
-            } else if let Some((val, wake_sender)) = take_from_waiting_sender(&mut st) {
-                // Rendezvous direct pairing (`capacity == 0`)!
-                FastPath::Ready(val, Some(wake_sender))
-            } else if st.closed {
-                FastPath::Closed
-            } else {
-                let waiter = hooks.create_waiter();
-                let entry = Arc::new(Mutex::new(PendingReceiver {
-                    state: ReceiverState::Pending,
-                    waiter,
-                }));
-                st.receivers.push_back(Arc::clone(&entry));
-                FastPath::Park(entry, waiter)
-            }
-        };
-
-        let (entry, mut current_waiter) = match fast {
-            FastPath::Ready(val, wake_sender) => {
-                if let Some(w) = wake_sender {
-                    hooks.wake_waiter(&w);
+            if let Some((value, sender)) = st.next_value() {
+                drop(st);
+                if let Some(waiter) = sender {
+                    hooks.wake_waiter(&waiter);
                 }
-                return Ok(val);
+                return Ok(value);
             }
-            FastPath::Closed => return Err(ChannelRecvError::Closed),
-            FastPath::Park(entry, w) => (entry, w),
+            if st.closed {
+                return Err(ChannelRecvError::Closed);
+            }
+            let slot = slot(None);
+            (st.receivers.push(Arc::clone(&slot)), slot)
         };
 
         loop {
-            let _ = hooks.park_waiter(&current_waiter, /* respect_cancel = */ true);
-            hooks.retire_waiter(&current_waiter);
-
+            ticket.park();
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let mut r = entry.lock().unwrap_or_else(|e| e.into_inner());
-            match &r.state {
-                ReceiverState::Committed(_) => {
-                    if let ReceiverState::Committed(val) =
-                        std::mem::replace(&mut r.state, ReceiverState::Rejected)
-                    {
-                        // Even if cancellation arrived after commitment, the value
-                        // belongs to this receiver; if cancelled, drop it once here
-                        // and propagate cancellation (`guide/src/stdlib/prelude.md#scoped`).
-                        if let Some(intr) = hooks.check_interruption() {
-                            drop(r);
-                            drop(st);
-                            drop(val);
-                            return Err(ChannelRecvError::Interrupted(intr));
-                        }
-                        return Ok(val);
-                    }
-                    return Err(ChannelRecvError::Closed);
-                }
-                ReceiverState::Rejected => {
-                    return Err(ChannelRecvError::Closed);
-                }
-                ReceiverState::Pending => {
-                    if st.closed {
-                        r.state = ReceiverState::Rejected;
-                        drop(r);
-                        st.receivers.retain(|item| !Arc::ptr_eq(item, &entry));
-                        return Err(ChannelRecvError::Closed);
-                    }
-                    if let Some(intr) = hooks.check_interruption() {
-                        r.state = ReceiverState::Rejected;
-                        drop(r);
-                        st.receivers.retain(|item| !Arc::ptr_eq(item, &entry));
-                        return Err(ChannelRecvError::Interrupted(intr));
-                    }
-                    let fresh = hooks.create_waiter();
-                    r.waiter = fresh;
-                    current_waiter = fresh;
-                }
+            match st.receivers.check(&mut ticket) {
+                Woken::Answered => {}
+                Woken::Interrupted(intr, _) => return Err(ChannelRecvError::Interrupted(intr)),
+                Woken::Waiting => continue,
             }
+            let value = take(&slot).ok_or(ChannelRecvError::Closed)?;
+            drop(st);
+            // A committed value belongs to this receiver. If it was cancelled
+            // since, it drops the value on its own task.
+            return match hooks.check_interruption() {
+                Some(intr) => Err(ChannelRecvError::Interrupted(intr)),
+                None => Ok(value),
+            };
         }
     }
 
@@ -321,25 +206,12 @@ impl<T: Send> Channel<T> {
                 return;
             }
             st.closed = true;
-            let mut wakes = Vec::new();
-            while let Some(sender) = st.senders.pop_front() {
-                let mut s = sender.lock().unwrap_or_else(|e| e.into_inner());
-                if matches!(s.state, SenderState::Pending(_))
-                    && let SenderState::Pending(val) =
-                        std::mem::replace(&mut s.state, SenderState::Committed)
-                {
-                    s.state = SenderState::Rejected(val);
-                    wakes.push(s.waiter);
-                }
-            }
-            while let Some(recv) = st.receivers.pop_front() {
-                let mut r = recv.lock().unwrap_or_else(|e| e.into_inner());
-                if matches!(r.state, ReceiverState::Pending) {
-                    r.state = ReceiverState::Rejected;
-                    wakes.push(r.waiter);
-                }
-            }
-            wakes
+            let st = &mut *st;
+            [&mut st.senders, &mut st.receivers]
+                .into_iter()
+                .flat_map(|list| core::iter::from_fn(move || list.pop()))
+                .map(|(waiter, _)| waiter)
+                .collect()
         };
 
         let hooks = scheduler_hooks();
@@ -349,47 +221,24 @@ impl<T: Send> Channel<T> {
     }
 }
 
-fn try_pair_with_receiver<T>(st: &mut ChannelState<T>, value: T) -> Result<WaiterHandle, T> {
-    while let Some(front) = st.receivers.pop_front() {
-        let mut r = front.lock().unwrap_or_else(|e| e.into_inner());
-        if matches!(r.state, ReceiverState::Pending) {
-            r.state = ReceiverState::Committed(value);
-            return Ok(r.waiter);
-        }
+impl<T> ChannelState<T> {
+    /// Takes the oldest value and tells which sender it lets continue. A
+    /// free place in the buffer goes to the sender that waited longest.
+    fn next_value(&mut self) -> Option<(T, Option<WaiterHandle>)> {
+        let sender = |list: &mut WaitList<Slot<T>>| {
+            let (waiter, slot) = list.pop()?;
+            Some((take(&slot)?, waiter))
+        };
+        let Some(value) = self.buffer.pop_front() else {
+            let (value, waiter) = sender(&mut self.senders)?;
+            return Some((value, Some(waiter)));
+        };
+        let next = sender(&mut self.senders).map(|(next, waiter)| {
+            self.buffer.push_back(next);
+            waiter
+        });
+        Some((value, next))
     }
-    Err(value)
-}
-
-fn promote_waiting_sender_to_buffer<T>(st: &mut ChannelState<T>) -> Option<WaiterHandle> {
-    if st.buffer.len() >= st.capacity {
-        return None;
-    }
-    while let Some(front) = st.senders.pop_front() {
-        let mut s = front.lock().unwrap_or_else(|e| e.into_inner());
-        if matches!(s.state, SenderState::Pending(_))
-            && let SenderState::Pending(val) =
-                std::mem::replace(&mut s.state, SenderState::Committed)
-        {
-            let wake = s.waiter;
-            drop(s);
-            st.buffer.push_back(val);
-            return Some(wake);
-        }
-    }
-    None
-}
-
-fn take_from_waiting_sender<T>(st: &mut ChannelState<T>) -> Option<(T, WaiterHandle)> {
-    while let Some(front) = st.senders.pop_front() {
-        let mut s = front.lock().unwrap_or_else(|e| e.into_inner());
-        if matches!(s.state, SenderState::Pending(_))
-            && let SenderState::Pending(val) =
-                std::mem::replace(&mut s.state, SenderState::Committed)
-        {
-            return Some((val, s.waiter));
-        }
-    }
-    None
 }
 
 // ---------------------------------------------------------------------------

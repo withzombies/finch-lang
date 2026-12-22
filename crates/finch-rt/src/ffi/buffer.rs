@@ -3,9 +3,7 @@
 use core::mem::MaybeUninit;
 use finch_abi::{BufferHeader, ObjHeader};
 
-use crate::collections::array::{
-    ARRAY_ACYCLIC_TYPE_ID, ARRAY_CYCLIC_TYPE_ID, array_elem_ptr, array_meta_ptr,
-};
+use crate::collections::array::array_bytes;
 use crate::collections::string::{STRING_TYPE_ID, string_as_str};
 
 /// A borrowed input. Its lifetime is bounded by the local ABI argument slot.
@@ -37,29 +35,16 @@ impl<'call> Input<'call> {
         }
         // SAFETY: from_slot requires a live buffer header for the entire borrow.
         // KANI: proof_batteries_wire_read_and_alloc_u8_array
-        let (type_id, len) = unsafe { ((*bh).header.desc().type_id, (*bh).len) };
-        if type_id == STRING_TYPE_ID {
+        if unsafe { (*bh).header.desc().type_id } == STRING_TYPE_ID {
             // SAFETY: Finch validates strings on construction. The caller keeps
             // the storage immutable and live until the view is no longer used.
             // KANI: proof_batteries_wire_read_and_alloc_u8_array
             return View::String(unsafe { string_as_str(bh) });
         }
-        if len == 0 || !matches!(type_id, ARRAY_ACYCLIC_TYPE_ID | ARRAY_CYCLIC_TYPE_ID) {
-            return View::Bytes(&[]);
-        }
-        // SAFETY: All array descriptors have ArrayMeta following BufferHeader.
+        // SAFETY: The slot holds a live array. For byte-sized elements
+        // every byte below its length is initialized.
         // KANI: proof_batteries_wire_read_and_alloc_u8_array
-        let meta = unsafe { *array_meta_ptr(bh.cast_mut()) };
-        if meta.ops.elem_size != 1 {
-            return View::Bytes(&[]);
-        }
-        // SAFETY: This array has len initialized bytes starting at element 0.
-        // A shared view cannot outlive the borrow or write to the array.
-        // KANI: proof_batteries_wire_read_and_alloc_u8_array
-        View::Bytes(unsafe {
-            let data = array_elem_ptr(bh.cast_mut(), &meta, 0).cast_const();
-            core::slice::from_raw_parts(data, len)
-        })
+        View::Bytes(unsafe { array_bytes(self.0, 1) })
     }
 
     #[inline]

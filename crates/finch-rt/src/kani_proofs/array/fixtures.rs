@@ -39,6 +39,38 @@ pub(super) unsafe fn retire(array: *mut BufferHeader) {
     }
 }
 
+/// Stands in for the growth of a full byte array, which `proof_array_enlarge`
+/// checks, so that the solver knows the size of each copy. It always moves
+/// the elements and frees their old slots.
+///
+/// # Safety
+/// The same requirements as the real function, for at most two elements.
+#[cfg(kani)]
+pub(super) unsafe fn enlarge_bytes(
+    buf: *mut BufferHeader,
+    _: &crate::collections::array::ArrayMeta,
+    needed: usize,
+) -> *mut BufferHeader {
+    // SAFETY: The caller gives up the old array, whose elements fit in the
+    // new one.
+    unsafe {
+        let len = (*buf).len;
+        assert!(len == (*buf).cap && needed == len + 1 && len <= 2);
+        assert!(
+            (*buf).header.strong_count(Relaxed) == 1,
+            "enlarge a shared array"
+        );
+        let next = rt_array_new(4, &BYTE_OPS);
+        let (from, to) = (rt_array_data_ptr(buf), rt_array_data_ptr(next).cast_mut());
+        for i in 0..len {
+            to.add(i).write(from.add(i).read());
+        }
+        (*next).len = len;
+        crate::collections::array::array_free_storage_only(buf.cast());
+        next
+    }
+}
+
 // Kani may otherwise dispatch an erased callback to *any* function with
 // the matching lowered ABI (including the array descriptor itself). Only
 // specialize the operations after reading and validating every field. Keep

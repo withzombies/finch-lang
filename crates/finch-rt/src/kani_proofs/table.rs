@@ -231,6 +231,11 @@ pub(super) unsafe fn unexpected_final_release(_: *mut ObjHeader) {
     panic!("unexpected final release of a table that is still in use")
 }
 
+#[cfg(kani)]
+pub(super) fn unexpected_copy<O: TableOps>(_: &Table<O>, _: Option<usize>) -> Table<O> {
+    panic!("copied a table without another owner")
+}
+
 /// Counts the free of a table of plain bytes on the stack. The real worklist
 /// needs a thread-local destructor that Kani 0.68 cannot compile.
 // SAFETY: The decrement gave the caller the last claim.

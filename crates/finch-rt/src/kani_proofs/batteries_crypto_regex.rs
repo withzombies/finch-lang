@@ -2,7 +2,7 @@
 //! layout, buffer provenance invariant, and parameter bounds guard in
 //! `crates/finch-rt/src/batteries/**`:
 //! - Input borrows and validation through the production ABI adapter.
-//! - `wire.rs`: `fill_u8_array_from_parts`,
+//! - `wire.rs`: `alloc_u8_array_parts`,
 //!   `alloc_u8_array_parts`, `alloc_u8_array_from_parts`, `wire_ok`,
 //!   `wire_err`, `validate_random_bytes_count`, `validate_hkdf_out_len`,
 //!   `validate_aead_inputs`, `validate_argon2_params`, `is_all_zero_32`,
@@ -283,7 +283,7 @@ fn check_word_at<const N: usize>(data: &[u8; 10], at: i64) {
     }
 }
 
-/// Proves `Input::bytes`, `Input::text`, `fill_u8_array_from_parts`, and
+/// Proves `Input::bytes`, `Input::text`, `alloc_u8_array_parts`, and
 /// `alloc_u8_array_from_parts` handle null handles, live `Array<UInt8>` buffers,
 /// live `String` buffers, and non-`u8` `Array<i64>` buffers with strict provenance
 /// and exact byte preservation.

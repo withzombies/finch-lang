@@ -12,6 +12,7 @@ pub(crate) mod monitor;
 pub mod mutex;
 pub mod semaphore;
 pub mod service;
+pub(crate) mod wait_list;
 
 /// Process-wide scheduler tables can outlive the last runtime. Keep
 /// space for repeated bursts while it runs. At shutdown release unused

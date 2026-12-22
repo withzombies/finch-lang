@@ -9,18 +9,19 @@
 //! later entries back, so there are no tombstones and a search can stop at
 //! the first empty bucket. The load limit keeps at least one bucket empty.
 
-use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
+use std::alloc::Layout;
 
 use finch_abi::{
     BUFFER_HEADER_SIZE, BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader, TypeDesc, TypeFlags,
     VisitCallbackFn, aligned_payload_offset, buffer_len,
 };
 
-mod edit;
+pub(crate) mod edit;
 
-use super::array::{ElemOps, ElementOwnership, rt_array_push};
-use super::elem;
-use crate::arc::header::{record_allocation, record_deallocation};
+use super::array::{self, ElemOps, ElementOwnership, alloc_array_buffer};
+use super::buffer;
+use super::elem::{self, Transfer};
+use crate::arc::header::rt_rc_inc;
 
 pub use finch_abi::collections::{KeyEqFn, KeyHashFn};
 
@@ -166,23 +167,16 @@ impl<O: TableOps> Table<O> {
         };
         let ownership = ops.key().ownership.pair(ops.val().ownership);
         let meta = Meta { ops, shape };
-        // SAFETY: The layout includes the header, so it is not empty.
-        // KANI: proof_table_first_entry
-        let raw = unsafe { alloc(shape.layout) };
-        if raw.is_null() {
-            handle_alloc_error(shape.layout);
-        }
-        let buf = raw.cast::<BufferHeader>();
-        // SAFETY: The new allocation is aligned and has room for the header,
-        // the metadata and `cap` state bytes. An empty bucket is not read.
+        // SAFETY: The layout has room for the header, the metadata and `cap`
+        // state bytes. An empty bucket is not read.
         // KANI: proof_table_first_entry
         unsafe {
-            raw.add(shape.states).write_bytes(EMPTY, cap);
-            buf.write(BufferHeader::new_local(O::descriptor(ownership), 0, cap));
-            raw.add(BUFFER_HEADER_SIZE).cast::<Meta<O>>().write(meta);
+            let buf = buffer::allocate(shape.layout, O::descriptor(ownership), 0, cap);
+            let base = buf.cast::<u8>();
+            base.add(BUFFER_HEADER_SIZE).cast::<Meta<O>>().write(meta);
+            base.add(shape.states).write_bytes(EMPTY, cap);
+            Self { buf, meta }
         }
-        record_allocation();
-        Self { buf, meta }
     }
 
     /// Returns `None` for the empty handle.
@@ -331,6 +325,68 @@ pub(crate) unsafe fn contains<O: TableOps>(buf: *const BufferHeader, key: *const
     unsafe { buffer_len(buf) > 0 && Table::<O>::open(buf).is_some_and(|t| t.find(key).is_ok()) }
 }
 
+/// Adds a copy of `entry` to `buf`, consuming one claim on it. An equal key
+/// stays, and its value is replaced. A value without bytes is already equal,
+/// so a set that holds the key is returned as it is. See [`Table::insert`]
+/// for `more`.
+///
+/// # Safety
+/// `buf` must be null or a live table of kind `O` with a claim that belongs to
+/// the caller. `ops` and `entry` must match it, and `entry` stays initialized
+/// until it has been copied.
+// KANI: proof_dict_unique_edit
+pub(crate) unsafe fn insert<O: TableOps>(
+    buf: *mut BufferHeader,
+    ops: &O,
+    entry: Entry,
+    more: usize,
+) -> *mut BufferHeader {
+    // SAFETY: The caller transfers its claim and supplies a matching entry.
+    // KANI: proof_dict_unique_edit
+    unsafe {
+        let Some(table) = Table::<O>::open(buf) else {
+            return Table::singleton(*ops, entry);
+        };
+        match table.find(entry.key) {
+            Ok(_) if ops.val().elem_size == 0 => buf,
+            Ok(slot) => table.replace(slot, entry.val),
+            Err(vacant) => table.insert(vacant, entry, more),
+        }
+    }
+}
+
+/// Adds the entries of `rhs` to `lhs`, consuming one claim on `lhs` and
+/// borrowing `rhs`. The result keeps the storage of a unique `lhs`. An empty
+/// `lhs` takes a claim on `rhs` instead.
+///
+/// # Safety
+/// `lhs` and `rhs` must be null or live tables of kind `O` with the same
+/// types. If both name one buffer, `rhs` must have its own claim.
+// KANI: proof_dict_merge_right_wins
+pub(crate) unsafe fn merge<O: TableOps>(
+    lhs: *mut BufferHeader,
+    rhs: *const BufferHeader,
+) -> *mut BufferHeader {
+    // SAFETY: `rhs` has its own claim, so an edit of `out` never writes to
+    // it. Each insertion consumes the previous result.
+    // KANI: proof_dict_merge_right_wins
+    unsafe {
+        let Some(table) = Table::<O>::open(rhs) else {
+            return lhs;
+        };
+        if lhs.is_null() {
+            rt_rc_inc(table.buf.cast());
+            return table.buf;
+        }
+        let (mut out, mut more) = (lhs, table.len());
+        table.for_each(|entry| {
+            more -= 1;
+            out = insert(out, &table.meta.ops, entry, more);
+        });
+        out
+    }
+}
+
 /// Copies one column into a newly owned `Array`, in bucket order. `pick`
 /// names the column by its operations and the slot in an entry.
 ///
@@ -343,14 +399,17 @@ pub(crate) unsafe fn column<O: TableOps>(
     pick: impl Fn(&O, Entry) -> (ElemOps, *mut u8),
 ) -> *mut BufferHeader {
     let mut out = EMPTY_BUFFER_HANDLE;
-    // SAFETY: The caller keeps the table live. Each append copies one
-    // initialized element and consumes the previous array.
+    // SAFETY: The caller keeps the table live. The new array has no other
+    // owner and takes a copy of one initialized element at a time.
     // KANI: proof_dict_projection_arrays
     unsafe {
         if let Some(table) = Table::<O>::open(buf) {
             table.for_each(|entry| {
                 let (ops, slot) = pick(&table.meta.ops, entry);
-                out = rt_array_push(out, slot, &ops);
+                if out.is_null() {
+                    out = alloc_array_buffer(table.len(), ops);
+                }
+                out = array::extend(out, &ops, slot, 1, Transfer::Copy);
             });
         }
     }
@@ -368,8 +427,7 @@ pub(crate) unsafe fn free_storage<O: TableOps>(obj: *mut ObjHeader) {
     // KANI: proof_table_first_entry
     unsafe {
         if let Some(table) = Table::<O>::open(obj.cast()) {
-            record_deallocation();
-            dealloc(obj.cast(), table.meta.shape.layout);
+            buffer::free(obj, table.meta.shape.layout);
         }
     }
 }
