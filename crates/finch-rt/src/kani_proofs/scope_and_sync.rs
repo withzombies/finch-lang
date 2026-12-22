@@ -789,6 +789,69 @@ pub(super) fn proof_mutex_c_abi_single_lifecycle_and_free() {
     }
 }
 
+#[repr(C)]
+struct MutexBox {
+    header: ObjHeader,
+    lock: *mut crate::sync::mutex::RtMutex,
+}
+
+static MUTEX_BOX: TypeDesc = TypeDesc {
+    type_id: 0x4D55_5445_0001,
+    size: core::mem::size_of::<MutexBox>(),
+    align: core::mem::align_of::<MutexBox>(),
+    payload_offset: core::mem::offset_of!(MutexBox, lock),
+    flags: TypeFlags::IS_CLASS
+        .union(TypeFlags::IS_MUTEX)
+        .union(TypeFlags::SHAREABLE),
+    drop_hook: None,
+    destroy_fields: None,
+    visit_strong: None,
+    promote_children: None,
+};
+
+/// The collector may read a value only while no task can own its mutex. A
+/// mutex that is owned, or whose queue is being changed, refuses the pause.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+pub(super) fn proof_mutex_pause() {
+    use crate::arc::actors::Paused;
+    use crate::sync::mutex::{RtMutex, pause_box};
+    let owned: bool = kani::any();
+    let changing: bool = kani::any();
+    let mutex = RtMutex::with_owner(owned.then_some(crate::sync::TaskId(7)));
+    let mut object = MutexBox {
+        header: ObjHeader::new_shared(&MUTEX_BOX),
+        lock: (&raw const mutex).cast_mut(),
+    };
+    let obj = (&raw mut object).cast::<ObjHeader>();
+    let scan = |paused: &Paused| paused.stable(obj, &|_| false);
+    // SAFETY: The lock and the word that holds its address outlive the pause.
+    let available = || unsafe { pause_box(&raw const object.lock) }.is_some();
+    if changing {
+        let _change = mutex.hold_queue();
+        assert!(!scan(&Paused::default()), "never wait for another holder");
+    }
+    let paused = Paused::default();
+    let free = scan(&paused);
+    assert!(
+        free != owned,
+        "an owned mutex hides the value that its owner may replace"
+    );
+    if free {
+        assert!(!available(), "the pause keeps every other task out");
+    }
+    drop(paused);
+    assert!(
+        available() != owned,
+        "the end of the scan resumes the mutex"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(owned && !changing, "owned");
+        kani::cover!(!owned && changing, "free after a change of the queue");
+    }
+}
+
 /// Proves `collect_mutex_cores` rejects null arrays, out-of-range counts (`< 2` or `> 10`),
 /// and arrays containing null elements, AND proves ascending-acquisition vs descending-unlock
 /// global ID sort produces exact reverse order.
@@ -1123,6 +1186,7 @@ pub(super) fn run_smoke_proofs() {
     proof_module_atomic_identity();
     proof_channel_raw_item_single_drop_and_c_abi_lifecycle();
     proof_mutex_c_abi_single_lifecycle_and_free();
+    proof_mutex_pause();
     proof_mutex_c_abi_multi_collect_and_reverse_unlock_order();
     proof_semaphore_c_abi_lifecycle_and_permit_conservation();
     proof_service_outcome_buffer_and_out_ptr_bounds();

@@ -421,10 +421,45 @@
   {
     "id": "actor-visit-busy",
     "path": "crates/finch-rt/src/arc/actors.rs",
-    "before": "|| (desc.flags.is_actor() && !idle(obj.addr()))",
+    "before": "|| (guarded && !stable(obj))",
     "after": "",
     "harness": "kani_proofs::arc::proof_actor_graph_lifetime",
     "expect": "an active turn must hide its private fields"
+  },
+  {
+    "id": "actor-visit-owned-mutex",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "desc.flags.is_actor() || desc.flags.is_mutex();",
+    "after": "desc.flags.is_actor();",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_alias_accounting",
+    "expect": "do not visit fields during a turn"
+  },
+  {
+    "id": "mutex-pause-owned",
+    "path": "crates/finch-rt/src/sync/mutex.rs",
+    "before": "state.owner.is_none().then_some(Pause(state))",
+    "after": "Some(Pause(state))",
+    "harness": "kani_proofs::scope_and_sync::proof_mutex_pause",
+    "expect": "an owned mutex hides the value that its owner may replace",
+    "related": [
+      "the end of the scan resumes the mutex"
+    ]
+  },
+  {
+    "id": "mutex-pause-ends-early",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "self.0.borrow_mut().extend(pause);",
+    "after": "drop(pause);",
+    "harness": "kani_proofs::scope_and_sync::proof_mutex_pause",
+    "expect": "the pause keeps every other task out"
+  },
+  {
+    "id": "abi-mutex-aliases-actor",
+    "path": "crates/finch-abi/src/descriptor.rs",
+    "before": "pub const IS_MUTEX: Self = Self(1 << 7);",
+    "after": "pub const IS_MUTEX: Self = Self(1 << 6);",
+    "harness": "kani_proofs::proof_type_flags_bitfield_predicates",
+    "expect": "mutex bit is distinct from actor identity"
   },
   {
     "id": "dictionary-require-two-cycles",

@@ -240,6 +240,9 @@ impl ClassDef {
         if matches!(self.kind, ClassKind::Actor) {
             bits |= TypeFlags::IS_ACTOR.bits() | TypeFlags::SHAREABLE.bits();
         }
+        if matches!(self.kind, ClassKind::MutexStorage) {
+            bits |= TypeFlags::IS_MUTEX.bits();
+        }
         if self.is_send {
             bits |= TypeFlags::SHAREABLE.bits();
         }

@@ -49,6 +49,9 @@ impl TypeFlags {
     pub const HAS_DROP: Self = Self(1 << 5);
     /// Shared actor identity. A turn protects its private object graph.
     pub const IS_ACTOR: Self = Self(1 << 6);
+    /// The box of a mutex. Its payload starts with a pointer to the native
+    /// lock. The value behind it can change whenever that lock is free.
+    pub const IS_MUTEX: Self = Self(1 << 7);
 
     /// Creates an empty flag set.
     pub const fn empty() -> Self {
@@ -103,6 +106,11 @@ impl TypeFlags {
     /// Returns `true` when the allocation is an actor.
     pub const fn is_actor(self) -> bool {
         self.contains(Self::IS_ACTOR)
+    }
+
+    /// Returns `true` when the allocation holds a mutex and its value.
+    pub const fn is_mutex(self) -> bool {
+        self.contains(Self::IS_MUTEX)
     }
 
     /// Returns `true` when `HAS_DROP` is set.

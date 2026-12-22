@@ -28,6 +28,12 @@ impl<'a, K, V: Default> Entry<'a, K, V> {
     }
 }
 
+impl<K: Eq, V> Default for Map<K, V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<K: Eq, V> Map<K, V> {
     pub(crate) const fn new() -> Self {
         Self(None, None)

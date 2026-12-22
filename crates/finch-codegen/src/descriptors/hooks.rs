@@ -63,6 +63,8 @@ impl Emitter<'_, '_> {
             |module, fb, params| {
                 let base = params[0];
                 if action == (Action::Release { mutex: true }) {
+                    // The runtime finds the lock at the start of the payload too.
+                    debug_assert_eq!(fields[0].offset, 0);
                     // The lock allocation is separate from the ARC box. Its last
                     // internal pin goes away after users, parked waiters and cleanup
                     // actions have all finished, even when the payload has no ARC fields.

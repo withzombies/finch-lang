@@ -482,9 +482,9 @@ FINCH_STRESS_CASE=cancellation_boundaries cargo test --locked --release -p finch
 
 To run all suites against the same sources in one test process, use
 `cargo test --locked --release -p finchc --test stress -- --include-ignored --nocapture --test-threads=1`.
-The defaults give 66 ordinary runs, 198 heavy runs and, on macOS,
-66 reference runs paired with 66 scans per leak suite. Each suite builds
-33 programs in two modes.
+The defaults give 68 ordinary runs, 204 heavy runs and, on macOS,
+68 reference runs paired with 68 scans per leak suite. Each suite builds
+34 programs in two modes.
 A separate test creates a 256 KiB frame, yields and checks both ends in each profile.
 The timeout regression also checks that a timed-out program leaves no worker
 process holding the test's output pipes open.
@@ -498,6 +498,7 @@ process holding the test's output pipes open.
 | [Collection cycles](collection_cycles.finch) | Move rings through arrays, dictionary keys and values, sets and nested buffers. Hold only the buffers across a collection pass, then check the last release of each. |
 | [Task-local cycles](local_cycles.finch) | Check progress in a loop that abandons rings with weak observers and mutexes. Retain a live ring through a child return, then count all final releases after propagation of an unread error. |
 | [Actor cycles](actor_cycles.finch) | Walk two paths around each visiting ring. Verify it can be collected while the home ring it points to stays usable. Check 8,192 individual final releases across 512 rings. |
+| [Mutex behind an actor](actor_mutex_values.finch) | Two tasks replace the values of a mutex while two others look for unreachable actors. The scan reaches the mutex through an idle actor and must never read a value that was freed. |
 | [Independent actors](actor_independent.finch) | Eight actors make 640,000 increments. Each caller checks every result against its own sequence. |
 | [Crowded mailbox](actor_mailbox.finch) | 320 callers compete in each of 24 waves. Each issued ticket must point back to its unique owner, even after yielding in a turn. |
 | [Withdrawal](actor_withdraw.finch) | 1,536 cancelled callers leave no effects. A separate ledger checks that the 1,536 surviving callers get every ticket exactly once. The same actor can be used again. |

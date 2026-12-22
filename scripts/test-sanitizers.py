@@ -202,7 +202,7 @@ def rust_tests(args, flags, runtime_flags, env, link, logs, work):
 # Each program checks an observable result. A clean process exit alone
 # would miss a skipped destructor, lost callback or undelivered error.
 OWNERSHIP_CASES = (
-    "actor_cycles", "actor_mailbox", "actor_withdraw", "cancellation_boundaries",
+    "actor_cycles", "actor_mailbox", "actor_mutex_values", "actor_withdraw", "cancellation_boundaries",
     "collection_cycles", "local_cycles", "parcel_handoff", "resource_lifetimes",
     "scope_exits", "service_cancel", "service_lifecycle", "socket_handoff",
     "transfer_cycles",

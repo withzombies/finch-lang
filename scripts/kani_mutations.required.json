@@ -33,7 +33,8 @@
     "interp-mix-slot-and-byte-limits"
   ],
   "kani_proofs::actor_edges::proof_actor_edges_alias_accounting": [
-    "actor-collapse-alias-edges"
+    "actor-collapse-alias-edges",
+    "actor-visit-owned-mutex"
   ],
   "kani_proofs::actor_edges::proof_actor_edges_count_contract": [
     "actor-accept-excess-edges",
@@ -569,6 +570,7 @@
   "kani_proofs::proof_type_flags_bitfield_predicates": [
     "abi-actor-aliases-class",
     "abi-any-requested-bit",
+    "abi-mutex-aliases-actor",
     "abi-overwrite-flags"
   ],
   "kani_proofs::proof_witness_table_read_only_lookup": [
@@ -661,6 +663,10 @@
   "kani_proofs::scope_and_sync::proof_claimed_call_frame": [
     "claim-frame-lose-result",
     "claim-frame-swap-arguments"
+  ],
+  "kani_proofs::scope_and_sync::proof_mutex_pause": [
+    "mutex-pause-ends-early",
+    "mutex-pause-owned"
   ],
   "kani_proofs::scope_and_sync::proof_par_result_ownership": [
     "pack-miss-abandon",

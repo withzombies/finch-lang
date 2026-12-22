@@ -6,10 +6,15 @@
 //! calls, and child joins). Strictly observational: never releases a lock,
 //! cancels a task, or turns a long wait into a failure.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(not(kani))]
+use std::collections::HashMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::{Arc, LazyLock, Mutex};
 
+// The standard map asks the system for a random seed. Kani has no model of it.
+#[cfg(kani)]
+use crate::kani_proofs::bounded::Map as HashMap;
 use crate::sync::bridge::{ScopeId, TaskId};
 
 /// Reason a task is currently parked.

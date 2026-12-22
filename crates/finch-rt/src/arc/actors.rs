@@ -2,8 +2,10 @@
 //! collection and closure objects. The caller stack itself keeps an actor
 //! alive while queued, running, suspended or returning a reply.
 //!
-//! 1. Upgrade non-owning observations to temporary pins. Active actors are
-//!    boundaries. Only an idle actor's stable, private graph may be visited.
+//! 1. Upgrade non-owning observations to temporary pins. Active actors and
+//!    locked mutexes are boundaries. Only an idle actor's stable, private
+//!    graph may be visited. A free mutex stays paused until retirement, so
+//!    that no task can replace its value and free what the scan has found.
 //! 2. Count *physical* strong edges, once per allocation, including repeated
 //!    fields. Any residual client claim keeps all its descendants alive.
 //! 3. Validate counts with new retains and weak upgrades excluded. Releases
@@ -15,6 +17,7 @@
 
 pub(crate) mod graph;
 
+use std::cell::RefCell;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -24,6 +27,7 @@ use super::cycles::collect_child_edge;
 use super::header::rt_rc_dec;
 use super::retire::{Retired, release_group, retire};
 use super::weak::{has_actor_observations, pin_observed_actors};
+use crate::sync::mutex::{self, Pause};
 
 // Keep the two admission gates in one collector. Besides making their
 // different roles explicit, this keeps the retain word in its own
@@ -102,17 +106,21 @@ pub(crate) fn exclusively_internal(word: isize, incoming: usize, pinned: bool) -
 ///
 /// # Safety
 /// obj is pinned directly or through an immutable chain of strong references.
-/// Actor admissions are excluded for the duration of the visit.
+/// `stable` holds off the next turn of an actor, or the next owner of a mutex,
+/// until the scan ends. It refuses one that is in use.
 // SAFETY: The root pin and turn registry protect visited allocations.
 // KANI: proof_actor_edges_alias_accounting
 #[cfg_attr(kani, kani::requires(!obj.is_null() && crate::kani_proofs::arc::live_or_empty(obj)))]
-pub(crate) unsafe fn visit_edges(obj: Object, idle: &dyn Fn(usize) -> bool) -> Option<Vec<Object>> {
+pub(crate) unsafe fn visit_edges(
+    obj: Object,
+    stable: &dyn Fn(Object) -> bool,
+) -> Option<Vec<Object>> {
     // SAFETY: The caller pins the header and its static descriptor.
     // KANI: proof_actor_edges_alias_accounting
     let (hdr, desc) = unsafe { (&*obj, (*obj).desc()) };
     let visit = desc.visit_strong?;
-    if desc.drop_hook.is_some() || hdr.is_buffered() || (desc.flags.is_actor() && !idle(obj.addr()))
-    {
+    let guarded = desc.flags.is_actor() || desc.flags.is_mutex();
+    if desc.drop_hook.is_some() || hdr.is_buffered() || (guarded && !stable(obj)) {
         return None;
     }
     // SAFETY: The descriptor's offset is within the pinned live allocation.
@@ -148,17 +156,18 @@ pub(crate) unsafe fn validate_candidates(
 
 /// # Safety
 /// Every member of pins has a distinct live, owned strong reference. The closure
-/// reports idleness under the same registry lock used by turn admission.
+/// reports an idle actor under the same registry lock used by turn admission,
+/// and a free mutex under the lock that decides its next owner.
 // SAFETY: collect holds pins and the turn registry until all retirements commit.
 // KANI: proof_actor_edges_identify
 pub(crate) unsafe fn identify(
     pins: &mut Vec<Object>,
-    idle: &dyn Fn(usize) -> bool,
+    stable: &dyn Fn(Object) -> bool,
 ) -> Vec<Retired> {
     // SAFETY: Every object is a pinned root or is held through a chain
-    // of stable strong fields. Busy actors are never traversed.
+    // of stable strong fields. Nothing in use is ever traversed.
     // KANI: proof_actor_edges_identify
-    let visit = |obj| unsafe { visit_edges(obj, idle) };
+    let visit = |obj| unsafe { visit_edges(obj, stable) };
     // SAFETY: The same pins protect every object through the entire scan.
     // KANI: proof_actor_edges_identify
     let read = |obj: Object| unsafe { (*obj).count.load(Ordering::Acquire) };
@@ -185,6 +194,38 @@ pub(crate) unsafe fn identify(
     retired
 }
 
+/// The mutexes that a scan has read. Each one is found through its owner, so
+/// an owner that is a mutex comes first. Resume in reverse order. A mutex is
+/// then still owned while it resumes, because the value that leads to it
+/// cannot be replaced yet.
+#[derive(Default)]
+pub(crate) struct Paused(RefCell<Vec<Pause<'static>>>);
+
+impl Paused {
+    pub(crate) fn stable(&self, obj: Object, idle: &dyn Fn(usize) -> bool) -> bool {
+        // SAFETY: The scan only asks about an object that it keeps alive.
+        // KANI: proof_mutex_pause
+        let desc = unsafe { (*obj).desc() };
+        if !desc.flags.is_mutex() {
+            return idle(obj.addr());
+        }
+        // SAFETY: As above, until this pause is dropped. The payload of a
+        // mutex box starts with the address of its lock.
+        // KANI: proof_mutex_pause
+        let pause = unsafe { mutex::pause_box(obj.cast::<u8>().add(desc.payload_offset).cast()) };
+        let free = pause.is_some();
+        self.0.borrow_mut().extend(pause);
+        free
+    }
+}
+
+impl Drop for Paused {
+    fn drop(&mut self) {
+        let paused = self.0.get_mut();
+        while paused.pop().is_some() {}
+    }
+}
+
 // Take the global collector gate only for observation and detachment. The
 // caller tears down fields and releases pins after this scope has ended.
 fn try_observe<T>(inspect: impl FnOnce() -> T) -> Option<T> {
@@ -200,10 +241,12 @@ pub(crate) fn collect() -> usize {
     let Some((pins, retired)) = try_observe(|| {
         let mut pins = pin_observed_actors();
         let retired = crate::sync::actor::with_idle_actors(|idle| {
-            // SAFETY: Each pin is a live owned claim. The registry blocks
-            // admission until idle graphs have been validated and detached.
+            let paused = Paused::default();
+            // SAFETY: Each pin is a live owned claim. The registry and the
+            // paused mutexes keep every visited graph unchanged until it has
+            // been validated and detached.
             // KANI: proof_actor_edges_pin_return
-            unsafe { identify(&mut pins, idle) }
+            unsafe { identify(&mut pins, &|obj| paused.stable(obj, idle)) }
         });
         (pins, retired)
     }) else {
@@ -384,6 +427,70 @@ mod tests {
             rt_weak_destroy(&raw mut weak);
             collect();
             assert_eq!(drops.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    // A task that owns a mutex can replace its value and free the old one.
+    // The scan may only follow the value while no task can become the owner.
+    #[test]
+    fn a_mutex_is_read_only_while_no_task_can_own_it() {
+        use crate::sync::mutex::{RtMutex, rt_mutex_free, rt_mutex_lock, rt_mutex_new};
+        use crate::sync::rt_mutex_unlock;
+
+        static BOX: TypeDesc = TypeDesc {
+            type_id: 0xAC10_0013,
+            flags: TypeFlags::IS_CLASS
+                .union(TypeFlags::IS_MUTEX)
+                .union(TypeFlags::SHAREABLE)
+                .union(TypeFlags::CAN_CYCLE),
+            destroy_fields: Some(free_lock),
+            visit_strong: Some(visit_value),
+            ..ACTOR
+        };
+        static VISITS: AtomicUsize = AtomicUsize::new(0);
+
+        extern "C" fn free_lock(payload: *mut u8) {
+            // SAFETY: The box owns its lock and is destroyed once.
+            unsafe { rt_mutex_free(payload.cast::<*mut RtMutex>().read()) };
+        }
+
+        extern "C" fn visit_value(payload: *mut u8, _: VisitCallbackFn, _: *mut u8) {
+            // SAFETY: The payload starts with the address of a live lock.
+            let taken = unsafe { mutex::pause_box(payload.cast()) };
+            assert!(taken.is_none(), "another task could replace the value");
+            VISITS.fetch_add(1, Ordering::SeqCst);
+        }
+
+        let _test = ACTOR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: The test holds one claim on the actor and moves the claim
+        // on the box into it. The pins are the only other claims.
+        unsafe {
+            let actor = rt_alloc_obj(&ACTOR);
+            let lock = rt_mutex_new(0);
+            let boxed = crate::arc::alloc_obj_shared(&BOX);
+            boxed.add(1).cast::<*mut RtMutex>().write(lock);
+            actor.add(1).cast::<Object>().write(boxed);
+            let scan = || {
+                rt_rc_inc(actor);
+                let paused = Paused::default();
+                let mut pins = vec![actor];
+                assert!(identify(&mut pins, &|obj| paused.stable(obj, &|_| true)).is_empty());
+                drop(paused);
+                rt_rc_dec(actor);
+                VISITS.load(Ordering::SeqCst)
+            };
+            crate::sync::run_in_fresh_task(|_| {
+                assert_eq!(rt_mutex_lock(lock), 0);
+                assert_eq!(scan(), 0);
+                rt_mutex_unlock(lock);
+            });
+            assert_eq!(scan(), 1);
+            // The scan resumed the mutex. Another task can own it again.
+            crate::sync::run_in_fresh_task(|_| {
+                assert_eq!(rt_mutex_lock(lock), 0);
+                rt_mutex_unlock(lock);
+            });
+            rt_rc_dec(actor);
         }
     }
 

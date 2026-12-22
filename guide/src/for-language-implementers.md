@@ -383,11 +383,16 @@ be changing its fields on another worker. The local collector's
 assumption of exclusive access would be unsound here. The
 [actor collector](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/arc/actors.rs)
 starts from idle actors, follows intermediate classes, collections
-and closures, and stops at active actors. A candidate seen as idle
-must stay idle through the decision. The runtime holds off turn
-admission and rechecks counts while excluding new retains and weak
-upgrades before committing to retirement. That final check matters
-if a client obtained a new reference during the search.
+and closures, and stops at active actors and locked mutexes. A
+candidate seen as idle must stay idle through the decision. The runtime
+holds off turn admission and rechecks counts while excluding new retains
+and weak upgrades before committing to retirement. That final check
+matters if a client obtained a new reference during the search.
+
+An idle actor can lead to a mutex that other tasks use. Its owner may
+replace the value and free the old one at any time, so the search reads
+the value only while the mutex is free. Tasks that ask for the mutex
+then wait until the search ends.
 
 ## How do failure and cancellation reach native code?
 

@@ -467,6 +467,11 @@ pub fn proof_type_flags_bitfield_predicates() {
         bits & 64 != 0,
         "actor bit is distinct from class identity"
     );
+    assert_eq!(
+        flags.is_mutex(),
+        bits & 128 != 0,
+        "mutex bit is distinct from actor identity"
+    );
     #[cfg(kani)]
     {
         kani::cover!(

@@ -9,6 +9,7 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::Relaxed};
 
 use crate::arc::weak::WeakControlBlock;
 
+pub(crate) type StateGuard<'a, T> = RefMut<'a, T>;
 pub(crate) struct StateLock<T>(RefCell<T>);
 
 impl<T> StateLock<T> {
@@ -18,6 +19,12 @@ impl<T> StateLock<T> {
 
     pub(crate) fn lock(&self) -> std::sync::LockResult<RefMut<'_, T>> {
         Ok(self.0.borrow_mut())
+    }
+
+    pub(crate) fn try_lock(&self) -> std::sync::TryLockResult<RefMut<'_, T>> {
+        self.0
+            .try_borrow_mut()
+            .map_err(|_| std::sync::TryLockError::WouldBlock)
     }
 }
 

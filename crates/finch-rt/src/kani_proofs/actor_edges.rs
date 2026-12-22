@@ -32,6 +32,15 @@ static ACTOR: TypeDesc = TypeDesc {
     promote_children: None,
 };
 
+static MUTEX: TypeDesc = TypeDesc {
+    type_id: 0x656467655fa70002,
+    flags: TypeFlags::SHAREABLE
+        .union(TypeFlags::IS_MUTEX)
+        .union(TypeFlags::CAN_CYCLE)
+        .union(TypeFlags::REACHES_CYCLE),
+    ..ACTOR
+};
+
 extern "C" fn visit(payload: *mut u8, emit: VisitCallbackFn, ctx: *mut u8) {
     // SAFETY: The descriptor owns exactly two initialized pointer slots.
     let Fields { idle, slots } = unsafe { payload.cast::<Fields>().read() };
@@ -114,8 +123,11 @@ impl Slot {
 }
 
 // Replay the exact stack-backed visitor under native tests and Miri too.
-fn inspect(idle: bool, repeat: bool) {
+fn inspect(idle: bool, repeat: bool, mutex: bool) {
     let mut actor = Slot::new(idle);
+    if mutex {
+        actor.header = ObjHeader::new_shared(&MUTEX);
+    }
     let obj = actor.pin(repeat, false);
     // SAFETY: The descriptor describes Slot exactly. The owned pin
     // and private fields outlive this synchronous inspection.
@@ -137,7 +149,9 @@ pub(super) fn proof_actor_edges_alias_accounting() {
     {
         let idle = kani::any::<bool>();
         let repeat = kani::any::<bool>();
-        inspect(idle, repeat);
+        let mutex = kani::any::<bool>();
+        inspect(idle, repeat, mutex);
+        kani::cover!(!idle && mutex, "opaque locked mutex");
         kani::cover!(idle && repeat, "two self fields");
         kani::cover!(idle && !repeat, "one nullable field");
         kani::cover!(!idle, "opaque busy actor");
@@ -145,7 +159,8 @@ pub(super) fn proof_actor_edges_alias_accounting() {
     #[cfg(not(kani))]
     for idle in [true, false] {
         for repeat in [true, false] {
-            inspect(idle, repeat);
+            inspect(idle, repeat, false);
+            inspect(idle, repeat, true);
             for client in [true, false] {
                 run(idle, client, repeat);
             }
@@ -386,10 +401,10 @@ mod boundary {
     // SAFETY: The only pin is a busy actor, which may not be retired.
     pub(super) unsafe fn busy(
         pins: &mut Vec<Object>,
-        idle: &dyn Fn(usize) -> bool,
+        stable: &dyn Fn(Object) -> bool,
     ) -> Vec<Retired> {
         assert!(REGISTRY.locked.load(Ordering::Relaxed));
-        assert!(pins.len() == 1 && !idle(pins[0].addr()));
+        assert!(pins.len() == 1 && !stable(pins[0]));
         Vec::new()
     }
     // SAFETY: There can be no group members in this fixture.

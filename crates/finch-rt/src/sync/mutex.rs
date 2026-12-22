@@ -5,10 +5,18 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, TryLockError};
 
 use finch_abi::CallStatus;
 
+// Kani only replaces the lock primitive. Both builds use the same queue.
+#[cfg(kani)]
+use crate::kani_proofs::weak::{StateGuard as QueueGuard, StateLock as QueueLock};
+#[cfg(not(kani))]
+use std::sync::{Mutex as QueueLock, MutexGuard as QueueGuard};
+
+#[cfg(any(kani, feature = "kani-check"))]
+use crate::sync::bridge::TimerHandle;
 use crate::sync::bridge::{
     CancelMaskGuard, Clock, Interruption, RuntimeClock, TaskId, scheduler_hooks,
 };
@@ -35,7 +43,7 @@ pub enum MutexError {
     InvalidLockCount { count: usize },
 }
 
-struct MutexQueueState {
+pub(crate) struct MutexQueueState {
     owner: Option<TaskId>,
     owner_site: String,
     /// Each waiting task and where it asked for the lock.
@@ -46,7 +54,7 @@ struct MutexQueueState {
 /// heterogeneous payload types (`A`, `B`, ..., `J`).
 pub struct RawMutexCore {
     id: u64,
-    queue: StdMutex<MutexQueueState>,
+    queue: QueueLock<MutexQueueState>,
     diagnostics: Arc<LockDiagnostics>,
     clock: Arc<dyn Clock>,
 }
@@ -55,7 +63,7 @@ impl RawMutexCore {
     fn new(diagnostics: Arc<LockDiagnostics>, clock: Arc<dyn Clock>) -> Self {
         Self {
             id: NEXT_MUTEX_ID.fetch_add(1, Ordering::Relaxed),
-            queue: StdMutex::new(MutexQueueState {
+            queue: QueueLock::new(MutexQueueState {
                 owner: None,
                 owner_site: String::new(),
                 waiters: WaitList::new(),
@@ -240,6 +248,35 @@ impl RawMutexCore {
             scheduler_hooks().wake_waiter(&waiter);
         }
     }
+}
+
+/// Keeps a free mutex free. A task that asks for it waits for the short queue
+/// lock and becomes the owner once this is dropped.
+pub(crate) struct Pause<'a>(#[allow(dead_code)] QueueGuard<'a, MutexQueueState>);
+
+impl RawMutexCore {
+    /// Pause this mutex, unless a task owns it. Never waits.
+    pub(crate) fn pause(&self) -> Option<Pause<'_>> {
+        let state = match self.queue.try_lock() {
+            Ok(state) => state,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        state.owner.is_none().then_some(Pause(state))
+    }
+}
+
+/// [`RawMutexCore::pause`] for the payload of a mutex box.
+///
+/// # Safety
+/// `payload` starts with the address of a live lock from `rt_mutex_new`. The
+/// lock must stay alive for as long as the result.
+// KANI: proof_mutex_pause
+pub(crate) unsafe fn pause_box<'a>(payload: *const *mut RtMutex) -> Option<Pause<'a>> {
+    // SAFETY: The caller lends both the initialized word and the lock.
+    // KANI: proof_mutex_pause
+    let lock = unsafe { &**payload };
+    lock.mutex.core().pause()
 }
 
 /// RAII cleanup guard representing one committed mutex grant.
@@ -807,6 +844,35 @@ define_with_locks_n!(
 /// Opaque C ABI handle for a Finch task-owned `Mutex`.
 pub struct RtMutex {
     mutex: Mutex<usize>,
+}
+
+#[cfg(any(kani, feature = "kani-check"))]
+impl RtMutex {
+    pub(crate) fn with_owner(owner: Option<TaskId>) -> Self {
+        // The runtime's clock reaches a lazy static, which Kani cannot compile.
+        struct Stopped;
+        impl Clock for Stopped {
+            fn now_ns(&self) -> u64 {
+                0
+            }
+
+            fn schedule_timer(&self, _: u64, _: Box<dyn FnOnce() + Send>) -> TimerHandle {
+                TimerHandle(0)
+            }
+
+            fn cancel_timer(&self, _: TimerHandle) {}
+        }
+        let diagnostics = Arc::new(LockDiagnostics::new());
+        let mutex = Mutex::with_diagnostics_and_clock(0, diagnostics, Arc::new(Stopped));
+        if let Ok(mut state) = mutex.core().queue.try_lock() {
+            state.owner = owner;
+        }
+        Self { mutex }
+    }
+
+    pub(crate) fn hold_queue(&self) -> Option<Pause<'_>> {
+        self.mutex.core().queue.try_lock().ok().map(Pause)
+    }
 }
 
 /// Validates a C ABI `mutexes[0..count]` pointer array (`2..=10`, all non-null) and

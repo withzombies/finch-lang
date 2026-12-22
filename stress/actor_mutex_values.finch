@@ -1,0 +1,61 @@
+// An idle actor owns a store. Two tasks keep replacing the store's items
+// while two others yield, which looks for unreachable actors. That scan
+// must not read an item list that a replacement has just freed.
+import process
+import sync
+import tasks
+
+class Item {
+    let number: Int
+    let next: Item?
+}
+
+class Store {
+    let items: sync.Mutex<[Item]>
+    let writers: sync.Atomic<Int>
+}
+
+actor Owner {
+    let store: Store
+    var peer: Owner? = nil
+}
+
+impl Owner {
+    func link(_ peer: Owner) { self.peer = .some(peer) }
+    func size() -> Int { self.store.items.read().count }
+}
+
+func items(_ first: Int) -> [Item] {
+    (0..<20).stream().map { n in Item(number: first + n, next: .some(Item(number: n, next: nil))) }.toArray()
+}
+
+func replace(_ store: Store, rounds: Int) -> Int {
+    var sum = 0
+    for n in 0..<rounds {
+        let old = store.items.update { _ in items(n) }
+        precondition(old[19].number - old[0].number == 19)
+        sum += old.count
+    }
+    let _ = store.writers.add(-1)
+    return sum
+}
+
+func look(_ owner: Owner, at store: Store) -> Int {
+    while store.writers.read() > 0 { tasks.yieldNow() }
+    return owner.size()
+}
+
+func main() {
+    let rounds = if process.args().contains("--heavy") { 200_000 } else { 10_000 }
+    let store = Store(items: sync.Mutex(items(0)), writers: sync.Atomic(2))
+    let owner = Owner(store: store)
+    // The link makes the actor a possible member of a cycle.
+    owner.link(owner)
+    par let first = replace(store, rounds: rounds)
+    par let second = replace(store, rounds: rounds)
+    par let third = look(owner, at: store)
+    par let fourth = look(owner, at: store)
+    precondition(first == 20 * rounds && second == first)
+    precondition(third == 20 && fourth == 20)
+    print(f"ok actor_mutex_values replacements={2 * rounds}")
+}

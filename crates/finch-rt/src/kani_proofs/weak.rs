@@ -18,7 +18,7 @@ use super::kani;
 #[cfg(kani)]
 mod model;
 #[cfg(kani)]
-pub(crate) use model::StateLock;
+pub(crate) use model::{StateGuard, StateLock};
 
 static CLASS: TypeDesc = TypeDesc {
     type_id: 0x5745_414B_0001,
