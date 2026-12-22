@@ -322,6 +322,12 @@ impl Ty {
         matches!(self, Self::Enum { def, .. } if WellKnown::from_def_id(*def).is_some())
     }
 
+    /// The compiler supplies `Display` and `Debug` for this enum, so a program
+    /// can print an I/O error without importing `io`.
+    pub fn is_io_error(&self) -> bool {
+        matches!(self, Self::Enum { def, .. } if *def == WellKnown::IOError.def_id())
+    }
+
     /// Returns `true` if this type is `Ty::Never`.
     pub const fn is_never(&self) -> bool {
         matches!(self, Self::Never)

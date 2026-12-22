@@ -47,16 +47,11 @@ pub class FileWriter {
     let file: fs.PendingFile
 }
 
-/// A short explanation for logs and command-line diagnostics. Keep the
-/// original error value when the caller needs to choose a recovery path.
+/// A short explanation for logs and command-line diagnostics, the same text
+/// as `f"{error}"`. Keep the original error value when the caller needs to
+/// choose a recovery path.
 pub func errorMessage(_ error: IOError) -> String {
-    match error {
-        case .closed => "stream closed"
-        case .unsupported => "unsupported I/O operation"
-        case .limitExceeded => "byte limit exceeded"
-        case .notFound => "not found"
-        case let .other(message) => message
-    }
+    error.description()
 }
 
 /// Open a file for the duration of `body` and finish it on success. Use

@@ -908,6 +908,20 @@ impl<'pkg> LowerCtx<'pkg> {
             ));
         }
 
+        if concrete_self.is_io_error()
+            && matches!(
+                WellKnown::from_def_id(trait_def),
+                Some(WellKnown::Display | WellKnown::Debug)
+            )
+        {
+            return Some(self.request_synthesized_trait_method(
+                trait_def,
+                concrete_self.clone(),
+                method_def,
+                vec![],
+            ));
+        }
+
         // Built-in runtime `Encoder` / `Decoder` / `RecordDecoder` handles (`Json` / `Tiny`).
         if matches!(
             (WellKnown::from_def_id(trait_def), concrete_self),
@@ -1242,6 +1256,9 @@ impl<'pkg> LowerCtx<'pkg> {
             }
             Some(WellKnown::Debug) if matches!(target_ty, Ty::Struct { .. } | Ty::Enum { .. }) => {
                 self.emit_synth_debug(&mut b, &target_ty, span);
+            }
+            Some(WellKnown::Display) if target_ty.is_io_error() => {
+                self.emit_io_error_description(&mut b, &target_ty, span);
             }
             Some(kind @ (WellKnown::Debug | WellKnown::Display)) => {
                 let receiver = Operand::copy_local(LocalId::new(1));

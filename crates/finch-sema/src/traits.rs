@@ -904,10 +904,12 @@ pub fn satisfies_builtin_trait(
 ) -> bool {
     match wk {
         WellKnown::Display => {
-            matches!(ty, Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String) || ty.is_unicode_scalar()
+            matches!(ty, Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String)
+                || ty.is_unicode_scalar()
+                || ty.is_io_error()
         }
         WellKnown::Debug => match ty {
-            _ if ty.is_unicode_scalar() => true,
+            _ if ty.is_unicode_scalar() || ty.is_io_error() => true,
             Ty::Void | Ty::Never | Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
             Ty::Optional(inner) | Ty::Array(inner) | Ty::Set(inner) => {
                 satisfies(inner, WellKnown::Debug.def_id())

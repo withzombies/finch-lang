@@ -30,6 +30,25 @@ func ioErrorVariantsAndMissingFileNotFound() {
     #expect(isNotFound)
 }
 
+func displayed<T: Display>(_ value: T) -> String { f"{value}" }
+
+@Test
+func ioErrorTextMatchesItsMessage() {
+    let samples: [(IOError, String, String)] = [
+        (.closed, "stream closed", "IOError.closed"),
+        (.unsupported, "unsupported I/O operation", "IOError.unsupported"),
+        (.notFound, "not found", "IOError.notFound"),
+        (.limitExceeded, "byte limit exceeded", "IOError.limitExceeded"),
+        (.other("disk \"full\""), "disk \"full\"", "IOError.other(\"disk \\\"full\\\"\")"),
+    ]
+    for (error, text, debug) in samples {
+        #expect(f"{error}" == text)
+        #expect(errorMessage(error) == text)
+        #expect(displayed(error) == text)
+        #expect(f"{error!r}" == debug)
+    }
+}
+
 @Test
 func ioWithFileReadsManifestLinesAndAll() {
     let firstLine = withFile("stdlib/finch.toml", body: { file in

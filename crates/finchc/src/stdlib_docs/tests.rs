@@ -199,6 +199,13 @@ fn all_modules_have_linked_pages_examples_and_documentation() {
     );
     let prelude = &modules["prelude"].items;
     assert!(!prelude.contains_key("Channel"));
+    for name in ["Display", "Debug"] {
+        let text = |links: &std::collections::BTreeSet<super::Link>, name: &str| {
+            links.iter().any(|l| l.text == name)
+        };
+        assert!(text(&prelude[name][0].implementors, "IOError"));
+        assert!(text(&prelude["IOError"][0].traits, name));
+    }
     assert!(
         prelude["UInt64"][0]
             .members

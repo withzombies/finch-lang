@@ -123,7 +123,8 @@ func main() -> Result<Void, String> {
 This prints `Reserved` and succeeds. Change the argument to `0` and
 the command writes `Choose at least one seat` to stderr. The `?` ends
 `main` before it can print `Reserved`. For a domain error, implement
-`Display` to choose the message. An error without `Display` shows its
+`Display` to choose the message. An `IOError` already has one, so a
+missing file ends the command with `not found`. An error without `Display` shows its
 `Debug` text, and one with neither shows only the name of its type.
 
 **Reject** propagating a `String` error into a function that promises

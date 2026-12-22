@@ -22,6 +22,44 @@ func main() {
     assert!(out.is_ok(), "{:?}", out.diagnostics);
 }
 
+/// `IOError` prints without an import. The other prelude errors do not have
+/// text of their own, and no program can replace the wording of this one.
+#[test]
+fn io_errors_are_printable_and_keep_their_text() {
+    let out = check_source(
+        "io_error.finch",
+        r#"
+struct Job: Debug { let error: IOError }
+func show<T: Display>(_ value: T) -> String { value.description() }
+func demo(error: IOError) {
+    print(error)
+    print(f"{error} {error!r} {show(error)} {Job(error: error)!r}")
+}
+"#,
+    );
+    assert!(out.is_ok(), "{:?}", out.diagnostics);
+
+    for (source, code, at) in [
+        (
+            r#"func demo(error: ServiceError) { print(f"{error}") }"#,
+            "E0398",
+            "error",
+        ),
+        (
+            r#"impl Display for IOError { func description() -> String { "mine" } }"#,
+            "E0264",
+            r#"impl Display for IOError { func description() -> String { "mine" } }"#,
+        ),
+    ] {
+        let out = check_source("rejected.finch", source);
+        let found = out.diagnostics.diagnostics().iter().any(|d| {
+            d.code.is_some_and(|c| c.as_str() == code)
+                && d.primary_span().and_then(|s| source.get(s.range())) == Some(at)
+        });
+        assert!(found, "{source}: {:?}", out.diagnostics);
+    }
+}
+
 #[test]
 fn invalid_format_flags_point_within_the_field() {
     for (field, needle, message) in [

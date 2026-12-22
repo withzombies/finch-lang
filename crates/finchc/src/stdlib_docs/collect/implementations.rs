@@ -34,7 +34,26 @@ impl Catalog<'_> {
         ))
     }
 
+    /// The compiler prints an `IOError` itself, so no `impl` records these.
+    fn io_error_text(modules: &mut Modules) {
+        let Some(prelude) = modules.get_mut("prelude") else {
+            return;
+        };
+        for name in ["Debug", "Display"] {
+            if let Some(tr) = prelude.owner(name) {
+                tr.implementors
+                    .insert(Link::new("prelude", "IOError", "IOError".to_owned()));
+            }
+            if let Some(error) = prelude.owner("IOError") {
+                error
+                    .traits
+                    .insert(Link::new("prelude", name, name.to_owned()));
+            }
+        }
+    }
+
     pub(super) fn implementations(&self, modules: &mut Modules) {
+        Self::io_error_text(modules);
         for imp in &self.ctx.conformances {
             let Some((module, owner)) = self.receiver(&imp.target_ty) else {
                 continue;

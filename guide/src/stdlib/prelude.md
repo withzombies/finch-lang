@@ -283,7 +283,7 @@ pub trait Display {
 
 Formats a value for user-facing output (`print(_:)` and f-string fields such as `f"{value}"`).
 
-- **Standard conformances**: `Bool`, all integer types, `Float64`, and `String`.
+- **Standard conformances**: `Bool`, all integer types, `Float64`, `String`, and [`IOError`](io.md#ioerror).
 - **Existentials**: Object-safe (`any Display` and `any Display & Send` are valid).
 
 ### `Debug`
@@ -302,7 +302,7 @@ rule applies inside collections and synthesized values, in
 with `!r` or `{value=}`, and in `collections.formatDebug`. Use
 `Display` to keep the original text.
 
-- **Standard conformances**: `Void`, `Never`, `Bool`, all integer types, `Float64`, `String`, plus `Optional<T>`, `[T]`, `Set<T>`, `[K: V]`, and `Result<T, E>` when component types conform to `Debug`.
+- **Standard conformances**: `Void`, `Never`, `Bool`, all integer types, `Float64`, `String`, `IOError`, plus `Optional<T>`, `[T]`, `Set<T>`, `[K: V]`, and `Result<T, E>` when component types conform to `Debug`.
 - **Synthesis**: Supported on `struct` and `enum` (`: Debug`).
 - **Existentials**: Object-safe (`any Debug`).
 

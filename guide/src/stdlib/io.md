@@ -37,17 +37,21 @@ pub enum IOError {
 ```
 
 `IOError` is shareable. Match the cases when choosing how to recover.
-Use `io.errorMessage(_:)` for a short explanation or to keep the detail
-provided by a file, socket or HTTP reader.
+To report one, print it. The text is a short explanation, or the detail
+that a file, socket or HTTP reader put in `.other`. Use `!r` to see which
+case it is. Neither form needs `import io`.
 
 ```finch
-import io
-
 func main() {
-    assert(io.errorMessage(.limitExceeded) == "byte limit exceeded")
-    assert(io.errorMessage(.other("disk full")) == "disk full")
+    let limit: IOError = .limitExceeded
+    let disk: IOError = .other("disk full")
+    assert(f"{limit}" == "byte limit exceeded")
+    assert(f"cannot save: {disk}" == "cannot save: disk full")
+    assert(f"{disk!r}" == "IOError.other(\"disk full\")")
 }
 ```
+
+`io.errorMessage(_:)` returns the same text as a function.
 
 ---
 

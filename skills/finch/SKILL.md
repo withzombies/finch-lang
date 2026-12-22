@@ -173,7 +173,8 @@ Details that commonly cost a compile:
 
 `main` can return a `Result`. An error prints to stderr and exits 1. Give
 the error a `Display` implementation to choose the message. Otherwise users
-see its `Debug` text, or just the type name if it has neither.
+see its `Debug` text, or just the type name if it has neither. `IOError`
+already has its text, so `f"cannot save: {error}"` works without `import io`.
 
 ```finch
 import fs
