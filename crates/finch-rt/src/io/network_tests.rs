@@ -459,3 +459,19 @@ fn udp_single_worker_cancellation_passes_the_turn_and_close_wakes_all_aliases() 
     }
     runtime.shutdown();
 }
+
+/// macOS allows only 128 by default, so this burst needs Linux.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_burst_before_the_first_accept_waits_in_the_kernel() {
+    let limit = std::fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap();
+    let count = limit.trim().parse::<usize>().unwrap().min(300);
+    let listener = Listener::bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, listener.local_port()));
+    let clients: Vec<_> = (0..count)
+        .map(|_| std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)).unwrap())
+        .collect();
+    for _ in &clients {
+        listener.accept().unwrap();
+    }
+}

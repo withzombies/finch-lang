@@ -820,7 +820,8 @@ impl Listener {
         socket.set_nonblocking(true).map_err(io_error)?;
         socket.set_reuse_address(true).map_err(io_error)?;
         socket.bind(&addr.into()).map_err(io_error)?;
-        socket.listen(128).map_err(io_error)?;
+        // The kernel lowers this to its own limit for waiting connections.
+        socket.listen(i32::MAX).map_err(io_error)?;
         let local_port = socket
             .local_addr()
             .map_err(io_error)?

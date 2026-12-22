@@ -245,6 +245,12 @@ func serveEcho(maxClients: Int) -> Result<Int, IOError> {
 
 The listener owns the accept loop. Each handler owns an accepted socket.
 
+Connections that arrive before `accept` wait in the kernel, as many as the
+system allows. macOS allows 128 by default, and further clients can fail or
+wait. `sudo sysctl kern.ipc.somaxconn=1024` changes that until the next
+restart. On Linux the setting is `net.core.somaxconn`, usually 4096. Set it
+before the program opens its listener.
+
 - Every accepted client runs on its own green thread without blocking other clients.
 - `connection.use` closes the accepted socket when the handler finishes or is cancelled. A saved alias cannot keep it open.
 - `withScope` drains all active client handlers before `io.withListener` closes the listener.
