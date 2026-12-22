@@ -1685,7 +1685,7 @@
     "before": "duplicate(&self, Some(found))",
     "after": "duplicate(&self, None)",
     "harness": "kani_proofs::set::proof_set_shared_remove",
-    "expect": "copy only the surviving key"
+    "expect": "assertion failed: rt_set_len(out) == 1"
   },
   {
     "id": "set-keep-old-insert-claim",
@@ -3343,7 +3343,7 @@
     "before": "borrow_finch_string(&handle).trim()",
     "after": "borrow_finch_string(&handle).trim_start()",
     "harness": "kani_proofs::string::proof_string_case_and_trim",
-    "expect": "owned string must preserve the exact bytes"
+    "expect": "preserve the caller's original string claim"
   },
   {
     "id": "string-normalize-loses-case",
@@ -3901,7 +3901,7 @@
     "id": "string-growth-stale-capacity",
     "path": "crates/finch-rt/src/collections/buffer.rs",
     "before": "(*buf).cap = cap",
-    "after": "let _ = cap",
+    "after": "let _ = cap;",
     "harness": "kani_proofs::string::proof_string_append_growth",
     "expect": "append must reserve the expected bytes"
   },
