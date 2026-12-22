@@ -80,6 +80,33 @@ func main() {
 - Write `{{` and `}}` for literal braces.
 - Without the `f`, braces are ordinary characters.
 
+### Optionals
+
+**Decided:** an optional has no `Display` form, so it cannot go directly in an
+f-string. Otherwise a missing value would put `nil` in a page or a file.
+F-strings already follow this rule.
+
+```finch,compile_fail
+func main() {
+    let nickname: String? = nil
+    print(f"Hello, {nickname}")
+}
+```
+
+**Reject** with `E0398`: *f-string expression of type `String?` requires
+`Display`*. Say what a missing value should look like, or ask for the debug
+form:
+
+```finch
+func main() {
+    let nickname: String? = nil
+    precondition(f"Hello, {nickname ?? "friend"}" == "Hello, friend")
+    precondition(f"{nickname!r}" == "nil")
+}
+```
+
+### An error for the old form
+
 Someone who writes the old form gets the new one back:
 
 ```text
@@ -182,10 +209,8 @@ existing strings would change meaning without an error.
 
 ## Unresolved questions
 
-1. Should an optional have a `Display` form? The old form printed `3` or
-   `nil`. Requiring `!r` or `??` is stricter and avoids `nil` in a page.
-2. Is a raw f-string needed first?
-3. Should the missing-`f` lint be on by default?
+1. Is a raw f-string needed first?
+2. Should the missing-`f` lint be on by default?
 
 ## Future possibilities
 
