@@ -86,44 +86,9 @@ impl Base64Codec {
 
 impl ByteEncoding for Base64Codec {
     func encode(_ bytes: [UInt8]) -> String {
-        if bytes.isEmpty {
-            return ""
-        }
-        let table = base64Alphabet(urlSafe: self.urlSafe)
-        var out: [String] = []
-        var idx = 0
-        let len = bytes.count
-        while idx + 3 <= len {
-            let b0 = Int(bytes[idx])
-            let b1 = Int(bytes[idx + 1])
-            let b2 = Int(bytes[idx + 2])
-            let triple = (b0 << 16) | (b1 << 8) | b2
-            out = out.appending(table[(triple >> 18) & 0x3F])
-            out = out.appending(table[(triple >> 12) & 0x3F])
-            out = out.appending(table[(triple >> 6) & 0x3F])
-            out = out.appending(table[triple & 0x3F])
-            idx += 3
-        }
-        let rem = len - idx
-        if rem == 1 {
-            let b0 = Int(bytes[idx])
-            out = out.appending(table[(b0 >> 2) & 0x3F])
-            out = out.appending(table[(b0 & 0x03) << 4])
-            if self.padded {
-                out = out.appending("=")
-                out = out.appending("=")
-            }
-        } else if rem == 2 {
-            let b0 = Int(bytes[idx])
-            let b1 = Int(bytes[idx + 1])
-            out = out.appending(table[(b0 >> 2) & 0x3F])
-            out = out.appending(table[((b0 & 0x03) << 4) | ((b1 >> 4) & 0x0F)])
-            out = out.appending(table[(b1 & 0x0F) << 2])
-            if self.padded {
-                out = out.appending("=")
-            }
-        }
-        return out.join("")
+        encodeBits(
+            bytes, width: 6, alphabet: base64Alphabet(urlSafe: self.urlSafe), group: if self.padded { 4 } else { 1 }
+        )
     }
 
     func decode(_ text: String) -> Result<[UInt8], EncodingError> {
@@ -148,107 +113,56 @@ impl ByteEncoding for Base64Codec {
             dataLen = totalLen - padCount
         }
         // Only the last slots of a padded text can hold '='.
-        if raw.prefix(dataLen).contains(61) { return .err(.invalidPadding) }
+        if raw.firstIndex(of: 61, in: 0..<dataLen).isSome { return .err(.invalidPadding) }
         if dataLen % 4 == 1 {
             return .err(if self.padded { .invalidPadding } else { .invalidLength(totalLen) })
         }
 
-        var out: [UInt8] = []
-        var idx = 0
-        while idx + 4 <= dataLen {
-            guard let v0 = base64DecodeChar(raw[idx], urlSafe: self.urlSafe) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx), idx))
-            }
-            guard let v1 = base64DecodeChar(raw[idx + 1], urlSafe: self.urlSafe) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 1), idx + 1))
-            }
-            guard let v2 = base64DecodeChar(raw[idx + 2], urlSafe: self.urlSafe) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 2), idx + 2))
-            }
-            guard let v3 = base64DecodeChar(raw[idx + 3], urlSafe: self.urlSafe) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 3), idx + 3))
-            }
-            let triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
-            out = out.appending(UInt8((triple >> 16) & 0xFF))
-            out = out.appending(UInt8((triple >> 8) & 0xFF))
-            out = out.appending(UInt8(triple & 0xFF))
-            idx += 4
-        }
-
-        let rem = dataLen - idx
-        if rem == 2 {
-            guard let v0 = base64DecodeChar(raw[idx], urlSafe: self.urlSafe) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx), idx))
-            }
-            guard let v1 = base64DecodeChar(raw[idx + 1], urlSafe: self.urlSafe) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 1), idx + 1))
-            }
-            // RFC 4648 §3.5: trailing 4 pad bits must be zero
-            if (v1 & 0x0F) != 0 {
-                return .err(.invalidPadding)
-            }
-            out = out.appending(UInt8((v0 << 2) | (v1 >> 4)))
-        } else if rem == 3 {
-            guard let v0 = base64DecodeChar(raw[idx], urlSafe: self.urlSafe) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx), idx))
-            }
-            guard let v1 = base64DecodeChar(raw[idx + 1], urlSafe: self.urlSafe) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 1), idx + 1))
-            }
-            guard let v2 = base64DecodeChar(raw[idx + 2], urlSafe: self.urlSafe) else {
-                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 2), idx + 2))
-            }
-            // RFC 4648 §3.5: trailing 2 pad bits must be zero
-            if (v2 & 0x03) != 0 {
-                return .err(.invalidPadding)
-            }
-            let combined = (v0 << 12) | (v1 << 6) | v2
-            out = out.appending(UInt8((combined >> 10) & 0xFF))
-            out = out.appending(UInt8((combined >> 2) & 0xFF))
-        }
-        return .ok(out)
+        return decodeBits(
+            raw, count: dataLen, width: 6,
+            alphabet: self,
+            invalid: { index in invalidSymbol(text, at: index) }
+        )
     }
 }
 
 // Private helpers
 
-func base64Alphabet(urlSafe: Bool) -> [String] {
-    let lastTwo = if urlSafe { ["-", "_"] } else { ["+", "/"] }
-    let base = [
-        "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
-        "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
-        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
-        "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
-        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
-    ]
-    return base.appending(contentsOf: lastTwo)
+impl BitAlphabet for Base64Codec {
+    func value(of byte: UInt8) -> Int? {
+        let c = Int(byte)
+        if c >= 65 && c <= 90 {
+            return .some(c - 65)
+        }
+        if c >= 97 && c <= 122 {
+            return .some(c - 97 + 26)
+        }
+        if c >= 48 && c <= 57 {
+            return .some(c - 48 + 52)
+        }
+        if self.urlSafe {
+            if c == 45 {
+                return .some(62)
+            }
+            if c == 95 {
+                return .some(63)
+            }
+        } else {
+            if c == 43 {
+                return .some(62)
+            }
+            if c == 47 {
+                return .some(63)
+            }
+        }
+        return nil
+    }
 }
 
-func base64DecodeChar(_ byte: UInt8, urlSafe: Bool) -> Int? {
-    let c = Int(byte)
-    if c >= 65 && c <= 90 {
-        return .some(c - 65)
-    }
-    if c >= 97 && c <= 122 {
-        return .some(c - 97 + 26)
-    }
-    if c >= 48 && c <= 57 {
-        return .some(c - 48 + 52)
-    }
+func base64Alphabet(urlSafe: Bool) -> String {
     if urlSafe {
-        if c == 45 {
-            return .some(62)
-        }
-        if c == 95 {
-            return .some(63)
-        }
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
     } else {
-        if c == 43 {
-            return .some(62)
-        }
-        if c == 47 {
-            return .some(63)
-        }
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
     }
-    return nil
 }

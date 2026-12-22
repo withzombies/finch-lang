@@ -93,6 +93,56 @@ func byteDisplayChar(_ text: String, at index: Int) -> String {
     return "?"
 }
 
+// Base32 and Base64 write the bits of the bytes as symbols of 5 or 6 bits. Zero
+// bits complete the last symbol, and '=' a group of `group` symbols.
+func encodeBits(_ bytes: [UInt8], width: Int, alphabet: String, group: Int) -> String {
+    let symbols = alphabet.utf8
+    let mask = (1 << width) - 1
+    var out: [UInt8] = []
+    var held = 0
+    var bits = 0
+    for byte in bytes {
+        held = ((held << 8) | Int(byte)) & 0xFFFF
+        bits += 8
+        while bits >= width {
+            bits -= width
+            out = out.appending(symbols[(held >> bits) & mask])
+        }
+    }
+    if bits > 0 { out = out.appending(symbols[(held << (width - bits)) & mask]) }
+    while out.count % group != 0 { out = out.appending(61) }
+    return String.fromUtf8(out) ?? ""
+}
+
+trait BitAlphabet {
+    func value(of symbol: UInt8) -> Int?
+}
+
+// The bytes of the first `count` symbols, which hold `width` bits each. `invalid` makes the error for
+// a symbol without a value. The bits that complete the last symbol must be zero.
+func decodeBits<A: BitAlphabet>(
+    _ symbols: [UInt8], count: Int, width: Int, alphabet: A, invalid: (Int) -> EncodingError
+) -> Result<[UInt8], EncodingError> {
+    var out: [UInt8] = []
+    var held = 0
+    var bits = 0
+    for index in 0..<count {
+        guard let next = alphabet.value(of: symbols[index]) else { return .err(invalid(index)) }
+        held = (held << width) | next
+        bits += width
+        if bits < 8 { continue }
+        bits -= 8
+        out = out.appending(UInt8(held >> bits))
+        held = held & ((1 << bits) - 1)
+    }
+    if held != 0 { return .err(.invalidPadding) }
+    return .ok(out)
+}
+
+func invalidSymbol(_ text: String, at index: Int) -> EncodingError {
+    .invalidCharacter(byteDisplayChar(text, at: index), index)
+}
+
 func hexNibble(_ byte: UInt8) -> Int? {
     let c = Int(byte)
     if c >= 48 && c <= 57 {

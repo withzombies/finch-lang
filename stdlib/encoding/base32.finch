@@ -90,95 +90,14 @@ impl Base32Codec {
 
 impl ByteEncoding for Base32Codec {
     func encode(_ bytes: [UInt8]) -> String {
-        if bytes.isEmpty {
-            return ""
-        }
-        let table = base32Table(self.alphabet)
-        var out: [String] = []
-        var idx = 0
-        let len = bytes.count
-        while idx < len {
-            let rem = len - idx
-            let b0 = Int(bytes[idx])
-            let b1 = if rem > 1 { Int(bytes[idx + 1]) } else { 0 }
-            let b2 = if rem > 2 { Int(bytes[idx + 2]) } else { 0 }
-            let b3 = if rem > 3 { Int(bytes[idx + 3]) } else { 0 }
-            let b4 = if rem > 4 { Int(bytes[idx + 4]) } else { 0 }
-
-            let s0 = (b0 >> 3) & 0x1F
-            let s1 = ((b0 & 0x07) << 2) | ((b1 >> 6) & 0x03)
-            let s2 = (b1 >> 1) & 0x1F
-            let s3 = ((b1 & 0x01) << 4) | ((b2 >> 4) & 0x0F)
-            let s4 = ((b2 & 0x0F) << 1) | ((b3 >> 7) & 0x01)
-            let s5 = (b3 >> 2) & 0x1F
-            let s6 = ((b3 & 0x03) << 3) | ((b4 >> 5) & 0x07)
-            let s7 = b4 & 0x1F
-
-            out = out.appending(table[s0])
-            out = out.appending(table[s1])
-            if rem == 1 {
-                if self.padded {
-                    out = out.appending("======")
-                }
-                break
-            }
-            out = out.appending(table[s2])
-            out = out.appending(table[s3])
-            if rem == 2 {
-                if self.padded {
-                    out = out.appending("====")
-                }
-                break
-            }
-            out = out.appending(table[s4])
-            if rem == 3 {
-                if self.padded {
-                    out = out.appending("===")
-                }
-                break
-            }
-            out = out.appending(table[s5])
-            out = out.appending(table[s6])
-            if rem == 4 {
-                if self.padded {
-                    out = out.appending("=")
-                }
-                break
-            }
-            out = out.appending(table[s7])
-            idx += 5
-        }
-        return out.join("")
+        encodeBits(bytes, width: 5, alphabet: base32Table(self.alphabet), group: if self.padded { 8 } else { 1 })
     }
 
     func decode(_ text: String) -> Result<[UInt8], EncodingError> {
         let raw = text.utf8.toArray()
-        if raw.isEmpty {
-            return .ok([])
-        }
-
-        // For Crockford, strip '-' separators while tracking original byte indices.
-        let isCrockford = match self.alphabet {
-            case .crockford => true
-            case .rfc4648 => false
-            case .rfc4648Hex => false
-        }
-
-        var filteredBytes: [UInt8] = []
-        var origIndices: [Int] = []
-        var scanIdx = 0
-        while scanIdx < raw.count {
-            let b = raw[scanIdx]
-            if isCrockford && Int(b) == 45 {
-                scanIdx += 1
-            } else {
-                filteredBytes = filteredBytes.appending(b)
-                origIndices = origIndices.appending(scanIdx)
-                scanIdx += 1
-            }
-        }
-
-        let totalLen = filteredBytes.count
+        // Crockford's alphabet allows '-' between symbols.
+        let symbols = if self.alphabet == .crockford { raw.filter { byte in byte != 45 } } else { raw }
+        let totalLen = symbols.count
         if totalLen == 0 {
             return .ok([])
         }
@@ -189,7 +108,7 @@ impl ByteEncoding for Base32Codec {
                 return .err(.invalidLength(totalLen))
             }
             var padCount = 0
-            while padCount < totalLen && Int(filteredBytes[totalLen - 1 - padCount]) == 61 {
+            while padCount < totalLen && Int(symbols[totalLen - 1 - padCount]) == 61 {
                 padCount += 1
             }
             // Valid Base32 pad counts are 0, 1, 3, 4, 6
@@ -198,169 +117,100 @@ impl ByteEncoding for Base32Codec {
             }
             dataLen = totalLen - padCount
         }
-        if filteredBytes.prefix(dataLen).contains(61) { return .err(.invalidPadding) }
+        if symbols.firstIndex(of: 61, in: 0..<dataLen).isSome { return .err(.invalidPadding) }
 
         let remLen = dataLen % 8
         if remLen == 1 || remLen == 3 || remLen == 6 {
             return .err(.invalidLength(dataLen))
         }
 
-        var values: [Int] = []
-        var i = 0
-        while i < dataLen {
-            let b = filteredBytes[i]
-            guard let v = base32DecodeChar(b, alphabet: self.alphabet) else {
-                let oi = origIndices[i]
-                return .err(.invalidCharacter(byteDisplayChar(text, at: oi), oi))
-            }
-            values = values.appending(v)
-            i += 1
-        }
-
-        var out: [UInt8] = []
-        var pos = 0
-        while pos + 8 <= values.count {
-            let v0 = values[pos]
-            let v1 = values[pos + 1]
-            let v2 = values[pos + 2]
-            let v3 = values[pos + 3]
-            let v4 = values[pos + 4]
-            let v5 = values[pos + 5]
-            let v6 = values[pos + 6]
-            let v7 = values[pos + 7]
-            out = out.appending(UInt8((v0 << 3) | (v1 >> 2)))
-            out = out.appending(UInt8(((v1 & 0x03) << 6) | (v2 << 1) | (v3 >> 4)))
-            out = out.appending(UInt8(((v3 & 0x0F) << 4) | (v4 >> 1)))
-            out = out.appending(UInt8(((v4 & 0x01) << 7) | (v5 << 2) | (v6 >> 3)))
-            out = out.appending(UInt8(((v6 & 0x07) << 5) | v7))
-            pos += 8
-        }
-
-        let tail = values.count - pos
-        if tail == 2 {
-            let v0 = values[pos]
-            let v1 = values[pos + 1]
-            if (v1 & 0x03) != 0 {
-                return .err(.invalidPadding)
-            }
-            out = out.appending(UInt8((v0 << 3) | (v1 >> 2)))
-        } else if tail == 4 {
-            let v0 = values[pos]
-            let v1 = values[pos + 1]
-            let v2 = values[pos + 2]
-            let v3 = values[pos + 3]
-            if (v3 & 0x0F) != 0 {
-                return .err(.invalidPadding)
-            }
-            out = out.appending(UInt8((v0 << 3) | (v1 >> 2)))
-            out = out.appending(UInt8(((v1 & 0x03) << 6) | (v2 << 1) | (v3 >> 4)))
-        } else if tail == 5 {
-            let v0 = values[pos]
-            let v1 = values[pos + 1]
-            let v2 = values[pos + 2]
-            let v3 = values[pos + 3]
-            let v4 = values[pos + 4]
-            if (v4 & 0x01) != 0 {
-                return .err(.invalidPadding)
-            }
-            out = out.appending(UInt8((v0 << 3) | (v1 >> 2)))
-            out = out.appending(UInt8(((v1 & 0x03) << 6) | (v2 << 1) | (v3 >> 4)))
-            out = out.appending(UInt8(((v3 & 0x0F) << 4) | (v4 >> 1)))
-        } else if tail == 7 {
-            let v0 = values[pos]
-            let v1 = values[pos + 1]
-            let v2 = values[pos + 2]
-            let v3 = values[pos + 3]
-            let v4 = values[pos + 4]
-            let v5 = values[pos + 5]
-            let v6 = values[pos + 6]
-            if (v6 & 0x07) != 0 {
-                return .err(.invalidPadding)
-            }
-            out = out.appending(UInt8((v0 << 3) | (v1 >> 2)))
-            out = out.appending(UInt8(((v1 & 0x03) << 6) | (v2 << 1) | (v3 >> 4)))
-            out = out.appending(UInt8(((v3 & 0x0F) << 4) | (v4 >> 1)))
-            out = out.appending(UInt8(((v4 & 0x01) << 7) | (v5 << 2) | (v6 >> 3)))
-        }
-
-        return .ok(out)
+        return decodeBits(
+            symbols, count: dataLen, width: 5,
+            alphabet: self,
+            invalid: { index in invalidSymbol(text, at: base32Position(raw, of: index, alphabet: self.alphabet)) }
+        )
     }
 }
 
 // Private helpers
 
-func base32Table(_ alphabet: Base32Alphabet) -> [String] {
-    match alphabet {
-        case .rfc4648 => [
-            "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P",
-            "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "2", "3", "4", "5", "6", "7",
-        ]
-        case .rfc4648Hex => [
-            "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F",
-            "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V",
-        ]
-        case .crockford => [
-            "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F",
-            "G", "H", "J", "K", "M", "N", "P", "Q", "R", "S", "T", "V", "W", "X", "Y", "Z",
-        ]
+impl BitAlphabet for Base32Codec {
+    func value(of byte: UInt8) -> Int? {
+        let raw = Int(byte)
+        // Normalize ASCII lowercase a-z to uppercase A-Z
+        let c = if raw >= 97 && raw <= 122 { raw - 32 } else { raw }
+        match self.alphabet {
+            case .rfc4648 => {
+                if c >= 65 && c <= 90 {
+                    return .some(c - 65)
+                }
+                if c >= 50 && c <= 55 {
+                    return .some(c - 50 + 26)
+                }
+                return nil
+            }
+            case .rfc4648Hex => {
+                if c >= 48 && c <= 57 {
+                    return .some(c - 48)
+                }
+                if c >= 65 && c <= 86 {
+                    return .some(c - 65 + 10)
+                }
+                return nil
+            }
+            case .crockford => {
+                if c >= 48 && c <= 57 {
+                    return .some(c - 48)
+                }
+                // Crockford aliases: O -> 0, I/L -> 1
+                if c == 79 {
+                    return .some(0)
+                }
+                if c == 73 || c == 76 {
+                    return .some(1)
+                }
+                if c >= 65 && c <= 72 {
+                    // A..H -> 10..17
+                    return .some(c - 65 + 10)
+                }
+                if c >= 74 && c <= 75 {
+                    // J..K -> 18..19
+                    return .some(c - 74 + 18)
+                }
+                if c >= 77 && c <= 78 {
+                    // M..N -> 20..21
+                    return .some(c - 77 + 20)
+                }
+                if c >= 80 && c <= 84 {
+                    // P..T -> 22..26
+                    return .some(c - 80 + 22)
+                }
+                if c >= 86 && c <= 90 {
+                    // V..Z -> 27..31
+                    return .some(c - 86 + 27)
+                }
+                return nil
+            }
+        }
     }
 }
 
-func base32DecodeChar(_ byte: UInt8, alphabet: Base32Alphabet) -> Int? {
-    let raw = Int(byte)
-    // Normalize ASCII lowercase a-z to uppercase A-Z
-    let c = if raw >= 97 && raw <= 122 { raw - 32 } else { raw }
+// Where a symbol stands in the text, which can also hold separators.
+func base32Position(_ raw: [UInt8], of symbol: Int, alphabet: Base32Alphabet) -> Int {
+    if alphabet != .crockford { return symbol }
+    var before = symbol
+    for (index, byte) in raw.enumerated() {
+        if byte == 45 { continue }
+        if before == 0 { return index }
+        before -= 1
+    }
+    return symbol
+}
+
+func base32Table(_ alphabet: Base32Alphabet) -> String {
     match alphabet {
-        case .rfc4648 => {
-            if c >= 65 && c <= 90 {
-                return .some(c - 65)
-            }
-            if c >= 50 && c <= 55 {
-                return .some(c - 50 + 26)
-            }
-            return nil
-        }
-        case .rfc4648Hex => {
-            if c >= 48 && c <= 57 {
-                return .some(c - 48)
-            }
-            if c >= 65 && c <= 86 {
-                return .some(c - 65 + 10)
-            }
-            return nil
-        }
-        case .crockford => {
-            if c >= 48 && c <= 57 {
-                return .some(c - 48)
-            }
-            // Crockford aliases: O -> 0, I/L -> 1
-            if c == 79 {
-                return .some(0)
-            }
-            if c == 73 || c == 76 {
-                return .some(1)
-            }
-            if c >= 65 && c <= 72 {
-                // A..H -> 10..17
-                return .some(c - 65 + 10)
-            }
-            if c >= 74 && c <= 75 {
-                // J..K -> 18..19
-                return .some(c - 74 + 18)
-            }
-            if c >= 77 && c <= 78 {
-                // M..N -> 20..21
-                return .some(c - 77 + 20)
-            }
-            if c >= 80 && c <= 84 {
-                // P..T -> 22..26
-                return .some(c - 80 + 22)
-            }
-            if c >= 86 && c <= 90 {
-                // V..Z -> 27..31
-                return .some(c - 86 + 27)
-            }
-            return nil
-        }
+        case .rfc4648 => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+        case .rfc4648Hex => "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+        case .crockford => "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
     }
 }
