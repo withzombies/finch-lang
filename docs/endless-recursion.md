@@ -1,7 +1,9 @@
 # Bug — Endless recursion uses all memory instead of stopping
 
-**Status** — Fixed on `main` in "Stop endless recursion and explain the
-remaining silent traps". Three limits remain, listed [below](#still-open).
+**Status** — Fixed on `main` for ordinary calls in "Stop endless recursion and
+explain the remaining silent traps". Recursion that starts tasks still uses
+all memory and has [its own report](endless-task-recursion.md). Other limits
+are listed [below](#still-open).
 
 **Severity** — High. A one-line mistake can make the whole machine
 unresponsive. In a server, input that causes endless recursion could do
@@ -124,8 +126,9 @@ limit is deliberately broken.
 ## Still open
 
 - **The limit is per task.** Many runaway tasks can still use a lot of
-  memory together, as the eight tasks show. A limit for the whole program
-  would close that gap.
+  memory together, as the eight tasks show. If each call starts another task,
+  the limit never applies. See
+  [recursion that starts tasks](endless-task-recursion.md).
 - **It stops the whole program.** A request that triggers this still takes
   the server down, though no longer the machine. Code that follows user data
   should limit its depth or use a loop.
