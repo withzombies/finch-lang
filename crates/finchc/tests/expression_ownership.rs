@@ -2011,3 +2011,59 @@ func main() {
         "a -1 20000 -2 20000\na 19999 19999 0 0\n",
     );
 }
+
+/// The array ends after the value of the round that leaves the loop, with and
+/// without optimization.
+#[test]
+fn an_array_outlives_the_value_of_the_loop_that_reads_it() {
+    let source = r#"import sync
+
+let log = Atomic(0)
+
+class Token { let id: Int }
+impl Drop for Token {
+    func drop() { _ = log.add(log.read() * 9 + self.id) }
+}
+
+func tokens() -> [Token] { [Token(id: 1), Token(id: 2), Token(id: 3)] }
+func seen() -> Int {
+    let value = log.read()
+    _ = log.add(-value)
+    return value
+}
+func find(_ id: Int) -> Int {
+    for token in tokens() { if token.id == id { return token.id } }
+    return 0
+}
+func check(_ id: Int) -> Result<Int, String> { if id == 2 { .err("two") } else { .ok(id) } }
+func checked() -> Result<Void, String> {
+    for token in tokens() { _ = check(token.id)? }
+    return .ok(())
+}
+
+func main() {
+    print(f"{find(2)} {seen()}")
+    print(f"{find(9)} {seen()}")
+    print(f"{checked()!r} {seen()}")
+    var last: Token? = nil
+    for token in tokens() {
+        if token.id == 2 { continue }
+        last = .some(token)
+    }
+    print(f"{seen()}")
+    last = nil
+    print(f"{seen()}")
+    let cursor = tokens().iter()
+    for token in cursor { if token.id == 1 { break } }
+    for token in cursor { print(f"{token.id}") }
+    let optional: [Int?] = [.some(4), nil]
+    for value in optional { print(f"{value!r}") }
+    for value in (Int.max - 1)...Int.max { print(f"{value == Int.max}") }
+}
+"#;
+    check_both(
+        "loop_drops",
+        source,
+        "2 321\n0 321\nerr(\"two\") 321\n21\n3\n2\n3\nsome(4)\nnil\nfalse\ntrue\n",
+    );
+}

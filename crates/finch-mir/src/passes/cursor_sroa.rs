@@ -198,17 +198,23 @@ fn replace_cursor(
         .clone()
         .unwrap_or_else(|| format!("cursor_{}", cand.root_local.raw()));
 
-    // Allocate one scalar local per class field.
+    // Allocate one scalar local per class field. A function releases its
+    // locals in reverse order when it returns, so the snapshot takes the place
+    // of the cursor.
+    let mut replaces_root = false;
     let mut field_locals = Vec::with_capacity(class_def.fields.len());
     for field in &class_def.fields {
-        let local = func.add_local(
-            field.ty.clone(),
-            LocalKind::Temp,
-            true,
-            Some(format!("{base_name}_{}", field.name)),
-            root_decl.span,
-            root_decl.scope,
-        );
+        let name = Some(format!("{base_name}_{}", field.name));
+        let ty = field.ty.clone();
+        let local = if !replaces_root && ty.needs_arc(module) {
+            replaces_root = true;
+            let root = &mut func.locals[cand.root_local.index()];
+            (root.ty, root.name, root.is_mutable) = (ty, name, true);
+            cand.root_local
+        } else {
+            let (kind, span) = (LocalKind::Temp, root_decl.span);
+            func.add_local(ty, kind, true, name, span, root_decl.scope)
+        };
         field_locals.push((local, field.ty.clone()));
     }
 
