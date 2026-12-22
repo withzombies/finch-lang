@@ -8,6 +8,8 @@ use core::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub use finch_bindgen::is_valid_package_name;
+
 /// Summary of files created by `finchc new` or `finchc init`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScaffoldOutcome {
@@ -195,15 +197,6 @@ pub fn package_name_for(path: &Path, keep_dashes: bool) -> String {
         name.insert(0, '_');
     }
     name
-}
-
-/// Returns `true` if `name` is a valid Finch package identifier.
-pub fn is_valid_package_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 #[cfg(test)]

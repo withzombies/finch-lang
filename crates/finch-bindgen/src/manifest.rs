@@ -255,7 +255,7 @@ impl FinchManifest {
                 message: "`[package].name` must not be empty".to_string(),
             });
         }
-        if !is_valid_package_ident(&self.package.name) {
+        if !is_valid_package_name(&self.package.name) {
             return Err(BindgenError::ManifestValidation {
                 package: None,
                 message: format!(
@@ -326,7 +326,7 @@ pub fn validate_rust_package_config(
     }
 
     if let Some(crate_name) = &cfg.crate_name
-        && (crate_name.trim().is_empty() || !is_valid_package_ident(crate_name))
+        && (crate_name.trim().is_empty() || !is_valid_package_name(crate_name))
     {
         return invalid(format!("invalid Rust crate name `{crate_name}`"));
     }
@@ -413,7 +413,7 @@ fn is_ascii_ident(name: &str, also: impl Fn(char) -> bool) -> bool {
 }
 
 /// Checks whether `name` is a valid package/crate name (allows `-` as in Cargo).
-fn is_valid_package_ident(name: &str) -> bool {
+pub fn is_valid_package_name(name: &str) -> bool {
     is_ascii_ident(name, |c| c == '-')
 }
 

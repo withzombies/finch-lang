@@ -27,7 +27,7 @@ pub use inventory::{
 };
 pub use manifest::{
     AsyncRuntime, DependencySpec, DetailedDependency, ExportPolicy, FinchManifest, PackageSection,
-    RustPackageConfig, WorkspaceSection, is_workspace_only_manifest,
+    RustPackageConfig, WorkspaceSection, is_valid_package_name, is_workspace_only_manifest,
     read_workspace_section_from_path, validate_rust_package_config, validate_target,
 };
 pub use naming::{
