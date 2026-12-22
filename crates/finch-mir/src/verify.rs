@@ -793,7 +793,12 @@ fn check_structure(module: &MirModule, func: &MirFunction, errors: &mut Vec<Veri
                             // Subscripts produce owned copies, not borrowed handles.
                             if !matches!(
                                 ty,
-                                Some(MirType::Array(_) | MirType::Dict(..) | MirType::Set(_))
+                                Some(
+                                    MirType::Array(_)
+                                        | MirType::Dict(..)
+                                        | MirType::Set(_)
+                                        | MirType::String
+                                )
                             ) || ty != module.place_ty_ref(func, b)
                                 || !matches!(module.place_ty_ref(func, dest), Some(MirType::Bool))
                                 || a.projections
@@ -802,7 +807,7 @@ fn check_structure(module: &MirModule, func: &MirFunction, errors: &mut Vec<Veri
                                     .any(|p| matches!(p, Projection::Index(_)))
                             {
                                 push_struct_err(errors, bb, Some(s_idx), stmt.span,
-                                    "SameBuffer requires two borrowable collections of the same type and a Bool destination".to_owned());
+                                    "SameBuffer requires two borrowable collections or strings of the same type and a Bool destination".to_owned());
                             }
                         }
                         Rvalue::AllocClass { class_id, .. }

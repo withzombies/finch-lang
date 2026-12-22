@@ -6,6 +6,7 @@
 
 use finch_abi::symbols;
 use finch_diagnostics::Span;
+use finch_sema::updates::{Operands, UpdateKind};
 use finch_sema::{DefId, HirExpr, HirExprKind, Ty, WellKnown};
 
 use crate::builder::{AcquireSpec, MirBuilder, ScopedSpec};
@@ -20,10 +21,10 @@ use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
 
 mod sort;
 
-struct IndexedLoop {
-    index: LocalId,
-    header: BlockId,
-    done: BlockId,
+pub(super) struct IndexedLoop {
+    pub index: LocalId,
+    pub header: BlockId,
+    pub done: BlockId,
 }
 
 #[derive(Clone, Copy)]
@@ -42,24 +43,6 @@ enum ArrayTest {
 }
 
 impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
-    pub(super) fn array_append(
-        &mut self,
-        array: Operand,
-        element: Operand,
-        ty: &Ty,
-        span: Span,
-    ) -> Operand {
-        let mty = self.lower_ty(ty);
-        let out = self.b.new_temp(mty, Some("arr_appended".into()), span);
-        self.emit_runtime_call(
-            symbols::RT_ARRAY_PUSH,
-            vec![array, element, Operand::Const(MirConst::NullPtr)],
-            Some(Place::local(out)),
-            span,
-        );
-        Operand::move_local(out)
-    }
-
     /// Lowers a `WellKnown` call with an already-evaluated optional receiver.
     pub(super) fn lower_well_known_call(
         &mut self,
@@ -72,6 +55,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     ) -> Operand {
         if let Some(search) = Search::for_method(wk) {
             return self.lower_search(search, eval_rec, args, ret_ty, span);
+        }
+        if let Some(kind) = UpdateKind::of_method(wk) {
+            let Some((receiver, _)) = eval_rec else {
+                return self.internal_error_operand("missing update receiver", ret_ty, span);
+            };
+            return self.lower_update(kind, receiver, ret_ty, &Operands::Values(args), span);
         }
         match wk {
             // ---- Prelude ----
@@ -243,20 +232,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             }
 
             // ---- Array & Dict methods ----
-            WellKnown::ArrayAppendingMethod => {
-                let Some((rec, _)) = eval_rec else {
-                    return self.internal_error_operand(
-                        "missing Array.appending receiver",
-                        ret_ty,
-                        span,
-                    );
-                };
-                let elem = self.lower_expr(&args[0]);
-                if !self.is_live() {
-                    return Operand::const_void();
-                }
-                self.array_append(rec, elem, ret_ty, span)
-            }
             WellKnown::ArrayForEachMethod => self.lower_array_for_each(eval_rec, args, span),
             WellKnown::ArrayMapMethod => {
                 self.lower_array_transform(ArrayTransform::Map, eval_rec, args, ret_ty, span)
@@ -279,25 +254,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             WellKnown::ArrayParEachMethod => self.lower_array_par_each_rt(eval_rec, args, span),
             WellKnown::ArrayParReduceMethod => {
                 self.lower_par_reduce_rt(eval_rec, args, false, ret_ty, span)
-            }
-            WellKnown::DictRemovingMethod => {
-                let Some((rec, _)) = eval_rec else {
-                    return self.internal_error_operand(
-                        "missing Dict.removing receiver",
-                        ret_ty,
-                        span,
-                    );
-                };
-                let key = self.lower_expr(&args[0]);
-                let mty = self.lower_ty(ret_ty);
-                let out = self.b.new_temp(mty, None, span);
-                self.emit_runtime_call(
-                    symbols::RT_DICT_REMOVE,
-                    vec![rec, key],
-                    Some(Place::local(out)),
-                    span,
-                );
-                Operand::move_local(out)
             }
 
             // ---- Atomic ----
@@ -1082,24 +1038,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             // ---- Extended Array Methods (`245..=264`) ----
             WellKnown::ArrayGetMethod => self.lower_array_get(eval_rec, args, ret_ty, span),
             WellKnown::ArraySliceMethod => self.lower_array_slice(eval_rec, args, ret_ty, span),
-            WellKnown::ArrayAppendingContentsOfMethod => {
-                self.lower_array_appending_contents_of(eval_rec, args, ret_ty, span)
-            }
-            WellKnown::ArrayInsertingAtMethod => {
-                self.lower_array_inserting_at(eval_rec, args, ret_ty, span)
-            }
-            WellKnown::ArrayRemovingAtMethod => {
-                self.lower_array_removing_at(eval_rec, args, ret_ty, span)
-            }
-            WellKnown::ArrayRemovingFirstMethod => {
-                self.lower_array_removing_end(eval_rec, true, ret_ty, span)
-            }
-            WellKnown::ArrayRemovingLastMethod => {
-                self.lower_array_removing_end(eval_rec, false, ret_ty, span)
-            }
-            WellKnown::ArrayReplacingAtWithMethod => {
-                self.lower_array_replacing_at(eval_rec, args, ret_ty, span)
-            }
             WellKnown::ArrayReversedMethod => self.lower_array_reversed(eval_rec, ret_ty, span),
             WellKnown::ArraySortedMethod => self.lower_array_sorted(eval_rec, None, span),
             WellKnown::ArraySortedByMethod => self.lower_array_sorted(eval_rec, args.first(), span),
@@ -1155,45 +1093,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             }
             WellKnown::DictGetDefaultMethod => {
                 self.lower_dict_get_default(eval_rec, args, ret_ty, span)
-            }
-            WellKnown::DictInsertingForKeyMethod => {
-                let Some((rec, _)) = eval_rec else {
-                    return self.internal_error_operand(
-                        "missing Dict.inserting receiver",
-                        ret_ty,
-                        span,
-                    );
-                };
-                let val = self.lower_expr(&args[0]);
-                let key = self.lower_expr(&args[1]);
-                let out_mty = self.lower_ty(ret_ty);
-                let out = self.b.new_temp(out_mty, None, span);
-                self.emit_runtime_call(
-                    symbols::RT_DICT_INSERT,
-                    vec![rec, key, val, Operand::Const(MirConst::NullPtr)],
-                    Some(Place::local(out)),
-                    span,
-                );
-                Operand::move_local(out)
-            }
-            WellKnown::DictMergingMethod => {
-                let Some((rec, _)) = eval_rec else {
-                    return self.internal_error_operand(
-                        "missing Dict.merging receiver",
-                        ret_ty,
-                        span,
-                    );
-                };
-                let other = self.lower_expr(&args[0]);
-                let out_mty = self.lower_ty(ret_ty);
-                let out = self.b.new_temp(out_mty, None, span);
-                self.emit_runtime_call(
-                    "rt_dict_merge",
-                    vec![rec, other],
-                    Some(Place::local(out)),
-                    span,
-                );
-                Operand::move_local(out)
             }
             WellKnown::DictMapValuesMethod | WellKnown::DictFilterMethod => {
                 self.lower_dict_transform(wk, eval_rec, args, ret_ty, span)
@@ -1263,59 +1162,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 );
                 Operand::move_local(out)
             }
-            WellKnown::SetInsertingMethod => {
-                let Some((rec, _)) = eval_rec else {
-                    return self.internal_error_operand(
-                        "missing Set.inserting receiver",
-                        ret_ty,
-                        span,
-                    );
-                };
-                let elem = self.lower_expr(&args[0]);
-                let out_mty = self.lower_ty(ret_ty);
-                let out = self.b.new_temp(out_mty, None, span);
-                self.emit_runtime_call(
-                    symbols::RT_SET_INSERT,
-                    vec![rec, elem, Operand::Const(MirConst::NullPtr)],
-                    Some(Place::local(out)),
-                    span,
-                );
-                Operand::move_local(out)
-            }
-            WellKnown::SetRemovingMethod => {
-                let Some((rec, _)) = eval_rec else {
-                    return self.internal_error_operand(
-                        "missing Set.removing receiver",
-                        ret_ty,
-                        span,
-                    );
-                };
-                let elem = self.lower_expr(&args[0]);
-                let out_mty = self.lower_ty(ret_ty);
-                let out = self.b.new_temp(out_mty, None, span);
-                self.emit_runtime_call(
-                    symbols::RT_SET_REMOVE,
-                    vec![rec, elem],
-                    Some(Place::local(out)),
-                    span,
-                );
-                Operand::move_local(out)
-            }
-            WellKnown::SetUnionMethod => {
-                let Some((rec, _)) = eval_rec else {
-                    return self.internal_error_operand("missing Set.union receiver", ret_ty, span);
-                };
-                let other = self.lower_expr(&args[0]);
-                let out_mty = self.lower_ty(ret_ty);
-                let out = self.b.new_temp(out_mty, None, span);
-                self.emit_runtime_call(
-                    "rt_set_union",
-                    vec![rec, other],
-                    Some(Place::local(out)),
-                    span,
-                );
-                Operand::move_local(out)
-            }
             WellKnown::SetIntersectionMethod => {
                 let Some((rec, _)) = eval_rec else {
                     return self.internal_error_operand(
@@ -1329,44 +1175,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let out = self.b.new_temp(out_mty, None, span);
                 self.emit_runtime_call(
                     "rt_set_intersection",
-                    vec![rec, other],
-                    Some(Place::local(out)),
-                    span,
-                );
-                Operand::move_local(out)
-            }
-            WellKnown::SetSubtractingMethod => {
-                let Some((rec, _)) = eval_rec else {
-                    return self.internal_error_operand(
-                        "missing Set.subtracting receiver",
-                        ret_ty,
-                        span,
-                    );
-                };
-                let other = self.lower_expr(&args[0]);
-                let out_mty = self.lower_ty(ret_ty);
-                let out = self.b.new_temp(out_mty, None, span);
-                self.emit_runtime_call(
-                    "rt_set_subtracting",
-                    vec![rec, other],
-                    Some(Place::local(out)),
-                    span,
-                );
-                Operand::move_local(out)
-            }
-            WellKnown::SetSymmetricDifferenceMethod => {
-                let Some((rec, _)) = eval_rec else {
-                    return self.internal_error_operand(
-                        "missing Set.symmetricDifference receiver",
-                        ret_ty,
-                        span,
-                    );
-                };
-                let other = self.lower_expr(&args[0]);
-                let out_mty = self.lower_ty(ret_ty);
-                let out = self.b.new_temp(out_mty, None, span);
-                self.emit_runtime_call(
-                    "rt_set_symmetric_difference",
                     vec![rec, other],
                     Some(Place::local(out)),
                     span,
@@ -3448,7 +3256,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         buffer
     }
 
-    fn array_length(&mut self, array: LocalId, span: Span) -> LocalId {
+    pub(super) fn array_length(&mut self, array: LocalId, span: Span) -> LocalId {
         let len = self.b.new_temp(MirType::i64(), None, span);
         self.emit_runtime_call(
             symbols::RT_ARRAY_LEN,
@@ -3459,7 +3267,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         len
     }
 
-    fn begin_array_loop(&mut self, array: LocalId, span: Span) -> IndexedLoop {
+    pub(super) fn begin_array_loop(&mut self, array: LocalId, span: Span) -> IndexedLoop {
         let len = self.array_length(array, span);
         self.begin_indexed_loop(Operand::const_i64(0), len, span)
     }
@@ -3494,13 +3302,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
     }
 
-    fn finish_indexed_loop(&mut self, scan: IndexedLoop, span: Span) {
+    pub(super) fn finish_indexed_loop(&mut self, scan: IndexedLoop, span: Span) {
         self.advance_indexed_loop(&scan, span);
         self.poll_loop_back_edge(scan.header, span);
         self.b.switch_to_block(scan.done);
     }
 
-    fn advance_indexed_loop(&mut self, scan: &IndexedLoop, span: Span) {
+    pub(super) fn advance_indexed_loop(&mut self, scan: &IndexedLoop, span: Span) {
         self.b.assign(
             scan.index,
             Rvalue::BinaryOp {
@@ -3512,7 +3320,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         );
     }
 
-    fn array_item(&mut self, array: LocalId, index: LocalId, ty: MirType, span: Span) -> LocalId {
+    pub(super) fn array_item(
+        &mut self,
+        array: LocalId,
+        index: LocalId,
+        ty: MirType,
+        span: Span,
+    ) -> LocalId {
         let item = self.b.new_temp(ty, None, span);
         self.b.assign(
             item,
@@ -3522,7 +3336,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         item
     }
 
-    fn push_array_item(&mut self, array: LocalId, item: Operand, span: Span) {
+    pub(super) fn push_array_item(&mut self, array: LocalId, item: Operand, span: Span) {
         let Some(dest) = self.b.func().local_decl(array) else {
             self.emit_internal_error("missing array destination", span);
             return;
@@ -3658,7 +3472,11 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.b.goto(advance, span);
                 self.b.switch_to_block(advance);
             }
-            ArrayTransform::FlatMap => self.emit_append_all_into(result, mapped, out_ty, span),
+            ArrayTransform::FlatMap => {
+                if let Some(inner) = self.begin_append(result, mapped, span) {
+                    self.finish_indexed_loop(inner, span);
+                }
+            }
         }
         self.finish_indexed_loop(scan, span);
         Operand::move_local(result)
@@ -5749,236 +5567,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         Operand::move_local(out_arr)
     }
 
-    fn emit_append_all_into(
-        &mut self,
-        dest: LocalId,
-        source: LocalId,
-        element_ty: MirType,
-        span: Span,
-    ) {
-        let scan = self.begin_array_loop(source, span);
-        let item = self.array_item(source, scan.index, element_ty, span);
-        self.push_array_item(dest, Operand::move_local(item), span);
-        self.finish_indexed_loop(scan, span);
-    }
-
-    fn lower_array_appending_contents_of(
-        &mut self,
-        eval_rec: Option<(Operand, Ty)>,
-        args: &[HirExpr],
-        ret_ty: &Ty,
-        span: Span,
-    ) -> Operand {
-        let Some((arr_op, arr_ty)) = eval_rec else {
-            return self.internal_error_operand(
-                "missing Array.appending(contentsOf:) receiver",
-                ret_ty,
-                span,
-            );
-        };
-        let out_mty = self.lower_ty(ret_ty);
-        let out_arr = self.b.new_local(out_mty, true, None, span);
-        self.b.assign(out_arr, Rvalue::Use(arr_op), span);
-        let Some(other) = self.collection_argument(&args[0]) else {
-            return Operand::const_void();
-        };
-        let elem_mty = self.seq_elem_mty(&arr_ty);
-        self.emit_append_all_into(out_arr, other, elem_mty, span);
-        Operand::move_local(out_arr)
-    }
-
-    fn lower_array_inserting_at(
-        &mut self,
-        receiver: Option<(Operand, Ty)>,
-        args: &[HirExpr],
-        ret_ty: &Ty,
-        span: Span,
-    ) -> Operand {
-        let Some((array, _)) = self.array_input(receiver, span) else {
-            return Operand::const_void();
-        };
-        let Some(value) = self.collection_argument(&args[0]) else {
-            return Operand::const_void();
-        };
-        let Some(at) = self.collection_argument(&args[1]) else {
-            return Operand::const_void();
-        };
-        self.array_insert(
-            Operand::move_local(array),
-            Operand::move_local(value),
-            Operand::move_local(at),
-            ret_ty,
-            span,
-        )
-    }
-
-    /// The runtime clamps `at` to the bounds of the array.
-    pub(super) fn array_insert(
-        &mut self,
-        array: Operand,
-        element: Operand,
-        at: Operand,
-        ty: &Ty,
-        span: Span,
-    ) -> Operand {
-        let ty = self.lower_ty(ty);
-        let result = self.b.new_temp(ty, None, span);
-        self.emit_runtime_call(
-            symbols::RT_ARRAY_INSERT,
-            vec![array, element, at],
-            Some(Place::local(result)),
-            span,
-        );
-        Operand::move_local(result)
-    }
-
-    fn lower_array_removing_at(
-        &mut self,
-        receiver: Option<(Operand, Ty)>,
-        args: &[HirExpr],
-        ret_ty: &Ty,
-        span: Span,
-    ) -> Operand {
-        let Some((array, _)) = self.array_input(receiver, span) else {
-            return Operand::const_void();
-        };
-        let Some(at) = self.collection_argument(&args[0]) else {
-            return Operand::const_void();
-        };
-        self.array_remove(
-            Operand::move_local(array),
-            Operand::move_local(at),
-            ret_ty,
-            span,
-        )
-    }
-
-    fn lower_array_removing_end(
-        &mut self,
-        receiver: Option<(Operand, Ty)>,
-        remove_first: bool,
-        ret_ty: &Ty,
-        span: Span,
-    ) -> Operand {
-        let Some((array, _)) = self.array_input(receiver, span) else {
-            return Operand::const_void();
-        };
-        let at = if remove_first {
-            Operand::const_i64(0)
-        } else {
-            Operand::move_local(self.array_last_index(array, span))
-        };
-        self.array_remove(Operand::move_local(array), at, ret_ty, span)
-    }
-
-    /// The index of the last element, or -1 for an empty array.
-    pub(super) fn array_last_index(&mut self, array: LocalId, span: Span) -> LocalId {
-        let len = self.array_length(array, span);
-        let last = self.b.new_temp(MirType::i64(), None, span);
-        self.b.assign(
-            last,
-            Rvalue::BinaryOp {
-                op: BinaryOp::WrapSub,
-                lhs: Operand::copy_local(len),
-                rhs: Operand::const_i64(1),
-            },
-            span,
-        );
-        last
-    }
-
-    /// The runtime returns the array unchanged if there is no element `at`.
-    pub(super) fn array_remove(
-        &mut self,
-        array: Operand,
-        at: Operand,
-        ty: &Ty,
-        span: Span,
-    ) -> Operand {
-        let ty = self.lower_ty(ty);
-        let result = self.b.new_temp(ty, None, span);
-        self.emit_runtime_call(
-            symbols::RT_ARRAY_REMOVE,
-            vec![array, at],
-            Some(Place::local(result)),
-            span,
-        );
-        Operand::move_local(result)
-    }
-
-    fn lower_array_replacing_at(
-        &mut self,
-        eval_rec: Option<(Operand, Ty)>,
-        args: &[HirExpr],
-        ret_ty: &Ty,
-        span: Span,
-    ) -> Operand {
-        let Some((arr_op, _arr_ty)) = eval_rec else {
-            return self.internal_error_operand(
-                "missing Array.replacing(at:with:) receiver",
-                ret_ty,
-                span,
-            );
-        };
-        let at_op = self.lower_expr(&args[0]);
-        if !self.is_live() {
-            return Operand::const_void();
-        }
-        let val_op = self.lower_expr(&args[1]);
-        if !self.is_live() {
-            return Operand::const_void();
-        }
-        let at = self.b.new_temp(MirType::i64(), None, span);
-        self.b.assign(at, Rvalue::Use(at_op), span);
-        let value_ty = self.lower_ty(&args[1].ty);
-        let value = self.b.new_temp(value_ty, None, span);
-        self.b.assign(value, Rvalue::Use(val_op), span);
-        self.array_replace(arr_op, at, value, ret_ty, span)
-    }
-
-    pub(super) fn array_replace(
-        &mut self,
-        array: Operand,
-        at: LocalId,
-        value: LocalId,
-        ty: &Ty,
-        span: Span,
-    ) -> Operand {
-        let ty = self.lower_ty(ty);
-        let result = self.b.new_local(ty, true, None, span);
-        self.b.assign(result, Rvalue::Use(array), span);
-        self.b.assign(
-            Place::local(result).index(at),
-            Rvalue::Use(Operand::move_local(value)),
-            span,
-        );
-        Operand::move_local(result)
-    }
-
-    /// Append without a cancellation check. The caller's field is empty
-    /// until the whole result is stored, and an early exit would lose it.
-    pub(super) fn array_append_all(
-        &mut self,
-        array: Operand,
-        more: LocalId,
-        ty: &Ty,
-        span: Span,
-    ) -> Operand {
-        let ty = self.lower_ty(ty);
-        let MirType::Array(element) = ty.clone() else {
-            return self.internal_error_operand("append to a non-array", &Ty::Void, span);
-        };
-        let result = self.b.new_local(ty, true, None, span);
-        self.b.assign(result, Rvalue::Use(array), span);
-        let scan = self.begin_array_loop(more, span);
-        let item = self.array_item(more, scan.index, *element, span);
-        self.push_array_item(result, Operand::move_local(item), span);
-        self.advance_indexed_loop(&scan, span);
-        self.b.goto(scan.header, span);
-        self.b.switch_to_block(scan.done);
-        Operand::move_local(result)
-    }
-
     fn lower_array_reversed(
         &mut self,
         receiver: Option<(Operand, Ty)>,
@@ -6097,27 +5685,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             span,
         );
         let out_mty = self.lower_ty(ret_ty);
-        let out = self.b.new_temp(out_mty, None, span);
-        let discr = self.b.new_temp(MirType::i64(), None, span);
-        self.b
-            .assign(discr, Rvalue::Discriminant(Place::local(opt_tmp)), span);
-        let bb_some = self.b.new_block();
-        let bb_none = self.b.new_block();
+        let out = self.b.new_temp(out_mty.clone(), None, span);
+        let (bb_some, bb_none) = self.branch_on_tag(opt_tmp, OPT_SOME_TAG, span);
         let bb_join = self.b.new_block();
-        self.b.switch_int(
-            Operand::move_local(discr),
-            vec![(i128::from(OPT_SOME_TAG), bb_some)],
-            bb_none,
-            span,
-        );
         self.b.switch_to_block(bb_some);
-        self.b.assign(
-            out,
-            Rvalue::Use(Operand::Copy(
-                Place::local(opt_tmp).variant_payload(OPT_SOME_TAG, 0),
-            )),
-            span,
-        );
+        let found = self.take_payload(opt_tmp, OPT_SOME_TAG, out_mty, span);
+        self.b.assign(out, Rvalue::Use(found), span);
         self.b.goto(bb_join, span);
         self.b.switch_to_block(bb_none);
         self.b.assign(out, Rvalue::Use(def_op), span);

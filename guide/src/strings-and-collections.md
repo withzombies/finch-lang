@@ -186,15 +186,25 @@ assert(snapshot.count == 2)
 assert(tags.count == 3)
 ```
 
-Assigning the result back to the same variable or class field, as in
+Assigning the result back to where the value came from, as in
 `self.tags = self.tags.appending(tag)`, updates the storage in place if
-nothing else holds it. This covers `appending`, `replacing(at:with:)`,
-`inserting`, `removing`, `removingFirst()` and `removingLast()`. Inserting or
-removing in the middle of an array still moves the elements after that
-position, so prefer the end of a large array.
+nothing else holds it. This covers
 
-The same holds for a struct that contains the collection, for an array
-element and for a method that returns `self.copy(...)`:
+- `appending`, `replacing(at:with:)`, `inserting`, `removing`,
+  `removingFirst()` and `removingLast()` on an array,
+- `inserting`, `removing` and `merging` on a dictionary,
+- `inserting`, `removing`, `union`, `subtracting` and `symmetricDifference`
+  on a set,
+- `+`, `+=` and an f-string that starts with the old string, as in
+  `line = f"{line}, {word}"`.
+
+Inserting or removing in the middle of an array still moves the elements
+after that position, so prefer the end of a large array. `intersection`
+builds a new set.
+
+The value can be a variable, a class or actor field, or part of another
+value: a struct, a tuple, an optional, an array element or a dictionary entry.
+Rebuild the outer value in the same assignment:
 
 ```finch
 struct Order {
@@ -209,24 +219,44 @@ impl Order {
 }
 
 var orders = [Order(id: 1, items: [])]
+var byDay: [String: [Int]] = [:]
+var latest: (Int, [Int]) = (0, [])
+var draft: [Int]? = .some([])
 for item in 0..<3 {
-    orders[0] = orders[0].adding(item)     // no copy of the earlier items
+    // None of these copies the earlier items.
+    orders[0] = orders[0].adding(item)
+    byDay["mon"] = byDay.get("mon", default: []).appending(item)
+    latest = (item, latest.1.appending(item))
+    if let items = draft { draft = .some(items.appending(item)) }
 }
 assert(orders[0].items == [0, 1, 2])
+assert(byDay["mon"] == .some([0, 1, 2]))
+assert(latest.1 == [0, 1, 2] && draft == .some([0, 1, 2]))
 ```
+
+A function works as well, like `adding` above, if its whole body is one
+expression that returns the updated value.
 
 Finch copies the collection if its old value could still be read during the
 update. That happens in these cases:
 
-- Another variable or a closure still holds the old value.
-- The keys of a dictionary or set in a class field or struct have a
-  handwritten `Hashable` or `Equatable`. Keys that request both in their
-  header, as in `struct Key: Equatable, Hashable`, avoid the copy.
-- A class field or array element is updated by a method that does more than
-  return `self.copy(...)`. Update a local variable and store it afterwards.
+- Another variable or a closure still holds the old value. A `match` holds the
+  value it inspects until the arm ends, so use `if let` to update an optional.
+- The collection contains class instances and `if let` gave it a name. A name
+  keeps its instances until the end of its scope. Use `??` instead, as in
+  `draft = .some((draft ?? []).appending(item))`.
+- The keys of a dictionary or set have a handwritten `Hashable` or
+  `Equatable`, and the collection is not simply a local variable. Keys that
+  request both in their header, as in `struct Key: Equatable, Hashable`, avoid
+  the copy.
+- `merging` can replace class instances in such a dictionary. Assign the
+  entries with a subscript instead.
+- The new value of a field, element or entry comes from a function with more
+  than one expression in its body. Update a local variable and store it
+  afterwards.
 
-`finch lint` reports the last two in a loop as `L0029`, except for array
-elements.
+`finch lint` reports the last three cases in a loop as `L0029` when the old value is
+in a field. It does not report array elements or dictionary entries.
 
 Use `appending(contentsOf:)` to combine two arrays. The order within
 each array stays the same.

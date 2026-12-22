@@ -645,7 +645,7 @@ fn arc_elaborate_runtime_borrows_and_overwritten_call_dest() {
     let acc = b.new_local(MirType::String, true, Some("acc".into()), Span::DUMMY);
     let bb1 = b.new_block();
     let bb2 = b.new_block();
-    // First call: `RT_STRING_CONCAT` borrows both `prefix` (`Move`) and `name` (`Copy`).
+    // First call: `RT_STRING_CONCAT` consumes `prefix` (`Move`) and borrows `name` (`Copy`).
     b.call(
         MirCallee::runtime(symbols::RT_STRING_CONCAT),
         vec![
@@ -660,7 +660,8 @@ fn arc_elaborate_runtime_borrows_and_overwritten_call_dest() {
         Span::DUMMY,
     );
     b.switch_to_block(bb1);
-    // Second call: overwrites already-initialized `acc` while borrowing `acc` and `name`.
+    // Second call: consumes a claim on `acc` while `acc` keeps its own until the
+    // result replaces it.
     b.call(
         MirCallee::runtime(symbols::RT_STRING_CONCAT),
         vec![
@@ -686,9 +687,9 @@ fn arc_elaborate_runtime_borrows_and_overwritten_call_dest() {
     let stats = run_arc_elaboration(&m, &mut f);
     verify_function(&m, &f).expect("borrowed runtime call + overwritten dest must verify");
     assert_eq!(stats.copies_promoted_to_moves, 0);
-    assert_eq!(stats.rc_incs_inserted, 0);
+    assert_eq!(stats.rc_incs_inserted, 1); // the consumed claim on acc
     assert_eq!(stats.replacements_ordered, 1);
-    assert!(stats.rc_decs_inserted >= 3); // prefix + displaced acc + name
+    assert_eq!(stats.rc_decs_inserted, 2); // displaced acc + name
 }
 
 #[test]

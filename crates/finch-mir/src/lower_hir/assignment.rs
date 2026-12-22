@@ -2,15 +2,18 @@
 //! receiver and each index are values to save. A path through a struct or
 //! array is storage to revisit, since the RHS can update a sibling field.
 
-use finch_abi::symbols;
 use finch_diagnostics::Span;
-use finch_sema::hir::{AssignOp, HirAssignTarget};
-use finch_sema::{HirExpr, HirExprKind, WellKnown};
+use finch_sema::hir::{AssignOp, BinaryOp, HirAssignTarget};
+use finch_sema::updates::{Operands, UpdateKind};
+use finch_sema::{HirExpr, HirExprKind, Ty};
 
 use super::fn_lower::{FnLowerer, LocalBinding};
-use crate::ir::{LocalId, MirConst, MirType, Operand, Place, Projection, Rvalue, StatementKind};
+use super::owners::{Owner, extend};
+use super::rebuild::{Pending, Retired};
+use crate::ir::{LocalId, MirType, Operand, Place, Projection, Rvalue, StatementKind};
 
-enum Target {
+#[derive(Clone)]
+pub(super) enum Target {
     FreshCell(finch_sema::LocalId),
     Store(Place),
     Weak(Place),
@@ -38,54 +41,65 @@ impl FnLowerer<'_, '_> {
         // A class-field projection may also refer to a capture box. Track
         // only the receiver snapshots this assignment actually owns.
         let mut receivers = Vec::new();
-        let Some(target) = self.prepare_target(target, span, &mut receivers) else {
+        let Some(place) = self.prepare_target(target, span, &mut receivers) else {
             return;
         };
-        let rhs = if let Some(binary) = op.binary() {
-            let Target::Store(path) = &target else {
-                self.emit_internal_error("invalid compound assignment target", span);
-                return;
-            };
-            let Some(read) = self.access(path.clone(), span) else {
-                return;
-            };
-            let ty = self.lower_ty(&value.ty);
-            let old = self.read_projected_place(read.place, ty, None, span);
-            // The store revisits the current rows. These read snapshots
-            // must not pin old elements if the RHS replaces a row.
-            for (_, row) in read.parents.into_iter().rev() {
-                self.release_assignment_snapshot(row, span);
-            }
-            let rhs = self.lower_expr(value);
-            if !self.is_live() {
-                return;
-            }
+        let mut retired = Retired::default();
+        let new = if let Some(binary) = op.binary() {
+            self.lower_compound(binary, &place, value, &mut retired, span)
+        } else {
+            self.lower_replacement(target, &place, value, &mut retired)
+        };
+        let Some(new) = new else { return };
+        self.store_target(place, new, span);
+        self.release_retired(retired, span);
+        // Keep every destination alive through tuple stores and
+        // writeback, even if the RHS replaced the original reference.
+        for receiver in receivers.into_iter().rev() {
+            self.b.storage_dead(receiver, span);
+        }
+    }
+
+    fn lower_compound(
+        &mut self,
+        op: BinaryOp,
+        target: &Target,
+        value: &HirExpr,
+        retired: &mut Retired,
+        span: Span,
+    ) -> Option<Operand> {
+        let Target::Store(place) = target else {
+            self.emit_internal_error("invalid compound assignment target", span);
+            return None;
+        };
+        let owned = !place.is_local();
+        let old = if owned {
+            Operand::move_local(self.read_target(target, span)?)
+        } else {
+            Operand::Copy(place.clone())
+        };
+        if op == BinaryOp::Add && self.resolve_ty(&value.ty) == Ty::String {
+            let more = Operands::Values(std::slice::from_ref(value));
+            let (old, args) = self.save_update_inputs(old, MirType::String, &more, span)?;
+            // The last use of a plain local already moves its value.
+            let owners = owned.then(|| Owner::new(target.clone()));
+            let join = Pending::update(UpdateKind::StringJoin, old, args, span);
+            let joined = self.finish_rebuild(join, owners.as_slice(), retired);
+            return Some(Operand::move_local(joined));
+        }
+        let ty = self.lower_ty(&value.ty);
+        let old = self.save_operand(old, ty, span);
+        let new = self.lower_expr(value);
+        self.is_live().then(|| {
             self.lower_eager_binary(
-                binary,
+                op,
                 (Operand::move_local(old), span),
-                (rhs, value.span),
+                (new, value.span),
                 &value.ty,
                 &value.ty,
                 span,
             )
-        } else if let Target::Store(place) = &target
-            && let Some(rebuilt) = self.rebuild_in_place(place, value, &mut receivers)
-        {
-            if !self.is_live() {
-                return;
-            }
-            rebuilt
-        } else {
-            self.lower_expr(value)
-        };
-        if self.is_live() {
-            self.store_target(target, rhs, span);
-            // Keep every destination alive through tuple stores and
-            // writeback, even if the RHS replaced the original reference.
-            for receiver in receivers.into_iter().rev() {
-                self.release_assignment_snapshot(receiver, span);
-            }
-        }
+        })
     }
 
     pub(super) fn release_assignment_snapshot(&mut self, local: LocalId, span: Span) {
@@ -142,6 +156,7 @@ impl FnLowerer<'_, '_> {
                 let container = self.value_path(receiver, receivers)?;
                 let key = self.save_expr(index)?;
                 if *is_dict {
+                    receivers.push(key);
                     Target::Dictionary { container, key }
                 } else {
                     Target::Store(container.index(key))
@@ -229,7 +244,36 @@ impl FnLowerer<'_, '_> {
         Some(Access { place, parents })
     }
 
-    fn store_target(&mut self, target: Target, value: Operand, span: Span) {
+    /// Read the current value of a target with its own claim. The result
+    /// for a dictionary is an optional.
+    pub(super) fn read_target(&mut self, target: &Target, span: Span) -> Option<LocalId> {
+        let (Target::Store(path)
+        | Target::Dictionary {
+            container: path, ..
+        }) = target
+        else {
+            self.emit_internal_error("cannot read this assignment target", span);
+            return None;
+        };
+        let Access { place, parents } = self.access(path.clone(), span)?;
+        let value = if let Target::Dictionary { key, .. } = target {
+            self.dict_value(&place, *key, span)
+        } else {
+            let Some(ty) = self.ctx.module.place_ty(self.b.func(), &place) else {
+                self.emit_internal_error("missing type of assignment target", span);
+                return None;
+            };
+            self.read_projected_place(place, ty, None, span)
+        };
+        // A store revisits the current rows. These snapshots must not pin
+        // the old elements until then.
+        for (_, row) in parents.into_iter().rev() {
+            self.release_assignment_snapshot(row, span);
+        }
+        Some(value)
+    }
+
+    pub(super) fn store_target(&mut self, target: Target, value: Operand, span: Span) {
         let (path, dict_key) = match target {
             Target::Discard => return self.discard_result(value, span),
             Target::Tuple(parts) => {
@@ -278,52 +322,48 @@ impl FnLowerer<'_, '_> {
                 self.emit_internal_error("missing dictionary storage", span);
                 return;
             };
-            let quiet = self.edits_quietly(&ty);
-            let current = self.read_projected_place(place.clone(), ty.clone(), None, span);
+            let kind = UpdateKind::DictInsert;
+            let quiet = self.edits_quietly(kind, &ty);
+            let ty_is_observable = ty.release_is_observable(&self.ctx.module);
+            let value_ty = match &ty {
+                MirType::Dict(_, value) => (**value).clone(),
+                _ => MirType::Void,
+            };
+            let current = self.read_projected_place(place.clone(), ty, None, span);
+            // An assignment can store twice, so leave the key in its slot.
+            let key_ty = self.b.func().locals[key.index()].ty.clone();
+            let args = [
+                self.save_operand(value, value_ty, span),
+                self.save_operand(Operand::copy_local(key), key_ty, span),
+            ];
             // Unlike appending, a subscript write reads its container *after*
             // the RHS. The saved handle therefore still matches. Retain the
             // field whenever hashing or equality could run a user method that
             // observes the dictionary. A plain local needs this only if its
             // values are observable. Otherwise the last use moves it.
-            let ty_is_observable = ty.release_is_observable(&self.ctx.module);
             if quiet && (!place.is_local() || ty_is_observable) {
-                displaced =
-                    self.save_displaced(WellKnown::DictRemovingMethod, current, &[key], span);
-                if let Some((slot, row)) = parents.last() {
-                    self.clear_buffer(slot, *row, span);
-                }
+                displaced = self.save_displaced(kind, current, &args, span);
+                self.detach_rows(&parents, &place, span);
                 self.clear_buffer(&place, current, span);
             }
-            let updated = self.b.new_temp(ty, Some("cow_updated".into()), span);
-            self.emit_runtime_call(
-                symbols::RT_DICT_INSERT,
-                vec![
-                    Operand::move_local(current),
-                    Operand::move_local(key),
-                    value,
-                    Operand::Const(MirConst::NullPtr),
-                ],
-                Some(Place::local(updated)),
-                span,
-            );
-            Operand::move_local(updated)
+            Operand::move_local(self.apply_update(kind, current, &args, span))
         } else {
-            // For rows[i][j], access just retained the current row after
-            // evaluating the RHS. Release the slot's claim before the inner
-            // write so a unique row stays unique. Real snapshots still force
-            // CoW. Keep the slot intact for deferred reads, and any element
-            // whose release could run user code until we reinstall the row.
-            if let Some((slot, row)) = parents.last()
-                && matches!(place.projections.as_slice(), [Projection::Index(_)])
-                && value.place().is_none_or(Place::is_local)
-            {
-                if let [Projection::Index(at)] = place.projections.as_slice() {
-                    displaced =
-                        self.save_displaced(WellKnown::ArrayRemovingAtMethod, *row, &[*at], span);
+            if !parents.is_empty() && place.is_array_element() {
+                let Some(ty) = self.ctx.module.place_ty(self.b.func(), &place) else {
+                    self.emit_internal_error("missing type for array element", span);
+                    return;
+                };
+                let value = self.save_operand(value, ty.clone(), span);
+                // Releasing the old element can run a user method. Wait until
+                // every row is back in its place.
+                if ty.release_is_observable(&self.ctx.module) {
+                    displaced = Some(self.read_projected_place(place.clone(), ty, None, span));
                 }
-                self.clear_buffer(slot, *row, span);
+                self.detach_rows(&parents, &place, span);
+                Operand::move_local(value)
+            } else {
+                value
             }
-            value
         };
         self.b.assign(place, Rvalue::Use(replacement), span);
         for (parent, element) in parents.into_iter().rev() {
@@ -332,6 +372,37 @@ impl FnLowerer<'_, '_> {
         }
         if let Some(displaced) = displaced {
             self.release_assignment_snapshot(displaced, span);
+        }
+    }
+
+    /// `access` took a claim on each row on the way to `place`, but the outer
+    /// array still holds the row as well. Make it give up the collection that
+    /// the write goes through, so that a unique one stays unique. Proceed
+    /// from the root, since an outer copy would share all inner rows again.
+    fn detach_rows(&mut self, parents: &[(Place, LocalId)], place: &Place, span: Span) {
+        let inner = parents.iter().skip(1).map(|(slot, _)| slot).chain([place]);
+        for ((slot, row), next) in parents.iter().zip(inner) {
+            let steps = next.projections.iter();
+            let path: Vec<_> = steps
+                .take_while(|step| !matches!(step, Projection::Index(_)))
+                .copied()
+                .collect();
+            if path.is_empty() {
+                self.clear_buffer(slot, *row, span);
+                continue;
+            }
+            // A struct keeps its other fields in the outer array.
+            let collection = extend(Place::local(*row), &path);
+            let Some(ty) = self.ctx.module.place_ty(self.b.func(), &collection) else {
+                self.emit_internal_error("missing type for a nested collection", span);
+                return;
+            };
+            let held = self.read_projected_place(collection.clone(), ty, None, span);
+            self.clear_buffer(&collection, held, span);
+            let rest = Rvalue::Use(Operand::copy_local(*row));
+            self.b.assign(slot.clone(), rest, span);
+            self.b
+                .assign(collection, Rvalue::Use(Operand::move_local(held)), span);
         }
     }
 }

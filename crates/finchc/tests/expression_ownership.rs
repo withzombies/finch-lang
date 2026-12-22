@@ -1312,3 +1312,317 @@ func main() {
         "450000 300000 150000\n150000 150000 0\n",
     );
 }
+
+/// Places that hold a collection: the setup, the old value, one round of the
+/// loop and the final value. `EXPR` stands for the update of the old value.
+const PLACES: &[[&str; 4]] = &[
+    ["var a = big", "a", "a = EXPR", "a"],
+    ["let h = Field(v: big)", "h.v", "h.v = EXPR", "h.v"],
+    [
+        "var a = big\n    let step = { (i: Int) -> Void in a = EXPR }",
+        "a",
+        "step(i)",
+        "a",
+    ],
+    [
+        "let h = Holder(part: Part(id: 1, v: big))",
+        "h.part.v",
+        "h.part = h.part.copy(v: EXPR)",
+        "h.part.v",
+    ],
+    [
+        "let h = Holder(part: Part(id: 1, v: big))",
+        "h.part.v",
+        "h.part = Part(id: h.part.id + 1, v: EXPR)",
+        "h.part.v",
+    ],
+    [
+        "let h = Holder(part: Part(id: 1, v: big))",
+        "self.v",
+        "h.part = h.part.METHOD(i)",
+        "h.part.v",
+    ],
+    [
+        "let h = Field(v: big)",
+        "v",
+        "h.v = FUNCTION(h.v, i)",
+        "h.v",
+    ],
+    ["var a = (1, big)", "a.1", "a = (a.0 + 1, EXPR)", "a.1"],
+    [
+        "var a: V? = .some(big)",
+        "v",
+        "if let v = a { a = .some(EXPR) }",
+        "(a ?? EMPTY)",
+    ],
+    ["var a = [big]", "a[0]", "a[0] = EXPR", "a[0]"],
+    ["var a = [[big]]", "a[0][0]", "a[0][0] = EXPR", "a[0][0]"],
+    [
+        "var a = [Part(id: 1, v: big)]",
+        "a[0].v",
+        "a[0] = a[0].copy(v: EXPR)",
+        "a[0].v",
+    ],
+    [
+        "var m = [1: big]",
+        "m.get(1, default: EMPTY)",
+        "m[1] = EXPR",
+        "(m[1] ?? EMPTY)",
+    ],
+    [
+        "var m = [1: big]",
+        "(m[1] ?? EMPTY)",
+        "m[1] = EXPR",
+        "(m[1] ?? EMPTY)",
+    ],
+    [
+        "var m = [1: big]",
+        "v",
+        "if let v = m[1] { m[1] = EXPR }",
+        "(m[1] ?? EMPTY)",
+    ],
+];
+
+/// Repeat each update in each place. `updates` pairs an expression on `OLD`
+/// with the number of elements that one round adds. `seed` adds elements to
+/// `v` until it has `size` of them. `size` and `rounds` are
+/// large enough for a single form that copies to exceed the time limit.
+fn check_growth(ty: &str, seed: &str, (size, rounds): (i64, i64), updates: &[(&str, i64)]) {
+    let empty = match ty {
+        "[Int]" => "[]",
+        "[Int: Int]" => "[:]",
+        "String" => "\"\"",
+        _ => "Set()",
+    };
+    // Counting the characters of a long string is slow.
+    let count = if ty == "String" {
+        "utf8.count"
+    } else {
+        "count"
+    };
+    let mut functions = String::new();
+    let mut calls = String::new();
+    let mut expected = String::new();
+    for (update, (expr, added)) in updates.iter().enumerate() {
+        functions += &format!(
+            "func updated{update}(_ v: V, _ i: Int) -> V {{ {} }}\n\
+             impl Part {{ func with{update}(_ i: Int) -> Part {{ self.copy(v: {}) }} }}\n",
+            expr.replace("OLD", "v"),
+            expr.replace("OLD", "self.v"),
+        );
+        for (place, template) in PLACES.iter().enumerate() {
+            let [setup, _, step, result] = template.map(|text| {
+                text.replace("EXPR", &expr.replace("OLD", template[1]))
+                    .replace("METHOD", &format!("with{update}"))
+                    .replace("FUNCTION", &format!("updated{update}"))
+            });
+            functions += &format!(
+                "func t{update}x{place}(_ big: V) -> Int {{\n    {setup}\n    \
+                 for i in 0..<{rounds} {{ {step} }}\n    return {result}.{count}\n}}\n"
+            );
+            calls += &format!("    print(t{update}x{place}(big) - {size})\n");
+            expected += &format!("{}\n", added * rounds);
+        }
+    }
+    let source = format!(
+        "typealias V = {ty}\n\
+         class Field {{ var v: V }}\n\
+         struct Part {{ let id: Int\n    let v: V }}\n\
+         class Holder {{ var part: Part }}\n\
+         {functions}\
+         func main() {{\n    var v: V = EMPTY\n    {seed}\n    let big = v\n{calls}}}\n"
+    )
+    .replace("SIZE", &size.to_string())
+    .replace("EMPTY", empty);
+    check_both("growth", &source, &expected);
+}
+
+#[test]
+fn array_updates_do_not_copy_in_any_place() {
+    check_growth(
+        "[Int]",
+        "for i in 0..<SIZE { v = v.appending(i) }",
+        (2_000_000, 10_000),
+        &[
+            ("OLD.appending(i)", 1),
+            ("OLD.appending(contentsOf: [i, i])", 2),
+            ("OLD.replacing(at: i, with: i)", 0),
+            ("OLD.inserting(i, at: OLD.count)", 1),
+            ("OLD.removing(at: OLD.count - 1)", -1),
+            ("OLD.removingLast()", -1),
+        ],
+    );
+}
+
+#[test]
+fn dictionary_updates_do_not_copy_in_any_place() {
+    check_growth(
+        "[Int: Int]",
+        "for i in 0..<SIZE { v[i] = i }",
+        (100_000, 10_000),
+        &[
+            ("OLD.inserting(i, forKey: i + SIZE)", 1),
+            ("OLD.removing(i)", -1),
+            ("OLD.merging([i + SIZE: 1])", 1),
+        ],
+    );
+}
+
+#[test]
+fn set_updates_do_not_copy_in_any_place() {
+    check_growth(
+        "Set<Int>",
+        "for i in 0..<SIZE { v = v.inserting(i) }",
+        (100_000, 10_000),
+        &[
+            ("OLD.inserting(i + SIZE)", 1),
+            ("OLD.removing(i)", -1),
+            ("OLD.union(Set.from([i + SIZE]))", 1),
+            ("OLD.subtracting(Set.from([i]))", -1),
+            ("OLD.symmetricDifference(Set.from([i]))", -1),
+        ],
+    );
+}
+
+#[test]
+fn text_updates_do_not_copy_in_any_place() {
+    check_growth(
+        "String",
+        "v = \"x\"\n    while v.utf8.count < SIZE { v = v + v }",
+        (1 << 25, 10_000),
+        &[("OLD + \"x\"", 1), ("f\"{OLD}{i % 10}!\"", 2)],
+    );
+}
+
+/// Values that a nested update displaces are dropped once the whole new value
+/// is stored. Stopping early keeps every element.
+#[test]
+fn nested_updates_store_before_drop_and_survive_cancellation() {
+    let source = r##"import sync
+import tasks
+
+let drops = Atomic(0)
+let seen = Atomic(0)
+let partial = Atomic(0)
+
+class Token {
+    let id: Int
+    weak var bag: Bag?
+}
+impl Drop for Token {
+    func drop() {
+        _ = drops.add(1)
+        if let bag = self.bag { _ = seen.add(bag.total()) }
+    }
+}
+struct Part { let id: Int
+    let tokens: [Token] }
+class Bag {
+    var byName: [String: [Token]] = [:]
+    var maybe: [Token]? = nil
+    var pair: (Int, [Token]) = (0, [])
+    var part: Part = Part(id: 0, tokens: [])
+    var grid: [[[Token]]] = [[[]]]
+    var numbers: [Int: [Int]] = [:]
+}
+impl Bag {
+    func total() -> Int {
+        self.byName.get("a", default: []).count + (self.maybe ?? []).count + self.pair.1.count +
+            self.part.tokens.count + self.grid[0][0].count
+    }
+}
+actor Log { var lines: [Int: [String]] = [:] }
+impl Log {
+    func add(_ line: String) -> Int {
+        self.lines[0] = self.lines.get(0, default: []).appending(line)
+        return self.lines.get(0, default: []).count
+    }
+}
+func swapped(_ tokens: [Token], _ next: Token) -> [Token] { tokens.replacing(at: 0, with: next) }
+func check(_ what: String, _ dropped: Int, _ held: Int) {
+    let d = drops.read()
+    let s = seen.read()
+    if d != dropped || s != held { print(f"{what}: {d} drops, {s} seen, expected {dropped} {held}") }
+    _ = drops.add(-d)
+    _ = seen.add(-s)
+}
+func cancelled() -> Int {
+    let more = (0..<300_000).stream().map { _ in 1 }.toArray()
+    var stopped = 0
+    for delay in 1..<7 {
+        let bag = Bag()
+        let result = tasks.withTimeout(milliseconds: delay) { () -> Result<Int, Never> in
+            scoped {
+                for _ in 0..<200 {
+                    bag.numbers[1] = bag.numbers.get(1, default: []).appending(contentsOf: more)
+                }
+                return .ok(1)
+            } onExit: { _ = partial.add(bag.numbers.get(1, default: []).count % 300_000) }
+        }
+        if result.isErr { stopped += 1 }
+    }
+    return stopped
+}
+func main() {
+    let bag = Bag()
+    let token = { (id: Int) -> Token in Token(id: id, bag: .some(bag)) }
+    bag.byName["a"] = bag.byName.get("a", default: []).appending(token(1))
+    bag.maybe = .some([token(2)])
+    bag.pair = (1, [token(3)])
+    bag.part = Part(id: 1, tokens: [token(4)])
+    bag.grid[0][0] = [token(5)]
+    check("fill", 0, 0)
+    bag.byName["a"] = (bag.byName["a"] ?? []).replacing(at: 0, with: token(6))
+    check("dictionary", 1, 5)
+    if let held = bag.maybe { bag.maybe = .some(held.replacing(at: 0, with: token(7))) }
+    check("optional", 1, 5)
+    bag.pair = (2, bag.pair.1.replacing(at: 0, with: token(8)))
+    check("tuple", 1, 5)
+    bag.part = Part(id: 2, tokens: bag.part.tokens.replacing(at: 0, with: token(9)))
+    check("constructor", 1, 5)
+    bag.grid[0][0] = bag.grid[0][0].replacing(at: 0, with: token(10))
+    check("nested", 1, 5)
+    bag.maybe = .some(swapped(bag.maybe ?? [], token(11)))
+    check("function", 1, 5)
+    bag.byName["a"] = bag.byName.get("a", default: []).removingLast()
+    check("remove", 1, 4)
+    let log = Log()
+    _ = log.add("x")
+    print(f"{cancelled() > 0} {partial.read()} {log.add("y")}")
+}
+"##;
+    check_both("nested_drops", source, "true 0 2\n");
+}
+
+/// A write through a struct in an array keeps the other fields and copies.
+/// Copying the large collections in every round would exceed the time limit.
+#[test]
+fn subscripts_through_array_elements_write_in_place() {
+    let source = r#"
+struct Part { var name: String
+    var items: [Int]
+    var map: [Int: Int]
+    var rows: [[Int]] }
+class Bag { var parts: [Part] }
+func main() {
+    let size = 1_000_000
+    let big = (0..<size).stream().toArray()
+    let bag = Bag(parts: [Part(name: "a", items: big, map: [:], rows: [big])])
+    let before = bag.parts
+    for i in 0..<20_000 {
+        bag.parts[0].items[i] = -1
+        bag.parts[0].rows[0][i] = -2
+        bag.parts[0].map[i] = i
+    }
+    let part = bag.parts[0]
+    print(f"{part.name} {part.items[19_999]} {part.items[20_000]} {part.rows[0][19_999]} {part.map.count}")
+    let old = before[0]
+    print(f"{old.name} {old.items[19_999]} {old.rows[0][19_999]} {old.map.count} {big[0]}")
+}
+"#;
+    check_both(
+        "element_subscripts",
+        source,
+        "a -1 20000 -2 20000\na 19999 19999 0 0\n",
+    );
+}

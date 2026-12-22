@@ -638,3 +638,198 @@ func main() {
 "#;
     both_backends("collection_edits", source, "1,3,2,0\n8,7\n0 0\n");
 }
+
+/// Every reader of an old value must keep it, wherever the update is written.
+/// An update that returns early leaves everything as it was.
+#[test]
+fn updates_inside_other_values_keep_every_other_copy_intact() {
+    let source = r#"
+struct Part { let id: Int
+    let items: [Int]
+    let name: String = "n" }
+struct Queue<T: Send> { let front: [T]
+    let back: [T] }
+func push<T: Send>(_ queue: Queue<T>, _ value: T) -> Queue<T> {
+    Queue(front: queue.front, back: queue.back.appending(value))
+}
+func both(_ items: [Int]) -> ([Int], [Int]) { (items.appending(1), items.appending(2)) }
+func dropLast(_ items: [Int]) -> [Int] { return items.removing(at: items.count - 1) }
+func show(_ items: [Int]) { print(f"{items!r}") }
+func fails(_ x: Int) -> Result<Int, String> { if x < 0 { .err("no") } else { .ok(x) } }
+
+class Bag {
+    var byId: [Int: [Int]] = [:]
+    var maybe: [Int]? = nil
+    var pair: (Int, [Int]) = (0, [])
+    var part: Part = Part(id: 0, items: [])
+    var queue: Queue<String> = Queue(front: [], back: [])
+    var grid: [[[Int]]] = [[[]]]
+    var text: String = "a"
+}
+impl Bag {
+    func reset() -> Int { self.byId = [1: [50]]
+        self.maybe = nil
+        self.part = Part(id: 9, items: [90])
+        return 7 }
+    func early(_ x: Int) -> Result<Void, String> {
+        self.byId[1] = self.byId.get(1, default: []).appending(fails(x)?)
+        self.part = Part(id: 5, items: self.part.items.appending(fails(x)?))
+        self.pair = (5, self.pair.1.appending(fails(x)?))
+        self.grid[0][0] = self.grid[0][0].appending(fails(x)?)
+        return .ok(())
+    }
+}
+
+func main() {
+    let bag = Bag()
+    for i in 0..<3 { bag.byId[1] = bag.byId.get(1, default: []).appending(i) }
+    let byId = bag.byId
+    let row = bag.byId.get(1, default: [])
+    bag.byId[1] = (bag.byId[1] ?? []).appending(3)
+    if let held = bag.byId[1] {
+        bag.byId[1] = held.appending(4)
+        show(held)
+    }
+    bag.byId[2] = (bag.byId[1] ?? []).appending(5)
+    show(byId.get(1, default: []))
+    show(row)
+    show(bag.byId.get(1, default: []))
+    show(bag.byId.get(2, default: []))
+
+    bag.maybe = .some([1])
+    let maybe = bag.maybe
+    if let held = bag.maybe { bag.maybe = .some(held.appending(2)) }
+    show(maybe ?? [])
+    show(bag.maybe ?? [])
+
+    let pair = bag.pair
+    bag.pair = (bag.pair.0 + 1, bag.pair.1.appending(bag.pair.0))
+    bag.pair = (bag.pair.1.count, bag.pair.1.appending(bag.pair.1.count))
+    print(f"{pair.0} {pair.1.count} {bag.pair.0}")
+    show(bag.pair.1)
+    bag.pair = (bag.pair.0, both(bag.pair.1).1)
+    show(bag.pair.1)
+
+    let part = bag.part
+    bag.part = Part(id: bag.part.items.count, items: bag.part.items.appending(1).appending(2))
+    bag.part = Part(id: bag.part.items.count, items: dropLast(bag.part.items), name: bag.part.name + "!")
+    print(f"{part.items.count} {bag.part.id} {bag.part.name}")
+    show(bag.part.items)
+
+    let queue = push(bag.queue, "a")
+    bag.queue = push(push(queue, "b"), "c")
+    bag.queue = push(bag.queue, bag.queue.back[0])
+    print(f"{queue.back.join("")} {bag.queue.back.join("")}")
+
+    let grid = bag.grid
+    bag.grid[0][0] = bag.grid[0][0].appending(1)
+    let inner = bag.grid[0]
+    bag.grid[0][0] = bag.grid[0][0].appending(2)
+    bag.grid[0][0][0] = 8
+    print(f"{grid[0][0].count} {inner[0].count} {bag.grid[0][0].count} {bag.grid[0][0][0]} {inner[0][0]}")
+
+    // An operand can replace the value that is being updated.
+    bag.byId[1] = bag.byId.get(1, default: []).appending(bag.reset())
+    show(bag.byId.get(1, default: []))
+    bag.maybe = .some([1, 2])
+    if let held = bag.maybe { bag.maybe = .some(held.appending(bag.reset())) }
+    show(bag.maybe ?? [])
+    bag.part = Part(id: 1, items: bag.part.items.appending(bag.reset()))
+    show(bag.part.items)
+    var local = [1]
+    local = both(local).0.appending({ () -> Int in local = [5]
+        return local.count }())
+    show(local)
+
+    print(f"{bag.early(-1).isErr} {bag.byId.get(1, default: []).count} {bag.part.id} {bag.pair.0}")
+    print(f"{bag.early(6).isOk} {bag.byId.get(1, default: []).count} {bag.part.id} {bag.pair.0}")
+
+    let text = bag.text
+    bag.text = f"{bag.text}{bag.text}-{bag.text.count}"
+    bag.text += bag.text
+    bag.text = bag.text + text
+    print(f"{text} {bag.text}")
+
+    print("done")
+}
+"#;
+    both_backends(
+        "updates_inside_other_values",
+        source,
+        concat!(
+            "[0, 1, 2, 3]\n[0, 1, 2]\n[0, 1, 2]\n[0, 1, 2, 3, 4]\n[0, 1, 2, 3, 4, 5]\n",
+            "[1]\n[1, 2]\n0 0 1\n[0, 1]\n[0, 1, 2]\n0 2 n!\n[1]\na abca\n0 1 2 8 1\n",
+            "[0, 1, 2, 3, 4, 7]\n[1, 2, 7]\n[90, 7]\n[1, 1, 1]\n",
+            "true 1 1 1\ntrue 2 5 5\na aa-1aa-1a\ndone\n",
+        ),
+    );
+}
+
+/// The snapshot behind a `copy` can be the last owner of the value being
+/// replaced. It is released after the store, however the result gets there.
+#[test]
+fn copies_of_the_assigned_value_can_be_chained_and_nested() {
+    let source = r#"
+struct R { let route: String
+    let tags: [String]
+    let limit: Int }
+impl R { func named(_ s: String) -> R { self.copy(route: s) } }
+struct Box { let r: R
+    let n: Int }
+func id(_ r: R) -> R { r }
+func main() {
+    var x = R(route: "start", tags: ["a"], limit: 8)
+    var b = Box(r: x, n: 1)
+    var o: R? = .some(x)
+    var p = (x, 1)
+    for i in 0..<4 {
+        x = x.copy(route: f"n{i}").copy(limit: i)
+        x = (x.copy(route: "t"), 1).0
+        x = id(x.copy(limit: x.limit + 1))
+        x = x.named("q").named(x.route + "z").copy(tags: x.tags.appending("b"))
+        x = [x.copy(limit: 5)][0]
+        x = if i > 1 { x.copy(limit: 6) } else { x.copy(limit: 7) }
+        x = (o ?? x).copy(limit: 9)
+        x = { x.copy(limit: x.limit + 1) }()
+        b = b.copy(r: b.r.copy(limit: b.r.limit + 1), n: 2)
+        b = Box(r: b.r.copy(route: "bb"), n: b.n)
+        if let v = o { o = .some(v.copy(tags: v.tags.appending("o"))) }
+        o = .some((o ?? x).copy(route: "oo"))
+        p = (p.0.copy(limit: p.1), p.0.limit + 1)
+    }
+    print(f"{x.route} {x.tags!r} {x.limit} {b.r.route} {b.r.limit} {b.n} {(o ?? x).tags!r} {p.0.limit} {p.1}")
+}
+"#;
+    both_backends(
+        "chained_copies",
+        source,
+        "oo [\"a\", \"o\", \"o\", \"o\"] 10 bb 12 2 [\"a\", \"o\", \"o\", \"o\", \"o\"] 10 3\n",
+    );
+}
+
+/// A bad index traps before later operands run and before anything changes.
+#[test]
+fn an_update_with_a_bad_index_traps_in_source_order() {
+    let source = r#"
+struct Part { let items: [Int]
+    let count: Int }
+class Bag { var part: Part }
+func note() -> Int { print("later")
+    return 1 }
+func main() {
+    let bag = Bag(part: Part(items: [1], count: 0))
+    bag.part = Part(items: bag.part.items.replacing(at: 0, with: 2), count: note())
+    print(bag.part.items[0])
+    bag.part = Part(items: bag.part.items.replacing(at: 5, with: 3), count: note())
+}
+"#;
+    for release in [false, true] {
+        let (_dir, exe) = common::build_finch_profile("bad_index", source, release);
+        let native = common::run_bounded(&mut Command::new(exe), Duration::from_secs(60));
+        let interpreted = interpret(source, if release { &["--release"] } else { &[] });
+        for out in [native, interpreted] {
+            assert!(!out.status.success(), "{out:?}");
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "later\n2\n");
+        }
+    }
+}

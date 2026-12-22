@@ -1,7 +1,7 @@
 //! Function-level lowering state (`FnLowerer`), scope & cleanup stack management,
 //! explicit `init` field-slot tracking, and user function / computed property entry points.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use finch_abi::symbols;
 use finch_diagnostics::Span;
@@ -103,6 +103,9 @@ pub(crate) struct FnLowerer<'a, 'pkg> {
     /// Compiler scratch slots (such as a lazily materialized `self`) need not
     /// belong to the lexical block where they were first used.
     bindings: Vec<LocalId>,
+    /// Locals declared without a value, which an assignment can still find
+    /// uninitialized.
+    pub(super) declared_empty: HashSet<SemaLocalId>,
 }
 
 impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
@@ -130,6 +133,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             par_tail: None,
             parent_waits: false,
             bindings: Vec::new(),
+            declared_empty: HashSet::new(),
         }
     }
 

@@ -1075,10 +1075,14 @@ fn reject_releasing_or_returning_borrowed_storage() {
 }
 
 #[test]
-fn buffer_identity_borrows_only_initialized_compatible_arrays() {
+fn buffer_identity_borrows_only_initialized_buffers() {
     let module = MirModule::new("array_handles");
     let span = Span::DUMMY;
-    for ty in [MirType::array(MirType::i64()), MirType::String] {
+    for ty in [
+        MirType::array(MirType::i64()),
+        MirType::String,
+        MirType::i64(),
+    ] {
         let mut b =
             MirBuilder::new_function(FuncId::new(0), "handles", vec![], MirType::Bool, span);
         let a = b.new_local(ty.clone(), false, None, span);
@@ -1090,7 +1094,7 @@ fn buffer_identity_borrows_only_initialized_compatible_arrays() {
         );
         b.ret(span);
         let function = b.finish();
-        if ty == MirType::String {
+        if ty == MirType::i64() {
             let errors = verify_function(&module, &function).unwrap_err();
             assert!(errors.iter().any(|e| matches!(&e.kind, VerifyErrorKind::InvalidStructure(s) if s.contains("SameBuffer"))));
         } else {

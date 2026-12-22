@@ -4,7 +4,8 @@
 
 use finch_abi::symbols;
 use finch_diagnostics::Span;
-use finch_sema::hir::{BinaryOp as AstBinOp, HirCondition, HirStringPart, UnaryOp as AstUnOp};
+use finch_sema::hir::{BinaryOp as AstBinOp, HirCondition, HirField, UnaryOp as AstUnOp};
+use finch_sema::updates::{Operands, UpdateKind, update};
 use finch_sema::{CallTarget, ConstValue, DefId, HirExpr, HirExprKind, Ty, WellKnown};
 
 use crate::ir::{
@@ -54,6 +55,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// Lowers a typed [`HirExpr`] left-to-right and returns its flat MIR [`Operand`].
     pub fn lower_expr(&mut self, expr: &HirExpr) -> Operand {
         let span = expr.span;
+        if let Some(rebuilt) = self.lower_rebuild(expr) {
+            return rebuilt;
+        }
         match &expr.kind {
             HirExprKind::IntLit { value, kind } => Operand::Const(MirConst::Int {
                 value: *value,
@@ -69,7 +73,16 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
             HirExprKind::StringLit(s) => Operand::const_str(s.clone()),
 
-            HirExprKind::InterpolatedString(parts) => self.lower_interpolated_string(parts, span),
+            HirExprKind::InterpolatedString(parts) => match update(expr) {
+                Some(join) => {
+                    let first = self.lower_expr(join.receiver);
+                    if !self.is_live() {
+                        return Operand::const_void();
+                    }
+                    self.lower_update(join.kind, first, &expr.ty, &join.operands, span)
+                }
+                None => self.lower_interpolated_string(parts, span),
+            },
 
             HirExprKind::Local(lid) => self.read_local(*lid, span),
             HirExprKind::Move { local, aliases, .. } => {
@@ -277,19 +290,14 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 receiver,
                 target,
                 args,
-            } => {
-                if let Some(rebuilt) = self.rebuild_struct(expr) {
-                    return rebuilt;
-                }
-                self.lower_call_expr(
-                    callee.as_deref(),
-                    receiver.as_deref(),
-                    target,
-                    args,
-                    &expr.ty,
-                    span,
-                )
-            }
+            } => self.lower_call_expr(
+                callee.as_deref(),
+                receiver.as_deref(),
+                target,
+                args,
+                &expr.ty,
+                span,
+            ),
 
             HirExprKind::Index {
                 receiver,
@@ -379,47 +387,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.internal_error_operand("unresolved expression reached MIR", &expr.ty, span)
             }
         }
-    }
-
-    fn lower_interpolated_string(&mut self, parts: &[HirStringPart], span: Span) -> Operand {
-        let acc = self
-            .b
-            .new_local(MirType::String, true, Some("interp".into()), span);
-        self.b.assign(
-            acc,
-            Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(MirType::String))),
-            span,
-        );
-        for part in parts {
-            match part {
-                HirStringPart::Literal(s) => {
-                    if !s.is_empty() {
-                        self.ctx.append_str_const(&mut self.b, acc, s.clone(), span);
-                    }
-                }
-                HirStringPart::Formatted(field) => {
-                    let Some(value) = self.lower_format_field(field) else {
-                        return Operand::const_void();
-                    };
-                    if let Some((text, label_span)) = &field.label {
-                        self.ctx
-                            .append_str_const(&mut self.b, acc, text.clone(), *label_span);
-                    }
-                    self.ctx
-                        .append_str_local(&mut self.b, acc, value, field.span);
-                }
-                HirStringPart::Expr(e) => {
-                    let op = self.lower_expr(e);
-                    if !self.is_live() {
-                        return Operand::const_void();
-                    }
-                    let ety = self.resolve_ty(&e.ty);
-                    let str_local = self.emit_to_string(op, &ety, e.span);
-                    self.ctx.append_str_local(&mut self.b, acc, str_local, span);
-                }
-            }
-        }
-        Operand::move_local(acc)
     }
 
     fn lower_module_let(&mut self, def_id: DefId, expr_ty: &Ty, span: Span) -> Operand {
@@ -645,6 +612,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         if !self.is_live() {
             return Operand::const_void();
         }
+        if op == AstBinOp::Add && self.resolve_ty(&lhs.ty) == Ty::String {
+            let more = Operands::Values(std::slice::from_ref(rhs));
+            return self.lower_update(UpdateKind::StringJoin, lval, &lhs.ty, &more, span);
+        }
         let rval = self.lower_expr(rhs);
         if !self.is_live() {
             return Operand::const_void();
@@ -685,17 +656,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     kind: AggregateKind::Struct(sid),
                     operands: vec![lval, rval],
                 },
-                span,
-            );
-            return Operand::move_local(out);
-        }
-
-        if lhs_ty == Ty::String && op == AstBinOp::Add {
-            let out = self.b.new_temp(MirType::String, None, span);
-            self.emit_runtime_call(
-                symbols::RT_STRING_CONCAT,
-                vec![lval, rval],
-                Some(Place::local(out)),
                 span,
             );
             return Operand::move_local(out);
@@ -1714,20 +1674,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 supplied_fields,
             } => self.lower_memberwise_init(*def, type_args, supplied_fields, args, ret_ty, span),
 
-            CallTarget::StructCopy {
-                struct_def,
-                supplied_fields,
-            } => {
-                let Some((rec, ty)) = eval_rec else {
-                    return self.internal_error_operand(
-                        "struct copy missing receiver",
-                        ret_ty,
-                        span,
-                    );
-                };
-                self.lower_struct_copy(rec, &ty, *struct_def, supplied_fields, args, span)
-            }
-            CallTarget::EnumVariant { .. } | CallTarget::Error => {
+            CallTarget::EnumVariant { .. } | CallTarget::StructCopy { .. } | CallTarget::Error => {
                 self.internal_error_operand("invalid target for a resolved call", ret_ty, span)
             }
         }
@@ -1764,59 +1711,24 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         Some(values)
     }
 
-    /// Read omitted fields, including private ones, from a snapshot made
-    /// before any replacement expression can change the original value.
-    fn lower_struct_copy(
+    /// The declared default of a field that a constructor call leaves out,
+    /// evaluated with the names of the type that declares it.
+    pub(super) fn lower_default(
         &mut self,
-        receiver: Operand,
         owner: &Ty,
-        def: DefId,
-        supplied: &[usize],
-        args: &[HirExpr],
+        field: &HirField,
         span: Span,
-    ) -> Operand {
-        let Ty::Struct {
-            def: actual,
-            args: type_args,
-        } = owner
-        else {
-            return self.internal_error_operand("struct copy needs a struct receiver", owner, span);
-        };
-        if *actual != def {
-            return self.internal_error_operand("wrong owner for struct copy", owner, span);
+    ) -> Option<Operand> {
+        let subst = self.ctx.build_owner_subst(owner);
+        let caller_subst = std::mem::replace(&mut self.subst, subst);
+        let caller_self = self.self_ty.replace(owner.clone());
+        let value = self.declared_default(field);
+        self.subst = caller_subst;
+        self.self_ty = caller_self;
+        if value.is_none() {
+            self.emit_internal_error(format!("missing argument for field '{}'", field.name), span);
         }
-        let sid = self.ctx.ensure_struct(def, type_args);
-        let Some(fields) = self.ctx.module.struct_def(sid) else {
-            return self.internal_error_operand("missing fields for struct copy", owner, span);
-        };
-        let count = fields.fields.len();
-        let snapshot = self
-            .b
-            .new_temp(MirType::Struct(sid), Some("copy_snap".into()), span);
-        self.b.assign(snapshot, Rvalue::Use(receiver), span);
-        let Some(values) = self.lower_supplied_fields(count, supplied, args, span) else {
-            return self.fallback_operand(owner);
-        };
-        let operands = values
-            .into_iter()
-            .enumerate()
-            .map(|(index, value)| {
-                value.unwrap_or_else(|| Operand::Copy(Place::local(snapshot).field(index)))
-            })
-            .collect();
-        let out = self
-            .b
-            .new_temp(MirType::Struct(sid), Some("copy_out".into()), span);
-        self.b.assign(
-            out,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Struct(sid),
-                operands,
-            },
-            span,
-        );
-        self.release_snapshot(snapshot, &MirType::Struct(sid), span);
-        Operand::move_local(out)
+        value
     }
 
     fn lower_memberwise_init(
@@ -1871,33 +1783,17 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         else {
             return self.fallback_operand(ret_ty);
         };
-        if values.iter().any(Option::is_none) {
-            let subst = self.ctx.build_owner_subst(&owner);
-            let caller_subst = std::mem::replace(&mut self.subst, subst);
-            let caller_self = self.self_ty.replace(owner.clone());
-            for (slot, field) in values.iter_mut().zip(fields) {
-                if slot.is_none() {
-                    *slot = self.declared_default(field);
-                    if !self.is_live() {
-                        break;
-                    }
-                    if slot.is_none() {
-                        self.emit_internal_error(
-                            format!("missing argument for field '{}'", field.name),
-                            span,
-                        );
-                    }
+        for (slot, field) in values.iter_mut().zip(fields) {
+            if slot.is_none() {
+                *slot = self.lower_default(&owner, field, span);
+                if !self.is_live() {
+                    return Operand::const_void();
                 }
             }
-            self.subst = caller_subst;
-            self.self_ty = caller_self;
         }
         let Some(operands) = values.into_iter().collect::<Option<Vec<_>>>() else {
             return self.fallback_operand(ret_ty);
         };
-        if !self.is_live() {
-            return Operand::const_void();
-        }
         let (ty, name, value) = if is_class {
             let class_id = self.ctx.ensure_class(def, owner_args);
             (

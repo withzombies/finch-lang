@@ -42,6 +42,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         self.b.storage_dead(tmp, span);
                     }
                 } else if let HirPatternKind::Binding(local_id) = pattern.kind {
+                    self.declared_empty.insert(local_id);
                     let _ = self.ensure_local(local_id, span);
                 }
             }

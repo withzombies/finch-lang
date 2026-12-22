@@ -1,20 +1,26 @@
 //! `L0029` (`collection-copied-in-loop`): an update inside a loop that has to
 //! copy a whole collection on every iteration.
 //!
-//! Assigning an updated collection, or a struct holding one, back to where
-//! it came from normally reuses the storage. Report only the shapes for
-//! which the compiler has to keep the old value complete:
+//! The compiler reuses the storage when a collection, or a value holding one,
+//! is assigned back to where it came from. Report only the shapes for which
+//! it has to keep the old value complete:
 //!
-//! - Handwritten hashing or equality of a key can read the field.
-//! - A method that does more than return `self.copy(...)` runs while the
-//!   field still holds the collection.
+//! - Handwritten hashing or equality of a key can read the variable.
+//! - Merging a dictionary can release any number of class instances, and a
+//!   `drop` can read the variable.
+//! - A function with more than one expression runs while the variable still
+//!   holds the collection.
+//!
+//! [`finch_sema::updates`] describes these shapes for the compiler as well.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use finch_sema::hir::{HirAssignTarget, HirStmt, HirStmtKind};
-use finch_sema::single_copy::{single_copy, struct_copy};
+use finch_sema::updates::{Shape, UpdateKind, rebuild, single_expression, update};
 use finch_sema::visit::{self, Visitor};
-use finch_sema::{CallTarget, DefId, HirBlock, HirExpr, HirExprKind, HirFunction, Ty, WellKnown};
+use finch_sema::{
+    CallTarget, DefId, HirBlock, HirExpr, HirExprKind, HirFunction, LocalId, Ty, WellKnown,
+};
 use finch_syntax::ast::AssignOp;
 
 use crate::rules::LintContext;
@@ -70,66 +76,54 @@ struct Program<'a> {
 
 enum Copies<'a> {
     Key(&'a str),
-    Method(&'a str),
+    Values,
+    Function(&'a str),
 }
 
-/// A place that names the same storage each time, without its indices.
-#[derive(PartialEq)]
+/// A place that names the same storage each time.
+#[derive(Clone, PartialEq)]
 struct Path {
-    root: finch_sema::LocalId,
+    root: LocalId,
     fields: Vec<usize>,
     in_class: bool,
 }
 
-fn path(expr: &HirExpr) -> Option<Path> {
-    match &expr.kind {
-        HirExprKind::Local(root) => Some(Path {
-            root: *root,
+impl Path {
+    fn local(root: LocalId) -> Self {
+        Self {
+            root,
             fields: Vec::new(),
             in_class: false,
-        }),
+        }
+    }
+
+    fn part(mut self, index: usize, in_class: bool) -> Self {
+        self.fields.push(index);
+        self.in_class |= in_class;
+        self
+    }
+
+    /// The last use of a plain local moves its value. Any other place still
+    /// holds the value while the next one is evaluated.
+    fn holds_value(&self) -> bool {
+        !self.fields.is_empty()
+    }
+}
+
+fn path(expr: &HirExpr) -> Option<Path> {
+    match &expr.kind {
+        HirExprKind::Local(root) => Some(Path::local(*root)),
         HirExprKind::FieldAccess {
             receiver,
             field_index,
             is_class_field,
             ..
-        } => field(receiver, *field_index, *is_class_field),
+        } => Some(path(receiver)?.part(*field_index, *is_class_field)),
+        HirExprKind::TupleIndex { receiver, index } => {
+            Some(path(receiver)?.part(*index as usize, false))
+        }
         _ => None,
     }
-}
-
-fn field(receiver: &HirExpr, index: usize, in_class: bool) -> Option<Path> {
-    let mut path = path(receiver)?;
-    path.fields.push(index);
-    path.in_class |= in_class;
-    Some(path)
-}
-
-/// The receiver and method of a call that returns an updated collection.
-fn collection_update(expr: &HirExpr) -> Option<&HirExpr> {
-    let HirExprKind::Call {
-        receiver: Some(receiver),
-        target: CallTarget::Direct { def_id, .. },
-        ..
-    } = &expr.kind
-    else {
-        return None;
-    };
-    matches!(
-        WellKnown::from_def_id(*def_id)?,
-        WellKnown::ArrayAppendingMethod
-            | WellKnown::ArrayAppendingContentsOfMethod
-            | WellKnown::ArrayReplacingAtWithMethod
-            | WellKnown::ArrayInsertingAtMethod
-            | WellKnown::ArrayRemovingAtMethod
-            | WellKnown::ArrayRemovingFirstMethod
-            | WellKnown::ArrayRemovingLastMethod
-            | WellKnown::DictInsertingForKeyMethod
-            | WellKnown::DictRemovingMethod
-            | WellKnown::SetInsertingMethod
-            | WellKnown::SetRemovingMethod
-    )
-    .then_some(&**receiver)
 }
 
 impl<'a> Program<'a> {
@@ -143,58 +137,71 @@ impl<'a> Program<'a> {
         self.names.get(&def).copied().map(Copies::Key)
     }
 
-    /// Why evaluating `value` for `target` cannot reuse its collection.
-    fn copies(&self, target: &Path, value: &HirExpr) -> Option<Copies<'a>> {
-        if let Some(receiver) = collection_update(value) {
-            // The last use of a plain local moves its collection.
-            return (target.in_class && path(receiver)? == *target)
-                .then(|| self.handwritten_key(&receiver.ty))?;
+    /// Why an update of `collection` cannot empty the place that holds it.
+    fn keeps_old(&self, kind: UpdateKind, collection: &Ty) -> Option<Copies<'a>> {
+        if !kind.hashes_keys() {
+            return None;
         }
-        if let Some(copy) = struct_copy(value) {
-            return (path(copy.receiver)? == *target).then(|| self.replaced_key(copy.args))?;
+        let merges_instances = kind == UpdateKind::DictMerge
+            && matches!(collection, Ty::Dict(_, value) if matches!(**value, Ty::Class { .. }));
+        self.handwritten_key(collection)
+            .or(merges_instances.then_some(Copies::Values))
+    }
+
+    /// Why evaluating `value` copies the collection it takes from `target`.
+    /// `held` tells whether that place still holds it at the same time.
+    fn copies(&self, target: &Path, held: bool, value: &HirExpr) -> Option<Copies<'a>> {
+        if let Some(update) = update(value) {
+            return (held && path(update.receiver).as_ref() == Some(target))
+                .then(|| self.keeps_old(update.kind, &update.receiver.ty))?;
+        }
+        if let Some(whole) = rebuild(value) {
+            // Without knowing the active case there is no path to a payload.
+            if matches!(whole.shape, Shape::Case(_)) {
+                return None;
+            }
+            return whole.parts.iter().find_map(|(index, part)| {
+                self.copies(&target.clone().part(*index, false), true, part)
+            });
         }
         let HirExprKind::Call {
-            receiver: Some(receiver),
+            receiver,
             target: CallTarget::Direct { def_id, .. },
+            args,
             ..
         } = &value.kind
         else {
             return None;
         };
-        if path(receiver)? != *target
-            || !matches!(receiver.ty, Ty::Struct { .. })
-            || receiver.ty != value.ty
-        {
-            return None;
-        }
         let function: &'a HirFunction = self.functions.get(def_id)?;
-        if let Some((_, copy)) = single_copy(function) {
-            return self.replaced_key(copy.args);
+        let own = function.locals.iter().filter(|local| local.is_self);
+        let params = own
+            .map(|local| local.id)
+            .chain(function.params.iter().map(|param| param.local_id));
+        // The parameter that receives the old value.
+        let (param, _) = params
+            .zip(receiver.as_deref().into_iter().chain(args))
+            .find(|(_, input)| input.ty == value.ty && path(input).as_ref() == Some(target))?;
+        if let Some(body) = single_expression(function) {
+            return self.copies(&Path::local(param), held, body);
         }
-        (target.in_class && updates_own_collection(function))
-            .then_some(Copies::Method(function.name.as_str()))
-    }
-
-    fn replaced_key(&self, args: &[HirExpr]) -> Option<Copies<'a>> {
-        args.iter()
-            .filter_map(collection_update)
-            .find_map(|receiver| self.handwritten_key(&receiver.ty))
+        (held && updates_collection_in(function, param))
+            .then_some(Copies::Function(function.name.as_str()))
     }
 }
 
-/// Whether the body updates a collection stored in a field of `self`.
-fn updates_own_collection(function: &HirFunction) -> bool {
-    let Some(own) = function.locals.iter().find(|local| local.is_self) else {
-        return false;
-    };
+/// Whether the body updates a collection that `param` is or contains. Text
+/// is usually short, and a class instance keeps its own collections.
+fn updates_collection_in(function: &HirFunction, param: LocalId) -> bool {
     let Some(body) = &function.body else {
         return false;
     };
     let mut found = false;
     visit::visit_block(body, &mut |expr: &HirExpr| {
-        found |= collection_update(expr)
-            .and_then(path)
-            .is_some_and(|path| path.root == own.id && !path.fields.is_empty());
+        found |= update(expr)
+            .filter(|update| update.kind != UpdateKind::StringJoin)
+            .and_then(|update| path(update.receiver))
+            .is_some_and(|path| path.root == param && !path.in_class);
         true
     });
     found
@@ -233,32 +240,30 @@ impl Visitor for Updates<'_, '_, '_> {
         else {
             return;
         };
-        let copies = match target {
-            HirAssignTarget::Local(root) => self.program.copies(
-                &Path {
-                    root: *root,
-                    fields: Vec::new(),
-                    in_class: false,
-                },
-                value,
-            ),
+        let place = match target {
+            HirAssignTarget::Local(root) => Some(Path::local(*root)),
             HirAssignTarget::Field {
                 receiver,
                 field_index,
                 is_class_field,
                 is_weak: false,
                 ..
-            } => field(receiver, *field_index, *is_class_field)
-                .and_then(|target| self.program.copies(&target, value)),
-            // `self.map[key] = value` is an insertion.
+            } => path(receiver).map(|path| path.part(*field_index, *is_class_field)),
             HirAssignTarget::Index {
                 receiver,
                 is_dict: true,
                 ..
-            } => path(receiver)
-                .filter(|target| target.in_class)
-                .and_then(|_| self.program.handwritten_key(&receiver.ty)),
+            } => path(receiver),
             _ => None,
+        };
+        let Some(place) = place else { return };
+        let copies = match target {
+            // `self.map[key] = value` is an insertion.
+            HirAssignTarget::Index { receiver, .. } => place
+                .holds_value()
+                .then(|| self.program.keeps_old(UpdateKind::DictInsert, &receiver.ty))
+                .flatten(),
+            _ => self.program.copies(&place, place.holds_value(), value),
         };
         let (message, help) = match copies {
             None => return,
@@ -270,12 +275,18 @@ impl Visitor for Updates<'_, '_, '_> {
                     "request `Equatable, Hashable` in the header of `{key}` if the generated ones will do, or build the collection in a local variable and store it after the loop"
                 ),
             ),
-            Some(Copies::Method(name)) => (
+            Some(Copies::Values) => (
+                "this copies the whole dictionary on every iteration, because merging can release class instances"
+                    .to_owned(),
+                "assign each entry with a subscript, or build the dictionary in a local variable and store it after the loop"
+                    .to_owned(),
+            ),
+            Some(Copies::Function(name)) => (
                 format!(
-                    "`{name}` copies the whole collection on every iteration, because the field keeps the old value while it runs"
+                    "`{name}` copies the whole collection on every iteration, because the old value is still stored while it runs"
                 ),
                 format!(
-                    "make `self.copy(...)` the whole body of `{name}`, or update a local variable and store it after the loop"
+                    "make the updated value the whole body of `{name}`, or update a local variable and store it after the loop"
                 ),
             ),
         };

@@ -167,10 +167,14 @@ func main() {
         m.structs.iter().any(|s| s.name == "Point"),
         "expected Point struct def"
     );
-    assert!(
-        dump.contains("copy_snap"),
-        "expected copy receiver snapshot temp:\n{dump}"
-    );
+    // Both fields are read before the new value is stored in `p`.
+    let store = dump.rfind("_3 = Move(").expect("assignment to p");
+    for field in [".0)", ".1)"] {
+        assert!(
+            dump[..store].contains(field),
+            "expected a read of {field} before the store:\n{dump}"
+        );
+    }
 }
 
 #[test]
@@ -1846,8 +1850,9 @@ fn source_and_generated_loops_poll_and_drain_active_children_on_cancellation() {
         ("_ = a.allSatisfy { x in x == \"a\" }", 1),
         ("_ = a.contains(\"b\")", 1),
         ("_ = a.contains(where: { x in x == \"b\" })", 1),
-        ("_ = a.appending(contentsOf: a)", 1),
-        // One runtime call moves the elements, as for `appending(_:)`.
+        // An update cannot stop halfway, since the variable it will be stored
+        // in may be empty until then.
+        ("_ = a.appending(contentsOf: a)", 0),
         ("_ = a.inserting(\"c\", at: 1)", 0),
         ("_ = a.removing(at: 1)", 0),
         ("_ = a.removingFirst()", 0),
@@ -2443,7 +2448,8 @@ struct Greeter {
 
 impl Greeter {
     func greet(_ who: String) -> String {
-        self.prefix + who
+        let greeting = self.prefix + who
+        return greeting
     }
 }
 
@@ -2782,4 +2788,60 @@ func main() {
 "#,
     );
     assert_eq!(dump.matches("SameBuffer(").count(), 2, "{dump}");
+}
+
+/// A saved value is compared with every place that can still hold it. A last
+/// use of a plain local needs no comparison and no second claim.
+#[test]
+fn each_place_gives_up_its_value_once() {
+    let program = |body: &str| {
+        format!(
+            "struct Part {{ let n: Int\n    let v: [Int] }}\n\
+             class Bag {{ var part: Part\n    var rows: [[Int]]\n    var byId: [Int: [Int]]\n    var text: String }}\n\
+             func edit(_ bag: Bag, _ v: [Int]) -> [Int] {{\n    {body}\n}}\n\
+             func main() {{ let bag = Bag(part: Part(n: 0, v: []), rows: [[]], byId: [:], text: \"\")\n    \
+             print(edit(bag, [1]).count) }}\n"
+        )
+    };
+    let edit = |body: &str| {
+        let (_, dump) = lower_ok(&program(body));
+        let start = dump.find("fn edit").expect("edit");
+        let end = dump[start..].find("\n  }").expect("end of edit");
+        dump[start..start + end].to_owned()
+    };
+    for (body, guards) in [
+        // `copy` also reads the other fields through a snapshot.
+        (
+            "bag.part = bag.part.copy(v: bag.part.v.appending(1))\n    return v",
+            2,
+        ),
+        (
+            "bag.part = Part(n: 1, v: bag.part.v.appending(1))\n    return v",
+            1,
+        ),
+        ("bag.rows[0] = bag.rows[0].appending(1)\n    return v", 1),
+        (
+            "bag.byId[1] = (bag.byId[1] ?? []).appending(1)\n    return v",
+            1,
+        ),
+        ("bag.text += \"x\"\n    return v", 1),
+        ("bag.text = f\"{bag.text}x\"\n    return v", 1),
+    ] {
+        let dump = edit(body);
+        assert_eq!(
+            dump.matches("SameBuffer(").count(),
+            guards,
+            "{body}:\n{dump}"
+        );
+    }
+    for body in [
+        "return v.removing(at: v.count - 1)",
+        "v.inserting(4, at: v.count)",
+        "return v.replacing(at: v.count - 1, with: 3)",
+        "var own = v\n    own = own.appending(1)\n    return own",
+    ] {
+        let dump = edit(body);
+        assert_eq!(dump.matches("SameBuffer(").count(), 0, "{body}:\n{dump}");
+        assert!(!dump.contains("RcInc("), "{body}:\n{dump}");
+    }
 }

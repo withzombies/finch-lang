@@ -2,7 +2,7 @@
 
 [API reference](../api/index.md) · [`collections`](../api/collections.md) · [`prelude`](../api/prelude.md)
 
-Finch's core collections—`Array<T>`, `Dictionary<K, V>` (`Map<K, V>`), and `Set<T>`—are **copy-on-write value types**. Copying a collection shares its backing buffer in O(1); mutating methods return a replacement value and mutate the underlying buffer in place whenever the reference count is unique (and unpinned).
+Finch's core collections—`Array<T>`, `Dictionary<K, V>` (`Map<K, V>`), and `Set<T>`—are **copy-on-write value types**. Copying a collection shares its backing buffer in O(1); updating methods return a replacement value. Assigning it back to the variable, field, element or entry it came from [updates the buffer in place](../strings-and-collections.md) if nothing else holds it.
 
 > **Guide:** See [UTF-8 Strings and Copy-on-Write Collections](../strings-and-collections.md) for an introduction to collection literals, value semantics, and explicit ordering.
 
