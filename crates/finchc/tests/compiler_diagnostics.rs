@@ -475,6 +475,21 @@ fn module_bindings_can_refer_to_recursive_type_graphs_during_recovery() {
 }
 
 #[test]
+fn empty_collections_are_constant_defaults() {
+    verify(
+        "struct Shelf { let counts: [String: Int] = [:]\nlet names: [String] = [] }
+         let nobody: [Int: String] = [:]
+         func size(of counts: [String: Int] = [:]) -> Int { counts.count + nobody.count }
+         func main() { print(size() + Shelf().counts.count) }",
+        None,
+    );
+    verify(
+        "struct Shelf { let counts: [String: Int] = [\"wren\": 1] }\nfunc main() {}",
+        Some(("E0301", "must be a compile-time constant")),
+    );
+}
+
+#[test]
 fn a_revisited_definition_does_not_hide_a_mutex() {
     for source in [
         "enum State { case waiting([State])\ncase ready(Mutex<Int>) }\nlet root: State = .waiting([])",

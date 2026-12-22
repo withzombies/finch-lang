@@ -90,7 +90,7 @@ named `total` on the same type. A read must select a single declaration.
 
 When a `struct` does not define an explicit `init`, the compiler automatically generates two operations for it:
 
-1. **A memberwise initializer** whose labeled parameters match the declared fields in order. Any field with a default value (like `directOnly: Bool = false`) may be omitted at the call site.
+1. **A memberwise initializer** whose labeled parameters match the declared fields in order. Any field with a default value (like `directOnly: Bool = false`) may be omitted at the call site. A default is a compile-time constant, such as a literal, `nil`, `[]` or `[:]`.
 2. **A labeled `.copy(...)` method** where every parameter is optional. Any field you pass gets the new value; every omitted field keeps its value from `self`.
 
 ### Visibility rules for generated operations

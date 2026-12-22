@@ -42,6 +42,8 @@ pub enum ConstValue {
     Nil,
     /// An empty collection with a contextual array element type.
     EmptyArray,
+    /// An empty dictionary with contextual key and value types.
+    EmptyDict,
     /// A payload-free case used as a parameter default.
     EnumUnit {
         enum_def: DefId,
@@ -971,6 +973,7 @@ impl HirExpr {
             ConstValue::String(s) => HirExprKind::StringLit(s.clone()),
             ConstValue::Nil => HirExprKind::NilLit,
             ConstValue::EmptyArray => HirExprKind::ArrayLit(Vec::new()),
+            ConstValue::EmptyDict => HirExprKind::DictLit(Vec::new()),
             ConstValue::EnumUnit { enum_def, tag } => HirExprKind::EnumUnit {
                 enum_def: *enum_def,
                 tag: *tag,

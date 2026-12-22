@@ -123,6 +123,7 @@ fn const_val_ty(cv: &ConstValue) -> Ty {
         ConstValue::Nil => Ty::optional(Ty::Error),
         ConstValue::OptionalSome(value) => Ty::optional(const_val_ty(value)),
         ConstValue::EmptyArray => Ty::Array(Box::new(Ty::Error)),
+        ConstValue::EmptyDict => Ty::Dict(Box::new(Ty::Error), Box::new(Ty::Error)),
         ConstValue::EnumUnit { enum_def, .. } => Ty::Enum {
             def: *enum_def,
             args: vec![],
@@ -184,6 +185,11 @@ pub fn eval_const_expr(
             if elements.is_empty() && matches!(expected, Some(Ty::Array(_))) =>
         {
             Ok(ConstValue::EmptyArray)
+        }
+        ExprKind::DictLit(entries)
+            if entries.is_empty() && matches!(expected, Some(Ty::Dict(..))) =>
+        {
+            Ok(ConstValue::EmptyDict)
         }
         ExprKind::NilLit => Ok(ConstValue::Nil),
         ExprKind::Tuple(elems) => {

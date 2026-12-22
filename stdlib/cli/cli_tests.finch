@@ -170,3 +170,19 @@ func expectInvalidSpec(_ command: Command) {
         case _ => #expect(false)
     }
 }
+
+@Test
+func keepEveryValueOfARepeatedOption() {
+    let cmd = Command.new("serve").option(Opt.string("peer", short: "p")).option(Opt.int("port"))
+    guard let args = cmd.parseArgs(["--peer", "a", "-p", "b", "--peer=c", "--port", "1", "--port=2"]).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(args.strings("peer") == ["a", "b", "c"] && args.ints("port") == [1, 2])
+    #expect(args.string("peer") == "c" && args.optInt("port") == .some(2))
+    guard let none = cmd.parseArgs([]).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(none.strings("peer").isEmpty && none.ints("port").isEmpty && none.optString("peer") == nil)
+}

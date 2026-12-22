@@ -122,9 +122,11 @@ func main() -> Result<Void, cli.CliError> {
 | `rest` | `pub let rest: [String]` | Trailing positional arguments (requires `.allowRest()`). |
 | `bool` | `pub func bool(_ name: String) -> Bool` | `true` if flag `name` was supplied (`false` otherwise). |
 | `string` | `pub func string(_ name: String) -> String` | Supplied string value, or its declared `default:`. |
-| `optString` | `pub func optString(_ name: String) -> String?` | `.some(value)` only if explicitly supplied, otherwise `nil`. |
+| `optString` | `pub func optString(_ name: String) -> String?` | The last supplied value, or `nil`. |
+| `strings` | `pub func strings(_ name: String) -> [String]` | Every supplied value in order, as in `--peer a --peer b`. |
 | `int` | `pub func int(_ name: String) -> Int` | Supplied integer value, or its declared `default:`. |
-| `optInt` | `pub func optInt(_ name: String) -> Int?` | `.some(value)` only if explicitly supplied, otherwise `nil`. |
+| `optInt` | `pub func optInt(_ name: String) -> Int?` | The last supplied value, or `nil`. |
+| `ints` | `pub func ints(_ name: String) -> [Int]` | Every supplied value in order. |
 | `arg` | `pub func arg(_ name: String) -> String` | Supplied positional argument value, or its declared `default:`. |
 
 ---

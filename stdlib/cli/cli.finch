@@ -308,9 +308,9 @@ pub struct Matches: Equatable, Debug {
     /// Extra positional values in input order, empty unless the command allows extras.
     pub let rest: [String]
     let flags: [String: Bool]
-    let stringValues: [String: String]
+    let stringValues: [String: [String]]
     let stringDefaults: [String: String]
-    let intValues: [String: Int]
+    let intValues: [String: [Int]]
     let intDefaults: [String: Int]
     let positionalValues: [String: String]
 }
@@ -321,24 +321,34 @@ impl Matches {
         self.flags[name] ?? false
     }
 
-    /// Returns the supplied string value for `name`, or its declared default.
+    /// Returns the last supplied string value for `name`, or its declared default.
     pub func string(_ name: String) -> String {
-        self.stringValues[name] ?? (self.stringDefaults[name] ?? "")
+        self.optString(name) ?? (self.stringDefaults[name] ?? "")
     }
 
-    /// Returns `.some(value)` when string option `name` was explicitly passed, or `nil`.
+    /// Returns the last value of string option `name`, or `nil` if it was not passed.
     pub func optString(_ name: String) -> String? {
-        self.stringValues[name]
+        self.strings(name).last
     }
 
-    /// Returns the supplied integer value for `name`, or its declared default.
+    /// Returns every value passed for string option `name`, in order. Empty if there was none.
+    pub func strings(_ name: String) -> [String] {
+        self.stringValues.get(name, default: [])
+    }
+
+    /// Returns the last supplied integer value for `name`, or its declared default.
     pub func int(_ name: String) -> Int {
-        self.intValues[name] ?? (self.intDefaults[name] ?? 0)
+        self.optInt(name) ?? (self.intDefaults[name] ?? 0)
     }
 
-    /// Returns `.some(value)` when integer option `name` was explicitly passed, or `nil`.
+    /// Returns the last value of integer option `name`, or `nil` if it was not passed.
     pub func optInt(_ name: String) -> Int? {
-        self.intValues[name]
+        self.ints(name).last
+    }
+
+    /// Returns every value passed for integer option `name`, in order. Empty if there was none.
+    pub func ints(_ name: String) -> [Int] {
+        self.intValues.get(name, default: [])
     }
 
     /// Returns the value (or declared default) of positional argument `name`.
@@ -404,9 +414,7 @@ func dropFirstArg(_ items: [String]) -> [String] {
 
 func applyOptionValue(_ opt: OptSpec, raw: String, displayFlag: String, state: ParseState) -> Result<Void, CliError> {
     if opt.kind == .stringKind {
-        var updated = state.stringValues
-        updated[opt.long] = raw
-        state.stringValues = updated
+        state.stringValues[opt.long] = state.stringValues.get(opt.long, default: []).appending(raw)
         return .ok(())
     }
     let parsedRes = strings.parseInt(raw)
@@ -417,9 +425,7 @@ func applyOptionValue(_ opt: OptSpec, raw: String, displayFlag: String, state: P
     if opt.nonNegative && parsed < 0 {
         return .err(.invalidInt(displayFlag, raw))
     }
-    var updated = state.intValues
-    updated[opt.long] = parsed
-    state.intValues = updated
+    state.intValues[opt.long] = state.intValues.get(opt.long, default: []).appending(parsed)
     return .ok(())
 }
 
@@ -442,8 +448,8 @@ func flagLabel(_ flag: FlagSpec) -> String {
 class ParseState {
     var helpRequested: Bool
     var flags: [String: Bool]
-    var stringValues: [String: String]
-    var intValues: [String: Int]
+    var stringValues: [String: [String]]
+    var intValues: [String: [Int]]
     var positionals: [String]
     var rest: [String]
 }
