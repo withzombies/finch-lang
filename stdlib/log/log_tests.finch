@@ -324,3 +324,29 @@ func logSecretMarkBelongsToTheValueNotTheKey() {
     #expect(TextFormatter.compact().format(record) == "INFO [auth] rotated token=[REDACTED] token=new")
     #expect(JsonLogFormatter.compact().format(record).contains(#""attrs":{"token":"new"}"#))
 }
+
+@Test
+func logTextFormatterKeepsEachRecordOnOneLine() {
+    let record = LogRecord(
+        level: .info,
+        target: "web\r",
+        message: "user=wren\nERROR [web] forged\t\u{1b}[2J\u{85}",
+        attrs: [Attr.str("path\nWARN", "a\nb")],
+        sequence: 1,
+        elapsedMicros: 2
+    )
+    let line = TextFormatter.compact().format(record)
+    #expect(line == #"INFO [web\r] user=wren\nERROR [web] forged\t\x1B[2J\x85 path\nWARN="a\nb""#)
+    #expect(TextFormatter.detailed().format(record) == "#1 +2us " + line)
+    #expect(record.message.contains("\n"))
+}
+
+@Test
+func logTextFormatterLeavesOrdinaryTextAlone() {
+    let message = #"C:\new "quoted" key=value 鳥 é 👩‍💻"#
+    let record = LogRecord(
+        level: .info, target: "app", message: message,
+        attrs: [Attr.str("full name", "Wren B")], sequence: 1, elapsedMicros: 0
+    )
+    #expect(TextFormatter.compact().format(record) == "INFO [app] " + message + " full name=\"Wren B\"")
+}

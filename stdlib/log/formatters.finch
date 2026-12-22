@@ -13,6 +13,7 @@
 
 import json
 import mem
+import term
 
 /// Formats a `LogRecord` into a single output line; must be `Send` for concurrent sinks.
 pub trait LogFormatter: Send {
@@ -21,6 +22,7 @@ pub trait LogFormatter: Send {
 }
 
 /// Human-readable structured text formatter (`"INFO [http.server] listening port=8080 tls=true"`).
+/// Control characters appear as escapes such as `\n`, so a record is always one line.
 pub struct TextFormatter: Equatable, Debug {
     /// Prefix each line with the record number and elapsed microseconds. Off by default.
     pub let includeMetadata: Bool = false
@@ -78,7 +80,8 @@ impl LogFormatter for TextFormatter {
             }
             line = line + " " + pairs.join(" ")
         }
-        return line
+        // A line break in a message or key would otherwise start a forged record.
+        return term.Line.from([term.Span.text(line)]).plain()
     }
 }
 
