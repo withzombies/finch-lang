@@ -349,7 +349,8 @@ can leave the outcome unknown. Check the stored result before retrying.
 
 SQLite lets one connection write at a time and any number read. The writers of a
 `SqlitePool` wait in order, before they borrow a connection. A waiting task uses
-no thread, and gives up with `.err(.busy(...))` after the limit of the pool. Reads go on in the meantime and see the last committed state.
+no thread, and gives up with `.err(.busy(...))` after the limit of the pool. Reads go
+on in the meantime and see the last committed state.
 
 `sql.withTransaction` on a pool takes the write lock at the start, with `BEGIN
 IMMEDIATE`. A transaction can therefore read a value and then change it, and
@@ -364,6 +365,18 @@ From `withTransaction` it is a `.transaction` error.
 Three kinds of work still wait inside SQLite, on a thread: `execBatch`, a statement
 after a `BEGIN` that you wrote yourself, and a savepoint outside a transaction.
 Do not hold the lock with these while you wait for something else.
+
+### A long SQLite query delays some other tasks
+
+SQLite runs inside your process, on the thread that the task is using. New
+tasks move to another thread at once. A task that has already run stays with
+its thread, so if it wakes there during the query, it continues only when the
+query ends. Usually this affects a few tasks. On a busy machine it can affect
+all of them. An HTTP request made with `http` has the same effect while it
+waits for the server. PostgreSQL, MySQL and Redis do not, because their
+connections wait without a thread. Until this changes, keep SQLite queries
+short in a program that must answer quickly: use an index or read a large
+table in pages.
 
 ### One SQLite statement or a batch
 
