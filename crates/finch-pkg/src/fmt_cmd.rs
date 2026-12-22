@@ -2,13 +2,12 @@
 //! formatting and diff generation to `finch-fmt`.
 
 use core::fmt;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use finch_diagnostics::{ColorMode, DiagnosticEmitter};
 use finch_fmt::{FormatConfig, FormatError, format_file};
 
-use crate::workspace::{Workspace, WorkspaceError, include_source_dir};
+use crate::workspace::{Workspace, WorkspaceError, collect_finch_files};
 
 /// Options for `finch fmt`.
 #[derive(Debug, Clone, Default)]
@@ -137,7 +136,10 @@ fn collect_target_files(cwd: &Path, options: &FmtOptions) -> Result<Vec<PathBuf>
             if path.is_file() {
                 files.push(path);
             } else if path.is_dir() {
-                collect_finch_recursive(&path, &mut files)?;
+                collect_finch_files(&path, false, &mut files).map_err(|err| match err {
+                    WorkspaceError::Io { path, source } => FmtCmdError::Io { path, source },
+                    err => err.into(),
+                })?;
             }
         }
     } else {
@@ -152,37 +154,6 @@ fn collect_target_files(cwd: &Path, options: &FmtOptions) -> Result<Vec<PathBuf>
     files.sort();
     files.dedup();
     Ok(files)
-}
-
-fn collect_finch_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), FmtCmdError> {
-    let rd = fs::read_dir(dir).map_err(|source| FmtCmdError::Io {
-        path: dir.to_path_buf(),
-        source,
-    })?;
-    let mut entries = Vec::new();
-    for item in rd {
-        entries.push(item.map_err(|source| FmtCmdError::Io {
-            path: dir.to_path_buf(),
-            source,
-        })?);
-    }
-    entries.sort_by_key(|e| e.file_name());
-
-    for entry in entries {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if path.is_dir() {
-            if !include_source_dir(name.as_bytes(), false) {
-                continue;
-            }
-            collect_finch_recursive(&path, out)?;
-        } else if path.extension().and_then(|s| s.to_str()) == Some("finch") {
-            out.push(path);
-        }
-    }
-    Ok(())
 }
 
 fn render_format_error(err: &FormatError, color: ColorMode) -> String {

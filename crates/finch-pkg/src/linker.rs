@@ -526,62 +526,44 @@ impl<'a> BuildSession<'a> {
         let fingerprint_path = deps_dir.join(format!("{}.fingerprint", pkg.name));
 
         // 3. Check incremental cache (`Fresh`).
-        if archive_path.is_file()
+        let was_fresh = archive_path.is_file()
             && meta_path.is_file()
             && fingerprint_path.is_file()
-            && let Ok(stored_fp) = fs::read_to_string(&fingerprint_path)
-            && stored_fp.trim() == fingerprint
-        {
-            if self.config.verbose {
-                let line = format!(
-                    "       Fresh {} v{} ({})",
-                    pkg.name,
-                    pkg.version,
-                    pkg.manifest_dir.display()
-                );
-                eprintln!("{line}");
-                self.report.status_lines.push(line);
-            }
-            let built = BuiltLibrary {
-                package_name: pkg.name.clone(),
-                archive_path,
-                meta_path,
-                fingerprint_path,
-                fingerprint,
-                was_fresh: true,
-            };
-            self.built_libs.insert(pkg.name.clone(), built.clone());
-            self.report.libraries.push(built.clone());
-            return Ok(built);
-        }
-
-        // 4. Compile shared Finch library crate -> `.meta` + `EntryMode::Library` `.o` -> `lib<pkg>.a`.
-        let line = format!(
-            "   Compiling {} v{} ({})",
+            && fs::read_to_string(&fingerprint_path)
+                .is_ok_and(|stored| stored.trim() == fingerprint);
+        let described = format!(
+            "{} v{} ({})",
             pkg.name,
             pkg.version,
             pkg.manifest_dir.display()
         );
-        eprintln!("{line}");
-        self.report.status_lines.push(line);
+        if was_fresh {
+            if self.config.verbose {
+                self.status(format!("       Fresh {described}"));
+            }
+        } else {
+            // 4. Compile shared Finch library crate -> `.meta` + `EntryMode::Library` `.o` -> `lib<pkg>.a`.
+            self.status(format!("   Compiling {described}"));
 
-        let sema = run_sema_reporting(&pkg_input, self.ws.target, ImportGraph::Production)?;
+            let sema = run_sema_reporting(&pkg_input, self.ws.target, ImportGraph::Production)?;
 
-        let meta_file = build_package_meta_file(pkg, &sema.package, self.ws.target, &fingerprint);
-        let compiled_obj = Product::Library
-            .lower(sema, self.ws.target, self.config.release)?
-            .emit()?;
+            let meta_file =
+                build_package_meta_file(pkg, &sema.package, self.ws.target, &fingerprint);
+            let compiled_obj = Product::Library
+                .lower(sema, self.ws.target, self.config.release)?
+                .emit()?;
 
-        fs::create_dir_all(&deps_dir).map_err(|source| BuildError::Io {
-            action: "create deps directory",
-            path: deps_dir.clone(),
-            source,
-        })?;
+            fs::create_dir_all(&deps_dir).map_err(|source| BuildError::Io {
+                action: "create deps directory",
+                path: deps_dir.clone(),
+                source,
+            })?;
 
-        archive_object_to_staticlib(&pkg.name, &compiled_obj.object_bytes, &archive_path)?;
+            archive_object_to_staticlib(&pkg.name, &compiled_obj.object_bytes, &archive_path)?;
 
-        write_json_atomic(&meta_path, &meta_file)?;
-        write_bytes_atomic(&fingerprint_path, fingerprint.as_bytes())?;
+            write_json_atomic(&meta_path, &meta_file)?;
+            write_bytes_atomic(&fingerprint_path, fingerprint.as_bytes())?;
+        }
 
         let built = BuiltLibrary {
             package_name: pkg.name.clone(),
@@ -589,11 +571,16 @@ impl<'a> BuildSession<'a> {
             meta_path,
             fingerprint_path,
             fingerprint,
-            was_fresh: false,
+            was_fresh,
         };
         self.built_libs.insert(pkg.name.clone(), built.clone());
         self.report.libraries.push(built.clone());
         Ok(built)
+    }
+
+    fn status(&mut self, line: String) {
+        eprintln!("{line}");
+        self.report.status_lines.push(line);
     }
 
     fn build_binary(
@@ -655,12 +642,10 @@ impl<'a> BuildSession<'a> {
                 .is_none_or(|path| path.is_file())
         {
             if self.config.verbose {
-                let line = format!(
+                self.status(format!(
                     "       Fresh {} v{} (bin `{}`)",
                     pkg.name, pkg.version, bin.name
-                );
-                eprintln!("{line}");
-                self.report.status_lines.push(line);
+                ));
             }
             return Ok(BuiltBinary {
                 package_name: pkg.name.clone(),
@@ -670,12 +655,10 @@ impl<'a> BuildSession<'a> {
             });
         }
 
-        let line = format!(
+        self.status(format!(
             "   Compiling {} v{} (bin `{}`)",
             pkg.name, pkg.version, bin.name
-        );
-        eprintln!("{line}");
-        self.report.status_lines.push(line);
+        ));
 
         let sema = run_sema_reporting(&pkg_input, self.ws.target, ImportGraph::Production)?;
         let compiled_obj = Product::Binary
