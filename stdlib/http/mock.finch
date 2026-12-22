@@ -47,25 +47,25 @@ impl MockHttpTransport {
     /// Deliver decoded chunks with pressure from the consumer's reads.
     pub func onGet(_ pattern: String, head: ResponseHead, chunks: [[UInt8]]) {
         let route = MockRoute(method: .some(.get), pattern: pattern, outcome: .chunks(head, chunks), oneShot: false)
-        _ = self.routes.update { list in list.appending(route) }
+        self.routes.withLock { list in (list.appending(route), ()) }
     }
 
     /// Registers a reusable route matching `method` and `pattern` (exact URL, path, or prefix).
     pub func on(_ method: Method, _ pattern: String, respond response: Response) {
         let route = MockRoute(method: .some(method), pattern: pattern, outcome: .respond(response), oneShot: false)
-        let _ = self.routes.update { list in list.appending(route) }
+        self.routes.withLock { list in (list.appending(route), ()) }
     }
 
     /// Registers a reusable route matching any method for `pattern`.
     pub func onAny(_ pattern: String, outcome: MockOutcome) {
         let route = MockRoute(method: nil, pattern: pattern, outcome: outcome, oneShot: false)
-        let _ = self.routes.update { list in list.appending(route) }
+        self.routes.withLock { list in (list.appending(route), ()) }
     }
 
     /// Enqueues a one-shot response or error consumed on the next matching request (ideal for retry tests).
     pub func enqueue(_ method: Method, _ pattern: String, outcome: MockOutcome) {
         let route = MockRoute(method: .some(method), pattern: pattern, outcome: outcome, oneShot: true)
-        let _ = self.routes.update { list in list.appending(route) }
+        self.routes.withLock { list in (list.appending(route), ()) }
     }
 
     /// Returns every `Request` received by this mock in arrival order.
@@ -124,7 +124,7 @@ func httpMockMatches(_ route: MockRoute, _ request: Request) -> Bool {
 
 impl MockHttpTransport {
     func nextOutcome(_ request: Request) -> MockOutcome {
-        let _ = self.recorded.update { list in list.appending(request) }
+        self.recorded.withLock { list in (list.appending(request), ()) }
         let matched: MockOutcome? = self.routes.withLock { list in
             for idx in 0..<list.count {
                 let r = list[idx]

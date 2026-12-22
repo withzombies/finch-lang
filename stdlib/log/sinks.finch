@@ -127,7 +127,7 @@ impl<F: LogFormatter> LogSink for ConsoleSink<F> {
 
 impl LogSink for MemorySink {
     func emit(_ record: LogRecord) {
-        _ = self.storage.update { items in items.appending(record) }
+        self.storage.withLock { items in (items.appending(record), ()) }
     }
 }
 

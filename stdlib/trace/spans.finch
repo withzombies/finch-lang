@@ -28,13 +28,7 @@ pub class ActiveSpan {
 impl ActiveSpan {
     /// Appends a structured attribute to this active span.
     pub func addAttr(_ attr: TraceAttr) {
-        _ = self.buffer.update { st in
-            ActiveSpanBuffer(
-                attrs: st.attrs.appending(attr),
-                events: st.events,
-                status: st.status
-            )
-        }
+        self.buffer.withLock { st in (st.copy(attrs: st.attrs.appending(attr)), ()) }
     }
 
     /// Records a timestamped event with no attributes on this active span.
@@ -47,24 +41,12 @@ impl ActiveSpan {
     pub func addEvent(_ name: String, attrs: [TraceAttr]) {
         let offset = Instant.now().elapsedMicros(since: self.startInstant)
         let ev = SpanEvent(name: name, offsetMicros: offset, attrs: attrs)
-        _ = self.buffer.update { st in
-            ActiveSpanBuffer(
-                attrs: st.attrs,
-                events: st.events.appending(ev),
-                status: st.status
-            )
-        }
+        self.buffer.withLock { st in (st.copy(events: st.events.appending(ev)), ()) }
     }
 
     /// Sets the terminal `SpanStatus` for this active span.
     pub func setStatus(_ status: SpanStatus) {
-        _ = self.buffer.update { st in
-            ActiveSpanBuffer(
-                attrs: st.attrs,
-                events: st.events,
-                status: status
-            )
-        }
+        self.buffer.withLock { st in (st.copy(status: status), ()) }
     }
 }
 

@@ -78,9 +78,7 @@ impl MockProcessRunner {
 
     /// Queue a `PipelineOutput` or an error for the next valid `pipeline` call.
     pub func pushPipelineResult(_ reply: Result<PipelineOutput, ProcessError>) {
-        let _ = self.state.update { s in
-            s.copy(queuedPipelines: s.queuedPipelines.appending(reply))
-        }
+        self.state.withLock { s in (s.copy(queuedPipelines: s.queuedPipelines.appending(reply)), ()) }
     }
 
     /// Queue one completed pipeline. Supply exactly one result per command.
@@ -90,9 +88,7 @@ impl MockProcessRunner {
 
     /// Queue a result, including a launch failure, for `run` or `runLine`.
     pub func pushResult(_ reply: Result<ProcessOutput, ProcessError>) {
-        let _ = self.state.update { s in
-            s.copy(queuedReplies: s.queuedReplies.appending(reply))
-        }
+        self.state.withLock { s in (s.copy(queuedReplies: s.queuedReplies.appending(reply)), ()) }
     }
 
     /// Returns all single `Command`s executed through `run(_:)` in order.

@@ -161,14 +161,14 @@ pub func escapeJsonString(_ text: String) -> String {
 
 impl SpanExporter for InMemoryExporter {
     func exportSpan(_ span: CompletedSpan) {
-        _ = self.storage.update { items in items.appending(span) }
+        self.storage.withLock { items in (items.appending(span), ()) }
     }
 }
 
 impl SpanExporter for JsonLinesExporter {
     func exportSpan(_ span: CompletedSpan) {
         let line = formatSpanJsonLine(span)
-        _ = self.buffer.update { items in items.appending(line) }
+        self.buffer.withLock { items in (items.appending(line), ()) }
         if self.printToStdout {
             print(line)
         }

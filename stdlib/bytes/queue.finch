@@ -37,9 +37,7 @@ impl ByteQueue {
 
     /// Adds `more` after the bytes already held.
     pub func appending(_ more: [UInt8]) -> ByteQueue {
-        if more.isEmpty { return self }
-        if self.size == 0 { return ByteQueue(front: more, size: more.count) }
-        return self.copy(later: self.later.appending(more), size: self.size + more.count)
+        self.copy(later: self.later.appending(more), size: self.size + more.count)
     }
 
     /// Splits off up to `limit` bytes. Returns the queue that remains and those bytes.
@@ -99,6 +97,9 @@ impl ByteQueue {
     // The same bytes in one array.
     func joined() -> ByteQueue {
         if self.later.isEmpty { return self }
+        if self.later.count == 1 && self.start == self.front.count {
+            return ByteQueue(front: self.later[0], size: self.size)
+        }
         var all = self.unreadFront()
         for piece in self.later { all = all.appending(contentsOf: piece) }
         return ByteQueue(front: all, size: self.size)

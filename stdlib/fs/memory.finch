@@ -49,24 +49,12 @@ impl MemFs {
             return .err(.invalidInput("negative permissions mode"))
         }
         let masked = mode & 0o7777
-        return self.state.withLock { st in
-            var nextSt = st
-            var res: Result<Void, FsError> = .ok(())
+        return self.add { st in
             match st.nodes[norm] {
-                case .none => {
-                    res = .err(.notFound(norm))
-                }
-                case let .some(.file(file)) => {
-                    let updated = st.nodes.inserting(.file(file.copy(mode: masked)), forKey: norm)
-                    nextSt = MemFsState(nodes: updated, clock: st.clock + 1)
-                }
-                case let .some(.dir(_, born)) => {
-                    let nextClock = st.clock + 1
-                    let updated = st.nodes.inserting(.dir(masked, born), forKey: norm)
-                    nextSt = MemFsState(nodes: updated, clock: nextClock)
-                }
+                case .none => .err(.notFound(norm))
+                case let .some(.file(file)) => .ok(st.entry(norm, .file(file.copy(mode: masked))))
+                case let .some(.dir(_, born)) => .ok(st.entry(norm, .dir(masked, born)))
             }
-            return (nextSt, res)
         }
     }
 
@@ -94,8 +82,8 @@ impl MemFs {
                         case .some(.dir(_, _)) => { return (st, .err(.isDirectory(dst))) }
                         case _ => {}
                     }
-                    let updated = st.nodes.removing(src).inserting(srcNode, forKey: dst)
-                    return (MemFsState(nodes: updated, clock: st.clock + 1), .ok(()))
+                    let nextClock = st.clock + 1
+                    return (MemFsState(nodes: st.nodes.removing(src).inserting(srcNode, forKey: dst), clock: nextClock), .ok(()))
                 }
                 case .dir(_, _) => {
                     let srcPrefix = src + "/"
@@ -156,22 +144,29 @@ enum MemWrite: Equatable {
 }
 
 impl MemFs {
+    // Add the entries that `change` returns and take over its clock.
+    func add(_ change: (MemFsState) -> Result<MemFsState, FsError>) -> Result<Void, FsError> {
+        self.state.withLock { st in
+            match change(st) {
+                case let .ok(more) => { return (st.adding(more), .ok(())) }
+                case let .err(error) => { return (st, .err(error)) }
+            }
+        }
+    }
+
     func writeFile(_ path: String, _ data: [UInt8], using action: MemWrite) -> Result<Void, FsError> {
         let name = memNormalizePath(path)?
-        return self.state.withLock { st in
-            match memCheckAncestorsAreDirs(st.nodes, name) {
-                case let .err(e) => { return (st, .err(e)) }
-                case .ok(_) => {}
-            }
+        return self.add { st in
+            memCheckAncestorsAreDirs(st.nodes, name)?
             let current = st.nodes[name]
             if action == .exclusive && current.isSome {
-                return (st, .err(.alreadyExists(name)))
+                return .err(.alreadyExists(name))
             }
             let tick = st.clock + 1
             let mode = if action == .replace { 0o600 } else { 0o644 }
             var file = MemFile(data: data, mode: mode, birth: tick, modified: tick)
             match current {
-                case .some(.dir(_, _)) => { return (st, .err(.isDirectory(name))) }
+                case .some(.dir(_, _)) => { return .err(.isDirectory(name)) }
                 case let .some(.file(existing)) => {
                     if action != .replace {
                         let bytes = if action == .append { existing.data.appending(contentsOf: data) } else { data }
@@ -180,8 +175,7 @@ impl MemFs {
                 }
                 case .none => {}
             }
-            let nodes = st.nodes.inserting(.file(file), forKey: name)
-            return (MemFsState(nodes: nodes, clock: tick), .ok(()))
+            return .ok(st.entry(name, .file(file)))
         }
     }
 }
@@ -189,6 +183,22 @@ impl MemFs {
 struct MemFsState {
     let nodes: Map<String, MemNode>
     let clock: Int
+}
+
+impl MemFsState {
+    // A change with one entry. It takes the next tick of the clock.
+    func entry(_ name: String, _ node: MemNode) -> MemFsState {
+        MemFsState(nodes: [name: node], clock: self.clock + 1)
+    }
+
+    // One expression each, so that a lock updates the tree in place.
+    func adding(_ change: MemFsState) -> MemFsState {
+        MemFsState(nodes: self.nodes.merging(change.nodes), clock: change.clock)
+    }
+
+    func removing(_ name: String) -> MemFsState {
+        MemFsState(nodes: self.nodes.removing(name), clock: self.clock + 1)
+    }
 }
 
 func pathHasNul(_ path: String) -> Bool {

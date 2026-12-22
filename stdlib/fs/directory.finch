@@ -66,8 +66,7 @@ impl Root {
                                     if let expected = token {
                                         if expected != f"memory-{file.birth}" { return (st, .err(.invalidInput("file replaced before removal"))) }
                                     }
-                                    let next = MemFsState(nodes: st.nodes.removing(path), clock: st.clock + 1)
-                                    return (next, .ok(()))
+                                    return (st.removing(path), .ok(()))
                                 }
                             }
                         }
@@ -158,10 +157,7 @@ impl PendingDirectory {
             case let .memory(files, identity, relative, temp) => {
                 let tree = temp.state.update { st in MemFsState(nodes: [:], clock: st.clock) }
                 if !publish { return .ok(()) }
-                return files.state.withLock { st in
-                    let result = memPublishDirectory(st, identity, relative, tree)
-                    return (result.unwrapOr(st), result.map { _ in () })
-                }
+                return files.add { st in memPublishDirectory(st, identity, relative, tree) }
             }
         }
     }
@@ -194,7 +190,7 @@ func memPublishDirectory(
     _ st: MemFsState, _ identity: Int, _ relative: String, _ tree: MemFsState
 ) -> Result<MemFsState, FsError> {
     let destination = memDestination(st, identity, relative)?
-    var nodes = st.nodes
+    var added: Map<String, MemNode> = [:]
     var clock = st.clock
     // The staging volume has a separate identity space. Reusing one of
     // its birth ticks could accidentally retarget an already open root.
@@ -205,7 +201,7 @@ func memPublishDirectory(
             case let .dir(mode, _) => .dir(mode, clock)
             case let .file(file) => .file(file.copy(birth: clock, modified: clock))
         }
-        nodes = nodes.inserting(copied, forKey: key)
+        added[key] = copied
     }
-    return .ok(MemFsState(nodes: nodes, clock: clock))
+    return .ok(MemFsState(nodes: added, clock: clock))
 }

@@ -82,32 +82,25 @@ impl FileSystem for MemFs {
 
     func createDir(_ path: String) -> Result<Void, FsError> {
         let norm = memNormalizePath(path)?
-        return self.state.withLock { st in
-            if st.nodes.containsKey(norm) {
-                return (st, .err(.alreadyExists(norm)))
-            }
-            if let error = memCheckAncestorsAreDirs(st.nodes, norm).err() { return (st, .err(error)) }
-            let nextClock = st.clock + 1
-            let updated = st.nodes.inserting(.dir(0o755, nextClock), forKey: norm)
-            return (MemFsState(nodes: updated, clock: nextClock), .ok(()))
+        return self.add { st in
+            if st.nodes.containsKey(norm) { return .err(.alreadyExists(norm)) }
+            memCheckAncestorsAreDirs(st.nodes, norm)?
+            return .ok(st.entry(norm, .dir(0o755, st.clock + 1)))
         }
     }
 
     func createDirAll(_ path: String) -> Result<Void, FsError> {
         let norm = memNormalizePath(path)?
-        return self.state.withLock { st in
-            let result = memCreateDirectories(st, norm)
-            return (result.unwrapOr(st), result.map { _ in () })
-        }
+        return self.add { st in memMissingDirectories(st, norm) }
     }
 
     func removeFile(_ path: String) -> Result<Void, FsError> {
         let norm = memNormalizePath(path)?
         return self.state.withLock { st in
             match st.nodes[norm] {
-                case .none => (st, .err(.notFound(norm)))
-                case .some(.dir(_, _)) => (st, .err(.isDirectory(norm)))
-                case .some(.file(_)) => (MemFsState(nodes: st.nodes.removing(norm), clock: st.clock + 1), .ok(()))
+                case .none => { return (st, .err(.notFound(norm))) }
+                case .some(.dir(_, _)) => { return (st, .err(.isDirectory(norm))) }
+                case .some(.file(_)) => { return (st.removing(norm), .ok(())) }
             }
         }
     }
@@ -125,8 +118,7 @@ impl FileSystem for MemFs {
                     return (st, .err(.io(f"directory not empty: {norm}")))
                 }
             }
-            let updated = st.nodes.removing(norm)
-            return (MemFsState(nodes: updated, clock: st.clock + 1), .ok(()))
+            return (st.removing(norm), .ok(()))
         }
     }
 
@@ -156,48 +148,40 @@ impl FileSystem for MemFs {
             return .err(.invalidInput("cannot copy a directory into itself"))
         }
         let prefix = src + "/"
-        return self.state.withLock { st in
-            if let error = memNotDirectory(st, src) { return (st, .err(error)) }
-            if st.nodes[dst].isSome { return (st, .err(.alreadyExists(dst))) }
-            if let error = memCheckAncestorsAreDirs(st.nodes, dst).err() { return (st, .err(error)) }
+        var files = 0
+        var directories = 0
+        var bytes = 0
+        self.add { st in
+            if let error = memNotDirectory(st, src) { return .err(error) }
+            if st.nodes[dst].isSome { return .err(.alreadyExists(dst)) }
+            memCheckAncestorsAreDirs(st.nodes, dst)?
             var clock = st.clock + 1
-            var updated = st.nodes.inserting(MemNode.dir(0o700, clock), forKey: dst)
-            var files = 0
-            var directories = 0
-            var bytes = 0
+            var added = [dst: MemNode.dir(0o700, clock)]
             for (key, node) in st.nodes {
                 if !key.hasPrefix(prefix) { continue }
                 let relative = key.slice(utf8: prefix.utf8.count..<key.utf8.count) ?? ""
-                var skip = false
-                for part in path.split(relative) {
-                    if ignoredName(part, patterns: ignoring) {
-                        skip = true
-                        break
-                    }
-                }
-                if skip { continue }
+                if path.split(relative).contains(where: { part in ignoredName(part, patterns: ignoring) }) { continue }
                 clock += 1
                 let target = path.join(dst, relative)
                 match node {
                     case .dir(_, _) => {
                         directories += 1
-                        updated = updated.inserting(.dir(0o700, clock), forKey: target)
+                        added[target] = .dir(0o700, clock)
                     }
                     case let .file(file) => {
                         if bytes > Int.max - file.data.count {
-                            return (st, .err(.invalidInput("copy byte count overflow")))
+                            return .err(.invalidInput("copy byte count overflow"))
                         }
                         files += 1
                         bytes += file.data.count
                         let mode = 0o600 | (file.mode & 0o100)
-                        let copied = file.copy(mode: mode, birth: clock, modified: clock)
-                        updated = updated.inserting(.file(copied), forKey: target)
+                        added[target] = .file(file.copy(mode: mode, birth: clock, modified: clock))
                     }
                 }
             }
-            let stats = CopyStats(files: files, directories: directories, bytes: bytes)
-            return (MemFsState(nodes: updated, clock: clock), .ok(stats))
-        }
+            return .ok(MemFsState(nodes: added, clock: clock))
+        }?
+        return .ok(CopyStats(files: files, directories: directories, bytes: bytes))
     }
 
     func move(from: String, to: String, acrossVolumes: AcrossVolumes = .fail) -> Result<Void, FsError> {
@@ -214,29 +198,30 @@ impl FileSystem for MemFs {
         if dst == "/" {
             return .err(.isDirectory("/"))
         }
-        return self.state.withLock { st in
+        var size = 0
+        self.add { st in
             let source: MemFile
             match st.nodes[src] {
-                case .none => { return (st, .err(.notFound(src))) }
-                case .some(.dir(_, _)) => { return (st, .err(.isDirectory(src))) }
+                case .none => { return .err(.notFound(src)) }
+                case .some(.dir(_, _)) => { return .err(.isDirectory(src)) }
                 case let .some(.file(file)) => { source = file }
             }
             if src == dst {
-                return (st, .err(.invalidInput("source and destination identify the same file")))
+                return .err(.invalidInput("source and destination identify the same file"))
             }
-            if let error = memCheckAncestorsAreDirs(st.nodes, dst).err() { return (st, .err(error)) }
+            memCheckAncestorsAreDirs(st.nodes, dst)?
             // Like the OS backend, copyFile truncates an existing destination.
             let tick = st.clock + 1
             var birth = tick
             match st.nodes[dst] {
-                case .some(.dir(_, _)) => { return (st, .err(.isDirectory(dst))) }
+                case .some(.dir(_, _)) => { return .err(.isDirectory(dst)) }
                 case let .some(.file(file)) => { birth = file.birth }
                 case .none => {}
             }
-            let copied = source.copy(birth: birth, modified: tick)
-            let updated = st.nodes.inserting(.file(copied), forKey: dst)
-            return (MemFsState(nodes: updated, clock: tick), .ok(source.data.count))
-        }
+            size = source.data.count
+            return .ok(st.entry(dst, .file(source.copy(birth: birth, modified: tick))))
+        }?
+        return .ok(size)
     }
 
     func readDir(_ directory: String) -> Result<[DirEntry], FsError> {

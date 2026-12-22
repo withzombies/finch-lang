@@ -32,7 +32,7 @@ impl MockWatcher {
 
     /// Appends a batch of `events` to the tail of the FIFO queue.
     pub func push(_ events: [WatchEvent]) {
-        _ = self.batches.update { current in current.appending(events) }
+        self.batches.withLock { current in (current.appending(events), ()) }
     }
 
     /// Returns the number of unread batches currently queued.

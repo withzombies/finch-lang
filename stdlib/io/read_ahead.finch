@@ -104,7 +104,7 @@ impl ReadAhead {
 
     /// Adds bytes that arrived some other way, after the ones already waiting.
     pub func append(_ more: [UInt8]) {
-        _ = self.held.update { held in held.appending(more) }
+        self.held.withLock { held in (held.appending(more), ()) }
     }
 
     // Every one of `count` bytes, or none of them and how many are missing.
