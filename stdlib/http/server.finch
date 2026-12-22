@@ -208,7 +208,7 @@ pub func writeHttp1Body<R: io.ByteReader>(
         if data.isEmpty { break }
         if data.count > 16384 { return .err(.protocolError("body source exceeded requested size")) }
         let size = httpFormatHex(data.count)
-        socket.writeBytes("\(size)\r\n".utf8.toArray()).mapError(httpLinkError)?
+        socket.writeBytes(f"{size}\r\n".utf8.toArray()).mapError(httpLinkError)?
         socket.writeBytes(data).mapError(httpLinkError)?
         socket.writeBytes("\r\n".utf8.toArray()).mapError(httpLinkError)?
     }

@@ -137,7 +137,7 @@ pub func withTransaction<DB: SqlExecutor, T>(_ db: DB, body: (DB) -> Result<T, S
         let empty: [SqlValue] = []
         match conn.execute(conn.dialect().beginStatement(), params: empty) {
             case .ok(_) => {}
-            case let .err(e) => { return .err(.transaction("BEGIN failed: \(e)")) }
+            case let .err(e) => { return .err(.transaction(f"BEGIN failed: {e}")) }
         }
         let result = body(conn)
         match result {
@@ -146,7 +146,7 @@ pub func withTransaction<DB: SqlExecutor, T>(_ db: DB, body: (DB) -> Result<T, S
                     case .ok(_) => { return .ok(value) }
                     case let .err(e) => {
                         let _ = conn.execute("ROLLBACK", params: empty)
-                        return .err(.transaction("COMMIT failed: \(e)"))
+                        return .err(.transaction(f"COMMIT failed: {e}"))
                     }
                 }
             }
@@ -208,16 +208,16 @@ pub func sqlErrorFromIO(_ error: IOError) -> SqlError {
 impl Display for SqlError {
     func description() -> String {
         match self {
-            case let .connection(msg) => "connection error: \(msg)"
-            case let .auth(msg) => "authentication failed: \(msg)"
-            case let .syntax(msg) => "syntax error: \(msg)"
-            case let .constraint(msg) => "constraint violation: \(msg)"
-            case let .typeMismatch(column, expected) => "column '\(column)' is not convertible to \(expected)"
-            case let .columnNotFound(column) => "column '\(column)' not found"
-            case let .unexpectedRowCount(count) => "expected exactly one row, got \(count)"
-            case let .transaction(msg) => "transaction error: \(msg)"
-            case let .protocolError(msg) => "protocol error: \(msg)"
-            case let .decode(msg) => "decode error: \(msg)"
+            case let .connection(msg) => f"connection error: {msg}"
+            case let .auth(msg) => f"authentication failed: {msg}"
+            case let .syntax(msg) => f"syntax error: {msg}"
+            case let .constraint(msg) => f"constraint violation: {msg}"
+            case let .typeMismatch(column, expected) => f"column '{column}' is not convertible to {expected}"
+            case let .columnNotFound(column) => f"column '{column}' not found"
+            case let .unexpectedRowCount(count) => f"expected exactly one row, got {count}"
+            case let .transaction(msg) => f"transaction error: {msg}"
+            case let .protocolError(msg) => f"protocol error: {msg}"
+            case let .decode(msg) => f"decode error: {msg}"
             case .closed => "connection closed"
         }
     }

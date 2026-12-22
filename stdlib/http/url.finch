@@ -47,7 +47,7 @@ impl Url {
         }
         let scheme = (text.slice(utf8: 0..<sep) ?? "").lowercased()
         if scheme != "http" && scheme != "https" {
-            return .err(.invalidUrl("unsupported URL scheme '\(scheme)'"))
+            return .err(.invalidUrl(f"unsupported URL scheme '{scheme}'"))
         }
         let afterScheme = text.slice(utf8: (sep + 3)..<text.utf8.count) ?? ""
         if afterScheme.isEmpty {
@@ -97,19 +97,19 @@ impl Url {
 
     /// Returns `"host:effectivePort"` (bracketing IPv6 hosts).
     pub func authority() -> String {
-        let hostPart = if self.host.contains(":") { "[\(self.host)]" } else { self.host }
-        return "\(hostPart):\(self.effectivePort())"
+        let hostPart = if self.host.contains(":") { f"[{self.host}]" } else { self.host }
+        return f"{hostPart}:{self.effectivePort()}"
     }
 
     /// Returns the `Host` header value (omitting default port 80/443).
     pub func hostHeader() -> String {
         let identity = self.serverIdentity()
-        let hostPart = if identity.contains(":") { "[\(identity)]" } else { identity }
+        let hostPart = if identity.contains(":") { f"[{identity}]" } else { identity }
         return match self.port {
             case let .some(p) => if (self.scheme == "http" && p == 80) || (self.scheme == "https" && p == 443) {
                 hostPart
             } else {
-                "\(hostPart):\(p)"
+                f"{hostPart}:{p}"
             }
             case nil => hostPart
         }
@@ -118,7 +118,7 @@ impl Url {
     /// Returns the HTTP origin-form request target (`"/path"` or `"/path?query"`).
     pub func requestTarget() -> String {
         match self.query {
-            case let .some(q) => "\(self.path)?\(q)"
+            case let .some(q) => f"{self.path}?{q}"
             case nil => self.path
         }
     }
@@ -127,7 +127,7 @@ impl Url {
     pub func withQueryParam(_ key: String, _ value: String) -> Url {
         let pair = encoding.encodeFormQuery([(key, value)])
         let existing = self.query ?? ""
-        let query = if existing.isEmpty { pair } else { "\(existing)&\(pair)" }
+        let query = if existing.isEmpty { pair } else { f"{existing}&{pair}" }
         return self.copy(query: .some(query))
     }
 
@@ -135,10 +135,10 @@ impl Url {
     pub func toString() -> String {
         let hostPart = self.escapedHost()
         let portPart = match self.port {
-            case let .some(p) => ":\(p)"
+            case let .some(p) => f":{p}"
             case nil => ""
         }
-        return "\(self.scheme)://\(hostPart)\(portPart)\(self.requestTarget())"
+        return f"{self.scheme}://{hostPart}{portPart}{self.requestTarget()}"
     }
 
     // The IPv6 zone belongs to the local socket, never the TLS identity
@@ -151,9 +151,9 @@ impl Url {
         if !self.host.contains(":") { return self.host }
         if let offset = self.host.byteOffset(of: "%") {
             let zone = self.host.slice(utf8: (offset + 1)..<self.host.utf8.count) ?? ""
-            return "[\(self.serverIdentity())%25\(uri.percentEncode(zone))]"
+            return f"[{self.serverIdentity()}%25{uri.percentEncode(zone)}]"
         }
-        return "[\(self.host)]"
+        return f"[{self.host}]"
     }
 }
 
@@ -185,7 +185,7 @@ func httpSplitUrlAuthority(_ authority: String) -> Result<(String, Int?), HttpEr
         endpoint = before + zone + after
     }
     guard case let .ok(pair) = io.HostPort.parse(endpoint) else {
-        return .err(.invalidUrl("invalid destination '\(authority)'"))
+        return .err(.invalidUrl(f"invalid destination '{authority}'"))
     }
     if implicitPort { return .ok((pair.host, nil)) }
     return .ok((pair.host, .some(pair.port)))
@@ -197,7 +197,7 @@ func httpResolveRedirect(_ base: Url, _ location: String) -> String {
         let origin = base.copy(path: "", query: nil).toString()
         guard let ref = uri.parseReference(location).ok() else { return "" }
         let path = uri.normalizePath(ref.path)
-        if let query = ref.query { return "\(origin)\(path)?\(query)" }
+        if let query = ref.query { return f"{origin}{path}?{query}" }
         return origin + path
     }
     guard let source = uri.parse(base.toString()).ok(), let next = source.resolveHttp(location),

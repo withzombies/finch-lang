@@ -91,7 +91,7 @@ impl Uri {
         }
         out = out + self.host
         if let p = self.port {
-            out = out + ":\(p)"
+            out = out + f":{p}"
         }
         return out
     }
@@ -106,10 +106,10 @@ impl Uri {
         let defPort = defaultPortForScheme(self.scheme)
         if let p = eff {
             if defPort != .some(p) {
-                return "\(self.scheme)://\(self.host):\(p)"
+                return f"{self.scheme}://{self.host}:{p}"
             }
         }
-        return "\(self.scheme)://\(self.host)"
+        return f"{self.scheme}://{self.host}"
     }
 
     /// Returns `true` when `self` and `other` share the same scheme, host, and effective port.
@@ -300,11 +300,11 @@ impl UriError {
     pub func message() -> String {
         match self {
             case .empty => "URI is empty"
-            case let .invalidScheme(s) => "invalid URI scheme '\(s)'"
-            case let .invalidAuthority(a) => "invalid URI authority '\(a)'"
-            case let .invalidPort(p) => "invalid URI port '\(p)'"
-            case let .invalidPercentEncoding(raw) => "invalid percent-encoding in '\(raw)'"
-            case let .relativeWithoutBase(raw) => "relative URI '\(raw)' requires a base URI"
+            case let .invalidScheme(s) => f"invalid URI scheme '{s}'"
+            case let .invalidAuthority(a) => f"invalid URI authority '{a}'"
+            case let .invalidPort(p) => f"invalid URI port '{p}'"
+            case let .invalidPercentEncoding(raw) => f"invalid percent-encoding in '{raw}'"
+            case let .relativeWithoutBase(raw) => f"relative URI '{raw}' requires a base URI"
         }
     }
 }

@@ -76,7 +76,7 @@ impl Root {
                     case .some(.dir(_, _)) => { return .err(.isDirectory(name)) }
                     case let .some(.file(file)) => {
                         if let token {
-                            if token != "memory-\(file.birth)" { return .err(.invalidInput("file identity changed")) }
+                            if token != f"memory-{file.birth}" { return .err(.invalidInput("file identity changed")) }
                         }
                         let data = file.data
                         var offset = 0

@@ -112,7 +112,7 @@ impl Encoder for TinyFormatWriter {
     }
 
     func integer(_ value: Int) -> Result<Void, EncodeError> {
-        self.text = self.text + "\(value)"
+        self.text = self.text + f"{value}"
         return .ok(())
     }
 }
@@ -148,7 +148,7 @@ impl Encoder for JsonFormatWriter {
     }
 
     func integer(_ value: Int) -> Result<Void, EncodeError> {
-        self.text = self.text + "\(value)"
+        self.text = self.text + f"{value}"
         return .ok(())
     }
 

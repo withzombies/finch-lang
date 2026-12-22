@@ -38,7 +38,7 @@ impl Root {
                 match st.nodes[key] {
                     case .none => { return .err(.notFound(key)) }
                     case .some(.dir(_, _)) => { return .err(.isDirectory(key)) }
-                    case let .some(.file(file)) => { return .ok("memory-\(file.birth)") }
+                    case let .some(.file(file)) => { return .ok(f"memory-{file.birth}") }
                 }
             }
         }
@@ -64,7 +64,7 @@ impl Root {
                                 case .some(.dir(_, _)) => { return (st, .err(.isDirectory(path))) }
                                 case let .some(.file(file)) => {
                                     if let expected = token {
-                                        if expected != "memory-\(file.birth)" { return (st, .err(.invalidInput("file replaced before removal"))) }
+                                        if expected != f"memory-{file.birth}" { return (st, .err(.invalidInput("file replaced before removal"))) }
                                     }
                                     let next = MemFsState(nodes: st.nodes.removing(path), clock: st.clock + 1)
                                     return (next, .ok(()))

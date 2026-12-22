@@ -265,8 +265,8 @@ func runSuiteConcurrentAccess<F: FileSystem>(_ fsImpl: F, _ root: String) {
         while i < 8 {
             let id = i
             scope.spawn {
-                let p = path.join(root, "worker_\(id).txt")
-                let expected = "payload-\(id)"
+                let p = path.join(root, f"worker_{id}.txt")
+                let expected = f"payload-{id}"
                 if fsImpl.atomicWriteString(p, expected).isOk {
                     if fsImpl.readString(p).unwrapOr("") == expected {
                         _ = okCount.add(1)

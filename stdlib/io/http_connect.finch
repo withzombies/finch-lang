@@ -36,7 +36,7 @@ pub func httpConnectAccept<T: ByteTransport>(_ client: T) -> Result<(String, Str
     let requestLine = client.readLine()?
     let parts = requestLine.split(separator: " ")
     if parts.count != 3 || parts[0] != "CONNECT" {
-        return .err(.other("http connect: unexpected request '\(requestLine)'"))
+        return .err(.other(f"http connect: unexpected request '{requestLine}'"))
     }
     var auth: String? = nil
     while true {
@@ -56,7 +56,7 @@ pub func httpConnectAccept<T: ByteTransport>(_ client: T) -> Result<(String, Str
 
 /// Writes an HTTP `CONNECT` response status line and blank line on `client`.
 pub func httpConnectReply<T: ByteTransport>(_ client: T, status: Int, reason: String) -> Result<Void, IOError> {
-    client.writeAll("HTTP/1.1 \(status) \(reason)\r\n\r\n".utf8.toArray())
+    client.writeAll(f"HTTP/1.1 {status} {reason}\r\n\r\n".utf8.toArray())
 }
 
 impl<Inner: StreamConnector> StreamConnector for HttpConnectConnector<Inner> {
@@ -102,16 +102,16 @@ func tpHttpConnectHandshake<T: ByteTransport>(
     authority: String,
     proxyAuthorization: String?
 ) -> Result<Void, IOError> {
-    var req = "CONNECT \(authority) HTTP/1.1\r\nHost: \(authority)\r\n"
+    var req = f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n"
     if let auth = proxyAuthorization {
-        req = req + "Proxy-Authorization: \(auth)\r\n"
+        req = req + f"Proxy-Authorization: {auth}\r\n"
     }
     req = req + "\r\n"
     t.writeAll(req.utf8.toArray())?
     t.flush()?
     let statusLine = t.readLine()?
     guard let status = tpStatusCode(statusLine) else {
-        return .err(.other("http connect: malformed status line '\(statusLine)'"))
+        return .err(.other(f"http connect: malformed status line '{statusLine}'"))
     }
     var headerCount = 0
     while true {
@@ -125,7 +125,7 @@ func tpHttpConnectHandshake<T: ByteTransport>(
         }
     }
     if status < 200 || status > 299 {
-        return .err(.other("http connect: proxy responded \(status)"))
+        return .err(.other(f"http connect: proxy responded {status}"))
     }
     return .ok(())
 }

@@ -27,7 +27,7 @@ impl UtcOffset {
     /// Constructs a `UtcOffset` from signed total seconds within `-93599...93599`.
     pub static func fromSeconds(_ seconds: Int) -> Result<UtcOffset, DateTimeError> {
         if seconds < -MAX_OFFSET_SECONDS || seconds > MAX_OFFSET_SECONDS {
-            return .err(.outOfRange("UTC offset seconds \(seconds) outside -93599..=93599"))
+            return .err(.outOfRange(f"UTC offset seconds {seconds} outside -93599..=93599"))
         }
         return .ok(UtcOffset(totalSeconds: seconds))
     }
@@ -38,10 +38,10 @@ impl UtcOffset {
     /// pass `hours: -5, minutes: -30` for `-05:30`.
     pub static func fromHoursMinutes(hours: Int, minutes: Int) -> Result<UtcOffset, DateTimeError> {
         if hours < -23 || hours > 23 {
-            return .err(.outOfRange("UTC offset hours \(hours) outside -23..=23"))
+            return .err(.outOfRange(f"UTC offset hours {hours} outside -23..=23"))
         }
         if minutes < -59 || minutes > 59 {
-            return .err(.outOfRange("UTC offset minutes \(minutes) outside -59..=59"))
+            return .err(.outOfRange(f"UTC offset minutes {minutes} outside -59..=59"))
         }
         if (hours < 0 && minutes > 0) || (hours > 0 && minutes < 0) {
             return .err(.outOfRange("UTC offset hours and minutes must not have opposite signs"))
@@ -76,7 +76,7 @@ impl UtcOffset {
                 return .err(.invalidFormat("invalid offset minutes"))
             }
             if hh > 23 || mm > 59 {
-                return .err(.outOfRange("UTC offset \(text) out of range"))
+                return .err(.outOfRange(f"UTC offset {text} out of range"))
             }
             return UtcOffset.fromSeconds(sign * (hh * SECONDS_PER_HOUR + mm * SECONDS_PER_MINUTE))
         }
@@ -88,7 +88,7 @@ impl UtcOffset {
                 return .err(.invalidFormat("invalid offset minutes"))
             }
             if hh > 23 || mm > 59 {
-                return .err(.outOfRange("UTC offset \(text) out of range"))
+                return .err(.outOfRange(f"UTC offset {text} out of range"))
             }
             return UtcOffset.fromSeconds(sign * (hh * SECONDS_PER_HOUR + mm * SECONDS_PER_MINUTE))
         }
@@ -103,7 +103,7 @@ impl UtcOffset {
                 return .err(.invalidFormat("invalid offset seconds"))
             }
             if hh > 23 || mm > 59 || ss > 59 {
-                return .err(.outOfRange("UTC offset \(text) out of range"))
+                return .err(.outOfRange(f"UTC offset {text} out of range"))
             }
             return UtcOffset.fromSeconds(
                 sign * (hh * SECONDS_PER_HOUR + mm * SECONDS_PER_MINUTE + ss)
@@ -120,13 +120,13 @@ impl UtcOffset {
                 return .err(.invalidFormat("invalid offset seconds"))
             }
             if hh > 23 || mm > 59 || ss > 59 {
-                return .err(.outOfRange("UTC offset \(text) out of range"))
+                return .err(.outOfRange(f"UTC offset {text} out of range"))
             }
             return UtcOffset.fromSeconds(
                 sign * (hh * SECONDS_PER_HOUR + mm * SECONDS_PER_MINUTE + ss)
             )
         }
-        return .err(.invalidFormat("unrecognized UTC offset '\(text)'"))
+        return .err(.invalidFormat(f"unrecognized UTC offset '{text}'"))
     }
 
     /// Formats the offset in ISO 8601 form (`"+00:00"`, `"+05:30"`, `"-05:00"`, or `"-04:56:02"` when sub-minute).

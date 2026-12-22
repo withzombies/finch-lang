@@ -196,7 +196,7 @@ impl RedisStream {
     pub func readUntil(_ delimiter: [UInt8], limit: Int) -> Result<[UInt8], RedisError> {
         if self.isClosed() { return .err(.closed) }
         guard !delimiter.isEmpty && delimiter.count <= limit else {
-            return .err(.protocolError("delimiter not found within \(limit) bytes"))
+            return .err(.protocolError(f"delimiter not found within {limit} bytes"))
         }
         var next = 0
         while true {
@@ -210,7 +210,7 @@ impl RedisStream {
             }
             if let bytes = found { return .ok(bytes) }
             if size == limit {
-                return .err(.protocolError("delimiter not found within \(limit) bytes"))
+                return .err(.protocolError(f"delimiter not found within {limit} bytes"))
             }
             // A new match can only start inside the last partial delimiter
             // or the next chunk. Offsets are relative to the unread prefix.

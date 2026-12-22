@@ -124,7 +124,7 @@ func httpStreamingLimitCountsDecodedGzipBytes() {
     let encoded = first.appending(contentsOf: second)
     precondition(!encoded.isEmpty)
     let served: Result<Void, IOError> = io.withListener("127.0.0.1:0") { listener in
-        let req = Request.get("http://127.0.0.1:\(listener.localPort())/asset")
+        let req = Request.get(f"http://127.0.0.1:{listener.localPort()}/asset")
         let client = clientWithTransport(GreenHttp1Transport.direct())
         return withScope { scope in
             scope.spawn {
@@ -169,7 +169,7 @@ func httpTestObserveClose(_ listener: Listener) -> Result<Bool, IOError> {
 func httpStreamingEarlyReturnAndTimeoutCloseWithoutDraining() {
     let done: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 4000) {
         io.withListener("127.0.0.1:0") { listener in
-            let req = Request.get("http://127.0.0.1:\(listener.localPort())/slow")
+            let req = Request.get(f"http://127.0.0.1:{listener.localPort()}/slow")
             let client = clientWithTransport(GreenHttp1Transport.direct())
             par let first = httpTestObserveClose(listener)
             let early: Result<Int, BodyError<IOError>> = client.withResponseBody(req) { head, _ in
@@ -203,7 +203,7 @@ func loopbackEcho(_ request: Request, greeting: String) -> Response {
 @Test
 func httpGreenHttp1LiveLoopbackGetAndJsonPost() {
     let res: Result<(String, HttpTestItem), IOError> = io.withListener("127.0.0.1:0", body: { listener in
-        let base = "http://127.0.0.1:\(listener.localPort())"
+        let base = f"http://127.0.0.1:{listener.localPort()}"
         let out: Result<(String, HttpTestItem), IOError> = withScope { scope in
             scope.spawn {
                 let served = serveN(listener, maxRequests: 2) { req in
@@ -212,12 +212,12 @@ func httpGreenHttp1LiveLoopbackGetAndJsonPost() {
                 #expect(served == .ok(2))
             }
             let client = clientWithTransport(GreenHttp1Transport.direct())
-            let gRes = client.get("\(base)/greet?who=finch")
+            let gRes = client.get(f"{base}/greet?who=finch")
             let gText = match gRes {
                 case let .ok(r) => r.text().unwrapOr("")
-                case let .err(e) => "err:\(e.description())"
+                case let .err(e) => f"err:{e.description()}"
             }
-            let pRes = clientPostJson(client, "\(base)/echo", HttpTestItem(id: 12, name: "oak"))
+            let pRes = clientPostJson(client, f"{base}/echo", HttpTestItem(id: 12, name: "oak"))
             let item: HttpTestItem = match pRes {
                 case let .ok(r) => httpDecodeTestItem(r)
                 case .err(_) => HttpTestItem(id: -1, name: "err")
@@ -232,7 +232,7 @@ func httpGreenHttp1LiveLoopbackGetAndJsonPost() {
 @Test
 func httpGreenHttp1ChunkedTransferEncodingLiveLoopback() {
     let res: Result<String, IOError> = io.withListener("127.0.0.1:0", body: { listener in
-        let url = "http://127.0.0.1:\(listener.localPort())/chunked"
+        let url = f"http://127.0.0.1:{listener.localPort()}/chunked"
         let out: Result<String, IOError> = withScope { scope in
             scope.spawn {
                 match listener.accept() {
@@ -267,7 +267,7 @@ func httpGreenHttp1AutoDecompressesGzipResponse() {
     #expect(reqGz.isOk)
 
     let res: Result<String, IOError> = io.withListener("127.0.0.1:0", body: { listener in
-        let url = "http://127.0.0.1:\(listener.localPort())/gz"
+        let url = f"http://127.0.0.1:{listener.localPort()}/gz"
         let out: Result<String, IOError> = withScope { scope in
             scope.spawn {
                 let _ = serveOnce(listener, handler: { _ in
@@ -289,7 +289,7 @@ func httpGreenHttp1AutoDecompressesGzipResponse() {
 @Test
 func httpNativeLibcurlTransportLiveLoopbackGetAndJsonPost() {
     let res: Result<(Int, String, HttpTestItem), IOError> = io.withListener("127.0.0.1:0", body: { listener in
-        let base = "http://127.0.0.1:\(listener.localPort())"
+        let base = f"http://127.0.0.1:{listener.localPort()}"
         let out: Result<(Int, String, HttpTestItem), IOError> = withScope { scope in
             scope.spawn {
                 let served = serveN(listener, maxRequests: 2) { req in
@@ -298,7 +298,7 @@ func httpNativeLibcurlTransportLiveLoopbackGetAndJsonPost() {
                 #expect(served == .ok(2))
             }
             // Real libcurl exchange via top-level `http.get` & `http.postJson`
-            let gRes = get("\(base)/native-check")
+            let gRes = get(f"{base}/native-check")
             let status = match gRes {
                 case let .ok(r) => r.status
                 case .err(_) => 0
@@ -307,7 +307,7 @@ func httpNativeLibcurlTransportLiveLoopbackGetAndJsonPost() {
                 case let .ok(r) => r.text().unwrapOr("")
                 case .err(_) => ""
             }
-            let pRes = postJson("\(base)/items", HttpTestItem(id: 42, name: "libcurl"))
+            let pRes = postJson(f"{base}/items", HttpTestItem(id: 42, name: "libcurl"))
             let decoded: HttpTestItem = match pRes {
                 case let .ok(r) => httpDecodeTestItem(r)
                 case .err(_) => HttpTestItem(id: -1, name: "post-err")
@@ -338,7 +338,7 @@ func fixedCountServersReportClosedListeners() {
 @Test
 func serverReportsAWriteFailureAfterHandlingTheRequest() {
     let result: Result<Void, IOError> = io.withListener("127.0.0.1:0") { listener in
-        let client = io.Socket.connect("127.0.0.1:\(listener.localPort())")?
+        let client = io.Socket.connect(f"127.0.0.1:{listener.localPort()}")?
         return client.use { peer in
             peer.writeBytes("GET / HTTP/1.1\r\nHost: test\r\n\r\n".utf8.toArray())?
             let connection = listener.accept()?
@@ -372,7 +372,7 @@ func readUntilClosed(_ connection: Socket) -> Result<String, IOError> {
 func concurrentServerReportsIncompleteRequestsAndDrainsOtherWorkers() {
     let result: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 5000) {
         io.withListener("127.0.0.1:0") { listener in
-            let address = "127.0.0.1:\(listener.localPort())"
+            let address = f"127.0.0.1:{listener.localPort()}"
             let handler = HttpEchoHandler(counter: Atomic(0))
             par let served = serveConcurrent(listener, maxRequests: 2, handler: handler)
             let first = io.Socket.connect(address)?
@@ -390,11 +390,11 @@ func concurrentServerReportsIncompleteRequestsAndDrainsOtherWorkers() {
 }
 
 func checkParallelClient(_ base: String, _ id: Int) {
-    let req = Request.get("\(base)/job/\(id)").withHeader("X-Client-Id", "c\(id)")
+    let req = Request.get(f"{base}/job/{id}").withHeader("X-Client-Id", f"c{id}")
     let response = GreenHttp1Transport.direct().send(req)
     #expect(response.ok()?.status == .some(200))
     let text = response.andThen { reply in reply.text() }.unwrapOr("")
-    #expect(text.contains("tag=c\(id)") && text.contains("path=/job/\(id)"))
+    #expect(text.contains(f"tag=c{id}") && text.contains(f"path=/job/{id}"))
 }
 
 func runParallelClients(_ base: String, count: Int) {
@@ -409,7 +409,7 @@ func runParallelClients(_ base: String, count: Int) {
 func httpConcurrentGreenThreadServerHandlesParallelClients() {
     let result: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 5000) {
         io.withListener("127.0.0.1:0") { listener in
-            let base = "http://127.0.0.1:\(listener.localPort())"
+            let base = f"http://127.0.0.1:{listener.localPort()}"
             let handler = HttpEchoHandler(counter: Atomic(0))
             par let served = serveConcurrent(listener, maxRequests: 6, handler: handler)
             runParallelClients(base, count: 6)

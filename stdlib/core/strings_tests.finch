@@ -504,13 +504,13 @@ struct NoTextForm {
 @Test
 func interpolationShowsContentsInsteadOfATypeName() {
     let scalars = "hé".scalars.toArray()
-    #expect("\(scalars[1])" == "é")
+    #expect(f"{scalars[1]}" == "é")
     #expect(f"{scalars[0]:>3}|{scalars[1]!r}" == "  h|\"é\"")
-    #expect("\([1, 2]) \(["a": 1])" == "[1, 2] [\"a\": 1]")
+    #expect(f"{[1, 2]} {["a": 1]}" == "[1, 2] [\"a\": 1]")
     let ok: Result<Int, String> = .ok(1)
     let failed: Result<Int, String> = .err("gone")
-    #expect("\(ok) \(failed)" == f"{ok!r} {failed!r}")
-    #expect("\(failed)".contains("gone"))
-    #expect("\(scalars)" == "[\"h\", \"é\"]")
-    #expect("\(NoTextForm(id: 1))" == "NoTextForm")
+    #expect(f"{ok} {failed}" == f"{ok!r} {failed!r}")
+    #expect(f"{failed}".contains("gone"))
+    #expect(f"{scalars}" == "[\"h\", \"é\"]")
+    #expect(f"{NoTextForm(id: 1)}" == "NoTextForm")
 }

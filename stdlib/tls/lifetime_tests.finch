@@ -52,7 +52,7 @@ func tlsUseOnCancellationClosesDirectSocketAndSession() {
                         let _ = server.use { connection in connection.read(16) }
                     }
                 }
-                let client = io.Socket.connect("127.0.0.1:\(listener.localPort())")?
+                let client = io.Socket.connect(f"127.0.0.1:{listener.localPort()}")?
                 let stream = TlsStream.upgradeClient(client, serverName: "localhost", config: cfg)
                     .mapError { e in IOError.other(e.description()) }?
                 let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<[UInt8], IOError> in

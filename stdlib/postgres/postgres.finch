@@ -64,7 +64,7 @@ impl PostgresConfig {
     /// Pass the host without brackets. IPv6 needs brackets only in the
     /// combined endpoint. A custom dialer can also accept opaque names.
     pub func endpoint() -> String {
-        io.HostPort.of(self.host, port: self.port).map { pair in pair.format() }.unwrapOr("\(self.host):\(self.port)")
+        io.HostPort.of(self.host, port: self.port).map { pair in pair.format() }.unwrapOr(f"{self.host}:{self.port}")
     }
 }
 
@@ -129,7 +129,7 @@ impl PostgresConn {
                     // AuthenticationSASL
                     performSaslScram(stream, config, payload.slice(4..<payload.count))?
                 } else {
-                    return .err(.auth("unsupported postgres authentication method \(code)"))
+                    return .err(.auth(f"unsupported postgres authentication method {code}"))
                 }
             } else if tag == 83 {
                 // 'S' ParameterStatus
@@ -149,7 +149,7 @@ impl PostgresConn {
                 // 'E' ErrorResponse
                 return .err(parseErrorResponse(payload))
             } else {
-                return .err(.protocolError("unexpected startup message tag \(Int(tag))"))
+                return .err(.protocolError(f"unexpected startup message tag {Int(tag)}"))
             }
         }
 
@@ -324,7 +324,7 @@ impl PostgresConn {
                 }
                 done = true
             } else {
-                return .err(.protocolError("unexpected postgres message tag \(Int(tag))"))
+                return .err(.protocolError(f"unexpected postgres message tag {Int(tag)}"))
             }
         }
 

@@ -64,7 +64,7 @@ impl Display for SqlValue {
         match self {
             case .nullValue => "NULL"
             case let .bool(b) => if b { "true" } else { "false" }
-            case let .int(i) => "\(i)"
+            case let .int(i) => f"{i}"
             case let .float(f) => formatFloat64(f)
             case let .text(s) => "'" + s.replacing("'", with: "''") + "'"
             case let .blob(b) => "x'" + hexLower(b) + "'"

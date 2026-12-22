@@ -146,18 +146,18 @@ impl Display for LaunchError {
 impl Display for ProcessError {
     func description() -> String {
         match self {
-            case let .invalidInput(msg) => "invalid command: \(msg)"
+            case let .invalidInput(msg) => f"invalid command: {msg}"
             case let .commandLine(problem) => problem.description()
-            case let .stageStartFailed(index, failure) => "could not start stage \(index): \(failure.description())"
-            case let .stageFailed(index, status, detail) => "stage \(index) failed (\(status.description())): \(detail)"
-            case let .outputLimitExceeded(limit) => "captured output exceeded \(limit) bytes"
+            case let .stageStartFailed(index, failure) => f"could not start stage {index}: {failure.description()}"
+            case let .stageFailed(index, status, detail) => f"stage {index} failed ({status.description()}): {detail}"
+            case let .outputLimitExceeded(limit) => f"captured output exceeded {limit} bytes"
             case .incompleteOutput => "a pipe remained open after the child exited"
-            case let .notFound(msg) => "process not found: \(msg)"
-            case let .permissionDenied(msg) => "permission denied: \(msg)"
-            case let .timedOut(ms) => "process timed out after \(ms)ms"
-            case let .nonZeroExit(st, detail) => "process failed (\(st.description())): \(detail)"
+            case let .notFound(msg) => f"process not found: {msg}"
+            case let .permissionDenied(msg) => f"permission denied: {msg}"
+            case let .timedOut(ms) => f"process timed out after {ms}ms"
+            case let .nonZeroExit(st, detail) => f"process failed ({st.description()}): {detail}"
             case .invalidUtf8 => "process output is not valid UTF-8"
-            case let .io(msg) => "process I/O error: \(msg)"
+            case let .io(msg) => f"process I/O error: {msg}"
             case .closed => "process handle or pipe is closed"
         }
     }

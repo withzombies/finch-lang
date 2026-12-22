@@ -50,7 +50,7 @@ pub func encodeFormQuery(_ pairs: [(String, String)]) -> String {
     for pair in pairs {
         let k = codec.encode(pair.0.utf8.toArray())
         let v = codec.encode(pair.1.utf8.toArray())
-        segments = segments.appending("\(k)=\(v)")
+        segments = segments.appending(f"{k}={v}")
     }
     return segments.join("&")
 }

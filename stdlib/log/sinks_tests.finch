@@ -98,8 +98,8 @@ func logComposedPipelineRedactingFanoutAndFilter() {
 
 func logTestBranch(_ base: Logger<MemorySink>, _ branch: String) -> Int {
     let child: Logger<MemorySink> = base.withAttr(Attr.str("branch", branch))
-    child.info("\(branch)-1")
-    child.info("\(branch)-2")
+    child.info(f"{branch}-1")
+    child.info(f"{branch}-2")
     return 2
 }
 

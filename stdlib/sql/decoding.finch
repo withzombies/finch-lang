@@ -126,10 +126,10 @@ func findRowColumnValue(_ row: SqlRow, fieldName: String) -> SqlValue? {
 
 func mapDecodeError(_ err: DecodeError) -> SqlError {
     match err {
-        case let .missingKey(k) => .decode("missing column '\(k)'")
-        case let .unknownKey(k) => .decode("unknown column '\(k)'")
-        case let .duplicateKey(k) => .decode("duplicate column '\(k)'")
-        case let .invalidValue(msg) => .decode("invalid value: \(msg)")
+        case let .missingKey(k) => .decode(f"missing column '{k}'")
+        case let .unknownKey(k) => .decode(f"unknown column '{k}'")
+        case let .duplicateKey(k) => .decode(f"duplicate column '{k}'")
+        case let .invalidValue(msg) => .decode(f"invalid value: {msg}")
     }
 }
 

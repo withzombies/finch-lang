@@ -37,7 +37,7 @@ func upgradeRequest(_ path: String, version: String = "1.1") -> String {
 
 // Write `first`, then `second` once a response head has arrived. Return it all.
 func upgradeExchange(_ port: Int, _ first: String, then second: String = "") -> Result<String, IOError> {
-    let socket = io.Socket.connect("127.0.0.1:\(port)")?
+    let socket = io.Socket.connect(f"127.0.0.1:{port}")?
     return io.SocketTransport.wrap(socket).use { peer in
         peer.writeAll(first.utf8.toArray())?
         var received: [UInt8] = []

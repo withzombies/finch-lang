@@ -76,7 +76,7 @@ impl Style {
         if !enabled || text.isEmpty { return text }
         let prefix = self.sgr()
         if prefix.isEmpty { return text }
-        return "\(prefix)\(text)\u{1B}[0m"
+        return f"{prefix}{text}\u{1B}[0m"
     }
 
     func resolved(_ support: Capabilities) -> Style {
@@ -123,7 +123,7 @@ impl Style {
             codes = codes.appending(bg)
         }
         if codes.isEmpty { return "" }
-        return "\u{1B}[\(codes.join(";"))m"
+        return f"\u{1B}[{codes.join(";")}m"
     }
 }
 
@@ -190,8 +190,8 @@ func fgCode(_ color: Color) -> String {
         case .brightMagenta => "95"
         case .brightCyan => "96"
         case .brightWhite => "97"
-        case let .ansi256(n) => "38;5;\(n)"
-        case let .rgb(r, g, b) => "38;2;\(r);\(g);\(b)"
+        case let .ansi256(n) => f"38;5;{n}"
+        case let .rgb(r, g, b) => f"38;2;{r};{g};{b}"
     }
 }
 
@@ -214,7 +214,7 @@ func bgCode(_ color: Color) -> String {
         case .brightMagenta => "105"
         case .brightCyan => "106"
         case .brightWhite => "107"
-        case let .ansi256(n) => "48;5;\(n)"
-        case let .rgb(r, g, b) => "48;2;\(r);\(g);\(b)"
+        case let .ansi256(n) => f"48;5;{n}"
+        case let .rgb(r, g, b) => f"48;2;{r};{g};{b}"
     }
 }

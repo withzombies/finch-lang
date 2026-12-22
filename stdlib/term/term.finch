@@ -273,7 +273,7 @@ impl Capabilities {
 pub func badgeSpan(_ label: String, color: Color, bold isBold: Bool = true) -> Span {
     let base = Style.new().fg(color)
     let style = if isBold { base.bold() } else { base }
-    return Span.text("[\(label)]", style: style)
+    return Span.text(f"[{label}]", style: style)
 }
 
 /// Create a styled rule by repeating `glyph`.

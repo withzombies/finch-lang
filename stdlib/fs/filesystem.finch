@@ -4,7 +4,7 @@
 // import fs
 // func greeting<F: fs.FileSystem>(_ files: F) -> Result<String, fs.FsError> {
 //     let name = files.readString("name.txt")?
-//     return .ok("Hello, \(name)!")
+//     return .ok(f"Hello, {name}!")
 // }
 // let files = fs.MemFs.empty()
 // precondition(files.writeString("name.txt", "Sam").isOk)

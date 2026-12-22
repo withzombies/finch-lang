@@ -272,7 +272,7 @@ impl BigDecimal {
     /// places, writes the exact coefficient and exponent instead of padding.
     pub func toString() -> String {
         if self.scale > PLAIN_SCALE_LIMIT || self.scale < -PLAIN_SCALE_LIMIT {
-            return "\(self.unscaled.toString())e\(-self.scale)"
+            return f"{self.unscaled.toString()}e{-self.scale}"
         }
         if self.unscaled.isZero() {
             if self.scale <= 0 {
@@ -334,7 +334,7 @@ impl Display for BigDecimal {
 
 impl Debug for BigDecimal {
     func debugDescription() -> String {
-        "BigDecimal(\(self.toString()))"
+        f"BigDecimal({self.toString()})"
     }
 }
 

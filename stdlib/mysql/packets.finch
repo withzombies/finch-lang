@@ -66,7 +66,7 @@ func readLenEncInt(_ r: bytes.ByteReader, first: UInt8) -> Result<Int, sql.SqlEr
         if v > UInt64(Int.max) { return .err(.protocolError("mysql integer exceeds Int.max")) }
         return .ok(Int(v))
     }
-    return .err(.protocolError("invalid mysql length-encoded integer prefix \(first)"))
+    return .err(.protocolError(f"invalid mysql length-encoded integer prefix {first}"))
 }
 
 func writeLenEncBytes(_ w: bytes.ByteWriter, _ data: [UInt8]) {
@@ -121,7 +121,7 @@ func classifyMySqlErr(_ code: Int, _ state: String, _ msg: String) -> sql.SqlErr
     if state.hasPrefix("08") {
         return .connection(msg)
     }
-    return .protocolError("mysql(\(code) #\(state)): \(msg)")
+    return .protocolError(f"mysql({code} #{state}): {msg}")
 }
 
 func parseErrPacket(_ body: [UInt8]) -> sql.SqlError {
@@ -172,7 +172,7 @@ func parseInitialHandshake(_ body: [UInt8]) -> Result<MySqlHandshake, sql.SqlErr
         return .err(parseErrPacket(body))
     }
     if proto != 10 {
-        return .err(.protocolError("unsupported mysql handshake protocol \(Int(proto))"))
+        return .err(.protocolError(f"unsupported mysql handshake protocol {Int(proto)}"))
     }
     let version = readNullTerm(r)?
     let connId = Int(r.readU32LE().mapError { _ in sql.SqlError.protocolError("truncated connection_id") }?)
@@ -257,12 +257,12 @@ func decodeTextCell(_ col: MySqlColDef, _ raw: [UInt8]) -> Result<sql.SqlValue, 
     if col.colType == MYSQL_TYPE_TINY || col.colType == MYSQL_TYPE_SHORT || col.colType == MYSQL_TYPE_LONG || col.colType == MYSQL_TYPE_LONGLONG {
         match strings.parseInt(text) {
             case let .ok(n) => { return .ok(.int(n)) }
-            case .err(_) => { return .err(.protocolError("invalid mysql integer '\(text)'")) }
+            case .err(_) => { return .err(.protocolError(f"invalid mysql integer '{text}'")) }
         }
     }
     if col.colType == MYSQL_TYPE_FLOAT || col.colType == MYSQL_TYPE_DOUBLE {
         guard let f = sql.parseFloat64(text) else {
-            return .err(.protocolError("invalid mysql float '\(text)'"))
+            return .err(.protocolError(f"invalid mysql float '{text}'"))
         }
         return .ok(.float(f))
     }
@@ -290,7 +290,7 @@ func decodeBinaryRow(_ body: [UInt8], cols: [MySqlColDef]) -> Result<[sql.SqlVal
     let r = bytes.ByteReader.fromBytes(body)
     let header = r.readU8().mapError { _ in sql.SqlError.protocolError("empty mysql binary row") }?
     if header != 0 {
-        return .err(.protocolError("expected 0x00 binary row header, got \(Int(header))"))
+        return .err(.protocolError(f"expected 0x00 binary row header, got {Int(header)}"))
     }
     // MySQL binary protocol row NULL-bitmap has offset of 2 bits: (colCount + 7 + 2) / 8 bytes
     let bitmapLen = (cols.count + 9) / 8

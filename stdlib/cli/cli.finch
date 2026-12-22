@@ -120,18 +120,18 @@ impl Command {
         let header = if self.versionText.isEmpty {
             self.name
         } else {
-            "\(self.name) \(self.versionText)"
+            f"{self.name} {self.versionText}"
         }
         lines = lines.appending(header)
         if !self.aboutText.isEmpty {
             lines = lines.appending(self.aboutText)
         }
-        var usage = "  \(self.name) [OPTIONS]"
+        var usage = f"  {self.name} [OPTIONS]"
         for a in self.args {
             if a.required {
-                usage = usage + " <\(a.name)>"
+                usage = usage + f" <{a.name}>"
             } else {
-                usage = usage + " [\(a.name)]"
+                usage = usage + f" [{a.name}]"
             }
         }
         if self.acceptsRest {
@@ -145,14 +145,14 @@ impl Command {
             lines = lines.appending("ARGS:")
             var maxArg = 0
             for a in self.args {
-                let lbl = if a.required { "<\(a.name)>" } else { "[\(a.name)]" }
+                let lbl = if a.required { f"<{a.name}>" } else { f"[{a.name}]" }
                 if lbl.count > maxArg {
                     maxArg = lbl.count
                 }
             }
             for a in self.args {
-                let lbl = if a.required { "<\(a.name)>" } else { "[\(a.name)]" }
-                lines = lines.appending("  \(padColumn(lbl, width: maxArg + 2))\(a.help)")
+                let lbl = if a.required { f"<{a.name}>" } else { f"[{a.name}]" }
+                lines = lines.appending(f"  {padColumn(lbl, width: maxArg + 2)}{a.help}")
             }
         }
         lines = lines.appending("")
@@ -172,7 +172,7 @@ impl Command {
             }
         }
         for entry in optEntries {
-            lines = lines.appending("  \(padColumn(entry.0, width: maxOpt + 2))\(entry.1)")
+            lines = lines.appending(f"  {padColumn(entry.0, width: maxOpt + 2)}{entry.1}")
         }
         return lines.join("\n")
     }
@@ -203,9 +203,9 @@ impl Command {
         }
         if let eqPair = strings.splitOnce(body, separator: "=") {
             guard let opt = self.findOptLong(eqPair.0) else {
-                return .err(.unknownOption("--\(eqPair.0)"))
+                return .err(.unknownOption(f"--{eqPair.0}"))
             }
-            return applyOptionValue(opt, raw: eqPair.1, displayFlag: "--\(eqPair.0)", state: state)
+            return applyOptionValue(opt, raw: eqPair.1, displayFlag: f"--{eqPair.0}", state: state)
         }
         if let fl = self.findFlagLong(body) {
             var updated = state.flags
@@ -377,11 +377,11 @@ impl CliError {
     /// Returns a human-readable diagnostic message for this error.
     pub func message() -> String {
         match self {
-            case let .unknownOption(opt) => "unknown option '\(opt)'"
-            case let .missingValue(opt) => "option '\(opt)' requires a value"
-            case let .invalidInt(opt, raw) => "option '\(opt)' expects a valid integer, got '\(raw)'"
-            case let .missingPositional(name) => "missing required argument '<\(name)>'"
-            case let .unexpectedPositional(val) => "unexpected argument '\(val)'"
+            case let .unknownOption(opt) => f"unknown option '{opt}'"
+            case let .missingValue(opt) => f"option '{opt}' requires a value"
+            case let .invalidInt(opt, raw) => f"option '{opt}' expects a valid integer, got '{raw}'"
+            case let .missingPositional(name) => f"missing required argument '<{name}>'"
+            case let .unexpectedPositional(val) => f"unexpected argument '{val}'"
             case let .validation(msg) => msg
         }
     }
@@ -431,18 +431,18 @@ func applyOptionValue(_ opt: OptSpec, raw: String, displayFlag: String, state: P
 
 func optionLabel(_ opt: OptSpec) -> String {
     let prefix = if opt.short.isEmpty {
-        "    --\(opt.long) <\(opt.valueName)>"
+        f"    --{opt.long} <{opt.valueName}>"
     } else {
-        "-\(opt.short), --\(opt.long) <\(opt.valueName)>"
+        f"-{opt.short}, --{opt.long} <{opt.valueName}>"
     }
     return prefix
 }
 
 func flagLabel(_ flag: FlagSpec) -> String {
     if flag.short.isEmpty {
-        return "    --\(flag.long)"
+        return f"    --{flag.long}"
     }
-    return "-\(flag.short), --\(flag.long)"
+    return f"-{flag.short}, --{flag.long}"
 }
 
 class ParseState {

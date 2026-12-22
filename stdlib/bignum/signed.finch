@@ -280,7 +280,7 @@ impl Display for BigInt {
 
 impl Debug for BigInt {
     func debugDescription() -> String {
-        "BigInt(\(self.toString()))"
+        f"BigInt({self.toString()})"
     }
 }
 

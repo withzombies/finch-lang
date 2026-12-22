@@ -37,7 +37,7 @@ let NONCE_SEQ = Atomic(1)
 
 func makeClientNonce(_ user: String) -> String {
     let seq = NONCE_SEQ.fetchAdd(1)
-    let seed = "finch-pg-scram:\(seq):\(user)".utf8.toArray()
+    let seed = f"finch-pg-scram:{seq}:{user}".utf8.toArray()
     let digest = hash.sha256(seed)
     return encoding.encodeBase64(digest.slice(0..<18))
 }

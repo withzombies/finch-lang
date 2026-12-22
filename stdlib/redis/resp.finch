@@ -86,9 +86,9 @@ impl RespValue {
 
 /// Encodes one command as a RESP array of bulk strings.
 pub func encodeCommand(_ args: [String]) -> [UInt8] {
-    var parts: [String] = ["*\(args.count)\r\n"]
+    var parts: [String] = [f"*{args.count}\r\n"]
     for arg in args {
-        parts = parts.appending("$\(arg.utf8.count)\r\n")
+        parts = parts.appending(f"${arg.utf8.count}\r\n")
         parts = parts.appending(arg)
         parts = parts.appending(respCrlf())
     }
@@ -152,7 +152,7 @@ func displayStep(_ step: RespStep) -> String {
     return match step {
         case let .simpleString(s) => s
         case let .serverError(s) => "(error) " + s
-        case let .integer(n) => "(integer) \(n)"
+        case let .integer(n) => f"(integer) {n}"
         case let .bulkString(s) => "\"" + s + "\""
         case .nullValue => "(nil)"
         case let .boolean(b) => if b { "(true)" } else { "(false)" }
@@ -176,10 +176,10 @@ func debugStep(_ step: RespStep) -> String {
     return match step {
         case let .simpleString(s) => "RespValue.simpleString(" + s.debugDescription() + ")"
         case let .serverError(s) => "RespValue.serverError(" + s.debugDescription() + ")"
-        case let .integer(n) => "RespValue.integer(\(n))"
+        case let .integer(n) => f"RespValue.integer({n})"
         case let .bulkString(s) => "RespValue.bulkString(" + s.debugDescription() + ")"
         case .nullValue => "RespValue.nullValue"
-        case let .boolean(b) => "RespValue.boolean(\(b))"
+        case let .boolean(b) => f"RespValue.boolean({b})"
         case let .double(d) => "RespValue.double(" + d.debugDescription() + ")"
         case let .bigNumber(s) => "RespValue.bigNumber(" + s.debugDescription() + ")"
         case let .verbatim(f, s) => "RespValue.verbatim(" + f.debugDescription() + ", " + s.debugDescription() + ")"
@@ -208,7 +208,7 @@ func checkLine(_ text: String, _ what: String) -> Result<String, RedisError> {
 }
 
 func respBulk(_ text: String) -> String {
-    "$\(text.utf8.count)\r\n" + text + "\r\n"
+    f"${text.utf8.count}\r\n" + text + "\r\n"
 }
 
 func respText(_ value: RespStep, _ version: Int) -> Result<String, RedisError> {
@@ -216,10 +216,10 @@ func respText(_ value: RespStep, _ version: Int) -> Result<String, RedisError> {
     return match value {
         case let .simpleString(s) => .ok("+" + checkLine(s, "simple string")? + "\r\n")
         case let .serverError(s) => .ok("-" + checkLine(s, "error")? + "\r\n")
-        case let .integer(n) => .ok(":\(n)\r\n")
+        case let .integer(n) => .ok(f":{n}\r\n")
         case let .bulkString(s) => .ok(respBulk(s))
         case .nullValue => if resp3 { .ok("_\r\n") } else { .ok("$-1\r\n") }
-        case let .array(n) => .ok("*\(n)\r\n")
+        case let .array(n) => .ok(f"*{n}\r\n")
         case let .boolean(b) => if resp3 {
             if b {
                 .ok("#t\r\n")
@@ -250,13 +250,13 @@ func respText(_ value: RespStep, _ version: Int) -> Result<String, RedisError> {
         case let .verbatim(format, text) => if format.utf8.count != 3 {
             .err(.protocolError("verbatim string format must be exactly 3 bytes"))
         } else if resp3 {
-            .ok("=\(text.utf8.count + 4)\r\n" + format + ":" + text + "\r\n")
+            .ok(f"={text.utf8.count + 4}\r\n" + format + ":" + text + "\r\n")
         } else {
             .ok(respBulk(text))
         }
-        case let .map(n) => if resp3 { .ok("%\(n)\r\n") } else { .ok("*\(n * 2)\r\n") }
-        case let .set(n) => if resp3 { .ok("~\(n)\r\n") } else { .ok("*\(n)\r\n") }
-        case let .push(n) => if resp3 { .ok(">\(n)\r\n") } else { .ok("*\(n)\r\n") }
+        case let .map(n) => if resp3 { .ok(f"%{n}\r\n") } else { .ok(f"*{n * 2}\r\n") }
+        case let .set(n) => if resp3 { .ok(f"~{n}\r\n") } else { .ok(f"*{n}\r\n") }
+        case let .push(n) => if resp3 { .ok(f">{n}\r\n") } else { .ok(f"*{n}\r\n") }
         // RESP carries item counts, so punctuation only belongs in text displays.
         case _ => .ok("")
     }

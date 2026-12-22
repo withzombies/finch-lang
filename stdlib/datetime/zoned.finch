@@ -126,12 +126,12 @@ impl Zoned {
 
     /// Formats this zoned timestamp as RFC 3339 (`"2026-12-17T10:16:47-05:00"`).
     pub func toRfc3339() -> String {
-        "\(self.civil.formatIso())\(self.offset.formatIso())"
+        f"{self.civil.formatIso()}{self.offset.formatIso()}"
     }
 
     /// Formats this zoned timestamp as RFC 9557 IXDTF (`"2026-12-17T10:16:47-05:00[America/New_York]"`).
     pub func toRfc9557() -> String {
-        "\(self.civil.formatIso())\(self.offset.formatIso())[\(self.zone.name())]"
+        f"{self.civil.formatIso()}{self.offset.formatIso()}[{self.zone.name()}]"
     }
 
     /// Parses an RFC 9557 IXDTF timestamp (e.g. `"2026-12-17T10:16:47-05:00[America/New_York]"`),
@@ -140,10 +140,10 @@ impl Zoned {
     pub static func parseRfc9557(_ text: String) -> Result<Zoned, DateTimeError> {
         let raw = text.utf8
         guard let bracketStart = text.byteOffset(of: "[") else {
-            return .err(.invalidFormat("missing RFC 9557 '[TimeZone]' annotation in '\(text)'"))
+            return .err(.invalidFormat(f"missing RFC 9557 '[TimeZone]' annotation in '{text}'"))
         }
         guard let bracketEnd = text.byteOffset(of: "]", in: (bracketStart + 1)..<raw.count) else {
-            return .err(.invalidFormat("malformed RFC 9557 '[TimeZone]' annotation in '\(text)'"))
+            return .err(.invalidFormat(f"malformed RFC 9557 '[TimeZone]' annotation in '{text}'"))
         }
         guard let rfc3339Part = text.slice(utf8: 0..<bracketStart) else {
             return .err(.invalidFormat("invalid UTF-8 prefix in RFC 9557 string"))
@@ -172,7 +172,7 @@ impl Zoned {
         if let parsedOffset = assertedOffset, actualOffset != parsedOffset {
             return .err(
                 .invalidFormat(
-                    "offset \(parsedOffset.formatIso()) does not match \(tz.name()) offset \(actualOffset.formatIso()) at \(inst.description())"
+                    f"offset {parsedOffset.formatIso()} does not match {tz.name()} offset {actualOffset.formatIso()} at {inst.description()}"
                 )
             )
         }

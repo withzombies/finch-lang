@@ -89,7 +89,7 @@ func ioErrorMessagesPreserveUnderlyingCauses() {
 }
 
 func tpLoopbackPair(_ listener: Listener) -> Result<(SocketTransport, SocketTransport), IOError> {
-    let addr = "127.0.0.1:\(listener.localPort())"
+    let addr = f"127.0.0.1:{listener.localPort()}"
     let pair: Result<(Socket, Socket), IOError> = withScope { _ in
         par let accepted = listener.accept()?
         par let connected = io.Socket.connect(addr)?
@@ -106,7 +106,7 @@ func tpServeEcho(_ listener: Listener) {
             let t = SocketTransport.wrap(sock)
             match t.readLine() {
                 case let .ok(line) => {
-                    let _ = t.writeAll(tpBytes("echo:\(line)\n"))
+                    let _ = t.writeAll(tpBytes(f"echo:{line}\n"))
                 }
                 case .err(_) => {}
             }
@@ -314,7 +314,7 @@ func transportSocketTransportComposesReadLineAndReadExact() {
 @Test
 func transportTcpConnectorBinaryEchoAcrossTasks() {
     let res: Result<[UInt8], IOError> = withListener("127.0.0.1:0", body: { listener in
-        let addr = "127.0.0.1:\(listener.localPort())"
+        let addr = f"127.0.0.1:{listener.localPort()}"
         var payload: [UInt8] = []
         var v = 0
         while v < 256 {

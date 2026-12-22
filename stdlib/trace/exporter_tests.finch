@@ -58,7 +58,7 @@ func traceRatioSamplerIntegrationWithTracer() {
 
     var i = 0
     while i < 40 {
-        tracer.withSpan(name: "req-\(i)") { _ in }
+        tracer.withSpan(name: f"req-{i}") { _ in }
         i += 1
     }
 

@@ -48,7 +48,7 @@ impl CivilDate {
     /// Constructs a validated `CivilDate`, rejecting out-of-range years and nonexistent dates (e.g. Feb 29 on non-leap years).
     pub static func of(year: Int, month: Int, day: Int) -> Result<CivilDate, DateTimeError> {
         if year < MIN_CIVIL_YEAR || year > MAX_CIVIL_YEAR {
-            return .err(.outOfRange("year \(year) outside \(MIN_CIVIL_YEAR)..=\(MAX_CIVIL_YEAR)"))
+            return .err(.outOfRange(f"year {year} outside {MIN_CIVIL_YEAR}..={MAX_CIVIL_YEAR}"))
         }
         let maxDay = CivilDate.daysInMonth(year: year, month: month)
         if month < 1 || month > 12 || day < 1 || day > maxDay {
@@ -64,7 +64,7 @@ impl CivilDate {
         let first = daysFromCivil(year: MIN_CIVIL_YEAR, month: 1, day: 1)
         let last = daysFromCivil(year: MAX_CIVIL_YEAR, month: 12, day: 31)
         if days < first || days > last {
-            return .err(.outOfRange("\(days) days since Unix epoch is outside the civil calendar"))
+            return .err(.outOfRange(f"{days} days since Unix epoch is outside the civil calendar"))
         }
         return .ok(civilFromDays(days))
     }
@@ -89,19 +89,19 @@ impl CivilDate {
             }
         }
         if raw.count - idx != 10 {
-            return .err(.invalidFormat("expected YYYY-MM-DD, got '\(text)'"))
+            return .err(.invalidFormat(f"expected YYYY-MM-DD, got '{text}'"))
         }
         if Int(raw[idx + 4]) != 45 || Int(raw[idx + 7]) != 45 {
-            return .err(.invalidFormat("expected '-' separators in '\(text)'"))
+            return .err(.invalidFormat(f"expected '-' separators in '{text}'"))
         }
         guard let yMag = parseExactDigits(raw, start: idx, count: 4) else {
-            return .err(.invalidFormat("invalid year digits in '\(text)'"))
+            return .err(.invalidFormat(f"invalid year digits in '{text}'"))
         }
         guard let m = parseExactDigits(raw, start: idx + 5, count: 2) else {
-            return .err(.invalidFormat("invalid month digits in '\(text)'"))
+            return .err(.invalidFormat(f"invalid month digits in '{text}'"))
         }
         guard let d = parseExactDigits(raw, start: idx + 8, count: 2) else {
-            return .err(.invalidFormat("invalid day digits in '\(text)'"))
+            return .err(.invalidFormat(f"invalid day digits in '{text}'"))
         }
         return CivilDate.of(year: sign * yMag, month: m, day: d)
     }
@@ -175,7 +175,7 @@ impl CivilDate {
         let newYear = newYearParts.0
         let newMonth = newYearParts.1 + 1
         if newYear < MIN_CIVIL_YEAR || newYear > MAX_CIVIL_YEAR {
-            return .err(.outOfRange("year \(newYear) outside \(MIN_CIVIL_YEAR)..=\(MAX_CIVIL_YEAR)"))
+            return .err(.outOfRange(f"year {newYear} outside {MIN_CIVIL_YEAR}..={MAX_CIVIL_YEAR}"))
         }
         let maxDay = CivilDate.daysInMonth(year: newYear, month: newMonth)
         if self.day > maxDay {
@@ -205,7 +205,7 @@ impl CivilDate {
             return .err(.outOfRange("year addition overflow"))
         }
         if newYear < MIN_CIVIL_YEAR || newYear > MAX_CIVIL_YEAR {
-            return .err(.outOfRange("year \(newYear) outside \(MIN_CIVIL_YEAR)..=\(MAX_CIVIL_YEAR)"))
+            return .err(.outOfRange(f"year {newYear} outside {MIN_CIVIL_YEAR}..={MAX_CIVIL_YEAR}"))
         }
         let maxDay = CivilDate.daysInMonth(year: newYear, month: self.month)
         if self.day > maxDay {
@@ -293,7 +293,7 @@ impl Weekday {
         if n == 5 { return .ok(.friday) }
         if n == 6 { return .ok(.saturday) }
         if n == 7 { return .ok(.sunday) }
-        return .err(.outOfRange("ISO weekday must be 1..=7, got \(n)"))
+        return .err(.outOfRange(f"ISO weekday must be 1..=7, got {n}"))
     }
 
     /// Returns the following weekday.

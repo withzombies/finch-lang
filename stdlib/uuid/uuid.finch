@@ -97,9 +97,9 @@ impl Display for UuidError {
     func description() -> String {
         match self {
             case .invalidText => "expected a UUID in 8-4-4-4-12 hexadecimal form"
-            case let .invalidByteCount(n) => "expected 16 UUID bytes, received \(n)"
+            case let .invalidByteCount(n) => f"expected 16 UUID bytes, received {n}"
             case .timestampOutOfRange => "Unix milliseconds do not fit in a UUIDv7 timestamp"
-            case let .entropy(error) => "OS randomness unavailable: \(error)"
+            case let .entropy(error) => f"OS randomness unavailable: {error}"
         }
     }
 }

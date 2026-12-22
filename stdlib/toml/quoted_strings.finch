@@ -112,7 +112,7 @@ impl TomlParser {
                 let textEnd = self.pos
                 while self.peekByte() == quote { _ = self.advance() }
                 if self.pos - textEnd > 5 {
-                    return .err(self.syntaxErr("too many quotes closing \(name)"))
+                    return .err(self.syntaxErr(f"too many quotes closing {name}"))
                 }
                 parts = parts.appending(self.sliceSource(textEnd, self.pos - 3)?)
                 return .ok(parts.join(""))
@@ -139,12 +139,12 @@ impl TomlParser {
                 parts = parts.appending("\n")
                 chunkStart = self.pos
             } else if b != 10 && isControlByteDisallowedInString(b) {
-                return .err(self.syntaxErr("disallowed control character in \(name)"))
+                return .err(self.syntaxErr(f"disallowed control character in {name}"))
             } else {
                 _ = self.advance()
             }
         }
-        return .err(self.syntaxErr("unterminated \(name)"))
+        return .err(self.syntaxErr(f"unterminated {name}"))
     }
 
     // Consume LF or CRLF, or nothing.

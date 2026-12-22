@@ -64,7 +64,7 @@ impl CivilTime {
     pub static func fromNanosSinceMidnight(_ nanos: Int) -> Result<CivilTime, DateTimeError> {
         let maxNanos = SECONDS_PER_DAY * NANOS_PER_SEC
         if nanos < 0 || nanos >= maxNanos {
-            return .err(.outOfRange("nanoseconds since midnight \(nanos) outside 0..<\(maxNanos)"))
+            return .err(.outOfRange(f"nanoseconds since midnight {nanos} outside 0..<{maxNanos}"))
         }
         let totalSecs = nanos / NANOS_PER_SEC
         let ns = nanos % NANOS_PER_SEC
@@ -78,32 +78,32 @@ impl CivilTime {
     pub static func parseIso(_ text: String) -> Result<CivilTime, DateTimeError> {
         let raw = text.utf8.toArray()
         if raw.count < 5 {
-            return .err(.invalidFormat("time string too short: '\(text)'"))
+            return .err(.invalidFormat(f"time string too short: '{text}'"))
         }
         if Int(raw[2]) != 58 {
-            return .err(.invalidFormat("expected ':' in time '\(text)'"))
+            return .err(.invalidFormat(f"expected ':' in time '{text}'"))
         }
         guard let h = parseExactDigits(raw, start: 0, count: 2) else {
-            return .err(.invalidFormat("invalid hour digits in '\(text)'"))
+            return .err(.invalidFormat(f"invalid hour digits in '{text}'"))
         }
         guard let m = parseExactDigits(raw, start: 3, count: 2) else {
-            return .err(.invalidFormat("invalid minute digits in '\(text)'"))
+            return .err(.invalidFormat(f"invalid minute digits in '{text}'"))
         }
         if raw.count == 5 {
             return CivilTime.of(hour: h, minute: m, second: 0, nanosecond: 0)
         }
         if raw.count < 8 || Int(raw[5]) != 58 {
-            return .err(.invalidFormat("expected ':SS' in time '\(text)'"))
+            return .err(.invalidFormat(f"expected ':SS' in time '{text}'"))
         }
         guard let s = parseExactDigits(raw, start: 6, count: 2) else {
-            return .err(.invalidFormat("invalid second digits in '\(text)'"))
+            return .err(.invalidFormat(f"invalid second digits in '{text}'"))
         }
         if raw.count == 8 {
             return CivilTime.of(hour: h, minute: m, second: s, nanosecond: 0)
         }
         let sep = Int(raw[8])
         if sep != 46 && sep != 44 {
-            return .err(.invalidFormat("expected '.' fractional separator in '\(text)'"))
+            return .err(.invalidFormat(f"expected '.' fractional separator in '{text}'"))
         }
         let ns = parseFractionalDigits(raw, start: 9, end: raw.count)?
         return CivilTime.of(hour: h, minute: m, second: s, nanosecond: ns)
@@ -151,7 +151,7 @@ impl CivilDateTime {
     /// Parses an ISO 8601 zoneless date-time (`"2026-12-17T14:05:09"` or `"2026-12-17 14:05:09.25"`).
     pub static func parseIso(_ text: String) -> Result<CivilDateTime, DateTimeError> {
         guard let sepPos = dateTimeSeparator(text) else {
-            return .err(.invalidFormat("expected date-time separator ('T' or ' ') in '\(text)'"))
+            return .err(.invalidFormat(f"expected date-time separator ('T' or ' ') in '{text}'"))
         }
         guard let dateStr = text.slice(utf8: 0..<sepPos) else {
             return .err(.invalidFormat("invalid UTF-8 date slice"))
@@ -166,7 +166,7 @@ impl CivilDateTime {
 
     /// Formats this date-time as ISO 8601 `"YYYY-MM-DDTHH:MM:SS[.frac]"`.
     pub func formatIso() -> String {
-        "\(self.date.formatIso())T\(self.time.formatIso())"
+        f"{self.date.formatIso()}T{self.time.formatIso()}"
     }
 
     /// Resolves this zoneless wall-clock date-time in `tz` using `.compatible` disambiguation.

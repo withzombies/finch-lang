@@ -276,7 +276,7 @@ impl Display for TraceError {
             case .zeroTraceId => "trace-id must not be all zeros"
             case .zeroSpanId => "span-id must not be all zeros"
             case .invalidFormat => "malformed traceparent header"
-            case let .unsupportedVersion(v) => "unsupported traceparent version: \(v)"
+            case let .unsupportedVersion(v) => f"unsupported traceparent version: {v}"
             case .invalidFlags => "invalid traceparent flags"
         }
     }

@@ -173,7 +173,7 @@ impl Instant {
     /// the instant lies outside the supported calendar.
     pub func checkedRfc3339() -> Result<String, DateTimeError> {
         let dt = epochSecondsToCivilParts(self.epochSeconds, nanos: self.nanosecond)?
-        return .ok("\(dt.formatIso())Z")
+        return .ok(f"{dt.formatIso()}Z")
     }
 
     /// Parses an RFC 3339 timestamp with `Z` or numeric `±HH:MM` offset into a UTC `Instant`.
@@ -245,7 +245,7 @@ impl Comparable for Instant {
 
 impl Display for Instant {
     func description() -> String {
-        self.checkedRfc3339().ok() ?? "Instant(\(self.epochSeconds)s, \(self.nanosecond)ns)"
+        self.checkedRfc3339().ok() ?? f"Instant({self.epochSeconds}s, {self.nanosecond}ns)"
     }
 }
 
@@ -271,13 +271,13 @@ impl Decode for Instant {
 impl Display for DateTimeError {
     func description() -> String {
         match self {
-            case let .outOfRange(msg) => "date/time out of range: \(msg)"
-            case let .invalidCalendarDate(y, m, d) => "invalid calendar date: \(y)-\(m)-\(d)"
-            case let .invalidTime(h, m, s, ns) => "invalid time: \(h):\(m):\(s).\(ns)"
-            case let .invalidFormat(msg) => "invalid date/time format: \(msg)"
-            case let .unknownTimeZone(name) => "unknown or invalid time zone: \(name)"
-            case let .ambiguousLocalTime(msg) => "ambiguous local time: \(msg)"
-            case let .skippedLocalTime(msg) => "skipped local time: \(msg)"
+            case let .outOfRange(msg) => f"date/time out of range: {msg}"
+            case let .invalidCalendarDate(y, m, d) => f"invalid calendar date: {y}-{m}-{d}"
+            case let .invalidTime(h, m, s, ns) => f"invalid time: {h}:{m}:{s}.{ns}"
+            case let .invalidFormat(msg) => f"invalid date/time format: {msg}"
+            case let .unknownTimeZone(name) => f"unknown or invalid time zone: {name}"
+            case let .ambiguousLocalTime(msg) => f"ambiguous local time: {msg}"
+            case let .skippedLocalTime(msg) => f"skipped local time: {msg}"
         }
     }
 }
@@ -295,16 +295,16 @@ func dateTimeSeparator(_ text: String) -> Int? {
 func parseRfc3339Parts(_ text: String) -> Result<(Instant, UtcOffset?), DateTimeError> {
     let raw = text.utf8
     if raw.count < 20 {
-        return .err(.invalidFormat("RFC 3339 timestamp too short: '\(text)'"))
+        return .err(.invalidFormat(f"RFC 3339 timestamp too short: '{text}'"))
     }
     guard let sepPos = dateTimeSeparator(text) else {
-        return .err(.invalidFormat("missing date/time separator in '\(text)'"))
+        return .err(.invalidFormat(f"missing date/time separator in '{text}'"))
     }
     // The offset starts with 'Z', 'z', '+' or '-' after the separator.
     guard let offPos = raw.firstIndex(where: { byte in
         byte == 90 || byte == 122 || byte == 43 || byte == 45
     }, in: (sepPos + 1)..<raw.count) else {
-        return .err(.invalidFormat("missing UTC offset ('Z' or '±HH:MM') in '\(text)'"))
+        return .err(.invalidFormat(f"missing UTC offset ('Z' or '±HH:MM') in '{text}'"))
     }
     guard let dateStr = text.slice(utf8: 0..<sepPos) else {
         return .err(.invalidFormat("invalid UTF-8 date slice"))
@@ -318,7 +318,7 @@ func parseRfc3339Parts(_ text: String) -> Result<(Instant, UtcOffset?), DateTime
     let date = CivilDate.parseIso(dateStr)?
     // RFC 3339 requires HH:MM:SS[.frac] (at least 8 bytes)
     if timeStr.utf8.count < 8 {
-        return .err(.invalidFormat("RFC 3339 time requires seconds (HH:MM:SS): '\(timeStr)'"))
+        return .err(.invalidFormat(f"RFC 3339 time requires seconds (HH:MM:SS): '{timeStr}'"))
     }
     let time = CivilTime.parseIso(timeStr)?
     let off = UtcOffset.parse(offStr)?

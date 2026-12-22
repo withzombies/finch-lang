@@ -188,8 +188,8 @@ impl ExitStatus {
 impl Display for TerminationKind {
     func description() -> String {
         match self {
-            case let .exited(code) => "exited(\(code))"
-            case let .signaled(sig, raw) => "signaled(\(sig.description()), \(raw))"
+            case let .exited(code) => f"exited({code})"
+            case let .signaled(sig, raw) => f"signaled({sig.description()}, {raw})"
         }
     }
 }
@@ -211,9 +211,9 @@ func decodeUtf8Strict(_ raw: [UInt8]) -> Result<String, ProcessError> {
 func diagnosticText(_ raw: [UInt8]) -> String {
     if raw.count > 4096 {
         let preview = String.fromUtf8Lossy(raw.slice(0..<4096))
-        return preview + " [truncated, \(raw.count) bytes total]"
+        return preview + f" [truncated, {raw.count} bytes total]"
     }
-    return String.fromUtf8(raw) ?? "<non-utf8 (\(raw.count) bytes)>"
+    return String.fromUtf8(raw) ?? f"<non-utf8 ({raw.count} bytes)>"
 }
 
 func launchError(_ code: Int, _ message: String) -> LaunchError {

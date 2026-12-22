@@ -131,7 +131,7 @@ impl ByteSize {
         if self.rawBytes >= kib {
             return formatScaledTwoDecimals(self.rawBytes, unit: kib, suffix: "KiB")
         }
-        return "\(self.rawBytes) B"
+        return f"{self.rawBytes} B"
     }
 }
 
@@ -159,12 +159,12 @@ func formatScaledTwoDecimals(_ totalBytes: Int, unit: Int, suffix: String) -> St
     let whole = totalBytes / unit
     let rem = totalBytes % unit
     if rem == 0 {
-        return "\(whole) \(suffix)"
+        return f"{whole} {suffix}"
     }
     // Two decimal places rounded to nearest hundredth: (rem * 100 + unit/2) / unit
     let hundredths = ((rem * 100) + (unit / 2)) / unit
     if hundredths >= 100 {
-        return "\(whole + 1) \(suffix)"
+        return f"{whole + 1} {suffix}"
     }
     return f"{whole}.{hundredths:02d} {suffix}"
 }

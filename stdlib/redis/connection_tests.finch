@@ -8,7 +8,7 @@ func testLoopbackAuthAndSelectIsolation() {
         #expect(false)
         return
     }
-    let addr = "127.0.0.1:\(listener.localPort())"
+    let addr = f"127.0.0.1:{listener.localPort()}"
     let engine = KvEngine.create()
     withScope { scope in
         scope.spawn {
@@ -135,7 +135,7 @@ func testPipeline10CommandsSingleRoundTrip() {
         #expect(false)
         return
     }
-    let addr = "127.0.0.1:\(listener.localPort())"
+    let addr = f"127.0.0.1:{listener.localPort()}"
     let tcpEngine = KvEngine.create()
     withScope { scope in
         scope.spawn {
@@ -176,7 +176,7 @@ func testRedisPool12ConcurrentGreenThreadsLoopbackTcp() {
         #expect(false)
         return
     }
-    let addr = "127.0.0.1:\(listener.localPort())"
+    let addr = f"127.0.0.1:{listener.localPort()}"
     let engine = KvEngine.create()
     withScope { scope in
         scope.spawn {
@@ -190,13 +190,13 @@ func testRedisPool12ConcurrentGreenThreadsLoopbackTcp() {
                 while i < 12 {
                     let id = i
                     workers.spawn {
-                        let key = "worker:\(id)"
-                        let ok1 = pool.set(key, value: "val-\(id)").isOk
+                        let key = f"worker:{id}"
+                        let ok1 = pool.set(key, value: f"val-{id}").isOk
                         let got = pool.get(key)
-                        let ok2 = got == .ok(.some("val-\(id)"))
+                        let ok2 = got == .ok(.some(f"val-{id}"))
                         let ok3 = pool.incrBy("shared:total", by: 5).isOk
                         let ok4 = pool.hset("shared:workers", field: key, value: "done").isOk
-                        let ok5 = pool.sadd("shared:ids", members: ["\(id)"]).isOk
+                        let ok5 = pool.sadd("shared:ids", members: [f"{id}"]).isOk
                         if ok1 && ok2 && ok3 && ok4 && ok5 {
                             _ = completed.add(1)
                         }

@@ -206,7 +206,7 @@ impl ObjectIdentifier {
     pub func toString() -> String {
         var parts: [String] = []
         for arc in self.arcs {
-            parts = parts.appending("\(arc)")
+            parts = parts.appending(f"{arc}")
         }
         return parts.join(".")
     }

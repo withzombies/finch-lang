@@ -123,9 +123,9 @@ pub enum CompressError: Equatable, Debug {
 impl Display for CompressError {
     func description() -> String {
         match self {
-            case let .invalidLevel(lvl) => "invalid compression level \(lvl): expected 0..=9"
-            case let .corruptStream(msg) => "corrupt compressed stream: \(msg)"
-            case let .outputLimitExceeded(limit) => "decompressed output exceeded maxOutputBytes limit (\(limit))"
+            case let .invalidLevel(lvl) => f"invalid compression level {lvl}: expected 0..=9"
+            case let .corruptStream(msg) => f"corrupt compressed stream: {msg}"
+            case let .outputLimitExceeded(limit) => f"decompressed output exceeded maxOutputBytes limit ({limit})"
         }
     }
 }

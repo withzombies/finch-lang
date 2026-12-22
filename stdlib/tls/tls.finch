@@ -147,12 +147,12 @@ pub enum TlsVersion: Equatable, Hashable, Debug {
 impl Display for TlsError {
     func description() -> String {
         match self {
-            case let .invalidConfig(msg) => "tls invalid config: \(msg)"
-            case let .handshakeFailed(msg) => "tls handshake failed: \(msg)"
-            case let .certificateError(msg) => "tls certificate error: \(msg)"
-            case let .io(msg) => "tls io error: \(msg)"
+            case let .invalidConfig(msg) => f"tls invalid config: {msg}"
+            case let .handshakeFailed(msg) => f"tls handshake failed: {msg}"
+            case let .certificateError(msg) => f"tls certificate error: {msg}"
+            case let .io(msg) => f"tls io error: {msg}"
             case .closed => "tls session closed"
-            case let .protocolError(msg) => "tls protocol error: \(msg)"
+            case let .protocolError(msg) => f"tls protocol error: {msg}"
         }
     }
 }

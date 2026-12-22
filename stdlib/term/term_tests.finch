@@ -15,7 +15,7 @@ func termStylesAndShorthands() {
 
 @Test
 func termAnsiAwareLayoutAndBars() {
-    let colored = "\(green("OK")) \(gray("12ms"))"
+    let colored = f"{green("OK")} {gray("12ms")}"
     #expect(stripAnsi(colored) == "OK 12ms")
     #expect(visibleWidth(colored) == 7)
     #expect(visibleWidth(padVisibleRight(colored, width: 10)) == 10)

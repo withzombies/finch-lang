@@ -76,7 +76,7 @@ pub func socks5Accept<T: ByteTransport>(
 ) -> Result<String, IOError> {
     let head = client.readExact(2)?
     if head[0] != UInt8(5) {
-        return .err(.other("socks5: client sent version \(Int(head[0]))"))
+        return .err(.other(f"socks5: client sent version {Int(head[0])}"))
     }
     let methods = client.readExact(Int(head[1]))?
     let wanted = if username.isSome { UInt8(2) } else { UInt8(0) }
@@ -126,7 +126,7 @@ pub func socks5Accept<T: ByteTransport>(
         }
     } else {
         let _ = client.writeAll([UInt8(5), UInt8(8), UInt8(0), UInt8(1), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0)])
-        return .err(.other("socks5: unsupported address type \(atyp)"))
+        return .err(.other(f"socks5: unsupported address type {atyp}"))
     }
     let portBytes = client.readExact(2)?
     guard let value = endian.readU16(portBytes, at: 0, order: .big) else { return .err(.closed) }
@@ -171,7 +171,7 @@ func tpSocks5ReplyText(_ rep: Int) -> String {
         case 6 => "TTL expired"
         case 7 => "command not supported"
         case 8 => "address type not supported"
-        case _ => "unknown reply code \(rep)"
+        case _ => f"unknown reply code {rep}"
     }
 }
 
@@ -192,7 +192,7 @@ func tpSocks5Handshake<T: ByteTransport>(
     t.flush()?
     let choice = t.readExact(2)?
     if choice[0] != UInt8(5) {
-        return .err(.other("socks5: proxy replied with version \(Int(choice[0]))"))
+        return .err(.other(f"socks5: proxy replied with version {Int(choice[0])}"))
     }
     let method = Int(choice[1])
     if method == 255 {
@@ -215,7 +215,7 @@ func tpSocks5Handshake<T: ByteTransport>(
             return .err(.other("socks5: authentication failed"))
         }
     } else if method != 0 {
-        return .err(.other("socks5: proxy selected unsupported method \(method)"))
+        return .err(.other(f"socks5: proxy selected unsupported method {method}"))
     }
     let req = socks5ConnectRequest(host: host, port: port)?
     t.writeAll(req)?
@@ -226,7 +226,7 @@ func tpSocks5Handshake<T: ByteTransport>(
     }
     let rep = Int(head[1])
     if rep != 0 {
-        return .err(.other("socks5: \(tpSocks5ReplyText(rep))"))
+        return .err(.other(f"socks5: {tpSocks5ReplyText(rep)}"))
     }
     let atyp = Int(head[3])
     if atyp == 1 {
@@ -237,7 +237,7 @@ func tpSocks5Handshake<T: ByteTransport>(
         let len = t.readExact(1)?
         let _ = t.readExact(Int(len[0]) + 2)?
     } else {
-        return .err(.other("socks5: unknown bound address type \(atyp)"))
+        return .err(.other(f"socks5: unknown bound address type {atyp}"))
     }
     return .ok(())
 }

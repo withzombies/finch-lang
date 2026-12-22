@@ -39,14 +39,14 @@ pub func withSignalCancel<T, E>(
     for signal in signals {
         let code = subscriptionNumber(signal)
         if code < 1 || code >= 32 {
-            return .err(.registration(.io("cannot install a listener for \(signal)")))
+            return .err(.registration(.io(f"cannot install a listener for {signal}")))
         }
         mask = mask | (1 << code)
     }
     let stop = tasks.Cancellation()
     return scoped(acquire: { registerSignalCancel(mask, stop) }) { registration in
         if registration <= 0 {
-            return .err(.registration(.io("cannot install signal listeners (errno \(-registration))")))
+            return .err(.registration(.io(f"cannot install signal listeners (errno {-registration})")))
         }
         return body(stop).mapError { failure in SignalError<E>.operation(failure) }
     } onExit: { registration in
@@ -75,7 +75,7 @@ pub enum ProcessSignal: Equatable, Hashable, Debug {
 impl<E: Display> Display for SignalError<E> {
     func description() -> String {
         match self {
-            case let .registration(error) => "signal registration failed: \(error)"
+            case let .registration(error) => f"signal registration failed: {error}"
             case let .operation(error) => error.description()
         }
     }
@@ -90,7 +90,7 @@ impl Display for ProcessSignal {
             case .hangup => "SIGHUP"
             case .brokenPipe => "SIGPIPE"
             case .aborted => "SIGABRT"
-            case let .other(sig) => "SIG(\(sig))"
+            case let .other(sig) => f"SIG({sig})"
         }
     }
 }

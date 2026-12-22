@@ -96,7 +96,7 @@ func checkExtras(_ data: [UInt8], _ name: String) -> Result<Void, ArchiveError> 
             return .err(ArchiveError(entry: name, issue: .malformed("extra field size")))
         }
         if tag != 0x5455 && tag != 0x7875 && tag != 0x000a && tag != 0x5855 && tag != 0x7855 {
-            return .err(ArchiveError(entry: name, issue: .unsupported("extra field \(tag)")))
+            return .err(ArchiveError(entry: name, issue: .unsupported(f"extra field {tag}")))
         }
         i += size + 4
     }
@@ -122,7 +122,7 @@ func central<R: SeekableByteReader>(_ source: R, _ info: Directory, _ limits: Li
     let index = archive.Index.new(limits)
     var remaining = info.length
     for ordinal in 1..<(info.count + 1) {
-        let label = "zip header \(ordinal)"
+        let label = f"zip header {ordinal}"
         guard remaining >= 46 else { return .err(ArchiveError(entry: label, issue: .truncated)) }
         let head = archive.readExact(source, count: 46, entry: label)?
         guard word(head, 0) == 0x02014b50 else {
@@ -147,7 +147,7 @@ func central<R: SeekableByteReader>(_ source: R, _ info: Directory, _ limits: Li
             return .err(ArchiveError(entry: name, issue: .unsupported("ZIP version, disk or size")))
         }
         guard method == 0 || method == 8 else {
-            return .err(ArchiveError(entry: name, issue: .unsupported("compression method \(method)")))
+            return .err(ArchiveError(entry: name, issue: .unsupported(f"compression method {method}")))
         }
         let allowed = if method == 8 { 0x080e } else { 0x0808 }
         guard (flags & allowed) == flags else {

@@ -168,15 +168,15 @@ func loopbackMove(_ request: Request) -> Response {
 @Test
 func httpGreenHttp1FollowsRedirectsAndRespectsOptOut() {
     let res: Result<(Int, String, Int), IOError> = io.withListener("127.0.0.1:0", body: { listener in
-        let base = "http://127.0.0.1:\(listener.localPort())"
+        let base = f"http://127.0.0.1:{listener.localPort()}"
         let out: Result<(Int, String, Int), IOError> = withScope { scope in
             scope.spawn {
                 let served = serveN(listener, maxRequests: 3, handler: loopbackMove)
                 #expect(served == .ok(3))
             }
             let t = GreenHttp1Transport.direct()
-            let followed = t.send(Request.get("\(base)/old"))
-            let noFollow = t.send(Request.get("\(base)/old").followingRedirects(false))
+            let followed = t.send(Request.get(f"{base}/old"))
+            let noFollow = t.send(Request.get(f"{base}/old").followingRedirects(false))
             let s1 = match followed {
                 case let .ok(r) => r.status
                 case .err(_) => 0
@@ -201,8 +201,8 @@ func redirectStatus(_ correct: Bool) -> Response {
 }
 
 func checkRedirectPolicy(_ origin: Listener, _ other: Listener) -> Result<Void, IOError> {
-    let base = "http://127.0.0.1:\(origin.localPort())"
-    let destination = "http://127.0.0.1:\(other.localPort())/end"
+    let base = f"http://127.0.0.1:{origin.localPort()}"
+    let destination = f"http://127.0.0.1:{other.localPort()}/end"
     return withScope { scope in
         scope.spawn {
             _ = serveN(origin, maxRequests: 9, handler: { req in

@@ -286,7 +286,7 @@ func validKey(_ key: String) -> Bool {
 /// Check the entire job before we start stage zero or consume a mock reply.
 func validateStages(_ stages: [Command], interactive: Bool = false) -> Result<Void, ProcessError> {
     if stages.isEmpty || stages.count > maxPipelineStages {
-        return .err(.invalidInput("expected 1 to \(maxPipelineStages) commands"))
+        return .err(.invalidInput(f"expected 1 to {maxPipelineStages} commands"))
     }
     var i = 0
     for cmd in stages {

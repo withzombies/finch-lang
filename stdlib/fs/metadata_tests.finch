@@ -237,12 +237,12 @@ func fsDecodeUtf8MultiByteAndRejectionCases() {
 func fsTopLevelConvenienceAliasesAtomicWriteStringListDirAndRemoveAll() {
     let root = "/tmp/finch_fs_ergonomic_test_1"
     let _ = removeAll(root)
-    #expect(createDirAll("\(root)/sub").isOk)
-    let filePath = "\(root)/sub/hello.txt"
+    #expect(createDirAll(f"{root}/sub").isOk)
+    let filePath = f"{root}/sub/hello.txt"
     #expect(atomicWriteString(filePath, "hi finch").isOk)
     #expect(readString(filePath) == .ok("hi finch"))
 
-    match listDir("\(root)/sub") {
+    match listDir(f"{root}/sub") {
         case let .ok(entries) => {
             #expect(entries.count == 1)
             #expect(entries[0].name == "hello.txt")

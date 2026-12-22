@@ -137,16 +137,16 @@ pub func formatSpanJsonLine(_ span: CompletedSpan) -> String {
         case .none => "null"
     }
     let fields = [
-        "\"name\":\(json.quote(span.name))",
-        "\"trace_id\":\(json.quote(span.context.traceId.toHex()))",
-        "\"span_id\":\(json.quote(span.context.spanId.toHex()))",
-        "\"parent_span_id\":\(parent)",
-        "\"kind\":\(json.quote(span.kind.canonicalName()))",
-        "\"start_us\":\(span.startMicros)",
-        "\"duration_us\":\(span.durationMicros)",
-        "\"status\":\(formatSpanStatusJson(span.status))",
-        "\"attrs\":\(formatTraceAttrsJson(span.attrs))",
-        "\"events\":\(formatSpanEventsJson(span.events))",
+        f"\"name\":{json.quote(span.name)}",
+        f"\"trace_id\":{json.quote(span.context.traceId.toHex())}",
+        f"\"span_id\":{json.quote(span.context.spanId.toHex())}",
+        f"\"parent_span_id\":{parent}",
+        f"\"kind\":{json.quote(span.kind.canonicalName())}",
+        f"\"start_us\":{span.startMicros}",
+        f"\"duration_us\":{span.durationMicros}",
+        f"\"status\":{formatSpanStatusJson(span.status)}",
+        f"\"attrs\":{formatTraceAttrsJson(span.attrs)}",
+        f"\"events\":{formatSpanEventsJson(span.events)}",
     ]
     return "{" + fields.join(",") + "}"
 }
@@ -185,7 +185,7 @@ impl SpanExporter for NoopExporter {
 func formatTraceAttrValueJson(_ value: TraceAttrValue) -> String {
     match value {
         case let .text(s) => json.quote(s)
-        case let .int(n) => "\(n)"
+        case let .int(n) => f"{n}"
         case let .bool(b) => if b { "true" } else { "false" }
         case let .float(f) => formatFloat64Json(f)
     }
@@ -197,7 +197,7 @@ func formatTraceAttrsJson(_ attrs: [TraceAttr]) -> String {
     var positions: [String: Int] = [:]
     var fields: [String] = []
     for attr in attrs {
-        let field = "\(json.quote(attr.key)):\(formatTraceAttrValueJson(attr.value))"
+        let field = f"{json.quote(attr.key)}:{formatTraceAttrValueJson(attr.value)}"
         if let index = positions[attr.key] {
             fields = fields.replacing(at: index, with: field)
         } else {
@@ -214,7 +214,7 @@ func formatSpanEventsJson(_ events: [SpanEvent]) -> String {
         let name = json.quote(ev.name)
         let attrsJson = formatTraceAttrsJson(ev.attrs)
         parts = parts.appending(
-            "{\"name\":\(name),\"offset_us\":\(ev.offsetMicros),\"attrs\":\(attrsJson)}"
+            f"{{\"name\":{name},\"offset_us\":{ev.offsetMicros},\"attrs\":{attrsJson}}}"
         )
     }
     return "[" + parts.join(",") + "]"
@@ -224,7 +224,7 @@ func formatSpanStatusJson(_ status: SpanStatus) -> String {
     match status {
         case .unset => "{\"code\":\"UNSET\"}"
         case .ok => "{\"code\":\"OK\"}"
-        case let .error(msg) => "{\"code\":\"ERROR\",\"message\":\(json.quote(msg))}"
+        case let .error(msg) => f"{{\"code\":\"ERROR\",\"message\":{json.quote(msg)}}}"
     }
 }
 

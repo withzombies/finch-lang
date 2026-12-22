@@ -172,7 +172,7 @@ impl SocketAddress {
     pub static func of(_ address: IpAddress, port: Int, zone: String) -> Result<SocketAddress, AddressError> {
         if port < 0 || port > Int(UInt16.max) { return .err(.invalidPort(port)) }
         if address.v4 { return .err(.invalidZone(zone)) }
-        let text = "[\(address.description())%\(zone)]:\(port)"
+        let text = f"[{address.description()}%{zone}]:{port}"
         guard case let .ok(endpoint) = SocketAddress.parse(text) else { return .err(.invalidZone(zone)) }
         return .ok(endpoint)
     }
@@ -223,15 +223,15 @@ impl Display for IpAddress {
 }
 
 impl Display for IpPrefix {
-    func description() -> String { "\(self.base.description())/\(self.width)" }
+    func description() -> String { f"{self.base.description()}/{self.width}" }
 }
 
 impl Display for SocketAddress {
     func description() -> String {
         let host = self.ip.description()
-        if self.ip.v4 { return "\(host):\(self.number)" }
-        if let scope = self.scope { return "[\(host)%\(scope)]:\(self.number)" }
-        return "[\(host)]:\(self.number)"
+        if self.ip.v4 { return f"{host}:{self.number}" }
+        if let scope = self.scope { return f"[{host}%{scope}]:{self.number}" }
+        return f"[{host}]:{self.number}"
     }
 }
 

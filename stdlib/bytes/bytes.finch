@@ -140,16 +140,16 @@ pub func hexdump(_ data: [UInt8]) -> String {
 impl Display for PackError {
     func description() -> String {
         match self {
-            case let .unexpectedEof(needed, available) => "unexpected EOF: needed \(needed) bytes, only \(available) remaining"
-            case let .invalidFormat(msg, pos) => "invalid format at index \(pos): \(msg)"
-            case let .valueCountMismatch(expected, actual) => "expected \(expected) values, got \(actual)"
-            case let .typeMismatch(spec, idx) => "value at index \(idx) does not match specifier '\(spec)'"
+            case let .unexpectedEof(needed, available) => f"unexpected EOF: needed {needed} bytes, only {available} remaining"
+            case let .invalidFormat(msg, pos) => f"invalid format at index {pos}: {msg}"
+            case let .valueCountMismatch(expected, actual) => f"expected {expected} values, got {actual}"
+            case let .typeMismatch(spec, idx) => f"value at index {idx} does not match specifier '{spec}'"
             case .invalidVarint => "varint overflow or malformed encoding"
-            case let .invalidSeek(pos) => "invalid seek position \(pos)"
-            case let .delimiterNotFound(b) => "delimiter byte \(Int(b)) not found"
+            case let .invalidSeek(pos) => f"invalid seek position {pos}"
+            case let .delimiterNotFound(b) => f"delimiter byte {Int(b)} not found"
             case .interiorNull => "C-string contains interior NUL byte"
             case .invalidUtf8 => "invalid UTF-8 bytes"
-            case let .bufferSizeMismatch(expected, actual) => "expected buffer of \(expected) bytes, got \(actual)"
+            case let .bufferSizeMismatch(expected, actual) => f"expected buffer of {expected} bytes, got {actual}"
         }
     }
 }

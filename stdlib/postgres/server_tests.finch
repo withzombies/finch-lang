@@ -152,7 +152,7 @@ func servePgStartupRes(_ rawStream: sql.WireStream, _ opts: PgServerOptions, _ s
         let combinedNonce = cNonce + "srvNonce987654"
         let salt: [UInt8] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
         let iters = 16
-        let serverFirst = "r=\(combinedNonce),s=\(encoding.encodeBase64(salt)),i=\(iters)"
+        let serverFirst = f"r={combinedNonce},s={encoding.encodeBase64(salt)},i={iters}"
         pgSendAuthInt(stream, 11, extra: serverFirst.utf8.toArray())
 
         let finalMsg = readBackendMessage(stream)?
@@ -163,8 +163,8 @@ func servePgStartupRes(_ rawStream: sql.WireStream, _ opts: PgServerOptions, _ s
         let salted = pbkdf2HmacSha256(password: opts.password.utf8.toArray(), salt: salt, iterations: iters)
         let clientKey = hash.hmacSha256(key: salted, data: "Client Key".utf8.toArray())
         let storedKey = hash.sha256(clientKey)
-        let clientFinalNoProof = "c=biws,r=\(combinedNonce)"
-        let authMessage = "\(clientFirstBare),\(serverFirst),\(clientFinalNoProof)"
+        let clientFinalNoProof = f"c=biws,r={combinedNonce}"
+        let authMessage = f"{clientFirstBare},{serverFirst},{clientFinalNoProof}"
         let clientSig = hash.hmacSha256(key: storedKey, data: authMessage.utf8.toArray())
         let expectedProof = xorEqualBytes(clientKey, clientSig)
         if !constantTimeEqualBytes(clientProof, expectedProof) {
@@ -177,7 +177,7 @@ func servePgStartupRes(_ rawStream: sql.WireStream, _ opts: PgServerOptions, _ s
         if opts.authMode == "scram_bad_sig" {
             serverSig = xorEqualBytes(serverSig, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
         }
-        let serverFinal = "v=\(encoding.encodeBase64(serverSig))"
+        let serverFinal = f"v={encoding.encodeBase64(serverSig)}"
         pgSendAuthInt(stream, 12, extra: serverFinal.utf8.toArray())
         pgSendAuthInt(stream, 0, extra: [])
     } else {
@@ -268,7 +268,7 @@ func pgDispatchStatement(_ stream: sql.WireStream, _ query: String, _ params: [S
             }
         }
         if exists {
-            pgSendError(stream, code: "23505", msg: "duplicate key id=\(id)")
+            pgSendError(stream, code: "23505", msg: f"duplicate key id={id}")
             return if txByte == 84 { 69 } else { 73 }
         }
         let newRow = PgMockRow(id: id, name: name, score: score, active: active, raw: [], note: nil)
@@ -298,7 +298,7 @@ func pgDispatchStatement(_ stream: sql.WireStream, _ query: String, _ params: [S
             }
             return (next, cnt)
         }
-        pgSendCmdComplete(stream, "UPDATE \(updated)")
+        pgSendCmdComplete(stream, f"UPDATE {updated}")
         return txByte
     }
     if upper.hasPrefix("DELETE FROM USERS") {
@@ -318,7 +318,7 @@ func pgDispatchStatement(_ stream: sql.WireStream, _ query: String, _ params: [S
             }
             return (next, cnt)
         }
-        pgSendCmdComplete(stream, "DELETE \(deleted)")
+        pgSendCmdComplete(stream, f"DELETE {deleted}")
         return txByte
     }
     if upper.hasPrefix("SELECT") {
@@ -347,7 +347,7 @@ func pgDispatchStatement(_ stream: sql.WireStream, _ query: String, _ params: [S
             if keep {
                 let rawCell = "\\x" + sql.hexLower(row.raw)
                 pgSendDataRow(stream, cells: [
-                    .some("\(row.id)"),
+                    .some(f"{row.id}"),
                     .some(row.name),
                     .some(sql.formatFloat64(row.score)),
                     .some(if row.active { "t" } else { "f" }),
@@ -357,7 +357,7 @@ func pgDispatchStatement(_ stream: sql.WireStream, _ query: String, _ params: [S
                 sent += 1
             }
         }
-        pgSendCmdComplete(stream, "SELECT \(sent)")
+        pgSendCmdComplete(stream, f"SELECT {sent}")
         return txByte
     }
     pgSendCmdComplete(stream, "OK")

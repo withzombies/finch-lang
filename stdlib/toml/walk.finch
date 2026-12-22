@@ -109,9 +109,9 @@ impl TomlStep {
             } else {
                 formatTomlString(s)
             }
-            case let .integer(n) => if debug { "TomlValue.integer(\(n))" } else { "\(n)" }
-            case let .float(f) => if debug { "TomlValue.float(\(f))" } else { formatTomlFloat(f) }
-            case let .boolean(b) => if debug { "TomlValue.boolean(\(b))" } else { "\(b)" }
+            case let .integer(n) => if debug { f"TomlValue.integer({n})" } else { f"{n}" }
+            case let .float(f) => if debug { f"TomlValue.float({f})" } else { formatTomlFloat(f) }
+            case let .boolean(b) => if debug { f"TomlValue.boolean({b})" } else { f"{b}" }
             case let .datetime(dt) => if debug { "TomlValue.datetime(" + dt + ")" } else { dt }
             case let .key(name) => formatTomlKey(name) + (if debug { ": " } else { " = " })
             case .beginArray => if debug { "TomlValue.array([" } else { "[" }

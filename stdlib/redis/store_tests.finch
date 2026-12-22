@@ -81,7 +81,7 @@ func bindAsciiPortListener() -> Result<(Listener, Int), IOError> {
     // are valid UTF-8 until `Socket.writeBytes` lands.
     var port = 15104
     while port < 15232 {
-        match io.Listener.bind("127.0.0.1:\(port)") {
+        match io.Listener.bind(f"127.0.0.1:{port}") {
             case let .ok(listener) => {
                 return .ok((listener, port))
             }
@@ -92,7 +92,7 @@ func bindAsciiPortListener() -> Result<(Listener, Int), IOError> {
     }
     port = 10240
     while port < 10368 {
-        match io.Listener.bind("127.0.0.1:\(port)") {
+        match io.Listener.bind(f"127.0.0.1:{port}") {
             case let .ok(listener) => {
                 return .ok((listener, port))
             }
@@ -251,7 +251,7 @@ func testGenericKvStoreSuiteOnLoopbackTcpResp2() {
         #expect(false)
         return
     }
-    let addr = "127.0.0.1:\(listener.localPort())"
+    let addr = f"127.0.0.1:{listener.localPort()}"
     let engine = KvEngine.create()
     withScope { scope in
         scope.spawn {
@@ -282,7 +282,7 @@ func testGenericKvStoreSuiteOnLoopbackTcpResp3() {
         #expect(false)
         return
     }
-    let addr = "127.0.0.1:\(listener.localPort())"
+    let addr = f"127.0.0.1:{listener.localPort()}"
     let engine = KvEngine.create()
     withScope { scope in
         scope.spawn {

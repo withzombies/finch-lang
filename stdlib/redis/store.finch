@@ -36,7 +36,7 @@ pub trait KvStore {
 
     /// `SETEX key seconds value`.
     func setEx(_ key: String, value: String, seconds: Int) -> Result<Void, RedisError> {
-        let reply = self.command(["SETEX", key, "\(seconds)", value])?
+        let reply = self.command(["SETEX", key, f"{seconds}", value])?
         return expectOkReply(reply, "SETEX")
     }
 
@@ -61,7 +61,7 @@ pub trait KvStore {
 
     /// `INCRBY key delta` → new value.
     func incrBy(_ key: String, by delta: Int) -> Result<Int, RedisError> {
-        let reply = self.command(["INCRBY", key, "\(delta)"])?
+        let reply = self.command(["INCRBY", key, f"{delta}"])?
         return replyInt(reply, "INCRBY")
     }
 
@@ -110,7 +110,7 @@ pub trait KvStore {
 
     /// `LRANGE key start stop` (negative indices count from the end).
     func lrange(_ key: String, start: Int, stop: Int) -> Result<[String], RedisError> {
-        let reply = self.command(["LRANGE", key, "\(start)", "\(stop)"])?
+        let reply = self.command(["LRANGE", key, f"{start}", f"{stop}"])?
         return replyTextList(reply, "LRANGE")
     }
 

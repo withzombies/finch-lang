@@ -107,13 +107,13 @@ impl Request {
 
     /// Returns a copy with `Authorization: Bearer <token>`.
     pub func withBearerToken(_ token: String) -> Request {
-        self.withHeader("Authorization", "Bearer \(token)")
+        self.withHeader("Authorization", f"Bearer {token}")
     }
 
     /// Returns a copy with RFC 7617 HTTP Basic authentication.
     pub func withBasicAuth(username: String, password: String) -> Request {
-        let encoded = encoding.encodeBase64("\(username):\(password)".utf8.toArray())
-        return self.withHeader("Authorization", "Basic \(encoded)")
+        let encoded = encoding.encodeBase64(f"{username}:{password}".utf8.toArray())
+        return self.withHeader("Authorization", f"Basic {encoded}")
     }
 
     /// Returns a copy with a percent-encoded query parameter appended to `url`.
@@ -269,7 +269,7 @@ impl Method {
         if up == "OPTIONS" {
             return .ok(.options)
         }
-        return .err(.protocolError("unsupported HTTP method '\(token)'"))
+        return .err(.protocolError(f"unsupported HTTP method '{token}'"))
     }
 }
 

@@ -309,11 +309,11 @@ func mapTzPack<T>(_ res: Result<T, PackError>, _ msg: String) -> Result<T, DateT
 }
 
 func readTzifHeader(_ reader: ByteReader, tzName: String) -> Result<TzifHeader, DateTimeError> {
-    let magic = mapTzPack(reader.readExact(4), "truncated TZif header for '\(tzName)'")?
+    let magic = mapTzPack(reader.readExact(4), f"truncated TZif header for '{tzName}'")?
     if Int(magic[0]) != 84 || Int(magic[1]) != 90 || Int(magic[2]) != 105 || Int(magic[3]) != 102 {
-        return .err(.unknownTimeZone("invalid TZif magic for '\(tzName)'"))
+        return .err(.unknownTimeZone(f"invalid TZif magic for '{tzName}'"))
     }
-    let verByte = Int(mapTzPack(reader.readU8(), "truncated TZif version for '\(tzName)'")?)
+    let verByte = Int(mapTzPack(reader.readU8(), f"truncated TZif version for '{tzName}'")?)
     var version = 1
     if verByte == 0 {
         version = 1
@@ -324,17 +324,17 @@ func readTzifHeader(_ reader: ByteReader, tzName: String) -> Result<TzifHeader, 
     } else if verByte == 52 { // '4'
         version = 4
     } else {
-        return .err(.unknownTimeZone("unsupported TZif version byte \(verByte) for '\(tzName)'"))
+        return .err(.unknownTimeZone(f"unsupported TZif version byte {verByte} for '{tzName}'"))
     }
-    mapTzPack(reader.skip(15), "truncated TZif reserved bytes for '\(tzName)'")?
-    let isUtCnt = Int(mapTzPack(reader.readU32BE(), "truncated TZif counts for '\(tzName)'")?)
-    let isStdCnt = Int(mapTzPack(reader.readU32BE(), "truncated TZif counts for '\(tzName)'")?)
-    let leapCnt = Int(mapTzPack(reader.readU32BE(), "truncated TZif counts for '\(tzName)'")?)
-    let timeCnt = Int(mapTzPack(reader.readU32BE(), "truncated TZif counts for '\(tzName)'")?)
-    let typeCnt = Int(mapTzPack(reader.readU32BE(), "truncated TZif counts for '\(tzName)'")?)
-    let charCnt = Int(mapTzPack(reader.readU32BE(), "truncated TZif counts for '\(tzName)'")?)
+    mapTzPack(reader.skip(15), f"truncated TZif reserved bytes for '{tzName}'")?
+    let isUtCnt = Int(mapTzPack(reader.readU32BE(), f"truncated TZif counts for '{tzName}'")?)
+    let isStdCnt = Int(mapTzPack(reader.readU32BE(), f"truncated TZif counts for '{tzName}'")?)
+    let leapCnt = Int(mapTzPack(reader.readU32BE(), f"truncated TZif counts for '{tzName}'")?)
+    let timeCnt = Int(mapTzPack(reader.readU32BE(), f"truncated TZif counts for '{tzName}'")?)
+    let typeCnt = Int(mapTzPack(reader.readU32BE(), f"truncated TZif counts for '{tzName}'")?)
+    let charCnt = Int(mapTzPack(reader.readU32BE(), f"truncated TZif counts for '{tzName}'")?)
     if typeCnt < 1 {
-        return .err(.unknownTimeZone("TZif file for '\(tzName)' has zero local time types"))
+        return .err(.unknownTimeZone(f"TZif file for '{tzName}' has zero local time types"))
     }
     return .ok(
         TzifHeader(
@@ -366,10 +366,10 @@ func parseTzifBlock(
     var i = 0
     while i < header.timeCnt {
         if is64Bit {
-            let t = Int(mapTzPack(reader.readI64BE(), "truncated 64-bit transitions for '\(tzName)'")?)
+            let t = Int(mapTzPack(reader.readI64BE(), f"truncated 64-bit transitions for '{tzName}'")?)
             transitions = transitions.appending(t)
         } else {
-            let t = Int(mapTzPack(reader.readI32BE(), "truncated 32-bit transitions for '\(tzName)'")?)
+            let t = Int(mapTzPack(reader.readI32BE(), f"truncated 32-bit transitions for '{tzName}'")?)
             transitions = transitions.appending(t)
         }
         i += 1
@@ -378,9 +378,9 @@ func parseTzifBlock(
     var typeIndices: [Int] = []
     i = 0
     while i < header.timeCnt {
-        let idx = Int(mapTzPack(reader.readU8(), "truncated transition indices for '\(tzName)'")?)
+        let idx = Int(mapTzPack(reader.readU8(), f"truncated transition indices for '{tzName}'")?)
         if idx >= header.typeCnt {
-            return .err(.unknownTimeZone("out-of-range transition type index \(idx) for '\(tzName)'"))
+            return .err(.unknownTimeZone(f"out-of-range transition type index {idx} for '{tzName}'"))
         }
         typeIndices = typeIndices.appending(idx)
         i += 1
@@ -391,23 +391,23 @@ func parseTzifBlock(
     var rawDesigIdx: [Int] = []
     i = 0
     while i < header.typeCnt {
-        let utOff = Int(mapTzPack(reader.readI32BE(), "truncated ttinfo offset for '\(tzName)'")?)
+        let utOff = Int(mapTzPack(reader.readI32BE(), f"truncated ttinfo offset for '{tzName}'")?)
         if UtcOffset.fromSeconds(utOff).isErr {
-            return .err(.unknownTimeZone("invalid UTC offset \(utOff) for '\(tzName)'"))
+            return .err(.unknownTimeZone(f"invalid UTC offset {utOff} for '{tzName}'"))
         }
-        let dstByte = Int(mapTzPack(reader.readU8(), "truncated ttinfo isdst for '\(tzName)'")?)
-        let desig = Int(mapTzPack(reader.readU8(), "truncated ttinfo desigidx for '\(tzName)'")?)
+        let dstByte = Int(mapTzPack(reader.readU8(), f"truncated ttinfo isdst for '{tzName}'")?)
+        let desig = Int(mapTzPack(reader.readU8(), f"truncated ttinfo desigidx for '{tzName}'")?)
         rawOffsets = rawOffsets.appending(utOff)
         rawIsDst = rawIsDst.appending(dstByte != 0)
         rawDesigIdx = rawDesigIdx.appending(desig)
         i += 1
     }
 
-    let abbrevs = mapTzPack(reader.readExact(header.charCnt), "truncated abbreviations for '\(tzName)'")?
+    let abbrevs = mapTzPack(reader.readExact(header.charCnt), f"truncated abbreviations for '{tzName}'")?
 
     let leapRecordSize = if is64Bit { 12 } else { 8 }
     let skipTail = header.leapCnt * leapRecordSize + header.isStdCnt + header.isUtCnt
-    mapTzPack(reader.skip(skipTail), "truncated TZif tail metadata for '\(tzName)'")?
+    mapTzPack(reader.skip(skipTail), f"truncated TZif tail metadata for '{tzName}'")?
 
     var infos: [TzInfo] = []
     var initialIdx = 0

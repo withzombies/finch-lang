@@ -101,7 +101,7 @@ func validateUpload(_ request: Request, _ body: UploadBody) -> Result<Url, HttpE
     let url = Url.parse(request.url)?
     let headers = request.headers
     if !request.body.isEmpty || request.followRedirects ||
-        headers.getAll("content-length") != ["\(body.byteCount)"] ||
+        headers.getAll("content-length") != [f"{body.byteCount}"] ||
         headers.getAll("content-type").count != 1 ||
         headers.contains("transfer-encoding") || headers.contains("expect") ||
         headers.contains("host") || headers.contains("trailer") {

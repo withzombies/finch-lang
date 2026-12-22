@@ -108,7 +108,7 @@ impl MemFs {
                             let dstPrefix = dst + "/"
                             for k in st.nodes.keys() {
                                 if k.hasPrefix(dstPrefix) {
-                                    return (st, .err(.io("target directory not empty: \(dst)")))
+                                    return (st, .err(.io(f"target directory not empty: {dst}")))
                                 }
                             }
                         }
