@@ -380,3 +380,20 @@ func fsMemoryModificationTimeIsIndependentOfIdentity() {
     #expect(files.metadata("/clone").ok()?.permissions == .some(0o640))
     #expect(root.fileToken("clone") != original)
 }
+
+@Test
+func tasksShareAPendingDirectoryAndPublishItOnce() {
+    let check: (Root) -> Result<Void, FsError> = { root in
+        let stage = root.stageDirectory("shared")?
+        let written = [0, 1, 2, 3, 4, 5, 6, 7].parMap { index in stage.root().atomicWriteString(f"{index}", "x") }
+        precondition(written.allSatisfy { one in one.isOk })
+        let finished = [0, 1, 2, 3].parMap { _ in stage.finish() }
+        precondition(finished.filter { one in one.isOk }.count == 1)
+        precondition((root.readDir("shared")?).count == 8)
+        return .ok(())
+    }
+    #expect(MemFs.empty().openRoot("/").andThen(check).isOk)
+    withOsTestDir("shared-stage") { files, path in
+        #expect(files.openRoot(path).andThen(check).isOk)
+    }
+}

@@ -98,10 +98,12 @@ pub func withTempDir<T>(
 
 /// Owned temporary file created with mode `0o600` that deletes itself automatically
 /// when `cleanup()` runs, when exiting `withTempFile`, or on final `Drop` unless
-/// disarmed with `persist(to:)`.
+/// disarmed with `persist(to:)`. Several tasks can share it. Their reads and
+/// writes overlap, as with any other path, and the file is removed once.
 pub class TempFile {
-    var filePath: String
-    var armed: Bool
+    let created: String
+    let persisted: Mutex<String?> = Mutex(nil)
+    let released: Atomic<Int> = Atomic(0)
 }
 
 impl TempFile {
@@ -147,79 +149,72 @@ impl TempFile {
     ) -> Result<TempFile, fs.FsError> {
         let wire = rt_fs_create_temp_file(inDir, prefix, suffix)
         let created = unwrapTempPath(wire)?
-        return .ok(TempFile(filePath: created, armed: true))
+        return .ok(TempFile(created: created))
     }
 
     /// Returns the filesystem path of this temporary file.
     pub func path() -> String {
-        self.filePath
+        self.persisted.read() ?? self.created
     }
 
     /// Returns `true` if automatic deletion on exit/drop is still active.
     pub func isArmed() -> Bool {
-        self.armed
+        self.released.read() == 0
     }
 
     /// Overwrites the temporary file with raw `data` bytes.
     pub func writeBytes(_ data: [UInt8]) -> Result<Void, fs.FsError> {
-        fs.writeBytes(self.filePath, data)
+        fs.writeBytes(self.path(), data)
     }
 
     /// Overwrites the temporary file with UTF-8 `text`.
     pub func writeString(_ text: String) -> Result<Void, fs.FsError> {
-        fs.writeString(self.filePath, text)
+        fs.writeString(self.path(), text)
     }
 
     /// Reads the entire temporary file as raw bytes.
     pub func readBytes() -> Result<[UInt8], fs.FsError> {
-        fs.readBytes(self.filePath)
+        fs.readBytes(self.path())
     }
 
     /// Reads the entire temporary file as strict UTF-8 text.
     pub func readString() -> Result<String, fs.FsError> {
-        fs.readString(self.filePath)
+        fs.readString(self.path())
     }
 
     /// Atomically renames this temporary file to `target`, disarming auto-delete on success
     /// and returning `target`. If the rename fails, auto-delete remains armed.
     pub func persist(to target: String) -> Result<String, fs.FsError> {
-        if !self.armed {
+        if !self.isArmed() {
             return .err(.invalidInput("temporary file has already been persisted or cleaned up"))
         }
-        fs.rename(from: self.filePath, to: target)?
-        self.armed = false
-        self.filePath = target
+        fs.rename(from: self.created, to: target)?
+        let _ = self.released.add(1)
+        let _ = self.persisted.update { _ in .some(target) }
         return .ok(target)
     }
 
     /// Immediately deletes the temporary file (if still armed) and disarms auto-delete.
     /// Succeeds idempotently if already cleaned up or already removed externally.
     pub func cleanup() -> Result<Void, fs.FsError> {
-        if !self.armed {
-            return .ok(())
-        }
-        self.armed = false
-        match fs.removeFile(self.filePath) {
-            case .ok(_) => { return .ok(()) }
-            case .err(.notFound(_)) => { return .ok(()) }
-            case let .err(e) => { return .err(e) }
-        }
+        if self.released.fetchAdd(1) != 0 { return .ok(()) }
+        return ignoringMissing(fs.removeFile(self.created))
     }
 
     func dropQuietly() {
-        if self.armed {
-            self.armed = false
-            let _ = rt_fs_dispose_file(self.filePath)
+        if self.released.fetchAdd(1) == 0 {
+            let _ = rt_fs_dispose_file(self.created)
         }
     }
 }
 
 /// Owned temporary directory created with mode `0o700` that recursively removes itself
 /// when `cleanup()` runs, when exiting `withTempDir`, or on final `Drop` unless
-/// disarmed with `keep()`.
+/// disarmed with `keep()`. Several tasks can share it, for example to write one
+/// file each. The directory is removed once.
 pub class TempDir {
-    var dirPath: String
-    var armed: Bool
+    let dirPath: String
+    let released: Atomic<Int> = Atomic(0)
 }
 
 impl TempDir {
@@ -253,7 +248,7 @@ impl TempDir {
     ) -> Result<TempDir, fs.FsError> {
         let wire = rt_fs_create_temp_dir(inDir, prefix)
         let created = unwrapTempPath(wire)?
-        return .ok(TempDir(dirPath: created, armed: true))
+        return .ok(TempDir(dirPath: created))
     }
 
     /// Returns the filesystem path of this temporary directory.
@@ -263,7 +258,7 @@ impl TempDir {
 
     /// Returns `true` if automatic recursive deletion on exit/drop is still active.
     pub func isArmed() -> Bool {
-        self.armed
+        self.released.read() == 0
     }
 
     /// Joins relative path `rel` under this temporary directory.
@@ -273,27 +268,19 @@ impl TempDir {
 
     /// Disarms automatic deletion and returns the directory path so the caller owns it.
     pub func keep() -> String {
-        self.armed = false
+        let _ = self.released.add(1)
         return self.dirPath
     }
 
     /// Immediately removes this temporary directory recursively (if still armed) and disarms.
     /// Succeeds idempotently if already cleaned up or already removed externally.
     pub func cleanup() -> Result<Void, fs.FsError> {
-        if !self.armed {
-            return .ok(())
-        }
-        self.armed = false
-        match fs.removeDirAll(self.dirPath) {
-            case .ok(_) => { return .ok(()) }
-            case .err(.notFound(_)) => { return .ok(()) }
-            case let .err(e) => { return .err(e) }
-        }
+        if self.released.fetchAdd(1) != 0 { return .ok(()) }
+        return ignoringMissing(fs.removeDirAll(self.dirPath))
     }
 
     func dropQuietly() {
-        if self.armed {
-            self.armed = false
+        if self.released.fetchAdd(1) == 0 {
             let _ = rt_fs_dispose_dir_all(self.dirPath)
         }
     }
@@ -301,23 +288,22 @@ impl TempDir {
 
 impl Drop for TempFile {
     func drop() {
-        if self.armed {
-            self.armed = false
-            let _ = rt_fs_dispose_file(self.filePath)
-        }
+        if self.released.fetchAdd(1) == 0 { let _ = rt_fs_dispose_file(self.created) }
     }
 }
 
 impl Drop for TempDir {
     func drop() {
-        if self.armed {
-            self.armed = false
-            let _ = rt_fs_dispose_dir_all(self.dirPath)
-        }
+        if self.released.fetchAdd(1) == 0 { let _ = rt_fs_dispose_dir_all(self.dirPath) }
     }
 }
 
 // Private helpers
+
+func ignoringMissing(_ removal: Result<Void, fs.FsError>) -> Result<Void, fs.FsError> {
+    if case .err(.notFound(_)) = removal { return .ok(()) }
+    return removal
+}
 
 func unwrapTempPath(_ wire: [UInt8]) -> Result<String, fs.FsError> {
     if wire.isEmpty {

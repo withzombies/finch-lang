@@ -231,7 +231,7 @@ private directory under an existing parent and fill it in a `use` block.
 A successful return publishes the tree in one exclusive rename. A write
 error or cancellation discards unpublished work. If someone else takes
 the destination name first, `use` returns the rename error and leaves
-their file alone.
+their file alone. Several tasks can fill the directory.
 
 ```finch
 import fs
@@ -293,7 +293,8 @@ To report a rollback failure as well, check `discard()` yourself.
 release. Use `withTempFile` or `withTempDir` for a fixed lifetime. If you
 already have the object, call `file.use { … }` or `dir.use { … }`. Save
 a file with `persist(to:)` or keep the directory with `keep()`. Use
-`cleanup()` when you need to handle a removal error.
+`cleanup()` when you need to handle a removal error. Several tasks can use
+one file or directory. It is removed once.
 
 | API | Description |
 | :--- | :--- |
@@ -327,7 +328,9 @@ your closure. One registration stays open until the closure finishes,
 including while your code is busy elsewhere. Success, error and task
 cancellation all close the subscription. A watcher that hands you a
 registration through `openSubscription` lets you call `subscription.use`
-for the same lifetime. `close()` is safe to repeat.
+for the same lifetime. `close()` is safe to repeat. Tasks that share a
+subscription poll in turn, and each batch goes to one of them. Open one
+subscription per task if every task needs every change.
 
 ```finch
 import fs

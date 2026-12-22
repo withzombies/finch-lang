@@ -495,3 +495,24 @@ func emptyTraversalReportsOneErrorWithoutPolling() {
     }
     #expect(polls == 1)
 }
+
+@Test
+func tasksShareOneSubscriptionAndCloseIt() {
+    let result: Result<Void, fs.FsError> = tempfile.withTempDir(prefix: "finch-share-") { dir in
+        withSubscription([dir.path()]) { sub in
+            fs.writeString(dir.childPath("one"), "a")?
+            par let left = sub.poll(timeoutMs: 100)
+            par let right = sub.poll(timeoutMs: 100)
+            let events = (left?).appending(contentsOf: right?)
+            precondition(hasEventMatching(events, kind: .created, pathSuffix: "one"))
+
+            par let waiting = sub.poll(timeoutMs: 1000)
+            sub.close()
+            let closed: Result<[WatchEvent], fs.FsError> = .err(.io("closed watch"))
+            precondition(waiting == closed || waiting == .ok([]))
+            precondition(sub.poll(timeoutMs: 0) == closed)
+            return .ok(())
+        }
+    }
+    #expect(result.isOk)
+}

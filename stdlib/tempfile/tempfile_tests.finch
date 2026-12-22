@@ -406,3 +406,24 @@ func tempdirConcurrentCreationUniquePathsAndZeroLeaks() {
         #expect(!fs.exists(d))
     }
 }
+
+@Test
+func tasksShareOneTemporaryDirectoryAndFile() {
+    let result: Result<String, fs.FsError> = withTempDir { dir in
+        let written = [0, 1, 2, 3, 4, 5, 6, 7].parMap { index in fs.writeString(dir.childPath(f"{index}"), "x") }
+        precondition(written.allSatisfy { one in one.isOk })
+        precondition((fs.readDir(dir.path())?).count == 8)
+
+        // One rename wins. The file is gone for the others.
+        let file = TempFile.create(inDir: dir.path())?
+        let moved = [0, 1, 2, 3].parMap { index in file.persist(to: dir.childPath(f"moved-{index}")) }
+        precondition(moved.filter { one in one.isOk }.count == 1)
+        precondition(!file.isArmed() && fs.exists(file.path()))
+
+        par let first = dir.cleanup()
+        par let second = dir.cleanup()
+        precondition(first.isOk && second.isOk)
+        return .ok(dir.path())
+    }
+    #expect(result.isOk && !fs.exists(result.unwrapOr("/")))
+}

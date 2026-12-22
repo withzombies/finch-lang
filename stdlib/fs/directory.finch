@@ -17,11 +17,12 @@
 // ```
 
 /// A private directory tree awaiting publication. Use `use` to fill and
-/// publish the tree in one operation.
+/// publish the tree in one operation. Several tasks can fill the tree. The
+/// first of them to finish, discard or abandon it closes it for all.
 pub class PendingDirectory {
     let storage: DirectoryStage
     let staged: Root
-    var closed: Bool = false
+    let closed: Atomic<Int> = Atomic(0)
 }
 
 impl Root {
@@ -106,7 +107,7 @@ impl PendingDirectory {
     pub func use<T, E>(
         mapError: (FsError) -> E, _ body: (Root) -> Result<T, E>
     ) -> Result<T, E> {
-        if self.closed { return .err(mapError(.io("closed staging directory"))) }
+        if self.isClosed() { return .err(mapError(.io("closed staging directory"))) }
         return scoped {
             let result = body(self.staged)
             if result.isErr {
@@ -125,7 +126,7 @@ impl PendingDirectory {
 
     /// Return whether the staging area has already been finished, discarded or
     /// abandoned.
-    pub func isClosed() -> Bool { self.closed }
+    pub func isClosed() -> Bool { self.closed.read() > 0 }
 
     /// Publish once. A failed publication discards the staged contents.
     pub func finish() -> Result<Void, FsError> { self.complete(true) }
@@ -135,8 +136,7 @@ impl PendingDirectory {
 
     /// Cancellation cleanup. Schedule the directory walk outside onExit.
     pub func abandon() {
-        if self.closed { return }
-        self.closed = true
+        if self.closed.fetchAdd(1) != 0 { return }
         match self.storage {
             case let .disk(handle) => { let _ = rt_fs_directory_abandon(handle.id) }
             case .memory(_, _, _, _) => {}
@@ -144,11 +144,10 @@ impl PendingDirectory {
     }
 
     func complete(_ publish: Bool) -> Result<Void, FsError> {
-        if self.closed {
+        if self.closed.fetchAdd(1) != 0 {
             if publish { return .err(.io("closed staging directory")) }
             return .ok(())
         }
-        self.closed = true
         match self.storage {
             case let .disk(handle) => {
                 if publish { return unwrapWireVoid(rt_fs_directory_finish(handle.id)) }

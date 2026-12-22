@@ -33,10 +33,13 @@ pub func withSubscription<T>(
     }
 }
 
-/// A live registration has one reader. Closing it is idempotent.
+/// A live registration that several tasks can share. Polls take turns, so each
+/// batch goes to one of them. Closing it is idempotent and ends a poll that is
+/// still waiting. Open one subscription per task to give each task every event.
 pub class Subscription {
     let id: Int
-    var closed: Bool = false
+    let closed: Atomic<Int> = Atomic(0)
+    let turn: Semaphore = Semaphore(1)
 }
 
 impl Subscription {
@@ -47,19 +50,20 @@ impl Subscription {
     }
 
     /// Return whether this subscription has already released its registration.
-    pub func isClosed() -> Bool { self.closed }
+    pub func isClosed() -> Bool { self.closed.read() > 0 }
 
-    /// Wait up to `timeoutMs` milliseconds for a batch. Polling a closed subscription
-    /// returns an I/O error.
+    /// Wait up to `timeoutMs` milliseconds for a batch, after any poll that another
+    /// task started first. Polling a closed subscription returns an I/O error.
     pub func poll(timeoutMs: Int) -> Result<[WatchEvent], fs.FsError> {
-        if self.closed { return .err(.io("closed watch")) }
-        return decodeWatchEventsWire(rt_watch_read(self.id, timeoutMs))
+        self.turn.withPermit {
+            if self.isClosed() { return .err(.io("closed watch")) }
+            return decodeWatchEventsWire(rt_watch_read(self.id, timeoutMs))
+        }
     }
 
     /// Release the registration. Further calls have no effect.
     pub func close() {
-        if !self.closed {
-            self.closed = true
+        if self.closed.fetchAdd(1) == 0 {
             let _ = rt_watch_close(self.id)
         }
     }
@@ -133,7 +137,7 @@ pub struct WatchEvent: Equatable, Debug {
 
 impl Drop for Subscription {
     func drop() {
-        if !self.closed { let _ = rt_watch_close(self.id) }
+        if self.closed.fetchAdd(1) == 0 { let _ = rt_watch_close(self.id) }
     }
 }
 
