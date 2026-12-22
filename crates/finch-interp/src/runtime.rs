@@ -218,6 +218,11 @@ impl<'a> Runtime<'a> {
                 }))
             }
 
+            // Room for more entries has no observable effect.
+            (RT_DICT_NEW, [_]) => match dest {
+                Some(ty) => Ok(Value::Empty(ty.clone())),
+                None => Err(invalid("missing collection type")),
+            },
             (RT_ARRAY_LEN, [a]) => Ok(Value::int(heap.items(a)?.len() as i64)),
             (RT_ARRAY_PUSH, [a, value] | [a, value, Null]) => {
                 heap.update(a.clone(), None, value.clone())

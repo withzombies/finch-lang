@@ -431,7 +431,14 @@ impl FnLowerer<'_, '_> {
         let (keys, Some(values)) = self.ctx.snapshot(&mut self.b, dict.into(), source, span) else {
             return None;
         };
-        let result = self.empty_buffer(ty, span);
+        let result = self.empty_buffer(ty.clone(), span);
+        if wk == WellKnown::DictMapValuesMethod {
+            // The result has the same keys, so make room for all of them.
+            let count = self.b.array_length(keys.clone(), span);
+            let room = vec![Operand::move_local(count)];
+            let made = self.b.runtime_value(symbols::RT_DICT_NEW, room, ty, span);
+            self.b.set(result, Operand::move_local(made), span);
+        }
         self.each(keys, *key_ty, span, |f, scan, key| {
             let value = f.b.array_item(values, scan.index, *value_ty, span);
             if wk == WellKnown::DictMapValuesMethod {
