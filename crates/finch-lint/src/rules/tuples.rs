@@ -51,7 +51,7 @@ fn projection(expr: &HirExpr) -> Option<(LocalId, u32)> {
     None
 }
 
-impl Visitor for TupleUses {
+impl Visitor<'_> for TupleUses {
     fn statement(&mut self, stmt: &HirStmt) {
         let HirStmtKind::Let {
             pattern,

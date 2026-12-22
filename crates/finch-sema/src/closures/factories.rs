@@ -104,7 +104,7 @@ struct Returns<'a> {
     values: Vec<Origin>,
 }
 
-impl Visitor for Returns<'_> {
+impl Visitor<'_> for Returns<'_> {
     fn statement(&mut self, statement: &HirStmt) {
         self.origins.remember_alias(statement);
         if let HirStmtKind::Return(Some(expr)) = &statement.kind {
@@ -225,7 +225,7 @@ struct Writes<'a> {
     values: HashMap<LocalId, ValueShareProof>,
 }
 
-impl Visitor for Writes<'_> {
+impl Visitor<'_> for Writes<'_> {
     fn statement(&mut self, statement: &HirStmt) {
         self.origins.remember_alias(statement);
         if let HirStmtKind::Assign { target, value, .. } = &statement.kind {

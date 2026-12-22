@@ -131,7 +131,7 @@ impl BoundedLocals<'_> {
     }
 }
 
-impl visit::Visitor for BoundedLocals<'_> {
+impl visit::Visitor<'_> for BoundedLocals<'_> {
     fn statement(&mut self, statement: &HirStmt) {
         match &statement.kind {
             HirStmtKind::Let {

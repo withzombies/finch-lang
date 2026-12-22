@@ -102,6 +102,11 @@ impl Path {
         }
     }
 
+    /// The path as it is written, `a.b.C`.
+    pub fn dotted(&self) -> String {
+        dotted(&self.segments)
+    }
+
     /// Returns the simple name if this path has exactly one segment.
     pub fn as_single(&self) -> Option<&str> {
         if self.segments.len() == 1 {
@@ -110,6 +115,15 @@ impl Path {
             None
         }
     }
+}
+
+/// Join names with dots, as in `a.b.C`.
+pub fn dotted(names: &[Ident]) -> String {
+    names
+        .iter()
+        .map(|name| name.name.as_str())
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 /// Root AST node for a single parsed `.finch` source file.

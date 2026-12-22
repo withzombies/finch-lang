@@ -1491,11 +1491,7 @@ pub fn resolve_type_path_def(
 
     // Qualified path: `module.Type` or `a.b.Type`
     let type_seg = path.segments.last()?;
-    let mod_prefix: String = path.segments[..path.segments.len() - 1]
-        .iter()
-        .map(|s| s.name.as_str())
-        .collect::<Vec<_>>()
-        .join(".");
+    let mod_prefix = ast::dotted(&path.segments[..path.segments.len() - 1]);
 
     let target_mid = ctx
         .modules
@@ -1835,11 +1831,7 @@ fn resolve_type_path(
                 Ok(None) => {}
             }
         } else {
-            let mod_prefix: String = candidate_path.segments[..split - 1]
-                .iter()
-                .map(|s| s.name.as_str())
-                .collect::<Vec<_>>()
-                .join(".");
+            let mod_prefix = ast::dotted(&candidate_path.segments[..split - 1]);
             let target_mid = ctx
                 .modules
                 .get(&mid)

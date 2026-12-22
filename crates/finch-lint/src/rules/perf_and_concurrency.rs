@@ -65,7 +65,7 @@ struct RegexLoops<'a, 'b> {
     ctx: &'a mut LintContext<'b>,
 }
 
-impl Visitor for RegexLoops<'_, '_> {
+impl Visitor<'_> for RegexLoops<'_, '_> {
     fn loop_body(&mut self, body: &HirBlock) -> bool {
         visit::visit_block(body, &mut |expr: &HirExpr| {
             if let HirExprKind::Call {

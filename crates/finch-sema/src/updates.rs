@@ -274,7 +274,7 @@ pub fn source(expr: &HirExpr) -> Option<Source> {
 /// Whether evaluating `expr` can assign a local variable or move one away.
 pub fn assigns_locals(expr: &HirExpr) -> bool {
     struct Assignments(bool);
-    impl Visitor for Assignments {
+    impl Visitor<'_> for Assignments {
         fn statement(&mut self, statement: &HirStmt) {
             self.0 |= matches!(statement.kind, HirStmtKind::Assign { .. });
         }

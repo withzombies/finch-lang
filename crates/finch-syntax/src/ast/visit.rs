@@ -2,7 +2,7 @@
 
 use super::{
     AssignTarget, Block, Decl, DeclKind, Expr, ExprKind, FuncDecl, GenericParam, IfCondition,
-    ImplItem, Param, Pattern, PatternKind, SourceFile, Stmt, StmtKind, TraitBound, TypeExpr,
+    ImplItem, Param, Path, Pattern, PatternKind, SourceFile, Stmt, StmtKind, TraitBound, TypeExpr,
     TypeKind, WhereClause, WherePredicate,
 };
 
@@ -39,6 +39,9 @@ pub trait Visitor<'ast>: Sized {
     fn visit_type(&mut self, ty: &'ast TypeExpr) {
         walk_type(self, ty);
     }
+
+    /// The name of a trait in a bound, an `impl` or a type header.
+    fn visit_trait_name(&mut self, _path: &'ast Path) {}
 }
 
 pub fn walk_source_file<'ast, V: Visitor<'ast>>(v: &mut V, file: &'ast SourceFile) {
@@ -53,6 +56,9 @@ pub fn walk_decl<'ast, V: Visitor<'ast>>(v: &mut V, decl: &'ast Decl) {
         DeclKind::Func(f) => v.visit_func_decl(f),
         DeclKind::Struct(s) => {
             walk_generics(v, &s.generics);
+            for path in &s.synthesized_traits {
+                v.visit_trait_name(path);
+            }
             if let Some(wc) = &s.where_clause {
                 walk_where_clause(v, wc);
             }
@@ -69,6 +75,9 @@ pub fn walk_decl<'ast, V: Visitor<'ast>>(v: &mut V, decl: &'ast Decl) {
         }
         DeclKind::Class(c) => {
             walk_generics(v, &c.generics);
+            for path in &c.synthesized_traits {
+                v.visit_trait_name(path);
+            }
             if let Some(wc) = &c.where_clause {
                 walk_where_clause(v, wc);
             }
@@ -85,6 +94,9 @@ pub fn walk_decl<'ast, V: Visitor<'ast>>(v: &mut V, decl: &'ast Decl) {
         }
         DeclKind::Enum(e) => {
             walk_generics(v, &e.generics);
+            for path in &e.synthesized_traits {
+                v.visit_trait_name(path);
+            }
             if let Some(wc) = &e.where_clause {
                 walk_where_clause(v, wc);
             }
@@ -174,6 +186,7 @@ fn walk_generics<'ast, V: Visitor<'ast>>(v: &mut V, generics: &'ast [GenericPara
 }
 
 fn walk_trait_bound<'ast, V: Visitor<'ast>>(v: &mut V, bound: &'ast TraitBound) {
+    v.visit_trait_name(&bound.path);
     for arg in &bound.args {
         v.visit_type(arg);
     }

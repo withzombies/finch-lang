@@ -985,7 +985,7 @@ fn block_contains_break(blk: &HirBlock) -> bool {
         found: bool,
     }
 
-    impl Visitor for BreakFinder {
+    impl Visitor<'_> for BreakFinder {
         fn statement(&mut self, stmt: &HirStmt) {
             self.found |= matches!(stmt.kind, HirStmtKind::Break);
         }

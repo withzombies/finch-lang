@@ -61,7 +61,7 @@ pub(super) fn is_write(stmt: &HirStmt) -> bool {
     matches!(&stmt.kind, HirStmtKind::Assign { target, .. } if !matches!(target, HirAssignTarget::Wildcard))
 }
 
-impl Visitor for Readers<'_> {
+impl Visitor<'_> for Readers<'_> {
     fn statement(&mut self, stmt: &HirStmt) {
         self.has_writes |= is_write(stmt);
     }

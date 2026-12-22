@@ -3,39 +3,46 @@
 //! Passes that model control flow or evaluation order need their own analysis.
 
 // A single set of exhaustive matches defines both walks. Only the HIR
-// borrow and the interpolated-string iterator differ between them.
+// borrow and the interpolated-string iterator differ between them. A shared
+// walk can keep references to what it finds.
 macro_rules! traversal {
-    ($expressions:ident $(, $access:tt)?) => {
+    ([$($life:lifetime)?] $expressions:ident $(, $access:tt)?) => {
         use crate::hir::{
-            HirAssignTarget, HirBlock, HirCondition, HirExpr, HirExprKind, HirStmt, HirStmtKind,
+            HirAssignTarget, HirBlock, HirCondition, HirExpr, HirExprKind, HirPattern, HirStmt,
+            HirStmtKind,
         };
 
-        pub trait Visitor {
+        pub trait Visitor<$($life)?> {
             /// Inspect adjacent statements before descending into a block.
-            fn enter_block(&mut self, _block: &$($access)? HirBlock) {}
+            fn enter_block(&mut self, _block: &$($life)? $($access)? HirBlock) {}
 
-            fn statement(&mut self, _statement: &$($access)? HirStmt) {}
+            fn statement(&mut self, _statement: &$($life)? $($access)? HirStmt) {}
 
             /// Return false to skip a nested loop body. Its conditions or iterable
             /// are visited first, while control still belongs to the enclosing loop.
-            fn loop_body(&mut self, _body: &$($access)? HirBlock) -> bool {
+            fn loop_body(&mut self, _body: &$($life)? $($access)? HirBlock) -> bool {
                 true
             }
 
+            /// Inspect the whole pattern of a declaration, loop, condition or arm.
+            fn pattern(&mut self, _pattern: &$($life)? $($access)? HirPattern) {}
+
             /// Return false to skip the children of this expression, for example
-            /// when a nested closure belongs to a separate frame.
-            fn expression(&mut self, _expr: &$($access)? HirExpr) -> bool {
+            /// when a nested closure belongs to a separate frame. A visitor that
+            /// has work to do after the children calls [`walk_expr`] and
+            /// returns false.
+            fn expression(&mut self, _expr: &$($life)? $($access)? HirExpr) -> bool {
                 true
             }
         }
 
-        impl<F: FnMut(&$($access)? HirExpr) -> bool> Visitor for F {
-            fn expression(&mut self, expr: &$($access)? HirExpr) -> bool {
+        impl<$($life,)? F: FnMut(&$($life)? $($access)? HirExpr) -> bool> Visitor<$($life)?> for F {
+            fn expression(&mut self, expr: &$($life)? $($access)? HirExpr) -> bool {
                 self(expr)
             }
         }
 
-        pub fn visit_block(block: &$($access)? HirBlock, visitor: &mut impl Visitor) {
+        pub fn visit_block<$($life)?>(block: &$($life)? $($access)? HirBlock, visitor: &mut impl Visitor<$($life)?>) {
             visitor.enter_block(block);
             for stmt in &$($access)? block.stmts {
                 visit_stmt(stmt, visitor);
@@ -45,10 +52,11 @@ macro_rules! traversal {
             }
         }
 
-        fn visit_stmt(stmt: &$($access)? HirStmt, visitor: &mut impl Visitor) {
+        fn visit_stmt<$($life)?>(stmt: &$($life)? $($access)? HirStmt, visitor: &mut impl Visitor<$($life)?>) {
             visitor.statement(stmt);
             match &$($access)? stmt.kind {
-                HirStmtKind::Let { init, .. } | HirStmtKind::Var { init, .. } => {
+                HirStmtKind::Let { pattern, init } | HirStmtKind::Var { pattern, init } => {
+                    visitor.pattern(pattern);
                     if let Some(e) = init {
                         visit_expr(e, visitor);
                     }
@@ -77,7 +85,8 @@ macro_rules! traversal {
                         visit_block(body, visitor);
                     }
                 }
-                HirStmtKind::For { iterable, body, .. } => {
+                HirStmtKind::For { pattern, iterable, body, .. } => {
+                    visitor.pattern(pattern);
                     visit_expr(iterable, visitor);
                     if visitor.loop_body(body) {
                         visit_block(body, visitor);
@@ -87,7 +96,7 @@ macro_rules! traversal {
             }
         }
 
-        fn visit_target(target: &$($access)? HirAssignTarget, visitor: &mut impl Visitor) {
+        fn visit_target<$($life)?>(target: &$($life)? $($access)? HirAssignTarget, visitor: &mut impl Visitor<$($life)?>) {
             match target {
                 HirAssignTarget::Field { receiver, .. } => visit_expr(receiver, visitor),
                 HirAssignTarget::Index {
@@ -105,20 +114,26 @@ macro_rules! traversal {
             }
         }
 
-        fn visit_cond(cond: &$($access)? HirCondition, visitor: &mut impl Visitor) {
+        fn visit_cond<$($life)?>(cond: &$($life)? $($access)? HirCondition, visitor: &mut impl Visitor<$($life)?>) {
             match cond {
-                HirCondition::Expr(e)
-                | HirCondition::Let { value: e, .. }
-                | HirCondition::Case { value: e, .. } => {
+                HirCondition::Expr(e) | HirCondition::Let { value: e, .. } => {
                     visit_expr(e, visitor);
+                }
+                HirCondition::Case { pattern, value } => {
+                    visitor.pattern(pattern);
+                    visit_expr(value, visitor);
                 }
             }
         }
 
-        pub fn visit_expr(expr: &$($access)? HirExpr, visitor: &mut impl Visitor) {
-            if !visitor.expression(expr) {
-                return;
+        pub fn visit_expr<$($life)?>(expr: &$($life)? $($access)? HirExpr, visitor: &mut impl Visitor<$($life)?>) {
+            if visitor.expression(expr) {
+                walk_expr(expr, visitor);
             }
+        }
+
+        /// Visit the parts of an expression, but not the expression itself.
+        pub fn walk_expr<$($life)?>(expr: &$($life)? $($access)? HirExpr, visitor: &mut impl Visitor<$($life)?>) {
             match &$($access)? expr.kind {
                 HirExprKind::Closure { body, .. } => visit_block(body, visitor),
                 HirExprKind::Call {
@@ -203,6 +218,7 @@ macro_rules! traversal {
                 HirExprKind::Match { subject, arms } => {
                     visit_expr(subject, visitor);
                     for arm in arms {
+                        visitor.pattern(&$($access)? arm.pattern);
                         if let Some(g) = &$($access)? arm.guard {
                             visit_expr(g, visitor);
                         }
@@ -225,8 +241,8 @@ macro_rules! traversal {
     };
 }
 
-traversal!(expressions);
+traversal!(['hir] expressions);
 
 pub(crate) mod mutable {
-    traversal!(expressions_mut, mut);
+    traversal!([] expressions_mut, mut);
 }

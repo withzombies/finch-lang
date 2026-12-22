@@ -136,7 +136,7 @@ struct Returns<'a> {
     explicit: Evidence,
 }
 
-impl Visitor for Returns<'_> {
+impl Visitor<'_> for Returns<'_> {
     fn statement(&mut self, stmt: &HirStmt) {
         match &stmt.kind {
             HirStmtKind::Return(Some(expr)) => {

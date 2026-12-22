@@ -259,7 +259,7 @@ struct Loops<'a, 'b, 'c> {
     ctx: &'a mut LintContext<'c>,
 }
 
-impl Visitor for Loops<'_, '_, '_> {
+impl Visitor<'_> for Loops<'_, '_, '_> {
     fn loop_body(&mut self, body: &HirBlock) -> bool {
         visit::visit_block(
             body,
@@ -277,7 +277,7 @@ struct Updates<'a, 'b, 'c> {
     ctx: &'a mut LintContext<'c>,
 }
 
-impl Visitor for Updates<'_, '_, '_> {
+impl Visitor<'_> for Updates<'_, '_, '_> {
     fn statement(&mut self, statement: &HirStmt) {
         let HirStmtKind::Assign {
             target,

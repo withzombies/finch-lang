@@ -660,13 +660,7 @@ fn load_package_input(
             let mut sf = parse_with_target(file_id, source, target, bag);
             sf.decls.retain(|decl| {
                 if let DeclKind::Import(imp) = &decl.kind {
-                    let imported = imp
-                        .path
-                        .segments
-                        .iter()
-                        .map(|s| s.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(".");
+                    let imported = imp.path.dotted();
                     if imp.is_test {
                         raw_test_imports.push((imported, imp.span));
                         return include_tests;
@@ -805,13 +799,7 @@ fn load_package_input(
             });
             for decl in &sf.decls {
                 if let DeclKind::Import(imp) = &decl.kind {
-                    let imported = imp
-                        .path
-                        .segments
-                        .iter()
-                        .map(|s| s.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(".");
+                    let imported = imp.path.dotted();
                     raw_imports.push((imported, imp.span));
                 }
             }
