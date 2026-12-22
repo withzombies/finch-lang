@@ -4,20 +4,25 @@
 use std::collections::HashMap;
 
 use cranelift_codegen::ir::{
-    Block as ClifBlock, InstBuilder, MemFlagsData, StackSlot, StackSlotData, StackSlotKind, Value,
-    types,
+    Block as ClifBlock, Inst, InstBuilder, MemFlagsData, StackSlot, StackSlotData, StackSlotKind,
+    Value, types,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
-use cranelift_module::{FuncId as ClifFuncId, Module};
+use cranelift_module::{DataId, FuncId as ClifFuncId, Module};
 use finch_abi::{OBJ_HEADER_SIZE, symbols};
 use finch_diagnostics::Span;
 use finch_mir::{BlockId, MirFunction, MirType, Operand, Place, Projection};
 
 use crate::abi::{FuncAbi, FuncAbiMode};
+use crate::descriptors::emit_walk_arc_value;
 use crate::error::CodegenError;
-use crate::layout::{PTR_CLIF_TYPE, StorageRepr, TypeLayout};
-use crate::lower::emit::{ClifOutput, define_body};
-use crate::lower::{ModuleCodegen, stmt, term};
+use crate::layout::{
+    FieldLayout, PTR_ALIGN, PTR_CLIF_TYPE, PTR_SIZE, StorageRepr, TypeLayout, align_up,
+};
+use crate::lower::emit::{
+    ClifOutput, data_addr, define_body, field_addr, load, load_ptr, store, store_const,
+};
+use crate::lower::{ModuleCodegen, rvalue, stmt, term};
 
 /// Storage backing one MIR local slot (`_N`) inside a Cranelift function.
 #[derive(Debug, Clone, Copy)]
@@ -79,6 +84,25 @@ pub enum LoweredValue {
         size: usize,
         align: usize,
     },
+}
+
+impl LoweredValue {
+    /// The value of the given layout at `addr`, loaded if it is a scalar.
+    pub fn at(fb: &mut FunctionBuilder<'_>, addr: Value, layout: &TypeLayout) -> Self {
+        match layout.repr {
+            StorageRepr::ZeroSized => Self::ZeroSized,
+            StorageRepr::Scalar(ty) => Self::Scalar(load(fb, ty, addr, 0)),
+            StorageRepr::Memory { size, align } => Self::Addr { addr, size, align },
+        }
+    }
+
+    /// The machine word that passes this value to a function, if it needs one.
+    pub const fn word(self) -> Option<Value> {
+        match self {
+            Self::ZeroSized => None,
+            Self::Scalar(value) | Self::Addr { addr: value, .. } => Some(value),
+        }
+    }
 }
 
 /// Active lowering context for a single [`MirFunction`].
@@ -294,11 +318,7 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
         self.blocks
             .get(bb.index())
             .copied()
-            .ok_or_else(|| CodegenError::InvalidMir {
-                function: self.mir_fn.symbol.clone(),
-                message: format!("out-of-bounds block {bb}"),
-                span: self.mir_fn.span,
-            })
+            .ok_or_else(|| self.invalid(format!("out-of-bounds block {bb}"), self.mir_fn.span))
     }
 
     /// Imports (or retrieves cached) `FuncRef` for a module `ClifFuncId` inside `fb`.
@@ -321,6 +341,104 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
     ) -> Result<cranelift_codegen::ir::FuncRef, CodegenError> {
         let id = self.cg.ensure_known_runtime_import(name)?;
         Ok(self.func_ref(fb, id))
+    }
+
+    /// Calls a runtime function.
+    pub fn call_runtime(
+        &mut self,
+        fb: &mut FunctionBuilder<'_>,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Inst, CodegenError> {
+        let reference = self.runtime_func_ref(fb, name)?;
+        Ok(fb.ins().call(reference, args))
+    }
+
+    /// Calls a runtime function for its result.
+    pub fn runtime_value(
+        &mut self,
+        fb: &mut FunctionBuilder<'_>,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, CodegenError> {
+        let call = self.call_runtime(fb, name, args)?;
+        Ok(fb.inst_results(call)[0])
+    }
+
+    /// Imports the address of static data.
+    pub fn data_addr(&mut self, fb: &mut FunctionBuilder<'_>, id: DataId) -> Value {
+        data_addr(&mut self.cg.object_module, fb, id)
+    }
+
+    /// Imports the address of a compiled function.
+    pub fn func_addr(&mut self, fb: &mut FunctionBuilder<'_>, id: ClifFuncId) -> Value {
+        let reference = self.func_ref(fb, id);
+        fb.ins().func_addr(PTR_CLIF_TYPE, reference)
+    }
+
+    /// The runtime's table for storing values of type `ty` in slots.
+    pub fn elem_ops(
+        &mut self,
+        fb: &mut FunctionBuilder<'_>,
+        ty: &MirType,
+        span: Span,
+    ) -> Result<Value, CodegenError> {
+        match self.cg.descriptors.array_elem_ops.get(ty) {
+            Some(&id) => Ok(self.data_addr(fb, id)),
+            None => Err(self.invalid(format!("missing ElemOps descriptor for {ty:?}"), span)),
+        }
+    }
+
+    /// The runtime's table for a set whose members have type `ty`.
+    pub fn set_ops(
+        &mut self,
+        fb: &mut FunctionBuilder<'_>,
+        ty: &MirType,
+        span: Span,
+    ) -> Result<Value, CodegenError> {
+        match self.cg.descriptors.set_ops.get(ty) {
+            Some(&id) => Ok(self.data_addr(fb, id)),
+            None => Err(self.invalid(format!("missing SetOps descriptor for {ty:?}"), span)),
+        }
+    }
+
+    /// Reports MIR that the verifier should have rejected.
+    pub fn invalid(&self, message: impl Into<String>, span: Span) -> CodegenError {
+        CodegenError::InvalidMir {
+            function: self.mir_fn.symbol.clone(),
+            message: message.into(),
+            span,
+        }
+    }
+
+    /// Calls a runtime function on every counted reference in the value of
+    /// type `ty` at `addr`. The one for references that can form a cycle
+    /// comes second.
+    pub fn for_each_reference(
+        &mut self,
+        fb: &mut FunctionBuilder<'_>,
+        addr: Value,
+        ty: &MirType,
+        [acyclic, cyclic]: [&str; 2],
+    ) -> Result<(), CodegenError> {
+        if !ty.needs_arc(self.cg.mir) {
+            return Ok(());
+        }
+        let acyclic = self.runtime_func_ref(fb, acyclic)?;
+        let cyclic = self.runtime_func_ref(fb, cyclic)?;
+        let layouts = &mut self.cg.layouts;
+        emit_walk_arc_value(
+            fb,
+            self.cg.mir,
+            layouts,
+            addr,
+            ty,
+            &mut |fb, value, cycle| {
+                fb.ins()
+                    .call(if cycle { cyclic } else { acyclic }, &[value]);
+            },
+        );
+        Ok(())
     }
 
     /// Computes layout for `ty`.
@@ -346,6 +464,24 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
         (slot, addr)
     }
 
+    /// Reserves a stack slot for a value that the runtime may also write as
+    /// whole words.
+    pub fn word_slot(fb: &mut FunctionBuilder<'_>, layout: &TypeLayout) -> Value {
+        Self::alloc_temp_slot(fb, layout.size.max(PTR_SIZE), layout.align.max(PTR_ALIGN)).1
+    }
+
+    /// Reserves a zeroed stack slot, so that padding and the unused part of
+    /// an enum are the same in every run.
+    pub fn zeroed_slot(fb: &mut FunctionBuilder<'_>, size: usize) -> Value {
+        let size = align_up(size.max(PTR_SIZE), PTR_SIZE);
+        let (_, addr) = Self::alloc_temp_slot(fb, size, PTR_ALIGN);
+        let zero = fb.ins().iconst(types::I64, 0);
+        for offset in (0..size).step_by(PTR_SIZE) {
+            store(fb, zero, addr, offset);
+        }
+        addr
+    }
+
     /// Resolves a MIR [`Place`] into a [`ResolvedPlace`] (variable, memory address, or array element).
     pub fn resolve_place(
         &mut self,
@@ -353,326 +489,174 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
         place: &Place,
         span: Span,
     ) -> Result<(ResolvedPlace, MirType), CodegenError> {
-        let base_decl =
-            self.mir_fn
-                .local_decl(place.local)
-                .ok_or_else(|| CodegenError::InvalidMir {
-                    function: self.mir_fn.symbol.clone(),
-                    message: format!("out-of-bounds local {}", place.local),
-                    span,
-                })?;
-        let mut cur_ty = base_decl.ty.clone();
-        let base_storage = self.locals[place.local.index()];
+        let Some(base) = self.mir_fn.local_decl(place.local) else {
+            return Err(self.invalid(format!("out-of-bounds local {}", place.local), span));
+        };
+        let storage = self.locals[place.local.index()];
+        let mut ty = base.ty.clone();
+        let mut is_weak = base.is_weak;
 
         if place.projections.is_empty() {
-            let resolved = match base_storage {
+            let resolved = match storage {
                 LocalStorage::ZeroSized => ResolvedPlace::ZeroSized,
                 LocalStorage::Var { var, clif_ty } => ResolvedPlace::Var { var, clif_ty },
-                LocalStorage::Slot { slot, size, align } => {
-                    let addr = fb.ins().stack_addr(PTR_CLIF_TYPE, slot, 0);
-                    ResolvedPlace::Addr {
-                        addr,
-                        size,
-                        align,
-                        scalar_ty: None,
-                        is_weak: base_decl.is_weak,
-                    }
-                }
+                LocalStorage::Slot { slot, size, align } => ResolvedPlace::Addr {
+                    addr: fb.ins().stack_addr(PTR_CLIF_TYPE, slot, 0),
+                    size,
+                    align,
+                    scalar_ty: None,
+                    is_weak,
+                },
             };
-            return Ok((resolved, cur_ty));
+            return Ok((resolved, ty));
         }
 
-        // Walk projections left-to-right.
-        let mut cur_addr: Option<Value> = match base_storage {
-            LocalStorage::Slot { slot, .. } => Some(fb.ins().stack_addr(PTR_CLIF_TYPE, slot, 0)),
-            LocalStorage::Var { .. } | LocalStorage::ZeroSized => None,
-        };
-        let mut cur_scalar_val: Option<Value> = match base_storage {
-            LocalStorage::Var { var, .. } => Some(fb.use_var(var)),
-            LocalStorage::Slot { .. } | LocalStorage::ZeroSized => None,
-        };
-        let mut is_weak = base_decl.is_weak;
-
-        for (proj_idx, proj) in place.projections.iter().enumerate() {
-            let is_last = proj_idx + 1 == place.projections.len();
-            match proj {
-                Projection::Field(idx) => {
-                    let base = cur_addr.ok_or_else(|| CodegenError::InvalidMir {
-                        function: self.mir_fn.symbol.clone(),
-                        message: format!("Field({idx}) projection requires addressable composite"),
-                        span,
-                    })?;
-                    let field_layout = match &cur_ty {
-                        MirType::Struct(sid) => {
-                            let sl = self.cg.layouts.struct_layout(self.cg.mir, *sid).clone();
-                            sl.fields.get(*idx).cloned().ok_or_else(|| {
-                                CodegenError::InvalidMir {
-                                    function: self.mir_fn.symbol.clone(),
-                                    message: format!("struct {sid} field {idx} out of bounds"),
-                                    span,
-                                }
-                            })?
-                        }
-                        MirType::Tuple(elems) => {
-                            let tl = self.cg.layouts.tuple_layout(self.cg.mir, elems);
-                            tl.fields.get(*idx).cloned().ok_or_else(|| {
-                                CodegenError::InvalidMir {
-                                    function: self.mir_fn.symbol.clone(),
-                                    message: format!("tuple field {idx} out of bounds"),
-                                    span,
-                                }
-                            })?
-                        }
-                        other => {
-                            return Err(CodegenError::InvalidMir {
-                                function: self.mir_fn.symbol.clone(),
-                                message: format!(
-                                    "Field({idx}) applied to non-struct/tuple {other:?}"
-                                ),
-                                span,
-                            });
-                        }
-                    };
-                    let next_addr = if field_layout.offset == 0 {
-                        base
-                    } else {
-                        fb.ins().iadd_imm_s(base, field_layout.offset as i64)
-                    };
-                    cur_addr = Some(next_addr);
-                    cur_scalar_val = None;
-                    cur_ty = field_layout.ty;
-                    is_weak = field_layout.is_weak;
-                }
-
-                Projection::ClassField(idx) => {
-                    let obj_ptr = if let Some(val) = cur_scalar_val {
-                        val
-                    } else if let Some(addr) = cur_addr {
-                        fb.ins()
-                            .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), addr, 0)
-                    } else {
-                        return Err(CodegenError::InvalidMir {
-                            function: self.mir_fn.symbol.clone(),
-                            message: "ClassField applied to zero-sized base".to_owned(),
-                            span,
-                        });
-                    };
-                    let MirType::Class(cid) = cur_ty else {
-                        return Err(CodegenError::InvalidMir {
-                            function: self.mir_fn.symbol.clone(),
-                            message: format!("ClassField({idx}) applied to non-class {cur_ty:?}"),
-                            span,
-                        });
-                    };
-                    let cl = self.cg.layouts.class_layout(self.cg.mir, cid).clone();
-                    let field_layout =
-                        cl.fields
-                            .get(*idx)
-                            .cloned()
-                            .ok_or_else(|| CodegenError::InvalidMir {
-                                function: self.mir_fn.symbol.clone(),
-                                message: format!("class {cid} field {idx} out of bounds"),
-                                span,
-                            })?;
-                    let total_offset = cl.payload_offset + field_layout.offset;
-                    let next_addr = fb.ins().iadd_imm_s(obj_ptr, total_offset as i64);
-                    cur_addr = Some(next_addr);
-                    cur_scalar_val = None;
-                    cur_ty = field_layout.ty;
-                    is_weak = field_layout.is_weak;
-                }
-
-                Projection::VariantPayload { tag, field } => {
-                    let base = cur_addr.ok_or_else(|| CodegenError::InvalidMir {
-                        function: self.mir_fn.symbol.clone(),
-                        message: "VariantPayload requires addressable enum".to_owned(),
-                        span,
-                    })?;
-                    let MirType::Enum(eid) = cur_ty else {
-                        return Err(CodegenError::InvalidMir {
-                            function: self.mir_fn.symbol.clone(),
-                            message: format!("VariantPayload applied to non-enum {cur_ty:?}"),
-                            span,
-                        });
-                    };
-                    let el = self.cg.layouts.enum_layout(self.cg.mir, eid).clone();
-                    let v = el
-                        .variant_by_tag(*tag)
-                        .ok_or_else(|| CodegenError::InvalidMir {
-                            function: self.mir_fn.symbol.clone(),
-                            message: format!("enum {eid} has no variant tag {tag}"),
-                            span,
-                        })?;
-                    let fl =
-                        v.fields
-                            .get(*field)
-                            .cloned()
-                            .ok_or_else(|| CodegenError::InvalidMir {
-                                function: self.mir_fn.symbol.clone(),
-                                message: format!(
-                                    "enum {eid} variant {tag} field {field} out of bounds"
-                                ),
-                                span,
-                            })?;
-                    let next_addr = fb.ins().iadd_imm_s(base, fl.offset as i64);
-                    cur_addr = Some(next_addr);
-                    cur_scalar_val = None;
-                    cur_ty = fl.ty;
-                    is_weak = false;
-                }
-
-                Projection::DerefBox => {
-                    let obj_ptr = if let Some(val) = cur_scalar_val {
-                        val
-                    } else if let Some(addr) = cur_addr {
-                        fb.ins()
-                            .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), addr, 0)
-                    } else {
-                        return Err(CodegenError::InvalidMir {
-                            function: self.mir_fn.symbol.clone(),
-                            message: "DerefBox applied to zero-sized base".to_owned(),
-                            span,
-                        });
-                    };
-                    match cur_ty {
-                        MirType::Class(cid) => {
-                            let cl = self.cg.layouts.class_layout(self.cg.mir, cid).clone();
-                            let first = cl.fields.first().cloned().ok_or_else(|| {
-                                CodegenError::InvalidMir {
-                                    function: self.mir_fn.symbol.clone(),
-                                    message: format!("DerefBox on empty class {cid}"),
-                                    span,
-                                }
-                            })?;
-                            let next_addr = fb
-                                .ins()
-                                .iadd_imm_s(obj_ptr, (cl.payload_offset + first.offset) as i64);
-                            cur_addr = Some(next_addr);
-                            cur_scalar_val = None;
-                            cur_ty = first.ty;
-                            is_weak = first.is_weak;
-                        }
-                        MirType::OpaqueHandle(_) | MirType::RawPtr => {
-                            let next_addr = fb.ins().iadd_imm_s(obj_ptr, OBJ_HEADER_SIZE as i64);
-                            cur_addr = Some(next_addr);
-                            cur_scalar_val = None;
-                            is_weak = false;
-                        }
-                        other => {
-                            return Err(CodegenError::InvalidMir {
-                                function: self.mir_fn.symbol.clone(),
-                                message: format!("DerefBox applied to unsupported type {other:?}"),
-                                span,
-                            });
-                        }
-                    }
-                }
-
-                Projection::Index(idx_local) => {
-                    let (arr_handle, owner) = if let Some(addr) = cur_addr {
-                        let h = fb
-                            .ins()
-                            .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), addr, 0);
-                        (h, ArrayOwner::Addr(addr))
-                    } else if let (Some(val), LocalStorage::Var { var, .. }) =
-                        (cur_scalar_val, base_storage)
-                    {
-                        (val, ArrayOwner::Var(var))
-                    } else {
-                        return Err(CodegenError::InvalidMir {
-                            function: self.mir_fn.symbol.clone(),
-                            message: "Index applied to zero-sized base".to_owned(),
-                            span,
-                        });
-                    };
-                    let MirType::Array(elem_ty) = cur_ty else {
-                        return Err(CodegenError::InvalidMir {
-                            function: self.mir_fn.symbol.clone(),
-                            message: format!("Index applied to non-array {cur_ty:?}"),
-                            span,
-                        });
-                    };
-                    let idx_val = match self.locals[idx_local.index()] {
-                        LocalStorage::Var { var, clif_ty } => {
-                            let raw = fb.use_var(var);
-                            if clif_ty == types::I64 {
-                                raw
-                            } else {
-                                fb.ins().uextend(types::I64, raw)
-                            }
-                        }
-                        _ => {
-                            return Err(CodegenError::InvalidMir {
-                                function: self.mir_fn.symbol.clone(),
-                                message: format!("array index local {idx_local} is not scalar"),
-                                span,
-                            });
-                        }
-                    };
-                    let elem_layout = self.type_layout(&elem_ty);
-                    let elem_scalar = match elem_layout.repr {
-                        StorageRepr::Scalar(t) => Some(t),
-                        _ => None,
-                    };
-                    if is_last {
-                        return Ok((
-                            ResolvedPlace::ArrayElem {
-                                arr_handle,
-                                index_val: idx_val,
-                                elem_size: elem_layout.size,
-                                elem_align: elem_layout.align,
-                                elem_scalar,
-                                owner,
-                            },
-                            *elem_ty,
-                        ));
-                    }
-                    // Intermediate indexing into nested aggregate: copy element via `rt_array_get`
-                    // into a temporary stack slot so subsequent field projections work.
-                    let (_, tmp_addr) =
-                        Self::alloc_temp_slot(fb, elem_layout.size, elem_layout.align);
-                    let get_ref = self.runtime_func_ref(fb, symbols::RT_ARRAY_GET)?;
-                    fb.ins().call(get_ref, &[arr_handle, idx_val, tmp_addr]);
-                    cur_addr = Some(tmp_addr);
-                    cur_scalar_val = None;
-                    cur_ty = *elem_ty;
-                    is_weak = false;
-                }
+        // Walk projections left-to-right. The base may still be a register.
+        let mut register = None;
+        let mut addr = None;
+        match storage {
+            LocalStorage::Slot { slot, .. } => {
+                addr = Some(fb.ins().stack_addr(PTR_CLIF_TYPE, slot, 0));
             }
+            LocalStorage::Var { var, .. } => register = Some(fb.use_var(var)),
+            LocalStorage::ZeroSized => {}
         }
-
-        let final_layout = self.type_layout(&cur_ty);
-        if final_layout.is_zero_sized() && !is_weak {
-            return Ok((ResolvedPlace::ZeroSized, cur_ty));
-        }
-
-        let addr = cur_addr.ok_or_else(|| CodegenError::InvalidMir {
-            function: self.mir_fn.symbol.clone(),
-            message: "projected place did not resolve to an address".to_owned(),
-            span,
-        })?;
-        let (size, align, scalar_ty) = if is_weak {
-            (8, 8, Some(PTR_CLIF_TYPE))
-        } else {
-            let st = match final_layout.repr {
-                StorageRepr::Scalar(t) => Some(t),
-                _ => None,
+        for (position, projection) in place.projections.iter().enumerate() {
+            let missing = |ty: &MirType| format!("no place for {projection:?} in {ty:?}");
+            // An aggregate has an address. A handle is in a register or in memory.
+            let (base, field) = match (projection, &ty) {
+                (Projection::Field(index), MirType::Struct(id)) => {
+                    let layout = self.cg.layouts.struct_layout(self.cg.mir, *id);
+                    (addr, layout.fields.get(*index).cloned())
+                }
+                (Projection::Field(index), MirType::Tuple(elems)) => {
+                    let layout = self.cg.layouts.tuple_layout(self.cg.mir, elems);
+                    (addr, layout.fields.get(*index).cloned())
+                }
+                (Projection::VariantPayload { tag, field }, MirType::Enum(id)) => {
+                    let layout = self.cg.layouts.enum_layout(self.cg.mir, *id);
+                    let variant = layout.variant_by_tag(*tag);
+                    let field = variant.and_then(|v| v.fields.get(*field).cloned());
+                    (
+                        addr,
+                        field.map(|field| FieldLayout {
+                            is_weak: false,
+                            ..field
+                        }),
+                    )
+                }
+                (Projection::ClassField(_) | Projection::DerefBox, MirType::Class(id)) => {
+                    let index = match projection {
+                        Projection::ClassField(index) => *index,
+                        _ => 0,
+                    };
+                    let layout = self.cg.layouts.class_layout(self.cg.mir, *id);
+                    let field = layout.fields.get(index).cloned().map(|field| FieldLayout {
+                        offset: layout.payload_offset + field.offset,
+                        ..field
+                    });
+                    (
+                        register.or_else(|| addr.map(|addr| load_ptr(fb, addr, 0))),
+                        field,
+                    )
+                }
+                (Projection::DerefBox, MirType::OpaqueHandle(_) | MirType::RawPtr) => {
+                    let field = FieldLayout {
+                        offset: OBJ_HEADER_SIZE,
+                        ty: ty.clone(),
+                        size: 0,
+                        align: 1,
+                        is_weak: false,
+                    };
+                    (
+                        register.or_else(|| addr.map(|addr| load_ptr(fb, addr, 0))),
+                        Some(field),
+                    )
+                }
+                (Projection::Index(index), MirType::Array(elem_ty)) => {
+                    let (arr_handle, owner) = match (addr, register, storage) {
+                        (Some(addr), ..) => (load_ptr(fb, addr, 0), ArrayOwner::Addr(addr)),
+                        (_, Some(value), LocalStorage::Var { var, .. }) => {
+                            (value, ArrayOwner::Var(var))
+                        }
+                        _ => return Err(self.invalid(missing(&ty), span)),
+                    };
+                    let LocalStorage::Var { var, clif_ty } = self.locals[index.index()] else {
+                        return Err(self.invalid(missing(&ty), span));
+                    };
+                    let mut index_val = fb.use_var(var);
+                    if clif_ty != types::I64 {
+                        index_val = fb.ins().uextend(types::I64, index_val);
+                    }
+                    let elem_ty = (**elem_ty).clone();
+                    let layout = self.type_layout(&elem_ty);
+                    if position + 1 == place.projections.len() {
+                        let element = ResolvedPlace::ArrayElem {
+                            arr_handle,
+                            index_val,
+                            elem_size: layout.size,
+                            elem_align: layout.align,
+                            elem_scalar: layout.scalar(),
+                            owner,
+                        };
+                        return Ok((element, elem_ty));
+                    }
+                    // The next projection needs an address. Copy the element.
+                    let copy = Self::alloc_temp_slot(fb, layout.size, layout.align).1;
+                    self.call_runtime(fb, symbols::RT_ARRAY_GET, &[arr_handle, index_val, copy])?;
+                    addr = Some(copy);
+                    register = None;
+                    ty = elem_ty;
+                    is_weak = false;
+                    continue;
+                }
+                _ => (None, None),
             };
-            (final_layout.size, final_layout.align, st)
+            let (Some(base), Some(field)) = (base, field) else {
+                return Err(self.invalid(missing(&ty), span));
+            };
+            addr = Some(field_addr(fb, base, field.offset));
+            register = None;
+            ty = field.ty;
+            is_weak = field.is_weak;
+        }
+
+        let layout = self.type_layout(&ty);
+        if layout.is_zero_sized() && !is_weak {
+            return Ok((ResolvedPlace::ZeroSized, ty));
+        }
+        let Some(addr) = addr else {
+            return Err(self.invalid("projected place did not resolve to an address", span));
         };
-        Ok((
-            ResolvedPlace::Addr {
-                addr,
-                size,
-                align,
-                scalar_ty,
-                is_weak,
-            },
-            cur_ty,
-        ))
+        let (size, align, scalar_ty) = if is_weak {
+            (PTR_SIZE, PTR_ALIGN, Some(PTR_CLIF_TYPE))
+        } else {
+            (layout.size, layout.align, layout.scalar())
+        };
+        let resolved = ResolvedPlace::Addr {
+            addr,
+            size,
+            align,
+            scalar_ty,
+            is_weak,
+        };
+        Ok((resolved, ty))
     }
 
-    /// Loads a [`Place`] as a [`LoweredValue`].
+    /// Resolves a place that must live in memory, such as a closure pair.
+    pub fn place_addr(
+        &mut self,
+        fb: &mut FunctionBuilder<'_>,
+        place: &Place,
+        span: Span,
+    ) -> Result<Value, CodegenError> {
+        match self.resolve_place(fb, place, span)?.0 {
+            ResolvedPlace::Addr { addr, .. } => Ok(addr),
+            _ => Err(self.invalid(format!("{place:?} must be addressable"), span)),
+        }
+    }
+
+    /// Reads a [`Place`] into a [`LoweredValue`].
     pub fn read_place(
         &mut self,
         fb: &mut FunctionBuilder<'_>,
@@ -680,22 +664,20 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
         span: Span,
     ) -> Result<(LoweredValue, MirType), CodegenError> {
         let (resolved, ty) = self.resolve_place(fb, place, span)?;
-        let val = match resolved {
-            ResolvedPlace::ZeroSized => LoweredValue::ZeroSized,
-            ResolvedPlace::Var { var, .. } => LoweredValue::Scalar(fb.use_var(var)),
+        let (addr, size, align, scalar) = match resolved {
+            ResolvedPlace::ZeroSized | ResolvedPlace::ArrayElem { elem_size: 0, .. } => {
+                return Ok((LoweredValue::ZeroSized, ty));
+            }
+            ResolvedPlace::Var { var, .. } => {
+                return Ok((LoweredValue::Scalar(fb.use_var(var)), ty));
+            }
             ResolvedPlace::Addr {
                 addr,
                 size,
                 align,
                 scalar_ty,
                 ..
-            } => {
-                if let Some(clif_ty) = scalar_ty {
-                    LoweredValue::Scalar(fb.ins().load(clif_ty, MemFlagsData::trusted(), addr, 0))
-                } else {
-                    LoweredValue::Addr { addr, size, align }
-                }
-            }
+            } => (addr, size, align, scalar_ty),
             ResolvedPlace::ArrayElem {
                 arr_handle,
                 index_val,
@@ -704,30 +686,16 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
                 elem_scalar,
                 ..
             } => {
-                if elem_size == 0 {
-                    LoweredValue::ZeroSized
-                } else {
-                    let (_, tmp_addr) = Self::alloc_temp_slot(fb, elem_size, elem_align);
-                    let get_ref = self.runtime_func_ref(fb, symbols::RT_ARRAY_GET)?;
-                    fb.ins().call(get_ref, &[arr_handle, index_val, tmp_addr]);
-                    if let Some(clif_ty) = elem_scalar {
-                        LoweredValue::Scalar(fb.ins().load(
-                            clif_ty,
-                            MemFlagsData::trusted(),
-                            tmp_addr,
-                            0,
-                        ))
-                    } else {
-                        LoweredValue::Addr {
-                            addr: tmp_addr,
-                            size: elem_size,
-                            align: elem_align,
-                        }
-                    }
-                }
+                let copy = Self::alloc_temp_slot(fb, elem_size, elem_align).1;
+                self.call_runtime(fb, symbols::RT_ARRAY_GET, &[arr_handle, index_val, copy])?;
+                (copy, elem_size, elem_align, elem_scalar)
             }
         };
-        Ok((val, ty))
+        let value = match scalar {
+            Some(ty) => LoweredValue::Scalar(load(fb, ty, addr, 0)),
+            None => LoweredValue::Addr { addr, size, align },
+        };
+        Ok((value, ty))
     }
 
     /// Writes a [`LoweredValue`] into a [`Place`].
@@ -738,88 +706,61 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
         val: LoweredValue,
         span: Span,
     ) -> Result<(), CodegenError> {
-        let (resolved, _ty) = self.resolve_place(fb, place, span)?;
-        match (resolved, val) {
-            (ResolvedPlace::ZeroSized, _) | (_, LoweredValue::ZeroSized) => Ok(()),
-            (ResolvedPlace::Var { var, .. }, LoweredValue::Scalar(v)) => {
-                fb.def_var(var, v);
-                super::debug::label(fb, self.mir_fn, place.local, v);
-                Ok(())
-            }
-            (ResolvedPlace::Var { var, clif_ty }, LoweredValue::Addr { addr, .. }) => {
-                let loaded = fb.ins().load(clif_ty, MemFlagsData::trusted(), addr, 0);
-                fb.def_var(var, loaded);
-                super::debug::label(fb, self.mir_fn, place.local, loaded);
-                Ok(())
-            }
-            (ResolvedPlace::Addr { addr, size, .. }, LoweredValue::Scalar(v)) => {
-                fb.ins().store(MemFlagsData::trusted(), v, addr, 0);
-                // When a scalar default (e.g. `NullPtr` / `0`) is written into a composite
-                // memory slot larger than 8 bytes, zero-initialize the trailing bytes so no
-                // nested enum discriminant or ARC pointer contains uninitialized stack data.
-                if size > 8 {
-                    let zero64 = fb.ins().iconst(types::I64, 0);
-                    let mut off = 8usize;
-                    while off + 8 <= size {
-                        fb.ins()
-                            .store(MemFlagsData::trusted(), zero64, addr, off as i32);
-                        off += 8;
-                    }
-                    if off < size {
-                        let zero8 = fb.ins().iconst(types::I8, 0);
-                        while off < size {
-                            fb.ins()
-                                .store(MemFlagsData::trusted(), zero8, addr, off as i32);
-                            off += 1;
-                        }
-                    }
-                }
-                Ok(())
-            }
-            (
-                ResolvedPlace::Addr {
-                    addr: dst,
-                    size,
-                    align,
-                    ..
-                },
-                LoweredValue::Addr { addr: src, .. },
-            ) => {
-                emit_memcpy(fb, dst, src, size, align);
-                Ok(())
-            }
-            (
-                ResolvedPlace::ArrayElem {
-                    arr_handle,
-                    index_val,
-                    elem_size,
-                    elem_align,
-                    owner,
-                    ..
-                },
-                val,
-            ) => {
-                let src_addr = match val {
-                    LoweredValue::Scalar(v) => {
-                        let (_, tmp) = Self::alloc_temp_slot(fb, elem_size, elem_align);
-                        fb.ins().store(MemFlagsData::trusted(), v, tmp, 0);
-                        tmp
-                    }
-                    LoweredValue::Addr { addr, .. } => addr,
-                    LoweredValue::ZeroSized => fb.ins().iconst(PTR_CLIF_TYPE, 0),
+        match self.resolve_place(fb, place, span)?.0 {
+            ResolvedPlace::ZeroSized => {}
+            ResolvedPlace::Var { var, clif_ty } => {
+                let value = match val {
+                    LoweredValue::ZeroSized => return Ok(()),
+                    LoweredValue::Scalar(value) => value,
+                    LoweredValue::Addr { addr, .. } => load(fb, clif_ty, addr, 0),
                 };
-                let set_ref = self.runtime_func_ref(fb, symbols::RT_ARRAY_SET)?;
-                let call = fb.ins().call(set_ref, &[arr_handle, index_val, src_addr]);
-                let new_handle = fb.inst_results(call)[0];
-                match owner {
-                    ArrayOwner::Var(var) => fb.def_var(var, new_handle),
-                    ArrayOwner::Addr(addr) => {
-                        fb.ins().store(MemFlagsData::trusted(), new_handle, addr, 0);
+                fb.def_var(var, value);
+                super::debug::label(fb, self.mir_fn, place.local, value);
+            }
+            ResolvedPlace::Addr {
+                addr, size, align, ..
+            } => {
+                rvalue::store_value_at(fb, addr, val, size, align);
+                // A scalar default such as `NullPtr` can initialize a larger
+                // composite. Clear the rest, so that no nested discriminant or
+                // reference holds old stack data.
+                if matches!(val, LoweredValue::Scalar(_)) && size > 8 {
+                    let zero = fb.ins().iconst(types::I64, 0);
+                    let words = size & !7;
+                    for offset in (8..words).step_by(8) {
+                        store(fb, zero, addr, offset);
+                    }
+                    for offset in words..size {
+                        store_const(fb, types::I8, 0, addr, offset);
                     }
                 }
-                Ok(())
+            }
+            ResolvedPlace::ArrayElem {
+                arr_handle,
+                index_val,
+                elem_size,
+                elem_align,
+                owner,
+                ..
+            } => {
+                let source = match val {
+                    LoweredValue::ZeroSized => return Ok(()),
+                    LoweredValue::Addr { addr, .. } => addr,
+                    LoweredValue::Scalar(value) => {
+                        let copy = Self::alloc_temp_slot(fb, elem_size, elem_align).1;
+                        store(fb, value, copy, 0);
+                        copy
+                    }
+                };
+                let array = [arr_handle, index_val, source];
+                let array = self.runtime_value(fb, symbols::RT_ARRAY_SET, &array)?;
+                match owner {
+                    ArrayOwner::Var(var) => fb.def_var(var, array),
+                    ArrayOwner::Addr(addr) => store(fb, array, addr, 0),
+                }
             }
         }
+        Ok(())
     }
 
     /// Evaluates a flat [`Operand`] into a [`LoweredValue`].
@@ -865,25 +806,19 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
             }
             finch_mir::MirConst::FnPtr(fid) => {
                 let clif_id = self.cg.func_ids[fid];
-                let fref = self.func_ref(fb, clif_id);
-                LoweredValue::Scalar(fb.ins().func_addr(PTR_CLIF_TYPE, fref))
+                LoweredValue::Scalar(self.func_addr(fb, clif_id))
             }
             finch_mir::MirConst::String(s) => {
                 if s.is_empty() {
                     LoweredValue::Scalar(fb.ins().iconst(PTR_CLIF_TYPE, 0))
                 } else {
                     let data_id = self.cg.string_literals[s];
-                    let gv = self.cg.object_module.declare_data_in_func(data_id, fb.func);
-                    let bytes_ptr = fb.ins().symbol_value(PTR_CLIF_TYPE, gv);
+                    let bytes_ptr = self.data_addr(fb, data_id);
                     let byte_len = fb.ins().iconst(types::I64, s.len() as i64);
-                    let (_, out_slot) = Self::alloc_temp_slot(fb, 8, 8);
-                    let from_utf8_ref = self.runtime_func_ref(fb, symbols::RT_STRING_FROM_UTF8)?;
-                    fb.ins()
-                        .call(from_utf8_ref, &[bytes_ptr, byte_len, out_slot]);
-                    let handle = fb
-                        .ins()
-                        .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), out_slot, 0);
-                    LoweredValue::Scalar(handle)
+                    let (_, out) = Self::alloc_temp_slot(fb, 8, 8);
+                    let args = [bytes_ptr, byte_len, out];
+                    self.call_runtime(fb, symbols::RT_STRING_FROM_UTF8, &args)?;
+                    LoweredValue::Scalar(load_ptr(fb, out, 0))
                 }
             }
         };
@@ -899,29 +834,7 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
     ) -> Result<Value, CodegenError> {
         match val {
             LoweredValue::Scalar(v) => Ok(v),
-            _ => Err(CodegenError::InvalidMir {
-                function: self.mir_fn.symbol.clone(),
-                message: format!("expected scalar value for {context}"),
-                span,
-            }),
-        }
-    }
-
-    /// Materializes any non-zero-sized [`LoweredValue`] at an addressable pointer
-    /// (spilling a scalar into a temporary stack slot if needed).
-    pub fn materialize_addr(
-        fb: &mut FunctionBuilder<'_>,
-        val: LoweredValue,
-        layout: &TypeLayout,
-    ) -> Option<Value> {
-        match val {
-            LoweredValue::ZeroSized => None,
-            LoweredValue::Addr { addr, .. } => Some(addr),
-            LoweredValue::Scalar(v) => {
-                let (_, addr) = Self::alloc_temp_slot(fb, layout.size, layout.align);
-                fb.ins().store(MemFlagsData::trusted(), v, addr, 0);
-                Some(addr)
-            }
+            _ => Err(self.invalid(format!("expected scalar value for {context}"), span)),
         }
     }
 }

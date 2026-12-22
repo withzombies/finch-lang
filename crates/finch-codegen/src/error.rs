@@ -96,6 +96,12 @@ impl From<TargetError> for CodegenError {
     }
 }
 
+impl From<cranelift_module::ModuleError> for CodegenError {
+    fn from(err: cranelift_module::ModuleError) -> Self {
+        Self::Module(err.to_string())
+    }
+}
+
 impl fmt::Display for CodegenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

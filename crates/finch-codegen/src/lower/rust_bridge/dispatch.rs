@@ -3,11 +3,9 @@
 //! each at its exact width. Output pointers already point into the caller.
 //! All entry points join before this fixed stack frame can go away.
 
-use cranelift_codegen::ir::{
-    AbiParam, Block, InstBuilder, MemFlagsData, Signature, Value, condcodes::IntCC, types,
-};
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use cranelift_module::{FuncId, Linkage, Module};
+use cranelift_codegen::ir::{Block, InstBuilder, Value, condcodes::IntCC, types};
+use cranelift_frontend::FunctionBuilder;
+use cranelift_module::FuncId;
 use finch_abi::symbols;
 use finch_mir::ir::{RustExecution, RustFunctionAbi};
 
@@ -16,7 +14,7 @@ use crate::error::CodegenError;
 use crate::isa::default_call_conv;
 use crate::layout::PTR_CLIF_TYPE;
 use crate::lower::ModuleCodegen;
-use crate::lower::emit::{ClifOutput, define_checked};
+use crate::lower::emit::{ClifOutput, build_local, call, load, load_ptr, signature, store};
 use crate::lower::func::FuncLowering;
 use crate::lower::term::TRAP_INVALID_CALL_STATUS;
 
@@ -40,22 +38,16 @@ pub(super) fn invoke(
     }
     let (_, record) = FuncLowering::alloc_temp_slot(fb, bytes, WORD);
     for (i, &value) in args.iter().enumerate() {
-        fb.ins()
-            .store(MemFlagsData::trusted(), value, record, offset(i));
+        store(fb, value, record, offset(i));
     }
     let entry_id = thunk(fl.cg, name, target, abi)?;
-    let entry = fl.func_ref(fb, entry_id);
-    let function = fb.ins().func_addr(PTR_CLIF_TYPE, entry);
-    let bridge = fl.runtime_func_ref(
-        fb,
-        match abi.execution {
-            RustExecution::Async | RustExecution::Tokio => symbols::RT_FFI_CALL_ASYNC,
-            RustExecution::Blocking => symbols::RT_FFI_CALL_JOINED,
-            RustExecution::Direct => symbols::RT_FFI_CALL,
-        },
-    )?;
-    let call = fb.ins().call(bridge, &[function, record]);
-    let status = fb.inst_results(call)[0];
+    let function = fl.func_addr(fb, entry_id);
+    let bridge = match abi.execution {
+        RustExecution::Async | RustExecution::Tokio => symbols::RT_FFI_CALL_ASYNC,
+        RustExecution::Blocking => symbols::RT_FFI_CALL_JOINED,
+        RustExecution::Direct => symbols::RT_FFI_CALL,
+    };
+    let status = fl.runtime_value(fb, bridge, &[function, record])?;
     // Cancellation has no initialized scalar, result tag or out-parameters.
     // Jump to MIR's unpin and cleanup edge before reading any of them.
     if abi.execution.is_async()
@@ -71,18 +63,13 @@ pub(super) fn invoke(
         fb.switch_to_block(returned);
     }
     fb.ins().trapnz(status, TRAP_INVALID_CALL_STATUS);
-    Ok(abi.result.map(|slot| {
-        fb.ins().load(
-            parameter(slot).value_type,
-            MemFlagsData::trusted(),
-            record,
-            0,
-        )
-    }))
+    Ok(abi
+        .result
+        .map(|slot| load(fb, parameter(slot).value_type, record, 0)))
 }
 
-fn offset(index: usize) -> i32 {
-    ((index + 1) * WORD) as i32
+fn offset(index: usize) -> usize {
+    (index + 1) * WORD
 }
 
 fn thunk(
@@ -95,54 +82,38 @@ fn thunk(
         return Ok(id);
     }
     let symbol = format!("__finch_dispatch_{name}");
-    let mut sig = Signature::new(default_call_conv(cg.target));
-    sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
-    sig.returns.push(AbiParam::new(types::I32));
+    let conv = default_call_conv(cg.target);
+    let sig = signature(conv, &[PTR_CLIF_TYPE], &[types::I32]);
     let module = &mut cg.object_module;
-    let id = module
-        .declare_function(&symbol, Linkage::Local, &sig)
-        .map_err(|e| CodegenError::Module(e.to_string()))?;
-    let mut ctx = module.make_context();
-    ctx.func.signature = sig;
-    let mut builder = FunctionBuilderContext::new();
-    {
-        let mut fb = FunctionBuilder::new(&mut ctx.func, &mut builder);
-        let entry = fb.create_block();
-        fb.append_block_params_for_function_params(entry);
-        fb.switch_to_block(entry);
-        fb.seal_block(entry);
-        let context = fb.block_params(entry)[0];
+    let output = &mut ClifOutput::Skip;
+    let id = build_local(module, &symbol, sig, output, |module, fb, args| {
+        let context = args[0];
         let mut arguments = Vec::with_capacity(abi.params.len() + 1);
         let record = if abi.execution.is_async() {
             arguments.push(context);
             // FutureStep.args is the first field of the C ABI.
-            fb.ins()
-                .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), context, 0)
+            load_ptr(fb, context, 0)
         } else {
             context
         };
-        arguments.extend(abi.params.iter().enumerate().map(|(i, &slot)| {
-            fb.ins().load(
-                parameter(slot).value_type,
-                MemFlagsData::trusted(),
-                record,
-                offset(i),
-            )
-        }));
-        let rust_fn = module.declare_func_in_func(target, fb.func);
-        let call = fb.ins().call(rust_fn, &arguments);
-        let status = if abi.execution.is_async() {
-            fb.inst_results(call)[0]
-        } else {
-            if let Some(&value) = fb.inst_results(call).first() {
-                fb.ins().store(MemFlagsData::trusted(), value, record, 0);
+        for (index, slot) in abi.params.iter().enumerate() {
+            let ty = parameter(*slot).value_type;
+            arguments.push(load(fb, ty, record, offset(index)));
+        }
+        let inst = call(module, fb, target, &arguments);
+        let result = fb.inst_results(inst).first().copied();
+        let status = match result {
+            Some(status) if abi.execution.is_async() => status,
+            result => {
+                if let Some(value) = result {
+                    store(fb, value, record, 0);
+                }
+                fb.ins().iconst(types::I32, 0)
             }
-            fb.ins().iconst(types::I32, 0)
         };
         fb.ins().return_(&[status]);
-        fb.finalize(module.target_config());
-    }
-    define_checked(module, id, symbol, &mut ctx, &mut ClifOutput::Skip)?;
+        Ok(())
+    })?;
     cg.rust_thunks.insert(name.to_owned(), id);
     Ok(id)
 }

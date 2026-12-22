@@ -175,6 +175,24 @@ impl TypeLayout {
         self.size == 0
     }
 
+    /// The register type of this value, unless it is empty or an aggregate.
+    pub const fn scalar(&self) -> Option<types::Type> {
+        match self.repr {
+            StorageRepr::Scalar(ty) => Some(ty),
+            StorageRepr::ZeroSized | StorageRepr::Memory { .. } => None,
+        }
+    }
+
+    /// How a function receives this value: in a register, by address or,
+    /// if it is empty, not at all.
+    pub const fn parameter(&self) -> Option<types::Type> {
+        match self.repr {
+            StorageRepr::ZeroSized => None,
+            StorageRepr::Scalar(ty) => Some(ty),
+            StorageRepr::Memory { .. } => Some(PTR_CLIF_TYPE),
+        }
+    }
+
     /// Returns `true` if this value fits in direct register lanes (`<= REGISTER_PAYLOAD_MAX_BYTES`).
     pub fn fits_in_registers(&self) -> bool {
         self.size <= REGISTER_PAYLOAD_MAX_BYTES && self.scalar_lanes.len() <= 2

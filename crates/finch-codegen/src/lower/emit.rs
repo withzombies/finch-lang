@@ -1,13 +1,20 @@
-//! Complete a generated function in one place. CLIF text is a debug output.
-//! The verifier runs even when the caller requests only native code.
+//! Declare, build and complete generated functions and constants in one
+//! place. CLIF text is a debug output. The verifier runs even when the
+//! caller requests only native code.
 
 use std::fmt::Display;
 
+use cranelift_codegen::ir::{
+    AbiParam, ExternalName, InstBuilder, MemFlagsData, Signature, Type, Value,
+};
+use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::{Context, verify_function};
-use cranelift_module::{FuncId, Module};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
 
 use crate::error::CodegenError;
+use crate::layout::PTR_CLIF_TYPE;
 
 /// A direct call to `lower_function` requests one body. A module dump also
 /// records names for the descriptor hooks, Finch functions and entry points.
@@ -15,6 +22,148 @@ pub(crate) enum ClifOutput<'a> {
     Skip,
     Body(&'a mut String),
     Named(&'a mut Vec<(String, String)>),
+}
+
+pub(crate) fn signature(conv: CallConv, params: &[Type], results: &[Type]) -> Signature {
+    let slots = |types: &[Type]| types.iter().copied().map(AbiParam::new).collect();
+    Signature {
+        params: slots(params),
+        returns: slots(results),
+        call_conv: conv,
+    }
+}
+
+/// Build and define the function `id`. The body starts in the entry block,
+/// gets the parameters and must end every block it opens.
+pub(crate) fn build(
+    module: &mut ObjectModule,
+    id: FuncId,
+    symbol: impl Display,
+    sig: Signature,
+    output: &mut ClifOutput<'_>,
+    body: impl FnOnce(&mut ObjectModule, &mut FunctionBuilder<'_>, &[Value]) -> Result<(), CodegenError>,
+) -> Result<FuncId, CodegenError> {
+    let mut ctx = module.make_context();
+    ctx.func.signature = sig;
+    let mut builder = FunctionBuilderContext::new();
+    let mut fb = FunctionBuilder::new(&mut ctx.func, &mut builder);
+    let entry = fb.create_block();
+    fb.append_block_params_for_function_params(entry);
+    fb.switch_to_block(entry);
+    let params = fb.block_params(entry).to_vec();
+    body(module, &mut fb, &params)?;
+    fb.seal_all_blocks();
+    fb.finalize(module.target_config());
+    define_checked(module, id, symbol, &mut ctx, output)
+}
+
+/// [`build`] a function that only this object file calls.
+pub(crate) fn build_local(
+    module: &mut ObjectModule,
+    symbol: &str,
+    sig: Signature,
+    output: &mut ClifOutput<'_>,
+    body: impl FnOnce(&mut ObjectModule, &mut FunctionBuilder<'_>, &[Value]) -> Result<(), CodegenError>,
+) -> Result<FuncId, CodegenError> {
+    let id = module.declare_function(symbol, Linkage::Local, &sig)?;
+    build(module, id, symbol, sig, output, body)
+}
+
+/// Call `id` from a function under construction. All calls to `id` in a
+/// function share one import.
+pub(crate) fn call(
+    module: &mut ObjectModule,
+    fb: &mut FunctionBuilder<'_>,
+    id: FuncId,
+    args: &[Value],
+) -> cranelift_codegen::ir::Inst {
+    let names = fb.func.params.user_named_funcs();
+    let mut imports = fb.func.dfg.ext_funcs.iter();
+    let known = imports.find(|(_, import)| {
+        matches!(import.name, ExternalName::User(name)
+            if names.get(name).is_some_and(|name| name.index == id.as_u32()))
+    });
+    let reference = match known {
+        Some((reference, _)) => reference,
+        None => module.declare_func_in_func(id, fb.func),
+    };
+    fb.ins().call(reference, args)
+}
+
+/// Define a read-only constant. Without a symbol it is anonymous. The word
+/// at each given offset holds the address of a function or other constant.
+pub(crate) fn constant(
+    module: &mut ObjectModule,
+    symbol: Option<&str>,
+    align: usize,
+    bytes: Vec<u8>,
+    functions: &[(usize, FuncId)],
+    constants: &[(usize, DataId)],
+) -> Result<DataId, CodegenError> {
+    let id = match symbol {
+        Some(symbol) => module.declare_data(symbol, Linkage::Local, false, false)?,
+        None => module.declare_anonymous_data(false, false)?,
+    };
+    let mut data = DataDescription::new();
+    data.set_align(align as u64);
+    // Zeroed bytes need this too. A Mach-O zero-fill section has no relocations.
+    data.define(bytes.into_boxed_slice());
+    for &(offset, function) in functions {
+        let reference = module.declare_func_in_data(function, &mut data);
+        data.write_function_addr(offset as u32, reference);
+    }
+    for &(offset, constant) in constants {
+        let reference = module.declare_data_in_data(constant, &mut data);
+        data.write_data_addr(offset as u32, reference, 0);
+    }
+    module.define_data(id, &data)?;
+    Ok(id)
+}
+
+/// The address of static data as a value.
+pub(crate) fn data_addr(
+    module: &mut ObjectModule,
+    fb: &mut FunctionBuilder<'_>,
+    id: DataId,
+) -> Value {
+    let reference = module.declare_data_in_func(id, fb.func);
+    fb.ins().symbol_value(PTR_CLIF_TYPE, reference)
+}
+
+/// Load from memory that Finch owns, which is always aligned and mapped.
+pub(crate) fn load(fb: &mut FunctionBuilder<'_>, ty: Type, addr: Value, offset: usize) -> Value {
+    fb.ins()
+        .load(ty, MemFlagsData::trusted(), addr, offset as i32)
+}
+
+pub(crate) fn load_ptr(fb: &mut FunctionBuilder<'_>, addr: Value, offset: usize) -> Value {
+    load(fb, PTR_CLIF_TYPE, addr, offset)
+}
+
+pub(crate) fn store(fb: &mut FunctionBuilder<'_>, value: Value, addr: Value, offset: usize) {
+    fb.ins()
+        .store(MemFlagsData::trusted(), value, addr, offset as i32);
+}
+
+/// Store a constant of the given type.
+pub(crate) fn store_const(
+    fb: &mut FunctionBuilder<'_>,
+    ty: Type,
+    value: i64,
+    addr: Value,
+    offset: usize,
+) {
+    let value = fb.ins().iconst(ty, value);
+    store(fb, value, addr, offset);
+}
+
+/// The address of a field, which for the first is the address of the whole.
+pub(crate) fn field_addr(fb: &mut FunctionBuilder<'_>, base: Value, offset: usize) -> Value {
+    if offset == 0 {
+        base
+    } else {
+        fb.ins().iadd_imm_s(base, offset as i64)
+    }
 }
 
 pub(crate) fn define_checked(

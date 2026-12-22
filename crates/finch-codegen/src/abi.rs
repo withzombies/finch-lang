@@ -2,14 +2,13 @@
 //! prototypes, and process entry-point (`main`) emission.
 
 use core::ops::Range;
-use cranelift_codegen::ir::{AbiParam, InstBuilder, MemFlagsData, Signature, types};
+use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, types};
 use cranelift_codegen::isa::CallConv;
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId as ClifFuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
 use finch_abi::builtins::Scalar;
 use finch_abi::{
-    CallStatus, OUTCOME_HEADER_SIZE, OUTCOME_PAYLOAD_SIZE_OFFSET, OUTCOME_SCOPE_ID_OFFSET,
+    OUTCOME_HEADER_SIZE, OUTCOME_PAYLOAD_SIZE_OFFSET, OUTCOME_SCOPE_ID_OFFSET,
     OUTCOME_STATUS_OFFSET, SupportedTarget,
 };
 use finch_mir::{MirFunction, MirModule, MirType};
@@ -17,7 +16,8 @@ use finch_mir::{MirFunction, MirModule, MirType};
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
 use crate::layout::{LayoutCache, PTR_CLIF_TYPE, StorageRepr, align_up};
-use crate::lower::emit::{ClifOutput, define_checked};
+use crate::lower::emit::{ClifOutput, build, build_local, call, load, signature, store_const};
+use crate::lower::func::FuncLowering;
 
 /// How a compiled [`MirFunction`] communicates return values, errors, and cancellation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,7 +136,6 @@ pub fn compute_func_abi(
 
     let mut sig = Signature::new(call_conv);
     let mut has_sret = false;
-    let mut next_clif_param = 0usize;
 
     let (outcome_payload_size, outcome_total_size) = match mode {
         FuncAbiMode::Direct => {
@@ -148,7 +147,6 @@ pub fn compute_func_abi(
                 StorageRepr::Memory { .. } => {
                     has_sret = true;
                     sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
-                    next_clif_param += 1;
                 }
             }
             (0, 0)
@@ -156,7 +154,6 @@ pub fn compute_func_abi(
         FuncAbiMode::ThreeExit => {
             // Parameter 0 is always `outcome_ptr: *mut OutcomeHeader`.
             sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
-            next_clif_param += 1;
             // Returns `CallStatus` (`u8` -> `I8`).
             sig.returns.push(AbiParam::new(types::I8));
             let err_sz = err_layout.as_ref().map_or(0, |l| l.size);
@@ -167,22 +164,11 @@ pub fn compute_func_abi(
     let mut param_map = Vec::with_capacity(func.params.len());
     for &param_local in &func.params {
         let param_ty = &func.locals[param_local.index()].ty;
-        let pl = layouts.type_layout(module, param_ty);
-        match pl.repr {
-            StorageRepr::ZeroSized => {
-                param_map.push(None);
-            }
-            StorageRepr::Scalar(clif_ty) => {
-                sig.params.push(AbiParam::new(clif_ty));
-                param_map.push(Some((next_clif_param, false)));
-                next_clif_param += 1;
-            }
-            StorageRepr::Memory { .. } => {
-                sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
-                param_map.push(Some((next_clif_param, true)));
-                next_clif_param += 1;
-            }
-        }
+        let layout = layouts.type_layout(module, param_ty);
+        let slot = layout.parameter();
+        let indirect = matches!(layout.repr, StorageRepr::Memory { .. });
+        param_map.push(slot.map(|_| (sig.params.len(), indirect)));
+        sig.params.extend(slot.map(AbiParam::new));
     }
 
     FuncAbi {
@@ -231,13 +217,9 @@ pub fn compute_indirect_sig(
         sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
     }
 
-    for pty in param_tys {
-        let pl = layouts.type_layout(module, pty);
-        match pl.repr {
-            StorageRepr::ZeroSized => {}
-            StorageRepr::Scalar(ty) => sig.params.push(AbiParam::new(ty)),
-            StorageRepr::Memory { .. } => sig.params.push(AbiParam::new(PTR_CLIF_TYPE)),
-        }
+    for ty in param_tys {
+        let slot = layouts.type_layout(module, ty).parameter();
+        sig.params.extend(slot.map(AbiParam::new));
     }
 
     (sig, has_sret)
@@ -288,231 +270,85 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
 
 /// Emits the C process entry point `main(argc: i32, argv: *const *const u8) -> i32`
 /// and internal `__finch_entry_trampoline() -> i32` calling `entry_func_id`.
-///
-/// Returns `(trampoline_clif, main_clif)` IR strings for snapshot dumping when requested.
-#[allow(clippy::too_many_arguments)]
-pub fn emit_c_entry_point(
-    object_module: &mut ObjectModule,
-    target: SupportedTarget,
-    entry_mode: EntryMode,
-    entry_func_id: ClifFuncId,
-    entry_abi: &FuncAbi,
-    entry_ret_ty: &MirType,
-    rt_runtime_main_id: Option<ClifFuncId>,
-) -> Result<Vec<(String, String)>, CodegenError> {
-    let mut dumps = Vec::new();
-    emit_entry(
-        object_module,
-        target,
-        entry_mode,
-        entry_func_id,
-        entry_abi,
-        entry_ret_ty,
-        rt_runtime_main_id,
-        &mut ClifOutput::Named(&mut dumps),
-    )?;
-    Ok(dumps)
-}
-
-#[allow(clippy::too_many_arguments)]
+/// The runtime function starts the scheduler. Without it, `main` calls the
+/// trampoline itself.
 pub(crate) fn emit_entry(
     object_module: &mut ObjectModule,
     target: SupportedTarget,
-    entry_mode: EntryMode,
     entry_func_id: ClifFuncId,
     entry_abi: &FuncAbi,
     entry_ret_ty: &MirType,
-    rt_runtime_main_id: Option<ClifFuncId>,
+    runtime_main: Option<ClifFuncId>,
     output: &mut ClifOutput<'_>,
 ) -> Result<(), CodegenError> {
-    if entry_mode == EntryMode::Library {
-        return Ok(());
-    }
-
-    let call_conv = default_call_conv(target);
-
-    // 1. Emit internal `__finch_entry_trampoline() -> i32`.
-    let mut tramp_sig = Signature::new(call_conv);
-    tramp_sig.returns.push(AbiParam::new(types::I32));
-
-    let tramp_id = object_module
-        .declare_function("__finch_entry_trampoline", Linkage::Local, &tramp_sig)
-        .map_err(|e| CodegenError::Module(e.to_string()))?;
-
-    let mut ctx = object_module.make_context();
-    ctx.func.signature = tramp_sig;
-    let mut fb_ctx = FunctionBuilderContext::new();
-    {
-        let mut fb = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
-        let entry_bb = fb.create_block();
-        fb.switch_to_block(entry_bb);
-        fb.seal_block(entry_bb);
-
-        let callee_ref = object_module.declare_func_in_func(entry_func_id, fb.func);
-
-        match entry_abi.mode {
+    let conv = default_call_conv(target);
+    let sig = signature(conv, &[], &[types::I32]);
+    let name = "__finch_entry_trampoline";
+    let trampoline = build_local(object_module, name, sig, output, |module, fb, _| {
+        let code = match entry_abi.mode {
             FuncAbiMode::Direct => {
-                let mut call_args = Vec::new();
-                if entry_abi.has_sret {
-                    let sret_slot =
-                        fb.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
-                            cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
-                            entry_abi.ret_size.max(8) as u32,
-                            3,
-                        ));
-                    let sret_addr = fb.ins().stack_addr(PTR_CLIF_TYPE, sret_slot, 0);
-                    call_args.push(sret_addr);
-                }
-                let call_inst = fb.ins().call(callee_ref, &call_args);
+                let buffer = entry_abi
+                    .has_sret
+                    .then(|| FuncLowering::alloc_temp_slot(fb, entry_abi.ret_size.max(8), 8).1);
+                let args: Vec<_> = buffer.into_iter().collect();
+                let inst = call(module, fb, entry_func_id, &args);
                 // If entry returns Void (standard `func main()`), exit 0.
                 // If entry returns an integer in a test fixture, return it as exit code.
-                let exit_code = match entry_ret_ty {
-                    MirType::Int { bits: 32, .. } => fb.inst_results(call_inst)[0],
+                match entry_ret_ty {
+                    MirType::Int { bits: 32, .. } => fb.inst_results(inst)[0],
                     MirType::Int { bits: 64, .. } => {
-                        let res = fb.inst_results(call_inst)[0];
-                        fb.ins().ireduce(types::I32, res)
+                        let code = fb.inst_results(inst)[0];
+                        fb.ins().ireduce(types::I32, code)
                     }
                     _ => fb.ins().iconst(types::I32, 0),
-                };
-                fb.ins().return_(&[exit_code]);
+                }
             }
             FuncAbiMode::ThreeExit => {
-                let outcome_slot =
-                    fb.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
-                        cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
-                        entry_abi.outcome_total_size.max(OUTCOME_HEADER_SIZE) as u32,
-                        4,
-                    ));
-                let outcome_addr = fb.ins().stack_addr(PTR_CLIF_TYPE, outcome_slot, 0);
-                // Zero-initialize the 16-byte OutcomeHeader.
-                let zero64 = fb.ins().iconst(types::I64, 0);
-                fb.ins()
-                    .store(MemFlagsData::trusted(), zero64, outcome_addr, 0);
-                fb.ins()
-                    .store(MemFlagsData::trusted(), zero64, outcome_addr, 8);
-
-                let call_inst = fb.ins().call(callee_ref, &[outcome_addr]);
-                let status = fb.inst_results(call_inst)[0];
-
-                // Status 0 -> 0 (or integer payload if entry returns Int), 1 -> 1, 2 -> 2.
-                let bb_ok = fb.create_block();
-                let bb_non_ok = fb.create_block();
-                let is_ok = fb.ins().icmp_imm_s(
-                    cranelift_codegen::ir::condcodes::IntCC::Equal,
-                    status,
-                    CallStatus::Ok.as_u8() as i64,
-                );
-                fb.ins().brif(is_ok, bb_ok, &[], bb_non_ok, &[]);
-
-                fb.switch_to_block(bb_ok);
-                let ok_code = match entry_ret_ty {
-                    MirType::Int { bits: 32, .. } => fb.ins().load(
-                        types::I32,
-                        MemFlagsData::trusted(),
-                        outcome_addr,
-                        OUTCOME_HEADER_SIZE as i32,
-                    ),
-                    MirType::Int { bits: 64, .. } => {
-                        let v = fb.ins().load(
-                            types::I64,
-                            MemFlagsData::trusted(),
-                            outcome_addr,
-                            OUTCOME_HEADER_SIZE as i32,
-                        );
-                        fb.ins().ireduce(types::I32, v)
-                    }
-                    _ => fb.ins().iconst(types::I32, 0),
-                };
-                fb.ins().return_(&[ok_code]);
-
-                fb.switch_to_block(bb_non_ok);
-                let err_code = fb.ins().uextend(types::I32, status);
-                fb.ins().return_(&[err_code]);
-            }
-        }
-        fb.seal_all_blocks();
-        fb.finalize(object_module.target_config());
-    }
-
-    define_checked(
-        object_module,
-        tramp_id,
-        "__finch_entry_trampoline",
-        &mut ctx,
-        output,
-    )?;
-
-    emit_c_main_wrapper(
-        object_module,
-        call_conv,
-        entry_mode,
-        tramp_id,
-        rt_runtime_main_id,
-        output,
-    )
-}
-
-fn emit_c_main_wrapper(
-    object_module: &mut ObjectModule,
-    call_conv: CallConv,
-    entry_mode: EntryMode,
-    tramp_id: ClifFuncId,
-    rt_runtime_main_id: Option<ClifFuncId>,
-    output: &mut ClifOutput<'_>,
-) -> Result<(), CodegenError> {
-    let mut main_sig = Signature::new(call_conv);
-    main_sig.params.push(AbiParam::new(types::I32)); // argc
-    main_sig.params.push(AbiParam::new(PTR_CLIF_TYPE)); // argv
-    main_sig.returns.push(AbiParam::new(types::I32)); // exit status
-
-    let main_id = object_module
-        .declare_function("main", Linkage::Export, &main_sig)
-        .map_err(|e| CodegenError::Module(e.to_string()))?;
-
-    let mut ctx = object_module.make_context();
-    ctx.func.signature = main_sig;
-    let mut fb_ctx = FunctionBuilderContext::new();
-    {
-        let mut fb = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
-        let entry_bb = fb.create_block();
-        fb.append_block_params_for_function_params(entry_bb);
-        fb.switch_to_block(entry_bb);
-        fb.seal_block(entry_bb);
-
-        let argc = fb.block_params(entry_bb)[0];
-        let argv = fb.block_params(entry_bb)[1];
-
-        let exit_code = match entry_mode {
-            EntryMode::RuntimeMain => {
-                let rt_main_id = rt_runtime_main_id.ok_or_else(|| {
-                    CodegenError::Module(
-                        "EntryMode::RuntimeMain requires `rt_runtime_main` to be declared"
-                            .to_owned(),
-                    )
-                })?;
-                let rt_main_ref = object_module.declare_func_in_func(rt_main_id, fb.func);
-                let tramp_ref = object_module.declare_func_in_func(tramp_id, fb.func);
-                let tramp_addr = fb.ins().func_addr(PTR_CLIF_TYPE, tramp_ref);
-                let call = fb.ins().call(rt_main_ref, &[argc, argv, tramp_addr]);
-                fb.inst_results(call)[0]
-            }
-            EntryMode::DirectMain => {
-                let tramp_ref = object_module.declare_func_in_func(tramp_id, fb.func);
-                let call = fb.ins().call(tramp_ref, &[]);
-                fb.inst_results(call)[0]
-            }
-            EntryMode::Library => {
-                return Err(CodegenError::Module(
-                    "cannot emit C `main` entry wrapper in EntryMode::Library".to_owned(),
-                ));
+                let size = entry_abi.outcome_total_size.max(OUTCOME_HEADER_SIZE);
+                let (_, outcome) = FuncLowering::alloc_temp_slot(fb, size, 16);
+                store_const(fb, types::I64, 0, outcome, 0);
+                store_const(fb, types::I64, 0, outcome, 8);
+                let inst = call(module, fb, entry_func_id, &[outcome]);
+                let status = fb.inst_results(inst)[0];
+                let code = fb.ins().uextend(types::I32, status);
+                if matches!(entry_ret_ty, MirType::Int { bits: 32 | 64, .. }) {
+                    // After success, the integer is the exit code.
+                    let (ok, other) = (fb.create_block(), fb.create_block());
+                    fb.ins().brif(status, other, &[], ok, &[]);
+                    fb.switch_to_block(ok);
+                    let value = load(fb, types::I32, outcome, OUTCOME_HEADER_SIZE);
+                    fb.ins().return_(&[value]);
+                    fb.switch_to_block(other);
+                }
+                code
             }
         };
+        fb.ins().return_(&[code]);
+        Ok(())
+    })?;
 
-        fb.ins().return_(&[exit_code]);
-        fb.finalize(object_module.target_config());
-    }
-
-    define_checked(object_module, main_id, "main", &mut ctx, output)?;
+    let sig = signature(conv, &[types::I32, PTR_CLIF_TYPE], &[types::I32]);
+    let id = object_module.declare_function("main", Linkage::Export, &sig)?;
+    build(
+        object_module,
+        id,
+        "main",
+        sig,
+        output,
+        |module, fb, args| {
+            let inst = match runtime_main {
+                Some(start) => {
+                    let entry = module.declare_func_in_func(trampoline, fb.func);
+                    let entry = fb.ins().func_addr(PTR_CLIF_TYPE, entry);
+                    call(module, fb, start, &[args[0], args[1], entry])
+                }
+                None => call(module, fb, trampoline, &[]),
+            };
+            let code = fb.inst_results(inst)[0];
+            fb.ins().return_(&[code]);
+            Ok(())
+        },
+    )?;
     Ok(())
 }
 
