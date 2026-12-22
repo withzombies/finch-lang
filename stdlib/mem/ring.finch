@@ -161,7 +161,7 @@ pub func ringToArray<T>(_ ring: RingBuffer<T>) -> [T] {
 /// Task-local pull cursor iterating over a `RingBuffer<T>` snapshot in FIFO order.
 pub class RingBufferCursor<T> {
     let items: [T]
-    var index: Int
+    var index: Int = 0
 }
 
 impl<T> Cursor for RingBufferCursor<T> {
@@ -177,16 +177,7 @@ impl<T> Cursor for RingBufferCursor<T> {
 
 impl<T> Sequence for RingBuffer<T> {
     func iter() -> RingBufferCursor<T> {
-        var snapshot: [T] = []
-        var i = 0
-        while i < self.size {
-            let slotIdx = (self.head + i) & self.mask
-            if let item = self.slots[slotIdx] {
-                snapshot = snapshot.appending(item)
-            }
-            i += 1
-        }
-        return RingBufferCursor(items: snapshot, index: 0)
+        RingBufferCursor(items: ringToArray(self))
     }
 }
 

@@ -84,7 +84,7 @@ pub func queueToArray<T>(_ queue: Queue<T>) -> [T] {
 /// Task-local pull cursor traversing a `Queue<T>` snapshot in FIFO order.
 pub class QueueCursor<T> {
     let items: [T]
-    var index: Int
+    var index: Int = 0
 }
 
 /// An immutable, value-semantic LIFO stack backed by a copy-on-write array.
@@ -263,8 +263,7 @@ pub func multiMapInserting<K: Hashable, V>(
     _ value: V,
     forKey key: K
 ) -> MultiMap<K, V> {
-    let bucket = map.entries.get(key, default: [])
-    return MultiMap(entries: map.entries.inserting(bucket.appending(value), forKey: key))
+    MultiMap(entries: map.entries.inserting(map.entries.get(key, default: []).appending(value), forKey: key))
 }
 
 /// Returns all values stored under `key` in insertion order, or `[]` if absent.
@@ -295,8 +294,7 @@ impl<T> Cursor for QueueCursor<T> {
 
 impl<T> Sequence for Queue<T> {
     func iter() -> QueueCursor<T> {
-        let snapshot = self.front.reversed().appending(contentsOf: self.back)
-        return QueueCursor(items: snapshot, index: 0)
+        QueueCursor(items: queueToArray(self))
     }
 }
 
@@ -313,6 +311,6 @@ impl<T> Cursor for StackCursor<T> {
 
 impl<T> Sequence for Stack<T> {
     func iter() -> StackCursor<T> {
-        return StackCursor(items: self.items.reversed(), index: 0)
+        StackCursor(items: stackToArray(self), index: 0)
     }
 }
