@@ -289,27 +289,10 @@ fn check_iteration_conflicts(ctx: &SemaContext, bag: &mut DiagnosticBag) {
 fn conformances_overlap(a: &Ty, b: &Ty) -> bool {
     match (a, b) {
         (Ty::Param { .. }, _) | (_, Ty::Param { .. }) => true,
-        (Ty::Array(x), Ty::Array(y))
-        | (Ty::Set(x), Ty::Set(y))
-        | (Ty::Optional(x), Ty::Optional(y)) => conformances_overlap(x, y),
-        (Ty::Dict(k1, v1), Ty::Dict(k2, v2)) => {
-            conformances_overlap(k1, k2) && conformances_overlap(v1, v2)
-        }
-        (Ty::Result { ok: o1, err: e1 }, Ty::Result { ok: o2, err: e2 }) => {
-            conformances_overlap(o1, o2) && conformances_overlap(e1, e2)
-        }
-        (Ty::Struct { def: d1, args: a1 }, Ty::Struct { def: d2, args: a2 })
-        | (Ty::Class { def: d1, args: a1 }, Ty::Class { def: d2, args: a2 })
-        | (Ty::Enum { def: d1, args: a1 }, Ty::Enum { def: d2, args: a2 })
-        | (Ty::Opaque { def: d1, args: a1 }, Ty::Opaque { def: d2, args: a2 }) => {
-            d1 == d2
-                && a1.len() == a2.len()
-                && a1
-                    .iter()
-                    .zip(a2.iter())
-                    .all(|(x, y)| conformances_overlap(x, y))
-        }
-        _ => a == b,
+        (Ty::Tuple(_) | Ty::Fn { .. }, _) => a == b,
+        _ => a
+            .all_parts(b, &mut conformances_overlap)
+            .unwrap_or_else(|| a == b),
     }
 }
 
@@ -390,13 +373,7 @@ fn validate_conformance_methods(
             } else {
                 let mut subst = HashMap::new();
                 for (rp, ip) in req.generics.iter().zip(impl_sig.generics.iter()) {
-                    subst.insert(
-                        rp.id,
-                        Ty::Param {
-                            id: ip.id,
-                            name: ip.name.clone(),
-                        },
-                    );
+                    subst.insert(rp.id, ip.ty());
                     for &ib in &ip.bounds {
                         if !rp.bounds.contains(&ib) {
                             bag.emit(
@@ -654,57 +631,10 @@ fn match_head_inner(head: &Ty, target: &Ty, subst: &mut HashMap<TypeParamId, Ty>
                 true
             }
         }
-        (Ty::Array(h), Ty::Array(t))
-        | (Ty::Set(h), Ty::Set(t))
-        | (Ty::Optional(h), Ty::Optional(t)) => match_head_inner(h, t, subst),
-        (Ty::Dict(hk, hv), Ty::Dict(tk, tv)) => {
-            match_head_inner(hk, tk, subst) && match_head_inner(hv, tv, subst)
-        }
-        (Ty::Result { ok: ho, err: he }, Ty::Result { ok: to, err: te }) => {
-            match_head_inner(ho, to, subst) && match_head_inner(he, te, subst)
-        }
-        (Ty::Tuple(head), Ty::Tuple(actual)) => {
-            head.len() == actual.len()
-                && head
-                    .iter()
-                    .zip(actual)
-                    .all(|(h, t)| h.label == t.label && match_head_inner(&h.ty, &t.ty, subst))
-        }
-        (
-            Ty::Fn {
-                params: hp,
-                ret: hr,
-                param_sending: hs,
-                ret_sending: ho,
-            },
-            Ty::Fn {
-                params: tp,
-                ret: tr,
-                param_sending: ts,
-                ret_sending: to,
-            },
-        ) => {
-            ho == to
-                && hs == ts
-                && hp.len() == tp.len()
-                && hp
-                    .iter()
-                    .zip(tp)
-                    .all(|(h, t)| match_head_inner(h, t, subst))
-                && match_head_inner(hr, tr, subst)
-        }
-        (Ty::Struct { def: d1, args: a1 }, Ty::Struct { def: d2, args: a2 })
-        | (Ty::Class { def: d1, args: a1 }, Ty::Class { def: d2, args: a2 })
-        | (Ty::Enum { def: d1, args: a1 }, Ty::Enum { def: d2, args: a2 })
-        | (Ty::Opaque { def: d1, args: a1 }, Ty::Opaque { def: d2, args: a2 }) => {
-            d1 == d2
-                && a1.len() == a2.len()
-                && a1
-                    .iter()
-                    .zip(a2.iter())
-                    .all(|(h, t)| match_head_inner(h, t, subst))
-        }
-        _ => head == target,
+        _ if head.same_labels_and_transfers(target) => head
+            .all_parts(target, &mut |h, t| match_head_inner(h, t, subst))
+            .unwrap_or_else(|| head == target),
+        _ => false,
     }
 }
 

@@ -372,6 +372,71 @@ impl Ty {
         });
     }
 
+    /// Compare the parts of two types that have the same constructor and
+    /// number of parts, and stop when `check` fails. The result is `None` for
+    /// any other pair. Tuple labels and parameter transfers are not compared.
+    pub(crate) fn all_parts(
+        &self,
+        other: &Self,
+        check: &mut dyn FnMut(&Self, &Self) -> bool,
+    ) -> Option<bool> {
+        let every = |xs: &[Self], ys: &[Self], check: &mut dyn FnMut(&Self, &Self) -> bool| {
+            (xs.len() == ys.len()).then(|| xs.iter().zip(ys).all(|(x, y)| check(x, y)))
+        };
+        match (self, other) {
+            (Self::Array(x), Self::Array(y))
+            | (Self::Set(x), Self::Set(y))
+            | (Self::Optional(x), Self::Optional(y)) => Some(check(x, y)),
+            (Self::Dict(x1, x2), Self::Dict(y1, y2))
+            | (Self::Result { ok: x1, err: x2 }, Self::Result { ok: y1, err: y2 }) => {
+                Some(check(x1, y1) && check(x2, y2))
+            }
+            (Self::Tuple(xs), Self::Tuple(ys)) => {
+                (xs.len() == ys.len()).then(|| xs.iter().zip(ys).all(|(x, y)| check(&x.ty, &y.ty)))
+            }
+            (
+                Self::Fn {
+                    params: xs, ret: x, ..
+                },
+                Self::Fn {
+                    params: ys, ret: y, ..
+                },
+            ) => every(xs, ys, check).map(|same| same && check(x, y)),
+            (Self::Struct { def: a, args: xs }, Self::Struct { def: b, args: ys })
+            | (Self::Class { def: a, args: xs }, Self::Class { def: b, args: ys })
+            | (Self::Enum { def: a, args: xs }, Self::Enum { def: b, args: ys })
+            | (Self::Opaque { def: a, args: xs }, Self::Opaque { def: b, args: ys })
+                if a == b =>
+            {
+                every(xs, ys, check)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether two tuples have the same labels, or two function types
+    /// transfer the same values. Other pairs have nothing to compare.
+    pub(crate) fn same_labels_and_transfers(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Tuple(xs), Self::Tuple(ys)) => {
+                xs.iter().map(|x| &x.label).eq(ys.iter().map(|y| &y.label))
+            }
+            (
+                Self::Fn {
+                    param_sending: xs,
+                    ret_sending: x,
+                    ..
+                },
+                Self::Fn {
+                    param_sending: ys,
+                    ret_sending: y,
+                    ..
+                },
+            ) => xs == ys && x == y,
+            _ => true,
+        }
+    }
+
     fn search(&self, matches: &mut impl FnMut(&Ty) -> bool) -> Option<&Ty> {
         self.search_at(1, &mut |ty, _| matches(ty))
     }

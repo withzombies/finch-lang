@@ -6952,50 +6952,12 @@ impl<'a> FnChecker<'a> {
                     })
                     .or_insert_with(|| act.clone());
             }
-            (Ty::Optional(p), Ty::Optional(a))
-            | (Ty::Array(p), Ty::Array(a))
-            | (Ty::Set(p), Ty::Set(a)) => self.unify_into_subst(p, a, subst),
-            (Ty::Dict(pk, pv), Ty::Dict(ak, av)) => {
-                self.unify_into_subst(pk, ak, subst);
-                self.unify_into_subst(pv, av, subst);
+            _ => {
+                pat.all_parts(actual, &mut |p, a| {
+                    self.unify_into_subst(p, a, subst);
+                    true
+                });
             }
-            (Ty::Result { ok: po, err: pe }, Ty::Result { ok: ao, err: ae }) => {
-                self.unify_into_subst(po, ao, subst);
-                self.unify_into_subst(pe, ae, subst);
-            }
-            (Ty::Tuple(pf), Ty::Tuple(af)) if pf.len() == af.len() => {
-                for (x, y) in pf.iter().zip(af.iter()) {
-                    self.unify_into_subst(&x.ty, &y.ty, subst);
-                }
-            }
-            (
-                Ty::Fn {
-                    params: pp,
-                    ret: pr,
-                    ..
-                },
-                Ty::Fn {
-                    params: ap,
-                    ret: ar,
-                    ..
-                },
-            ) if pp.len() == ap.len() => {
-                for (x, y) in pp.iter().zip(ap.iter()) {
-                    self.unify_into_subst(x, y, subst);
-                }
-                self.unify_into_subst(pr, ar, subst);
-            }
-            (Ty::Struct { def: d1, args: a1 }, Ty::Struct { def: d2, args: a2 })
-            | (Ty::Class { def: d1, args: a1 }, Ty::Class { def: d2, args: a2 })
-            | (Ty::Enum { def: d1, args: a1 }, Ty::Enum { def: d2, args: a2 })
-            | (Ty::Opaque { def: d1, args: a1 }, Ty::Opaque { def: d2, args: a2 })
-                if d1 == d2 && a1.len() == a2.len() =>
-            {
-                for (x, y) in a1.iter().zip(a2.iter()) {
-                    self.unify_into_subst(x, y, subst);
-                }
-            }
-            _ => {}
         }
     }
 
@@ -7212,52 +7174,8 @@ fn mentions_unbound_param(ty: &Ty, generics: &[crate::hir::HirGenericParam]) -> 
 fn ty_matches_with_infer(expected: &Ty, actual: &Ty) -> bool {
     match (expected, actual) {
         (Ty::Error | Ty::Infer(_), _) | (_, Ty::Error | Ty::Never) => true,
-        (Ty::Optional(a), Ty::Optional(b))
-        | (Ty::Array(a), Ty::Array(b))
-        | (Ty::Set(a), Ty::Set(b)) => ty_matches_with_infer(a, b),
-        (Ty::Dict(k1, v1), Ty::Dict(k2, v2)) => {
-            ty_matches_with_infer(k1, k2) && ty_matches_with_infer(v1, v2)
-        }
-        (Ty::Result { ok: o1, err: e1 }, Ty::Result { ok: o2, err: e2 }) => {
-            ty_matches_with_infer(o1, o2) && ty_matches_with_infer(e1, e2)
-        }
-        (Ty::Tuple(f1), Ty::Tuple(f2)) => {
-            f1.len() == f2.len()
-                && f1
-                    .iter()
-                    .zip(f2.iter())
-                    .all(|(a, b)| ty_matches_with_infer(&a.ty, &b.ty))
-        }
-        (Ty::Struct { def: d1, args: a1 }, Ty::Struct { def: d2, args: a2 })
-        | (Ty::Class { def: d1, args: a1 }, Ty::Class { def: d2, args: a2 })
-        | (Ty::Enum { def: d1, args: a1 }, Ty::Enum { def: d2, args: a2 })
-        | (Ty::Opaque { def: d1, args: a1 }, Ty::Opaque { def: d2, args: a2 }) => {
-            d1 == d2
-                && a1.len() == a2.len()
-                && a1
-                    .iter()
-                    .zip(a2.iter())
-                    .all(|(x, y)| ty_matches_with_infer(x, y))
-        }
-        (
-            Ty::Fn {
-                params: p1,
-                ret: r1,
-                ..
-            },
-            Ty::Fn {
-                params: p2,
-                ret: r2,
-                ..
-            },
-        ) => {
-            p1.len() == p2.len()
-                && p1
-                    .iter()
-                    .zip(p2.iter())
-                    .all(|(x, y)| ty_matches_with_infer(x, y))
-                && ty_matches_with_infer(r1, r2)
-        }
-        _ => expected == actual,
+        _ => expected
+            .all_parts(actual, &mut ty_matches_with_infer)
+            .unwrap_or_else(|| expected == actual),
     }
 }

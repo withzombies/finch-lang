@@ -230,51 +230,10 @@ impl WhereEnv {
             return self.find_immut(ia) == self.find_immut(ib);
         }
         // Also check recursively for compound types like `Optional<C.Item>` vs `Optional<D.Input>`
-        match (&na, &nb) {
-            (Ty::Optional(x), Ty::Optional(y))
-            | (Ty::Array(x), Ty::Array(y))
-            | (Ty::Set(x), Ty::Set(y)) => self.are_equal(ctx, x, y),
-            (Ty::Dict(k1, v1), Ty::Dict(k2, v2)) => {
-                self.are_equal(ctx, k1, k2) && self.are_equal(ctx, v1, v2)
-            }
-            (Ty::Result { ok: o1, err: e1 }, Ty::Result { ok: o2, err: e2 }) => {
-                self.are_equal(ctx, o1, o2) && self.are_equal(ctx, e1, e2)
-            }
-            (Ty::Tuple(f1), Ty::Tuple(f2)) if f1.len() == f2.len() => f1
-                .iter()
-                .zip(f2.iter())
-                .all(|(x, y)| x.label == y.label && self.are_equal(ctx, &x.ty, &y.ty)),
-            (
-                Ty::Fn {
-                    params: p1,
-                    ret: r1,
-                    param_sending: moves1,
-                    ret_sending: ret_move1,
-                },
-                Ty::Fn {
-                    params: p2,
-                    ret: r2,
-                    param_sending: moves2,
-                    ret_sending: ret_move2,
-                },
-            ) if p1.len() == p2.len() && moves1 == moves2 && ret_move1 == ret_move2 => {
-                p1.iter()
-                    .zip(p2.iter())
-                    .all(|(x, y)| self.are_equal(ctx, x, y))
-                    && self.are_equal(ctx, r1, r2)
-            }
-            (Ty::Struct { def: d1, args: a1 }, Ty::Struct { def: d2, args: a2 })
-            | (Ty::Class { def: d1, args: a1 }, Ty::Class { def: d2, args: a2 })
-            | (Ty::Enum { def: d1, args: a1 }, Ty::Enum { def: d2, args: a2 })
-            | (Ty::Opaque { def: d1, args: a1 }, Ty::Opaque { def: d2, args: a2 })
-                if d1 == d2 && a1.len() == a2.len() =>
-            {
-                a1.iter()
-                    .zip(a2.iter())
-                    .all(|(x, y)| self.are_equal(ctx, x, y))
-            }
-            _ => false,
-        }
+        na.same_labels_and_transfers(&nb)
+            && na
+                .all_parts(&nb, &mut |x, y| self.are_equal(ctx, x, y))
+                .unwrap_or(false)
     }
 
     /// Returns `true` if `ty` (or any type equal to it in this `WhereEnv`) has trait bound `trait_def`.
@@ -570,16 +529,8 @@ pub fn infer_assoc_bindings(
         // Method-local type parameter IDs that may NOT escape into associated type bindings.
         let method_tps: HashSet<TypeParamId> = impl_sig.generics.iter().map(|g| g.id).collect();
         // Align method type parameters by position: req_tp -> impl_tp.
-        let mut req_to_impl_tp: HashMap<TypeParamId, Ty> = HashMap::new();
-        for (rp, ip) in req_sig.generics.iter().zip(impl_sig.generics.iter()) {
-            req_to_impl_tp.insert(
-                rp.id,
-                Ty::Param {
-                    id: ip.id,
-                    name: ip.name.clone(),
-                },
-            );
-        }
+        let paired = req_sig.generics.iter().zip(&impl_sig.generics);
+        let req_to_impl_tp: HashMap<_, _> = paired.map(|(rp, ip)| (rp.id, ip.ty())).collect();
 
         // Pair parameters and return type structurally.
         for (rp, ip) in req_sig.params.iter().zip(impl_sig.params.iter()) {
@@ -701,70 +652,14 @@ fn match_assoc_structural(
                 .or_default()
                 .push((act.clone(), span));
         }
-        (Ty::Optional(p), Ty::Optional(a))
-        | (Ty::Array(p), Ty::Array(a))
-        | (Ty::Set(p), Ty::Set(a)) => {
-            match_assoc_structural(
-                trait_def, target_ty, p, a, span, method_tps, candidates, ctx, bag,
-            );
-        }
-        (Ty::Dict(pk, pv), Ty::Dict(ak, av)) => {
-            match_assoc_structural(
-                trait_def, target_ty, pk, ak, span, method_tps, candidates, ctx, bag,
-            );
-            match_assoc_structural(
-                trait_def, target_ty, pv, av, span, method_tps, candidates, ctx, bag,
-            );
-        }
-        (Ty::Result { ok: po, err: pe }, Ty::Result { ok: ao, err: ae }) => {
-            match_assoc_structural(
-                trait_def, target_ty, po, ao, span, method_tps, candidates, ctx, bag,
-            );
-            match_assoc_structural(
-                trait_def, target_ty, pe, ae, span, method_tps, candidates, ctx, bag,
-            );
-        }
-        (Ty::Tuple(pf), Ty::Tuple(af)) if pf.len() == af.len() => {
-            for (x, y) in pf.iter().zip(af.iter()) {
+        _ => {
+            pattern.all_parts(actual, &mut |p, a| {
                 match_assoc_structural(
-                    trait_def, target_ty, &x.ty, &y.ty, span, method_tps, candidates, ctx, bag,
+                    trait_def, target_ty, p, a, span, method_tps, candidates, ctx, bag,
                 );
-            }
+                true
+            });
         }
-        (
-            Ty::Fn {
-                params: pp,
-                ret: pr,
-                ..
-            },
-            Ty::Fn {
-                params: ap,
-                ret: ar,
-                ..
-            },
-        ) if pp.len() == ap.len() => {
-            for (x, y) in pp.iter().zip(ap.iter()) {
-                match_assoc_structural(
-                    trait_def, target_ty, x, y, span, method_tps, candidates, ctx, bag,
-                );
-            }
-            match_assoc_structural(
-                trait_def, target_ty, pr, ar, span, method_tps, candidates, ctx, bag,
-            );
-        }
-        (Ty::Struct { def: d1, args: a1 }, Ty::Struct { def: d2, args: a2 })
-        | (Ty::Class { def: d1, args: a1 }, Ty::Class { def: d2, args: a2 })
-        | (Ty::Enum { def: d1, args: a1 }, Ty::Enum { def: d2, args: a2 })
-        | (Ty::Opaque { def: d1, args: a1 }, Ty::Opaque { def: d2, args: a2 })
-            if d1 == d2 && a1.len() == a2.len() =>
-        {
-            for (x, y) in a1.iter().zip(a2.iter()) {
-                match_assoc_structural(
-                    trait_def, target_ty, x, y, span, method_tps, candidates, ctx, bag,
-                );
-            }
-        }
-        _ => {}
     }
 }
 

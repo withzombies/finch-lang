@@ -5,7 +5,6 @@
 //! `|` or-patterns, literals (open domains), guards, and reports concrete missing
 //! witness patterns such as `.stale(_, _)` or `.err(.outcomeUnknown)`.
 
-
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
 use crate::collect::SemaContext;
