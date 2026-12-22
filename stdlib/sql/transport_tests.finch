@@ -228,9 +228,9 @@ func withListener<T>(_ address: String, body: (Listener) -> Result<T, IOError>) 
     }
 }
 
-struct FakeConn {
+class FakeConn {
     let id: Int
-    let healthy: Bool
+    let closed: Atomic<Int> = Atomic(0)
 }
 
 func hammerPool(_ pool: SqlPool<FakeConn>, _ ids: Atomic<Int>, _ successes: Atomic<Int>, workers: Int) {
@@ -241,7 +241,8 @@ func hammerPool(_ pool: SqlPool<FakeConn>, _ ids: Atomic<Int>, _ successes: Atom
             scope.spawn {
                 let r: Result<Int, SqlError> = poolWithConnection(
                     pool,
-                    open: { .ok(FakeConn(id: ids.add(1), healthy: true)) },
+                    open: { .ok(FakeConn(id: ids.add(1))) },
+                    isClosed: { c in c.closed.read() > 0 },
                     discard: { c in },
                     body: { c in
                         tasks.yieldNow()
@@ -273,24 +274,27 @@ func sqlPoolBoundsConcurrentCheckoutsAcrossGreenThreads() {
 }
 
 @Test
-func sqlPoolEvictsBrokenConnectionsAndCloses() {
+func sqlPoolEvictsClosedConnectionsWhateverTheBlockReturned() {
     let pool: SqlPool<FakeConn> = makeSqlPool(maxConnections: 2)
     let ids = Atomic(0)
     let discarded = Atomic(0)
-    let first: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1), healthy: true)) }, discard: { c in _ = discarded.add(1) }, body: { c in .ok(c.id) })
+    let first: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1))) }, isClosed: { c in c.closed.read() > 0 }, discard: { c in _ = discarded.add(1) }, body: { c in .ok(c.id) })
     #expect(first == .ok(1))
-    let broken: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1), healthy: true)) }, discard: { c in _ = discarded.add(1) }, body: { c in .err(.connection("reset by peer")) })
+    let broken: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1))) }, isClosed: { c in c.closed.read() > 0 }, discard: { c in _ = discarded.add(1) }, body: { c in
+        _ = c.closed.add(1)
+        return .err(.transaction("COMMIT failed"))
+    })
     #expect(broken.isErr)
     #expect(poolEvictedCount(pool) == 1)
     #expect(poolIdleCount(pool) == 0)
-    let sqlErr: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1), healthy: true)) }, discard: { c in _ = discarded.add(1) }, body: { c in .err(.constraint("dup")) })
-    #expect(sqlErr == .err(.constraint("dup")))
+    let sqlErr: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1))) }, isClosed: { c in c.closed.read() > 0 }, discard: { c in _ = discarded.add(1) }, body: { c in .err(.connection("of another server")) })
+    #expect(sqlErr == .err(.connection("of another server")))
     #expect(poolIdleCount(pool) == 1)
-    let reused: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1), healthy: true)) }, discard: { c in _ = discarded.add(1) }, body: { c in .ok(c.id) })
+    let reused: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1))) }, isClosed: { c in c.closed.read() > 0 }, discard: { c in _ = discarded.add(1) }, body: { c in .ok(c.id) })
     #expect(reused == .ok(2))
     poolClose(pool, discard: { c in _ = discarded.add(1) })
     #expect(discarded.read() == 2)
-    let after: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: 0, healthy: true)) }, discard: { c in }, body: { c in .ok(c.id) })
+    let after: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: 0)) }, isClosed: { c in c.closed.read() > 0 }, discard: { c in }, body: { c in .ok(c.id) })
     #expect(after == .err(.closed))
 }
 
@@ -302,11 +306,11 @@ func sqlPoolShutdownRejectsQueuedCheckoutsAndDiscardsLiveOnes() {
     let refused = Atomic(0)
     withScope { scope in
         let first: Result<Int, SqlError> = poolWithConnection(
-            pool, open: { .ok(1) }, discard: { _ in _ = discarded.add(1) }, body: { id in
+            pool, open: { .ok(1) }, isClosed: { _ in false }, discard: { _ in _ = discarded.add(1) }, body: { id in
                 scope.spawn {
                     _ = waiting.add(1)
                     let next: Result<Int, SqlError> = poolWithConnection(
-                        pool, open: { .ok(2) }, discard: { _ in }, body: { entry in .ok(entry) }
+                        pool, open: { .ok(2) }, isClosed: { _ in false }, discard: { _ in }, body: { entry in .ok(entry) }
                     )
                     if next == .err(.closed) { _ = refused.add(1) }
                 }

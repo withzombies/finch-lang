@@ -1,0 +1,57 @@
+// Several tasks use one connection. Each must get the answer to its own query.
+
+@Test import tasks
+
+func sharedMyConn(_ stream: sql.WireStream) -> MySqlConn {
+    MySqlConn(stream: stream, serverVersion: "8.4", connectionId: 1, deprecateEof: true, closedFlag: Atomic(0))
+}
+
+// Answer every query with its own text. Stop in the middle to let other tasks run.
+func echoMyQueries(_ server: sql.WireStream, pause: () -> Void) {
+    while case let .ok((_, body)) = readPacket(server) {
+        if body.first != .some(COM_QUERY) { return }
+        _ = writePacket(server, seq: 1, payload: [1])
+        _ = writePacket(server, seq: 2, payload: myBuildColDef("v", colType: MYSQL_TYPE_VAR_STRING))
+        pause()
+        _ = writePacket(server, seq: 3, payload: writtenCell(body.dropFirst(1)))
+        _ = writePacket(server, seq: 4, payload: myBuildEofPacket())
+    }
+}
+
+func myEcho(_ db: MySqlConn, _ text: String) -> Result<String, sql.SqlError> {
+    db.textQuery(text).andThen { result in result.rows[0].text("v") }
+}
+
+@Test
+func mysqlTasksSharingAConnectionGetTheirOwnAnswers() {
+    let (client, server) = sql.WireStream.memoryPair()
+    let db = sharedMyConn(client)
+    let names = ["a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg", "hhhhhhhh"]
+    withScope { scope in
+        scope.spawn { echoMyQueries(server, pause: { tasks.sleep(milliseconds: 1) }) }
+        let answers = tasks.withTimeout(milliseconds: 10_000) { () -> Result<[Result<String, sql.SqlError>], Never> in
+            .ok(names.parMapOrdered(limit: 8) { name in myEcho(db, name) })
+        }
+        #expect(answers == .ok(names.map { name in Result<String, sql.SqlError>.ok(name) }))
+        db.close()
+    }
+}
+
+@Test
+func mysqlCancelledQueryClosesTheConnectionAndAWaiterDoesNot() {
+    let (client, server) = sql.WireStream.memoryPair()
+    let db = sharedMyConn(client)
+    withScope { scope in
+        scope.spawn { echoMyQueries(server, pause: { tasks.sleep(milliseconds: 200) }) }
+        par let first = myEcho(db, "first")
+        tasks.sleep(milliseconds: 20)
+        // This task gives up before its turn. It has sent nothing.
+        #expect(tasks.withTimeout(milliseconds: 20) { myEcho(db, "waiter") } == .err(.expired))
+        #expect(first == .ok("first"))
+        #expect(myEcho(db, "second") == .ok("second"))
+        // This one stops with its answer still on the way.
+        #expect(tasks.withTimeout(milliseconds: 50) { myEcho(db, "late") } == .err(.expired))
+        #expect(myEcho(db, "next") == .err(.closed))
+        #expect(db.isClosed())
+    }
+}

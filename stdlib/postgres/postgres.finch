@@ -1,4 +1,4 @@
-// Configure a PostgreSQL connection and use it from one task. For concurrent
+// Configure a PostgreSQL connection. Tasks that share it take turns. For concurrent
 // requests, borrow a connection from `PostgresPool`.
 // ```finch
 // import postgres
@@ -76,7 +76,9 @@ impl PostgresConfig {
     }
 }
 
-/// A PostgreSQL v3.0 connection (`Send`, implementing `sql.SqlExecutor`).
+/// A PostgreSQL v3.0 connection (`Send`, implementing `sql.SqlExecutor`). Tasks can
+/// share it and take turns. A query that is cancelled halfway closes it, because the
+/// rest of the answer could reach the next caller.
 pub class PostgresConn {
     let stream: sql.WireStream
     let serverParams: Mutex<[String: String]>
@@ -200,28 +202,19 @@ impl PostgresConn {
     /// Sends PostgreSQL `Terminate ('X')` and closes the underlying stream.
     pub func close() {
         if self.closedFlag.fetchAdd(1) == 0 {
-            let empty: [UInt8] = []
-            let _ = self.stream.writeAll(writeFramed(88, empty))
-            self.stream.close()
+            self.stream.close(sending: writeFramed(88, []))
         }
     }
 
     /// Runs a statement using the Simple Query protocol (`'Q'`).
     pub func simpleQuery(_ sqlText: String) -> Result<sql.QueryResult, sql.SqlError> {
-        if self.isClosed() {
-            return .err(.closed)
-        }
         let w = bytes.ByteWriter.empty()
         writeCString(w, sqlText)
-        self.stream.writeAll(writeFramed(81, w.toBytes())).mapError { e in sql.sqlErrorFromIO(e) }?
-        return self.readQueryCycle()
+        return self.request(writeFramed(81, w.toBytes()))
     }
 
     /// Runs a parameterized statement via pipelined `Parse` / `Bind` / `Describe` / `Execute` / `Sync`.
     pub func runExtended(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        if self.isClosed() {
-            return .err(.closed)
-        }
         let (queryText, values) = sql.bindPlaceholders(sqlText, params: params, for: .postgres)?
 
         let batch = bytes.ByteWriter.empty()
@@ -272,11 +265,18 @@ impl PostgresConn {
         let empty: [UInt8] = []
         batch.writeBytes(writeFramed(83, empty))
 
-        self.stream.writeAll(batch.toBytes()).mapError { e in sql.sqlErrorFromIO(e) }?
-        return self.readQueryCycle()
+        return self.request(batch.toBytes())
     }
 
-    func readQueryCycle() -> Result<sql.QueryResult, sql.SqlError> {
+    func request(_ messages: [UInt8]) -> Result<sql.QueryResult, sql.SqlError> {
+        self.stream.request { stream in
+            stream.writeAll(messages).mapError { e in sql.sqlErrorFromIO(e) }?
+            return self.readQueryCycle()
+        }
+    }
+
+    // ReadyForQuery ends every reply, so only that returns `.ok`.
+    func readQueryCycle() -> Result<Result<sql.QueryResult, sql.SqlError>, sql.SqlError> {
         var metaCols: [PgColMeta] = []
         var names: [String] = []
         var cols: [sql.SqlColumn] = []
@@ -286,9 +286,11 @@ impl PostgresConn {
 
         var done = false
         while !done {
-            let (tag, payload) = readBackendMessage(self.stream)?
-            // Even a local decoding error must drain the rest of this query.
-            // Otherwise the next borrower reads the previous ReadyForQuery.
+            let message = readBackendMessage(self.stream)
+            // A server that ends the session says why before it hangs up.
+            if message.isErr, let reason = firstError { return .err(reason) }
+            let (tag, payload) = message?
+            // After an error, read the rest of the reply before returning.
             if firstError.isSome && tag != 90 { continue }
             if tag == 49 || tag == 50 || tag == 110 || tag == 73 || tag == 78 || tag == 83 {
                 // '1' ParseComplete, '2' BindComplete, 'n' NoData, 'I' EmptyQueryResponse, 'N' Notice, 'S' ParameterStatus
@@ -337,9 +339,9 @@ impl PostgresConn {
         }
 
         if let err = firstError {
-            return .err(err)
+            return .ok(.err(err))
         }
-        return .ok(sql.QueryResult(columns: cols, rows: rows, rowsAffected: rowsAffected, lastInsertId: nil))
+        return .ok(.ok(sql.QueryResult(columns: cols, rows: rows, rowsAffected: rowsAffected, lastInsertId: nil)))
     }
 }
 

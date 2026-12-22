@@ -4,7 +4,7 @@
 // import sql
 // let pool: sql.SqlPool<Int> = sql.makeSqlPool(maxConnections: 1)
 // let id: Result<Int, sql.SqlError> = sql.poolWithConnection(
-//     pool, open: { .ok(42) }, discard: { _ in }, body: { id in .ok(id) }
+//     pool, open: { .ok(42) }, isClosed: { _ in false }, discard: { _ in }, body: { id in .ok(id) }
 // )
 // precondition(id == .ok(42))
 // precondition(sql.poolIdleCount(pool) == 1)
@@ -44,11 +44,12 @@ pub func makeSqlPool<C: Send>(maxConnections: Int) -> SqlPool<C> {
 }
 
 /// Checks out a connection (reusing an idle one or calling `open`), runs `body`, and
-/// returns the connection to the idle list unless `body` failed with a broken-connection
-/// error, in which case `discard` closes it.
+/// returns the connection to the idle list. Afterwards the pool asks `isClosed`, whatever
+/// `body` returned, and gives a closed connection to `discard` instead.
 pub func poolWithConnection<C: Send, T>(
     _ pool: SqlPool<C>,
     open: () -> Result<C, SqlError>,
+    isClosed: (C) -> Bool,
     discard: (C) -> Void,
     body: (C) -> Result<T, SqlError>
 ) -> Result<T, SqlError> {
@@ -78,16 +79,9 @@ pub func poolWithConnection<C: Send, T>(
             _ = pool.peakInUse.update { prev in if now > prev { now } else { prev } }
             return body(conn)
         }
-        var broken = false
-        match result {
-            case let .err(e) => {
-                broken = isConnectionBroken(e)
-            }
-            case .ok(_) => {}
-        }
         // Check shutdown under the same lock that drains the list.
         // The discard callback can do I/O, so invoke it after unlocking.
-        let kept = !broken && pool.idle.withLock { items in
+        let kept = !isClosed(conn) && pool.idle.withLock { items in
             if pool.closedFlag.read() > 0 { return (items, false) }
             return (items.appending(conn), true)
         }
@@ -109,7 +103,7 @@ pub func poolOpenedCount<C: Send>(_ pool: SqlPool<C>) -> Int {
     pool.opened.read()
 }
 
-/// Total connections evicted after broken-connection errors.
+/// Total connections found closed after a checkout.
 pub func poolEvictedCount<C: Send>(_ pool: SqlPool<C>) -> Int {
     pool.evicted.read()
 }

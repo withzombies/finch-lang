@@ -63,6 +63,7 @@ impl PostgresPool {
         return sql.poolWithConnection(
             self.pool,
             open: { PostgresConn.connect(self.config) },
+            isClosed: { c in c.isClosed() },
             discard: { c in c.close() },
             body: body
         )

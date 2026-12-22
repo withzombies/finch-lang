@@ -62,6 +62,7 @@ impl MySqlPool {
         return sql.poolWithConnection(
             self.pool,
             open: { MySqlConn.connect(self.config) },
+            isClosed: { c in c.isClosed() },
             discard: { c in c.close() },
             body: body
         )

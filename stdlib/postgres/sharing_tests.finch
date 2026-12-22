@@ -1,0 +1,57 @@
+// Several tasks use one connection. Each must get the answer to its own query.
+
+@Test import tasks
+
+func sharedPgConn(_ stream: sql.WireStream) -> PostgresConn {
+    PostgresConn(stream: stream, serverParams: Mutex([:]), txStatus: Atomic(73), closedFlag: Atomic(0))
+}
+
+// Answer every query with its own text. Stop in the middle to let other tasks run.
+func echoPgQueries(_ server: sql.WireStream, pause: () -> Void) {
+    while case let .ok((tag, body)) = readBackendMessage(server) {
+        if tag != 81 { return }
+        pgSendRowDesc(server, cols: [("v", PG_OID_TEXT)])
+        pause()
+        pgSendDataRow(server, cells: [.some(String.fromUtf8Lossy(body.dropLast(1)))])
+        pgSendCmdComplete(server, "SELECT 1")
+        pgSendReady(server, status: 73)
+    }
+}
+
+func pgEcho(_ db: PostgresConn, _ text: String) -> Result<String, sql.SqlError> {
+    db.simpleQuery(text).andThen { result in result.rows[0].text("v") }
+}
+
+@Test
+func pgTasksSharingAConnectionGetTheirOwnAnswers() {
+    let (client, server) = sql.WireStream.memoryPair()
+    let db = sharedPgConn(client)
+    let names = ["a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg", "hhhhhhhh"]
+    withScope { scope in
+        scope.spawn { echoPgQueries(server, pause: { tasks.sleep(milliseconds: 1) }) }
+        let answers = tasks.withTimeout(milliseconds: 10_000) { () -> Result<[Result<String, sql.SqlError>], Never> in
+            .ok(names.parMapOrdered(limit: 8) { name in pgEcho(db, name) })
+        }
+        #expect(answers == .ok(names.map { name in Result<String, sql.SqlError>.ok(name) }))
+        db.close()
+    }
+}
+
+@Test
+func pgCancelledQueryClosesTheConnectionAndAWaiterDoesNot() {
+    let (client, server) = sql.WireStream.memoryPair()
+    let db = sharedPgConn(client)
+    withScope { scope in
+        scope.spawn { echoPgQueries(server, pause: { tasks.sleep(milliseconds: 200) }) }
+        par let first = pgEcho(db, "first")
+        tasks.sleep(milliseconds: 20)
+        // This task gives up before its turn. It has sent nothing.
+        #expect(tasks.withTimeout(milliseconds: 20) { pgEcho(db, "waiter") } == .err(.expired))
+        #expect(first == .ok("first"))
+        #expect(pgEcho(db, "second") == .ok("second"))
+        // This one stops with its answer still on the way.
+        #expect(tasks.withTimeout(milliseconds: 50) { pgEcho(db, "late") } == .err(.expired))
+        #expect(pgEcho(db, "next") == .err(.closed))
+        #expect(db.isClosed())
+    }
+}

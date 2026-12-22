@@ -157,6 +157,34 @@ impl WireStream {
         }
     }
 
+    /// Send one request and read its whole reply. Tasks that share the stream
+    /// take turns, so each gets the answer to its own request. Waiting for a
+    /// turn can be cancelled and leaves the stream alone.
+    ///
+    /// `body` returns `.ok` only after the last byte of the reply. The result
+    /// inside can still be an error, such as a statement that the server
+    /// refused. If `body` returns `.err` or is cancelled, the rest of the reply
+    /// could answer a later request, so this closes the stream.
+    pub func request<T>(_ body: (WireStream) -> Result<Result<T, SqlError>, SqlError>) -> Result<T, SqlError> {
+        self.pending.turn.withPermit {
+            if self.isClosed() { return .err(.closed) }
+            match self.exchange(body) {
+                case let .ok(answer) => { return answer }
+                case let .err(error) => {
+                    self.close()
+                    return .err(error)
+                }
+            }
+        }
+    }
+
+    /// Close the stream after a last message that has no reply. If another task
+    /// is using the stream, close it without the message.
+    pub func close(sending farewell: [UInt8]) {
+        _ = self.pending.turn.tryWithPermit { self.writeAll(farewell) }
+        self.close()
+    }
+
     // Cleanup cannot call a custom transport.
     func discard() {
         _ = self.pending.closed.add(1)
@@ -350,6 +378,7 @@ class SecureWire {
 class WireReadBuffer {
     let bytes: io.ReadAhead = io.ReadAhead.new()
     let closed: Atomic<Int> = Atomic(0)
+    let turn: Semaphore = Semaphore(1)
     let endpoint: MemoryWireTransport? = nil
 }
 

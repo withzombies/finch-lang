@@ -361,9 +361,10 @@ func pgInvalidRowDrainsItsQueryBeforeTheNextOne() {
     pgSendCmdComplete(pair.1, "UPDATE 3")
     pgSendReady(pair.1, status: 73) // 'I' idle
 
-    #expect(client.readQueryCycle().isErr)
+    let failed = client.readQueryCycle().unwrapOr(.ok(sql.QueryResult.empty()))
+    #expect(failed.isErr)
     #expect(client.transactionStatus() == "T")
-    let next = client.readQueryCycle().ok()
+    let next = client.readQueryCycle().unwrapOr(.err(.closed)).ok()
     #expect(next?.rowsAffected == .some(3))
     #expect(client.transactionStatus() == "I")
     client.close()

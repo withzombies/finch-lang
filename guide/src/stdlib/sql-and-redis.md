@@ -233,6 +233,17 @@ and `MySqlConn`. They send the protocol's quit message on return,
 including a returned error. On cancellation they close the built-in
 transport without waiting for a reply.
 
+### Can tasks share one connection?
+
+Yes. A connection runs one statement at a time and the other tasks wait
+their turn, so each task gets the answer to its own query. A task that is
+cancelled while it waits has sent nothing, and the connection stays open.
+If a task is cancelled while its statement runs, the rest of the answer
+could reach the next caller. `PostgresConn` and `MySqlConn` close for
+that reason, and later calls return `.err(.closed)`. A pool opens a new
+connection instead. Use a pool to run statements at the same time and to
+keep transactions apart, because a transaction belongs to its connection.
+
 For a pool, pass the pool straight to `sql.queryOne`, `sql.exec` or
 `sql.withTransaction`. Each operation borrows a connection and releases
 the permit for you. Use the argument passed to the transaction block for

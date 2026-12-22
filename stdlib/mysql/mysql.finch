@@ -15,7 +15,9 @@
 import bytes
 import sql
 
-/// A MySQL 4.1+/8.0 connection (`Send`, implementing `sql.SqlExecutor`).
+/// A MySQL 4.1+/8.0 connection (`Send`, implementing `sql.SqlExecutor`). Tasks can
+/// share it and take turns. A query that is cancelled halfway closes it, because the
+/// rest of the answer could reach the next caller.
 pub class MySqlConn {
     let stream: sql.WireStream
     /// Version string advertised in the server's initial handshake.
@@ -64,66 +66,56 @@ impl MySqlConn {
 
     /// Sends `COM_PING (0x0E)` and checks for `OK_Packet`.
     pub func ping() -> Result<Void, sql.SqlError> {
-        if self.isClosed() {
-            return .err(.closed)
+        self.stream.request { stream in
+            writePacket(stream, seq: 0, payload: [COM_PING])?
+            let reply = self.readReply()?
+            return .ok(reply.map { _ in () })
         }
-        writePacket(self.stream, seq: 0, payload: [COM_PING])?
-        let pkt = readPacket(self.stream)?
-        if pkt.1.isEmpty {
-            return .err(.protocolError("empty mysql ping reply"))
-        }
-        if pkt.1[0] == 255 {
-            return .err(parseErrPacket(pkt.1))
-        }
-        return .ok(())
     }
 
     /// Sends `COM_QUIT (0x01)` and closes the stream idempotently.
     pub func close() {
         if self.closedFlag.fetchAdd(1) == 0 {
-            let _ = writePacket(self.stream, seq: 0, payload: [COM_QUIT])
-            self.stream.close()
+            self.stream.close(sending: [1, 0, 0, 0, COM_QUIT])
         }
     }
 
     /// Runs a statement via the MySQL text protocol (`COM_QUERY 0x03`).
     pub func textQuery(_ sqlText: String) -> Result<sql.QueryResult, sql.SqlError> {
-        if self.isClosed() {
-            return .err(.closed)
-        }
         let w = bytes.ByteWriter.empty()
         w.writeU8(COM_QUERY)
         w.writeBytes(sqlText.utf8.toArray())
-        writePacket(self.stream, seq: 0, payload: w.toBytes())?
-
-        return self.readQueryResult(.text)
+        return self.stream.request { stream in
+            writePacket(stream, seq: 0, payload: w.toBytes())?
+            return self.readQueryResult(.text)
+        }
     }
 
     /// Runs a parameterized statement via `COM_STMT_PREPARE` / `COM_STMT_EXECUTE` /
     /// `COM_STMT_CLOSE`, rewriting portable `$1, $2` placeholders to MySQL `?`.
     pub func executePrepared(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        if self.isClosed() {
-            return .err(.closed)
-        }
         let (nativeSql, boundParams) = sql.bindPlaceholders(sqlText, params: params, for: .mysql)?
+        // One turn covers all three steps.
+        return self.stream.request { _ in self.prepareAndRun(nativeSql, boundParams) }
+    }
 
+    func prepareAndRun(
+        _ nativeSql: String, _ boundParams: [sql.SqlValue]
+    ) -> Result<Result<sql.QueryResult, sql.SqlError>, sql.SqlError> {
         // 1. COM_STMT_PREPARE
         let prepW = bytes.ByteWriter.empty()
         prepW.writeU8(COM_STMT_PREPARE)
         prepW.writeBytes(nativeSql.utf8.toArray())
         writePacket(self.stream, seq: 0, payload: prepW.toBytes())?
 
-        let prepPkt = readPacket(self.stream)?
-        if prepPkt.1.isEmpty {
-            return .err(.protocolError("empty COM_STMT_PREPARE reply"))
+        let prepared = match self.readReply()? {
+            case let .ok(body) => body
+            case let .err(refused) => { return .ok(.err(refused)) }
         }
-        if prepPkt.1[0] == 255 {
-            return .err(parseErrPacket(prepPkt.1))
-        }
-        if prepPkt.1[0] != 0 || prepPkt.1.count < 12 {
+        if prepared[0] != 0 || prepared.count < 12 {
             return .err(.protocolError("invalid COM_STMT_PREPARE_OK packet"))
         }
-        let pr = bytes.ByteReader.fromBytes(prepPkt.1)
+        let pr = bytes.ByteReader.fromBytes(prepared)
         let _ = pr.readU8()
         let stmtId = Int(pr.readU32LE().mapError { _ in sql.SqlError.protocolError("truncated stmt_id") }?)
         let numCols = Int(pr.readU16LE().mapError { _ in sql.SqlError.protocolError("truncated num_cols") }?)
@@ -141,32 +133,31 @@ impl MySqlConn {
         }
 
         // 2. COM_STMT_EXECUTE
-        let execPayload = buildStmtExecutePayload(stmtId, boundParams)
-        let execRes = self.runPreparedExecute(execPayload)
+        writePacket(self.stream, seq: 0, payload: buildStmtExecutePayload(stmtId, boundParams))?
+        let result = self.readQueryResult(.binary)?
 
         // 3. COM_STMT_CLOSE (no response expected)
         let closeW = bytes.ByteWriter.empty()
         closeW.writeU8(COM_STMT_CLOSE)
         closeW.writeU32LE(UInt32(stmtId))
-        let _ = writePacket(self.stream, seq: 0, payload: closeW.toBytes())
-
-        return execRes
-    }
-
-    func runPreparedExecute(_ execPayload: [UInt8]) -> Result<sql.QueryResult, sql.SqlError> {
-        writePacket(self.stream, seq: 0, payload: execPayload)?
-        return self.readQueryResult(.binary)
+        writePacket(self.stream, seq: 0, payload: closeW.toBytes())?
+        return .ok(result)
     }
 
     // Both protocols start with an OK packet or a column count. They differ
     // only in how the values inside each row are encoded.
-    func readQueryResult(_ format: MySqlRowFormat) -> Result<sql.QueryResult, sql.SqlError> {
-        let body = self.readResultPacket()?
+    func readQueryResult(
+        _ format: MySqlRowFormat
+    ) -> Result<Result<sql.QueryResult, sql.SqlError>, sql.SqlError> {
+        let body = match self.readReply()? {
+            case let .ok(body) => body
+            case let .err(refused) => { return .ok(.err(refused)) }
+        }
         if body[0] == 0 {
             let outcome = parseOkPacket(body)?
-            return .ok(sql.QueryResult(
+            return .ok(.ok(sql.QueryResult(
                 columns: [], rows: [], rowsAffected: outcome.rowsAffected, lastInsertId: outcome.lastInsertId
-            ))
+            )))
         }
         let count = readLenEncInt(bytes.ByteReader.fromBytes(body))?
         var definitions: [MySqlColDef] = []
@@ -185,7 +176,11 @@ impl MySqlConn {
         var rows: [sql.SqlRow] = []
         var rowError: sql.SqlError? = nil
         while true {
-            let packet = self.readResultPacket()?
+            let packet = match self.readReply()? {
+                case let .ok(body) => body
+                // The server can also give up between two rows.
+                case let .err(refused) => { return .ok(.err(refused)) }
+            }
             if isEofPacket(packet) { break }
             // A malformed row still has a valid packet boundary. Consume the
             // rest of this result before the caller sends another command.
@@ -201,16 +196,24 @@ impl MySqlConn {
                 case let .err(error) => { rowError = .some(error) }
             }
         }
-        if let error = rowError { return .err(error) }
-        return .ok(sql.QueryResult(columns: columns, rows: rows, rowsAffected: 0, lastInsertId: nil))
+        if let error = rowError { return .ok(.err(error)) }
+        return .ok(.ok(sql.QueryResult(columns: columns, rows: rows, rowsAffected: 0, lastInsertId: nil)))
     }
 
+    // An error packet ends the reply and leaves the session usable, unless it
+    // says that the server is about to hang up.
+    func readReply() -> Result<Result<[UInt8], sql.SqlError>, sql.SqlError> {
+        let (_, body) = readPacket(self.stream)?
+        if body.isEmpty { return .err(.protocolError("empty mysql packet")) }
+        if body[0] != 0xff { return .ok(.ok(body)) }
+        let error = parseErrPacket(body)
+        if case .connection(_) = error { return .err(error) }
+        return .ok(.err(error))
+    }
+
+    // A packet in the middle of a reply, where an error packet has no place.
     func readResultPacket() -> Result<[UInt8], sql.SqlError> {
-        let packet = readPacket(self.stream)?
-        let body = packet.1
-        if body.isEmpty { return .err(.protocolError("empty mysql result packet")) }
-        if body[0] == 0xff { return .err(parseErrPacket(body)) }
-        return .ok(body)
+        self.readReply()?
     }
 }
 

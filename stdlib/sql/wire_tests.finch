@@ -272,3 +272,31 @@ func sqlWireBoundedLineSplitCrlfAndPartialExact() {
     #expect(reader.readBytes(maxBytes: Int.max) == .ok("LAST".utf8.toArray()))
     #expect(reader.readBytes(maxBytes: 1) == .ok([]))
 }
+
+@Test
+func wireRequestClosesTheStreamUnlessTheWholeReplyWasRead() {
+    let refused = Result<Int, SqlError>.err(.syntax("no"))
+    let (client, _) = WireStream.memoryPair()
+    // The statement failed, but its reply was read to the end.
+    #expect(client.request { _ in .ok(refused) } == refused)
+    #expect(client.request { _ in .ok(.ok(1)) } == .ok(1))
+    let early: Result<Int, SqlError> = client.request { _ in .err(.decode("stopped early")) }
+    #expect(early == .err(.decode("stopped early")))
+    #expect(client.isClosed())
+    #expect(client.request { _ in .ok(.ok(1)) } == .err(.closed))
+}
+
+@Test
+func wireFarewellIsSentOnlyBetweenRequests() {
+    let (quiet, first) = WireStream.memoryPair()
+    quiet.close(sending: [7])
+    #expect(first.readExact(1) == .ok([7]))
+    #expect(first.readExact(1) == .err(.closed))
+    let (busy, second) = WireStream.memoryPair()
+    let cut: Result<Int, SqlError> = busy.request { stream in
+        stream.close(sending: [7])
+        return .err(.closed)
+    }
+    #expect(cut == .err(.closed))
+    #expect(second.readExact(1) == .err(.closed))
+}
