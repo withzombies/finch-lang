@@ -143,6 +143,9 @@ func main() {
 
 ## SQLite, PostgreSQL & MySQL Drivers
 
+MySQL `TEXT`, `VARCHAR` and `CHAR` columns arrive as `.text`. `BLOB`,
+`VARBINARY` and `BINARY` columns arrive as `.blob` with their bytes unchanged.
+
 | Module | Key Types | Highlights |
 | :--- | :--- | :--- |
 | `import sqlite` | `SqliteDb`, `SqlitePool` (`Send`) | Native `libsqlite3`, `execBatch`, nested `withSavepoint`. File pools use WAL mode, a five second busy timeout and foreign key checks, and opening fails if these cannot be set. Also top-level `sqlite.open(_:)`, `sqlite.inMemory()`, and `sqlite.openPool(_:maxConnections:)`. |

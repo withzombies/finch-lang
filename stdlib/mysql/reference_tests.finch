@@ -1,7 +1,7 @@
 // https://github.com/go-sql-driver/mysql/blob/5c4921318b01c71a9a7f940d0680b100484fc708/rows_decode_test.go#L168
 @Test
 func bothRowFormatsConsumeTheWholeLengthPrefix() {
-    let column = MySqlColDef(name: "label", colType: MYSQL_TYPE_VAR_STRING)
+    let column = MySqlColDef(name: "label", colType: MYSQL_TYPE_VAR_STRING, charset: 45)
     let cols = [column, column]
     let binary: [UInt8] = [0, 0]
     let prefixes: [[UInt8]] = [[250], [0xfc, 251, 0], [0xfd, 0, 0, 1]]

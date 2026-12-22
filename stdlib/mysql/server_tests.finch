@@ -206,7 +206,7 @@ func myHandleStmtExecute(_ stream: sql.WireStream, _ q: String, _ params: [sql.S
         let _ = writePacket(stream, seq: 3, payload: myBuildColDef("i", colType: MYSQL_TYPE_LONGLONG))
         let _ = writePacket(stream, seq: 4, payload: myBuildColDef("f", colType: MYSQL_TYPE_DOUBLE))
         let _ = writePacket(stream, seq: 5, payload: myBuildColDef("t", colType: MYSQL_TYPE_VAR_STRING))
-        let _ = writePacket(stream, seq: 6, payload: myBuildColDef("raw", colType: MYSQL_TYPE_BLOB))
+        let _ = writePacket(stream, seq: 6, payload: myBuildColDef("raw", colType: MYSQL_TYPE_BLOB, charset: MYSQL_CHARSET_BINARY))
         let _ = writePacket(stream, seq: 7, payload: myBuildColDef("n", colType: MYSQL_TYPE_VAR_STRING))
         let colTypes: [UInt8] = [MYSQL_TYPE_TINY, MYSQL_TYPE_LONGLONG, MYSQL_TYPE_DOUBLE, MYSQL_TYPE_VAR_STRING, MYSQL_TYPE_BLOB, MYSQL_TYPE_VAR_STRING]
         let rowVals: [sql.SqlValue] = [
@@ -287,7 +287,7 @@ func myHandleStmtExecute(_ stream: sql.WireStream, _ q: String, _ params: [sql.S
         let _ = writePacket(stream, seq: 4, payload: myBuildColDef("balance", colType: MYSQL_TYPE_LONGLONG))
         let _ = writePacket(stream, seq: 5, payload: myBuildColDef("rate", colType: MYSQL_TYPE_DOUBLE))
         let _ = writePacket(stream, seq: 6, payload: myBuildColDef("active", colType: MYSQL_TYPE_TINY))
-        let _ = writePacket(stream, seq: 7, payload: myBuildColDef("tag", colType: MYSQL_TYPE_BLOB))
+        let _ = writePacket(stream, seq: 7, payload: myBuildColDef("tag", colType: MYSQL_TYPE_BLOB, charset: MYSQL_CHARSET_BINARY))
         let _ = writePacket(stream, seq: 8, payload: myBuildColDef("note", colType: MYSQL_TYPE_VAR_STRING))
         let colTypes: [UInt8] = [MYSQL_TYPE_LONGLONG, MYSQL_TYPE_VAR_STRING, MYSQL_TYPE_LONGLONG, MYSQL_TYPE_DOUBLE, MYSQL_TYPE_TINY, MYSQL_TYPE_BLOB, MYSQL_TYPE_VAR_STRING]
         var seq: UInt8 = 9

@@ -217,6 +217,16 @@ func parseInitialHandshake(_ body: [UInt8]) -> Result<MySqlHandshake, sql.SqlErr
 struct MySqlColDef {
     let name: String
     let colType: UInt8
+    let charset: UInt16
+}
+
+impl MySqlColDef {
+    // MySQL sends one type code for TEXT and BLOB, and one for VARCHAR and
+    // VARBINARY. Only the character set tells text from bytes.
+    func holdsBytes() -> Bool {
+        let either = [MYSQL_TYPE_BLOB, MYSQL_TYPE_VARCHAR, MYSQL_TYPE_VAR_STRING, MYSQL_TYPE_STRING]
+        return self.charset == MYSQL_CHARSET_BINARY && either.contains(self.colType)
+    }
 }
 
 func parseColumnDef41(_ body: [UInt8]) -> Result<MySqlColDef, sql.SqlError> {
@@ -228,14 +238,14 @@ func parseColumnDef41(_ body: [UInt8]) -> Result<MySqlColDef, sql.SqlError> {
     let nameBytes = readLenEncBytes(r)? // name
     let _ = readLenEncBytes(r)? // org_name
     let _ = readLenEncInt(r)? // fixed-length fields len (0x0C)
-    let _ = r.readU16LE() // charset
+    let charset = r.readU16LE().mapError { _ in sql.SqlError.protocolError("truncated column character set") }?
     let _ = r.readU32LE() // column length
     let colType = r.readU8().mapError { _ in sql.SqlError.protocolError("truncated column type") }?
-    return .ok(MySqlColDef(name: String.fromUtf8Lossy(nameBytes), colType: colType))
+    return .ok(MySqlColDef(name: String.fromUtf8Lossy(nameBytes), colType: colType, charset: charset))
 }
 
 func decodeTextCell(_ col: MySqlColDef, _ raw: [UInt8]) -> Result<sql.SqlValue, sql.SqlError> {
-    if col.colType == MYSQL_TYPE_BLOB {
+    if col.holdsBytes() {
         return .ok(.blob(raw))
     }
     let text = String.fromUtf8Lossy(raw)
@@ -307,7 +317,7 @@ func decodeBinaryRow(_ body: [UInt8], cols: [MySqlColDef]) -> Result<[sql.SqlVal
         } else if col.colType == MYSQL_TYPE_DOUBLE {
             let value = r.readF64LE().mapError { _ in sql.SqlError.protocolError("truncated mysql DOUBLE") }?
             vals = vals.appending(.float(value))
-        } else if col.colType == MYSQL_TYPE_BLOB {
+        } else if col.holdsBytes() {
             let raw = readLenEncBytes(r)?
             vals = vals.appending(.blob(raw))
         } else {
@@ -406,6 +416,9 @@ let COM_STMT_PREPARE: UInt8 = 22
 let COM_STMT_EXECUTE: UInt8 = 23
 
 let COM_STMT_CLOSE: UInt8 = 25
+
+// The "binary" character set marks values that are not text.
+let MYSQL_CHARSET_BINARY: UInt16 = 63
 
 let MYSQL_TYPE_TINY: UInt8 = 1
 

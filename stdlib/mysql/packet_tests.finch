@@ -24,7 +24,7 @@ func myBuildEofPacket() -> [UInt8] {
     [254, 0, 0, 2, 0]
 }
 
-func myBuildColDef(_ name: String, colType: UInt8) -> [UInt8] {
+func myBuildColDef(_ name: String, colType: UInt8, charset: UInt16 = 45) -> [UInt8] {
     let w = bytes.ByteWriter.empty()
     writeLenEncBytes(w, "def".utf8.toArray())
     writeLenEncBytes(w, "app".utf8.toArray())
@@ -33,7 +33,7 @@ func myBuildColDef(_ name: String, colType: UInt8) -> [UInt8] {
     writeLenEncBytes(w, name.utf8.toArray())
     writeLenEncBytes(w, name.utf8.toArray())
     w.writeU8(12)
-    w.writeU16LE(45) // utf8mb4
+    w.writeU16LE(charset) // utf8mb4 unless given
     w.writeU32LE(255)
     w.writeU8(colType)
     w.writeU16LE(0)
@@ -168,8 +168,8 @@ func myBytesEqual(_ a: [UInt8], _ b: [UInt8]) -> Bool {
 
 @Test
 func mysqlBinaryFloatKeepsNextColumnAligned() {
-    let temp = MySqlColDef(name: "temp", colType: MYSQL_TYPE_FLOAT)
-    let count = MySqlColDef(name: "count", colType: MYSQL_TYPE_TINY)
+    let temp = MySqlColDef(name: "temp", colType: MYSQL_TYPE_FLOAT, charset: MYSQL_CHARSET_BINARY)
+    let count = MySqlColDef(name: "count", colType: MYSQL_TYPE_TINY, charset: MYSQL_CHARSET_BINARY)
     // Header, empty NULL bitmap, little-endian binary32 1.5, TINY 7.
     let payload: [UInt8] = [0, 0, 0, 0, 0xc0, 0x3f, 7]
     guard let row = decodeBinaryRow(payload, cols: [temp, count]).ok() else {
@@ -182,7 +182,7 @@ func mysqlBinaryFloatKeepsNextColumnAligned() {
 
 @Test
 func mysqlTextRowsKeepEmptyAndNullDistinct() {
-    let name = MySqlColDef(name: "name", colType: MYSQL_TYPE_VAR_STRING)
+    let name = MySqlColDef(name: "name", colType: MYSQL_TYPE_VAR_STRING, charset: 45)
     let row = decodeTextRow([0, 0xfb, 1, 65], cols: [name, name, name])
     #expect(row == .ok([.text(""), .nullValue, .text("A")]))
     #expect(decodeTextRow([1], cols: [name]).isErr)
@@ -227,4 +227,29 @@ func mysqlMalformedRowDoesNotLeakIntoNextQuery() {
     #expect(next?.rowsAffected == .some(3))
     client.close()
     pair.1.close()
+}
+
+@Test func charsetSeparatesTextFromBytes() -> Result<Void, sql.SqlError> {
+    let raw = "wren".utf8.toArray()
+    let data = writtenCell(raw)
+    for type in [MYSQL_TYPE_BLOB, MYSQL_TYPE_VARCHAR, MYSQL_TYPE_VAR_STRING, MYSQL_TYPE_STRING] {
+        let text = parseColumnDef41(myBuildColDef("a", colType: type))?
+        let binary = parseColumnDef41(myBuildColDef("a", colType: type, charset: MYSQL_CHARSET_BINARY))?
+        #expect(decodeTextRow(data, cols: [text]) == .ok([.text("wren")]))
+        #expect(decodeTextRow(data, cols: [binary]) == .ok([.blob(raw)]))
+        let header: [UInt8] = [0, 0]
+        let row = header.appending(contentsOf: data)
+        #expect(decodeBinaryRow(row, cols: [text]) == .ok([.text("wren")]))
+        #expect(decodeBinaryRow(row, cols: [binary]) == .ok([.blob(raw)]))
+    }
+    // MySQL gives numbers and dates the binary character set too.
+    let date = parseColumnDef41(myBuildColDef("d", colType: 10, charset: MYSQL_CHARSET_BINARY))?
+    #expect(decodeTextRow(writtenCell("2026-12-21".utf8.toArray()), cols: [date]) == .ok([.text("2026-12-21")]))
+    return .ok(())
+}
+
+func writtenCell(_ raw: [UInt8]) -> [UInt8] {
+    let w = bytes.ByteWriter.empty()
+    writeLenEncBytes(w, raw)
+    return w.toBytes()
 }
