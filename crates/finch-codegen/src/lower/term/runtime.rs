@@ -3,9 +3,12 @@
 //! result slots. [`plan`] states each of them once. The descriptor table
 //! reads the same plans to find the element types that a module needs.
 
-use cranelift_codegen::ir::{InstBuilder, Value, condcodes::IntCC, types};
+use std::mem::offset_of;
+
+use cranelift_codegen::ir::{BlockArg, InstBuilder, Value, condcodes::IntCC, types};
 use cranelift_frontend::FunctionBuilder;
 use cranelift_module::{DataDescription, Module};
+use finch_abi::BufferHeader;
 use finch_abi::symbols::*;
 use finch_mir::{MirConst, MirModule, MirType, Operand};
 
@@ -319,6 +322,7 @@ pub(super) fn lower(
             let granted = fl.runtime_value(fb, name, &[actor, site, len])?;
             fb.ins().brif(granted, call.exits.ok, &[], cancel, &[]);
         }
+        RT_ARRAY_LEN | RT_DICT_LEN | RT_SET_LEN => length(fl, fb, call)?,
         RT_SCOPE_DRAIN => tasks::drain(fl, fb, call)?,
         RT_UNPACK_PAR_ERR => tasks::take_error(fl, fb, call)?,
         RT_SCOPE_SIGNAL_ERR => tasks::signal_error(fl, fb, call)?,
@@ -334,6 +338,25 @@ pub(super) fn lower(
         },
     }
     Ok(true)
+}
+
+/// Reads the length from the header of a collection. A null handle is empty.
+fn length(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    fb: &mut FunctionBuilder<'_>,
+    call: &Call<'_>,
+) -> Result<(), CodegenError> {
+    let buffer = call.word(fl, 0)?;
+    let (filled, done) = (fb.create_block(), fb.create_block());
+    let length = fb.append_block_param(done, types::I64);
+    let zero = fb.ins().iconst(types::I64, 0);
+    fb.ins()
+        .brif(buffer, filled, &[], done, &[BlockArg::Value(zero)]);
+    fb.switch_to_block(filled);
+    let stored = load(fb, types::I64, buffer, offset_of!(BufferHeader, len));
+    fb.ins().jump(done, &[BlockArg::Value(stored)]);
+    fb.switch_to_block(done);
+    call.finish(fl, fb, LoweredValue::Scalar(length))
 }
 
 /// A module-level atomic or service lives in one cell for the whole process.
