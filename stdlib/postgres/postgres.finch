@@ -362,11 +362,18 @@ impl PostgresConn {
         var firstError: sql.SqlError? = nil
 
         var done = false
+        var batch: [(UInt8, [UInt8])] = []
+        var next = 0
         while !done {
-            let message = readBackendMessage(self.stream)
-            // A server that ends the session says why before it hangs up.
-            if message.isErr, let reason = firstError { return .err(reason) }
-            let (tag, payload) = message?
+            if next == batch.count {
+                let more = readBackendMessages(self.stream)
+                // A server that ends the session says why before it hangs up.
+                if more.isErr, let reason = firstError { return .err(reason) }
+                batch = more?
+                next = 0
+            }
+            let (tag, payload) = batch[next]
+            next += 1
             // After an error, read the rest of the reply before returning.
             if firstError.isSome && tag != 90 && tag != 83 { continue }
             if tag == 49 || tag == 50 || tag == 110 || tag == 73 || tag == 78 || tag == 65 {

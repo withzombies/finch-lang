@@ -502,3 +502,21 @@ func pgPlaceholdersFollowTheBackslashSettingOfTheSession() {
     pgSendReady(server, status: 73)
     #expect(db.runExtended(text, params: [.int(1)]).isOk)
 }
+
+@Test
+func pgBatchOfMessagesStopsAtTheEndOfTheReply() {
+    let (client, server) = sql.WireStream.memoryPair()
+    let db = sharedPgConn(client)
+    // Both replies and half a message arrive together, and a stray notice between.
+    pgSendRows(server, "a", rows: ["1", "2", "3"])
+    pgSendReady(server, status: 73)
+    _ = server.writeAll(writeFramed(78, [0]))
+    pgSendRows(server, "b", rows: ["4"])
+    _ = server.writeAll([90, 0, 0])
+    #expect(db.simpleQuery("one").map { r in r.rows.count } == .ok(3))
+    par let second = db.simpleQuery("two")
+    tasks.sleep(milliseconds: 20)
+    _ = server.writeAll([0, 5, 73])
+    #expect(second.map { r in r.rows.map { row in row.values } } == .ok([[.text("4")]]))
+    #expect(!db.isClosed())
+}

@@ -101,6 +101,18 @@ impl WireStream {
         return .ok(self.decodeBytes(self.pending.bytes.readExact(count, chunk: 16384, from: { n in self.rawReadSome(n) })?))
     }
 
+    /// Passes the bytes that have already arrived to `parse`, as one array and
+    /// the offset of the first. Removes as many as `parse` reports and returns
+    /// its other result. A driver can take many small messages this way without
+    /// waiting for the buffer once for each. The array is empty on a closed stream.
+    pub func consume<T: Send>(_ parse: ([UInt8], Int) -> (Int, T)) -> T {
+        if self.isClosed() { return parse([], 0).1 }
+        if self.xorKey == 0 { return self.pending.bytes.consume(parse) }
+        return self.pending.bytes.consume { raw, start in
+            parse(self.decodeBytes(raw.slice(start..<raw.count)), 0)
+        }
+    }
+
     /// Reads one byte.
     pub func readByte() -> Result<UInt8, IOError> {
         let one = self.readExact(1)?

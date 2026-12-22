@@ -60,6 +60,26 @@ func readBackendMessage(_ stream: sql.WireStream) -> Result<(UInt8, [UInt8]), sq
     return .ok((tag, body))
 }
 
+// Every whole message that has arrived, up to the end of the reply, or the next
+// one after a wait. A late message after the end stays for the next reply.
+func readBackendMessages(_ stream: sql.WireStream) -> Result<[(UInt8, [UInt8])], sql.SqlError> {
+    let arrived = stream.consume { data, start in
+        var messages: [(UInt8, [UInt8])] = []
+        var at = start
+        while at + 5 <= data.count {
+            let size = Int(data[at + 1]) * 16777216 + Int(data[at + 2]) * 65536 + Int(data[at + 3]) * 256 + Int(data[at + 4])
+            // A wrong size is reported by the read below.
+            if size < 4 || at + 1 + size > data.count { break }
+            messages = messages.appending((data[at], data.slice((at + 5)..<(at + 1 + size))))
+            let tag = data[at]
+            at += 1 + size
+            if tag == 90 { break }
+        }
+        return (at - start, messages)
+    }
+    return .ok(if arrived.isEmpty { [readBackendMessage(stream)?] } else { arrived })
+}
+
 func readNullTermString(_ data: [UInt8], at start: Int) -> Result<(String, Int), sql.SqlError> {
     var i = start
     while i < data.count && data[i] != 0 {

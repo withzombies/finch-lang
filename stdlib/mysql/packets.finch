@@ -130,6 +130,26 @@ func readPacket(_ stream: sql.WireStream, limit: Int = 1_073_741_824) -> Result<
     return .err(.closed)
 }
 
+// Every whole packet of a result that has arrived, through the one that ends
+// it, or the next one after a wait. An error also ends a result.
+func readRowPackets(_ stream: sql.WireStream, okLayout: Bool) -> Result<[[UInt8]], sql.SqlError> {
+    let arrived = stream.consume { data, start in
+        var packets: [[UInt8]] = []
+        var at = start
+        while at + 4 <= data.count {
+            let size = Int(data[at]) + Int(data[at + 1]) * 256 + Int(data[at + 2]) * 65536
+            // The read below joins a message of several packets.
+            if size == MYSQL_PACKET_LIMIT || at + 4 + size > data.count { break }
+            let body = data.slice((at + 4)..<(at + 4 + size))
+            packets = packets.appending(body)
+            at += 4 + size
+            if body.first == .some(255) || isEofPacket(body, okLayout: okLayout) { break }
+        }
+        return (at - start, packets)
+    }
+    return .ok(if arrived.isEmpty { [(readPacket(stream)?).1] } else { arrived })
+}
+
 // Many errors have the general state HY000 and only their number tells them
 // apart. The number comes first for that reason.
 func classifyMySqlErr(_ code: Int, _ state: String, _ text: String) -> sql.SqlError {

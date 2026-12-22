@@ -189,8 +189,16 @@ impl MySqlConn {
 
         var rows: [sql.SqlRow] = []
         var rowError: sql.SqlError? = nil
+        var batch: [[UInt8]] = []
+        var next = 0
         while true {
-            let packet = match self.readReply()? {
+            if next == batch.count {
+                batch = readRowPackets(self.stream, okLayout: self.deprecateEof)?
+                next = 0
+            }
+            let body = batch[next]
+            next += 1
+            let packet = match checkReply(body)? {
                 case let .ok(body) => body
                 // The server can also give up between two rows.
                 case let .err(refused) => { return .ok(.err(refused)) }
@@ -253,17 +261,22 @@ impl MySqlConn {
     // says that the server is about to hang up.
     func readReply() -> Result<Result<[UInt8], sql.SqlError>, sql.SqlError> {
         let (_, body) = readPacket(self.stream)?
-        if body.isEmpty { return .err(.protocolError("empty mysql packet")) }
-        if body[0] != 0xff { return .ok(.ok(body)) }
-        let error = parseErrPacket(body)
-        if case .connection(_) = error { return .err(error) }
-        return .ok(.err(error))
+        return checkReply(body)
     }
 
     // A packet in the middle of a reply, where an error packet has no place.
     func readResultPacket() -> Result<[UInt8], sql.SqlError> {
         self.readReply()?
     }
+}
+
+// The packet, the error that it holds, or an outer error if the session is over.
+func checkReply(_ body: [UInt8]) -> Result<Result<[UInt8], sql.SqlError>, sql.SqlError> {
+    if body.isEmpty { return .err(.protocolError("empty mysql packet")) }
+    if body[0] != 0xff { return .ok(.ok(body)) }
+    let error = parseErrPacket(body)
+    if case .connection(_) = error { return .err(error) }
+    return .ok(.err(error))
 }
 
 enum MySqlRowFormat {
