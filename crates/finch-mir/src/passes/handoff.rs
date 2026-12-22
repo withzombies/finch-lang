@@ -148,71 +148,49 @@ fn lower_publication_site(
             continue;
         };
 
-        // Materialize private outgoing slot for Transfer arguments (or ensure local for promotion).
-        let outgoing_local = match h_arg.mode {
-            HandoffMode::Transfer => {
+        // A transfer always moves into a private slot. A shared copy needs one
+        // only if it reads a field, since promotion works on a local.
+        let transfers = h_arg.mode == HandoffMode::Transfer;
+        let local = match arg_op.place().and_then(Place::whole) {
+            Some(local) if !transfers => local,
+            _ => {
+                let name = if transfers {
+                    "handoff_msg"
+                } else {
+                    "handoff_copy"
+                };
                 let slot = func.add_local(
                     arg_ty.clone(),
                     LocalKind::Temp,
                     true,
-                    Some("handoff_msg".into()),
+                    Some(name.into()),
                     span,
                     crate::ir::ScopeId::ROOT,
                 );
-                let orig_op = std::mem::replace(arg_op, Operand::move_local(slot));
-                // Force a move into the private outgoing slot.
-                let move_op = match orig_op {
-                    Operand::Copy(p) | Operand::Move(p) => Operand::Move(p),
-                    other => other,
+                let value = match std::mem::replace(arg_op, Operand::move_local(slot)) {
+                    Operand::Copy(place) if transfers => Operand::Move(place),
+                    value => value,
                 };
-                prep_stmts.push(Statement::assign(
-                    Place::local(slot),
-                    Rvalue::Use(move_op),
-                    span,
-                ));
-
-                // Different payloads can have a common sender-side owner.
-                for &alias in &h_arg.aliases {
-                    if retired_aliases.insert(alias) {
-                        // Leave malformed metadata intact for the located verifier error.
-                        let Some(decl) = func.local_decl(alias) else {
-                            continue;
-                        };
-                        let alias_ty = &decl.ty;
-                        let cyclic = alias_ty.reaches_cycle(module) || alias_ty.can_cycle(module);
-                        retirements.push((alias, cyclic));
-                    }
-                }
-
+                let dest = Place::local(slot);
+                prep_stmts.push(Statement::assign(dest, Rvalue::Use(value), span));
                 slot
             }
-            HandoffMode::ShareCopy => {
-                if let Some(p) = arg_op.place()
-                    && p.is_local()
+        };
+        if transfers {
+            // Different payloads can have a common sender-side owner.
+            for &alias in &h_arg.aliases {
+                // Leave malformed metadata intact for the located verifier error.
+                if retired_aliases.insert(alias)
+                    && let Some(decl) = func.local_decl(alias)
                 {
-                    p.local
-                } else {
-                    let slot = func.add_local(
-                        arg_ty.clone(),
-                        LocalKind::Temp,
-                        true,
-                        Some("handoff_copy".into()),
-                        span,
-                        crate::ir::ScopeId::ROOT,
-                    );
-                    let orig_op = std::mem::replace(arg_op, Operand::move_local(slot));
-                    prep_stmts.push(Statement::assign(
-                        Place::local(slot),
-                        Rvalue::Use(orig_op),
-                        span,
-                    ));
-                    slot
+                    let cyclic = decl.ty.reaches_cycle(module) || decl.ty.can_cycle(module);
+                    retirements.push((alias, cyclic));
                 }
             }
-        };
+        }
 
         claims.push(Outgoing {
-            local: outgoing_local,
+            local,
             reaches_cycle: arg_ty.reaches_cycle(module),
             relies_on_drain: h_arg.relies_on_drain,
             promotion: promotion_for(

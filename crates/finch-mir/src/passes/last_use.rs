@@ -1,0 +1,245 @@
+//! Turn the last read of a counted value into a move, so that its claim goes
+//! to the new owner without a retain and a release.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::ir::{
+    LocalId, LocalKind, MirCallee, MirFunction, MirModule, Operand, Place, Projection, Rvalue,
+    StatementKind, TerminatorKind,
+};
+
+use super::arc_elaborate::CallConventions;
+
+/// Promote every last use in `func` and return how many there were.
+pub(super) fn promote(
+    module: &MirModule,
+    func: &mut MirFunction,
+    calls: &CallConventions,
+) -> usize {
+    let mut last = LastUse {
+        claims: func.locals.iter().map(|d| d.owns_claim(module)).collect(),
+        pinned: pinned_locals(module, func),
+        promoted: 0,
+    };
+    let live_out = compute_live_out(func);
+    // Reuse one live set per block. Replacing Copy with Move preserves the
+    // place read, so both have the same backwards liveness transfer.
+    for (block, mut live) in func.blocks.iter_mut().zip(live_out) {
+        if let Some(term) = &mut block.terminator {
+            match &mut term.kind {
+                TerminatorKind::Call { callee, args, .. } => {
+                    // The callee reads a borrowed argument and its own place
+                    // after it takes the others.
+                    let mut uses = Uses::new();
+                    let mut kept = BTreeSet::new();
+                    for (index, arg) in args.iter().enumerate() {
+                        if let Some(p) = arg.place() {
+                            *uses.entry(p.local).or_insert(0) += 1;
+                            if !calls.consumes(callee, index) {
+                                kept.insert(p.local);
+                            }
+                        }
+                    }
+                    if let MirCallee::Closure(p) | MirCallee::FnPtr(p) = callee {
+                        kept.insert(p.local);
+                    }
+                    for arg in args {
+                        last.operand(arg, &live, |local| kept.contains(&local), &mut uses);
+                    }
+                }
+                TerminatorKind::PropagateError { error: Some(op) } => {
+                    last.operand(op, &live, |_| false, &mut Uses::new());
+                }
+                _ => {}
+            }
+            transfer_terminator(&term.kind, &mut live);
+        }
+
+        // A short-lived snapshot can be the last read of the old value
+        // in `x = x.copy(...)`. Moving x into it would release x before
+        // installing its replacement. Keep a distinct claim for that read.
+        let mut snapshots = BTreeSet::new();
+        for stmt in block.statements.iter_mut().rev() {
+            match &mut stmt.kind {
+                StatementKind::RcDec { place, .. } if place.is_local() => {
+                    snapshots.insert(place.local);
+                }
+                StatementKind::Assign {
+                    dest,
+                    value: Rvalue::Use(Operand::Copy(_)),
+                } if dest.is_local() && snapshots.remove(&dest.local) => {}
+                StatementKind::Assign { dest, value } => {
+                    // Keep operand evaluation order within the instruction.
+                    // Only the last use may consume a repeated operand. Also
+                    // preserve the destination for projections and x = x.
+                    let mut uses = Uses::new();
+                    value.for_each_place(|p| *uses.entry(p.local).or_insert(0) += 1);
+                    value.for_each_operand_mut(|op| {
+                        last.operand(op, &live, |local| local == dest.local, &mut uses);
+                    });
+                }
+                StatementKind::WeakStore { dest, value } => {
+                    let keeps = |local| local == dest.local;
+                    last.operand(value, &live, keeps, &mut Uses::new());
+                }
+                _ => {}
+            }
+            transfer_statement(&stmt.kind, &mut live);
+        }
+    }
+    last.promoted
+}
+
+/// How often the rest of an instruction reads each local.
+type Uses = BTreeMap<LocalId, usize>;
+
+struct LastUse {
+    /// Which locals own a counted reference.
+    claims: Vec<bool>,
+    pinned: BTreeSet<LocalId>,
+    promoted: usize,
+}
+
+impl LastUse {
+    fn operand(
+        &mut self,
+        op: &mut Operand,
+        live_after: &BTreeSet<LocalId>,
+        keeps: impl Fn(LocalId) -> bool,
+        remaining: &mut Uses,
+    ) {
+        let Some(place) = op.place() else { return };
+        let left = remaining.get_mut(&place.local).map_or(0, |count| {
+            *count = count.saturating_sub(1);
+            *count
+        });
+        if let Operand::Copy(place) = op
+            && let Some(local) = place.whole()
+            && left == 0
+            && self.claims[local.index()]
+            && !live_after.contains(&local)
+            && !self.pinned.contains(&local)
+            && !keeps(local)
+        {
+            *op = Operand::move_local(local);
+            self.promoted += 1;
+        }
+    }
+}
+
+fn pinned_locals(module: &MirModule, func: &MirFunction) -> BTreeSet<LocalId> {
+    // Locals pinned live for `scoped` `onExit` actions or user-declared `Drop`
+    // resource bindings cannot be last-use-moved out before `ConsumeExitAction`,
+    // explicit reassignment, or scope exit (`guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`).
+    let mut pinned: BTreeSet<LocalId> = func
+        .exit_actions
+        .iter()
+        .filter_map(|ea| ea.resource_local)
+        .collect();
+    pinned.extend(&func.borrowed_params);
+    for (idx, decl) in func.locals.iter().enumerate() {
+        // A read can be the last use in the dataflow graph without
+        // being the end of a named binding's observable lifetime.
+        if decl.kind == LocalKind::User && decl.ty.release_is_observable(module) {
+            pinned.insert(LocalId::new(idx as u32));
+        }
+    }
+
+    // A handoff retires its own aliases. Last-use promotion cannot move one
+    // of them away first, even if no other instruction reads it.
+    for (_, meta) in func.handoffs() {
+        for arg in &meta.args {
+            pinned.extend(&arg.aliases);
+        }
+    }
+    pinned
+}
+
+fn compute_live_out(func: &MirFunction) -> Vec<BTreeSet<LocalId>> {
+    let n = func.blocks.len();
+    let mut live_in = vec![BTreeSet::new(); n];
+    let mut live_out = vec![BTreeSet::new(); n];
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for b_idx in (0..n).rev() {
+            let block = &func.blocks[b_idx];
+            let mut out = BTreeSet::new();
+            if let Some(term) = &block.terminator {
+                for succ in term.kind.successors() {
+                    if let Some(succ_in) = live_in.get(succ.index()) {
+                        out.extend(succ_in.iter().copied());
+                    }
+                }
+            }
+
+            let mut cur = out.clone();
+            if let Some(term) = &block.terminator {
+                transfer_terminator(&term.kind, &mut cur);
+            }
+            for stmt in block.statements.iter().rev() {
+                transfer_statement(&stmt.kind, &mut cur);
+            }
+
+            if out != live_out[b_idx] {
+                live_out[b_idx] = out;
+                changed = true;
+            }
+            if cur != live_in[b_idx] {
+                live_in[b_idx] = cur;
+                changed = true;
+            }
+        }
+    }
+
+    live_out
+}
+
+fn transfer_statement(kind: &StatementKind, live: &mut BTreeSet<LocalId>) {
+    match kind {
+        StatementKind::Assign { dest, value } if dest.is_local() => {
+            live.remove(&dest.local);
+            value.for_each_place(|p| add_place_uses(p, live));
+        }
+        StatementKind::StorageLive(local) | StatementKind::StorageDead(local) => {
+            live.remove(local);
+        }
+        _ => kind.for_each_place(|p| add_place_uses(p, live)),
+    }
+}
+
+fn transfer_terminator(kind: &TerminatorKind, live: &mut BTreeSet<LocalId>) {
+    match kind {
+        TerminatorKind::Call { dest, callee, .. } => {
+            match dest {
+                Some(dest) if dest.is_local() => {
+                    live.remove(&dest.local);
+                }
+                Some(dest) => add_place_uses(dest, live),
+                None => {}
+            }
+            if let MirCallee::Closure(p) | MirCallee::FnPtr(p) = callee {
+                add_place_uses(p, live);
+            }
+        }
+        TerminatorKind::Return => {
+            live.insert(LocalId::RETURN_PLACE);
+        }
+        _ => {}
+    }
+    kind.for_each_operand(|op| {
+        if let Some(p) = op.place() {
+            add_place_uses(p, live);
+        }
+    });
+}
+
+fn add_place_uses(place: &Place, live: &mut BTreeSet<LocalId>) {
+    live.insert(place.local);
+    for proj in &place.projections {
+        if let Projection::Index(idx) = proj {
+            live.insert(*idx);
+        }
+    }
+}

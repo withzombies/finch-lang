@@ -11,6 +11,7 @@
 pub mod arc_elaborate;
 pub mod cursor_sroa;
 pub mod handoff;
+mod last_use;
 pub mod tail_loop;
 
 pub use arc_elaborate::{ArcElaborateStats, run_arc_elaboration};

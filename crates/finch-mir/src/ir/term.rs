@@ -262,6 +262,20 @@ pub enum TerminatorKind {
 }
 
 impl TerminatorKind {
+    /// A call that cannot fail or stop and has no result.
+    pub fn call(callee: MirCallee, args: Vec<Operand>, ok: BlockId) -> Self {
+        Self::Call {
+            callee,
+            args,
+            dest: None,
+            ok,
+            err: None,
+            cancel: None,
+            commits_grant: false,
+            handoff: None,
+        }
+    }
+
     /// Returns all outgoing successor [`BlockId`]s of this terminator.
     pub fn successors(&self) -> Vec<BlockId> {
         match self {

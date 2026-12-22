@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use finch_abi::symbols;
 
 use crate::ir::{
-    ClassId, ClassKind, LocalId, LocalKind, MirCallee, MirFunction, MirModule, Operand, Place,
-    Projection, Rvalue, Statement, StatementKind, TerminatorKind,
+    ClassId, ClassKind, LocalId, LocalKind, MirCallee, MirFunction, MirModule, MirType, Operand,
+    Place, Projection, Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
 };
 
 /// Summary statistics returned by [`run_cursor_sroa`].
@@ -75,30 +75,7 @@ fn find_non_escaping_cursors(module: &MirModule, func: &MirFunction) -> Vec<Curs
         if count != 1 {
             continue;
         }
-        // Build transitive alias set of `root_local`.
-        let mut aliases = BTreeSet::new();
-        aliases.insert(root_local);
-        loop {
-            let mut added = false;
-            for block in &func.blocks {
-                for stmt in &block.statements {
-                    if let StatementKind::Assign {
-                        dest,
-                        value: Rvalue::Use(Operand::Copy(src) | Operand::Move(src)),
-                    } = &stmt.kind
-                        && dest.is_local()
-                        && src.is_local()
-                        && aliases.contains(&src.local)
-                        && aliases.insert(dest.local)
-                    {
-                        added = true;
-                    }
-                }
-            }
-            if !added {
-                break;
-            }
-        }
+        let aliases = func.with_copies([root_local]);
 
         // An alias can outlive the name which created the snapshot. If a
         // release can run Drop or clear a weak reference, ARC must determine
@@ -129,127 +106,60 @@ fn cursor_escapes(
     aliases: &BTreeSet<LocalId>,
     shared_observable: bool,
 ) -> bool {
-    if aliases.contains(&LocalId::RETURN_PLACE) {
+    if aliases.contains(&LocalId::RETURN_PLACE) || func.params.iter().any(|p| aliases.contains(p)) {
         return true;
     }
-    for &param in &func.params {
-        if aliases.contains(&param) {
-            return true;
-        }
-    }
-
-    let place_is_bare_alias = |p: &Place| p.is_local() && aliases.contains(&p.local);
-    let check_place_non_escaping = |p: &Place| !aliases.contains(&p.local) || is_cursor_field(p);
+    let is_alias = |p: &Place| p.whole().is_some_and(|id| aliases.contains(&id));
+    let escapes = |p: &Place| aliases.contains(&p.local) && !is_cursor_field(p);
 
     for block in &func.blocks {
         for stmt in &block.statements {
+            let mut escaped = false;
             match &stmt.kind {
-                StatementKind::Assign { dest, value } => {
-                    // Single AllocClass definition of root_local is allowed.
-                    if dest.is_local()
-                        && dest.local == root_local
-                        && matches!(value, Rvalue::AllocClass { .. })
-                    {
-                        let mut field_uses_alias = false;
-                        value.for_each_operand(|op| {
-                            if let Some(p) = op.place()
-                                && !check_place_non_escaping(p)
-                            {
-                                field_uses_alias = true;
-                            }
-                        });
-                        if field_uses_alias {
-                            return true;
-                        }
-                        continue;
+                StatementKind::Assign { dest, value } if is_alias(dest) => match value {
+                    // The definition and copies between aliases disappear.
+                    // Any other write means that an alias has two sources.
+                    Rvalue::AllocClass { .. } if dest.local == root_local => {
+                        value.for_each_place(|p| escaped |= escapes(p));
                     }
-
-                    // Pure local alias copy/move within `aliases` is allowed.
-                    if place_is_bare_alias(dest)
-                        && let Rvalue::Use(Operand::Copy(src) | Operand::Move(src)) = value
-                        && place_is_bare_alias(src)
-                    {
-                        continue;
+                    Rvalue::Use(Operand::Copy(source) | Operand::Move(source)) => {
+                        escaped = !is_alias(source);
                     }
-
-                    // Any other write directly to an alias local means non-SROA merge/redef.
-                    if place_is_bare_alias(dest) {
-                        return true;
-                    }
-                    if !check_place_non_escaping(dest) {
-                        return true;
-                    }
-
-                    let mut escaped = false;
-                    value.for_each_place(|p| escaped |= !check_place_non_escaping(p));
-                    if escaped {
-                        return true;
-                    }
+                    _ => escaped = true,
+                },
+                // Counting a whole cursor can only be lowered safely when there is a
+                // single alias (otherwise dropping one alias in already-elaborated MIR
+                // could drop or leak owned fields like `Array<T>` snapshots).
+                StatementKind::RcInc(p) | StatementKind::RcDec { place: p, .. } if is_alias(p) => {
+                    escaped = aliases.len() > 1;
                 }
-                StatementKind::RcInc(p) | StatementKind::RcDec { place: p, .. } => {
-                    // Cursor-level RcInc/RcDec can only be lowered safely when there is a
-                    // single alias (otherwise dropping one alias in already-elaborated MIR
-                    // could drop or leak owned fields like `Array<T>` snapshots).
-                    if p.is_local() && aliases.contains(&p.local) && aliases.len() > 1 {
-                        return true;
-                    }
-                    if aliases.contains(&p.local) && !p.is_local() && !is_cursor_field(p) {
-                        return true;
-                    }
+                StatementKind::StorageDead(local) => {
+                    escaped = shared_observable && aliases.contains(local);
                 }
-                StatementKind::StorageDead(local)
-                    if shared_observable && aliases.contains(local) =>
-                {
-                    return true;
-                }
-                StatementKind::StorageLive(_) | StatementKind::StorageDead(_) => {}
-                StatementKind::WeakStore { dest, value } => {
-                    if !check_place_non_escaping(dest) {
-                        return true;
-                    }
-                    if let Some(p) = value.place()
-                        && !check_place_non_escaping(p)
-                    {
-                        return true;
-                    }
-                }
-                StatementKind::WeakClear(p)
-                | StatementKind::MakeShared(p)
-                | StatementKind::MakeSharedLeaves(p) => {
-                    if !check_place_non_escaping(p) {
-                        return true;
-                    }
-                }
-                StatementKind::FlushSuspects
-                | StatementKind::ArmExitAction(_)
-                | StatementKind::ConsumeExitAction(_)
-                | StatementKind::SetCancelMask(_)
-                | StatementKind::PollCheck => {}
+                kind => kind.for_each_place(|p| escaped |= escapes(p)),
+            }
+            if escaped {
+                return true;
             }
         }
 
-        if let Some(term) = &block.terminator {
-            if let TerminatorKind::Call {
+        match block.terminator.as_ref().map(|term| &term.kind) {
+            Some(TerminatorKind::Call {
                 callee, dest, args, ..
-            } = &term.kind
-            {
-                if call_exposes_cursor(
-                    callee,
-                    dest.as_ref(),
-                    args.iter().filter_map(Operand::place),
-                    |id| aliases.contains(&id),
-                ) {
+            }) => {
+                let args = args.iter().filter_map(Operand::place);
+                if call_exposes_cursor(callee, dest.as_ref(), args, |id| aliases.contains(&id)) {
                     return true;
                 }
-            } else {
+            }
+            Some(kind) => {
                 let mut escaped = false;
-                term.kind.for_each_operand(|op| {
-                    escaped |= op.place().is_some_and(|p| !check_place_non_escaping(p));
-                });
+                kind.for_each_place(|p| escaped |= escapes(p));
                 if escaped {
                     return true;
                 }
             }
+            None => {}
         }
     }
     false
@@ -317,109 +227,50 @@ fn replace_cursor(
         let mut new_stmts = Vec::with_capacity(old_stmts.len());
 
         for mut stmt in old_stmts {
+            let is_alias = |p: &Place| p.whole().is_some_and(|id| cand.aliases.contains(&id));
+            // The owned fields of a cursor that has one name end with it.
+            let owned = |stmts: &mut Vec<Statement>,
+                         end: &dyn Fn(LocalId, &MirType) -> Statement| {
+                if cand.aliases.len() == 1 {
+                    for (local, ty) in field_locals.iter().rev() {
+                        if ty.needs_arc(module) {
+                            stmts.push(end(*local, ty));
+                        }
+                    }
+                }
+            };
+            let span = stmt.span;
             match &mut stmt.kind {
-                StatementKind::Assign { dest, value } => {
-                    if dest.is_local()
-                        && dest.local == cand.root_local
-                        && let Rvalue::AllocClass { fields, .. } = value
-                    {
-                        for (i, field_op) in fields.drain(..).enumerate() {
-                            if let Some((scalar_local, _)) = field_locals.get(i) {
-                                let mut op = field_op;
-                                if let Some(p) = op.place_mut() {
-                                    rewrite_place(p);
-                                }
-                                new_stmts.push(Statement::assign(
-                                    Place::local(*scalar_local),
-                                    Rvalue::Use(op),
-                                    stmt.span,
-                                ));
+                StatementKind::Assign { dest, value } if is_alias(dest) => {
+                    // Copies between aliases disappear.
+                    if let Rvalue::AllocClass { fields, .. } = value {
+                        for (mut op, (local, _)) in fields.drain(..).zip(&field_locals) {
+                            if let Some(p) = op.place_mut() {
+                                rewrite_place(p);
                             }
+                            let dest = Place::local(*local);
+                            new_stmts.push(Statement::assign(dest, Rvalue::Use(op), span));
                         }
                         stats.cursors_replaced += 1;
-                        continue;
                     }
-
-                    // Drop alias copy/move statements inside the cursor alias set.
-                    if dest.is_local()
-                        && cand.aliases.contains(&dest.local)
-                        && let Rvalue::Use(Operand::Copy(src) | Operand::Move(src)) = value
-                        && src.is_local()
-                        && cand.aliases.contains(&src.local)
-                    {
-                        continue;
-                    }
-
-                    rewrite_place(dest);
-                    value.for_each_place_mut(rewrite_place);
-                    new_stmts.push(stmt);
                 }
-                StatementKind::RcInc(p) => {
-                    if p.is_local() && cand.aliases.contains(&p.local) {
-                        stats.cursor_rc_ops_eliminated += 1;
-                        continue;
-                    }
-                    rewrite_place(p);
-                    new_stmts.push(stmt);
+                StatementKind::RcInc(p) if is_alias(p) => stats.cursor_rc_ops_eliminated += 1,
+                StatementKind::RcDec { place, .. } if is_alias(place) => {
+                    stats.cursor_rc_ops_eliminated += 1;
+                    owned(&mut new_stmts, &|local, ty| {
+                        Statement::rc_dec(Place::local(local), ty.reaches_cycle(module), span)
+                    });
                 }
-                StatementKind::RcDec { place, .. } => {
-                    if place.is_local() && cand.aliases.contains(&place.local) {
-                        stats.cursor_rc_ops_eliminated += 1;
-                        // If scalarizing already-elaborated MIR for a single-owner cursor,
-                        // lower the cursor's final release into releases of its owned ARC fields
-                        // (e.g. `Array<T>` snapshot) so snapshot ownership is preserved!
-                        if cand.aliases.len() == 1 {
-                            for (scalar_local, fty) in field_locals.iter().rev() {
-                                if fty.needs_arc(module) {
-                                    new_stmts.push(Statement::rc_dec(
-                                        Place::local(*scalar_local),
-                                        fty.reaches_cycle(module),
-                                        stmt.span,
-                                    ));
-                                }
-                            }
-                        }
-                        continue;
-                    }
-                    rewrite_place(place);
-                    new_stmts.push(stmt);
-                }
+                // Before ARC elaboration this marker may be the only
+                // indication that the cursor's snapshot ends here.
                 StatementKind::StorageDead(l) if cand.aliases.contains(l) => {
-                    // Before ARC elaboration this marker may be the only
-                    // indication that the cursor's snapshot ends here.
-                    if cand.aliases.len() == 1 {
-                        for (local, ty) in field_locals.iter().rev() {
-                            if ty.needs_arc(module) {
-                                new_stmts.push(Statement::new(
-                                    StatementKind::StorageDead(*local),
-                                    stmt.span,
-                                ));
-                            }
-                        }
-                    }
+                    owned(&mut new_stmts, &|local, _| {
+                        Statement::new(StatementKind::StorageDead(local), span)
+                    });
                 }
                 StatementKind::StorageLive(l) if cand.aliases.contains(l) => {}
-                StatementKind::StorageLive(_) | StatementKind::StorageDead(_) => {
-                    new_stmts.push(stmt)
-                }
-                StatementKind::WeakStore { dest, value } => {
-                    rewrite_place(dest);
-                    if let Some(p) = value.place_mut() {
-                        rewrite_place(p);
-                    }
-                    new_stmts.push(stmt);
-                }
-                StatementKind::WeakClear(p)
-                | StatementKind::MakeShared(p)
-                | StatementKind::MakeSharedLeaves(p) => {
-                    rewrite_place(p);
-                    new_stmts.push(stmt);
-                }
-                StatementKind::FlushSuspects
-                | StatementKind::ArmExitAction(_)
-                | StatementKind::ConsumeExitAction(_)
-                | StatementKind::SetCancelMask(_)
-                | StatementKind::PollCheck => {
+                kind => {
+                    kind.for_each_place_mut(rewrite_place);
                     new_stmts.push(stmt);
                 }
             }
@@ -427,196 +278,90 @@ fn replace_cursor(
         block.statements = new_stmts;
 
         if let Some(term) = &mut block.terminator {
-            term.kind.for_each_operand_mut(|op| {
-                if let Some(p) = op.place_mut() {
-                    rewrite_place(p);
-                }
-            });
-            if let TerminatorKind::Call { dest, callee, .. } = &mut term.kind {
-                if let Some(d) = dest {
-                    rewrite_place(d);
-                }
-                if let MirCallee::Closure(cp) | MirCallee::FnPtr(cp) = callee {
-                    rewrite_place(cp);
-                }
-            }
+            term.kind.for_each_place_mut(rewrite_place);
         }
     }
+}
+
+/// The call that begins, cancels, drains or ends a scope held in a local.
+fn scope_call(kind: &TerminatorKind) -> Option<(&str, LocalId)> {
+    let TerminatorKind::Call {
+        callee, args, dest, ..
+    } = kind
+    else {
+        return None;
+    };
+    let name = callee.runtime_name()?;
+    let scope = match name {
+        symbols::RT_SCOPE_BEGIN => dest.as_ref(),
+        symbols::RT_SCOPE_CANCEL | symbols::RT_SCOPE_DRAIN | symbols::RT_SCOPE_END => {
+            args.first().and_then(Operand::place)
+        }
+        _ => None,
+    };
+    Some((name, scope?.whole()?))
 }
 
 /// Elides runtime traversal scopes (`rt_scope_begin` / `cancel` / `drain` / `end`)
 /// whose scope local is NEVER passed to `rt_scope_spawn` or any other function.
 fn elide_unused_traversal_scopes(func: &mut MirFunction, stats: &mut CursorSroaStats) {
-    // 1. Collect all locals produced by `rt_scope_begin`.
-    let mut scope_locals = BTreeSet::new();
-    for block in &func.blocks {
-        if let Some(term) = &block.terminator
-            && let TerminatorKind::Call {
-                callee,
-                dest: Some(dest),
-                ..
-            } = &term.kind
-            && callee.runtime_name() == Some(symbols::RT_SCOPE_BEGIN)
-            && dest.is_local()
-            && !func
-                .local_decl(dest.local)
-                .and_then(|d| d.name.as_deref())
-                .is_some_and(|n| n.starts_with("par_"))
-        {
-            scope_locals.insert(dest.local);
-        }
-    }
-
-    if scope_locals.is_empty() {
+    let terminators = || {
+        let blocks = func.blocks.iter();
+        blocks.filter_map(|block| Some(&block.terminator.as_ref()?.kind))
+    };
+    let mut unused: BTreeSet<_> = terminators()
+        .filter_map(scope_call)
+        .filter(|(name, _)| *name == symbols::RT_SCOPE_BEGIN)
+        .map(|(_, scope)| scope)
+        .collect();
+    if unused.is_empty() {
         return;
     }
-
-    // 2. Filter out any scope local used anywhere outside the 4 lifecycle calls
-    //    (`rt_scope_begin`, `rt_scope_cancel`, `rt_scope_drain`, `rt_scope_end`).
-    let mut used_scopes = BTreeSet::new();
-    for block in &func.blocks {
-        for stmt in &block.statements {
-            match &stmt.kind {
-                StatementKind::Assign { dest, value } => {
-                    if scope_locals.contains(&dest.local) {
-                        used_scopes.insert(dest.local);
-                    }
-                    value.for_each_operand(|op| {
-                        if let Some(p) = op.place()
-                            && scope_locals.contains(&p.local)
-                        {
-                            used_scopes.insert(p.local);
-                        }
-                    });
-                }
-                StatementKind::RcInc(p)
-                | StatementKind::RcDec { place: p, .. }
-                | StatementKind::MakeShared(p)
-                | StatementKind::MakeSharedLeaves(p)
-                | StatementKind::WeakClear(p)
-                    if scope_locals.contains(&p.local) =>
-                {
-                    used_scopes.insert(p.local);
-                }
-                StatementKind::WeakStore { dest, value } => {
-                    if scope_locals.contains(&dest.local) {
-                        used_scopes.insert(dest.local);
-                    }
-                    if let Some(p) = value.place()
-                        && scope_locals.contains(&p.local)
-                    {
-                        used_scopes.insert(p.local);
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(term) = &block.terminator {
-            let is_lifecycle = match &term.kind {
-                TerminatorKind::Call { callee, .. } => matches!(
-                    callee.runtime_name(),
-                    Some(
-                        symbols::RT_SCOPE_BEGIN
-                            | symbols::RT_SCOPE_CANCEL
-                            | symbols::RT_SCOPE_DRAIN
-                            | symbols::RT_SCOPE_END
-                    )
-                ),
-                _ => false,
-            };
-            if !is_lifecycle {
-                term.kind.for_each_operand(|op| {
-                    if let Some(p) = op.place()
-                        && scope_locals.contains(&p.local)
-                    {
-                        used_scopes.insert(p.local);
-                    }
-                });
-            }
+    for stmt in func.blocks.iter().flat_map(|block| &block.statements) {
+        stmt.kind.for_each_place(|p| {
+            unused.remove(&p.local);
+        });
+    }
+    for kind in terminators() {
+        // A drain with a destination reports a failure of its children.
+        let reports = matches!(kind, TerminatorKind::Call { dest: Some(_), callee, .. }
+            if callee.runtime_name() == Some(symbols::RT_SCOPE_DRAIN));
+        if reports || scope_call(kind).is_none() {
+            kind.for_each_place(|p| {
+                unused.remove(&p.local);
+            });
         }
     }
-
-    let unused: BTreeSet<LocalId> = scope_locals.difference(&used_scopes).copied().collect();
     if unused.is_empty() {
         return;
     }
 
-    // 3. Replace lifecycle calls on unused scope locals with direct `Goto(ok)`,
-    //    and remove matched `SetCancelMask(true)` / `SetCancelMask(false)` around
-    //    the elided `rt_scope_drain` -> `rt_scope_end` -> `done` sequence.
+    // Continue after each of the calls, without the masks around the wait.
     let mut unmask_blocks = BTreeSet::new();
     for block in &mut func.blocks {
         let Some(term) = &block.terminator else {
             continue;
         };
-        let TerminatorKind::Call {
-            callee,
-            args,
-            dest,
-            ok,
-            ..
-        } = &term.kind
+        let (Some((name, scope)), TerminatorKind::Call { ok, .. }) =
+            (scope_call(&term.kind), &term.kind)
         else {
             continue;
         };
-        let ok_target = *ok;
-        let span = term.span;
-        match callee.runtime_name() {
-            Some(symbols::RT_SCOPE_BEGIN) => {
-                if let Some(d) = dest
-                    && d.is_local()
-                    && unused.contains(&d.local)
-                {
-                    block.terminator = Some(crate::ir::Terminator::new(
-                        TerminatorKind::Goto(ok_target),
-                        span,
-                    ));
-                    stats.scopes_elided += 1;
-                }
+        if !unused.contains(&scope) {
+            continue;
+        }
+        match name {
+            symbols::RT_SCOPE_BEGIN => stats.scopes_elided += 1,
+            symbols::RT_SCOPE_DRAIN => {
+                let masks = |s: &mut Statement| s.kind == StatementKind::SetCancelMask(true);
+                block.statements.pop_if(masks);
             }
-            Some(symbols::RT_SCOPE_CANCEL) => {
-                if let Some(p) = args.first().and_then(Operand::place)
-                    && p.is_local()
-                    && unused.contains(&p.local)
-                {
-                    block.terminator = Some(crate::ir::Terminator::new(
-                        TerminatorKind::Goto(ok_target),
-                        span,
-                    ));
-                }
-            }
-            Some(symbols::RT_SCOPE_DRAIN) => {
-                if let Some(p) = args.first().and_then(Operand::place)
-                    && p.is_local()
-                    && unused.contains(&p.local)
-                {
-                    // Remove trailing `SetCancelMask(true)` emitted right before `rt_scope_drain`.
-                    if matches!(
-                        block.statements.last().map(|s| &s.kind),
-                        Some(StatementKind::SetCancelMask(true))
-                    ) {
-                        block.statements.pop();
-                    }
-                    block.terminator = Some(crate::ir::Terminator::new(
-                        TerminatorKind::Goto(ok_target),
-                        span,
-                    ));
-                }
-            }
-            Some(symbols::RT_SCOPE_END) => {
-                if let Some(p) = args.first().and_then(Operand::place)
-                    && p.is_local()
-                    && unused.contains(&p.local)
-                {
-                    unmask_blocks.insert(ok_target);
-                    block.terminator = Some(crate::ir::Terminator::new(
-                        TerminatorKind::Goto(ok_target),
-                        span,
-                    ));
-                }
+            symbols::RT_SCOPE_END => {
+                unmask_blocks.insert(*ok);
             }
             _ => {}
         }
+        block.terminator = Some(Terminator::goto(*ok, term.span));
     }
 
     for bb in unmask_blocks {
