@@ -26,7 +26,7 @@ enum Target {
 /// A generic relay must export the obligation before knowing whether T
 /// stands for a callback. Enforce it once a concrete argument supplies the
 /// type. Plain data passed to a higher-order function stays task local.
-fn needs_contract(ty: &Ty, generic: bool) -> bool {
+pub(super) fn needs_contract(ty: &Ty, generic: bool) -> bool {
     match ty {
         Ty::Fn { .. } | Ty::Struct { .. } => true,
         Ty::Array(item) | Ty::Set(item) | Ty::Optional(item) => needs_contract(item, generic),

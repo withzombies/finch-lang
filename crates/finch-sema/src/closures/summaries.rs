@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use super::{
     assigned_local, callback_def,
     calls::{CallTargets, is_item_of},
-    is_send_projection,
+    is_send_projection, trait_methods,
 };
 use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
@@ -36,9 +36,11 @@ fn initial(n: usize) -> Vec<ParamSummary> {
 pub(super) fn infer<'a>(ctx: &mut SemaContext, functions: impl Iterator<Item = &'a HirFunction>) {
     let mut bodies = Vec::new();
     for f in functions {
-        ctx.callback_summaries
-            .entry(f.def_id)
-            .or_insert_with(|| initial(f.params.len()));
+        if !ctx.callback_summaries.contains_key(&f.def_id) {
+            let mut bottom = initial(f.params.len());
+            trait_methods::declare(ctx, f, &mut bottom);
+            ctx.callback_summaries.insert(f.def_id, bottom);
+        }
         if !f.params.is_empty()
             && let Some(body) = &f.body
         {
@@ -178,6 +180,17 @@ pub(super) struct Summary<'a> {
 
 impl<'a> Summary<'a> {
     fn compute(
+        ctx: &SemaContext,
+        func: &HirFunction,
+        body: &HirBlock,
+        has_writes: bool,
+    ) -> Vec<ParamSummary> {
+        let mut computed = Summary::inferred(ctx, func, body, has_writes);
+        trait_methods::keep_declared(func, &mut computed);
+        computed
+    }
+
+    pub(super) fn inferred(
         ctx: &SemaContext,
         func: &HirFunction,
         body: &HirBlock,

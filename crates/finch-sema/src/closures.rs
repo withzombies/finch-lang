@@ -6,6 +6,7 @@
 mod calls;
 mod factories;
 mod summaries;
+mod trait_methods;
 
 pub(crate) use calls::CallTargets;
 
@@ -76,6 +77,8 @@ enum ValueShareProof {
     ProvenShareable,
     /// Proven NOT safe to share (e.g. `makeCounter()`, `Job(run: makeCounter())`, mutable slot or task-local capture).
     UnsafeToShare { reason: String, span: Span },
+    /// A trait method's parameter. Its callers were never told that it crosses.
+    HiddenByTrait(trait_methods::Parameter),
     /// Opaque / unknown origin (e.g. return value of an unanalyzed call) -> usable locally, rejected for sharing!
     Unknown,
 }
@@ -135,7 +138,8 @@ impl ValueShareProof {
     fn join(&self, other: &Self) -> Self {
         match (self, other) {
             (Self::ProvenShareable, Self::ProvenShareable) => Self::ProvenShareable,
-            (u @ Self::UnsafeToShare { .. }, _) | (_, u @ Self::UnsafeToShare { .. }) => u.clone(),
+            (u @ (Self::UnsafeToShare { .. } | Self::HiddenByTrait(_)), _)
+            | (_, u @ (Self::UnsafeToShare { .. } | Self::HiddenByTrait(_))) => u.clone(),
             _ => Self::Unknown,
         }
     }
@@ -270,6 +274,8 @@ struct ClosureEnforcer<'a> {
     reducer_params: HashSet<LocalId>,
     /// Where the errors about the captures of the last closure begin.
     capture_errors: usize,
+    /// A generic value in this body has no caller to prove it shareable.
+    checks_open_types: bool,
     ctx: &'a SemaContext,
     factories: &'a BTreeMap<DefId, ValueShareProof>,
     where_env: WhereEnv,
@@ -358,11 +364,13 @@ fn check_fn_closures(
         }
     }
 
+    let unchecked = trait_methods::unchecked(ctx, &where_env, func, &body);
     let calls = calls::CallTargets::collect(ctx, func, &body, &where_env);
     let mut enforcer = ClosureEnforcer {
         calls: &calls,
         reducer_params,
         capture_errors: 0,
+        checks_open_types: false,
         ctx,
         factories,
         where_env,
@@ -377,7 +385,15 @@ fn check_fn_closures(
         bag,
     };
 
+    let errors = enforcer.bag.error_count();
+    enforcer.refuse_unchecked(&unchecked);
     enforcer.check_block(&mut body, false, false);
+    // The inferred use decides, even where no single expression shows it.
+    if let Some((_, param)) = unchecked.first()
+        && enforcer.bag.error_count() == errors
+    {
+        enforcer.bag.emit(param.error(param.span()));
+    }
     func.body = Some(body);
 }
 
@@ -447,7 +463,8 @@ impl<'a> ClosureEnforcer<'a> {
             None
         };
         let supplied = item.as_ref().unwrap_or(ty);
-        calls::checked_at_call(supplied) && !is_ty_send(self.ctx, supplied, &self.where_env)
+        calls::needs_contract(supplied, self.checks_open_types)
+            && !is_ty_send(self.ctx, supplied, &self.where_env)
     }
 
     fn check_reducer_result(&mut self, combine: &HirExpr) {
@@ -496,7 +513,10 @@ impl<'a> ClosureEnforcer<'a> {
                         .with_primary_label(arg.span, "environment cannot be proven shareable"),
                     );
                 }
-                ValueShareProof::Unknown | ValueShareProof::ProvenShareable => {}
+                // The parameter's own use has already been reported.
+                ValueShareProof::Unknown
+                | ValueShareProof::HiddenByTrait(_)
+                | ValueShareProof::ProvenShareable => {}
             }
         }
     }
@@ -765,6 +785,9 @@ impl<'a> ClosureEnforcer<'a> {
                     } else if let Some(proof) = self.value_share.get(loc).cloned() {
                         match proof {
                             ValueShareProof::ProvenShareable => {}
+                            ValueShareProof::HiddenByTrait(param) => {
+                                self.bag.emit(param.error(span));
+                            }
                             ValueShareProof::UnsafeToShare { reason, span: orig } => {
                                 self.bag.emit(
                                     Diagnostic::error(format!(
@@ -951,7 +974,9 @@ impl<'a> ClosureEnforcer<'a> {
                     if let Some(p) = captured
                         && !matches!(p, ValueShareProof::ProvenShareable)
                     {
-                        if ctx_crosses_task {
+                        if ctx_crosses_task && let ValueShareProof::HiddenByTrait(param) = p {
+                            self.bag.emit(param.error(cap.span));
+                        } else if ctx_crosses_task {
                             let (detail, label) = match (&cap.ty, p) {
                                 (Ty::Class { .. }, _)
                                     if !is_ty_send(self.ctx, &cap.ty, &self.where_env) =>
