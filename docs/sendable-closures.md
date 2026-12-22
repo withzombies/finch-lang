@@ -1,10 +1,43 @@
 # RFC — Storing closures that several tasks can call
 
-**Status** — Proposed, not accepted. Finch does not support the syntax in
-this document. Today's rules stay in force until a decision is made.
-*Today* describes the compiler at `91738a1` (December 2026). *Proposed*
-describes a possible design. The rules in force are in
-[isolation and sending](../guide/src/isolation-and-sending.md).
+**Status** — Accepted and implemented in December 2026. The guide has the
+rules in force: [storing a closure](../guide/src/functions-and-closures.md#storing-a-closure-that-several-tasks-call)
+and [closures in trait methods](../guide/src/traits-and-generics.md#closures-passed-to-a-trait-method).
+Below, *today* describes the compiler at `91738a1`, before the change. The
+sections after the results are the proposal as it was reviewed.
+
+## Results
+
+The implementation differs from the proposal in four ways:
+
+- **Trait methods need the mark.** The proposal left parameters alone. A
+  call through a trait cannot see the implementation, so a closure passed
+  there could run on two tasks unchecked and lose updates. A plain closure
+  parameter of a trait method now stays on the calling task. `& Send` in
+  the requirement lets implementations share it.
+- **A function that shares its argument must say so to become a value.**
+  Generic code could give such a function an unchecked closure from a class,
+  a tuple or `self`. It is refused with `E0421` where a later call would be
+  unchecked, unless its parameter is marked `& Send`.
+- **A plain closure in an immutable `let` can convert** in the same
+  function, because Finch still sees its captures there.
+- **Reading a `var` is accepted.** The closure keeps the value from when it
+  was written, as closures for parallel tasks already did. Writing to one
+  is refused.
+
+The unresolved questions have these answers:
+
+1. An actor that stores a closure capturing itself is reclaimed. A class
+   with a `Mutex` is not yet, with or without a closure.
+2. A sendable closure may return a private value. Each call belongs to one
+   task, which receives the result.
+3. A type alias can name the type, as in
+   `typealias Handler = ((Request) -> Response) & Send`.
+4. The `RouteAction` exception is gone. `http.Router` stores ordinary
+   sendable closures.
+5. Porting `wisp` in a scratch copy let its routes be a plain array of
+   structs. One closure middleware replaced a struct and its trait
+   implementation, 22 lines instead of 30.
 
 ## Summary
 
@@ -28,7 +61,7 @@ Function types without `& Send` would keep today's meaning and limits.
 
 A web framework keeps a table of routes. Each route pairs a path with a
 closure, and every request task reads the table. The obvious design is an
-array of structs like `Route`. Today the compiler rejects it.
+array of structs like `Route`. The compiler rejected it.
 
 The `wisp` framework in `finch-wisps` met this limit. It wraps
 `http.RouterBuilder` to hold its handlers and makes each middleware a type

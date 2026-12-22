@@ -37,7 +37,8 @@ the cost of parallel work visible. Prefer one spelling per operation.
   receiver and compiler-added arguments. Leave the first trailing closure unlabeled
   and label later blocks in order. Infer closure retention and task use,
   including through forwarding helpers. Preserve shared mutable captures
-  within one task.
+  within one task. Declare `((A) -> B) & Send` for a stored closure that
+  several tasks call and for a trait parameter that implementations may share.
 - Keep the [function prelude](guide/src/stdlib/prelude.md) to `print`,
   `assert`, `precondition`, `scoped` and `withScope`. Identify compiler
   support by declaration identity. Prefer a library method over a keyword.

@@ -463,6 +463,67 @@ doesn't implement both traits. To share the value across tasks, include
 `& Send` in the result type. Finch checks that guarantee before hiding
 the concrete type.
 
+## Closures passed to a trait method
+
+A call through `any Trait` or a generic bound can reach any implementation,
+including one written later in another module. The caller sees only the
+requirement. A closure parameter of a trait method therefore stays on the
+calling task, and so does a struct that holds a plain closure. The method
+can still call it many times or wrap it in `tasks.withTimeout`.
+
+Add `& Send` in the requirement when an implementation may run the closure
+on several tasks:
+
+```finch
+trait Runner {
+    func total(_ job: ((Int) -> Int) & Send) -> Int
+}
+
+struct Parallel { let extra: Int }
+impl Runner for Parallel {
+    func total(_ job: ((Int) -> Int) & Send) -> Int {
+        par let a = job(1)
+        par let b = job(2)
+        return a + b + self.extra
+    }
+}
+
+func scaled(_ runner: any Runner, by n: Int) -> Int {
+    runner.total { value in value * n }
+}
+
+func main() { precondition(scaled(Parallel(extra: 1), by: 10) == 31) }
+```
+
+Every caller then supplies a [sendable closure](functions-and-closures.md#storing-a-closure-that-several-tasks-call).
+Finch checks its captures where it is written.
+
+**Reject** an implementation that shares a plain closure. Its callers were
+never told that `job` might run twice at once, and one of them could change
+a captured variable. Finch reports `E0421` at the use of `job` and suggests
+the type to declare.
+
+```finch,compile_fail
+trait Runner {
+    func total(_ job: (Int) -> Int) -> Int
+}
+
+struct Parallel { let extra: Int }
+impl Runner for Parallel {
+    func total(_ job: (Int) -> Int) -> Int {
+        par let a = job(1)
+        par let b = job(2)
+        return a + b + self.extra
+    }
+}
+```
+
+A default body follows the same rule. For a generic parameter, write
+`func run<J: Job & Send>(_ job: J)`.
+
+A trait method also cannot receive a function that shares its own argument.
+See [functions that share an argument](functions-and-closures.md#functions-that-share-an-argument).
+
 ## Compiler-synthesized conformances
 
 You can request automatic compiler synthesis for standard traits directly in the header of a `struct` or `enum`:

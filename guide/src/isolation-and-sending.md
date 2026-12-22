@@ -108,6 +108,15 @@ func main() {
 }
 ```
 
+### Sharing a stored closure
+
+A function type says nothing about the variables a closure captured. A
+struct with a `() -> Int` field can cross to another task only while Finch
+can still see how the closure was made. Declare the field as
+`(() -> Int) & Send` and the struct becomes `Send` itself. It can then be
+returned, kept in an array or handed to an actor. See
+[storing a closure that several tasks call](functions-and-closures.md#storing-a-closure-that-several-tasks-call).
+
 ### Values returned by a method
 
 A shareable result can go to another task even when the object that
@@ -442,6 +451,8 @@ operation.
 | What failed | How to fix it |
 | --- | --- |
 | A child captures a private class | Pass a snapshot, transfer ownership with `move`, or give the shared state an actor |
+| A stored closure or a struct that holds one | Declare the function type with `& Send`, as in `let run: ((Int) -> Int) & Send` |
+| A trait method starts a task with its closure parameter | Add `& Send` to that parameter in the trait, or call the closure on the same task |
 | A helper needs ownership | Follow the diagnostic to its inner handoff, then pass a fresh value or use `move` |
 | A binding has already been transferred | Read it before the handoff or use the returned binding |
 | A second argument or callback still reaches the object | Finish the other use first or separate the state |

@@ -222,6 +222,11 @@ Every struct must be copyable, and the counter has one owner. A class
 or actor can own [a mutex or atomic](stdlib/sync.md#owning-and-borrowing-synchronization-storage)
 in a fixed `let` field.
 
+A stored closure also keeps references to what it captured. Both copies
+would change the same `var`, so a struct with a plain function field stays
+on one task. A field of type `((Int) -> Int) & Send` accepts only a closure
+that [several tasks can call](functions-and-closures.md#storing-a-closure-that-several-tasks-call).
+
 ## Actors keep a decision in one turn
 
 Suppose two tasks each want a ticket number from the same counter.
@@ -324,6 +329,9 @@ groups. A task checks batches of possible cycles as it runs and drains
 pending checks before handing a result back to its parent. A parked
 task keeps its own list. An earlier check may leave a group alive because
 a local binding, a return value or another object still reaches it.
+
+A task can examine only its own private objects, and actors have a separate
+check. A cycle through a mutex in a shareable class is not reclaimed yet.
 
 This makes two timing guarantees worth separating. A weak reference
 becomes `nil` when its target is reclaimed. Losing the last outside

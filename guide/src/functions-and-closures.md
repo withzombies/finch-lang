@@ -436,7 +436,7 @@ func main() {
 }
 ```
 
-Both closures have type `() -> Void`. The type alone cannot guarantee
+Both closures have type `() -> Void`. That type alone cannot guarantee
 that a callback is safe to share. Finch needs evidence about the captured
 values at the point where you pass the callback to another task.
 
@@ -446,5 +446,113 @@ reassignable binding, every possible assignment must be safe. This
 includes assignments in branches and loops that might never run.
 If only one callback should reach the child, keep that callback in
 a separate `let` binding.
+
+### Storing a closure that several tasks call
+
+An array, a class or an actor remembers only the type of a closure. Write
+`& Send` after the parentheses to keep the guarantee in that type. Any
+number of tasks can then call the closure at the same time.
+
+```finch
+struct Route {
+    let path: String
+    let answer: ((String) -> String) & Send
+}
+
+func greeting(_ word: String) -> Route {
+    Route(path: "/hello", answer: { name in f"{word}, {name}" })
+}
+
+func call(_ route: Route, _ name: String) -> String {
+    let answer = route.answer
+    return answer(name)
+}
+
+func main() {
+    let routes = [greeting("Hello"), Route(path: "/echo", answer: { name in name })]
+    let route = routes[0]
+    par let first = call(route, "Ada")
+    par let second = call(route, "Grace")
+    precondition(first + second == "Hello, AdaHello, Grace")
+}
+```
+
+The same type works for a field, an enum payload, a collection element, a
+result or an associated type. A `typealias` can give it a name, as in
+`typealias Handler = ((Request) -> Response) & Send`. A struct is `Send`
+when all its fields are, so an array of routes can go to every task.
+
+Finch checks the captures where you write the closure. It can use fixed
+`Send` values, actors, atomics held by a class and other sendable
+closures. If it reads a `var`, it keeps the value from that moment and
+misses later writes. A function or a method of a `Send` value also works.
+
+**Reject** a sendable closure that writes to a `var`. Two calls could do so
+at once. Finch reports `E0422` at the write and points to the closure.
+
+```finch,compile_fail
+struct Route { let answer: ((String) -> String) & Send }
+
+func main() {
+    var visits = 0
+    let route = Route(answer: { name in
+        visits += 1
+        return name
+    })
+    let answer = route.answer
+    print(answer("Ada"))
+}
+```
+
+You can pass a sendable closure wherever the plain type is expected. A
+plain closure becomes sendable only where Finch can still see its captures.
+**Reject** taking one from an array, a class or an unknown function with
+`E0421`. Its type no longer says what it captured.
+
+```finch,compile_fail
+struct Route { let answer: ((String) -> String) & Send }
+
+func route(_ answers: [(String) -> String]) -> Route { Route(answer: answers[0]) }
+```
+
+A parameter of an ordinary function needs no mark, because Finch reads the
+function's body. In `func add(_ answer: (String) -> String) -> Route`, a
+body that stores `answer` in a `Route` makes each caller supply a sendable
+closure. A [trait requirement](traits-and-generics.md#closures-passed-to-a-trait-method)
+has no body to read, so it needs `& Send`.
+
+### Functions that share an argument
+
+`both` below runs `job` on two tasks. A direct call checks each closure, so
+`both` needs no mark. Code that receives `both` as a value sees only
+`(() -> Int) -> Int` and could pass it any closure.
+
+```finch,compile_fail
+class Held<T> { let value: T }
+
+func use<T>(_ held: Held<T>, _ body: (T) -> Int) -> Int { body(held.value) }
+
+func both(_ job: () -> Int) -> Int {
+    par let a = job()
+    par let b = job()
+    return a + b
+}
+
+func main() {
+    let held = Held(value: { () -> Int in 1 })
+    print(use(held, both))
+}
+```
+
+**Reject** with `E0421` at `both`. The same happens when you store such a
+function, return it or pass it to a trait method. It is accepted where
+every later call is still checked, as in `jobs.map(both)`, a local name or
+a helper that passes on only its own parameters. To use the function
+anywhere, declare its parameter as `(() -> Int) & Send`.
+
+### What a sendable closure returns
+
+The closure can return a private object, such as a class with `var` fields.
+Each call belongs to one task, and that task receives the result.
 
 Next, learn how Finch models data with immutable value structs and reference-counted classes in [Structs, Synthesized `copy`, and Classes](structs-and-classes.md).

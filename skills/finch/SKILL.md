@@ -323,6 +323,9 @@ that matches the intent:
   or return each result with `par let` or `parMap` and combine them after.
 - **`E0410`, used after a move.** `move x` gave the object away, and its
   aliases with it. Return it from the child or create a fresh one.
+  For a stored closure, or a closure parameter in a trait that runs on
+  several tasks, declare the type as `((Int) -> Int) & Send`. Ordinary
+  function parameters need no mark.
 - **`E0424`, a closure that moves a capture may run twice.** Create the
   object inside the closure, or call the closure once.
 - **`E0412`, moved while something else can still use it.** If a child is
