@@ -82,6 +82,10 @@
   "kani_proofs::array::edit::proof_array_enlarge": [
     "array-enlarge-stale-size"
   ],
+  "kani_proofs::array::edit::proof_array_enlarge_large": [
+    "buffer-realloc-too-small",
+    "buffer-realloc-wrong-layout"
+  ],
   "kani_proofs::array::edit::proof_array_insert_copy": [
     "array-insert-copy-overlaps"
   ],

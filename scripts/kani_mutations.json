@@ -3700,6 +3700,22 @@
     "expect": "the metadata has the new layout"
   },
   {
+    "id": "buffer-realloc-wrong-layout",
+    "path": "crates/finch-rt/src/collections/buffer.rs",
+    "before": "realloc(buf.cast(), old, new.size())",
+    "after": "realloc(buf.cast(), new, new.size())",
+    "harness": "kani_proofs::array::edit::proof_array_enlarge_large",
+    "expect": "memcpy source region readable"
+  },
+  {
+    "id": "buffer-realloc-too-small",
+    "path": "crates/finch-rt/src/collections/buffer.rs",
+    "before": "realloc(buf.cast(), old, new.size())",
+    "after": "realloc(buf.cast(), old, old.size())",
+    "harness": "kani_proofs::array::edit::proof_array_enlarge_large",
+    "expect": "Offset result and original pointer must point to the same allocation"
+  },
+  {
     "id": "array-insert-copy-overlaps",
     "path": "crates/finch-rt/src/collections/array_edit.rs",
     "before": "copy_slots(buf, meta, rest..len, next, index + 1);",

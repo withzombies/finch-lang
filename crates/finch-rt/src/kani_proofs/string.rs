@@ -172,9 +172,9 @@ pub(super) fn proof_string_append_in_place() {
 }
 
 /// Growth moves the text and frees the old bytes. It adds half the capacity,
-/// or more if the new text needs it, and fills the last word. Kani does not check the old layout that
-/// a reallocation gets. The buffer with spare bytes lets Miri find a layout
-/// that was made from the length.
+/// or more if the new text needs it, and fills the last word. The buffer with
+/// spare bytes finds a layout that was made from the length. These buffers are
+/// copied. `proof_array_enlarge_large` covers the reallocation of a large one.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(11))]
 pub(super) fn proof_string_append_growth() {

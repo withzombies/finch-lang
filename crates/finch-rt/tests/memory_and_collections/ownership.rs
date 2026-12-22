@@ -15,6 +15,43 @@ unsafe extern "C" fn same_handle(a: *const u8, b: *const u8) -> bool {
     unsafe { a.cast::<*mut ObjHeader>().read() == b.cast::<*mut ObjHeader>().read() }
 }
 
+/// A buffer of at least 4096 bytes grows through a reallocation. Miri checks
+/// the layout it passes for the old bytes, also with spare capacity.
+#[test]
+fn large_strings_and_arrays_keep_their_contents_when_they_grow() {
+    let _guard = lock_telemetry();
+    let snap = TelemetrySnapshot::capture();
+    // SAFETY: Each edit consumes the only claim on its first operand. The
+    // results are released below.
+    unsafe {
+        let mut expected = "é".repeat(2500);
+        let mut text = string_from_str(&expected);
+        for part in ["ab".repeat(1500), "z".repeat(9000)] {
+            let more = string_from_str(&part);
+            text = rt_string_concat(text, more);
+            rt_rc_dec(more.cast());
+            expected.push_str(&part);
+            assert!((*text).cap >= expected.len());
+            assert_eq!(string_as_str(text), expected);
+        }
+        rt_rc_dec(text.cast());
+
+        let ops = array_elem_ops_copy::<i64>();
+        let mut array = rt_array_new(600, &ops);
+        for value in 0_i64..1300 {
+            array = rt_array_push(array, (&raw const value).cast(), &ops);
+        }
+        assert_eq!((rt_array_len(array), (*array).cap), (1300, 2400));
+        for index in 0..1300 {
+            let mut value = -1_i64;
+            rt_array_get(array, index, (&raw mut value).cast());
+            assert_eq!(usize::try_from(value), Ok(index));
+        }
+        rt_rc_dec(array.cast());
+    }
+    assert_eq!(snap.delta_live(), 0);
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Edge {
     Slice,

@@ -184,6 +184,7 @@ REQUIRED = {
         "kani_proofs::claims::proof_arc_claim_handoffs": 7,
         "kani_proofs::array::edit::proof_insertion_index_contract": 3,
         "kani_proofs::array::edit::proof_array_enlarge": 1,
+        "kani_proofs::array::edit::proof_array_enlarge_large": 1,
         "kani_proofs::array::edit::proof_array_push_second": 4,
         "kani_proofs::array::edit::proof_array_insert_order": 4,
         "kani_proofs::array::edit::proof_array_insert_copy": 2,

@@ -58,13 +58,16 @@ pub(super) unsafe fn enlarge(
     new: Layout,
     cap: usize,
 ) -> *mut BufferHeader {
-    // SAFETY: `old` is the layout of this allocation. The new one is larger
-    // and has the same alignment. Bytes without a value are only copied.
-    // KANI: proof_string_append_growth
-    let next = unsafe {
-        if old.size() >= WORTH_EXTENDING {
-            realloc(buf.cast(), old, new.size())
-        } else {
+    let next = if old.size() >= WORTH_EXTENDING {
+        // SAFETY: `old` is the layout of this allocation. The new one is
+        // larger and has the same alignment.
+        // KANI: proof_array_enlarge_large
+        unsafe { realloc(buf.cast(), old, new.size()) }
+    } else {
+        // SAFETY: As above, and the new allocation is separate. Bytes without
+        // a value are only copied.
+        // KANI: proof_string_append_growth
+        unsafe {
             let next = alloc(new);
             if !next.is_null() {
                 copy_nonoverlapping(buf.cast::<u8>(), next, old.size());

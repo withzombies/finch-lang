@@ -208,8 +208,8 @@ code. An unrelated witness cannot satisfy an assignment.
 
 Run `python3 -I scripts/kani_reach.py --required` to reproduce the
 compiler job's entry check. It selects all production sites outside
-`finch-rt`, every ARC module, the array, dictionary and set kernels,
-buffer pins, FFI buffer helpers and the stream pipe. A missing entry
+`finch-rt`, every ARC module, the shared buffer, array, dictionary, set and string
+kernels, buffer pins, FFI buffer helpers and the stream pipe. A missing entry
 fails that job. With no options the audit reports the whole source
 inventory, including subsystems with known gaps. Generated programs
 are checked separately.

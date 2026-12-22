@@ -56,6 +56,7 @@ REQUIRED_RUNTIME = {
     "crates/finch-rt/src/arc/worklist.rs",
     "crates/finch-rt/src/collections/array.rs",
     "crates/finch-rt/src/collections/array_edit.rs",
+    "crates/finch-rt/src/collections/buffer.rs",
     "crates/finch-rt/src/collections/dict.rs",
     "crates/finch-rt/src/collections/elem.rs",
     "crates/finch-rt/src/collections/keys.rs",

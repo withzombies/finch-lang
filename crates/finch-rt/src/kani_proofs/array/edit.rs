@@ -17,6 +17,7 @@ use core::{ptr, sync::atomic::Ordering::Relaxed};
 pub(super) fn run_smoke_proofs() {
     proof_insertion_index_contract();
     proof_array_enlarge();
+    proof_array_enlarge_large();
     proof_array_push_second();
     proof_array_insert_order();
     proof_array_insert_copy();
@@ -88,6 +89,47 @@ pub(in crate::kani_proofs) fn proof_array_enlarge() {
     no_leak();
     #[cfg(kani)]
     kani::cover!(values == [1, 2], "move two elements");
+}
+
+/// An array of at least 4096 bytes grows through a reallocation, which has to
+/// keep both ends and leave room for every new slot. Kani copies as many bytes
+/// as the old layout has, so one that is too large reads past the allocation.
+/// Miri compares the whole layout.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::read_array_meta, fixtures::byte_meta)
+)]
+pub(in crate::kani_proofs) fn proof_array_enlarge_large() {
+    const FULL: usize = 4096;
+    let ends: [u8; 2] = [kani::any(), kani::any()];
+    // SAFETY: The fixture is the only owner. It reads only the two slots that
+    // it initialized, and writes to the last slot of the larger array.
+    unsafe {
+        let old = rt_array_new(FULL, &BYTE_OPS);
+        let slots = rt_array_data_ptr(old).cast_mut();
+        slots.write(ends[0]);
+        slots.add(FULL - 1).write(ends[1]);
+        (*old).len = FULL;
+        EVENTS.store(0, Relaxed);
+        let next = enlarge(old, &read_array_meta(old), FULL + 1);
+        assert!(
+            (*next).len == FULL && (*next).cap == 2 * FULL,
+            "enlarge to twice the size"
+        );
+        let slots = rt_array_data_ptr(next).cast_mut();
+        assert!(
+            [slots.read(), slots.add(FULL - 1).read()] == ends,
+            "enlarge lost an element"
+        );
+        slots.add(2 * FULL - 1).write(0);
+        assert!(EVENTS.load(Relaxed) == 0, "enlarging changed a claim");
+        retire(next);
+    }
+    no_leak();
+    #[cfg(kani)]
+    kani::cover!(ends == [1, 2], "reallocate a large array");
 }
 
 /// A second element is a copy of the first one, read from its slot in the old
