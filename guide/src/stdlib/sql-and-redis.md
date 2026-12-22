@@ -284,6 +284,27 @@ savepoint discards the connection. A surviving alias cannot commit the
 unfinished work. If the server already received `COMMIT`, a lost reply
 can leave the outcome unknown. Check the stored result before retrying.
 
+### Many tasks write to one SQLite file
+
+SQLite lets one connection write at a time and any number read. The writers of a
+`SqlitePool` wait in order, before they borrow a connection. A waiting task uses
+no thread. Reads go on in the meantime and see the last committed state.
+
+`sql.withTransaction` on a pool takes the write lock at the start, with `BEGIN
+IMMEDIATE`. A transaction can therefore read a value and then change it, and
+other writers of the pool wait instead of failing. A transaction that only reads
+waits with them. Use `SqlitePool.openReadOnly` for those. Keep slow work, such as
+an HTTP request, outside the block.
+
+Another pool or process can have the lock too. A write then keeps trying for up to
+five seconds and returns `.err(.connection("database is locked"))`.
+From `withTransaction` it is a `.transaction` error. A write on the pool inside
+your own transaction also ends this way, because it waits for a lock that you hold.
+
+Three kinds of work still wait inside SQLite, on a thread: `execBatch`, a statement
+after a `BEGIN` that you wrote yourself, and a savepoint outside a transaction.
+Do not hold the lock with these while you wait for something else.
+
 ### One SQLite statement or a batch
 
 Use `db.execute`, `db.query` or `db.runQuery` for a single statement.

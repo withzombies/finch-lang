@@ -243,6 +243,7 @@ standard_modules! {
         "sqlite/wire",
         "sqlite/sqlite_tests",
         "sqlite/transaction_tests",
+        "sqlite/writer_tests",
     ],
     "http" => STD_HTTP [
         "http/http",

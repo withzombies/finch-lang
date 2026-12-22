@@ -13,6 +13,7 @@
 // ```
 
 import sql
+import tasks
 
 /// Opens (or creates) a SQLite3 database file at `path`.
 pub func open(_ path: String) -> Result<SqliteDb, sql.SqlError> {
@@ -104,16 +105,46 @@ impl SqliteDb {
     /// Additional statements return `.syntax` before any change. Use `execBatch`
     /// to run a sequence of parameterless statements.
     pub func runQuery(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+        let bound = self.bind(sqlText, params)?
+        return self.send(bound.0, params: bound.1)
+    }
+
+    // Like `runQuery`, but returns nil instead of waiting for a locked file.
+    func runUnlessLocked(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult?, sql.SqlError> {
+        let bound = self.bind(sqlText, params)?
+        return self.session.run {
+            let wire = self.answer(bound.0, bound.1)?
+            if lockLimit(wire).isSome { return .ok(nil) }
+            return decodeQueryResultWire(wire).map { result in .some(result) }
+        }
+    }
+
+    func bind(_ sqlText: String, _ params: [sql.SqlValue]) -> Result<(String, [UInt8]), sql.SqlError> {
         if self.isClosed() { return .err(.closed) }
         let bound = sql.bindPlaceholders(sqlText, params: params, for: .sqlite)?
-        return self.send(bound.0, params: encodeParamsWire(bound.1))
+        return .ok((bound.0, encodeParamsWire(bound.1)))
     }
 
     // Another task can close the connection while this one waits.
+    func answer(_ sqlText: String, _ params: [UInt8]) -> Result<[UInt8], sql.SqlError> {
+        if self.isClosed() { return .err(.closed) }
+        return .ok(rt_sqlite_query(self.dbId, sqlText, params))
+    }
+
+    // The task sleeps while another connection has the lock. A wait inside SQLite
+    // would block a thread, which the owner of the lock may need to finish.
     func send(_ sqlText: String, params: [UInt8]) -> Result<sql.QueryResult, sql.SqlError> {
         self.session.run {
-            if self.isClosed() { return .err(.closed) }
-            return decodeQueryResultWire(rt_sqlite_query(self.dbId, sqlText, params))
+            let start = rt_monotonic_micros()
+            var pause = 1
+            while true {
+                let wire = self.answer(sqlText, params)?
+                guard let limit = lockLimit(wire) else { return decodeQueryResultWire(wire) }
+                let left = limit - (rt_monotonic_micros() - start) / 1000
+                if left <= 0 { return .err(classifySqliteError(5, "database is locked")) }
+                tasks.sleep(milliseconds: if pause < left { pause } else { left })
+                pause = if pause < 8 { pause * 2 } else { 10 }
+            }
         }
     }
 

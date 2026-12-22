@@ -23,6 +23,8 @@ use crate::batteries_sys::wire_sys::{
 // Keep bridge failures separate from SQLite primary result codes. In
 // particular the filesystem's 5 and 6 mean SQLITE_BUSY and SQLITE_LOCKED
 // here. Mirror these private wire tags in stdlib/sqlite/wire.finch.
+/// Another connection has the lock. The text is the time to wait in milliseconds.
+pub const SQL_BRIDGE_LOCKED: u8 = 0xfb;
 pub const SQL_BRIDGE_TEXT: u8 = 0xfc;
 pub const SQL_BRIDGE_INPUT: u8 = 0xfd;
 pub const SQL_BRIDGE_FAILURE: u8 = 0xfe;
@@ -53,7 +55,7 @@ pub(crate) const fn map_sqlite_open_flags(flags: i64) -> Result<i32, &'static st
 /// or reserved wire tag falls back to SQLITE_ERROR.
 pub(crate) const fn sqlite_rc_to_u8(rc: i32) -> u8 {
     let primary = (rc & 0xFF) as u8;
-    if primary == 0 || primary >= SQL_BRIDGE_TEXT {
+    if primary == 0 || primary >= SQL_BRIDGE_LOCKED {
         1
     } else {
         primary
@@ -131,14 +133,20 @@ pub fn sqlite_next_stmt_offset(
 }
 
 /// A zero SQLite busy timeout means "do not wait". Preserve that stricter
-/// policy and otherwise use the earlier wait limit. None means time ran out.
-pub(crate) fn sqlite_busy_cap(local: i32, left_ms: i64) -> Option<i32> {
-    let cap = crate::scope::deadline::limit_millis(i64::from(local), Some(left_ms))?;
-    Some(if local > 0 { cap as i32 } else { 0 })
+/// policy and otherwise use the earlier wait limit. SQLite does not wait at all
+/// if the task does it instead. None means time ran out.
+pub(crate) fn sqlite_busy_cap(local: i32, left_ms: Option<i64>, task_waits: bool) -> Option<i32> {
+    let cap = crate::scope::deadline::limit_millis(i64::from(local), left_ms)?;
+    Some(if local > 0 && !task_waits {
+        cap as i32
+    } else {
+        0
+    })
 }
 
 #[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
 mod os_impl {
+    use std::cell::Cell;
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
     use std::sync::{Arc, Mutex};
 
@@ -157,6 +165,7 @@ mod os_impl {
     }
 
     const SQLITE_OK: c_int = 0;
+    const SQLITE_BUSY: c_int = 5;
     const SQLITE_ROW: c_int = 100;
     const SQLITE_DONE: c_int = 101;
     const SQLITE_INTEGER: c_int = 1;
@@ -227,6 +236,9 @@ mod os_impl {
 
     struct SqliteConn {
         raw: *mut Sqlite3Db,
+        // The connection's own busy timeout. None until it is read, and again
+        // after a statement that can change it.
+        busy_ms: Cell<Option<c_int>>,
     }
 
     // SAFETY: Every `SqliteConn` is opened with `SQLITE_OPEN_FULLMUTEX` and
@@ -281,29 +293,31 @@ mod os_impl {
         conn: &'a SqliteConn,
         original: c_int,
         installed: c_int,
+        // A wait in SQLite blocks an OS thread, which the owner of the lock may
+        // need. The caller can run a statement again if it is alone and outside
+        // a transaction, so its task sleeps between tries instead.
+        task_waits: bool,
     }
 
     impl<'a> StatementBudget<'a> {
-        fn install(conn: &'a SqliteConn, sql: &[u8]) -> Result<Option<Self>, (u8, String)> {
-            let Some(left) = crate::scope::deadline::remaining() else {
-                return Ok(None);
-            };
-            if left.is_zero() {
+        fn install(conn: &'a SqliteConn, sql: &[u8], alone: bool) -> Result<Self, (u8, String)> {
+            if crate::scope::deadline::remaining().is_some_and(|left| left.is_zero()) {
                 return Err(expired());
             }
             // Preserve explicitly requested changes to the connection's busy policy.
-            let setting = sql
-                .split(|&byte| byte == b';')
-                .next()
-                .unwrap_or_default()
-                .trim_ascii_start();
-            let config = setting
-                .get(..6)
-                .is_some_and(|s| s.eq_ignore_ascii_case(b"pragma"))
-                && setting
-                    .windows(12)
-                    .any(|s| s.eq_ignore_ascii_case(b"busy_timeout"));
-            let original = if config { 0 } else { Self::busy_timeout(conn)? };
+            let original = if names_busy_timeout(sql) {
+                conn.busy_ms.set(None);
+                0
+            } else if let Some(known) = conn.busy_ms.get() {
+                known
+            } else {
+                let read = Self::busy_timeout(conn)?;
+                conn.busy_ms.set(Some(read));
+                read
+            };
+            // SAFETY: conn's mutex is held and its handle is live.
+            // KANI: proof_sqlite_wait_budget
+            let autocommit = unsafe { sqlite3_get_autocommit(conn.raw) } != 0;
             // SAFETY: conn's mutex is held. The static callback takes no
             // borrowed state, and Drop removes it before releasing the lock.
             // KANI: proof_sqlite_wait_budget
@@ -319,9 +333,10 @@ mod os_impl {
                 conn,
                 original,
                 installed: original,
+                task_waits: alone && autocommit && original > 0,
             };
             guard.refresh()?;
-            Ok(Some(guard))
+            Ok(guard)
         }
 
         fn busy_timeout(conn: &SqliteConn) -> Result<c_int, (u8, String)> {
@@ -357,10 +372,8 @@ mod os_impl {
         }
 
         fn refresh(&mut self) -> Result<(), (u8, String)> {
-            let Some(left) = crate::scope::deadline::remaining_millis() else {
-                return Ok(());
-            };
-            let cap = sqlite_busy_cap(self.original, left).ok_or_else(expired)?;
+            let left = crate::scope::deadline::remaining_millis();
+            let cap = sqlite_busy_cap(self.original, left, self.task_waits).ok_or_else(expired)?;
             if cap != self.installed {
                 // SAFETY: The same locked live connection remains owned by the guard.
                 // KANI: proof_sqlite_wait_budget
@@ -371,6 +384,18 @@ mod os_impl {
                 self.installed = cap;
             }
             Ok(())
+        }
+
+        /// The error for a statement that stopped with `rc`.
+        fn failure(&self, rc: c_int) -> (u8, String) {
+            if self.task_waits && rc & 0xFF == SQLITE_BUSY {
+                return (SQL_BRIDGE_LOCKED, self.original.to_string());
+            }
+            // SAFETY: conn's mutex is held and its handle is live.
+            // KANI: proof_batt_sys_sqlite_tlv_and_flags
+            (sqlite_rc_to_u8(rc), unsafe {
+                read_db_errmsg(self.conn.raw, rc)
+            })
         }
     }
 
@@ -438,7 +463,10 @@ mod os_impl {
         }
 
         CONNECTIONS
-            .open(Arc::new(Mutex::new(SqliteConn { raw })))
+            .open(Arc::new(Mutex::new(SqliteConn {
+                raw,
+                busy_ms: Cell::new(None),
+            })))
             .map_err(|_| (SQL_BRIDGE_FAILURE, "sqlite handle limit".to_owned()))
     }
 
@@ -587,10 +615,8 @@ mod os_impl {
         })
     }
 
-    /// Some PRAGMAs (for example busy_timeout) change the connection during
-    /// preparation. Validate their tail before even calling sqlite3_prepare_v2.
-    /// Other statements, including triggers, use SQLite's own statement boundary.
-    fn pragma_has_tail(sql: &[u8]) -> bool {
+    /// The tokens after the keyword, if the first statement is a PRAGMA.
+    fn pragma_tokens(sql: &[u8]) -> Option<impl Iterator<Item = &[u8]>> {
         let mut tokens = sql_tokens(sql);
         let keyword = tokens.find(|&t| {
             t != b";"
@@ -598,9 +624,28 @@ mod os_impl {
                 && !t.eq_ignore_ascii_case(b"QUERY")
                 && !t.eq_ignore_ascii_case(b"PLAN")
         });
-        keyword.is_some_and(|t| t.eq_ignore_ascii_case(b"PRAGMA"))
-            && tokens.any(|t| t == b";")
-            && tokens.any(|t| t != b";")
+        keyword
+            .is_some_and(|t| t.eq_ignore_ascii_case(b"PRAGMA"))
+            .then_some(tokens)
+    }
+
+    /// Some PRAGMAs (for example busy_timeout) change the connection during
+    /// preparation. Validate their tail before even calling sqlite3_prepare_v2.
+    /// Other statements, including triggers, use SQLite's own statement boundary.
+    fn pragma_has_tail(sql: &[u8]) -> bool {
+        pragma_tokens(sql)
+            .is_some_and(|mut tokens| tokens.any(|t| t == b";") && tokens.any(|t| t != b";"))
+    }
+
+    /// Whether the first statement reads or changes the busy timeout. The name
+    /// can be in quotes.
+    fn names_busy_timeout(sql: &[u8]) -> bool {
+        pragma_tokens(sql).is_some_and(|tokens| {
+            tokens.take_while(|&t| t != b";").any(|t| {
+                t.windows(12)
+                    .any(|s| s.eq_ignore_ascii_case(b"busy_timeout"))
+            })
+        })
     }
 
     pub(super) fn query_db(
@@ -660,7 +705,7 @@ mod os_impl {
             if rem.iter().all(|b| b.is_ascii_whitespace()) {
                 break;
             }
-            let mut budget = StatementBudget::install(&conn, rem)?;
+            let mut budget = StatementBudget::install(&conn, rem, params.is_some())?;
             let n_byte = c_int::try_from(rem.len())
                 .map_err(|_| (SQL_BRIDGE_INPUT, "SQL text exceeds c_int length".to_owned()))?;
             let mut raw_stmt: *mut Sqlite3Stmt = core::ptr::null_mut();
@@ -678,10 +723,7 @@ mod os_impl {
                 )
             };
             if prep_rc != SQLITE_OK {
-                // SAFETY: `db` is live.
-                // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                let msg = unsafe { read_db_errmsg(db, prep_rc) };
-                return Err((sqlite_rc_to_u8(prep_rc), msg));
+                return Err(budget.failure(prep_rc));
             }
 
             // Compute next offset from `tail_ptr` safely within `rem`.
@@ -731,9 +773,7 @@ mod os_impl {
 
             let mut rows: Vec<Vec<SqlValue>> = Vec::new();
             loop {
-                if let Some(guard) = &mut budget {
-                    guard.refresh()?;
-                }
+                budget.refresh()?;
                 // SAFETY: `stmt_guard.0` is live.
                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
                 let step_rc = unsafe { sqlite3_step(stmt_guard.0) };
@@ -797,10 +837,7 @@ mod os_impl {
                 } else if step_rc == SQLITE_DONE {
                     break;
                 } else {
-                    // SAFETY: `db` is live.
-                    // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                    let msg = unsafe { read_db_errmsg(db, step_rc) };
-                    return Err((sqlite_rc_to_u8(step_rc), msg));
+                    return Err(budget.failure(step_rc));
                 }
             }
 

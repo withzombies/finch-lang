@@ -342,21 +342,34 @@ pub(super) fn proof_sqlite_wait_budget() {
     use crate::scope::deadline::limit_millis;
     let local: i32 = kani::any();
     let remaining: i64 = kani::any();
-    let cap = sqlite_busy_cap(local, remaining);
+    let task_waits: bool = kani::any();
+    let cap = sqlite_busy_cap(local, Some(remaining), task_waits);
     let timeout = limit_millis(i64::from(local), Some(remaining));
     assert_eq!(cap.is_none(), remaining <= 0);
     assert_eq!(timeout.is_none(), remaining <= 0);
     if let (Some(cap), Some(timeout)) = (cap, timeout) {
         assert!(timeout > 0 && cap >= 0);
         assert!(timeout <= remaining);
-        if local > 0 {
+        if local > 0 && !task_waits {
             assert!(cap > 0 && cap <= local);
             assert_eq!(i64::from(cap), timeout);
         } else {
-            assert_eq!(cap, 0);
+            assert_eq!(cap, 0, "SQLite does not wait if the task does");
+        }
+        #[cfg(kani)]
+        {
+            kani::cover!(local > 0 && task_waits, "the task waits instead");
+            kani::cover!(cap > 0 && cap < local, "the deadline is earlier");
         }
     }
     assert_eq!(limit_millis(i64::from(local), None), Some(i64::from(local)));
+    // Without a deadline SQLite waits for its own timeout, unless the task waits.
+    let own = if task_waits { 0 } else { local.max(0) };
+    assert_eq!(
+        sqlite_busy_cap(local, None, task_waits),
+        Some(own),
+        "SQLite does not wait if the task does"
+    );
 }
 
 /// Proves SQLite open flags mapping (`SQLITE_OPEN_FULLMUTEX`), return code clamping,
@@ -384,14 +397,14 @@ pub(super) fn proof_batt_sys_sqlite_tlv_and_flags() {
     let rc: i32 = kani::any();
     let primary = rc as u8;
     let encoded = sqlite_rc_to_u8(rc);
-    assert!(encoded > 0 && encoded < 0xfc);
-    if primary > 0 && primary < 0xfc {
+    assert!(encoded > 0 && encoded < 0xfb);
+    if primary > 0 && primary < 0xfb {
         assert_eq!(encoded, primary);
     }
     #[cfg(kani)]
     {
         kani::cover!(rc > 0xff && encoded == 5, "extended SQLITE_BUSY");
-        kani::cover!(primary >= 0xfc, "SQLite code in the reserved range");
+        kani::cover!(primary >= 0xfb, "SQLite code in the reserved range");
     }
 
     assert_eq!(resolve_sqlite_open_path("", 2), Ok(":memory:"));

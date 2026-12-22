@@ -4053,6 +4053,14 @@
     "expect": "the result has exactly its elements"
   },
   {
+    "id": "sqlite-waits-on-the-thread",
+    "path": "crates/finch-rt/src/batteries_sys/sqlite_rt.rs",
+    "before": "Some(if local > 0 && !task_waits {",
+    "after": "Some(if local > 0 {",
+    "harness": "kani_proofs::batteries_sys::proof_sqlite_wait_budget",
+    "expect": "SQLite does not wait if the task does"
+  },
+  {
     "id": "sqlite-text-lossy",
     "path": "crates/finch-rt/src/batteries_sys/sqlite_rt.rs",
     "before": "let text = core::str::from_utf8(bytes).ok()?;",

@@ -160,6 +160,9 @@
     "wire-write-inserts",
     "wire-write-swap"
   ],
+  "kani_proofs::batteries_sys::proof_sqlite_wait_budget": [
+    "sqlite-waits-on-the-thread"
+  ],
   "kani_proofs::claims::proof_arc_claim_handoffs": [
     "claim-adopt-retains",
     "claim-export-drops"

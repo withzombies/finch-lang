@@ -13,6 +13,7 @@
 // ```
 
 import bytes
+import strings
 
 let SQL_TAG_NULL: UInt8 = 0
 
@@ -29,6 +30,15 @@ let SQLITE_OPEN_RW_CREATE: Int = 0
 let SQLITE_OPEN_READONLY_MODE: Int = 1
 
 let SQLITE_OPEN_MEMORY_MODE: Int = 2
+
+// Another connection has the lock, and the text says how long to wait for it.
+let SQL_LOCKED: UInt8 = 251
+
+// How many milliseconds to keep trying, if the answer says that the file is locked.
+func lockLimit(_ wire: [UInt8]) -> Int? {
+    if wire.count < 2 || wire[0] != 0 || wire[1] != SQL_LOCKED { return nil }
+    return strings.parseInt(String.fromUtf8Lossy(wire.slice(2..<wire.count))).ok()
+}
 
 // SQLite's primary result code occupies the low byte of an extended error.
 // Messages may contain user-chosen table and column names.
