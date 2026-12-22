@@ -21,9 +21,9 @@ pub class TlsStream {
     let readFn: (Int) -> Result<[UInt8], IOError>
     let writeFn: ([UInt8]) -> Result<Void, IOError>
     let closeFn: () -> Void
-    // On cancellation we may close a known socket, but never invoke an
-    // arbitrary transport callback that could park the task.
-    var directSocket: Socket? = nil
+    // A known socket has a writer that tasks can share, and may be closed on
+    // cancellation. An arbitrary transport callback could park the task.
+    var output: TlsWriter? = nil
     var plainBuf: [UInt8]
     var peerClosed: Bool
     var closed: Bool
@@ -87,7 +87,7 @@ impl TlsStream {
             writeFn: { b in socket.writeBytes(b) },
             closeFn: { socket.close() }
         )?
-        stream.directSocket = .some(socket)
+        stream.output = .some(TlsWriter(sessionId: stream.session.sessionId, socket: socket))
         return .ok(stream)
     }
 
@@ -102,7 +102,7 @@ impl TlsStream {
             writeFn: { b in socket.writeBytes(b) },
             closeFn: { socket.close() }
         )?
-        stream.directSocket = .some(socket)
+        stream.output = .some(TlsWriter(sessionId: stream.session.sessionId, socket: socket))
         return .ok(stream)
     }
 
@@ -191,8 +191,12 @@ impl TlsStream {
     pub func abort() {
         self.closed = true
         self.session.dispose()
-        if let socket = self.directSocket { socket.close() }
+        if let output = self.output { output.abort() }
     }
+
+    /// The sending half, for other tasks to use while this one reads. It ends
+    /// with the stream. Returns `nil` for a stream over custom callbacks.
+    pub func writer() -> TlsWriter? { self.output }
 
     /// Returns the negotiated TLS protocol version.
     pub func negotiatedVersion() -> TlsVersion {
@@ -214,6 +218,9 @@ impl TlsStream {
         if self.closed {
             return .ok(())
         }
+        if let output = self.output {
+            return output.finish().mapError { e in TlsError.io(io.errorMessage(e)) }
+        }
         let alert = self.session.sendCloseNotify()?
         let wf = self.writeFn
         return tlsWriteTransport(wf, alert)
@@ -234,22 +241,17 @@ impl TlsStream {
                 self.peerClosed = true
                 return .ok(false)
             }
-            match self.session.feedCiphertext(chunk) {
-                case let .ok(step) => {
-                    if !step.outboundCiphertext.isEmpty {
-                        wf(step.outboundCiphertext)?
-                    }
-                    if !step.plaintext.isEmpty {
-                        self.plainBuf = self.plainBuf.appending(contentsOf: step.plaintext)
-                    }
-                    if step.state == 2 {
-                        self.peerClosed = true
-                        return .ok(self.plainBuf.count > before)
-                    }
-                }
-                case let .err(e) => {
-                    return .err(.other(e.description()))
-                }
+            let step = if let output = self.output {
+                output.receive(chunk, for: self.session)?
+            } else {
+                let step = self.session.feedCiphertext(chunk).mapError(tlsTransportError)?
+                if !step.outboundCiphertext.isEmpty { wf(step.outboundCiphertext)? }
+                step
+            }
+            self.plainBuf = self.plainBuf.appending(contentsOf: step.plaintext)
+            if step.state == 2 {
+                self.peerClosed = true
+                return .ok(self.plainBuf.count > before)
             }
         }
         return .ok(true)
@@ -281,6 +283,7 @@ impl ByteWriter for TlsStream {
         if self.closed {
             return .err(.closed)
         }
+        if let output = self.output { return output.writeAll(bytes) }
         if bytes.isEmpty {
             return .ok(())
         }
@@ -355,6 +358,11 @@ impl ByteTransport for TlsStream {
     func close() {
         if !self.closed {
             self.closed = true
+            if let output = self.output {
+                output.close()
+                self.session.close()
+                return
+            }
             match self.session.sendCloseNotify() {
                 case let .ok(alert) => {
                     if !alert.isEmpty {

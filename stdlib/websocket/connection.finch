@@ -42,11 +42,9 @@ impl Connection {
     pub func isClosed() -> Bool { self.line.isClosed() }
 
     /// A shareable handle for sending from other tasks while this one receives.
-    /// Every accepted connection and `ws://` client has one. A `wss://` client
-    /// keeps its TLS state on one task and returns `.transport(.unsupported)`.
+    /// Returns `.err(.closed)` once the conversation has ended.
     pub func sender() -> Result<Sender, WebSocketError> {
-        if self.secure.isSome { return .err(.transport(.unsupported)) }
-        return .ok(self.line)
+        if self.isClosed() { .err(.closed) } else { .ok(self.line) }
     }
 
     /// Send a complete text message as UTF-8.
@@ -61,7 +59,7 @@ impl Connection {
 
     /// Send up to 125 bytes. The peer's pong is consumed by `receive`.
     pub func ping(_ payload: [UInt8] = []) -> Result<Void, WebSocketError> {
-        self.write(.ping, payload)
+        self.line.transmit(.ping, payload)
     }
 
     /// Read one complete message, answering ping frames while waiting.
@@ -92,7 +90,7 @@ impl Connection {
         let payload = closePayload(code, reason)?
         return scoped {
             let result: Result<Void, TimeoutError<WebSocketError>> = tasks.withTimeout(milliseconds: 1000) {
-                self.write(.close, payload)?
+                self.line.transmit(.close, payload)?
                 while !self.isClosed() { _ = self.collectMessage()? }
                 return .ok(())
             }
@@ -114,12 +112,7 @@ impl Connection {
     func sendMessage(_ kind: Opcode, _ bytes: [UInt8]) -> Result<Void, WebSocketError> {
         if self.isClosed() { return .err(.closed) }
         if bytes.count > self.line.limit { return .err(.tooLarge) }
-        return self.write(kind, bytes)
-    }
-
-    func write(_ kind: Opcode, _ bytes: [UInt8]) -> Result<Void, WebSocketError> {
-        guard let stream = self.secure else { return self.line.transmit(kind, bytes) }
-        return self.line.transmit(kind, bytes, through: { data in stream.writeAll(data) })
+        return self.line.transmit(kind, bytes)
     }
 
     func collectMessage() -> Result<Message, WebSocketError> {
@@ -130,7 +123,7 @@ impl Connection {
             match frame.kind {
                 case .ping => {
                     // After our close frame only the peer's close matters.
-                    let pong = self.write(.pong, frame.data)
+                    let pong = self.line.transmit(.pong, frame.data)
                     if pong != .err(.closed) || self.isClosed() { pong? }
                     continue
                 }
@@ -138,7 +131,7 @@ impl Connection {
                 case .close => {
                     let notice = closeMessage(frame.data, fromClient: self.input.fromClient)?
                     // This does nothing if our own close frame went first.
-                    self.write(.close, frame.data)?
+                    self.line.transmit(.close, frame.data)?
                     _ = self.line.ended.add(1)
                     self.input.wire.close()
                     return .ok(notice)
@@ -165,7 +158,7 @@ impl Connection {
         if code != 0 && !self.isClosed() {
             // A slow peer must not hide the original receive error.
             _ = tasks.withTimeout(milliseconds: 1000) { () -> Result<Void, WebSocketError> in
-                self.write(.close, endian.encodeU16(UInt16(code), order: .big))?
+                self.line.transmit(.close, endian.encodeU16(UInt16(code), order: .big))?
                 // Closing with unread input can reset TCP and lose the reason.
                 while !(self.input.wire.read(16384).mapError(connectionFailure)?).isEmpty {}
                 return .ok(())

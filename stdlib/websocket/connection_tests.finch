@@ -232,3 +232,70 @@ func drainOpening(_ stream: io.Socket) -> Result<Bool, IOError> {
     }
     return .ok(false)
 }
+
+// Send every message back, so that both directions stay busy at once.
+func echoFrames(_ stream: tls.TlsStream) -> Result<Void, WebSocketError> {
+    var key = ""
+    while true {
+        let line = stream.readLine().mapError(connectionFailure)?
+        if line.isEmpty { break }
+        if line.lowercased().hasPrefix("sec-websocket-key: ") { key = line.dropFirst(19) }
+    }
+    let answer = f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {acceptKey(key)}\r\n\r\n"
+    stream.writeString(answer).mapError(connectionFailure)?
+    let input = FrameInput(wire: stream, pending: [], fromClient: true)
+    while true {
+        let frame = input.next(1 << 20, fragmented: false)?
+        stream.writeAll(encodeFrame(frame.kind, frame.data, [])).mapError(connectionFailure)?
+        if frame.kind == .close { return .ok(()) }
+    }
+    return .err(.closed)
+}
+
+func shareSecureSender(_ channel: Connection) -> Result<Bool, WebSocketError> {
+    let sender = channel.sender()?
+    let echoed = withScope { scope -> Result<Set<Int>, WebSocketError> in
+        for task in 0..<4 {
+            scope.spawn {
+                // Sizes on both sides of one 16 KiB TLS record.
+                for n in 0..<25 { _ = sender.send(bytes: fixture(6000 * task + n + 1)) }
+            }
+        }
+        var seen: Set<Int> = Set()
+        while seen.count < 100 {
+            guard case let .binary(data) = channel.receive()?, data == fixture(data.count) else {
+                return .err(.protocolError("mixed up a message"))
+            }
+            seen = seen.inserting(data.count)
+        }
+        return .ok(seen)
+    }
+    if (echoed?).count != 100 { return .ok(false) }
+    sender.requestClose(code: 4000, reason: "bye")?
+    let end = channel.receive()?
+    return .ok(end == .closed(.some(4000), "bye") && sender.send("late") == .err(.closed) &&
+        channel.sender().isErr)
+}
+
+@Test
+func otherTasksSendOnASecureClientWhileItReceives() {
+    guard case let .ok(id) = tls.SelfSignedIdentity.generate(["127.0.0.1"]) else {
+        #expect(false)
+        return
+    }
+    let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
+    let run = tasks.withTimeout(milliseconds: 20000) { () -> Result<Bool, IOError> in
+        io.withListener("127.0.0.1:0") { listener in
+            let address = f"wss://127.0.0.1:{listener.localPort()}/"
+            par let served = { () -> Bool in
+                guard let socket = listener.accept().ok() else { return false }
+                guard let stream = tls.TlsAcceptor.fromIdentity(id).accept(socket).ok() else { return false }
+                return stream.use { peer in echoFrames(peer).isOk }
+            }()
+            guard let client = connect(address, options: Options(tlsConfig: .some(trust))).ok() else { return .ok(false) }
+            let passed = client.use { channel in shareSecureSender(channel) }
+            return .ok(passed == .ok(true) && served)
+        }
+    }
+    #expect(run == .ok(true))
+}

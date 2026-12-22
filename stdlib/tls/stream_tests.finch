@@ -59,3 +59,57 @@ func lineLimitAppliesBeforeConsumingACompleteTlsRecord() {
     }
     #expect(result == .ok(true))
 }
+
+// Each task sends lines of one letter. The first is longer than one record,
+// and many short ones make the tasks compete for the next.
+func collectLines(_ client: TlsStream, tasks count: Int, lines: Int) -> Result<Int, IOError> {
+    guard let writer = client.writer() else { return .err(.unsupported) }
+    return withScope { scope in
+        for task in 0..<count {
+            scope.spawn {
+                let letter = ["a", "b", "c", "d"][task % 4]
+                for n in 0..<lines {
+                    let line = letter.repeating(if n == 0 { 20_000 } else { 20 }) + "\n"
+                    _ = writer.writeAll(line.utf8.toArray())
+                }
+            }
+        }
+        var whole = 0
+        while whole < count * lines {
+            let line = (client.readLine()?).utf8.toArray()
+            guard let letter = line.first else { return .ok(whole) }
+            if (line.count == 20_000 || line.count == 20) && line.allSatisfy({ byte in byte == letter }) { whole += 1 }
+        }
+        return .ok(whole)
+    }
+}
+
+@Test
+func writersShareAStreamThatAnotherTaskReads() {
+    let run = tasks.withTimeout(milliseconds: 20_000) { () -> Result<Bool, IOError> in
+        io.withListener("127.0.0.1:0") { listener in
+            guard let id = SelfSignedIdentity.generate(["127.0.0.1"]).ok() else { return .ok(false) }
+            let trust = TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
+            par let echoed = { () -> Result<Void, IOError> in
+                let socket = listener.accept()?
+                guard let server = TlsAcceptor.fromIdentity(id).accept(socket).ok() else { return .err(.closed) }
+                return server.use { peer in
+                    while true {
+                        let data = peer.read(16384)?
+                        if data.isEmpty { return .ok(()) }
+                        peer.writeAll(data)?
+                    }
+                    return .ok(())
+                }
+            }()
+            let address = f"127.0.0.1:{listener.localPort()}"
+            guard let client = TlsStream.connect(address, serverName: "127.0.0.1", config: trust).ok() else { return .ok(false) }
+            let kept = client.writer()
+            let whole = client.use { stream in collectLines(stream, tasks: 4, lines: 500) }
+            guard let writer = kept else { return .ok(false) }
+            let ended = writer.isClosed() && writer.writeAll([1]) == .err(.closed) && writer.writeAll([]) == .err(.closed)
+            return .ok(whole == .ok(2000) && ended && echoed.isOk)
+        }
+    }
+    #expect(run == .ok(true))
+}

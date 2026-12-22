@@ -213,8 +213,8 @@ timeout interrupts a partly written message, that connection ends. Keep
 sends outside an actor's turn: ask the actor for the current members,
 then send to them.
 
-On a client, `sender()` works for `ws://`. A `wss://` connection returns
-`.err(.transport(.unsupported))` because its TLS state belongs to one task.
+Clients can do the same, over `ws://` and `wss://` alike. Once the
+conversation has ended, `sender()` returns `.err(.closed)`.
 
 **Reject** using the connection itself in a child task. `receive` and the
 bytes it has buffered stay with the block that owns them.

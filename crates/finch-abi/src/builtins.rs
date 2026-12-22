@@ -331,7 +331,7 @@ registry! {
     rt_process_args ["process"] () -> Bytes, Blocking;
     rt_process_which ["process"] (Text) -> Bytes, Blocking;
     rt_process_dispose_child ["process"] (Int) -> Int, Cleanup;
-    rt_tls_feed_ciphertext ["tls"] (Int, Bytes) -> Bytes, Blocking;
+    rt_tls_feed_ciphertext ["tls"] (Int, Bytes, Int) -> Bytes, Blocking;
     rt_tls_write_plaintext ["tls"] (Int, Bytes) -> Bytes, Blocking;
     rt_tls_send_close_notify ["tls"] (Int) -> Bytes, Blocking;
     rt_tls_session_info ["tls"] (Int) -> Bytes, Blocking;

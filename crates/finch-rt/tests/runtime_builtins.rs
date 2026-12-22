@@ -174,10 +174,10 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
         rt_gzip_write,
         rt_zip_deflate_write,
         rt_process_write_stdin,
-        rt_tls_feed_ciphertext,
         rt_tls_write_plaintext,
         rt_hash_digest,
     );
+    verify!((i64, Borrow, i64) -> Owned; rt_tls_feed_ciphertext);
     verify!((i64) -> Owned;
         rt_process_close_stdin,
         rt_process_read_stdout_line,

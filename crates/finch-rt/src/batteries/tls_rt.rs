@@ -358,10 +358,12 @@ fn with_session(id: i64, action: impl FnOnce(&mut TlsSession) -> *mut ObjHeader)
 }
 
 buffer_export! {
-    fn rt_tls_feed_ciphertext(id: i64, data: bytes) -> *mut ObjHeader => feed_ciphertext, worker;
+    /// Decrypts input. A nonzero `hold` leaves outgoing records queued, so that
+    /// a caller which cannot write now keeps them in encryption order.
+    fn rt_tls_feed_ciphertext(id: i64, data: bytes, hold: i64) -> *mut ObjHeader => feed_ciphertext, worker;
 }
 
-fn feed_ciphertext(id: i64, in_bytes: &[u8]) -> *mut ObjHeader {
+fn feed_ciphertext(id: i64, in_bytes: &[u8], hold: i64) -> *mut ObjHeader {
     with_session(id, |session| {
         let mut remaining = in_bytes;
         let mut plain = Vec::new();
@@ -403,9 +405,11 @@ fn feed_ciphertext(id: i64, in_bytes: &[u8]) -> *mut ObjHeader {
                 }
             }
 
-            match drain_outbound_tls(&mut session.conn) {
-                Ok(chunk) => out_cipher.extend_from_slice(&chunk),
-                Err(msg) => return wire_err(ERR_INTERNAL, &msg),
+            if hold == 0 {
+                match drain_outbound_tls(&mut session.conn) {
+                    Ok(chunk) => out_cipher.extend_from_slice(&chunk),
+                    Err(msg) => return wire_err(ERR_INTERNAL, &msg),
+                }
             }
 
             if remaining.is_empty() {
@@ -557,7 +561,93 @@ fn tls_self_signed_cert(hostnames_csv: Input<'_>) -> *mut ObjHeader {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_pem_certs, parse_pem_private_key};
+    use super::*;
+
+    fn payload(wire: *mut ObjHeader) -> Vec<u8> {
+        // SAFETY: Each operation returns one new byte array, released here.
+        let bytes = unsafe {
+            let array = wire.cast();
+            let len = crate::collections::rt_array_len(array);
+            let data = crate::collections::array::rt_array_data_ptr(array);
+            let bytes = std::slice::from_raw_parts(data, len).to_vec();
+            crate::arc::header::rt_rc_dec(wire);
+            bytes
+        };
+        assert_eq!(
+            bytes.first(),
+            Some(&1),
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        bytes[1..].to_vec()
+    }
+
+    /// The outgoing records and plaintext of one step.
+    fn step(id: i64, input: &[u8], hold: i64) -> (Vec<u8>, Vec<u8>) {
+        let bytes = payload(feed_ciphertext(id, input, hold));
+        let size = |at: usize| {
+            u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize
+        };
+        let end = 5 + size(1);
+        (
+            bytes[5..end].to_vec(),
+            bytes[end + 4..end + 4 + size(end)].to_vec(),
+        )
+    }
+
+    #[test]
+    fn held_replies_keep_their_place_in_the_record_order() -> Result<(), String> {
+        let identity = rcgen::generate_simple_self_signed(vec!["localhost".into()])
+            .map_err(|e| e.to_string())?;
+        let cert = identity.cert.pem();
+        let key = identity.signing_key.serialize_pem();
+        let server = payload(tls_server_new(cert.as_bytes(), key.as_bytes(), &[0, 0]));
+        let server = i64::from_be_bytes(server[..8].try_into().map_err(|_| "id")?);
+        let provider = ring_provider();
+        let config = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(NoCertificateVerification { provider }))
+            .with_no_client_auth();
+        let name = "localhost".try_into().map_err(|_| "name")?;
+        let conn =
+            rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| e.to_string())?;
+        let client = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+        session_table().lock().map_err(|e| e.to_string())?.insert(
+            client,
+            TlsSession {
+                conn: conn.into(),
+                peer_closed: false,
+            },
+        );
+        let mut to_server = payload(write_plaintext(client, b""));
+        while !to_server.is_empty() {
+            let (to_client, _) = step(server, &to_server, 0);
+            (to_server, _) = step(client, &to_client, 0);
+        }
+
+        // The server asks for new keys while another client task is writing.
+        with_session(server, |session| {
+            assert!(session.conn.refresh_traffic_keys().is_ok());
+            wire_ok(&[])
+        });
+        let update = payload(write_plaintext(server, b""));
+        let earlier = payload(write_plaintext(client, b"before "));
+        let (reply, _) = step(client, &update, 1);
+        assert!(
+            reply.is_empty(),
+            "the reply must wait for the writer's turn"
+        );
+        let later = payload(write_plaintext(client, b"after"));
+        assert_eq!(
+            step(server, &[earlier, later].concat(), 0).1,
+            b"before after"
+        );
+        remove_session(client);
+        remove_session(server);
+        Ok(())
+    }
 
     #[test]
     fn pem_bundle_selects_only_matching_sections() -> Result<(), String> {

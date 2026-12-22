@@ -72,10 +72,15 @@ impl TlsSession {
     /// Feeds encrypted bytes from the peer and drains any outbound handshake/alert
     /// ciphertext and decrypted application plaintext.
     pub func feedCiphertext(_ ciphertext: [UInt8]) -> Result<TlsStepResult, TlsError> {
+        self.feed(ciphertext, holdOutput: false)
+    }
+
+    /// Held output stays in the session and comes before its next record.
+    func feed(_ ciphertext: [UInt8], holdOutput: Bool) -> Result<TlsStepResult, TlsError> {
         if self.freed {
             return .err(.closed)
         }
-        let wire = rt_tls_feed_ciphertext(self.sessionId, ciphertext)
+        let wire = rt_tls_feed_ciphertext(self.sessionId, ciphertext, if holdOutput { 1 } else { 0 })
         let payload = tlsCheckWireOk(wire)?
         if payload.isEmpty {
             return .err(.protocolError("missing state byte in TLS step response"))

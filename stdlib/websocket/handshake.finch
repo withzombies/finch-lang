@@ -120,7 +120,8 @@ func openOver<T: io.ByteTransport>(
     let reply = http.upgrade(stream, request: offer.request)
         .mapError { e in WebSocketError.handshake(e.description()) }?
     let selected = checkUpgrade(reply.head.headers, offer.expected, options.protocols)?
-    let line = Sender(socket: socket, toClient: false, limit: options.maxMessageBytes)
+    let writer = secure?.writer()
+    let line = Sender(socket: socket, secure: writer, toClient: false, limit: options.maxMessageBytes)
     let input = FrameInput(wire: stream, pending: reply.pending, line: .some(line))
     return .ok(Connection(input: input, line: line, secure: secure, selected: selected))
 }

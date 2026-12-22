@@ -336,6 +336,7 @@ standard_modules! {
         "tls/stream",
         "tls/session",
         "tls/wire",
+        "tls/writer",
         "tls/tls_tests",
         "tls/lifetime_tests",
         "tls/stream_tests",

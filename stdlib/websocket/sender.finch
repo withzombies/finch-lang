@@ -16,11 +16,14 @@
 
 import io
 import tasks
+import tls
 
 /// The outgoing half of a connection. Any number of tasks can share it.
 /// Each message goes out whole, even while another task is receiving.
 pub class Sender {
     let socket: io.Socket
+    // Encrypts for a `wss://` client.
+    let secure: tls.TlsWriter? = nil
     let toClient: Bool
     let limit: Int
     // One frame at a time. Pongs and the close reply take turns here too.
@@ -60,16 +63,9 @@ impl Sender {
         return self.transmit(kind, data)
     }
 
-    func transmit(_ kind: Opcode, _ payload: [UInt8]) -> Result<Void, WebSocketError> {
-        let socket = self.socket
-        return self.transmit(kind, payload, through: { data in socket.writeBytes(data) })
-    }
-
     // Decide whether the frame is still allowed after taking the turn. A
     // cancelled wait has written nothing, so it leaves the connection usable.
-    func transmit(
-        _ kind: Opcode, _ payload: [UInt8], through write: ([UInt8]) -> Result<Void, IOError>
-    ) -> Result<Void, WebSocketError> {
+    func transmit(_ kind: Opcode, _ payload: [UInt8]) -> Result<Void, WebSocketError> {
         if kind.control() && payload.count > 125 { return .err(.tooLarge) }
         let frame = if self.toClient {
             encodeFrame(kind, payload, [])
@@ -84,13 +80,11 @@ impl Sender {
             } else if self.closing.read() > 0 {
                 return .err(.closed)
             }
-            return self.writeFrame(frame, write)
+            return self.writeFrame(frame)
         }
     }
 
-    func writeFrame(
-        _ frame: [UInt8], _ write: ([UInt8]) -> Result<Void, IOError>
-    ) -> Result<Void, WebSocketError> {
+    func writeFrame(_ frame: [UInt8]) -> Result<Void, WebSocketError> {
         var sent = false
         return scoped {
             // Pieces let watchPeer tell a slow peer from one that stopped reading.
@@ -98,7 +92,7 @@ impl Sender {
             while start < frame.count {
                 let end = if frame.count - start > 65536 { start + 65536 } else { frame.count }
                 let part = if end - start == frame.count { frame } else { frame.slice(start..<end) }
-                write(part).mapError(connectionFailure)?
+                self.put(part).mapError(connectionFailure)?
                 _ = self.wrote.add(1)
                 start = end
             }
@@ -108,6 +102,11 @@ impl Sender {
             // A partial frame leaves no boundary at which to resume.
             if !sent { self.abort() }
         }
+    }
+
+    func put(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        if let secure = self.secure { return secure.writeAll(bytes) }
+        return self.socket.writeBytes(bytes)
     }
 
     func abort() {

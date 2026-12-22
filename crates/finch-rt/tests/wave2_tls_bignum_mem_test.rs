@@ -190,7 +190,7 @@ fn sans_io_tls13_handshake_alpn_h2_bidirectional_exchange_and_close_notify() {
         if !c2s.is_empty() {
             let h = OwnedHandle::from_bytes(&c2s);
             c2s.clear();
-            let w = OwnedHandle::from_raw(unsafe { rt_tls_feed_ciphertext(srv_id, h.as_ptr()) })
+            let w = OwnedHandle::from_raw(unsafe { rt_tls_feed_ciphertext(srv_id, h.as_ptr(), 0) })
                 .as_u8_vec();
             let (st, out, plain) = decode_step_wire(&w);
             assert!(plain.is_empty());
@@ -202,7 +202,7 @@ fn sans_io_tls13_handshake_alpn_h2_bidirectional_exchange_and_close_notify() {
         if !s2c.is_empty() {
             let h = OwnedHandle::from_bytes(&s2c);
             s2c.clear();
-            let w = OwnedHandle::from_raw(unsafe { rt_tls_feed_ciphertext(cli_id, h.as_ptr()) })
+            let w = OwnedHandle::from_raw(unsafe { rt_tls_feed_ciphertext(cli_id, h.as_ptr(), 0) })
                 .as_u8_vec();
             let (st, out, plain) = decode_step_wire(&w);
             assert!(plain.is_empty());
@@ -240,7 +240,7 @@ fn sans_io_tls13_handshake_alpn_h2_bidirectional_exchange_and_close_notify() {
 
     let enc_req_h = OwnedHandle::from_bytes(&enc_req[1..]);
     let srv_recv =
-        OwnedHandle::from_raw(unsafe { rt_tls_feed_ciphertext(srv_id, enc_req_h.as_ptr()) })
+        OwnedHandle::from_raw(unsafe { rt_tls_feed_ciphertext(srv_id, enc_req_h.as_ptr(), 0) })
             .as_u8_vec();
     let (srv_st, _, srv_plain) = decode_step_wire(&srv_recv);
     assert_eq!(srv_st, 1);
@@ -256,7 +256,7 @@ fn sans_io_tls13_handshake_alpn_h2_bidirectional_exchange_and_close_notify() {
 
     let enc_resp_h = OwnedHandle::from_bytes(&enc_resp[1..]);
     let cli_recv =
-        OwnedHandle::from_raw(unsafe { rt_tls_feed_ciphertext(cli_id, enc_resp_h.as_ptr()) })
+        OwnedHandle::from_raw(unsafe { rt_tls_feed_ciphertext(cli_id, enc_resp_h.as_ptr(), 0) })
             .as_u8_vec();
     let (cli_st, _, cli_plain) = decode_step_wire(&cli_recv);
     assert_eq!(cli_st, 1);
@@ -267,7 +267,7 @@ fn sans_io_tls13_handshake_alpn_h2_bidirectional_exchange_and_close_notify() {
     assert_eq!(close_wire[0], 1);
     let close_h = OwnedHandle::from_bytes(&close_wire[1..]);
     let srv_eof =
-        OwnedHandle::from_raw(unsafe { rt_tls_feed_ciphertext(srv_id, close_h.as_ptr()) })
+        OwnedHandle::from_raw(unsafe { rt_tls_feed_ciphertext(srv_id, close_h.as_ptr(), 0) })
             .as_u8_vec();
     let (eof_st, _, eof_plain) = decode_step_wire(&srv_eof);
     assert_eq!(eof_st, 2);
