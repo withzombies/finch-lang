@@ -2,9 +2,11 @@
 //! Inserting or cancelling a later timer needs no kernel registration.
 //! Timer callbacks may themselves add or cancel timers.
 
+use super::padded::Padded;
 use super::park::WakeReason;
 use super::poller_kqueue::{PollError, TimerAction, TimerToken};
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -20,7 +22,7 @@ pub(crate) const fn kqueue_wait_parts(delay: Duration) -> (i64, i64) {
     }
 }
 
-/// A reactor publishes its wait under the same lock that inserts timers.
+/// A reactor publishes its wait before it reads the first deadlines.
 /// One wake is enough until the reactor computes its next wait.
 #[derive(Default, Copy, Clone)]
 pub(crate) enum Wait {
@@ -61,12 +63,6 @@ impl Wait {
         *self = Self::Awake;
         true
     }
-}
-
-#[derive(Default)]
-struct Timers {
-    wait: Wait,
-    deadlines: Deadlines<TimerAction>,
 }
 
 /// Shared ordering for the native reactor and the standalone Rust host.
@@ -119,23 +115,91 @@ impl<A> Deadlines<A> {
     }
 }
 
+/// Threads that set timers at the same time use different lanes.
+const LANES: usize = 16;
+/// The last identifier of one lane. A token also names the lane.
+const LAST_ID: u64 = u64::MAX / LANES as u64 - 1;
+/// No deadline, or a reactor that has not computed its wait yet.
+const NEVER: u64 = u64::MAX;
+
+#[derive(Default)]
+struct Lane {
+    deadlines: Mutex<Deadlines<TimerAction>>,
+    /// The earliest deadline, or [`NEVER`]. Written under the lock.
+    next: AtomicU64,
+}
+
+/// Later than any real deadline still sorts before [`NEVER`].
+fn nanos(at: Duration) -> u64 {
+    u64::try_from(at.as_nanos()).map_or(NEVER - 1, |ns| ns.min(NEVER - 1))
+}
+
+struct LaneGuard<'a> {
+    lane: &'a Lane,
+    deadlines: MutexGuard<'a, Deadlines<TimerAction>>,
+}
+
+impl Drop for LaneGuard<'_> {
+    fn drop(&mut self) {
+        let next = self.deadlines.earliest().map_or(NEVER, nanos);
+        if self.lane.next.load(Ordering::Relaxed) != next {
+            self.lane.next.store(next, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Lane {
+    fn lock(&self) -> LaneGuard<'_> {
+        LaneGuard {
+            lane: self,
+            deadlines: self.deadlines.lock().unwrap_or_else(|e| e.into_inner()),
+        }
+    }
+}
+
+/// Tasks add and cancel deadlines in the lane of their thread. The reactor
+/// looks at the first deadline of every lane.
+///
+/// Before the reactor reads the lanes it announces a wait without end. A task
+/// first publishes its deadline and then reads the announcement. All of these
+/// accesses are sequentially consistent, so either the reactor finds the
+/// deadline or the task finds the announcement and settles the rest under the
+/// lock of `wait`.
 pub(super) struct TimerQueue {
     // Relative durations remain comparable even when the requested
     // delay is too large to add to a platform Instant.
     start: Instant,
-    timers: Mutex<Timers>,
+    lanes: [Padded<Lane>; LANES],
+    wait: Mutex<Wait>,
+    /// Only an earlier deadline has to look at `wait`. Zero while awake.
+    wait_until: AtomicU64,
 }
 
 impl TimerQueue {
     pub(super) fn new() -> Self {
+        let lanes: [Padded<Lane>; LANES] = Default::default();
+        for lane in &lanes {
+            lane.next.store(NEVER, Ordering::Relaxed);
+        }
         Self {
             start: Instant::now(),
-            timers: Mutex::default(),
+            lanes,
+            wait: Mutex::default(),
+            wait_until: AtomicU64::new(0),
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Timers> {
-        self.timers.lock().unwrap_or_else(|e| e.into_inner())
+    /// The lane of the calling thread.
+    fn own_lane() -> usize {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        thread_local! {
+            static LANE: usize = NEXT.fetch_add(1, Ordering::Relaxed) % LANES;
+        }
+        LANE.with(|lane| *lane)
+    }
+
+    fn lock_wait(&self) -> MutexGuard<'_, Wait> {
+        self.wait.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(super) fn schedule(
@@ -145,19 +209,33 @@ impl TimerQueue {
         wake: impl FnOnce(),
     ) -> Result<TimerToken, PollError> {
         let at = self.start.elapsed().saturating_add(delay);
-        let mut timers = self.lock();
-        let id = match timers.deadlines.insert(at, action) {
-            Ok(id) => id,
+        let index = Self::own_lane();
+        let mut lane = self.lanes[index].lock();
+        let inserted = if lane.deadlines.next_id < LAST_ID {
+            lane.deadlines.insert(at, action)
+        } else {
+            Err(action)
+        };
+        drop(lane);
+        let id = match inserted {
+            Ok(id) => id * LANES as u64 + index as u64,
             Err(action) => {
-                drop(timers);
                 drop(action);
                 return Err(std::io::Error::from_raw_os_error(libc::EOVERFLOW).into());
             }
         };
-        let interrupt = timers.wait.interrupt_for(at);
-        drop(timers);
-        if interrupt {
-            wake();
+        if nanos(at) <= self.wait_until.load(Ordering::SeqCst) {
+            let interrupt = {
+                let mut wait = self.lock_wait();
+                let interrupt = wait.interrupt_for(at);
+                if interrupt {
+                    self.wait_until.store(0, Ordering::SeqCst);
+                }
+                interrupt
+            };
+            if interrupt {
+                wake();
+            }
         }
         Ok(TimerToken { id })
     }
@@ -166,15 +244,53 @@ impl TimerQueue {
         // Removing a timer can only postpone the next deadline. A poll
         // already in progress may return early once. Drop captures after
         // unlocking, since a destructor can cancel a second timer.
-        let removed = self.lock().deadlines.take(token.id);
+        let lane = &self.lanes[(token.id % LANES as u64) as usize];
+        let removed = lane.lock().deadlines.take(token.id / LANES as u64);
         drop(removed);
     }
 
+    /// The lane with the earliest deadline, and that deadline.
+    fn first(&self) -> (u64, &Lane) {
+        let mut first = (NEVER, &*self.lanes[0]);
+        for lane in &self.lanes {
+            let next = lane.next.load(Ordering::SeqCst);
+            if next < first.0 {
+                first = (next, lane);
+            }
+        }
+        first
+    }
+
     pub(super) fn prepare_wait(&self, timeout: Option<Duration>) -> Option<Duration> {
-        let mut timers = self.lock();
+        // A task that sees the announcement waits here for the real plan.
+        let mut wait = self.lock_wait();
+        self.wait_until.store(NEVER, Ordering::SeqCst);
+        let (next, _) = self.first();
         let now = self.start.elapsed();
-        timers.wait = Wait::prepare(timers.deadlines.earliest(), now, timeout);
-        timers.wait.remaining(now)
+        let next = (next != NEVER).then(|| Duration::from_nanos(next));
+        *wait = Wait::prepare(next, now, timeout);
+        let until = match *wait {
+            Wait::Awake => 0,
+            Wait::Until(at) => nanos(at),
+            Wait::Indefinite => NEVER,
+        };
+        self.wait_until.store(until, Ordering::SeqCst);
+        wait.remaining(now)
+    }
+
+    /// The earliest action of all lanes that is due at `now`.
+    fn take_due(&self, now: Duration) -> Option<TimerAction> {
+        loop {
+            let (next, lane) = self.first();
+            if next > nanos(now) {
+                return None;
+            }
+            // Its task may have cancelled that timer in the meantime.
+            let action = lane.lock().deadlines.take_due(now);
+            if action.is_some() {
+                return action;
+            }
+        }
     }
 
     pub(super) fn fire_due(&self, limit: usize) -> usize {
@@ -184,13 +300,14 @@ impl TimerQueue {
         while fired < limit {
             // A callback can take long enough for the next timer to
             // become ready. Avoid a zero-time kernel poll between them.
-            let action = self.lock().deadlines.take_due(self.start.elapsed());
+            let Some(action) = self.take_due(self.start.elapsed()) else {
+                break;
+            };
             match action {
-                Some(TimerAction::Wake(waiter)) => {
+                TimerAction::Wake(waiter) => {
                     waiter.deliver(WakeReason::TimedOut);
                 }
-                Some(TimerAction::Callback(callback)) => callback(),
-                None => break,
+                TimerAction::Callback(callback) => callback(),
             }
             fired += 1;
         }
@@ -202,7 +319,10 @@ impl TimerQueue {
 pub(super) mod tests {
     use super::*;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn lane(queue: &TimerQueue) -> LaneGuard<'_> {
+        queue.lanes[TimerQueue::own_lane()].lock()
+    }
 
     fn never() -> TimerAction {
         TimerAction::Callback(Box::new(|| panic!("cancelled timer fired")))
@@ -239,7 +359,7 @@ pub(super) mod tests {
         );
         queue.cancel(last);
         assert_eq!(queue.prepare_wait(None), None);
-        assert!(queue.lock().deadlines.actions.is_empty());
+        assert!(lane(&queue).deadlines.actions.is_empty());
     }
 
     #[test]
@@ -288,8 +408,8 @@ pub(super) mod tests {
     fn timer_deadlines_are_stable_on_ties_and_do_not_wrap() {
         let queue = TimerQueue::new();
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let mut timers = queue.lock();
-        timers.deadlines.next_id = u64::MAX - 3;
+        let mut timers = lane(&queue);
+        timers.deadlines.next_id = LAST_ID - 3;
         drop(timers);
         for value in 0..3 {
             let result = calls.clone();
@@ -299,14 +419,13 @@ pub(super) mod tests {
         }
         assert!(queue.schedule(Duration::ZERO, never(), || {}).is_err());
         assert!(
-            queue
-                .lock()
+            lane(&queue)
                 .deadlines
                 .take_due(Duration::MAX - Duration::from_nanos(1))
                 .is_none()
         );
         for _ in 0..3 {
-            let action = queue.lock().deadlines.take_due(Duration::MAX);
+            let action = lane(&queue).deadlines.take_due(Duration::MAX);
             let Some(TimerAction::Callback(cb)) = action else {
                 panic!("missing tied timer")
             };
@@ -314,6 +433,68 @@ pub(super) mod tests {
         }
         assert_eq!(*calls.lock().unwrap(), vec![0, 1, 2]);
         assert_eq!(queue.prepare_wait(None), None);
+    }
+
+    #[test]
+    fn a_reactor_never_sleeps_past_a_deadline_from_another_thread() {
+        // Each round races one insertion against the start of a wait. If the
+        // reactor missed the deadline, the insertion must have woken it.
+        let queue = TimerQueue::new();
+        let rounds = if cfg!(miri) { 100 } else { 20_000 };
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|threads| {
+            let (tell, told) = std::sync::mpsc::channel();
+            let (queue, start) = (&queue, &start);
+            threads.spawn(move || {
+                for _ in 0..rounds {
+                    start.wait();
+                    let mut woken = false;
+                    let delay = Duration::from_secs(60);
+                    let timer = queue.schedule(delay, never(), || woken = true).unwrap();
+                    tell.send((timer, woken)).unwrap();
+                }
+            });
+            for _ in 0..rounds {
+                start.wait();
+                let sleep = queue.prepare_wait(None);
+                let (timer, woken) = told.recv().unwrap();
+                assert!(sleep.is_some() || woken, "slept without end");
+                queue.cancel(timer);
+                assert_eq!(
+                    queue.prepare_wait(Some(Duration::ZERO)),
+                    Some(Duration::ZERO)
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn deadlines_from_several_threads_fire_in_order() {
+        let queue = TimerQueue::new();
+        let fired = Arc::new(Mutex::new(Vec::new()));
+        std::thread::scope(|threads| {
+            for n in 0..6_u64 {
+                let (queue, fired) = (&queue, Arc::clone(&fired));
+                threads.spawn(move || {
+                    let note = Box::new(move || fired.lock().unwrap().push(n));
+                    let delay = Duration::from_secs(60_000 - 10_000 * n);
+                    let action = TimerAction::Callback(note);
+                    queue.schedule(delay, action, || {}).unwrap();
+                });
+            }
+        });
+        let run_until = |seconds| {
+            while let Some(action) = queue.take_due(Duration::from_secs(seconds)) {
+                let TimerAction::Callback(callback) = action else {
+                    panic!("only callbacks were set")
+                };
+                callback();
+            }
+        };
+        run_until(35_000);
+        assert_eq!(*fired.lock().unwrap(), [5, 4, 3]);
+        run_until(70_000);
+        assert_eq!(*fired.lock().unwrap(), [5, 4, 3, 2, 1, 0]);
     }
 
     // Wait until the reactor has committed to sleep. An earlier deadline
@@ -324,7 +505,7 @@ pub(super) mod tests {
         queue: &TimerQueue,
     ) {
         use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::AtomicBool;
 
         let long = poller
             .schedule_callback_timer(
@@ -336,7 +517,7 @@ pub(super) mod tests {
         let end = Instant::now() + Duration::from_secs(3);
         std::thread::scope(|threads| {
             threads.spawn(|| {
-                while !matches!(queue.lock().wait, Wait::Until(_)) {
+                while !matches!(*queue.lock_wait(), Wait::Until(_)) {
                     assert!(Instant::now() < end, "reactor did not publish its wait");
                     std::thread::yield_now();
                 }

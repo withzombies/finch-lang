@@ -22,6 +22,7 @@ pub use context_arm64 as context;
 pub use context_x64 as context;
 #[cfg(any(target_os = "linux", test, kani, feature = "kani-check"))]
 pub(crate) mod file_completion;
+pub(crate) mod padded;
 pub mod park;
 pub mod poller_io_uring;
 pub mod poller_kqueue;

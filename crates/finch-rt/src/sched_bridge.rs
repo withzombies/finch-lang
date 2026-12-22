@@ -18,24 +18,24 @@
 //! 3. `RuntimeInner::enqueue_task` is always invoked AFTER releasing both locks.
 //! 4. Neither lock is ever held across a green-thread context switch (`park_current_task`).
 
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
-use crate::sched::OsPoller;
 use crate::sched::park::{WaitPolicy, WakeDecision, WakeReason};
 use crate::sched::poller_kqueue::TimerToken;
 use crate::sched::task::{Task, TaskId as SchedTaskId};
 use crate::sched::worker::{
-    RuntimeInner, WorkerSlot, active_runtime_inner, current_task, park_current_task,
-    read_current_task, with_current_worker,
+    RuntimeInner, WorkerSlot, current_task, park_current_task, read_current_task,
+    with_current_worker,
 };
 use crate::sync::actor::registry::{SHARDS, Shard, shard_of};
 use crate::sync::bridge::{
     Interruption, SchedulerHooks, ScopeId, Seat, TaskId as SyncTaskId, TimerHandle, WaitResult,
     WaiterHandle, default_scheduler_hooks, register_scheduler_hooks, run_timer_callback,
 };
+use crate::sync::ids::{Block, Ids};
 
 /// High-bit namespace tag distinguishing green-thread `TaskId`s from fallback OS-thread `TaskId`s.
 const GREEN_TASK_ID_BIT: u64 = 1u64 << 63;
@@ -109,8 +109,28 @@ impl GreenTaskSlot {
 }
 
 struct KqueueTimerEntry {
-    poller: Weak<OsPoller>,
+    /// The worker that set the timer. It leads to the poller, whose own
+    /// reference count all workers would otherwise write to.
+    worker: Arc<WorkerSlot>,
     token: TimerToken,
+}
+
+impl KqueueTimerEntry {
+    fn cancel(self) {
+        let owner = &self.worker.runtime;
+        let own = with_current_worker(|runtime, _| {
+            let same = std::ptr::eq(Arc::as_ptr(runtime), owner.as_ptr());
+            if same {
+                runtime.poller.cancel_timer(self.token);
+            }
+            same
+        });
+        if own != Some(true)
+            && let Some(runtime) = owner.upgrade()
+        {
+            runtime.poller.cancel_timer(self.token);
+        }
+    }
 }
 
 enum TimerEntryState {
@@ -121,9 +141,18 @@ enum TimerEntryState {
 
 /// Unified [`SchedulerHooks`] routing green-thread operations to `rt-sched` and
 /// external OS-thread operations to the default OS-thread fallback.
-pub struct GreenThreadSchedulerHooks {
-    next_kqueue_timer_id: AtomicU64,
-    kqueue_timers: Mutex<HashMap<u64, TimerEntryState>>,
+pub struct GreenThreadSchedulerHooks(());
+
+thread_local! {
+    static TIMER_IDS: Block = const { Cell::new((0, 0)) };
+}
+static NEXT_TIMER_ID: Ids = Ids::new(&TIMER_IDS);
+
+static KQUEUE_TIMERS: [Shard<HashMap<u64, TimerEntryState>>; SHARDS] =
+    [const { Shard::new() }; SHARDS];
+
+fn kqueue_timers(key: u64) -> MutexGuard<'static, HashMap<u64, TimerEntryState>> {
+    KQUEUE_TIMERS[shard_of(key, SHARDS)].lock()
 }
 
 /// Every live task, for wakes and interruptions from other tasks. Independent
@@ -140,10 +169,7 @@ static GREEN_HOOKS: LazyLock<GreenThreadSchedulerHooks> =
 
 impl GreenThreadSchedulerHooks {
     fn new() -> Self {
-        Self {
-            next_kqueue_timer_id: AtomicU64::new(1),
-            kqueue_timers: Mutex::new(HashMap::new()),
-        }
+        Self(())
     }
 
     /// Starts a child on this runtime.
@@ -239,12 +265,9 @@ pub(crate) fn release_idle_storage() {
     for shard in &GREEN_TASKS {
         crate::sync::release_empty_map(&mut shard.lock());
     }
-    crate::sync::release_empty_map(
-        &mut GREEN_HOOKS
-            .kqueue_timers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()),
-    );
+    for shard in &KQUEUE_TIMERS {
+        crate::sync::release_empty_map(&mut shard.lock());
+    }
 }
 
 impl SchedulerHooks for GreenThreadSchedulerHooks {
@@ -470,23 +493,19 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
         deadline_ns: u64,
         callback: Box<dyn FnOnce() + Send + 'static>,
     ) -> TimerHandle {
-        if let (Some(_), Some(rt)) = (current_task(), active_runtime_inner()) {
+        let mut callback = Some(callback);
+        let handle = with_current_worker(|runtime, worker| {
+            let callback = callback.take()?;
             let now = self.now_ns();
             let dur = Duration::from_nanos(deadline_ns.saturating_sub(now));
-            let key = self.next_kqueue_timer_id.fetch_add(1, Ordering::Relaxed);
+            let key = NEXT_TIMER_ID.next();
             let handle = TimerHandle(key | KQUEUE_TIMER_BIT);
 
-            self.kqueue_timers
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(key, TimerEntryState::Arming);
+            kqueue_timers(key).insert(key, TimerEntryState::Arming);
 
             let wrapped_cb: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
                 {
-                    let mut timers = GREEN_HOOKS
-                        .kqueue_timers
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
+                    let mut timers = kqueue_timers(key);
                     match timers.get(&key) {
                         Some(TimerEntryState::Arming) => {
                             timers.insert(key, TimerEntryState::FiredBeforeArmComplete);
@@ -499,15 +518,15 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
                 run_timer_callback(callback);
             });
 
-            match rt.poller.schedule_callback_timer(dur, wrapped_cb) {
+            match runtime.poller.schedule_callback_timer(dur, wrapped_cb) {
                 Ok(token) => {
-                    let mut timers = self.kqueue_timers.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut timers = kqueue_timers(key);
                     match timers.get(&key) {
                         Some(TimerEntryState::Arming) => {
                             timers.insert(
                                 key,
                                 TimerEntryState::Armed(KqueueTimerEntry {
-                                    poller: Arc::downgrade(&rt.poller),
+                                    worker: Arc::clone(worker),
                                     token,
                                 }),
                             );
@@ -518,15 +537,18 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
                     }
                 }
                 Err(_) => {
-                    self.kqueue_timers
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&key);
+                    kqueue_timers(key).remove(&key);
                 }
             }
-            return handle;
+            Some(handle)
+        });
+        match (handle.flatten(), callback) {
+            (Some(handle), _) => handle,
+            (None, Some(callback)) => {
+                default_scheduler_hooks().schedule_timer(deadline_ns, callback)
+            }
+            (None, None) => std::process::abort(),
         }
-        default_scheduler_hooks().schedule_timer(deadline_ns, callback)
     }
 
     fn cancel_timer(&self, handle: TimerHandle) {
@@ -535,15 +557,9 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
             return;
         }
         let key = handle.0 & !KQUEUE_TIMER_BIT;
-        let entry = self
-            .kqueue_timers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&key);
-        if let Some(TimerEntryState::Armed(entry)) = entry
-            && let Some(poller) = entry.poller.upgrade()
-        {
-            poller.cancel_timer(entry.token);
+        let entry = kqueue_timers(key).remove(&key);
+        if let Some(TimerEntryState::Armed(entry)) = entry {
+            entry.cancel();
         }
     }
 
