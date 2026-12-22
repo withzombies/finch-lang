@@ -15,6 +15,7 @@ use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
 use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
+use crate::hints::{self, WithHint};
 use crate::hir::{
     CallTarget, CaptureMode, HirAssignTarget, HirBlock, HirClosureCapture, HirCondition, HirExpr,
     HirExprKind, HirFunction, HirModule, HirParam, HirPatternKind, HirStmt, HirStmtKind,
@@ -752,7 +753,8 @@ impl<'a> ClosureEnforcer<'a> {
                                         .with_primary_label(
                                             span,
                                             "shared across a task boundary here",
-                                        ),
+                                        )
+                                        .with_hint(hints::sharing(&reason)),
                                     );
                                 }
                             }

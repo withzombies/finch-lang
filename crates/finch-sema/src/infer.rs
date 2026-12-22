@@ -6878,6 +6878,13 @@ impl<'a> FnChecker<'a> {
                 .normalize(self.ctx, &owner.substitute(&subst, self_ty));
             *static_receiver = Some(Box::new(resolved));
         }
+        // A broken argument was already reported and explains the gap.
+        let unknown = |id| subst.get(&id).is_none_or(Ty::contains_infer);
+        if hargs.iter().any(|arg| arg.ty.contains_error())
+            && sig.generics.iter().any(|param| unknown(param.id))
+        {
+            return HirExpr::error(span);
+        }
         let resolved_targs = self.validate_callable(&sig, &subst, self_ty, span);
         if resolved_targs.iter().any(Ty::is_error) {
             return HirExpr::error(span);
@@ -6979,6 +6986,11 @@ impl<'a> FnChecker<'a> {
                             format!(
                                 "type parameter `{}` is ambiguous. Add a type annotation or pass a typed factory",
                                 gp.name
+                            ),
+                        )
+                        .with_hint(
+                            mentions_unbound_param(&sig.ret_ty, std::slice::from_ref(gp)).then_some(
+                                "name the result with its type before using it, as in `let value: Result<Item, JsonError> = json.decode(text)`",
                             ),
                         ),
                     );

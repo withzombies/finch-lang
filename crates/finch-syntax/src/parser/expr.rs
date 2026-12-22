@@ -1132,7 +1132,7 @@ impl<'src> Parser<'src> {
             };
 
             self.expect(&TokenKind::FatArrow, bag);
-            let body = self.parse_expr(bag);
+            let body = self.parse_arm_body(bag);
             let arm_span = arm_start.merge_or_self(body.span);
 
             // Optional `,` or `;` between arms.
@@ -1178,6 +1178,50 @@ impl<'src> Parser<'src> {
 
     fn at_match_else(&self) -> bool {
         self.at_kw(Keyword::Else) && self.peek_nth(1).kind == TokenKind::FatArrow
+    }
+
+    /// Read a statement in place of an arm's expression, so that one error
+    /// can explain it without losing the arms that follow.
+    fn parse_arm_body(&mut self, bag: &mut DiagnosticBag) -> Expr {
+        let start = self.cur_span();
+        let mark = bag.len();
+        let keyword = matches!(
+            self.cur_kind(),
+            TokenKind::Kw(Keyword::Return | Keyword::Break | Keyword::Continue)
+        );
+        let mut statement = keyword.then(|| self.parse_stmt(bag));
+        let body = if keyword {
+            None
+        } else {
+            let value = self.parse_expr(bag);
+            if self.at_assignment() {
+                statement = Some(self.finish_assignment(start, value, bag));
+                None
+            } else {
+                Some(value)
+            }
+        };
+        if let Some(body) = body {
+            return body;
+        }
+        let span = statement.as_ref().map_or(start, |s| s.span);
+        if bag.len() == mark {
+            bag.emit(
+                Diagnostic::error("a match arm takes an expression")
+                    .with_code("E0100")
+                    .with_primary_label(span, "this is a statement")
+                    .with_help("put it in braces, as in `case .a => { return 1 }`"),
+            );
+        }
+        Expr {
+            id: self.next_id(),
+            kind: ExprKind::Block(crate::ast::Block {
+                id: self.next_id(),
+                stmts: statement.into_iter().collect(),
+                span,
+            }),
+            span,
+        }
     }
 
     /// A missing `case` can occur at the first token on a line. Statement

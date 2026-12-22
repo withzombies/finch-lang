@@ -349,22 +349,35 @@ impl<'src> Parser<'src> {
         }
     }
 
+    pub(super) fn at_assignment(&self) -> bool {
+        !self.newline_breaks_expr() && assign_op(self.cur_kind()).is_some()
+    }
+
+    /// Read the operator and value after the target was read as an expression.
+    pub(super) fn finish_assignment(
+        &mut self,
+        start: Span,
+        target: Expr,
+        bag: &mut DiagnosticBag,
+    ) -> Stmt {
+        let op = assign_op(self.cur_kind()).unwrap_or(AssignOp::Assign);
+        self.bump();
+        let target = expr_to_assign_target(target, op, bag);
+        let value = self.parse_expr(bag);
+        let span = start.merge_or_self(value.span);
+        self.eat(&TokenKind::Semi);
+        Stmt {
+            id: self.next_id(),
+            kind: StmtKind::Assign { target, op, value },
+            span,
+        }
+    }
+
     fn parse_expr_or_assign_stmt(&mut self, start: Span, bag: &mut DiagnosticBag) -> Stmt {
         let expr = self.parse_expr(bag);
 
-        if !self.newline_breaks_expr()
-            && let Some(op) = assign_op(self.cur_kind())
-        {
-            self.bump(); // assignment operator
-            let target = expr_to_assign_target(expr, op, bag);
-            let value = self.parse_expr(bag);
-            let span = start.merge_or_self(value.span);
-            self.eat(&TokenKind::Semi);
-            return Stmt {
-                id: self.next_id(),
-                kind: StmtKind::Assign { target, op, value },
-                span,
-            };
+        if self.at_assignment() {
+            return self.finish_assignment(start, expr, bag);
         }
 
         // Diagnose stray `_` used as a standalone value expression

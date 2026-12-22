@@ -55,6 +55,24 @@ pub(crate) fn function(name: &str) -> Option<&'static str> {
     })
 }
 
+/// A known function called with arguments it does not take.
+pub(crate) fn labels(name: &str, count: usize) -> Option<&'static str> {
+    match (name, count) {
+        ("precondition" | "assert", 2) => Some(
+            "it takes only the condition and prints the source line. Put the reason in a comment, or return a `Result` with it",
+        ),
+        ("print", 2..) => Some("print one value, as in `print(f\"{a} {b}\")`"),
+        _ => None,
+    }
+}
+
+/// A function type cannot promise that its captures are safe to share.
+pub(crate) fn sharing(reason: &str) -> Option<&'static str> {
+    reason.contains("unrestricted function type").then_some(
+        "build the value in the function that starts the tasks, or store `any Trait & Send` in place of the closure",
+    )
+}
+
 pub(crate) fn type_name(name: &str) -> Option<&'static str> {
     Some(match name {
         "Double" | "Float" | "float" => "use `Float64`",

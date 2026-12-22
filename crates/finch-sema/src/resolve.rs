@@ -620,7 +620,8 @@ pub fn emit_label_mismatch(
         "incorrect argument labels in call to `{base_name}`: {detail}"
     ))
     .with_code("E0236")
-    .with_primary_label(bad_span, detail);
+    .with_primary_label(bad_span, detail)
+    .with_hint(hints::labels(base_name, arg_labels.len()));
 
     if let Some(&first) = candidates.first() {
         let sp = ctx.funcs[&first].span;

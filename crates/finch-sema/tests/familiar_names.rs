@@ -49,6 +49,31 @@ const BODIES: &[(&str, &str, &str)] = &[
         "match 1 { case 1 => 1 case _ => 0 }",
     ),
     ("use `nil`", "let a: Int? = null", "let a: Int? = nil"),
+    (
+        "put it in braces",
+        "match pair() { case .some(_) => return\ncase nil => print(1) }",
+        "match pair() { case .some(_) => { return } case nil => print(1) }",
+    ),
+    (
+        "put it in braces",
+        "var a = 1\nmatch pair() { case .some(_) => a = 2 case nil => print(a) }",
+        "var a = 1\nmatch pair() { case .some(_) => { a = 2 } case nil => print(a) }",
+    ),
+    (
+        "only the condition",
+        "precondition(1 > 2, \"reason\")",
+        "precondition(1 > 2)",
+    ),
+    (
+        "print one value",
+        "print(1, 2)",
+        "let a = 1\nlet b = 2\nprint(f\"{a} {b}\")",
+    ),
+    (
+        "name the result with its type",
+        "let a = json.decode(\"1\").mapError { _ in 1 }\nprint(a.isOk)",
+        "let text = \"1\"\nlet a: Result<Int, JsonError> = json.decode(text)\nprint(a.mapError { _ in 1 }.isOk)",
+    ),
     ("use `self`", "print(this)", "print(1)"),
     (
         "Use `par let`",
@@ -206,6 +231,11 @@ const DECLARATIONS: &[(&str, &str, &str)] = &[
         "func f(_ x: [Int: Int]) -> Int { 1 }\nfunc f() -> Int { f([:]) }",
     ),
     (
+        "store `any Trait & Send`",
+        "struct H { let f: () -> Int }\nfunc make() -> H { H(f: { 1 }) }\nfunc call(_ h: H) -> Int { 1 }\nfunc go() { let h = make()\npar let a = call(h)\nprint(a) }",
+        "trait Step { func run() -> Int }\nstruct One { }\nimpl Step for One { func run() -> Int { 1 } }\nstruct H { let f: any Step & Send }\nfunc make() -> H { H(f: One()) }\nfunc call(_ h: H) -> Int { h.f.run() }\nfunc go() { let h = make()\npar let a = call(h)\nprint(a) }",
+    ),
+    (
         "use `trait`",
         "protocol Named { }",
         "trait Named { func name() -> String }",
@@ -254,7 +284,8 @@ fn problem(hint: &str, wrong: &str, right: &str) -> Option<String> {
 
 #[test]
 fn every_hint_names_a_spelling_that_compiles() {
-    let setup = "func pair() -> (Int, Int)? { .some((1, 2)) }\nfunc work() -> Int { 1 }\n";
+    let setup =
+        "import json\nfunc pair() -> (Int, Int)? { .some((1, 2)) }\nfunc work() -> Int { 1 }\n";
     let body = |text: &str| format!("{setup}func main() {{\n{text}\n}}\n");
     let mut problems = Vec::new();
     for (hint, wrong, right) in BODIES {
@@ -270,6 +301,10 @@ fn every_hint_names_a_spelling_that_compiles() {
 #[test]
 fn a_familiar_marker_reports_one_error() {
     for source in [
+        // The unknown name explains why `print` cannot infer its type.
+        "func main() { print(missing) }",
+        "func main() { let a = missing()\nprint(a) }",
+        "func f(_ x: Int?) -> Int { match x { case .some(n) => return n case nil => 0 } }\nfunc main() { print(f(nil)) }",
         "func load() async -> Int { 1 }\nfunc main() { print(load()) }",
         "struct P { let x: Int }\nimpl P { mutating func y() -> Int { self.x } }\nfunc main() { print(P(x: 1).y()) }",
         "func pair() -> (Int, Int)? { .some((1, 2)) }\nfunc main() { if let (a, b) = pair() { print(a + b) } }",
