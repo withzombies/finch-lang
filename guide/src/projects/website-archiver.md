@@ -767,6 +767,15 @@ enum SaveError {
     case io(IOError)
 }
 
+impl Display for SaveError {
+    func description() -> String {
+        match self {
+            case let .status(code) => f"unexpected status {code}"
+            case let .io(error) => f"{error}"
+        }
+    }
+}
+
 func save<R: io.ByteReader, W: io.ByteWriter, G: io.ByteWriter>(
     _ head: http.ResponseHead,
     _ body: R,
