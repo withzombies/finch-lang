@@ -157,6 +157,34 @@ scheduler already counts live tasks in `live_tasks`, but does not limit them.
 The [guide](../guide/src/green-threads.md) says there is no limit on the
 number of tasks, so this is a gap in the design and not a broken check.
 
+### The tail call case is already safe
+
+When a function only returns the answer of its own `par let` call, the
+compiler keeps [one child task](../guide/src/green-threads.md#recursive-calls-and-task-count)
+and turns the recursion into a loop:
+
+```finch
+func sum(_ n: Int, _ total: Int) -> Int {
+    if n == 0 { return total }
+    par let rest = sum(n - 1, total + n)
+    return rest
+}
+
+func main() { precondition(sum(1_000_000, 0) == 500_000_500_000) }
+```
+
+This finishes in under 0.2 s and 8 MiB. Without a base case it runs forever
+at the same size, like any endless loop.
+
+The examples above do not qualify. Small changes also lose the optimization.
+Each of these passed 4 GiB in about 2.5 s, in both profiles:
+
+- two functions that return each other's `par let` answer
+- a tail call that also passes an array, since only scalar arguments qualify
+
+Covering more tail calls would save memory in valid programs. It would not
+fix this bug, because `rest + 1` still needs its parent to wait.
+
 ## Workaround
 
 Run the work in a pool. A worker that already holds a slot runs nested
