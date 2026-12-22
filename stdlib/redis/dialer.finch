@@ -189,31 +189,17 @@ func proxyAddress(_ hop: ProxyHop) -> String {
 }
 
 func socksReplyText(_ code: Int) -> String {
-    if code == 1 {
-        return "general SOCKS server failure"
+    match code {
+        case 1 => "general SOCKS server failure"
+        case 2 => "connection not allowed by ruleset"
+        case 3 => "network unreachable"
+        case 4 => "host unreachable"
+        case 5 => "connection refused"
+        case 6 => "TTL expired"
+        case 7 => "command not supported"
+        case 8 => "address type not supported"
+        case _ => "reply code \(code)"
     }
-    if code == 2 {
-        return "connection not allowed by ruleset"
-    }
-    if code == 3 {
-        return "network unreachable"
-    }
-    if code == 4 {
-        return "host unreachable"
-    }
-    if code == 5 {
-        return "connection refused"
-    }
-    if code == 6 {
-        return "TTL expired"
-    }
-    if code == 7 {
-        return "command not supported"
-    }
-    if code == 8 {
-        return "address type not supported"
-    }
-    return "reply code \(code)"
 }
 
 func socks5Connect(_ stream: RedisStream, _ target: String) -> Result<Void, RedisError> {
