@@ -28,6 +28,7 @@ pub(crate) mod stmt;
 mod tail;
 mod text;
 pub(crate) mod types;
+mod waits;
 mod witness;
 
 use std::collections::{HashMap, VecDeque};

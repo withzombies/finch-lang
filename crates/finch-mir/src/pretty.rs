@@ -175,6 +175,9 @@ pub fn format_function(module: &MirModule, func: &MirFunction) -> String {
     if func.is_exit_action {
         out.push_str(" [exit_action]");
     }
+    if func.parent_waits {
+        out.push_str(" [parent_waits]");
+    }
     out.push_str(" {\n");
 
     // Local declarations (non-parameter locals, including _0 return slot).

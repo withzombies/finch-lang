@@ -112,12 +112,23 @@ pub extern "C" fn rt_stack_remaining() -> usize {
     ACTIVE.get().remaining((&raw const marker).addr())
 }
 
+#[cfg_attr(kani, kani::ensures(|out: &Option<usize>| match *out {
+    Some(size) => size >= SEGMENT_BYTES
+        && size - RESERVE >= needed
+        && (size == SEGMENT_BYTES || size - RESERVE == needed)
+        && size <= isize::MAX as usize,
+    None => needed > isize::MAX as usize - RESERVE,
+}))]
 pub(crate) fn segment_size(needed: usize) -> Option<usize> {
     let required = needed.checked_add(RESERVE)?;
     (required <= isize::MAX as usize).then(|| required.max(SEGMENT_BYTES))
 }
 
 /// Count one more extension, or refuse a task that would pass the limit.
+#[cfg_attr(kani, kani::ensures(|out: &Option<usize>| match *out {
+    Some(total) => total <= TASK_LIMIT && total >= size && total - size == used,
+    None => used > TASK_LIMIT || size > TASK_LIMIT - used,
+}))]
 pub(crate) fn extend(used: usize, size: usize) -> Option<usize> {
     used.checked_add(size).filter(|total| *total <= TASK_LIMIT)
 }

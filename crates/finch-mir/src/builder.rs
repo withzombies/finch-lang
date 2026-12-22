@@ -786,6 +786,7 @@ impl MirBuilder {
             spec.resolved_ty.clone(),
             span,
         );
+        tb.func.parent_waits = spec.parent_waits;
         let thunk_scope_param = LocalId::new(1);
         let forwarded_args: Vec<Operand> = (0..spec.arg_tys.len())
             .map(|i| Operand::move_local(LocalId::new((i + 2) as u32)))
@@ -1141,6 +1142,8 @@ pub struct ParLetSpec {
     /// `Some(...)` for `par let x = f()?` (signals `rt_scope_signal_err` inside child thunk);
     /// `None` for plain `par let x = f()`.
     pub propagate_err: Option<ParLetPropagateErr>,
+    /// The parent has no work of its own before it reads this child.
+    pub parent_waits: bool,
     /// Cleanup block that drains this scope if admission is interrupted.
     pub outer_cancel: BlockId,
     /// Source span of the `par let` declaration.

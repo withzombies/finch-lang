@@ -1,0 +1,155 @@
+//! Find a `par let` child whose parent has nothing left to do but wait.
+//!
+//! Such a child can run on its parent's stack. The parent saves a task and
+//! gives up no overlap. Between the launch and the first read of this child
+//! it may only read values, including the answers of earlier children.
+//! A call or an allocation could overlap with the child, so either one
+//! keeps the child on a stack of its own.
+use finch_sema::hir::{HirAssignTarget, HirCondition, HirStringPart};
+use finch_sema::{
+    CallTarget, HirBlock, HirExpr, HirExprKind, HirStmtKind, LocalId as SemaLocalId, Ty,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Next {
+    /// The value is ready or belongs to another child. Keep looking.
+    Read,
+    /// The parent needs this child now.
+    Waits,
+    /// The parent could make progress of its own.
+    Works,
+}
+
+impl Next {
+    fn then(self, next: impl FnOnce() -> Self) -> Self {
+        if self == Self::Read { next() } else { self }
+    }
+
+    /// The operation after its operands is work unless they already wait.
+    fn before_work(self) -> Self {
+        self.then(|| Self::Works)
+    }
+}
+
+/// `index` is the position of the `par let` that binds `child`.
+pub(super) fn parent_only_waits(block: &HirBlock, index: usize, child: SemaLocalId) -> bool {
+    let next = match block.stmts.get(index + 1) {
+        Some(stmt) => match &stmt.kind {
+            HirStmtKind::Let {
+                init: Some(value), ..
+            }
+            | HirStmtKind::Var {
+                init: Some(value), ..
+            }
+            | HirStmtKind::Assign {
+                target: HirAssignTarget::Local(_) | HirAssignTarget::Wildcard,
+                value,
+                ..
+            }
+            | HirStmtKind::Return(Some(value))
+            | HirStmtKind::Expr(value) => expr(value, child),
+            HirStmtKind::Guard { conditions, .. } => condition(conditions, child),
+            // Leaving the block waits for every child.
+            HirStmtKind::Return(None) => Next::Waits,
+            _ => Next::Works,
+        },
+        None => block
+            .tail_expr
+            .as_ref()
+            .map_or(Next::Waits, |value| expr(value, child)),
+    };
+    next == Next::Waits
+}
+
+fn condition(conditions: &[HirCondition], child: SemaLocalId) -> Next {
+    match conditions.first() {
+        Some(
+            HirCondition::Expr(value)
+            | HirCondition::Let { value, .. }
+            | HirCondition::Case { value, .. },
+        ) => expr(value, child).before_work(),
+        None => Next::Works,
+    }
+}
+
+fn all<'a>(values: impl IntoIterator<Item = &'a HirExpr>, child: SemaLocalId) -> Next {
+    values
+        .into_iter()
+        .fold(Next::Read, |found, value| found.then(|| expr(value, child)))
+}
+
+/// Follow evaluation order. An unlisted expression counts as work, which
+/// costs a task and never an opportunity to run in parallel.
+fn expr(value: &HirExpr, child: SemaLocalId) -> Next {
+    match &value.kind {
+        HirExprKind::Local(id) if *id == child => Next::Waits,
+        HirExprKind::Local(_)
+        | HirExprKind::IntLit { .. }
+        | HirExprKind::FloatLit(_)
+        | HirExprKind::BoolLit(_)
+        | HirExprKind::NilLit
+        | HirExprKind::StringLit(_)
+        | HirExprKind::EnumUnit { .. } => Next::Read,
+        HirExprKind::Move { local, .. } if *local == child => Next::Waits,
+        HirExprKind::Unary { operand, .. } => expr(operand, child),
+        HirExprKind::FieldAccess { receiver, .. } | HirExprKind::TupleIndex { receiver, .. } => {
+            expr(receiver, child)
+        }
+        // Comparing or joining larger values can take real time.
+        HirExprKind::Binary { lhs, rhs, .. } => {
+            let operands = all([&**lhs, &**rhs], child);
+            if scalar(lhs) && scalar(rhs) {
+                operands
+            } else {
+                operands.before_work()
+            }
+        }
+        HirExprKind::Tuple(items) => all(items, child),
+        HirExprKind::Call {
+            callee,
+            receiver,
+            target,
+            args,
+        } => {
+            let operands = all(
+                callee
+                    .as_deref()
+                    .into_iter()
+                    .chain(receiver.as_deref())
+                    .chain(args),
+                child,
+            );
+            if matches!(target, CallTarget::EnumVariant { .. }) {
+                operands
+            } else {
+                operands.before_work()
+            }
+        }
+        HirExprKind::ArrayLit(items) => all(items, child).before_work(),
+        HirExprKind::Index {
+            receiver, index, ..
+        } => all([&**receiver, &**index], child).before_work(),
+        HirExprKind::Propagate(inner)
+        | HirExprKind::ForceUnwrap(inner)
+        | HirExprKind::BoxExistential { inner, .. }
+        | HirExprKind::ComputedPropAccess {
+            receiver: inner, ..
+        }
+        | HirExprKind::Match { subject: inner, .. }
+        | HirExprKind::Expect { expr: inner, .. } => expr(inner, child).before_work(),
+        HirExprKind::If { conditions, .. } => condition(conditions, child),
+        HirExprKind::InterpolatedString(parts) => parts
+            .iter()
+            .find_map(|part| match part {
+                HirStringPart::Literal(_) => None,
+                HirStringPart::Expr(value) => Some(expr(value, child)),
+                HirStringPart::Formatted(field) => Some(expr(&field.value, child)),
+            })
+            .map_or(Next::Works, Next::before_work),
+        _ => Next::Works,
+    }
+}
+
+fn scalar(value: &HirExpr) -> bool {
+    matches!(value.ty, Ty::Bool | Ty::Int(_) | Ty::Float64)
+}

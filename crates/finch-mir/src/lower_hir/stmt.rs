@@ -176,6 +176,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         active_par_scope: Option<LocalId>,
         span: Span,
     ) {
+        let parent_waits = std::mem::take(&mut self.parent_waits);
         let scope_local = active_par_scope.unwrap_or_else(|| {
             let s = self
                 .b
@@ -272,6 +273,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 handoff_args,
                 resolved_ty: resolved_mty,
                 propagate_err,
+                parent_waits,
                 outer_cancel,
                 span,
             },

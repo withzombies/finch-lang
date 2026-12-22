@@ -1440,14 +1440,19 @@ fn lower_specialized_runtime_call(
                 )),
             );
 
-            // Only an existing slot owner can run inline. An interrupted
+            // A child runs inline if its parent already owns a pool slot, or
+            // if the parent would only wait for it. An interrupted
             // waiter must discard its captures without starting a child.
             let (_, tok_slot) = FuncLowering::alloc_temp_slot(fb, PTR_SIZE, PTR_ALIGN);
             let zero_ptr = fb.ins().iconst(PTR_CLIF_TYPE, 0);
             fb.ins()
                 .store(MemFlagsData::trusted(), zero_ptr, tok_slot, 0);
             let admit = fl.runtime_func_ref(fb, symbols::RT_POOL_ADMIT_SIBLING)?;
-            let admission = fb.ins().call(admit, &[tok_slot]);
+            let parent_waits = fb.ins().iconst(
+                types::I8,
+                i64::from(fl.cg.mir.functions[thunk_fid.index()].parent_waits),
+            );
+            let admission = fb.ins().call(admit, &[tok_slot, parent_waits]);
             let decision = fb.inst_results(admission)[0];
             let bb_pack = fb.create_block();
             let bb_abandon = fb.create_block();

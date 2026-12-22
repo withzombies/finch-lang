@@ -1,6 +1,7 @@
 //! Structured concurrency scopes, grouped cancellation handles, and same-task
 //! timeout boundaries.
 
+pub(crate) mod admission;
 pub mod cancellation;
 pub mod context;
 pub mod deadline;

@@ -59,6 +59,9 @@ REQUIRED = {
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 4,
     },
     "runtime": {
+        "kani_proofs::task_contracts::proof_stack_extension_contract": 3,
+        "kani_proofs::task_contracts::proof_segment_size_contract": 3,
+        "kani_proofs::task_contracts::proof_child_admission_contract": 4,
         "kani_proofs::uring::proof_file_admission": 5,
         "kani_proofs::uring::proof_descriptor_ownership": 3,
         "kani_proofs::io_calls::file::proof_io_file_leases": 4,

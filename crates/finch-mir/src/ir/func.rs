@@ -228,6 +228,9 @@ pub struct MirFunction {
     pub error_ty: Option<MirType>,
     /// Whether this function participates in cooperative cancellation (`CallStatus::Cancel`).
     pub is_cancellable: bool,
+    /// Set on a `par let` thunk whose parent waits for it straight away.
+    /// It may run on the parent's stack instead of a new task.
+    pub parent_waits: bool,
     /// `true` for `onExit` / `Drop.drop` functions that execute with cancellation masked.
     pub is_exit_action: bool,
     /// Local slot declarations (`_0` return slot, `_1..` params, then user/temps).
@@ -289,6 +292,7 @@ impl MirFunction {
             return_ty,
             error_ty: None,
             is_cancellable: true,
+            parent_waits: false,
             is_exit_action: false,
             locals,
             scopes: vec![root_scope],

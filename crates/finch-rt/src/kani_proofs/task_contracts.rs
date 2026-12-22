@@ -1,0 +1,128 @@
+//! Function contracts for decisions about where a child runs and how far
+//! its stack may grow. Each contract sits on the production function.
+
+#[cfg(all(feature = "kani-check", not(kani)))]
+use super::kani;
+use crate::sched::segments::{RESERVE, SEGMENT_BYTES, TASK_LIMIT, extend, segment_size};
+use crate::scope::admission::{Launch, admit};
+use finch_abi::tbb::SiblingAdmission;
+
+fn check_extend(used: usize, size: usize) {
+    let total = extend(used, size);
+    if let Some(total) = total {
+        assert!(
+            total <= TASK_LIMIT,
+            "stop before the stack passes its limit"
+        );
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(total == Some(TASK_LIMIT) && size > 0, "land on the limit");
+        kani::cover!(
+            total.is_none() && used == TASK_LIMIT && size == 1,
+            "one byte over"
+        );
+        kani::cover!(
+            total.is_none() && used.checked_add(size).is_none(),
+            "a wrapped sum"
+        );
+    }
+}
+
+#[cfg_attr(kani, kani::proof_for_contract(crate::sched::segments::extend))]
+pub(super) fn proof_stack_extension_contract() {
+    #[cfg(kani)]
+    check_extend(kani::any(), kani::any());
+    #[cfg(not(kani))]
+    for (used, size) in [
+        (0, SEGMENT_BYTES),
+        (TASK_LIMIT - 1, 1),
+        (TASK_LIMIT, 1),
+        (usize::MAX, 1),
+    ] {
+        check_extend(used, size);
+    }
+}
+
+fn check_segment(needed: usize) {
+    let size = segment_size(needed);
+    if let Some(size) = size {
+        assert!(size - RESERVE >= needed, "leave the reserve untouched");
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(
+            size == Some(SEGMENT_BYTES) && needed > 0,
+            "a reusable segment"
+        );
+        kani::cover!(size > Some(SEGMENT_BYTES), "a large frame");
+        kani::cover!(size.is_none(), "no such allocation");
+    }
+}
+
+#[cfg_attr(kani, kani::proof_for_contract(crate::sched::segments::segment_size))]
+pub(super) fn proof_segment_size_contract() {
+    #[cfg(kani)]
+    check_segment(kani::any());
+    #[cfg(not(kani))]
+    for needed in [0, SEGMENT_BYTES, isize::MAX as usize, usize::MAX] {
+        check_segment(needed);
+    }
+}
+
+fn check_admission(at: Launch) {
+    let decision = admit(at);
+    if decision == Some(SiblingAdmission::Inline) {
+        assert!(
+            at.parent_waits && !at.cancelled,
+            "only a live waiting parent lends its stack"
+        );
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(
+            decision == Some(SiblingAdmission::Inline),
+            "share the stack"
+        );
+        kani::cover!(
+            at.parent_waits && at.masked && decision == Some(SiblingAdmission::Spawn),
+            "cleanup keeps a separate child"
+        );
+        kani::cover!(
+            at.parent_waits && decision.is_none(),
+            "a pool still decides"
+        );
+        kani::cover!(
+            at.bounded && decision == Some(SiblingAdmission::Cancelled),
+            "stop first"
+        );
+    }
+}
+
+#[cfg_attr(kani, kani::proof_for_contract(crate::scope::admission::admit))]
+pub(super) fn proof_child_admission_contract() {
+    let bit = kani::any::<bool>;
+    #[cfg(kani)]
+    check_admission(Launch {
+        cancelled: bit(),
+        masked: bit(),
+        bounded: bit(),
+        parent_waits: bit(),
+    });
+    #[cfg(not(kani))]
+    for bits in 0..16_u8 {
+        check_admission(Launch {
+            cancelled: bits & 1 != 0 || bit(),
+            masked: bits & 2 != 0,
+            bounded: bits & 4 != 0,
+            parent_waits: bits & 8 != 0,
+        });
+    }
+}
+
+#[cfg(not(kani))]
+pub(super) fn run_smoke_proofs() {
+    proof_stack_extension_contract();
+    proof_segment_size_contract();
+    proof_child_admission_contract();
+}

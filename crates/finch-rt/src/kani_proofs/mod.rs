@@ -52,6 +52,7 @@ pub(crate) mod serial;
 pub mod set;
 pub mod storage;
 pub mod string;
+pub mod task_contracts;
 pub mod tbb_engine;
 pub mod text;
 pub mod uring;
@@ -91,6 +92,7 @@ pub fn run_all_kani_smoke_proofs() {
     set::run_smoke_proofs();
     storage::proof_buffer_storage_contract();
     string::smoke();
+    task_contracts::run_smoke_proofs();
     tbb_engine::run_smoke_proofs();
     uring::run_smoke_proofs();
     weak::smoke();

@@ -97,6 +97,8 @@ pub(crate) struct FnLowerer<'a, 'pkg> {
     pub loop_stack: Vec<LoopFrame>,
     /// Set only for a body with one self-recursive, immediately returned child.
     pub(super) par_tail: Option<TailCall<'pkg>>,
+    /// The parent of the `par let` being lowered does nothing but wait.
+    pub(super) parent_waits: bool,
     /// Owned source bindings in introduction order, including pattern subjects.
     /// Compiler scratch slots (such as a lazily materialized `self`) need not
     /// belong to the lexical block where they were first used.
@@ -126,6 +128,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             cleanup_stack: Vec::new(),
             loop_stack: Vec::new(),
             par_tail: None,
+            parent_waits: false,
             bindings: Vec::new(),
         }
     }
@@ -1178,10 +1181,15 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             None
         };
 
-        for stmt in &block.stmts {
+        for (index, stmt) in block.stmts.iter().enumerate() {
             if !self.is_live() {
                 break;
             }
+            self.parent_waits = matches!(
+                stmt.kind,
+                finch_sema::HirStmtKind::ParLet { local, .. }
+                    if super::waits::parent_only_waits(block, index, local)
+            );
             self.lower_stmt(stmt, par_scope_local);
         }
 
