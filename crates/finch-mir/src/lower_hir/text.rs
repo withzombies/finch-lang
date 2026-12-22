@@ -43,7 +43,6 @@ impl FnLowerer<'_, '_> {
         let out = self.b.new_temp(MirType::Enum(enum_id), None, span);
         let blocks = (self.b.new_block(), self.b.new_block());
         self.b.branch(valid, blocks.0, blocks.1, span);
-
         self.b.switch_to_block(blocks.0);
         let scalar = self.b.compute(
             MirType::u32(),

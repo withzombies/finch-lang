@@ -17,7 +17,6 @@ pub struct RuntimeSymbol {
     /// Does a cancelled call return a refusal? The caller then has no
     /// cancellation edge.
     pub refuses: bool,
-
     /// The argument whose claim passes from the caller to the runtime. A
     /// collection or string without another owner is edited in place and
     /// otherwise released after making a copy.
@@ -34,7 +33,6 @@ impl RuntimeSymbol {
             signature,
             parks: false,
             refuses: false,
-
             takes: None,
         }
     }

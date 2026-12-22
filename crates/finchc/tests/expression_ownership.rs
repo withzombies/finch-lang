@@ -1713,6 +1713,14 @@ func choices(_ cart: Cart) {
     cart.items = if twice[0] > 2 { cart.items.appending(contentsOf: cart.items) } else { twice }
 }
 
+// The removed token goes before the one in the old bag.
+func removed(_ cart: Cart) {
+    cart.bag = Bag(items: [1], tokens: [cart.token(60)])
+    cart.bag = if cart.bag.items.isEmpty { cart.bag } else {
+        Bag(items: cart.bag.items.appending(2), tokens: [cart.token(61), cart.token(62)].removing(at: 0))
+    }
+}
+
 func main() {
     let cart = Cart()
     cart.tokens = [cart.token(70)]
@@ -1741,6 +1749,7 @@ func main() {
     [1, 2, 3].forEach { n in captured = if n == 2 { captured } else { captured.appending(n) } }
     print(f"{captured!r}")
     choices(cart)
+    removed(cart)
     print(f"{cart.log.seen!r}")
 }
 "##;
@@ -1770,7 +1779,7 @@ some([0, 3, 6]) some([2, 5, 8])
 xy11
 [[1], [2, 3, 4]]
 [1, 3]
-[70, 1101, 0, 1101, 2, 1101, 90, 1102, 200, 1102, 300, 1202, 301, 1402, 202, 1502, 302, 1602, 303, 1802]
+[70, 1101, 0, 1101, 2, 1101, 90, 1102, 200, 1102, 300, 1202, 301, 1402, 202, 1502, 302, 1602, 303, 1802, 61, 3802, 60, 3802]
 ";
     check_both("branch_updates", source, expected);
 }

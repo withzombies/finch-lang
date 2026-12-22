@@ -241,16 +241,20 @@ impl FnLowerer<'_, '_> {
     /// Whether an assignment of `value` stores in its branches. This only
     /// pays off if one of them can reuse the storage of the old value. The
     /// last use of a plain local already moves its value into the branch.
+    /// Updating in place can delay the `drop` of an element that a branch
+    /// removes, so a value that runs one is still built first.
     pub(super) fn stores_in_branches(&mut self, place: &Target, value: &HirExpr) -> bool {
         match place {
             Target::Store(place) if !place.is_local() => {}
             Target::Dictionary { .. } => {}
             _ => return false,
         }
-        matches!(
+        let branches = matches!(
             value.kind,
             HirExprKind::If { .. } | HirExprKind::Match { .. }
-        ) && self.a_branch_updates(value)
+        );
+        let ty = self.lower_ty(&value.ty);
+        branches && !ty.release_is_observable(&self.ctx.module) && self.a_branch_updates(value)
     }
 
     fn a_branch_updates(&mut self, value: &HirExpr) -> bool {
