@@ -14,6 +14,11 @@
 // }
 // ```
 
+import tasks
+
+/// How long a file connection waits for a lock before it reports an error.
+let lockWaitMillis = 5000
+
 /// Concurrent green-thread SQLite3 connection pool (`Send`, implementing
 /// `sql.SqlExecutor` and pinning one connection across `sql.withTransaction`).
 pub struct SqlitePool {
@@ -26,7 +31,9 @@ pub struct SqlitePool {
 
 impl SqlitePool {
     /// Opens a concurrent SQLite3 connection pool targeting `path` with up to
-    /// `maxConnections` pooled handles (enabling WAL mode + 5s busy timeout on each file handle).
+    /// `maxConnections` pooled handles. Each file handle waits up to five seconds
+    /// for a lock, checks foreign keys and uses WAL mode. A connection that
+    /// cannot be set up this way is closed and its error returned.
     pub static func open(path: String, maxConnections: Int) -> Result<SqlitePool, sql.SqlError> {
         let flags = if path == ":memory:" { SQLITE_OPEN_MEMORY_MODE } else { SQLITE_OPEN_RW_CREATE }
         let p = SqlitePool(path: path, openFlags: flags, pool: sql.makeSqlPool(maxConnections: maxConnections), pinnedConn: nil)
@@ -75,12 +82,37 @@ impl SqlitePool {
     func openOne() -> Result<SqliteDb, sql.SqlError> {
         let id = openRawSqlite(self.path, flags: self.openFlags)?
         let db = SqliteDb(dbId: id, closedFlag: Atomic(0))
-        if self.openFlags == SQLITE_OPEN_RW_CREATE {
-            let _ = db.execBatch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;")
-        } else if self.openFlags == SQLITE_OPEN_READONLY_MODE {
-            let _ = db.execBatch("PRAGMA busy_timeout=5000;")
+        if let error = self.configure(db).err() {
+            db.close()
+            return .err(error)
         }
         return .ok(db)
+    }
+
+    /// The first two settings need no file lock. Changing the journal mode
+    /// does, so it comes last.
+    func configure(_ db: SqliteDb) -> Result<Void, sql.SqlError> {
+        if self.openFlags == SQLITE_OPEN_MEMORY_MODE { return .ok(()) }
+        _ = db.execBatch(f"PRAGMA busy_timeout={lockWaitMillis}")?
+        if self.openFlags == SQLITE_OPEN_RW_CREATE {
+            _ = db.execBatch("PRAGMA foreign_keys=ON")?
+            return self.useWal(db)
+        }
+        return .ok(())
+    }
+
+    /// SQLite ignores the busy timeout if several connections change a new
+    /// file to WAL together. Only that refusal is worth another try.
+    func useWal(_ db: SqliteDb) -> Result<Void, sql.SqlError> {
+        let start = rt_monotonic_micros()
+        while true {
+            guard let error = db.execBatch("PRAGMA journal_mode=WAL").err() else { return .ok(()) }
+            let waited = (rt_monotonic_micros() - start) / 1000
+            if error != .connection("database is locked") || waited >= lockWaitMillis {
+                return .err(error)
+            }
+            tasks.sleep(milliseconds: 5)
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 // SQL queries and parameter binding.
 
-@Test import tasks
+@Test import fs
+@Test import tempfile
 
 func liveDatabase(_ id: Int) -> Bool {
     let empty: [UInt8] = []
@@ -331,4 +332,61 @@ func sqliteQueryAllOneAndOptionalTypedMapping() {
         }
         case .err(_) => #expect(false)
     }
+}
+
+func hasPoolSettings(_ pool: SqlitePool) -> Bool {
+    let checked = pool.pinned { c in
+        let wait = sql.queryOne(c, "PRAGMA busy_timeout", decodeRow: { row in row.int("timeout") })?
+        let keys = sql.queryOne(c, "PRAGMA foreign_keys", decodeRow: { row in row.int("foreign_keys") })?
+        return .ok(wait == 5000 && keys == 1)
+    }
+    return checked == .ok(true)
+}
+
+@Test
+func sqlitePoolsOpeningANewFileTogetherAllGetTheirSettings() {
+    let ready = Atomic(0)
+    let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let path = folder.path() + "/shared.db"
+        withScope { scope in
+            for _ in 0..<6 {
+                scope.spawn {
+                    guard case let .ok(pool) = openPool(path, maxConnections: 1) else { return }
+                    if hasPoolSettings(pool) { _ = ready.add(1) }
+                    pool.close()
+                }
+            }
+        }
+        return .ok(())
+    }
+    #expect(done.isOk && ready.read() == 6)
+}
+
+@Test
+func sqlitePoolReportsALockedFileInsteadOfSkippingItsSettings() {
+    let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let path = folder.path() + "/locked.db"
+        guard case let .ok(owner) = open(path) else {
+            #expect(false)
+            return .ok(())
+        }
+        #expect(owner.execBatch("BEGIN EXCLUSIVE").isOk)
+        // The deadline shortens the five second wait for the lock.
+        let early = tasks.withTimeout(milliseconds: 200) { () -> Result<Void, sql.SqlError> in
+            let pool = openPool(path, maxConnections: 1)?
+            pool.close()
+            return .ok(())
+        }
+        #expect(!early.isOk)
+        #expect(owner.execBatch("COMMIT").isOk)
+        guard case let .ok(pool) = openPool(path, maxConnections: 1) else {
+            #expect(false)
+            return .ok(())
+        }
+        #expect(hasPoolSettings(pool))
+        pool.close()
+        owner.close()
+        return .ok(())
+    }
+    #expect(done.isOk)
 }
