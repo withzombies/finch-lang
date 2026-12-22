@@ -10,7 +10,7 @@
 //! - Runtime invariant detectors asserting at most one executing worker at a time
 //!   and exactly one terminal outcome.
 
-use core::cell::UnsafeCell;
+use core::cell::{Cell, UnsafeCell};
 use core::ffi::c_void;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -18,6 +18,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use crate::sched::context::{CpuContext, TaskEntryFn};
 use crate::sched::park::ParkStateMachine;
 use crate::sched::stack::GuardedStack;
+use crate::sync::ids::{Block, Ids};
 
 /// Sentinel worker index meaning the task has never started and may be stolen by any worker.
 pub const UNPINNED_WORKER: usize = usize::MAX;
@@ -30,7 +31,10 @@ pub(crate) fn claim_worker(pinned: &AtomicUsize, worker: usize) -> usize {
     }
 }
 
-static NEXT_TASK_ID: AtomicU64 = AtomicU64::new(1);
+thread_local! {
+    static TASK_IDS: Block = const { Cell::new((0, 0)) };
+}
+static NEXT_TASK_ID: Ids = Ids::new(&TASK_IDS);
 
 /// Globally unique non-zero identifier for a green thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -39,9 +43,7 @@ pub struct TaskId(pub u64);
 impl TaskId {
     /// Allocates a fresh unique non-zero `TaskId`.
     pub fn next() -> Self {
-        let id = NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed);
-        debug_assert!(id != 0, "TaskId wrapped around u64::MAX");
-        Self(id)
+        Self(NEXT_TASK_ID.next())
     }
 }
 

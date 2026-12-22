@@ -27,7 +27,9 @@ use crate::sched::OsPoller;
 use crate::sched::park::{WaitPolicy, WakeDecision, WakeReason};
 use crate::sched::poller_kqueue::TimerToken;
 use crate::sched::task::{Task, TaskId as SchedTaskId};
-use crate::sched::worker::{RuntimeInner, active_runtime_inner, current_task, park_current_task};
+use crate::sched::worker::{
+    RuntimeInner, active_runtime_inner, current_task, park_current_task, read_current_task,
+};
 use crate::sync::bridge::{
     Interruption, SchedulerHooks, ScopeId, TaskId as SyncTaskId, TimerHandle, WaitResult,
     WaiterHandle, default_scheduler_hooks, register_scheduler_hooks, run_timer_callback,
@@ -203,7 +205,14 @@ pub(crate) fn release_idle_storage() {
 
 impl SchedulerHooks for GreenThreadSchedulerHooks {
     fn current_task_id(&self) -> SyncTaskId {
-        if let Some((sync_id, _, _)) = self.current_green_context() {
+        // A registered task needs no reference to itself for its own ID.
+        let known = read_current_task(|task| {
+            let registered = task.sync_registration.slot.get().is_some();
+            registered.then(|| to_sync_task_id(task.id))
+        });
+        if let Some(sync_id) = known.flatten() {
+            sync_id
+        } else if let Some((sync_id, _, _)) = self.current_green_context() {
             sync_id
         } else {
             default_scheduler_hooks().current_task_id()
@@ -370,11 +379,8 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
     }
 
     fn check_interruption(&self) -> Option<Interruption> {
-        if let Some(task) = current_task() {
-            task.park.interruption(WaitPolicy::FollowMask, None)
-        } else {
-            default_scheduler_hooks().check_interruption()
-        }
+        read_current_task(|task| task.park.interruption(WaitPolicy::FollowMask, None))
+            .unwrap_or_else(|| default_scheduler_hooks().check_interruption())
     }
 
     fn outer_interruption(&self, local: ScopeId) -> Option<Interruption> {
@@ -395,19 +401,13 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
     }
 
     fn set_cancel_masked(&self, masked: bool) -> bool {
-        if let Some(task) = current_task() {
-            task.park.set_cancel_masked(masked)
-        } else {
-            default_scheduler_hooks().set_cancel_masked(masked)
-        }
+        read_current_task(|task| task.park.set_cancel_masked(masked))
+            .unwrap_or_else(|| default_scheduler_hooks().set_cancel_masked(masked))
     }
 
     fn is_cancel_masked(&self) -> bool {
-        if let Some(task) = current_task() {
-            task.park.is_cancel_masked()
-        } else {
-            default_scheduler_hooks().is_cancel_masked()
-        }
+        read_current_task(|task| task.park.is_cancel_masked())
+            .unwrap_or_else(|| default_scheduler_hooks().is_cancel_masked())
     }
 
     fn notify_task_interrupted(&self, task_id: SyncTaskId, cause: Interruption) {

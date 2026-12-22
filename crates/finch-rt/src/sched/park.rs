@@ -488,6 +488,9 @@ impl ParkStateMachine {
         policy: WaitPolicy,
         local: Option<ScopeId>,
     ) -> Option<Interruption> {
+        if !self.is_cancel_sticky() {
+            return None;
+        }
         let inner = self.lock();
         if policy.wakes_on_cancel(inner.cancel_mask_depth > 0) {
             inner.signals.pending(local)

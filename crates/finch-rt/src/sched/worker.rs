@@ -279,7 +279,7 @@ pub fn current_task() -> Option<Arc<Task>> {
 
 /// Read a value from the running task without cloning its Arc. Finish
 /// the read before yielding. The result cannot borrow the task.
-fn read_current_task<R>(read: impl FnOnce(&Task) -> R) -> Option<R> {
+pub(crate) fn read_current_task<R>(read: impl FnOnce(&Task) -> R) -> Option<R> {
     ACTIVE_WORKER_TLS.with(|cell| {
         // SAFETY: TLS is null or points at this worker's live record.
         // A non-null current task has a strong Arc on the scheduler stack

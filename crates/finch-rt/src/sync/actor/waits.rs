@@ -5,14 +5,24 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, hash_map::Entry};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{ActorId, Mailbox, Request, TaskId, Turns, WaiterHandle, scheduler_hooks, turns};
 use crate::sync::bridge::ScopeId;
-use crate::sync::diagnostics::{HoldRecord, WaitReason, WaitRecord, global_lock_diagnostics};
+use crate::sync::diagnostics::{MutexWait, global_lock_diagnostics};
+
+/// Whether any task waits for an actor. Only a cycle through an actor is
+/// fatal, so all other waits can skip the search while there is none.
+///
+/// Written under the turn registry's lock, before the search of that request.
+/// A task that starts another kind of wait publishes it under the lock of its
+/// record and then reads this. If the search came too early to see the
+/// record, the same lock makes the new value visible, and the task searches.
+static ACTOR_WAITS: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
 pub(super) struct Dependencies {
-    pub(super) requests: HashMap<TaskId, (ActorId, Request)>,
+    requests: HashMap<TaskId, (ActorId, Request)>,
     joins: HashMap<TaskId, Join>,
     interruptible: HashMap<TaskId, usize>,
 }
@@ -147,12 +157,28 @@ impl Drop for Interruptible {
     }
 }
 
+/// The caller has already recorded its wait.
 pub(crate) fn check_mutex_wait(task: TaskId) {
-    turns().check_wait_cycle(task);
+    if ACTOR_WAITS.load(Ordering::Relaxed) {
+        turns().check_wait_cycle(task);
+    }
+}
+
+impl Dependencies {
+    pub(super) fn add_request(&mut self, task: TaskId, actor: ActorId, request: Request) {
+        self.requests.insert(task, (actor, request));
+        ACTOR_WAITS.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn remove_request(&mut self, task: TaskId) {
+        self.requests.remove(&task);
+        ACTOR_WAITS.store(!self.requests.is_empty(), Ordering::Relaxed);
+    }
 }
 
 pub(crate) fn release_idle_storage() {
     turns().release_idle_storage();
+    global_lock_diagnostics().release_idle_storage();
 }
 
 // A graph walk borrows the locked records. Only a confirmed deadlock needs
@@ -160,7 +186,7 @@ pub(crate) fn release_idle_storage() {
 enum Edge<'a> {
     Actor(ActorId, Request, &'a Mailbox),
     Child(&'a Join),
-    Mutex(&'a WaitRecord, &'a HoldRecord),
+    Mutex(&'a MutexWait),
 }
 
 impl Edge<'_> {
@@ -168,9 +194,9 @@ impl Edge<'_> {
         match self {
             Self::Actor(_, request, _) => request.waiter,
             Self::Child(join) => join.waiter,
-            Self::Mutex(wait, _) => WaiterHandle {
-                task_id: wait.task_id,
-                generation: wait.generation,
+            Self::Mutex(edge) => WaiterHandle {
+                task_id: edge.wait.task_id,
+                generation: edge.wait.generation,
             },
         }
     }
@@ -195,10 +221,10 @@ impl fmt::Display for Edge<'_> {
                 let kind = if join.drain { "drain" } else { "join" };
                 write!(f, "scope {} child {kind}", join.scope.0)
             }
-            Self::Mutex(wait, hold) => write!(
+            Self::Mutex(edge) => write!(
                 f,
                 "mutex {} at {} (held at {})",
-                hold.mutex_id, wait.site, hold.site
+                edge.mutex_id, edge.wait.site, edge.owner.site
             ),
         }
     }
@@ -236,26 +262,45 @@ impl Turns {
         {
             return;
         }
-        global_lock_diagnostics().with_mutex_edges(|waits, holds| {
+        // The usual request waits on a running owner. It cannot be part of a
+        // cycle until that owner waits, which starts another search.
+        if let Some(&(actor, _)) = self.dependencies.requests.get(&start)
+            && let Some(mailbox) = self.queued.get(&actor)
+            && self.runs(mailbox.owner.waiter.task_id)
+        {
+            return;
+        }
+        loop {
+            // Mutex waits are read while their tasks go on. Read those that
+            // decide the result again. A change means that a task made
+            // progress, so look at the new state.
+            let mutexes = global_lock_diagnostics().mutex_waits();
             let graph = Graph {
                 queued: &self.queued,
                 deps: &self.dependencies,
-                waits,
-                holds,
+                mutexes: &mutexes,
             };
-            graph.check(start, &mut self.fallible);
-        });
+            if graph.check(start, &mut self.fallible) {
+                return;
+            }
+        }
+    }
+
+    fn runs(&self, task: TaskId) -> bool {
+        !self.dependencies.requests.contains_key(&task)
+            && !self.dependencies.joins.contains_key(&task)
+            && global_lock_diagnostics().mutex_wait(task).is_none()
     }
 }
 
-/// A single locked view of actor requests, child joins and mutex waits.
-/// The same edges determine the cycle and whether a fallible task is free
-/// to break it. No scope locks or task wakeups are needed for either walk.
+/// A single view of actor requests, child joins and mutex waits. The registry
+/// lock covers the first two. The same edges determine the cycle and whether
+/// a fallible task is free to break it. No scope locks or task wakeups are
+/// needed for either walk.
 struct Graph<'a> {
     queued: &'a HashMap<ActorId, Mailbox>,
     deps: &'a Dependencies,
-    waits: &'a BTreeMap<TaskId, WaitRecord>,
-    holds: &'a BTreeMap<u64, HoldRecord>,
+    mutexes: &'a BTreeMap<TaskId, MutexWait>,
 }
 
 impl<'a> Graph<'a> {
@@ -278,36 +323,39 @@ impl<'a> Graph<'a> {
             for &child in &join.children {
                 visit(child, Edge::Child(join));
             }
-        } else if let Some(wait) = self.waits.get(&task)
-            && let WaitReason::Mutex { mutex_id } = wait.reason
-            && let Some(hold) = self.holds.get(&mutex_id)
-        {
-            visit(hold.owner, Edge::Mutex(wait, hold));
+        } else if let Some(wait) = self.mutexes.get(&task) {
+            visit(wait.owner.task, Edge::Mutex(wait));
         }
     }
 
-    fn check(&self, start: TaskId, fallible: &mut FallibleScopes) {
-        // The usual request waits on a running owner with no outgoing edges.
-        // A self-wait always has an outgoing request and takes the full path.
-        if let Some((owner, _)) = self.actor_edge(start)
-            && !self.deps.requests.contains_key(&owner)
-            && !self.deps.joins.contains_key(&owner)
-            && !self.waits.contains_key(&owner)
-        {
-            return;
-        }
+    /// Returns false if the view has changed where it mattered.
+    fn check(&self, start: TaskId, fallible: &mut FallibleScopes) -> bool {
         let mut stack = vec![start];
         let mut via = HashMap::new();
+        let mut settled = true;
         while let Some(task) = stack.pop() {
             self.edges(task, |next, edge| {
                 if next == start {
-                    self.confirm(start, edge, &via, fallible);
+                    settled &= self.confirm(start, edge, &via, fallible);
                 } else if let Entry::Vacant(path) = via.entry(next) {
                     path.insert(edge);
                     stack.push(next);
                 }
             });
         }
+        settled
+    }
+
+    /// All mutex waits of these tasks were in force when the view was
+    /// complete, because they are the same now.
+    fn still_waiting<'b>(&self, mut tasks: impl Iterator<Item = &'b TaskId>) -> bool {
+        let registry = global_lock_diagnostics();
+        tasks.all(|task| match self.mutexes.get(task) {
+            None => true,
+            Some(before) => registry
+                .mutex_wait(*task)
+                .is_some_and(|now| now.is_same(before)),
+        })
     }
 
     fn blocked_tasks(&self) -> HashSet<TaskId> {
@@ -318,7 +366,7 @@ impl<'a> Graph<'a> {
             .requests
             .keys()
             .chain(self.deps.joins.keys())
-            .chain(self.waits.keys());
+            .chain(self.mutexes.keys());
         for &task in tasks {
             self.edges(task, |next, edge| {
                 if hooks.wait_is_pending(edge.waiter()) {
@@ -332,7 +380,8 @@ impl<'a> Graph<'a> {
     /// A child can interrupt its owner and descendants. If that child
     /// itself waits on this cycle, its own children could still break the
     /// wait. Follow only sources and dependencies relevant to this cycle.
-    fn can_cancel(&self, mut stack: Vec<TaskId>, fallible: &FallibleScopes) -> bool {
+    /// Without a possible source, return the tasks that were found stuck.
+    fn stuck(&self, mut stack: Vec<TaskId>, fallible: &FallibleScopes) -> Option<HashSet<TaskId>> {
         let blocked = self.blocked_tasks();
         let mut sources = HashMap::<TaskId, Vec<Option<TaskId>>>::new();
         for error in fallible.sources.values() {
@@ -356,27 +405,30 @@ impl<'a> Graph<'a> {
             for source in sources.remove(&task).into_iter().flatten() {
                 match source {
                     Some(child) if blocked.contains(&child) => stack.push(child),
-                    _ => return true,
+                    _ => return None,
                 }
             }
         }
-        false
+        Some(visited)
     }
 
     /// Before reporting, recheck each scheduler generation for a committed
-    /// wake or cancellation. Pure mutex cycles remain observational.
+    /// wake or cancellation, then each mutex wait. Pure mutex cycles remain
+    /// observational. Returns false if a mutex wait has changed.
     fn confirm(
         &self,
         start: TaskId,
         last: Edge<'a>,
         via: &HashMap<TaskId, Edge<'a>>,
         fallible: &mut FallibleScopes,
-    ) {
+    ) -> bool {
         let hooks = scheduler_hooks();
         let mut path = vec![(&last, start)];
         let mut task = last.waiter().task_id;
         while task != start {
-            let Some(edge) = via.get(&task) else { return };
+            let Some(edge) = via.get(&task) else {
+                return true;
+            };
             path.push((edge, task));
             task = edge.waiter().task_id;
         }
@@ -385,13 +437,22 @@ impl<'a> Graph<'a> {
                 .iter()
                 .all(|(edge, _)| hooks.wait_is_pending(edge.waiter()))
         {
-            return;
+            return true;
         }
-        if !fallible.sources.is_empty()
-            && self.can_cancel(path.iter().map(|(_, id)| *id).collect(), fallible)
-        {
-            fallible.deferred.insert(start);
-            return;
+        let tasks: Vec<TaskId> = path.iter().map(|(_, id)| *id).collect();
+        let stuck = if fallible.sources.is_empty() {
+            tasks.into_iter().collect()
+        } else {
+            match self.stuck(tasks, fallible) {
+                Some(stuck) => stuck,
+                None => {
+                    fallible.deferred.insert(start);
+                    return true;
+                }
+            }
+        };
+        if !self.still_waiting(stuck.iter()) {
+            return false;
         }
         crate::trap::actor_deadlock(path.iter().rev().map(|(edge, next)| {
             format!(

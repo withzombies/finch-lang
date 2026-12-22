@@ -15,23 +15,27 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use super::{ActorId, Request, TaskId};
 
-const SHARDS: usize = 64;
+pub(super) const SHARDS: usize = 64;
 
 // Mix the high bits as well. Heap addresses are aligned and many actors have
 // the same allocation size. Consecutive task IDs must spread out too.
+pub(crate) fn shard_of(key: u64, shards: usize) -> usize {
+    (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - shards.ilog2())) as usize
+}
+
 fn shard(key: u64) -> usize {
-    (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - SHARDS.ilog2())) as usize
+    shard_of(key, SHARDS)
 }
 
 #[repr(align(128))]
-struct Shard<T>(LazyLock<Mutex<T>>);
+pub(crate) struct Shard<T>(LazyLock<Mutex<T>>);
 
 impl<T: Default> Shard<T> {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self(LazyLock::new(Mutex::default))
     }
 
-    fn lock(&self) -> MutexGuard<'_, T> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, T> {
         self.0.lock().unwrap_or_else(|err| err.into_inner())
     }
 }

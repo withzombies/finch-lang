@@ -10,7 +10,7 @@ mod tree;
 use super::admission::{Launch as Launching, admit};
 use super::claim::{Compiled, Place, Runner, take_child};
 use std::any::Any;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::cell::Cell;
 use std::sync::{Arc, Mutex, Weak};
 
 use finch_abi::CallStatus;
@@ -22,8 +22,12 @@ use crate::sync::bridge::{
     CancelMaskGuard, Interruption, ScopeId, TaskId, WaitResult, WaiterHandle, scheduler_hooks,
     try_callback,
 };
+use crate::sync::ids::{Block, Ids};
 
-static NEXT_SCOPE_ID: AtomicU64 = AtomicU64::new(1);
+thread_local! {
+    static SCOPE_IDS: Block = const { Cell::new((0, 0)) };
+}
+static NEXT_SCOPE_ID: Ids = Ids::new(&SCOPE_IDS);
 
 /// Owned raw C ABI payload with an optional destructor run on drop.
 pub struct RawPayload {
@@ -380,7 +384,7 @@ impl Scope {
     /// If `parent` is already cancelled, the new scope starts cancelled with
     /// admission closed.
     pub fn begin(parent: Option<Arc<Scope>>) -> Arc<Self> {
-        let id = ScopeId(NEXT_SCOPE_ID.fetch_add(1, Ordering::Relaxed));
+        let id = ScopeId(NEXT_SCOPE_ID.next());
         let owner_task_id = scheduler_hooks().current_task_id();
 
         let scope = Arc::new(Self {

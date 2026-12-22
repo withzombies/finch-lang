@@ -3,8 +3,8 @@
 //! [`with_locks_slice`] / `with_locks_2`..`with_locks_10` acquisition
 //! (`guide/src/stdlib/sync.md`, `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`, historical design archive: `book/plan.md` lines 838–893).
 
+use std::cell::Cell;
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, TryLockError};
 
 use finch_abi::CallStatus;
@@ -15,15 +15,17 @@ use crate::kani_proofs::weak::{StateGuard as QueueGuard, StateLock as QueueLock}
 #[cfg(not(kani))]
 use std::sync::{Mutex as QueueLock, MutexGuard as QueueGuard};
 
-#[cfg(any(kani, feature = "kani-check"))]
-use crate::sync::bridge::TimerHandle;
 use crate::sync::bridge::{
-    CancelMaskGuard, Clock, Interruption, RuntimeClock, TaskId, scheduler_hooks,
+    CancelMaskGuard, Clock, Interruption, TaskId, WaiterHandle, scheduler_hooks,
 };
-use crate::sync::diagnostics::{LockDiagnostics, WaitReason, global_lock_diagnostics};
+use crate::sync::diagnostics::{LockDiagnostics, Owner, OwnerRecord, global_lock_diagnostics};
+use crate::sync::ids::{Block, Ids};
 use crate::sync::wait_list::{WaitList, Woken};
 
-static NEXT_MUTEX_ID: AtomicU64 = AtomicU64::new(1);
+thread_local! {
+    static MUTEX_IDS: Block = const { Cell::new((0, 0)) };
+}
+static NEXT_MUTEX_ID: Ids = Ids::new(&MUTEX_IDS);
 
 /// Errors returned by task-owned mutex and multi-mutex operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,33 +45,78 @@ pub enum MutexError {
     InvalidLockCount { count: usize },
 }
 
+/// What the queue lock protects. It is the only authority over the owner.
 pub(crate) struct MutexQueueState {
-    owner: Option<TaskId>,
-    owner_site: String,
+    owner: Option<Owner>,
     /// Each waiting task and where it asked for the lock.
-    waiters: WaitList<(TaskId, String)>,
+    waiters: WaitList<(TaskId, &'static str)>,
+    /// A copy of the owner for reports, made when a task first has to wait.
+    record: Option<Arc<OwnerRecord>>,
 }
 
-/// Type-erased lock core shared by `Mutex<T>` and `with_locks_*` across
-/// heterogeneous payload types (`A`, `B`, ..., `J`).
-pub struct RawMutexCore {
-    id: u64,
-    queue: QueueLock<MutexQueueState>,
+impl MutexQueueState {
+    const fn new(owner: Option<Owner>) -> Self {
+        Self {
+            owner,
+            waiters: WaitList::new(),
+            record: None,
+        }
+    }
+
+    /// Every change of the owner goes through here.
+    fn set_owner(&mut self, owner: Option<Owner>) {
+        self.owner = owner;
+        if let Some(record) = &self.record {
+            record.set(owner);
+        }
+    }
+
+    fn owned_by(&self, task: TaskId) -> Option<Owner> {
+        self.owner.filter(|owner| owner.task == task)
+    }
+}
+
+/// Tests can give a mutex its own registry and clock.
+struct Fixture {
     diagnostics: Arc<LockDiagnostics>,
     clock: Arc<dyn Clock>,
 }
 
+/// Type-erased lock core shared by `Mutex<T>` and `with_locks_*` across
+/// heterogeneous payload types (`A`, `B`, ..., `J`).
+///
+/// Taking and releasing a free mutex touches this core and the calling task.
+/// Only a task that has to wait enters the registry for reports.
+pub struct RawMutexCore {
+    id: u64,
+    queue: QueueLock<MutexQueueState>,
+    fixture: Option<Box<Fixture>>,
+}
+
 impl RawMutexCore {
-    fn new(diagnostics: Arc<LockDiagnostics>, clock: Arc<dyn Clock>) -> Self {
+    fn new(fixture: Option<Box<Fixture>>) -> Self {
         Self {
-            id: NEXT_MUTEX_ID.fetch_add(1, Ordering::Relaxed),
-            queue: QueueLock::new(MutexQueueState {
-                owner: None,
-                owner_site: String::new(),
-                waiters: WaitList::new(),
-            }),
-            diagnostics,
-            clock,
+            id: NEXT_MUTEX_ID.next(),
+            queue: QueueLock::new(MutexQueueState::new(None)),
+            fixture,
+        }
+    }
+
+    fn lock_queue(&self) -> QueueGuard<'_, MutexQueueState> {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn diagnostics(&self) -> &LockDiagnostics {
+        match &self.fixture {
+            Some(fixture) => &fixture.diagnostics,
+            None => global_lock_diagnostics(),
+        }
+    }
+
+    fn now_ns(&self) -> u64 {
+        match &self.fixture {
+            Some(fixture) => fixture.clock.now_ns(),
+            None => scheduler_hooks().now_ns(),
         }
     }
 
@@ -80,25 +127,18 @@ impl RawMutexCore {
 
     /// Returns the `TaskId` of the current owner, if locked.
     pub fn owner(&self) -> Option<TaskId> {
-        let st = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        st.owner
+        self.lock_queue().owner.map(|owner| owner.task)
     }
 
     /// Returns the current number of queued waiters.
     pub fn waiter_count(&self) -> usize {
-        let st = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        st.waiters.len()
+        self.lock_queue().waiters.len()
     }
 
     /// Checks whether `task_id` currently owns this mutex, returning its first
     /// acquisition site if so.
-    pub fn check_recursive(&self, task_id: TaskId) -> Option<String> {
-        let st = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        if st.owner == Some(task_id) {
-            Some(st.owner_site.clone())
-        } else {
-            None
-        }
+    pub fn check_recursive(&self, task_id: TaskId) -> Option<&'static str> {
+        self.lock_queue().owned_by(task_id).map(|owner| owner.site)
     }
 
     /// Acquires this mutex following the committed-grant rule
@@ -115,7 +155,7 @@ impl RawMutexCore {
     ///   and unlocks exactly once!
     pub fn lock_at_with_hooks<G, R>(
         &self,
-        site: &str,
+        site: &'static str,
         on_after_uncontended_assign: G,
         on_resume_after_park: R,
     ) -> Result<(), MutexError>
@@ -126,46 +166,31 @@ impl RawMutexCore {
         let hooks = scheduler_hooks();
         let me = hooks.current_task_id();
 
-        // Check recursive acquisition BEFORE checking cancellation so self-lock
-        // bugs are always diagnosed immediately with both sites (`guide/src/stdlib/sync.md`).
-        {
-            let st = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            if st.owner == Some(me) {
-                return Err(MutexError::RecursiveAcquisition {
-                    mutex_id: self.id,
-                    first_site: st.owner_site.clone(),
-                    second_site: site.to_string(),
-                });
-            }
-        }
-
-        // Uncontended cancellation check BEFORE assignment.
-        if let Some(intr) = hooks.check_interruption() {
-            return Err(MutexError::Interrupted(intr));
-        }
-
+        // Read before the queue lock, which stays a leaf for this. A signal
+        // that arrives later finds a waiter or a committed owner.
+        let interrupted = hooks.check_interruption();
         let mut ticket = {
-            let mut st = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            if st.owner == Some(me) {
-                return Err(MutexError::RecursiveAcquisition {
-                    mutex_id: self.id,
-                    first_site: st.owner_site.clone(),
-                    second_site: site.to_string(),
-                });
+            let mut st = self.lock_queue();
+            // Recursion comes before cancellation, so that self-lock bugs are
+            // always diagnosed with both sites (`guide/src/stdlib/sync.md`).
+            if let Some(first) = st.owned_by(me) {
+                return Err(self.recursive(first.site, site));
+            }
+            if let Some(intr) = interrupted {
+                return Err(MutexError::Interrupted(intr));
             }
             if st.owner.is_none() {
-                let now_ns = self.clock.now_ns();
-                st.owner = Some(me);
-                st.owner_site = site.to_string();
-                self.diagnostics.record_acquire(self.id, me, site, now_ns);
+                st.set_owner(Some(Owner {
+                    task: me,
+                    site,
+                    since_ns: self.now_ns(),
+                }));
                 drop(st);
                 on_after_uncontended_assign();
                 return Ok(());
             }
-
-            // Contended path: register wait entry under queue lock.
-            let ticket = st.waiters.push((me, site.to_string()));
-            self.record_wait_start(me, site, ticket.waiter.generation);
+            let ticket = st.waiters.push((me, site));
+            self.start_wait(&mut st, ticket.waiter, site);
             ticket
         };
         let mut resume_hook = Some(on_resume_after_park);
@@ -177,33 +202,42 @@ impl RawMutexCore {
                 cb();
             }
 
-            let mut st = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.lock_queue();
             let generation = ticket.waiter.generation;
             let woken = st.waiters.check(&mut ticket);
-            self.diagnostics.record_wait_end(me, generation);
+            self.diagnostics().record_wait_end(me, generation);
             match woken {
                 // Ownership was ALREADY committed to us by `unlock`!
                 // Do NOT withdraw even if cancellation is pending.
                 Woken::Answered => return Ok(()),
                 // Withdrawal wins before grant and owes nothing.
                 Woken::Interrupted(intr, _) => return Err(MutexError::Interrupted(intr)),
-                Woken::Waiting => self.record_wait_start(me, site, ticket.waiter.generation),
+                Woken::Waiting => self.start_wait(&mut st, ticket.waiter, site),
             }
         }
     }
 
-    fn record_wait_start(&self, task: TaskId, site: &str, generation: u64) {
-        self.diagnostics.record_wait_start(
-            task,
-            WaitReason::Mutex { mutex_id: self.id },
-            site,
-            self.clock.now_ns(),
-            generation,
-        );
+    fn recursive(&self, first: &str, second: &str) -> MutexError {
+        MutexError::RecursiveAcquisition {
+            mutex_id: self.id,
+            first_site: first.to_string(),
+            second_site: second.to_string(),
+        }
+    }
+
+    /// Publish the wait before this task looks for a cycle. The last task to
+    /// close a cycle then sees all the others.
+    fn start_wait(&self, st: &mut MutexQueueState, waiter: WaiterHandle, site: &'static str) {
+        let owner = st.owner;
+        let record = st
+            .record
+            .get_or_insert_with(|| OwnerRecord::new(self.id, owner));
+        self.diagnostics()
+            .wait_for_mutex(waiter, record, site, self.now_ns());
     }
 
     /// Standard lock acquisition at source location `site`.
-    pub fn lock_at(&self, site: &str) -> Result<(), MutexError> {
+    pub fn lock_at(&self, site: &'static str) -> Result<(), MutexError> {
         self.lock_at_with_hooks(site, || {}, || {})
     }
 
@@ -214,34 +248,22 @@ impl RawMutexCore {
     pub fn unlock(&self) {
         let me = scheduler_hooks().current_task_id();
         let next_wake = {
-            let mut st = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            assert_eq!(
-                st.owner,
-                Some(me),
+            let mut st = self.lock_queue();
+            assert!(
+                st.owned_by(me).is_some(),
                 "task {} attempted to unlock mutex {} owned by {:?}",
                 me.0,
                 self.id,
-                st.owner
+                st.owner.map(|owner| owner.task)
             );
-
-            if let Some((waiter, (next_owner, next_site))) = st.waiters.pop() {
-                let now_ns = self.clock.now_ns();
-                self.diagnostics.record_handoff(
-                    self.id,
-                    next_owner,
-                    &next_site,
-                    now_ns,
-                    waiter.generation,
-                );
-                st.owner = Some(next_owner);
-                st.owner_site = next_site;
-                Some(waiter)
-            } else {
-                st.owner = None;
-                st.owner_site.clear();
-                self.diagnostics.record_unlock(self.id);
-                None
-            }
+            let next = st.waiters.pop();
+            let owner = next.map(|(_, (task, site))| Owner {
+                task,
+                site,
+                since_ns: self.now_ns(),
+            });
+            st.set_owner(owner);
+            next.map(|(waiter, _)| waiter)
         };
 
         if let Some(waiter) = next_wake {
@@ -288,7 +310,7 @@ pub struct MutexGrant<'a> {
 
 impl<'a> MutexGrant<'a> {
     /// Acquires `core` at `site` and immediately arms RAII unlock cleanup.
-    pub fn acquire(core: &'a RawMutexCore, site: &str) -> Result<Self, MutexError> {
+    pub fn acquire(core: &'a RawMutexCore, site: &'static str) -> Result<Self, MutexError> {
         core.lock_at(site)?;
         Ok(Self { core })
     }
@@ -327,7 +349,16 @@ impl<T: Send> Mutex<T> {
     /// Creates a new task-owned mutex protecting `initial` using the global
     /// diagnostics registry and active runtime clock.
     pub fn new(initial: T) -> Self {
-        Self::with_diagnostics_and_clock(initial, global_lock_diagnostics(), Arc::new(RuntimeClock))
+        Self::with_fixture(initial, None)
+    }
+
+    fn with_fixture(initial: T, fixture: Option<Box<Fixture>>) -> Self {
+        Self {
+            inner: Arc::new(MutexInner {
+                core: RawMutexCore::new(fixture),
+                value: StdMutex::new(initial),
+            }),
+        }
     }
 
     /// Creates a new task-owned mutex wired to an explicit [`LockDiagnostics`]
@@ -337,12 +368,7 @@ impl<T: Send> Mutex<T> {
         diagnostics: Arc<LockDiagnostics>,
         clock: Arc<dyn Clock>,
     ) -> Self {
-        Self {
-            inner: Arc::new(MutexInner {
-                core: RawMutexCore::new(diagnostics, clock),
-                value: StdMutex::new(initial),
-            }),
-        }
+        Self::with_fixture(initial, Some(Box::new(Fixture { diagnostics, clock })))
     }
 
     /// Returns this mutex's global stable identity.
@@ -366,7 +392,7 @@ impl<T: Send> Mutex<T> {
     }
 
     /// Acquires the mutex at `site`, returning a committed [`MutexGrant`] guard.
-    pub fn lock_at(&self, site: &str) -> Result<MutexGrant<'_>, MutexError> {
+    pub fn lock_at(&self, site: &'static str) -> Result<MutexGrant<'_>, MutexError> {
         MutexGrant::acquire(&self.inner.core, site)
     }
 
@@ -374,7 +400,7 @@ impl<T: Send> Mutex<T> {
     /// post-assign cancellation and contended post-park pause.
     pub fn lock_at_with_hooks<G, R>(
         &self,
-        site: &str,
+        site: &'static str,
         on_after_uncontended_assign: G,
         on_resume_after_park: R,
     ) -> Result<MutexGrant<'_>, MutexError>
@@ -422,7 +448,7 @@ impl<T: Send> Mutex<T> {
 
     /// Returns a snapshot of the protected value, recording `site` in lock
     /// diagnostics.
-    pub fn read_at(&self, site: &str) -> Result<T, MutexError>
+    pub fn read_at(&self, site: &'static str) -> Result<T, MutexError>
     where
         T: Clone,
     {
@@ -448,7 +474,7 @@ impl<T: Send> Mutex<T> {
     }
 
     /// Source-located variant of [`Self::update`].
-    pub fn update_at<F>(&self, site: &str, transform: F) -> Result<T, MutexError>
+    pub fn update_at<F>(&self, site: &'static str, transform: F) -> Result<T, MutexError>
     where
         T: Clone,
         F: FnOnce(T) -> Result<T, Interruption>,
@@ -478,7 +504,7 @@ impl<T: Send> Mutex<T> {
     }
 
     /// Source-located variant of [`Self::with_lock`].
-    pub fn with_lock_at<R, F>(&self, site: &str, work: F) -> Result<R, MutexError>
+    pub fn with_lock_at<R, F>(&self, site: &'static str, work: F) -> Result<R, MutexError>
     where
         T: Clone,
         F: FnOnce(T) -> Result<(T, R), Interruption>,
@@ -490,7 +516,7 @@ impl<T: Send> Mutex<T> {
     /// cancellation injection right after grant assignment or before resumption.
     pub fn with_lock_at_with_hooks<R, G, H, F>(
         &self,
-        site: &str,
+        site: &'static str,
         on_after_uncontended_assign: G,
         on_resume_after_park: H,
         work: F,
@@ -584,7 +610,7 @@ impl Drop for MultiMutexGuard<'_> {
 ///   cancellation: the new grant is included in reverse-order cleanup!).
 pub fn acquire_multi_cores<'a>(
     cores: &[&'a RawMutexCore],
-    site: &str,
+    site: &'static str,
 ) -> Result<MultiMutexGuard<'a>, MutexError> {
     acquire_multi_cores_with_hook(cores, site, |_, _| {})
 }
@@ -594,7 +620,7 @@ pub fn acquire_multi_cores<'a>(
 /// cancellation for that step).
 pub fn acquire_multi_cores_with_hook<'a, H>(
     cores: &[&'a RawMutexCore],
-    site: &str,
+    site: &'static str,
     mut on_after_step_grant: H,
 ) -> Result<MultiMutexGuard<'a>, MutexError>
 where
@@ -616,11 +642,7 @@ where
             return Err(MutexError::DuplicateMutex { mutex_id: id });
         }
         if let Some(first_site) = core.check_recursive(me) {
-            return Err(MutexError::RecursiveAcquisition {
-                mutex_id: id,
-                first_site,
-                second_site: site.to_string(),
-            });
+            return Err(core.recursive(first_site, site));
         }
     }
 
@@ -661,7 +683,7 @@ where
 /// preserving caller argument order for snapshots and replacements.
 pub fn with_locks_slice<T, R, F>(
     mutexes: &[&Mutex<T>],
-    site: &str,
+    site: &'static str,
     work: F,
 ) -> Result<R, MutexError>
 where
@@ -849,23 +871,13 @@ pub struct RtMutex {
 #[cfg(any(kani, feature = "kani-check"))]
 impl RtMutex {
     pub(crate) fn with_owner(owner: Option<TaskId>) -> Self {
-        // The runtime's clock reaches a lazy static, which Kani cannot compile.
-        struct Stopped;
-        impl Clock for Stopped {
-            fn now_ns(&self) -> u64 {
-                0
-            }
-
-            fn schedule_timer(&self, _: u64, _: Box<dyn FnOnce() + Send>) -> TimerHandle {
-                TimerHandle(0)
-            }
-
-            fn cancel_timer(&self, _: TimerHandle) {}
-        }
-        let diagnostics = Arc::new(LockDiagnostics::new());
-        let mutex = Mutex::with_diagnostics_and_clock(0, diagnostics, Arc::new(Stopped));
+        let mutex = Mutex::new(0);
         if let Ok(mut state) = mutex.core().queue.try_lock() {
-            state.owner = owner;
+            state.set_owner(owner.map(|task| Owner {
+                task,
+                site: "proof",
+                since_ns: 0,
+            }));
         }
         Self { mutex }
     }
@@ -1024,3 +1036,6 @@ pub unsafe extern "C" fn rt_mutex_free(mutex: *mut RtMutex) {
         unsafe { drop(Box::from_raw(mutex)) };
     }
 }
+
+#[cfg(test)]
+mod tests;

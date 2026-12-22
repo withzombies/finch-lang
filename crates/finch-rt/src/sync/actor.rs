@@ -204,7 +204,7 @@ fn enter(actor: ActorId, site: &'static str) -> bool {
         let waiter = hooks.create_waiter();
         let request = Request { waiter, site };
         mailbox.submit(request, DEFAULT_MAILBOX_CAPACITY);
-        state.dependencies.requests.insert(task, (actor, request));
+        state.dependencies.add_request(task, actor, request);
         state.check_wait_cycle(task);
         waiter
     };
@@ -230,7 +230,7 @@ fn enter(actor: ActorId, site: &'static str) -> bool {
                 if !mailbox.withdraw(waiter) {
                     crate::trap::actor_invariant("lost cancelled request");
                 }
-                state.dependencies.requests.remove(&task);
+                state.dependencies.remove_request(task);
                 return false;
             }
             Resume::Retry => {}
@@ -247,7 +247,7 @@ fn enter(actor: ActorId, site: &'static str) -> bool {
         waiter = hooks.create_waiter();
         request.waiter = waiter;
         let refreshed = *request;
-        state.dependencies.requests.insert(task, (actor, refreshed));
+        state.dependencies.add_request(task, actor, refreshed);
         state.check_wait_cycle(task);
     }
 }
@@ -289,10 +289,7 @@ pub extern "C" fn rt_actor_exit(actor: *mut ObjHeader) {
         }
         let next = mailbox.dispatch();
         if let Some(dispatched) = next {
-            state
-                .dependencies
-                .requests
-                .remove(&dispatched.waiter.task_id);
+            state.dependencies.remove_request(dispatched.waiter.task_id);
         } else {
             state.queued.remove(&actor);
             slot.remove();
