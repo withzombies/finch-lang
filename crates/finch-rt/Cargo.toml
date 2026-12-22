@@ -13,9 +13,9 @@ crate-type = ["rlib", "staticlib"]
 finch-abi.workspace = true
 finch-text.workspace = true
 libc.workspace = true
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["net", "process"] }
 nix = { workspace = true, features = ["signal", "poll", "event", "inotify"] }
-socket2.workspace = true
+socket2 = { workspace = true, features = ["all"] }
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 unicode-normalization.workspace = true

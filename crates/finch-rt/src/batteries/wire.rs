@@ -9,10 +9,8 @@
 
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
 
-#[cfg(any(kani, feature = "kani-check"))]
-use crate::collections::array::alloc_array_buffer_raw;
+use crate::collections::array::alloc_array_buffer;
 use crate::collections::array::array_elem_ops_copy;
-use crate::collections::array::rt_array_new;
 use crate::collections::array::{
     ARRAY_ACYCLIC_TYPE_ID, ARRAY_CYCLIC_TYPE_ID, array_elem_ptr, array_meta_ptr,
 };
@@ -98,36 +96,12 @@ fn array_len(parts: &[&[u8]; 3]) -> Option<usize> {
     (total != 0).then_some(total)
 }
 
-/// Exercise the same allocation layout and copy kernel without touching
-/// the host process's global free-hook registry.
-#[cfg(any(kani, feature = "kani-check"))]
-pub(crate) fn alloc_u8_array_raw_parts(parts: [&[u8]; 3]) -> *mut ObjHeader {
-    let Some(total) = array_len(&parts) else {
-        return EMPTY_BUFFER_HANDLE.cast();
-    };
-    let bh = alloc_array_buffer_raw(total, array_elem_ops_copy::<u8>());
-    if !bh.is_null() {
-        // SAFETY: A fresh u8 array has capacity for every part.
-        // KANI: proof_batteries_wire_read_and_alloc_u8_array
-        unsafe { fill_u8_array_from_parts(bh, parts) };
-    }
-    bh.cast()
-}
-
-#[cfg(any(kani, feature = "kani-check"))]
-pub(crate) fn alloc_u8_array_raw_from_parts(prefix: &[u8], payload: &[u8]) -> *mut ObjHeader {
-    alloc_u8_array_raw_parts([prefix, payload, &[]])
-}
-
-/// Allocate one RC=1 byte array without an intermediate Rust vector.
+/// Allocate one local byte array without an intermediate vector.
 pub(crate) fn alloc_u8_array_parts(parts: [&[u8]; 3]) -> *mut ObjHeader {
     let Some(total) = array_len(&parts) else {
         return EMPTY_BUFFER_HANDLE.cast();
     };
-    let ops = array_elem_ops_copy::<u8>();
-    // SAFETY: The operation table describes unpadded u8 elements.
-    // KANI: proof_batteries_wire_ok_and_err_encoding
-    let bh = unsafe { rt_array_new(total, &ops) };
+    let bh = alloc_array_buffer(total, array_elem_ops_copy::<u8>());
     if !bh.is_null() {
         // SAFETY: A fresh u8 array has capacity for every part.
         // KANI: proof_batteries_wire_read_and_alloc_u8_array
@@ -146,27 +120,15 @@ pub(crate) fn alloc_u8_array(bytes: &[u8]) -> *mut ObjHeader {
 }
 
 /// Allocates a wire success response `[1u8, ..payload]` as an RC=1 Finch `[UInt8]`.
-#[cfg(any(feature = "batteries", test))]
+#[cfg(any(kani, feature = "kani-check", feature = "batteries", test))]
 pub(crate) fn wire_ok(payload: &[u8]) -> *mut ObjHeader {
     alloc_u8_array_from_parts(&[1u8], payload)
 }
 
 /// Allocates a wire error response `[0u8, err_code, ..utf8_msg]` as an RC=1 Finch `[UInt8]`.
-#[cfg(any(feature = "batteries", test))]
+#[cfg(any(kani, feature = "kani-check", feature = "batteries", test))]
 pub(crate) fn wire_err(err_code: u8, msg: &str) -> *mut ObjHeader {
     alloc_u8_array_from_parts(&[0u8, err_code], msg.as_bytes())
-}
-
-/// `Once`-free raw wire success builder `[1u8, ..payload]` for Kani/Miri verification.
-#[cfg(any(kani, feature = "kani-check"))]
-pub(crate) fn wire_ok_raw(payload: &[u8]) -> *mut ObjHeader {
-    alloc_u8_array_raw_from_parts(&[1u8], payload)
-}
-
-/// `Once`-free raw wire error builder `[0u8, err_code, ..utf8_msg]` for Kani/Miri verification.
-#[cfg(any(kani, feature = "kani-check"))]
-pub(crate) fn wire_err_raw(err_code: u8, msg: &str) -> *mut ObjHeader {
-    alloc_u8_array_raw_from_parts(&[0u8, err_code], msg.as_bytes())
 }
 
 // ---------------------------------------------------------------------------

@@ -2,7 +2,10 @@
 //! runs a neighbour. Their private heaps must never share a root list.
 //! Native callers outside a green task get a separate list keyed by None.
 
+#[cfg(kani)]
+use crate::kani_proofs::bounded::Map as BTreeMap;
 use std::cell::RefCell;
+#[cfg(not(kani))]
 use std::collections::BTreeMap;
 
 use finch_abi::ObjHeader;
@@ -11,6 +14,15 @@ use super::{TaskSuspectList, release_group};
 use crate::sched::task::TaskId;
 use crate::sched::worker::current_task_id;
 
+#[cfg(kani)]
+thread_local! {
+    // The harness explicitly drains the registry. Avoid host TLS teardown
+    // registration, which would otherwise require platform routines in Kani.
+    static LISTS: core::mem::ManuallyDrop<RefCell<BTreeMap<Option<TaskId>, TaskSuspectList>>> =
+        const { core::mem::ManuallyDrop::new(RefCell::new(BTreeMap::new())) };
+}
+
+#[cfg(not(kani))]
 thread_local! {
     static LISTS: RefCell<BTreeMap<Option<TaskId>, TaskSuspectList>> =
         const { RefCell::new(BTreeMap::new()) };
@@ -47,19 +59,19 @@ pub fn is_sweeping_current() -> bool {
 
 /// # Safety
 /// `obj` is a live, local, potentially cyclic object owned by this task.
-// KANI: proof_arc_cycle_collector_transitions_and_traversability
+// KANI: proof_cycle_task_barriers
 pub(crate) unsafe fn record_suspect_current(obj: *mut ObjHeader) {
     // SAFETY: The owner records a live local object before any task switch.
-    // KANI: proof_arc_cycle_collector_transitions_and_traversability
+    // KANI: proof_cycle_task_barriers
     with_current_suspects(|list| unsafe { list.record_suspect(obj) });
 }
 
 /// # Safety
 /// `obj` still has a valid header and is local to this task.
-// KANI: proof_arc_cycle_collector_transitions_and_traversability
+// KANI: proof_cycle_task_unlink
 pub(crate) unsafe fn unlink_suspect_current(obj: *mut ObjHeader) {
     // SAFETY: The owner unlinks before deallocation or promotion.
-    // KANI: proof_arc_cycle_collector_transitions_and_traversability
+    // KANI: proof_cycle_task_unlink
     with_current_suspects(|list| unsafe { list.unlink(obj) });
 }
 
@@ -67,7 +79,7 @@ pub(crate) unsafe fn unlink_suspect_current(obj: *mut ObjHeader) {
 ///
 /// # Safety
 /// Every buffered pointer is live and owned exclusively by this task.
-// KANI: proof_arc_cycle_collector_transitions_and_traversability
+// KANI: proof_cycle_task_barriers
 pub unsafe fn collect_cycles_current() -> usize {
     let retired = LISTS.with(|lists| {
         let mut lists = lists.try_borrow_mut().ok()?;
@@ -76,7 +88,7 @@ pub unsafe fn collect_cycles_current() -> usize {
             return None;
         }
         // SAFETY: Only this task's live roots are traced.
-        // KANI: proof_arc_cycle_collector_transitions_and_traversability
+        // KANI: proof_cycle_task_barriers
         Some(unsafe { list.sweep() })
     });
     let Some(retired) = retired else {
@@ -85,7 +97,7 @@ pub unsafe fn collect_cycles_current() -> usize {
     let reclaimed = retired.len();
     // SAFETY: All nodes are retired. The map borrow has ended so field
     // teardown can enqueue additional candidates or run outside cleanup.
-    // KANI: proof_arc_cycle_collector_transitions_and_traversability
+    // KANI: proof_cycle_task_barriers
     unsafe { release_group(retired) };
     reclaimed
 }
@@ -94,12 +106,12 @@ pub unsafe fn collect_cycles_current() -> usize {
 ///
 /// # Safety
 /// Same exclusive task-local preconditions as [`collect_cycles_current`].
-// KANI: proof_arc_cycle_collector_transitions_and_traversability
+// KANI: proof_cycle_task_barriers
 pub unsafe fn flush_suspects_current() -> usize {
     let mut total = 0;
     while suspect_count_current() != 0 {
         // SAFETY: No task switch or publication occurs between passes.
-        // KANI: proof_arc_cycle_collector_transitions_and_traversability
+        // KANI: proof_cycle_task_barriers
         total += unsafe { collect_cycles_current() };
     }
     total
@@ -114,7 +126,7 @@ pub(crate) fn collect_if_due() {
     }) && !crate::arc::worklist::is_destroying()
     {
         // SAFETY: The active task owns these candidates at a Finch poll.
-        // KANI: proof_arc_cycle_collector_transitions_and_traversability
+        // KANI: proof_cycle_task_barriers
         unsafe { collect_cycles_current() };
     }
 }
@@ -123,7 +135,7 @@ pub(crate) fn collect_if_due() {
 /// parent. A join is allowed to transfer ownership as soon as it is visible.
 pub(crate) fn before_join() {
     // SAFETY: The child has completed and still owns its unpublished graph.
-    // KANI: proof_arc_cycle_collector_transitions_and_traversability
+    // KANI: proof_cycle_task_barriers
     unsafe { flush_suspects_current() };
 }
 

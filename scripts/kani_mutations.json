@@ -368,7 +368,7 @@
     "before": "-((incoming + 1) as isize)",
     "after": "-(incoming as isize)",
     "harness": "kani_proofs::arc::proof_arc_cycle_collector_transitions_and_traversability",
-    "expect": "teardown must keep a pin beyond every internal edge"
+    "expect": "|_| crate::kani_proofs::retire::pinned(obj, incoming)"
   },
   {
     "id": "cycle-retire-live",
@@ -391,27 +391,24 @@
     "path": "crates/finch-rt/src/arc/actors.rs",
     "before": "word.unsigned_abs() == incoming + usize::from(pinned)",
     "after": "word.unsigned_abs() == incoming",
-    "harness": "kani_proofs::arc::proof_actor_graph_lifetime",
-    "expect": "only exact internal claims may retire an actor graph",
-    "related": [
-      "assertion failed: internal == !external"
-    ]
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_count_contract",
+    "expect": "|yes: &bool| *yes == crate::kani_proofs::actor_edges::balanced(word, incoming, pinned)"
   },
   {
     "id": "actor-accept-excess-edges",
     "path": "crates/finch-rt/src/arc/actors.rs",
     "before": "word.unsigned_abs() == incoming + usize::from(pinned)",
     "after": "word.unsigned_abs() <= incoming + usize::from(pinned)",
-    "harness": "kani_proofs::arc::proof_actor_graph_lifetime",
-    "expect": "only exact internal claims may retire an actor graph"
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_count_contract",
+    "expect": "|yes: &bool| *yes == crate::kani_proofs::actor_edges::balanced(word, incoming, pinned)"
   },
   {
     "id": "actor-admit-limit",
     "path": "crates/finch-rt/src/arc/actors.rs",
     "before": "&& incoming < MAX_STRONG_COUNT",
     "after": "&& incoming <= MAX_STRONG_COUNT",
-    "harness": "kani_proofs::arc::proof_actor_graph_lifetime",
-    "expect": "only exact internal claims may retire an actor graph"
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_count_contract",
+    "expect": "|yes: &bool| *yes == crate::kani_proofs::actor_edges::balanced(word, incoming, pinned)"
   },
   {
     "id": "actor-visit-busy",
@@ -511,7 +508,7 @@
     "before": "if align == 0 || !align.is_power_of_two() {",
     "after": "if align == 0 {",
     "harness": "kani_proofs::proof_align_up_invariants_and_overflow_behavior",
-    "expect": "invalid alignment was accepted"
+    "expect": "align.is_power_of_two() && offset <= usize::MAX - (align - 1)"
   },
   {
     "id": "alignment-wraps-overflow",
@@ -613,7 +610,7 @@
     "before": "*last = last.checked_add(1)?;",
     "after": "*last = last.checked_add(1)?.saturating_add(1);",
     "harness": "kani_proofs::proof_callback_keys_never_wrap",
-    "expect": "registration must issue the next key"
+    "expect": "|issued: &Option<u64>| transition(old(*last), *last, *issued)"
   },
   {
     "id": "callback-key-wrap",
@@ -621,7 +618,7 @@
     "before": "*last = last.checked_add(1)?;",
     "after": "*last = last.wrapping_add(1);",
     "harness": "kani_proofs::proof_callback_keys_never_wrap",
-    "expect": "exhausted keys must refuse registration"
+    "expect": "|issued: &Option<u64>| transition(old(*last), *last, *issued)"
   },
   {
     "id": "reply-forget-waiter",
@@ -685,7 +682,7 @@
     "before": "ptr_is_null || len > isize::MAX as usize",
     "after": "len > isize::MAX as usize",
     "harness": "kani_proofs::proof_ffi_slice_parts_guard_invariants",
-    "expect": "reject a nonempty null span"
+    "expect": "|choice: &FfiSliceDecision| span_matches(*choice, ptr_is_null, len)"
   },
   {
     "id": "ffi-reject-last-span",
@@ -693,7 +690,7 @@
     "before": "len > isize::MAX as usize {",
     "after": "len >= isize::MAX as usize {",
     "harness": "kani_proofs::proof_ffi_slice_parts_guard_invariants",
-    "expect": "accept every representable nonempty span"
+    "expect": "|choice: &FfiSliceDecision| span_matches(*choice, ptr_is_null, len)"
   },
   {
     "id": "ffi-accept-oversized-capacity",
@@ -701,7 +698,7 @@
     "before": "cap > isize::MAX as usize {",
     "after": "len > isize::MAX as usize {",
     "harness": "kani_proofs::proof_free_buf_guard_invariants",
-    "expect": "reject an oversized allocation"
+    "expect": "|choice: &FreeBufDecision| storage_matches(*choice, ptr_is_null, len, cap)"
   },
   {
     "id": "ffi-release-overfull-buffer",
@@ -709,7 +706,7 @@
     "before": "len > cap || cap > isize::MAX as usize {",
     "after": "cap > isize::MAX as usize {",
     "harness": "kani_proofs::proof_free_buf_guard_invariants",
-    "expect": "reject a length beyond capacity"
+    "expect": "|choice: &FreeBufDecision| storage_matches(*choice, ptr_is_null, len, cap)"
   },
   {
     "id": "ffi-skip-empty-allocation",
@@ -717,10 +714,7 @@
     "before": "if cap == 0 || ptr_is_null {",
     "after": "if cap == 0 || ptr_is_null || len == 0 {",
     "harness": "kani_proofs::proof_free_buf_guard_invariants",
-    "expect": "release valid storage even when empty or full",
-    "related": [
-      "reject an oversized allocation"
-    ]
+    "expect": "|choice: &FreeBufDecision| storage_matches(*choice, ptr_is_null, len, cap)"
   },
   {
     "id": "callback-prefers-smaller-branch",
@@ -1061,8 +1055,8 @@
   {
     "id": "abi-truncate-length",
     "path": "crates/finch-abi/src/header.rs",
-    "before": "unsafe { (*ptr).len }",
-    "after": "unsafe { (*ptr).len as u16 as usize }",
+    "before": "unsafe { buffer_dimensions(ptr).0 }",
+    "after": "unsafe { buffer_dimensions(ptr).0 as u16 as usize }",
     "harness": "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning",
     "expect": "preserve the full buffer length"
   },
@@ -1459,8 +1453,8 @@
   {
     "id": "abi-capacity-reports-length",
     "path": "crates/finch-abi/src/header.rs",
-    "before": "unsafe { (*ptr).cap }",
-    "after": "unsafe { (*ptr).len }",
+    "before": "unsafe { buffer_dimensions(ptr).1 }",
+    "after": "unsafe { buffer_dimensions(ptr).0 }",
     "harness": "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning",
     "expect": "preserve the full buffer capacity"
   },
@@ -1935,5 +1929,1614 @@
     "after": "f(core::ptr::null_mut())\n    }",
     "harness": "kani_proofs::array::proof_array_temporary_storage",
     "expect": "temporary storage invalid"
+  },
+  {
+    "id": "claim-zero-before-retain",
+    "path": "crates/finch-rt/src/arc/claim.rs",
+    "before": "unsafe { rt_rc_inc(obj) };",
+    "after": "unsafe { (*obj).count.store(0, core::sync::atomic::Ordering::Relaxed); rt_rc_inc(obj) };",
+    "harness": "kani_proofs::tbb_engine::proof_rt_handle_payload_roundtrip",
+    "expect": "crate::kani_proofs::arc::live_or_empty(obj)"
+  },
+  {
+    "id": "claim-adopt-retains",
+    "path": "crates/finch-rt/src/arc/claim.rs",
+    "before": "pub(crate) unsafe fn take(obj: *mut ObjHeader) -> Self {\n        Self(obj)",
+    "after": "pub(crate) unsafe fn take(obj: *mut ObjHeader) -> Self {\n        unsafe { Self::retain(obj) }",
+    "harness": "kani_proofs::claims::proof_arc_claim_handoffs",
+    "expect": "adoption must preserve the number of claims",
+    "related": [
+      "the independent caller claim must be the only survivor"
+    ]
+  },
+  {
+    "id": "claim-export-drops",
+    "path": "crates/finch-rt/src/arc/claim.rs",
+    "before": "core::mem::forget(self);",
+    "after": "drop(self);",
+    "harness": "kani_proofs::claims::proof_arc_claim_handoffs",
+    "expect": "export must transfer without releasing",
+    "related": [
+      "dropping the sibling must preserve the exported claim",
+      "adoption must preserve the number of claims",
+      "an independent caller claim is still live",
+      "the independent caller claim must be the only survivor"
+    ]
+  },
+  {
+    "id": "cursor-consumes-borrow",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "let handle = unsafe { Claim::retain(handle.cast()) };",
+    "after": "let handle = unsafe { Claim::take(handle.cast()) };",
+    "harness": "kani_proofs::claims::proof_string_cursor_claim",
+    "expect": "two string cursors must hold their own claims",
+    "related": [
+      "dropping one string cursor must keep the other alive",
+      "an independent caller claim is still live",
+      "dropping both cursors must preserve the caller's claim",
+      "crate::kani_proofs::arc::live_or_empty(obj)"
+    ]
+  },
+  {
+    "id": "syntax-byte-offset-wrap",
+    "path": "crates/finch-syntax/src/lexer/cursor.rs",
+    "before": "self.pos\n            .checked_add(offset)",
+    "after": "Some(self.pos.wrapping_add(offset))",
+    "harness": "lexer::contracts::proof_cursor_byte_offset",
+    "expect": "|value: &Option<u8>| super::contracts::byte_matches(self, offset, *value)"
+  },
+  {
+    "id": "syntax-accept-bare-hashes",
+    "path": "crates/finch-syntax/src/lexer/mod.rs",
+    "before": "if i > 0 && cursor.peek_byte_at(i) == Some(b'\"') {",
+    "after": "if i > 0 {",
+    "harness": "lexer::contracts::proof_raw_string_opener",
+    "expect": "only consecutive hashes followed by a quote open a raw string"
+  },
+  {
+    "id": "fmt-miss-first-hash",
+    "path": "crates/finch-fmt/src/scanner.rs",
+    "before": "cursor.peek_byte_at(quote_bytes.saturating_add(i))",
+    "after": "cursor.peek_byte_at(quote_bytes.saturating_add(i).saturating_add(1))",
+    "harness": "scanner::contracts::proof_closing_hashes",
+    "expect": "|result: &bool| *result == contracts::closing_suffix(cursor, quote_bytes, hash_count)"
+  },
+  {
+    "id": "fmt-require-one-extra-hash",
+    "path": "crates/finch-fmt/src/scanner.rs",
+    "before": "has_closing_hashes(cursor, 1, hash_count)",
+    "after": "has_closing_hashes(cursor, 1, hash_count.saturating_add(1))",
+    "harness": "scanner::contracts::proof_raw_body_boundary",
+    "expect": "stop after a complete terminator or before the newline"
+  },
+  {
+    "id": "text-leading-group-separator",
+    "path": "crates/finch-text/src/lib.rs",
+    "before": "digits.saturating_sub(1).checked_div(group)?",
+    "after": "digits.checked_div(group)?",
+    "harness": "contracts::proof_grouped_len",
+    "expect": "|out: &Option<usize>| contracts::exact_grouping(digits, group, *out)"
+  },
+  {
+    "id": "text-short-grouped-padding",
+    "path": "crates/finch-text/src/lib.rs",
+    "before": "count = count.checked_add(1)?;",
+    "after": "count = count.checked_add(0)?;",
+    "harness": "contracts::proof_grouped_padding",
+    "expect": "reserve the smallest attainable width and the full suffix"
+  },
+  {
+    "id": "text-short-suffix-budget",
+    "path": "crates/finch-text/src/lib.rs",
+    "before": "grouped_len(count, group)?.checked_add(suffix)?",
+    "after": "grouped_len(count, group)?.checked_add(suffix.saturating_sub(1))?",
+    "harness": "contracts::proof_grouped_padding",
+    "expect": "reserve the smallest attainable width and the full suffix"
+  },
+  {
+    "id": "text-stale-padded-count",
+    "path": "crates/finch-text/src/lib.rs",
+    "before": "Some((count, bytes))",
+    "after": "Some((digits, bytes))",
+    "harness": "contracts::proof_grouped_padding",
+    "expect": "return enough digits to fill the grouped byte budget"
+  },
+  {
+    "id": "abi-reverse-dimensions",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "unsafe { ((*ptr).len, (*ptr).cap) }",
+    "after": "unsafe { ((*ptr).cap, (*ptr).len) }",
+    "harness": "kani_proofs::proof_buffer_dimensions",
+    "expect": "|out| crate::kani_proofs::headers::same_dimensions(ptr, *out)",
+    "related": [
+      "metadata reads preserve the dimensions supplied to the constructor"
+    ]
+  },
+  {
+    "id": "lsp-split-surrogate",
+    "path": "crates/finch-lsp/src/position.rs",
+    "before": "return offset;",
+    "after": "return offset + remaining;",
+    "harness": "contracts::proof_incremental_edit_coordinates",
+    "expect": "incorrect UTF-16 edit boundary"
+  },
+  {
+    "id": "lsp-include-crlf",
+    "path": "crates/finch-lsp/src/position.rs",
+    "before": "\n                nl_idx - 1\n",
+    "after": "\n                nl_idx\n",
+    "harness": "contracts::proof_incremental_edit_coordinates",
+    "expect": "incorrect UTF-16 edit boundary"
+  },
+  {
+    "id": "lint-skip-adjacent-edit",
+    "path": "crates/finch-lint/src/fixes.rs",
+    "before": "if start < cursor {",
+    "after": "if start <= cursor {",
+    "harness": "fixes::contracts::proof_edit_span_contract",
+    "expect": "|result: &EditAction| contracts::valid_decision(text, cursor, start, end, *result)"
+  },
+  {
+    "id": "lint-split-utf8-edit",
+    "path": "crates/finch-lint/src/fixes.rs",
+    "before": "text.get(start..end).is_some()",
+    "after": "start <= end && end <= text.len()",
+    "harness": "fixes::contracts::proof_edit_span_contract",
+    "expect": "|result: &EditAction| contracts::valid_decision(text, cursor, start, end, *result)"
+  },
+  {
+    "id": "pkg-skip-nested-bin",
+    "path": "crates/finch-pkg/src/workspace.rs",
+    "before": "(!library_root || name != b\"bin\")",
+    "after": "name != b\"bin\"",
+    "harness": "workspace::contracts::proof_directory_scope_contract",
+    "expect": "|selected: &bool| *selected == contracts::in_scope(name, library_root)"
+  },
+  {
+    "id": "pkg-include-target",
+    "path": "crates/finch-pkg/src/workspace.rs",
+    "before": "name != b\"target\"",
+    "after": "name != b\"targets\"",
+    "harness": "workspace::contracts::proof_directory_scope_contract",
+    "expect": "|selected: &bool| *selected == contracts::in_scope(name, library_root)"
+  },
+  {
+    "id": "callback-count-summaries-twice",
+    "path": "crates/finch-sema/src/ownership/single_use.rs",
+    "before": "through_fields.map_or(direct, |calls| direct.branch_max(calls))",
+    "after": "through_fields.map_or(direct, |calls| direct.seq(calls))",
+    "harness": "ownership::single_use::contracts::proof_forwarded_callback_limit",
+    "expect": "preserve the stronger invocation bound without double counting"
+  },
+  {
+    "id": "callback-drop-direct-limit",
+    "path": "crates/finch-sema/src/ownership/single_use.rs",
+    "before": "through_fields.map_or(direct, |calls| direct.branch_max(calls))",
+    "after": "through_fields.unwrap_or(direct)",
+    "harness": "ownership::single_use::contracts::proof_forwarded_callback_limit",
+    "expect": "preserve the stronger invocation bound without double counting"
+  },
+  {
+    "id": "slot-stop-after-first-change",
+    "path": "crates/finch-mir/src/verify.rs",
+    "before": "*slot = next;\n            changed = true;",
+    "after": "*slot = next;\n            return true;",
+    "harness": "verify::slot_contracts::proof_mir_predecessor_slot_update",
+    "expect": "a change in the first local must not skip the second"
+  },
+  {
+    "id": "slot-forget-worklist-notification",
+    "path": "crates/finch-mir/src/verify.rs",
+    "before": "*slot = next;\n            changed = true;",
+    "after": "*slot = next;\n            changed = false;",
+    "harness": "verify::slot_contracts::proof_mir_predecessor_slot_update",
+    "expect": "requeue exactly the blocks whose locals changed"
+  },
+  {
+    "id": "interp-free-object-identity",
+    "path": "crates/finch-interp/src/heap/budget.rs",
+    "before": "let slots = payload.checked_add(1)?;",
+    "after": "let slots = payload;",
+    "harness": "heap::budget::proofs::proof_interp_heap_reservation",
+    "expect": "charge one object slot and its entire payload within both budgets"
+  },
+  {
+    "id": "interp-mix-slot-and-byte-limits",
+    "path": "crates/finch-interp/src/heap/budget.rs",
+    "before": "charged(bytes, text, MAX_BYTES)?",
+    "after": "charged(bytes, text, MAX_VALUES)?",
+    "harness": "heap::budget::proofs::proof_interp_heap_reservation",
+    "expect": "charge one object slot and its entire payload within both budgets"
+  },
+  {
+    "id": "callback-forget-structured-child",
+    "path": "crates/finch-sema/src/ownership/single_use.rs",
+    "before": ".filter(|s| !s.escapes || s.crosses_task || s.retains_env_in_return)",
+    "after": ".filter(|s| !s.escapes || s.retains_env_in_return)",
+    "harness": "ownership::single_use::contracts::proof_callback_invocation_limit_contract",
+    "expect": "|bound| contracts::valid(usage, *bound)",
+    "related": [
+      "account for future calls through independently stored callbacks"
+    ]
+  },
+  {
+    "id": "slot-read-partial-init",
+    "path": "crates/finch-mir/src/verify.rs",
+    "before": "(Self::Init, Self::Init) => Self::Init,",
+    "after": "(Self::Init, Self::Init) | (Self::Init, Self::Uninit) => Self::Init,",
+    "harness": "verify::slot_contracts::proof_mir_slot_join_contract",
+    "expect": "|result| slot_contracts::valid(self, other, *result)",
+    "related": [
+      "preserve read permission and outstanding claims"
+    ]
+  },
+  {
+    "id": "interp-reject-last-slot",
+    "path": "crates/finch-interp/src/heap/budget.rs",
+    "before": "used.checked_add(extra).filter(|&total| total <= limit)",
+    "after": "used.checked_add(extra).filter(|&total| total < limit)",
+    "harness": "heap::budget::proofs::proof_interp_charge_contract",
+    "expect": "|next| { let sum = used as u128 + extra as u128; match *next { Some(total) => total <= limit && total as u128 == sum, None => sum > limit as u128, } }",
+    "related": [
+      "accept exactly the remaining capacity"
+    ]
+  },
+  {
+    "id": "lsp-use-byte-width",
+    "path": "crates/finch-lsp/src/position.rs",
+    "before": "remaining.checked_sub(ch.len_utf16())",
+    "after": "remaining.checked_sub(ch.len_utf8())",
+    "harness": "contracts::proof_line_column_contract",
+    "expect": "|next: &Option<usize>| *next == remaining.checked_sub(if ch as u32 > 0xffff { 2 } else { 1 })"
+  },
+  {
+    "id": "span-reverse-offsets",
+    "path": "crates/finch-diagnostics/src/span.rs",
+    "before": "Self::new(file, BytePos(start), BytePos(end))",
+    "after": "Self::new(file, BytePos(end), BytePos(start))",
+    "harness": "kani_proofs::proof_span_new_len_and_merge_invariants",
+    "expect": "start.0 <= end.0"
+  },
+  {
+    "id": "alignment-omit-padding",
+    "path": "crates/finch-codegen/src/layout.rs",
+    "before": "finch_abi::aligned_payload_offset(offset, align)",
+    "after": "offset",
+    "harness": "kani_proofs::proof_native_alignment",
+    "expect": "|end| *end >= offset && *end - offset < align && *end & (align - 1) == 0"
+  },
+  {
+    "id": "sdk-unretired-key",
+    "path": "crates/finch-runtime/src/state.rs",
+    "before": "    Some(*last)",
+    "after": "    let id = *last;\n    *last -= 1;\n    Some(id)",
+    "harness": "kani_proofs::proof_callback_key_transition",
+    "expect": "|issued: &Option<u64>| transition(old(*last), *last, *issued)"
+  },
+  {
+    "id": "weak-registration-extra-claim",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "WeakControlBlock::allocate(target, 2, false)",
+    "after": "WeakControlBlock::allocate(target, 3, false)",
+    "harness": "kani_proofs::weak::proof_weak_slot_claims",
+    "expect": "registration gives one table and one slot claim"
+  },
+  {
+    "id": "weak-duplicate-alias-claim",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "(*existing).weak_refs.fetch_add(1, Ordering::Relaxed)",
+    "after": "(*existing).weak_refs.fetch_add(2, Ordering::Relaxed)",
+    "harness": "kani_proofs::weak::proof_weak_slot_claims",
+    "expect": "aliased slots share one registration"
+  },
+  {
+    "id": "weak-lost-displaced-claim",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "release_control_block(prev)",
+    "after": "let _ = prev;",
+    "harness": "kani_proofs::weak::proof_weak_slot_claims",
+    "expect": "same-target replacement balances the displaced claim"
+  },
+  {
+    "id": "weak-tombstone-not-dead",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "state.dead = true;",
+    "after": "state.dead = false;",
+    "harness": "kani_proofs::weak::proof_weak_invalidation",
+    "expect": "|_: &()| state.dead && state.target.is_null()"
+  },
+  {
+    "id": "weak-forgotten-box",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "drop(Box::from_raw(block));",
+    "after": "core::mem::forget(Box::from_raw(block));",
+    "harness": "kani_proofs::weak::proof_weak_slot_claims",
+    "expect": "each control block must run its destructor once"
+  },
+  {
+    "id": "weak-purple-keep",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "hdr.set_cycle_color(CycleColor::Black);",
+    "after": "hdr.set_cycle_color(CycleColor::Purple);",
+    "harness": "kani_proofs::weak::proof_weak_upgrade_order",
+    "expect": "a successful local upgrade clears purple"
+  },
+  {
+    "id": "weak-return-dead-target",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "weak_state_invalidate(state);\n            core::ptr::null_mut()",
+    "after": "weak_state_invalidate(state);\n            target",
+    "harness": "kani_proofs::weak::proof_weak_upgrade_order",
+    "expect": "zero strong count cannot be resurrected"
+  },
+  {
+    "id": "weak-keep-expired-target",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "weak_state_invalidate(&mut state);",
+    "after": "let _ = &mut state;",
+    "harness": "kani_proofs::weak::proof_weak_upgrade_order",
+    "expect": "address reuse must not revive an expired slot"
+  },
+  {
+    "id": "weak-skip-actor-pin",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "if block.actor {",
+    "after": "if false {",
+    "harness": "kani_proofs::weak::proof_weak_actor_pins",
+    "expect": "repeat registrations give exactly one strong pin"
+  },
+  {
+    "id": "weak-leaked-actor-observation",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "COUNTS.actors.fetch_sub(1, Ordering::Release);",
+    "after": "COUNTS.actors.fetch_sub(0, Ordering::Release);",
+    "harness": "kani_proofs::weak::proof_weak_actor_pins",
+    "expect": "actor observation ends at invalidation"
+  },
+  {
+    "id": "weak-skip-retarget-release",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "if !prev.is_null() {",
+    "after": "if !prev.is_null() && (block.is_null() || prev == block) {",
+    "harness": "kani_proofs::weak::proof_weak_slot_retarget",
+    "expect": "retarget must release the old expired block"
+  },
+  {
+    "id": "weak-pin-ordinary-class",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "if block.actor {",
+    "after": "if true {",
+    "harness": "kani_proofs::weak::proof_weak_actor_pins",
+    "expect": "a class weak slot cannot become an actor pin"
+  },
+  {
+    "id": "handle-trusts-duplicate-id",
+    "path": "crates/finch-rt/src/arc/rt_handle.rs",
+    "before": "if !core::ptr::eq(actual, &desc.raw) {",
+    "after": "if actual.type_id != desc.raw.type_id {",
+    "harness": "kani_proofs::tbb_engine::proof_rt_handle_payload_roundtrip",
+    "expect": "a duplicate ID must not admit the wrong payload"
+  },
+  {
+    "id": "handle-retains-new-claim",
+    "path": "crates/finch-rt/src/arc/rt_handle.rs",
+    "before": "OwnedHandle(unsafe { Claim::take(obj) })",
+    "after": "OwnedHandle(unsafe { Claim::retain(obj) })",
+    "harness": "kani_proofs::tbb_engine::proof_rt_handle_payload_roundtrip",
+    "expect": "a fresh handle must transfer exactly its initial claim"
+  },
+  {
+    "id": "handle-skip-snapshot-promotion",
+    "path": "crates/finch-rt/src/arc/rt_handle.rs",
+    "before": "let held = unsafe { Claim::capture(obj) };",
+    "after": "let held = unsafe { Claim::retain(obj) };",
+    "harness": "kani_proofs::tbb_engine::proof_stream_array_capture",
+    "expect": "assertion failed: crate::kani_proofs::arc::shared_or_empty(held.as_ptr())"
+  },
+  {
+    "id": "fence-too-indented",
+    "path": "crates/finchc/src/doctest/fence.rs",
+    "before": "if indent > 3 ||",
+    "after": "if indent > 4 ||",
+    "harness": "doctest::fence::proof_fence_end",
+    "expect": "|end: &Option<usize>| valid_end(indent, marker, width, *end)"
+  },
+  {
+    "id": "fence-close-short",
+    "path": "crates/finchc/src/doctest/fence.rs",
+    "before": "marker == opener && width >= minimum",
+    "after": "marker == opener && width >= minimum.saturating_sub(1)",
+    "harness": "doctest::fence::proof_fence_pair",
+    "expect": "wrong closing fence"
+  },
+  {
+    "id": "fence-cross-marker",
+    "path": "crates/finchc/src/doctest/fence.rs",
+    "before": "marker == opener && width >= minimum",
+    "after": "width >= minimum",
+    "harness": "doctest::fence::proof_fence_pair",
+    "expect": "wrong closing fence"
+  },
+  {
+    "id": "worklist-leak-visited-child",
+    "path": "crates/finch-rt/src/arc/worklist.rs",
+    "before": "rt_rc_dec(child);",
+    "after": "let _ = child;",
+    "harness": "kani_proofs::worklist::proof_worklist_visitor_release",
+    "expect": "release exactly one visited child reference"
+  },
+  {
+    "id": "worklist-skip-buffered-unlink",
+    "path": "crates/finch-rt/src/arc/worklist.rs",
+    "before": "unlink_suspect_current(obj);",
+    "after": "let _ = obj;",
+    "harness": "kani_proofs::worklist::proof_worklist_visitor_release",
+    "expect": "unlink a buffered parent before invalidation"
+  },
+  {
+    "id": "worklist-omit-weak-invalidation",
+    "path": "crates/finch-rt/src/arc/worklist.rs",
+    "before": "invalidate_weak_for(obj);",
+    "after": "let _ = obj;",
+    "harness": "kani_proofs::worklist::proof_worklist_leaf_drop",
+    "expect": "invalidate the weak slot before the child drop"
+  },
+  {
+    "id": "worklist-omit-outer-flush",
+    "path": "crates/finch-rt/src/arc/worklist.rs",
+    "before": "if drained {",
+    "after": "if !drained {",
+    "harness": "kani_proofs::worklist::proof_worklist_queue_drain",
+    "expect": "flush once after draining the outer queue"
+  },
+  {
+    "id": "actor-collapse-alias-edges",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "Some(edges)\n}",
+    "after": "if edges.len() == 2 && edges[0] == edges[1] { edges.pop(); }\n    Some(edges)\n}",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_alias_accounting",
+    "expect": "count physical strong fields"
+  },
+  {
+    "id": "actor-check-first-candidate-only",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "for (obj, incoming, pinned) in candidates {",
+    "after": "for (obj, incoming, pinned) in candidates.into_iter().take(1) {",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_recheck",
+    "expect": "recheck all candidates under the retain gate"
+  },
+  {
+    "id": "actor-leak-validation",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "if !exclusively_internal(count, incoming, pinned) {",
+    "after": "if !exclusively_internal(count, incoming, pinned) {\n            std::mem::forget(gate);",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_recheck",
+    "expect": "release validation gate on every return"
+  },
+  {
+    "id": "actor-leak-collector-pin",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "unsafe { rt_rc_dec(obj) };",
+    "after": "let _ = obj;",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_pin_return",
+    "expect": "return exactly one temporary pin"
+  },
+  {
+    "id": "cycle-lose-swapped-root",
+    "path": "crates/finch-rt/src/arc/cycles.rs",
+    "before": "index.insert(moved.addr(), pos);",
+    "after": "index.remove(&moved.addr());",
+    "harness": "kani_proofs::cycles::proof_cycle_suspect_swap",
+    "expect": "keep exactly the surviving suspect"
+  },
+  {
+    "id": "cycle-drop-actor-total",
+    "path": "crates/finch-rt/src/arc/cycles.rs",
+    "before": "(unsafe { flush_suspects_current() }) + super::actors::collect()",
+    "after": "unsafe { flush_suspects_current() }",
+    "harness": "kani_proofs::cycles::proof_cycle_dispatch",
+    "expect": "include the actor pass and the requested task operation"
+  },
+  {
+    "id": "cycle-stale-root-index",
+    "path": "crates/finch-rt/src/arc/cycles.rs",
+    "before": "self.index.clear();",
+    "after": "// Leave the prior index in place.",
+    "harness": "kani_proofs::cycles::proof_cycle_flush_survivor",
+    "expect": "forget the surviving root index and flag"
+  },
+  {
+    "id": "cycle-skip-trial-decrement",
+    "path": "crates/finch-rt/src/arc/cycles/trial.rs",
+    "before": "*rem = rem.saturating_sub(1);",
+    "after": "*rem = rem.saturating_sub(0);",
+    "harness": "kani_proofs::cycles::proof_cycle_trace",
+    "expect": "each physical self edge cancels a claim"
+  },
+  {
+    "id": "cycle-skip-invalidation",
+    "path": "crates/finch-rt/src/arc/retire.rs",
+    "before": "        invalidate_weak_for(obj);",
+    "after": "        // No weak invalidation.",
+    "harness": "kani_proofs::retire::proof_retire_group_fields",
+    "expect": "invalidate the entire group before releasing a field"
+  },
+  {
+    "id": "cycle-use-variable-destructor",
+    "path": "crates/finch-rt/src/arc/retire.rs",
+    "before": "if !desc.flags.is_variable_size()\n        && let Some(destroy) = desc.destroy_fields",
+    "after": "if let Some(destroy) = desc.destroy_fields",
+    "harness": "kani_proofs::retire::proof_retire_variable_fields",
+    "expect": "the variable-size path consumes captured edges only"
+  },
+  {
+    "id": "cycle-drop-join-flush",
+    "path": "crates/finch-rt/src/arc/cycles/current.rs",
+    "before": "    before_join();",
+    "after": "    // Discard without a final drain.",
+    "harness": "kani_proofs::cycles::proof_cycle_task_barriers",
+    "expect": "drain before discarding the task's list"
+  },
+  {
+    "id": "cycle-ignore-destructor",
+    "path": "crates/finch-rt/src/arc/cycles/current.rs",
+    "before": "    }) && !crate::arc::worklist::is_destroying()",
+    "after": "    })",
+    "harness": "kani_proofs::cycles::proof_cycle_task_barriers",
+    "expect": "only a due poll outside destruction may collect"
+  },
+  {
+    "id": "cycle-skip-live-child",
+    "path": "crates/finch-rt/src/arc/cycles/trial.rs",
+    "before": "if hdr.cycle_color() != CycleColor::Black {",
+    "after": "if hdr.cycle_color() == CycleColor::White {",
+    "harness": "kani_proofs::cycles::proof_cycle_reachable_child",
+    "expect": "propagate reachability from the residual owner"
+  },
+  {
+    "id": "cycle-drop-residual-owner",
+    "path": "crates/finch-rt/src/arc/cycles/trial.rs",
+    "before": "if self.counts.get(&obj.addr()).copied().unwrap_or(0) > 0 {",
+    "after": "if self.counts.get(&obj.addr()).copied().unwrap_or(0) > 1 {",
+    "harness": "kani_proofs::cycles::proof_cycle_root_survives",
+    "expect": "protect only roots with outside claims"
+  },
+  {
+    "id": "cycle-skip-gray-root",
+    "path": "crates/finch-rt/src/arc/cycles/trial.rs",
+    "before": "header.set_cycle_color(CycleColor::Gray);",
+    "after": "header.set_cycle_color(CycleColor::Black);",
+    "harness": "kani_proofs::cycles::proof_cycle_trace_root",
+    "expect": "queue one local root and mark it gray"
+  },
+  {
+    "id": "cycle-skip-purple-root",
+    "path": "crates/finch-rt/src/arc/cycles.rs",
+    "before": "if !purple_roots.is_empty() {",
+    "after": "if purple_roots.is_empty() {",
+    "harness": "kani_proofs::cycles::proof_cycle_purple_pass",
+    "expect": "recheck a still-purple candidate with an outside owner"
+  },
+  {
+    "id": "stream-filter-inverted",
+    "path": "crates/finch-rt/src/stream/thunk.rs",
+    "before": "Ok(flag.unwrap_or(0) != 0)",
+    "after": "Ok(flag.unwrap_or(0) == 0)",
+    "harness": "kani_proofs::tbb_engine::proof_stream_predicate_result",
+    "expect": "a filter must preserve true, false and cancellation"
+  },
+  {
+    "id": "stream-tag-demands-exact-size",
+    "path": "crates/finch-rt/src/stream/elem_box.rs",
+    "before": "if !self.live || self.ops.elem_size < core::mem::size_of::<T>() {",
+    "after": "if !self.live || self.ops.elem_size != core::mem::size_of::<T>() {",
+    "harness": "kani_proofs::tbb_engine::proof_stream_pull_factory",
+    "expect": "the tag must be readable at the start of a larger optional"
+  },
+  {
+    "id": "forwarding-last-witness-wins",
+    "path": "crates/finch-sema/src/ownership.rs",
+    "before": "if first.is_some() {\n        return false;",
+    "after": "if first.is_some() {\n        *first = incoming.or(*first);\n        return false;",
+    "harness": "ownership::forwarding::proof_forwarded_move_contract",
+    "expect": "|grew: &bool| forwarding::valid(old(*first), incoming, *first, *grew)",
+    "related": [
+      "keep the first move site and report only a new requirement"
+    ]
+  },
+  {
+    "id": "forwarding-lose-prior-growth",
+    "path": "crates/finch-sema/src/ownership.rs",
+    "before": "changed |= input.merge(new);",
+    "after": "changed = input.merge(new);",
+    "harness": "ownership::forwarding::proof_forwarded_moves",
+    "expect": "reschedule callers exactly when a new fact appears"
+  },
+  {
+    "id": "forwarding-erase-move-on-borrow",
+    "path": "crates/finch-sema/src/ownership.rs",
+    "before": "let mut changed = merge_requirement(&mut self.required, new.required);",
+    "after": "let mut changed = merge_requirement(&mut self.required, new.required);\n        self.required = new.required;",
+    "harness": "ownership::forwarding::proof_forwarded_moves",
+    "expect": "each input keeps its own first move witness"
+  },
+  {
+    "id": "forwarding-skip-alias-on-move",
+    "path": "crates/finch-sema/src/ownership.rs",
+    "before": "changed |= merge_flag(&mut self.returned, new.returned);",
+    "after": "changed = changed || merge_flag(&mut self.returned, new.returned);",
+    "harness": "ownership::forwarding::proof_forwarded_moves",
+    "expect": "a forwarded move must preserve unrelated alias facts"
+  },
+  {
+    "id": "forwarding-require-every-input",
+    "path": "crates/finch-sema/src/ownership.rs",
+    "before": "params.iter().any(|p| p.required.is_some())",
+    "after": "params.iter().all(|p| p.required.is_some())",
+    "harness": "ownership::forwarding::proof_forwarded_moves",
+    "expect": "a function value cannot hide a move in either input"
+  },
+  {
+    "id": "array-claim-short-tail",
+    "path": "crates/finch-rt/src/collections/array_par.rs",
+    "before": "Some((start, if end < len { end } else { len }))",
+    "after": "Some((start, if end < len { end } else { len - 1 }))",
+    "harness": "kani_proofs::array_claims::proof_array_chunk_contract",
+    "expect": "|range| crate::kani_proofs::array_claims::exact_chunk(start, grain, len, *range)",
+    "related": [
+      "a chunk ends at the full grain or the end of the array"
+    ]
+  },
+  {
+    "id": "array-claim-skip-one",
+    "path": "crates/finch-rt/src/collections/array_par.rs",
+    "before": "cursor.fetch_add(grain, Ordering::AcqRel)",
+    "after": "cursor.fetch_add(grain.saturating_add(1), Ordering::AcqRel)",
+    "harness": "kani_proofs::array_claims::proof_array_chunk_claims",
+    "expect": "the next worker resumes at the exact boundary or stops"
+  },
+  {
+    "id": "array-claim-ignore-failure",
+    "path": "crates/finch-rt/src/collections/array_par.rs",
+    "before": "if failed.load(Ordering::Acquire) {",
+    "after": "if failed.load(Ordering::Acquire) && len == 0 {",
+    "harness": "kani_proofs::array_claims::proof_array_chunk_claims",
+    "expect": "a worker observing failure must leave the cursor untouched"
+  },
+  {
+    "id": "array-claim-wrap-tail",
+    "path": "crates/finch-rt/src/collections/array_par.rs",
+    "before": "if len > isize::MAX as usize {",
+    "after": "if len == 0 {",
+    "harness": "kani_proofs::array_claims::proof_array_chunk_claims",
+    "expect": "the next worker resumes at the exact boundary or stops"
+  },
+  {
+    "id": "array-claim-stuck-wide-cursor",
+    "path": "crates/finch-rt/src/collections/array_par.rs",
+    "before": "cursor.compare_exchange(start, range.1, Ordering::AcqRel, Ordering::Relaxed)",
+    "after": "cursor.compare_exchange(start, start, Ordering::AcqRel, Ordering::Relaxed)",
+    "harness": "kani_proofs::array_claims::proof_array_chunk_claims",
+    "expect": "the next worker resumes at the exact boundary or stops"
+  },
+  {
+    "id": "module-keep-losing-handle",
+    "path": "crates/finch-rt/src/arc/rt_handle.rs",
+    "before": "unsafe { rt_rc_dec_acyclic(candidate) };",
+    "after": "let _ = candidate;",
+    "harness": "kani_proofs::tbb_engine::proof_module_handle_publication",
+    "expect": "release the unpublished candidate before returning the winner",
+    "related": [
+      "the published payload must outlive both reader pins"
+    ]
+  },
+  {
+    "id": "arc-actor-starts-local",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "if !desc.is_null() && (*desc).flags.is_actor() {",
+    "after": "if !desc.is_null() && (*desc).flags.is_actor() && (*desc).flags.can_cycle() {",
+    "harness": "kani_proofs::allocation::proof_arc_object_rollback",
+    "expect": "only actor constructors start with a shared claim"
+  },
+  {
+    "id": "arc-rollback-live-claim",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "(*obj).count.store(0, Ordering::Release);\n        invalidate_weak_for(obj);",
+    "after": "invalidate_weak_for(obj);",
+    "harness": "kani_proofs::allocation::proof_arc_object_rollback",
+    "expect": "a rolled-back constructor cannot regain a strong claim"
+  },
+  {
+    "id": "arc-rollback-repeats-fields",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "dealloc_raw_storage_only(obj);",
+    "after": "if let Some(destroy) = (*obj).desc().destroy_fields { destroy(obj.cast::<u8>().add((*obj).desc().payload_offset)); }\n        dealloc_raw_storage_only(obj);",
+    "harness": "kani_proofs::allocation::proof_arc_object_rollback",
+    "expect": "rollback must skip Drop and field destruction"
+  },
+  {
+    "id": "arc-cycle-release-not-queued",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "if desc.flags.can_cycle() {",
+    "after": "if desc.flags.can_cycle() && desc.flags.is_actor() {",
+    "harness": "kani_proofs::allocation::proof_arc_partial_unlink",
+    "expect": "a nonfinal cyclic release queues the still-live object"
+  },
+  {
+    "id": "arc-rollback-keeps-suspect",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "if unsafe { (*obj).is_buffered() } {\n        // SAFETY: `obj` is buffered in the current task's suspect list.",
+    "after": "if unsafe { (*obj).is_buffered() && (*obj).strong_count(Ordering::Relaxed) > 1 } {\n        // SAFETY: `obj` is buffered in the current task's suspect list.",
+    "harness": "kani_proofs::allocation::proof_arc_partial_unlink",
+    "expect": "unlink the constructor before weak invalidation"
+  },
+  {
+    "id": "arc-acyclic-release-final-only",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "unsafe { rc_dec_impl(obj, false) };",
+    "after": "unsafe { if !obj.is_null() && (*obj).is_unique() { rc_dec_impl(obj, false) } };",
+    "harness": "kani_proofs::allocation::proof_arc_release_dispatch",
+    "expect": "a nonfinal release preserves the other owner and its fields"
+  },
+  {
+    "id": "arc-variable-free-by-flags",
+    "path": "crates/finch-rt/src/collections/storage.rs",
+    "before": "match desc.type_id {",
+    "after": "match u64::from(desc.flags.bits()) {",
+    "harness": "kani_proofs::storage::proof_buffer_storage_contract",
+    "expect": "|result: &Option<Storage>| crate::kani_proofs::storage::matches_descriptor(desc.type_id, *result)"
+  },
+  {
+    "id": "publication-promote-only-root",
+    "path": "crates/finch-rt/src/arc/publication.rs",
+    "before": "ordered.push(obj);",
+    "after": "if obj == root { ordered.push(obj); }",
+    "harness": "kani_proofs::publication::proof_publication_graph",
+    "expect": "publish a local child and preserve an already shared count"
+  },
+  {
+    "id": "publication-skip-aliased-root",
+    "path": "crates/finch-rt/src/arc/publication.rs",
+    "before": "if header.count.load(Ordering::Acquire) <= 0 {",
+    "after": "if header.count.load(Ordering::Acquire) != 1 {",
+    "harness": "kani_proofs::publication::proof_publication_graph",
+    "expect": "publish every claim on the root"
+  },
+  {
+    "id": "transfer-share-private-state",
+    "path": "crates/finch-rt/src/arc/publication.rs",
+    "before": "let mut privacy = TRANSFER.then(Privacy::new);",
+    "after": "let mut privacy = (!TRANSFER).then(Privacy::new);",
+    "harness": "kani_proofs::publication::proof_publication_transfer",
+    "expect": "transfer promotes only a shareable class"
+  },
+  {
+    "id": "transfer-drop-private-ancestors",
+    "path": "crates/finch-rt/src/arc/publication.rs",
+    "before": "self.holders.insert(child, self.links.len())",
+    "after": "self.holders.insert(owner, self.links.len())",
+    "harness": "kani_proofs::publication::proof_publication_ancestors",
+    "expect": "containers inherit privacy through their child"
+  },
+  {
+    "id": "transfer-mark-all-classes-private",
+    "path": "crates/finch-rt/src/arc/publication.rs",
+    "before": "if flags.is_shareable() {",
+    "after": "if flags.is_shareable() && !flags.is_class() {",
+    "harness": "kani_proofs::publication::proof_publication_shared_leaves",
+    "expect": "preserve exactly the private classes"
+  },
+  {
+    "id": "publication-keep-only-suspect",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "if unsafe { (*obj).is_buffered() } {\n        // Shared objects must never remain in a task's local suspect list.",
+    "after": "if unsafe { (*obj).is_buffered() && (*obj).strong_count(Ordering::Acquire) > 1 } {\n        // Shared objects must never remain in a task's local suspect list.",
+    "harness": "kani_proofs::cycles::proof_cycle_task_unlink",
+    "expect": "promotion can unlink a task suspect"
+  },
+  {
+    "id": "ffi-expand-empty-text",
+    "path": "crates/finch-bindgen/src/shim_gen/spans.rs",
+    "before": "let span = unsafe { bytes(ptr, len) };",
+    "after": "let span = unsafe { bytes(ptr, len.max(1)) };",
+    "harness": "kani_proofs::shims::proof_shim_spans",
+    "expect": "readable(ptr, len)"
+  },
+  {
+    "id": "ffi-discard-active-output",
+    "path": "crates/finch-bindgen/src/shim_gen/output.rs",
+    "before": "unsafe { write(out, v) };",
+    "after": "unsafe { write(core::ptr::null_mut(), v) };",
+    "harness": "kani_proofs::shims::proof_shim_output",
+    "expect": "kani::mem::can_write(out)"
+  },
+  {
+    "id": "storage-skip-cyclic-array",
+    "path": "crates/finch-rt/src/collections/storage.rs",
+    "before": "array::ARRAY_ACYCLIC_TYPE_ID | array::ARRAY_CYCLIC_TYPE_ID",
+    "after": "array::ARRAY_ACYCLIC_TYPE_ID",
+    "harness": "kani_proofs::storage::proof_buffer_storage_contract",
+    "expect": "|result: &Option<Storage>| crate::kani_proofs::storage::matches_descriptor(desc.type_id, *result)"
+  },
+  {
+    "id": "storage-swap-key-layouts",
+    "path": "crates/finch-rt/src/collections/storage.rs",
+    "before": "set::SET_TYPE_ID => Some(Storage::Set)",
+    "after": "set::SET_TYPE_ID => Some(Storage::Dictionary)",
+    "harness": "kani_proofs::storage::proof_buffer_storage_contract",
+    "expect": "|result: &Option<Storage>| crate::kani_proofs::storage::matches_descriptor(desc.type_id, *result)"
+  },
+  {
+    "id": "storage-guess-unknown-layout",
+    "path": "crates/finch-rt/src/collections/storage.rs",
+    "before": "_ => None,",
+    "after": "_ => Some(Storage::String),",
+    "harness": "kani_proofs::storage::proof_buffer_storage_contract",
+    "expect": "|result: &Option<Storage>| crate::kani_proofs::storage::matches_descriptor(desc.type_id, *result)"
+  },
+  {
+    "id": "storage-skip-zero-count",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "Storage::Array => array::array_free_storage_only(obj),",
+    "after": "Storage::Array => if (*obj).is_shared(Ordering::Relaxed) { array::array_free_storage_only(obj); },",
+    "harness": "kani_proofs::allocation::proof_arc_variable_storage",
+    "expect": "release the allocation exactly once"
+  },
+  {
+    "id": "actor-keep-retired-pin",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "pins.retain(|ptr| !graph.contains_key(ptr));",
+    "after": "let _ = pins;",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_identify",
+    "expect": "transfer the pin to the retired group"
+  },
+  {
+    "id": "actor-ignore-refused-validation",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "let Some(_validation) = (unsafe { validate_candidates(candidates) }) else {\n        return Vec::new();\n    };",
+    "after": "let _validation = unsafe { validate_candidates(candidates) };",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_identify",
+    "expect": "only retire the isolated actor after successful validation"
+  },
+  {
+    "id": "actor-discard-external-claim",
+    "path": "crates/finch-rt/src/arc/actors/graph.rs",
+    "before": "if !node.live && !exclusively_internal(count(obj), node.incoming, node.pinned) {",
+    "after": "if !node.live && !exclusively_internal(-1, node.incoming, node.pinned) {",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_singleton",
+    "expect": "only the isolated pin is a candidate"
+  },
+  {
+    "id": "codec-child-keeps-root",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "Self::Child(Arc::downgrade(doc))",
+    "after": "Self::Root(Arc::clone(doc))",
+    "harness": "kani_proofs::codec_handles::proof_codec_borrowed_values",
+    "expect": "the child must not retain the root document"
+  },
+  {
+    "id": "codec-replace-active-alias",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "slot.get_or_insert_with(|| create(index))",
+    "after": "slot.insert(create(index))",
+    "harness": "kani_proofs::codec_handles::proof_codec_borrowed_values",
+    "expect": "the same value must reuse its original handle"
+  },
+  {
+    "id": "codec-child-wrong-node",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "create(index)",
+    "after": "create(index.saturating_add(1))",
+    "harness": "kani_proofs::codec_handles::proof_codec_borrowed_values",
+    "expect": "the original handle must name its own node"
+  },
+  {
+    "id": "codec-index-truncates",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "items.get(usize::try_from(index).ok()?)",
+    "after": "items.get(index as u32 as usize)",
+    "harness": "kani_proofs::codec_handles::proof_codec_list_bounds",
+    "expect": "|result| crate::kani_proofs::codec_handles::exact_index(items, index, result)",
+    "related": [
+      "a lookup may return only the requested node"
+    ]
+  },
+  {
+    "id": "codec-null-record-succeeds",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "write_err_msg(out_err_msg, \"null decoder\") };\n        return DEC_ERR_INVALID_VALUE;",
+    "after": "write_err_msg(out_err_msg, \"null decoder\") };\n        return DEC_OK;",
+    "harness": "kani_proofs::codec_handles::proof_codec_null_outputs",
+    "expect": "absent input must not open a record"
+  },
+  {
+    "id": "codec-empty-parse-success",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "ParseErr::Syntax(msg) => (PARSE_ERR_SYNTAX, msg),",
+    "after": "ParseErr::Syntax(msg) => (PARSE_OK, msg),",
+    "harness": "kani_proofs::codec_handles::proof_codec_empty_input",
+    "expect": "empty JSON must leave the decoder slot untouched"
+  },
+  {
+    "id": "codec-scalar-truncates",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "Some(CodecNode::Int(n)) => Some(*n),",
+    "after": "Some(CodecNode::Int(n)) => Some(i128::from(*n as i32)),",
+    "harness": "kani_proofs::codec_handles::proof_codec_integer_root",
+    "expect": "the parsed integer must reach the output slot intact"
+  },
+  {
+    "id": "codec-root-retained",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "unsafe { drop(Box::from_raw(root_dec)) };",
+    "after": "unsafe { std::mem::forget(Box::from_raw(root_dec)) };",
+    "harness": "kani_proofs::codec_handles::proof_codec_integer_root",
+    "expect": "free must release the last document owner"
+  },
+  {
+    "id": "abi-witness-null-slot-is-absent",
+    "path": "crates/finch-abi/src/descriptor.rs",
+    "before": "Some(unsafe { *self.methods.add(slot) })",
+    "after": "Some(unsafe { *self.methods.add(slot) }).filter(|entry| !entry.is_null())",
+    "harness": "kani_proofs::proof_witness_table_read_only_lookup",
+    "expect": "return only the method in the requested slot"
+  },
+  {
+    "id": "abi-wrap-pin-acquire",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "pins.checked_add_signed(delta)",
+    "after": "if delta > 0 { Some(pins.wrapping_add(1)) } else { pins.checked_add_signed(delta) }",
+    "harness": "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning",
+    "expect": "overflow must leave every existing pin in place"
+  },
+  {
+    "id": "abi-wrap-pin-release",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "pins.checked_add_signed(delta)",
+    "after": "if delta < 0 { Some(pins.wrapping_sub(1)) } else { pins.checked_add_signed(delta) }",
+    "harness": "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning",
+    "expect": "an unmatched release must leave the count at zero"
+  },
+  {
+    "id": "array-builder-accept-cancellation",
+    "path": "crates/finch-rt/src/stream/pipe.rs",
+    "before": "slot.write(core::ptr::null_mut());\n            CallStatus::Cancel.as_u8()",
+    "after": "slot.write(core::ptr::null_mut());\n            CallStatus::Ok.as_u8()",
+    "harness": "kani_proofs::array_output::proof_array_output_contract",
+    "expect": "|status| crate::kani_proofs::array_output::committed(old(crate::kani_proofs::array_output::identity(&result)), slot, *status)"
+  },
+  {
+    "id": "array-builder-skip-cancellation-write",
+    "path": "crates/finch-rt/src/stream/pipe.rs",
+    "before": "slot.write(core::ptr::null_mut());\n            CallStatus::Cancel.as_u8()",
+    "after": "CallStatus::Cancel.as_u8()",
+    "harness": "kani_proofs::array_output::proof_array_output_contract",
+    "expect": "|status| crate::kani_proofs::array_output::committed(old(crate::kani_proofs::array_output::identity(&result)), slot, *status)"
+  },
+  {
+    "id": "array-builder-discard-export",
+    "path": "crates/finch-rt/src/stream/pipe.rs",
+    "before": "write_array_result(result.map(|builder| builder.buf), slot)",
+    "after": "write_array_result(result.map(|_| Claim::default()), slot)",
+    "harness": "kani_proofs::array_output::proof_array_builder_publication",
+    "expect": "publication must honor the caller's slot"
+  },
+  {
+    "id": "array-builder-leak-declined",
+    "path": "crates/finch-rt/src/stream/pipe.rs",
+    "before": "None if result.is_ok() => CallStatus::Ok.as_u8(),",
+    "after": "None if result.is_ok() => { core::mem::forget(result); CallStatus::Ok.as_u8() },",
+    "harness": "kani_proofs::array_output::proof_array_builder_publication",
+    "expect": "only a published array may have a second owner"
+  },
+  {
+    "id": "array-builder-skip-cancel-status",
+    "path": "crates/finch-rt/src/stream/pipe.rs",
+    "before": "None => CallStatus::Cancel.as_u8(),",
+    "after": "None => CallStatus::Ok.as_u8(),",
+    "harness": "kani_proofs::array_output::proof_array_builder_publication",
+    "expect": "omitting the slot must preserve completion status"
+  },
+  {
+    "id": "array-builder-ignore-ownership",
+    "path": "crates/finch-rt/src/stream/elem_box.rs",
+    "before": "\n            && self.ops.retain.is_some() == ops.retain.is_some()\n            && self.ops.release.is_some() == ops.release.is_some()",
+    "after": "",
+    "harness": "kani_proofs::array_output::proof_array_item_storage",
+    "expect": "a scalar cannot supply a handle claim"
+  },
+  {
+    "id": "array-builder-accept-oversize",
+    "path": "crates/finch-rt/src/stream/elem_box.rs",
+    "before": "self.ops.elem_size == ops.elem_size",
+    "after": "self.ops.elem_size <= ops.elem_size",
+    "harness": "kani_proofs::array_output::proof_array_item_storage",
+    "expect": "different sizes must be rejected"
+  },
+  {
+    "id": "array-builder-accept-unaligned",
+    "path": "crates/finch-rt/src/stream/elem_box.rs",
+    "before": "self.ops.elem_align == ops.elem_align",
+    "after": "self.ops.elem_align >= ops.elem_align",
+    "harness": "kani_proofs::array_output::proof_array_item_storage",
+    "expect": "a byte array lacks word alignment"
+  },
+  {
+    "id": "forward-overwrite-capacity",
+    "path": "crates/finch-codegen/src/abi.rs",
+    "before": "OUTCOME_STATUS_OFFSET..OUTCOME_PAYLOAD_SIZE_OFFSET,",
+    "after": "OUTCOME_STATUS_OFFSET..OUTCOME_SCOPE_ID_OFFSET,",
+    "harness": "kani_proofs::proof_forwarded_outcome_bytes",
+    "expect": "|ranges| crate::kani_proofs::preserves_outcome_capacity(ranges, error_bytes, caller_capacity)"
+  },
+  {
+    "id": "forward-truncate-control",
+    "path": "crates/finch-codegen/src/abi.rs",
+    "before": "OUTCOME_STATUS_OFFSET..OUTCOME_PAYLOAD_SIZE_OFFSET,",
+    "after": "OUTCOME_STATUS_OFFSET..OUTCOME_STATUS_OFFSET + 1,",
+    "harness": "kani_proofs::proof_forwarded_outcome_contract",
+    "expect": "|ranges| crate::kani_proofs::preserves_outcome_capacity(ranges, error_bytes, caller_capacity)"
+  },
+  {
+    "id": "forward-drop-target",
+    "path": "crates/finch-codegen/src/abi.rs",
+    "before": "OUTCOME_SCOPE_ID_OFFSET..OUTCOME_HEADER_SIZE + payload,",
+    "after": "OUTCOME_HEADER_SIZE..OUTCOME_HEADER_SIZE + payload,",
+    "harness": "kani_proofs::proof_forwarded_outcome_bytes",
+    "expect": "|ranges| crate::kani_proofs::preserves_outcome_capacity(ranges, error_bytes, caller_capacity)"
+  },
+  {
+    "id": "forward-cancel-payload",
+    "path": "crates/finch-codegen/src/abi.rs",
+    "before": "error_bytes.unwrap_or(0).min(caller_capacity);",
+    "after": "error_bytes.unwrap_or(caller_capacity).min(caller_capacity);",
+    "harness": "kani_proofs::proof_forwarded_outcome_contract",
+    "expect": "|ranges| crate::kani_proofs::preserves_outcome_capacity(ranges, error_bytes, caller_capacity)"
+  },
+  {
+    "id": "forward-miss-error-tail",
+    "path": "crates/finch-codegen/src/abi.rs",
+    "before": "error_bytes.unwrap_or(0).min(caller_capacity);",
+    "after": "error_bytes.unwrap_or(0).min(caller_capacity).saturating_sub(1);",
+    "harness": "kani_proofs::proof_forwarded_outcome_contract",
+    "expect": "|ranges| crate::kani_proofs::preserves_outcome_capacity(ranges, error_bytes, caller_capacity)"
+  },
+  {
+    "id": "forward-ignore-capacity",
+    "path": "crates/finch-codegen/src/abi.rs",
+    "before": "error_bytes.unwrap_or(0).min(caller_capacity);",
+    "after": "error_bytes.unwrap_or(0).min(u32::MAX as usize);",
+    "harness": "kani_proofs::proof_forwarded_outcome_contract",
+    "expect": "|ranges| crate::kani_proofs::preserves_outcome_capacity(ranges, error_bytes, caller_capacity)"
+  },
+  {
+    "id": "ffi-pin-early-drop",
+    "path": "crates/finch-rt/src/collections/pin.rs",
+    "before": "core::mem::forget(pin);",
+    "after": "drop(pin);",
+    "harness": "kani_proofs::collections::proof_collections_buffer_borrow_pin_conservation",
+    "expect": "a manual pin must survive the entry point"
+  },
+  {
+    "id": "ffi-pin-skip-manual-release",
+    "path": "crates/finch-rt/src/collections/pin.rs",
+    "before": "release(unsafe { buf.as_ref() });",
+    "after": "if buf.is_null() { release(unsafe { buf.as_ref() }); }",
+    "harness": "kani_proofs::collections::proof_collections_buffer_borrow_pin_conservation",
+    "expect": "unpin must surrender exactly one manual pin"
+  },
+  {
+    "id": "ffi-pin-miss-acquire",
+    "path": "crates/finch-rt/src/collections/pin.rs",
+    "before": "header.acquire_foreign_borrow();",
+    "after": "let _ = header;",
+    "harness": "kani_proofs::ffi_and_io::proof_ffi_borrow_guard_pin_and_release",
+    "expect": "a raw guard must own one pin"
+  },
+  {
+    "id": "ffi-pin-skip-guard-release",
+    "path": "crates/finch-rt/src/collections/pin.rs",
+    "before": "release(self.header);",
+    "after": "let _ = self.header;",
+    "harness": "kani_proofs::ffi_and_io::proof_ffi_borrow_guard_pin_and_release",
+    "expect": "guard drop must release only its own pin",
+    "related": [
+      "the outer guard must restore the original pin count"
+    ]
+  },
+  {
+    "id": "foreign-reject-present-output",
+    "path": "crates/finch-rt/src/ffi/buffer.rs",
+    "before": "unsafe { (*out).cast::<MaybeUninit<T>>().as_mut() }",
+    "after": "if !(*out).is_null() { return None; } unsafe { (*out).cast::<MaybeUninit<T>>().as_mut() }",
+    "harness": "kani_proofs::foreign_slots::proof_foreign_destination_contract",
+    "expect": "|dest| crate::kani_proofs::foreign_slots::same_destination(old(*out), dest)"
+  },
+  {
+    "id": "foreign-eager-result-allocation",
+    "path": "crates/finch-rt/src/ffi/buffer.rs",
+    "before": "if let Some(slot) = unsafe { output_slot(&mut out) } {\n        slot.write(produce());",
+    "after": "let value = produce();\n    if let Some(slot) = unsafe { output_slot(&mut out) } {\n        slot.write(value);",
+    "harness": "kani_proofs::foreign_slots::proof_foreign_buffer_delivery",
+    "expect": "an owned result needs exactly one willing recipient"
+  },
+  {
+    "id": "foreign-skip-scalar-write",
+    "path": "crates/finch-rt/src/ffi/buffer.rs",
+    "before": "unsafe { write_out_slot_with(out, || value) };",
+    "after": "if out.is_null() { unsafe { write_out_slot_with(out, || value) }; }",
+    "harness": "kani_proofs::foreign_slots::proof_foreign_buffer_delivery",
+    "expect": "eager output must preserve the selected value"
+  },
+  {
+    "id": "foreign-strip-nul-from-text",
+    "path": "crates/finch-rt/src/ffi/buffer.rs",
+    "before": "View::String(s) => Ok(s),",
+    "after": "View::String(s) => Ok(s.strip_suffix('\\0').unwrap_or(s)),",
+    "harness": "kani_proofs::foreign_slots::proof_foreign_string_view",
+    "expect": "text retains embedded NUL"
+  },
+  {
+    "id": "foreign-truncate-binary",
+    "path": "crates/finch-rt/src/ffi/buffer.rs",
+    "before": "core::slice::from_raw_parts(data, len)",
+    "after": "core::slice::from_raw_parts(data, len - 1)",
+    "harness": "kani_proofs::foreign_slots::proof_foreign_binary_view",
+    "expect": "binary input retains every byte"
+  },
+  {
+    "id": "foreign-accept-invalid-utf8",
+    "path": "crates/finch-rt/src/ffi/buffer.rs",
+    "before": "View::Bytes(b) => core::str::from_utf8(b),",
+    "after": "View::Bytes(b) => Ok(core::str::from_utf8(b).unwrap_or_default()),",
+    "harness": "kani_proofs::foreign_slots::proof_foreign_binary_view",
+    "expect": "a final non-ASCII byte cannot complete a UTF-8 character"
+  },
+  {
+    "id": "socket-truncate-address",
+    "path": "crates/finch-rt/src/io/socket/native.rs",
+    "before": "(storage, LEN as libc::socklen_t)",
+    "after": "(storage, (LEN - 1) as libc::socklen_t)",
+    "harness": "kani_proofs::ffi_and_io::proof_socket_address_contract",
+    "expect": "|result| crate::kani_proofs::ffi_and_io::ipv4_prefix(addr, result)",
+    "related": [
+      "submitted address must keep the IPv4 prefix and length"
+    ]
+  },
+  {
+    "id": "socket-swap-port",
+    "path": "crates/finch-rt/src/io/socket/native.rs",
+    "before": "let ipv4 = super::build_sockaddr_in(addr);",
+    "after": "let mut ipv4 = super::build_sockaddr_in(addr); ipv4.sin_port = ipv4.sin_port.swap_bytes();",
+    "harness": "kani_proofs::ffi_and_io::proof_socket_address_contract",
+    "expect": "|result| crate::kani_proofs::ffi_and_io::ipv4_prefix(addr, result)",
+    "related": [
+      "submitted address must keep the IPv4 prefix and length"
+    ]
+  },
+  {
+    "id": "io-empty-socket-before-lookup",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "let Some((resource, reply)) = (unsafe { call::request(&sock, &SOCKET, &out_ok, &out_err_msg) })\n    else {\n        return IOERR_CLOSED;\n    };\n    let cap = clamp_finch_io_cap(max_bytes);",
+    "after": "if max_bytes == 0 { return STATUS_OK; }\n    let Some((resource, reply)) = (unsafe { call::request(&sock, &SOCKET, &out_ok, &out_err_msg) })\n    else {\n        return IOERR_CLOSED;\n    };\n    let cap = clamp_finch_io_cap(max_bytes);",
+    "harness": "kani_proofs::io_calls::proof_io_absent_socket",
+    "expect": "missing socket takes priority over an empty read"
+  },
+  {
+    "id": "io-reader-created-from-missing-file",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "return IOERR_CLOSED;\n    };\n    if !reply.requested() {\n        return IOERR_OTHER;\n    }\n    reply.finish(resource.reader(),",
+    "after": "return IOERR_OTHER;\n    };\n    if !reply.requested() {\n        return IOERR_OTHER;\n    }\n    reply.finish(resource.reader(),",
+    "harness": "kani_proofs::io_calls::proof_io_absent_file",
+    "expect": "a missing file cannot create an independent reader"
+  },
+  {
+    "id": "io-empty-reader-stale-slot",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "return reply.success(|| EMPTY_BUFFER_HANDLE);\n    }\n    with_reader(resource,",
+    "after": "return STATUS_OK;\n    }\n    with_reader(resource,",
+    "harness": "kani_proofs::io_calls::proof_io_reader_limits",
+    "expect": "only a requested empty result can clear its slot"
+  },
+  {
+    "id": "io-accept-validates-recipient-first",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "let Some((resource, reply)) =\n        (unsafe { call::request(&listener, &LISTENER, &out_ok, &out_err_msg) })",
+    "after": "if out_ok.is_null() { return IOERR_OTHER; }\n    let Some((resource, reply)) =\n        (unsafe { call::request(&listener, &LISTENER, &out_ok, &out_err_msg) })",
+    "harness": "kani_proofs::io_calls::acquisition::proof_io_absent_listener",
+    "expect": "missing listener takes priority over a missing result"
+  },
+  {
+    "id": "io-bind-without-recipient",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "return IOERR_OTHER;\n    };\n    let result = dial::bind_target(text)",
+    "after": "return STATUS_OK;\n    };\n    let result = dial::bind_target(text)",
+    "harness": "kani_proofs::io_calls::acquisition::proof_io_missing_destinations",
+    "expect": "a bound listener must have a recipient"
+  },
+  {
+    "id": "io-missing-open-recipient-misclassified",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "return IOERR_OTHER;\n    };\n    reply.finish(File::open(text, libc::O_RDONLY, 0),",
+    "after": "return IOERR_NOT_FOUND;\n    };\n    reply.finish(File::open(text, libc::O_RDONLY, 0),",
+    "harness": "kani_proofs::io_calls::acquisition::proof_io_file_open",
+    "expect": "read-only open requires a recipient and reports missing paths"
+  },
+  {
+    "id": "io-write-count-instead-of-void",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "reply.finish(write_all(resource, input.bytes()), |()| 0)",
+    "after": "reply.finish(write_all(resource, input.bytes()), |()| input.bytes().len() as u64)",
+    "harness": "kani_proofs::io_calls::file::proof_io_file_write",
+    "expect": "write publishes Void only"
+  },
+  {
+    "id": "io-declined-read-skips-consumption",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "reply.finish(resource.read_line(), |line| {",
+    "after": "if !reply.requested() { return STATUS_OK; }\n    reply.finish(resource.read_line(), |line| {",
+    "harness": "kani_proofs::io_calls::file::proof_io_file_delivery",
+    "expect": "declining a line still advances the file offset"
+  },
+  {
+    "id": "io-wrong-reader-diagnostic",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "IoError::WouldBlock => \"WouldBlock\",",
+    "after": "IoError::WouldBlock => \"BrokenPipe\",",
+    "harness": "kani_proofs::io_calls::proof_io_reader_error",
+    "expect": "the diagnostic names the actual reader error"
+  },
+  {
+    "id": "io-inverted-close-test",
+    "path": "crates/finch-rt/src/io/file/lease.rs",
+    "before": "if previous & CLOSED != 0 {",
+    "after": "if previous & CLOSED == 0 {",
+    "harness": "kani_proofs::io_calls::file::proof_io_file_close",
+    "expect": "explicit close retires the descriptor immediately"
+  },
+  {
+    "id": "string-omit-terminator-space",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "data_offset.checked_add(cap)?.checked_add(1)?",
+    "after": "data_offset.checked_add(cap)?",
+    "harness": "kani_proofs::string::proof_string_layout_contract",
+    "expect": "|layout| crate::kani_proofs::string::exact_layout(cap, *layout)",
+    "related": [
+      "string layout must include exactly one terminator"
+    ]
+  },
+  {
+    "id": "string-slice-ignores-start",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "Some(&s[start..end])",
+    "after": "Some(&s[..end])",
+    "harness": "kani_proofs::string::proof_string_slice_contract",
+    "expect": "|part| crate::kani_proofs::string::exact_slice(s, start, end, *part)",
+    "related": [
+      "slice must borrow the exact UTF-8 range"
+    ]
+  },
+  {
+    "id": "string-empty-as-error",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "    text.is_some()\n}",
+    "after": "    text.is_some_and(|s| !s.is_empty())\n}",
+    "harness": "kani_proofs::string::proof_string_raw_input",
+    "expect": "raw UTF-8 status must distinguish empty from invalid"
+  },
+  {
+    "id": "string-invalid-array-as-empty",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "publish_utf8(out, input.text().ok())",
+    "after": "publish_utf8(out, Some(input.text().unwrap_or_default()))",
+    "harness": "kani_proofs::string::proof_string_array_decoding",
+    "expect": "strict decoding must reject a malformed final byte"
+  },
+  {
+    "id": "string-lossy-truncates-nul",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "return string_from_str(prefix);",
+    "after": "return string_from_str(prefix.trim_end_matches(char::from(0u8)));",
+    "harness": "kani_proofs::string::proof_string_lossy_decoding",
+    "expect": "owned string must preserve the exact bytes"
+  },
+  {
+    "id": "string-reverse-concat",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "    copy_string_parts(a, b, None)",
+    "after": "    copy_string_parts(b, a, None)",
+    "harness": "kani_proofs::string::proof_string_concat_ownership",
+    "expect": "owned string must preserve the exact bytes"
+  },
+  {
+    "id": "string-missing-nul",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "*data.add(len) = 0;",
+    "after": "*data.add(len) = 1;",
+    "harness": "kani_proofs::string::proof_string_concat_ownership",
+    "expect": "owned string needs a trailing NUL"
+  },
+  {
+    "id": "string-concat-consumes-borrow",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "Claim::<true>::retain(other.cast_mut().cast())",
+    "after": "Claim::<true>::take(other.cast_mut().cast())",
+    "harness": "kani_proofs::string::proof_string_concat_ownership",
+    "expect": "concatenation must retain the surviving string",
+    "related": [
+      "a borrowed string still has an owner",
+      "preserve the caller's original string claim"
+    ]
+  },
+  {
+    "id": "string-cursor-loses-position",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "*offset += part.len();",
+    "after": "*offset = part.len();",
+    "harness": "kani_proofs::string::proof_string_cursor_step",
+    "expect": "advance exactly past the final cluster"
+  },
+  {
+    "id": "string-cursor-leaves-stale-result",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "    publish_utf8(out, cluster)",
+    "after": "    cluster.is_some() && publish_utf8(out, cluster)",
+    "harness": "kani_proofs::string::proof_string_cursor_step",
+    "expect": "exhaustion clears only the result"
+  },
+  {
+    "id": "string-crlf-as-two-clusters",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": ".filter(|pair| *pair == b\"\\r\\n\")",
+    "after": ".filter(|pair| *pair == b\"\\n\\r\")",
+    "harness": "kani_proofs::string::proof_string_crlf_counts",
+    "expect": "count CRLF as one cluster"
+  },
+  {
+    "id": "string-incorrect-missing-offset",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "slot.write(found.unwrap_or_default() as i64);",
+    "after": "slot.write(found.map_or(-1, |offset| offset as i64));",
+    "harness": "kani_proofs::string::proof_string_search",
+    "expect": "search must publish the first UTF-8 byte offset or clear the slot"
+  },
+  {
+    "id": "string-uppercase-as-lowercase",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "Some(AsciiCase::Upper) => payload.make_ascii_uppercase(),",
+    "after": "Some(AsciiCase::Upper) => payload.make_ascii_lowercase(),",
+    "harness": "kani_proofs::string::proof_string_case_and_trim",
+    "expect": "owned string must preserve the exact bytes"
+  },
+  {
+    "id": "string-only-trim-leading",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "string_from_str(s.trim())",
+    "after": "string_from_str(s.trim_start())",
+    "harness": "kani_proofs::string::proof_string_case_and_trim",
+    "expect": "owned string must preserve the exact bytes"
+  },
+  {
+    "id": "string-normalize-loses-case",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "if s.is_ascii() {\n        return string_from_str(s);",
+    "after": "if s.is_ascii() {\n        return string_from_str(&s.to_ascii_uppercase());",
+    "harness": "kani_proofs::string::proof_string_normalization",
+    "expect": "owned string must preserve the exact bytes"
+  },
+  {
+    "id": "string-empty-target-as-replacement",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "if t.is_empty() {\n        return string_from_str(s);",
+    "after": "if t.is_empty() {\n        return string_from_str(r);",
+    "harness": "kani_proofs::string::proof_string_replacement",
+    "expect": "owned string must preserve the exact bytes"
+  },
+  {
+    "id": "string-ignore-repeat-count",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "string_from_str(&s.repeat(count as usize))",
+    "after": "string_from_str(s)",
+    "harness": "kani_proofs::string::proof_string_repeating",
+    "expect": "owned string must preserve the exact bytes"
+  },
+  {
+    "id": "string-drop-continuation",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "crate::batteries::wire::alloc_u8_array(bytes).cast()",
+    "after": "crate::batteries::wire::alloc_u8_array(bytes.get(..1).unwrap_or_default()).cast()",
+    "harness": "kani_proofs::string::proof_string_units",
+    "expect": "UTF-8 array keeps the byte length"
+  },
+  {
+    "id": "string-drop-empty-piece",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "string_array(s.split(sep))",
+    "after": "string_array(s.split_terminator(sep))",
+    "harness": "kani_proofs::string::proof_string_split",
+    "expect": "empty split has one empty piece"
+  },
+  {
+    "id": "string-truncate-scalar",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "let scalar = ch as u32;",
+    "after": "let scalar = (ch as u32) & 0x7f;",
+    "harness": "kani_proofs::string::proof_string_scalar_units",
+    "expect": "scalar array uses the decoded code point"
+  },
+  {
+    "id": "string-skip-first-separator",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "if i > 0 {\n            out.push_str(sep);",
+    "after": "if i > 1 {\n            out.push_str(sep);",
+    "harness": "kani_proofs::string::proof_string_join",
+    "expect": "empty adjacent parts require their separator"
+  },
+  {
+    "id": "string-lines-keeps-extra-owner",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "crate::arc::header::rt_rc_dec(elem.cast());",
+    "after": "let _ = elem;",
+    "harness": "kani_proofs::string::proof_string_parts",
+    "expect": "the array must own exactly one string claim",
+    "related": [
+      "a string result must have exactly one surviving claim"
+    ]
+  },
+  {
+    "id": "codec-boolean-inverted",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "CodecNode::Bool(value) => Some(u8::from(*value)),",
+    "after": "CodecNode::Bool(value) => Some(u8::from(!*value)),",
+    "harness": "kani_proofs::codec_handles::outputs::proof_codec_boolean_output",
+    "expect": "only a Boolean overwrites the result with its ABI byte"
+  },
+  {
+    "id": "codec-float-narrow-input",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "CodecNode::Int(n) => Some(*n as f64),",
+    "after": "CodecNode::Int(n) => Some(*n as i32 as f64),",
+    "harness": "kani_proofs::codec_handles::outputs::proof_codec_float_output",
+    "expect": "Float64 preserves signed zero, rounds integers and refuses null"
+  },
+  {
+    "id": "codec-string-to-error-slot",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "write_out_slot_with(out_val, || alloc_finch_str(text))",
+    "after": "write_out_slot_with(out_err_msg, || alloc_finch_str(text))",
+    "harness": "kani_proofs::codec_handles::outputs::proof_codec_string_output",
+    "expect": "the decoder must transfer one string to the selected slot"
+  },
+  {
+    "id": "codec-forgot-field-visit",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "visited.insert(child);",
+    "after": "visited.remove(&child);",
+    "harness": "kani_proofs::codec_handles::outputs::proof_codec_field_visit",
+    "expect": "a field lookup records its node in the visit set"
+  },
+  {
+    "id": "codec-list-leading-comma",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "if let Some(first) = e.list_stack.last_mut() {\n        if !*first {",
+    "after": "if let Some(first) = e.list_stack.last_mut() {\n        if *first {",
+    "harness": "kani_proofs::codec_and_core_io::proof_codec_encoder_list_fields",
+    "expect": "the separator belongs between the two list values"
+  },
+  {
+    "id": "codec-root-extra-owner",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "Self::Root(doc) => Some(Cow::Borrowed(doc)),",
+    "after": "Self::Root(doc) => Some(Cow::Owned(Arc::clone(doc))),",
+    "harness": "kani_proofs::codec_handles::proof_codec_document_reads",
+    "expect": "the root read must reuse its existing owner"
+  },
+  {
+    "id": "codec-record-moves-pointer",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "write_out_slot(out_rec, rec_ptr)",
+    "after": "write_out_slot(out_rec, rec_ptr.wrapping_add(1))",
+    "harness": "kani_proofs::codec_handles::outputs::proof_codec_record_output",
+    "expect": "a valid object publishes the exact borrowed record address"
+  },
+  {
+    "id": "codec-unread-wrong-status",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "slot.write(alloc_finch_str(key));\n    }\n    DEC_ERR_UNKNOWN_KEY",
+    "after": "slot.write(alloc_finch_str(key));\n    }\n    DEC_ERR_INVALID_VALUE",
+    "harness": "kani_proofs::codec_handles::outputs::proof_codec_unknown_field",
+    "expect": "only an unread field publishes an owned name"
+  },
+  {
+    "id": "descriptor-forget-zero",
+    "path": "crates/finch-rt/src/io/descriptor.rs",
+    "before": "if result < 0 {",
+    "after": "if result <= 0 {",
+    "harness": "kani_proofs::uring::proof_descriptor_ownership",
+    "expect": "|out| out.as_ref().map(std::os::fd::AsRawFd::as_raw_fd) == (result >= 0).then_some(result)",
+    "related": [
+      "take exactly the successful descriptor including zero"
+    ]
+  },
+  {
+    "id": "file-claim-allows-close",
+    "path": "crates/finch-rt/src/io/file/lease.rs",
+    "before": "state & CLOSED != 0 || (stream && state & STREAM != 0)",
+    "after": "stream && state & STREAM != 0",
+    "harness": "kani_proofs::uring::proof_file_admission",
+    "expect": "|out| crate::kani_proofs::uring::valid_admission(state, stream, *out)",
+    "related": [
+      "admission preserves every prior claim"
+    ]
+  },
+  {
+    "id": "file-claim-reenters-cursor",
+    "path": "crates/finch-rt/src/io/file/lease.rs",
+    "before": "stream && state & STREAM != 0",
+    "after": "stream && state & STREAM == STREAM && state & CLOSED != 0",
+    "harness": "kani_proofs::uring::proof_file_admission",
+    "expect": "|out| crate::kani_proofs::uring::valid_admission(state, stream, *out)",
+    "related": [
+      "admission preserves every prior claim"
+    ]
+  },
+  {
+    "id": "file-claim-miscounts-reader",
+    "path": "crates/finch-rt/src/io/file/lease.rs",
+    "before": "if stream { STREAM } else { INDEPENDENT }",
+    "after": "if stream { STREAM } else { STREAM }",
+    "harness": "kani_proofs::uring::proof_file_admission",
+    "expect": "|out| crate::kani_proofs::uring::valid_admission(state, stream, *out)",
+    "related": [
+      "admission preserves every prior claim"
+    ]
+  },
+  {
+    "id": "file-lease-abandons-final-close",
+    "path": "crates/finch-rt/src/io/file/lease.rs",
+    "before": "if previous == CLOSED + units {",
+    "after": "if previous == CLOSED {",
+    "harness": "kani_proofs::io_calls::file::proof_io_file_leases",
+    "expect": "last operation retires the closed file"
+  },
+  {
+    "id": "file-lease-closes-during-read",
+    "path": "crates/finch-rt/src/io/file/lease.rs",
+    "before": "if previous == 0 {",
+    "after": "if previous == 0 || previous == INDEPENDENT {",
+    "harness": "kani_proofs::io_calls::file::proof_io_file_leases",
+    "expect": "keep the last operation alive"
+  },
+  {
+    "id": "uring-ignore-full-retry",
+    "path": "crates/finch-rt/src/sched/poller_io_uring/submission.rs",
+    "before": "if try_push(queue) { Ok(()) } else { Err(full) }",
+    "after": "let _ = (try_push(queue), full); Ok(())",
+    "harness": "kani_proofs::ring_queue::proof_uring_sqe_retry",
+    "expect": "only an accepted SQE may leave the pending queue"
+  },
+  {
+    "id": "uring-lose-failed-command",
+    "path": "crates/finch-rt/src/sched/poller_io_uring/submission.rs",
+    "before": "batch.append(&mut waiting);",
+    "after": "batch.pop_front(); batch.append(&mut waiting);",
+    "harness": "kani_proofs::ring_queue::proof_uring_submission_order",
+    "expect": "unaccepted SQEs must precede later arrivals without replay"
+  },
+  {
+    "id": "uring-queue-arrivals-ahead",
+    "path": "crates/finch-rt/src/sched/poller_io_uring/submission.rs",
+    "before": "batch.append(&mut waiting);\n            *waiting = batch;",
+    "after": "waiting.append(&mut batch);",
+    "harness": "kani_proofs::ring_queue::proof_uring_submission_order",
+    "expect": "unaccepted SQEs must precede later arrivals without replay"
+  },
+  {
+    "id": "uring-discard-cqes-after-error",
+    "path": "crates/finch-rt/src/sched/poller_io_uring/submission.rs",
+    "before": "let count = dispatch(ready);\n    status.map(|()| count)",
+    "after": "status.map(|()| dispatch(ready))",
+    "harness": "kani_proofs::ring_queue::proof_uring_reaped_completions",
+    "expect": "dispatch every reaped CQE even when submission fails"
   }
 ]

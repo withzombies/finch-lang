@@ -213,6 +213,10 @@ impl ObjHeader {
     /// that remains immutable and valid for shared reads throughout `'a`.
     // SAFETY: The caller provides a live descriptor for the returned borrow.
     // KANI: proof_obj_header_3bit_tag_roundtrip
+    // Kani 0.68 cannot validate the optional function pointers in TypeDesc.
+    // Check alignment and allocation bounds here. The caller still owes
+    // initialized, immutable metadata and the lifetime of every callback.
+    #[cfg_attr(kani, kani::requires(self.desc_ptr().is_aligned() && kani::mem::is_inbounds(self.desc_ptr())))]
     pub unsafe fn desc<'a>(&self) -> &'a TypeDesc {
         let ptr = self.desc_ptr();
         // SAFETY: Caller guarantees `ptr` is non-null, aligned, and points to a
@@ -314,20 +318,32 @@ impl BufferHeader {
         self.header.is_unique() && self.foreign_borrows.load(Ordering::Acquire) == 0
     }
 
+    /// Return the previous count, leaving it untouched if the adjustment
+    /// would wrap. A transient zero could permit mutation with live borrows.
+    /// `fetch_update` reports the previous value on both success and refusal.
+    #[inline]
+    pub(crate) fn fetch_adjust_borrows(&self, delta: isize) -> usize {
+        self.foreign_borrows
+            .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |pins| {
+                pins.checked_add_signed(delta)
+            })
+            .unwrap_or_else(core::convert::identity)
+    }
+
     /// Records a new pinned FFI borrow, returning the new borrow count.
     ///
-    /// Panics on counter overflow.
+    /// Panics on counter overflow without changing the count.
     pub fn acquire_foreign_borrow(&self) -> usize {
-        let prev = self.foreign_borrows.fetch_add(1, Ordering::AcqRel);
+        let prev = self.fetch_adjust_borrows(1);
         assert!(prev < usize::MAX, "foreign_borrows counter overflow");
         prev + 1
     }
 
     /// Releases a previously pinned FFI borrow, returning the remaining borrow count.
     ///
-    /// Panics on underflow.
+    /// Panics on underflow without changing the count.
     pub fn release_foreign_borrow(&self) -> usize {
-        let prev = self.foreign_borrows.fetch_sub(1, Ordering::AcqRel);
+        let prev = self.fetch_adjust_borrows(-1);
         assert!(prev > 0, "foreign_borrows counter underflow");
         prev - 1
     }
@@ -344,6 +360,26 @@ pub fn is_empty_buffer_handle(ptr: *const BufferHeader) -> bool {
     ptr.is_null()
 }
 
+/// Read both dimensions at the one raw metadata boundary. Inlining lets a
+/// caller that only needs a length or capacity discard the other load.
+///
+/// # Safety
+/// A non-null pointer must denote an initialized, readable buffer header.
+/// The caller must exclude concurrent changes to its dimensions.
+// SAFETY: The caller supplies the borrow for this metadata snapshot.
+// KANI: proof_buffer_dimensions
+#[inline]
+#[cfg_attr(kani, kani::requires(ptr.is_null() || kani::mem::can_dereference(ptr)))]
+#[cfg_attr(kani, kani::ensures(|out| crate::kani_proofs::headers::same_dimensions(ptr, *out)))]
+pub(crate) unsafe fn buffer_dimensions(ptr: *const BufferHeader) -> (usize, usize) {
+    if ptr.is_null() {
+        return (0, 0);
+    }
+    // SAFETY: The header is live for both reads. No borrow escapes.
+    // KANI: proof_buffer_dimensions
+    unsafe { ((*ptr).len, (*ptr).cap) }
+}
+
 /// Reads the logical length of a CoW buffer handle, returning `0` for the null
 /// empty-buffer handle.
 ///
@@ -352,13 +388,11 @@ pub fn is_empty_buffer_handle(ptr: *const BufferHeader) -> bool {
 /// readable for the duration of the call.
 // SAFETY: The caller permits a metadata read unless this is the null sentinel.
 // KANI: proof_buffer_header_uniqueness_and_borrow_pinning
+#[inline]
 pub unsafe fn buffer_len(ptr: *const BufferHeader) -> usize {
-    if ptr.is_null() {
-        return 0;
-    }
-    // SAFETY: Caller guarantees non-null `ptr` points to a valid `BufferHeader`.
+    // SAFETY: The caller supplies the same read permission for the header.
     // KANI: proof_buffer_header_uniqueness_and_borrow_pinning
-    unsafe { (*ptr).len }
+    unsafe { buffer_dimensions(ptr).0 }
 }
 
 /// Reads the allocated capacity of a CoW buffer handle, returning `0` for the
@@ -369,13 +403,11 @@ pub unsafe fn buffer_len(ptr: *const BufferHeader) -> usize {
 /// readable for the duration of the call.
 // SAFETY: The caller permits a metadata read unless this is the null sentinel.
 // KANI: proof_buffer_header_uniqueness_and_borrow_pinning
+#[inline]
 pub unsafe fn buffer_cap(ptr: *const BufferHeader) -> usize {
-    if ptr.is_null() {
-        return 0;
-    }
-    // SAFETY: Caller guarantees non-null `ptr` points to a valid `BufferHeader`.
+    // SAFETY: The caller supplies the same read permission for the header.
     // KANI: proof_buffer_header_uniqueness_and_borrow_pinning
-    unsafe { (*ptr).cap }
+    unsafe { buffer_dimensions(ptr).1 }
 }
 
 /// Computes the element data pointer for a CoW buffer handle.
@@ -508,6 +540,19 @@ mod tests {
 
         assert_eq!(buf.release_foreign_borrow(), 0);
         assert!(buf.is_uniquely_owned());
+    }
+
+    #[test]
+    fn failed_borrow_updates_leave_the_counter_unchanged() {
+        let buf = BufferHeader::new_shared(&SAMPLE_DESC, 1, 1);
+        let underflow = std::panic::catch_unwind(|| buf.release_foreign_borrow());
+        let after_release = buf.foreign_borrows.load(Ordering::Acquire);
+        buf.foreign_borrows.store(usize::MAX, Ordering::Release);
+        let overflow = std::panic::catch_unwind(|| buf.acquire_foreign_borrow());
+        let after_acquire = buf.foreign_borrows.load(Ordering::Acquire);
+        assert!(underflow.is_err() && overflow.is_err());
+        assert_eq!((after_release, after_acquire), (0, usize::MAX));
+        assert!(!buf.is_uniquely_owned());
     }
 
     #[test]

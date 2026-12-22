@@ -207,6 +207,15 @@ fn emit_cargo_toml(
         );
     }
 
+    // Generated crates do not inherit Finch's workspace lint settings.
+    // Recognize the verification cfg without suppressing unrelated typos.
+    let _ = writeln!(out);
+    let _ = writeln!(out, "[lints.rust]");
+    let _ = writeln!(
+        out,
+        r#"unexpected_cfgs = {{ level = "warn", check-cfg = ['cfg(kani)'] }}"#
+    );
+
     // Isolate the generated crate from any outer Cargo workspace so `cargo check`
     // and `cargo build` operate deterministically inside temporary/cache directories.
     let _ = writeln!(out);

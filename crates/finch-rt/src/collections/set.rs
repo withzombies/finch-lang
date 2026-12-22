@@ -13,8 +13,7 @@ use finch_abi::{
 
 use super::ownership::{BufferDescriptors, CYCLIC_FLAGS};
 use crate::arc::header::{
-    record_allocation, record_deallocation, register_variable_storage_free_hook, rt_rc_dec,
-    try_demote_unique_cow_buffer,
+    record_allocation, record_deallocation, rt_rc_dec, try_demote_unique_cow_buffer,
 };
 use crate::collections::array::{array_elem_ops_copy, array_elem_ops_string, with_aligned_temp};
 use crate::collections::dict::{DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1};
@@ -290,15 +289,8 @@ static SET_CYCLIC_DESC: TypeDesc = TypeDesc {
 
 static DESCRIPTORS: BufferDescriptors = BufferDescriptors::new(&SET_TYPE_DESC, &SET_CYCLIC_DESC);
 
-fn ensure_set_free_hook_registered() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        register_variable_storage_free_hook(SET_TYPE_ID, set_free_storage_only);
-    });
-}
-
-/// Pure `Once`-free raw allocation kernel for a `Local(1)` set buffer.
-pub(crate) fn alloc_set_buffer_raw(
+/// Allocate a local set buffer.
+pub(crate) fn alloc_set_buffer(
     cap: usize,
     ops: SetOps,
     seed0: u64,
@@ -336,11 +328,6 @@ pub(crate) fn alloc_set_buffer_raw(
     }
     record_allocation();
     bh
-}
-
-fn alloc_set_buffer(cap: usize, ops: SetOps, seed0: u64, seed1: u64) -> *mut BufferHeader {
-    ensure_set_free_hook_registered();
-    alloc_set_buffer_raw(cap, ops, seed0, seed1)
 }
 
 /// Probes `buf` for `key_ptr`, returning `Ok(existing_slot)` or `Err(empty_slot)`.

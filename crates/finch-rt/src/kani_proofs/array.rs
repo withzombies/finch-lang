@@ -1,7 +1,6 @@
 //! Direct array ownership checks. A live child has an independent owner,
 //! so neither the destruction worklist nor cycle detection should run.
-//! Bypass only the once-per-process registration of array cleanup hooks
-//! when allocating under Kani. The element callbacks, ARC counts, layout,
+//! The element callbacks, ARC counts, layout,
 //! allocation, pointer operations and deallocation all run in the proofs.
 //! See `fixtures::specialize` for the checked metadata projection on erased callbacks.
 mod fixtures;
@@ -13,6 +12,14 @@ use crate::collections::array::{
 use core::{ptr, sync::atomic::Ordering::Relaxed};
 use finch_abi::ObjHeader;
 use fixtures::{BYTE_OPS, EVENTS, LEAF, OPS, pair, retire, retire_original};
+
+// A valid array operation must not enter the fatal bounds diagnostic.
+// Treat a trap as a counterexample before formatting its stack trace.
+#[cfg(kani)]
+pub(super) fn reject_bounds(_: core::fmt::Arguments<'_>) -> ! {
+    panic!("in-bounds array operation trapped")
+}
+
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
     for capacity in [1, 2] {
@@ -80,13 +87,6 @@ extern "C" fn record(child: *mut ObjHeader, ctx: *mut u8) {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::collections::array::alloc_array_buffer,
-        crate::collections::array::alloc_array_buffer_raw
-    )
-)]
-#[cfg_attr(
-    kani,
-    kani::stub(
         crate::arc::worklist::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
@@ -98,6 +98,7 @@ extern "C" fn record(child: *mut ObjHeader, ctx: *mut u8) {
         super::leaf::reject_suspect
     )
 )]
+#[cfg_attr(kani, kani::stub(crate::trap::at_caller, reject_bounds))]
 pub(super) fn proof_array_owned_edges() {
     #[cfg(kani)]
     check_edges(kani::any());
@@ -149,13 +150,6 @@ fn check_edges(present: bool) {
 /// Visit reports the live child once. Destruction drops the array claim once.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(2))]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::collections::array::alloc_array_buffer,
-        crate::collections::array::alloc_array_buffer_raw
-    )
-)]
 #[cfg_attr(
     kani,
     kani::stub(
@@ -239,13 +233,6 @@ fn check_walk(present: bool) {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::collections::array::alloc_array_buffer,
-        crate::collections::array::alloc_array_buffer_raw
-    )
-)]
-#[cfg_attr(
-    kani,
-    kani::stub(
         crate::arc::worklist::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
@@ -257,6 +244,11 @@ fn check_walk(present: bool) {
         super::leaf::reject_suspect
     )
 )]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::read_array_meta, fixtures::u32_meta)
+)]
+#[cfg_attr(kani, kani::stub(crate::trap::at_caller, reject_bounds))]
 pub(super) fn proof_array_push_first() {
     let ops = crate::collections::array::array_elem_ops_copy::<u32>();
     // SAFETY: The input is an empty handle and one readable u32. The
@@ -282,13 +274,6 @@ pub(super) fn proof_array_push_first() {
 /// A unique tail moves. A shared one needs a claim for both it and the copied prefix.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(2))]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::collections::array::alloc_array_buffer,
-        crate::collections::array::alloc_array_buffer_raw
-    )
-)]
 #[cfg_attr(
     kani,
     kani::stub(
@@ -350,13 +335,6 @@ fn check_pop(value: u8, copy: bool) {
 /// A one-slot assignment can overwrite itself. Retain the input before releasing the displaced value.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(2))]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::collections::array::alloc_array_buffer,
-        crate::collections::array::alloc_array_buffer_raw
-    )
-)]
 #[cfg_attr(
     kani,
     kani::stub(
@@ -436,13 +414,6 @@ fn check_set(value: u8, copy: bool, aliases: bool) {
 /// A borrowed range gets independent storage and a claim for its selected slot.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(2))]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::collections::array::alloc_array_buffer,
-        crate::collections::array::alloc_array_buffer_raw
-    )
-)]
 #[cfg_attr(
     kani,
     kani::stub(crate::collections::array::read_array_meta, fixtures::byte_meta)

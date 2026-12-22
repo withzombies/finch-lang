@@ -22,8 +22,7 @@ use finch_abi::{
 
 use super::ownership::{BufferDescriptors, CYCLIC_FLAGS};
 use crate::arc::header::{
-    record_allocation, record_deallocation, register_variable_storage_free_hook, rt_rc_dec,
-    try_demote_unique_cow_buffer,
+    record_allocation, record_deallocation, rt_rc_dec, try_demote_unique_cow_buffer,
 };
 use crate::collections::array::{
     ElemOps, array_elem_ops_copy, array_elem_ops_string, with_aligned_temp,
@@ -358,15 +357,8 @@ static DICT_CYCLIC_DESC: TypeDesc = TypeDesc {
 
 static DESCRIPTORS: BufferDescriptors = BufferDescriptors::new(&DICT_TYPE_DESC, &DICT_CYCLIC_DESC);
 
-fn ensure_dict_free_hook_registered() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        register_variable_storage_free_hook(DICT_TYPE_ID, dict_free_storage_only);
-    });
-}
-
-/// Pure `Once`-free raw allocation kernel for a `Local(1)` dictionary buffer.
-pub(crate) fn alloc_dict_buffer_raw(
+/// Allocate a local dictionary buffer.
+pub(crate) fn alloc_dict_buffer(
     cap: usize,
     ops: DictOps,
     seed0: u64,
@@ -406,11 +398,6 @@ pub(crate) fn alloc_dict_buffer_raw(
     }
     record_allocation();
     bh
-}
-
-fn alloc_dict_buffer(cap: usize, ops: DictOps, seed0: u64, seed1: u64) -> *mut BufferHeader {
-    ensure_dict_free_hook_registered();
-    alloc_dict_buffer_raw(cap, ops, seed0, seed1)
 }
 
 /// Probes `buf` for `key_ptr`, returning `Ok(existing_slot)` if found or

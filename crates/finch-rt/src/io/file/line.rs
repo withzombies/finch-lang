@@ -2,10 +2,10 @@
 //! Inspect a block without consuming it, then advance only through LF.
 
 use super::{
-    DEFAULT_READER_BUF_CAP, File, FileInner, IoError, call_blocking_owned, check_file_deadline,
+    DEFAULT_READER_BUF_CAP, File, IoError, call_blocking_owned, check_file_deadline,
     checked_line_advance, map_blocking_err, read_at, seek_relative,
 };
-use std::sync::Arc;
+use std::os::fd::AsRawFd;
 use std::time::Instant;
 
 enum LineStep {
@@ -29,8 +29,8 @@ impl File {
             }
             // One owned job per block bounds work after cancellation. It
             // takes no references to the task and parks with no locks held.
-            let inner = Arc::clone(&self.inner);
-            let step = call_blocking_owned(move || inner.line_step(bytes, deadline))
+            let file = self.clone();
+            let step = call_blocking_owned(move || file.line_step(bytes, deadline))
                 .map_err(map_blocking_err)??;
             match step {
                 LineStep::More(part) => bytes = part,
@@ -65,21 +65,17 @@ fn decode(bytes: Vec<u8>) -> Result<Option<String>, IoError> {
         .map_err(|_| IoError::InvalidInput)
 }
 
-impl FileInner {
+impl File {
     fn line_step(
         &self,
         mut bytes: Vec<u8>,
         deadline: Option<Instant>,
     ) -> Result<LineStep, IoError> {
-        let _stream = self.stream_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if self.is_closed() {
-            return Err(IoError::Closed);
-        }
-        let guard = self.fd.read().unwrap_or_else(|e| e.into_inner());
-        let fd = guard.ok_or(IoError::Closed)?;
+        let lease = self.wait_for_stream()?;
+        let fd = lease.as_raw_fd();
         check_file_deadline(deadline)?;
         // Pipes and devices must never lose bytes after the delimiter.
-        let Ok((libc::S_IFREG, offset)) = self.position(fd) else {
+        let Ok((libc::S_IFREG, offset)) = self.inner.position(fd) else {
             return Ok(LineStep::Stream(bytes));
         };
         let mut block = [0; DEFAULT_READER_BUF_CAP];
@@ -148,12 +144,12 @@ mod tests {
         let split = format!("{}🪶", &prefix[1..]);
         std::fs::write(path.path(), format!("{prefix}{split}\nend")).unwrap();
         let file = File::open(path.path(), libc::O_RDONLY, 0).unwrap();
-        let LineStep::More(bytes) = file.inner.line_step(Vec::new(), None).unwrap() else {
+        let LineStep::More(bytes) = file.line_step(Vec::new(), None).unwrap() else {
             panic!("expected a full block before LF");
         };
         assert_eq!(bytes, prefix.as_bytes());
         assert!(matches!(
-            file.inner.line_step(bytes, Some(Instant::now())),
+            file.line_step(bytes, Some(Instant::now())),
             Err(IoError::TimedOut)
         ));
         assert_eq!(file.read_line().unwrap().as_deref(), Some(split.as_str()));

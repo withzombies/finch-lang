@@ -190,9 +190,11 @@ pub struct WitnessTable {
     pub type_desc: *const TypeDesc,
     /// Stable ID identifying the trait protocol.
     pub trait_id: u64,
-    /// Number of method pointers in `methods`.
+    /// Number of directly callable methods in the first part of `methods`.
     pub method_count: usize,
-    /// Pointer to a static read-only array of `method_count` function pointers.
+    /// The first `method_count` entries hold raw method addresses. Codegen
+    /// appends one unboxing thunk per method for existential calls. A table
+    /// built with `from_static` contains only the supplied method slots.
     pub methods: *const *const (),
 }
 
@@ -217,8 +219,23 @@ impl WitnessTable {
         }
     }
 
-    /// Reads the raw method pointer at `slot`, returning `None` if out of bounds
-    /// or if `methods` is null.
+    // Check the declared extent without reading through an unverified base.
+    // Empty static slices may have a dangling but aligned base. Null denotes
+    // absent storage for any count. Reading a slot does not authorize a call.
+    #[cfg(kani)]
+    fn readable_methods(&self) -> bool {
+        self.methods.is_null()
+            || self.method_count == 0
+            || (self.method_count <= isize::MAX as usize / size_of::<*const ()>()
+                && kani::mem::can_dereference(core::ptr::slice_from_raw_parts(
+                    self.methods,
+                    self.method_count,
+                )))
+    }
+
+    /// Reads a raw method slot, excluding any unboxing thunks. An absent
+    /// table or out-of-range index returns `None`. A stored null address
+    /// is returned as `Some(null)` and must never be called.
     ///
     /// # Safety
     /// If `self.methods` is non-null, it must point to a valid, properly aligned
@@ -226,6 +243,7 @@ impl WitnessTable {
     /// No other thread may modify the selected slot during this read.
     // SAFETY: The caller guarantees a stable method array for this lookup.
     // KANI: proof_witness_table_read_only_lookup
+    #[cfg_attr(kani, kani::requires(self.readable_methods()))]
     pub unsafe fn method_ptr(&self, slot: usize) -> Option<*const ()> {
         if slot >= self.method_count || self.methods.is_null() {
             return None;

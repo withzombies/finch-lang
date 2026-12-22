@@ -3,9 +3,11 @@
 use crate::state::{Reply, next_key};
 use std::task::Poll;
 
-#[cfg_attr(kani, kani::proof)]
+/// Check a single allocation, including saturation. The contract also
+/// specifies the counter after the call, even if no key was returned.
+#[cfg_attr(kani, kani::proof_for_contract(next_key))]
 #[cfg_attr(not(kani), test)]
-fn proof_callback_keys_never_wrap() {
+fn proof_callback_key_transition() {
     #[cfg(kani)]
     let start: u64 = kani::any();
     #[cfg(not(kani))]
@@ -31,6 +33,47 @@ fn check_successor(start: u64) {
         kani::cover!(id == Some(1), "first callback key");
         kani::cover!(id == Some(u64::MAX), "last usable callback key");
         kani::cover!(id.is_none(), "exhausted without wrapping");
+    }
+}
+
+/// A callback may be late. After retiring one registration, no earlier
+/// key may name the next job, even across the last successful issue.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(not(kani), test)]
+fn proof_callback_keys_never_wrap() {
+    #[cfg(kani)]
+    check_pair(kani::any(), kani::any());
+    #[cfg(not(kani))]
+    for start in [0, 1, u64::MAX - 2, u64::MAX - 1, u64::MAX] {
+        check_pair(start, start);
+    }
+}
+
+fn check_pair(start: u64, previous: u64) {
+    let mut counter = start;
+    let first = next_key(&mut counter);
+    let second = next_key(&mut counter);
+    if let Some(id) = second {
+        assert!(
+            first.is_some_and(|old| old < id),
+            "retired key was reissued"
+        );
+        assert!(
+            previous > start || previous != id,
+            "late callback matched a new job"
+        );
+        assert_eq!(counter, id);
+    } else {
+        assert_eq!(counter, u64::MAX);
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(first == Some(1) && second == Some(2), "two fresh jobs");
+        kani::cover!(
+            first == Some(u64::MAX) && second.is_none(),
+            "retire final key"
+        );
+        kani::cover!(first.is_none() && second.is_none(), "permanent exhaustion");
     }
 }
 

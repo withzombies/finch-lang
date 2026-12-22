@@ -10,6 +10,9 @@ use crate::hir::{CallTarget, HirExpr, HirExprKind, MaxInvocations, ParamSummary}
 use crate::ids::LocalId;
 use finch_diagnostics::{Diagnostic, Span};
 
+#[cfg(any(kani, test))]
+mod contracts;
+
 pub(super) fn holds_callback(ctx: &SemaContext, ty: &Ty, path: &mut StoredFields) -> bool {
     ty.find_component(|part| match part {
         Ty::Fn { .. }
@@ -32,10 +35,21 @@ pub(super) fn contains_callback(roots: &Roots) -> bool {
 /// Returning a parameter preserves its identity in the caller. Storing it
 /// in another owner's state exposes it to arbitrarily many future calls.
 /// A structured child can outlive the spawn call but still run just once.
+#[cfg_attr(kani, kani::ensures(|bound| contracts::valid(usage, *bound)))]
 pub(super) fn limit(usage: Option<&ParamSummary>) -> MaxInvocations {
     usage
         .filter(|s| !s.escapes || s.crosses_task || s.retains_env_in_return)
         .map_or(MaxInvocations::Many, |s| s.max_invocations)
+}
+
+/// A direct callback summary and a field-use summary describe the same
+/// argument. Either can reveal a repeated call, and agreement on one
+/// invocation does not mean that the callback runs twice.
+pub(super) fn argument_limit(
+    direct: MaxInvocations,
+    through_fields: Option<MaxInvocations>,
+) -> MaxInvocations {
+    through_fields.map_or(direct, |calls| direct.branch_max(calls))
 }
 
 pub(super) fn receiver_limit(

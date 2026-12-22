@@ -30,8 +30,7 @@ use finch_abi::{
 
 use super::ownership::{BufferDescriptors, CYCLIC_FLAGS};
 use crate::arc::header::{
-    record_allocation, record_deallocation, register_variable_storage_free_hook, rt_rc_dec,
-    rt_rc_inc, try_demote_unique_cow_buffer,
+    record_allocation, record_deallocation, rt_rc_dec, rt_rc_inc, try_demote_unique_cow_buffer,
 };
 
 /// Storage ID shared by private and shareable acyclic CoW arrays.
@@ -306,14 +305,6 @@ pub static ARRAY_CYCLIC_DESC: TypeDesc = TypeDesc {
 static DESCRIPTORS: BufferDescriptors =
     BufferDescriptors::new(&ARRAY_ACYCLIC_DESC, &ARRAY_CYCLIC_DESC);
 
-fn ensure_array_free_hooks_registered() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        register_variable_storage_free_hook(ARRAY_ACYCLIC_TYPE_ID, array_free_storage_only);
-        register_variable_storage_free_hook(ARRAY_CYCLIC_TYPE_ID, array_free_storage_only);
-    });
-}
-
 /// Runs `f` with a properly aligned temporary byte slot of `(size, align)`
 /// (stack-backed for small elements, heap-backed for large/over-aligned ones).
 ///
@@ -362,8 +353,8 @@ pub(crate) unsafe fn with_aligned_temp<R>(
     }
 }
 
-/// Pure `Once`-free raw allocation kernel for a `Local(1)` array buffer.
-pub(crate) fn alloc_array_buffer_raw(cap: usize, ops: ElemOps) -> *mut BufferHeader {
+/// Allocate a local array buffer.
+pub(crate) fn alloc_array_buffer(cap: usize, ops: ElemOps) -> *mut BufferHeader {
     if cap == 0 {
         return EMPTY_BUFFER_HANDLE;
     }
@@ -395,15 +386,6 @@ pub(crate) fn alloc_array_buffer_raw(cap: usize, ops: ElemOps) -> *mut BufferHea
     }
     record_allocation();
     bh
-}
-
-/// Allocates a new `Local(1)` array buffer with capacity `cap` and `len = 0`.
-fn alloc_array_buffer(cap: usize, ops: ElemOps) -> *mut BufferHeader {
-    if cap == 0 {
-        return EMPTY_BUFFER_HANDLE;
-    }
-    ensure_array_free_hooks_registered();
-    alloc_array_buffer_raw(cap, ops)
 }
 
 /// Allocates a new `Local(1)` cyclic-capable array buffer (`Array<Node>`) with

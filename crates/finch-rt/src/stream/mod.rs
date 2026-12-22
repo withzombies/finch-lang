@@ -28,17 +28,13 @@ pub mod worklist;
 
 use std::sync::{Arc, Mutex};
 
-use finch_abi::{
-    BufferHeader, CallStatus, ObjHeader, STREAM_CURSOR_TYPE_ID, STREAM_TYPE_ID, TypeDesc,
-};
+use finch_abi::{BufferHeader, CallStatus, ObjHeader, STREAM_CURSOR_TYPE_ID, STREAM_TYPE_ID};
 
-use crate::arc::rt_handle::{
-    OwnedHandle, destroy_boxed, handle_desc, handle_ref, new_handle, new_owned_handle,
-};
+use crate::arc::rt_handle::{HandleDesc, OwnedHandle, handle_ref, new_handle, new_owned_handle};
 use crate::collections::array::ElemOps;
 use crate::scope::scope::{RtScope, Scope, ScopeExitOutcome};
 use crate::stream::elem_box::read_ops;
-use crate::stream::pipe::{ArrayBuilder, Pull};
+use crate::stream::pipe::{ArrayBuilder, Pull, finish_array};
 
 /// Context for instantiating a pipeline traversal.
 #[derive(Clone)]
@@ -112,10 +108,7 @@ impl SourceRef {
     }
 
     fn data(&self) -> Option<&StreamData> {
-        let handle = self.0.as_ref()?;
-        // SAFETY: The retained stream claim outlives this borrow.
-        // KANI: proof_stream_cursor_lifecycle, proof_rt_handle_payload_roundtrip
-        unsafe { handle_ref(handle.as_ptr(), &STREAM_DESC) }
+        self.0.as_ref()?.payload(&STREAM_DESC)
     }
 
     fn depth(&self) -> u32 {
@@ -135,18 +128,21 @@ impl SourceRef {
 }
 
 /// Static descriptor of `Stream<T>` handles.
-pub(crate) static STREAM_DESC: TypeDesc = handle_desc(STREAM_TYPE_ID, destroy_boxed::<StreamData>);
+pub(crate) static STREAM_DESC: HandleDesc<StreamData> = HandleDesc::new(STREAM_TYPE_ID);
 
 /// Wraps a recipe in a new `+1` stream handle.
 pub(crate) fn new_stream(src: Arc<dyn Source>) -> *mut ObjHeader {
     new_handle(&STREAM_DESC, StreamData::new(src))
 }
 
-/// Resolves a borrowed stream handle (null = empty stream).
-pub(crate) fn source_of(stream: *const ObjHeader) -> SourceRef {
-    // SAFETY: Callers pass null or a live shared stream handle they
-    // hold a claim on. The returned edge owns a separate strong claim.
-    // KANI: proof_stream_cursor_lifecycle, proof_rt_handle_payload_roundtrip
+/// Retain an edge. A null or foreign handle resolves to an empty source.
+///
+/// # Safety
+/// `stream` is null or a live shared handle borrowed through this call.
+// KANI: proof_stream_cursor_lifecycle
+pub(crate) unsafe fn source_of(stream: *const ObjHeader) -> SourceRef {
+    // SAFETY: The caller's claim keeps the handle live while we retain it.
+    // KANI: proof_stream_cursor_lifecycle
     SourceRef(unsafe { OwnedHandle::retain(stream.cast_mut()) })
 }
 
@@ -231,8 +227,7 @@ impl Drop for CursorData {
 }
 
 /// Static descriptor of stream cursor handles.
-pub(crate) static CURSOR_DESC: TypeDesc =
-    handle_desc(STREAM_CURSOR_TYPE_ID, destroy_boxed::<CursorData>);
+pub(crate) static CURSOR_DESC: HandleDesc<CursorData> = HandleDesc::new(STREAM_CURSOR_TYPE_ID);
 
 /// Opens a traversal of `src` in `scope` and wraps it in a `+1` cursor handle.
 pub(crate) fn open_cursor_handle(src: &SourceRef, scope: &Arc<Scope>) -> *mut ObjHeader {
@@ -274,7 +269,9 @@ pub unsafe extern "C" fn rt_stream_open_cursor(
     stream: *mut ObjHeader,
     scope: *mut RtScope,
 ) -> *mut ObjHeader {
-    let src = source_of(stream);
+    // SAFETY: The caller lends the live stream or null.
+    // KANI: proof_stream_cursor_lifecycle
+    let src = unsafe { source_of(stream) };
     let scope_arc = if scope.is_null() {
         Scope::begin(None)
     } else {
@@ -351,38 +348,13 @@ pub unsafe extern "C" fn rt_stream_cursor_close(cursor: *mut ObjHeader) {
     }
 }
 
-/// Collects a source into an owned array on the calling task.
-pub(crate) fn collect_source(
-    src: &SourceRef,
-    ops: ElemOps,
-    cyclic: bool,
-) -> Result<*mut BufferHeader, ()> {
-    with_internal_scope(|scope| {
-        let mut cur = src.open(&OpenCtx {
-            scope: Arc::clone(scope),
-        });
-        let mut b = ArrayBuilder::new(ops, cyclic, 0);
-        let r = loop {
-            match cur.poll_next() {
-                Pull::Item(x) => b.push(x),
-                Pull::Eof => break Ok(()),
-                Pull::Cancel => break Err(()),
-            }
-        };
-        cur.close();
-        drop(cur);
-        r.map(|()| b)
-    })
-    .map(ArrayBuilder::finish)
-}
-
 /// Drains `stream` (borrowed `+0`) into a `+1` owned `Array<T>` written to
 /// `*out_arr`. Returns `CallStatus::Ok`, or `CallStatus::Cancel` (writing
 /// null) if interrupted.
 ///
 /// # Safety
 /// `stream` must be null or a live stream handle; `elem_ops` must describe its
-/// element type; `out_arr` must be writable.
+/// element type. A non-null `out_arr` must accept one pointer.
 // KANI: proof_stream_cursor_lifecycle
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_stream_to_array(
@@ -391,26 +363,34 @@ pub unsafe extern "C" fn rt_stream_to_array(
     is_cyclic: bool,
     out_arr: *mut *mut BufferHeader,
 ) -> u8 {
-    // SAFETY: Caller guarantees `elem_ops` is a valid table.
+    // SAFETY: The caller lends the ops table and a live stream or null.
     // KANI: proof_stream_cursor_lifecycle
-    let ops = unsafe { read_ops(elem_ops, "rt_stream_to_array") };
-    let src = source_of(stream);
-    let (arr, status) = match collect_source(&src, ops, is_cyclic) {
-        Ok(arr) => (arr, CallStatus::Ok),
-        Err(()) => (core::ptr::null_mut(), CallStatus::Cancel),
-    };
-    if out_arr.is_null() {
-        if !arr.is_null() {
-            // SAFETY: Nobody receives the array; drop its claim.
-            // KANI: proof_stream_cursor_lifecycle
-            unsafe { crate::arc::header::rt_rc_dec(arr.cast::<ObjHeader>()) };
-        }
-    } else {
-        // SAFETY: Caller guarantees `out_arr` is writable.
-        // KANI: proof_stream_cursor_lifecycle
-        unsafe { *out_arr = arr };
-    }
-    status.as_u8()
+    let (ops, src) = unsafe { (read_ops(elem_ops, "rt_stream_to_array"), source_of(stream)) };
+    let result = with_internal_scope(|scope| {
+        let mut cur = src.open(&OpenCtx {
+            scope: Arc::clone(scope),
+        });
+        let mut batch = ArrayBuilder::new(ops, is_cyclic, 0);
+        let result = loop {
+            match cur.poll_next() {
+                Pull::Item(item) => {
+                    // SAFETY: The ABI pairs this exact source with its element
+                    // operations. This loop collects without transforming.
+                    // KANI: proof_stream_cursor_lifecycle
+                    unsafe { batch.push(item) };
+                }
+                Pull::Eof => break Ok(batch),
+                Pull::Cancel => break Err(()),
+            }
+        };
+        cur.close();
+        drop(cur);
+        result
+    });
+    // SAFETY: The ABI provides a writable optional result slot. Keep the
+    // batch owned until all producers drain, including on cancellation.
+    // KANI: proof_stream_cursor_lifecycle
+    unsafe { finish_array(result, out_arr) }
 }
 #[cfg(test)]
 mod tests {
@@ -435,7 +415,7 @@ mod tests {
             assert!(matches!(owner.pull(), Pull::Eof));
             owner.close();
             owner.close();
-            Pull::Item(elem_box::ElemBox::from_pod(42_i64, elem_box::I64_OPS))
+            Pull::Item(elem_box::ElemBox::scalar(42_i64))
         }
 
         fn close(&mut self) {

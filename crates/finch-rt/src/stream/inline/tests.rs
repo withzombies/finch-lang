@@ -1,7 +1,6 @@
 use super::*;
-use crate::arc::rt_handle::{destroy_boxed, handle_desc, new_handle};
+use crate::arc::rt_handle::{HandleDesc, new_handle};
 use crate::collections::array::{array_elem_ops_copy, array_elem_ops_rc};
-use crate::stream::elem_box::I64_OPS;
 use crate::stream::with_internal_scope;
 use std::sync::Mutex;
 
@@ -27,7 +26,7 @@ impl Cursor for Probe {
         if std::mem::replace(&mut self.sent, true) {
             return Pull::Eof;
         }
-        Pull::Item(ElemBox::from_pod(self.id, I64_OPS))
+        Pull::Item(ElemBox::scalar(self.id))
     }
 
     fn close(&mut self) {
@@ -69,7 +68,8 @@ fn zip_opens_in_order_and_chain_closes_each_input_before_opening_the_next() {
             let Pull::Item(pair) = cursor.next() else {
                 panic!("missing pair")
             };
-            assert_eq!(pair.read_pod::<[i64; 2]>(), Some(expected));
+            // SAFETY: The zip has two adjacent i64 fields with no padding.
+            assert_eq!(unsafe { pair.read_prefix::<[i64; 2]>() }, Some(expected));
         }
         assert_eq!(*log.lock().unwrap(), [1, 4, -1, 2, -4, 5]);
         cursor.close();
@@ -81,18 +81,17 @@ fn zip_opens_in_order_and_chain_closes_each_input_before_opening_the_next() {
     .unwrap();
 }
 
-static TRACKED: finch_abi::TypeDesc = handle_desc(0x5003_0001, destroy_boxed::<Arc<()>>);
-
-fn tracked(owner: &Arc<()>) -> Option<Pull> {
-    Some(Pull::Item(ElemBox::from_pod(
-        new_handle(&TRACKED, owner.clone()),
-        array_elem_ops_rc(),
-    )))
-}
-
 #[test]
 fn cancellation_releases_pending_zip_and_batch_items_exactly_once() {
+    static TRACKED: HandleDesc<Arc<()>> = HandleDesc::new(0x5003_0001);
     let owner = Arc::new(());
+    let tracked = || {
+        let handle = new_handle(&TRACKED, owner.clone());
+        // SAFETY: The box takes the handle's fresh claim with the ARC hooks.
+        Some(Pull::Item(unsafe {
+            ElemBox::from_owned((&raw const handle).cast(), array_elem_ops_rc())
+        }))
+    };
     let mut zip = Zip {
         right: 2,
         ops: array_elem_ops_copy::<[usize; 2]>(),
@@ -101,7 +100,7 @@ fn cancellation_releases_pending_zip_and_batch_items_exactly_once() {
         done: false,
     };
     // No pair is built when the second source cancels.
-    assert!(matches!(zip.resume(1, tracked(&owner)), Action::Request(2)));
+    assert!(matches!(zip.resume(1, tracked()), Action::Request(2)));
     assert_eq!(Arc::strong_count(&owner), 2);
     assert!(matches!(
         zip.resume(1, Some(Pull::Cancel)),
@@ -118,10 +117,7 @@ fn cancellation_releases_pending_zip_and_batch_items_exactly_once() {
             items: None,
             done: false,
         };
-        assert!(matches!(
-            batch.resume(1, tracked(&owner)),
-            Action::Request(1)
-        ));
+        assert!(matches!(batch.resume(1, tracked()), Action::Request(1)));
         assert_eq!(Arc::strong_count(&owner), 2);
         if cancel {
             assert!(matches!(

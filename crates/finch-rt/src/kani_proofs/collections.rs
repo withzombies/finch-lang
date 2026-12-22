@@ -1,16 +1,16 @@
 //! Bounded Kani proofs covering every `unsafe` operation in `crates/finch-rt/src/collections/**`:
 //! - `mod.rs`: `rt_buffer_borrow_pin`, `rt_buffer_borrow_unpin`
 //! - `array.rs`: `next_growth_cap`, `shared_cow_push_cap`, `compute_array_layout`,
-//!   `alloc_array_buffer_raw`, `array_meta_ptr`/`array_elem_ptr`, `with_aligned_temp`,
+//!   `alloc_array_buffer`, `array_meta_ptr`/`array_elem_ptr`, `with_aligned_temp`,
 //!   `rt_array_len`, `rt_array_data_ptr`, `rt_array_get`, `rt_array_set`, `array_free_storage_only`
 //! - `dict.rs`: `capacity_for_entries`, `dict_should_grow`, `dict_probe_next`,
-//!   `compute_dict_layout`, `alloc_dict_buffer_raw`, `dict_insert_owned_in_place`,
+//!   `compute_dict_layout`, `alloc_dict_buffer`, `dict_insert_owned_in_place`,
 //!   `dict_probe`, `rt_dict_get`, `dict_backward_shift_remove`, `dict_free_storage_only`
 //! - `set.rs`: `capacity_for_elements`, `set_should_grow`, `set_probe_next`,
-//!   `compute_set_layout`, `alloc_set_buffer_raw`, `set_insert_owned_in_place`,
+//!   `compute_set_layout`, `alloc_set_buffer`, `set_insert_owned_in_place`,
 //!   `set_probe`, `rt_set_contains`, `set_backward_shift_remove`, `set_free_storage_only`
 //! - `string.rs`: `validate_raw_utf8_input`, `validate_utf8_slice_range`,
-//!   `alloc_string_buffer_raw`, `string_as_bytes`, `string_as_str`, `rt_string_byte_len`,
+//!   `string_from_str`, `string_as_bytes`, `string_as_str`, `rt_string_byte_len`,
 //!   `rt_string_bytes_ptr`, `rt_string_eq`, `rt_string_cmp`, `string_free_storage_only`
 
 use core::sync::atomic::Ordering;
@@ -20,26 +20,26 @@ use finch_abi::{
 };
 
 use crate::collections::array::{
-    ArrayMeta, ElemOps, alloc_array_buffer_raw, array_elem_ops_copy, array_elem_ptr,
+    ArrayMeta, ElemOps, alloc_array_buffer, array_elem_ops_copy, array_elem_ptr,
     array_free_storage_only, array_get_with_meta, array_meta_ptr, array_set_in_place_kernel,
     compute_array_layout, next_growth_cap, rt_array_data_ptr, rt_array_len, shared_cow_push_cap,
     with_aligned_temp,
 };
 use crate::collections::dict::{
-    DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1, DictMeta, DictOps, alloc_dict_buffer_raw,
+    DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1, DictMeta, DictOps, alloc_dict_buffer,
     checked_capacity_for_entries, compute_dict_layout, dict_backward_shift_remove,
     dict_free_storage_only, dict_get_with_meta, dict_insert_with_meta, dict_meta_ptr, dict_probe,
     dict_probe_next, dict_should_grow, rt_dict_get, rt_dict_len,
 };
 use crate::collections::set::{
-    SetMeta, SetOps, alloc_set_buffer_raw, checked_capacity_for_elements, compute_set_layout,
+    SetMeta, SetOps, alloc_set_buffer, checked_capacity_for_elements, compute_set_layout,
     rt_set_contains, rt_set_len, set_backward_shift_remove, set_free_storage_only,
     set_insert_with_meta, set_meta_ptr, set_probe, set_probe_next, set_should_grow,
 };
 use crate::collections::string::{
-    alloc_string_buffer_raw, rt_string_byte_len, rt_string_bytes_ptr, rt_string_cmp, rt_string_eq,
-    rt_string_has_prefix, rt_string_has_suffix, string_as_bytes, string_as_str,
-    string_free_storage_only, validate_raw_utf8_input, validate_utf8_slice_range,
+    rt_string_byte_len, rt_string_bytes_ptr, rt_string_cmp, rt_string_eq, rt_string_has_prefix,
+    rt_string_has_suffix, string_as_bytes, string_as_str, string_free_storage_only,
+    string_from_str, validate_raw_utf8_input, validate_utf8_slice_range,
 };
 use crate::collections::{rt_buffer_borrow_pin, rt_buffer_borrow_unpin};
 
@@ -110,17 +110,17 @@ pub(super) fn proof_collection_ownership_descriptors() {
     // SAFETY: Each fresh buffer has a valid header and initialized metadata.
     // No elements are stored. Release each raw allocation exactly once.
     unsafe {
-        let a = alloc_array_buffer_raw(1, key);
+        let a = alloc_array_buffer(1, key);
         check((*a).header.desc(), k.is_send, k.reaches_cycle);
         assert_eq!((*array_meta_ptr(a)).ops.ownership, k);
         array_free_storage_only(a.cast());
 
-        let s = alloc_set_buffer_raw(8, set, DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1);
+        let s = alloc_set_buffer(8, set, DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1);
         check((*s).header.desc(), k.is_send, k.reaches_cycle);
         assert_eq!((*set_meta_ptr(s)).ops.key.ownership, k);
         set_free_storage_only(s.cast());
 
-        let d = alloc_dict_buffer_raw(8, dict, DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1);
+        let d = alloc_dict_buffer(8, dict, DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1);
         check(
             (*d).header.desc(),
             k.is_send && v.is_send,
@@ -139,37 +139,72 @@ pub(super) fn proof_collection_ownership_descriptors() {
     }
 }
 
-/// Proves `rt_buffer_borrow_pin` and `rt_buffer_borrow_unpin` conserve
-/// `foreign_borrows`, handle null safely, and block `is_uniquely_owned()` while pinned.
+/// A pin is independent of the strong count and pins already held by a
+/// different caller. Include the last possible increment before overflow.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(8))]
 pub(super) fn proof_collections_buffer_borrow_pin_conservation() {
-    let depth: usize = kani::any();
-    let ok = depth <= 4;
-    kani::assume(ok);
-    if !ok {
+    let depth = usize::from(kani::any::<u8>() % 5);
+    let base: usize = kani::any();
+    kani::assume(base <= usize::MAX - depth);
+    if base > usize::MAX - depth {
         return;
     }
-
-    let mut buf = BufferHeader::new_local(&KANI_BUF_DESC, 1, 4);
-    let ptr = core::ptr::addr_of_mut!(buf);
-
-    // SAFETY: Null is a no-op; `ptr` points to a live stack `BufferHeader`.
+    let shared: bool = kani::any();
+    let buf = if shared {
+        BufferHeader::new_shared(&KANI_BUF_DESC, 1, 4)
+    } else {
+        BufferHeader::new_local(&KANI_BUF_DESC, 1, 4)
+    };
+    let ptr = (&raw const buf).cast_mut();
+    buf.foreign_borrows.store(base, Ordering::Relaxed);
+    let strong = buf.header.raw_count_word(Ordering::Acquire);
+    #[cfg(kani)]
+    {
+        use super::ffi_and_io::{can_pin, can_unpin};
+        assert_eq!(can_pin(ptr), base != usize::MAX);
+        assert_eq!(can_unpin(ptr), base != 0);
+    }
+    // SAFETY: Null has no storage. The stack header stays live while we
+    // acquire up to four pins and surrender exactly those pins in reverse.
     unsafe {
         rt_buffer_borrow_pin(EMPTY_BUFFER_HANDLE);
         rt_buffer_borrow_unpin(EMPTY_BUFFER_HANDLE);
-
         for i in 0..depth {
             rt_buffer_borrow_pin(ptr);
-            assert_eq!(buf.foreign_borrows.load(Ordering::Acquire), i + 1);
+            assert!(
+                buf.foreign_borrows.load(Ordering::Acquire) == base + i + 1,
+                "a manual pin must survive the entry point"
+            );
             assert!(!buf.is_uniquely_owned());
         }
         for i in (0..depth).rev() {
             rt_buffer_borrow_unpin(ptr);
-            assert_eq!(buf.foreign_borrows.load(Ordering::Acquire), i);
+            assert!(
+                buf.foreign_borrows.load(Ordering::Acquire) == base + i,
+                "unpin must surrender exactly one manual pin"
+            );
         }
     }
-    assert!(buf.is_uniquely_owned());
+    assert_eq!(buf.header.raw_count_word(Ordering::Acquire), strong);
+    assert_eq!(buf.is_uniquely_owned(), base == 0);
+    #[cfg(kani)]
+    {
+        kani::cover!(depth == 0 && base == 0, "only the empty buffer");
+        kani::cover!(
+            shared && base == 0 && depth == 4,
+            "last pin on shared storage"
+        );
+        kani::cover!(
+            !shared && base == 1 && depth > 0,
+            "another caller still holds a pin"
+        );
+        kani::cover!(
+            base == usize::MAX - 1 && depth == 1,
+            "last representable pin"
+        );
+        kani::cover!(base == usize::MAX, "saturated count accepts no new pin");
+    }
 }
 
 /// Proves `next_growth_cap` overflow safety across ALL `usize` inputs AND
@@ -256,7 +291,7 @@ pub(super) fn proof_array_layout_and_temp_alignment() {
     }
 }
 
-/// Proves live `alloc_array_buffer_raw` / `array_meta_ptr` / `array_elem_ptr` /
+/// Proves live `alloc_array_buffer` / `array_meta_ptr` / `array_elem_ptr` /
 /// `rt_array_get` / `array_set_in_place_kernel` / `array_free_storage_only`
 /// operations on symbolic `i64` values and null empty-array handles.
 #[cfg_attr(kani, kani::proof)]
@@ -271,9 +306,9 @@ pub(super) fn proof_array_layout_and_cow_operations() {
     unsafe {
         assert_eq!(rt_array_len(EMPTY_BUFFER_HANDLE), 0);
         assert!(rt_array_data_ptr(EMPTY_BUFFER_HANDLE).is_null());
-        assert!(alloc_array_buffer_raw(0, ops).is_null());
+        assert!(alloc_array_buffer(0, ops).is_null());
 
-        let arr = alloc_array_buffer_raw(2, ops);
+        let arr = alloc_array_buffer(2, ops);
         assert!(!arr.is_null());
         let stored_meta = *array_meta_ptr(arr);
         assert_eq!(stored_meta.ops.elem_size, ops.elem_size);
@@ -365,7 +400,7 @@ pub(super) fn proof_dict_capacity_load_factor_and_layout() {
     assert!(vals_off + small_cap * ops.val.elem_size <= layout.size());
 }
 
-/// Proves live `Dictionary` kernel operations (`alloc_dict_buffer_raw`,
+/// Proves live `Dictionary` kernel operations (`alloc_dict_buffer`,
 /// `dict_insert_owned_in_place`, `rt_dict_get`, `dict_probe`,
 /// `dict_backward_shift_remove`, `dict_free_storage_only`) across symbolic keys
 /// covering all 8 buckets, equal keys, and distinct-key hash collisions.
@@ -398,7 +433,7 @@ pub(super) fn proof_dict_cow_insert_get_and_remove() {
             core::ptr::addr_of_mut!(out_val).cast::<u8>(),
         ));
 
-        let d = alloc_dict_buffer_raw(8, ops, DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1);
+        let d = alloc_dict_buffer(8, ops, DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1);
         assert!(!d.is_null());
         let stored_meta = *dict_meta_ptr(d);
         assert_eq!(stored_meta.ops.key.elem_size, ops.key.elem_size);
@@ -503,7 +538,7 @@ pub(super) fn proof_set_capacity_and_layout_invariants() {
     }
 }
 
-/// Proves live `alloc_set_buffer_raw` / `set_insert_owned_in_place` /
+/// Proves live `alloc_set_buffer` / `set_insert_owned_in_place` /
 /// `rt_set_contains` / `set_backward_shift_remove` / `set_free_storage_only`
 /// across symbolic elements covering all 8 buckets, duplicates, and collisions.
 #[cfg_attr(kani, kani::proof)]
@@ -530,7 +565,7 @@ pub(super) fn proof_set_capacity_layout_and_cow_operations() {
             core::ptr::addr_of!(e1).cast::<u8>(),
         ));
 
-        let s = alloc_set_buffer_raw(8, ops, DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1);
+        let s = alloc_set_buffer(8, ops, DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1);
         assert!(!s.is_null());
         let stored_meta = *set_meta_ptr(s);
         assert_eq!(stored_meta.ops.key.elem_size, ops.key.elem_size);
@@ -556,7 +591,7 @@ pub(super) fn proof_set_capacity_layout_and_cow_operations() {
     }
 }
 
-/// Proves `validate_raw_utf8_input`, `alloc_string_buffer_raw`, `string_as_bytes`,
+/// Proves `validate_raw_utf8_input`, `string_from_str`, `string_as_bytes`,
 /// `string_as_str`, `validate_utf8_slice_range`, and `string_free_storage_only`
 /// across symbolic 1..=4 byte buffers, null/empty pointers, and symbolic `(start, end)`.
 #[cfg_attr(kani, kani::proof)]
@@ -592,7 +627,7 @@ pub(super) fn proof_string_utf8_validation_and_slice_bounds() {
     assert_eq!(validated.is_ok(), std_str.is_ok());
 
     if let Ok(s) = validated {
-        let handle = alloc_string_buffer_raw(s);
+        let handle = string_from_str(s);
         // SAFETY: `handle` is null (when `len == 0`) or a live Finch `String` buffer.
         unsafe {
             assert_eq!(rt_string_byte_len(handle), len);
@@ -635,7 +670,7 @@ pub(super) fn proof_string_from_utf8_array_slice_kernel() {
         let empty = EMPTY_BUFFER_HANDLE.cast::<ObjHeader>().cast_const();
         assert!(crate::ffi::Input::from_slot(&empty).bytes().is_empty());
 
-        let arr = alloc_array_buffer_raw(3, ops);
+        let arr = alloc_array_buffer(3, ops);
         assert!(!arr.is_null());
         let stored_meta = *array_meta_ptr(arr);
         let meta = ArrayMeta { ops, ..stored_meta };
@@ -656,7 +691,7 @@ pub(super) fn proof_string_from_utf8_array_slice_kernel() {
 
         assert_eq!(input.text(), core::str::from_utf8(&raw[..len]));
         if let Ok(s) = input.text() {
-            let handle = alloc_string_buffer_raw(s);
+            let handle = string_from_str(s);
             assert_eq!(string_as_bytes(handle).len(), len);
             if !handle.is_null() {
                 string_free_storage_only(handle.cast::<ObjHeader>());
@@ -668,17 +703,9 @@ pub(super) fn proof_string_from_utf8_array_slice_kernel() {
 }
 
 /// Check the ABI conversion across the full Int domain. Exercise each C
-/// entry point at Int.min on empty or multi-byte input. Skip only the
-/// process-wide free-hook registry, keeping the real string allocator.
+/// entry point at Int.min on empty or multi-byte input.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(8))]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::collections::string::string_from_str,
-        crate::collections::string::alloc_string_buffer_raw
-    )
-)]
 pub(super) fn proof_string_cluster_counts() {
     use crate::collections::string::{
         rt_string_drop_first, rt_string_drop_last, rt_string_prefix, rt_string_suffix,
@@ -689,7 +716,7 @@ pub(super) fn proof_string_cluster_counts() {
     let from_end: bool = kani::any();
     let drop: bool = kani::any();
     let text = if kani::any() { "" } else { "é" };
-    let input = alloc_string_buffer_raw(text);
+    let input = string_from_str(text);
     let bits = i64::MIN as usize;
     // SAFETY: Input and result are either the empty sentinel or fresh, live
     // strings. Each nonempty buffer is deallocated exactly once below.
@@ -713,7 +740,7 @@ pub(super) fn proof_string_cluster_counts() {
 }
 
 /// Proves `rt_string_eq`, `rt_string_cmp`, `rt_string_has_prefix`, `rt_string_has_suffix`,
-/// and `alloc_string_buffer_raw` / `string_free_storage_only` across null handles
+/// and `string_from_str` / `string_free_storage_only` across null handles
 /// and symbolic ASCII bytes.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(8))]
@@ -739,9 +766,9 @@ pub(super) fn proof_string_concat_cmp_and_c_abi_null_guards() {
         return;
     };
 
-    let a = alloc_string_buffer_raw(a_str);
-    let b = alloc_string_buffer_raw(b_str);
-    let ab = alloc_string_buffer_raw(ab_str);
+    let a = string_from_str(a_str);
+    let b = string_from_str(b_str);
+    let ab = string_from_str(ab_str);
 
     // SAFETY: All handles are live `String` buffers allocated above and freed below.
     unsafe {

@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::sync::atomic::Ordering;
 
-use super::{IoError, PollDirection, Socket, acquire_direction_turn, last_errno};
+use super::{IoError, PollDirection, Socket, acquire_direction_turn, native};
 
 pub(crate) const READ_SCRATCH: usize = 4096;
 const MAX_READ_CHUNK: usize = 64 * 1024;
@@ -57,26 +57,9 @@ impl Socket {
     // The caller owns the read turn. Only the descriptor guard spans the
     // actual nonblocking call. The task may park between attempts.
     fn receive(&self, buf: &mut [u8], mode: Mode) -> Result<usize, IoError> {
-        let flags = if mode == Mode::Peek {
-            libc::MSG_PEEK
-        } else {
-            0
-        };
         self.inner
-            .wait_for_readiness(PollDirection::Read, None, |&fd| {
-                loop {
-                    // SAFETY: The live fd is protected by the read lock and
-                    // recv writes at most buf.len() bytes before it returns.
-                    // KANI: proof_socket_c_abi_handle_and_slice_guards
-                    let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), flags) };
-                    if n >= 0 {
-                        return Ok(n as usize);
-                    }
-                    let err = last_errno();
-                    if err != libc::EINTR {
-                        return Err(IoError::from_errno(err));
-                    }
-                }
+            .wait_for_readiness(PollDirection::Read, None, |socket| {
+                native::receive(socket, buf, mode == Mode::Peek)
             })
     }
 }

@@ -1,7 +1,7 @@
 //! Generic ARC runtime handles (`*mut ObjHeader`) owning one boxed Rust value.
 //!
 //! Every TBB runtime handle (`Pool`, `Stream`, stream cursor, `Feeder`,
-//! `Cancellation`) is an ordinary 8-byte ARC object: an [`ObjHeader`] followed by
+//! `Cancellation`) is an ordinary ARC object: an [`ObjHeader`] followed by
 //! one pointer-sized payload word holding `Box<T>`. The handle's static
 //! [`TypeDesc`] carries a distinct `type_id`, `TypeFlags::SHAREABLE`, and a
 //! `destroy_fields` hook ([`destroy_boxed`]) that drops the box exactly once on
@@ -13,26 +13,39 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 
 use finch_abi::{OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE, ObjHeader, TypeDesc, TypeFlags};
 
+use crate::arc::claim::Claim;
 use crate::arc::header::{alloc_obj_shared, rt_rc_dec_acyclic, rt_rc_inc};
 
 /// Total fixed allocation size of a boxed-payload runtime handle.
 pub(crate) const HANDLE_OBJ_SIZE: usize = OBJ_HEADER_SIZE + core::mem::size_of::<usize>();
 
-/// Builds the static descriptor for a boxed-payload runtime handle.
-pub(crate) const fn handle_desc(
-    type_id: u64,
-    destroy: extern "C" fn(payload: *mut u8),
-) -> TypeDesc {
-    TypeDesc {
-        type_id,
-        size: HANDLE_OBJ_SIZE,
-        align: OBJ_HEADER_ALIGN,
-        payload_offset: OBJ_HEADER_SIZE,
-        flags: TypeFlags::SHAREABLE,
-        drop_hook: None,
-        destroy_fields: Some(destroy),
-        visit_strong: None,
-        promote_children: None,
+/// The static descriptor identifies one handle kind. Its private fields
+/// bind the exact payload type to both allocation and destruction. Keep
+/// `T` invariant so a different type cannot borrow the same descriptor.
+pub(crate) struct HandleDesc<T> {
+    raw: TypeDesc,
+    // This marker is always null. AtomicPtr is invariant in T and prevents
+    // promotion of a const descriptor to a shared address. Distinct named
+    // statics stay disjoint even when the compiler merges identical hooks.
+    _payload: AtomicPtr<T>,
+}
+
+impl<T: Send + Sync + 'static> HandleDesc<T> {
+    pub(crate) const fn new(type_id: u64) -> Self {
+        Self {
+            raw: TypeDesc {
+                type_id,
+                size: HANDLE_OBJ_SIZE,
+                align: OBJ_HEADER_ALIGN,
+                payload_offset: OBJ_HEADER_SIZE,
+                flags: TypeFlags::SHAREABLE,
+                drop_hook: None,
+                destroy_fields: Some(destroy_boxed::<T>),
+                visit_strong: None,
+                promote_children: None,
+            },
+            _payload: AtomicPtr::new(core::ptr::null_mut()),
+        }
     }
 }
 
@@ -61,7 +74,7 @@ pub(crate) unsafe fn write_payload_word<T>(payload: *mut u8, value: *mut T) {
 }
 
 /// `destroy_fields` hook dropping the `Box<T>` stored in a handle payload once.
-pub(crate) extern "C" fn destroy_boxed<T>(payload: *mut u8) {
+extern "C" fn destroy_boxed<T>(payload: *mut u8) {
     if payload.is_null() {
         return;
     }
@@ -81,11 +94,14 @@ pub(crate) extern "C" fn destroy_boxed<T>(payload: *mut u8) {
 }
 
 /// Allocates a `Shared(1)` handle owning `value` (`+1` returned to the caller).
-pub(crate) fn new_handle<T>(desc: &'static TypeDesc, value: T) -> *mut ObjHeader {
+pub(crate) fn new_handle<T: Send + Sync + 'static>(
+    desc: &'static HandleDesc<T>,
+    value: T,
+) -> *mut ObjHeader {
     let raw = Box::into_raw(Box::new(value));
     // SAFETY: `desc` is a valid `'static` handle descriptor (8-byte aligned).
     // KANI: proof_rt_handle_payload_roundtrip
-    let obj = unsafe { alloc_obj_shared(desc) };
+    let obj = unsafe { alloc_obj_shared(&desc.raw) };
     // SAFETY: `obj` is a fresh allocation of `HANDLE_OBJ_SIZE` bytes whose
     // payload word lives at `OBJ_HEADER_SIZE` and is exclusively ours.
     // KANI: proof_rt_handle_payload_roundtrip
@@ -101,6 +117,7 @@ pub(crate) fn new_handle<T>(desc: &'static TypeDesc, value: T) -> *mut ObjHeader
 /// shared, acyclic handle of the same type.
 // SAFETY: The compiler dedicates one zero-initialized slot to each declaration.
 // KANI: proof_module_atomic_identity, proof_service_c_abi_null_and_lifecycle_guards
+#[cfg_attr(kani, kani::requires(crate::kani_proofs::arc::shared_or_empty(slot.load(Ordering::Acquire))))]
 pub(crate) unsafe fn module_handle(
     slot: &AtomicPtr<ObjHeader>,
     init: impl FnOnce() -> *mut ObjHeader,
@@ -113,7 +130,7 @@ pub(crate) unsafe fn module_handle(
             Ok(_) => candidate,
             Err(winner) => {
                 // SAFETY: The failed exchange never published this sole claim.
-                // KANI: proof_module_atomic_identity, proof_service_c_abi_null_and_lifecycle_guards
+                // KANI: proof_module_handle_publication
                 unsafe { rt_rc_dec_acyclic(candidate) };
                 winner
             }
@@ -126,8 +143,14 @@ pub(crate) unsafe fn module_handle(
 }
 
 /// Allocates a `Shared(1)` handle owning `value`, wrapped as an RAII claim.
-pub(crate) fn new_owned_handle<T>(desc: &'static TypeDesc, value: T) -> OwnedHandle {
-    OwnedHandle(new_handle(desc, value))
+pub(crate) fn new_owned_handle<T: Send + Sync + 'static>(
+    desc: &'static HandleDesc<T>,
+    value: T,
+) -> OwnedHandle {
+    let obj = new_handle(desc, value);
+    // SAFETY: new_handle returns a fresh shared claim on this payload.
+    // KANI: proof_rt_handle_payload_roundtrip
+    OwnedHandle(unsafe { Claim::take(obj) })
 }
 
 /// Borrows the boxed payload of `obj` if it is a live handle of `desc`'s type.
@@ -140,7 +163,7 @@ pub(crate) fn new_owned_handle<T>(desc: &'static TypeDesc, value: T) -> OwnedHan
 // KANI: proof_rt_handle_payload_roundtrip
 pub(crate) unsafe fn handle_ref<'a, T>(
     obj: *const ObjHeader,
-    desc: &'static TypeDesc,
+    desc: &'static HandleDesc<T>,
 ) -> Option<&'a T> {
     if obj.is_null() {
         return None;
@@ -148,10 +171,12 @@ pub(crate) unsafe fn handle_ref<'a, T>(
     // SAFETY: `obj` is a live ARC object carrying a valid `'static` TypeDesc.
     // KANI: proof_rt_handle_payload_roundtrip
     let actual = unsafe { (*obj).desc() };
-    if actual.type_id != desc.type_id || actual.size != HANDLE_OBJ_SIZE {
+    // Numeric IDs can collide. Only the original static descriptor ties
+    // this allocation to the Rust payload type and its destruction hook.
+    if !core::ptr::eq(actual, &desc.raw) {
         return None;
     }
-    // SAFETY: Matching type ID implies `obj` was built by `new_handle::<T>`.
+    // SAFETY: Descriptor identity establishes a live handle of exactly `T`.
     // KANI: proof_rt_handle_payload_roundtrip
     let boxed = unsafe { read_payload_word::<T>(obj.cast::<u8>().add(OBJ_HEADER_SIZE)) };
     if boxed.is_null() {
@@ -165,78 +190,87 @@ pub(crate) unsafe fn handle_ref<'a, T>(
 /// Tie a borrowed opaque input to one stack argument, like `Input::from_slot`.
 ///
 /// # Safety
-/// The slot holds null or a live claim throughout the call. The descriptor
-/// must identify exactly the boxed type `T`.
+/// The slot holds null or a live claim throughout the call. A descriptor
+/// mismatch returns `None` without borrowing the payload.
 // SAFETY: Only ABI adapters holding the caller's claim may construct this borrow.
 // KANI: proof_rt_handle_payload_roundtrip
 pub(crate) unsafe fn borrow_from_slot<'a, T>(
     slot: &'a *const ObjHeader,
-    desc: &'static TypeDesc,
+    desc: &'static HandleDesc<T>,
 ) -> Option<&'a T> {
     // SAFETY: The caller holds the claim through the slot's lifetime.
     // KANI: proof_rt_handle_payload_roundtrip
     unsafe { handle_ref(*slot, desc) }
 }
 
-/// RAII strong reference to a runtime handle (released with `rt_rc_dec`).
-pub(crate) struct OwnedHandle(*mut ObjHeader);
+/// A live claim whose graph has already been promoted. The payload and
+/// every object accessible through it must support the intended task use.
+#[derive(Clone)]
+#[repr(transparent)]
+pub(crate) struct OwnedHandle(Claim);
 
-// SAFETY: Runtime handles are created `Shared` (atomic counts) and their
-// payloads are `Sync` runtime state, so claims may move across tasks.
+// SAFETY: Construction requires a shared graph with a thread-safe payload.
+// The raw local claim cannot cross tasks until this boundary.
 // KANI: proof_rt_handle_payload_roundtrip
 unsafe impl Send for OwnedHandle {}
-// SAFETY: See `Send`; shared borrows only read the immutable handle pointer.
+// SAFETY: Shared borrows read an immutable pointer and clone with atomic ARC.
 // KANI: proof_rt_handle_payload_roundtrip
 unsafe impl Sync for OwnedHandle {}
 
 impl OwnedHandle {
-    /// Retains `obj` (`+1`) and wraps the new claim. Returns `None` for null.
+    /// Retain an object that can already be used on other tasks.
     ///
     /// # Safety
-    /// `obj` must be null or a live ARC object.
+    /// A non-null object is live, promoted and safe to share.
     // KANI: proof_rt_handle_payload_roundtrip
+    #[inline]
+    #[cfg_attr(kani, kani::requires(crate::kani_proofs::arc::shared_or_empty(obj)))]
     pub(crate) unsafe fn retain(obj: *mut ObjHeader) -> Option<Self> {
         if obj.is_null() {
             return None;
         }
-        // SAFETY: Caller guarantees `obj` is live.
+        // SAFETY: The caller guarantees the borrowed object stays alive.
         // KANI: proof_rt_handle_payload_roundtrip
-        unsafe { crate::arc::header::rt_rc_inc(obj) };
-        Some(Self(obj))
+        Some(Self(unsafe { Claim::retain(obj) }))
     }
 
-    /// Returns the raw handle pointer (borrowed; claim stays with `self`).
+    /// Capture a potentially task-local input for a stream.
+    ///
+    /// # Safety
+    /// A non-null input must be held live, eligible for promotion on this
+    /// task, and safe for concurrent use once promoted.
+    // KANI: proof_stream_array_capture
+    #[inline]
+    pub(crate) unsafe fn capture(obj: *mut ObjHeader) -> Option<Self> {
+        if obj.is_null() {
+            return None;
+        }
+        // SAFETY: The caller holds the claim during graph promotion.
+        // KANI: proof_stream_array_capture
+        let held = unsafe { Claim::capture(obj) };
+        #[cfg(kani)]
+        assert!(crate::kani_proofs::arc::shared_or_empty(held.as_ptr()));
+        Some(Self(held))
+    }
+
+    /// Borrow a matching boxed payload for at most the life of this claim.
+    pub(crate) fn payload<T>(&self, desc: &'static HandleDesc<T>) -> Option<&T> {
+        // SAFETY: The guard keeps the object live. Descriptor identity
+        // establishes the exact boxed type before any payload access.
+        // KANI: proof_rt_handle_payload_roundtrip
+        unsafe { handle_ref(self.as_ptr(), desc) }
+    }
+
+    /// Borrow the handle while keeping the reference alive.
+    #[inline]
     pub(crate) fn as_ptr(&self) -> *mut ObjHeader {
-        self.0
+        self.0.as_ptr()
     }
 
-    /// Returns a fresh `+1` claim for the caller (keeps `self`'s claim).
-    pub(crate) fn clone_raw(&self) -> *mut ObjHeader {
-        // SAFETY: `self` holds a live strong claim on `self.0`.
-        // KANI: proof_rt_handle_payload_roundtrip
-        unsafe { crate::arc::header::rt_rc_inc(self.0) };
-        self.0
-    }
-
-    /// Transfers `self`'s claim to the caller as a raw `+1` pointer.
+    /// Transfer this claim to the caller.
+    #[inline]
     pub(crate) fn into_raw(self) -> *mut ObjHeader {
-        let ptr = self.0;
-        core::mem::forget(self);
-        ptr
-    }
-}
-
-impl Clone for OwnedHandle {
-    fn clone(&self) -> Self {
-        Self(self.clone_raw())
-    }
-}
-
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        // SAFETY: `self` owns exactly one strong claim on the live `self.0`.
-        // KANI: proof_rt_handle_payload_roundtrip
-        unsafe { crate::arc::header::rt_rc_dec(self.0) };
+        self.0.into_raw()
     }
 }
 
@@ -254,8 +288,19 @@ mod tests {
         }
     }
 
-    static PROBE_DESC: TypeDesc = handle_desc(0x7E57_0001, destroy_boxed::<Probe>);
-    static OTHER_DESC: TypeDesc = handle_desc(0x7E57_0002, destroy_boxed::<u64>);
+    static PROBE_DESC: HandleDesc<Probe> = HandleDesc::new(0x7E57_0001);
+    static OTHER_DESC: HandleDesc<u64> = HandleDesc::new(0x7E57_0002);
+
+    #[test]
+    fn distinct_handles_with_the_same_id_are_not_interchangeable() {
+        // Same size, alignment, and destruction code. Both projections are
+        // safe Rust, so only the exact descriptor may expose the payload.
+        static WORD: HandleDesc<u32> = HandleDesc::new(17);
+        static SCALAR: HandleDesc<char> = HandleDesc::new(17);
+        let handle = new_owned_handle(&WORD, u32::from('a'));
+        assert_eq!(handle.payload(&WORD), Some(&u32::from('a')));
+        assert!(handle.payload(&SCALAR).is_none());
+    }
 
     #[test]
     fn handle_drops_payload_once_on_final_release() {

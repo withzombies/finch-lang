@@ -3,13 +3,11 @@
 //! (`guide/src/stdlib/intro.md#value-vs-reference-semantics`, `guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 
 use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error};
-use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
 
 use finch_abi::{
     BufferHeader, CycleColor, MAX_STRONG_COUNT, OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE, ObjHeader,
-    TypeDesc, TypeFlags,
+    TypeDesc,
 };
 
 use crate::arc::cycles::{record_suspect_current, unlink_suspect_current};
@@ -131,26 +129,6 @@ pub(crate) fn record_drop_hook() {
 }
 
 // ---------------------------------------------------------------------------
-// Variable-size storage-only free hooks (used by cycle collector white sweep)
-// ---------------------------------------------------------------------------
-
-/// Hook type releasing only the backing allocation of a `VARIABLE_SIZE` buffer
-/// without releasing its elements (used during cycle-collector white sweep).
-pub type VariableStorageFreeFn = unsafe fn(*mut ObjHeader);
-
-static VAR_FREE_HOOKS: OnceLock<Mutex<HashMap<u64, VariableStorageFreeFn>>> = OnceLock::new();
-
-fn var_free_hooks() -> &'static Mutex<HashMap<u64, VariableStorageFreeFn>> {
-    VAR_FREE_HOOKS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Registers a storage-only deallocator for a `VARIABLE_SIZE` `TypeDesc::type_id`.
-pub fn register_variable_storage_free_hook(type_id: u64, hook: VariableStorageFreeFn) {
-    let mut guard = var_free_hooks().lock().unwrap_or_else(|e| e.into_inner());
-    guard.insert(type_id, hook);
-}
-
-// ---------------------------------------------------------------------------
 // Allocation & Deallocation
 // ---------------------------------------------------------------------------
 
@@ -254,42 +232,50 @@ pub(crate) unsafe fn dealloc_fixed_object(obj: *mut ObjHeader, desc: &TypeDesc) 
     }
 }
 
-/// Frees raw storage for any object (fixed-size or registered `VARIABLE_SIZE`)
+/// Frees raw storage for a fixed-size object or built-in collection buffer
 /// without running `drop_hook` or `destroy_fields`. Used by the cycle
 /// collector's white sweep after outgoing edges have been queued.
 ///
 /// # Safety
 /// `obj` must be a valid, dead allocation whose outgoing references and weak
 /// links have already been handled.
-// KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+// KANI: proof_arc_object_rollback
 pub(crate) unsafe fn dealloc_raw_storage_only(obj: *mut ObjHeader) {
     if obj.is_null() {
         return;
     }
     // SAFETY: `obj` still holds its valid `'static` `TypeDesc` pointer.
-    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+    // KANI: proof_arc_object_rollback
     let desc = unsafe { (*obj).desc() };
     if desc.flags.is_variable_size() {
-        let hook = {
-            let guard = var_free_hooks().lock().unwrap_or_else(|e| e.into_inner());
-            guard.get(&desc.type_id).copied()
+        use crate::collections::{
+            array, dict, set,
+            storage::{self, Storage},
+            string,
         };
-        if let Some(free_fn) = hook {
-            // SAFETY: Registered hook matches `desc.type_id` and frees only raw storage.
-            // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
-            unsafe {
-                free_fn(obj);
-            }
-        } else {
+        let Some(layout) = storage::for_descriptor(desc) else {
             eprintln!(
-                "finch runtime trap: missing variable storage free hook for type_id={}",
+                "finch runtime trap: unknown variable buffer type_id={}",
                 desc.type_id
             );
             std::process::abort();
+        };
+        // SAFETY: Each built-in ID chooses the corresponding allocation
+        // layout. Every element has been released or moved already.
+        // KANI: proof_arc_variable_storage
+        unsafe {
+            match layout {
+                Storage::Array => array::array_free_storage_only(obj),
+                Storage::Dictionary => dict::dict_free_storage_only(obj),
+                Storage::Set => set::set_free_storage_only(obj),
+                Storage::String => string::string_free_storage_only(obj),
+                #[cfg(all(feature = "kani-check", not(kani)))]
+                Storage::Probe => crate::kani_proofs::retire::free(obj),
+            }
         }
     } else {
         // SAFETY: Fixed-size object allocated via `fixed_object_layout(desc)`.
-        // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+        // KANI: proof_arc_object_rollback
         unsafe {
             dealloc_fixed_object(obj, desc);
         }
@@ -302,12 +288,17 @@ pub(crate) unsafe fn dealloc_raw_storage_only(obj: *mut ObjHeader) {
 /// their own ARC modes.
 ///
 /// # Safety
-/// `desc` must be a valid, non-null, 8-byte-aligned pointer to a `'static` [`TypeDesc`].
+/// `desc` must point to an aligned static [`TypeDesc`] for a fixed-size
+/// allocation with room for its header.
 #[unsafe(no_mangle)]
-// KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+// KANI: proof_arc_object_rollback
+#[cfg_attr(
+    kani,
+    kani::requires(crate::kani_proofs::allocation::fixed_descriptor(desc))
+)]
 pub unsafe extern "C" fn rt_alloc_obj(desc: *const TypeDesc) -> *mut ObjHeader {
     // SAFETY: The caller supplies an aligned static fixed-layout descriptor.
-    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+    // KANI: proof_arc_object_rollback
     unsafe {
         if !desc.is_null() && (*desc).flags.is_actor() {
             alloc_obj_shared(desc)
@@ -324,31 +315,41 @@ pub unsafe extern "C" fn rt_alloc_obj(desc: *const TypeDesc) -> *mut ObjHeader {
 /// Passing null is a safe no-op.
 ///
 /// # Safety
-/// If `obj` is non-null, it must be an exclusively owned allocation from
-/// `rt_alloc_obj` whose fields have already been cleaned up and that will never
-/// be accessed again.
+/// If `obj` is non-null, the caller must hold the sole constructor claim
+/// from `rt_alloc_obj` and have cleaned up any initialized fields. No weak
+/// upgrade or other access may race rollback. Existing weak slots can be
+/// read again once this operation has invalidated them.
 #[unsafe(no_mangle)]
-// KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+// KANI: proof_arc_object_rollback
+#[cfg_attr(
+    kani,
+    kani::requires(crate::kani_proofs::allocation::rollback_or_empty(obj))
+)]
 pub unsafe extern "C" fn rt_dealloc_obj(obj: *mut ObjHeader) {
     if obj.is_null() {
         return;
     }
     // SAFETY: `obj` is live header memory owned exclusively by the caller.
-    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+    // KANI: proof_arc_object_rollback
     if unsafe { (*obj).is_buffered() } {
         // SAFETY: `obj` is buffered in the current task's suspect list.
-        // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+        // KANI: proof_arc_partial_unlink
         unsafe {
             unlink_suspect_current(obj);
         }
     }
-    // SAFETY: Invalidating weak links before freeing prevents dangling weak reads.
-    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+    // This ABI consumes an unpublished constructor claim, Local(+1) or
+    // Shared(-1) for an actor. The caller excludes competing upgrades.
+    // Mark it dead before invalidating observers. A normal final release
+    // would also run hooks on fields the caller already cleaned up.
+    // SAFETY: The caller exclusively owns this header until the raw free.
+    // KANI: proof_arc_object_rollback
     unsafe {
+        (*obj).count.store(0, Ordering::Release);
         invalidate_weak_for(obj);
     }
     // SAFETY: Caller guarantees fields were already cleaned up.
-    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+    // KANI: proof_arc_object_rollback
     unsafe {
         dealloc_raw_storage_only(obj);
     }
@@ -402,6 +403,7 @@ pub(crate) unsafe fn try_inc_nonzero(obj: *mut ObjHeader) -> Option<isize> {
 /// If `obj` is non-null, the caller must hold a live strong reference to `obj`.
 #[unsafe(no_mangle)]
 // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+#[cfg_attr(kani, kani::requires(crate::kani_proofs::arc::live_or_empty(obj)))]
 pub unsafe extern "C" fn rt_rc_inc(obj: *mut ObjHeader) {
     if obj.is_null() {
         return;
@@ -476,6 +478,10 @@ pub(crate) enum RcDecStep {
 /// If `obj` is non-null, the caller transfers one owned strong claim on `obj`.
 // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
 #[inline]
+#[cfg_attr(
+    kani,
+    kani::requires(crate::kani_proofs::arc::releasable_or_empty(obj))
+)]
 pub(crate) unsafe fn rc_dec_step_kernel(obj: *mut ObjHeader, check_cyclic: bool) -> RcDecStep {
     if obj.is_null() {
         return RcDecStep::KeepAlive;
@@ -521,27 +527,27 @@ pub(crate) unsafe fn rc_dec_step_kernel(obj: *mut ObjHeader, check_cyclic: bool)
 ///
 /// # Safety
 /// If `obj` is non-null, the caller transfers one owned strong claim on `obj`.
-// KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+// KANI: proof_arc_release_dispatch
 #[inline]
 unsafe fn rc_dec_impl(obj: *mut ObjHeader, check_cyclic: bool) {
     // SAFETY: Caller transfers one owned strong claim on `obj`.
-    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+    // KANI: proof_arc_release_dispatch
     match unsafe { rc_dec_step_kernel(obj, check_cyclic) } {
         RcDecStep::KeepAlive => {}
         RcDecStep::DestroyNow => {
             // SAFETY: Count reached 0 with exclusive ownership transferred here.
-            // KANI: proof_arc_worklist_destruction_order
+            // KANI: proof_arc_release_dispatch
             unsafe {
                 destroy_object_iterative(obj);
             }
         }
         RcDecStep::CheckSuspect => {
             // SAFETY: `obj` is still live (`next > 0`) and carries a valid `TypeDesc`.
-            // KANI: proof_arc_cycle_collector_transitions_and_traversability
+            // KANI: proof_arc_partial_unlink
             let desc = unsafe { (*obj).desc() };
             if desc.flags.can_cycle() {
                 // SAFETY: `obj` is live, local, and potentially cyclic.
-                // KANI: proof_arc_cycle_collector_transitions_and_traversability
+                // KANI: proof_arc_partial_unlink
                 unsafe {
                     record_suspect_current(obj);
                 }
@@ -556,10 +562,10 @@ unsafe fn rc_dec_impl(obj: *mut ObjHeader, check_cyclic: bool) {
 /// # Safety
 /// If `obj` is non-null, the caller must transfer one owned strong claim on `obj`.
 #[unsafe(no_mangle)]
-// KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+// KANI: proof_arc_release_dispatch
 pub unsafe extern "C" fn rt_rc_dec(obj: *mut ObjHeader) {
     // SAFETY: Forwarded from caller contract.
-    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+    // KANI: proof_arc_release_dispatch
     unsafe { rc_dec_impl(obj, true) };
 }
 
@@ -569,10 +575,10 @@ pub unsafe extern "C" fn rt_rc_dec(obj: *mut ObjHeader) {
 /// # Safety
 /// If `obj` is non-null, the caller must transfer one owned strong claim on `obj`.
 #[unsafe(no_mangle)]
-// KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+// KANI: proof_arc_release_dispatch
 pub unsafe extern "C" fn rt_rc_dec_acyclic(obj: *mut ObjHeader) {
     // SAFETY: Forwarded from caller contract.
-    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+    // KANI: proof_arc_release_dispatch
     unsafe { rc_dec_impl(obj, false) };
 }
 
@@ -583,10 +589,10 @@ pub unsafe extern "C" fn rt_rc_dec_acyclic(obj: *mut ObjHeader) {
 /// # Safety
 /// If `obj` is non-null, the caller must transfer one owned strong claim on `obj`.
 #[unsafe(no_mangle)]
-// KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+// KANI: proof_arc_partial_unlink
 pub unsafe extern "C" fn rt_rc_dec_cyclic(obj: *mut ObjHeader) {
     // SAFETY: Forwarded from caller contract.
-    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+    // KANI: proof_arc_partial_unlink
     unsafe { rc_dec_impl(obj, true) };
 }
 
@@ -661,17 +667,6 @@ pub unsafe fn try_demote_unique_cow_buffer(buf: *mut BufferHeader) -> bool {
 // Publication Promotion (`guide/src/isolation-and-sending.md`)
 // ---------------------------------------------------------------------------
 
-extern "C" fn push_child_to_worklist(child: *mut ObjHeader, ctx: *mut u8) {
-    if child.is_null() {
-        return;
-    }
-    // SAFETY: `ctx` is a valid `&mut Vec<*mut ObjHeader>` passed by the caller
-    // of `visit_strong`.
-    // KANI: proof_arc_publication_promotion_monotonicity
-    let work = unsafe { &mut *ctx.cast::<Vec<*mut ObjHeader>>() };
-    work.push(child);
-}
-
 /// Pure TLS-free kernel flipping an unbuffered `Local` `ObjHeader` into `Shared`
 /// mode (`+n -> -n`) and resetting any non-Black cycle color.
 ///
@@ -700,124 +695,44 @@ pub(crate) unsafe fn flip_unbuffered_header_to_shared(obj: *mut ObjHeader) {
 ///
 /// # Safety
 /// `obj` must be a valid, live `ObjHeader` under exclusive task-local access.
-// KANI: proof_arc_publication_promotion_monotonicity
+// KANI: proof_cycle_task_unlink
 pub(crate) unsafe fn flip_local_header_to_shared(obj: *mut ObjHeader) {
     if obj.is_null() {
         return;
     }
     // SAFETY: `obj` was discovered live and local under exclusive task access.
-    // KANI: proof_arc_publication_promotion_monotonicity
+    // KANI: proof_cycle_task_unlink
     if unsafe { (*obj).is_buffered() } {
         // Shared objects must never remain in a task's local suspect list.
         // SAFETY: `obj` is buffered in the current task's suspect list.
-        // KANI: proof_arc_publication_promotion_monotonicity
+        // KANI: proof_cycle_task_unlink
         unsafe {
             unlink_suspect_current(obj);
         }
     }
     // SAFETY: `obj` is unbuffered and live under exclusive task access.
-    // KANI: proof_arc_publication_promotion_monotonicity
+    // KANI: proof_cycle_task_unlink
     unsafe {
         flip_unbuffered_header_to_shared(obj);
     }
 }
 
-/// Promotes `root` and all reachable local strong descendants to `Shared`
-/// (atomic negative count) mode using a two-phase iterative worklist DFS
-/// (`guide/src/isolation-and-sending.md`).
-///
-/// Already-shared subtrees are skipped, diamonds are visited and converted
-/// exactly once, and discovery completes before any count word is flipped so
-/// scratch allocation failure can never leave a partially promoted graph.
+/// Promotes the local strong graph to shared ARC. Visit each allocation
+/// at most once, skipping shared subtrees. Enumerate strong fields before
+/// changing the discovered counts so cycles and diamonds keep their edges.
 ///
 /// # Safety
-/// If `root` is non-null, the caller must hold a live strong reference to `root`
-/// and have exclusive task-local access to the local portion of the reachable
-/// graph prior to cross-task publication.
+/// The caller must hold a live root (or pass null) and have exclusive
+/// task-local access to its local descendants until publication completes.
 #[unsafe(no_mangle)]
-// KANI: proof_arc_publication_promotion_monotonicity
+// KANI: proof_publication_graph
 pub unsafe extern "C" fn rt_make_shared(root: *mut ObjHeader) {
-    if root.is_null() {
-        return;
-    }
-    // Fast skip: already shared or dead.
-    // SAFETY: Caller holds a live strong reference to `root`.
-    // KANI: proof_arc_publication_promotion_monotonicity
-    if unsafe { (*root).count.load(Ordering::Acquire) } <= 0 {
-        return;
-    }
-
-    // Phase 1: complete iterative DFS discovery before flipping any header.
-    let mut work: Vec<*mut ObjHeader> = Vec::with_capacity(16);
-    #[cfg(not(kani))]
-    let mut visited: HashSet<usize> = HashSet::with_capacity(16);
-    // The single-object proof never needs the OS entropy used by RandomState.
-    // Keep the same set and insertion logic with a reproducible hash seed.
-    #[cfg(kani)]
-    let mut visited = {
-        use std::hash::{BuildHasherDefault, DefaultHasher};
-        HashSet::<usize, BuildHasherDefault<DefaultHasher>>::with_capacity_and_hasher(
-            16,
-            Default::default(),
-        )
-    };
-    let mut ordered: Vec<*mut ObjHeader> = Vec::with_capacity(16);
-    work.push(root);
-
-    while let Some(x) = work.pop() {
-        if x.is_null() {
-            continue;
-        }
-        let addr = x.addr();
-        if !visited.insert(addr) {
-            continue;
-        }
-        // SAFETY: `x` is reachable from live `root` via strong edges.
-        // KANI: proof_arc_publication_promotion_monotonicity
-        let word = unsafe { (*x).count.load(Ordering::Acquire) };
-        if word <= 0 {
-            // Already shared (or dead): skip its subtree per promotion invariant.
-            continue;
-        }
-        ordered.push(x);
-
-        // SAFETY: `x` carries a valid `'static` `TypeDesc`.
-        // KANI: proof_arc_publication_promotion_monotonicity
-        let desc = unsafe { (*x).desc() };
-        // SAFETY: `desc.payload_offset` is within `x`.
-        // KANI: proof_arc_publication_promotion_monotonicity
-        let payload = unsafe { x.cast::<u8>().add(desc.payload_offset) };
-        if let Some(visit) = desc.visit_strong {
-            visit(
-                payload,
-                push_child_to_worklist,
-                core::ptr::addr_of_mut!(work).cast::<u8>(),
-            );
-        } else if let Some(promote_children) = desc.promote_children {
-            promote_children(payload);
-        }
-    }
-
-    // Phase 2: convert every discovered local node to `Shared`, keeping its magnitude.
-    for x in ordered {
-        // SAFETY: `x` was discovered live and local under exclusive task access.
-        // KANI: proof_arc_publication_promotion_monotonicity
-        unsafe {
-            flip_local_header_to_shared(x);
-        }
-    }
+    // SAFETY: The caller holds the graph throughout publication.
+    // KANI: proof_publication_graph
+    unsafe { super::publication::publish::<false>(root) };
 }
 
-/// Whether an object keeps its count local when an exclusively transferred
-/// graph changes tasks. Only an identity without `Send` is private by itself.
-/// A closure environment, buffer or box is as shareable as the objects it
-/// holds, which its own flags cannot say when it captures another closure.
-#[inline]
-const fn is_private_identity(flags: TypeFlags) -> bool {
-    flags.is_class() && !flags.is_shareable()
-}
-
-/// Promotes the local descendants of an exclusively transferred (`sending`)
+/// Promotes the local descendants of an exclusively transferred (`move`)
 /// graph that another task may also hold, while keeping private objects in
 /// `Local` mode (`guide/src/isolation-and-sending.md`,
 /// `guide/src/stdlib/prelude.md#scoped`).
@@ -832,79 +747,9 @@ const fn is_private_identity(flags: TypeFlags) -> bool {
 /// and have exclusive task-local access to the local portion of the graph prior
 /// to transfer.
 #[unsafe(no_mangle)]
-// KANI: proof_arc_publication_promotion_monotonicity
+// KANI: proof_publication_transfer
 pub unsafe extern "C" fn rt_make_shared_leaves(root: *mut ObjHeader) {
-    if root.is_null() {
-        return;
-    }
-
-    let mut work: Vec<*mut ObjHeader> = Vec::with_capacity(16);
-    let mut visited: HashSet<usize> = HashSet::with_capacity(16);
-    let mut local: Vec<*mut ObjHeader> = Vec::with_capacity(16);
-    // Unflagged containers by the address of each child they hold.
-    let mut holders: HashMap<usize, Vec<usize>> = HashMap::new();
-    let mut private: Vec<usize> = Vec::new();
-    work.push(root);
-
-    while let Some(x) = work.pop() {
-        if x.is_null() {
-            continue;
-        }
-        let addr = x.addr();
-        if !visited.insert(addr) {
-            continue;
-        }
-        // SAFETY: `x` is reachable from live `root` via strong edges.
-        // KANI: proof_arc_publication_promotion_monotonicity
-        let word = unsafe { (*x).count.load(Ordering::Acquire) };
-        if word <= 0 {
-            // Already shared (or dead): skip its subtree.
-            continue;
-        }
-        // SAFETY: `x` carries a valid `'static` `TypeDesc`.
-        // KANI: proof_arc_publication_promotion_monotonicity
-        let desc = unsafe { (*x).desc() };
-        local.push(x);
-        if is_private_identity(desc.flags) {
-            private.push(addr);
-        }
-        // Always traverse children to reach shareable leaves underneath local classes.
-        // SAFETY: `desc.payload_offset` is within `x`.
-        // KANI: proof_arc_publication_promotion_monotonicity
-        let payload = unsafe { x.cast::<u8>().add(desc.payload_offset) };
-        if let Some(visit) = desc.visit_strong {
-            let first_child = work.len();
-            visit(
-                payload,
-                push_child_to_worklist,
-                core::ptr::addr_of_mut!(work).cast::<u8>(),
-            );
-            if !desc.flags.is_shareable() && !desc.flags.is_class() {
-                for child in work.iter().skip(first_child) {
-                    holders.entry(child.addr()).or_default().push(addr);
-                }
-            }
-        }
-    }
-
-    // A container of a private object is private too, through any nesting.
-    let mut keep_local: HashSet<usize> = HashSet::new();
-    while let Some(addr) = private.pop() {
-        if keep_local.insert(addr)
-            && let Some(owners) = holders.get(&addr)
-        {
-            private.extend(owners);
-        }
-    }
-
-    for x in local {
-        if keep_local.contains(&x.addr()) {
-            continue;
-        }
-        // SAFETY: `x` is a live local node discovered in Phase 1.
-        // KANI: proof_arc_publication_promotion_monotonicity
-        unsafe {
-            flip_local_header_to_shared(x);
-        }
-    }
+    // SAFETY: The caller transfers the local graph to one new task.
+    // KANI: proof_publication_transfer
+    unsafe { super::publication::publish::<true>(root) };
 }

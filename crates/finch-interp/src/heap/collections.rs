@@ -81,10 +81,8 @@ impl Heap<'_> {
     }
 
     pub(super) fn grow(&mut self, count: usize) -> Eval<()> {
-        if count > MAX_VALUES - self.values {
-            return Err(limit("collection storage limit reached"));
-        }
-        self.values += count;
+        self.values = super::budget::charged(self.values, count, MAX_VALUES)
+            .ok_or_else(|| limit("collection storage limit reached"))?;
         Ok(())
     }
 

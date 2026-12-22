@@ -3,6 +3,15 @@
 use core::{ffi::c_void, pin::Pin};
 use std::boxed::Box;
 
+// Null creates a new future. A resumed or cancelled one must have room
+// for this concrete type. The scheduler supplies type identity and pinning.
+#[cfg(kani)]
+pub(super) fn valid_slot<T>(slot: *mut c_void) -> bool {
+    let ptr = slot.cast::<T>();
+    ptr.is_null()
+        || (ptr.is_aligned() && (core::mem::size_of::<T>() == 0 || kani::mem::is_inbounds(ptr)))
+}
+
 /// Initialize once, keep the value pinned through every visit, and drop
 /// in place at the first terminal visit. The caller decides when to end.
 ///
@@ -12,6 +21,7 @@ use std::boxed::Box;
 /// or re-enter, and the caller must finish before releasing those owners.
 // SAFETY: Bindgen instantiates this with exactly one concrete future per export.
 // KANI: proof_async_future_slot
+#[cfg_attr(kani, kani::requires(valid_slot::<T>(*slot)))]
 pub(super) unsafe fn visit<T>(
     slot: &mut *mut c_void,
     create: impl FnOnce() -> T,

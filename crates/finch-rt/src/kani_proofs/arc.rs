@@ -695,3 +695,46 @@ pub(super) fn proof_actor_graph_lifetime() {
         dealloc_fixed_object(root, &DESC);
     }
 }
+/// Mechanical part of the retain/release contract for every call reached
+/// by Kani. Null is the empty handle. The allocation must still hold a live
+/// count, even when its last release has not yet reclaimed the storage.
+/// An accessible header cannot tell us which caller owns the claim.
+#[cfg(kani)]
+pub(crate) fn live_or_empty(obj: *const finch_abi::ObjHeader) -> bool {
+    if obj.is_null() {
+        return true;
+    }
+    if !kani::mem::can_dereference(obj) {
+        return false;
+    }
+    // SAFETY: Kani has checked the complete header is readable. Only inspect
+    // its atomic word. The descriptor may refer to separate storage.
+    let count = unsafe { (*obj).strong_count(Ordering::Relaxed) };
+    count != 0 && count <= MAX_STRONG_COUNT
+}
+
+/// During group teardown the collector reserves one extra pin even when
+/// every ordinary claim is in use. Only a release may see this sentinel.
+/// A positive count this large is never valid, even during teardown.
+#[cfg(kani)]
+pub(crate) fn releasable_or_empty(obj: *const ObjHeader) -> bool {
+    if live_or_empty(obj) {
+        return true;
+    }
+    if !kani::mem::can_dereference(obj) {
+        return false;
+    }
+    // SAFETY: the full header passed Kani's readability check above.
+    let word = unsafe { (*obj).count.load(Ordering::Relaxed) };
+    word == -((MAX_STRONG_COUNT + 1) as isize)
+}
+
+/// A positive local count cannot protect a claim sent to another worker.
+#[cfg(kani)]
+pub(crate) fn shared_or_empty(obj: *const finch_abi::ObjHeader) -> bool {
+    if !live_or_empty(obj) {
+        return false;
+    }
+    // SAFETY: live_or_empty checked the non-null header above.
+    obj.is_null() || unsafe { (*obj).is_shared(Ordering::Relaxed) }
+}

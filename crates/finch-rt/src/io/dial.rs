@@ -94,7 +94,7 @@ fn connect(host: Host<'_>, port: u16, deadline: Deadline) -> Result<Socket, IoEr
     for target in &mut targets {
         target.set_port(port);
     }
-    Socket::from_stream(tcp(&targets, deadline)?)
+    tcp(&targets, deadline).map(Socket::from_stream)
 }
 
 fn interleave(addresses: &[SocketAddr]) -> Vec<SocketAddr> {
@@ -138,8 +138,11 @@ fn start(target: SocketAddr) -> Result<Attempt, IoError> {
     }
 }
 
-fn connected(socket: &Attempt) -> Result<bool, IoError> {
+pub(super) fn connected(socket: &Attempt) -> Result<bool, IoError> {
     if let Some(error) = socket.take_error().map_err(io_error)? {
+        if error.raw_os_error() == Some(libc::EINPROGRESS) {
+            return Ok(false);
+        }
         return Err(io_error(error));
     }
     match socket.peer_addr() {

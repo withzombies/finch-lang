@@ -524,13 +524,6 @@ pub fn proof_utf8_checked_slice_soundness() {
     kani,
     kani::stub(crate::arc::worklist::destroy_object_iterative, super::leaf::destroy)
 )]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::collections::string::string_from_str,
-        crate::collections::string::alloc_string_buffer_raw
-    )
-)]
 #[cfg_attr(kani, kani::unwind(8))]
 pub fn proof_utf8_real_rt_string_slice_utf8_soundness() {
     let sample = "a\u{00E9}\u{1F980}"; // bytes: [0..1] 'a', [1..3] 'é', [3..7] '🦀'
@@ -657,13 +650,6 @@ pub fn proof_utf8_real_rt_string_from_utf8_array_soundness() {
     kani,
     kani::stub(crate::arc::worklist::destroy_object_iterative, super::leaf::destroy)
 )]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::collections::string::string_from_str,
-        crate::collections::string::alloc_string_buffer_raw
-    )
-)]
 #[cfg_attr(kani, kani::unwind(3))]
 pub fn proof_utf8_exact_byte_equality_non_normalizing() {
     let composed = string_from_str("\u{00E9}");
@@ -756,13 +742,6 @@ pub fn proof_utf8_normalization_form_u8_bijection() {
 #[cfg_attr(
     kani,
     kani::stub(crate::arc::worklist::destroy_object_iterative, super::leaf::destroy)
-)]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::collections::string::string_from_str,
-        crate::collections::string::alloc_string_buffer_raw
-    )
 )]
 #[cfg_attr(kani, kani::unwind(4))]
 pub fn proof_utf8_real_string_from_utf8_roundtrip_zero_leak() {

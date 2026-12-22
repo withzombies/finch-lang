@@ -3,8 +3,8 @@
 //! `crates/finch-rt/src/batteries/**`:
 //! - Input borrows and validation through the production ABI adapter.
 //! - `wire.rs`: `fill_u8_array_from_parts`,
-//!   `alloc_u8_array_raw_from_parts`, `alloc_u8_array_from_parts`, `wire_ok_raw`,
-//!   `wire_err_raw`, `validate_random_bytes_count`, `validate_hkdf_out_len`,
+//!   `alloc_u8_array_parts`, `alloc_u8_array_from_parts`, `wire_ok`,
+//!   `wire_err`, `validate_random_bytes_count`, `validate_hkdf_out_len`,
 //!   `validate_aead_inputs`, `validate_argon2_params`, `is_all_zero_32`,
 //!   `validate_compress_alg`, `validate_compress_level`, `validate_decompress_max_out`,
 //!   `exceeds_max_out`, `parse_regex_flags`, `validate_non_negative_limit`,
@@ -16,7 +16,7 @@ use crate::batteries::input::Input;
 use crate::batteries::mem_rt::{rt_mem_ct_eq, rt_mem_wipe_handle};
 use crate::batteries::wire::{
     MAX_BIGNUM_POW_EXP, MAX_BIGNUM_SHIFT, MAX_DECOMPRESS_LIMIT, MAX_HKDF_SHA256_LEN,
-    MAX_RANDOM_BYTES, MIN_ARGON2_SALT_LEN, alloc_u8_array_raw_from_parts, ct_eq_slices,
+    MAX_RANDOM_BYTES, MIN_ARGON2_SALT_LEN, alloc_u8_array_from_parts, ct_eq_slices,
     encode_len_prefixed_pair, encode_regex_captures_matched_payload, encode_regex_find_all_payload,
     encode_regex_split_payload, encode_regex_validate_payload, encode_tls_io_step_payload,
     encode_tls_session_info_payload, exceeds_max_out, is_all_zero_32, parse_regex_flags,
@@ -24,12 +24,12 @@ use crate::batteries::wire::{
     validate_argon2_params, validate_bignum_pow_exp, validate_bignum_radix, validate_bignum_shift,
     validate_compress_alg, validate_compress_level, validate_decompress_max_out,
     validate_hkdf_out_len, validate_non_negative_limit, validate_random_bytes_count,
-    volatile_zero_bytes, wipe_u8_array_in_place_if_unique, wire_err_raw, wire_ok_raw,
+    volatile_zero_bytes, wipe_u8_array_in_place_if_unique, wire_err, wire_ok,
 };
 use crate::collections::array::{
-    alloc_array_buffer_raw, array_elem_ops_copy, array_free_storage_only, rt_array_len,
+    alloc_array_buffer, array_elem_ops_copy, array_free_storage_only, rt_array_len,
 };
-use crate::collections::string::{alloc_string_buffer_raw, string_free_storage_only};
+use crate::collections::string::{string_free_storage_only, string_from_str};
 
 #[cfg(all(feature = "kani-check", not(kani)))]
 use super::kani;
@@ -148,8 +148,8 @@ pub(super) fn proof_battery_output_adapter() {
 pub(super) fn proof_battery_input_adapter() {
     let byte: u8 = kani::any();
     let scalar: i64 = kani::any();
-    let data = alloc_u8_array_raw_from_parts(&[], &[byte]);
-    let text = alloc_string_buffer_raw("é").cast::<ObjHeader>();
+    let data = alloc_u8_array_from_parts(&[], &[byte]);
+    let text = string_from_str("é").cast::<ObjHeader>();
     assert!(!data.is_null() && !text.is_null());
     // SAFETY: The two inputs stay live and immutable through the call. Both
     // aliases borrow the same array. Each allocation is freed exactly once.
@@ -284,7 +284,7 @@ fn check_word_at<const N: usize>(data: &[u8; 10], at: i64) {
 }
 
 /// Proves `Input::bytes`, `Input::text`, `fill_u8_array_from_parts`, and
-/// `alloc_u8_array_raw_from_parts` handle null handles, live `Array<UInt8>` buffers,
+/// `alloc_u8_array_from_parts` handle null handles, live `Array<UInt8>` buffers,
 /// live `String` buffers, and non-`u8` `Array<i64>` buffers with strict provenance
 /// and exact byte preservation.
 #[cfg_attr(kani, kani::proof)]
@@ -304,10 +304,10 @@ pub(super) fn proof_batteries_wire_read_and_alloc_u8_array() {
         assert_eq!(Input::from_slot(&empty.cast_const()).text(), Ok(""));
 
         // 2. Empty prefix + empty payload allocates null empty array handle.
-        assert!(alloc_u8_array_raw_from_parts(&[], &[]).is_null());
+        assert!(alloc_u8_array_from_parts(&[], &[]).is_null());
 
         // 3. Allocate RC=1 `[UInt8]` with prefix || payload and verify exact contents.
-        let arr_obj = alloc_u8_array_raw_from_parts(&prefix, &payload);
+        let arr_obj = alloc_u8_array_from_parts(&prefix, &payload);
         assert!(!arr_obj.is_null());
         let bh = arr_obj.cast::<BufferHeader>();
         assert_eq!(rt_array_len(bh), 3);
@@ -320,11 +320,8 @@ pub(super) fn proof_batteries_wire_read_and_alloc_u8_array() {
         assert_eq!(got[2], b1);
         array_free_storage_only(arr_obj);
 
-        let replacement = crate::batteries::wire::alloc_u8_array_raw_parts([
-            &prefix,
-            &payload[..1],
-            &payload[1..],
-        ]);
+        let replacement =
+            crate::batteries::wire::alloc_u8_array_parts([&prefix, &payload[..1], &payload[1..]]);
         assert!(!replacement.is_null());
         let slot = replacement.cast_const();
         let result = Input::from_slot(&slot).bytes();
@@ -336,7 +333,7 @@ pub(super) fn proof_batteries_wire_read_and_alloc_u8_array() {
 
         // 4. Non-u8 array (`elem_size == 8`) must safely return empty slice, never OOB.
         let i64_ops = array_elem_ops_copy::<i64>();
-        let i64_arr = alloc_array_buffer_raw(2, i64_ops);
+        let i64_arr = alloc_array_buffer(2, i64_ops);
         assert!(!i64_arr.is_null());
         (*i64_arr).len = 1;
         assert!(
@@ -347,7 +344,7 @@ pub(super) fn proof_batteries_wire_read_and_alloc_u8_array() {
         array_free_storage_only(i64_arr.cast::<ObjHeader>());
 
         // 5. Finch `String` handle is read accurately by both `Input::bytes` and `Input::text`.
-        let s_hdr = alloc_string_buffer_raw("hi");
+        let s_hdr = string_from_str("hi");
         assert!(!s_hdr.is_null());
         let s_obj = s_hdr.cast::<ObjHeader>();
         assert_eq!(Input::from_slot(&s_obj.cast_const()).bytes(), b"hi");
@@ -365,16 +362,16 @@ pub(super) fn proof_batteries_wire_ok_and_err_encoding() {
     let y: u8 = kani::any();
     let err_code: u8 = kani::any();
 
-    // SAFETY: Buffers allocated via `wire_ok_raw` / `wire_err_raw` are freed once below.
+    // SAFETY: Buffers allocated via `wire_ok` / `wire_err` are freed once below.
     unsafe {
         // Empty ok response -> `[1u8]`.
-        let ok_empty = wire_ok_raw(&[]);
+        let ok_empty = wire_ok(&[]);
         assert!(!ok_empty.is_null());
         assert_eq!(Input::from_slot(&ok_empty.cast_const()).bytes(), &[1u8]);
         array_free_storage_only(ok_empty);
 
         // Non-empty ok response -> `[1u8, x, y]`.
-        let ok_obj = wire_ok_raw(&[x, y]);
+        let ok_obj = wire_ok(&[x, y]);
         assert!(!ok_obj.is_null());
         let slot = ok_obj.cast_const();
         let ok_bytes = Input::from_slot(&slot).bytes();
@@ -385,7 +382,7 @@ pub(super) fn proof_batteries_wire_ok_and_err_encoding() {
         array_free_storage_only(ok_obj);
 
         // Error response -> `[0u8, err_code, .."err"]`.
-        let err_obj = wire_err_raw(err_code, "err");
+        let err_obj = wire_err(err_code, "err");
         assert!(!err_obj.is_null());
         let slot = err_obj.cast_const();
         let err_bytes = Input::from_slot(&slot).bytes();
@@ -640,8 +637,8 @@ pub(super) fn proof_batteries_mem_ct_eq_and_volatile_wipe() {
         assert_eq!(rt_mem_ct_eq(empty, empty), 1);
         assert_eq!(rt_mem_wipe_handle(empty), 1);
 
-        let h_a = alloc_u8_array_raw_from_parts(&[], &[a0, a1]);
-        let h_b = alloc_u8_array_raw_from_parts(&[], &[b0, b1]);
+        let h_a = alloc_u8_array_from_parts(&[], &[a0, a1]);
+        let h_b = alloc_u8_array_from_parts(&[], &[b0, b1]);
         assert!(!h_a.is_null() && !h_b.is_null());
 
         let expected = i64::from(a0 == b0 && a1 == b1);

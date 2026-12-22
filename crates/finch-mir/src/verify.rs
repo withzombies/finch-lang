@@ -1060,6 +1060,7 @@ fn check_structure(module: &MirModule, func: &MirFunction, errors: &mut Vec<Veri
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 enum SlotState {
     Uninit,
     Moved,
@@ -1067,10 +1068,15 @@ enum SlotState {
     MaybeInit,
 }
 
+#[cfg(any(kani, test))]
+mod slot_contracts;
+
 impl SlotState {
-    /// Monotone join over the finite lattice:
-    /// `Uninit < Moved < MaybeInit`, `Uninit < Init < MaybeInit`.
-    const fn join(self, other: Self) -> Self {
+    /// A slot is readable only if every path initialized it. Even a single
+    /// initialized path leaves a possible ARC obligation. With no live claim,
+    /// a move on either path takes precedence over an uninitialized diagnostic.
+    #[cfg_attr(kani, kani::ensures(|result| slot_contracts::valid(self, other, *result)))]
+    fn join(self, other: Self) -> Self {
         match (self, other) {
             (Self::Uninit, Self::Uninit) => Self::Uninit,
             (Self::Moved, Self::Moved)
@@ -1084,6 +1090,20 @@ impl SlotState {
     const fn is_live(self) -> bool {
         matches!(self, Self::Init | Self::MaybeInit)
     }
+}
+
+/// Update every local before asking the worklist to revisit this block.
+/// Both predecessors describe the same function's local table.
+fn join_slots(slots: &mut [SlotState], incoming: &[SlotState]) -> bool {
+    let mut changed = false;
+    for (slot, &inc) in slots.iter_mut().zip(incoming) {
+        let next = slot.join(inc);
+        if next != *slot {
+            *slot = next;
+            changed = true;
+        }
+    }
+    changed
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1187,15 +1207,7 @@ impl BlockState {
 
     /// Joins `incoming` into `self`. Returns `true` if `self` changed.
     fn join_from(&mut self, incoming: &Self) -> bool {
-        let mut changed = false;
-
-        for (slot, &inc) in self.slots.iter_mut().zip(&incoming.slots) {
-            let next = slot.join(inc);
-            if next != *slot {
-                *slot = next;
-                changed = true;
-            }
-        }
+        let mut changed = join_slots(&mut self.slots, &incoming.slots);
 
         if !self.pre_cleared_flags.is_empty() {
             self.pre_cleared_flags.clear();

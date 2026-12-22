@@ -132,12 +132,17 @@ let text = "e\u{301}👩🏽‍💻"
 
 print("clusters=\(text.count)")         // 2
 print("scalars=\(text.scalars.count)")  // 6
-print("bytes=\(text.utf8.count)")       // 16
+print("bytes=\(text.utf8.count)")       // 18
+# precondition(text.count == 2 && text.scalars.count == 6 && text.utf8.count == 18)
 
 for ch in text {
     print(ch) // prints "é" then "👩🏽‍💻"
 }
 ```
+
+The decomposed `é` occupies three bytes. The woman, skin tone modifier,
+zero-width joiner and laptop occupy 4 + 4 + 3 + 4 more. The two clusters
+use six scalars and eighteen bytes.
 
 ### No integer indexing — use checked `slice(utf8:)`
 

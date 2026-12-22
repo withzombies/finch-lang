@@ -9,13 +9,13 @@
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
 
 use crate::codec::{
-    RtCodecEncoder, encoder_buf_len, escape_json_string, is_valid_tiny_ident, rt_codec_dec_float,
+    RtCodecEncoder, encoder_buffer, escape_json_string, is_valid_tiny_ident, rt_codec_dec_float,
     rt_codec_dec_list_elem, rt_codec_dec_list_len, rt_codec_dec_map_key, rt_codec_dec_map_len,
     rt_codec_dec_map_val, rt_codec_enc_begin_list, rt_codec_enc_boolean, rt_codec_enc_end_list,
     rt_codec_enc_field_end, rt_codec_enc_float, rt_codec_enc_free, rt_codec_enc_list_elem,
     rt_codec_enc_new, rt_codec_enc_null,
 };
-use crate::collections::string::{alloc_string_buffer_raw, string_free_storage_only};
+use crate::collections::string::{string_free_storage_only, string_from_str};
 use crate::core_io::decode_diag_str;
 use crate::ffi::{borrow_finch_string, write_out_slot};
 
@@ -147,7 +147,7 @@ pub(super) fn proof_codec_string_helpers_and_null_guards() {
     unsafe {
         assert!(borrow_finch_string(&EMPTY_BUFFER_HANDLE.cast_const()).is_empty());
 
-        let handle = alloc_string_buffer_raw(s);
+        let handle = string_from_str(s);
         let slot = handle.cast_const();
         let read_back = borrow_finch_string(&slot);
         assert_eq!(read_back.len(), 1);
@@ -181,7 +181,6 @@ pub(super) fn proof_codec_tiny_ident_and_json_escape() {
 
 // A missing output slot never needs an owned Finch string. Make that
 // a checked property: reaching this replacement is a proof failure.
-// This keeps the process-wide Once registry out of CBMC's call graph.
 // Real string allocations are verified by the collections harnesses.
 #[cfg(kani)]
 #[allow(dead_code)]
@@ -240,7 +239,7 @@ pub(super) fn proof_codec_encoder_lifecycle_and_null_guards() {
         assert_eq!(rt_codec_enc_null(enc, core::ptr::null_mut()), -1);
         rt_codec_enc_field_end(enc);
         let expected_len = (if flag != 0 { 4 } else { 5 }) + 4 + usize::from(is_tiny != 0);
-        assert_eq!(encoder_buf_len(&*enc), expected_len);
+        assert_eq!(encoder_buffer(&*enc).len(), expected_len);
         // Exercise both phases on one allocation under native tests and Miri.
         // CBMC checks the list calls separately to bound heap growth.
         #[cfg(not(kani))]
@@ -249,38 +248,69 @@ pub(super) fn proof_codec_encoder_lifecycle_and_null_guards() {
     }
 }
 
-/// Prove the production list, separator and float entry points on a fresh
-/// encoder. The two modes and all null guards are covered independently.
+/// Isolate separators from the separate string and number encoder checks.
 #[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(12))]
+#[cfg_attr(kani, kani::unwind(3))]
 #[cfg_attr(
     kani,
     kani::stub(crate::collections::string::string_from_str, unexpected_string_output)
 )]
 pub(super) fn proof_codec_encoder_list_fields() {
-    let tiny: bool = kani::any();
-    let enc = rt_codec_enc_new(u8::from(tiny));
-    assert!(!enc.is_null());
-    // SAFETY: The encoder is live and exclusively owned until its one free.
-    unsafe {
-        check_list_fields(enc, 0);
-        rt_codec_enc_free(enc);
-    }
+    let mut enc = RtCodecEncoder::with_capacity(false, 11);
+    // SAFETY: The encoder is exclusively borrowed until the trace returns.
+    unsafe { check_list_fields(&raw mut enc, 0) };
 }
 
 /// # Safety
 /// The caller owns the live encoder exclusively during these writes.
 // SAFETY: All entry points below borrow the same live encoder, one at a time.
 unsafe fn check_list_fields(enc: *mut RtCodecEncoder, expected_len: usize) {
-    // SAFETY: The caller owns the encoder. All optional outputs are null.
+    // SAFETY: The caller owns the encoder and declines optional messages.
     unsafe {
         assert_eq!(rt_codec_enc_begin_list(enc, core::ptr::null_mut()), -1);
         rt_codec_enc_list_elem(enc);
-        assert_eq!(rt_codec_enc_float(enc, 0.0, core::ptr::null_mut()), -1);
+        assert_eq!(rt_codec_enc_null(enc, core::ptr::null_mut()), -1);
         rt_codec_enc_list_elem(enc);
+        assert_eq!(rt_codec_enc_null(enc, core::ptr::null_mut()), -1);
         assert_eq!(rt_codec_enc_end_list(enc, core::ptr::null_mut()), -1);
+        let bytes = encoder_buffer(&*enc).as_bytes();
+        assert!(
+            matches!(
+                &bytes[expected_len..],
+                [
+                    b'[', b'n', b'u', b'l', b'l', b',', b'n', b'u', b'l', b'l', b']'
+                ]
+            ),
+            "the separator belongs between the two list values"
+        );
+        #[cfg(kani)]
+        kani::cover!(bytes.len() == 11, "one comma between two values");
+    }
+}
+
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(2))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::string::string_from_str, unexpected_string_output)
+)]
+pub(super) fn proof_codec_encoder_float() {
+    let enc = rt_codec_enc_new(0);
+    // SAFETY: Each write borrows the live encoder, and errors are declined.
+    unsafe {
+        assert_eq!(rt_codec_enc_float(enc, -0.0, core::ptr::null_mut()), -1);
         assert_eq!(rt_codec_enc_float(enc, f64::NAN, core::ptr::null_mut()), 0);
-        assert_eq!(encoder_buf_len(&*enc), expected_len + 6);
+        let bytes = encoder_buffer(&*enc);
+        assert!(
+            super::codec_handles::same_bytes(bytes, "0.0"),
+            "the encoder canonicalizes zero and a rejected float appends nothing"
+        );
+        #[cfg(kani)]
+        kani::cover!(
+            bytes.len() == 3,
+            "a rejected NaN leaves the finite value intact"
+        );
+        rt_codec_enc_free(enc);
     }
 }
 
@@ -414,5 +444,6 @@ pub(super) fn run_smoke_proofs() {
     proof_codec_tiny_ident_and_json_escape();
     proof_codec_encoder_lifecycle_and_null_guards();
     proof_codec_encoder_list_fields();
+    proof_codec_encoder_float();
     proof_codec_decoder_null_guards_and_handle_ownership();
 }

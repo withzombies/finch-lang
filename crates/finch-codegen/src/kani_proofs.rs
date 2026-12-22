@@ -17,6 +17,29 @@ fn alignment() -> usize {
     1 << (kani::any::<u8>() % 5)
 }
 
+/// Every representable power of two, including the high bit. Callers in
+/// struct and enum packing still have to satisfy the same precondition.
+#[cfg_attr(kani, kani::proof_for_contract(align_up))]
+pub fn proof_native_alignment() {
+    let offset = kani::any::<usize>();
+    let align = 1usize << (kani::any::<u8>() as u32 % usize::BITS);
+    let rounded = align_up(offset, align);
+    assert!(rounded >= offset);
+    #[cfg(kani)]
+    {
+        kani::cover!(
+            offset == 1 && align == 1 << (usize::BITS - 1),
+            "largest alignment"
+        );
+        kani::cover!(
+            offset == usize::MAX && rounded == offset,
+            "one-byte alignment"
+        );
+        kani::cover!(align == 16 && rounded > offset, "insert padding");
+        kani::cover!(align == 8 && rounded == offset && offset != 0, "no padding");
+    }
+}
+
 /// Prove exact rounding on the valid domain, and rejection by the checked
 /// operation for an invalid alignment or an unrepresentable result.
 #[cfg_attr(kani, kani::proof)]
@@ -192,15 +215,118 @@ pub fn proof_three_exit_outcome_header_layout() {
     }
 }
 
+/// The wire format has status, flags and two reserved bytes, the u32
+/// capacity, then the u64 scope. The capacity always stays with the
+/// allocation. The payload, if present, must fit *both* records.
+#[cfg(any(kani, test))]
+pub(crate) fn preserves_outcome_capacity(
+    ranges: &[core::ops::Range<usize>; 2],
+    error: Option<usize>,
+    capacity: usize,
+) -> bool {
+    let [head, tail] = ranges;
+    if head.start != 0 || head.end != 4 || tail.start != 8 || tail.end < 16 {
+        return false;
+    }
+    let bytes = tail.end - 16;
+    match error {
+        None => bytes == 0,
+        Some(len) => bytes <= len && bytes <= capacity && (bytes == len || bytes == capacity),
+    }
+}
+
+#[cfg_attr(kani, kani::proof_for_contract(crate::abi::forwarded_ranges))]
+pub fn proof_forwarded_outcome_contract() {
+    let capacity = kani::any::<u32>() as usize;
+    let error = kani::any::<bool>().then(kani::any::<usize>);
+    let [first, last] = crate::abi::forwarded_ranges(error, capacity);
+    assert!(first.end <= last.start);
+    #[cfg(kani)]
+    {
+        kani::cover!(
+            capacity == 8 && error.is_none(),
+            "interruption reaches a smaller caller"
+        );
+        kani::cover!(error == Some(8) && capacity == 8, "the entire error fits");
+        kani::cover!(error == Some(0) && capacity > 0, "zero sized error");
+        kani::cover!(error == Some(24) && capacity == 8, "caller limits the copy");
+        kani::cover!(
+            capacity == u32::MAX as usize && error == Some(usize::MAX),
+            "largest capacity"
+        );
+    }
+}
+
+/// Check one arbitrary byte under independently chosen return sizes.
+/// Exercise the real caller layout and classify each byte by its role.
+#[cfg_attr(kani, kani::proof)]
+pub fn proof_forwarded_outcome_bytes() {
+    let ok = kani::any::<u32>() as usize;
+    let child_ok = kani::any::<u32>() as usize;
+    let err = kani::any::<u32>() as usize;
+    let cancel = kani::any::<bool>();
+    let (caller, _) = outcome_layout(ok, err);
+    let (callee, _) = outcome_layout(child_ok, err);
+    let offset = kani::any::<usize>();
+    let [head, tail] = crate::abi::forwarded_ranges((!cancel).then_some(err), caller);
+    let copied = head.contains(&offset) || tail.contains(&offset);
+    let expected = match offset {
+        0..=3 | 8..=15 => true,
+        4..=7 => false,
+        _ => !cancel && offset - 16 < err,
+    };
+    assert!(
+        copied == expected,
+        "only exit metadata and active error bytes travel"
+    );
+    assert!(!copied || (offset < 16 + caller && offset < 16 + callee));
+    #[cfg(kani)]
+    {
+        kani::cover!(
+            caller == 8 && callee == 24 && !cancel && offset == 4 && !copied,
+            "keep capacity on error"
+        );
+        kani::cover!(
+            caller == 8 && callee == 24 && cancel && offset == 7 && !copied,
+            "keep capacity on cancellation"
+        );
+        kani::cover!(
+            caller > callee && offset == 16 && copied,
+            "error flows to a wider caller"
+        );
+        kani::cover!(
+            cancel && offset == 15 && copied,
+            "copy the entire target scope"
+        );
+        kani::cover!(
+            cancel && err > 0 && offset == 16 && !copied,
+            "cancel skips error bytes"
+        );
+    }
+}
+
 #[cfg(test)]
 mod smoke {
     use super::*;
 
     #[test]
+    fn forwarding_preserves_all_four_capacity_bytes() {
+        for capacity in [0, 8, 24, u32::MAX as usize] {
+            for error in [None, Some(0), Some(8), Some(24), Some(usize::MAX)] {
+                let plan = crate::abi::forwarded_ranges(error, capacity);
+                assert!(preserves_outcome_capacity(&plan, error, capacity));
+            }
+        }
+    }
+
+    #[test]
     fn kani_smoke_check() {
+        proof_native_alignment();
         proof_align_up_invariants_and_overflow_behavior();
         proof_struct_packing_two_and_three_fields();
         proof_tagged_enum_layout_invariants();
         proof_three_exit_outcome_header_layout();
+        proof_forwarded_outcome_contract();
+        proof_forwarded_outcome_bytes();
     }
 }

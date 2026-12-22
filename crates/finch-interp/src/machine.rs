@@ -109,10 +109,8 @@ impl<'m> Machine<'m> {
                 self.options.max_frames, function.symbol
             )));
         }
-        if function.locals.len() > MAX_VALUES - self.slots {
-            return Err(limit("local slot limit reached"));
-        }
-        self.slots += function.locals.len();
+        self.slots = crate::heap::budget::charged(self.slots, function.locals.len(), MAX_VALUES)
+            .ok_or_else(|| limit("local slot limit reached"))?;
         self.stats.max_depth = self.stats.max_depth.max(depth);
         self.stats.calls += 1;
         Frame::new(function, args, &self.heap)

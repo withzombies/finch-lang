@@ -20,6 +20,84 @@ use crate::sched::poller_io_uring::{
     transition_inflight_on_cqe, transition_inflight_on_waiter_resume, unpack_user_data,
 };
 
+/// A successful descriptor result, including zero, has exactly one owner.
+/// Use a modeled OS acquisition in Kani and relinquish it without a syscall.
+#[cfg_attr(kani, kani::proof_for_contract(crate::io::descriptor::take_new))]
+pub(super) fn proof_descriptor_ownership() {
+    use std::os::fd::IntoRawFd;
+    #[cfg(kani)]
+    let fd: i32 = kani::any();
+    #[cfg(not(kani))]
+    let fd = -1;
+    // SAFETY: The model supplies exactly one fresh fd on success. Smoke
+    // tests only supply an error, so never forge a live OS descriptor.
+    let owner = unsafe { crate::io::descriptor::take_new(fd) };
+    let recovered = owner.map(IntoRawFd::into_raw_fd);
+    assert!(
+        recovered == (fd >= 0).then_some(fd),
+        "take exactly the successful descriptor including zero"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(fd == 0, "descriptor zero");
+        kani::cover!(fd > 0, "positive descriptor");
+        kani::cover!(fd < 0, "failed acquisition");
+    }
+}
+
+#[cfg(kani)]
+pub(crate) fn valid_admission(state: usize, stream: bool, out: Option<usize>) -> bool {
+    let busy = state & 2 != 0;
+    let closed = state & 1 != 0;
+    let readers = state >> 2;
+    let full = readers == usize::MAX >> 2;
+    match out {
+        None => closed || (stream && busy) || (!stream && full),
+        Some(next) => {
+            !closed
+                && !(stream && busy)
+                && (stream || !full)
+                && next & 1 == 0
+                && (next & 2 != 0) == (stream || busy)
+                && (next >> 2) == readers + usize::from(!stream)
+        }
+    }
+}
+
+#[cfg_attr(kani, kani::proof_for_contract(crate::io::file::lease::admit))]
+pub(super) fn proof_file_admission() {
+    use crate::io::file::lease::admit;
+    #[cfg(kani)]
+    {
+        let state = kani::any();
+        let stream = kani::any();
+        let out = admit(state, stream);
+        assert!(
+            valid_admission(state, stream, out),
+            "admission preserves every prior claim"
+        );
+        kani::cover!(stream && state == 0 && out == Some(2), "stream admitted");
+        kani::cover!(stream && state == 2 && out.is_none(), "cursor in use");
+        kani::cover!(
+            !stream && state == 2 && out == Some(6),
+            "pread beside cursor"
+        );
+        kani::cover!(state == 1 && out.is_none(), "already closed");
+        kani::cover!(
+            !stream && state == usize::MAX - 1 && out.is_none(),
+            "count overflow"
+        );
+    }
+    #[cfg(not(kani))]
+    {
+        assert_eq!(admit(0, true), Some(2));
+        assert_eq!(admit(2, true), None);
+        assert_eq!(admit(2, false), Some(6));
+        assert_eq!(admit(1, false), None);
+        assert_eq!(admit(usize::MAX - 1, false), None);
+    }
+}
+
 /// Model eight producer requests or reactor acknowledgements in any order.
 /// One write covers each nonempty batch. The first request after an
 /// acknowledgement must write again. Real eventfd delivery needs Linux.
@@ -552,6 +630,8 @@ pub(super) fn run_smoke_proofs() {
     proof_uring_wake_coalescing_and_rearm();
     check_wake_sequence(0b1010_0100);
     proof_uring_inflight_buffer_ownership_lifecycle();
+    proof_descriptor_ownership();
+    proof_file_admission();
     proof_file_worker_completion();
     for events in 0..16 {
         check_inflight(events, -ECANCELED, 7);
