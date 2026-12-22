@@ -128,7 +128,7 @@ notes.hold { held in
   that names the ended block. A task that outlives its block fails instead of waiting,
   and never joins the next transaction.
 - *New:* `tasks.Scoped` finds a call that goes around that value, from inside the block.
-  It is used only to refuse such a call, if [decisions 1 and 2](#decisions) are taken.
+  It is used only to refuse such a call, as [decisions 1 and 2](#decisions) say.
 - A request from inside the block that is reading a reply gets `.busy` at once,
   because it could only wait for itself.
 
@@ -260,7 +260,7 @@ This design takes from each:
   prepare, begin and cursors are about databases, so they stay in `sql` here.
 - **Go and bb8**: an optional reset, and a cheap check when a connection comes back.
 - **tokio-postgres and redis**: many requests at once, as a later step.
-- **sqlx**: a limit on the wait for a connection, if decision 3 is taken.
+- **sqlx**: a limit on the wait for a connection.
 
 ## Alternatives
 
@@ -294,7 +294,8 @@ This design takes from each:
 
 ## Decisions
 
-Recommendations are first. None of these is decided.
+Decisions 1 to 4 were taken on 22 December 2026, each for the option listed first.
+Decisions 5 and 6 are open, with the recommendation first.
 
 1. **A call on the pool inside its own transaction.**
    - *Refuse it*, with a message that says to use the connection passed to the block,
