@@ -77,6 +77,33 @@ the cost of parallel work visible. Prefer one spelling per operation.
   opt-in. A handwritten decoder can distinguish `Field.missing` from
   `.present`. Keep wire formats in libraries.
 
+## Design for the whole machine
+
+Every API should let a caller use all the cores without extra work or
+surprises. Green threads and checked sharing make that possible. Decide
+these points when you design an API, and answer them in its proposal and
+review:
+
+- **Allow parallel use.** Make values and handles `Send`. Let several
+  tasks call a shared handle at once, or wait for a turn. Return `.busy`
+  only where waiting could never end. Keep a type or a callback on one
+  task only for a specific reason, and write that reason in its
+  documentation.
+- **Let tasks move.** Tie nothing to an OS thread. Hold no thread-local
+  state or thread-owned lock across a wait. Name the foreign API or
+  invariant behind every exception.
+- **Keep the work parallel.** Do not take parallelism away from a database,
+  a file system or the caller to simplify the implementation. If a limit
+  seems to require it, look for a design that keeps both.
+- **Bound the memory.** Use backpressure, batches and permits. A fast
+  producer or a large result must not grow memory with its size.
+- **Make the short call the good one.** The default should be safe and
+  fast. Do not make callers choose between two calls to get parallel work,
+  or tune a size to avoid a stall. Keep order, failure and cancellation the
+  same with one worker and with many.
+- **Measure it.** Run with one task, with one per core and with many more.
+  Compare throughput, peak memory and idle cores.
+
 ## Sharing, transfers and concurrent work
 
 - [Choose the type](guide/src/choosing-a-type.md) by the behavior the

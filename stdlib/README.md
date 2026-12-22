@@ -28,6 +28,18 @@ and `json.decode`, and [json.finch](json/json.finch) describes their errors.
 [Codec helpers](codec/codecs.finch) and
 [round-trip tests](codec/codecs_tests.finch) show how Finch code uses them.
 
+## Designing an API
+
+Finch should make full use of the machine by default. Follow
+[Design for the whole machine](../AGENTS.md#design-for-the-whole-machine).
+Before publishing, answer these questions in the documentation or the tests:
+
+- Can several tasks use the value at once? If not, what is the reason?
+- What happens when they do: overlap, wait for a turn, or an error?
+- Can the caller process results on every core while they arrive?
+- What bounds the memory if one side is slower?
+- What stops, and what is cleaned up, when the caller leaves early?
+
 ## Publishing an API
 
 `mdbook build` checks the examples and generates the [API reference](../guide/src/api/index.md)

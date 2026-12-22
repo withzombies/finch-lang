@@ -18,6 +18,7 @@ Finch is a compiled native application language with Go-style lightweight thread
 - **Make concurrency easy.** Change `let` to `par let` to overlap independent calls, or spawn dynamic children in `withScope`. The enclosing scope handles cancellation and cleanup.
 - **TBB-inspired streaming pipelines.** Compose `tasks.withPool(limit:)`, `streams.worklist(seeds:, dedupBy:)`, `.tryParMap`, and `.batched` over a single shared worker quota with downstream-first priority and deadlock-free inline fallback.
 - **Green threads without function coloring.** Run thousands of lightweight tasks on a pool of OS threads (M:N). Any ordinary function can wait on I/O — there is no `async` or `await`.
+- **Use the whole machine.** Library calls are designed to run in parallel by default, with bounded memory and the same results on one core or many.
 - **Choose how data behaves.** A `struct` holds a value, a `class` has identity, and an `actor` serializes access to its state. All three use ordinary method calls.
 - **Automatic memory management.** Reference counting manages lifetime. The runtime can reclaim unreachable actor groups, and scoped cleanup gives resources an explicit end.
 - **Checked sharing.** Finch derives `Send` for safe sharing. Use `move` at the call site to transfer exclusive ownership to a child. The compiler checks aliases, including through helpers.
