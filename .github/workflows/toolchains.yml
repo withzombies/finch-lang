@@ -188,7 +188,9 @@ jobs:
       matrix:
         check: [native-miri, runtime, scheduler, compiler, mutations]
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # Mutations run serially between clean and restored proof batches.
+    # Each individual harness still has the same five-minute deadline.
+    timeout-minutes: ${{ matrix.check == 'mutations' && 180 || 120 }}
     env:
       FINCH_MIRI_TOOLCHAIN: nightly-2025-06-30
     steps:
