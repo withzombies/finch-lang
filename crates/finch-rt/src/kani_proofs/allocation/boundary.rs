@@ -63,6 +63,13 @@ pub(super) unsafe fn unexpected_final(_: *mut ObjHeader) {
     panic!("released the constructor's claim");
 }
 
+// The rollback fixtures use fixed class and actor descriptors. An indirect
+// call through either descriptor must never dispatch to a collection. Fail
+// at that boundary instead of recursively expanding unrelated element drops.
+pub(super) extern "C" fn unexpected_collection(_: *mut u8) {
+    panic!("a fixed allocation cannot run a collection destructor");
+}
+
 // SAFETY: The queue receives exactly one dead acyclic leaf. Hook dispatch
 // is checked in proof_worklist_leaf_drop. Here the payload is a borrowed
 // event pointer with no owned fields, so raw deallocation suffices.

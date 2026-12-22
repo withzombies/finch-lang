@@ -280,6 +280,26 @@ Finch's declared widths, and the cursor test places an escape **after** an
 ordinary argument. Reusing the compiler's own width calculation or testing
 only the first argument would miss those mistakes.
 
+### A timeout during constructor rollback
+
+When a constructor fails, the caller cleans up the fields it initialized.
+The runtime must then release the storage exactly once. Calling the field
+destructor again could release the same object twice. Running `Drop` could
+let user code read an unfinished object.
+
+The [rollback proof](../crates/finch-rt/src/kani_proofs/allocation.rs)
+uses a class and an actor whose callbacks record each invocation. Injecting
+the extra field cleanup initially timed out. The solver followed other
+callbacks with the same signature into recursive collection destruction.
+Neither descriptor in this proof can select those callbacks.
+
+The proof now [fails immediately](../crates/finch-rt/src/kani_proofs/allocation/boundary.rs)
+if it enters an array, dictionary or set destructor. It keeps both fixture
+callbacks and the real deallocator. Try `--case arc-rollback-repeats-fields`
+and `--case arc-rollback-calls-drop`. Each must fail the assertion about
+the recorded calls. Hitting a collection guard instead makes the result
+inconclusive.
+
 ### The last enum case is empty
 
 A Finch array has one stride for all its elements. Imagine an enum whose

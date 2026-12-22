@@ -181,6 +181,27 @@ fn constructor(actor: bool) {
     kani,
     kani::stub(crate::arc::weak::invalidate_weak_for, boundary::invalidate)
 )]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::collections::array::array_destroy_and_dealloc,
+        boundary::unexpected_collection
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::collections::dict::dict_destroy_and_dealloc,
+        boundary::unexpected_collection
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::collections::set::set_destroy_and_dealloc,
+        boundary::unexpected_collection
+    )
+)]
 pub(super) fn proof_arc_object_rollback() {
     #[cfg(kani)]
     constructor(kani::any());

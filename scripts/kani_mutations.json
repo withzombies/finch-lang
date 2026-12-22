@@ -2655,6 +2655,14 @@
     "expect": "a rolled-back constructor cannot regain a strong claim"
   },
   {
+    "id": "arc-rollback-calls-drop",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "dealloc_raw_storage_only(obj);",
+    "after": "if let Some(hook) = (*obj).desc().drop_hook { hook(obj.cast::<u8>().add((*obj).desc().payload_offset)); }\n        dealloc_raw_storage_only(obj);",
+    "harness": "kani_proofs::allocation::proof_arc_object_rollback",
+    "expect": "rollback must skip Drop and field destruction"
+  },
+  {
     "id": "arc-rollback-repeats-fields",
     "path": "crates/finch-rt/src/arc/header.rs",
     "before": "dealloc_raw_storage_only(obj);",
