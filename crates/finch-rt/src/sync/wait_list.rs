@@ -70,6 +70,18 @@ impl<T> WaitList<T> {
         Some((ticket.waiter, value))
     }
 
+    /// The task that has waited longest. It stays in the list.
+    pub(crate) fn first(&self) -> Option<(WaiterHandle, &T)> {
+        let (ticket, value) = self.waiting.front()?;
+        Some((ticket.waiter, value))
+    }
+
+    pub(crate) fn is_first(&self, ticket: &Ticket) -> bool {
+        self.waiting
+            .front()
+            .is_some_and(|(first, _)| first.arrival == ticket.arrival)
+    }
+
     /// Finds out why a task woke up. Its place stays the same if it has to
     /// wait again.
     pub(crate) fn check(&mut self, ticket: &mut Ticket) -> Woken<T> {

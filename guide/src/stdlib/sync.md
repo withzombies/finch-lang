@@ -204,6 +204,7 @@ A `Mutex<T>` **owns** its protected value `T` (where `T: Send`). Callers cannot 
 - **Construction**: `Mutex(initialValue)` or `sync.Mutex(initialValue)` (compile-time error if `T` is not `Send`).
 - **`Send`**: `Send` when `T: Send`.
 - **Suspension inside lock bodies**: Permitted without compiler warnings. Lock ownership stays with the green thread while suspended; runtime diagnostics detect long-held or stalled waits.
+- **Who goes next**: A task that is already running may take a free mutex ahead of one that has yet to wake up. This keeps a busy mutex fast, because waking a task takes much longer than a short lock body. A task that has waited for one millisecond gets the mutex at the next unlock. The oldest wait goes first.
 - **Tasks that wait for each other**: Two tasks that take the same two mutexes in opposite order can block each other. Finch stops the program if nothing can end this, and otherwise prints a warning. See [When tasks wait for each other](../actors-locks-and-cleanup.md#when-tasks-wait-for-each-other). `sync.withLocks` avoids the problem. Waits for a `Semaphore` are not part of this check, because a permit can come from any holder.
 - **Cancellation & committed grants**: Once a mutex grant is assigned to a waiting task, the grant is committed before checking cancellation and released cleanly via `onExit` even if the body is skipped.
 

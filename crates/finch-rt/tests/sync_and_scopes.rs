@@ -1346,6 +1346,9 @@ fn mutex_grant_before_resumption_conserves_ownership_and_admits_b() {
             thread::yield_now();
         }
 
+        // A task that has waited for a while is given the mutex at unlock.
+        thread::sleep(Duration::from_millis(5));
+
         // Release holder -> commits direct grant to A!
         drop(holder_grant);
 

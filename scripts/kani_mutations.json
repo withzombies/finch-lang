@@ -437,8 +437,8 @@
   {
     "id": "mutex-note-owned",
     "path": "crates/finch-rt/src/sync/mutex.rs",
-    "before": "if state.owner.is_some() {\n            return false;",
-    "after": "if false {\n            return false;",
+    "before": "if state.owner.is_some() || state.waiters.first().is_some() {\n            return false;",
+    "after": "if state.waiters.first().is_some() {\n            return false;",
     "harness": "kani_proofs::scope_and_sync::proof_mutex_note",
     "expect": "an owned mutex hides the value that its owner may replace"
   },

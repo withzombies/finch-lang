@@ -46,11 +46,49 @@ pub enum MutexError {
     InvalidLockCount { count: usize },
 }
 
+/// How long a task lets running tasks go first. After that it is given the
+/// mutex at the next unlock.
+const PATIENCE_NS: u64 = 1_000_000;
+
+/// A task in the queue, where it asked for the lock and since when.
+#[derive(Clone, Copy)]
+struct Waiting {
+    task: TaskId,
+    site: &'static str,
+    since_ns: u64,
+}
+
+/// What an unlock does for the task that has waited longest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Handoff {
+    /// It becomes the owner now.
+    Assign,
+    /// The mutex is free. The task is woken and may find it taken again.
+    Wake,
+    /// The mutex is free and an earlier wake is still on its way.
+    Coming,
+}
+
+impl Handoff {
+    /// Switching to a waiting task takes far longer than most turns. A
+    /// running task may therefore take a free mutex first, but only until
+    /// the oldest wait has lasted [`PATIENCE_NS`].
+    pub(crate) fn choose(waited_ns: u64, called: bool) -> Self {
+        match (waited_ns >= PATIENCE_NS, called) {
+            (true, _) => Self::Assign,
+            (false, false) => Self::Wake,
+            (false, true) => Self::Coming,
+        }
+    }
+}
+
 /// What the queue lock protects. It is the only authority over the owner.
 pub(crate) struct MutexQueueState {
     owner: Option<Owner>,
-    /// Each waiting task and where it asked for the lock.
-    waiters: WaitList<(TaskId, &'static str)>,
+    waiters: WaitList<Waiting>,
+    /// The oldest waiter was woken and has not looked at the mutex since.
+    /// This is always true while the mutex is free and somebody waits.
+    called: bool,
     /// A copy of the owner for reports, made when a task first has to wait.
     record: Option<Arc<OwnerRecord>>,
     /// The address of the object with this mutex, if the search for
@@ -63,6 +101,7 @@ impl MutexQueueState {
         Self {
             owner,
             waiters: WaitList::new(),
+            called: false,
             record: None,
             note: None,
         }
@@ -154,6 +193,8 @@ impl RawMutexCore {
     ///   and 0 unlocks owed.
     /// - If withdrawal wins while queued, unlinks from queue and returns
     ///   `Err(MutexError::Interrupted)` with 0 unlocks owed.
+    /// - A queued task that finds the mutex free when it wakes takes it if it
+    ///   has waited longest.
     /// - Once ownership is assigned (uncontended or via direct handoff from
     ///   `unlock`), returns `Ok(())` **even if cancellation arrived before
     ///   resumption** so the caller arms cleanup before checking cancellation
@@ -174,7 +215,7 @@ impl RawMutexCore {
         // Read before the queue lock, which stays a leaf for this. A signal
         // that arrives later finds a waiter or a committed owner.
         let interrupted = hooks.check_interruption();
-        let (mut ticket, mut holder) = {
+        let (mut ticket, since_ns, mut holder) = {
             let mut st = self.lock_queue();
             // Recursion comes before cancellation, so that self-lock bugs are
             // always diagnosed with both sites (`guide/src/stdlib/sync.md`).
@@ -199,9 +240,14 @@ impl RawMutexCore {
                 on_after_uncontended_assign();
                 return Ok(());
             }
-            let ticket = st.waiters.push((me, site));
-            let holder = self.start_wait(&mut st, ticket.waiter, site);
-            (ticket, holder)
+            let since_ns = self.now_ns();
+            let ticket = st.waiters.push(Waiting {
+                task: me,
+                site,
+                since_ns,
+            });
+            let holder = self.start_wait(&mut st, ticket.waiter, site, since_ns);
+            (ticket, since_ns, holder)
         };
         let mut resume_hook = Some(on_resume_after_park);
 
@@ -214,11 +260,29 @@ impl RawMutexCore {
 
             let mut st = self.lock_queue();
             let generation = ticket.waiter.generation;
+            let first = st.waiters.is_first(&ticket);
+            if first {
+                st.called = false;
+            }
+            // Take it even if this task was cancelled meanwhile. The caller
+            // checks that next, and its unlock wakes the task behind.
+            if first && st.owner.is_none() {
+                st.waiters.pop();
+                st.set_owner(Some(Owner {
+                    task: me,
+                    site,
+                    since_ns: self.now_ns(),
+                }));
+                self.diagnostics().record_wait_end(me, generation);
+                drop(st);
+                super::actor::waits::wait_is_over(me);
+                return Ok(());
+            }
             let woken = st.waiters.check(&mut ticket);
             self.diagnostics().record_wait_end(me, generation);
             // To park again continues the same wait.
             if matches!(woken, Woken::Waiting) {
-                holder = self.start_wait(&mut st, ticket.waiter, site);
+                holder = self.start_wait(&mut st, ticket.waiter, site, since_ns);
                 continue;
             }
             drop(st);
@@ -249,13 +313,14 @@ impl RawMutexCore {
         st: &mut MutexQueueState,
         waiter: WaiterHandle,
         site: &'static str,
+        since_ns: u64,
     ) -> Option<TaskId> {
         let owner = st.owner;
         let record = st
             .record
             .get_or_insert_with(|| OwnerRecord::new(self.id, owner));
         self.diagnostics()
-            .wait_for_mutex(waiter, record, site, self.now_ns());
+            .wait_for_mutex(waiter, record, site, since_ns);
         owner.map(|owner| owner.task)
     }
 
@@ -264,8 +329,9 @@ impl RawMutexCore {
         self.lock_at_with_hooks(site, || {}, || {})
     }
 
-    /// Releases this mutex, either marking it free or handing ownership
-    /// directly to the next waiter and waking it **outside** the queue lock.
+    /// Releases this mutex. The oldest waiter is woken **outside** the queue
+    /// lock. It becomes the owner here once it has waited for a while, and
+    /// otherwise takes the free mutex unless a running task was faster.
     ///
     /// Bounded, non-parking, free of user callbacks (`guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`).
     pub fn unlock(&self) {
@@ -279,14 +345,7 @@ impl RawMutexCore {
                 self.id,
                 st.owner.map(|owner| owner.task)
             );
-            let next = st.waiters.pop();
-            let owner = next.map(|(_, (task, site))| Owner {
-                task,
-                site,
-                since_ns: self.now_ns(),
-            });
-            st.set_owner(owner);
-            next.map(|(waiter, _)| waiter)
+            self.pass_on(&mut st)
         };
 
         if let Some(waiter) = next_wake {
@@ -296,17 +355,41 @@ impl RawMutexCore {
 }
 
 impl RawMutexCore {
-    /// Leaves a note on this mutex, unless a task owns it or is about to. The
-    /// next owner then reports `obj`. Never waits.
+    /// The end of a turn. Returns the task to wake.
+    fn pass_on(&self, st: &mut MutexQueueState) -> Option<WaiterHandle> {
+        let Some((waiter, &first)) = st.waiters.first() else {
+            st.set_owner(None);
+            return None;
+        };
+        let now = self.now_ns();
+        let handoff = Handoff::choose(now.saturating_sub(first.since_ns), st.called);
+        st.called = handoff != Handoff::Assign;
+        if handoff == Handoff::Assign {
+            st.waiters.pop();
+            st.set_owner(Some(Owner {
+                task: first.task,
+                site: first.site,
+                since_ns: now,
+            }));
+        } else {
+            st.set_owner(None);
+        }
+        (handoff != Handoff::Coming).then_some(waiter)
+    }
+}
+
+impl RawMutexCore {
+    /// Leaves a note on this mutex, unless a task owns it, waits for it or is
+    /// about to. The next owner then reports `obj`. Never waits.
     pub(crate) fn note_if_free(&self, obj: usize) -> bool {
         let mut state = match self.queue.try_lock() {
             Ok(state) => state,
             Err(TryLockError::Poisoned(error)) => error.into_inner(),
             Err(TryLockError::WouldBlock) => return false,
         };
-        // An unlock makes the oldest waiter the owner, so nobody waits for a
-        // free mutex.
-        if state.owner.is_some() {
+        // A free mutex with waiters goes to one of them, which looks for no
+        // note.
+        if state.owner.is_some() || state.waiters.first().is_some() {
             return false;
         }
         state.note = NonZeroUsize::new(obj);
