@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
 
 use finch_sema::{
-    DefId, DiagnosticBag, ImportGraph, PackageInput, SourceMap, SupportedTarget,
+    DefId, DiagnosticBag, ImportGraph, PackageAnalysis, PackageInput, SourceMap, SupportedTarget,
     analyze_loaded_package,
     collect::{DefInfo, DefKind, SemaContext},
-    module_loader::{STDLIB_MODULES, embedded_stdlib_sources, load_package_for},
+    module_loader::{LoadedPackage, STDLIB_MODULES, embedded_stdlib_sources, load_package_for},
     presentation::format_func_sig,
     target_env_for,
 };
@@ -34,6 +34,29 @@ pub(super) fn load(target: SupportedTarget) -> Result<Modules, String> {
         modules.insert(name.to_owned(), module);
     }
 
+    let (loaded, analysis) = analyze(target, imports)?;
+    let catalog = Catalog {
+        ctx: &analysis.ctx,
+        map: &loaded.source_map,
+        docs: native::docs()?,
+        builtins: analysis
+            .ctx
+            .builtin_methods
+            .iter()
+            .flat_map(|(&owner, ids)| ids.iter().map(move |&id| (id, owner)))
+            .collect(),
+    };
+    catalog.types(&mut modules)?;
+    catalog.functions(&mut modules)?;
+    catalog.implementations(&mut modules);
+    Ok(modules)
+}
+
+/// Check every module of the standard library as one program.
+pub(super) fn analyze(
+    target: SupportedTarget,
+    imports: String,
+) -> Result<(LoadedPackage, PackageAnalysis), String> {
     let input = PackageInput::single_file("api.finch", imports);
     let mut diagnostics = DiagnosticBag::default();
     let loaded = load_package_for(
@@ -53,21 +76,7 @@ pub(super) fn load(target: SupportedTarget) -> Result<Modules, String> {
             .join("\n");
         return Err(format!("could not load the standard library\n{errors}"));
     }
-    let catalog = Catalog {
-        ctx: &analysis.ctx,
-        map: &loaded.source_map,
-        docs: native::docs()?,
-        builtins: analysis
-            .ctx
-            .builtin_methods
-            .iter()
-            .flat_map(|(&owner, ids)| ids.iter().map(move |&id| (id, owner)))
-            .collect(),
-    };
-    catalog.types(&mut modules)?;
-    catalog.functions(&mut modules)?;
-    catalog.implementations(&mut modules);
-    Ok(modules)
+    Ok((loaded, analysis))
 }
 
 struct Catalog<'a> {

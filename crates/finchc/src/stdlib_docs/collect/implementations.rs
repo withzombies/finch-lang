@@ -5,9 +5,10 @@
 use super::{Catalog, Kind, Modules, source_item};
 use crate::stdlib_docs::Link;
 use finch_sema::{
-    HirConformance, Ty,
+    HirConformance, Ty, WellKnown,
     collect::{DefInfo, FuncSig},
     presentation::format_func_sig,
+    traits::satisfies_builtin_trait,
 };
 
 impl Catalog<'_> {
@@ -34,26 +35,39 @@ impl Catalog<'_> {
         ))
     }
 
-    /// The compiler prints an `IOError` itself, so no `impl` records these.
-    fn io_error_text(modules: &mut Modules) {
+    /// The compiler describes its own enums and ranges, so no `impl` records these.
+    fn prelude_text(&self, modules: &mut Modules) {
         let Some(prelude) = modules.get_mut("prelude") else {
             return;
         };
-        for name in ["Debug", "Display"] {
-            if let Some(tr) = prelude.owner(name) {
-                tr.implementors
-                    .insert(Link::new("prelude", "IOError", "IOError".to_owned()));
-            }
-            if let Some(error) = prelude.owner("IOError") {
-                error
-                    .traits
+        for def in self.public() {
+            let args = vec![];
+            let ty = if self.ctx.enums.contains_key(&def.id) {
+                Ty::Enum { def: def.id, args }
+            } else if self.ctx.opaques.contains_key(&def.id) {
+                Ty::Opaque { def: def.id, args }
+            } else {
+                continue;
+            };
+            for (wanted, name) in [(WellKnown::Debug, "Debug"), (WellKnown::Display, "Display")] {
+                if !satisfies_builtin_trait(&ty, wanted, |_, _| true) {
+                    continue;
+                }
+                let Some(item) = prelude.owner(&def.name) else {
+                    continue;
+                };
+                item.traits
                     .insert(Link::new("prelude", name, name.to_owned()));
+                if let Some(tr) = prelude.owner(name) {
+                    tr.implementors
+                        .insert(Link::new("prelude", &def.name, def.name.clone()));
+                }
             }
         }
     }
 
     pub(super) fn implementations(&self, modules: &mut Modules) {
-        Self::io_error_text(modules);
+        self.prelude_text(modules);
         for imp in &self.ctx.conformances {
             let Some((module, owner)) = self.receiver(&imp.target_ty) else {
                 continue;

@@ -4,6 +4,8 @@
 
 mod collect;
 mod native;
+#[cfg(test)]
+mod printable;
 mod render;
 mod source;
 #[cfg(test)]
