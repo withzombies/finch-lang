@@ -446,3 +446,18 @@ func sqliteCountsOnlyTheRowsOfItsOwnStatement() {
     #expect(count("DELETE FROM t") == 5)
     db.close()
 }
+
+@Test
+func sqliteRefusesAParameterWithoutAValue() {
+    guard case let .ok(db) = inMemory() else {
+        #expect(false)
+        return
+    }
+    for text in ["SELECT :id AS v", "SELECT @id AS v", "SELECT $id AS v"] {
+        #expect(match db.query(text, params: []) { case .err(.syntax(_)) => true case _ => false })
+        #expect(db.execBatch(text).isErr)
+    }
+    #expect(sql.queryOne(db, "SELECT ? + $1 AS v", params: [.int(1)], decodeRow: { row in row.int("v") }).isErr)
+    #expect(sql.queryOne(db, "SELECT $2 AS v", params: [.int(1), .int(2)], decodeRow: { row in row.int("v") }) == .ok(2))
+    db.close()
+}

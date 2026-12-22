@@ -204,6 +204,7 @@ mod os_impl {
             callback: Option<extern "C" fn(*mut c_void) -> c_int>,
             data: *mut c_void,
         );
+        fn sqlite3_bind_parameter_count(stmt: *mut Sqlite3Stmt) -> c_int;
         fn sqlite3_bind_null(stmt: *mut Sqlite3Stmt, idx: c_int) -> c_int;
         fn sqlite3_bind_int64(stmt: *mut Sqlite3Stmt, idx: c_int, val: i64) -> c_int;
         fn sqlite3_bind_double(stmt: *mut Sqlite3Stmt, idx: c_int, val: f64) -> c_int;
@@ -741,6 +742,20 @@ mod os_impl {
             }
 
             let stmt_guard = OwnedStmt(raw_stmt);
+            // SQLite reads a parameter without a value as NULL, such as `:id`,
+            // which Finch has no way to bind.
+            // SAFETY: `stmt_guard.0` is a live prepared statement.
+            // KANI: proof_batt_sys_sqlite_tlv_and_flags
+            let wanted = unsafe { sqlite3_bind_parameter_count(stmt_guard.0) };
+            let given = params.map_or(0, <[SqlValue]>::len);
+            if usize::try_from(wanted).unwrap_or(0) > given {
+                return Err((
+                    SQL_BRIDGE_STATEMENT,
+                    format!(
+                        "the statement has {wanted} parameters and {given} values were given; write parameters as $1 or ?"
+                    ),
+                ));
+            }
             if let Some(bindings) = params {
                 // SQLite finds the boundary even for triggers with semicolons
                 // inside their body. Reject another statement before stepping.
