@@ -131,11 +131,13 @@ standard_modules! {
     ],
     "mem" => STD_MEM [
         "mem/mem",
+        "mem/secret",
         "mem/ring",
         "mem/pool",
         "mem/slab",
         "mem/size",
         "mem/mem_tests",
+        "mem/secret_tests",
     ],
     "iter" => STD_ITER [
         "iter/iter",

@@ -1393,6 +1393,68 @@ struct User: Encode, Debug {
     );
 }
 
+#[test]
+fn reject_secret_as_text_json_or_an_equality_operand() {
+    for (name, body, expected) in [
+        (
+            "secret_in_text",
+            r#"let token = mem.Secret("tok_1")
+    print(f"token {token}")"#,
+            "`Secret<String>` requires `Display`",
+        ),
+        (
+            "secret_as_string_attribute",
+            r#"let token = mem.Secret("tok_1")
+    print(log.Attr.str("token", token))"#,
+            "expected `String`, found `Secret<String>`",
+        ),
+        (
+            "secret_encoded",
+            r#"let token = mem.Secret("tok_1")
+    print(json.encode(token).unwrapOr(""))"#,
+            "Encode",
+        ),
+        (
+            "secret_compared",
+            r#"let token = mem.Secret("tok_1")
+    print(token == mem.Secret("tok_1"))"#,
+            "Equatable",
+        ),
+        (
+            "secret_as_key",
+            r#"let seen = Set.from([mem.Secret("tok_1")])
+    print(seen.count)"#,
+            "Hashable",
+        ),
+        (
+            "secret_of_task_local_value",
+            r#"let secret = mem.Secret(Local())
+    print(needsSend(secret))"#,
+            "Send",
+        ),
+    ] {
+        let source = format!(
+            "import json\nimport log\nimport mem\n\nclass Local {{ var n: Int = 0 }}\n\n\
+             func needsSend<T: Send>(_ value: T) -> Int {{\n    let _ = value\n    return 1\n}}\n\n\
+             func main() {{\n    {body}\n}}\n"
+        );
+        assert_compile_fails(name, &source, &[expected]);
+    }
+
+    assert_compile_fails(
+        "secret_field_encoded",
+        r#"
+import mem
+
+struct Login: Encode {
+    let user: String
+    let password: mem.Secret<String>
+}
+"#,
+        &["stored field `password`", "does not conform to `Encode`"],
+    );
+}
+
 // ============================================================================
 // 6. Closures, Isolation, Resources, Weak, Drop, Scoped & Module State
 // ============================================================================
