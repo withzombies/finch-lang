@@ -13,6 +13,7 @@
 // ```
 
 import json
+import mem
 
 /// Destination for completed spans; must be `Send` so tracers share across green threads.
 pub trait SpanExporter: Send {
@@ -188,6 +189,7 @@ func formatTraceAttrValueJson(_ value: TraceAttrValue) -> String {
         case let .int(n) => f"{n}"
         case let .bool(b) => if b { "true" } else { "false" }
         case let .float(f) => formatFloat64Json(f)
+        case .redacted => json.quote(mem.redactedText)
     }
 }
 

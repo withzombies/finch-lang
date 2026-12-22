@@ -302,3 +302,21 @@ func jsonFloatPrecisionIsIndependentOfTextFormatting() {
     #expect(formatFloat64Json(0.0 / 0.0) == "null")
     #expect(formatFloat64Json(1.0 / 0.0) == "null")
 }
+
+@Test
+func traceSecretAttributeNeverStoresTheValue() {
+    let (tracer, exporter) = inMemoryTracer(serviceName: "auth")
+    tracer.withSpan(name: "login", kind: .server, attrs: [TraceAttr.secret("token", "tok_1")]) { span in
+        span.addAttr(TraceAttr.secret("pin", 1234))
+        span.addEvent("checked", attrs: [TraceAttr.secret("cookie", "sid_1")])
+    }
+    let span = exporter.spans()[0]
+    #expect(span.attrs == [TraceAttr.secret("token", "other"), TraceAttr(key: "pin", value: .redacted)])
+    #expect(span.attrs[0].description() == "token=[REDACTED]")
+
+    let line = formatSpanJsonLine(span)
+    #expect(line.contains(#""attrs":{"token":"[REDACTED]","pin":"[REDACTED]"}"#))
+    #expect(line.contains(#""attrs":{"cookie":"[REDACTED]"}"#))
+    let everything = line + f"{span!r}"
+    for value in ["tok_1", "1234", "sid_1"] { #expect(!everything.contains(value)) }
+}

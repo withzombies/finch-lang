@@ -12,6 +12,7 @@
 // ```
 
 import json
+import mem
 
 /// A named key-value structured attribute attached to a `LogRecord`.
 pub struct Attr: Equatable, Debug {
@@ -47,6 +48,13 @@ impl Attr {
         Attr(key: key, value: .list(val))
     }
 
+    /// Records that `key` was present and drops its value, so no sink can show it.
+    /// Accepts any type and never formats it.
+    pub static func secret<T>(_ key: String, _ value: T) -> Attr {
+        let _ = value
+        return Attr(key: key, value: .redacted)
+    }
+
     /// Creates a null-valued attribute.
     pub static func null(_ key: String) -> Attr {
         Attr(key: key, value: .nullValue)
@@ -67,6 +75,8 @@ pub enum AttrValue: Equatable, Debug {
     case list([AttrScalar])
     /// Keep the field present with an explicit null value.
     case nullValue
+    /// A value the caller marked secret. The value itself is not stored.
+    case redacted
 }
 
 /// Scalar structured log attribute element (stored inside `AttrValue.list`).
@@ -110,6 +120,7 @@ impl Display for AttrValue {
             case let .flag(b) => if b { "true" } else { "false" }
             case let .list(items) => formatAttrScalarListDisplay(items)
             case .nullValue => "null"
+            case .redacted => mem.redactedText
         }
     }
 }
@@ -153,6 +164,7 @@ func formatAttrValueText(_ value: AttrValue) -> String {
         case let .flag(b) => if b { "true" } else { "false" }
         case let .list(items) => formatAttrScalarListText(items)
         case .nullValue => "null"
+        case .redacted => mem.redactedText
     }
 }
 

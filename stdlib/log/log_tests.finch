@@ -1,5 +1,7 @@
 // Formatting and logger configuration.
 
+@Test import mem
+
 @Test
 func logLevelOrderingAndRanks() {
     #expect(Level.trace.rank() == 0)
@@ -287,4 +289,38 @@ func logLoggerImmutableValueBuildersAndContextualInheritance() {
         recs[1].attrs
             == [Attr.str("service", "billing"), Attr.str("req_id", "r-42"), Attr.int("cents", 999)]
     )
+}
+
+@Test
+func logSecretAttributeNeverStoresTheValue() {
+    let (base, sink) = memoryLogger(target: "auth")
+    let logger = base.withAttr(Attr.secret("api_key", "key_1"))
+    logger.info("signed in", attrs: [
+        Attr.str("user", "wren"),
+        Attr.secret("token", mem.Secret("tok_1")),
+        Attr.secret("pin", 1234),
+        Attr.secret("tags", ["a", "b"]),
+    ])
+    let record = sink.records()[0]
+    #expect(record.attrs[2] == Attr(key: "token", value: .redacted))
+    #expect(record.attrs[2] == Attr.secret("token", "another value"))
+    #expect(record.attrs[2] != Attr.str("token", "[REDACTED]"))
+    #expect(record.attrs[2].description() == "token=[REDACTED]")
+    #expect(f"{record.attrs[2].value}" == "[REDACTED]")
+
+    let text = TextFormatter.compact().format(record)
+    let line = JsonLogFormatter.compact().format(record)
+    #expect(text == "INFO [auth] signed in api_key=[REDACTED] user=wren token=[REDACTED] pin=[REDACTED] tags=[REDACTED]")
+    #expect(line.contains(#""user":"wren","token":"[REDACTED]","pin":"[REDACTED]","tags":"[REDACTED]""#))
+    let everything = text + line + f"{record!r}"
+    for value in ["key_1", "tok_1", "1234"] { #expect(!everything.contains(value)) }
+}
+
+@Test
+func logSecretMarkBelongsToTheValueNotTheKey() {
+    let (base, sink) = memoryLogger(target: "auth")
+    base.withAttr(Attr.secret("token", "old")).info("rotated", attrs: [Attr.str("token", "new")])
+    let record = sink.records()[0]
+    #expect(TextFormatter.compact().format(record) == "INFO [auth] rotated token=[REDACTED] token=new")
+    #expect(JsonLogFormatter.compact().format(record).contains(#""attrs":{"token":"new"}"#))
 }

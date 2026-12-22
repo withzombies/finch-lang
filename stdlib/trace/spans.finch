@@ -14,6 +14,8 @@
 // }
 // ```
 
+import mem
+
 /// Handle passed to span closures for adding attributes, events, status updates, and
 /// reading `.context` to propagate into child spans (including across `par let` tasks).
 pub class ActiveSpan {
@@ -113,6 +115,8 @@ pub enum TraceAttrValue: Equatable, Debug {
     case bool(Bool)
     /// A measurement such as a rate. JSON export writes nonfinite values as `null`.
     case float(Float64)
+    /// A value the caller marked secret. The value itself is not stored.
+    case redacted
 }
 
 /// A named key-value attribute attached to a span or event.
@@ -142,6 +146,13 @@ impl TraceAttr {
     /// Creates a floating-point trace attribute.
     pub static func float(_ key: String, _ val: Float64) -> TraceAttr {
         TraceAttr(key: key, value: .float(val))
+    }
+
+    /// Records that `key` was present and drops its value, so no exporter can show
+    /// it. Accepts any type and never formats it.
+    pub static func secret<T>(_ key: String, _ value: T) -> TraceAttr {
+        let _ = value
+        return TraceAttr(key: key, value: .redacted)
     }
 }
 
@@ -242,6 +253,7 @@ impl Display for TraceAttrValue {
             case let .int(n) => f"{n}"
             case let .bool(b) => if b { "true" } else { "false" }
             case let .float(f) => formatFloat64(f)
+            case .redacted => mem.redactedText
         }
     }
 }

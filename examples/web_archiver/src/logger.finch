@@ -27,6 +27,7 @@ func formatAttrValue(_ value: log.AttrValue) -> String {
         case let .flag(b) => if b { "true" } else { "false" }
         case let .list(items) => f"[{items.count} items]"
         case .nullValue => "null"
+        case .redacted => f"{value}"
     }
 }
 

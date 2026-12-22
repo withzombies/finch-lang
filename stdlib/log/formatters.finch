@@ -12,6 +12,7 @@
 // ```
 
 import json
+import mem
 
 /// Formats a `LogRecord` into a single output line; must be `Send` for concurrent sinks.
 pub trait LogFormatter: Send {
@@ -146,5 +147,6 @@ func formatAttrValueJson(_ value: AttrValue) -> String {
         case let .flag(b) => if b { "true" } else { "false" }
         case let .list(items) => formatAttrScalarListJson(items)
         case .nullValue => "null"
+        case .redacted => json.quote(mem.redactedText)
     }
 }
