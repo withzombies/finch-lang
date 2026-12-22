@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{
     ValueShareProof, align_arg_param_indices, callback_def,
-    dispatchers::{Receives, held_locals, may_share, selected},
+    dispatchers::{Receives, Writes, held_locals, may_share, selected},
     summaries::Summary,
 };
 use crate::assoc::WhereEnv;
@@ -19,7 +19,7 @@ use crate::traits::{builtin_iterable_item, is_iter_projection, lookup_assoc_bind
 use crate::ty::Ty;
 use crate::visit::{Visitor, visit_block};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Target {
     Named(DefId),
     Literal(ClosureId),
@@ -91,6 +91,14 @@ pub(super) fn checked_at_call(ty: &Ty) -> bool {
 pub(crate) struct CallTargets {
     aliases: HashMap<LocalId, Target>,
     literals: HashMap<ClosureId, Vec<ParamSummary>>,
+    /// Literals that are still to be summarized. A call can come before the
+    /// write of its function.
+    pending: HashSet<ClosureId>,
+    /// Every known function that a local may hold, including after a branch
+    /// or another write. An alias holds exactly one.
+    writes: HashMap<LocalId, HashSet<Target>>,
+    /// The function parameters of the literals in this body.
+    literal_params: HashSet<LocalId>,
     /// Locals whose unknown function may give its argument to another task.
     held: HashSet<LocalId>,
 }
@@ -109,18 +117,56 @@ impl CallTargets {
         {
             return Self::default();
         }
+        let mut writes = Writes::default();
+        visit_block(body, &mut writes);
+        let mut targets = Self {
+            held: held_locals(func, &writes),
+            ..Self::default()
+        };
+        targets.follow(&writes);
+        targets.literal_params = writes.params;
+        targets.pending = writes.literals;
         let mut collector = Collector {
             ctx,
             where_env,
             name: &func.name,
-            targets: Self {
-                held: held_locals(func, body),
-                ..Self::default()
-            },
+            targets,
             writes: 0,
         };
         visit_block(body, &mut collector);
         collector.targets
+    }
+
+    fn follow(&mut self, writes: &Writes) {
+        let mut grew = true;
+        while grew {
+            grew = false;
+            for (local, values) in &writes.locals {
+                for value in values {
+                    let found = self.possible(value);
+                    let known = self.writes.entry(*local).or_default();
+                    let before = known.len();
+                    known.extend(found);
+                    grew |= known.len() != before;
+                }
+            }
+        }
+    }
+
+    /// The known functions that this expression can select.
+    fn possible(&self, function: &HirExpr) -> Vec<Target> {
+        let mut values = Vec::new();
+        selected(function, &mut values);
+        let mut targets = Vec::new();
+        for value in values {
+            match value.kind {
+                HirExprKind::Local(id) => {
+                    targets.extend(self.writes.get(&id).into_iter().flatten())
+                }
+                _ => targets.extend(self.value(value)),
+            }
+        }
+        targets
     }
 
     pub(super) fn literal(&self, id: ClosureId) -> Option<&[ParamSummary]> {
@@ -156,27 +202,18 @@ impl CallTargets {
         receiver: &HirExpr,
         args: &[HirExpr],
     ) -> bool {
-        self.uses_elements(ctx, target, receiver, args, Self::dispatches)
+        let dispatches = |callback: &HirExpr, param| self.dispatches(ctx, callback, param);
+        self.uses_elements(ctx, target, receiver, args, dispatches)
     }
 
-    /// The same, but only for callbacks known to use another task.
-    pub(super) fn sends_elements(
+    /// Whether a callback that receives elements satisfies `uses`.
+    pub(super) fn uses_elements(
         &self,
         ctx: &SemaContext,
         target: &CallTarget,
         receiver: &HirExpr,
         args: &[HirExpr],
-    ) -> bool {
-        self.uses_elements(ctx, target, receiver, args, Self::reaches_task)
-    }
-
-    fn uses_elements(
-        &self,
-        ctx: &SemaContext,
-        target: &CallTarget,
-        receiver: &HirExpr,
-        args: &[HirExpr],
-        uses: fn(&Self, &SemaContext, &HirExpr, usize) -> bool,
+        uses: impl Fn(&HirExpr, usize) -> bool,
     ) -> bool {
         if !has_elements(&receiver.ty) {
             return false;
@@ -209,7 +246,7 @@ impl CallTargets {
                 // The first reducer parameter is the accumulator, not an element.
                 !(def == WellKnown::ArrayReduceMethod.def_id() && index == 0)
                     && needs_contract(ty, true)
-                    && uses(self, ctx, arg, index)
+                    && uses(arg, index)
             })
         })
     }
@@ -217,12 +254,22 @@ impl CallTargets {
     /// Whether a known function gives this argument to another task. An
     /// unknown one does not: `dispatchers` checked it where it was made.
     pub(super) fn reaches_task(&self, ctx: &SemaContext, callback: &HirExpr, param: usize) -> bool {
-        self.effects(ctx, callback)
-            .and_then(|effects| effects.get(param))
-            .is_some_and(|s| s.reaches_task)
+        self.possible(callback)
+            .into_iter()
+            .any(|target| match self.params(ctx, target) {
+                Some(effects) => effects.get(param).is_some_and(|s| s.reaches_task),
+                None => matches!(target, Target::Literal(id) if self.pending.contains(&id)),
+            })
     }
 
-    pub(super) fn effects<'a>(
+    /// A literal's own parameter can hold a function that shares, because
+    /// each direct call of the literal proves the arguments it can see. It
+    /// cannot see a captured value.
+    pub(super) fn is_literal_param(&self, callback: &HirExpr) -> bool {
+        matches!(&callback.kind, HirExprKind::Local(id) if self.literal_params.contains(id))
+    }
+
+    fn effects<'a>(
         &'a self,
         ctx: &'a SemaContext,
         callback: &HirExpr,
@@ -410,7 +457,7 @@ impl Visitor<'_> for Collector<'_> {
         if let HirExprKind::Closure {
             id, params, body, ..
         } = &expr.kind
-            && params.iter().any(|p| needs_contract(&p.ty, true))
+            && self.targets.pending.contains(id)
         {
             // The enclosing summary describes captures. A separate summary
             // describes what a call to this literal can do with its arguments.
@@ -430,6 +477,7 @@ impl Visitor<'_> for Collector<'_> {
                 self.writes != before,
             );
             self.targets.literals.insert(*id, effects);
+            self.targets.pending.remove(id);
             return false;
         }
         true

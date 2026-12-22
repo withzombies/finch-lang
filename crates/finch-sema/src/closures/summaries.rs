@@ -334,6 +334,16 @@ impl<'a> Summary<'a> {
                 }))
     }
 
+    fn reaches_task(&self, callback: &HirExpr, param: usize) -> bool {
+        self.calls.reaches_task(self.ctx, callback, param)
+            || (self.calls.is_literal_param(callback) && self.is_captured(callback))
+    }
+
+    /// A parameter that belongs to an enclosing or a nested literal.
+    fn is_captured(&self, value: &HirExpr) -> bool {
+        matches!(value.kind, HirExprKind::Local(id) if self.params.iter().all(|p| p.local_id != id))
+    }
+
     fn record_return(&mut self, origins: Sources) {
         for origin in origins.params {
             let p_idx = origin.param;
@@ -557,7 +567,13 @@ impl<'a> Summary<'a> {
                     if !r_origins.params.is_empty()
                         && self.calls.shares_elements(self.ctx, target, r, args)
                     {
-                        let reaches = self.calls.sends_elements(self.ctx, target, r, args);
+                        let reaches = self.calls.uses_elements(
+                            self.ctx,
+                            target,
+                            r,
+                            args,
+                            |callback, index| self.reaches_task(callback, index),
+                        );
                         for &origin in &r_origins.params {
                             self.require(origin, &r.ty, ShareRequirement::Elements);
                             self.computed[origin.param].reaches_task |= reaches;
@@ -588,6 +604,14 @@ impl<'a> Summary<'a> {
                         | CallTarget::StructCopy { .. }
                         | CallTarget::EnumVariant { .. }
                 );
+                // The callee can hand an argument that it does not share
+                // itself to a callback in the same call.
+                let relays = args.iter().any(|a| match &a.ty {
+                    Ty::Fn { params, .. } => (0..params.len()).any(|i| self.reaches_task(a, i)),
+                    _ => false,
+                });
+                let mut relays_unchecked = false;
+                let mut callbacks = Vec::new();
                 for (ai, a) in args.iter().enumerate() {
                     if let HirExprKind::Closure { id, .. } = &a.kind
                         && feeds
@@ -613,6 +637,12 @@ impl<'a> Summary<'a> {
                     // into the result in both the dependency and effect passes.
                     let retained = ps.map_or_else(|| constructs, |s| s.retains_env_in_return);
 
+                    let relayed = ps.is_some_and(|s| s.required_sharing != ShareRequirement::Local);
+                    relays_unchecked |= relayed && self.unchecked(&arg_origins, &a.ty);
+                    let reaches = ps.is_some_and(|s| s.reaches_task)
+                        || callee.is_some_and(|c| self.reaches_task(c, ai))
+                        || (relayed && relays);
+
                     // Propagate callee's summary back to caller's forwarded parameter.
                     for &origin in &arg_origins.params {
                         let p_idx = origin.param;
@@ -633,7 +663,7 @@ impl<'a> Summary<'a> {
                                     self.name
                                 ));
                             }
-                            self.computed[p_idx].reaches_task |= s.reaches_task;
+                            self.computed[p_idx].reaches_task |= reaches;
                             if s.feeds_result_back {
                                 self.computed[p_idx].feeds_result_back = true;
                             }
@@ -662,12 +692,18 @@ impl<'a> Summary<'a> {
                             inv_counts[p_idx] = MaxInvocations::Many;
                         }
                     }
+                    if is_callback {
+                        callbacks.extend(arg_origins.params.iter().copied());
+                    }
                     if retained {
                         result_origins.extend(arg_origins);
                     }
                 }
+                if relays_unchecked {
+                    called.extend(callbacks);
+                }
 
-                if unchecked {
+                if unchecked || relays_unchecked {
                     for origin in called {
                         self.computed[origin.param].called_unchecked = true;
                     }

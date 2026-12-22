@@ -6,11 +6,11 @@
 //! an ordinary function value only where every later call is checked. All
 //! routes to an unknown function are then safe without following the value.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use super::{
     callback_def,
-    calls::{CallTargets, has_elements, is_item_of},
+    calls::{CallTargets, has_elements, is_item_of, needs_contract},
     trait_methods::{open_types, promise},
 };
 use crate::assoc::WhereEnv;
@@ -19,7 +19,7 @@ use crate::hir::{
     CallTarget, FuncKind, HirAssignTarget, HirBlock, HirExpr, HirExprKind, HirFunction, HirParam,
     HirPatternKind, HirStmt, HirStmtKind,
 };
-use crate::ids::{LocalId, WellKnown};
+use crate::ids::{ClosureId, LocalId, WellKnown};
 use crate::traits::is_ty_send;
 use crate::ty::Ty;
 use crate::visit::{Visitor, visit_block};
@@ -84,11 +84,9 @@ pub(super) fn check(
         ctx,
         env,
         calls,
-        written: HashMap::new(),
         checked: HashSet::new(),
         bag,
     };
-    values.follow_writes(body);
     visit_block(body, &mut values);
 }
 
@@ -96,9 +94,6 @@ struct Values<'a> {
     ctx: &'a SemaContext,
     env: &'a WhereEnv,
     calls: &'a CallTargets,
-    /// Locals that may hold a function which uses another task, with the
-    /// type that its callers must prove shareable.
-    written: HashMap<LocalId, Ty>,
     /// Function values whose later calls all have their arguments checked.
     /// A parent is visited before its children.
     checked: HashSet<*const HirExpr>,
@@ -159,11 +154,15 @@ pub(super) fn selected<'a>(value: &'a HirExpr, out: &mut Vec<&'a HirExpr>) {
     }
 }
 
+/// The functions that a body writes to its locals. A loop or a closure can
+/// read a local before the statement that writes it.
 #[derive(Default)]
-struct Writes<'a> {
-    locals: Vec<(LocalId, Vec<&'a HirExpr>)>,
+pub(super) struct Writes<'a> {
+    pub(super) locals: Vec<(LocalId, Vec<&'a HirExpr>)>,
     /// The function parameters of closures written here.
-    params: HashSet<LocalId>,
+    pub(super) params: HashSet<LocalId>,
+    /// The closures whose arguments may need a proof.
+    pub(super) literals: HashSet<ClosureId>,
 }
 
 impl<'a> Visitor<'a> for Writes<'a> {
@@ -178,7 +177,10 @@ impl<'a> Visitor<'a> for Writes<'a> {
     }
 
     fn expression(&mut self, expr: &'a HirExpr) -> bool {
-        if let HirExprKind::Closure { params, .. } = &expr.kind {
+        if let HirExprKind::Closure { id, params, .. } = &expr.kind {
+            if params.iter().any(|p| needs_contract(&p.ty, true)) {
+                self.literals.insert(*id);
+            }
             self.params.extend(
                 params
                     .iter()
@@ -194,10 +196,8 @@ impl<'a> Visitor<'a> for Writes<'a> {
 /// proves each argument. A function read from a field, a collection, a call
 /// or a trait method's parameter was already refused if it shares its
 /// argument, so calling one of those needs no proof.
-pub(super) fn held_locals(func: &HirFunction, body: &HirBlock) -> HashSet<LocalId> {
-    let mut writes = Writes::default();
-    visit_block(body, &mut writes);
-    let mut held = writes.params;
+pub(super) fn held_locals(func: &HirFunction, writes: &Writes) -> HashSet<LocalId> {
+    let mut held = writes.params.clone();
     if !is_trait_method(func) {
         held.extend(
             func.params
@@ -285,46 +285,22 @@ impl Values<'_> {
             .extend(values.into_iter().map(std::ptr::from_ref));
     }
 
-    /// A loop can use a local before the statement that writes it.
-    fn follow_writes(&mut self, body: &HirBlock) {
-        let mut writes = Writes::default();
-        visit_block(body, &mut writes);
-        loop {
-            let before = self.written.len();
-            for (local, values) in &writes.locals {
-                if !self.written.contains_key(local)
-                    && let Some(ty) = values.iter().find_map(|v| self.needs_proof(v))
-                {
-                    self.written.insert(*local, ty);
-                }
-            }
-            if self.written.len() == before {
-                return;
-            }
-        }
-    }
-
     /// The parameter that this function shares although its type permits a
     /// value which only one task can use.
-    fn needs_proof(&self, value: &HirExpr) -> Option<Ty> {
-        if let HirExprKind::Local(id) = value.kind
-            && let Some(ty) = self.written.get(&id)
-        {
-            return Some(ty.clone());
-        }
+    fn needs_proof<'v>(&self, value: &'v HirExpr) -> Option<&'v Ty> {
         let Ty::Fn { params, .. } = &value.ty else {
             return None;
         };
-        let effects = self.calls.effects(self.ctx, value)?;
+        let shares = |index| self.calls.reaches_task(self.ctx, value, index);
         params
             .iter()
-            .zip(effects)
-            .find(|(ty, s)| s.reaches_task && !is_ty_send(self.ctx, ty, self.env))
-            .map(|(ty, _)| ty.clone())
+            .enumerate()
+            .find(|&(index, ty)| shares(index) && !is_ty_send(self.ctx, ty, self.env))
+            .map(|(_, ty)| ty)
     }
 
     fn refuse(&mut self, value: &HirExpr) {
-        let Some(ty) = &self.needs_proof(value) else {
+        let Some(ty) = self.needs_proof(value) else {
             return;
         };
         self.bag.emit(

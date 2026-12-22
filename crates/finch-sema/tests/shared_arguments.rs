@@ -194,3 +194,55 @@ fn a_helper_cannot_lose_track_of_its_callback() {
         );
     }
 }
+
+/// A closure can reach such a function through a variable, a branch or
+/// another function. It then shares its own argument.
+#[test]
+fn a_closure_that_calls_such_a_function_stays_visible() {
+    let relay = "func call(_ w: Wrap, _ f: (Wrap) -> Int) -> Int { f(w) }
+        func again(_ w: Wrap, _ f: (Wrap) -> Int) -> Int { call(w, f) }
+        func lone(_ w: Wrap) -> Int { spin(w.box) }
+        func go<T>(_ h: Held<T>, _ f: (T) -> Int) -> Int { f(h.v) }
+        func pass(_ b: Box, _ f: (Wrap) -> Int) -> Int { go(Held(v: Wrap(box: b))) { w in call(w, f) } }
+        func ask(_ w: Wrap) -> Int { let c = { (f: (Wrap) -> Int) -> Int in f(w) }\n return c(USE) }
+        func each(_ ws: [Wrap]) -> Int { let c = { (f: (Wrap) -> Int) -> Int in ws.map(f).count }\n return c(USE) }";
+    let held = "go(Held(v: Wrap(box: box)))";
+    let start = "{ (w: Wrap) -> Int in 1 }";
+    let calls = [
+        format!(
+            "{{ var f = USE\n if box.n == 1 {{ f = lone }}\n return {held} {{ w in f(w) }} }}()"
+        ),
+        format!(
+            "{{ let f = if box.n == 0 {{ USE }} else {{ lone }}\n return {held} {{ w in f(w) }} }}()"
+        ),
+        format!("{held} {{ w in (if box.n == 0 {{ USE }} else {{ lone }})(w) }}"),
+        format!(
+            "{{ var f = {start}\n let c = {{ (w: Wrap) -> Int in f(w) }}\n f = USE\n return go(Held(v: Wrap(box: box)), c) }}()"
+        ),
+        format!(
+            "{{ var f = USE\n if box.n == 1 {{ f = lone }}\n return go(Held(v: [Wrap(box: box)])) {{ ws in ws.map(f).count }} }}()"
+        ),
+        format!(
+            "{{ let c = {{ (w: Wrap, f: (Wrap) -> Int) -> Int in f(w) }}\n return {held} {{ w in c(w, USE) }} }}()"
+        ),
+        format!("{held} {{ w in call(w, USE) }}"),
+        format!("{held} {{ w in again(w, USE) }}"),
+        "pass(box, USE)".to_string(),
+        "go(Held(v: Wrap(box: box)), ask)".to_string(),
+        "go(Held(v: [Wrap(box: box)]), each)".to_string(),
+    ];
+    for call in &calls {
+        let test = |function: &str| {
+            errors(
+                &relay.replace("USE", function),
+                &call.replace("USE", function),
+            )
+        };
+        assert_eq!(test("bothWrap"), [MESSAGE], "{call}");
+        // A harmless function takes the same routes, except for a captured
+        // argument of a closure that accepts any function.
+        if !call.ends_with("ask)") && !call.ends_with("each)") {
+            assert_eq!(test("lone"), [""; 0], "{call}");
+        }
+    }
+}
