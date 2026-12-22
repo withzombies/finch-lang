@@ -560,6 +560,16 @@
   "kani_proofs::retire::proof_retire_variable_fields": [
     "cycle-use-variable-destructor"
   ],
+  "kani_proofs::ring_queue::proof_uring_reaped_completions": [
+    "uring-discard-cqes-after-error"
+  ],
+  "kani_proofs::ring_queue::proof_uring_sqe_retry": [
+    "uring-ignore-full-retry"
+  ],
+  "kani_proofs::ring_queue::proof_uring_submission_order": [
+    "uring-lose-failed-command",
+    "uring-queue-arrivals-ahead"
+  ],
   "kani_proofs::sched::proof_guarded_segment_handoff": [
     "segment-expose-reserve",
     "segment-grow-ordinary",

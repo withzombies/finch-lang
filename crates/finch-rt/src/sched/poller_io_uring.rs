@@ -30,6 +30,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+#[cfg(any(target_os = "linux", test, kani, feature = "kani-check"))]
+pub(crate) mod submission;
+
 /// At most one eventfd write per batch. A producer publishes its work
 /// before requesting a wake. The reactor drains the counter *before*
 /// acknowledging, then revisits the work queues and shutdown state.
@@ -352,6 +355,7 @@ mod linux_impl {
     use io_uring::{IoUring, opcode};
     use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
+    use super::submission;
     use super::{
         CqeAction, EpollUpdate, InFlightPhase, PAYLOAD_MASK, UringTag, WaiterAction, WakePending,
         clamp_io_len, cqe_result_to_errno, deadline_to_poll_timeout_ms,
@@ -469,6 +473,7 @@ mod linux_impl {
     /// Does NOT store raw pointers: the poller thread extracts the stable heap pointer from
     /// `in_flight[op_id].buf` immediately before pushing the SQE, and skips submission if the
     /// op was already abandoned while sitting in `pending_sqes`.
+    #[derive(Clone, Copy)]
     enum AsyncOpKind {
         ReadAt { offset: u64 },
         WriteAt { offset: u64 },
@@ -639,19 +644,18 @@ mod linux_impl {
         }
 
         fn push_sqe(&mut self, entry: &squeue::Entry) -> io::Result<()> {
-            // SAFETY: Any pointers in `entry` refer to an `OwnedOpBuffer`
-            // kept in `in_flight` until its matching CQE is reaped.
-            // KANI: proof_uring_inflight_buffer_ownership_lifecycle
-            let pushed = unsafe { self.ring.submission().push(entry) };
-            if pushed.is_err() {
-                self.ring.submit()?;
-                // SAFETY: Same lifetime invariant as above after flushing a full SQ.
-                // KANI: proof_uring_inflight_buffer_ownership_lifecycle
-                unsafe {
-                    let _ = self.ring.submission().push(entry);
-                }
-            }
-            Ok(())
+            submission::push(
+                &mut self.ring,
+                |ring| {
+                    // SAFETY: A rejected entry publishes no pointers. On
+                    // success in_flight owns each buffer through its original
+                    // CQE, including when the waiter abandons the operation.
+                    // KANI: proof_uring_inflight_buffer_ownership_lifecycle
+                    unsafe { ring.submission().push(entry) }.is_ok()
+                },
+                |ring| ring.submit().map(|_| ()),
+                io::Error::from_raw_os_error(libc::EAGAIN),
+            )
         }
     }
 
@@ -719,58 +723,58 @@ mod linux_impl {
             self.wake();
         }
 
+        fn reap(&self, rs: &mut RingState, cqes: &mut Vec<(u64, i32)>) -> bool {
+            let mut woke = false;
+            for cqe in rs.ring.completion() {
+                let data = cqe.user_data();
+                woke |= matches!(unpack_user_data(data), Some((UringTag::Wake, _)));
+                cqes.push((data, cqe.result()));
+            }
+            if woke {
+                rs.wake_armed = false;
+                finish_wake(self.wake_fd, &self.wake_pending);
+            }
+            woke
+        }
+
         fn drain_pending_sqes(&self, rs: &mut RingState) -> io::Result<()> {
-            let cmds: Vec<PendingSqe> = {
-                let mut q = self.pending_sqes.lock().unwrap_or_else(|e| e.into_inner());
-                q.drain(..).collect()
-            };
-            for cmd in cmds {
-                match cmd {
+            let pending = || self.pending_sqes.lock().unwrap_or_else(|e| e.into_inner());
+            submission::drain(pending, |command| {
+                let entry = match *command {
                     PendingSqe::PollAdd {
                         fd,
                         events,
                         user_data,
-                    } => {
-                        let entry = opcode::PollAdd::new(Fd(fd), events)
-                            .build()
-                            .user_data(user_data);
-                        rs.push_sqe(&entry)?;
-                    }
-                    PendingSqe::PollRemove { target_ud } => {
-                        let entry = opcode::PollRemove::new(target_ud)
-                            .build()
-                            .user_data(pack_user_data(UringTag::Cancel, target_ud));
-                        rs.push_sqe(&entry)?;
-                    }
+                    } => opcode::PollAdd::new(Fd(fd), events)
+                        .build()
+                        .user_data(user_data),
+                    PendingSqe::PollRemove { target_ud } => opcode::PollRemove::new(target_ud)
+                        .build()
+                        .user_data(pack_user_data(UringTag::Cancel, target_ud)),
                     PendingSqe::AsyncOp { op_id, kind } => {
-                        let maybe_entry = {
-                            let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-                            let should_remove = map
-                                .get(&op_id)
-                                .is_some_and(|op| op.phase != InFlightPhase::Pending);
-                            if should_remove {
-                                let removed = map.remove(&op_id);
-                                drop(map);
-                                drop(removed);
-                                None
-                            } else if let Some(op) = map.get_mut(&op_id) {
-                                build_async_sqe(op_id, kind, op.owner.as_raw_fd(), &mut op.buf)
-                            } else {
-                                None
-                            }
+                        let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+                        let Some(op) = map.get_mut(&op_id) else {
+                            return Ok(());
                         };
-                        if let Some(entry) = maybe_entry {
-                            rs.push_sqe(&entry)?;
+                        if op.phase == InFlightPhase::Abandoned {
+                            // Still queued, so no SQE ever borrowed this buffer.
+                            let retired = map.remove(&op_id);
+                            drop(map);
+                            drop(retired);
+                            return Ok(());
                         }
+                        if op.phase != InFlightPhase::Pending {
+                            return Ok(());
+                        }
+                        build_async_sqe(op_id, kind, op.owner.as_raw_fd(), &mut op.buf)
+                            .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?
                     }
-                    PendingSqe::AsyncCancel { target_ud } => {
-                        let entry = opcode::AsyncCancel::new(target_ud)
-                            .build()
-                            .user_data(pack_user_data(UringTag::Cancel, target_ud));
-                        rs.push_sqe(&entry)?;
-                    }
-                }
-            }
+                    PendingSqe::AsyncCancel { target_ud } => opcode::AsyncCancel::new(target_ud)
+                        .build()
+                        .user_data(pack_user_data(UringTag::Cancel, target_ud)),
+                };
+                rs.push_sqe(&entry)
+            })?;
             if !rs.wake_armed {
                 let wake_entry = opcode::PollAdd::new(Fd(self.wake_fd), libc::POLLIN as u32)
                     .build()
@@ -1232,78 +1236,67 @@ mod linux_impl {
             uring: &IoUringBackend,
             timeout: Option<Duration>,
         ) -> io::Result<usize> {
-            let mut cqes: Vec<(u64, i32)> = Vec::with_capacity(EVENT_BATCH);
+            submission::poll(
+                || uring.ring_state.lock().unwrap_or_else(|e| e.into_inner()),
+                Vec::with_capacity(EVENT_BATCH),
+                |rs| self.wait_uring(uring, rs, timeout),
+                |rs, cqes| uring.reap(rs, cqes),
+                |rs| {
+                    uring.drain_pending_sqes(rs)?;
+                    rs.ring.submit().map(|_| ())
+                },
+                |cqes| self.dispatch_uring_completions(uring, cqes),
+            )
+        }
 
-            {
-                let mut rs = uring.ring_state.lock().unwrap_or_else(|e| e.into_inner());
-                uring.drain_pending_sqes(&mut rs)?;
+        fn wait_uring(
+            &self,
+            uring: &IoUringBackend,
+            rs: &mut RingState,
+            timeout: Option<Duration>,
+        ) -> io::Result<()> {
+            uring.drain_pending_sqes(rs)?;
 
-                // Pick the deadline after preparing pending I/O. A timer
-                // inserted after this point can interrupt the wait via
-                // the same eventfd that signals new submissions.
-                let timeout = self.deadlines.prepare_wait(timeout);
-                let has_ready_cqes = !rs.ring.completion().is_empty();
-                let is_zero_timeout = timeout.is_some_and(|d| d.is_zero());
+            // Pick the deadline after preparing pending I/O. A timer
+            // inserted after this point can interrupt the wait via
+            // the same eventfd that signals new submissions.
+            let timeout = self.deadlines.prepare_wait(timeout);
+            let has_ready_cqes = !rs.ring.completion().is_empty();
+            let is_zero_timeout = timeout.is_some_and(|d| d.is_zero());
 
-                if has_ready_cqes || is_zero_timeout {
+            if has_ready_cqes || is_zero_timeout {
+                if let Err(err) = rs.ring.submit()
+                    && err.kind() != io::ErrorKind::Interrupted
+                {
+                    return Err(err);
+                }
+            } else {
+                let has_more_pending = !uring
+                    .pending_sqes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_empty();
+                if has_more_pending {
+                    uring.drain_pending_sqes(rs)?;
                     if let Err(err) = rs.ring.submit()
                         && err.kind() != io::ErrorKind::Interrupted
                     {
                         return Err(err);
                     }
-                } else {
-                    let has_more_pending = !uring
-                        .pending_sqes
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .is_empty();
-                    if has_more_pending {
-                        uring.drain_pending_sqes(&mut rs)?;
-                        if let Err(err) = rs.ring.submit()
-                            && err.kind() != io::ErrorKind::Interrupted
-                        {
+                } else if let Some(dur) = timeout {
+                    if let Err(err) = rs.submit_and_wait_for(dur) {
+                        let raw = err.raw_os_error();
+                        if raw != Some(libc::ETIME) && raw != Some(libc::EINTR) {
                             return Err(err);
                         }
-                    } else if let Some(dur) = timeout {
-                        if let Err(err) = rs.submit_and_wait_for(dur) {
-                            let raw = err.raw_os_error();
-                            if raw != Some(libc::ETIME) && raw != Some(libc::EINTR) {
-                                return Err(err);
-                            }
-                        }
-                    } else if let Err(err) = rs.ring.submit_and_wait(1)
-                        && err.kind() != io::ErrorKind::Interrupted
-                    {
-                        return Err(err);
                     }
-                }
-
-                for cqe in rs.ring.completion() {
-                    cqes.push((cqe.user_data(), cqe.result()));
-                }
-
-                if cqes
-                    .iter()
-                    .any(|&(ud, _)| matches!(unpack_user_data(ud), Some((UringTag::Wake, _))))
+                } else if let Err(err) = rs.ring.submit_and_wait(1)
+                    && err.kind() != io::ErrorKind::Interrupted
                 {
-                    rs.wake_armed = false;
-                    finish_wake(uring.wake_fd, &uring.wake_pending);
-                    uring.drain_pending_sqes(&mut rs)?;
-                    let _ = rs.ring.submit();
-                    let start_extra = cqes.len();
-                    for cqe in rs.ring.completion() {
-                        cqes.push((cqe.user_data(), cqe.result()));
-                    }
-                    for &(ud, _) in &cqes[start_extra..] {
-                        if matches!(unpack_user_data(ud), Some((UringTag::Wake, _))) {
-                            rs.wake_armed = false;
-                            finish_wake(uring.wake_fd, &uring.wake_pending);
-                        }
-                    }
+                    return Err(err);
                 }
             }
-
-            Ok(self.dispatch_uring_completions(uring, cqes))
+            Ok(())
         }
 
         // A Cancel CQE acknowledges the request to cancel. Only the original
@@ -1781,6 +1774,8 @@ mod linux_impl {
 
     #[cfg(all(test, not(miri), not(feature = "test-epoll")))]
     mod completion_tests;
+    #[cfg(all(test, not(miri), not(feature = "test-epoll")))]
+    mod queue_tests;
     #[cfg(all(test, not(miri), not(feature = "test-epoll")))]
     mod tests {
         use super::*;

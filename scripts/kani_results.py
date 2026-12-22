@@ -218,6 +218,11 @@ REQUIRED = {
         "kani_proofs::codec_and_core_io::proof_core_io_print_c_abi_null_and_primitives": 4,
     },
     "scheduler": {
+        "kani_proofs::ring_queue::proof_uring_reaped_completions": 4,
+        "kani_proofs::ring_queue::proof_uring_sqe_retry": 4,
+        "kani_proofs::ring_queue::proof_uring_submission_accepted": 1,
+        "kani_proofs::ring_queue::proof_uring_submission_blocked": 1,
+        "kani_proofs::ring_queue::proof_uring_submission_order": 1,
         "kani_proofs::uring::proof_file_admission": 5,
         "kani_proofs::uring::proof_descriptor_ownership": 3,
         "kani_proofs::uring::proof_file_worker_completion": 10,

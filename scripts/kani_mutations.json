@@ -3487,5 +3487,37 @@
     "after": "if previous == 0 || previous == INDEPENDENT {",
     "harness": "kani_proofs::io_calls::file::proof_io_file_leases",
     "expect": "keep the last operation alive"
+  },
+  {
+    "id": "uring-ignore-full-retry",
+    "path": "crates/finch-rt/src/sched/poller_io_uring/submission.rs",
+    "before": "if try_push(queue) { Ok(()) } else { Err(full) }",
+    "after": "let _ = (try_push(queue), full); Ok(())",
+    "harness": "kani_proofs::ring_queue::proof_uring_sqe_retry",
+    "expect": "only an accepted SQE may leave the pending queue"
+  },
+  {
+    "id": "uring-lose-failed-command",
+    "path": "crates/finch-rt/src/sched/poller_io_uring/submission.rs",
+    "before": "batch.append(&mut waiting);",
+    "after": "batch.pop_front(); batch.append(&mut waiting);",
+    "harness": "kani_proofs::ring_queue::proof_uring_submission_order",
+    "expect": "unaccepted SQEs must precede later arrivals without replay"
+  },
+  {
+    "id": "uring-queue-arrivals-ahead",
+    "path": "crates/finch-rt/src/sched/poller_io_uring/submission.rs",
+    "before": "batch.append(&mut waiting);\n            *waiting = batch;",
+    "after": "waiting.append(&mut batch);",
+    "harness": "kani_proofs::ring_queue::proof_uring_submission_order",
+    "expect": "unaccepted SQEs must precede later arrivals without replay"
+  },
+  {
+    "id": "uring-discard-cqes-after-error",
+    "path": "crates/finch-rt/src/sched/poller_io_uring/submission.rs",
+    "before": "let count = dispatch(ready);\n    status.map(|()| count)",
+    "after": "status.map(|()| dispatch(ready))",
+    "harness": "kani_proofs::ring_queue::proof_uring_reaped_completions",
+    "expect": "dispatch every reaped CQE even when submission fails"
   }
 ]

@@ -13,7 +13,7 @@ use super::collect_rs_files;
 fn batch(module: &str, name: &str) -> Option<&'static str> {
     match module {
         "tbb_engine" => Some("streams"),
-        "sched" | "sched_x64" | "scope_and_sync" | "uring" => Some("scheduler"),
+        "ring_queue" | "sched" | "sched_x64" | "scope_and_sync" | "uring" => Some("scheduler"),
         // Keep historical deque and scope sketches out of the release gate.
         "mega_sched_arm64"
             if name.starts_with("proof_arm64_")
