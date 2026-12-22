@@ -36,6 +36,7 @@ pub enum Ownership {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scalar {
     I8,
+    I32,
     I64,
     F64,
     Pointer,

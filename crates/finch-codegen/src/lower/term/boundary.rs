@@ -3,17 +3,25 @@
 //! The boundary status selects control flow. The outcome header describes
 //! which value, if any, still needs to be moved or released.
 
-use super::{
-    Block, CallStatus, CodegenError, FuncLowering, FunctionBuilder, InstBuilder, IntCC,
-    LoweredValue, MemFlagsData, MirType, OUTCOME_FLAG_PAYLOAD_INITIALIZED, OUTCOME_FLAGS_OFFSET,
-    OUTCOME_HEADER_SIZE, OUTCOME_STATUS_OFFSET, PTR_ALIGN, PTR_CLIF_TYPE, PTR_SIZE, Place, Span,
-    Switch, TRAP_INVALID_CALL_STATUS, TypeLayout, Value, emit_memcpy, ensure_tbb_cancel_body_thunk,
-    outcome_layout, stack_outcome, symbols, types,
-};
-use crate::layout::FieldLayout;
+use cranelift_codegen::ir::{InstBuilder, Value, condcodes::IntCC, types};
+use cranelift_frontend::{FunctionBuilder, Switch};
 use finch_abi::tbb::with_cancellation_status::{
     ANCESTOR_INTERRUPTED, CANCELLED_BY_HANDLE as LOCAL_INTERRUPTION, COMPLETED,
 };
+use finch_abi::{
+    CallStatus, OUTCOME_FLAG_PAYLOAD_INITIALIZED, OUTCOME_FLAGS_OFFSET, OUTCOME_STATUS_OFFSET,
+    symbols,
+};
+use finch_diagnostics::Span;
+use finch_mir::{ClosureAbi, MirType};
+
+use super::{Call, TRAP_INVALID_CALL_STATUS, callbacks, payload_addr, stack_outcome};
+use crate::abi::outcome_layout;
+use crate::error::CodegenError;
+use crate::layout::{FieldLayout, PTR_ALIGN, PTR_CLIF_TYPE, PTR_SIZE};
+use crate::lower::emit::{load, load_ptr, store, store_const};
+use crate::lower::func::{FuncLowering, LoweredValue, emit_memcpy};
+use crate::lower::stmt::RELEASE;
 
 /// Resolve case names from the semantic enum and offsets from its concrete
 /// layout. A missing or malformed case cannot safely be written by codegen.
@@ -23,35 +31,30 @@ fn case<const N: usize>(
     name: &str,
     span: Span,
 ) -> Result<(u32, [FieldLayout; N]), CodegenError> {
-    let invalid = || CodegenError::InvalidMir {
-        function: fl.mir_fn.symbol.clone(),
-        message: format!("expected case .{name} with {N} fields in task boundary type {ty:?}"),
-        span,
+    let mut find = || {
+        let MirType::Enum(id) = ty else {
+            return None;
+        };
+        let cases = &fl.cg.mir.enum_def(*id)?.variants;
+        let tag = cases.iter().find(|case| case.name == name)?.tag;
+        let layout = fl.cg.layouts.enum_layout(fl.cg.mir, *id);
+        let fields: &[FieldLayout; N] = layout
+            .variant_by_tag(tag)?
+            .fields
+            .as_slice()
+            .try_into()
+            .ok()?;
+        Some((tag, fields.clone()))
     };
-    let MirType::Enum(id) = ty else {
-        return Err(invalid());
-    };
-    let tag = fl
-        .cg
-        .mir
-        .enum_def(*id)
-        .and_then(|def| def.variants.iter().find(|v| v.name == name))
-        .ok_or_else(invalid)?
-        .tag;
-    let layout = fl.cg.layouts.enum_layout(fl.cg.mir, *id);
-    let fields: &[FieldLayout; N] = layout
-        .variant_by_tag(tag)
-        .ok_or_else(invalid)?
-        .fields
-        .as_slice()
-        .try_into()
-        .map_err(|_| invalid())?;
-    Ok((tag, fields.clone()))
+    let found = find();
+    found.ok_or_else(|| {
+        let message = format!("expected case .{name} with {N} fields in task boundary {ty:?}");
+        fl.invalid(message, span)
+    })
 }
 
-fn store_tag(fb: &mut FunctionBuilder<'_>, slot: Value, tag: u32) {
-    let value = fb.ins().iconst(types::I32, i64::from(tag));
-    fb.ins().store(MemFlagsData::trusted(), value, slot, 0);
+pub(super) fn store_tag(fb: &mut FunctionBuilder<'_>, slot: Value, tag: u32) {
+    store_const(fb, types::I32, i64::from(tag), slot, 0);
 }
 
 /// The two runtime entries use the same three boundary codes. The timeout
@@ -64,57 +67,27 @@ fn invoke(
     closure: Value,
     outcome: Value,
 ) -> Result<Value, CodegenError> {
-    let flags = MemFlagsData::trusted();
-    let function = fb.ins().load(PTR_CLIF_TYPE, flags, closure, 0);
-    let env = fb
-        .ins()
-        .load(PTR_CLIF_TYPE, flags, closure, PTR_SIZE as i32);
+    let function = load_ptr(fb, closure, 0);
+    let env = load_ptr(fb, closure, PTR_SIZE);
     if timeout {
         // The runtime consumes a claim even if the timer skips the body.
-        let retain = fl.runtime_func_ref(fb, symbols::RT_RC_INC)?;
-        fb.ins().call(retain, &[env]);
+        fl.call_runtime(fb, symbols::RT_RC_INC, &[env])?;
         let (_, code) = FuncLowering::alloc_temp_slot(fb, 1, 1);
-        let run = fl.runtime_func_ref(fb, "rt_timeout_call_three_exit")?;
-        fb.ins().call(run, &[arg, function, env, outcome, code]);
-        return Ok(fb.ins().load(types::I8, flags, code, 0));
+        let args = [arg, function, env, outcome, code];
+        fl.call_runtime(fb, symbols::RT_TIMEOUT_CALL_THREE_EXIT, &args)?;
+        return Ok(load(fb, types::I8, code, 0));
     }
 
     // The cancellation thunk borrows the environment and retains it only
     // when the runtime actually calls the body.
     let (_, ctx) = FuncLowering::alloc_temp_slot(fb, 3 * PTR_SIZE, PTR_ALIGN);
     for (i, value) in [function, env, outcome].into_iter().enumerate() {
-        fb.ins().store(flags, value, ctx, (i * PTR_SIZE) as i32);
+        store(fb, value, ctx, i * PTR_SIZE);
     }
-    let thunk = ensure_tbb_cancel_body_thunk(fl.cg)?;
-    let reference = fl.func_ref(fb, thunk);
-    let ptr = fb.ins().func_addr(PTR_CLIF_TYPE, reference);
-    let run = fl.runtime_func_ref(fb, symbols::RT_TASKS_WITH_CANCELLATION_RUN)?;
-    let call = fb.ins().call(run, &[arg, ptr, ctx]);
-    Ok(fb.inst_results(call)[0])
-}
-
-fn release(
-    fl: &mut FuncLowering<'_, '_, '_>,
-    fb: &mut FunctionBuilder<'_>,
-    payload: Value,
-    ty: &MirType,
-) -> Result<(), CodegenError> {
-    if ty.needs_arc(fl.cg.mir) {
-        let cyclic = fl.runtime_func_ref(fb, symbols::RT_RC_DEC_CYCLIC)?;
-        let acyclic = fl.runtime_func_ref(fb, symbols::RT_RC_DEC_ACYCLIC)?;
-        crate::descriptors::emit_walk_arc_value(
-            fb,
-            fl.cg.mir,
-            &mut fl.cg.layouts,
-            payload,
-            ty,
-            &mut |fb, handle, can_cycle| {
-                fb.ins()
-                    .call(if can_cycle { cyclic } else { acyclic }, &[handle]);
-            },
-        );
-    }
-    Ok(())
+    let thunk = callbacks::body(fl.cg)?;
+    let thunk = fl.func_addr(fb, thunk);
+    let run = symbols::RT_TASKS_WITH_CANCELLATION_RUN;
+    fl.runtime_value(fb, run, &[arg, thunk, ctx])
 }
 
 /// A skipped or interrupted callback may have no payload. A completed
@@ -135,12 +108,7 @@ fn discard(
     let drop_result = fb.create_block();
     let drop_error = fb.create_block();
     let resume = fb.create_block();
-    let bits = fb.ins().load(
-        types::I8,
-        MemFlagsData::trusted(),
-        outcome,
-        OUTCOME_FLAGS_OFFSET as i32,
-    );
+    let bits = load(fb, types::I8, outcome, OUTCOME_FLAGS_OFFSET);
     let initialized = fb
         .ins()
         .band_imm_s(bits, i64::from(OUTCOME_FLAG_PAYLOAD_INITIALIZED));
@@ -151,76 +119,65 @@ fn discard(
     active.set_entry(u128::from(CallStatus::Err.as_u8()), drop_error);
     active.emit(fb, status, resume);
     fb.switch_to_block(drop_result);
-    release(fl, fb, payload, result)?;
+    fl.for_each_reference(fb, payload, result, RELEASE)?;
     fb.ins().jump(resume, &[]);
     fb.switch_to_block(drop_error);
-    release(fl, fb, payload, error)?;
+    fl.for_each_reference(fb, payload, error, RELEASE)?;
     fb.ins().jump(resume, &[]);
     fb.switch_to_block(resume);
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn lower(
     fl: &mut FuncLowering<'_, '_, '_>,
     fb: &mut FunctionBuilder<'_>,
     name: &str,
-    args: &[(LoweredValue, MirType)],
-    dest: Option<&Place>,
-    dest_ty: &MirType,
-    dest_layout: &TypeLayout,
-    ok_bb: Block,
-    cancel_bb: Option<Block>,
-    span: Span,
+    call: &Call<'_>,
 ) -> Result<(), CodegenError> {
-    let invalid = || CodegenError::InvalidMir {
-        function: fl.mir_fn.symbol.clone(),
-        message: format!("invalid arguments or result for {name}"),
-        span,
+    let span = call.span;
+    let invalid = |fl: &FuncLowering<'_, '_, '_>| {
+        fl.invalid(format!("invalid arguments or result for {name}"), span)
     };
     let [
         arg,
         (
             LoweredValue::Addr { addr, .. },
             MirType::Closure {
-                abi: finch_mir::ClosureAbi::Outcome(None),
+                abi: ClosureAbi::Outcome(None),
                 params,
                 ret,
             },
         ),
-    ] = args
+    ] = call.args
     else {
-        return Err(invalid());
+        return Err(invalid(fl));
     };
-    let (Some(place), Some(cancel)) = (dest, cancel_bb) else {
-        return Err(invalid());
+    let Some(cancel) = call.exits.cancel else {
+        return Err(invalid(fl));
     };
-    if !params.is_empty() {
-        return Err(invalid());
+    if call.dest.is_none() || !params.is_empty() {
+        return Err(invalid(fl));
     }
     let timeout = name == symbols::RT_SCOPE_WITH_TIMEOUT;
     let local_case = if timeout { "expired" } else { "cancelled" };
     let (inner_ok, [success]) = case(fl, ret, "ok", span)?;
     let (inner_err, [failure]) = case(fl, ret, "err", span)?;
-    let (outer_ok, [value]) = case(fl, dest_ty, "ok", span)?;
-    let (outer_err, [wrapper]) = case(fl, dest_ty, "err", span)?;
+    let (outer_ok, [value]) = case(fl, &call.ty, "ok", span)?;
+    let (outer_err, [wrapper]) = case(fl, &call.ty, "err", span)?;
     let (local, []) = case(fl, &wrapper.ty, local_case, span)?;
     let (operation, [error]) = case(fl, &wrapper.ty, "operation", span)?;
     if value.ty != success.ty || failure.ty != error.ty {
-        return Err(invalid());
+        return Err(invalid(fl));
     }
 
     let arg = fl.expect_scalar(arg.0, name, span)?;
     let size = fl.type_layout(ret).size;
     let (_, stride) = outcome_layout(size, 0);
-    let outcome = stack_outcome(fb, size, stride);
+    let outcome = stack_outcome(fb, (size, stride));
     let code = invoke(fl, fb, timeout, arg, *addr, outcome)?;
-    let flags = MemFlagsData::trusted();
-    let payload = fb.ins().iadd_imm_s(outcome, OUTCOME_HEADER_SIZE as i64);
-    let status = fb
-        .ins()
-        .load(types::I8, flags, outcome, OUTCOME_STATUS_OFFSET as i32);
-    let (_, result) = FuncLowering::alloc_temp_slot(fb, dest_layout.size, dest_layout.align);
+    let payload = payload_addr(fb, outcome);
+    let status = load(fb, types::I8, outcome, OUTCOME_STATUS_OFFSET);
+    let (_, result) = FuncLowering::alloc_temp_slot(fb, call.layout.size, call.layout.align);
     let wrapped = fb.ins().iadd_imm_s(result, wrapper.offset as i64);
 
     let completed = fb.create_block();
@@ -262,7 +219,7 @@ pub(super) fn lower(
     fb.switch_to_block(raw_error);
     fb.ins().jump(operation_case, &[payload.into()]);
     fb.switch_to_block(inspect);
-    let tag = fb.ins().load(types::I32, flags, payload, 0);
+    let tag = load(fb, types::I32, payload, 0);
     let mut select = Switch::new();
     select.set_entry(u128::from(inner_ok), success_case);
     select.set_entry(u128::from(inner_err), failure_case);
@@ -289,16 +246,5 @@ pub(super) fn lower(
     fb.switch_to_block(trap);
     fb.ins().trap(TRAP_INVALID_CALL_STATUS);
     fb.switch_to_block(write);
-    fl.write_place(
-        fb,
-        place,
-        LoweredValue::Addr {
-            addr: result,
-            size: dest_layout.size,
-            align: dest_layout.align,
-        },
-        span,
-    )?;
-    fb.ins().jump(ok_bb, &[]);
-    Ok(())
+    call.finish_from(fl, fb, result)
 }

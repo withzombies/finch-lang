@@ -16,6 +16,7 @@ mod equality;
 pub(crate) mod expr;
 pub(crate) mod fn_lower;
 mod formatting;
+mod hashing;
 mod inline;
 mod integer_codecs;
 mod iteration;
@@ -34,6 +35,7 @@ mod tail;
 mod text;
 pub(crate) mod types;
 mod updates;
+mod value_codecs;
 mod waits;
 mod witness;
 

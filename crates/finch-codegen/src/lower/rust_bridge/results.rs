@@ -263,7 +263,7 @@ fn copy_bytes(
     let done = fb.create_block();
     fb.ins().brif(len, copy, &[], done, &[]);
     fb.switch_to_block(copy);
-    let data = fl.runtime_func_ref(fb, "rt_array_data_ptr")?;
+    let data = fl.runtime_func_ref(fb, symbols::RT_ARRAY_DATA_PTR)?;
     let inst = fb.ins().call(data, &[handle]);
     let dest = fb.inst_results(inst)[0];
     fb.call_memcpy(fl.cg.object_module.target_config(), dest, ptr, len);

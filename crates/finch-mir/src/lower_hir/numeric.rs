@@ -76,8 +76,7 @@ impl FnLowerer<'_, '_> {
     }
 
     fn scalar_cast(&mut self, operand: Operand, op: UnaryOp, ty: MirType, span: Span) -> Operand {
-        let out = self.b.new_temp(ty, None, span);
-        self.b.assign(out, Rvalue::UnaryOp { op, operand }, span);
+        let out = self.b.compute(ty, Rvalue::UnaryOp { op, operand }, span);
         Operand::move_local(out)
     }
 
@@ -127,16 +126,9 @@ impl FnLowerer<'_, '_> {
 }
 
 fn integer_bits(b: &mut MirBuilder, value: Operand, to: IntKind, span: Span) -> Operand {
-    let out = b.new_temp(int_kind_to_mir(to), None, span);
-    b.assign(
-        out,
-        Rvalue::UnaryOp {
-            op: UnaryOp::IntCast {
-                to_bits: to.bits(),
-                to_signed: to.is_signed(),
-            },
-            operand: value,
-        },
+    let out = b.compute(
+        int_kind_to_mir(to),
+        Rvalue::int_cast(to.bits(), to.is_signed(), value),
         span,
     );
     Operand::move_local(out)
@@ -159,8 +151,7 @@ pub(super) fn checked_integer_bits(
     if !check_low && !check_high {
         return (integer_bits(b, value, to, span), None);
     }
-    let src = b.new_temp(int_kind_to_mir(from), None, span);
-    b.assign(src, Rvalue::Use(value), span);
+    let src = b.save(value, int_kind_to_mir(from), span);
     let bad = b.new_block();
     for (needed, op, bound) in [
         (check_low, BinaryOp::Ge, to.min_i128()),
@@ -169,22 +160,18 @@ pub(super) fn checked_integer_bits(
         if !needed {
             continue;
         }
-        let passed = b.new_temp(MirType::Bool, None, span);
-        b.assign(
-            passed,
-            Rvalue::BinaryOp {
-                op,
-                lhs: Operand::copy_local(src),
-                rhs: Operand::Const(MirConst::Int {
-                    value: bound,
-                    bits: from.bits(),
-                    signed: from.is_signed(),
-                }),
-            },
+        let passed = b.test(
+            op,
+            Operand::copy_local(src),
+            Operand::Const(MirConst::Int {
+                value: bound,
+                bits: from.bits(),
+                signed: from.is_signed(),
+            }),
             span,
         );
         let next = b.new_block();
-        b.switch_int(Operand::move_local(passed), vec![(1, next)], bad, span);
+        b.branch(Operand::move_local(passed), next, bad, span);
         b.switch_to_block(next);
     }
 

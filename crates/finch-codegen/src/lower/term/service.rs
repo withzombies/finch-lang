@@ -1,121 +1,109 @@
 //! Service calls share a three-way exit and write directly into a typed
 //! result slot. Cancellation never exposes the partially written result.
 
-use super::{
-    Block, Capture, CodegenError, FuncLowering, FunctionBuilder, InstBuilder, IntCC, LoweredValue,
-    MemFlagsData, MirType, Place, Span, TypeLayout, Value, dispatch_status_only, elem_ops_ptr,
-    pack_slot_closure, symbols, types,
-};
-use crate::layout::FieldLayout;
+use cranelift_codegen::ir::{InstBuilder, condcodes::IntCC, types};
+use cranelift_frontend::FunctionBuilder;
 use finch_abi::status::SERVICE_FACTORY_ERROR;
+use finch_abi::symbols;
+use finch_diagnostics::Span;
+use finch_mir::MirType;
+
+use super::boundary::store_tag;
+use super::{Call, Exits, callbacks, dispatch_status};
+use crate::error::CodegenError;
+use crate::layout::FieldLayout;
+use crate::lower::emit::{load, store};
+use crate::lower::func::FuncLowering;
 
 fn fields(
     fl: &mut FuncLowering<'_, '_, '_>,
     ty: &MirType,
     span: Span,
 ) -> Result<[FieldLayout; 2], CodegenError> {
-    let invalid = || CodegenError::InvalidMir {
-        function: fl.mir_fn.symbol.clone(),
-        message: format!("expected two single-payload cases in service result, got {ty:?}"),
-        span,
+    let mut find = || -> Option<[FieldLayout; 2]> {
+        let MirType::Enum(id) = ty else {
+            return None;
+        };
+        let layout = fl.cg.layouts.enum_layout(fl.cg.mir, *id);
+        let field = |tag| match layout.variant_by_tag(tag)?.fields.as_slice() {
+            [field] => Some(field.clone()),
+            _ => None,
+        };
+        Some([field(0)?, field(1)?])
     };
-    let MirType::Enum(id) = ty else {
-        return Err(invalid());
-    };
-    let layout = fl.cg.layouts.enum_layout(fl.cg.mir, *id);
-    let field = |tag| {
-        layout
-            .variant_by_tag(tag)
-            .and_then(|v| match v.fields.as_slice() {
-                [field] => Some(field.clone()),
-                _ => None,
-            })
-            .ok_or_else(invalid)
-    };
-    Ok([field(0)?, field(1)?])
+    let found = find();
+    found.ok_or_else(|| {
+        let message = format!("expected two single-payload cases in service result, got {ty:?}");
+        fl.invalid(message, span)
+    })
 }
 
-fn store_tag(fb: &mut FunctionBuilder<'_>, slot: Value, tag: i64) {
-    let value = fb.ins().iconst(types::I32, tag);
-    fb.ins().store(MemFlagsData::trusted(), value, slot, 0);
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(super) fn lower(
     fl: &mut FuncLowering<'_, '_, '_>,
     fb: &mut FunctionBuilder<'_>,
     name: &str,
-    args: &[(LoweredValue, MirType)],
-    dest: Option<&Place>,
-    dest_ty: &MirType,
-    dest_layout: &TypeLayout,
-    ok_bb: Block,
-    cancel_bb: Option<Block>,
-    span: Span,
+    call: &Call<'_>,
 ) -> Result<(), CodegenError> {
-    let invalid = || CodegenError::InvalidMir {
-        function: fl.mir_fn.symbol.clone(),
-        message: format!("invalid arguments or destination for {name}"),
-        span,
+    let span = call.span;
+    let invalid = |fl: &FuncLowering<'_, '_, '_>| {
+        fl.invalid(format!("invalid arguments or destination for {name}"), span)
     };
-    let place = dest.ok_or_else(invalid)?;
-    let (scope, client, callback) = match (name, args) {
+    if call.dest.is_none() {
+        return Err(invalid(fl));
+    }
+    let (scope, client, callback) = match (name, call.args) {
         (symbols::RT_SERVICE_SERVE, [scope, client, factory]) => (Some(scope), client, factory),
         (symbols::RT_SERVICE_CALL, [client, work]) => (None, client, work),
-        _ => return Err(invalid()),
+        _ => return Err(invalid(fl)),
     };
     let MirType::Closure { params, ret, .. } = &callback.1 else {
-        return Err(invalid());
+        return Err(invalid(fl));
     };
     if params.len() != usize::from(scope.is_none()) {
-        return Err(invalid());
+        return Err(invalid(fl));
     }
     let client = fl.expect_scalar(client.0, "service handle", span)?;
-    let [reply, error] = fields(fl, dest_ty, span)?;
-    let (thunk, env, _) =
-        pack_slot_closure(fl, fb, callback.0, &callback.1, Capture::Transfer, span)?;
-    let return_ops = elem_ops_ptr(fl, fb, ret, span)?;
-    let (_, result) = FuncLowering::alloc_temp_slot(fb, dest_layout.size, dest_layout.align);
+    let [reply, error] = fields(fl, &call.ty, span)?;
+    let callback = callbacks::transfer(fl, fb, callback.0, &callback.1, span)?;
+    let (thunk, env) = (callback.function, callback.environment);
+    let return_ops = fl.elem_ops(fb, ret, span)?;
+    let (_, result) = FuncLowering::alloc_temp_slot(fb, call.layout.size, call.layout.align);
     let (_, kind) = FuncLowering::alloc_temp_slot(fb, 1, 1);
     let error_ptr = fb.ins().iadd_imm_s(result, error.offset as i64);
 
-    let (call, startup) = if let Some(scope) = scope {
+    let (status, startup) = if let Some(scope) = scope {
         let scope = fl.expect_scalar(scope.0, "service scope", span)?;
         let [state, failure] = fields(fl, ret, span)?;
         let [service, initialization] = fields(fl, &error.ty, span)?;
         if failure.ty != initialization.ty || state.offset != failure.offset {
-            return Err(CodegenError::InvalidMir {
-                function: fl.mir_fn.symbol.clone(),
-                message: "factory result and startup error layouts disagree".into(),
-                span,
-            });
+            let message = "factory result and startup error layouts disagree";
+            return Err(fl.invalid(message, span));
         }
         let offset = fb.ins().iconst(types::I64, state.offset as i64);
-        let state_ops = elem_ops_ptr(fl, fb, &state.ty, span)?;
-        let error_ops = elem_ops_ptr(fl, fb, &failure.ty, span)?;
+        let state_ops = fl.elem_ops(fb, &state.ty, span)?;
+        let error_ops = fl.elem_ops(fb, &failure.ty, span)?;
         let payload = fb.ins().iadd_imm_s(error_ptr, initialization.offset as i64);
-        let entry = fl.runtime_func_ref(fb, "rt_service_serve_closure")?;
-        let call = fb.ins().call(
-            entry,
-            &[
-                client, scope, thunk, env, return_ops, offset, state_ops, error_ops, kind, payload,
-            ],
-        );
-        (call, Some(service.offset))
+        let args = [
+            client, scope, thunk, env, return_ops, offset, state_ops, error_ops, kind, payload,
+        ];
+        let status = fl.runtime_value(fb, symbols::RT_SERVICE_SERVE_CLOSURE, &args)?;
+        (status, Some(service.offset))
     } else {
         let payload = fb.ins().iadd_imm_s(result, reply.offset as i64);
-        let entry = fl.runtime_func_ref(fb, "rt_service_call_closure")?;
-        let call = fb
-            .ins()
-            .call(entry, &[client, thunk, env, return_ops, payload, kind]);
-        (call, None)
+        let args = [client, thunk, env, return_ops, payload, kind];
+        let status = fl.runtime_value(fb, symbols::RT_SERVICE_CALL_CLOSURE, &args)?;
+        (status, None)
     };
 
-    let status = fb.inst_results(call)[0];
     let success = fb.create_block();
     let failure = fb.create_block();
     let write = fb.create_block();
-    dispatch_status_only(fb, status, success, Some(failure), cancel_bb);
+    let exits = Exits {
+        ok: success,
+        err: Some(failure),
+        cancel: call.exits.cancel,
+    };
+    dispatch_status(fb, status, exits);
 
     fb.switch_to_block(success);
     store_tag(fb, result, 0);
@@ -123,7 +111,7 @@ pub(super) fn lower(
 
     fb.switch_to_block(failure);
     store_tag(fb, result, 1);
-    let code = fb.ins().load(types::I8, MemFlagsData::trusted(), kind, 0);
+    let code = load(fb, types::I8, kind, 0);
     let service_error = if let Some(offset) = startup {
         let init_failed = fb
             .ins()
@@ -145,21 +133,9 @@ pub(super) fn lower(
     // Runtime service errors are one-based. Finch enum tags start at zero.
     let tag = fb.ins().iadd_imm_s(code, -1);
     let tag = fb.ins().uextend(types::I32, tag);
-    fb.ins()
-        .store(MemFlagsData::trusted(), tag, service_error, 0);
+    store(fb, tag, service_error, 0);
     fb.ins().jump(write, &[]);
 
     fb.switch_to_block(write);
-    fl.write_place(
-        fb,
-        place,
-        LoweredValue::Addr {
-            addr: result,
-            size: dest_layout.size,
-            align: dest_layout.align,
-        },
-        span,
-    )?;
-    fb.ins().jump(ok_bb, &[]);
-    Ok(())
+    call.finish_from(fl, fb, result)
 }

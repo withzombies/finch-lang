@@ -10,8 +10,8 @@ use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
 use super::{LowerCtx, fn_lower::FnLowerer};
 use crate::builder::MirBuilder;
 use crate::ir::{
-    BinaryOp, BlockId, FuncId, LocalId, MirCallee, MirType, Operand, Place, Rvalue, TrapReason,
-    UnaryOp,
+    AggregateKind, BinaryOp, BlockId, LocalId, MirCallee, MirType, Operand, Place, Rvalue,
+    TrapReason,
 };
 
 pub(super) struct FieldOptions {
@@ -48,18 +48,8 @@ impl FieldOptions {
                 let widened = if kind.bits() == 64 && kind.is_signed() {
                     value
                 } else {
-                    let tmp = builder.new_temp(MirType::i64(), None, span);
-                    builder.assign(
-                        tmp,
-                        Rvalue::UnaryOp {
-                            op: UnaryOp::IntCast {
-                                to_bits: 64,
-                                to_signed: true,
-                            },
-                            operand: value,
-                        },
-                        span,
-                    );
+                    let tmp =
+                        builder.compute(MirType::i64(), Rvalue::int_cast(64, true, value), span);
                     Operand::move_local(tmp)
                 };
                 (BuiltinId::rt_format_int, widened)
@@ -68,8 +58,7 @@ impl FieldOptions {
             _ => (BuiltinId::rt_format_text, value),
         };
         let output = builder.new_temp(MirType::String, Some("formatted".into()), span);
-        let next = builder.new_block();
-        builder.call(
+        builder.call_next(
             MirCallee::Builtin(id),
             vec![
                 operand,
@@ -79,13 +68,8 @@ impl FieldOptions {
                 self.precision,
             ],
             Some(Place::local(output)),
-            next,
-            None,
-            None,
-            false,
             span,
         );
-        builder.switch_to_block(next);
         output
     }
 }
@@ -101,27 +85,21 @@ impl FnLowerer<'_, '_> {
             return Some(value);
         }
         let ty = self.lower_ty(&expr.ty);
-        let local = self.b.new_temp(ty, None, expr.span);
-        self.b.assign(local, Rvalue::Use(value), expr.span);
+        let local = self.b.save(value, ty, expr.span);
         Some(Operand::move_local(local))
     }
 
     fn check_dimension(&mut self, value: &Operand, name: &str, span: Span) {
         let Some(place) = value.place() else { return };
-        let valid = self.b.new_temp(MirType::Bool, None, span);
-        self.b.assign(
-            valid,
-            Rvalue::BinaryOp {
-                op: BinaryOp::Ge,
-                lhs: Operand::Copy(place.clone()),
-                rhs: Operand::const_i64(0),
-            },
+        let valid = self.b.test(
+            BinaryOp::Ge,
+            Operand::Copy(place.clone()),
+            Operand::const_i64(0),
             span,
         );
         let ok = self.b.new_block();
         let fail = self.b.new_block();
-        self.b
-            .switch_int(Operand::move_local(valid), vec![(1, ok)], fail, span);
+        self.b.branch(Operand::move_local(valid), ok, fail, span);
         self.b.switch_to_block(fail);
         self.emit_assert_fail_call(
             symbols::RT_PRECONDITION_FAIL,
@@ -229,23 +207,15 @@ impl LowerCtx<'_> {
                 let text = self.emit_to_string_with_cancel(b, op, ty, cancel, span);
                 self.emit_debug_with_cancel(b, Operand::move_local(text), &Ty::String, cancel, span)
             }
-            Ty::Array(element) | Ty::Set(element) => {
-                self.debug_collection(b, op, ty, element, None, cancel, span)
-            }
-            Ty::Dict(key, value) => {
-                self.debug_collection(b, op, ty, key, Some(value), cancel, span)
+            Ty::Array(_) | Ty::Set(_) | Ty::Dict(..) => {
+                self.debug_collection(b, op, ty, cancel, span)
             }
             Ty::Optional(_) | Ty::Result { .. } => self.debug_variant(b, op, ty, cancel, span),
-            Ty::Void => {
-                let result = b.new_temp(MirType::String, None, span);
-                b.assign(result, Rvalue::Use(Operand::const_str("()")), span);
-                result
-            }
+            Ty::Void => b.save(Operand::const_str("()"), MirType::String, span),
             _ => {
-                if let Some(fid) =
-                    self.text_method(WellKnown::Debug, WellKnown::DebugDescriptionMethod, ty)
-                {
-                    Self::call_description(b, fid, op, cancel, span)
+                let method = (WellKnown::Debug, WellKnown::DebugDescriptionMethod);
+                if let Some(describe) = self.text_method(method, ty) {
+                    Self::call_description(b, describe, op, cancel, span)
                 } else {
                     self.emit_report_with_cancel(b, op, ty, cancel, span)
                 }
@@ -256,11 +226,11 @@ impl LowerCtx<'_> {
     /// A failed expectation and an error from `main` accept any type, so the
     /// checker has not proved this bound. `BodyError<E>` prints only when `E`
     /// does.
-    fn text_method(&mut self, wanted: WellKnown, method: WellKnown, ty: &Ty) -> Option<FuncId> {
-        if !matches!(ty, Ty::Existential { .. }) && !self.concrete_bound(ty, wanted.def_id()) {
+    fn text_method(&mut self, method: (WellKnown, WellKnown), ty: &Ty) -> Option<MirCallee> {
+        if !matches!(ty, Ty::Existential { .. }) && !self.concrete_bound(ty, method.0.def_id()) {
             return None;
         }
-        self.resolve_trait_method_func(wanted.def_id(), method.def_id(), ty, &[])
+        self.witness(method, ty, &[])
     }
 
     /// Text for an error that leaves `main` or an operand of `#expect`. Both
@@ -290,40 +260,26 @@ impl LowerCtx<'_> {
                     (WellKnown::Display, WellKnown::DisplayDescriptionMethod),
                     (WellKnown::Debug, WellKnown::DebugDescriptionMethod),
                 ];
-                for (trait_def, method) in methods {
-                    if let Some(description) = self.text_method(trait_def, method, ty) {
-                        return Self::call_description(b, description, op, cancel, span);
+                for method in methods {
+                    if let Some(describe) = self.text_method(method, ty) {
+                        return Self::call_description(b, describe, op, cancel, span);
                     }
                 }
                 let name = Operand::const_str(self.package.display_ty(ty));
-                let out = b.new_temp(MirType::String, None, span);
-                b.assign(out, Rvalue::Use(name), span);
-                out
+                b.save(name, MirType::String, span)
             }
         }
     }
 
-    pub(super) fn call_description(
+    fn call_description(
         b: &mut MirBuilder,
-        description: FuncId,
+        describe: MirCallee,
         value: Operand,
         cancel: Option<BlockId>,
         span: Span,
     ) -> LocalId {
         let out = b.new_temp(MirType::String, None, span);
-        let next = b.new_block();
-        let cancelled = cancel.unwrap_or_else(|| b.propagate_cancel_block(span));
-        b.call(
-            MirCallee::Direct(description),
-            vec![value],
-            Some(Place::local(out)),
-            next,
-            None,
-            Some(cancelled),
-            false,
-            span,
-        );
-        b.switch_to_block(next);
+        b.call_finch(describe, vec![value], Some(out.into()), cancel, span);
         out
     }
 
@@ -346,10 +302,8 @@ impl LowerCtx<'_> {
             ),
             _ => return self.emit_report_with_cancel(b, op, ty, cancel, span),
         };
-        let source = b.new_temp(self.lower_ty(ty), None, span);
-        b.assign(source, Rvalue::Use(op), span);
-        let tag = b.new_temp(MirType::i64(), None, span);
-        b.assign(tag, Rvalue::Discriminant(Place::local(source)), span);
+        let source = b.save(op, self.lower_ty(ty), span);
+        let tag = b.tag(source, span);
         let result = b.new_local(MirType::String, true, None, span);
         let left = b.new_block();
         let right = b.new_block();
@@ -362,10 +316,10 @@ impl LowerCtx<'_> {
         );
         for (block, (tag, name, inner)) in [(left, first), (right, second)] {
             b.switch_to_block(block);
-            b.assign(result, Rvalue::Use(Operand::const_str(name)), span);
+            b.set(result, Operand::const_str(name), span);
             if let Some(inner) = inner {
                 self.append_str_const(b, result, "(".into(), span);
-                let value = Operand::Copy(Place::local(source).variant_payload(tag, 0));
+                let value = Operand::payload(source, tag);
                 let rendered = self.emit_debug_with_cancel(b, value, inner, cancel, span);
                 self.append_str_local(b, result, rendered, span);
                 self.append_str_const(b, result, ")".into(), span);
@@ -376,116 +330,120 @@ impl LowerCtx<'_> {
         result
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn debug_collection(
         &mut self,
         b: &mut MirBuilder,
         op: Operand,
         ty: &Ty,
-        item: &Ty,
-        dict_value: Option<&Ty>,
         cancel: Option<BlockId>,
         span: Span,
     ) -> LocalId {
-        let source = b.new_temp(self.lower_ty(ty), None, span);
-        b.assign(source, Rvalue::Use(op), span);
-        let mut snapshot = |symbol: &str, item: &Ty| {
-            let array = b.new_temp(MirType::array(self.lower_ty(item)), None, span);
-            let next = b.new_block();
-            b.call(
-                MirCallee::runtime(symbol),
-                vec![Operand::copy_local(source)],
-                Some(Place::local(array)),
-                next,
-                None,
-                None,
-                false,
-                span,
-            );
-            b.switch_to_block(next);
-            array
+        let (Ty::Array(item) | Ty::Set(item) | Ty::Dict(item, _)) = ty else {
+            return self.emit_to_string_with_cancel(b, op, ty, cancel, span);
         };
-        // Keys and values walk the same immutable dictionary in slot order.
-        let (items, values) = match ty {
-            Ty::Set(_) => (snapshot("rt_set_to_array", item), None),
-            Ty::Dict(_, _) => (
-                snapshot("rt_dict_keys_array", item),
-                dict_value.map(|value| (snapshot("rt_dict_values_array", value), value)),
-            ),
-            _ => (source, None),
-        };
+        let source = b.save(op, self.lower_ty(ty), span);
+        let (items, values) = self.snapshot(b, source.into(), ty, span);
         let result = b.new_local(MirType::String, true, None, span);
-        b.assign(result, Rvalue::Use(Operand::const_str("[")), span);
-        let len = b.new_temp(MirType::i64(), None, span);
-        let start = b.new_block();
-        b.call(
-            MirCallee::runtime(symbols::RT_ARRAY_LEN),
-            vec![Operand::copy_local(items)],
-            Some(Place::local(len)),
-            start,
-            None,
-            None,
-            false,
-            span,
-        );
-        b.switch_to_block(start);
-        let index = b.new_local(MirType::i64(), true, None, span);
-        b.assign(index, Rvalue::Use(Operand::const_i64(0)), span);
-        let head = b.new_block();
-        let body = b.new_block();
+        b.set(result, Operand::const_str("["), span);
+        let count = b.array_length(items.clone(), span);
+        let scan = b.count(Operand::const_i64(0), count, span);
         let comma = b.new_block();
         let element = b.new_block();
-        let done = b.new_block();
-        b.goto(head, span);
-        b.switch_to_block(head);
-        let has_next = b.new_temp(MirType::Bool, None, span);
-        b.assign(
-            has_next,
-            Rvalue::BinaryOp {
-                op: BinaryOp::Lt,
-                lhs: Operand::copy_local(index),
-                rhs: Operand::copy_local(len),
-            },
-            span,
-        );
-        b.switch_int(Operand::move_local(has_next), vec![(1, body)], done, span);
-        b.switch_to_block(body);
-        b.switch_int(Operand::copy_local(index), vec![(0, element)], comma, span);
+        let index = Operand::copy_local(scan.index);
+        b.switch_int(index, vec![(0, element)], comma, span);
         b.switch_to_block(comma);
         self.append_str_const(b, result, ", ".to_owned(), span);
         b.goto(element, span);
         b.switch_to_block(element);
-        let rendered = self.emit_debug_with_cancel(
-            b,
-            Operand::Copy(Place::local(items).index(index)),
-            item,
-            cancel,
-            span,
-        );
+        let item_value = Operand::Copy(items.index(scan.index));
+        let rendered = self.emit_debug_with_cancel(b, item_value, item, cancel, span);
         self.append_str_local(b, result, rendered, span);
-        if let Some((values, value_ty)) = values {
+        if let (Some(values), Ty::Dict(_, value_ty)) = (values, ty) {
             self.append_str_const(b, result, ": ".to_owned(), span);
-            let value = self.emit_debug_with_cancel(
-                b,
-                Operand::Copy(Place::local(values).index(index)),
-                value_ty,
-                cancel,
-                span,
-            );
-            self.append_str_local(b, result, value, span);
+            let value = Operand::Copy(values.index(scan.index));
+            let rendered = self.emit_debug_with_cancel(b, value, value_ty, cancel, span);
+            self.append_str_local(b, result, rendered, span);
         }
-        b.assign(
-            index,
-            Rvalue::BinaryOp {
-                op: BinaryOp::Add,
-                lhs: Operand::copy_local(index),
-                rhs: Operand::const_i64(1),
-            },
-            span,
-        );
-        b.poll_or_cancel(head, cancel, span);
-        b.switch_to_block(done);
+        b.advance(&scan, span);
+        b.poll_or_cancel(scan.header, cancel, span);
+        b.switch_to_block(scan.done);
         self.append_str_const(b, result, "]".to_owned(), span);
         result
+    }
+
+    pub(super) fn append_str_const(
+        &self,
+        b: &mut MirBuilder,
+        text: LocalId,
+        more: String,
+        span: Span,
+    ) {
+        let more = b.save(Operand::const_str(more), MirType::String, span);
+        self.append_str_local(b, text, more, span);
+    }
+
+    pub(super) fn append_str_local(
+        &self,
+        b: &mut MirBuilder,
+        text: LocalId,
+        more: LocalId,
+        span: Span,
+    ) {
+        let args = vec![Operand::move_local(text), Operand::move_local(more)];
+        let joined = b.runtime_value(symbols::RT_STRING_CONCAT, args, MirType::String, span);
+        b.set(text, Operand::move_local(joined), span);
+    }
+
+    /// The text of a type that has `Display`.
+    pub(super) fn emit_to_string_with_cancel(
+        &mut self,
+        b: &mut MirBuilder,
+        op: Operand,
+        ty: &Ty,
+        cancel: Option<BlockId>,
+        span: Span,
+    ) -> LocalId {
+        let string = MirType::String;
+        match ty {
+            Ty::String => b.save(op, string, span),
+            Ty::Int(kind) if kind.is_signed() => {
+                let value = if kind.bits() == 64 {
+                    op
+                } else {
+                    let wide = Rvalue::int_cast(64, true, op);
+                    Operand::move_local(b.compute(MirType::i64(), wide, span))
+                };
+                b.runtime_value(symbols::RT_STRING_FROM_I64, vec![value], string, span)
+            }
+            Ty::Int(_) | Ty::Float64 => FieldOptions::default().emit(b, op, ty, span),
+            Ty::Bool => b.runtime_value(symbols::RT_STRING_FROM_BOOL, vec![op], string, span),
+            // No value of this type exists, so no path prints this.
+            Ty::Never => b.save(Operand::const_str(""), string, span),
+            _ if ty.is_unicode_scalar() => {
+                let scalars = Rvalue::Aggregate {
+                    kind: AggregateKind::Array(MirType::u32()),
+                    operands: vec![op],
+                };
+                let array = self.lower_ty(&Ty::array(ty.clone()));
+                let scalars = b.compute(array, scalars, span);
+                let make = MirCallee::Builtin(BuiltinId::rt_text_from_scalars);
+                b.call_value(make, vec![Operand::move_local(scalars)], string, span)
+            }
+            _ => {
+                let display = (WellKnown::Display, WellKnown::DisplayDescriptionMethod);
+                if let Some(describe) = self.witness(display, ty, &[]) {
+                    return Self::call_description(b, describe, op, cancel, span);
+                }
+                self.diagnostics.emit(
+                    finch_diagnostics::Diagnostic::error(format!(
+                        "`{}` has no text form",
+                        self.package.display_ty(ty)
+                    ))
+                    .with_code("E9001")
+                    .with_primary_label(span, "expected a `Display` implementation"),
+                );
+                b.new_temp(string, None, span)
+            }
+        }
     }
 }

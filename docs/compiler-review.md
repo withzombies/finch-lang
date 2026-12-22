@@ -87,7 +87,7 @@ a missing capture when packing those values. The child still read the
 slot. The [negative tests](../crates/finch-mir/tests/lower_hir_tests.rs)
 start with a valid lowered program and remove, add or change a capture.
 Verification now checks the list against the child signature. The
-[backend](../crates/finch-codegen/src/lower/term.rs) also checks the count
+[backend](../crates/finch-codegen/src/lower/term/tasks.rs) also checks the count
 against the actual slot layout before writing it. This failure required
 manually editing the intermediate code in the test.
 
@@ -198,7 +198,7 @@ in a temporary build made this test fail even with no other traffic.
   raw MIR on entry. The [Cranelift emitter](../crates/finch-codegen/src/lower/emit.rs)
   formats IR only for a requested dump or for diagnostics.
 * Several array operations used independent copies of an index loop.
-  [Shared lowering](../crates/finch-mir/src/lower_hir/builtins.rs) preserves
+  [Shared lowering](../crates/finch-mir/src/lower_hir/builtins/collections.rs) preserves
   the input snapshot, short-circuit exits, cancellation checks and cleanup.
 * [Assignment lowering](../crates/finch-mir/src/lower_hir/assignment.rs)
   evaluates the receiver and indices once. For `table[i][j] = update()`,

@@ -533,7 +533,7 @@ runtime templates and arbitrary nesting.
    Evaluate into temporaries in source order. Emit typed formatting
    operations and append to the same buffer. A literal format is
    parsed once at compile time. Release partial results on every exit.
-4. Preserve signedness through [numeric conversion](../crates/finch-mir/src/lower_hir/monomorphize.rs).
+4. Preserve signedness through [numeric conversion](../crates/finch-mir/src/lower_hir/builtins/integers.rs).
    Use an unsigned magnitude for the smallest signed integer. Handle
    finite floats, infinity, NaN and negative zero consistently. Share
    one debug implementation between interpolated values, synthesized

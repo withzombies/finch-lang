@@ -13,8 +13,8 @@ use super::LowerCtx;
 use super::fn_lower::{CleanupFrame, FnLowerer, LoopFrame};
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG};
 use crate::ir::{
-    AggregateKind, BinaryOp, ClassKind, FieldDef, LocalId, MirCallee, MirConst, MirType, Operand,
-    Place, Rvalue,
+    AggregateKind, BinaryOp, ClassKind, FieldDef, LocalId, MirCallee, MirType, Operand, Place,
+    Rvalue,
 };
 
 pub(super) fn iter_of(ty: &Ty) -> Ty {
@@ -123,9 +123,8 @@ impl LowerCtx<'_> {
 impl FnLowerer<'_, '_> {
     fn cursor_temp(&mut self, ty: &Ty, value: Operand, span: Span) -> LocalId {
         let mty = self.ctx.lower_ty(ty);
-        let local = self.b.new_temp(mty, None, span);
-        self.b.assign(local, Rvalue::Use(value), span);
-        local
+
+        self.b.save(value, mty, span)
     }
 
     fn cursor_call(
@@ -135,9 +134,7 @@ impl FnLowerer<'_, '_> {
         ty: MirType,
         span: Span,
     ) -> LocalId {
-        let out = self.b.new_temp(ty, None, span);
-        self.emit_runtime_call(symbol, args, Some(Place::local(out)), span);
-        out
+        self.b.runtime_value(symbol, args, ty, span)
     }
 
     /// Open a fresh position, or take another claim on an existing one.
@@ -219,60 +216,33 @@ impl FnLowerer<'_, '_> {
     fn snapshot_fields(&mut self, ty: &Ty, source: Operand, span: Span) -> Vec<Operand> {
         let src = self.cursor_temp(ty, source, span);
         if let Some(inclusive) = is_range(ty) {
-            let lo = Operand::Copy(Place::local(src).field(0));
-            let hi = Operand::Copy(Place::local(src).field(1));
-            let available = self.b.new_temp(MirType::Bool, None, span);
-            self.b.assign(
-                available,
-                Rvalue::BinaryOp {
-                    op: if inclusive {
-                        BinaryOp::Le
-                    } else {
-                        BinaryOp::Lt
-                    },
-                    lhs: lo.clone(),
-                    rhs: hi.clone(),
+            let lo = Operand::field(src, 0);
+            let hi = Operand::field(src, 1);
+            let available = self.b.test(
+                if inclusive {
+                    BinaryOp::Le
+                } else {
+                    BinaryOp::Lt
                 },
+                lo.clone(),
+                hi.clone(),
                 span,
             );
             return vec![lo, hi, Operand::move_local(available)];
         }
-        let mut values = None;
+        let (items, values) = self.ctx.snapshot(&mut self.b, src.into(), ty, span);
         let snapshot = match ty {
-            // The two runtime operations visit occupied slots in exactly
-            // the same order on this one immutable dictionary snapshot.
-            Ty::Dict(k, v) => {
-                let keys_ty = MirType::array(self.ctx.lower_ty(k));
-                let values_ty = MirType::array(self.ctx.lower_ty(v));
-                let keys = self.cursor_call(
-                    "rt_dict_keys_array",
-                    vec![Operand::copy_local(src)],
-                    keys_ty,
-                    span,
-                );
-                values = Some(self.cursor_call(
-                    "rt_dict_values_array",
-                    vec![Operand::copy_local(src)],
-                    values_ty,
-                    span,
-                ));
-                keys
-            }
-            Ty::Set(t) => {
-                let arr = MirType::array(self.ctx.lower_ty(t));
-                self.cursor_call("rt_set_to_array", vec![Operand::copy_local(src)], arr, span)
-            }
+            Ty::Dict(..) | Ty::Set(_) => items.local,
             Ty::Opaque { def, .. } if *def == WellKnown::Utf16View.def_id() => {
                 let ty = MirType::array(MirType::u16());
                 let units = self.unicode_call(
                     finch_abi::builtins::BuiltinId::rt_text_utf16_units,
-                    Operand::Copy(Place::local(src).field(0)),
+                    Operand::field(src, 0),
                     ty.clone(),
                     span,
                 );
-                let array = self.b.new_temp(ty, None, span);
-                self.b.assign(array, Rvalue::Use(units), span);
-                array
+
+                self.b.save(units, ty, span)
             }
             // A UTF-8 view already owns the immutable string that contains its
             // bytes. Preserve that snapshot even when the original is reassigned.
@@ -280,8 +250,8 @@ impl FnLowerer<'_, '_> {
                 self.read_projected_place(Place::local(src).field(0), MirType::String, None, span)
             }
             Ty::Opaque { .. } => self.cursor_call(
-                "rt_string_scalars_to_array",
-                vec![Operand::Copy(Place::local(src).field(0))],
+                symbols::RT_STRING_SCALARS_TO_ARRAY,
+                vec![Operand::field(src, 0)],
                 MirType::array(MirType::u32()),
                 span,
             ),
@@ -304,7 +274,7 @@ impl FnLowerer<'_, '_> {
             Operand::move_local(len),
         ];
         if let Some(values) = values {
-            fields.push(Operand::move_local(values));
+            fields.push(Operand::Move(values));
         }
         fields
     }
@@ -356,52 +326,43 @@ impl FnLowerer<'_, '_> {
         let available = if range.is_some() {
             Operand::Copy(field(2))
         } else {
-            let check = self.b.new_temp(MirType::Bool, None, span);
-            self.b.assign(
-                check,
-                Rvalue::BinaryOp {
-                    op: BinaryOp::Lt,
-                    lhs: Operand::Copy(field(1)),
-                    rhs: Operand::Copy(field(2)),
-                },
+            let check = self.b.test(
+                BinaryOp::Lt,
+                Operand::Copy(field(1)),
+                Operand::Copy(field(2)),
                 span,
             );
             Operand::move_local(check)
         };
-        self.b.switch_int(available, vec![(1, some)], none, span);
+        self.b.branch(available, some, none, span);
         self.b.switch_to_block(some);
         let item_mty = self.ctx.lower_ty(item);
         let value = self.b.new_temp(item_mty, Some("next_value".into()), span);
         if let Some(inclusive) = range {
-            self.b
-                .assign(value, Rvalue::Use(Operand::Copy(field(0))), span);
-            let next = self.b.new_temp(MirType::i64(), None, span);
-            self.b.assign(
-                next,
-                Rvalue::BinaryOp {
-                    op: BinaryOp::WrapAdd,
-                    lhs: Operand::copy_local(value),
-                    rhs: Operand::const_i64(1),
-                },
+            self.b.set(value, Operand::Copy(field(0)), span);
+            let next = self.b.compute(
+                MirType::i64(),
+                Rvalue::binary(
+                    BinaryOp::WrapAdd,
+                    Operand::copy_local(value),
+                    Operand::const_i64(1),
+                ),
                 span,
             );
             // A closed range may end at Int.max. Use the value just yielded
             // to decide if another element exists before using its successor.
             self.b.assign(
                 field(2),
-                Rvalue::BinaryOp {
-                    op: BinaryOp::Lt,
-                    lhs: Operand::copy_local(if inclusive { value } else { next }),
-                    rhs: Operand::Copy(field(1)),
-                },
+                Rvalue::binary(
+                    BinaryOp::Lt,
+                    Operand::copy_local(if inclusive { value } else { next }),
+                    Operand::Copy(field(1)),
+                ),
                 span,
             );
-            self.b
-                .assign(field(0), Rvalue::Use(Operand::move_local(next)), span);
+            self.b.set(field(0), Operand::move_local(next), span);
         } else {
-            let index = self.b.new_temp(MirType::i64(), None, span);
-            self.b
-                .assign(index, Rvalue::Use(Operand::Copy(field(1))), span);
+            let index = self.b.save(Operand::Copy(field(1)), MirType::i64(), span);
             let step = match source {
                 Ty::Dict(..) => {
                     self.b.assign(
@@ -442,48 +403,27 @@ impl FnLowerer<'_, '_> {
                     Operand::const_i64(1)
                 }
                 _ => {
-                    self.b.assign(
-                        value,
-                        Rvalue::Use(Operand::Copy(field(0).index(index))),
-                        span,
-                    );
+                    self.b
+                        .set(value, Operand::Copy(field(0).index(index)), span);
                     Operand::const_i64(1)
                 }
             };
             self.b.assign(
                 field(1),
-                Rvalue::BinaryOp {
-                    op: BinaryOp::Add,
-                    lhs: Operand::move_local(index),
-                    rhs: step,
-                },
+                Rvalue::binary(BinaryOp::Add, Operand::move_local(index), step),
                 span,
             );
         }
-        self.b.assign(
+        self.b.set_variant(
             out,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum {
-                    enum_id: eid,
-                    tag: OPT_SOME_TAG,
-                },
-                operands: vec![Operand::move_local(value)],
-            },
+            eid,
+            OPT_SOME_TAG,
+            vec![Operand::move_local(value)],
             span,
         );
         self.b.goto(join, span);
         self.b.switch_to_block(none);
-        self.b.assign(
-            out,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum {
-                    enum_id: eid,
-                    tag: OPT_NONE_TAG,
-                },
-                operands: vec![],
-            },
-            span,
-        );
+        self.b.set_variant(out, eid, OPT_NONE_TAG, vec![], span);
         self.b.goto(join, span);
         self.b.switch_to_block(join);
         out
@@ -497,7 +437,7 @@ impl FnLowerer<'_, '_> {
         }
         let scope = self.cursor_call(
             symbols::RT_SCOPE_BEGIN,
-            vec![Operand::Const(MirConst::NullPtr)],
+            vec![Operand::NULL],
             MirType::RawPtr,
             span,
         );
@@ -546,9 +486,7 @@ impl FnLowerer<'_, '_> {
         self.b.goto(header, span);
         self.b.switch_to_block(header);
         let opt = self.pull_position(cur, &cursor_ty, &item, span);
-        let discr = self.b.new_temp(MirType::i64(), None, span);
-        self.b
-            .assign(discr, Rvalue::Discriminant(Place::local(opt)), span);
+        let discr = self.b.tag(opt, span);
         self.b.switch_int(
             Operand::move_local(discr),
             vec![(i128::from(OPT_SOME_TAG), some)],
@@ -561,10 +499,9 @@ impl FnLowerer<'_, '_> {
             Operand::const_void()
         } else {
             // The optional still owns its payload until it is dropped.
-            Operand::Copy(Place::local(opt).variant_payload(OPT_SOME_TAG, 0))
+            Operand::payload(opt, OPT_SOME_TAG)
         };
-        let value = self.b.new_temp(item_mty, Some("loop_item".into()), span);
-        self.b.assign(value, Rvalue::Use(payload), span);
+        let value = self.b.save_as("loop_item", payload, item_mty, span);
         self.b.storage_dead(opt, span);
         let binding_depth = self.binding_depth();
         self.loop_stack.push(LoopFrame {
@@ -633,16 +570,15 @@ impl FnLowerer<'_, '_> {
         let cur = self.start_traversal(receiver, ty, span);
         let cursor_mty = self.lower_ty(&iter_of(ty));
         let result = self.lower_ty(ret);
-        let callback = self.b.new_temp(
+        let callback = self.b.save(
+            body,
             MirType::Closure {
                 abi: crate::ClosureAbi::Outcome(None),
                 params: vec![cursor_mty],
                 ret: Box::new(result.clone()),
             },
-            None,
             span,
         );
-        self.b.assign(callback, Rvalue::Use(body), span);
         let dest =
             (!result.is_void()).then(|| self.b.new_temp(result, Some("with_cursor".into()), span));
         let ready = self.b.new_block();

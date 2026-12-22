@@ -30,6 +30,14 @@ pub const fn int_kind_to_mir(kind: IntKind) -> MirType {
     }
 }
 
+pub(super) const fn int_const(kind: IntKind, value: i128) -> Operand {
+    Operand::Const(MirConst::Int {
+        value,
+        bits: kind.bits(),
+        signed: kind.is_signed(),
+    })
+}
+
 impl<'pkg> LowerCtx<'pkg> {
     /// Substitutes generic parameters and `Self`, then normalizes all concrete
     /// associated-type projections (`C.Item`, `A.Iter.Item`, etc.) via `conformances`.
@@ -932,13 +940,13 @@ impl<'pkg> LowerCtx<'pkg> {
             }),
             MirType::Float64 => Operand::Const(MirConst::Float64(0)),
             MirType::String | MirType::Array(_) | MirType::Dict(_, _) | MirType::Set(_) => {
-                Operand::Const(MirConst::EmptyBuffer(ty.clone()))
+                Operand::empty(ty.clone())
             }
             MirType::RawPtr
             | MirType::OpaqueHandle(_)
             | MirType::Stream(_)
-            | MirType::FnPtr { .. } => Operand::Const(MirConst::NullPtr),
-            _ => Operand::Const(MirConst::NullPtr),
+            | MirType::FnPtr { .. } => Operand::NULL,
+            _ => Operand::NULL,
         }
     }
 }

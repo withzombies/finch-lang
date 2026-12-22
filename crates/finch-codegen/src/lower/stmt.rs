@@ -2,16 +2,16 @@
 //! `RcDec` (acyclic/cyclic), `MakeShared`, `MakeSharedLeaves`, `FlushSuspects`,
 //! `SetCancelMask`, `PollCheck`, and lifetime/exit-action markers.
 
-use cranelift_codegen::ir::{InstBuilder, MemFlagsData, types};
+use cranelift_codegen::ir::{InstBuilder, Value, condcodes::IntCC, types};
 use cranelift_frontend::FunctionBuilder;
 use finch_abi::symbols;
 use finch_diagnostics::Span;
-use finch_mir::{MirType, Place, Statement, StatementKind};
+use finch_mir::{MirType, Operand, Place, Statement, StatementKind};
 
-use crate::descriptors::emit_walk_arc_value;
 use crate::error::CodegenError;
 use crate::layout::PTR_CLIF_TYPE;
-use crate::lower::func::{FuncLowering, LoweredValue, ResolvedPlace};
+use crate::lower::emit::{load, load_ptr};
+use crate::lower::func::{FuncLowering, LoweredValue};
 use crate::lower::rvalue;
 
 /// Lowers one MIR [`Statement`] into Cranelift IR instructions.
@@ -27,54 +27,17 @@ pub fn lower_statement(
         }
 
         StatementKind::WeakStore { dest, value } => {
-            let (dest_res, _) = fl.resolve_place(fb, dest, span)?;
-            let slot_addr = match dest_res {
-                ResolvedPlace::Addr { addr, .. } => addr,
-                _ => {
-                    return Err(CodegenError::InvalidMir {
-                        function: fl.mir_fn.symbol.clone(),
-                        message: "WeakStore requires an addressable weak field".to_owned(),
-                        span,
-                    });
-                }
-            };
-            let (val, val_ty) = fl.eval_operand(fb, value, span)?;
-            let target_ptr = extract_weak_target_ptr(fl, fb, val, &val_ty, span)?;
-            let weak_store_ref = fl.runtime_func_ref(fb, symbols::RT_WEAK_STORE)?;
-            fb.ins().call(weak_store_ref, &[slot_addr, target_ptr]);
-            // `rt_weak_store` registers a weak slot without consuming a strong reference.
-            // If MIR moved an owned strong claim (e.g. temporary `Optional<Class>.some(obj)`)
-            // into `WeakStore`, release that strong claim now so the object is not leaked.
-            if matches!(value, finch_mir::Operand::Move(_)) && val_ty.needs_arc(fl.cg.mir) {
-                let dec_sym = if val_ty.reaches_cycle(fl.cg.mir) {
-                    symbols::RT_RC_DEC_CYCLIC
-                } else {
-                    symbols::RT_RC_DEC_ACYCLIC
-                };
-                let dec_ref = fl.runtime_func_ref(fb, dec_sym)?;
-                fb.ins().call(dec_ref, &[target_ptr]);
-            }
-            Ok(())
+            let slot = fl.place_addr(fb, dest, span)?;
+            store_weak(fl, fb, slot, value, span)
         }
 
         StatementKind::WeakClear(place) => {
-            let (res, _) = fl.resolve_place(fb, place, span)?;
-            let slot_addr = match res {
-                ResolvedPlace::Addr { addr, .. } => addr,
-                _ => {
-                    return Err(CodegenError::InvalidMir {
-                        function: fl.mir_fn.symbol.clone(),
-                        message: "WeakClear requires an addressable weak field".to_owned(),
-                        span,
-                    });
-                }
-            };
-            let weak_clear_ref = fl.runtime_func_ref(fb, symbols::RT_WEAK_CLEAR)?;
-            fb.ins().call(weak_clear_ref, &[slot_addr]);
+            let slot = fl.place_addr(fb, place, span)?;
+            fl.call_runtime(fb, symbols::RT_WEAK_CLEAR, &[slot])?;
             Ok(())
         }
 
-        StatementKind::RcInc(place) => lower_rc_op(fl, fb, place, RcOp::Inc, span),
+        StatementKind::RcInc(place) => lower_rc_op(fl, fb, place, [symbols::RT_RC_INC; 2], span),
 
         StatementKind::RcDec { place, cyclic } => {
             // Inside a class `Drop.drop(self)` hook, `self` (`_1`) is already at
@@ -91,44 +54,38 @@ pub fn lower_statement(
             {
                 return Ok(());
             }
-            lower_rc_op(
-                fl,
-                fb,
-                place,
-                if *cyclic {
-                    RcOp::DecCyclic
-                } else {
-                    RcOp::DecAcyclic
-                },
-                span,
-            )
+            let release = if *cyclic {
+                RELEASE
+            } else {
+                [symbols::RT_RC_DEC_ACYCLIC; 2]
+            };
+            lower_rc_op(fl, fb, place, release, span)
         }
 
-        StatementKind::MakeShared(place) => lower_rc_op(fl, fb, place, RcOp::MakeShared, span),
+        StatementKind::MakeShared(place) => {
+            lower_rc_op(fl, fb, place, [symbols::RT_MAKE_SHARED; 2], span)
+        }
 
         StatementKind::MakeSharedLeaves(place) => {
-            lower_rc_op(fl, fb, place, RcOp::MakeSharedLeaves, span)
+            lower_rc_op(fl, fb, place, [symbols::RT_MAKE_SHARED_LEAVES; 2], span)
         }
 
         StatementKind::FlushSuspects => {
-            let flush_ref = fl.runtime_func_ref(fb, symbols::RT_FLUSH_SUSPECTS)?;
-            let null_ptr = fb.ins().iconst(PTR_CLIF_TYPE, 0);
-            fb.ins().call(flush_ref, &[null_ptr]);
+            let task = fb.ins().iconst(PTR_CLIF_TYPE, 0);
+            fl.call_runtime(fb, symbols::RT_FLUSH_SUSPECTS, &[task])?;
             Ok(())
         }
 
         StatementKind::SetCancelMask(masked) => {
-            let mask_ref = fl.runtime_func_ref(fb, symbols::RT_SCOPED_MASK_SET)?;
-            let null_task = fb.ins().iconst(PTR_CLIF_TYPE, 0);
+            let task = fb.ins().iconst(PTR_CLIF_TYPE, 0);
             let flag = fb.ins().iconst(types::I8, i64::from(*masked));
-            fb.ins().call(mask_ref, &[null_task, flag]);
+            fl.call_runtime(fb, symbols::RT_SCOPED_MASK_SET, &[task, flag])?;
             Ok(())
         }
 
         StatementKind::PollCheck => {
-            let poll_ref = fl.runtime_func_ref(fb, symbols::RT_POLL_CHECK)?;
-            let null_task = fb.ins().iconst(PTR_CLIF_TYPE, 0);
-            fb.ins().call(poll_ref, &[null_task]);
+            let task = fb.ins().iconst(PTR_CLIF_TYPE, 0);
+            fl.call_runtime(fb, symbols::RT_POLL_CHECK, &[task])?;
             Ok(())
         }
 
@@ -140,154 +97,65 @@ pub fn lower_statement(
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-enum RcOp {
-    Inc,
-    DecAcyclic,
-    DecCyclic,
-    MakeShared,
-    MakeSharedLeaves,
-}
+/// Give up one owner. A value that can be part of a cycle needs the
+/// function that also considers it for collection.
+pub(super) const RELEASE: [&str; 2] = [symbols::RT_RC_DEC_ACYCLIC, symbols::RT_RC_DEC_CYCLIC];
 
+/// Apply a pair of runtime functions to every reference in a place. The
+/// second one is for references that can be part of a cycle.
 fn lower_rc_op(
     fl: &mut FuncLowering<'_, '_, '_>,
     fb: &mut FunctionBuilder<'_>,
     place: &Place,
-    op: RcOp,
+    functions: [&str; 2],
     span: Span,
 ) -> Result<(), CodegenError> {
-    let (resolved, ty) = fl.resolve_place(fb, place, span)?;
+    let (value, ty) = fl.read_place(fb, place, span)?;
     if !ty.needs_arc(fl.cg.mir) {
         return Ok(());
     }
-
-    let helper_sym = match op {
-        RcOp::Inc => symbols::RT_RC_INC,
-        RcOp::DecAcyclic => symbols::RT_RC_DEC_ACYCLIC,
-        RcOp::DecCyclic => symbols::RT_RC_DEC_CYCLIC,
-        RcOp::MakeShared => symbols::RT_MAKE_SHARED,
-        RcOp::MakeSharedLeaves => symbols::RT_MAKE_SHARED_LEAVES,
-    };
-    let helper_ref = fl.runtime_func_ref(fb, helper_sym)?;
-
-    match resolved {
-        ResolvedPlace::ZeroSized => Ok(()),
-        ResolvedPlace::Var { var, .. } => {
-            // Direct heap handle (Class, String, Array, Dict, Set, OpaqueHandle).
-            let handle = fb.use_var(var);
-            fb.ins().call(helper_ref, &[handle]);
+    match value {
+        LoweredValue::ZeroSized => Ok(()),
+        // MIR decided whether this handle can be part of a cycle.
+        LoweredValue::Scalar(handle) => {
+            fl.call_runtime(fb, functions[1], &[handle])?;
             Ok(())
         }
-        ResolvedPlace::Addr {
-            addr,
-            scalar_ty: Some(_),
-            ..
-        } => {
-            let handle = fb
-                .ins()
-                .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), addr, 0);
-            fb.ins().call(helper_ref, &[handle]);
-            Ok(())
-        }
-        ResolvedPlace::Addr {
-            addr,
-            scalar_ty: None,
-            ..
-        } => {
-            // Aggregate (struct, tuple, enum, closure, existential): recursively walk ARC slots!
-            let (acyclic_ref, cyclic_ref) = match op {
-                RcOp::DecAcyclic => {
-                    let dec_a = fl.runtime_func_ref(fb, symbols::RT_RC_DEC_ACYCLIC)?;
-                    (dec_a, dec_a)
-                }
-                RcOp::DecCyclic => (
-                    fl.runtime_func_ref(fb, symbols::RT_RC_DEC_ACYCLIC)?,
-                    fl.runtime_func_ref(fb, symbols::RT_RC_DEC_CYCLIC)?,
-                ),
-                RcOp::Inc | RcOp::MakeShared | RcOp::MakeSharedLeaves => (helper_ref, helper_ref),
-            };
-
-            emit_walk_arc_value(
-                fb,
-                fl.cg.mir,
-                &mut fl.cg.layouts,
-                addr,
-                &ty,
-                &mut |fb, handle, field_cyclic| {
-                    let target_ref = if field_cyclic {
-                        cyclic_ref
-                    } else {
-                        acyclic_ref
-                    };
-                    fb.ins().call(target_ref, &[handle]);
-                },
-            );
-            Ok(())
-        }
-        ResolvedPlace::ArrayElem { .. } => {
-            // Uncommon: read element and apply RC op on it.
-            let (val, elem_ty) = fl.read_place(fb, place, span)?;
-            let layout = fl.type_layout(&elem_ty);
-            if let Some(addr) = FuncLowering::materialize_addr(fb, val, &layout) {
-                emit_walk_arc_value(
-                    fb,
-                    fl.cg.mir,
-                    &mut fl.cg.layouts,
-                    addr,
-                    &elem_ty,
-                    &mut |fb, handle, _| {
-                        fb.ins().call(helper_ref, &[handle]);
-                    },
-                );
-            }
-            Ok(())
-        }
+        LoweredValue::Addr { addr, .. } => fl.for_each_reference(fb, addr, &ty, functions),
     }
 }
 
-/// Extracts `*mut ObjHeader` (or null for `.none`) from a `WeakStore` or `AllocClass` weak operand.
-pub(crate) fn extract_weak_target_ptr(
+/// Point a weak slot at the object in `value`, which may be an optional.
+/// The slot owns nothing, so an owner that MIR moved here ends.
+pub(super) fn store_weak(
     fl: &mut FuncLowering<'_, '_, '_>,
     fb: &mut FunctionBuilder<'_>,
-    val: LoweredValue,
-    ty: &MirType,
+    slot: Value,
+    value: &Operand,
     span: Span,
-) -> Result<cranelift_codegen::ir::Value, CodegenError> {
-    match (val, ty) {
-        (LoweredValue::Scalar(v), _) => Ok(v),
-        (LoweredValue::Addr { addr, .. }, MirType::Enum(eid)) => {
-            let el = fl.cg.layouts.enum_layout(fl.cg.mir, *eid).clone();
-            let some_var = el.variants.iter().find(|v| v.fields.len() == 1).cloned();
+) -> Result<(), CodegenError> {
+    let (target, ty) = fl.eval_operand(fb, value, span)?;
+    let target = match (target, &ty) {
+        (LoweredValue::Scalar(target), _) => target,
+        (LoweredValue::Addr { addr, .. }, MirType::Enum(id)) => {
+            let layout = fl.cg.layouts.enum_layout(fl.cg.mir, *id);
             let null = fb.ins().iconst(PTR_CLIF_TYPE, 0);
-            if let Some(sv) = some_var
-                && let Some(pf) = sv.fields.first()
-            {
-                let tag = fb.ins().load(
-                    types::I32,
-                    MemFlagsData::trusted(),
-                    addr,
-                    el.tag_offset as i32,
-                );
-                let is_some = fb.ins().icmp_imm_s(
-                    cranelift_codegen::ir::condcodes::IntCC::Equal,
-                    tag,
-                    sv.tag as i64,
-                );
-                let payload_ptr = fb.ins().load(
-                    PTR_CLIF_TYPE,
-                    MemFlagsData::trusted(),
-                    addr,
-                    pf.offset as i32,
-                );
-                Ok(fb.ins().select(is_some, payload_ptr, null))
-            } else {
-                Ok(null)
+            match layout.variants.iter().find(|v| v.fields.len() == 1) {
+                Some(some) => {
+                    let tag = load(fb, types::I32, addr, layout.tag_offset);
+                    let present = fb.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(some.tag));
+                    let target = load_ptr(fb, addr, some.fields[0].offset);
+                    fb.ins().select(present, target, null)
+                }
+                None => null,
             }
         }
-        _ => Err(CodegenError::InvalidMir {
-            function: fl.mir_fn.symbol.clone(),
-            message: format!("unsupported WeakStore operand type {ty:?}"),
-            span,
-        }),
+        _ => return Err(fl.invalid(format!("unsupported weak reference {ty:?}"), span)),
+    };
+    fl.call_runtime(fb, symbols::RT_WEAK_STORE, &[slot, target])?;
+    if matches!(value, Operand::Move(_)) && ty.needs_arc(fl.cg.mir) {
+        let release = RELEASE[usize::from(ty.reaches_cycle(fl.cg.mir))];
+        fl.call_runtime(fb, release, &[target])?;
     }
+    Ok(())
 }

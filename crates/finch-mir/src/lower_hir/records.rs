@@ -50,9 +50,7 @@ impl FnLowerer<'_, '_> {
                     return;
                 };
                 self.write_record_step(writer, WriteStep::Begin(&record.name), record.span);
-                let tag = self.b.new_temp(MirType::i64(), None, span);
-                self.b
-                    .assign(tag, Rvalue::Discriminant(value.clone()), span);
+                let tag = self.b.tag(value.clone(), span);
                 let done = self.b.new_block();
                 for arm in self.ctx.case_arms(&mut self.b, target, tag, span) {
                     self.b.switch_to_block(arm.block);
@@ -226,7 +224,7 @@ impl FnLowerer<'_, '_> {
                         };
                         let data = self.decode_field_local(&rec, DATA, &ty, None, case.span);
                         for index in 0..case.payload.len() {
-                            operands.push(Operand::Copy(Place::local(data).field(index)));
+                            operands.push(Operand::field(data, index));
                         }
                     }
                     let kind = AggregateKind::Enum {
@@ -243,9 +241,7 @@ impl FnLowerer<'_, '_> {
     }
 
     fn codec_string(&mut self, name: &str, span: Span) -> Operand {
-        let key = self.b.new_temp(MirType::String, None, span);
-        self.b
-            .assign(key, Rvalue::Use(Operand::const_str(name)), span);
+        let key = self.b.save(Operand::const_str(name), MirType::String, span);
         Operand::move_local(key)
     }
 
@@ -291,7 +287,7 @@ impl FnLowerer<'_, '_> {
             span,
         );
         let op = self.propagate_result(dest, &result, ok_ty, span);
-        self.b.assign(local, Rvalue::Use(op), span);
+        self.b.set(local, op, span);
         local
     }
 
@@ -310,9 +306,7 @@ impl FnLowerer<'_, '_> {
             self.read_record_step(&record.ty, record.reader, key, &wrapped, Some(ty), span);
         let ty = self.lower_ty(ty);
         let out = self.b.new_temp(ty, Some(format!("field_{key}")), span);
-        let tag = self.b.new_temp(MirType::i64(), None, span);
-        self.b
-            .assign(tag, Rvalue::Discriminant(Place::local(result)), span);
+        let tag = self.b.tag(result, span);
         let missing = self.b.new_block();
         let present = self.b.new_block();
         let done = self.b.new_block();
@@ -320,17 +314,13 @@ impl FnLowerer<'_, '_> {
             .switch_int(Operand::move_local(tag), vec![(0, missing)], present, span);
 
         self.b.switch_to_block(present);
-        self.b.assign(
-            out,
-            Rvalue::Use(Operand::Copy(Place::local(result).variant_payload(1, 0))),
-            span,
-        );
+        self.b.set(out, Operand::payload(result, 1), span);
         self.b.goto(done, span);
 
         self.b.switch_to_block(missing);
         if let Some(default) = field.and_then(|f| self.declared_default(f)) {
             if self.is_live() {
-                self.b.assign(out, Rvalue::Use(default), span);
+                self.b.set(out, default, span);
                 self.b.goto(done, span);
             }
         } else {
@@ -346,13 +336,9 @@ impl FnLowerer<'_, '_> {
             return;
         };
         let name = self.codec_string(key, span);
-        let error = self.b.new_temp(MirType::Enum(enum_id), None, span);
-        self.b.assign(
-            error,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum { enum_id, tag },
-                operands: vec![name],
-            },
+        let error = self.b.compute(
+            MirType::Enum(enum_id),
+            Rvalue::variant(enum_id, tag, vec![name]),
             span,
         );
         self.emit_propagate_result_err(Operand::move_local(error), span);
@@ -365,24 +351,14 @@ impl FnLowerer<'_, '_> {
         operands: Vec<Operand>,
         span: Span,
     ) {
-        let value = self.b.new_temp(ty, None, span);
-        self.b
-            .assign(value, Rvalue::Aggregate { kind, operands }, span);
+        let value = self
+            .b
+            .compute(ty, Rvalue::Aggregate { kind, operands }, span);
         let Some((enum_id, _)) = self.result_return_err_info() else {
             self.emit_internal_error("record decoder must return Result", span);
             return;
         };
-        self.b.assign(
-            LocalId::RETURN_PLACE,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum {
-                    enum_id,
-                    tag: RES_OK_TAG,
-                },
-                operands: vec![Operand::move_local(value)],
-            },
-            span,
-        );
-        self.b.ret(span);
+        self.b
+            .return_variant(enum_id, RES_OK_TAG, vec![Operand::move_local(value)], span);
     }
 }

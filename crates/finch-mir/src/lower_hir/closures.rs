@@ -15,9 +15,7 @@ use finch_sema::{
 
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG};
 use crate::builder::MirBuilder;
-use crate::ir::{
-    AggregateKind, EnumId, FuncId, LocalId, MirType, Operand, Place, Rvalue, TrapReason,
-};
+use crate::ir::{EnumId, FuncId, LocalId, MirType, Operand, Place, Rvalue, TrapReason};
 
 use super::LowerCtx;
 use super::fn_lower::{FnLowerer, LocalBinding};
@@ -97,16 +95,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     self.ctx.ensure_optional_enum(&resolved_ty)
                 };
                 let storage = MirType::Enum(optional);
-                let slot = self.b.new_temp(storage.clone(), None, cap.span);
-                self.b.assign(
-                    slot,
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Enum {
-                            enum_id: optional,
-                            tag: OPT_SOME_TAG,
-                        },
-                        operands: vec![operand],
-                    },
+                let slot = self.b.compute(
+                    storage.clone(),
+                    Rvalue::variant(optional, OPT_SOME_TAG, vec![operand]),
                     cap.span,
                 );
                 transfer = Some((optional, ty));
@@ -241,7 +232,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         span: Span,
     ) {
         let saved = self.read_projected_place(field.clone(), MirType::Enum(optional), None, span);
-        let (full, empty) = self.branch_on_tag(saved, OPT_SOME_TAG, span);
+        let (full, empty) = self.b.branch_on_tag(saved, OPT_SOME_TAG, span);
         self.b.switch_to_block(empty);
         self.b.trap(
             TrapReason::Custom("consuming closure already invoked".to_owned()),
@@ -250,21 +241,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.b.switch_to_block(full);
         let value = self.take_payload(saved, OPT_SOME_TAG, ty, span);
         if boxed && let LocalBinding::MutableBox { box_local, .. } = self.ensure_local(id, span) {
-            self.b.assign(box_local, Rvalue::Use(value), span);
+            self.b.set(box_local, value, span);
         } else {
             self.init_local(id, value, span);
         }
-        self.b.assign(
-            field,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum {
-                    enum_id: optional,
-                    tag: OPT_NONE_TAG,
-                },
-                operands: Vec::new(),
-            },
-            span,
-        );
+        self.b
+            .set_variant(field, optional, OPT_NONE_TAG, Vec::new(), span);
     }
 
     /// Lowers a function or bound-method value reference (`FuncRef`) into a `MirType::Closure`.

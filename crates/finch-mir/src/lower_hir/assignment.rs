@@ -284,8 +284,7 @@ impl FnLowerer<'_, '_> {
                 };
                 // Freeze every source before the first store, even for a swap
                 // between two elements of the same row.
-                let tuple = self.b.new_temp(ty, Some("swap_rhs".into()), span);
-                self.b.assign(tuple, Rvalue::Use(value), span);
+                let tuple = self.b.save_as("swap_rhs", value, ty, span);
                 for (i, part) in parts.into_iter().enumerate() {
                     if matches!(part, Target::Discard) {
                         continue;
@@ -364,10 +363,9 @@ impl FnLowerer<'_, '_> {
                 value
             }
         };
-        self.b.assign(place, Rvalue::Use(replacement), span);
+        self.b.set(place, replacement, span);
         for (parent, element) in parents.into_iter().rev() {
-            self.b
-                .assign(parent, Rvalue::Use(Operand::move_local(element)), span);
+            self.b.set(parent, Operand::move_local(element), span);
         }
         if let Some(displaced) = displaced {
             self.release_assignment_snapshot(displaced, span);
@@ -400,8 +398,7 @@ impl FnLowerer<'_, '_> {
             self.clear_buffer(&collection, held, span);
             let rest = Rvalue::Use(Operand::copy_local(*row));
             self.b.assign(slot.clone(), rest, span);
-            self.b
-                .assign(collection, Rvalue::Use(Operand::move_local(held)), span);
+            self.b.set(collection, Operand::move_local(held), span);
         }
     }
 }

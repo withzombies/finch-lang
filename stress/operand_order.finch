@@ -1,0 +1,88 @@
+// An operand keeps its value when a later one assigns the variable.
+struct Pair {
+    let first: Int
+    let second: Int
+}
+
+struct Meter { let value: Int }
+
+impl Meter {
+    func less(_ amount: Int) -> Int { return self.value - amount }
+}
+
+enum Step { case both(Int, Int) }
+
+func less(_ first: Int, _ second: Int) -> Int { return first - second }
+
+func size(_ items: [Int], plus extra: Int) -> Int { return items.count * 10 + extra }
+
+func numbers() {
+    var a = 5
+    assert(less(a, if a == 5 { a = 100; 1 } else { 2 }) == 4)
+    var b = 5
+    assert(b - (if b == 5 { b = 9; 1 } else { 2 }) == 4)
+    var c = 1
+    assert(c.saturatingAdd(if c == 1 { c = 10; 1 } else { 2 }) == 2)
+    var d = 1
+    assert(d.clamped(to: if d == 1 { d = 50; 0...9 } else { 0...0 }) == 1)
+    var e = Meter(value: 5)
+    assert(e.less(if e.value == 5 { e = Meter(value: 50); 1 } else { 2 }) == 4)
+}
+
+func aggregates() {
+    var a = 5
+    let pair = Pair(first: a, second: if a == 5 { a = 6; 1 } else { 2 })
+    assert(pair.first == 5 && pair.second == 1)
+    var b = 5
+    let items = [b, if b == 5 { b = 6; 1 } else { 2 }]
+    assert(items == [5, 1])
+    var c = 5
+    let both: (Int, Int) = (c, if c == 5 { c = 6; 1 } else { 2 })
+    assert(both.0 == 5)
+    var d = 5
+    let entries: [Int: Int] = [d: if d == 5 { d = 6; 1 } else { 2 }]
+    assert(entries.get(5, default: 0) == 1)
+    var e = 5
+    let step = Step.both(e, if e == 5 { e = 6; 1 } else { 2 })
+    if case .both(let first, _) = step { assert(first == 5) }
+}
+
+func collections() {
+    var a = [1, 2]
+    assert(size(a, plus: if a.count == 2 { a = []; 1 } else { 2 }) == 21)
+    var b = [7, 8]
+    assert(b.get(if b.count == 2 { b = [9]; 0 } else { 1 }) == .some(7))
+    var c = ["a": 1]
+    assert(c.containsKey(if c.count == 1 { c = [:]; "a" } else { "b" }))
+    var d = "a"
+    let counts = ["a": 3]
+    assert(counts.get(d, default: if d == "a" { d = "b"; 1 } else { 2 }) == 3)
+    var e = "abc"
+    assert(!e.contains(if e == "abc" { e = "xyz"; "x" } else { "a" }))
+    var f = "a"
+    assert("xay".replacing(f, with: if f == "a" { f = "y"; "b" } else { "c" }) == "xby")
+}
+
+func scopes() {
+    // The scope is an operand before the block that assigns.
+    var started = 0
+    withScope { scope in
+        for n in 1...3 {
+            scope.spawn {
+                var sum = n
+                sum = sum + 1
+                precondition(sum > 1)
+            }
+            started = started + n
+        }
+    }
+    assert(started == 6)
+}
+
+func main() {
+    scopes()
+    numbers()
+    aggregates()
+    collections()
+    print("ok operand_order cases=15")
+}

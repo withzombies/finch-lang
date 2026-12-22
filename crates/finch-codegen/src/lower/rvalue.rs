@@ -6,15 +6,15 @@
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{InstBuilder, MemFlagsData, TrapCode, Value, types};
 use cranelift_frontend::FunctionBuilder;
-use cranelift_module::Module;
 use finch_abi::{ObjHeader, symbols};
 use finch_diagnostics::Span;
 use finch_mir::{AggregateKind, BinaryOp, MirType, Operand, Place, Rvalue, UnaryOp};
 
 use crate::error::CodegenError;
-use crate::layout::{ClassLayout, PTR_CLIF_TYPE, PTR_SIZE};
+use crate::layout::{ClassLayout, FieldLayout, PTR_CLIF_TYPE, PTR_SIZE};
+use crate::lower::emit::{field_addr, load, store, store_const};
 use crate::lower::func::{FuncLowering, LoweredValue, ResolvedPlace, emit_memcpy};
-use crate::lower::stmt::extract_weak_target_ptr;
+use crate::lower::stmt::{RELEASE, store_weak};
 
 /// A helper takes the same closure ABI for borrowed and escaping callers.
 /// Keep its ordinary retains and releases balanced with the MIR claim.
@@ -29,26 +29,15 @@ fn allocate_object(
     layout: &ClassLayout,
 ) -> Result<Value, CodegenError> {
     if !fl.cg.frame_captures.contains(fl.mir_fn.id, dest) {
-        let alloc = fl.runtime_func_ref(fb, symbols::RT_ALLOC_OBJ)?;
-        let call = fb.ins().call(alloc, &[descriptor]);
-        return Ok(fb.inst_results(call)[0]);
+        return fl.runtime_value(fb, symbols::RT_ALLOC_OBJ, &[descriptor]);
     }
 
     let (_, address) = FuncLowering::alloc_temp_slot(fb, layout.alloc_size, layout.alloc_align);
-    let claims = fb.ins().iconst(types::I64, 2);
     // Same local, black, unbuffered header as ObjHeader::new_local.
-    fb.ins().store(
-        MemFlagsData::trusted(),
-        claims,
-        address,
-        std::mem::offset_of!(ObjHeader, count) as i32,
-    );
-    fb.ins().store(
-        MemFlagsData::trusted(),
-        descriptor,
-        address,
-        std::mem::offset_of!(ObjHeader, tagged_desc) as i32,
-    );
+    let count = std::mem::offset_of!(ObjHeader, count);
+    store_const(fb, types::I64, 2, address, count);
+    let tagged_desc = std::mem::offset_of!(ObjHeader, tagged_desc);
+    store(fb, descriptor, address, tagged_desc);
     Ok(address)
 }
 
@@ -79,150 +68,64 @@ pub fn lower_assign_rvalue(
         Rvalue::Aggregate { kind, operands } => lower_aggregate(fl, fb, dest, kind, operands, span),
 
         Rvalue::AllocClass { class_id, fields } => {
-            let desc_id = *fl.cg.descriptors.class_descs.get(class_id).ok_or_else(|| {
-                CodegenError::InvalidMir {
-                    function: fl.mir_fn.symbol.clone(),
-                    message: format!("missing TypeDesc for class {class_id}"),
-                    span,
-                }
-            })?;
-            let gv = fl.cg.object_module.declare_data_in_func(desc_id, fb.func);
-            let desc_ptr = fb.ins().symbol_value(PTR_CLIF_TYPE, gv);
-            let class_layout = fl.cg.layouts.class_layout(fl.cg.mir, *class_id).clone();
-            let obj_ptr = allocate_object(fl, fb, dest, desc_ptr, &class_layout)?;
-            for (idx, field_op) in fields.iter().enumerate() {
-                let field_layout =
-                    class_layout
-                        .fields
-                        .get(idx)
-                        .ok_or_else(|| CodegenError::InvalidMir {
-                            function: fl.mir_fn.symbol.clone(),
-                            message: format!(
-                                "AllocClass {class_id} has too many field initializers"
-                            ),
-                            span,
-                        })?;
-                let field_addr = fb.ins().iadd_imm_s(
-                    obj_ptr,
-                    (class_layout.payload_offset + field_layout.offset) as i64,
-                );
-                let (val, val_ty) = fl.eval_operand(fb, field_op, span)?;
-                if field_layout.is_weak {
-                    // Zero-initialize the weak slot pointer before calling `rt_weak_store`.
-                    let zero = fb.ins().iconst(PTR_CLIF_TYPE, 0);
-                    fb.ins().store(MemFlagsData::trusted(), zero, field_addr, 0);
-                    let target_obj = extract_weak_target_ptr(fl, fb, val, &val_ty, span)?;
-                    let weak_store_ref = fl.runtime_func_ref(fb, symbols::RT_WEAK_STORE)?;
-                    fb.ins().call(weak_store_ref, &[field_addr, target_obj]);
-                    if matches!(field_op, Operand::Move(_)) && val_ty.needs_arc(fl.cg.mir) {
-                        let dec_sym = if val_ty.reaches_cycle(fl.cg.mir) {
-                            symbols::RT_RC_DEC_CYCLIC
-                        } else {
-                            symbols::RT_RC_DEC_ACYCLIC
-                        };
-                        let dec_ref = fl.runtime_func_ref(fb, dec_sym)?;
-                        fb.ins().call(dec_ref, &[target_obj]);
-                    }
+            let Some(&descriptor) = fl.cg.descriptors.class_descs.get(class_id) else {
+                return Err(fl.invalid(format!("missing TypeDesc for class {class_id}"), span));
+            };
+            let descriptor = fl.data_addr(fb, descriptor);
+            let layout = fl.cg.layouts.class_layout(fl.cg.mir, *class_id).clone();
+            if fields.len() > layout.fields.len() {
+                let message = format!("AllocClass {class_id} has too many field initializers");
+                return Err(fl.invalid(message, span));
+            }
+            let object = allocate_object(fl, fb, dest, descriptor, &layout)?;
+            for (field, operand) in layout.fields.iter().zip(fields) {
+                let addr = field_addr(fb, object, layout.payload_offset + field.offset);
+                if field.is_weak {
+                    // The runtime replaces the old reference, so there must be none.
+                    store_const(fb, PTR_CLIF_TYPE, 0, addr, 0);
+                    store_weak(fl, fb, addr, operand, span)?;
                 } else {
-                    store_value_at(fb, field_addr, val, field_layout.size, field_layout.align);
+                    let (value, _) = fl.eval_operand(fb, operand, span)?;
+                    store_value_at(fb, addr, value, field.size, field.align);
                 }
             }
-
-            fl.write_place(fb, dest, LoweredValue::Scalar(obj_ptr), span)
+            fl.write_place(fb, dest, LoweredValue::Scalar(object), span)
         }
 
         Rvalue::AllocClosure { func, captures } => {
-            let clif_fid = *fl
-                .cg
-                .func_ids
-                .get(func)
-                .ok_or_else(|| CodegenError::InvalidMir {
-                    function: fl.mir_fn.symbol.clone(),
-                    message: format!("AllocClosure references unknown function {func}"),
-                    span,
-                })?;
-            let fref = fl.func_ref(fb, clif_fid);
-            let fn_addr = fb.ins().func_addr(PTR_CLIF_TYPE, fref);
-
-            let env_ptr = if captures.is_empty() {
+            let Some(&function) = fl.cg.func_ids.get(func) else {
+                let message = format!("AllocClosure references unknown function {func}");
+                return Err(fl.invalid(message, span));
+            };
+            let function = fl.func_addr(fb, function);
+            let environment = if captures.is_empty() {
                 fb.ins().iconst(PTR_CLIF_TYPE, 0)
             } else {
-                let mut cap_tys = Vec::with_capacity(captures.len());
-                let mut cap_vals = Vec::with_capacity(captures.len());
-                for op in captures {
-                    let (v, ty) = fl.eval_operand(fb, op, span)?;
-                    cap_tys.push(ty);
-                    cap_vals.push(v);
-                }
-                let desc_id = *fl
-                    .cg
-                    .descriptors
-                    .closure_env_descs
-                    .get(&cap_tys)
-                    .ok_or_else(|| CodegenError::InvalidMir {
-                        function: fl.mir_fn.symbol.clone(),
-                        message: "missing closure environment TypeDesc".to_owned(),
-                        span,
-                    })?;
-                let env_layout = fl.cg.layouts.closure_env_layout(fl.cg.mir, &cap_tys);
-                let gv = fl.cg.object_module.declare_data_in_func(desc_id, fb.func);
-                let desc_ptr = fb.ins().symbol_value(PTR_CLIF_TYPE, gv);
-                let obj_ptr = allocate_object(fl, fb, dest, desc_ptr, &env_layout)?;
-
-                for (field_layout, val) in env_layout.fields.iter().zip(cap_vals) {
-                    let faddr = fb.ins().iadd_imm_s(
-                        obj_ptr,
-                        (env_layout.payload_offset + field_layout.offset) as i64,
-                    );
-                    store_value_at(fb, faddr, val, field_layout.size, field_layout.align);
-                }
-                obj_ptr
+                let (values, types) = eval_operands(fl, fb, captures, span)?;
+                let Some(&descriptor) = fl.cg.descriptors.closure_env_descs.get(&types) else {
+                    return Err(fl.invalid("missing closure environment TypeDesc", span));
+                };
+                let layout = fl.cg.layouts.closure_env_layout(fl.cg.mir, &types);
+                let descriptor = fl.data_addr(fb, descriptor);
+                let object = allocate_object(fl, fb, dest, descriptor, &layout)?;
+                store_fields(fb, object, layout.payload_offset, &layout.fields, values);
+                object
             };
-
-            let (resolved, _) = fl.resolve_place(fb, dest, span)?;
-            let dst_addr = match resolved {
-                ResolvedPlace::Addr { addr, .. } => addr,
-                _ => {
-                    return Err(CodegenError::InvalidMir {
-                        function: fl.mir_fn.symbol.clone(),
-                        message: "AllocClosure destination must be a 2-word Closure place"
-                            .to_owned(),
-                        span,
-                    });
-                }
-            };
-            fb.ins()
-                .store(MemFlagsData::trusted(), fn_addr, dst_addr, 0);
-            fb.ins()
-                .store(MemFlagsData::trusted(), env_ptr, dst_addr, PTR_SIZE as i32);
-            Ok(())
+            store_pair(fl, fb, dest, [function, environment], span)
         }
 
         Rvalue::Discriminant(place) => {
             let (resolved, ty) = fl.resolve_place(fb, place, span)?;
             let MirType::Enum(eid) = ty else {
-                return Err(CodegenError::InvalidMir {
-                    function: fl.mir_fn.symbol.clone(),
-                    message: format!("Discriminant applied to non-enum {ty:?}"),
-                    span,
-                });
+                return Err(fl.invalid(format!("Discriminant applied to non-enum {ty:?}"), span));
             };
             let el = fl.cg.layouts.enum_layout(fl.cg.mir, eid).clone();
             let tag_val = if !el.has_tag {
                 fb.ins().iconst(types::I32, 0)
             } else if let ResolvedPlace::Addr { addr, .. } = resolved {
-                fb.ins().load(
-                    types::I32,
-                    MemFlagsData::trusted(),
-                    addr,
-                    el.tag_offset as i32,
-                )
+                load(fb, types::I32, addr, el.tag_offset)
             } else {
-                return Err(CodegenError::InvalidMir {
-                    function: fl.mir_fn.symbol.clone(),
-                    message: "enum place for Discriminant is not addressable".to_owned(),
-                    span,
-                });
+                return Err(fl.invalid("enum place for Discriminant is not addressable", span));
             };
             // Match the destination local's integer width (e.g. `Int32`/`UInt32` or `Int`/`I64`).
             let dest_ty = fl
@@ -253,155 +156,104 @@ pub fn lower_assign_rvalue(
         Rvalue::IsUnique(place) => {
             let (val, _) = fl.read_place(fb, place, span)?;
             let handle = fl.expect_scalar(val, "IsUnique", span)?;
-            let is_unique_ref = fl.runtime_func_ref(fb, symbols::RT_RC_IS_UNIQUE)?;
-            let call = fb.ins().call(is_unique_ref, &[handle]);
-            let res = fb.inst_results(call)[0];
-            fl.write_place(fb, dest, LoweredValue::Scalar(res), span)
+            let unique = fl.runtime_value(fb, symbols::RT_RC_IS_UNIQUE, &[handle])?;
+            fl.write_place(fb, dest, LoweredValue::Scalar(unique), span)
         }
 
         Rvalue::BoxExistential { operand, witness } => {
-            let (val, val_ty) = fl.eval_operand(fb, operand, span)?;
-            let wt_data_id = *fl
-                .cg
-                .descriptors
-                .witness_tables
-                .get(witness)
-                .ok_or_else(|| CodegenError::InvalidMir {
-                    function: fl.mir_fn.symbol.clone(),
-                    message: format!("unknown witness table {witness} in BoxExistential"),
-                    span,
-                })?;
-            let box_desc_id = *fl
-                .cg
-                .descriptors
-                .witness_box_descs
-                .get(witness)
-                .ok_or_else(|| CodegenError::InvalidMir {
-                    function: fl.mir_fn.symbol.clone(),
-                    message: format!("missing boxed TypeDesc for witness {witness}"),
-                    span,
-                })?;
-
-            // If concrete value is already a Class handle, reuse its ObjHeader directly;
-            // otherwise allocate an ARC box via `rt_alloc_obj` and copy the value into payload.
-            let payload_obj = match val_ty {
-                MirType::Class(_) => fl.expect_scalar(val, "BoxExistential class", span)?,
-                _ => {
-                    let gv = fl
-                        .cg
-                        .object_module
-                        .declare_data_in_func(box_desc_id, fb.func);
-                    let desc_ptr = fb.ins().symbol_value(PTR_CLIF_TYPE, gv);
-                    let alloc_ref = fl.runtime_func_ref(fb, symbols::RT_ALLOC_OBJ)?;
-                    let call = fb.ins().call(alloc_ref, &[desc_ptr]);
-                    let obj_ptr = fb.inst_results(call)[0];
-                    let box_layout = fl.cg.layouts.boxed_value_layout(fl.cg.mir, &val_ty);
-                    let payload_addr = fb
-                        .ins()
-                        .iadd_imm_s(obj_ptr, box_layout.payload_offset as i64);
-                    store_value_at(
-                        fb,
-                        payload_addr,
-                        val,
-                        box_layout.payload_size,
-                        box_layout.payload_align,
-                    );
-                    obj_ptr
-                }
+            let (value, ty) = fl.eval_operand(fb, operand, span)?;
+            let tables = &fl.cg.descriptors;
+            let (Some(&table), Some(&descriptor)) = (
+                tables.witness_tables.get(witness),
+                tables.witness_box_descs.get(witness),
+            ) else {
+                return Err(fl.invalid(format!("unknown witness table {witness}"), span));
             };
-
-            let wt_gv = fl
-                .cg
-                .object_module
-                .declare_data_in_func(wt_data_id, fb.func);
-            let wt_ptr = fb.ins().symbol_value(PTR_CLIF_TYPE, wt_gv);
-
-            let (resolved, _) = fl.resolve_place(fb, dest, span)?;
-            let dst_addr = match resolved {
-                ResolvedPlace::Addr { addr, .. } => addr,
-                _ => {
-                    return Err(CodegenError::InvalidMir {
-                        function: fl.mir_fn.symbol.clone(),
-                        message: "BoxExistential destination must be a 2-word Existential place"
-                            .to_owned(),
-                        span,
-                    });
-                }
+            // A class handle already has an object header. Any other value
+            // moves into a counted box.
+            let object = if matches!(ty, MirType::Class(_)) {
+                fl.expect_scalar(value, "BoxExistential class", span)?
+            } else {
+                let descriptor = fl.data_addr(fb, descriptor);
+                let object = fl.runtime_value(fb, symbols::RT_ALLOC_OBJ, &[descriptor])?;
+                let layout = fl.cg.layouts.boxed_value_layout(fl.cg.mir, &ty);
+                let addr = field_addr(fb, object, layout.payload_offset);
+                store_value_at(fb, addr, value, layout.payload_size, layout.payload_align);
+                object
             };
-            fb.ins()
-                .store(MemFlagsData::trusted(), payload_obj, dst_addr, 0);
-            fb.ins()
-                .store(MemFlagsData::trusted(), wt_ptr, dst_addr, PTR_SIZE as i32);
-            Ok(())
+            let table = fl.data_addr(fb, table);
+            store_pair(fl, fb, dest, [object, table], span)
         }
 
         Rvalue::WeakLoad(place) => {
-            let (resolved, _) = fl.resolve_place(fb, place, span)?;
-            let slot_addr = match resolved {
-                ResolvedPlace::Addr { addr, .. } => addr,
-                _ => {
-                    return Err(CodegenError::InvalidMir {
-                        function: fl.mir_fn.symbol.clone(),
-                        message: "WeakLoad requires an addressable weak field".to_owned(),
-                        span,
-                    });
-                }
+            let slot = fl.place_addr(fb, place, span)?;
+            let object = fl.runtime_value(fb, symbols::RT_WEAK_LOAD, &[slot])?;
+            // The result is a handle that may be null or an optional class.
+            let Some(MirType::Enum(id)) = fl.cg.mir.place_ty(fl.mir_fn, dest) else {
+                return fl.write_place(fb, dest, LoweredValue::Scalar(object), span);
             };
-            let weak_load_ref = fl.runtime_func_ref(fb, symbols::RT_WEAK_LOAD)?;
-            let call = fb.ins().call(weak_load_ref, &[slot_addr]);
-            let upgraded_ptr = fb.inst_results(call)[0];
-
-            // Destination can either be a raw nullable handle (`Class` / `RawPtr`) or an
-            // `Optional<Class>` enum (`none` = tag 0, `some(Class)` = tag 1).
-            let dest_ty = fl
-                .cg
-                .mir
-                .place_ty(fl.mir_fn, dest)
-                .unwrap_or(MirType::RawPtr);
-            match dest_ty {
-                MirType::Enum(eid) => {
-                    let el = fl.cg.layouts.enum_layout(fl.cg.mir, eid).clone();
-                    let (dest_res, _) = fl.resolve_place(fb, dest, span)?;
-                    let dst_addr = match dest_res {
-                        ResolvedPlace::Addr { addr, .. } => addr,
-                        _ => {
-                            return Err(CodegenError::InvalidMir {
-                                function: fl.mir_fn.symbol.clone(),
-                                message: "WeakLoad enum destination must be addressable".to_owned(),
-                                span,
-                            });
-                        }
-                    };
-                    // Find `.some` variant (first variant with 1 payload field) and `.none` (0 fields).
-                    let none_tag = el
-                        .variants
-                        .iter()
-                        .find(|v| v.fields.is_empty())
-                        .map_or(0, |v| v.tag);
-                    let some_var = el.variants.iter().find(|v| v.fields.len() == 1).cloned();
-                    let is_non_null = fb.ins().icmp_imm_s(IntCC::NotEqual, upgraded_ptr, 0);
-                    let some_tag = some_var.as_ref().map_or(1, |v| v.tag);
-                    let tag_some = fb.ins().iconst(types::I32, some_tag as i64);
-                    let tag_none = fb.ins().iconst(types::I32, none_tag as i64);
-                    let tag = fb.ins().select(is_non_null, tag_some, tag_none);
-                    fb.ins()
-                        .store(MemFlagsData::trusted(), tag, dst_addr, el.tag_offset as i32);
-                    if let Some(sv) = some_var
-                        && let Some(pf) = sv.fields.first()
-                    {
-                        fb.ins().store(
-                            MemFlagsData::trusted(),
-                            upgraded_ptr,
-                            dst_addr,
-                            pf.offset as i32,
-                        );
-                    }
-                    Ok(())
-                }
-                _ => fl.write_place(fb, dest, LoweredValue::Scalar(upgraded_ptr), span),
+            let layout = fl.cg.layouts.enum_layout(fl.cg.mir, id).clone();
+            let addr = fl.place_addr(fb, dest, span)?;
+            let case = |fields| layout.variants.iter().find(|v| v.fields.len() == fields);
+            let some = case(1);
+            let present = fb.ins().icmp_imm_s(IntCC::NotEqual, object, 0);
+            let some_tag = some.map_or(1, |v| i64::from(v.tag));
+            let some_tag = fb.ins().iconst(types::I32, some_tag);
+            let none_tag = case(0).map_or(0, |v| i64::from(v.tag));
+            let none_tag = fb.ins().iconst(types::I32, none_tag);
+            let tag = fb.ins().select(present, some_tag, none_tag);
+            store(fb, tag, addr, layout.tag_offset);
+            if let Some(some) = some {
+                store(fb, object, addr, some.fields[0].offset);
             }
+            Ok(())
         }
     }
+}
+
+/// Evaluate operands from left to right.
+fn eval_operands(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    fb: &mut FunctionBuilder<'_>,
+    operands: &[Operand],
+    span: Span,
+) -> Result<(Vec<LoweredValue>, Vec<MirType>), CodegenError> {
+    let mut values = Vec::with_capacity(operands.len());
+    let mut types = Vec::with_capacity(operands.len());
+    for operand in operands {
+        let (value, ty) = fl.eval_operand(fb, operand, span)?;
+        values.push(value);
+        types.push(ty);
+    }
+    Ok((values, types))
+}
+
+/// Initialize the fields of a value whose first field begins at `offset`.
+fn store_fields(
+    fb: &mut FunctionBuilder<'_>,
+    base: Value,
+    offset: usize,
+    fields: &[FieldLayout],
+    values: Vec<LoweredValue>,
+) {
+    for (field, value) in fields.iter().zip(values) {
+        let addr = field_addr(fb, base, offset + field.offset);
+        store_value_at(fb, addr, value, field.size, field.align);
+    }
+}
+
+/// Write a closure or an existential, which are both a pair of pointers.
+fn store_pair(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    fb: &mut FunctionBuilder<'_>,
+    dest: &Place,
+    [first, second]: [Value; 2],
+    span: Span,
+) -> Result<(), CodegenError> {
+    let addr = fl.place_addr(fb, dest, span)?;
+    store(fb, first, addr, 0);
+    store(fb, second, addr, PTR_SIZE);
+    Ok(())
 }
 
 fn lower_unary(
@@ -428,11 +280,10 @@ fn lower_unary(
                 fb.ins().trapnz(ovf, TrapCode::INTEGER_OVERFLOW);
                 Ok(res)
             }
-            _ => Err(CodegenError::InvalidMir {
-                function: fl.mir_fn.symbol.clone(),
-                message: format!("UnaryOp::Neg applied to unsupported type {ty:?}"),
+            _ => Err(fl.invalid(
+                format!("UnaryOp::Neg applied to unsupported type {ty:?}"),
                 span,
-            }),
+            )),
         },
 
         UnaryOp::Not => {
@@ -447,11 +298,7 @@ fn lower_unary(
                 MirType::Int { bits, signed } => (bits, signed),
                 MirType::Bool => (8, false),
                 _ => {
-                    return Err(CodegenError::InvalidMir {
-                        function: fl.mir_fn.symbol.clone(),
-                        message: format!("IntCast applied to non-integer {ty:?}"),
-                        span,
-                    });
+                    return Err(fl.invalid(format!("IntCast applied to non-integer {ty:?}"), span));
                 }
             };
             let dst_ty = int_clif_ty(to_bits);
@@ -487,11 +334,7 @@ fn lower_unary(
                     Ok(fb.ins().fcvt_from_uint(types::F64, widened))
                 }
             }
-            _ => Err(CodegenError::InvalidMir {
-                function: fl.mir_fn.symbol.clone(),
-                message: format!("IntToFloat applied to non-integer {ty:?}"),
-                span,
-            }),
+            _ => Err(fl.invalid(format!("IntToFloat applied to non-integer {ty:?}"), span)),
         },
 
         UnaryOp::FloatToInt { to_bits, to_signed } => {
@@ -526,39 +369,31 @@ fn lower_binary(
     let lhs = fl.expect_scalar(lhs_val, "BinaryOp lhs", span)?;
     let rhs = fl.expect_scalar(rhs_val, "BinaryOp rhs", span)?;
 
+    let signed = is_signed_int(&lhs_ty);
     match op {
-        // -------------------------------------------------------------------
-        // Checked trapping integer arithmetic (ALL build modes, historical design archive: `book/cranelift.md`)
-        // -------------------------------------------------------------------
-        BinaryOp::Add => {
-            let signed = is_signed_int(&lhs_ty);
-            let (res, ovf) = if signed {
+        BinaryOp::Add | BinaryOp::AddOverflows => {
+            let result = if signed {
                 fb.ins().sadd_overflow(lhs, rhs)
             } else {
                 fb.ins().uadd_overflow(lhs, rhs)
             };
-            fb.ins().trapnz(ovf, TrapCode::INTEGER_OVERFLOW);
-            Ok(res)
+            Ok(overflow_result(fb, op, result))
         }
-        BinaryOp::Sub => {
-            let signed = is_signed_int(&lhs_ty);
-            let (res, ovf) = if signed {
+        BinaryOp::Sub | BinaryOp::SubOverflows => {
+            let result = if signed {
                 fb.ins().ssub_overflow(lhs, rhs)
             } else {
                 fb.ins().usub_overflow(lhs, rhs)
             };
-            fb.ins().trapnz(ovf, TrapCode::INTEGER_OVERFLOW);
-            Ok(res)
+            Ok(overflow_result(fb, op, result))
         }
-        BinaryOp::Mul => {
-            let signed = is_signed_int(&lhs_ty);
-            let (res, ovf) = if signed {
+        BinaryOp::Mul | BinaryOp::MulOverflows => {
+            let result = if signed {
                 fb.ins().smul_overflow(lhs, rhs)
             } else {
                 fb.ins().umul_overflow(lhs, rhs)
             };
-            fb.ins().trapnz(ovf, TrapCode::INTEGER_OVERFLOW);
-            Ok(res)
+            Ok(overflow_result(fb, op, result))
         }
         BinaryOp::Div | BinaryOp::Rem => {
             // Explicit zero-divisor trap guard.
@@ -605,60 +440,22 @@ fn lower_binary(
         // -------------------------------------------------------------------
         // Comparisons -> canonical `Bool` (`0` or `1` in `I8`)
         // -------------------------------------------------------------------
-        BinaryOp::Eq => Ok(emit_cmp(
-            fb,
-            &lhs_ty,
-            lhs,
-            rhs,
-            FloatCC::Equal,
-            IntCC::Equal,
-            IntCC::Equal,
-        )),
-        BinaryOp::Ne => Ok(emit_cmp(
-            fb,
-            &lhs_ty,
-            lhs,
-            rhs,
-            FloatCC::NotEqual,
-            IntCC::NotEqual,
-            IntCC::NotEqual,
-        )),
-        BinaryOp::Lt => Ok(emit_cmp(
-            fb,
-            &lhs_ty,
-            lhs,
-            rhs,
-            FloatCC::LessThan,
-            IntCC::SignedLessThan,
-            IntCC::UnsignedLessThan,
-        )),
-        BinaryOp::Le => Ok(emit_cmp(
-            fb,
-            &lhs_ty,
-            lhs,
-            rhs,
-            FloatCC::LessThanOrEqual,
-            IntCC::SignedLessThanOrEqual,
-            IntCC::UnsignedLessThanOrEqual,
-        )),
-        BinaryOp::Gt => Ok(emit_cmp(
-            fb,
-            &lhs_ty,
-            lhs,
-            rhs,
-            FloatCC::GreaterThan,
-            IntCC::SignedGreaterThan,
-            IntCC::UnsignedGreaterThan,
-        )),
-        BinaryOp::Ge => Ok(emit_cmp(
-            fb,
-            &lhs_ty,
-            lhs,
-            rhs,
-            FloatCC::GreaterThanOrEqual,
-            IntCC::SignedGreaterThanOrEqual,
-            IntCC::UnsignedGreaterThanOrEqual,
-        )),
+        BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
+            let (float, int) = match op {
+                BinaryOp::Eq => (FloatCC::Equal, IntCC::Equal),
+                BinaryOp::Ne => (FloatCC::NotEqual, IntCC::NotEqual),
+                BinaryOp::Lt => (FloatCC::LessThan, IntCC::SignedLessThan),
+                BinaryOp::Le => (FloatCC::LessThanOrEqual, IntCC::SignedLessThanOrEqual),
+                BinaryOp::Gt => (FloatCC::GreaterThan, IntCC::SignedGreaterThan),
+                _ => (FloatCC::GreaterThanOrEqual, IntCC::SignedGreaterThanOrEqual),
+            };
+            Ok(if lhs_ty == MirType::Float64 {
+                fb.ins().fcmp(float, lhs, rhs)
+            } else {
+                let int = if signed { int } else { int.unsigned() };
+                fb.ins().icmp(int, lhs, rhs)
+            })
+        }
 
         // -------------------------------------------------------------------
         // Bitwise operators
@@ -668,12 +465,26 @@ fn lower_binary(
         BinaryOp::BitXor => Ok(fb.ins().bxor(lhs, rhs)),
         BinaryOp::Shl => Ok(fb.ins().ishl(lhs, rhs)),
         BinaryOp::Shr => {
-            if is_signed_int(&lhs_ty) {
+            if signed {
                 Ok(fb.ins().sshr(lhs, rhs))
             } else {
                 Ok(fb.ins().ushr(lhs, rhs))
             }
         }
+    }
+}
+
+/// Checked arithmetic traps on overflow. A test for overflow returns the flag.
+fn overflow_result(
+    fb: &mut FunctionBuilder<'_>,
+    op: BinaryOp,
+    (value, overflow): (Value, Value),
+) -> Value {
+    if op.is_checked() {
+        fb.ins().trapnz(overflow, TrapCode::INTEGER_OVERFLOW);
+        value
+    } else {
+        overflow
     }
 }
 
@@ -685,163 +496,69 @@ fn lower_aggregate(
     operands: &[Operand],
     span: Span,
 ) -> Result<(), CodegenError> {
-    match kind {
+    if let AggregateKind::Array(elem_ty) = kind {
+        return lower_array(fl, fb, dest, elem_ty, operands, span);
+    }
+    let (values, types) = eval_operands(fl, fb, operands, span)?;
+    let (size, fields, tag) = match kind {
         AggregateKind::Tuple => {
-            let mut vals = Vec::with_capacity(operands.len());
-            let mut tys = Vec::with_capacity(operands.len());
-            for op in operands {
-                let (v, t) = fl.eval_operand(fb, op, span)?;
-                vals.push(v);
-                tys.push(t);
-            }
-            let layout = fl.cg.layouts.tuple_layout(fl.cg.mir, &tys);
-            if layout.size == 0 {
-                return Ok(());
-            }
-            let (resolved, _) = fl.resolve_place(fb, dest, span)?;
-            let ResolvedPlace::Addr { addr: dst_addr, .. } = resolved else {
-                return Err(CodegenError::InvalidMir {
-                    function: fl.mir_fn.symbol.clone(),
-                    message: "tuple aggregate destination must be addressable".to_owned(),
-                    span,
-                });
-            };
-            for (field, val) in layout.fields.iter().zip(vals) {
-                let faddr = if field.offset == 0 {
-                    dst_addr
-                } else {
-                    fb.ins().iadd_imm_s(dst_addr, field.offset as i64)
-                };
-                store_value_at(fb, faddr, val, field.size, field.align);
-            }
-            Ok(())
+            let layout = fl.cg.layouts.tuple_layout(fl.cg.mir, &types);
+            (layout.size, layout.fields, None)
         }
-
-        AggregateKind::Struct(sid) => {
-            let mut vals = Vec::with_capacity(operands.len());
-            for op in operands {
-                let (v, _) = fl.eval_operand(fb, op, span)?;
-                vals.push(v);
-            }
-            let layout = fl.cg.layouts.struct_layout(fl.cg.mir, *sid).clone();
-            if layout.size == 0 {
-                return Ok(());
-            }
-            let (resolved, _) = fl.resolve_place(fb, dest, span)?;
-            let ResolvedPlace::Addr { addr: dst_addr, .. } = resolved else {
-                return Err(CodegenError::InvalidMir {
-                    function: fl.mir_fn.symbol.clone(),
-                    message: format!("struct {sid} aggregate destination must be addressable"),
-                    span,
-                });
-            };
-            for (field, val) in layout.fields.iter().zip(vals) {
-                let faddr = if field.offset == 0 {
-                    dst_addr
-                } else {
-                    fb.ins().iadd_imm_s(dst_addr, field.offset as i64)
-                };
-                store_value_at(fb, faddr, val, field.size, field.align);
-            }
-            Ok(())
+        AggregateKind::Struct(id) => {
+            let layout = fl.cg.layouts.struct_layout(fl.cg.mir, *id);
+            (layout.size, layout.fields.clone(), None)
         }
-
         AggregateKind::Enum { enum_id, tag } => {
-            let mut vals = Vec::with_capacity(operands.len());
-            for op in operands {
-                let (v, _) = fl.eval_operand(fb, op, span)?;
-                vals.push(v);
-            }
-            let layout = fl.cg.layouts.enum_layout(fl.cg.mir, *enum_id).clone();
+            let layout = fl.cg.layouts.enum_layout(fl.cg.mir, *enum_id);
             if !layout.has_tag {
                 return Ok(());
             }
-            let variant =
-                layout
-                    .variant_by_tag(*tag)
-                    .cloned()
-                    .ok_or_else(|| CodegenError::InvalidMir {
-                        function: fl.mir_fn.symbol.clone(),
-                        message: format!("enum {enum_id} has no variant tag {tag}"),
-                        span,
-                    })?;
-            let (resolved, _) = fl.resolve_place(fb, dest, span)?;
-            let ResolvedPlace::Addr { addr: dst_addr, .. } = resolved else {
-                return Err(CodegenError::InvalidMir {
-                    function: fl.mir_fn.symbol.clone(),
-                    message: format!("enum {enum_id} aggregate destination must be addressable"),
-                    span,
-                });
+            let Some(variant) = layout.variant_by_tag(*tag) else {
+                return Err(fl.invalid(format!("enum {enum_id} has no variant tag {tag}"), span));
             };
-            let tag_val = fb.ins().iconst(types::I32, *tag as i64);
-            fb.ins().store(
-                MemFlagsData::trusted(),
-                tag_val,
-                dst_addr,
-                layout.tag_offset as i32,
-            );
-            for (field, val) in variant.fields.iter().zip(vals) {
-                let faddr = fb.ins().iadd_imm_s(dst_addr, field.offset as i64);
-                store_value_at(fb, faddr, val, field.size, field.align);
-            }
-            Ok(())
+            let tag = (i64::from(*tag), layout.tag_offset);
+            (layout.size, variant.fields.clone(), Some(tag))
         }
-
-        AggregateKind::Array(elem_ty) => {
-            if operands.is_empty() {
-                let empty = fb.ins().iconst(PTR_CLIF_TYPE, 0);
-                return fl.write_place(fb, dest, LoweredValue::Scalar(empty), span);
-            }
-            let ops_data_id = *fl
-                .cg
-                .descriptors
-                .array_elem_ops
-                .get(elem_ty)
-                .ok_or_else(|| CodegenError::InvalidMir {
-                    function: fl.mir_fn.symbol.clone(),
-                    message: format!("missing ElemOps descriptor for array of {elem_ty:?}"),
-                    span,
-                })?;
-            let elem_layout = fl.type_layout(elem_ty);
-            let ops_gv = fl
-                .cg
-                .object_module
-                .declare_data_in_func(ops_data_id, fb.func);
-            let ops_ptr = fb.ins().symbol_value(PTR_CLIF_TYPE, ops_gv);
-            let cap = fb.ins().iconst(types::I64, operands.len() as i64);
-            let new_ref = fl.runtime_func_ref(fb, symbols::RT_ARRAY_NEW)?;
-            let call = fb.ins().call(new_ref, &[cap, ops_ptr]);
-            let mut arr_handle = fb.inst_results(call)[0];
-
-            let push_ref = fl.runtime_func_ref(fb, symbols::RT_ARRAY_PUSH)?;
-            let (_, elem_tmp) =
-                FuncLowering::alloc_temp_slot(fb, elem_layout.size, elem_layout.align);
-            for op in operands {
-                let (val, _) = fl.eval_operand(fb, op, span)?;
-                store_value_at(fb, elem_tmp, val, elem_layout.size, elem_layout.align);
-                let push_call = fb.ins().call(push_ref, &[arr_handle, elem_tmp, ops_ptr]);
-                arr_handle = fb.inst_results(push_call)[0];
-                // MIR aggregate operands are owned. rt_array_push borrows the
-                // slot and retains its own copy, so drop our claim once.
-                if elem_ty.needs_arc(fl.cg.mir) {
-                    let acyclic = fl.runtime_func_ref(fb, symbols::RT_RC_DEC_ACYCLIC)?;
-                    let cyclic = fl.runtime_func_ref(fb, symbols::RT_RC_DEC_CYCLIC)?;
-                    crate::descriptors::emit_walk_arc_value(
-                        fb,
-                        fl.cg.mir,
-                        &mut fl.cg.layouts,
-                        elem_tmp,
-                        elem_ty,
-                        &mut |fb, handle, reaches_cycle| {
-                            fb.ins()
-                                .call(if reaches_cycle { cyclic } else { acyclic }, &[handle]);
-                        },
-                    );
-                }
-            }
-            fl.write_place(fb, dest, LoweredValue::Scalar(arr_handle), span)
-        }
+        AggregateKind::Array(_) => return Ok(()),
+    };
+    if size == 0 {
+        return Ok(());
     }
+    let addr = fl.place_addr(fb, dest, span)?;
+    if let Some((tag, offset)) = tag {
+        store_const(fb, types::I32, tag, addr, offset);
+    }
+    store_fields(fb, addr, 0, &fields, values);
+    Ok(())
+}
+
+fn lower_array(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    fb: &mut FunctionBuilder<'_>,
+    dest: &Place,
+    elem_ty: &MirType,
+    operands: &[Operand],
+    span: Span,
+) -> Result<(), CodegenError> {
+    if operands.is_empty() {
+        let empty = fb.ins().iconst(PTR_CLIF_TYPE, 0);
+        return fl.write_place(fb, dest, LoweredValue::Scalar(empty), span);
+    }
+    let layout = fl.type_layout(elem_ty);
+    let ops = fl.elem_ops(fb, elem_ty, span)?;
+    let capacity = fb.ins().iconst(types::I64, operands.len() as i64);
+    let mut array = fl.runtime_value(fb, symbols::RT_ARRAY_NEW, &[capacity, ops])?;
+    let (_, element) = FuncLowering::alloc_temp_slot(fb, layout.size, layout.align);
+    for operand in operands {
+        let (value, _) = fl.eval_operand(fb, operand, span)?;
+        store_value_at(fb, element, value, layout.size, layout.align);
+        array = fl.runtime_value(fb, symbols::RT_ARRAY_PUSH, &[array, element, ops])?;
+        // MIR aggregate operands are owned. rt_array_push borrows the
+        // slot and retains its own copy, so drop our claim once.
+        fl.for_each_reference(fb, element, elem_ty, RELEASE)?;
+    }
+    fl.write_place(fb, dest, LoweredValue::Scalar(array), span)
 }
 
 /// Stores `val` into memory at `dst_addr`.
@@ -860,27 +577,6 @@ pub fn store_value_at(
         LoweredValue::Addr { addr: src_addr, .. } => {
             emit_memcpy(fb, dst_addr, src_addr, size, align);
         }
-    }
-}
-
-fn emit_cmp(
-    fb: &mut FunctionBuilder<'_>,
-    lhs_ty: &MirType,
-    lhs: Value,
-    rhs: Value,
-    fcc: FloatCC,
-    signed_cc: IntCC,
-    unsigned_cc: IntCC,
-) -> Value {
-    if matches!(lhs_ty, MirType::Float64) {
-        fb.ins().fcmp(fcc, lhs, rhs)
-    } else {
-        let cc = if is_signed_int(lhs_ty) {
-            signed_cc
-        } else {
-            unsigned_cc
-        };
-        fb.ins().icmp(cc, lhs, rhs)
     }
 }
 

@@ -64,7 +64,7 @@ pub(super) fn marshal(
                 let (ptr_op, len_op) = if leaf == MirType::String {
                     (symbols::RT_STRING_BYTES_PTR, symbols::RT_STRING_BYTE_LEN)
                 } else {
-                    ("rt_array_data_ptr", symbols::RT_ARRAY_LEN)
+                    (symbols::RT_ARRAY_DATA_PTR, symbols::RT_ARRAY_LEN)
                 };
                 for op in [ptr_op, len_op] {
                     let fref = fl.runtime_func_ref(fb, op)?;

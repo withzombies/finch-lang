@@ -515,6 +515,7 @@ process holding the test's output pipes open.
 | [Locked replies](locked_replies.finch) | Replace an array 262,144 times under two locks while six tasks read and keep it. Every owner in every task must be counted. |
 | [Nested writes](nested_updates.finch) | Edit 16,384 spreadsheet pages. Evaluate the base and each index once, keep aliases intact, and preserve sibling cells when the right-hand side also edits the sheet. |
 | [Numeric conversions](numeric_conversions.finch) | Exercise 4,194,304 values. Compare checked and low-bit conversions with arithmetic on a wider integer and check that inputs are evaluated once. |
+| [Operand order](operand_order.finch) | Assign a variable in a later operand. The earlier one must keep the value it read, for calls, receivers, operators and literals. |
 | [Optional orders](optional_orders.finch) | Trace 163,840 checkouts. Verify which arguments run, whether the quote succeeds, how `?` propagates an error, and all 131,072 releases. |
 | [Recursive calls](recursive_stacks.finch) | Keep closures and return slots live across 32,768 recursive calls, park and resume 32 sibling tasks mid-descent and check mixed arguments. Cancel one token shared by up to 8,192 nested boundaries and verify cleanup order before waiting again. |
 | [Native startup](stacks/native_startup.finch) | Open a file and launch captured and interactive children from different points in a deep call. Check the reply, child exit and every caller's return value. |

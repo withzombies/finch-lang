@@ -501,10 +501,9 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
                         *slot = Operand::move_local(value);
                     }
                 }
-                let out = self.b.new_temp(ty, None, span);
+
                 self.b
-                    .assign(out, Rvalue::Aggregate { kind, operands }, span);
-                out
+                    .compute(ty, Rvalue::Aggregate { kind, operands }, span)
             }
         }
     }

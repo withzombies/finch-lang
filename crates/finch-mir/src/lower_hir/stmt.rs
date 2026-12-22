@@ -12,10 +12,7 @@ use finch_sema::{
 };
 
 use crate::builder::{ParLetPropagateErr, ParLetSpec};
-use crate::ir::{
-    AggregateKind, HandoffArg, HandoffMode, LocalId, MirCallee, MirConst, MirType, Operand, Place,
-    Rvalue,
-};
+use crate::ir::{HandoffArg, HandoffMode, LocalId, MirCallee, MirType, Operand, Place};
 
 use super::fn_lower::{CleanupFrame, FnLowerer, LocalBinding, LoopFrame};
 use super::types::{RES_ERR_TAG, RES_OK_TAG};
@@ -36,8 +33,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         self.init_local(local_id, val, span);
                     } else {
                         let mty = self.lower_ty(&pattern.ty);
-                        let tmp = self.b.new_temp(mty, Some("pat_init".into()), span);
-                        self.b.assign(tmp, Rvalue::Use(val), span);
+                        let tmp = self.b.save_as("pat_init", val, mty, span);
                         self.bind_irrefutable_pattern(pattern, Place::local(tmp));
                         self.b.storage_dead(tmp, span);
                     }
@@ -184,7 +180,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 .new_temp(MirType::RawPtr, Some("par_scope".into()), span);
             self.emit_runtime_call(
                 symbols::RT_SCOPE_BEGIN,
-                vec![Operand::Const(MirConst::NullPtr)],
+                vec![Operand::NULL],
                 Some(Place::local(s)),
                 span,
             );
@@ -396,17 +392,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let payload = child.lower_propagate_expr(init, ok, span);
                 let out = child.b.new_temp(MirType::Enum(enum_id), None, span);
                 if child.is_live() {
-                    child.b.assign(
-                        out,
-                        Rvalue::Aggregate {
-                            kind: AggregateKind::Enum {
-                                enum_id,
-                                tag: RES_OK_TAG,
-                            },
-                            operands: vec![payload],
-                        },
-                        span,
-                    );
+                    child
+                        .b
+                        .set_variant(out, enum_id, RES_OK_TAG, vec![payload], span);
                 }
                 Operand::move_local(out)
             } else {

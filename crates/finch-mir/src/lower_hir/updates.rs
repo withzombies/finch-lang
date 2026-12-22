@@ -11,9 +11,9 @@ use finch_sema::Ty;
 use finch_sema::hir::HirStringPart;
 use finch_sema::updates::{Operands, UpdateKind};
 
-use super::builtins::IndexedLoop;
 use super::fn_lower::FnLowerer;
-use crate::ir::{BinaryOp, LocalId, MirConst, MirType, Operand, Place, Rvalue};
+use crate::emit::CountLoop;
+use crate::ir::{BinaryOp, LocalId, MirType, Operand, Place, Rvalue};
 
 impl FnLowerer<'_, '_> {
     /// Update a receiver that is already evaluated.
@@ -54,9 +54,7 @@ impl FnLowerer<'_, '_> {
     }
 
     pub(super) fn save_operand(&mut self, value: Operand, ty: MirType, span: Span) -> LocalId {
-        let saved = self.b.new_temp(ty, None, span);
-        self.b.assign(saved, Rvalue::Use(value), span);
-        saved
+        self.b.save(value, ty, span)
     }
 
     /// Evaluate operands in source order. `None` means that one diverged.
@@ -114,7 +112,7 @@ impl FnLowerer<'_, '_> {
         parts: &[HirStringPart],
         span: Span,
     ) -> Operand {
-        let empty = Operand::Const(MirConst::EmptyBuffer(MirType::String));
+        let empty = Operand::empty(MirType::String);
         let mut text = self.save_operand(empty, MirType::String, span);
         let mut pieces = Vec::new();
         for part in parts {
@@ -150,7 +148,7 @@ impl FnLowerer<'_, '_> {
     ) -> LocalId {
         let taken = Operand::move_local;
         // Codegen supplies the descriptor of the elements.
-        let descriptor = Operand::Const(MirConst::NullPtr);
+        let descriptor = Operand::NULL;
         let (symbol, inputs) = match (kind, args) {
             (UpdateKind::ArrayAppend, &[element]) => {
                 (symbols::RT_ARRAY_PUSH, vec![taken(element), descriptor])
@@ -161,7 +159,7 @@ impl FnLowerer<'_, '_> {
                     // Do not check for cancellation. The variable that held
                     // the array can be empty until the result is stored, and
                     // leaving early would lose its elements.
-                    self.advance_indexed_loop(&scan, span);
+                    self.b.advance(&scan, span);
                     self.b.goto(scan.header, span);
                     self.b.switch_to_block(scan.done);
                 }
@@ -227,8 +225,7 @@ impl FnLowerer<'_, '_> {
     fn reopen(&mut self, old: LocalId, span: Span) -> LocalId {
         let ty = self.b.func().locals[old.index()].ty.clone();
         let result = self.b.new_local(ty, true, None, span);
-        self.b
-            .assign(result, Rvalue::Use(Operand::move_local(old)), span);
+        self.b.set(result, Operand::move_local(old), span);
         result
     }
 
@@ -239,14 +236,14 @@ impl FnLowerer<'_, '_> {
         dest: LocalId,
         source: LocalId,
         span: Span,
-    ) -> Option<IndexedLoop> {
+    ) -> Option<CountLoop> {
         let MirType::Array(element) = &self.b.func().locals[source.index()].ty else {
             self.emit_internal_error("expected an array to append", span);
             return None;
         };
         let element = (**element).clone();
         let scan = self.begin_array_loop(source, span);
-        let item = self.array_item(source, scan.index, element, span);
+        let item = self.b.array_item(source, scan.index, element, span);
         self.push_array_item(dest, Operand::move_local(item), span);
         Some(scan)
     }
@@ -260,7 +257,7 @@ impl FnLowerer<'_, '_> {
         } else {
             Rvalue::BinaryOp {
                 op: BinaryOp::WrapSub,
-                lhs: Operand::move_local(self.array_length(array, span)),
+                lhs: Operand::move_local(self.b.array_length(array, span)),
                 rhs: Operand::const_i64(1),
             }
         };
@@ -307,13 +304,12 @@ impl FnLowerer<'_, '_> {
             }
         };
         let optional = MirType::Enum(self.ctx.ensure_optional_mir(&value));
-        let found = self.b.new_temp(optional, None, span);
-        self.emit_runtime_call(
+
+        self.b.runtime_value(
             symbols::RT_DICT_GET,
             vec![Operand::Copy(dict.clone()), Operand::copy_local(key)],
-            Some(Place::local(found)),
+            optional,
             span,
-        );
-        found
+        )
     }
 }

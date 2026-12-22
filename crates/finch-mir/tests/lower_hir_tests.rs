@@ -2885,3 +2885,26 @@ fn nested_helper_calls_do_not_multiply_the_code_of_the_caller() {
     assert!(one > 100, "eight calls are expanded: {one}");
     assert!(deep < 16 * one, "too many calls: {one} and {deep}");
 }
+
+#[test]
+fn reads_through_a_field_take_no_claims_on_the_values_around_it() {
+    let src = r#"
+class Shelf { let books: [Int] }
+struct Room {
+    let shelf: Shelf
+    let label: String
+}
+
+func first(_ room: Room, _ at: Int) -> Int {
+    room.shelf.books[at] + room.shelf.books.count + room.shelf.books[0]
+}
+
+func main() {
+    print(first(Room(shelf: Shelf(books: [4, 5]), label: "a"), 1))
+}
+"#;
+    let (_, dump) = lower_ok(src);
+    let body = dump.split("fn first").nth(1).expect("lowered function");
+    let body = body.split("\n  }").next().expect("function body");
+    assert!(!body.contains("RcInc("), "{dump}");
+}
