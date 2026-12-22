@@ -46,13 +46,13 @@ impl MySqlConn {
         let login = greeted?
         let accepted = login.authenticate(config)
         if accepted.isErr { login.stream.close() }
-        accepted?
+        let flags = accepted?
         return .ok(MySqlConn(
             stream: login.stream,
             serverVersion: login.server.serverVersion,
             connectionId: login.server.connectionId,
             deprecateEof: (login.capabilities & CLIENT_DEPRECATE_EOF) != 0,
-            state: MySqlState(),
+            state: MySqlState(status: Atomic(flags)),
             session: sql.SqlSession.create()
         ))
     }
@@ -97,9 +97,15 @@ impl MySqlConn {
     /// Runs a parameterized statement via `COM_STMT_PREPARE` / `COM_STMT_EXECUTE` /
     /// `COM_STMT_CLOSE`, rewriting portable `$1, $2` placeholders to MySQL `?`.
     pub func executePrepared(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        let (nativeSql, boundParams) = sql.bindPlaceholders(sqlText, params: params, for: .mysql)?
-        // One turn covers all three steps.
-        return self.inTurn { _ in self.prepareAndRun(nativeSql, boundParams) }
+        // One turn covers all three steps, and the text is read by the rules
+        // that the session has in this turn.
+        self.inTurn { _ in
+            let escapes = (self.state.status.read() & SERVER_STATUS_NO_BACKSLASH_ESCAPES) == 0
+            return match sql.bindPlaceholders(sqlText, params: params, for: .mysql, backslashEscapes: .some(escapes)) {
+                case let .ok((nativeSql, boundParams)) => self.prepareAndRun(nativeSql, boundParams)
+                case let .err(refused) => .ok(.err(refused))
+            }
+        }
     }
 
     func prepareAndRun(

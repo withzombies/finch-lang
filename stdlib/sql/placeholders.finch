@@ -51,15 +51,22 @@ impl SqlDialect {
 /// own: MySQL backslash escapes and `#` comments, PostgreSQL `E'...'`, `$tag$`
 /// and nested comments, SQLite `[names]`. In a PostgreSQL statement with `$1`
 /// placeholders a `?` is an operator, as in `tags ? $1`.
-pub func rewritePlaceholders(_ query: String, to target: SqlDialect) -> Result<(String, [Int]), SqlError> {
+///
+/// A server can be told to read a backslash in `'...'` in another way: MySQL
+/// with `NO_BACKSLASH_ESCAPES` and PostgreSQL with `standard_conforming_strings`
+/// off. Pass what the session uses as `backslashEscapes`. The drivers do.
+pub func rewritePlaceholders(
+    _ query: String, to target: SqlDialect, backslashEscapes: Bool? = nil
+) -> Result<(String, [Int]), SqlError> {
     let raw = query.utf8.toArray()
+    let escapes = backslashEscapes ?? (target == .mysql)
     // Each entry is the start and end of a placeholder and its number, or 0 for `?`.
     var marks: [(Int, Int, Int)] = []
     var highest = 0
     var questions = 0
     var i = 0
     while i < raw.count {
-        let next = skipQuoted(raw, at: i, target: target)?
+        let next = skipQuoted(raw, at: i, target: target, escapes: escapes)?
         if next > i {
             i = next
         } else if raw[i] == 63 {
@@ -115,8 +122,10 @@ pub func placeholderCount(_ query: String, for target: SqlDialect) -> Result<Int
 
 /// Rewrites `query` for `target` and reorders `params` into native binding order,
 /// rejecting references to parameters that were not supplied.
-pub func bindPlaceholders(_ query: String, params: [SqlValue], for target: SqlDialect) -> Result<(String, [SqlValue]), SqlError> {
-    let rewritten = rewritePlaceholders(query, to: target)?
+pub func bindPlaceholders(
+    _ query: String, params: [SqlValue], for target: SqlDialect, backslashEscapes: Bool? = nil
+) -> Result<(String, [SqlValue]), SqlError> {
+    let rewritten = rewritePlaceholders(query, to: target, backslashEscapes: backslashEscapes)?
     var bound: [SqlValue] = []
     for idx in rewritten.1 {
         if idx < 0 || idx >= params.count {
@@ -153,23 +162,30 @@ func byteAt(_ raw: [UInt8], _ index: Int) -> Int {
 
 /// Returns the end of the quoted text or comment that starts at `i`, or `i` if
 /// none does.
-func skipQuoted(_ raw: [UInt8], at i: Int, target: SqlDialect) -> Result<Int, SqlError> {
+func skipQuoted(_ raw: [UInt8], at i: Int, target: SqlDialect, escapes: Bool) -> Result<Int, SqlError> {
     let next = byteAt(raw, i + 1)
     match byteAt(raw, i) {
         case 39 => {
-            // PostgreSQL knows backslash escapes only in E'...'.
+            if target != .postgres { return skipLiteral(raw, start: i, end: 39, escapes: escapes) }
+            // PostgreSQL always has escapes in E'...'. After a line break the
+            // next '...' continues the same text, with the same rule.
             let before = byteAt(raw, i - 1)
             let extended = (before == 69 || before == 101) && !isNameByte(byteAt(raw, i - 2))
-            let escapes = target == .mysql || (target == .postgres && extended)
-            return skipLiteral(raw, start: i, end: 39, escapes: escapes)
+            var from = i
+            while true {
+                let end = skipLiteral(raw, start: from, end: 39, escapes: escapes || extended)?
+                from = continuedLiteral(raw, end)
+                if from == end { return .ok(end) }
+            }
+            return .ok(from)
         }
-        case 34 => { return skipLiteral(raw, start: i, end: 34, escapes: target == .mysql) }
+        case 34 => { return skipLiteral(raw, start: i, end: 34, escapes: target == .mysql && escapes) }
         case 96 => { return skipLiteral(raw, start: i, end: 96, escapes: false) }
         case 91 if target == .sqlite => { return skipLiteral(raw, start: i, end: 93, escapes: false) }
-        case 35 if target == .mysql => { return .ok(skipLine(raw, i)) }
+        case 35 if target == .mysql => { return .ok(skipLine(raw, i, target)) }
         case 45 if next == 45 => {
             // MySQL reads `5--1` as a subtraction.
-            return .ok(if target == .mysql && byteAt(raw, i + 2) > 32 { i } else { skipLine(raw, i) })
+            return .ok(if target == .mysql && byteAt(raw, i + 2) > 32 { i } else { skipLine(raw, i, target) })
         }
         case 47 if next == 42 => { return skipComment(raw, start: i, nested: target == .postgres) }
         case 36 if target == .postgres && !isDigitByte(next) && !isNameByte(byteAt(raw, i - 1)) => {
@@ -179,10 +195,32 @@ func skipQuoted(_ raw: [UInt8], at i: Int, target: SqlDialect) -> Result<Int, Sq
     }
 }
 
-func skipLine(_ raw: [UInt8], _ start: Int) -> Int {
+// A carriage return ends a comment only in PostgreSQL.
+func skipLine(_ raw: [UInt8], _ start: Int, _ target: SqlDialect) -> Int {
     var i = start
-    while i < raw.count && raw[i] != 10 { i += 1 }
+    while i < raw.count && raw[i] != 10 && !(raw[i] == 13 && target == .postgres) { i += 1 }
     return i
+}
+
+// The opening quote that continues the PostgreSQL text ending at `end`, after
+// spaces and line comments with at least one line break. Otherwise `end`.
+func continuedLiteral(_ raw: [UInt8], _ end: Int) -> Int {
+    var i = end
+    var broken = false
+    while true {
+        let byte = byteAt(raw, i)
+        if byte == 10 || byte == 13 {
+            broken = true
+            i += 1
+        } else if byte == 32 || byte == 9 || byte == 11 || byte == 12 {
+            i += 1
+        } else if byte == 45 && byteAt(raw, i + 1) == 45 {
+            i = skipLine(raw, i, .postgres)
+        } else {
+            return if broken && byte == 39 { i } else { end }
+        }
+    }
+    return end
 }
 
 func skipLiteral(_ raw: [UInt8], start: Int, end: Int, escapes: Bool) -> Result<Int, SqlError> {

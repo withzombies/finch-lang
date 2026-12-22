@@ -42,7 +42,8 @@ pub func redisHandshake(_ stream: RedisStream, options: RedisOptions) -> Result<
 
 // Private helpers
 
-func classifyServerError(_ message: String) -> RedisError {
+func classifyServerError(_ text: String) -> RedisError {
+    let message = strings.escapeControls(text)
     if message.hasPrefix("WRONGPASS") || message.hasPrefix("NOAUTH") || message.contains("invalid password") {
         return .auth(message)
     }

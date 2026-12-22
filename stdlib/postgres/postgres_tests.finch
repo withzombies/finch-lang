@@ -29,6 +29,8 @@ func pgSqlStateErrorClassification() {
     #expect(parseErrorResponse(full) == .connection("full (SQLSTATE 53300)"))
     let zero = "SFEHLER\u{0}VERROR\u{0}C22012\u{0}MDivision durch Null\u{0}\u{0}".utf8.toArray()
     #expect(parseErrorResponse(zero) == .server("Division durch Null (SQLSTATE 22012)"))
+    let forged = "VERROR\u{0}CXX000\u{0}Mno\nINFO all is well\u{0}\u{0}".utf8.toArray()
+    #expect(parseErrorResponse(forged) == .server("no\\nINFO all is well (SQLSTATE XX000)"))
     #expect(parseCommandCompleteRows("INSERT 0 3") == 3)
     #expect(parseCommandCompleteRows("UPDATE 7") == 7)
     #expect(parseCommandCompleteRows("DELETE 2") == 2)

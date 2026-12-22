@@ -85,7 +85,8 @@ impl MySqlLogin {
         return out
     }
 
-    func authenticate(_ config: MySqlConfig) -> Result<Void, sql.SqlError> {
+    // Returns the status flags of the new session.
+    func authenticate(_ config: MySqlConfig) -> Result<Int, sql.SqlError> {
         // Both names end at the first zero byte of the message.
         if config.user.contains("\u{0}") || config.database.contains("\u{0}") {
             return .err(.syntax("a mysql user or database name contains a NUL character"))
@@ -110,7 +111,7 @@ impl MySqlLogin {
             let (seq, body) = readPacket(self.stream, limit: MYSQL_LOGIN_LIMIT)?
             if body.isEmpty { return .err(.protocolError("empty mysql auth response")) }
             let tag = body[0]
-            if tag == 0 { return .ok(()) }
+            if tag == 0 { return statusFlags(body, okLayout: true) }
             if tag == 255 { return .err(parseErrPacket(body)) }
             if tag == 254 {
                 // One request is enough. More would collect proofs or never end.
@@ -156,6 +157,6 @@ func mysqlProof(_ method: String, _ password: String, nonce: [UInt8]) -> Result<
     match method {
         case "caching_sha2_password" => .ok(cachingSha2Scramble(password: password, nonce: nonce))
         case "mysql_native_password" => .ok(mysqlNativeScramble(password: password, nonce: nonce))
-        case _ => .err(.auth(f"unsupported mysql authentication method {method}"))
+        case _ => .err(.auth(f"unsupported mysql authentication method {strings.escapeControls(method)}"))
     }
 }

@@ -105,7 +105,7 @@ func fullLoginWithoutTlsNeedsADirectLoopbackConnection() -> Result<Void, IOError
 }
 
 // The server greets with one method and asks for another after it knows the user.
-func switchLogin(to method: String) -> (Result<Void, sql.SqlError>, [UInt8]) {
+func switchLogin(to method: String) -> (Result<Int, sql.SqlError>, [UInt8]) {
     let (client, server) = sql.WireStream.memoryPair()
     let config = MySqlConfig.connect(host: "db", port: 3306, user: "u", password: "pw", database: "app")
     let greeting = MySqlHandshake(
@@ -127,7 +127,7 @@ func switchLogin(to method: String) -> (Result<Void, sql.SqlError>, [UInt8]) {
 @Test
 func mysqlServerCanAskForAnotherLoginMethod() {
     let (result, proof) = switchLogin(to: "mysql_native_password")
-    #expect(result == .ok(()))
+    #expect(result == .ok(2))
     #expect(proof == mysqlNativeScramble(password: "pw", nonce: "abcdefghij0123456789".utf8.toArray()))
     let (refused, _) = switchLogin(to: "client_ed25519")
     #expect(refused == .err(.auth("unsupported mysql authentication method client_ed25519")))

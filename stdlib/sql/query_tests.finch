@@ -103,6 +103,9 @@ func sqlRewriteSkipsQuotesAndComments() {
     // In PostgreSQL only E'...' has escapes, and only there does the quote continue.
     ("SELECT E'a\\'?', 'b\\', ?, type'c\\'", .postgres, "SELECT E'a\\'?', 'b\\', $1, type'c\\'", 1),
     ("SELECT $$?$$, $a$ $1 $b$ ? $a$, $1", .postgres, "SELECT $$?$$, $a$ $1 $b$ ? $a$, $1", 1),
+    // The second part continues the first and has the same escapes.
+    ("SELECT E'a' -- ?\n  'b\\'?', ?, 'c' 'd\\', ?", .postgres, "SELECT E'a' -- ?\n  'b\\'?', $1, 'c' 'd\\', $2", 2),
+    ("SELECT 1 -- a\r, ?", .postgres, "SELECT 1 -- a\r, $1", 1),
     ("SELECT ?, $a$ ? $b$ ?", .postgres, "SELECT $1, $a$ ? $b$ ?", 1),
     ("SELECT cost$1, /* a /* ? */ ? */ ?", .postgres, "SELECT cost$1, /* a /* ? */ ? */ $1", 1),
     ("SELECT tags ? $1, data @? $2", .postgres, "SELECT tags ? $1, data @? $2", 2),
@@ -111,6 +114,17 @@ func sqlRewriteSkipsQuotesAndComments() {
 ])
 func sqlRewriteKnowsTheQuotesOfEachDialect(_ query: String, _ target: SqlDialect, _ want: String, _ count: Int) {
     #expect(rewritePlaceholders(query, to: target) == .ok((want, [0, 1].slice(0..<count))))
+}
+
+@Test
+func sqlRewriteFollowsTheBackslashSettingOfTheSession() {
+    let open = "SELECT 'a\\', ?"
+    let escaped = "SELECT 'a\\'?', ?"
+    #expect(rewritePlaceholders(open, to: .mysql).isErr)
+    #expect(rewritePlaceholders(open, to: .mysql, backslashEscapes: .some(false)) == .ok((open, [0])))
+    #expect(rewritePlaceholders(escaped, to: .postgres, backslashEscapes: .some(true)) == .ok(("SELECT 'a\\'?', $1", [0])))
+    // E'...' has escapes in both cases, and a quoted name in neither.
+    #expect(rewritePlaceholders("SELECT E'\\'', \"\\\", ?", to: .postgres, backslashEscapes: .some(true)) == .ok(("SELECT E'\\'', \"\\\", $1", [0])))
 }
 
 @Test

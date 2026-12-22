@@ -79,3 +79,17 @@ func mysqlOtherTasksWaitForATransactionToEnd() {
     }
     #expect(seen.read().prefix(5) == ["START TRANSACTION", "one", "two", "COMMIT", "other"])
 }
+
+@Test
+func mysqlPlaceholdersFollowTheBackslashSettingOfTheSession() {
+    let (client, server) = sql.WireStream.memoryPair()
+    let db = sharedMyConn(client)
+    let text = "SELECT 'a\\', ?"
+    // By default the backslash keeps the text open, so nothing is sent.
+    #expect(db.executePrepared(text, params: [.int(1)]).isErr && !db.isClosed())
+    // The flags of the next reply are 0x0202, without backslash escapes.
+    _ = writePacket(server, seq: 1, payload: [0, 0, 0, 2, 2, 0, 0])
+    #expect(db.textQuery("SET sql_mode = 'NO_BACKSLASH_ESCAPES'").isOk)
+    _ = writePacket(server, seq: 1, payload: myBuildErrPacket(code: 1064, state: "42000", msg: "seen\nby the server"))
+    #expect(db.executePrepared(text, params: [.int(1)]) == .err(.syntax("seen\\nby the server (1064, SQLSTATE 42000)")))
+}

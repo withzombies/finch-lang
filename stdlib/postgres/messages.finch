@@ -72,6 +72,12 @@ func readNullTermString(_ data: [UInt8], at start: Int) -> Result<(String, Int),
     return .ok((String.fromUtf8Lossy(slice), i + 1))
 }
 
+func parseParameter(_ payload: [UInt8]) -> Result<(String, String), sql.SqlError> {
+    let (name, next) = readNullTermString(payload, at: 0)?
+    let (value, _) = readNullTermString(payload, at: next)?
+    return .ok((name, value))
+}
+
 // `fatal` means that the server ends the session after this error. During a
 // login every error does, so a wrong password or database is still named.
 func classifySqlState(_ code: String, _ text: String, fatal: Bool = false) -> sql.SqlError {
@@ -118,7 +124,7 @@ func parseErrorResponse(_ body: [UInt8]) -> sql.SqlError {
     if msg.isEmpty {
         msg = "postgres server error"
     }
-    return classifySqlState(code, msg, fatal: severity == "FATAL" || severity == "PANIC")
+    return classifySqlState(code, strings.escapeControls(msg), fatal: severity == "FATAL" || severity == "PANIC")
 }
 
 struct PgColMeta {
@@ -359,7 +365,7 @@ func performSaslScram(_ stream: sql.WireStream, _ config: PostgresConfig, _ mech
     }
     let finalAttrs = parseScramAttrs(serverFinal)
     if let errVal = finalAttrs["e"] {
-        return .err(.auth(f"SCRAM error: {errVal}"))
+        return .err(.auth(f"SCRAM error: {strings.escapeControls(errVal)}"))
     }
     guard let serverSigB64 = finalAttrs["v"] else {
         return .err(.protocolError("SCRAM server-final-message missing verifier"))

@@ -225,7 +225,8 @@ no `Int` can hold it. `DATE`, `DATETIME`, `TIMESTAMP`, `TIME`, `DECIMAL` and
 values are `.blob`. A type that the driver does not know is a `.decode` error
 that names the column.
 
-An error from the server ends with the server's code, such as
+Control characters in the text of a server's error appear as escapes such as
+`\n`, so an error is always one line. It ends with the server's code, such as
 `(SQLSTATE 40001)`, `(1213, SQLSTATE 40001)` or `(SQLite error 5)`. The case
 tells you what to do next. `.constraint`, `.syntax`, `.transaction` and
 `.server` are about this statement, and the connection stays usable. `.server`
@@ -294,7 +295,8 @@ transaction is still open, it is rolled back and the call returns
 `.err(.transaction(...))` instead of `.ok`. If the call had already failed, you get
 its own error. When autocommit is off in MySQL, every statement leaves a
 transaction open. A connection of your own allows that, and a pool closes the
-connection and says why. Session settings
+connection and says why. The driver does not turn autocommit on by itself, because
+that would cost a round trip for each new connection. Session settings
 are not reset: `SET`, temporary tables and MySQL's `GET_LOCK` stay on the
 connection for the next caller, so set them on a connection of your own.
 

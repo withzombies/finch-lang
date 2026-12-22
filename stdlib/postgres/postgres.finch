@@ -151,10 +151,8 @@ impl PostgresConn {
                 }
             } else if tag == 83 {
                 // 'S' ParameterStatus
-                if case let .ok(name) = readNullTermString(payload, at: 0),
-                    case let .ok(value) = readNullTermString(payload, at: name.1) {
-                    paramsMap[name.0] = value.0
-                }
+                let (name, value) = parseParameter(payload)?
+                paramsMap[name] = value
             } else if tag == 75 || tag == 78 {
                 // 'K' BackendKeyData, 'N' NoticeResponse
             } else if tag == 90 {
@@ -231,7 +229,22 @@ impl PostgresConn {
 
     /// Runs a parameterized statement via pipelined `Parse` / `Bind` / `Describe` / `Execute` / `Sync`.
     pub func runExtended(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        let (queryText, values) = sql.bindPlaceholders(sqlText, params: params, for: .postgres)?
+        // The text is read in the same turn, because another task can change
+        // the settings of the session before that.
+        self.inTurn { stream in
+            let messages = match self.extendedMessages(sqlText, params) {
+                case let .ok(messages) => messages
+                case let .err(refused) => { return .ok(.err(refused)) }
+            }
+            stream.writeAll(messages).mapError { e in sql.sqlErrorFromIO(e) }?
+            return self.readQueryCycle()
+        }
+    }
+
+    func extendedMessages(_ sqlText: String, _ params: [sql.SqlValue]) -> Result<[UInt8], sql.SqlError> {
+        // The server reports this setting at login and after each change.
+        let escapes = self.parameter("standard_conforming_strings") == .some("off")
+        let (queryText, values) = sql.bindPlaceholders(sqlText, params: params, for: .postgres, backslashEscapes: .some(escapes))?
         refuseNul(queryText, "statement")?
         // The protocol counts parameters in 16 bits and the server refuses a
         // message of 1 GiB.
@@ -291,7 +304,7 @@ impl PostgresConn {
         let empty: [UInt8] = []
         batch.writeBytes(writeFramed(83, empty))
 
-        return self.request(batch.toBytes())
+        return .ok(batch.toBytes())
     }
 
     // ReadyForQuery reports a working or failed transaction after every statement.
@@ -355,10 +368,18 @@ impl PostgresConn {
             if message.isErr, let reason = firstError { return .err(reason) }
             let (tag, payload) = message?
             // After an error, read the rest of the reply before returning.
-            if firstError.isSome && tag != 90 { continue }
-            if tag == 49 || tag == 50 || tag == 110 || tag == 73 || tag == 78 || tag == 83 || tag == 65 {
-                // '1' ParseComplete, '2' BindComplete, 'n' NoData, 'I' EmptyQueryResponse, 'N' Notice, 'S' ParameterStatus.
+            if firstError.isSome && tag != 90 && tag != 83 { continue }
+            if tag == 49 || tag == 50 || tag == 110 || tag == 73 || tag == 78 || tag == 65 {
+                // '1' ParseComplete, '2' BindComplete, 'n' NoData, 'I' EmptyQueryResponse, 'N' Notice.
                 // 'A' is a notification for a session that listens. It can arrive at any time.
+            } else if tag == 83 {
+                // 'S' ParameterStatus, a setting that this session has changed
+                let (name, value) = parseParameter(payload)?
+                self.state.serverParams.withLock { known in
+                    var next = known
+                    next[name] = value
+                    return (next, ())
+                }
             } else if tag == 84 {
                 // 'T' RowDescription. All rows can share this array of labels.
                 // Each statement in the text has its own. The last result counts.

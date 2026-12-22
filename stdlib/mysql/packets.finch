@@ -172,7 +172,7 @@ func parseErrPacket(_ body: [UInt8]) -> sql.SqlError {
     } else {
         "mysql error"
     }
-    return classifyMySqlErr(code, state, msg)
+    return classifyMySqlErr(code, strings.escapeControls(state), strings.escapeControls(msg))
 }
 
 func parseOkPacket(_ body: [UInt8]) -> Result<sql.ExecOutcome, sql.SqlError> {
@@ -345,6 +345,7 @@ let CLIENT_DEPRECATE_EOF: Int = 16777216
 
 let SERVER_STATUS_IN_TRANS: Int = 1
 let SERVER_STATUS_AUTOCOMMIT: Int = 2
+let SERVER_STATUS_NO_BACKSLASH_ESCAPES: Int = 512
 
 let COM_QUIT: UInt8 = 1
 

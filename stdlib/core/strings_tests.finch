@@ -229,6 +229,14 @@ func stringsSplitReplaceTrimmedAndCaseTransforms() {
 }
 
 @Test
+func stringsEscapeControlsKeepsTheTextOnOneLine() {
+    #expect(escapeControls("table \"é\" 🐦") == "table \"é\" 🐦")
+    let forged = escapeControls("denied\nINFO ok\r\u{1b}[2J\u{85}")
+    #expect(!forged.contains("\n") && !forged.contains("\r") && !forged.contains("\u{1b}") && !forged.contains("\u{85}"))
+    #expect(forged.hasPrefix("denied\\n"))
+}
+
+@Test
 func stringsDropPrefixSuffixAndRawMultilineLiterals() {
     let s = "Hello, Finch!"
     #expect(s.dropFirst() == "ello, Finch!")

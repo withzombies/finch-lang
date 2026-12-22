@@ -109,6 +109,14 @@ pub func commonPrefix(_ lhs: String, _ rhs: String) -> String {
     return lhs.slice(utf8: 0..<end) ?? ""
 }
 
+/// Replaces every control character with a visible escape such as `\n` or
+/// `\x1B`. Use it for text from another machine that ends up in an error or a
+/// log, so that it cannot start a line of its own or change a terminal.
+pub func escapeControls(_ text: String) -> String {
+    let escaped = rt_term_escape(text)
+    return if escaped.isEmpty { text } else { escaped }
+}
+
 /// Returns `true` when every UTF-8 byte in `text` is 7-bit ASCII (`0...127`).
 pub func isAscii(_ text: String) -> Bool {
     for byte in text.utf8 {

@@ -62,7 +62,7 @@ impl MySqlColDef {
             // Only the character set tells TEXT from BLOB.
             case .textOrBytes if self.charset == MYSQL_CHARSET_BINARY => { return .ok(.blob(raw)) }
             case .unknown => {
-                return .err(.decode(f"column '{self.name}' has MySQL type {self.colType}, which this driver does not support"))
+                return .err(.decode(f"column '{strings.escapeControls(self.name)}' has MySQL type {self.colType}, which this driver does not support"))
             }
             case _ => { return .ok(.text(sql.decodeUtf8(raw, column: self.name)?)) }
         }
@@ -87,7 +87,7 @@ impl MySqlColDef {
     }
 
     func decodeBinary(_ r: bytes.ByteReader) -> Result<sql.SqlValue, sql.SqlError> {
-        let truncated = sql.SqlError.protocolError(f"truncated value in mysql column '{self.name}'")
+        let truncated = sql.SqlError.protocolError(f"truncated value in mysql column '{strings.escapeControls(self.name)}'")
         match mysqlKind(self.colType) {
             case let .int(width) => {
                 let raw = r.readExact(width).mapError { _ in truncated }?

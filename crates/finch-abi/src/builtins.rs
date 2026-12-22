@@ -228,7 +228,7 @@ const DECODED: Type = Tuple(&[Text, Int, Int, Int]);
 registry! {
     rt_term_detect ["term"] (Bool) -> Int, Blocking;
     rt_term_write ["term"] (Text, Bool) -> Bool, Blocking;
-    rt_term_escape ["term"] (Text) -> Text, Allocate;
+    rt_term_escape ["term", "strings"] (Text) -> Text, Allocate;
     rt_term_boundaries ["term"] (Text) -> Bytes, Allocate;
     rt_term_columns ["term"] (Text, Bool) -> Int, Allocate;
     rt_term_prefix ["term"] (Text, Int, Bool) -> Int, Allocate;

@@ -14,7 +14,7 @@ import strings
 /// encoding, so bytes that are not UTF-8 are an error and never change silently.
 pub func decodeUtf8(_ raw: [UInt8], column: String) -> Result<String, SqlError> {
     guard let text = String.fromUtf8(raw) else {
-        return .err(.decode(f"column '{column}' holds text that is not UTF-8"))
+        return .err(.decode(f"column '{strings.escapeControls(column)}' holds text that is not UTF-8"))
     }
     return .ok(text)
 }

@@ -479,3 +479,26 @@ func pgRefusesANulBeforeItSendsAnything() {
     #expect(db.runExtended("SELECT 1\u{0}", params: []) == refused)
     #expect(!db.isClosed())
 }
+
+@Test
+func pgPlaceholdersFollowTheBackslashSettingOfTheSession() {
+    let (client, server) = sql.WireStream.memoryPair()
+    let db = sharedPgConn(client)
+    let setting = { (value: String) in
+        let w = bytes.ByteWriter.empty()
+        writeCString(w, "standard_conforming_strings")
+        writeCString(w, value)
+        _ = server.writeAll(writeFramed(83, w.toBytes()))
+        pgSendCmdComplete(server, "SET")
+        pgSendReady(server, status: 73)
+    }
+    let text = "SELECT 'a\\', ?"
+    setting("off")
+    #expect(db.simpleQuery("SET standard_conforming_strings = off").isOk)
+    #expect(db.runExtended(text, params: [.int(1)]).isErr && !db.isClosed())
+    setting("on")
+    #expect(db.simpleQuery("SET standard_conforming_strings = on").isOk)
+    pgSendCmdComplete(server, "SELECT 0")
+    pgSendReady(server, status: 73)
+    #expect(db.runExtended(text, params: [.int(1)]).isOk)
+}
