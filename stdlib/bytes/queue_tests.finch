@@ -58,3 +58,13 @@ func queueKeepsItsBytesAfterReleasingALargeArray() {
     }
     #expect(seen == big.appending(contentsOf: [1, 2, 3]))
 }
+
+@Test
+func queueDebugShowsOnlyUnreadBytes() {
+    let queue = ByteQueue()
+        .appending([1, 2])
+        .appending([3, 4])
+        .take(1).0
+    #expect(f"{queue!r}" == "ByteQueue([2, 3, 4])")
+    #expect(f"{ByteQueue()!r}" == "ByteQueue([])")
+}

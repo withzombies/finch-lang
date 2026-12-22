@@ -24,6 +24,13 @@ pub struct ByteQueue {
     let size: Int = 0
 }
 
+impl Debug for ByteQueue {
+    func debugDescription() -> String {
+        // Equal queues can divide their bytes differently between the pieces.
+        return f"ByteQueue({self.take(self.size).1!r})"
+    }
+}
+
 impl ByteQueue {
     /// The number of unread bytes.
     pub func count() -> Int { self.size }
@@ -40,7 +47,11 @@ impl ByteQueue {
         if limit <= 0 { return (self, []) }
         let end = self.start + (if limit < self.size { limit } else { self.size })
         if end > self.front.count { return self.joined().take(limit) }
-        let taken = if self.start == 0 && end == self.front.count { self.front } else { self.front.slice(self.start..<end) }
+        let taken = if self.start == 0 && end == self.front.count {
+            self.front
+        } else {
+            self.front.slice(self.start..<end)
+        }
         return (self.advanced(to: end), taken)
     }
 
@@ -57,7 +68,11 @@ impl ByteQueue {
     pub func byte(at offset: Int) -> UInt8? {
         if offset < 0 || offset >= self.size { return nil }
         let i = self.start + offset
-        return if i < self.front.count { .some(self.front[i]) } else { self.joined().byte(at: offset) }
+        return if i < self.front.count {
+            .some(self.front[i])
+        } else {
+            self.joined().byte(at: offset)
+        }
     }
 
     /// The offset of the first unread `byte` at or after `from` and before `limit`.
@@ -90,7 +105,11 @@ impl ByteQueue {
     }
 
     func unreadFront() -> [UInt8] {
-        if self.start == 0 { self.front } else { self.front.slice(self.start..<self.front.count) }
+        if self.start == 0 {
+            self.front
+        } else {
+            self.front.slice(self.start..<self.front.count)
+        }
     }
 
     // Move an offset instead of the bytes after it. Release a large array once
