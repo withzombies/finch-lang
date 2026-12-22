@@ -157,24 +157,15 @@ func openTableHeader(_ root: TableBuilder, _ path: [String]) -> Result<TableBuil
                     case .explicitHeader => {
                         return .err(.duplicateKey(joinKeyPath(path)))
                     }
-                    case .dottedKey => {
+                    case .dottedKey | .inlineTable => {
                         return .err(.conflictingTable(joinKeyPath(path)))
                     }
-                    case .inlineTable => {
-                        return .err(.conflictingTable(joinKeyPath(path)))
-                    }
-                    case .arrayElement => {
-                        return .err(.duplicateKey(joinKeyPath(path)))
-                    }
-                    case .root => {
+                    case .arrayElement | .root => {
                         return .err(.duplicateKey(joinKeyPath(path)))
                     }
                 }
             }
-            case .arrayOfTables(_) => {
-                return .err(.conflictingTable(joinKeyPath(path)))
-            }
-            case .value(_) => {
+            case .arrayOfTables(_) | .value(_) => {
                 return .err(.conflictingTable(joinKeyPath(path)))
             }
         }
@@ -195,10 +186,7 @@ func openArrayOfTables(_ root: TableBuilder, _ path: [String]) -> Result<TableBu
                 parent.setAt(idx, .arrayOfTables(arr.appending(elem)))
                 return .ok(elem)
             }
-            case .table(_) => {
-                return .err(.conflictingTable(joinKeyPath(path)))
-            }
-            case .value(_) => {
+            case .table(_) | .value(_) => {
                 return .err(.conflictingTable(joinKeyPath(path)))
             }
         }
@@ -224,22 +212,15 @@ func insertDottedValue(
             let existing = cur.values[idx].node
             match existing {
                 case let .table(sub) => {
-                    if isTableClosed(sub.kind) {
-                        return .err(.conflictingTable(joinKeyPath(walked)))
-                    }
-                    let isExplicit = match sub.kind {
-                        case .explicitHeader => true
-                        case _ => false
-                    }
-                    if isExplicit {
-                        return .err(.conflictingTable(joinKeyPath(walked)))
+                    match sub.kind {
+                        case .inlineTable | .explicitHeader => {
+                            return .err(.conflictingTable(joinKeyPath(walked)))
+                        }
+                        case _ => {}
                     }
                     cur = sub
                 }
-                case .arrayOfTables(_) => {
-                    return .err(.conflictingTable(joinKeyPath(walked)))
-                }
-                case .value(_) => {
+                case .arrayOfTables(_) | .value(_) => {
                     return .err(.conflictingTable(joinKeyPath(walked)))
                 }
             }

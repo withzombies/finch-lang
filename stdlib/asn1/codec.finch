@@ -219,17 +219,7 @@ impl Asn1Decoder {
             if pair.count != 2 {
                 return .err(.invalidValue(recordName))
             }
-            let key = match pair[0] {
-                case let .utf8String(k) => k
-                case _ => ""
-            }
-            let isStr = match pair[0] {
-                case .utf8String(_) => true
-                case _ => false
-            }
-            if !isStr {
-                return .err(.invalidValue(recordName))
-            }
+            guard case let .utf8String(key) = pair[0] else { return .err(.invalidValue(recordName)) }
             for prev in entries {
                 if prev.key == key {
                     return .err(.duplicateKey(key))
@@ -243,9 +233,6 @@ impl Asn1Decoder {
     }
 
     func decodeIntValue() -> Result<Int, DecodeError> {
-        return match self.value.toInt() {
-            case let .ok(n) => .ok(n)
-            case .err(_) => .err(.invalidValue("Int"))
-        }
+        self.value.toInt().mapError { _ in DecodeError.invalidValue("Int") }
     }
 }

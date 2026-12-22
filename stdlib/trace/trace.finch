@@ -148,47 +148,7 @@ impl<E: SpanExporter, S: Sampler> Tracer<E, S> {
         attrs: [TraceAttr],
         _ body: (ActiveSpan) -> T
     ) -> T {
-        let spanId = self.nextSpanId()
-        let traceId = match parent {
-            case let .some(p) => p.traceId
-            case .none => self.nextTraceId()
-        }
-        let parentSpanId: SpanId? = match parent {
-            case let .some(p) => .some(p.spanId)
-            case .none => nil
-        }
-        let sampled = match parent {
-            case let .some(p) => p.sampled
-            case .none => self.sampler.shouldSample(traceId, name)
-        }
-        let ctx = SpanContext(traceId: traceId, spanId: spanId, sampled: sampled)
-        let start = Instant.now()
-        let emptyEvents: [SpanEvent] = []
-        let active = ActiveSpan(
-            context: ctx,
-            startInstant: start,
-            buffer: Mutex(ActiveSpanBuffer(attrs: attrs, events: emptyEvents, status: .unset))
-        )
-        let result = self.counts.activeSpans.withIncrement { _ in
-            self.current.withValue(.some(ctx)) { body(active) }
-        }
-        let durMicros = Instant.now().elapsedMicros(since: start)
-        if sampled {
-            let snap = active.buffer.read()
-            let completed = CompletedSpan(
-                name: name,
-                context: ctx,
-                parentSpanId: parentSpanId,
-                kind: kind,
-                startMicros: start.micros,
-                durationMicros: durMicros,
-                status: snap.status,
-                attrs: snap.attrs,
-                events: snap.events
-            )
-            self.exporter.exportSpan(completed)
-        }
-        return result
+        self.span(name, parent, kind, attrs, body) { _, recorded in recorded }
     }
 
     /// Run `body` in an `.internal` span under the current parent. Record
@@ -229,6 +189,23 @@ impl<E: SpanExporter, S: Sampler> Tracer<E, S> {
         attrs: [TraceAttr],
         _ body: (ActiveSpan) -> Result<T, Err>
     ) -> Result<T, Err> {
+        self.span(name, parent, kind, attrs, body) { result, recorded in
+            match result {
+                case .ok(_) => if recorded == .unset { SpanStatus.ok } else { recorded }
+                case let .err(e) => SpanStatus.error(e.description())
+            }
+        }
+    }
+
+    // `outcome` chooses the final status from the result and the recorded status.
+    func span<T>(
+        _ name: String,
+        _ parent: SpanContext?,
+        _ kind: SpanKind,
+        _ attrs: [TraceAttr],
+        _ body: (ActiveSpan) -> T,
+        _ outcome: (T, SpanStatus) -> SpanStatus
+    ) -> T {
         let spanId = self.nextSpanId()
         let traceId = match parent {
             case let .some(p) => p.traceId
@@ -250,20 +227,12 @@ impl<E: SpanExporter, S: Sampler> Tracer<E, S> {
             startInstant: start,
             buffer: Mutex(ActiveSpanBuffer(attrs: attrs, events: emptyEvents, status: .unset))
         )
-        let outcome = self.counts.activeSpans.withIncrement { _ in
+        let result = self.counts.activeSpans.withIncrement { _ in
             self.current.withValue(.some(ctx)) { body(active) }
         }
         let durMicros = Instant.now().elapsedMicros(since: start)
         if sampled {
             let snap = active.buffer.read()
-            let finalStatus = match outcome {
-                case .ok(_) => match snap.status {
-                    case .unset => SpanStatus.ok
-                    case .ok => SpanStatus.ok
-                    case let .error(msg) => SpanStatus.error(msg)
-                }
-                case let .err(e) => SpanStatus.error(e.description())
-            }
             let completed = CompletedSpan(
                 name: name,
                 context: ctx,
@@ -271,13 +240,13 @@ impl<E: SpanExporter, S: Sampler> Tracer<E, S> {
                 kind: kind,
                 startMicros: start.micros,
                 durationMicros: durMicros,
-                status: finalStatus,
+                status: outcome(result, snap.status),
                 attrs: snap.attrs,
                 events: snap.events
             )
             self.exporter.exportSpan(completed)
         }
-        return outcome
+        return result
     }
 }
 
