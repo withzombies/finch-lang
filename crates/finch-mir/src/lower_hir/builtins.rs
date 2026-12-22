@@ -3495,6 +3495,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     }
 
     fn finish_indexed_loop(&mut self, scan: IndexedLoop, span: Span) {
+        self.advance_indexed_loop(&scan, span);
+        self.poll_loop_back_edge(scan.header, span);
+        self.b.switch_to_block(scan.done);
+    }
+
+    fn advance_indexed_loop(&mut self, scan: &IndexedLoop, span: Span) {
         self.b.assign(
             scan.index,
             Rvalue::BinaryOp {
@@ -3504,8 +3510,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             },
             span,
         );
-        self.poll_loop_back_edge(scan.header, span);
-        self.b.switch_to_block(scan.done);
     }
 
     fn array_item(&mut self, array: LocalId, index: LocalId, ty: MirType, span: Span) -> LocalId {
@@ -5931,17 +5935,55 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         if !self.is_live() {
             return Operand::const_void();
         }
-        let out_mty = self.lower_ty(ret_ty);
-        let out_arr = self.b.new_local(out_mty, true, None, span);
-        self.b.assign(out_arr, Rvalue::Use(arr_op), span);
-        let at_idx = self.b.new_temp(MirType::i64(), None, span);
-        self.b.assign(at_idx, Rvalue::Use(at_op), span);
+        let at = self.b.new_temp(MirType::i64(), None, span);
+        self.b.assign(at, Rvalue::Use(at_op), span);
+        let value_ty = self.lower_ty(&args[1].ty);
+        let value = self.b.new_temp(value_ty, None, span);
+        self.b.assign(value, Rvalue::Use(val_op), span);
+        self.array_replace(arr_op, at, value, ret_ty, span)
+    }
+
+    pub(super) fn array_replace(
+        &mut self,
+        array: Operand,
+        at: LocalId,
+        value: LocalId,
+        ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let ty = self.lower_ty(ty);
+        let result = self.b.new_local(ty, true, None, span);
+        self.b.assign(result, Rvalue::Use(array), span);
         self.b.assign(
-            Place::local(out_arr).index(at_idx),
-            Rvalue::Use(val_op),
+            Place::local(result).index(at),
+            Rvalue::Use(Operand::move_local(value)),
             span,
         );
-        Operand::move_local(out_arr)
+        Operand::move_local(result)
+    }
+
+    /// Append without a cancellation check. The caller's field is empty
+    /// until the whole result is stored, and an early exit would lose it.
+    pub(super) fn array_append_all(
+        &mut self,
+        array: Operand,
+        more: LocalId,
+        ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let ty = self.lower_ty(ty);
+        let MirType::Array(element) = ty.clone() else {
+            return self.internal_error_operand("append to a non-array", &Ty::Void, span);
+        };
+        let result = self.b.new_local(ty, true, None, span);
+        self.b.assign(result, Rvalue::Use(array), span);
+        let scan = self.begin_array_loop(more, span);
+        let item = self.array_item(more, scan.index, *element, span);
+        self.push_array_item(result, Operand::move_local(item), span);
+        self.advance_indexed_loop(&scan, span);
+        self.b.goto(scan.header, span);
+        self.b.switch_to_block(scan.done);
+        Operand::move_local(result)
     }
 
     fn lower_array_reversed(

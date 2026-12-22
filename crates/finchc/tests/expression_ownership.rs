@@ -714,3 +714,145 @@ func main() {
 "#;
     check_both("drop_erased", src, "ok\n");
 }
+
+/// The field gives up its reference during these updates, so a large
+/// collection is not copied. Older copies, changed fields, early exits and
+/// cancellation must behave as if it had never been empty.
+#[test]
+fn field_updates_reuse_storage_without_exposing_an_empty_field() {
+    let source = r#"import sync
+import tasks
+
+let partial = Atomic(0)
+
+class Token { let owner: Bag
+    let id: Int }
+
+class Bag {
+    var items: [Int] = [1, 2, 3]
+    var names: [String: [String]] = [:]
+    var seen: Set<String> = Set()
+    var tokens: [Token] = []
+}
+
+func fails(_ fail: Bool) -> Result<Int, String> { if fail { .err("no") } else { .ok(9) } }
+
+impl Bag {
+    func snapshots() {
+        let before = self.items
+        self.items = self.items.replacing(at: 0, with: 8)
+        self.items = self.items.appending(contentsOf: self.items)
+        assert(before == [1, 2, 3] && self.items == [8, 2, 3, 8, 2, 3])
+        self.names = self.names.inserting(["x"], forKey: "a")
+        let names = self.names
+        self.names = self.names.inserting(["y"], forKey: "a").inserting(["z"], forKey: "b")
+        self.names = self.names.removing("a")
+        assert(names == ["a": ["x"]] && self.names == ["b": ["z"]])
+        self.seen = self.seen.inserting("s")
+        let seen = self.seen
+        self.seen = self.seen.removing("s")
+        assert(seen.contains("s") && self.seen.isEmpty)
+    }
+    func reset() -> Int { self.items = [0]
+        return 5 }
+    func replacedByArgument() {
+        self.items = [1, 2]
+        self.items = self.items.replacing(at: 1, with: self.reset())
+        assert(self.items == [1, 5])
+        self.items = self.items.appending(contentsOf: [self.reset(), self.items.count])
+        assert(self.items == [1, 5, 5, 1])
+    }
+    func early(_ fail: Bool) -> Result<Void, String> {
+        self.items = self.items.replacing(at: 0, with: fails(fail)?)
+        self.names = self.names.inserting([f"{fails(fail)?}"], forKey: "e")
+        return .ok(())
+    }
+    func fromOther(_ other: Bag) {
+        self.items = other.items.replacing(at: 0, with: 77)
+        assert(self.items[0] == 77 && other.items[0] != 77)
+    }
+    func observed() {
+        self.tokens = [Token(owner: self, id: 1), Token(owner: self, id: 2)]
+        self.tokens = self.tokens.replacing(at: 0, with: Token(owner: self, id: 3))
+        self.tokens = self.tokens.appending(contentsOf: self.tokens)
+        assert(self.tokens.map { token in token.id } == [3, 2, 3, 2])
+        self.tokens = []
+    }
+}
+
+// Stop in the middle of large appends. The field must keep its first three
+// numbers and only whole copies of the added array.
+func cancelled() -> Int {
+    let more = (0..<300_000).stream().map { _ in 1 }.toArray()
+    var stopped = 0
+    for delay in 1..<7 {
+        let bag = Bag()
+        let result = tasks.withTimeout(milliseconds: delay) { () -> Result<Int, Never> in
+            scoped {
+                for _ in 0..<200 { bag.items = bag.items.appending(contentsOf: more) }
+                return .ok(bag.items.count)
+            } onExit: { _ = partial.add(bag.items.count % 300_000) }
+        }
+        if result.isErr { stopped += 1 }
+    }
+    return stopped
+}
+
+func main() {
+    let bag = Bag()
+    bag.snapshots()
+    bag.replacedByArgument()
+    let before = bag.items
+    assert(bag.early(true) == .err("no") && bag.items == before)
+    assert(bag.early(false) == .ok(()) && bag.items[0] == 9)
+    bag.fromOther(Bag())
+    bag.observed()
+    var local = ["a": 1]
+    let old = local
+    let edit = { local = local.inserting(2, forKey: "a") }
+    edit()
+    assert(old == ["a": 1] && local == ["a": 2])
+    let stopped = cancelled()
+    print(f"{stopped > 0} {partial.read()}")
+}
+"#;
+    check_both("field_updates", source, "true 18\n");
+}
+
+/// Copying 30,000 elements on every call would take many seconds.
+#[test]
+fn repeated_field_updates_do_not_copy_the_collection() {
+    let source = r#"
+class Box {
+    var items: [Int] = []
+    var map: [Int: [Int]] = [:]
+    var seen: Set<Int> = Set()
+}
+
+impl Box {
+    func fill(_ count: Int) {
+        for i in 0..<count {
+            self.items = self.items.appending(contentsOf: [i])
+            self.items = self.items.replacing(at: i, with: i * 2)
+            self.map = self.map.inserting([i], forKey: i)
+            self.seen = self.seen.inserting(i)
+        }
+    }
+    func clear(_ count: Int) {
+        for i in 0..<count {
+            self.map = self.map.removing(i)
+            self.seen = self.seen.removing(i)
+        }
+    }
+}
+
+func main() {
+    let box = Box()
+    box.fill(30_000)
+    print(f"{box.items[29_999]} {box.map.count} {box.seen.count}")
+    box.clear(30_000)
+    print(f"{box.map.count} {box.seen.count}")
+}
+"#;
+    check_both("field_growth", source, "59998 30000 30000\n0 0\n");
+}

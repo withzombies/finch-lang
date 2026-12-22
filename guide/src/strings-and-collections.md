@@ -186,6 +186,17 @@ assert(snapshot.count == 2)
 assert(tags.count == 3)
 ```
 
+Assigning the result back to the same variable or class field, as in
+`self.tags = self.tags.appending(tag)`, updates the storage in place if
+nothing else holds it. This covers `appending`, `replacing(at:with:)`, and
+`inserting` and `removing` on dictionaries and sets. Some updates of a class
+field still copy the whole collection:
+
+- Replacing or removing values that contain a class instance, closure or
+  trait object.
+- Keys of a type other than `String`, `Bool` or an integer.
+- Array `inserting(_:at:)` and `removing(at:)`, which move the elements.
+
 Use `appending(contentsOf:)` to combine two arrays. The order within
 each array stays the same.
 
