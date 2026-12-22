@@ -9,35 +9,50 @@ use super::fields::{self, FieldTokens};
 use super::parenthesized::OldFields;
 use super::token::{Token, TokenKind};
 
-/// Internal piece collected while scanning a string literal before emitting tokens.
-enum RawPart {
-    Text {
-        text: String,
-        /// Byte offset of each line's start within the source file (used for multiline indentation diagnostics).
-        line_spans: Vec<(usize, usize)>,
-        /// Raw lines before indentation stripping (only used for multiline strings).
-        raw_lines: Vec<RawLine>,
-    },
-    Interp(FieldTokens),
+/// A piece of a literal, collected before its tokens are emitted.
+enum Part {
+    Text { text: String, span: (usize, usize) },
+    Field(FieldTokens),
 }
 
-/// One raw segment of a multiline string line, keeping escape vs literal distinction
-/// so indentation stripping only inspects leading literal whitespace.
+/// Part of one line of a multiline string. It keeps literal indentation apart
+/// from escapes, because the closing delimiter removes only the former.
+#[derive(Default)]
 struct RawLine {
-    /// True if this line starts at a real newline boundary (not immediately after an interpolation on the same line).
+    /// The line begins here, and not after a field on the same line.
     starts_at_newline: bool,
-    /// Byte offset in the source file where this line begins.
     byte_start: usize,
-    /// Leading literal horizontal whitespace before the first non-whitespace or escape character.
+    /// Literal spaces and tabs before the first other character or escape.
     leading_ws: String,
-    /// Remaining content of this line after `leading_ws`.
+    /// The content after `leading_ws`.
     rest: String,
-    /// True if this line had a non-empty escape or non-whitespace character (so it is not blank).
+    /// False for a blank line, which loses its spaces.
     has_content: bool,
-    /// True if this line ended with a literal newline that should be preserved in output.
+    /// The value includes the newline that ends this line.
     ends_with_newline: bool,
-    /// True if this line ends immediately before an interpolation on the same line.
-    continues_to_interp: bool,
+}
+
+impl RawLine {
+    fn starting_at(byte_start: usize) -> Self {
+        Self {
+            starts_at_newline: true,
+            byte_start,
+            ..Self::default()
+        }
+    }
+}
+
+/// The literal being read, from its first character to its last.
+struct Literal {
+    start: usize,
+    /// The end of the opening delimiter.
+    open_end: usize,
+    hash_count: usize,
+    formatted: bool,
+    has_leading_whitespace: bool,
+    has_leading_newline: bool,
+    parts: Vec<Part>,
+    old: OldFields,
 }
 
 /// Lexes a standard, raw, or multiline string literal (possibly interpolated),
@@ -51,498 +66,269 @@ pub fn lex_string(
     bag: &mut DiagnosticBag,
 ) {
     let start = cursor.pos();
-
     let formatted = hash_count == 0 && cursor.eat('f');
-    // Consume opening `#`s
-    for _ in 0..hash_count {
-        cursor.bump();
-    }
-
-    // Check for multiline `"""`
-    let is_multiline = cursor.starts_with("\"\"\"");
-    if is_multiline {
-        cursor.eat_str("\"\"\"");
-        let open_end = cursor.pos();
-        lex_multiline_string(
-            cursor,
-            start,
-            open_end,
-            hash_count,
-            has_leading_whitespace,
-            has_leading_newline,
-            out,
-            bag,
-            formatted,
-        );
-    } else {
+    eat_hashes(cursor, hash_count);
+    let is_multiline = cursor.eat_str("\"\"\"");
+    if !is_multiline {
         cursor.eat('"');
-        let open_end = cursor.pos();
-        lex_singleline_string(
-            cursor,
-            start,
-            open_end,
-            hash_count,
-            has_leading_whitespace,
-            has_leading_newline,
-            out,
-            bag,
-            formatted,
-        );
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn lex_singleline_string(
-    cursor: &mut Cursor<'_>,
-    start: usize,
-    open_end: usize,
-    hash_count: usize,
-    has_leading_whitespace: bool,
-    has_leading_newline: bool,
-    out: &mut Vec<Token>,
-    bag: &mut DiagnosticBag,
-    formatted: bool,
-) {
-    let mut parts: Vec<RawPart> = Vec::new();
-    let mut buf = String::new();
-    let mut seg_start = open_end;
-    let mut has_interp = false;
-    let mut old = OldFields::new(start, open_end, hash_count, formatted);
-
-    while let Some(ch) = cursor.peek() {
-        if ch == '"' && has_closing_hashes(cursor, 1, hash_count) {
-            let close_start = cursor.pos();
-            cursor.bump(); // '"'
-            for _ in 0..hash_count {
-                cursor.bump();
-            }
-            let close_end = cursor.pos();
-            old.report(cursor, close_start, bag);
-
-            if !has_interp {
-                out.push(Token::new(
-                    TokenKind::StringLit(buf),
-                    cursor.span(start, close_end),
-                    has_leading_whitespace,
-                    has_leading_newline,
-                ));
-                return;
-            }
-
-            if !buf.is_empty() {
-                parts.push(RawPart::Text {
-                    text: std::mem::take(&mut buf),
-                    line_spans: vec![(seg_start, close_start)],
-                    raw_lines: Vec::new(),
-                });
-            }
-
-            emit_interpolated(
-                cursor,
-                start,
-                open_end,
-                close_start,
-                close_end,
-                has_leading_whitespace,
-                has_leading_newline,
-                parts,
-                out,
-            );
-            return;
-        }
-
-        if ch == '\n' || ch == '\r' {
-            break;
-        }
-
-        if formatted && let Some(literal) = fields::literal_brace(cursor, bag) {
-            buf.push(literal);
-            continue;
-        }
-        let field = formatted && ch == '{';
-        if field || (ch == '\\' && has_escape_hashes(cursor, hash_count)) {
-            let esc_start = cursor.pos();
-            cursor.bump();
-            for _ in 0..hash_count {
-                cursor.bump();
-            }
-            let body = if field {
-                Some(fields::field(cursor, bag))
-            } else if cursor.eat('(') {
-                old.read(cursor, esc_start, bag)
-            } else {
-                parse_escape_body(cursor, esc_start, &mut buf, bag);
-                None
-            };
-            if let Some(body) = body {
-                has_interp = true;
-                if !buf.is_empty() {
-                    parts.push(RawPart::Text {
-                        text: std::mem::take(&mut buf),
-                        line_spans: vec![(seg_start, esc_start)],
-                        raw_lines: Vec::new(),
-                    });
-                }
-                parts.push(RawPart::Interp(body));
-                seg_start = cursor.pos();
-            }
-        } else {
-            cursor.bump();
-            buf.push(ch);
-        }
-    }
-
-    // Unterminated single-line string literal
-    let end = cursor.pos();
-    old.report(cursor, end, bag);
-    bag.emit(
-        Diagnostic::error("unterminated string literal")
-            .with_code("E0003")
-            .with_primary_label(cursor.span(start, end), "string literal is not closed"),
-    );
-    if !has_interp {
-        out.push(Token::new(
-            TokenKind::StringLit(buf),
-            cursor.span(start, end),
-            has_leading_whitespace,
-            has_leading_newline,
-        ));
-    } else {
-        if !buf.is_empty() {
-            parts.push(RawPart::Text {
-                text: buf,
-                line_spans: vec![(seg_start, end)],
-                raw_lines: Vec::new(),
-            });
-        }
-        emit_interpolated(
-            cursor,
-            start,
-            open_end,
-            end,
-            end,
-            has_leading_whitespace,
-            has_leading_newline,
-            parts,
-            out,
-        );
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn lex_multiline_string(
-    cursor: &mut Cursor<'_>,
-    start: usize,
-    open_end: usize,
-    hash_count: usize,
-    has_leading_whitespace: bool,
-    has_leading_newline: bool,
-    out: &mut Vec<Token>,
-    bag: &mut DiagnosticBag,
-    formatted: bool,
-) {
-    // Opening `"""` must be followed by optional spaces/tabs and then a newline.
-    cursor.eat_while(|c| c == ' ' || c == '\t');
-    if cursor.starts_with("\r\n") {
-        cursor.eat_str("\r\n");
-    } else if !cursor.eat('\n') {
-        bag.emit(
-            Diagnostic::error("multi-line string literal content must begin on a new line")
-                .with_code("E0004")
-                .with_primary_label(
-                    cursor.span(start, cursor.pos()),
-                    "expected newline after opening `\"\"\"`",
-                ),
-        );
-    }
-
-    let mut parts: Vec<RawPart> = Vec::new();
-    let mut current_lines: Vec<RawLine> = Vec::new();
-    let mut seg_start = cursor.pos();
-    let mut cur_line = RawLine {
-        starts_at_newline: true,
-        byte_start: cursor.pos(),
-        leading_ws: String::new(),
-        rest: String::new(),
-        has_content: false,
-        ends_with_newline: false,
-        continues_to_interp: false,
+    let open_end = cursor.pos();
+    let literal = Literal {
+        start,
+        open_end,
+        hash_count,
+        formatted,
+        has_leading_whitespace,
+        has_leading_newline,
+        parts: Vec::new(),
+        old: OldFields::new(start, open_end, hash_count, formatted),
     };
-    let mut has_interp = false;
-    let mut old = OldFields::new(start, open_end, hash_count, formatted);
-    let mut closing_indent: Option<String> = None;
-    let mut close_start = cursor.pos();
-    let mut close_end = cursor.pos();
+    if is_multiline {
+        literal.lex_multiline(cursor, out, bag);
+    } else {
+        literal.lex_singleline(cursor, out, bag);
+    }
+}
 
-    while !cursor.is_eof() {
-        // Check if current position (at start of line after only leading_ws) is closing `"""` + hashes
-        if cur_line.starts_at_newline
-            && !cur_line.has_content
-            && cursor.starts_with("\"\"\"")
-            && has_closing_hashes(cursor, 3, hash_count)
-        {
-            closing_indent = Some(cur_line.leading_ws.clone());
-            close_start = cursor.pos();
-            cursor.eat_str("\"\"\"");
-            for _ in 0..hash_count {
+impl Literal {
+    fn lex_singleline(
+        mut self,
+        cursor: &mut Cursor<'_>,
+        out: &mut Vec<Token>,
+        bag: &mut DiagnosticBag,
+    ) {
+        let mut text = String::new();
+        let mut seg_start = self.open_end;
+        let mut closed = false;
+        let mut close_start = cursor.pos();
+
+        while let Some(ch) = cursor.peek() {
+            if ch == '"' && has_hashes(cursor, 1, self.hash_count) {
                 cursor.bump();
+                eat_hashes(cursor, self.hash_count);
+                closed = true;
+                break;
             }
-            close_end = cursor.pos();
-
-            // The newline immediately preceding the closing delimiter line is NOT part of the value.
-            if let Some(last) = current_lines.last_mut() {
-                last.ends_with_newline = false;
+            if ch == '\n' || ch == '\r' {
+                break;
             }
-            break;
-        }
-
-        let Some(ch) = cursor.peek() else {
-            break;
-        };
-
-        if ch == '\n' || ch == '\r' {
-            if ch == '\r' {
-                cursor.bump();
-                cursor.eat('\n');
+            if self.formatted
+                && let Some(literal) = fields::literal_brace(cursor, bag)
+            {
+                text.push(literal);
+            } else if let Some((escape, field)) = self.begin_escape(cursor, ch) {
+                if let Some(body) = self.escape_body(cursor, escape, field, &mut text, bag) {
+                    let span = (seg_start, escape);
+                    let text = std::mem::take(&mut text);
+                    self.parts.push(Part::Text { text, span });
+                    self.parts.push(Part::Field(body));
+                    seg_start = cursor.pos();
+                }
             } else {
                 cursor.bump();
+                text.push(ch);
             }
-            cur_line.ends_with_newline = true;
-            current_lines.push(cur_line);
-            cur_line = RawLine {
-                starts_at_newline: true,
-                byte_start: cursor.pos(),
-                leading_ws: String::new(),
-                rest: String::new(),
-                has_content: false,
-                ends_with_newline: false,
-                continues_to_interp: false,
-            };
-            continue;
+            close_start = cursor.pos();
         }
 
-        if formatted && let Some(literal) = fields::literal_brace(cursor, bag) {
-            cur_line.has_content = true;
-            cur_line.rest.push(literal);
-            continue;
+        self.old.report(cursor, close_start, bag);
+        if !closed {
+            bag.emit(
+                Diagnostic::error("unterminated string literal")
+                    .with_code("E0003")
+                    .with_primary_label(
+                        cursor.span(self.start, close_start),
+                        "string literal is not closed",
+                    ),
+            );
         }
-        let field = formatted && ch == '{';
-        if field || (ch == '\\' && has_escape_hashes(cursor, hash_count)) {
-            let esc_start = cursor.pos();
-            cursor.bump();
-            for _ in 0..hash_count {
-                cursor.bump();
-            }
+        let span = (seg_start, close_start);
+        self.parts.push(Part::Text { text, span });
+        self.emit(cursor, close_start, out);
+    }
 
-            // Line continuation: `\` followed by optional horizontal whitespace and newline
-            let saved = cursor.clone();
-            cursor.eat_while(|c| c == ' ' || c == '\t');
-            if !field && (cursor.starts_with("\r\n") || cursor.peek() == Some('\n')) {
-                if cursor.starts_with("\r\n") {
-                    cursor.eat_str("\r\n");
-                } else {
-                    cursor.bump();
+    fn lex_multiline(
+        mut self,
+        cursor: &mut Cursor<'_>,
+        out: &mut Vec<Token>,
+        bag: &mut DiagnosticBag,
+    ) {
+        // Opening `"""` must be followed by optional spaces/tabs and then a newline.
+        cursor.eat_while(|c| c == ' ' || c == '\t');
+        if !cursor.eat_str("\r\n") && !cursor.eat('\n') {
+            bag.emit(
+                Diagnostic::error("multi-line string literal content must begin on a new line")
+                    .with_code("E0004")
+                    .with_primary_label(
+                        cursor.span(self.start, cursor.pos()),
+                        "expected newline after opening `\"\"\"`",
+                    ),
+            );
+        }
+
+        // The indentation is known only at the end, so each text part waits
+        // with its lines and its place in `parts`.
+        let mut texts: Vec<(usize, Vec<RawLine>)> = Vec::new();
+        let mut lines: Vec<RawLine> = Vec::new();
+        let mut seg_start = cursor.pos();
+        let mut line = RawLine::starting_at(cursor.pos());
+        let mut closing_indent: Option<String> = None;
+        let mut close_start = cursor.pos();
+
+        while let Some(ch) = cursor.peek() {
+            if line.starts_at_newline
+                && !line.has_content
+                && cursor.starts_with("\"\"\"")
+                && has_hashes(cursor, 3, self.hash_count)
+            {
+                closing_indent = Some(line.leading_ws);
+                close_start = cursor.pos();
+                cursor.eat_str("\"\"\"");
+                eat_hashes(cursor, self.hash_count);
+                // The newline immediately preceding the closing delimiter line is NOT part of the value.
+                if let Some(last) = lines.last_mut() {
+                    last.ends_with_newline = false;
                 }
-                cur_line.ends_with_newline = false;
-                current_lines.push(cur_line);
-                cur_line = RawLine {
-                    starts_at_newline: true,
-                    byte_start: cursor.pos(),
-                    leading_ws: String::new(),
-                    rest: String::new(),
-                    has_content: false,
-                    ends_with_newline: false,
-                    continues_to_interp: false,
-                };
+                break;
+            }
+
+            if ch == '\n' || ch == '\r' {
+                cursor.bump();
+                if ch == '\r' {
+                    cursor.eat('\n');
+                }
+                line.ends_with_newline = true;
+                lines.push(line);
+                line = RawLine::starting_at(cursor.pos());
                 continue;
             }
-            *cursor = saved;
 
-            cur_line.has_content = true;
-            let body = if field {
-                Some(fields::field(cursor, bag))
-            } else if cursor.eat('(') {
-                old.read(cursor, esc_start, bag)
-            } else {
-                parse_escape_body(cursor, esc_start, &mut cur_line.rest, bag);
-                None
-            };
-            if let Some(body) = body {
-                has_interp = true;
-                cur_line.continues_to_interp = true;
-                current_lines.push(cur_line);
-                parts.push(RawPart::Text {
-                    text: String::new(),
-                    line_spans: vec![(seg_start, esc_start)],
-                    raw_lines: std::mem::take(&mut current_lines),
-                });
-                parts.push(RawPart::Interp(body));
-
-                seg_start = cursor.pos();
-                cur_line = RawLine {
-                    starts_at_newline: false,
-                    byte_start: cursor.pos(),
-                    leading_ws: String::new(),
-                    rest: String::new(),
-                    has_content: true,
-                    ends_with_newline: false,
-                    continues_to_interp: false,
-                };
+            if self.formatted
+                && let Some(literal) = fields::literal_brace(cursor, bag)
+            {
+                line.has_content = true;
+                line.rest.push(literal);
+                continue;
             }
-            continue;
+            if let Some((escape, field)) = self.begin_escape(cursor, ch) {
+                // Line continuation: `\` followed by optional horizontal whitespace and newline
+                let saved = cursor.clone();
+                cursor.eat_while(|c| c == ' ' || c == '\t');
+                if !field && (cursor.eat_str("\r\n") || cursor.eat('\n')) {
+                    lines.push(line);
+                    line = RawLine::starting_at(cursor.pos());
+                    continue;
+                }
+                *cursor = saved;
+
+                line.has_content = true;
+                if let Some(body) = self.escape_body(cursor, escape, field, &mut line.rest, bag) {
+                    lines.push(line);
+                    texts.push((self.parts.len(), std::mem::take(&mut lines)));
+                    self.parts.push(Part::Text {
+                        text: String::new(),
+                        span: (seg_start, escape),
+                    });
+                    self.parts.push(Part::Field(body));
+                    seg_start = cursor.pos();
+                    line = RawLine {
+                        starts_at_newline: false,
+                        has_content: true,
+                        ..RawLine::starting_at(cursor.pos())
+                    };
+                }
+                continue;
+            }
+
+            // Ordinary character
+            cursor.bump();
+            if !line.has_content && (ch == ' ' || ch == '\t') {
+                line.leading_ws.push(ch);
+            } else {
+                line.has_content = true;
+                line.rest.push(ch);
+            }
         }
 
-        // Ordinary character
-        cursor.bump();
-        if !cur_line.has_content && (ch == ' ' || ch == '\t') {
-            cur_line.leading_ws.push(ch);
-        } else {
-            cur_line.has_content = true;
-            cur_line.rest.push(ch);
-        }
-    }
-
-    let indent_prefix = match closing_indent {
-        Some(prefix) => prefix,
-        None => {
+        let indent = closing_indent.unwrap_or_else(|| {
             close_start = cursor.pos();
-            close_end = cursor.pos();
             bag.emit(
                 Diagnostic::error("unterminated multi-line string literal")
                     .with_code("E0003")
                     .with_primary_label(
-                        cursor.span(start, close_end),
+                        cursor.span(self.start, close_start),
                         "multi-line string literal is not closed with `\"\"\"`",
                     ),
             );
             String::new()
-        }
-    };
-    old.report(cursor, close_start, bag);
-
-    if !current_lines.is_empty() {
-        parts.push(RawPart::Text {
-            text: String::new(),
-            line_spans: vec![(seg_start, close_start)],
-            raw_lines: current_lines,
         });
-    }
+        self.old.report(cursor, close_start, bag);
 
-    // Apply closing-delimiter indentation stripping to all raw lines.
-    for part in &mut parts {
-        if let RawPart::Text {
-            text, raw_lines, ..
-        } = part
-        {
-            for line in raw_lines.iter() {
-                if !line.starts_at_newline {
-                    text.push_str(&line.rest);
-                    if line.ends_with_newline {
-                        text.push('\n');
-                    }
-                    continue;
-                }
-
-                if !line.has_content && !line.continues_to_interp {
-                    // Blank line: ignore its whitespace; keep newline if present.
-                    if line.ends_with_newline {
-                        text.push('\n');
-                    }
-                    continue;
-                }
-
-                if let Some(stripped) = line.leading_ws.strip_prefix(&indent_prefix) {
-                    text.push_str(stripped);
-                } else {
-                    let src = cursor.source();
-                    let err_end = if !line.leading_ws.is_empty() {
-                        line.byte_start + line.leading_ws.len()
-                    } else {
-                        src.get(line.byte_start..)
-                            .and_then(|s| s.chars().next())
-                            .map_or(line.byte_start, |ch| line.byte_start + ch.len_utf8())
-                    };
-                    let clamped_end = err_end.min(src.len());
-                    bag.emit(
-                        Diagnostic::error("insufficient indentation of line in multi-line string literal")
-                            .with_code("E0005")
-                            .with_primary_label(
-                                cursor.span(line.byte_start, clamped_end),
-                                format!(
-                                    "line must start with at least the indentation of closing `\"\"\"` ({} whitespace characters)",
-                                    indent_prefix.len()
-                                ),
-                            ),
-                    );
-                    text.push_str(&line.leading_ws);
-                }
-
-                text.push_str(&line.rest);
-                if line.ends_with_newline {
-                    text.push('\n');
-                }
+        texts.push((self.parts.len(), lines));
+        self.parts.push(Part::Text {
+            text: String::new(),
+            span: (seg_start, close_start),
+        });
+        for (at, lines) in texts {
+            if let Some(Part::Text { text, .. }) = self.parts.get_mut(at) {
+                *text = strip_indentation(cursor, &lines, &indent, bag);
             }
         }
+        self.emit(cursor, close_start, out);
     }
 
-    if !has_interp {
-        let combined = parts
-            .into_iter()
-            .filter_map(|p| match p {
-                RawPart::Text { text, .. } => Some(text),
-                RawPart::Interp(_) => None,
-            })
-            .collect::<String>();
-        out.push(Token::new(
-            TokenKind::StringLit(combined),
-            cursor.span(start, close_end),
-            has_leading_whitespace,
-            has_leading_newline,
-        ));
-    } else {
-        emit_interpolated(
-            cursor,
-            start,
-            open_end,
-            close_start,
-            close_end,
-            has_leading_whitespace,
-            has_leading_newline,
-            parts,
-            out,
-        );
+    /// Consume the start of an escape or a field. Returns its offset, and
+    /// true for a field.
+    fn begin_escape(&self, cursor: &mut Cursor<'_>, ch: char) -> Option<(usize, bool)> {
+        let field = self.formatted && ch == '{';
+        if !(field || ch == '\\' && has_hashes(cursor, 1, self.hash_count)) {
+            return None;
+        }
+        let start = cursor.pos();
+        cursor.bump();
+        eat_hashes(cursor, self.hash_count);
+        Some((start, field))
     }
-}
 
-#[allow(clippy::too_many_arguments)]
-fn emit_interpolated(
-    cursor: &Cursor<'_>,
-    start: usize,
-    open_end: usize,
-    close_start: usize,
-    close_end: usize,
-    has_leading_whitespace: bool,
-    has_leading_newline: bool,
-    parts: Vec<RawPart>,
-    out: &mut Vec<Token>,
-) {
-    out.push(Token::new(
-        TokenKind::StringStart,
-        cursor.span(start, open_end),
-        has_leading_whitespace,
-        has_leading_newline,
-    ));
+    /// Read what follows. An escape adds to `text`.
+    fn escape_body(
+        &mut self,
+        cursor: &mut Cursor<'_>,
+        start: usize,
+        field: bool,
+        text: &mut String,
+        bag: &mut DiagnosticBag,
+    ) -> Option<FieldTokens> {
+        if field {
+            Some(fields::field(cursor, bag))
+        } else if cursor.eat('(') {
+            self.old.read(cursor, start, bag)
+        } else {
+            parse_escape_body(cursor, start, text, bag);
+            None
+        }
+    }
 
-    for part in parts {
-        match part {
-            RawPart::Text {
-                text, line_spans, ..
-            } => {
-                if !text.is_empty() {
-                    let span = line_spans
-                        .first()
-                        .map(|&(s, e)| cursor.span(s, e))
-                        .unwrap_or_else(|| cursor.span(open_end, close_start));
+    /// Emit one token for plain text, or the start, the parts and the end of
+    /// a string with fields. The cursor is after the closing delimiter.
+    fn emit(self, cursor: &Cursor<'_>, close_start: usize, out: &mut Vec<Token>) {
+        let end = cursor.pos();
+        let mut parts = self.parts;
+        let mut first = |kind, end| {
+            let span = cursor.span(self.start, end);
+            let (space, newline) = (self.has_leading_whitespace, self.has_leading_newline);
+            out.push(Token::new(kind, span, space, newline));
+        };
+        if let [Part::Text { text, .. }] = parts.as_mut_slice() {
+            first(TokenKind::StringLit(std::mem::take(text)), end);
+            return;
+        }
+        first(TokenKind::StringStart, self.open_end);
+        for part in parts {
+            match part {
+                Part::Text { text, .. } if text.is_empty() => {}
+                Part::Text { text, span } => {
+                    let span = cursor.span(span.0, span.1);
                     out.push(Token::new(
                         TokenKind::StringSegment(text),
                         span,
@@ -550,43 +336,70 @@ fn emit_interpolated(
                         false,
                     ));
                 }
-            }
-            RawPart::Interp(FieldTokens {
-                open,
-                tokens,
-                close,
-            }) => {
-                out.push(Token::new(TokenKind::FieldStart, open, false, false));
-                out.extend(tokens);
-                out.push(Token::new(TokenKind::FieldEnd, close, false, false));
+                Part::Field(field) => {
+                    out.push(Token::new(TokenKind::FieldStart, field.open, false, false));
+                    out.extend(field.tokens);
+                    out.push(Token::new(TokenKind::FieldEnd, field.close, false, false));
+                }
             }
         }
+        let span = cursor.span(close_start, end);
+        out.push(Token::new(TokenKind::StringEnd, span, false, false));
     }
-
-    out.push(Token::new(
-        TokenKind::StringEnd,
-        cursor.span(close_start, close_end),
-        false,
-        false,
-    ));
 }
 
-fn has_closing_hashes(cursor: &Cursor<'_>, quote_len: usize, hash_count: usize) -> bool {
-    for i in 0..hash_count {
-        if cursor.peek_byte_at(quote_len + i) != Some(b'#') {
-            return false;
+/// The text of `lines` without the indentation of the closing delimiter.
+fn strip_indentation(
+    cursor: &Cursor<'_>,
+    lines: &[RawLine],
+    indent: &str,
+    bag: &mut DiagnosticBag,
+) -> String {
+    let mut text = String::new();
+    for line in lines {
+        // A blank line keeps only its newline.
+        if line.has_content {
+            if let Some(stripped) = line.leading_ws.strip_prefix(indent) {
+                text.push_str(stripped);
+            } else if line.starts_at_newline {
+                let width = if line.leading_ws.is_empty() {
+                    let rest = cursor.source().get(line.byte_start..);
+                    rest.and_then(|s| s.chars().next())
+                        .map_or(0, char::len_utf8)
+                } else {
+                    line.leading_ws.len()
+                };
+                bag.emit(
+                    Diagnostic::error("insufficient indentation of line in multi-line string literal")
+                        .with_code("E0005")
+                        .with_primary_label(
+                            cursor.span(line.byte_start, line.byte_start + width),
+                            format!(
+                                "line must start with at least the indentation of closing `\"\"\"` ({} whitespace characters)",
+                                indent.len()
+                            ),
+                        ),
+                );
+                text.push_str(&line.leading_ws);
+            }
+            text.push_str(&line.rest);
+        }
+        if line.ends_with_newline {
+            text.push('\n');
         }
     }
-    true
+    text
 }
 
-pub fn has_escape_hashes(cursor: &Cursor<'_>, hash_count: usize) -> bool {
-    for i in 0..hash_count {
-        if cursor.peek_byte_at(1 + i) != Some(b'#') {
-            return false;
-        }
+fn eat_hashes(cursor: &mut Cursor<'_>, count: usize) {
+    for _ in 0..count {
+        cursor.bump();
     }
-    true
+}
+
+/// True if `count` hashes follow the next `offset` bytes.
+pub fn has_hashes(cursor: &Cursor<'_>, offset: usize, count: usize) -> bool {
+    (0..count).all(|i| cursor.peek_byte_at(offset + i) == Some(b'#'))
 }
 
 pub(super) fn parse_escape_body(

@@ -12,7 +12,7 @@ mod contracts;
 
 use finch_syntax::FileId;
 use finch_syntax::lexer::cursor::Cursor;
-use finch_syntax::lexer::strings::has_escape_hashes;
+use finch_syntax::lexer::strings::has_hashes;
 use finch_syntax::lexer::token::Keyword;
 pub use finch_syntax::lexer::token::PunctKind;
 use finch_syntax::lexer::{count_raw_string_hashes, is_ident_continue, is_ident_start};
@@ -211,7 +211,7 @@ fn skip_singleline_string_body(cursor: &mut Cursor<'_>, hash_count: usize) {
         if ch == '\n' || ch == '\r' {
             return;
         }
-        if ch == '\\' && has_escape_hashes(cursor, hash_count) {
+        if ch == '\\' && has_hashes(cursor, 1, hash_count) {
             let _ = cursor.bump();
             for _ in 0..hash_count {
                 let _ = cursor.bump();
@@ -262,7 +262,7 @@ fn skip_multiline_string_body(cursor: &mut Cursor<'_>, hash_count: usize) {
             continue;
         }
 
-        if ch == '\\' && has_escape_hashes(cursor, hash_count) {
+        if ch == '\\' && has_hashes(cursor, 1, hash_count) {
             let _ = cursor.bump();
             for _ in 0..hash_count {
                 let _ = cursor.bump();
