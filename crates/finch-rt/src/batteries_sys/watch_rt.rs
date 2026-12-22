@@ -10,6 +10,7 @@
 )]
 
 use crate::batteries::input::{Input, buffer_export};
+use crate::batteries::registry::Registry;
 use std::collections::BTreeSet;
 
 use finch_abi::ObjHeader;
@@ -185,7 +186,6 @@ impl Backend {
 }
 
 use crate::batteries_sys::wire_sys::{WATCH_KIND_RESCAN, fs_error_code};
-use std::collections::BTreeMap;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -264,26 +264,15 @@ impl Subscription {
     }
 }
 
-static LIVE: Mutex<BTreeMap<i64, Arc<Subscription>>> = Mutex::new(BTreeMap::new());
+static LIVE: Registry<Arc<Subscription>> = Registry::new();
 
 fn register(paths: &[String], capacity: i64) -> io::Result<i64> {
-    static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
-    let watch = Arc::new(Subscription::open(paths, capacity)?);
-    let id = NEXT
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-        .map_err(|_| io::Error::other("watch handle limit"))?;
-    LIVE.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(id, watch);
-    Ok(id)
+    LIVE.open(Arc::new(Subscription::open(paths, capacity)?))
+        .map_err(|_| io::Error::other("watch handle limit"))
 }
 
 fn get(id: i64) -> io::Result<Arc<Subscription>> {
-    LIVE.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&id)
-        .cloned()
-        .ok_or_else(|| io::Error::other("closed watch"))
+    LIVE.get(id).ok_or_else(|| io::Error::other("closed watch"))
 }
 
 fn encode_result(result: io::Result<Vec<WatchEventRecord>>) -> *mut ObjHeader {
@@ -357,8 +346,7 @@ buffer_export! {
     fn rt_watch_close(id: i64) -> i64 => watch_close;
 }
 fn watch_close(id: i64) -> i64 {
-    let subscription = LIVE.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-    if let Some(watch) = subscription {
+    if let Some(watch) = LIVE.take(id) {
         watch.closed.store(true, Ordering::Release);
         // Closing a directory can release thousands of descriptors.
         super::dispose::defer(move || drop(watch));

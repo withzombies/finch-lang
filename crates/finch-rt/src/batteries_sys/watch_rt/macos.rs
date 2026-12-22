@@ -1,6 +1,7 @@
 //! Hold kqueue, root descriptors and immediate file watches across reads.
 //! Directories report name changes. Their children report content changes.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};

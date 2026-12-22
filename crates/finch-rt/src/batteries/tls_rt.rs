@@ -4,10 +4,9 @@
 //! Each TLS call has one purpose. Session lookup and locking are shared.
 
 use crate::batteries::input::{Input, buffer_export};
-use std::collections::HashMap;
+use crate::batteries::registry::Registry;
 use std::io::{Cursor, ErrorKind, Read, Write};
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use finch_abi::ObjHeader;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -20,9 +19,9 @@ use rustls_pki_types::pem::{self, PemObject};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 
 use crate::batteries::wire::{
-    ERR_INTERNAL, ERR_INVALID_INPUT, encode_len_prefixed_pair, encode_tls_io_step_payload,
-    encode_tls_session_info_payload, parse_tls_alpn_wire, parse_tls_client_config_wire, wire_err,
-    wire_ok,
+    ERR_INTERNAL, ERR_INVALID_INPUT, Fault, encode_len_prefixed_pair, encode_tls_io_step_payload,
+    encode_tls_session_info_payload, parse_tls_alpn_wire, parse_tls_client_config_wire, wire_ok,
+    wire_reply,
 };
 
 struct TlsSession {
@@ -30,11 +29,17 @@ struct TlsSession {
     peer_closed: bool,
 }
 
-static NEXT_SESSION_ID: AtomicI64 = AtomicI64::new(1);
-static SESSIONS: OnceLock<Mutex<HashMap<i64, TlsSession>>> = OnceLock::new();
+/// Each session has its own lock, so that connections encrypt in parallel.
+static SESSIONS: Registry<Arc<Mutex<TlsSession>>> = Registry::new();
 
-fn session_table() -> &'static Mutex<HashMap<i64, TlsSession>> {
-    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+fn open_session(conn: Connection) -> Result<i64, Fault> {
+    let session = TlsSession {
+        conn,
+        peer_closed: false,
+    };
+    Ok(SESSIONS
+        .open(Arc::new(Mutex::new(session)))
+        .map_err(|_| (ERR_INTERNAL, "tls session limit"))?)
 }
 
 #[allow(deprecated)]
@@ -107,12 +112,27 @@ fn parse_pem_private_key(pem: &[u8]) -> Result<PrivateKeyDer<'static>, String> {
     })
 }
 
-fn drain_outbound_tls(conn: &mut Connection) -> Result<Vec<u8>, String> {
+/// The certificates and the key that prove one side's identity. `empty` is
+/// the message for a PEM without a certificate.
+fn parse_identity(
+    chain: &[u8],
+    key: &[u8],
+    empty: &'static str,
+) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>), Fault> {
+    let invalid = |message| (ERR_INVALID_INPUT, message);
+    let chain = parse_pem_certs(chain).map_err(invalid)?;
+    if chain.is_empty() {
+        return Err((ERR_INVALID_INPUT, empty).into());
+    }
+    Ok((chain, parse_pem_private_key(key).map_err(invalid)?))
+}
+
+fn drain_outbound_tls(conn: &mut Connection) -> Result<Vec<u8>, Fault> {
     let mut out = Vec::new();
     while conn.wants_write() {
         let n = conn
             .write_tls(&mut out)
-            .map_err(|e| format!("tls write_tls failed: {e}"))?;
+            .map_err(|e| (ERR_INTERNAL, format!("tls write_tls failed: {e}")))?;
         if n == 0 {
             break;
         }
@@ -124,7 +144,7 @@ fn drain_inbound_plaintext(
     conn: &mut Connection,
     plain: &mut Vec<u8>,
     peer_closed: &mut bool,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     let mut chunk = [0u8; 4096];
     loop {
         match conn.reader().read(&mut chunk) {
@@ -143,7 +163,7 @@ fn drain_inbound_plaintext(
                 break;
             }
             Err(e) => {
-                return Err(format!("tls plaintext read failed: {e}"));
+                return Err((ERR_INTERNAL, format!("tls plaintext read failed: {e}")).into());
             }
         }
     }
@@ -166,119 +186,58 @@ fn tls_client_new(
     sni_res: Result<&str, core::str::Utf8Error>,
     wire_bytes: &[u8],
 ) -> *mut ObjHeader {
-    let sni_str = match sni_res {
-        Ok(s) => s,
-        Err(_) => return wire_err(ERR_INVALID_INPUT, "invalid utf-8 server name"),
-    };
-    let parsed_cfg = match parse_tls_client_config_wire(wire_bytes) {
-        Ok(c) => c,
-        Err((code, msg)) => return wire_err(code, msg),
-    };
-    let server_name_typed = match ServerName::try_from(sni_str.to_owned()) {
-        Ok(s) => s,
-        Err(_) => return wire_err(ERR_INVALID_INPUT, "invalid TLS server name"),
-    };
+    wire_reply(|| {
+        let sni = sni_res.map_err(|_| (ERR_INVALID_INPUT, "invalid utf-8 server name"))?;
+        let parsed = parse_tls_client_config_wire(wire_bytes)?;
+        let server_name = ServerName::try_from(sni.to_owned())
+            .map_err(|_| (ERR_INVALID_INPUT, "invalid TLS server name"))?;
 
-    let provider = ring_provider();
-    let builder = match ClientConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()
-    {
-        Ok(b) => b,
-        Err(e) => return wire_err(ERR_INTERNAL, &format!("tls protocol config failed: {e}")),
-    };
+        let provider = ring_provider();
+        let builder = ClientConfig::builder_with_provider(Arc::clone(&provider))
+            .with_safe_default_protocol_versions()
+            .map_err(|e| (ERR_INTERNAL, format!("tls protocol config failed: {e}")))?;
 
-    let mut root_store = RootCertStore::empty();
-    if parsed_cfg.use_webpki_roots {
-        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    }
-    if !parsed_cfg.ca_pem.is_empty() {
-        let ca_certs = match parse_pem_certs(parsed_cfg.ca_pem) {
-            Ok(c) => c,
-            Err(msg) => return wire_err(ERR_INVALID_INPUT, &msg),
-        };
-        let (added, _) = root_store.add_parsable_certificates(ca_certs);
-        if added == 0 {
-            return wire_err(ERR_INVALID_INPUT, "no valid CA certificates in PEM");
+        let mut roots = RootCertStore::empty();
+        if parsed.use_webpki_roots {
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         }
-    }
-
-    let wants_client_auth =
-        !parsed_cfg.client_cert_pem.is_empty() || !parsed_cfg.client_key_pem.is_empty();
-    let mut client_cfg = if parsed_cfg.danger_accept_invalid_certs {
-        let verifier = Arc::new(NoCertificateVerification {
-            provider: Arc::clone(&provider),
-        });
-        let w = builder
-            .dangerous()
-            .with_custom_certificate_verifier(verifier);
-        if wants_client_auth {
-            let chain = match parse_pem_certs(parsed_cfg.client_cert_pem) {
-                Ok(c) if !c.is_empty() => c,
-                Ok(_) => return wire_err(ERR_INVALID_INPUT, "empty client certificate PEM"),
-                Err(msg) => return wire_err(ERR_INVALID_INPUT, &msg),
-            };
-            let key = match parse_pem_private_key(parsed_cfg.client_key_pem) {
-                Ok(k) => k,
-                Err(msg) => return wire_err(ERR_INVALID_INPUT, &msg),
-            };
-            match w.with_client_auth_cert(chain, key) {
-                Ok(cfg) => cfg,
-                Err(e) => return wire_err(ERR_INVALID_INPUT, &format!("invalid client auth: {e}")),
+        if !parsed.ca_pem.is_empty() {
+            let certs = parse_pem_certs(parsed.ca_pem).map_err(|e| (ERR_INVALID_INPUT, e))?;
+            let (added, _) = roots.add_parsable_certificates(certs);
+            if added == 0 {
+                return Err((ERR_INVALID_INPUT, "no valid CA certificates in PEM").into());
             }
-        } else {
-            w.with_no_client_auth()
         }
-    } else {
-        let w = builder.with_root_certificates(root_store);
-        if wants_client_auth {
-            let chain = match parse_pem_certs(parsed_cfg.client_cert_pem) {
-                Ok(c) if !c.is_empty() => c,
-                Ok(_) => return wire_err(ERR_INVALID_INPUT, "empty client certificate PEM"),
-                Err(msg) => return wire_err(ERR_INVALID_INPUT, &msg),
-            };
-            let key = match parse_pem_private_key(parsed_cfg.client_key_pem) {
-                Ok(k) => k,
-                Err(msg) => return wire_err(ERR_INVALID_INPUT, &msg),
-            };
-            match w.with_client_auth_cert(chain, key) {
-                Ok(cfg) => cfg,
-                Err(e) => return wire_err(ERR_INVALID_INPUT, &format!("invalid client auth: {e}")),
-            }
+
+        let builder = if parsed.danger_accept_invalid_certs {
+            builder
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(NoCertificateVerification { provider }))
         } else {
-            w.with_no_client_auth()
-        }
-    };
-
-    client_cfg.alpn_protocols = parsed_cfg.alpn_protocols;
-
-    let client_conn = match ClientConnection::new(Arc::new(client_cfg), server_name_typed) {
-        Ok(c) => c,
-        Err(e) => return wire_err(ERR_INTERNAL, &format!("tls client init failed: {e}")),
-    };
-    let mut conn = Connection::Client(client_conn);
-    let initial_out = match drain_outbound_tls(&mut conn) {
-        Ok(b) => b,
-        Err(msg) => return wire_err(ERR_INTERNAL, &msg),
-    };
-
-    let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
-    {
-        let Ok(mut map) = session_table().lock() else {
-            return wire_err(ERR_INTERNAL, "tls session table poisoned");
+            builder.with_root_certificates(roots)
         };
-        map.insert(
-            session_id,
-            TlsSession {
-                conn,
-                peer_closed: false,
-            },
-        );
-    }
+        let anonymous = parsed.client_cert_pem.is_empty() && parsed.client_key_pem.is_empty();
+        let mut config = if anonymous {
+            builder.with_no_client_auth()
+        } else {
+            let (chain, key) = parse_identity(
+                parsed.client_cert_pem,
+                parsed.client_key_pem,
+                "empty client certificate PEM",
+            )?;
+            builder
+                .with_client_auth_cert(chain, key)
+                .map_err(|e| (ERR_INVALID_INPUT, format!("invalid client auth: {e}")))?
+        };
+        config.alpn_protocols = parsed.alpn_protocols;
 
-    let mut payload = Vec::with_capacity(8 + initial_out.len());
-    payload.extend_from_slice(&session_id.to_be_bytes());
-    payload.extend_from_slice(&initial_out);
-    wire_ok(&payload)
+        let mut conn = ClientConnection::new(Arc::new(config), server_name)
+            .map(Connection::Client)
+            .map_err(|e| (ERR_INTERNAL, format!("tls client init failed: {e}")))?;
+        let hello = drain_outbound_tls(&mut conn)?;
+        let id = open_session(conn)?.to_be_bytes();
+        Ok(wire_ok(&[&id, hello.as_slice()].concat()))
+    })
 }
 
 buffer_export! {
@@ -294,67 +253,43 @@ buffer_export! {
 }
 
 fn tls_server_new(cert_bytes: &[u8], key_bytes: &[u8], alpn_bytes: &[u8]) -> *mut ObjHeader {
-    let alpn_protocols = match parse_tls_alpn_wire(alpn_bytes) {
-        Ok(a) => a,
-        Err((code, msg)) => return wire_err(code, msg),
-    };
-    let certs = match parse_pem_certs(cert_bytes) {
-        Ok(c) if !c.is_empty() => c,
-        Ok(_) => return wire_err(ERR_INVALID_INPUT, "empty server certificate PEM"),
-        Err(msg) => return wire_err(ERR_INVALID_INPUT, &msg),
-    };
-    let key = match parse_pem_private_key(key_bytes) {
-        Ok(k) => k,
-        Err(msg) => return wire_err(ERR_INVALID_INPUT, &msg),
-    };
-
-    let provider = ring_provider();
-    let builder =
-        match ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions() {
-            Ok(b) => b,
-            Err(e) => {
-                return wire_err(
+    wire_reply(|| {
+        let alpn_protocols = parse_tls_alpn_wire(alpn_bytes)?;
+        let (chain, key) = parse_identity(cert_bytes, key_bytes, "empty server certificate PEM")?;
+        let mut config = ServerConfig::builder_with_provider(ring_provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| {
+                (
                     ERR_INTERNAL,
-                    &format!("tls server protocol config failed: {e}"),
-                );
-            }
-        };
-    let mut server_cfg = match builder.with_no_client_auth().with_single_cert(certs, key) {
-        Ok(cfg) => cfg,
-        Err(e) => return wire_err(ERR_INVALID_INPUT, &format!("invalid server cert/key: {e}")),
-    };
-    server_cfg.alpn_protocols = alpn_protocols;
+                    format!("tls server protocol config failed: {e}"),
+                )
+            })?
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+            .map_err(|e| (ERR_INVALID_INPUT, format!("invalid server cert/key: {e}")))?;
+        config.alpn_protocols = alpn_protocols;
 
-    let server_conn = match ServerConnection::new(Arc::new(server_cfg)) {
-        Ok(c) => c,
-        Err(e) => return wire_err(ERR_INTERNAL, &format!("tls server init failed: {e}")),
-    };
-
-    let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
-    {
-        let Ok(mut map) = session_table().lock() else {
-            return wire_err(ERR_INTERNAL, "tls session table poisoned");
-        };
-        map.insert(
-            session_id,
-            TlsSession {
-                conn: Connection::Server(server_conn),
-                peer_closed: false,
-            },
-        );
-    }
-
-    wire_ok(&session_id.to_be_bytes())
+        let conn = ServerConnection::new(Arc::new(config))
+            .map_err(|e| (ERR_INTERNAL, format!("tls server init failed: {e}")))?;
+        Ok(wire_ok(
+            &open_session(Connection::Server(conn))?.to_be_bytes(),
+        ))
+    })
 }
 
-fn with_session(id: i64, action: impl FnOnce(&mut TlsSession) -> *mut ObjHeader) -> *mut ObjHeader {
-    let Ok(mut map) = session_table().lock() else {
-        return wire_err(ERR_INTERNAL, "tls session table poisoned");
-    };
-    let Some(session) = map.get_mut(&id) else {
-        return wire_err(ERR_INVALID_INPUT, "unknown tls session id");
-    };
-    action(session)
+fn with_session(
+    id: i64,
+    action: impl FnOnce(&mut TlsSession) -> Result<*mut ObjHeader, Fault>,
+) -> *mut ObjHeader {
+    wire_reply(|| {
+        let shared = SESSIONS
+            .get(id)
+            .ok_or((ERR_INVALID_INPUT, "unknown tls session id"))?;
+        let mut session = shared
+            .lock()
+            .map_err(|_| (ERR_INTERNAL, "tls session poisoned"))?;
+        action(&mut session)
+    })
 }
 
 buffer_export! {
@@ -371,45 +306,28 @@ fn feed_ciphertext(id: i64, in_bytes: &[u8], hold: i64) -> *mut ObjHeader {
         loop {
             if !remaining.is_empty() {
                 let mut cursor = Cursor::new(remaining);
-                match session.conn.read_tls(&mut cursor) {
-                    Ok(n) => {
-                        let consumed = cursor.position() as usize;
-                        remaining = &remaining[consumed..];
-                        if n == 0 && !remaining.is_empty() {
-                            return wire_err(ERR_INTERNAL, "tls read_tls made no progress");
-                        }
-                    }
-                    Err(e) => {
-                        return wire_err(ERR_INTERNAL, &format!("tls read_tls failed: {e}"));
-                    }
+                let n = session
+                    .conn
+                    .read_tls(&mut cursor)
+                    .map_err(|e| (ERR_INTERNAL, format!("tls read_tls failed: {e}")))?;
+                let consumed = cursor.position() as usize;
+                remaining = &remaining[consumed..];
+                if n == 0 && !remaining.is_empty() {
+                    return Err((ERR_INTERNAL, "tls read_tls made no progress").into());
                 }
             }
 
-            match session.conn.process_new_packets() {
-                Ok(io_state) => {
-                    if io_state.plaintext_bytes_to_read() > 0 || io_state.peer_has_closed() {
-                        if let Err(msg) = drain_inbound_plaintext(
-                            &mut session.conn,
-                            &mut plain,
-                            &mut session.peer_closed,
-                        ) {
-                            return wire_err(ERR_INTERNAL, &msg);
-                        }
-                        if io_state.peer_has_closed() {
-                            session.peer_closed = true;
-                        }
-                    }
-                }
-                Err(e) => {
-                    return wire_err(ERR_INVALID_INPUT, &format!("tls protocol error: {e}"));
-                }
+            let io_state = session
+                .conn
+                .process_new_packets()
+                .map_err(|e| (ERR_INVALID_INPUT, format!("tls protocol error: {e}")))?;
+            if io_state.plaintext_bytes_to_read() > 0 || io_state.peer_has_closed() {
+                drain_inbound_plaintext(&mut session.conn, &mut plain, &mut session.peer_closed)?;
+                session.peer_closed |= io_state.peer_has_closed();
             }
 
             if hold == 0 {
-                match drain_outbound_tls(&mut session.conn) {
-                    Ok(chunk) => out_cipher.extend_from_slice(&chunk),
-                    Err(msg) => return wire_err(ERR_INTERNAL, &msg),
-                }
+                out_cipher.extend_from_slice(&drain_outbound_tls(&mut session.conn)?);
             }
 
             if remaining.is_empty() {
@@ -424,10 +342,8 @@ fn feed_ciphertext(id: i64, in_bytes: &[u8], hold: i64) -> *mut ObjHeader {
         } else {
             1u8
         };
-        match encode_tls_io_step_payload(state_u8, &out_cipher, &plain) {
-            Ok(payload) => wire_ok(&payload),
-            Err((code, msg)) => wire_err(code, msg),
-        }
+        let payload = encode_tls_io_step_payload(state_u8, &out_cipher, &plain)?;
+        Ok(wire_ok(&payload))
     })
 }
 
@@ -443,15 +359,14 @@ fn write_plaintext(id: i64, in_bytes: &[u8]) -> *mut ObjHeader {
         let mut rest = in_bytes;
         loop {
             let (part, later) = rest.split_at(rest.len().min(32 * 1024));
-            if let Err(e) = session.conn.writer().write_all(part) {
-                return wire_err(ERR_INTERNAL, &format!("tls write plaintext failed: {e}"));
-            }
-            match drain_outbound_tls(&mut session.conn) {
-                Ok(records) => out_cipher.extend_from_slice(&records),
-                Err(msg) => return wire_err(ERR_INTERNAL, &msg),
-            }
+            session
+                .conn
+                .writer()
+                .write_all(part)
+                .map_err(|e| (ERR_INTERNAL, format!("tls write plaintext failed: {e}")))?;
+            out_cipher.extend_from_slice(&drain_outbound_tls(&mut session.conn)?);
             if later.is_empty() {
-                return wire_ok(&out_cipher);
+                return Ok(wire_ok(&out_cipher));
             }
             rest = later;
         }
@@ -465,10 +380,7 @@ buffer_export! {
 fn send_close_notify(id: i64) -> *mut ObjHeader {
     with_session(id, |session| {
         session.conn.send_close_notify();
-        match drain_outbound_tls(&mut session.conn) {
-            Ok(out_cipher) => wire_ok(&out_cipher),
-            Err(msg) => wire_err(ERR_INTERNAL, &msg),
-        }
+        Ok(wire_ok(&drain_outbound_tls(&mut session.conn)?))
     })
 }
 
@@ -489,10 +401,8 @@ fn session_info(id: i64) -> *mut ObjHeader {
             _ => 0u8,
         };
         let alpn = session.conn.alpn_protocol().unwrap_or(&[]);
-        match encode_tls_session_info_payload(state_u8, proto_u8, alpn) {
-            Ok(payload) => wire_ok(&payload),
-            Err((code, msg)) => wire_err(code, msg),
-        }
+        let payload = encode_tls_session_info_payload(state_u8, proto_u8, alpn)?;
+        Ok(wire_ok(&payload))
     })
 }
 
@@ -508,12 +418,7 @@ pub unsafe extern "C" fn rt_tls_free(session_id: i64) -> *mut ObjHeader {
 }
 
 fn remove_session(session_id: i64) {
-    // Drop the session after releasing the registry lock.
-    let removed = session_table()
-        .lock()
-        .ok()
-        .and_then(|mut map| map.remove(&session_id));
-    drop(removed);
+    drop(SESSIONS.take(session_id));
 }
 
 buffer_export! {
@@ -538,34 +443,29 @@ buffer_export! {
 }
 
 fn tls_self_signed_cert(hostnames_csv: Input<'_>) -> *mut ObjHeader {
-    let csv = match hostnames_csv.text() {
-        Ok(s) => s,
-        Err(_) => return wire_err(ERR_INVALID_INPUT, "invalid utf-8 hostnames"),
-    };
-    let mut sans: Vec<String> = csv
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .collect();
-    if sans.is_empty() {
-        sans.push("localhost".to_owned());
-    }
-    let ck = match rcgen::generate_simple_self_signed(sans) {
-        Ok(ck) => ck,
-        Err(e) => {
-            return wire_err(
-                ERR_INTERNAL,
-                &format!("self-signed cert generation failed: {e}"),
-            );
+    wire_reply(|| {
+        let csv = hostnames_csv
+            .text()
+            .map_err(|_| (ERR_INVALID_INPUT, "invalid utf-8 hostnames"))?;
+        let mut sans: Vec<String> = csv
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        if sans.is_empty() {
+            sans.push("localhost".to_owned());
         }
-    };
-    let cert_pem = ck.cert.pem();
-    let key_pem = ck.signing_key.serialize_pem();
-    match encode_len_prefixed_pair(cert_pem.as_bytes(), key_pem.as_bytes()) {
-        Ok(payload) => wire_ok(&payload),
-        Err((code, msg)) => wire_err(code, msg),
-    }
+        let ck = rcgen::generate_simple_self_signed(sans).map_err(|e| {
+            (
+                ERR_INTERNAL,
+                format!("self-signed cert generation failed: {e}"),
+            )
+        })?;
+        let (cert, key) = (ck.cert.pem(), ck.signing_key.serialize_pem());
+        let payload = encode_len_prefixed_pair(cert.as_bytes(), key.as_bytes())?;
+        Ok(wire_ok(&payload))
+    })
 }
 
 #[cfg(test)]
@@ -622,14 +522,7 @@ mod tests {
         let name = "localhost".try_into().map_err(|_| "name")?;
         let conn =
             rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| e.to_string())?;
-        let client = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
-        session_table().lock().map_err(|e| e.to_string())?.insert(
-            client,
-            TlsSession {
-                conn: conn.into(),
-                peer_closed: false,
-            },
-        );
+        let client = open_session(conn.into()).map_err(|fault| fault.1)?;
         let mut to_server = payload(write_plaintext(client, b""));
         while !to_server.is_empty() {
             let (to_client, _) = step(server, &to_server, 0);
@@ -639,7 +532,7 @@ mod tests {
         // The server asks for new keys while another client task is writing.
         with_session(server, |session| {
             assert!(session.conn.refresh_traffic_keys().is_ok());
-            wire_ok(&[])
+            Ok(wire_ok(&[]))
         });
         let update = payload(write_plaintext(server, b""));
         let earlier = payload(write_plaintext(client, b"before "));

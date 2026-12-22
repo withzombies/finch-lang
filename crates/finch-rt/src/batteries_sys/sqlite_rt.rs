@@ -136,10 +136,10 @@ pub(crate) fn sqlite_busy_cap(local: i32, left_ms: i64) -> Option<i32> {
 
 #[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
 mod os_impl {
-    use std::collections::BTreeMap;
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
-    use std::sync::atomic::{AtomicI64, Ordering};
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{Arc, Mutex};
+
+    use crate::batteries::registry::Registry;
 
     use super::*;
 
@@ -384,12 +384,7 @@ mod os_impl {
         }
     }
 
-    static NEXT_DB_ID: AtomicI64 = AtomicI64::new(1);
-    static DB_REGISTRY: OnceLock<Mutex<BTreeMap<i64, Arc<Mutex<SqliteConn>>>>> = OnceLock::new();
-
-    fn registry() -> &'static Mutex<BTreeMap<i64, Arc<Mutex<SqliteConn>>>> {
-        DB_REGISTRY.get_or_init(|| Mutex::new(BTreeMap::new()))
-    }
+    static CONNECTIONS: Registry<Arc<Mutex<SqliteConn>>> = Registry::new();
 
     /// Reads the latest error message for `db`, falling back to `sqlite3_errstr(rc)`.
     ///
@@ -438,37 +433,20 @@ mod os_impl {
             return Err((sqlite_rc_to_u8(rc), msg));
         }
 
-        let id = NEXT_DB_ID.fetch_add(1, Ordering::Relaxed);
-        let conn = Arc::new(Mutex::new(SqliteConn { raw }));
-        match registry().lock() {
-            Ok(mut guard) => {
-                guard.insert(id, conn);
-                Ok(id)
-            }
-            Err(_) => Err((
-                SQL_BRIDGE_FAILURE,
-                "sqlite registry lock poisoned".to_owned(),
-            )),
-        }
+        CONNECTIONS
+            .open(Arc::new(Mutex::new(SqliteConn { raw })))
+            .map_err(|_| (SQL_BRIDGE_FAILURE, "sqlite handle limit".to_owned()))
+    }
+
+    fn unknown(db_id: i64) -> (u8, String) {
+        (SQL_BRIDGE_INPUT, format!("unknown sqlite db_id {db_id}"))
     }
 
     pub(super) fn close_db(db_id: i64) -> Result<(), (u8, String)> {
-        let removed = match registry().lock() {
-            Ok(mut guard) => guard.remove(&db_id),
-            Err(_) => {
-                return Err((
-                    SQL_BRIDGE_FAILURE,
-                    "sqlite registry lock poisoned".to_owned(),
-                ));
-            }
-        };
-        match removed {
-            Some(conn_arc) => {
-                drop(conn_arc);
-                Ok(())
-            }
-            None => Err((SQL_BRIDGE_INPUT, format!("unknown sqlite db_id {db_id}"))),
-        }
+        CONNECTIONS
+            .take(db_id)
+            .map(drop)
+            .ok_or_else(|| unknown(db_id))
     }
 
     /// Binds `params` (1-indexed) onto `stmt`.
@@ -614,16 +592,7 @@ mod os_impl {
         sql: &str,
         params: Option<&[SqlValue]>,
     ) -> Result<Vec<u8>, (u8, String)> {
-        let conn_arc = match registry().lock() {
-            Ok(guard) => guard.get(&db_id).cloned(),
-            Err(_) => {
-                return Err((
-                    SQL_BRIDGE_FAILURE,
-                    "sqlite registry lock poisoned".to_owned(),
-                ));
-            }
-        }
-        .ok_or_else(|| (SQL_BRIDGE_INPUT, format!("unknown sqlite db_id {db_id}")))?;
+        let conn_arc = CONNECTIONS.get(db_id).ok_or_else(|| unknown(db_id))?;
 
         let conn = if let Some(deadline) = crate::scope::deadline::current() {
             loop {

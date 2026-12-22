@@ -4,15 +4,13 @@
 //! during compression or a callback into a reader or writer.
 use super::codec_input::{Feed, WINDOW, read_size};
 use crate::batteries::input::buffer_export;
+use crate::batteries::registry::Registry;
 use crate::batteries::wire::{alloc_u8_array, wire_ok};
 use crate::sched::native::on_worker;
 use finch_abi::ObjHeader;
 use flate2::{Compression, bufread::MultiGzDecoder, write::GzEncoder};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, Ordering};
 
 pub(super) enum Codec {
     Zip(Box<super::zip_stream::Decoder>),
@@ -22,24 +20,19 @@ pub(super) enum Codec {
     Decode(Box<MultiGzDecoder<Feed>>),
 }
 
-static ACTIVE: Mutex<BTreeMap<i64, Codec>> = Mutex::new(BTreeMap::new());
+static ACTIVE: Registry<Codec> = Registry::new();
 
 pub(super) fn insert(id: i64, state: Codec) {
-    ACTIVE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(id, state);
+    ACTIVE.insert(id, state);
 }
 
+/// No codec has the number zero.
 pub(super) fn register(state: Codec) -> i64 {
-    static NEXT: AtomicI64 = AtomicI64::new(1);
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    insert(id, state);
-    id
+    ACTIVE.open(state).unwrap_or(0)
 }
 
 pub(super) fn take(id: i64) -> Option<Codec> {
-    ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).remove(&id)
+    ACTIVE.take(id)
 }
 
 fn abandon(id: i64) -> i64 {
@@ -183,12 +176,12 @@ mod tests {
             .unwrap();
         let ids = started.recv_timeout(Duration::from_secs(5)).unwrap();
         for id in ids {
-            assert!(ACTIVE.lock().unwrap().contains_key(&id));
+            assert!(ACTIVE.read(id, |_| ()).is_some());
         }
         rt.cancel(&owner, 0);
         assert_eq!(owner.join_blocking(), TaskTerminal::Completed);
         for id in ids {
-            assert!(!ACTIVE.lock().unwrap().contains_key(&id));
+            assert!(ACTIVE.read(id, |_| ()).is_none());
         }
         rt.shutdown();
     }
