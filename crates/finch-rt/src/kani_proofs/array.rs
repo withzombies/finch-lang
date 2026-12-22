@@ -23,10 +23,6 @@ pub(super) fn reject_bounds(_: core::fmt::Arguments<'_>) -> ! {
 
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
-    for capacity in [1, 2] {
-        fixtures::check_push_alias(capacity, false);
-        fixtures::check_push_alias(capacity, true);
-    }
     proof_array_owned_edges();
     proof_array_visit_and_destroy();
     proof_array_push_first();

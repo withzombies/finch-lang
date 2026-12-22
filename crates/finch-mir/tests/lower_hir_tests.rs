@@ -168,7 +168,10 @@ func main() {
         "expected Point struct def"
     );
     // Both fields are read before the new value is stored in `p`.
-    let store = dump.rfind("_3 = Move(").expect("assignment to p");
+    let line = dump.lines().find(|line| line.ends_with("// p"));
+    let local = line.and_then(|line| line.trim().strip_prefix("var ")?.split(':').next());
+    let store = format!("{} = Move(", local.expect("declaration of p"));
+    let store = dump.rfind(&store).expect("assignment to p");
     for field in [".0)", ".1)"] {
         assert!(
             dump[..store].contains(field),
@@ -2844,4 +2847,41 @@ fn each_place_gives_up_its_value_once() {
         assert_eq!(dump.matches("SameBuffer(").count(), 0, "{body}:\n{dump}");
         assert!(!dump.contains("RcInc("), "{body}:\n{dump}");
     }
+}
+
+/// Each level of these helpers calls the next one eight times. Expanding every
+/// call would make the deep edit 64 times as large as the one with one level.
+#[test]
+fn nested_helper_calls_do_not_multiply_the_code_of_the_caller() {
+    let fields = |field: &dyn Fn(usize) -> String| (0..8).map(field).collect::<Vec<_>>();
+    let mut source = String::new();
+    for (level, part) in ["[Int]", "S0", "S1", "S2"].into_iter().enumerate() {
+        let declared = fields(&|at| format!("let f{at}: {part}")).join("\n    ");
+        let update = |at| match level {
+            0 => format!("f{at}: s.f{at}.appending(x)"),
+            _ => format!("f{at}: add{}(s.f{at}, x)", level - 1),
+        };
+        source += &format!(
+            "struct S{level} {{ {declared} }}\n\
+             func add{level}(_ s: S{level}, _ x: Int) -> S{level} {{ S{level}({}) }}\n\
+             class C{level} {{ var s: S{level} }}\n\
+             func edit{level}(_ c: C{level}) {{ c.s = add{level}(c.s, 1) }}\n",
+            fields(&update).join(", ")
+        );
+    }
+    source += "func run(_ one: C1, _ deep: C3) {\n    edit1(one)\n    edit3(deep)\n}\n";
+    source += "func main() { let start = run }\n";
+    let (module, _) = lower_ok(&source);
+    let size = |name: &str| {
+        let function = module
+            .functions
+            .iter()
+            .find(|function| function.symbol.contains(name))
+            .unwrap_or_else(|| panic!("missing {name}"));
+        let blocks = function.blocks.iter();
+        blocks.map(|block| block.statements.len()).sum::<usize>()
+    };
+    let (one, deep) = (size("edit1"), size("edit3"));
+    assert!(one > 100, "eight calls are expanded: {one}");
+    assert!(deep < 16 * one, "too many calls: {one} and {deep}");
 }

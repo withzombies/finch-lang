@@ -130,6 +130,28 @@ pub(super) fn proof_string_concat_alias() {
     check_double();
 }
 
+/// The last claim on the left string can go away while the text is joined,
+/// so the copy has to come first.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(5))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        fixtures::dispose_string
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+pub(super) fn proof_string_concat_last_claim() {
+    check_last_claim();
+}
+
 /// With enough spare bytes an append writes in place, up to the last one.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(8))]
@@ -150,21 +172,31 @@ pub(super) fn proof_string_append_in_place() {
 }
 
 /// Growth moves the text and frees the old bytes. It adds half the capacity,
-/// or more if the new text needs it.
+/// or more if the new text needs it. Kani does not check the old layout that
+/// a reallocation gets. The buffer with spare bytes lets Miri find a layout
+/// that was made from the length.
 #[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(9))]
+#[cfg_attr(kani, kani::unwind(11))]
 pub(super) fn proof_string_append_growth() {
     both_choices(|long| {
         if long {
             check_append(4, "zzz", "éxyzzz", 7);
         } else {
-            check_append(4, "z", "éxyz", 6);
+            both_choices(|spare| {
+                if spare {
+                    check_append(7, "zzzz", "éxyzzzz", 10);
+                } else {
+                    check_append(4, "z", "éxyz", 6);
+                }
+                #[cfg(kani)]
+                {
+                    kani::cover!(spare, "grow with spare bytes");
+                    kani::cover!(!spare, "grow by half");
+                }
+            });
         }
         #[cfg(kani)]
-        {
-            kani::cover!(long, "grow to fit");
-            kani::cover!(!long, "grow by half");
-        }
+        kani::cover!(long, "grow to fit");
     });
 }
 
@@ -546,6 +578,7 @@ pub(super) fn smoke() {
     proof_string_lossy_decoding();
     proof_string_concat_ownership();
     proof_string_concat_alias();
+    proof_string_concat_last_claim();
     proof_string_append_in_place();
     proof_string_append_growth();
     proof_string_growth_contract();

@@ -453,6 +453,12 @@ impl Ty {
         self.find_component(|t| matches!(t, Self::SelfTy)).is_some()
     }
 
+    /// Returns `true` if this type mentions a generic type parameter.
+    pub fn mentions_param(&self) -> bool {
+        self.find_component(|t| matches!(t, Self::Param { .. } | Self::SelfTy))
+            .is_some()
+    }
+
     /// Returns `true` if this type mentions an associated type projection.
     pub fn mentions_assoc_proj(&self) -> bool {
         self.find_component(|t| matches!(t, Self::AssocProj { .. }))

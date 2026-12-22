@@ -300,7 +300,26 @@ fn collection_copies_are_reported_only_when_storage_cannot_be_reused() {
         func owned(_ own: Set<Own>, _ x: Int) -> Set<Own> { own.inserting(Own(n: x)) }
         class Item { let id: Int }
         class Shop { var order: Order  var own: Set<Own>  var map: [Own: Int]  var keys: [Key: Int]
-            var items: [Int]  var byId: [Int: Item]  var pair: (Int, Set<Own>)  var text: String }
+            var items: [Int]  var byId: [Int: Item]  var pair: (Int, Set<Own>)  var text: String
+            var nested: Set<Outer>  var boxes: [Int: Box]  var lists: [Int: [Item]] }
+        struct Outer: Equatable, Hashable { let own: Own }
+        struct Box { let item: Item }
+        enum Side { case left }
+        trait Grows { func grown(_ x: Int) -> Order }
+        impl Grows for Order { func grown(_ x: Int) -> Order { self.copy(items: self.items.appending(x)) } }
+        impl Order {
+            static func more(_ order: Order, _ x: Int) -> Order { order.copy(items: order.items.appending(x)) }
+            func one(_ x: Int) -> Order { self.adding(x) }
+            func two(_ x: Int) -> Order { self.one(x) }
+            func three(_ x: Int) -> Order { self.two(x) }
+            func four(_ x: Int) -> Order { self.three(x) }
+        }
+        impl Side { func pushed(_ items: [Int], _ x: Int) -> [Int] { items.appending(x) } }
+        impl Item { func pushed(_ items: [Int], _ x: Int) -> [Int] { items.appending(x) } }
+        class Table<K: Hashable & Send, V: Send> { var map: [K: V] }
+        impl<K: Hashable & Send, V: Send> Table<K, V> {
+            func fill(_ key: K, _ value: V) { for _ in 0..<9 { self.map = self.map.merging([key: value]) } }
+        }
         ";
     for copied in [
         "func f(_ shop: Shop) { for i in 0..<9 { shop.own = shop.own.inserting(Own(n: i)) } }",
@@ -313,6 +332,11 @@ fn collection_copies_are_reported_only_when_storage_cannot_be_reused() {
         "func f(_ shop: Shop) { for i in 0..<9 { shop.byId = shop.byId.merging([i: Item(id: i)]) } }",
         "func f(_ shop: Shop) { for i in 0..<9 { shop.pair = (i, shop.pair.1.inserting(Own(n: i))) } }",
         "func f(_ shop: Shop) { for i in 0..<9 { shop.own = shop.own.union(Set.from([Own(n: i)])) } }",
+        "func f(_ shop: Shop) { for i in 0..<9 { shop.nested = shop.nested.inserting(Outer(own: Own(n: i))) } }",
+        "func f(_ shop: Shop) { for i in 0..<9 { shop.boxes = shop.boxes.merging([i: Box(item: Item(id: i))]) } }",
+        "func f(_ shop: Shop) { for i in 0..<9 { shop.lists = shop.lists.merging([i: [Item(id: i)]]) } }",
+        "func f(_ shop: Shop) { for i in 0..<9 { shop.order = shop.order.grown(i) } }",
+        "func f(_ shop: Shop) { for i in 0..<9 { shop.order = shop.order.four(i) } }",
         "func f(_ shop: Shop) { var i = 0  while i < 9 { if i > 2 { shop.own = shop.own.removing(Own(n: i)) }  i += 1 } }",
     ] {
         let source = format!("{types}{copied}");
@@ -320,6 +344,10 @@ fn collection_copies_are_reported_only_when_storage_cannot_be_reused() {
     }
     for reused in [
         "func f(_ shop: Shop) { for i in 0..<9 { shop.order = shop.order.adding(i) } }",
+        "func f(_ shop: Shop) { for i in 0..<9 { shop.order = shop.order.three(i) } }",
+        "func f(_ shop: Shop) { for i in 0..<9 { shop.order = Order.more(shop.order, i) } }",
+        "func f(_ shop: Shop) { for i in 0..<9 { shop.items = Side.left.pushed(shop.items, i) } }",
+        "func f(_ shop: Shop, _ item: Item) { for i in 0..<9 { shop.items = item.pushed(shop.items, i) } }",
         "func f(_ shop: Shop) { for i in 0..<9 { shop.keys[Key(n: i)] = i } }",
         "func f(_ shop: Shop) { for i in 0..<9 { shop.order = shop.order.shown(i) } }",
         "func f(_ shop: Shop) { shop.own = shop.own.inserting(Own(n: 1)) }",

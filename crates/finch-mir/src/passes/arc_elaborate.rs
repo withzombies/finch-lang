@@ -827,21 +827,7 @@ impl CallConventions {
                 param.ty.input_ownership() == finch_abi::builtins::Ownership::Owned
             }),
             MirCallee::Runtime(sym) => match sym.as_str() {
-                // CoW collection mutators consume `arg[0]` (the buffer receiver) and borrow `arg[1..]`.
-                symbols::RT_ARRAY_PUSH
-                | symbols::RT_ARRAY_SET
-                | symbols::RT_ARRAY_POP
-                | symbols::RT_ARRAY_INSERT
-                | symbols::RT_ARRAY_REMOVE
-                | symbols::RT_DICT_INSERT
-                | symbols::RT_DICT_REMOVE
-                | "rt_dict_merge"
-                | "rt_set_union"
-                | "rt_set_subtracting"
-                | "rt_set_symmetric_difference"
-                | symbols::RT_STRING_CONCAT
-                | symbols::RT_SET_INSERT
-                | symbols::RT_SET_REMOVE => arg_idx == 0,
+                name if symbols::consumes_first_argument(name) => arg_idx == 0,
                 // `rt_scope_signal_err(scope, err_val)` boxes `err_val` without `RcInc`.
                 symbols::RT_SCOPE_SIGNAL_ERR => arg_idx == 1,
                 // The other task owns a claim, even if the sender keeps a copy.

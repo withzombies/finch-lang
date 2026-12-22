@@ -416,7 +416,7 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         symbols::RT_DICT_REMOVE => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
         "rt_dict_contains_key" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8]),
         "rt_dict_keys_array" | "rt_dict_values_array" => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
-        "rt_dict_merge" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        symbols::RT_DICT_MERGE => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
 
         // Sets
         symbols::RT_SET_NEW => make(&[types::I64, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
@@ -428,10 +428,12 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         ),
         symbols::RT_SET_REMOVE => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
         "rt_set_to_array" => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
-        "rt_set_union"
-        | "rt_set_intersection"
-        | "rt_set_subtracting"
-        | "rt_set_symmetric_difference" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        symbols::RT_SET_UNION
+        | symbols::RT_SET_INTERSECTION
+        | symbols::RT_SET_SUBTRACTING
+        | symbols::RT_SET_SYMMETRIC_DIFFERENCE => {
+            make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[PTR_CLIF_TYPE])
+        }
         "rt_set_is_subset" | "rt_set_is_disjoint" => {
             make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8])
         }

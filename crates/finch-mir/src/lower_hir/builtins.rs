@@ -1174,7 +1174,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let out_mty = self.lower_ty(ret_ty);
                 let out = self.b.new_temp(out_mty, None, span);
                 self.emit_runtime_call(
-                    "rt_set_intersection",
+                    symbols::RT_SET_INTERSECTION,
                     vec![rec, other],
                     Some(Place::local(out)),
                     span,

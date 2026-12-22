@@ -8,10 +8,11 @@
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, TypeDesc, buffer_len};
 
 use super::array::{ElemOps, ElementOwnership, array_elem_ops_copy, array_elem_ops_string};
+use super::elem::Transfer;
 use super::keys::{rt_key_eq_i64, rt_key_eq_string, rt_key_hash_i64, rt_key_hash_string};
 use super::ownership::{BufferDescriptors, CYCLIC_FLAGS};
 use super::table::{self, DEFAULT_SEEDS, Entry, KeyEqFn, KeyHashFn, Table, TableOps};
-use crate::arc::header::rt_rc_dec;
+use crate::arc::header::{rt_rc_dec, try_demote_unique_cow_buffer};
 
 pub use finch_abi::collections::SetOps;
 
@@ -243,26 +244,46 @@ pub unsafe extern "C" fn rt_set_union(
     unsafe { fold(rhs, lhs, |out, key, ops| rt_set_insert(out, key, ops)) }
 }
 
-/// Copies the elements of `lhs` whose membership in `rhs` is `present`.
+/// Copies those elements of each source whose membership in the set next to
+/// it is `present`. The sources must not have such an element in common.
 ///
 /// # Safety
-/// `lhs` and `rhs` must be null or valid, live CoW `Set` handles of the same element type.
+/// All handles must be null or live `Set` handles of the same element type.
+/// If the first source is null, the others must be null too.
 // KANI: proof_set_intersection
-unsafe fn select(
-    lhs: *const BufferHeader,
-    rhs: *const BufferHeader,
+unsafe fn select<const N: usize>(
+    sources: [[*const BufferHeader; 2]; N],
     present: bool,
 ) -> *mut BufferHeader {
-    // SAFETY: Both inputs are only read. The result is a separate set.
+    // SAFETY: Every set is only read. The new table has no other owner yet,
+    // and even with all the elements it keeps an empty bucket.
     // KANI: proof_set_intersection
     unsafe {
-        fold(lhs, EMPTY_BUFFER_HANDLE, |out, key, ops| {
-            if rt_set_contains(rhs, key) == present {
-                rt_set_insert(out, key, ops)
-            } else {
-                out
+        let first = sources
+            .first()
+            .map_or(EMPTY_BUFFER_HANDLE.cast_const(), |pair| pair[0]);
+        let Some(first) = Table::<SetOps>::open(first) else {
+            return EMPTY_BUFFER_HANDLE;
+        };
+        let most = sources.iter().fold(0, |sum: usize, [from, _]| {
+            sum.saturating_add(buffer_len(*from))
+        });
+        let cap = table::capacity::<SetOps>(most);
+        let out = Table::allocate(cap, first.meta.ops, DEFAULT_SEEDS);
+        for [from, other] in &sources {
+            if let Some(table) = Table::<SetOps>::open(*from) {
+                table.for_each(|entry| {
+                    if rt_set_contains(*other, entry.key) == present {
+                        out.add(entry, Transfer::Copy);
+                    }
+                });
             }
-        })
+        }
+        if out.len() == 0 {
+            table::free_storage::<SetOps>(out.buf.cast());
+            return EMPTY_BUFFER_HANDLE;
+        }
+        out.compact()
     }
 }
 
@@ -278,13 +299,27 @@ pub unsafe extern "C" fn rt_set_intersection(
 ) -> *mut BufferHeader {
     // SAFETY: Both operands are borrowed for the call.
     // KANI: proof_set_intersection
-    unsafe { select(lhs, rhs, true) }
+    unsafe { select([[lhs, rhs]], true) }
+}
+
+/// Whether to edit `lhs` for one element of `rhs` after the other. The first
+/// edit copies a shared set as a whole, which pays only for a few edits.
+///
+/// # Safety
+/// `lhs` and `rhs` must be null or live `Set` handles. The caller owns a
+/// claim on `lhs`.
+// KANI: proof_set_symmetric_difference
+unsafe fn edits_in_turn(lhs: *mut BufferHeader, rhs: *const BufferHeader) -> bool {
+    // SAFETY: Both handles are null or live.
+    // KANI: proof_set_symmetric_difference
+    unsafe {
+        buffer_len(rhs) <= buffer_len(lhs) / 8 || lhs.is_null() || try_demote_unique_cow_buffer(lhs)
+    }
 }
 
 /// Removes the elements of `rhs` from `lhs`, consuming one claim on `lhs`
 /// and borrowing `rhs`. The result keeps the storage of a unique `lhs`,
-/// unless `rhs` is larger and selecting the remaining elements takes less
-/// work.
+/// unless selecting the remaining elements takes less work.
 ///
 /// # Safety
 /// `lhs` and `rhs` must be null or valid, live CoW `Set` handles of the same
@@ -295,17 +330,19 @@ pub unsafe extern "C" fn rt_set_subtracting(
     lhs: *mut BufferHeader,
     rhs: *const BufferHeader,
 ) -> *mut BufferHeader {
-    // SAFETY: Both handles are null or live, and `rhs` has its own claim. The
-    // second path only reads `lhs` and then releases the claim it was given.
+    // SAFETY: Both handles are null or live, and `rhs` has its own claim. Sets
+    // with a common element are not null. The last path only reads `lhs` and
+    // then releases the claim it was given.
     // KANI: proof_set_subtracting
     unsafe {
-        if buffer_len(rhs) <= buffer_len(lhs) {
-            return fold(rhs, lhs, |out, key, _| rt_set_remove(out, key));
+        if rt_set_is_disjoint(lhs, rhs) {
+            return lhs;
         }
-        let rest = select(lhs, rhs, false);
-        if !lhs.is_null() {
-            rt_rc_dec(lhs.cast());
+        if buffer_len(rhs) <= buffer_len(lhs) && edits_in_turn(lhs, rhs) {
+            return compact(fold(rhs, lhs, |out, key, _| rt_set_remove(out, key)));
         }
+        let rest = select([[lhs, rhs]], false);
+        rt_rc_dec(lhs.cast());
         rest
     }
 }
@@ -323,17 +360,34 @@ pub unsafe extern "C" fn rt_set_symmetric_difference(
     rhs: *const BufferHeader,
 ) -> *mut BufferHeader {
     // SAFETY: `rhs` has its own claim. Its elements are distinct, so none of
-    // them is added and removed again.
+    // them is added and removed again. The second path only reads `lhs` and
+    // then releases the claim it was given.
     // KANI: proof_set_symmetric_difference
     unsafe {
-        fold(rhs, lhs, |out, key, ops| {
-            if rt_set_contains(out, key) {
-                rt_set_remove(out, key)
-            } else {
-                rt_set_insert(out, key, ops)
-            }
-        })
+        if edits_in_turn(lhs, rhs) {
+            return compact(fold(rhs, lhs, |out, key, ops| {
+                if rt_set_contains(out, key) {
+                    rt_set_remove(out, key)
+                } else {
+                    rt_set_insert(out, key, ops)
+                }
+            }));
+        }
+        let out = select([[lhs, rhs], [rhs, lhs]], false);
+        rt_rc_dec(lhs.cast());
+        out
     }
+}
+
+/// Gives back most of the space after removing many elements at once.
+///
+/// # Safety
+/// The caller owns a claim on `set`, or passes null. The result has it.
+// KANI: proof_table_compact
+unsafe fn compact(set: *mut BufferHeader) -> *mut BufferHeader {
+    // SAFETY: The claim moves into the result.
+    // KANI: proof_table_compact
+    unsafe { Table::<SetOps>::open(set).map_or(set, |table| table.compact()) }
 }
 
 /// Whether the membership in `rhs` is `present` for every element of `lhs`.
@@ -375,7 +429,14 @@ pub unsafe extern "C" fn rt_set_is_disjoint(
     lhs: *const BufferHeader,
     rhs: *const BufferHeader,
 ) -> bool {
-    // SAFETY: Both sets are null or live and only read.
+    // SAFETY: Both sets are null or live and only read. Visit the smaller
+    // one and look up its elements in the other.
     // KANI: proof_set_relations
-    unsafe { all_members(lhs, rhs, false) }
+    unsafe {
+        if buffer_len(lhs) <= buffer_len(rhs) {
+            all_members(lhs, rhs, false)
+        } else {
+            all_members(rhs, lhs, false)
+        }
+    }
 }

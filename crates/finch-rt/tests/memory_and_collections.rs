@@ -5,6 +5,8 @@
 
 #[path = "memory_and_collections/ownership.rs"]
 mod collection_ownership;
+#[path = "memory_and_collections/algebra.rs"]
+mod set_algebra;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};

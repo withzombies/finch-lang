@@ -13,6 +13,10 @@ use crate::arc::header::{rt_rc_dec, try_demote_unique_cow_buffer};
 use crate::collections::array::with_aligned_temp;
 use crate::collections::elem::{self, Transfer};
 
+/// How many times larger than needed a table must be to get rid of it. The
+/// removals before that pay for moving the remaining entries.
+const SPARSE: usize = 4;
+
 impl<O: TableOps> Table<O> {
     /// # Safety
     /// Both entries must have room for this table's key and value and must not
@@ -53,7 +57,7 @@ impl<O: TableOps> Table<O> {
     /// # Safety
     /// As for [`Self::fill`], with any empty bucket.
     // KANI: proof_dict_shared_insert
-    unsafe fn add(&self, entry: Entry, how: Transfer) {
+    pub(crate) unsafe fn add(&self, entry: Entry, how: Transfer) {
         let cap = self.cap();
         // SAFETY: The search ends because the caller leaves a bucket empty.
         // KANI: proof_dict_shared_insert
@@ -82,6 +86,43 @@ impl<O: TableOps> Table<O> {
     /// An empty table with the same operations and seeds.
     fn sibling(&self, cap: usize) -> Self {
         Self::allocate(cap, self.meta.ops, self.meta.shape.seeds)
+    }
+
+    /// A table of capacity `cap` with the entries of this one.
+    ///
+    /// # Safety
+    /// All entries must leave a bucket of the new table empty. After a move
+    /// this table no longer owns them.
+    // KANI: proof_dict_shared_insert
+    unsafe fn resized(&self, cap: usize, how: Transfer) -> Self {
+        let next = self.sibling(cap);
+        // SAFETY: Only this function can reach the new table yet.
+        // KANI: proof_dict_shared_insert
+        self.for_each(|entry| unsafe { next.add(entry, how) });
+        next
+    }
+
+    /// Moves the entries of a sparse table to a small one, so that a reader
+    /// need not visit all the empty buckets. The result has the claim.
+    ///
+    /// # Safety
+    /// The caller owns the claim.
+    // KANI: proof_table_compact
+    pub(crate) unsafe fn compact(self) -> *mut BufferHeader {
+        if self.cap() <= MIN_CAP {
+            return self.buf;
+        }
+        let cap = capacity::<O>(self.len());
+        // SAFETY: Only a table without other owners is emptied and freed.
+        // KANI: proof_table_compact
+        unsafe {
+            if self.cap() / SPARSE < cap || !try_demote_unique_cow_buffer(self.buf) {
+                return self.buf;
+            }
+            let next = self.resized(cap, Transfer::Move);
+            free_storage::<O>(self.buf.cast());
+            next.buf
+        }
     }
 
     /// The capacity needed to add one entry.
@@ -114,13 +155,12 @@ impl<O: TableOps> Table<O> {
                 self.fill(vacant, entry, Transfer::Copy);
                 return self.buf;
             }
-            let next = self.sibling(room);
             let how = if unique {
                 Transfer::Move
             } else {
                 Transfer::Copy
             };
-            self.for_each(|old| next.add(old, how));
+            let next = self.resized(room, how);
             next.add(entry, Transfer::Copy);
             if unique {
                 free_storage::<O>(self.buf.cast());
@@ -137,11 +177,11 @@ impl<O: TableOps> Table<O> {
     /// # Safety
     /// The caller owns the claim. `slot` must be occupied, and `val` must
     /// hold an initialized value, which may be the one in that bucket.
-    // KANI: proof_dict_replace_children
+    // KANI: proof_table_edit_claims
     pub(crate) unsafe fn replace(self, slot: usize, val: *const u8) -> *mut BufferHeader {
         // SAFETY: Only a table without other owners is changed. A copy
         // takes every entry, with the new value in place of the old one.
-        // KANI: proof_dict_replace_children
+        // KANI: proof_table_edit_claims
         unsafe {
             if try_demote_unique_cow_buffer(self.buf) {
                 elem::replace(self.meta.ops.val(), self.entry(slot).val, val);
@@ -166,13 +206,13 @@ impl<O: TableOps> Table<O> {
     /// # Safety
     /// The caller owns the claim. `key` must point to an initialized key and
     /// may point into this table.
-    // KANI: proof_dict_unique_edit
+    // KANI: proof_table_edit_claims
     pub(crate) unsafe fn remove(self, key: *const u8) -> *mut BufferHeader {
         let last = self.len() == 1;
         // SAFETY: Only a table without other owners is changed or freed.
         // Otherwise the remaining entries are copied before the claim that
         // keeps their source alive is released.
-        // KANI: proof_dict_unique_edit
+        // KANI: proof_table_edit_claims
         unsafe {
             let Ok(found) = self.find(key) else {
                 return self.buf;
@@ -208,12 +248,12 @@ impl<O: TableOps> Table<O> {
     /// # Safety
     /// Only the caller may be able to reach this table. `slot` must be
     /// occupied.
-    // KANI: proof_dict_unique_edit
+    // KANI: proof_table_edit_claims
     unsafe fn take_out(&self, slot: usize) {
         let ops = &self.meta.ops;
         let (key, val) = (ops.key(), ops.val());
         // SAFETY: The temporary slots own the entry once its bucket is closed.
-        // KANI: proof_dict_unique_edit
+        // KANI: proof_table_edit_claims
         unsafe {
             with_aligned_temp(key.elem_size, key.elem_align, |k| {
                 with_aligned_temp(val.elem_size, val.elem_align, |v| {

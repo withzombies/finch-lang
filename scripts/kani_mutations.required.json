@@ -85,6 +85,11 @@
   "kani_proofs::array::edit::proof_array_move_last": [
     "array-insert-short-shift"
   ],
+  "kani_proofs::array::edit::proof_array_push_second": [
+    "array-push-copy-skips-retain",
+    "array-push-frees-early",
+    "array-push-growth-retains"
+  ],
   "kani_proofs::array::edit::proof_array_remove_claims": [
     "array-remove-skips-release",
     "array-remove-skips-retain",
@@ -679,14 +684,19 @@
   "kani_proofs::set::algebra::proof_set_intersection": [
     "set-invert-intersection"
   ],
+  "kani_proofs::set::algebra::proof_set_subtract_disjoint": [
+    "set-subtract-drops-disjoint"
+  ],
   "kani_proofs::set::algebra::proof_set_subtract_larger": [
     "set-invert-subtraction",
+    "set-select-keeps-empty-table",
     "set-subtract-keeps-claim"
   ],
   "kani_proofs::set::algebra::proof_set_subtracting": [
     "set-subtract-replaces-table"
   ],
   "kani_proofs::set::algebra::proof_set_symmetric_difference": [
+    "set-difference-skips-right",
     "set-keep-common-members"
   ],
   "kani_proofs::set::algebra::proof_set_union": [
@@ -759,6 +769,9 @@
   "kani_proofs::string::proof_string_concat_alias": [
     "string-concat-keeps-claim"
   ],
+  "kani_proofs::string::proof_string_concat_last_claim": [
+    "string-concat-frees-early"
+  ],
   "kani_proofs::string::proof_string_concat_ownership": [
     "string-concat-consumes-borrow",
     "string-missing-nul",
@@ -817,6 +830,16 @@
     "table-fill-every-bucket",
     "table-overlap-columns",
     "table-reserve-without-headroom"
+  ],
+  "kani_proofs::table::proof_table_compact": [
+    "table-compact-leaks-storage",
+    "table-compact-retains",
+    "table-compact-too-early"
+  ],
+  "kani_proofs::table::proof_table_edit_claims": [
+    "table-remove-leaks-entry",
+    "table-shared-remove-skips-retain",
+    "table-shared-replace-skips-retain"
   ],
   "kani_proofs::table::proof_table_equal_key": [
     "table-replace-wrong-slot"

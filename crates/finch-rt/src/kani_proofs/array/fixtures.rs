@@ -1,6 +1,4 @@
 //! Acyclic handle and byte fixtures for the array ABI proofs.
-#[cfg(not(kani))]
-use crate::collections::array::rt_array_push;
 use crate::collections::array::{
     ElemOps, ElementOwnership, array_elem_ops_rc, rt_array_data_ptr, rt_array_len, rt_array_new,
 };
@@ -96,34 +94,6 @@ pub(super) unsafe fn byte_meta(buf: *mut BufferHeader) -> crate::collections::ar
 pub(super) unsafe fn child_meta(buf: *mut BufferHeader) -> crate::collections::array::ArrayMeta {
     // SAFETY: This descriptor is invoked on a buffer of child handles.
     unsafe { specialize(buf, OPS) }
-}
-
-// Exercise all four alias cases under both Miri models, including a source
-// slot that the growth path frees. The first append has its own Kani proof.
-#[cfg(all(feature = "kani-check", not(kani)))]
-pub(super) fn check_push_alias(capacity: usize, copy: bool) {
-    let ops = crate::collections::array::array_elem_ops_copy::<u32>();
-    let value = 42u32;
-    // SAFETY: The initialized slot and its alias are live on entry to push.
-    // Only a surviving second claim lets us read the original on return.
-    unsafe {
-        let old = rt_array_new(capacity, &ops);
-        let slot = rt_array_data_ptr(old).cast_mut().cast::<u32>();
-        slot.write(value);
-        (*old).len = 1;
-        if copy {
-            crate::arc::header::rt_rc_inc(old.cast());
-        }
-        let next = rt_array_push(old, slot.cast(), &ops);
-        assert!(rt_array_len(next) == 2 && (old == next) == (!copy && capacity == 2));
-        let slots = rt_array_data_ptr(next).cast::<u32>();
-        assert!(slots.read() == value && slots.add(1).read() == value);
-        retire(next);
-        if copy {
-            assert!(rt_array_len(old) == 1 && slot.read() == value);
-            retire(old);
-        }
-    }
 }
 
 // A callback log distinguishes retaining the prefix from retaining the

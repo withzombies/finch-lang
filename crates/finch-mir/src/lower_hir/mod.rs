@@ -27,6 +27,7 @@ pub(crate) mod pattern;
 mod rebuild;
 mod records;
 mod search;
+mod steps;
 pub(crate) mod stmt;
 mod tail;
 mod text;

@@ -601,7 +601,7 @@ pub(crate) unsafe fn copy_around(
 /// - `elem_ptr` must point to a valid readable element of the array's type.
 /// - `ops` must be a valid non-null pointer to [`ElemOps`] matching `buf`.
 #[unsafe(no_mangle)]
-// KANI: proof_array_push_first
+// KANI: proof_array_push_second
 pub unsafe extern "C" fn rt_array_push(
     buf: *mut BufferHeader,
     elem_ptr: *const u8,
@@ -614,7 +614,7 @@ pub unsafe extern "C" fn rt_array_push(
     // SAFETY: Only a buffer without other owners is changed. A full or shared
     // one is replaced. The new element is copied before the old buffer is
     // given up, so `elem_ptr` may point into it.
-    // KANI: proof_array_push_first
+    // KANI: proof_array_push_second
     unsafe {
         if buf.is_null() {
             let first = alloc_array_buffer(next_growth_cap(0, 1), *ops);
@@ -657,10 +657,10 @@ pub unsafe extern "C" fn rt_array_push(
 ///   `ops` and more than `len` slots. The caller fills those before `len`.
 /// - `elem` must point to an initialized element for `ops`.
 #[inline]
-// KANI: proof_array_push_first
+// KANI: proof_array_push_second
 unsafe fn append(buf: *mut BufferHeader, ops: &ElemOps, len: usize, elem: *const u8) {
     // SAFETY: The slot at `len` is within the capacity and owns nothing yet.
-    // KANI: proof_array_push_first
+    // KANI: proof_array_push_second
     unsafe {
         let slot = array_elem_ptr(buf, &read_array_meta(buf), len);
         transfer(ops, elem, slot, 1, Transfer::Copy);

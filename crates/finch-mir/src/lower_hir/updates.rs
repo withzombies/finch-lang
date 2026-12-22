@@ -13,7 +13,6 @@ use finch_sema::updates::{Operands, UpdateKind};
 
 use super::builtins::IndexedLoop;
 use super::fn_lower::FnLowerer;
-use super::keys::uses_runtime_key_ops;
 use crate::ir::{BinaryOp, LocalId, MirConst, MirType, Operand, Place, Rvalue};
 
 impl FnLowerer<'_, '_> {
@@ -195,15 +194,17 @@ impl FnLowerer<'_, '_> {
                 vec![taken(key), taken(value), descriptor],
             ),
             (UpdateKind::DictRemove, &[key]) => (symbols::RT_DICT_REMOVE, vec![taken(key)]),
-            (UpdateKind::DictMerge, &[more]) => ("rt_dict_merge", vec![taken(more)]),
+            (UpdateKind::DictMerge, &[more]) => (symbols::RT_DICT_MERGE, vec![taken(more)]),
             (UpdateKind::SetInsert, &[element]) => {
                 (symbols::RT_SET_INSERT, vec![taken(element), descriptor])
             }
             (UpdateKind::SetRemove, &[element]) => (symbols::RT_SET_REMOVE, vec![taken(element)]),
-            (UpdateKind::SetUnion, &[other]) => ("rt_set_union", vec![taken(other)]),
-            (UpdateKind::SetSubtract, &[other]) => ("rt_set_subtracting", vec![taken(other)]),
+            (UpdateKind::SetUnion, &[other]) => (symbols::RT_SET_UNION, vec![taken(other)]),
+            (UpdateKind::SetSubtract, &[other]) => {
+                (symbols::RT_SET_SUBTRACTING, vec![taken(other)])
+            }
             (UpdateKind::SetSymmetricDifference, &[other]) => {
-                ("rt_set_symmetric_difference", vec![taken(other)])
+                (symbols::RT_SET_SYMMETRIC_DIFFERENCE, vec![taken(other)])
             }
             (UpdateKind::StringJoin, pieces) => {
                 return self.join_text(old, pieces.iter().copied(), span);
@@ -275,20 +276,9 @@ impl FnLowerer<'_, '_> {
         index
     }
 
-    /// Whether the variable holding a collection can be empty during the
-    /// update. Hashing, equality or a release could otherwise run a user
-    /// method that reads it. [`Self::save_displaced`] postpones the release
-    /// of the one value that most updates displace, but a merge can displace
-    /// any number of them.
-    pub(super) fn edits_quietly(&self, kind: UpdateKind, ty: &MirType) -> bool {
-        let quiet_keys = !kind.hashes_keys()
-            || matches!(ty, MirType::Dict(key, _) | MirType::Set(key)
-                if uses_runtime_key_ops(key) || self.ctx.derived_keys.contains(&**key));
-        quiet_keys && (kind != UpdateKind::DictMerge || !ty.release_is_observable(&self.ctx.module))
-    }
-
     /// Take a claim on the value an update is about to displace, if dropping
-    /// it could run a user method. The caller releases it after the store.
+    /// it could run a user method. The caller releases it after the store. A
+    /// merge can displace any number of values and has none to return here.
     pub(super) fn save_displaced(
         &mut self,
         kind: UpdateKind,

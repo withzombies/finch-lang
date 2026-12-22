@@ -102,6 +102,21 @@ pub(super) unsafe fn reject_final(_: *mut finch_abi::ObjHeader) {
     panic!("a borrowed string still has an owner")
 }
 
+/// Frees a string at once. The real worklist needs a thread-local destructor
+/// that Kani 0.68 cannot compile.
+// SAFETY: The decrement gave the caller the last claim.
+#[cfg(kani)]
+pub(super) unsafe fn dispose_string(obj: *mut finch_abi::ObjHeader) {
+    // SAFETY: The string is not reachable any more and has no children.
+    unsafe {
+        assert!(
+            (*obj).count.load(Relaxed) == 0,
+            "release the last claim once"
+        );
+        string_free_storage_only(obj);
+    }
+}
+
 // These bounded calls must return before reaching the Unicode tables.
 // A call fails the proof rather than supplying a segmentation result.
 #[cfg(kani)]
@@ -319,6 +334,8 @@ pub(super) fn check_array(tail: u8, empty: bool) {
 
 pub(super) fn check_growth(cap: usize, needed: usize) {
     let grown = grown_capacity(cap, needed);
+    // The proof checks the contract of the function instead.
+    #[cfg(not(kani))]
     assert!(grown >= needed, "the larger buffer holds the text");
     #[cfg(kani)]
     {
@@ -423,6 +440,24 @@ pub(super) fn check_double() {
         check_owned(joined, "éé".as_bytes());
         check_owned(text, "é".as_bytes());
     }
+    super::super::table::no_leak();
+}
+
+/// Joins a pinned string that has one claim. The pin forces a copy, as if
+/// another task had released its claim right after the check for one.
+pub(super) fn check_last_claim() {
+    let rhs = Sample::new("\0");
+    let text = string_from_str("é");
+    // SAFETY: Nothing reads the pinned string after the join, which consumes
+    // the only claim and frees it.
+    unsafe {
+        (*text).foreign_borrows.store(1, Relaxed);
+        let joined = rt_string_concat(text, rhs.handle());
+        #[cfg(kani)]
+        kani::cover!(rt_string_byte_len(joined) == 3, "copy, then free the text");
+        check_owned(joined, "é\0".as_bytes());
+    }
+    rhs.check_owner();
     super::super::table::no_leak();
 }
 

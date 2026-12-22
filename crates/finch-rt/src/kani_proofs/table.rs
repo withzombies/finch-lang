@@ -49,22 +49,29 @@ pub(super) const SEEDS: [u64; 2] = [0x0123_4567_89ab_cdef, 0x8010_2030_4050_6070
 /// Borrow a stack fixture only through a pointer to the whole value, so that
 /// the pointer may be used for every column.
 #[repr(C)]
-pub(super) struct Fixture<O, K, V> {
+pub(super) struct Fixture<O, K, V, const CAP: usize = 8> {
     pub(super) header: BufferHeader,
     pub(super) meta: Meta<O>,
-    pub(super) states: [u8; 8],
-    pub(super) keys: [K; 8],
-    pub(super) vals: [V; 8],
+    pub(super) states: [u8; CAP],
+    pub(super) keys: [K; CAP],
+    pub(super) vals: [V; CAP],
 }
 
 pub(super) type ByteDict = Fixture<DictOps, u8, u8>;
 pub(super) type ByteSet = Fixture<SetOps, u8, ()>;
 
 impl<O: TableOps, K: Copy, V: Copy> Fixture<O, K, V> {
-    /// Places the entries in buckets 7, 0, 1 and so on. The empty buckets
-    /// repeat the first entry, so reading one of them gives a wrong result.
+    /// The usual table has eight buckets.
     pub(super) fn new<const N: usize>(ops: O, entries: [(K, V); N]) -> Self {
-        let actual = shape(8, &ops, SEEDS);
+        Self::sized(ops, entries)
+    }
+}
+
+impl<O: TableOps, K: Copy, V: Copy, const CAP: usize> Fixture<O, K, V, CAP> {
+    /// Places the entries in buckets 7, 8 and so on, wrapping at the end. The empty buckets
+    /// repeat the first entry, so reading one of them gives a wrong result.
+    fn sized<const N: usize>(ops: O, entries: [(K, V); N]) -> Self {
+        let actual = shape(CAP, &ops, SEEDS);
         assert!(
             actual.is_some_and(|s| s.states == offset_of!(Self, states)
                 && s.keys == offset_of!(Self, keys)
@@ -74,7 +81,7 @@ impl<O: TableOps, K: Copy, V: Copy> Fixture<O, K, V> {
         );
         let (key, val) = entries[0];
         let mut table = Self {
-            header: BufferHeader::new_local(O::descriptor(ElementOwnership::SHARED_LEAF), N, 8),
+            header: BufferHeader::new_local(O::descriptor(ElementOwnership::SHARED_LEAF), N, CAP),
             meta: Meta {
                 ops,
                 shape: Shape {
@@ -85,12 +92,12 @@ impl<O: TableOps, K: Copy, V: Copy> Fixture<O, K, V> {
                     layout: Layout::new::<Self>(),
                 },
             },
-            states: [0; 8],
-            keys: [key; 8],
-            vals: [val; 8],
+            states: [0; CAP],
+            keys: [key; CAP],
+            vals: [val; CAP],
         };
         for (at, (key, val)) in entries.into_iter().enumerate() {
-            let slot = (7 + at) % 8;
+            let slot = (7 + at) % CAP;
             table.states[slot] = 1;
             table.keys[slot] = key;
             table.vals[slot] = val;
@@ -101,7 +108,7 @@ impl<O: TableOps, K: Copy, V: Copy> Fixture<O, K, V> {
     /// The same table without its entries.
     pub(super) fn emptied(mut self) -> Self {
         self.header.len = 0;
-        self.states = [0; 8];
+        self.states = [0; CAP];
         self
     }
 
@@ -224,8 +231,8 @@ pub(super) unsafe fn unexpected_final_release(_: *mut ObjHeader) {
     panic!("unexpected final release of a table that is still in use")
 }
 
-/// Frees a table of plain bytes. The real worklist needs a thread-local
-/// destructor that Kani 0.68 cannot compile.
+/// Counts the free of a table of plain bytes on the stack. The real worklist
+/// needs a thread-local destructor that Kani 0.68 cannot compile.
 // SAFETY: The decrement gave the caller the last claim.
 #[cfg(kani)]
 pub(super) unsafe fn dispose_byte_set(obj: *mut ObjHeader) {
@@ -236,8 +243,8 @@ pub(super) unsafe fn dispose_byte_set(obj: *mut ObjHeader) {
             "release the last claim once"
         );
         assert!(core::ptr::eq((*obj).desc(), &SET_TYPE_DESC));
-        free_storage::<SetOps>(obj);
     }
+    crate::arc::header::record_deallocation();
 }
 
 /// The capacity bounds hold for every `usize`. The columns of a table do not
@@ -443,6 +450,139 @@ pub(super) fn proof_table_growth() {
     });
 }
 
+/// Each entry has a key and a value, and each of them holds one claim. A
+/// table without another owner gives up the claims of what it loses. A copy
+/// takes new claims for what it has, and the other owner keeps its own.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(9))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_final_release
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::with_aligned_temp, byte_temp)
+)]
+pub(super) fn proof_table_edit_claims() {
+    both_choices(|shared| both_choices(|removes| check_edit_claims(shared, removes)));
+}
+
+fn check_edit_claims(shared: bool, removes: bool) {
+    let mut table = ByteDict::new(COUNTED_OPS, [(3, 15), (9, 81)]).shared(shared);
+    let old = (&raw mut table).cast();
+    RETAINED.store(0, Relaxed);
+    RELEASED.store(0, Relaxed);
+    // SAFETY: The edit consumes one of the fixture's claims. A copy is freed
+    // once, and the stack storage is never released.
+    unsafe {
+        let next = if removes {
+            rt_dict_remove(old, &9)
+        } else {
+            rt_dict_insert(old, &9, &7, &COUNTED_OPS)
+        };
+        assert!((next != old) == shared, "only a shared table is copied");
+        assert!(rt_dict_len(next) == if removes { 1 } else { 2 });
+        let changed = (RETAINED.load(Relaxed), RELEASED.load(Relaxed));
+        let expected = match (shared, removes) {
+            (true, true) => (2, 0),
+            (true, false) => (4, 0),
+            (false, true) => (0, 2),
+            (false, false) => (1, 1),
+        };
+        assert!(changed == expected, "an edit changed the wrong claims");
+        if shared {
+            assert!(claims(old) == 1 && rt_dict_len(old) == 2);
+            free_storage::<DictOps>(next.cast());
+        }
+    }
+    no_leak();
+    #[cfg(kani)]
+    {
+        kani::cover!(!shared && removes, "remove in place");
+        kani::cover!(!shared && !removes, "replace in place");
+        kani::cover!(shared && removes, "copy without the removed entry");
+        kani::cover!(shared && !removes, "copy with the new value");
+    }
+}
+
+/// A sparse table moves its entries to a small one. A table that is not
+/// sparse, or that somebody else still reads, stays as it is.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(33))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_final_release
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+pub(super) fn proof_table_compact() {
+    both_choices(|shared| {
+        both_choices(|sparse| {
+            if sparse {
+                check_compact::<32>(shared);
+            } else {
+                check_compact::<16>(shared);
+            }
+            #[cfg(kani)]
+            {
+                kani::cover!(!shared && sparse, "move the entries");
+                kani::cover!(shared && sparse, "another owner still reads it");
+                kani::cover!(!shared && !sparse, "not sparse");
+            }
+        });
+    });
+}
+
+fn check_compact<const CAP: usize>(shared: bool) {
+    let entries = [(3u8, 15u8), (9, 81)];
+    let old = Fixture::<_, _, _, CAP>::sized(COUNTED_OPS, entries);
+    let old = old.shared(shared).boxed();
+    RETAINED.store(0, Relaxed);
+    RELEASED.store(0, Relaxed);
+    let moves = CAP == 32 && !shared;
+    // SAFETY: The compact table has the claim that it got. With another one
+    // it is the old table, whose storage is freed once.
+    unsafe {
+        let Some(table) = Table::<DictOps>::open(old) else {
+            return;
+        };
+        let next = table.compact();
+        assert!(
+            (next != old) == moves && (*next).cap == if moves { 8 } else { CAP },
+            "move only out of a sparse table without another owner"
+        );
+        assert!(
+            RETAINED.load(Relaxed) == 0 && RELEASED.load(Relaxed) == 0,
+            "moving changed a claim"
+        );
+        for (key, val) in entries {
+            let mut out = 0;
+            let found = rt_dict_get(next, &key, &raw mut out);
+            assert!(found && out == val, "moving keeps every entry");
+        }
+        free_storage::<DictOps>(next.cast());
+    }
+    no_leak();
+}
+
 // SAFETY: The table supplies two initialized bytes.
 unsafe extern "C" fn same_low_bits(lhs: *const u8, rhs: *const u8) -> bool {
     // SAFETY: See above.
@@ -518,5 +658,7 @@ pub(super) fn smoke() {
     proof_table_capacity_and_layout();
     proof_table_first_entry();
     proof_table_growth();
+    proof_table_edit_claims();
+    proof_table_compact();
     proof_table_equal_key();
 }

@@ -101,30 +101,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 type_args,
             } => self.lower_func_ref(*def_id, receiver.as_deref(), type_args, &expr.ty, span),
 
-            HirExprKind::Tuple(elems) => {
-                let mut ops = Vec::with_capacity(elems.len());
-                for e in elems {
-                    let op = self.lower_expr(e);
-                    if !self.is_live() {
-                        return Operand::const_void();
-                    }
-                    ops.push(op);
-                }
-                let mty = self.lower_ty(&expr.ty);
-                if mty.is_void() {
-                    return Operand::const_void();
-                }
-                let tmp = self.b.new_temp(mty, Some("tuple".into()), span);
-                self.b.assign(
-                    tmp,
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Tuple,
-                        operands: ops,
-                    },
-                    span,
-                );
-                Operand::move_local(tmp)
-            }
+            // The empty tuple. `lower_rebuild` makes every other one.
+            HirExprKind::Tuple(_) => Operand::const_void(),
 
             HirExprKind::ArrayLit(elems) => {
                 let resolved = self.resolve_ty(&expr.ty);
@@ -1360,37 +1338,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             return Operand::move_local(out);
         }
 
-        // Enum variant construction.
-        if let CallTarget::EnumVariant { enum_def: _, tag } = target {
-            let mut ops = Vec::with_capacity(args.len());
-            for a in args {
-                let op = self.lower_expr(a);
-                if !self.is_live() {
-                    return Operand::const_void();
-                }
-                ops.push(op);
-            }
-            let mty = self.lower_ty(ret_ty);
-            if let MirType::Enum(eid) = mty {
-                let tmp = self
-                    .b
-                    .new_temp(MirType::Enum(eid), Some("enum_val".into()), span);
-                self.b.assign(
-                    tmp,
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Enum {
-                            enum_id: eid,
-                            tag: *tag,
-                        },
-                        operands: ops,
-                    },
-                    span,
-                );
-                return Operand::move_local(tmp);
-            }
-            return Operand::const_void();
-        }
-
         // Evaluate the receiver once before dispatch.
         let eval_rec = receiver.and_then(|r| self.eval_receiver(r));
         if !self.is_live() {
@@ -1663,18 +1610,17 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.lower_external_ffi_call(eval_rec, c_symbol, args, ret_ty, span)
             }
 
-            CallTarget::StructInit {
-                struct_def: def,
-                type_args,
-                supplied_fields,
-            }
-            | CallTarget::ClassInit {
+            CallTarget::ClassInit {
                 class_def: def,
                 type_args,
                 supplied_fields,
-            } => self.lower_memberwise_init(*def, type_args, supplied_fields, args, ret_ty, span),
+            } => self.lower_class_init(*def, type_args, supplied_fields, args, ret_ty, span),
 
-            CallTarget::EnumVariant { .. } | CallTarget::StructCopy { .. } | CallTarget::Error => {
+            // `lower_rebuild` makes the values of structs and enums.
+            CallTarget::StructInit { .. }
+            | CallTarget::StructCopy { .. }
+            | CallTarget::EnumVariant { .. }
+            | CallTarget::Error => {
                 self.internal_error_operand("invalid target for a resolved call", ret_ty, span)
             }
         }
@@ -1731,7 +1677,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         value
     }
 
-    fn lower_memberwise_init(
+    fn lower_class_init(
         &mut self,
         def: DefId,
         type_args: &[Ty],
@@ -1741,26 +1687,22 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         span: Span,
     ) -> Operand {
         let owner = self.resolve_ty(ret_ty);
-        let (is_class, owner_args, fields) = match &owner {
-            Ty::Struct { def: actual, args } if *actual == def => (
-                false,
-                args,
-                self.ctx.structs.get(&def).copied().map(|s| &s.fields),
-            ),
-            Ty::Class { def: actual, args } if *actual == def => (
-                true,
-                args,
-                self.ctx.classes.get(&def).copied().map(|c| &c.fields),
-            ),
-            _ => {
-                return self.internal_error_operand(
-                    "wrong owner for memberwise initialization",
-                    ret_ty,
-                    span,
-                );
-            }
+        let Ty::Class {
+            def: actual,
+            args: owner_args,
+        } = &owner
+        else {
+            return self.internal_error_operand(
+                "wrong owner for memberwise initialization",
+                ret_ty,
+                span,
+            );
         };
-        let Some(fields) = fields else {
+        let declared = self.ctx.classes.get(&def).copied();
+        let Some(fields) = declared
+            .filter(|_| *actual == def)
+            .map(|class| &class.fields)
+        else {
             return self.internal_error_operand(
                 "missing fields for memberwise initialization",
                 ret_ty,
@@ -1794,29 +1736,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let Some(operands) = values.into_iter().collect::<Option<Vec<_>>>() else {
             return self.fallback_operand(ret_ty);
         };
-        let (ty, name, value) = if is_class {
-            let class_id = self.ctx.ensure_class(def, owner_args);
-            (
-                MirType::Class(class_id),
-                "class_init",
-                Rvalue::AllocClass {
-                    class_id,
-                    fields: operands,
-                },
-            )
-        } else {
-            let sid = self.ctx.ensure_struct(def, owner_args);
-            (
-                MirType::Struct(sid),
-                "struct_init",
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Struct(sid),
-                    operands,
-                },
-            )
-        };
-        let local = self.b.new_temp(ty, Some(name.into()), span);
-        self.b.assign(local, value, span);
+        let class_id = self.ctx.ensure_class(def, owner_args);
+        let ty = MirType::Class(class_id);
+        let local = self.b.new_temp(ty, Some("class_init".into()), span);
+        let fields = operands;
+        self.b
+            .assign(local, Rvalue::AllocClass { class_id, fields }, span);
         Operand::move_local(local)
     }
 

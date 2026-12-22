@@ -4,15 +4,19 @@
 #[cfg(kani)]
 use super::fixtures;
 use super::fixtures::{BYTE_OPS, EVENTS, pair, retire, retire_original};
-use crate::collections::array::{read_array_meta, rt_array_data_ptr, rt_array_len, rt_array_new};
+use crate::collections::array::{
+    read_array_meta, rt_array_data_ptr, rt_array_len, rt_array_new, rt_array_push,
+};
 use crate::collections::array_edit::{
     insertion_index, move_last_to, rt_array_insert, rt_array_remove,
 };
+use crate::kani_proofs::table::{both_choices, no_leak};
 use core::{ptr, sync::atomic::Ordering::Relaxed};
 
 pub(super) fn run_smoke_proofs() {
     proof_insertion_index_contract();
     proof_array_move_last();
+    proof_array_push_second();
     proof_array_insert_order();
     proof_array_remove_claims();
 }
@@ -102,9 +106,79 @@ fn check_move(values: [u8; 3], index: usize) {
     }
 }
 
-/// Stands in for an append with spare capacity. The solver needs minutes for
-/// the general append after a first element. Its growth, copying and claims
-/// run under Miri and in the smoke test below, not in this proof.
+/// A second element is a copy of the first one, read from its slot in the old
+/// array. Growth moves the first element and a shared array lends it, so both
+/// need the old slot until the new element is stored.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        fixtures::reject_nested_drop
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::read_array_meta, fixtures::byte_meta)
+)]
+pub(in crate::kani_proofs) fn proof_array_push_second() {
+    both_choices(|copy| both_choices(|full| check_second(copy, full)));
+}
+
+fn check_second(copy: bool, full: bool) {
+    let first = 5u8;
+    // SAFETY: The fixture initializes the slot before publishing the length.
+    // The slot is live on entry, and afterwards only with a second claim.
+    unsafe {
+        let old = rt_array_new(if full { 1 } else { 2 }, &BYTE_OPS);
+        let slot = rt_array_data_ptr(old).cast_mut();
+        slot.write(first);
+        (*old).len = 1;
+        if copy {
+            (*old).header.count.store(2, Relaxed);
+        }
+        EVENTS.store(0, Relaxed);
+        let next = rt_array_push(old, slot, &BYTE_OPS);
+        let in_place = !copy && !full;
+        assert!((next == old) == in_place, "push chose wrong storage");
+        assert!(
+            EVENTS.load(Relaxed) == if copy { 11 } else { 1 },
+            "push retained wrong claims"
+        );
+        let data = rt_array_data_ptr(next);
+        assert!(
+            rt_array_len(next) == 2 && data.read() == first && data.add(1).read() == first,
+            "push lost an element"
+        );
+        retire(next);
+        if copy {
+            assert!(
+                rt_array_len(old) == 1 && slot.read() == first,
+                "old snapshot changed"
+            );
+            retire(old);
+        }
+    }
+    no_leak();
+    #[cfg(kani)]
+    {
+        kani::cover!(!copy && !full, "append in place");
+        kani::cover!(!copy && full, "move to a larger array");
+        kani::cover!(copy && !full, "copy a shared array");
+        kani::cover!(copy && full, "copy a full shared array");
+    }
+}
+
+/// Stands in for an append with spare capacity, so that the solver can check
+/// every index and value. `proof_array_push_second` runs the real append.
 // SAFETY: The caller owns `buf` with room for one more byte.
 #[cfg(kani)]
 unsafe extern "C" fn append_byte(

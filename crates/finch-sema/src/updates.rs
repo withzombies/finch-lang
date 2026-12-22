@@ -6,12 +6,15 @@
 //! shapes and `finch lint` reports the ones for which it cannot, so both
 //! read them from here.
 
-use crate::hir::{
-    BinaryOp, CallTarget, FuncKind, HirExpr, HirExprKind, HirFunction, HirStmt, HirStmtKind,
-    HirStringPart,
-};
+use crate::hir::{BinaryOp, CallTarget, HirExpr, HirExprKind, HirStmt, HirStmtKind, HirStringPart};
 use crate::visit::{Visitor, visit_expr};
 use crate::{LocalId, Ty, WellKnown};
+
+mod calls;
+mod storage;
+
+pub use calls::{Expansion, call_inputs, expansion, input_names, single_expression};
+pub use storage::{Declarations, KeepsOld, foreign_key, keeps_old};
 
 /// An operation that returns an updated copy of its receiver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,7 +174,7 @@ pub enum Shape {
     Case(u32),
 }
 
-/// A value put together from parts.
+/// A value put together from parts. The empty tuple has none.
 #[derive(Debug, Clone)]
 pub struct Rebuild<'e> {
     pub shape: Shape,
@@ -183,7 +186,9 @@ pub struct Rebuild<'e> {
 
 pub fn rebuild(expr: &HirExpr) -> Option<Rebuild<'_>> {
     let (shape, base, parts) = match &expr.kind {
-        HirExprKind::Tuple(items) => (Shape::Tuple, None, items.iter().enumerate().collect()),
+        HirExprKind::Tuple(items) if !items.is_empty() => {
+            (Shape::Tuple, None, items.iter().enumerate().collect())
+        }
         HirExprKind::Call {
             receiver,
             target,
@@ -214,35 +219,56 @@ pub fn rebuild(expr: &HirExpr) -> Option<Rebuild<'_>> {
     Some(Rebuild { shape, base, parts })
 }
 
-/// A local variable, or a part of one that no reference separates from it.
+/// A local variable, or a part of the value in one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
     pub local: LocalId,
-    /// Struct fields and tuple indices, outermost first.
+    /// Fields and tuple indices, outermost first.
     pub path: Vec<usize>,
+    /// The path crosses a reference, so other variables can reach the part.
+    pub in_class: bool,
 }
 
-pub fn source(expr: &HirExpr) -> Option<Source> {
-    let (receiver, index) = match &expr.kind {
-        HirExprKind::Local(local) => {
-            return Some(Source {
-                local: *local,
-                path: Vec::new(),
-            });
+impl Source {
+    pub fn local(local: LocalId) -> Self {
+        Self {
+            local,
+            path: Vec::new(),
+            in_class: false,
         }
+    }
+
+    #[must_use]
+    pub fn part(mut self, index: usize, in_class: bool) -> Self {
+        self.path.push(index);
+        self.in_class |= in_class;
+        self
+    }
+}
+
+/// The part of a local variable that `expr` reads by name.
+pub fn place(expr: &HirExpr) -> Option<Source> {
+    match &expr.kind {
+        HirExprKind::Local(local) => Some(Source::local(*local)),
         HirExprKind::FieldAccess {
             receiver,
             field_index,
-            is_class_field: false,
+            is_class_field,
             is_weak: false,
             ..
-        } if matches!(receiver.ty, Ty::Struct { .. }) => (receiver, *field_index),
-        HirExprKind::TupleIndex { receiver, index } => (receiver, *index as usize),
-        _ => return None,
-    };
-    let mut found = source(receiver)?;
-    found.path.push(index);
-    Some(found)
+        } if matches!(receiver.ty, Ty::Struct { .. } | Ty::Class { .. }) => {
+            Some(place(receiver)?.part(*field_index, *is_class_field))
+        }
+        HirExprKind::TupleIndex { receiver, index } => {
+            Some(place(receiver)?.part(*index as usize, false))
+        }
+        _ => None,
+    }
+}
+
+/// As [`place`], but only for a part that the variable holds itself.
+pub fn source(expr: &HirExpr) -> Option<Source> {
+    place(expr).filter(|found| !found.in_class)
 }
 
 /// Whether evaluating `expr` can assign a local variable or move one away.
@@ -283,75 +309,6 @@ pub fn always_reads(expr: &HirExpr, local: LocalId) -> bool {
             .any(|expr| reads(expr)),
         // The right operand of `&&`, `||` and `??` is optional.
         HirExprKind::Binary { lhs, .. } => reads(lhs),
-        _ => false,
-    }
-}
-
-/// The result of a function whose whole body is one expression that names
-/// nothing but its parameters. A caller can evaluate that expression itself,
-/// where the old value can give up its storage.
-pub fn single_expression(function: &HirFunction) -> Option<&HirExpr> {
-    let own = match function.kind {
-        FuncKind::Free => 0,
-        FuncKind::InherentMethod if !function.is_static => 1,
-        _ => return None,
-    };
-    if function.locals.len() != function.params.len() + own
-        || function
-            .locals
-            .iter()
-            .any(|local| local.needs_mutable_box || local.is_sending)
-    {
-        return None;
-    }
-    let body = function.body.as_ref()?;
-    let result = match (body.stmts.as_slice(), &body.tail_expr) {
-        ([], Some(tail)) => &**tail,
-        ([only], None) => match &only.kind {
-            HirStmtKind::Return(Some(value)) => value,
-            _ => return None,
-        },
-        _ => return None,
-    };
-    // Any other result type would need a conversion on return.
-    (result.ty == function.ret_ty && is_portable(result)).then_some(result)
-}
-
-/// An expression that means the same in any function: it cannot return,
-/// bind a name or capture one.
-fn is_portable(expr: &HirExpr) -> bool {
-    match &expr.kind {
-        HirExprKind::IntLit { .. }
-        | HirExprKind::FloatLit(_)
-        | HirExprKind::BoolLit(_)
-        | HirExprKind::NilLit
-        | HirExprKind::StringLit(_)
-        | HirExprKind::Local(_)
-        | HirExprKind::ModuleLet(_)
-        | HirExprKind::EnumUnit { .. } => true,
-        HirExprKind::InterpolatedString(parts) => parts
-            .iter()
-            .flat_map(HirStringPart::expressions)
-            .all(|expr| is_portable(expr)),
-        HirExprKind::Tuple(items) | HirExprKind::ArrayLit(items) => items.iter().all(is_portable),
-        HirExprKind::DictLit(entries) => entries
-            .iter()
-            .all(|(key, value)| is_portable(key) && is_portable(value)),
-        HirExprKind::Unary { operand, .. } => is_portable(operand),
-        HirExprKind::Binary { lhs, rhs, .. } => is_portable(lhs) && is_portable(rhs),
-        HirExprKind::FieldAccess { receiver, .. }
-        | HirExprKind::TupleIndex { receiver, .. }
-        | HirExprKind::ComputedPropAccess { receiver, .. } => is_portable(receiver),
-        HirExprKind::Index {
-            receiver, index, ..
-        } => is_portable(receiver) && is_portable(index),
-        HirExprKind::BoxExistential { inner, .. } => is_portable(inner),
-        HirExprKind::Call {
-            callee: None,
-            receiver,
-            args,
-            ..
-        } => receiver.as_deref().is_none_or(is_portable) && args.iter().all(is_portable),
         _ => false,
     }
 }

@@ -819,44 +819,6 @@ func main() {
     check_both("field_updates", source, "true 18\n");
 }
 
-/// Copying 30,000 elements on every call would take many seconds.
-#[test]
-fn repeated_field_updates_do_not_copy_the_collection() {
-    let source = r#"
-class Box {
-    var items: [Int] = []
-    var map: [Int: [Int]] = [:]
-    var seen: Set<Int> = Set()
-}
-
-impl Box {
-    func fill(_ count: Int) {
-        for i in 0..<count {
-            self.items = self.items.appending(contentsOf: [i])
-            self.items = self.items.replacing(at: i, with: i * 2)
-            self.map = self.map.inserting([i], forKey: i)
-            self.seen = self.seen.inserting(i)
-        }
-    }
-    func clear(_ count: Int) {
-        for i in 0..<count {
-            self.map = self.map.removing(i)
-            self.seen = self.seen.removing(i)
-        }
-    }
-}
-
-func main() {
-    let box = Box()
-    box.fill(30_000)
-    print(f"{box.items[29_999]} {box.map.count} {box.seen.count}")
-    box.clear(30_000)
-    print(f"{box.map.count} {box.seen.count}")
-}
-"#;
-    check_both("field_growth", source, "59998 30000 30000\n0 0\n");
-}
-
 /// The same updates with values that run user code when they are dropped,
 /// keys with generated and handwritten hashing, and shifted elements. Each
 /// `drop` must see the finished collection, never an empty field.
@@ -978,6 +940,11 @@ func main() {
     bag.names = bag.names.removing(Name(parts: ["3"], tag: nil))
     assert(bag.names.count == 39 && bag.loose.count == 10 && bag.wraps.count == 10)
     assert(bag.loose[Loose(n: 3)] == .some(113) && bag.maps[0]["4"] == .some([19]) && bag.maps[0].count == 5)
+    bag.byId = [1: bag.t(1), 2: bag.t(2)]
+    check("fill", 0, 0)
+    // Nothing is dropped before the merged dictionary is stored.
+    bag.byId = bag.byId.merging([1: bag.t(3), 5: bag.t(5)])
+    check("merge", 1, bag.tokens.count + 3 + bag.rows.count)
     var local = [bag.t(1), bag.t(2)]
     local = local.replacing(at: 0, with: bag.t(3))
     local = local.removingLast()
@@ -1097,6 +1064,7 @@ impl Order {
     }
 }
 impl<T: Send> Stack<T> {
+    static func pushed(_ stack: Stack<T>, _ value: T) -> Stack<T> { stack.pushing(value) }
     func pushing(_ value: T) -> Stack<T> { self.copy(values: self.values.appending(value), pushes: self.pushes + 1) }
     func popping() -> Stack<T> { self.copy(values: self.values.removingLast()) }
 }
@@ -1181,7 +1149,7 @@ func main() {
     check("clear", 1, 5)
 
     shop.stack = shop.stack.pushing("a").pushing("b")
-    shop.stack = shop.stack.pushing("c").popping()
+    shop.stack = Stack<String>.pushed(shop.stack, "c").popping()
     assert(shop.stack.values == ["a", "b"] && shop.stack.pushes == 3)
     var stack: Stack<Int>
     let other = Stack(values: [1], pushes: 1)
@@ -1264,55 +1232,6 @@ func main() {
     );
 }
 
-/// Copying would take minutes for these counts.
-#[test]
-fn repeated_struct_updates_do_not_copy_the_collection() {
-    let source = r#"
-struct Line { let sizes: [Int] }
-struct Order {
-    let id: Int
-    let items: [Int]
-    let line: Line
-}
-impl Order {
-    func adding(_ x: Int) -> Order { self.copy(items: self.items.appending(x)) }
-    func logged(_ x: Int) -> Order {
-        if x < 0 { print(x) }
-        return self.copy(items: self.items.appending(x))
-    }
-    func sized(_ x: Int) -> Order { self.copy(line: self.line.copy(sizes: self.line.sizes.appending(x))) }
-}
-class Shop {
-    var order: Order
-    var orders: [Order]
-    var rows: [[Int]]
-}
-func main() {
-    let count = 150_000
-    let blank = Order(id: 1, items: [], line: Line(sizes: []))
-    let shop = Shop(order: blank, orders: [blank], rows: [[]])
-    var order = blank
-    for i in 0..<count {
-        order = order.copy(items: order.items.appending(i))
-        order = order.adding(i)
-        order = order.logged(i)
-        shop.order = shop.order.copy(items: shop.order.items.appending(i))
-        shop.order = shop.order.adding(i)
-        shop.order = shop.order.sized(i)
-        shop.orders[0] = shop.orders[0].adding(i)
-        shop.rows[0] = shop.rows[0].appending(i)
-    }
-    print(f"{order.items.count} {shop.order.items.count} {shop.order.line.sizes.count}")
-    print(f"{shop.orders[0].items.count} {shop.rows[0].count} {blank.items.count}")
-}
-"#;
-    check_both(
-        "struct_growth",
-        source,
-        "450000 300000 150000\n150000 150000 0\n",
-    );
-}
-
 /// Places that hold a collection: the setup, the old value, one round of the
 /// loop and the final value. `EXPR` stands for the update of the old value.
 const PLACES: &[[&str; 4]] = &[
@@ -1347,6 +1266,48 @@ const PLACES: &[[&str; 4]] = &[
         "v",
         "h.v = FUNCTION(h.v, i)",
         "h.v",
+    ],
+    [
+        "let h = Field(v: big)",
+        "v",
+        "h.v = Part.FUNCTION(h.v, i)",
+        "h.v",
+    ],
+    [
+        "let h = Field(v: big)",
+        "v",
+        "h.v = Side.left.FUNCTION(h.v, i)",
+        "h.v",
+    ],
+    [
+        "let h = Field(v: big)",
+        "self.v",
+        "h.v = h.METHOD(i)",
+        "h.v",
+    ],
+    [
+        "let h = Nest(outer: Outer(part: Part(id: 1, v: big)))",
+        "h.outer.part.v",
+        "h.outer = h.outer.copy(part: h.outer.part.copy(v: EXPR))",
+        "h.outer.part.v",
+    ],
+    [
+        "let h = Holder(part: Part(id: 1, v: big))",
+        "self.v",
+        "h.part = h.part.METHOD(i).copy(id: i)",
+        "h.part.v",
+    ],
+    [
+        "var a = Part(id: 1, v: big)",
+        "self.v",
+        "a = a.STATEMENTS(i)",
+        "a.v",
+    ],
+    [
+        "var a = [Part(id: 1, v: big)]",
+        "self.v",
+        "a[0] = a[0].METHOD(i)",
+        "a[0].v",
     ],
     ["var a = (1, big)", "a.1", "a = (a.0 + 1, EXPR)", "a.1"],
     [
@@ -1405,15 +1366,21 @@ fn check_growth(ty: &str, seed: &str, (size, rounds): (i64, i64), updates: &[(&s
     let mut expected = String::new();
     for (update, (expr, added)) in updates.iter().enumerate() {
         functions += &format!(
-            "func updated{update}(_ v: V, _ i: Int) -> V {{ {} }}\n\
-             impl Part {{ func with{update}(_ i: Int) -> Part {{ self.copy(v: {}) }} }}\n",
-            expr.replace("OLD", "v"),
-            expr.replace("OLD", "self.v"),
+            "func updated{update}(_ v: V, _ i: Int) -> V {{ {on_v} }}\n\
+             impl Side {{ func updated{update}(_ v: V, _ i: Int) -> V {{ {on_v} }} }}\n\
+             impl Field {{ func with{update}(_ i: Int) -> V {{ {on_self} }} }}\n\
+             impl Part {{\n    static func updated{update}(_ v: V, _ i: Int) -> V {{ {on_v} }}\n    \
+             func with{update}(_ i: Int) -> Part {{ self.copy(v: {on_self}) }}\n    \
+             func stepped{update}(_ i: Int) -> Part {{\n        if i < 0 {{ print(i) }}\n        \
+             return self.copy(v: {on_self})\n    }}\n}}\n",
+            on_v = expr.replace("OLD", "v"),
+            on_self = expr.replace("OLD", "self.v"),
         );
         for (place, template) in PLACES.iter().enumerate() {
             let [setup, _, step, result] = template.map(|text| {
                 text.replace("EXPR", &expr.replace("OLD", template[1]))
                     .replace("METHOD", &format!("with{update}"))
+                    .replace("STATEMENTS", &format!("stepped{update}"))
                     .replace("FUNCTION", &format!("updated{update}"))
             });
             functions += &format!(
@@ -1429,6 +1396,9 @@ fn check_growth(ty: &str, seed: &str, (size, rounds): (i64, i64), updates: &[(&s
          class Field {{ var v: V }}\n\
          struct Part {{ let id: Int\n    let v: V }}\n\
          class Holder {{ var part: Part }}\n\
+         struct Outer {{ let part: Part }}\n\
+         class Nest {{ var outer: Outer }}\n\
+         enum Side {{ case left }}\n\
          {functions}\
          func main() {{\n    var v: V = EMPTY\n    {seed}\n    let big = v\n{calls}}}\n"
     )

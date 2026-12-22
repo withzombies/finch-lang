@@ -323,7 +323,7 @@ impl FnLowerer<'_, '_> {
                 return;
             };
             let kind = UpdateKind::DictInsert;
-            let quiet = self.edits_quietly(kind, &ty);
+            let quiet = self.ctx.has_quiet_keys(&ty);
             let ty_is_observable = ty.release_is_observable(&self.ctx.module);
             let value_ty = match &ty {
                 MirType::Dict(_, value) => (**value).clone(),

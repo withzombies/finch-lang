@@ -1,7 +1,7 @@
 //! Two eight-bucket byte sets in place of the heap. The solver forgets the
 //! contents of a raw allocation and would follow every possible callback in
 //! it. `proof_table_first_entry`, `proof_table_growth` and
-//! `proof_set_subtract_larger` run the real allocation.
+//! `proof_table_compact` run the real allocation.
 
 use super::{SEEDS, SET_OPS};
 use crate::arc::header::{record_allocation, record_deallocation};

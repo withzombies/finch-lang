@@ -164,11 +164,16 @@ pub const RT_DICT_LEN: &str = "rt_dict_len";
 pub const RT_DICT_GET: &str = "rt_dict_get";
 pub const RT_DICT_INSERT: &str = "rt_dict_insert";
 pub const RT_DICT_REMOVE: &str = "rt_dict_remove";
+pub const RT_DICT_MERGE: &str = "rt_dict_merge";
 pub const RT_SET_NEW: &str = "rt_set_new";
 pub const RT_SET_LEN: &str = "rt_set_len";
 pub const RT_SET_CONTAINS: &str = "rt_set_contains";
 pub const RT_SET_INSERT: &str = "rt_set_insert";
 pub const RT_SET_REMOVE: &str = "rt_set_remove";
+pub const RT_SET_UNION: &str = "rt_set_union";
+pub const RT_SET_INTERSECTION: &str = "rt_set_intersection";
+pub const RT_SET_SUBTRACTING: &str = "rt_set_subtracting";
+pub const RT_SET_SYMMETRIC_DIFFERENCE: &str = "rt_set_symmetric_difference";
 
 // ---------------------------------------------------------------------------
 // Sync / Atomics / Mutex / Semaphore / Service / Internal Channel
@@ -804,6 +809,12 @@ pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
         may_trap: false,
     },
     RuntimeSymbol {
+        name: RT_DICT_MERGE,
+        category: SymbolCategory::Collection,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
         name: RT_SET_NEW,
         category: SymbolCategory::Collection,
         may_park: false,
@@ -832,6 +843,30 @@ pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
         category: SymbolCategory::Collection,
         may_park: false,
         may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_SET_UNION,
+        category: SymbolCategory::Collection,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_SET_INTERSECTION,
+        category: SymbolCategory::Collection,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_SET_SUBTRACTING,
+        category: SymbolCategory::Collection,
+        may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_SET_SYMMETRIC_DIFFERENCE,
+        category: SymbolCategory::Collection,
+        may_park: false,
+        may_trap: true,
     },
     // Sync
     RuntimeSymbol {
@@ -1357,6 +1392,29 @@ pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
 /// Looks up static metadata for a runtime C symbol name.
 pub fn lookup_runtime_symbol(name: &str) -> Option<&'static RuntimeSymbol> {
     ALL_RUNTIME_SYMBOLS.iter().find(|sym| sym.name == name)
+}
+
+/// Whether a runtime call takes over the caller's claim on its first
+/// argument, a collection or string. It edits storage without another owner
+/// in place and otherwise releases the claim after making a copy.
+pub fn consumes_first_argument(name: &str) -> bool {
+    matches!(
+        name,
+        RT_ARRAY_PUSH
+            | RT_ARRAY_SET
+            | RT_ARRAY_POP
+            | RT_ARRAY_INSERT
+            | RT_ARRAY_REMOVE
+            | RT_DICT_INSERT
+            | RT_DICT_REMOVE
+            | RT_DICT_MERGE
+            | RT_SET_INSERT
+            | RT_SET_REMOVE
+            | RT_SET_UNION
+            | RT_SET_SUBTRACTING
+            | RT_SET_SYMMETRIC_DIFFERENCE
+            | RT_STRING_CONCAT
+    )
 }
 
 #[cfg(test)]

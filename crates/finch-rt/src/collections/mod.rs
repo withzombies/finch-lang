@@ -22,11 +22,12 @@ pub use array::{
 pub use array_edit::{rt_array_insert, rt_array_remove};
 pub use dict::{
     DictOps, KeyEqFn, KeyHashFn, dict_entries, dict_ops_i64_key, dict_ops_string_key, rt_dict_get,
-    rt_dict_insert, rt_dict_len, rt_dict_new, rt_dict_remove,
+    rt_dict_insert, rt_dict_len, rt_dict_merge, rt_dict_new, rt_dict_remove,
 };
 pub use pin::{rt_buffer_borrow_pin, rt_buffer_borrow_unpin};
 pub use set::{
-    SetOps, rt_set_contains, rt_set_insert, rt_set_len, rt_set_new, rt_set_remove, set_elements,
+    SetOps, rt_set_contains, rt_set_insert, rt_set_intersection, rt_set_len, rt_set_new,
+    rt_set_remove, rt_set_subtracting, rt_set_symmetric_difference, rt_set_union, set_elements,
     set_ops_i64, set_ops_string,
 };
 pub use string::{

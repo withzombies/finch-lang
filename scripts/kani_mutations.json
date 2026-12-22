@@ -1713,24 +1713,24 @@
   {
     "id": "set-invert-intersection",
     "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "select(lhs, rhs, true)",
-    "after": "select(lhs, rhs, false)",
+    "before": "select([[lhs, rhs]], true)",
+    "after": "select([[lhs, rhs]], false)",
     "harness": "kani_proofs::set::algebra::proof_set_intersection",
     "expect": "keep the common elements"
   },
   {
     "id": "set-invert-subtraction",
     "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "select(lhs, rhs, false)",
-    "after": "select(lhs, rhs, true)",
+    "before": "select([[lhs, rhs]], false)",
+    "after": "select([[lhs, rhs]], true)",
     "harness": "kani_proofs::set::algebra::proof_set_subtract_larger",
     "expect": "select the elements that remain"
   },
   {
     "id": "set-keep-common-members",
     "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "if rt_set_contains(out, key) {\n                rt_set_remove(out, key)",
-    "after": "if rt_set_contains(out, key) {\n                out",
+    "before": "if rt_set_contains(out, key) {\n                    rt_set_remove(out, key)",
+    "after": "if rt_set_contains(out, key) {\n                    out",
     "harness": "kani_proofs::set::algebra::proof_set_symmetric_difference",
     "expect": "the result has exactly its elements",
     "related": [
@@ -3729,16 +3729,16 @@
   {
     "id": "set-subtract-replaces-table",
     "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "buffer_len(rhs) <= buffer_len(lhs)",
-    "after": "buffer_len(rhs) < buffer_len(lhs)",
+    "before": "buffer_len(rhs) <= buffer_len(lhs) &&",
+    "after": "buffer_len(rhs) < buffer_len(lhs) &&",
     "harness": "kani_proofs::set::algebra::proof_set_subtracting",
     "expect": "unexpected final release of a table that is still in use"
   },
   {
     "id": "set-subtract-keeps-claim",
     "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "            rt_rc_dec(lhs.cast());\n",
-    "after": "            let _ = rt_rc_dec;\n",
+    "before": "let rest = select([[lhs, rhs]], false);\n        rt_rc_dec(lhs.cast());",
+    "after": "let rest = select([[lhs, rhs]], false);",
     "harness": "kani_proofs::set::algebra::proof_set_subtract_larger",
     "expect": "release the consumed claim once",
     "related": [
@@ -3748,8 +3748,8 @@
   {
     "id": "set-subtract-alias-shortcut",
     "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "        if buffer_len(rhs) <= buffer_len(lhs) {",
-    "after": "        if core::ptr::eq(lhs, rhs) {\n            return EMPTY_BUFFER_HANDLE;\n        }\n        if buffer_len(rhs) <= buffer_len(lhs) {",
+    "before": "        if rt_set_is_disjoint(lhs, rhs) {",
+    "after": "        if core::ptr::eq(lhs, rhs) {\n            return EMPTY_BUFFER_HANDLE;\n        }\n        if rt_set_is_disjoint(lhs, rhs) {",
     "harness": "kani_proofs::set::algebra::proof_set_algebra_aliases",
     "expect": "the borrowed operand keeps its own claim"
   },
@@ -3867,5 +3867,109 @@
     "after": "cap.saturating_add(cap)",
     "harness": "kani_proofs::string::proof_string_growth_contract",
     "expect": "|grown| *grown >= needed && (*grown == needed || *grown - cap <= cap / 2)"
+  },
+  {
+    "id": "set-select-keeps-empty-table",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "if out.len() == 0 {",
+    "after": "if out.len() == usize::MAX {",
+    "harness": "kani_proofs::set::algebra::proof_set_subtract_larger",
+    "expect": "an empty result has no table"
+  },
+  {
+    "id": "set-difference-skips-right",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "[[lhs, rhs], [rhs, lhs]]",
+    "after": "[[lhs, rhs], [rhs, rhs]]",
+    "harness": "kani_proofs::set::algebra::proof_set_symmetric_difference",
+    "expect": "the result has exactly its elements"
+  },
+  {
+    "id": "table-compact-retains",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "self.resized(cap, Transfer::Move)",
+    "after": "self.resized(cap, Transfer::Copy)",
+    "harness": "kani_proofs::table::proof_table_compact",
+    "expect": "moving changed a claim"
+  },
+  {
+    "id": "table-compact-leaks-storage",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "let next = self.resized(cap, Transfer::Move);\n            free_storage::<O>(self.buf.cast());",
+    "after": "let next = self.resized(cap, Transfer::Move);",
+    "harness": "kani_proofs::table::proof_table_compact",
+    "expect": "every table is freed once"
+  },
+  {
+    "id": "table-compact-too-early",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "self.cap() / SPARSE < cap",
+    "after": "self.cap() / 2 < cap",
+    "harness": "kani_proofs::table::proof_table_compact",
+    "expect": "move only out of a sparse table without another owner"
+  },
+  {
+    "id": "table-remove-leaks-entry",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "self.release(removed);",
+    "after": "let _ = removed;",
+    "harness": "kani_proofs::table::proof_table_edit_claims",
+    "expect": "an edit changed the wrong claims"
+  },
+  {
+    "id": "table-shared-remove-skips-retain",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "if slot != found {\n                        next.add(entry, Transfer::Copy);",
+    "after": "if slot != found {\n                        next.add(entry, Transfer::Move);",
+    "harness": "kani_proofs::table::proof_table_edit_claims",
+    "expect": "an edit changed the wrong claims"
+  },
+  {
+    "id": "table-shared-replace-skips-retain",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "entry.val = val.cast_mut();\n                }\n                next.add(entry, Transfer::Copy);",
+    "after": "entry.val = val.cast_mut();\n                }\n                next.add(entry, Transfer::Move);",
+    "harness": "kani_proofs::table::proof_table_edit_claims",
+    "expect": "an edit changed the wrong claims"
+  },
+  {
+    "id": "array-push-growth-retains",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "let how = if unique {\n            Transfer::Move\n        } else {\n            Transfer::Copy\n        };",
+    "after": "let how = if unique {\n            Transfer::Copy\n        } else {\n            Transfer::Copy\n        };",
+    "harness": "kani_proofs::array::edit::proof_array_push_second",
+    "expect": "push retained wrong claims"
+  },
+  {
+    "id": "array-push-copy-skips-retain",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "let how = if unique {\n            Transfer::Move\n        } else {\n            Transfer::Copy\n        };",
+    "after": "let how = if unique {\n            Transfer::Move\n        } else {\n            Transfer::Move\n        };",
+    "harness": "kani_proofs::array::edit::proof_array_push_second",
+    "expect": "push retained wrong claims"
+  },
+  {
+    "id": "array-push-frees-early",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "        append(next, &meta.ops, len, elem_ptr);\n        let how = if unique {\n            Transfer::Move\n        } else {\n            Transfer::Copy\n        };\n        let (from, to) = (\n            array_elem_ptr(buf, &meta, 0),\n            array_elem_ptr(next, &next_meta, 0),\n        );\n        transfer(&meta.ops, from, to, len, how);\n        if unique {\n            array_free_storage_only(buf.cast::<ObjHeader>());\n        } else {\n            rt_rc_dec(buf.cast::<ObjHeader>());\n        }\n",
+    "after": "        let how = if unique {\n            Transfer::Move\n        } else {\n            Transfer::Copy\n        };\n        let (from, to) = (\n            array_elem_ptr(buf, &meta, 0),\n            array_elem_ptr(next, &next_meta, 0),\n        );\n        transfer(&meta.ops, from, to, len, how);\n        if unique {\n            array_free_storage_only(buf.cast::<ObjHeader>());\n        } else {\n            rt_rc_dec(buf.cast::<ObjHeader>());\n        }\n        append(next, &meta.ops, len, elem_ptr);\n",
+    "harness": "kani_proofs::array::edit::proof_array_push_second",
+    "expect": "memcpy source region readable"
+  },
+  {
+    "id": "string-concat-frees-early",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "let joined = copy_string_parts(start, more, None);\n        drop(old);\n        joined",
+    "after": "drop(old);\n        copy_string_parts(start, more, None)",
+    "harness": "kani_proofs::string::proof_string_concat_last_claim",
+    "expect": "memcpy source region readable"
+  },
+  {
+    "id": "set-subtract-drops-disjoint",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "if rt_set_is_disjoint(lhs, rhs) {\n            return lhs;",
+    "after": "if rt_set_is_disjoint(lhs, rhs) {\n            return EMPTY_BUFFER_HANDLE;",
+    "harness": "kani_proofs::set::algebra::proof_set_subtract_disjoint",
+    "expect": "the result has exactly its elements"
   }
 ]

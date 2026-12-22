@@ -9,21 +9,23 @@
 //! so each variable that holds the old value can give it up first.
 //!
 //! The same applies to a chain of updates, to nested values and to a call of
-//! a function that only returns such an expression.
+//! a function that only returns such an expression. Every tuple, struct and
+//! enum value is built here, even if nothing in it can be reused.
 
 use std::collections::HashMap;
 
 use finch_diagnostics::Span;
 use finch_sema::hir::HirAssignTarget;
 use finch_sema::updates::{
-    Rebuild, Shape, Update, UpdateKind, always_reads, assigns_locals, rebuild, source, update,
+    Rebuild, Shape, Update, UpdateKind, always_reads, assigns_locals, call_inputs, rebuild, source,
 };
 use finch_sema::{HirExpr, HirExprKind, LocalId as SemaLocalId, Ty};
 
 use super::assignment::Target;
 use super::fn_lower::{FnLowerer, LocalBinding};
-use super::inline::{Inlined, call_inputs};
+use super::inline::Inlined;
 use super::owners::{Owner, extend};
+use super::steps::{Origin, Step, Work};
 use crate::ir::{AggregateKind, LocalId, MirType, Operand, Place, Projection, Rvalue};
 
 /// A value whose operands are evaluated but whose updates are still pending.
@@ -41,7 +43,7 @@ pub(super) enum Pending {
         kind: AggregateKind,
         ty: MirType,
         /// Supplies every field that `parts` leaves out.
-        base: Option<LocalId>,
+        base: Option<Box<Pending>>,
         parts: Vec<(usize, Pending)>,
         span: Span,
     },
@@ -55,6 +57,16 @@ impl Pending {
             held: Vec::new(),
             args,
             span,
+        }
+    }
+
+    /// Let private places keep the collection, so that a chain of updates
+    /// can be applied while later operands still read it. This costs a copy.
+    fn keep_private(&mut self) {
+        let mut next = self;
+        while let Self::Update { source, held, .. } = next {
+            held.clear();
+            next = source;
         }
     }
 }
@@ -72,29 +84,12 @@ pub(super) struct Retired {
 #[derive(Default)]
 struct Plan {
     /// Snapshots bound to a name while the operands are evaluated, each with
-    /// the parts of other snapshots that hold the same value. Nothing reads
-    /// them after the first phase.
+    /// the parts of other snapshots that hold the same value. Any operand can
+    /// read them, so only the second phase may clear one.
     private: HashMap<LocalId, Vec<Place>>,
     /// The plain local being assigned. It gives up its value by itself.
     target: Option<LocalId>,
     retired: Retired,
-}
-
-/// Where the first update of a chain reads its collection.
-struct Origin {
-    local: Option<SemaLocalId>,
-    /// The collection is only a part of the value in that variable.
-    inner: bool,
-}
-
-impl Origin {
-    fn of(expr: &HirExpr) -> Self {
-        let found = source(expr);
-        Self {
-            inner: found.as_ref().is_some_and(|found| !found.path.is_empty()),
-            local: found.map(|found| found.local),
-        }
-    }
 }
 
 impl<'pkg> FnLowerer<'_, 'pkg> {
@@ -107,8 +102,9 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
         value: &HirExpr,
         retired: &mut Retired,
     ) -> Option<Operand> {
-        let owner = self.owner_to_clear(target, place, value);
-        if owner.is_none() && !self.reads_by_snapshot(value) {
+        let step = self.steps(value);
+        let owner = self.owner_to_clear(target, place, &step);
+        if owner.is_none() && !matches!(step.work, Work::Parts { .. }) {
             let new = self.lower_expr(value);
             return self.is_live().then_some(new);
         }
@@ -119,34 +115,25 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
             },
             ..Plan::default()
         };
-        let pending = self.prepare(value, &mut plan, true, 0)?;
+        let pending = self.prepare(&step, &mut plan, true)?;
         *retired = plan.retired;
         let new = self.finish_rebuild(pending, owner.as_slice(), retired);
         Some(Operand::move_local(new))
     }
 
-    /// A tuple, constructor call or `copy` in any other position. A snapshot
-    /// is the last owner of a collection if the variable it comes from is
-    /// not used again.
+    /// A tuple, constructor call, enum case or `copy` in any other position.
+    /// A snapshot is the last owner of a collection if the variable it comes
+    /// from is not used again.
     pub(super) fn lower_rebuild(&mut self, expr: &HirExpr) -> Option<Operand> {
-        let whole = rebuild(expr)?;
-        if !self.reads_by_snapshot(expr) {
-            return None;
-        }
+        rebuild(expr)?;
+        let step = self.steps(expr);
         let mut plan = Plan::default();
-        let Some(pending) = self.prepare_parts(expr, &whole, &mut plan, true, 0) else {
+        let Some(pending) = self.prepare(&step, &mut plan, true) else {
             return Some(Operand::const_void());
         };
         let out = self.finish_rebuild(pending, &[], &mut plan.retired);
         self.release_retired(plan.retired, expr.span);
         Some(Operand::move_local(out))
-    }
-
-    /// Whether `expr` rebuilds a value from the parts of a snapshot.
-    fn reads_by_snapshot(&mut self, expr: &HirExpr) -> bool {
-        rebuild(expr).is_some_and(|whole| {
-            whole.base.is_some() || self.origins(expr, 0).iter().any(|origin| origin.inner)
-        })
     }
 
     pub(super) fn release_retired(&mut self, retired: Retired, span: Span) {
@@ -162,9 +149,9 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
         &mut self,
         target: &HirAssignTarget,
         place: &Target,
-        value: &HirExpr,
+        step: &Step<'_>,
     ) -> Option<Owner> {
-        let origins = self.origins(value, 0);
+        let (value, origins) = (step.expr, &step.origins);
         if origins.is_empty() {
             return None;
         }
@@ -187,7 +174,7 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
                 .ctx
                 .module
                 .place_ty(self.b.func(), container)
-                .is_some_and(|ty| self.edits_quietly(UpdateKind::DictInsert, &ty)),
+                .is_some_and(|ty| self.ctx.has_quiet_keys(&ty)),
             Target::FreshCell(_) | Target::Weak(_) | Target::Tuple(_) | Target::Discard => false,
         };
         safe.then(|| Owner::new(place.clone()))
@@ -204,81 +191,27 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
         !can_be_empty || (always_reads(value, id) && !assigns_locals(value))
     }
 
-    /// Where each update that can reuse storage starts. It is empty if
-    /// evaluating `expr` includes no such update.
-    fn origins(&mut self, expr: &HirExpr, depth: usize) -> Vec<Origin> {
-        if let Some(update) = update(expr) {
-            let ty = self.lower_ty(&update.receiver.ty);
-            if !self.edits_quietly(update.kind, &ty) {
-                return Vec::new();
-            }
-            let mut origins = self.origins(update.receiver, depth);
-            if origins.is_empty() {
-                origins.push(Origin::of(update.receiver));
-            }
-            return origins;
-        }
-        if let Some(whole) = rebuild(expr) {
-            return whole
-                .parts
-                .iter()
-                .flat_map(|(_, part)| self.origins(part, depth))
-                .collect();
-        }
-        let Some(inlined) = self.inlined(expr, depth) else {
-            return Vec::new();
-        };
-        let caller = self.enter_names(&inlined);
-        let mut origins = self.origins(inlined.body, depth + 1);
-        self.exchange_names(caller);
-        // Name the caller's variables instead of the parameters.
-        for origin in &mut origins {
-            let input = inlined
-                .params
-                .iter()
-                .position(|param| Some(*param) == origin.local)
-                .and_then(|index| call_inputs(expr).nth(index));
-            let outer = input.map(Origin::of);
-            origin.inner |= outer.as_ref().is_some_and(|outer| outer.inner);
-            origin.local = outer.and_then(|outer| outer.local);
-        }
-        origins
-    }
-
     /// Evaluate all operands in source order. `last` means that nothing else
     /// remains to be evaluated, so an update that can trap may still wait.
-    fn prepare(
-        &mut self,
-        expr: &HirExpr,
-        plan: &mut Plan,
-        last: bool,
-        depth: usize,
-    ) -> Option<Pending> {
-        let whole = rebuild(expr);
-        // The snapshot behind a `copy` can hold the last claim on the value
-        // being replaced, so its release always has to wait for the store.
-        let copies = whole.as_ref().is_some_and(|whole| whole.base.is_some());
-        if !copies && self.origins(expr, depth).is_empty() {
-            return self.save_expr(expr).map(Pending::Ready);
-        }
-        if let Some(whole) = whole {
-            return self.prepare_parts(expr, &whole, plan, last, depth);
-        }
-        if let Some(update) = update(expr) {
-            return self.prepare_update(&update, plan, last, depth, expr.span);
-        }
-        match self.inlined(expr, depth) {
-            Some(inlined) => self.prepare_inlined(expr, &inlined, plan, last, depth),
-            None => self.save_expr(expr).map(Pending::Ready),
+    fn prepare(&mut self, step: &Step<'_>, plan: &mut Plan, last: bool) -> Option<Pending> {
+        match &step.work {
+            Work::Value => self.save_expr(step.expr).map(Pending::Ready),
+            Work::Update(update, old) => {
+                self.prepare_update(update, old, plan, last, step.expr.span)
+            }
+            Work::Parts { whole, base, parts } => {
+                self.prepare_parts(step.expr, whole, base.as_deref(), parts, plan, last)
+            }
+            Work::Call(inlined, body) => self.prepare_call(step.expr, inlined, body, plan, last),
         }
     }
 
     fn prepare_update(
         &mut self,
         update: &Update<'_>,
+        old: &Step<'_>,
         plan: &mut Plan,
         last: bool,
-        depth: usize,
         span: Span,
     ) -> Option<Pending> {
         let Update {
@@ -286,7 +219,7 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
             receiver,
             operands,
         } = update;
-        let (mut source, held, args) = if self.origins(receiver, depth).is_empty() {
+        let (mut source, held, args) = if matches!(old.work, Work::Value) {
             let held = self.private_places(receiver, plan);
             let value = self.lower_expr(receiver);
             if !self.is_live() {
@@ -296,8 +229,7 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
             let (old, args) = self.save_update_inputs(value, ty, operands, span)?;
             (Pending::Ready(old), held, args)
         } else {
-            let last = last && operands.is_empty();
-            let source = self.prepare(receiver, plan, last, depth)?;
+            let source = self.prepare(old, plan, last && operands.is_empty())?;
             (source, Vec::new(), self.save_operands(operands, span)?)
         };
         // A bad index has to trap before anything else is evaluated.
@@ -305,6 +237,7 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
             && !last
             && let Some(&at) = args.first()
         {
+            source.keep_private();
             let old = self.finish_rebuild(source, &[], &mut plan.retired);
             self.check_index(old, at, span);
             source = Pending::Ready(old);
@@ -322,9 +255,10 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
         &mut self,
         expr: &HirExpr,
         whole: &Rebuild<'_>,
+        base: Option<&Step<'_>>,
+        parts: &[Step<'_>],
         plan: &mut Plan,
         last: bool,
-        depth: usize,
     ) -> Option<Pending> {
         let ty = self.lower_ty(&expr.ty);
         let kind = match (whole.shape, &ty) {
@@ -343,30 +277,32 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
         // the claims of the ones that are not used later. An operand that
         // assigns a variable has to see it change instead.
         let mut names = Vec::new();
-        let by_snapshot = !whole.parts.iter().any(|(_, part)| assigns_locals(part));
-        let base = match whole.base {
-            Some(receiver) => {
-                let held = self.private_places(receiver, plan);
-                let pending = self.prepare(receiver, plan, false, depth)?;
-                let snapshot = self.finish_rebuild(pending, &[], &mut plan.retired);
-                plan.retired.snapshots.push(snapshot);
-                if by_snapshot && let HirExprKind::Local(id) = receiver.kind {
-                    names.extend(self.rename(id, snapshot, held, plan));
+        let by_snapshot = !parts.iter().any(|part| assigns_locals(part.expr));
+        let base = match base {
+            Some(step) => {
+                let held = self.private_places(step.expr, plan);
+                let base = self.prepare(step, plan, false)?;
+                if let (Pending::Ready(snapshot), HirExprKind::Local(id)) = (&base, &step.expr.kind)
+                    && by_snapshot
+                {
+                    names.extend(self.rename(*id, *snapshot, held, plan));
                 }
-                Some(snapshot)
+                Some(Box::new(base))
             }
             None => None,
         };
         if by_snapshot {
-            for origin in self.origins(expr, depth) {
-                if let Some(id) = origin.local
-                    && origin.inner
+            for origin in parts.iter().flat_map(|part| &part.origins) {
+                if let Origin {
+                    local: Some(id),
+                    inner: true,
+                } = *origin
                 {
                     names.extend(self.snapshot_variable(id, plan, expr.span));
                 }
             }
         }
-        let parts = self.prepare_each(expr, &ty, whole, plan, last, depth);
+        let parts = self.prepare_each(expr, &ty, whole, parts, plan, last);
         for (id, binding) in names.into_iter().rev() {
             self.locals.insert(id, binding);
         }
@@ -384,9 +320,9 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
         expr: &HirExpr,
         ty: &MirType,
         whole: &Rebuild<'_>,
+        steps: &[Step<'_>],
         plan: &mut Plan,
         last: bool,
-        depth: usize,
     ) -> Option<Vec<(usize, Pending)>> {
         // A constructor call evaluates the defaults of omitted fields last.
         let owner = self.resolve_ty(&expr.ty);
@@ -399,10 +335,10 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
             omitted.extend(declared.fields.iter().enumerate());
             omitted.retain(|(index, _)| !whole.parts.iter().any(|(part, _)| part == index));
         }
-        let mut parts = Vec::with_capacity(whole.parts.len() + omitted.len());
-        for (position, &(index, part)) in whole.parts.iter().enumerate() {
-            let last = last && omitted.is_empty() && position + 1 == whole.parts.len();
-            parts.push((index, self.prepare(part, plan, last, depth)?));
+        let mut parts = Vec::with_capacity(steps.len() + omitted.len());
+        for (position, (&(index, _), step)) in whole.parts.iter().zip(steps).enumerate() {
+            let last = last && omitted.is_empty() && position + 1 == steps.len();
+            parts.push((index, self.prepare(step, plan, last)?));
         }
         let fields = self.struct_fields(ty);
         for (index, field) in omitted {
@@ -417,13 +353,13 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
         Some(parts)
     }
 
-    fn prepare_inlined(
+    fn prepare_call(
         &mut self,
         expr: &HirExpr,
-        inlined: &Inlined<'pkg>,
+        inlined: &Inlined<'_>,
+        body: &Step<'_>,
         plan: &mut Plan,
         last: bool,
-        depth: usize,
     ) -> Option<Pending> {
         let mut inputs = Vec::with_capacity(inlined.params.len());
         for input in call_inputs(expr) {
@@ -437,7 +373,7 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
         for (param, slot) in inlined.params.iter().zip(inputs) {
             self.locals.insert(*param, LocalBinding::Direct(slot));
         }
-        let pending = self.prepare(inlined.body, plan, last, depth + 1);
+        let pending = self.prepare(body, plan, last);
         self.exchange_names(caller);
         pending
     }
@@ -539,6 +475,8 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
                 parts,
                 span,
             } => {
+                let base = base.map(|base| self.finish_rebuild(*base, owners, retired));
+                retired.snapshots.extend(base);
                 // Read the other fields first. An update can take its
                 // collection from any field of the old value.
                 let mut operands = match base {

@@ -268,21 +268,16 @@ impl<'a> Runtime<'a> {
             ("rt_dict_keys_array", [t]) => heap.snapshot(t, true, false),
             ("rt_dict_values_array", [t]) => heap.snapshot(t, true, true),
             (
-                "rt_set_union"
-                | "rt_set_intersection"
-                | "rt_set_subtracting"
-                | "rt_set_symmetric_difference"
+                RT_SET_UNION
+                | RT_SET_INTERSECTION
+                | RT_SET_SUBTRACTING
+                | RT_SET_SYMMETRIC_DIFFERENCE
                 | "rt_set_is_disjoint"
                 | "rt_set_is_subset",
                 [a, b],
             ) => {
                 let result = heap.set_operation(name, a, b)?;
-                if matches!(
-                    name,
-                    "rt_set_union" | "rt_set_subtracting" | "rt_set_symmetric_difference"
-                ) {
-                    heap.release(a)?;
-                }
+                release_consumed(heap, name, a)?;
                 Ok(result)
             }
             ("rt_set_to_array", [t]) => heap.snapshot(t, false, false),
@@ -374,7 +369,7 @@ impl<'a> Runtime<'a> {
             (RT_STRING_CONCAT, [a, b]) => {
                 let text = heap.string(a)?.to_owned() + heap.string(b)?;
                 let joined = heap.text(text)?;
-                heap.release(a)?;
+                release_consumed(heap, name, a)?;
                 Ok(joined)
             }
             (RT_STRING_FROM_I64 | "rt_string_from_u64", [Int(i)]) => heap.text(i.value.to_string()),
@@ -473,6 +468,15 @@ fn optional(heap: &Heap<'_>, dest: Option<&MirType>, value: Option<Value>) -> Ev
         return Ok(value.unwrap_or(Value::Void));
     };
     heap.variant(ty, u32::from(value.is_some()), value.into_iter().collect())
+}
+
+/// Native code gives its claim on the first operand to an operation that may
+/// edit it in place. The models here always build a new value.
+fn release_consumed(heap: &mut Heap<'_>, name: &str, first: &Value) -> Eval<()> {
+    if consumes_first_argument(name) {
+        heap.release(first)?;
+    }
+    Ok(())
 }
 
 /// process.args() decodes a status byte followed by a big-endian count

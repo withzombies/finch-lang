@@ -234,8 +234,12 @@ assert(byDay["mon"] == .some([0, 1, 2]))
 assert(latest.1 == [0, 1, 2] && draft == .some([0, 1, 2]))
 ```
 
-A function works as well, like `adding` above, if its whole body is one
-expression that returns the updated value.
+Assign the update itself, or put it in a tuple, an initializer, `copy` or an
+enum case, as above. A function works as well, like `adding`, if its whole
+body is one expression that returns the updated value and has no `if`, `match`
+or closure. It can be a free function, a static function or a method of a
+struct, an enum or a class, and it can call another such function. Finch
+follows up to four calls inside each other.
 
 Finch copies the collection if its old value could still be read during the
 update. That happens in these cases:
@@ -245,18 +249,30 @@ update. That happens in these cases:
 - The collection contains class instances and `if let` gave it a name. A name
   keeps its instances until the end of its scope. Use `??` instead, as in
   `draft = .some((draft ?? []).appending(item))`.
+- An `if` or `match` expression chooses the new value of a field, element or
+  entry. Use an `if` or `match` statement with an assignment in each branch
+  that changes the value.
+- One assignment updates several places, as in
+  `(shop.items, shop.names) = (…)`. Write one assignment for each.
+- The update is an argument of another update, as in
+  `shop.map = shop.map.inserting(shop.map.get("a", default: []).appending(1), forKey: "a")`.
+  Assign the entry with a subscript, `shop.map["a"] = …`.
+- One of your functions gets the result of another one, as in
+  `shop.order = shop.order.adding(1).adding(2)`. Write one assignment for each.
+  A chain of built-in updates, as in `items.appending(1).appending(2)`, is fine.
+- The new value of a field, element or entry comes from a trait method, an
+  actor method or a function with a longer body. Update a local variable and
+  store it afterwards.
 - The keys of a dictionary or set have a handwritten `Hashable` or
   `Equatable`, and the collection is not simply a local variable. Keys that
   request both in their header, as in `struct Key: Equatable, Hashable`, avoid
   the copy.
-- `merging` can replace class instances in such a dictionary. Assign the
-  entries with a subscript instead.
-- The new value of a field, element or entry comes from a function with more
-  than one expression in its body. Update a local variable and store it
-  afterwards.
+- `merging` into a field, element or entry copies a dictionary whose values are,
+  or contain, class instances, whatever its keys are. Assign the entries with a
+  subscript instead.
 
-`finch lint` reports the last three cases in a loop as `L0029` when the old value is
-in a field. It does not report array elements or dictionary entries.
+`finch lint` reports the last three cases in a loop as `L0029` when the old
+value is in a field. It does not report array elements or dictionary entries.
 
 Use `appending(contentsOf:)` to combine two arrays. The order within
 each array stays the same.

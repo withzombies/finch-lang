@@ -2,24 +2,26 @@
 //! copy a whole collection on every iteration.
 //!
 //! The compiler reuses the storage when a collection, or a value holding one,
-//! is assigned back to where it came from. Report only the shapes for which
-//! it has to keep the old value complete:
+//! is assigned back to where it came from. [`finch_sema::updates`] decides
+//! when it has to keep the old value complete instead:
 //!
 //! - Handwritten hashing or equality of a key can read the variable.
 //! - Merging a dictionary can release any number of class instances, and a
 //!   `drop` can read the variable.
-//! - A function with more than one expression runs while the variable still
-//!   holds the collection.
-//!
-//! [`finch_sema::updates`] describes these shapes for the compiler as well.
+//! - A call that its caller cannot evaluate itself runs while the variable
+//!   still holds the collection.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use finch_sema::hir::{HirAssignTarget, HirStmt, HirStmtKind};
-use finch_sema::updates::{Shape, UpdateKind, rebuild, single_expression, update};
+use finch_sema::hir::{HirAssignTarget, HirClass, HirEnum, HirStmt, HirStmtKind, HirStruct};
+use finch_sema::updates::{
+    Declarations, KeepsOld, Shape, Source, UpdateKind, call_inputs, expansion, input_names,
+    keeps_old, place, rebuild, single_expression, update,
+};
 use finch_sema::visit::{self, Visitor};
 use finch_sema::{
-    CallTarget, DefId, HirBlock, HirExpr, HirExprKind, HirFunction, LocalId, Ty, WellKnown,
+    CallTarget, CallableKey, DefId, HirBlock, HirExpr, HirExprKind, HirFunction, LocalId, Ty,
+    WellKnown,
 };
 use finch_syntax::ast::AssignOp;
 
@@ -30,32 +32,7 @@ pub fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
     if !ctx.config.is_enabled(LintCode::L0029) {
         return;
     }
-    let program = Program {
-        functions: modules
-            .values()
-            .flat_map(|module| module.callables())
-            .map(|function| (function.def_id, function))
-            .collect(),
-        handwritten: modules
-            .values()
-            .flat_map(|module| &module.impls)
-            .filter(|found| {
-                !found.is_synthesized
-                    && found.trait_def.is_some_and(|id| {
-                        id == WellKnown::Hashable.def_id() || id == WellKnown::Equatable.def_id()
-                    })
-            })
-            .filter_map(|found| found.target_ty.nominal_def())
-            .collect(),
-        names: modules
-            .values()
-            .flat_map(|module| {
-                let structs = module.structs.iter().map(|s| (s.def_id, s.name.as_str()));
-                let enums = module.enums.iter().map(|e| (e.def_id, e.name.as_str()));
-                structs.chain(enums)
-            })
-            .collect(),
-    };
+    let program = Program::new(modules);
     ctx.for_each_body(modules, |_, body, ctx| {
         visit::visit_block(
             body,
@@ -67,93 +44,125 @@ pub fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
     });
 }
 
+/// The declarations of all modules by identity.
 struct Program<'a> {
     functions: BTreeMap<DefId, &'a HirFunction>,
-    /// Types with their own hashing or equality.
-    handwritten: BTreeSet<DefId>,
-    names: BTreeMap<DefId, &'a str>,
+    structs: BTreeMap<DefId, &'a HirStruct>,
+    enums: BTreeMap<DefId, &'a HirEnum>,
+    classes: BTreeMap<DefId, &'a HirClass>,
+    /// Each trait with a type that implements it by hand.
+    handwritten: BTreeSet<(DefId, DefId)>,
+    /// Methods by trait, implementing type and requirement.
+    methods: BTreeMap<(DefId, DefId, &'a CallableKey), &'a HirFunction>,
 }
 
+impl Declarations for Program<'_> {
+    fn structure(&self, def: DefId) -> Option<&HirStruct> {
+        self.structs.get(&def).copied()
+    }
+
+    fn enumeration(&self, def: DefId) -> Option<&HirEnum> {
+        self.enums.get(&def).copied()
+    }
+
+    fn class(&self, def: DefId) -> Option<&HirClass> {
+        self.classes.get(&def).copied()
+    }
+
+    fn is_generated(&self, ty: &Ty, conformance: WellKnown) -> bool {
+        ty.nominal_def()
+            .is_some_and(|def| !self.handwritten.contains(&(conformance.def_id(), def)))
+    }
+}
+
+/// What makes an update copy the collection.
 enum Copies<'a> {
     Key(&'a str),
     Values,
-    Function(&'a str),
+    /// This function runs while the old value is still stored.
+    Function(&'a HirFunction),
 }
 
-/// A place that names the same storage each time.
-#[derive(Clone, PartialEq)]
-struct Path {
-    root: LocalId,
-    fields: Vec<usize>,
-    in_class: bool,
-}
-
-impl Path {
-    fn local(root: LocalId) -> Self {
-        Self {
-            root,
-            fields: Vec::new(),
-            in_class: false,
-        }
-    }
-
-    fn part(mut self, index: usize, in_class: bool) -> Self {
-        self.fields.push(index);
-        self.in_class |= in_class;
-        self
-    }
-
-    /// The last use of a plain local moves its value. Any other place still
-    /// holds the value while the next one is evaluated.
-    fn holds_value(&self) -> bool {
-        !self.fields.is_empty()
-    }
-}
-
-fn path(expr: &HirExpr) -> Option<Path> {
-    match &expr.kind {
-        HirExprKind::Local(root) => Some(Path::local(*root)),
-        HirExprKind::FieldAccess {
-            receiver,
-            field_index,
-            is_class_field,
-            ..
-        } => Some(path(receiver)?.part(*field_index, *is_class_field)),
-        HirExprKind::TupleIndex { receiver, index } => {
-            Some(path(receiver)?.part(*index as usize, false))
-        }
-        _ => None,
-    }
+/// The last use of a plain local moves its value. Any other place still
+/// holds the value while the next one is evaluated.
+fn holds_value(place: &Source) -> bool {
+    !place.path.is_empty()
 }
 
 impl<'a> Program<'a> {
-    fn handwritten_key(&self, collection: &Ty) -> Option<Copies<'a>> {
-        let (Ty::Dict(key, _) | Ty::Set(key)) = collection else {
-            return None;
+    fn new(modules: &'a CheckedModules) -> Self {
+        let all = || modules.values();
+        let impls = || {
+            all().flat_map(|module| &module.impls).filter_map(|found| {
+                let target = found.target_ty.nominal_def()?;
+                Some((found.trait_def?, target, found))
+            })
         };
-        let def = key
-            .nominal_def()
-            .filter(|def| self.handwritten.contains(def))?;
-        self.names.get(&def).copied().map(Copies::Key)
+        Self {
+            functions: all()
+                .flat_map(|module| module.callables())
+                .map(|function| (function.def_id, function))
+                .collect(),
+            structs: all()
+                .flat_map(|module| &module.structs)
+                .map(|found| (found.def_id, found))
+                .collect(),
+            enums: all()
+                .flat_map(|module| &module.enums)
+                .map(|found| (found.def_id, found))
+                .collect(),
+            classes: all()
+                .flat_map(|module| &module.classes)
+                .map(|found| (found.def_id, found))
+                .collect(),
+            handwritten: impls()
+                .filter(|(_, _, found)| !found.is_synthesized)
+                .map(|(conformance, target, _)| (conformance, target))
+                .collect(),
+            methods: impls()
+                .flat_map(|(conformance, target, found)| {
+                    let methods = found.methods.iter();
+                    methods.map(move |method| ((conformance, target, &method.callable_key), method))
+                })
+                .collect(),
+        }
     }
 
-    /// Why an update of `collection` cannot empty the place that holds it.
+    fn name(&self, ty: &Ty) -> Option<&'a str> {
+        let def = ty.nominal_def()?;
+        let structs = self.structs.get(&def).map(|found| &found.name);
+        let enums = || self.enums.get(&def).map(|found| &found.name);
+        let classes = || self.classes.get(&def).map(|found| &found.name);
+        structs.or_else(enums).or_else(classes).map(String::as_str)
+    }
+
+    /// Why an update of `collection` cannot empty the place that holds it. A
+    /// generic function has no answer for its own type parameters.
     fn keeps_old(&self, kind: UpdateKind, collection: &Ty) -> Option<Copies<'a>> {
-        if !kind.hashes_keys() {
+        if collection.mentions_param() {
             return None;
         }
-        let merges_instances = kind == UpdateKind::DictMerge
-            && matches!(collection, Ty::Dict(_, value) if matches!(**value, Ty::Class { .. }));
-        self.handwritten_key(collection)
-            .or(merges_instances.then_some(Copies::Values))
+        match keeps_old(kind, collection, self)? {
+            KeepsOld::Key(ty) => self.name(&ty).map(Copies::Key),
+            KeepsOld::Values => Some(Copies::Values),
+        }
     }
 
     /// Why evaluating `value` copies the collection it takes from `target`.
-    /// `held` tells whether that place still holds it at the same time.
-    fn copies(&self, target: &Path, held: bool, value: &HirExpr) -> Option<Copies<'a>> {
+    /// `held` tells whether that place still holds it at the same time, and
+    /// `depth` counts the calls whose bodies the caller evaluates.
+    fn copies(
+        &self,
+        target: &Source,
+        held: bool,
+        value: &HirExpr,
+        depth: usize,
+    ) -> Option<Copies<'a>> {
         if let Some(update) = update(value) {
-            return (held && path(update.receiver).as_ref() == Some(target))
-                .then(|| self.keeps_old(update.kind, &update.receiver.ty))?;
+            if !held || place(update.receiver).as_ref() != Some(target) {
+                return None;
+            }
+            return self.keeps_old(update.kind, &update.receiver.ty);
         }
         if let Some(whole) = rebuild(value) {
             // Without knowing the active case there is no path to a payload.
@@ -161,50 +170,88 @@ impl<'a> Program<'a> {
                 return None;
             }
             return whole.parts.iter().find_map(|(index, part)| {
-                self.copies(&target.clone().part(*index, false), true, part)
+                self.copies(&target.clone().part(*index, false), true, part, depth)
             });
         }
+        let function = self.called(value)?;
+        // The parameter that receives the old value.
+        let (param, _) = input_names(function)
+            .zip(call_inputs(value))
+            .find(|(_, input)| input.ty == value.ty && place(input).as_ref() == Some(target))?;
+        let passes_unchanged = |wanted: &Ty, arg: &HirExpr| {
+            !wanted.is_noncopyable() && (wanted.mentions_param() || *wanted == arg.ty)
+        };
+        if let Some(inner) = expansion(value, function, depth, self, passes_unchanged) {
+            return self.copies(&Source::local(param), held, inner.body, depth + 1);
+        }
+        (held && self.updates_part(function, param, &mut BTreeSet::new()))
+            .then_some(Copies::Function(function))
+    }
+
+    /// The function that a call always reaches.
+    fn called(&self, call: &HirExpr) -> Option<&'a HirFunction> {
         let HirExprKind::Call {
-            receiver,
-            target: CallTarget::Direct { def_id, .. },
-            args,
-            ..
-        } = &value.kind
+            receiver, target, ..
+        } = &call.kind
         else {
             return None;
         };
-        let function: &'a HirFunction = self.functions.get(def_id)?;
-        let own = function.locals.iter().filter(|local| local.is_self);
-        let params = own
-            .map(|local| local.id)
-            .chain(function.params.iter().map(|param| param.local_id));
-        // The parameter that receives the old value.
-        let (param, _) = params
-            .zip(receiver.as_deref().into_iter().chain(args))
-            .find(|(_, input)| input.ty == value.ty && path(input).as_ref() == Some(target))?;
-        if let Some(body) = single_expression(function) {
-            return self.copies(&Path::local(param), held, body);
+        match target {
+            CallTarget::Direct { def_id, .. } => self.functions.get(def_id).copied(),
+            CallTarget::TraitConformance {
+                trait_def,
+                method_def,
+                static_receiver,
+                ..
+            } => {
+                let owner = receiver.as_deref().map(|value| &value.ty);
+                let owner = owner.or(static_receiver.as_deref())?.nominal_def()?;
+                let requirement = self.functions.get(method_def).copied()?;
+                let key = (*trait_def, owner, &requirement.callable_key);
+                self.methods.get(&key).copied().or(Some(requirement))
+            }
+            _ => None,
         }
-        (held && updates_collection_in(function, param))
-            .then_some(Copies::Function(function.name.as_str()))
+    }
+
+    /// Whether the body updates a collection that `param` is or contains, or
+    /// passes `param` on to a function that does. Text is usually short, and
+    /// a class instance keeps its own collections.
+    fn updates_part(
+        &self,
+        function: &HirFunction,
+        param: LocalId,
+        seen: &mut BTreeSet<DefId>,
+    ) -> bool {
+        let Some(body) = &function.body else {
+            return false;
+        };
+        if !seen.insert(function.def_id) {
+            return false;
+        }
+        let is_part = |expr: &HirExpr| {
+            place(expr).is_some_and(|found| found.local == param && !found.in_class)
+        };
+        let mut found = false;
+        visit::visit_block(body, &mut |expr: &HirExpr| {
+            found |= match update(expr) {
+                Some(update) => update.kind != UpdateKind::StringJoin && is_part(update.receiver),
+                None => self.called(expr).is_some_and(|callee| {
+                    input_names(callee)
+                        .zip(call_inputs(expr))
+                        .filter(|(_, input)| input.ty == expr.ty && is_part(input))
+                        .any(|(inner, _)| self.updates_part(callee, inner, seen))
+                }),
+            };
+            true
+        });
+        found
     }
 }
 
-/// Whether the body updates a collection that `param` is or contains. Text
-/// is usually short, and a class instance keeps its own collections.
-fn updates_collection_in(function: &HirFunction, param: LocalId) -> bool {
-    let Some(body) = &function.body else {
-        return false;
-    };
-    let mut found = false;
-    visit::visit_block(body, &mut |expr: &HirExpr| {
-        found |= update(expr)
-            .filter(|update| update.kind != UpdateKind::StringJoin)
-            .and_then(|update| path(update.receiver))
-            .is_some_and(|path| path.root == param && !path.in_class);
-        true
-    });
-    found
+/// Whether the caller could apply the update if the body only returned it.
+fn can_be_expression(function: &HirFunction) -> bool {
+    function.trait_def.is_none() && single_expression(function).is_none()
 }
 
 struct Loops<'a, 'b, 'c> {
@@ -240,30 +287,29 @@ impl Visitor for Updates<'_, '_, '_> {
         else {
             return;
         };
-        let place = match target {
-            HirAssignTarget::Local(root) => Some(Path::local(*root)),
+        let stored = match target {
+            HirAssignTarget::Local(root) => Some(Source::local(*root)),
             HirAssignTarget::Field {
                 receiver,
                 field_index,
                 is_class_field,
                 is_weak: false,
                 ..
-            } => path(receiver).map(|path| path.part(*field_index, *is_class_field)),
+            } => place(receiver).map(|found| found.part(*field_index, *is_class_field)),
             HirAssignTarget::Index {
                 receiver,
                 is_dict: true,
                 ..
-            } => path(receiver),
+            } => place(receiver),
             _ => None,
         };
-        let Some(place) = place else { return };
+        let Some(stored) = stored else { return };
         let copies = match target {
             // `self.map[key] = value` is an insertion.
-            HirAssignTarget::Index { receiver, .. } => place
-                .holds_value()
+            HirAssignTarget::Index { receiver, .. } => holds_value(&stored)
                 .then(|| self.program.keeps_old(UpdateKind::DictInsert, &receiver.ty))
                 .flatten(),
-            _ => self.program.copies(&place, place.holds_value(), value),
+            _ => self.program.copies(&stored, holds_value(&stored), value, 0),
         };
         let (message, help) = match copies {
             None => return,
@@ -281,14 +327,20 @@ impl Visitor for Updates<'_, '_, '_> {
                 "assign each entry with a subscript, or build the dictionary in a local variable and store it after the loop"
                     .to_owned(),
             ),
-            Some(Copies::Function(name)) => (
-                format!(
-                    "`{name}` copies the whole collection on every iteration, because the old value is still stored while it runs"
-                ),
-                format!(
-                    "make the updated value the whole body of `{name}`, or update a local variable and store it after the loop"
-                ),
-            ),
+            Some(Copies::Function(function)) => {
+                let name = &function.name;
+                let store = "update a local variable and store it after the loop";
+                (
+                    format!(
+                        "`{name}` copies the whole collection on every iteration, because the old value is still stored while it runs"
+                    ),
+                    if can_be_expression(function) {
+                        format!("make the updated value the whole body of `{name}`, or {store}")
+                    } else {
+                        store.to_owned()
+                    },
+                )
+            }
         };
         self.ctx.emit_warning(
             LintCode::L0029,

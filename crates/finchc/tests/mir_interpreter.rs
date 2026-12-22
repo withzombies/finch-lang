@@ -833,3 +833,136 @@ func main() {
         }
     }
 }
+
+/// An operand after an update can read the same field again. Compare each
+/// combination with a program that saves both operands in variables first.
+/// The value read is not used afterwards, so its storage may be reused.
+#[test]
+fn a_later_operand_reads_the_value_from_before_the_update() {
+    let parts = [
+        ("P(xs: [0, 1, 2], n: 1)", "root", ["root = ", ""]),
+        (
+            "Q(p: P(xs: [0, 1, 2], n: 1), k: 2)",
+            "root.p",
+            ["root.p = ", ""],
+        ),
+        (
+            "(P(xs: [0, 1, 2], n: 1), 2)",
+            "root.0",
+            ["root = (", ", 2)"],
+        ),
+    ];
+    let updates = [
+        "PART.xs.appending(4)",
+        "PART.xs.replacing(at: 1, with: 8).appending(5)",
+        "PART.xs.appending(4).replacing(at: 0, with: 9)",
+        "pushed(PART.xs.removingLast(), 6).replacing(at: 0, with: 7)",
+        "pushed(PART.xs, 6)",
+    ];
+    let reads = ["PART.xs", "PART.xs.appending(2)", "[PART.xs.count]"];
+    let results = [
+        "return (UPDATE, READ)",
+        "let r = Pair(a: UPDATE, b: READ)\n    return (r.a, r.b)",
+        "let r = Pair(a: [], b: []).copy(a: UPDATE, b: READ)\n    return (r.a, r.b)",
+        "let r = (PART.copy(xs: UPDATE).copy(n: 3), READ)\n    return (r.0.xs, r.1)",
+        "let r = (PART.adding(4).copy(n: 3), READ)\n    return (r.0.xs, r.1)",
+        "let r = (Pair(a: [], b: []).with(UPDATE).copy(b: [1]), READ)\n    return (r.0.a, r.1)",
+        "BEFOREP(xs: UPDATE, n: READ.count)AFTER\n    return (PART.xs, [PART.n])",
+        "BEFOREPART.adding(3).copy(xs: UPDATE, n: READ.count)AFTER\n    return (PART.xs, [PART.n])",
+    ];
+    let mut functions = String::new();
+    let mut calls = String::new();
+    let mut count = 0;
+    for (start, part, [before, after]) in parts {
+        for (update, read) in updates
+            .iter()
+            .flat_map(|update| reads.map(|read| (update, read)))
+        {
+            // One large `main` would take most of the compile time.
+            functions += &format!("func check{count}() {{\n");
+            calls += &format!("    check{count}()\n");
+            let mut cases = String::new();
+            for result in results {
+                let direct = result.replace("UPDATE", update).replace("READ", read);
+                let saved = result.replace("UPDATE", "u").replace("READ", "r0");
+                for (name, body) in [
+                    ("direct", direct),
+                    (
+                        "saved",
+                        format!("let u = {update}\n    let r0 = {read}\n    {saved}"),
+                    ),
+                ] {
+                    cases += &format!(
+                        "func {name}{count}() -> ([Int], [Int]) {{\n    var root = {start}\n    {}\n}}\n",
+                        body.replace("BEFORE", before)
+                            .replace("AFTER", after)
+                            .replace("PART", part)
+                    );
+                }
+                functions += &format!(
+                    "    if direct{count}() != saved{count}() {{ print(\"{count}: {} {}\") }}\n",
+                    result.lines().next().unwrap_or_default(),
+                    update.replace("PART", part),
+                );
+                count += 1;
+            }
+            functions += &format!("}}\n{cases}");
+        }
+    }
+    let source = format!(
+        "struct P {{ let xs: [Int]\n    let n: Int }}\n\
+         impl P {{ func adding(_ x: Int) -> P {{ self.copy(xs: self.xs.appending(x)) }} }}\n\
+         struct Q {{ var p: P\n    let k: Int }}\n\
+         struct Pair {{ let a: [Int]\n    let b: [Int] }}\n\
+         impl Pair {{ func with(_ a: [Int]) -> Pair {{ self.copy(a: a.appending(0)) }} }}\n\
+         func pushed(_ xs: [Int], _ x: Int) -> [Int] {{ xs.appending(x) }}\n\
+         {functions}func main() {{\n{calls}    print({count})\n}}\n"
+    );
+    both_backends("later_reads", &source, "360\n");
+}
+
+/// The interpreter reports a claim that is lost or released twice, whether
+/// an operand is used again, used for the last time or on both sides.
+#[test]
+fn set_algebra_accounts_for_every_operand() {
+    let source = r#"
+func sorted(_ set: Set<Int>) -> String {
+    var found = ""
+    for i in 0..<9 { if set.contains(i) { found += f"{i}" } }
+    return found
+}
+func made(_ items: [Int]) -> Set<Int> { Set.from(items) }
+func last(_ items: [Int], _ more: [Int]) -> String {
+    let a = made(items)
+    let b = made(items)
+    let c = made(items)
+    let d = made(items)
+    let other = made(more)
+    return f"{sorted(a.union(other))} {sorted(b.intersection(other))} {sorted(c.subtracting(other))} {sorted(d.symmetricDifference(other))}"
+}
+func main() {
+    let left = made([1, 2, 3])
+    for more in [[3, 4], [2], [1, 2, 3, 4], []] {
+        let right = made(more)
+        print(f"{sorted(left.union(right))} {sorted(left.intersection(right))} {sorted(left.subtracting(right))} {sorted(left.symmetricDifference(right))}")
+        print(last([1, 2, 3], more))
+        print(last(more, [1, 2, 3]))
+        assert(sorted(left) == "123" && right.count == more.count)
+    }
+    print(f"{sorted(left.union(left))} {sorted(left.intersection(left))} {sorted(left.subtracting(left))}|{sorted(left.symmetricDifference(left))}")
+    let alias = left
+    print(f"{sorted(left.subtracting(alias))}|{sorted(alias)}")
+}
+"#;
+    both_backends(
+        "set_algebra",
+        source,
+        concat!(
+            "1234 3 12 124\n1234 3 12 124\n1234 3 4 124\n",
+            "123 2 13 13\n123 2 13 13\n123 2  13\n",
+            "1234 123  4\n1234 123  4\n1234 123 4 4\n",
+            "123  123 123\n123  123 123\n123   123\n",
+            "123 123 |\n|123\n",
+        ),
+    );
+}
