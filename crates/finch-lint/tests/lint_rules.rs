@@ -552,6 +552,19 @@ func zipAll(_ chunks: [[UInt8]]) {
 "#;
     assert_eq!(warning_codes(bad), vec!["L0008"]);
 
+    let bad_index = r#"
+import compress
+
+func countSizes(_ chunks: [[UInt8]]) -> [Int: Int] {
+    var sizes: [Int: Int] = [:]
+    for chunk in chunks {
+        sizes[compress.gzip(chunk).unwrapOr([]).count] = 1
+    }
+    return sizes
+}
+"#;
+    assert_eq!(warning_codes(bad_index), vec!["L0008"]);
+
     let clean_concurrent = r#"
 import compress
 

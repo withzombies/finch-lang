@@ -1,9 +1,9 @@
 //! Immutable AST visitor trait and default recursive traversal walkers.
 
 use super::{
-    AssignTarget, Block, Decl, DeclKind, Expr, ExprKind, FuncDecl, GenericParam, IfCondition,
-    ImplItem, Param, Path, Pattern, PatternKind, SourceFile, Stmt, StmtKind, TraitBound, TypeExpr,
-    TypeKind, WhereClause, WherePredicate,
+    AssignTarget, Block, ClassDecl, Decl, DeclKind, Expr, ExprKind, FuncDecl, GenericParam,
+    IfCondition, ImplItem, Param, Path, Pattern, PatternKind, SourceFile, Stmt, StmtKind,
+    StructDecl, TraitBound, TypeExpr, TypeKind, WhereClause, WherePredicate,
 };
 
 /// Immutable AST visitor with default recursive traversal via `walk_*` functions.
@@ -158,6 +158,40 @@ pub fn walk_decl<'ast, V: Visitor<'ast>>(v: &mut V, decl: &'ast Decl) {
     }
 }
 
+/// Visit the code that a declaration runs, but not its signature, defaults
+/// or test arguments.
+pub fn walk_bodies<'ast, V: Visitor<'ast>>(v: &mut V, decl: &'ast Decl) {
+    let function = |v: &mut V, func: &'ast FuncDecl| {
+        if let Some(body) = &func.body {
+            v.visit_block(body);
+        }
+    };
+    match &decl.kind {
+        DeclKind::Func(func) => function(v, func),
+        DeclKind::Struct(StructDecl { computed_props, .. })
+        | DeclKind::Class(ClassDecl { computed_props, .. }) => {
+            for property in computed_props {
+                v.visit_block(&property.body);
+            }
+        }
+        DeclKind::Trait(t) => {
+            for method in &t.methods {
+                function(v, method);
+            }
+        }
+        DeclKind::Impl(imp) => {
+            for item in &imp.items {
+                match item {
+                    ImplItem::Init(init) => v.visit_block(&init.body),
+                    ImplItem::Method(method) => function(v, method),
+                }
+            }
+        }
+        DeclKind::ModuleLet(m) => v.visit_expr(&m.init),
+        DeclKind::Import(_) | DeclKind::Enum(_) | DeclKind::TypeAlias(_) | DeclKind::Error => {}
+    }
+}
+
 pub fn walk_func_decl<'ast, V: Visitor<'ast>>(v: &mut V, func: &'ast FuncDecl) {
     for row in &func.test_cases {
         for arg in &row.arguments {
@@ -224,7 +258,7 @@ pub fn walk_block<'ast, V: Visitor<'ast>>(v: &mut V, block: &'ast Block) {
     }
 }
 
-fn walk_if_conditions<'ast, V: Visitor<'ast>>(v: &mut V, conds: &'ast [IfCondition]) {
+pub fn walk_conditions<'ast, V: Visitor<'ast>>(v: &mut V, conds: &'ast [IfCondition]) {
     for cond in conds {
         match cond {
             IfCondition::Expr(e) => v.visit_expr(e),
@@ -283,11 +317,11 @@ pub fn walk_stmt<'ast, V: Visitor<'ast>>(v: &mut V, stmt: &'ast Stmt) {
             conditions,
             else_body,
         } => {
-            walk_if_conditions(v, conditions);
+            walk_conditions(v, conditions);
             v.visit_block(else_body);
         }
         StmtKind::While { conditions, body } => {
-            walk_if_conditions(v, conditions);
+            walk_conditions(v, conditions);
             v.visit_block(body);
         }
         StmtKind::For {
@@ -400,7 +434,7 @@ pub fn walk_expr<'ast, V: Visitor<'ast>>(v: &mut V, expr: &'ast Expr) {
             then_branch,
             else_branch,
         } => {
-            walk_if_conditions(v, conditions);
+            walk_conditions(v, conditions);
             v.visit_block(then_branch);
             if let Some(e) = else_branch {
                 v.visit_expr(e);

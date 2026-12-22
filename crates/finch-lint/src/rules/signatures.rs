@@ -6,7 +6,7 @@ use finch_syntax::ast::{
 };
 
 use crate::LintCode;
-use crate::rules::{LintContext, walk_ast_decls_blocks};
+use crate::rules::{LintContext, walk_ast_blocks};
 
 /// Minimum tuple element count flagged by `L0004`.
 pub const WIDE_TUPLE_THRESHOLD: usize = 3;
@@ -27,7 +27,7 @@ pub fn check_file(file: &ast::SourceFile, ctx: &mut LintContext<'_>) {
     }
 
     // Also inspect any nested local function declarations inside blocks.
-    walk_ast_decls_blocks(&file.decls, &mut |block| {
+    walk_ast_blocks(file, |block| {
         for stmt in &block.stmts {
             check_stmt_nested_decl(stmt, check_l4, check_l5, ctx);
         }

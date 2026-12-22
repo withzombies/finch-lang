@@ -9,9 +9,8 @@ use std::collections::BTreeMap;
 
 use finch_sema::visit::{self, Visitor};
 use finch_sema::{CallTarget, DefId, HirBlock, HirExpr, HirExprKind, ModuleId, Ty};
-use finch_syntax::ast::{
-    self, Block, CallArg, Decl, DeclKind, Expr, ExprKind, IfCondition, ImplItem, Stmt, StmtKind,
-};
+use finch_syntax::ast::visit::Visitor as _;
+use finch_syntax::ast::{self, CallArg, Decl, Expr, ExprKind, Stmt, StmtKind};
 
 use crate::rules::{LintContext, unwrap_grouped};
 use crate::{CheckedModules, LintCode};
@@ -103,7 +102,7 @@ pub fn check_file(file: &ast::SourceFile, ctx: &mut LintContext<'_>) {
         loop_depth: 0,
         concurrent_depth: 0,
     };
-    visitor.visit_decls(&file.decls);
+    visitor.visit_source_file(file);
 }
 
 struct PerfVisitor<'a, 'b> {
@@ -114,240 +113,69 @@ struct PerfVisitor<'a, 'b> {
     concurrent_depth: usize,
 }
 
-impl PerfVisitor<'_, '_> {
-    fn visit_decls(&mut self, decls: &[Decl]) {
-        for decl in decls {
-            match &decl.kind {
-                DeclKind::Func(func) => {
-                    if let Some(body) = &func.body {
-                        self.visit_isolated_block(body);
-                    }
-                }
-                DeclKind::Struct(s) => {
-                    for prop in &s.computed_props {
-                        self.visit_isolated_block(&prop.body);
-                    }
-                }
-                DeclKind::Class(c) => {
-                    for prop in &c.computed_props {
-                        self.visit_isolated_block(&prop.body);
-                    }
-                }
-                DeclKind::Trait(t) => {
-                    for m in &t.methods {
-                        if let Some(body) = &m.body {
-                            self.visit_isolated_block(body);
-                        }
-                    }
-                }
-                DeclKind::Impl(imp) => {
-                    for item in &imp.items {
-                        match item {
-                            ImplItem::Init(init) => self.visit_isolated_block(&init.body),
-                            ImplItem::Method(m) => {
-                                if let Some(body) = &m.body {
-                                    self.visit_isolated_block(body);
-                                }
-                            }
-                        }
-                    }
-                }
-                DeclKind::ModuleLet(m) => {
-                    let saved_loop = self.loop_depth;
-                    let saved_conc = self.concurrent_depth;
-                    self.loop_depth = 0;
-                    self.concurrent_depth = 0;
-                    self.visit_expr(&m.init);
-                    self.loop_depth = saved_loop;
-                    self.concurrent_depth = saved_conc;
-                }
-                DeclKind::Import(_)
-                | DeclKind::Enum(_)
-                | DeclKind::TypeAlias(_)
-                | DeclKind::Error => {}
-            }
-        }
+impl<'ast> ast::visit::Visitor<'ast> for PerfVisitor<'_, '_> {
+    /// The body of a declaration runs apart from the loop around it.
+    fn visit_decl(&mut self, decl: &'ast Decl) {
+        let outside = (self.loop_depth, self.concurrent_depth);
+        (self.loop_depth, self.concurrent_depth) = (0, 0);
+        ast::visit::walk_bodies(self, decl);
+        (self.loop_depth, self.concurrent_depth) = outside;
     }
 
-    fn visit_isolated_block(&mut self, block: &Block) {
-        let saved_loop = self.loop_depth;
-        let saved_conc = self.concurrent_depth;
-        self.loop_depth = 0;
-        self.concurrent_depth = 0;
-        self.visit_block(block);
-        self.loop_depth = saved_loop;
-        self.concurrent_depth = saved_conc;
-    }
-
-    fn visit_block(&mut self, block: &Block) {
-        for stmt in &block.stmts {
-            self.visit_stmt(stmt);
-        }
-    }
-
-    fn visit_stmt(&mut self, stmt: &Stmt) {
-        match &stmt.kind {
-            StmtKind::Let { init: Some(e), .. }
-            | StmtKind::Var { init: Some(e), .. }
-            | StmtKind::ParLet { init: e, .. }
-            | StmtKind::Assign { value: e, .. }
-            | StmtKind::Return(Some(e))
-            | StmtKind::Expr { expr: e, .. } => self.visit_expr(e),
-            StmtKind::Guard {
-                conditions,
-                else_body,
-            } => {
-                for c in conditions {
-                    self.visit_cond(c);
-                }
-                self.visit_block(else_body);
-            }
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        let body = match &stmt.kind {
             StmtKind::While { conditions, body } => {
-                for c in conditions {
-                    self.visit_cond(c);
-                }
-                self.loop_depth = self.loop_depth.saturating_add(1);
-                self.visit_block(body);
-                self.loop_depth = self.loop_depth.saturating_sub(1);
+                ast::visit::walk_conditions(self, conditions);
+                body
             }
             StmtKind::For { iterable, body, .. } => {
                 self.visit_expr(iterable);
-                self.loop_depth = self.loop_depth.saturating_add(1);
-                self.visit_block(body);
-                self.loop_depth = self.loop_depth.saturating_sub(1);
+                body
             }
-            StmtKind::Decl(d) => self.visit_decls(core::slice::from_ref(d.as_ref())),
-            StmtKind::Let { init: None, .. }
-            | StmtKind::Var { init: None, .. }
-            | StmtKind::Return(None)
-            | StmtKind::Break
-            | StmtKind::Continue
-            | StmtKind::Error => {}
-        }
+            _ => return ast::visit::walk_stmt(self, stmt),
+        };
+        self.loop_depth = self.loop_depth.saturating_add(1);
+        self.visit_block(body);
+        self.loop_depth = self.loop_depth.saturating_sub(1);
     }
 
-    fn visit_cond(&mut self, cond: &IfCondition) {
-        match cond {
-            IfCondition::Expr(e) | IfCondition::Case { value: e, .. } => self.visit_expr(e),
-            IfCondition::Let { value: Some(e), .. } => self.visit_expr(e),
-            IfCondition::Let { value: None, .. } => {}
-        }
-    }
-
-    fn visit_expr(&mut self, expr: &Expr) {
-        match &expr.kind {
-            ExprKind::Call { callee, args, .. } => {
-                if self.check_l8
-                    && self.loop_depth > 0
-                    && self.concurrent_depth == 0
-                    && let Some((recv, method)) = match_sequential_work_call(callee)
-                {
-                    self.ctx.emit_warning(
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        let ExprKind::Call { callee, args, .. } = &expr.kind else {
+            return ast::visit::walk_expr(self, expr);
+        };
+        if self.check_l8
+            && self.loop_depth > 0
+            && self.concurrent_depth == 0
+            && let Some((recv, method)) = match_sequential_work_call(callee)
+        {
+            self.ctx.emit_warning(
                         LintCode::L0008,
                         expr.span,
                         format!("sequential `{recv}.{method}` call inside a loop"),
                         "executes one I/O or CPU-bound operation per iteration sequentially",
                         "consider parallelizing across green threads with `withScope` (`scope.spawn`) or `streams.parMap`",
                     );
-                }
+        }
 
-                if self.check_l9 && is_manual_middleware_stack(callee, args) {
-                    self.ctx.emit_warning(
+        if self.check_l9 && is_manual_middleware_stack(callee, args) {
+            self.ctx.emit_warning(
                         LintCode::L0009,
                         expr.span,
                         "manual 3-layer HTTP middleware stack wrapping `NativeHttpTransport`",
                         "verbose nested transport construction",
                         "use `http.resilientClient(userAgent: ...)` or fluent `.withUserAgent(...).withRetries()` instead",
                     );
-                }
+        }
 
-                self.visit_expr(callee);
-                let enters_concurrency = is_concurrency_scope_call(callee);
-                for arg in args {
-                    if enters_concurrency
-                        && matches!(unwrap_grouped(&arg.value).kind, ExprKind::Closure { .. })
-                    {
-                        self.concurrent_depth = self.concurrent_depth.saturating_add(1);
-                        self.visit_expr(&arg.value);
-                        self.concurrent_depth = self.concurrent_depth.saturating_sub(1);
-                    } else {
-                        self.visit_expr(&arg.value);
-                    }
-                }
-            }
-            ExprKind::Block(b) | ExprKind::Closure { body: b, .. } => self.visit_block(b),
-            ExprKind::If {
-                conditions,
-                then_branch,
-                else_branch,
-            } => {
-                for c in conditions {
-                    self.visit_cond(c);
-                }
-                self.visit_block(then_branch);
-                if let Some(eb) = else_branch {
-                    self.visit_expr(eb);
-                }
-            }
-            ExprKind::Match { subject, arms } => {
-                self.visit_expr(subject);
-                for arm in arms {
-                    if let Some(g) = &arm.guard {
-                        self.visit_expr(g);
-                    }
-                    self.visit_expr(&arm.body);
-                }
-            }
-            ExprKind::Grouped(inner)
-            | ExprKind::Unary { operand: inner, .. }
-            | ExprKind::FieldAccess {
-                receiver: inner, ..
-            }
-            | ExprKind::TupleIndex {
-                receiver: inner, ..
-            }
-            | ExprKind::OptionalChain {
-                receiver: inner, ..
-            }
-            | ExprKind::Propagate(inner)
-            | ExprKind::ForceUnwrap(inner)
-            | ExprKind::TypeApply { target: inner, .. }
-            | ExprKind::Expect { expr: inner, .. } => self.visit_expr(inner),
-            ExprKind::Binary { lhs, rhs, .. }
-            | ExprKind::Index {
-                receiver: lhs,
-                index: rhs,
-            } => {
-                self.visit_expr(lhs);
-                self.visit_expr(rhs);
-            }
-            ExprKind::Tuple(elems) => {
-                for e in elems {
-                    self.visit_expr(&e.value);
-                }
-            }
-            ExprKind::ArrayLit(elems) => {
-                for e in elems {
-                    self.visit_expr(e);
-                }
-            }
-            ExprKind::DictLit(entries) => {
-                for (k, v) in entries {
-                    self.visit_expr(k);
-                    self.visit_expr(v);
-                }
-            }
-            ExprKind::InterpolatedString(parts) => {
-                for p in parts {
-                    for e in p.expressions() {
-                        self.visit_expr(e);
-                    }
-                }
-            }
-            ExprKind::MethodSelector {
-                receiver: Some(r), ..
-            } => self.visit_expr(r),
-            _ => {}
+        self.visit_expr(callee);
+        let enters_concurrency = is_concurrency_scope_call(callee);
+        for arg in args {
+            let runs_apart = enters_concurrency
+                && matches!(unwrap_grouped(&arg.value).kind, ExprKind::Closure { .. });
+            let depth = self.concurrent_depth;
+            self.concurrent_depth = depth.saturating_add(usize::from(runs_apart));
+            self.visit_expr(&arg.value);
+            self.concurrent_depth = depth;
         }
     }
 }

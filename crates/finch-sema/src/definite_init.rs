@@ -11,7 +11,7 @@ use crate::collect::{FieldInfo, SemaContext};
 use crate::first_stores::FirstStores;
 use crate::hir::{
     FuncKind, HirAssignTarget, HirBlock, HirCondition, HirExpr, HirExprKind, HirFunction,
-    HirPattern, HirPatternKind, HirStmt, HirStmtKind,
+    HirPattern, HirStmt, HirStmtKind,
 };
 use crate::ids::LocalId;
 use crate::ty::Ty;
@@ -439,19 +439,9 @@ impl<'a> InitChecker<'a> {
     }
 
     fn mark_pattern_init(&self, pat: &HirPattern, init_state: InitState, state: &mut FlowState) {
-        match &pat.kind {
-            HirPatternKind::Binding(loc) => {
-                state.locals.insert(*loc, init_state);
-            }
-            HirPatternKind::Tuple(elems)
-            | HirPatternKind::EnumCase { args: elems, .. }
-            | HirPatternKind::Or(elems) => {
-                for e in elems {
-                    self.mark_pattern_init(e, init_state, state);
-                }
-            }
-            HirPatternKind::Wildcard | HirPatternKind::Literal(_) | HirPatternKind::Error => {}
-        }
+        pat.for_each_binding(&mut |local| {
+            state.locals.insert(local, init_state);
+        });
     }
 
     fn check_assign_target_read(

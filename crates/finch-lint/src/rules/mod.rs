@@ -22,7 +22,8 @@ use std::collections::BTreeSet;
 use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, SourceMap, Span};
 use finch_sema::visit;
 use finch_sema::{FuncKind, HirBlock, HirExpr, HirFunction};
-use finch_syntax::ast::{self, Expr, ExprKind, IfCondition, Stmt, StmtKind};
+use finch_syntax::ast::visit::Visitor;
+use finch_syntax::ast::{self, Expr, ExprKind};
 
 use crate::CheckedModules;
 use crate::suppression::SuppressionMap;
@@ -185,200 +186,18 @@ pub fn walk_hir_expr(root: &HirExpr, f: &mut impl FnMut(&HirExpr)) {
     });
 }
 
-/// Visits every `ast::Block` inside a slice of declarations.
-pub fn walk_ast_decls_blocks<F>(decls: &[ast::Decl], f: &mut F)
-where
-    F: FnMut(&ast::Block),
-{
-    for decl in decls {
-        match &decl.kind {
-            ast::DeclKind::Func(func) => {
-                if let Some(body) = &func.body {
-                    walk_ast_block(body, f);
-                }
-            }
-            ast::DeclKind::Struct(s) => {
-                for prop in &s.computed_props {
-                    walk_ast_block(&prop.body, f);
-                }
-            }
-            ast::DeclKind::Class(c) => {
-                for prop in &c.computed_props {
-                    walk_ast_block(&prop.body, f);
-                }
-            }
-            ast::DeclKind::Trait(t) => {
-                for m in &t.methods {
-                    if let Some(body) = &m.body {
-                        walk_ast_block(body, f);
-                    }
-                }
-            }
-            ast::DeclKind::Impl(imp) => {
-                for item in &imp.items {
-                    match item {
-                        ast::ImplItem::Init(init) => walk_ast_block(&init.body, f),
-                        ast::ImplItem::Method(m) => {
-                            if let Some(body) = &m.body {
-                                walk_ast_block(body, f);
-                            }
-                        }
-                    }
-                }
-            }
-            ast::DeclKind::ModuleLet(m) => walk_ast_expr_blocks(&m.init, f),
-            ast::DeclKind::Import(_)
-            | ast::DeclKind::Enum(_)
-            | ast::DeclKind::TypeAlias(_)
-            | ast::DeclKind::Error => {}
+/// Visits every block of code in `file`.
+pub fn walk_ast_blocks<'ast>(file: &'ast ast::SourceFile, f: impl FnMut(&'ast ast::Block)) {
+    struct Blocks<F>(F);
+    impl<'ast, F: FnMut(&'ast ast::Block)> Visitor<'ast> for Blocks<F> {
+        fn visit_decl(&mut self, decl: &'ast ast::Decl) {
+            ast::visit::walk_bodies(self, decl);
         }
-    }
-}
 
-fn walk_ast_block<F>(block: &ast::Block, f: &mut F)
-where
-    F: FnMut(&ast::Block),
-{
-    f(block);
-    for stmt in &block.stmts {
-        walk_ast_stmt_blocks(stmt, f);
+        fn visit_block(&mut self, block: &'ast ast::Block) {
+            (self.0)(block);
+            ast::visit::walk_block(self, block);
+        }
     }
-}
-
-fn walk_ast_stmt_blocks<F>(stmt: &Stmt, f: &mut F)
-where
-    F: FnMut(&ast::Block),
-{
-    match &stmt.kind {
-        StmtKind::Let { init: Some(e), .. }
-        | StmtKind::Var { init: Some(e), .. }
-        | StmtKind::ParLet { init: e, .. }
-        | StmtKind::Assign { value: e, .. }
-        | StmtKind::Return(Some(e))
-        | StmtKind::Expr { expr: e, .. } => walk_ast_expr_blocks(e, f),
-        StmtKind::Guard {
-            conditions,
-            else_body,
-        } => {
-            for c in conditions {
-                walk_ast_cond_blocks(c, f);
-            }
-            walk_ast_block(else_body, f);
-        }
-        StmtKind::While { conditions, body } => {
-            for c in conditions {
-                walk_ast_cond_blocks(c, f);
-            }
-            walk_ast_block(body, f);
-        }
-        StmtKind::For { iterable, body, .. } => {
-            walk_ast_expr_blocks(iterable, f);
-            walk_ast_block(body, f);
-        }
-        StmtKind::Decl(d) => walk_ast_decls_blocks(core::slice::from_ref(d.as_ref()), f),
-        StmtKind::Let { init: None, .. }
-        | StmtKind::Var { init: None, .. }
-        | StmtKind::Return(None)
-        | StmtKind::Break
-        | StmtKind::Continue
-        | StmtKind::Error => {}
-    }
-}
-
-fn walk_ast_cond_blocks<F>(cond: &IfCondition, f: &mut F)
-where
-    F: FnMut(&ast::Block),
-{
-    match cond {
-        IfCondition::Expr(e) | IfCondition::Case { value: e, .. } => walk_ast_expr_blocks(e, f),
-        IfCondition::Let { value: Some(e), .. } => walk_ast_expr_blocks(e, f),
-        IfCondition::Let { value: None, .. } => {}
-    }
-}
-
-fn walk_ast_expr_blocks<F>(expr: &Expr, f: &mut F)
-where
-    F: FnMut(&ast::Block),
-{
-    match &expr.kind {
-        ExprKind::Block(b) | ExprKind::Closure { body: b, .. } => walk_ast_block(b, f),
-        ExprKind::If {
-            conditions,
-            then_branch,
-            else_branch,
-        } => {
-            for c in conditions {
-                walk_ast_cond_blocks(c, f);
-            }
-            walk_ast_block(then_branch, f);
-            if let Some(eb) = else_branch {
-                walk_ast_expr_blocks(eb, f);
-            }
-        }
-        ExprKind::Match { subject, arms } => {
-            walk_ast_expr_blocks(subject, f);
-            for arm in arms {
-                if let Some(g) = &arm.guard {
-                    walk_ast_expr_blocks(g, f);
-                }
-                walk_ast_expr_blocks(&arm.body, f);
-            }
-        }
-        ExprKind::Call { callee, args, .. } => {
-            walk_ast_expr_blocks(callee, f);
-            for a in args {
-                walk_ast_expr_blocks(&a.value, f);
-            }
-        }
-        ExprKind::Grouped(inner)
-        | ExprKind::Unary { operand: inner, .. }
-        | ExprKind::FieldAccess {
-            receiver: inner, ..
-        }
-        | ExprKind::TupleIndex {
-            receiver: inner, ..
-        }
-        | ExprKind::OptionalChain {
-            receiver: inner, ..
-        }
-        | ExprKind::Propagate(inner)
-        | ExprKind::ForceUnwrap(inner)
-        | ExprKind::TypeApply { target: inner, .. }
-        | ExprKind::Expect { expr: inner, .. } => walk_ast_expr_blocks(inner, f),
-        ExprKind::Binary { lhs, rhs, .. }
-        | ExprKind::Index {
-            receiver: lhs,
-            index: rhs,
-        } => {
-            walk_ast_expr_blocks(lhs, f);
-            walk_ast_expr_blocks(rhs, f);
-        }
-        ExprKind::Tuple(elems) => {
-            for e in elems {
-                walk_ast_expr_blocks(&e.value, f);
-            }
-        }
-        ExprKind::ArrayLit(elems) => {
-            for e in elems {
-                walk_ast_expr_blocks(e, f);
-            }
-        }
-        ExprKind::DictLit(entries) => {
-            for (k, v) in entries {
-                walk_ast_expr_blocks(k, f);
-                walk_ast_expr_blocks(v, f);
-            }
-        }
-        ExprKind::InterpolatedString(parts) => {
-            for p in parts {
-                for e in p.expressions() {
-                    walk_ast_expr_blocks(e, f);
-                }
-            }
-        }
-        ExprKind::MethodSelector {
-            receiver: Some(r), ..
-        } => walk_ast_expr_blocks(r, f),
-        _ => {}
-    }
+    Blocks(f).visit_source_file(file);
 }

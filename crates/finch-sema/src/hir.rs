@@ -829,6 +829,23 @@ pub struct HirPattern {
     pub span: Span,
 }
 
+impl HirPattern {
+    /// Call `bind` for each variable of the pattern, in source order.
+    pub fn for_each_binding(&self, bind: &mut impl FnMut(LocalId)) {
+        match &self.kind {
+            HirPatternKind::Binding(id) => bind(*id),
+            HirPatternKind::Tuple(parts)
+            | HirPatternKind::Or(parts)
+            | HirPatternKind::EnumCase { args: parts, .. } => {
+                for part in parts {
+                    part.for_each_binding(bind);
+                }
+            }
+            HirPatternKind::Wildcard | HirPatternKind::Literal(_) | HirPatternKind::Error => {}
+        }
+    }
+}
+
 /// Typed pattern literal.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum HirPatLiteral {

@@ -13,8 +13,7 @@ use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
 use crate::hir::{
     CallTarget, HirAssignTarget, HirBlock, HirCondition, HirExpr, HirExprKind, HirFunction,
-    HirParam, HirPattern, HirPatternKind, HirStmt, HirStmtKind, MaxInvocations, ParamSummary,
-    ShareRequirement,
+    HirParam, HirPattern, HirStmt, HirStmtKind, MaxInvocations, ParamSummary, ShareRequirement,
 };
 use crate::ids::{DefId, WellKnown};
 use crate::traits::is_ty_send;
@@ -300,19 +299,7 @@ impl<'a> Summary<'a> {
         if origins.is_empty() {
             return;
         }
-        match &pattern.kind {
-            HirPatternKind::Binding(id) => {
-                self.origins.bind(*id, origins, projection);
-            }
-            HirPatternKind::Tuple(parts)
-            | HirPatternKind::Or(parts)
-            | HirPatternKind::EnumCase { args: parts, .. } => {
-                for part in parts {
-                    self.bind_pattern(part, origins, projection);
-                }
-            }
-            HirPatternKind::Wildcard | HirPatternKind::Literal(_) | HirPatternKind::Error => {}
-        }
+        pattern.for_each_binding(&mut |id| self.origins.bind(id, origins, projection));
     }
 
     fn assign(

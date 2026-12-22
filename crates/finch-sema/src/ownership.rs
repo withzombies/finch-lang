@@ -700,20 +700,6 @@ fn analyze(
     checker.effects
 }
 
-fn bound_locals(pat: &HirPattern, out: &mut Vec<LocalId>) {
-    match &pat.kind {
-        HirPatternKind::Binding(loc) => out.push(*loc),
-        HirPatternKind::Tuple(elems)
-        | HirPatternKind::EnumCase { args: elems, .. }
-        | HirPatternKind::Or(elems) => {
-            for e in elems {
-                bound_locals(e, out);
-            }
-        }
-        _ => {}
-    }
-}
-
 fn target_def(target: &CallTarget) -> Option<DefId> {
     match target {
         CallTarget::Direct { def_id, .. }
@@ -1199,7 +1185,7 @@ impl<'a> Checker<'a> {
 
     fn bind_pattern(&self, pattern: &HirPattern, roots: &Roots, state: &mut State) {
         let mut bound = Vec::new();
-        bound_locals(pattern, &mut bound);
+        pattern.for_each_binding(&mut |id| bound.push(id));
         for id in bound {
             let value = if self
                 .local(id)
