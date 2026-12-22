@@ -227,6 +227,7 @@ REQUIRED = {
         "kani_proofs::set::algebra::proof_set_subtract_disjoint": 2,
         "kani_proofs::set::algebra::proof_set_subtract_larger": 2,
         "kani_proofs::set::algebra::proof_set_subtracting": 4,
+        "kani_proofs::set::algebra::proof_set_subtract_last": 1,
         "kani_proofs::set::algebra::proof_set_symmetric_difference": 4,
         "kani_proofs::set::algebra::proof_set_union": 2,
         "kani_proofs::set::algebra::proof_set_union_shared": 2,

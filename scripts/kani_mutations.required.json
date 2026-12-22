@@ -717,7 +717,11 @@
     "set-select-keeps-empty-table",
     "set-subtract-keeps-claim"
   ],
+  "kani_proofs::set::algebra::proof_set_subtract_last": [
+    "set-fold-drops-result"
+  ],
   "kani_proofs::set::algebra::proof_set_subtracting": [
+    "set-fold-reads-result",
     "set-subtract-replaces-table"
   ],
   "kani_proofs::set::algebra::proof_set_symmetric_difference": [
@@ -876,8 +880,11 @@
     "table-first-entry-unowned"
   ],
   "kani_proofs::table::proof_table_growth": [
+    "table-add-always-retains",
+    "table-add-overwrites",
     "table-growth-copies-claims",
-    "table-growth-leaks-storage"
+    "table-growth-leaks-storage",
+    "table-resize-borrows-entries"
   ],
   "kani_proofs::task_contracts::proof_child_admission_contract": [
     "admit-after-cancel",

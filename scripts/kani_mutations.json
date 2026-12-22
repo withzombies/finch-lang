@@ -3912,6 +3912,46 @@
     "expect": "the table owns its first entry"
   },
   {
+    "id": "set-fold-reads-result",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "unsafe { Table::<SetOps>::open(set) } {\n        table.for_each(|entry| out = edit",
+    "after": "unsafe { Table::<SetOps>::open(out.cast_const()) } {\n        table.for_each(|entry| out = edit",
+    "harness": "kani_proofs::set::algebra::proof_set_subtracting",
+    "expect": "free only tables from the arena"
+  },
+  {
+    "id": "set-fold-drops-result",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "|entry| out = edit(out, entry.key, &table.meta.ops)",
+    "after": "|entry| _ = edit(out, entry.key, &table.meta.ops)",
+    "harness": "kani_proofs::set::algebra::proof_set_subtract_last",
+    "expect": "an empty result has no table"
+  },
+  {
+    "id": "table-add-overwrites",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "while *self.state(slot) == OCCUPIED {\n                slot = next_slot(slot, cap);\n            }\n            self.fill",
+    "after": "if *self.state(slot) == OCCUPIED {\n                slot = next_slot(slot, cap);\n            }\n            self.fill",
+    "harness": "kani_proofs::table::proof_table_growth",
+    "expect": "assertion failed: found == (1..=7).contains(&probe)"
+  },
+  {
+    "id": "table-add-always-retains",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "self.fill(slot, entry, how);",
+    "after": "self.fill(slot, entry, if true { Transfer::Copy } else { how });",
+    "harness": "kani_proofs::table::proof_table_growth",
+    "expect": "growth copies claims only for another owner"
+  },
+  {
+    "id": "table-resize-borrows-entries",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "next.add(entry, how)",
+    "after": "next.add(entry, if true { Transfer::Move } else { how })",
+    "harness": "kani_proofs::table::proof_table_growth",
+    "expect": "growth copies claims only for another owner"
+  },
+  {
     "id": "table-growth-copies-claims",
     "path": "crates/finch-rt/src/collections/table/edit.rs",
     "before": "let how = if unique {\n                Transfer::Move",

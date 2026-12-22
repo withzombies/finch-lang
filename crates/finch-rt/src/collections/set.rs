@@ -207,14 +207,14 @@ pub unsafe extern "C" fn rt_set_to_array(buf: *const BufferHeader) -> *mut Buffe
 /// # Safety
 /// `set` must be null or a live `Set` handle with a claim that `edit` does
 /// not consume. An edit of another claim on it then makes a copy.
-// KANI: proof_set_union
+// KANI: proof_set_subtracting, proof_set_subtract_last
 unsafe fn fold(
     set: *const BufferHeader,
     mut out: *mut BufferHeader,
     mut edit: impl FnMut(*mut BufferHeader, *const u8, &SetOps) -> *mut BufferHeader,
 ) -> *mut BufferHeader {
     // SAFETY: The caller keeps the table live and unchanged.
-    // KANI: proof_set_union
+    // KANI: proof_set_subtracting, proof_set_subtract_last
     if let Some(table) = unsafe { Table::<SetOps>::open(set) } {
         table.for_each(|entry| out = edit(out, entry.key, &table.meta.ops));
     }

@@ -192,6 +192,55 @@ pub(in crate::kani_proofs) fn proof_set_subtracting() {
     check(rt_set_subtracting, |a, b| a & !b);
 }
 
+/// Removing the last element frees the table while the right operand is still
+/// being read. The edit then returns null, which must replace the old handle.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(9))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_final_release
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::with_aligned_temp, byte_temp)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::table::Table::allocate, arena::allocate)
+)]
+#[cfg_attr(kani, kani::stub(crate::collections::table::free_storage, arena::free))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::table::edit::duplicate, unexpected_copy)
+)]
+pub(in crate::kani_proofs) fn proof_set_subtract_last() {
+    let key = 2u8;
+    let mut right = ByteSet::of([key]);
+    // SAFETY: The new set has one owner, which the operation consumes. The
+    // right operand is only read.
+    unsafe {
+        let lhs = rt_set_insert(EMPTY_BUFFER_HANDLE, &key, &SET_OPS);
+        let rhs = (&raw mut right).cast::<BufferHeader>();
+        assert!(claims(lhs) == 1 && elements(lhs) == 4);
+        let out = rt_set_subtracting(lhs, rhs);
+        assert!(out.is_null(), "an empty result has no table");
+        assert!(claims(rhs) == 1 && elements(rhs) == 4);
+        #[cfg(kani)]
+        kani::cover!(out.is_null(), "free the table and return null");
+    }
+    no_leak();
+}
+
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(9))]
 #[cfg_attr(
@@ -457,6 +506,7 @@ pub(super) fn smoke() {
     proof_set_union();
     proof_set_union_shared();
     proof_set_subtracting();
+    proof_set_subtract_last();
     proof_set_symmetric_difference();
     proof_set_intersection();
     proof_set_subtract_larger();

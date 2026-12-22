@@ -56,11 +56,11 @@ impl<O: TableOps> Table<O> {
     ///
     /// # Safety
     /// As for [`Self::fill`], with any empty bucket.
-    // KANI: proof_dict_shared_insert
+    // KANI: proof_table_growth
     pub(crate) unsafe fn add(&self, entry: Entry, how: Transfer) {
         let cap = self.cap();
         // SAFETY: The search ends because the caller leaves a bucket empty.
-        // KANI: proof_dict_shared_insert
+        // KANI: proof_table_growth
         unsafe {
             let mut slot = self.home(entry.key);
             while *self.state(slot) == OCCUPIED {
@@ -93,11 +93,11 @@ impl<O: TableOps> Table<O> {
     /// # Safety
     /// All entries must leave a bucket of the new table empty. After a move
     /// this table no longer owns them.
-    // KANI: proof_dict_shared_insert
+    // KANI: proof_table_growth
     unsafe fn resized(&self, cap: usize, how: Transfer) -> Self {
         let next = self.sibling(cap);
         // SAFETY: Only this function can reach the new table yet.
-        // KANI: proof_dict_shared_insert
+        // KANI: proof_table_growth
         self.for_each(|entry| unsafe { next.add(entry, how) });
         next
     }
