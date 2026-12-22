@@ -243,3 +243,41 @@ fn published_lint_tables_cover_each_rule_exactly_once() {
         );
     }
 }
+
+#[test]
+fn endless_recursion_needs_every_path_to_call_again() {
+    // One warning for each loop, including loops that start tasks.
+    for endless in [
+        "func f(_ n: Int) -> Int { f(n + 1) + 1 }",
+        "func f(_ n: Int) -> Int { if n > 3 { return f(n) } else { return f(n + 1) } }",
+        "func f(_ n: Int) -> Int { par let rest = f(n + 1)  return rest + 1 }",
+        "func f(_ n: Int) -> Int { par let a = f(n + 1)  par let b = f(n)  return a + b }",
+        "func f(_ n: Int) { withScope { scope in scope.spawn { f(n + 1) } } }",
+        "func f(_ n: Int) { withScope { scope in scope.spawn { if n > 2 { return }  print(n) }  f(n + 1) } }",
+        "func f(_ n: Int) -> Result<Int, String> { let r = f(n + 1)?  return .ok(r) }",
+        "func a(_ n: Int) -> Int { par let r = b(n)  return r + 1 }
+         func b(_ n: Int) -> Int { par let r = c(n)  return r + 1 }
+         func c(_ n: Int) -> Int { par let r = a(n)  return r + 1 }
+         func outside() -> Int { a(0) }",
+        "struct S { let n: Int }  impl S { func go(_ k: Int) -> Int { match k { case 0 => self.go(1) case _ => self.go(k - 1) } } }",
+        "func f<T>(_ value: T) -> T { let again = f(value)  return again }",
+    ] {
+        assert_eq!(codes(endless), ["L0028"], "{endless}");
+    }
+    for finite in [
+        "func f(_ n: Int) -> Int { if n == 0 { return 0 }  return f(n - 1) + 1 }",
+        "func f(_ n: Int) -> Int { if n == 0 { 0 } else { f(n - 1) } }",
+        "func f(_ n: Int) -> Bool { n == 0 || f(n - 1) }",
+        "func f(_ n: Int) { guard n > 0 else { return }  f(n - 1) }",
+        "func f(_ n: Int) { for i in 0..<n { f(i) } }",
+        "func f(_ n: Int) { while n > 3 { f(n - 1) } }",
+        "func f(_ xs: [Int]) { withScope { scope in for x in xs { scope.spawn { f([x]) } } } }",
+        "func f(_ n: Int) { withScope { scope in if n > 0 { scope.spawn { f(n - 1) } } } }",
+        "func step(_ n: Int) -> Result<Int, String> { if n == 0 { return .err(\"end\") }  return .ok(n - 1) }
+         func f(_ n: Int) -> Result<Int, String> { let next = step(n)?  return f(next) }",
+        "func run(_ work: () -> Int) -> Int { 0 }  func f(_ n: Int) -> Int { run { f(n + 1) } }",
+        "func a(_ n: Int) -> Int { b(n) }  func b(_ n: Int) -> Int { if n == 0 { return 0 }  return a(n - 1) }",
+    ] {
+        assert!(!codes(finite).iter().any(|c| c == "L0028"), "{finite}");
+    }
+}

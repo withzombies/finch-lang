@@ -91,6 +91,8 @@ define_lints! {
         "A literal range gives a for loop no values to visit.";
     L0027, "boolean-status-return", false,
         "Express a payload and a likely success flag as one enum.";
+    L0028, "endless-recursion", false,
+        "Every path through a function calls it again, so it cannot return.";
 }
 
 impl LintCode {

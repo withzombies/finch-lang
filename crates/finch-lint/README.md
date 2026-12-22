@@ -144,6 +144,7 @@ source and its uses determine whether an edit is available.
 | `L0025` | `duplicate-condition` | Default | No | An else-if condition repeats an earlier check of the same value. |
 | `L0026` | `empty-loop-range` | Default | No | A literal range gives a for loop no values to visit. |
 | `L0027` | `boolean-status-return` | Extended | No | Express a payload and a likely success flag as one enum. |
+| `L0028` | `endless-recursion` | Default | No | Every path through a function calls it again, so it cannot return. |
 
 ## Suppress a deliberate choice
 

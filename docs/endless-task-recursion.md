@@ -1,8 +1,9 @@
 # Bug — Recursion that starts tasks still uses all memory
 
 **Status** — Partly fixed. Examples 1 and 2 now stop with a message and a
-source line. Examples 3, 4 and 5 still use all memory. See
-[what changed](#what-changed).
+source line. Examples 3, 4 and 5 still use all memory, which is
+[accepted](#decision-no-limit-but-a-warning). A lint warns about all but
+example 4. See [what changed](#what-changed).
 
 **Severity** — High. A small mistake can use all the memory on the machine.
 In a server that starts tasks while following user data, a loop in that data
@@ -250,45 +251,29 @@ uses less memory. It was tested only with `par let`.
 
 For user data, keep a set of visited items or limit the depth.
 
-## Remaining fix
+## Decision: no limit, but a warning
 
-Limits were put off until the cheaper changes were in. Two are needed,
-because neither covers every example.
+Recursion that starts tasks without end may still use all memory, as it does
+in Go and Java. Finch will not add a limit on nesting or on the number of
+tasks. A limit would also stop valid programs, and either number would be
+a guess.
 
-1. **Nesting depth.** Give each task its parent's depth plus one, and stop
-   the program past a limit. A task already copies its parent's deadline when
-   it starts, so depth can travel the same way. This stops examples 3 and 4.
-   A server with many connections is wide but shallow, so it is unaffected.
-2. **Total live tasks or total task memory.** Example 5 passed 4 GiB at
-   depth 18, where a depth limit would not notice. This limit must be well
-   above 100,000 tasks.
-
-The message should name the cause and the line that started the task:
+`finch lint` now reports [`L0028`](../guide/src/testing-formatting-and-editors.md)
+when every path through a function calls or starts it again:
 
 ```text
-finch runtime trap: too many nested tasks, probably endless recursion, at main.finch:2:5
+warning[L0028]: `visit` always calls itself, so it can never return [endless-recursion]
+3 |         scope.spawn { visit(n + 1) }
+  |                       ^^^^^^^^^^^^ every path makes this call
 ```
 
-### Tests
+It flags examples 1, 2, 3 and 5. It cannot flag example 4, because that
+function is correct for a folder tree and the loop is in the data. The rule
+gave no warnings on the standard library, the examples and the stress
+projects.
 
-- Each example above stops with the message and line, in both profiles.
-- Both programs that must keep working still pass.
-- A Kani proof covers the depth count, including the exact limit and one
-  past it. A deliberately broken limit must fail the proof.
-- `scripts/profile-runtime.py --no-trace` and `--suite bursts` still pass,
-  since the change is in the path that starts every task.
-
-## Open questions
-
-1. What should the depth limit be? It must be above 10,000. At 100,000 a
-   chain would use about 1.8 GiB before it stopped.
-2. Should the second limit count tasks or memory? Tasks are already counted.
-   Memory is closer to the real problem.
-3. Should either limit be configurable? A server on a small machine may want
-   a lower one.
-4. Should passing a limit stop the program, or fail only the scope that
-   started the task? Stopping matches the stack limit, but one bad request
-   would still take a server down.
+A warning at run time, printed once when tasks are nested very deeply, could
+help with example 4. It is not built.
 
 ## Found in the same tests
 

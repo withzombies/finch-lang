@@ -10,6 +10,7 @@ pub mod matches;
 pub mod mutability;
 pub mod nesting;
 pub mod perf_and_concurrency;
+pub mod recursion;
 pub mod signatures;
 pub mod statements;
 pub mod tuples;

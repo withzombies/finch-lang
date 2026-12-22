@@ -268,6 +268,8 @@ pub fn analyze_modules<'a>(
     rules::control_flow::check_modules(modules, &mut ctx);
     rules::perf_and_concurrency::check_modules(modules, &mut ctx);
 
+    rules::recursion::check_modules(modules, &mut ctx);
+
     // Surface AST passes
     rules::imports::check_modules(modules, &asts, &mut ctx);
     for ast_file in asts.values() {

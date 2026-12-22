@@ -231,6 +231,10 @@ level can queue tasks faster than they finish. Finch has no limit on the
 number of tasks. If input controls the depth, limit it or use a loop with a
 worklist.
 
+`finch lint` warns with `L0028` when every path through a function calls or
+starts it again. It cannot see a loop in the data, such as two folders that
+contain each other.
+
 Now both answers matter. At depth ten this tree has 1,024 leaves.
 Give the whole tree one pool so its branches share the same limit.
 
