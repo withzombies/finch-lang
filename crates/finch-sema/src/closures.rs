@@ -26,49 +26,6 @@ use crate::ids::{DefId, LocalId, ModuleId, WellKnown};
 use crate::traits::is_ty_send;
 use crate::ty::Ty;
 
-/// The HTTP route table stores a single callback per private immutable
-/// RouteAction. Its constructor and copy operation both impose the same
-/// environment checks as a repeated parallel callback. No initializer,
-/// default, public field or mutable replacement can bypass those checks.
-/// A same-spelled type outside the toolchain gets ordinary derivation.
-pub(crate) fn checked_route_action(ctx: &SemaContext, def: DefId) -> bool {
-    let Some(action) = ctx.structs.get(&def) else {
-        return false;
-    };
-    let [field] = action.fields.as_slice() else {
-        return false;
-    };
-    action.name == "RouteAction"
-        && !action.vis.is_pub()
-        && !action.has_explicit_init
-        && action.generics.is_empty()
-        && !field.is_var
-        && !field.is_weak
-        && !field.vis.is_pub()
-        && field.default_expr.is_none()
-        && matches!(field.ty, Ty::Fn { .. })
-        && ctx
-            .modules
-            .get(&action.module_id)
-            .is_some_and(|m| m.trusted_toolchain.as_slice() == [ModuleId::STD_HTTP])
-}
-
-fn route_contract(ctx: &SemaContext, target: &CallTarget) -> Option<ParamSummary> {
-    let (CallTarget::StructInit { struct_def, .. } | CallTarget::StructCopy { struct_def, .. }) =
-        target
-    else {
-        return None;
-    };
-    checked_route_action(ctx, *struct_def).then(|| ParamSummary {
-        escapes: true,
-        crosses_task: true,
-        max_invocations: MaxInvocations::Many,
-        required_sharing: ShareRequirement::Value,
-        retains_env_in_return: true,
-        ..ParamSummary::default()
-    })
-}
-
 /// Value-level sharing status for a local holding a closure or struct containing closures
 /// (`guide/src/functions-and-closures.md#capturing-values-in-closures`).
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -124,6 +124,8 @@ fn a_sendable_closure_can_stand_for_a_plain_one() {
              let saved = Plain(run: run)
              let more = [plain].appending(run)
              let again = saved.run
+             let read: ((Box) -> Int) & Send = { box in box.n }
+             print(read(Box(n: 1)))
              print(apply(run) + plain(1) + again(1) + more[1](1) + [1].map(run)[0])
          }",
     );

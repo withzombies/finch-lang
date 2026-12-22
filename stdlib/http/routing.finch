@@ -60,8 +60,8 @@ impl RouterBuilder {
     /// Add a handler for this method and path pattern. Its captures must be safe to
     /// share across requests.
     pub func route(_ method: Method, _ pattern: String, handler: (RoutedRequest) -> Response) -> RouterBuilder {
-        let action = RouteAction(invoke: { request in .refused(handler(request)) })
-        let entry = RouteSpec(method: method, pattern: pattern, switches: false, action: action)
+        let answer = { (request: RoutedRequest) -> UpgradeReply in .refused(handler(request)) }
+        let entry = RouteSpec(method: method, pattern: pattern, switches: false, answer: answer)
         return RouterBuilder(entries: self.entries.appending(entry))
     }
 
@@ -69,7 +69,7 @@ impl RouterBuilder {
     /// Use `websocket.accept` in the handler for WebSockets. The handler also
     /// sees ordinary GET requests for this path and should refuse them.
     pub func upgrade(_ pattern: String, handler: (RoutedRequest) -> UpgradeReply) -> RouterBuilder {
-        let entry = RouteSpec(method: .get, pattern: pattern, switches: true, action: RouteAction(invoke: handler))
+        let entry = RouteSpec(method: .get, pattern: pattern, switches: true, answer: handler)
         return RouterBuilder(entries: self.entries.appending(entry))
     }
 
@@ -144,7 +144,7 @@ impl HttpHandler for Router {
         match self.find(request) {
             case let .failed(response) => { return response }
             case let .matched(entry, route) => {
-                let run = entry.action.invoke
+                let run = entry.answer
                 if case let .refused(response) = run(route) { return response }
                 // This caller has no connection to hand over.
                 return Response.statusOnly(501)
@@ -154,7 +154,7 @@ impl HttpHandler for Router {
 
     func upgrade(_ request: Request) -> UpgradeReply? {
         guard case let .matched(entry, route) = self.find(request), entry.switches else { return nil }
-        let run = entry.action.invoke
+        let run = entry.answer
         return .some(run(route))
     }
 }
@@ -195,18 +195,12 @@ impl Router {
     }
 }
 
-// The compiler checks the environment of this immutable callback at
-// construction, including when it arrives through a forwarding helper.
-struct RouteAction {
-    let invoke: (RoutedRequest) -> UpgradeReply
-}
-
 struct RouteSpec {
     let method: Method
     let pattern: String
     // Upgrade routes may switch protocols. Others always answer with a response.
     let switches: Bool
-    let action: RouteAction
+    let answer: ((RoutedRequest) -> UpgradeReply) & Send
 }
 
 enum PathSegment {

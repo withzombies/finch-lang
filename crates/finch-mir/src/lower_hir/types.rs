@@ -894,11 +894,9 @@ impl<'pkg> LowerCtx<'pkg> {
                 return false;
             }
         }
-        // A direct function field can pass the semantic Send check only
-        // if every construction has a checked parallel environment.
-        fields.iter().all(|f| {
-            f.is_weak || f.ty.is_send(&self.module) || matches!(f.ty, MirType::Closure { .. })
-        })
+        fields
+            .iter()
+            .all(|f| f.is_weak || f.ty.is_send(&self.module))
     }
 
     /// Quick semantic check whether a concrete `Ty` is `Send`.

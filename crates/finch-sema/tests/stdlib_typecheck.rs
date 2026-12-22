@@ -1379,13 +1379,6 @@ func main() {
 }"#,
         "count",
     );
-    assert_reject(
-        r#"struct RouteAction { let invoke: (Int) -> Int }
-func needsShareable<T: Send>(_ value: T) {}
-func bad(_ value: RouteAction) { needsShareable(value) }
-func main() {}"#,
-        "Send",
-    );
 }
 
 #[test]

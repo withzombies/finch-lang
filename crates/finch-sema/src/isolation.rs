@@ -318,9 +318,6 @@ fn eval_nominal_send(
     def: DefId,
     current_send: &HashMap<DefId, bool>,
 ) -> (bool, Vec<usize>, Option<String>) {
-    if crate::closures::checked_route_action(ctx, def) {
-        return (true, vec![], None);
-    }
     let mut cond_params = Vec::new();
     let storage = if let Some(c) = ctx.classes.get(&def) {
         if c.is_actor {

@@ -3,9 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::{
-    ValueShareProof, align_arg_param_indices, callback_def, route_contract, summaries::Summary,
-};
+use super::{ValueShareProof, align_arg_param_indices, callback_def, summaries::Summary};
 use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
 use crate::hir::{
@@ -117,6 +115,7 @@ impl CallTargets {
             HirExprKind::FuncRef { def_id, .. } => Some(Target::Named(*def_id)),
             HirExprKind::Closure { id, .. } => Some(Target::Literal(*id)),
             HirExprKind::Local(id) => self.aliases.get(id).copied(),
+            HirExprKind::ConvertFunction(inner) => self.value(inner),
             _ => None,
         }
     }
@@ -221,7 +220,7 @@ impl CallTargets {
                     ..ParamSummary::default()
                 })
             } else {
-                route_contract(ctx, target)
+                None
             };
         Contract {
             def,

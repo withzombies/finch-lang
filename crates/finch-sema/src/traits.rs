@@ -790,9 +790,6 @@ fn is_ty_send_visiting(
         | Ty::Class { def, args }
         | Ty::Enum { def, args }
         | Ty::Opaque { def, args } => {
-            if crate::closures::checked_route_action(ctx, *def) {
-                return true;
-            }
             let check = |field: &Ty, path: &mut StoredFields| {
                 is_ty_send_visiting(ctx, field, where_env, path)
             };
