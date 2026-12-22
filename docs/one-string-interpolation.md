@@ -82,9 +82,9 @@ func main() {
 
 ### Optionals
 
-**Decided:** an optional has no `Display` form, so it cannot go directly in an
-f-string. Otherwise a missing value would put `nil` in a page or a file.
-F-strings already follow this rule.
+**Decided:** an optional has only a debug form. An f-string accepts it with
+`!r` or `=`, and rejects it otherwise. A missing value then cannot put `nil`
+in a page or a file by accident. F-strings already follow this rule.
 
 ```finch,compile_fail
 func main() {
@@ -102,6 +102,10 @@ func main() {
     let nickname: String? = nil
     precondition(f"Hello, {nickname ?? "friend"}" == "Hello, friend")
     precondition(f"{nickname!r}" == "nil")
+    precondition(f"{nickname=}" == "nickname=nil")
+
+    let retries: Int? = .some(3)
+    precondition(f"{retries!r}" == "some(3)")
 }
 ```
 
