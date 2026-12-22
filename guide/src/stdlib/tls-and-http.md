@@ -116,6 +116,7 @@ only a prefix to its destination.
 | `TlsConnector` / `TlsAcceptor` / `TlsStream` | Direct TLS connect/accept, `upgradeClient` / `acceptServer` / `upgradeTransportClient<T>` for STARTTLS, `.negotiatedVersion()`, `.negotiatedAlpn()`. |
 | `tls.connect(_:port:)` / `tls.connectHttps(_:)` | One-liner TCP+TLS client helpers using Mozilla `webpki-roots` (`connectHttps` connects to port 443 with ALPN `["h2", "http/1.1"]`). |
 | `TlsConnection` | Shareable client or server connection over any byte link, for pools and drivers. Its owner closes the link. |
+| `SocketLink` | Shareable socket that may be encrypted, so one protocol implementation serves both. |
 | `TlsWriter` | Shareable sending half from `stream.writer()`. Other tasks can write while one task reads. `nil` for a stream over custom callbacks. |
 | `TlsSession` | Low-level sans-IO state machine (`feedCiphertext`, `writePlaintext`, `sendCloseNotify`, `info`). |
 
@@ -250,6 +251,26 @@ encodings. A custom transport should
 check the limit as it reads. `Client.send` checks the returned body too.
 With [streaming](#reading-a-response-in-chunks), a read that crosses the
 limit fails with `IOError.limitExceeded`. You can still stop reading early.
+
+### Private certificates
+
+The default client trusts the system's certificate authorities. For a private
+authority, or a server that asks for a client certificate, give
+`GreenHttp1Transport` your own TLS settings.
+
+```finch
+import http
+import tls
+
+func internalClient(companyCa: String, certPem: String, keyPem: String) -> http.Client<http.GreenHttp1Transport> {
+    let trust = tls.TlsClientConfig.defaultWebpki()
+        .withRootCaPem(companyCa)
+        .withClientIdentity(certPem: certPem, keyPem: keyPem)
+    return http.clientWithTransport(http.GreenHttp1Transport.direct().withTlsConfig(trust))
+}
+```
+
+A redirect to another origin does not receive the client certificate.
 
 ### Sending and receiving files
 
@@ -499,6 +520,25 @@ clients queue instead.
 access logs. Behind a proxy it is the proxy's address, so read
 `X-Forwarded-For` only when `peer` is a proxy you run. A request you build
 yourself has no peer. Set one with `withPeer` to test such a handler.
+
+### Serving HTTPS
+
+Pass a certificate and its key to `bind`. Every connection must then use TLS,
+including WebSockets. A bad certificate or key fails here, before the server
+starts.
+
+```finch
+import http
+import tls
+
+func bindSecure(certPem: String, keyPem: String) -> Result<http.Server, http.HttpError> {
+    let identity = tls.TlsServerConfig.fromPem(certPem: certPem, keyPem: keyPem)
+    return http.Server.bind("0.0.0.0:8443", maxInFlight: 256, tls: .some(identity))
+}
+```
+
+The handshake counts toward `readTimeoutMs`. The server reads the certificate
+once, so restart it after a renewal. It speaks HTTP/1.1.
 
 ### Switching protocols on a server
 

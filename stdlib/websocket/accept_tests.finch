@@ -235,7 +235,7 @@ func interruptedSendEndsOnlyAPartlyWrittenConnection() {
         let near = io.Socket.connect("127.0.0.1:\(listener.localPort())")?
         let far = listener.accept()?
         return near.use { socket in
-            let line = Sender(socket: socket, toClient: true, limit: 64 * 1024 * 1024)
+            let line = Sender(link: tls.SocketLink.plain(socket), toClient: true, limit: 64 * 1024 * 1024)
             // The peer reads nothing, so a large frame fills the kernel buffers.
             let large = fixture(32 * 1024 * 1024)
             let queued = withScope { scope in
@@ -307,4 +307,29 @@ func protocolsRepeatAcrossHeaderLines() {
     #expect(listed(fields, "sec-websocket-protocol") == ["a", "b", "c"])
     #expect(closeMessage([3, 242]).isErr)
     #expect(closeMessage([3, 242], fromClient: true) == .ok(.closed(.some(1010), "")))
+}
+
+@Test
+func secureServerAcceptsAWebSocket() {
+    let route = { (r: http.RoutedRequest) -> http.UpgradeReply in
+        accept(r.request) { channel in echo(channel) }
+    }
+    guard let id = tls.SelfSignedIdentity.generate(["127.0.0.1"]).ok(),
+    let router = http.Router.builder().upgrade("/live", handler: route).build().ok(),
+    let server = http.Server.bind("127.0.0.1:0", maxInFlight: 2, tls: .some(tls.TlsServerConfig.fromIdentity(id)))
+        .ok() else {
+        #expect(false)
+        return
+    }
+    let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
+    let stop = tasks.Cancellation()
+    let port = server.localPort()
+    par let serving = server.serve(router, until: stop)
+    let passed = tasks.withTimeout(milliseconds: 8000) { () -> Result<Bool, WebSocketError> in
+        let peer = connect(f"wss://127.0.0.1:{port}/live", options: Options(tlsConfig: .some(trust)))?
+        return peer.use { channel in shareSecureSender(channel) }
+    }
+    stop.cancel()
+    #expect(passed == .ok(true))
+    #expect(serving.isOk)
 }

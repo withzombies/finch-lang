@@ -60,13 +60,16 @@ impl TlsConnection {
             self.close()
             return result
         } onExit: {
-            self.output.abort()
+            self.abort()
         }
     }
 
     /// Sends a closing alert unless a write is stuck. Later calls fail with
     /// `.closed`. The link stays open for its owner to close.
     pub func close() { self.output.close() }
+
+    /// Ends the connection without writing. Cleanup can call this.
+    pub func abort() { self.output.abort() }
 
     /// True once the connection has ended for every task that uses it.
     pub func isClosed() -> Bool { self.output.isClosed() }

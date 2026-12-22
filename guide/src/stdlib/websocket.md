@@ -260,10 +260,10 @@ func main() -> Result<Void, http.HttpError> {
 }
 ```
 
-`http.Server` speaks plain HTTP. To offer `wss://`, put a proxy that
-terminates TLS in front of it. The origin check compares the browser's
-`Origin` with the `Host` header, so the proxy must pass the public host
-through. If it rewrites `Host`, add the public origin to `allowedOrigins`.
+To offer `wss://`, [give the server a certificate](tls-and-http.md#serving-https)
+or put a proxy that terminates TLS in front of it. The origin check compares
+the browser's `Origin` with the `Host` header, so a proxy must pass the public
+host through. If it rewrites `Host`, add the public origin to `allowedOrigins`.
 
 ### Lost clients and shutdown
 

@@ -21,9 +21,7 @@ import tls
 /// The outgoing half of a connection. Any number of tasks can share it.
 /// Each message goes out whole, even while another task is receiving.
 pub class Sender {
-    let socket: io.Socket
-    // Encrypts for a `wss://` client.
-    let secure: tls.TlsWriter? = nil
+    let link: tls.SocketLink
     let toClient: Bool
     let limit: Int
     // One frame at a time. Pongs and the close reply take turns here too.
@@ -92,7 +90,7 @@ impl Sender {
             while start < frame.count {
                 let end = if frame.count - start > 65536 { start + 65536 } else { frame.count }
                 let part = if end - start == frame.count { frame } else { frame.slice(start..<end) }
-                self.put(part).mapError(connectionFailure)?
+                self.link.writeBytes(part).mapError(connectionFailure)?
                 _ = self.wrote.add(1)
                 start = end
             }
@@ -104,14 +102,9 @@ impl Sender {
         }
     }
 
-    func put(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        if let secure = self.secure { return secure.writeAll(bytes) }
-        return self.socket.writeBytes(bytes)
-    }
-
     func abort() {
         _ = self.ended.add(1)
-        self.socket.close()
+        self.link.abort()
     }
 }
 

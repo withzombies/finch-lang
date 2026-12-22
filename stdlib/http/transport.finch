@@ -53,6 +53,9 @@ pub struct GreenHttp1Transport {
     pub let proxyPassword: String = ""
     /// Maximum number of 3xx redirects followed when `request.followRedirects` is `true`.
     pub let maxRedirects: Int = 5
+    /// Trusted authorities and client certificate for `https://`. `nil` trusts
+    /// public certificate authorities.
+    pub let tlsConfig: tls.TlsClientConfig? = nil
 }
 
 impl GreenHttp1Transport {
@@ -89,6 +92,26 @@ impl GreenHttp1Transport {
             proxyPassword: password,
             maxRedirects: 5
         )
+    }
+
+    /// Returns a copy that uses `config` for `https://`, for a private
+    /// certificate authority or a client certificate.
+    pub func withTlsConfig(_ config: tls.TlsClientConfig) -> GreenHttp1Transport {
+        self.copy(tlsConfig: .some(config))
+    }
+
+    // A redirect to another origin must not receive the client certificate.
+    func open(_ url: Url, presentIdentity: Bool = true) -> Result<tls.SocketLink, HttpError> {
+        let socket = self.dialAuthority(url.authority())?
+        if !url.isTls() { return .ok(tls.SocketLink.plain(socket)) }
+        let trust = self.tlsConfig ?? tls.TlsClientConfig.defaultWebpki()
+        let config = if presentIdentity { trust } else { trust.withClientIdentity(certPem: "", keyPem: "") }
+        return tls.SocketLink.client(
+            socket, serverName: url.serverIdentity(), config: config.withAlpn(["http/1.1"])
+        ).mapError { e in
+            socket.close()
+            return HttpError.transport(e.description())
+        }
     }
 
     func dialAuthority(_ authority: String) -> Result<Socket, HttpError> {

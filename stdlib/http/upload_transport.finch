@@ -35,15 +35,8 @@ impl UploadTransport for GreenHttp1Transport {
         if request.version != .auto && request.version != .http1_1 {
             return .err(.protocolError("streaming uploads require HTTP/1.1"))
         }
-        let socket = self.dialAuthority(url.authority())?
-        return socket.use { connection in
-            if url.isTls() {
-                let secure = tls.TlsStream.upgradeClient(connection, serverName: url.serverIdentity())
-                    .mapError { e in HttpError.transport(e.description()) }?
-                return secure.use { stream in uploadOver(stream, url, request, body, progress) }
-            }
-            return uploadOver(io.SocketTransport.wrap(connection), url, request, body, progress)
-        }
+        let link = self.open(url)?
+        return link.use { connection in uploadOver(connection, url, request, body, progress) }
     }
 }
 

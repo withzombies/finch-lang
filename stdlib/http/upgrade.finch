@@ -27,8 +27,9 @@ pub struct UpgradeResponse {
 /// A server's connection after it has sent the 101 response. The server closes
 /// the socket when the protocol callback returns or its task is cancelled.
 pub struct UpgradedSocket {
-    /// The accepted TCP connection. Separate tasks can read and write.
-    pub let socket: Socket
+    /// The accepted connection, encrypted if the server uses TLS. Separate tasks
+    /// can read and write.
+    pub let socket: tls.SocketLink
     /// Bytes the client sent after its request. Consume these before reading.
     pub let pending: [UInt8]
     /// Cancelled when the server begins to shut down. Finish within its grace period.
@@ -78,7 +79,7 @@ func asksToUpgrade(_ request: Request, _ reader: HttpBufReader) -> Bool {
 
 /// Give one parsed request to its handler and finish the connection.
 func answerRequest<H: HttpHandler>(
-    _ socket: Socket, _ reader: HttpBufReader, _ request: Request, _ handler: H, _ stopping: tasks.Cancellation
+    _ socket: tls.SocketLink, _ reader: HttpBufReader, _ request: Request, _ handler: H, _ stopping: tasks.Cancellation
 ) -> Result<Void, HttpError> {
     if asksToUpgrade(request, reader), let reply = handler.upgrade(request) {
         match reply {

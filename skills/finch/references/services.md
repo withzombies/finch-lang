@@ -69,7 +69,11 @@ func countsVisits() {
   A client has `readTimeoutMs` to send its request, 30 seconds by default,
   and longer while it makes progress. Requests get `graceMs` to finish
   after a stop, 5 seconds by default.
-- `http.Server` has no TLS. Put a proxy in front for `https://` and `wss://`.
+- For `https://` and `wss://`, pass `tls: .some(tls.TlsServerConfig.fromPem(certPem: cert, keyPem: key))`
+  to `http.Server.bind`, or put a proxy in front.
+- Postgres and MySQL connect in plaintext by default. Across a network add
+  `.withTls(sql.WireTlsPolicy.verified(serverName: host))`. For Redis use
+  `redis.RedisDialer.tcp().withTls(serverName: host)`.
 
 ## Accept WebSockets
 

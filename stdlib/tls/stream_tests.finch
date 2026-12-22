@@ -113,3 +113,23 @@ func writersShareAStreamThatAnotherTaskReads() {
     }
     #expect(run == .ok(true))
 }
+
+@Test
+func socketLinkKeepsUnreadBytesBetweenReads() {
+    let passed = io.withListener("127.0.0.1:0") { listener -> Result<Bool, IOError> in
+        let socket = io.Socket.connect(f"127.0.0.1:{listener.localPort()}")?
+        let peer = listener.accept()?
+        peer.writeBytes("one\r\n\ntwo\nabcdef\r".utf8.toArray())?
+        peer.close()
+        return SocketLink.plain(socket).use { link in
+            let lines = [link.readLine()?, link.readLine()?, link.readLine()?]
+            let exact = link.readExact(2)?
+            // A failed read leaves its short prefix in place.
+            let short = link.readExact(20)
+            let rest = link.readLine()?
+            return .ok(!link.isSecure() && lines == ["one", "", "two"] && exact == [97, 98] &&
+                short == .err(.closed) && rest == "cdef\r" && link.readLine() == .err(.closed))
+        }
+    }
+    #expect(passed == .ok(true))
+}

@@ -1,0 +1,149 @@
+// One type for a TCP connection with or without TLS. A protocol written over
+// a `SocketLink` serves both, and tasks can share it.
+// ```finch
+// import tls
+// func greet(_ link: tls.SocketLink) -> Result<String, IOError> {
+//     link.writeBytes("hello\n".utf8.toArray())?
+//     return link.readLine()
+// }
+// ```
+
+import io
+import ip
+
+/// A connected socket that may be encrypted. One task can read while others
+/// write. Each write goes out whole over TLS.
+pub class SocketLink {
+    let socket: Socket
+    let secure: TlsConnection?
+    let pending: Mutex<[UInt8]> = Mutex([])
+}
+
+impl SocketLink {
+    /// Uses the socket without encryption.
+    pub static func plain(_ socket: Socket) -> SocketLink {
+        SocketLink(socket: socket, secure: nil)
+    }
+
+    /// Completes a client handshake. On failure the socket belongs to the caller.
+    pub static func client(
+        _ socket: Socket, serverName: String, config: TlsClientConfig
+    ) -> Result<SocketLink, TlsError> {
+        let link = io.SocketTransport.wrap(socket)
+        let secure = TlsConnection.client(over: link, serverName: serverName, config: config)?
+        return .ok(SocketLink(socket: socket, secure: .some(secure)))
+    }
+
+    /// Completes a server handshake. On failure the socket belongs to the caller.
+    pub static func server(_ socket: Socket, config: TlsServerConfig) -> Result<SocketLink, TlsError> {
+        let secure = TlsConnection.server(over: io.SocketTransport.wrap(socket), config: config)?
+        return .ok(SocketLink(socket: socket, secure: .some(secure)))
+    }
+
+    /// Use the link, then close it. Cancellation closes it without writing.
+    pub func use<T>(_ body: (SocketLink) -> T) -> T {
+        scoped {
+            let result = body(self)
+            self.close()
+            return result
+        } onExit: {
+            self.abort()
+        }
+    }
+
+    /// Whether the connection uses TLS.
+    pub func isSecure() -> Bool { self.secure.isSome }
+
+    /// The other end's address, as for `Socket`.
+    pub func peerAddress() -> Result<ip.SocketAddress, IOError> { self.socket.peerAddress() }
+
+    /// Reads up to `maxBytes`. An empty result means the peer has finished.
+    pub func read(maxBytes: Int) -> Result<[UInt8], IOError> {
+        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+        let held = self.take(maxBytes)
+        if !held.isEmpty { return .ok(held) }
+        guard let secure = self.secure else { return self.socket.read(maxBytes: maxBytes) }
+        return secure.read(maxBytes)
+    }
+
+    /// Writes every byte.
+    pub func writeBytes(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        guard let secure = self.secure else { return self.socket.writeBytes(bytes) }
+        return secure.writeAll(bytes)
+    }
+
+    /// Sends a closing alert if the link uses TLS, then closes the socket.
+    pub func close() {
+        if let secure = self.secure { secure.close() }
+        self.socket.close()
+    }
+
+    /// Closes the socket at once, without writing. Cleanup can call this.
+    pub func abort() {
+        if let secure = self.secure { secure.abort() }
+        self.socket.close()
+    }
+
+    func take(_ limit: Int) -> [UInt8] {
+        self.pending.withLock { held in
+            let n = if held.count < limit { held.count } else { limit }
+            return (held.slice(n..<held.count), held.prefix(n))
+        }
+    }
+
+    // Keep a short prefix for the next read when the input ends.
+    func fill() -> Result<Bool, IOError> {
+        let more = match self.secure {
+            case let .some(secure) => secure.read(16384)?
+            case .none => self.socket.read(maxBytes: 16384)?
+        }
+        _ = self.pending.update { held in held.appending(contentsOf: more) }
+        return .ok(!more.isEmpty)
+    }
+}
+
+impl ByteReader for SocketLink {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> { self.read(maxBytes: maxBytes) }
+}
+
+impl ByteWriter for SocketLink {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> { self.writeBytes(chunk) }
+}
+
+impl ByteTransport for SocketLink {
+    func readExact(_ count: Int) -> Result<[UInt8], IOError> {
+        if count <= 0 { return .ok([]) }
+        while self.pending.read().count < count {
+            if !self.fill()? { return .err(.closed) }
+        }
+        return .ok(self.take(count))
+    }
+
+    func readLine() -> Result<String, IOError> {
+        let limit = 1_048_576
+        var seen = 0
+        var ended = false
+        while true {
+            let held = self.pending.read()
+            let newline = held.firstIndex(of: 10, in: seen..<held.count)
+            let size = newline ?? held.count
+            if size > limit + 1 { return .err(.other("line exceeds 1 MiB")) }
+            if newline.isSome || ended {
+                if held.isEmpty { return .err(.closed) }
+                let line = self.take(if newline.isSome { size + 1 } else { size })
+                let cr = newline.isSome && size > 0 && line[size - 1] == 13
+                guard let text = String.fromUtf8(line.prefix(if cr { size - 1 } else { size })) else {
+                    return .err(.other("invalid UTF-8 in line"))
+                }
+                return .ok(text)
+            }
+            seen = size
+            ended = !self.fill()?
+        }
+        return .err(.closed)
+    }
+
+    func flush() -> Result<Void, IOError> { .ok(()) }
+
+    func close() { self.close() }
+}

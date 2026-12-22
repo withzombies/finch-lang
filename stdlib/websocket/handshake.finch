@@ -102,28 +102,19 @@ func offer(_ url: http.Url, _ options: Options) -> Result<Offer, WebSocketError>
 func negotiate(
     _ socket: io.Socket, _ url: http.Url, _ offer: Offer, _ options: Options
 ) -> Result<Connection, WebSocketError> {
+    var link = tls.SocketLink.plain(socket)
     if url.isTls() {
         let name = url.host.split(separator: "%").first ?? url.host
         let trust = options.tlsConfig ?? tls.TlsClientConfig.defaultWebpki()
-        let stream = tls.TlsStream.upgradeClient(socket, serverName: name,
-            config: trust.withAlpn(["http/1.1"])).mapError { e in WebSocketError.tls(e.description()) }?
-        let result = openOver(stream, socket, .some(stream), offer, options)
-        if result.isErr { stream.abort() }
-        return result
+        link = tls.SocketLink.client(socket, serverName: name, config: trust.withAlpn(["http/1.1"]))
+            .mapError { e in WebSocketError.tls(e.description()) }?
     }
-    return openOver(io.SocketTransport.wrap(socket), socket, nil, offer, options)
-}
-
-func openOver<T: io.ByteTransport>(
-    _ stream: T, _ socket: io.Socket, _ secure: tls.TlsStream?, _ offer: Offer, _ options: Options
-) -> Result<Connection, WebSocketError> {
-    let reply = http.upgrade(stream, request: offer.request)
+    let reply = http.upgrade(link, request: offer.request)
         .mapError { e in WebSocketError.handshake(e.description()) }?
     let selected = checkUpgrade(reply.head.headers, offer.expected, options.protocols)?
-    let writer = secure?.writer()
-    let line = Sender(socket: socket, secure: writer, toClient: false, limit: options.maxMessageBytes)
-    let input = FrameInput(wire: stream, pending: reply.pending, line: .some(line))
-    return .ok(Connection(input: input, line: line, secure: secure, selected: selected))
+    let line = Sender(link: link, toClient: false, limit: options.maxMessageBytes)
+    let input = FrameInput(wire: link, pending: reply.pending, line: .some(line))
+    return .ok(Connection(input: input, line: line, selected: selected))
 }
 
 func checkUpgrade(

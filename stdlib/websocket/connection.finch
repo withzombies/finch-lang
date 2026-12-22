@@ -18,7 +18,6 @@ import io
 pub class Connection {
     let input: FrameInput
     let line: Sender
-    let secure: tls.TlsStream?
     let selected: String?
 }
 
@@ -104,10 +103,7 @@ impl Connection {
         }
     }
 
-    func abort() {
-        if let stream = self.secure { stream.abort() }
-        self.line.abort()
-    }
+    func abort() { self.line.abort() }
 
     func sendMessage(_ kind: Opcode, _ bytes: [UInt8]) -> Result<Void, WebSocketError> {
         if self.isClosed() { return .err(.closed) }

@@ -22,6 +22,7 @@ pub class Server {
     let maxBodyBytes: Int
     let graceMs: Int
     let readTimeoutMs: Int
+    let identity: tls.TlsServerConfig?
     let started: Atomic<Int> = Atomic(0)
 }
 
@@ -29,21 +30,29 @@ impl Server {
     /// Open a listening socket with a bounded number of active handlers. Header and
     /// body limits are in bytes. Set `graceMs` to zero to skip the shutdown grace
     /// period. A client has `readTimeoutMs` to send its request, extended while
-    /// it sends at least 500 bytes a second. Zero waits without a limit.
+    /// it sends at least 500 bytes a second. Zero waits without a limit. With
+    /// `tls`, every connection must use TLS and present this certificate.
     pub static func bind(
         _ address: String,
         maxInFlight: Int,
         maxHeaderBytes: Int = 65536,
         maxBodyBytes: Int = 16777216,
         graceMs: Int = 5000,
-        readTimeoutMs: Int = 30_000
+        readTimeoutMs: Int = 30_000,
+        tls identity: tls.TlsServerConfig? = nil
     ) -> Result<Server, HttpError> {
         if maxInFlight <= 0 || maxHeaderBytes <= 0 || maxBodyBytes < 0 || graceMs < 0 || readTimeoutMs < 0 {
             return .err(.protocolError("invalid server limits"))
         }
+        // Report a bad certificate or key now instead of on every connection.
+        if let config = identity {
+            let probe = tls.TlsSession.server(config: config).mapError { e in HttpError.transport(e.description()) }?
+            probe.close()
+        }
         let listener = Listener.bind(address).mapError { e in HttpError.transport(io.errorMessage(e)) }?
         return .ok(Server(listener: listener, maxInFlight: maxInFlight,
-            maxHeaderBytes: maxHeaderBytes, maxBodyBytes: maxBodyBytes, graceMs: graceMs, readTimeoutMs: readTimeoutMs))
+            maxHeaderBytes: maxHeaderBytes, maxBodyBytes: maxBodyBytes, graceMs: graceMs, readTimeoutMs: readTimeoutMs,
+            identity: identity.map { config in config.withAlpn(["http/1.1"]) }))
     }
 
     /// Return the bound port. Use this after binding to port zero to discover the
@@ -123,8 +132,24 @@ impl Server {
         }
     }
 
-    func exchange<H: HttpHandler>(_ socket: Socket, _ handler: H, _ stopping: tasks.Cancellation) {
+    func exchange<H: HttpHandler>(_ connection: Socket, _ handler: H, _ stopping: tasks.Cancellation) {
+        // A TLS handshake uses up part of the time to send a request.
         let clock = RequestClock(startedAt: rt_monotonic_micros() / 1000, limitMs: self.readTimeoutMs)
+        guard let link = self.secured(connection) else { return }
+        link.use { socket in self.exchange(socket, clock, handler, stopping) }
+    }
+
+    func secured(_ socket: Socket) -> tls.SocketLink? {
+        guard let config = self.identity else { return .some(tls.SocketLink.plain(socket)) }
+        if self.readTimeoutMs == 0 { return tls.SocketLink.server(socket, config: config).ok() }
+        return tasks.withTimeout(milliseconds: self.readTimeoutMs) {
+            tls.SocketLink.server(socket, config: config)
+        }.ok()
+    }
+
+    func exchange<H: HttpHandler>(
+        _ socket: tls.SocketLink, _ clock: RequestClock, _ handler: H, _ stopping: tasks.Cancellation
+    ) {
         let reader = HttpBufReader.create({ n in clock.read(socket, n) })
         reader.headerBytesLeft = self.maxHeaderBytes
         reader.maxBodyBytes = self.maxBodyBytes
@@ -144,7 +169,7 @@ impl Server {
                     }
                     case _ => 400
                 }
-                _ = writeHttp1Response(socket, Response.statusOnly(status))
+                _ = http1WriteReply(socket, method: .get, response: Response.statusOnly(status))
             }
         }
     }
@@ -153,7 +178,7 @@ impl Server {
 /// Reads and parses a single HTTP/1.1 request from `socket`.
 pub func readHttp1Request(_ socket: Socket) -> Result<Request, HttpError> {
     let reader = HttpBufReader.create({ n in socket.read(maxBytes: n) })
-    return .ok(httpRequestFrom(socket, http1ReadRequestFromReader(reader)?))
+    return .ok(httpRequestFrom(tls.SocketLink.plain(socket), http1ReadRequestFromReader(reader)?))
 }
 
 /// Serializes and writes a single HTTP/1.1 response onto `socket` (using `Transfer-Encoding: chunked`
@@ -246,7 +271,7 @@ pub func serveConcurrent<H: HttpHandler>(
 
 // Private helpers
 
-func httpRequestFrom(_ socket: Socket, _ request: Request) -> Request {
+func httpRequestFrom(_ socket: tls.SocketLink, _ request: Request) -> Request {
     request.copy(peer: socket.peerAddress().ok())
 }
 
@@ -278,7 +303,7 @@ class RequestClock {
 }
 
 impl RequestClock {
-    func read(_ socket: Socket, _ maxBytes: Int) -> Result<[UInt8], IOError> {
+    func read(_ socket: tls.SocketLink, _ maxBytes: Int) -> Result<[UInt8], IOError> {
         if self.limitMs == 0 { return socket.read(maxBytes: maxBytes) }
         let left = self.limitMs + self.received * 2 - (rt_monotonic_micros() / 1000 - self.startedAt)
         if left > 0 {
@@ -307,7 +332,8 @@ func serveAccepted(_ socket: Socket, _ handler: (Request) -> Response) -> Result
             return .err(error)
         }
         let parsed = request?
-        return http1WriteReply(connection, method: parsed.method, response: handler(parsed))
+        let link = tls.SocketLink.plain(connection)
+        return http1WriteReply(link, method: parsed.method, response: handler(parsed))
     }
 }
 
@@ -318,8 +344,9 @@ func serveWorker<H: HttpHandler>(_ socket: Socket, _ handler: H, _ failure: Mute
         if case let .err(error) = request {
             _ = writeHttp1Response(connection, Response.text(400, error.description()))
         }
-        let parsed = httpRequestFrom(connection, request?)
-        return answerRequest(connection, reader, parsed, handler, tasks.Cancellation())
+        let link = tls.SocketLink.plain(connection)
+        let parsed = httpRequestFrom(link, request?)
+        return answerRequest(link, reader, parsed, handler, tasks.Cancellation())
     }
     if case let .err(error) = result { recordServerError(failure, error) }
 }
@@ -351,10 +378,10 @@ func httpWaitForSignal(_ token: tasks.Cancellation) {
     }
 }
 
-func http1WriteReply(_ socket: Socket, method: Method, response: Response) -> Result<Void, HttpError> {
+func http1WriteReply(_ socket: tls.SocketLink, method: Method, response: Response) -> Result<Void, HttpError> {
     let chunked = response.headers.get("transfer-encoding").map { value in
         value.lowercased() == "chunked"
     }.unwrapOr(false)
     let wire = http1SerializeResponse(response, chunked: chunked, isHead: method == .head)
-    return httpSocketWrite(socket, wire).mapError { e in HttpError.transport(io.errorMessage(e)) }
+    return socket.writeBytes(wire).mapError { e in HttpError.transport(io.errorMessage(e)) }
 }

@@ -74,10 +74,10 @@ func converse(
     _ upgraded: http.UpgradedSocket, _ selected: String?, _ options: AcceptOptions,
     _ body: (Connection) -> Result<Void, WebSocketError>
 ) {
-    let line = Sender(socket: upgraded.socket, toClient: true, limit: options.maxMessageBytes)
-    let input = FrameInput(wire: io.SocketTransport.wrap(upgraded.socket), pending: upgraded.pending,
+    let line = Sender(link: upgraded.socket, toClient: true, limit: options.maxMessageBytes)
+    let input = FrameInput(wire: upgraded.socket, pending: upgraded.pending,
         line: .some(line), fromClient: true)
-    let peer = Connection(input: input, line: line, secure: nil, selected: selected)
+    let peer = Connection(input: input, line: line, selected: selected)
     let stopping = upgraded.stopping
     let interval = options.pingIntervalMs
     withScope { scope in
