@@ -29,7 +29,7 @@ pub enum Message: Equatable, Debug {
 }
 
 /// Opening and message limits apply before allocating the advertised payload.
-pub struct Options {
+pub struct Options: Debug {
     /// Requested subprotocols in preference order. A peer may select at most one.
     pub let protocols: [String] = []
     /// Extra request headers, for example Authorization or Origin.
@@ -43,7 +43,7 @@ pub struct Options {
 }
 
 /// Reasons a connection could not start or a message could not be delivered.
-pub enum WebSocketError: Equatable {
+pub enum WebSocketError: Equatable, Debug {
     /// The URL, options or close argument is invalid.
     case invalidRequest(String)
     /// The server declined or failed the HTTP upgrade.
@@ -71,7 +71,7 @@ impl Display for WebSocketError {
         match self {
             case let .invalidRequest(detail) => f"invalid websocket request: {detail}"
             case let .handshake(detail) => f"websocket handshake failed: {detail}"
-            case let .transport(error) => f"websocket transport error: {io.errorMessage(error)}"
+            case let .transport(error) => f"websocket transport error: {error}"
             case let .tls(detail) => f"websocket TLS error: {detail}"
             case .timeout => "websocket handshake timed out"
             case let .protocolError(detail) => f"websocket protocol error: {detail}"

@@ -208,12 +208,36 @@ pub enum AddressError: Equatable, Debug {
     case invalidZone(String)
 }
 
+impl Display for AddressError {
+    func description() -> String {
+        match self {
+            case let .invalidAddress(text) => f"invalid IP address {text!r}"
+            case let .invalidByteCount(count) => f"expected 4 or 16 address bytes, found {count}"
+            case let .invalidPrefix(text) => f"invalid address prefix {text!r}"
+            case let .invalidPrefixLength(length) => f"prefix length {length} is out of range"
+            case let .hostBitsSet(text) => f"address prefix {text!r} has host bits set"
+            case let .invalidEndpoint(text) => f"invalid socket address {text!r}"
+            case let .invalidPort(port) => f"port {port} is outside 0...65535"
+            case let .invalidZone(zone) => f"invalid IPv6 zone {zone!r}"
+        }
+    }
+}
+
 /// The address width, either IPv4 (32 bits) or IPv6 (128 bits).
 pub enum IpFamily: Equatable, Hashable, Debug {
     /// A 32-bit address represented by four bytes.
     case ipv4
     /// A 128-bit address represented by sixteen bytes.
     case ipv6
+}
+
+impl Display for IpFamily {
+    func description() -> String {
+        match self {
+            case .ipv4 => "IPv4"
+            case .ipv6 => "IPv6"
+        }
+    }
 }
 
 impl Display for IpAddress {

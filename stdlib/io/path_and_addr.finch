@@ -97,6 +97,19 @@ pub enum AddrParseError: Equatable, Debug {
     case portOutOfRange(Int)
 }
 
+impl Display for AddrParseError {
+    func description() -> String {
+        match self {
+            case .missingSeparator => "expected host:port"
+            case .emptyHost => "host is empty"
+            case let .invalidHost(host) => f"invalid host {host!r}"
+            case .emptyPort => "port is empty"
+            case let .invalidPort(port) => f"invalid port {port!r}"
+            case let .portOutOfRange(port) => f"port {port} is outside 1...65535"
+        }
+    }
+}
+
 /// Returns `true` when `path` begins with the POSIX root slash `"/"`.
 pub func isAbsolutePath(_ value: String) -> Bool {
     path.isAbsolute(value)

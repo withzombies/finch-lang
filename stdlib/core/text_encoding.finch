@@ -126,6 +126,19 @@ pub enum TextEncoding: Equatable, Debug {
     case utf32(Endian)
 }
 
+impl Display for TextEncoding {
+    func description() -> String {
+        match self {
+            case .ascii => "ASCII"
+            case .utf8 => "UTF-8"
+            case .utf16(.big) => "UTF-16BE"
+            case .utf16(.little) => "UTF-16LE"
+            case .utf32(.big) => "UTF-32BE"
+            case .utf32(.little) => "UTF-32LE"
+        }
+    }
+}
+
 /// Why conversion failed. An incomplete final sequence is distinct from an invalid
 /// sequence or a call after the decoder closed.
 pub enum TextErrorReason: Equatable, Debug {
@@ -151,6 +164,23 @@ pub enum TextErrorReason: Equatable, Debug {
     case closed
 }
 
+impl Display for TextErrorReason {
+    func description() -> String {
+        match self {
+            case .badLead => "unexpected first byte"
+            case .badContinuation => "unexpected continuation byte"
+            case .overlong => "sequence is longer than necessary"
+            case .surrogate => "encoded surrogate"
+            case .outOfRange => "value is above U+10FFFF"
+            case .incomplete => "incomplete final sequence"
+            case .unpairedHigh => "high surrogate without a low surrogate"
+            case .unpairedLow => "low surrogate without a high surrogate"
+            case .nonAscii => "character is not ASCII"
+            case .closed => "decoder is closed"
+        }
+    }
+}
+
 /// A zero-based start and length measured in the input's units.
 pub enum TextLocation: Equatable, Debug {
     /// Zero-based start and length in input bytes. Encoding errors count the source string’s UTF-8 bytes.
@@ -159,6 +189,16 @@ pub enum TextLocation: Equatable, Debug {
     case utf16Units(Int, Int)
     /// Zero-based start and length in 32-bit input units.
     case utf32Units(Int, Int)
+}
+
+impl Display for TextLocation {
+    func description() -> String {
+        match self {
+            case let .bytes(start, _) => f"byte {start}"
+            case let .utf16Units(start, _) => f"UTF-16 unit {start}"
+            case let .utf32Units(start, _) => f"UTF-32 unit {start}"
+        }
+    }
 }
 
 /// The encoding, reason and input range of a conversion failure. Use `location` to
@@ -170,6 +210,13 @@ pub struct TextError: Equatable, Debug {
     pub let reason: TextErrorReason
     /// Zero-based start and length in input bytes or code units, absolute across decoder chunks.
     pub let location: TextLocation
+}
+
+impl Display for TextError {
+    func description() -> String {
+        if self.reason == .closed { return f"{self.encoding} {self.reason}" }
+        return f"invalid {self.encoding} at {self.location}: {self.reason}"
+    }
 }
 
 /// Stop on malformed input with `.strict` or insert a replacement character with

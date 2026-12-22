@@ -89,6 +89,21 @@ pub enum CodecError: Equatable, Debug {
     case asn1(String)
 }
 
+impl Display for CodecError {
+    func description() -> String {
+        match self {
+            case let .failed(detail) => f"encoding failed: {detail}"
+            case .ambiguousNull => "nested optional has no unambiguous encoded form"
+            case let .unsupportedName(name) => f"unsupported name {name!r}"
+            case let .missingKey(key) => f"missing key {key!r}"
+            case let .unknownKey(key) => f"unknown key {key!r}"
+            case let .duplicateKey(key) => f"duplicate key {key!r}"
+            case let .invalidValue(detail) => f"invalid value: {detail}"
+            case let .asn1(detail) => detail
+        }
+    }
+}
+
 /// Errors produced while encoding or decoding ASN.1 DER / BER structures.
 pub enum Asn1Error: Equatable, Debug {
     /// Unexpected end of input at byte offset.
@@ -111,6 +126,23 @@ pub enum Asn1Error: Equatable, Debug {
     case unexpectedTag(Int, Int)
     /// Codec-layer error during `Encode` / `Decode` integration.
     case codec(CodecError)
+}
+
+impl Display for Asn1Error {
+    func description() -> String {
+        match self {
+            case let .truncated(offset) => f"truncated DER at byte {offset}"
+            case .indefiniteLengthForbiddenInDer => "DER forbids an indefinite length"
+            case .nonMinimalLength => "DER length is not in its shortest form"
+            case .nonMinimalInteger => "DER integer is not in its shortest form"
+            case let .invalidOid(detail) => f"invalid object identifier: {detail}"
+            case .invalidUtf8 => "ASN.1 text is not valid UTF-8"
+            case let .invalidBitStringUnusedBits(count) => f"invalid unused bits in a DER bit string: {count}"
+            case let .trailingBytes(count) => f"unexpected bytes after the DER value: {count}"
+            case let .unexpectedTag(expected, actual) => f"expected ASN.1 tag {expected}, found {actual}"
+            case let .codec(error) => error.description()
+        }
+    }
 }
 
 /// ASN.1 value tree supporting Universal, Context-Specific EXPLICIT, and raw TLV nodes.

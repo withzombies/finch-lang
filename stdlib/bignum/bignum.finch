@@ -29,6 +29,19 @@ pub enum BigNumError: Equatable, Debug {
     case overflow
 }
 
+impl Display for BigNumError {
+    func description() -> String {
+        match self {
+            case let .invalidSyntax(text) => f"invalid number {text!r}"
+            case .divisionByZero => "division by zero"
+            case let .negativeExponent(exponent) => f"negative exponent {exponent}"
+            case let .invalidRadix(radix) => f"radix {radix} is outside 2...36"
+            case .negativeUnsigned => "an unsigned number cannot be negative"
+            case .overflow => "number is out of range"
+        }
+    }
+}
+
 /// Composable ring abstraction implemented by `BigUInt`, `BigInt`, and `BigDecimal`.
 pub trait NumericRing {
     /// Additive identity (`0`).

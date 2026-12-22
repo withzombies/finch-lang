@@ -180,7 +180,7 @@ func mapDecodeError(_ err: DecodeError) -> CodecError {
 func mapAsn1Error(_ err: Asn1Error) -> CodecError {
     return match err {
         case let .codec(c) => c
-        case _ => .asn1(err.debugDescription())
+        case _ => .asn1(err.description())
     }
 }
 

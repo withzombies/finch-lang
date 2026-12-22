@@ -39,6 +39,24 @@ pub enum BodyError<E> {
     case consumer(E)
 }
 
+impl<E: Debug> Debug for BodyError<E> {
+    func debugDescription() -> String {
+        match self {
+            case let .request(error) => f"BodyError.request({error!r})"
+            case let .consumer(error) => f"BodyError.consumer({error!r})"
+        }
+    }
+}
+
+impl<E: Display> Display for BodyError<E> {
+    func description() -> String {
+        match self {
+            case let .request(error) => error.description()
+            case let .consumer(error) => error.description()
+        }
+    }
+}
+
 /// A task-local reader for one response block. Only a successful empty
 /// read indicates EOF. Leaving the block closes this reader.
 pub class BodyReader {

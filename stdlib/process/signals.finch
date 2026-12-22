@@ -26,6 +26,15 @@ pub enum SignalError<E> {
     case operation(E)
 }
 
+impl<E: Debug> Debug for SignalError<E> {
+    func debugDescription() -> String {
+        match self {
+            case let .registration(error) => f"SignalError.registration({error!r})"
+            case let .operation(error) => f"SignalError.operation({error!r})"
+        }
+    }
+}
+
 /// Install listeners for this call only. The first matching signal cancels
 /// stop once, leaving the body free to drain its work and flush completed data.
 pub func withSignalCancel<T, E>(

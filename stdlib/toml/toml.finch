@@ -89,6 +89,21 @@ pub enum CodecError: Equatable, Debug {
     case syntax(String)
 }
 
+impl Display for CodecError {
+    func description() -> String {
+        match self {
+            case let .failed(detail) => f"encoding failed: {detail}"
+            case .ambiguousNull => "nested optional has no unambiguous encoded form"
+            case let .unsupportedName(name) => f"unsupported name {name!r}"
+            case let .missingKey(key) => f"missing key {key!r}"
+            case let .unknownKey(key) => f"unknown key {key!r}"
+            case let .duplicateKey(key) => f"duplicate key {key!r}"
+            case let .invalidValue(detail) => f"invalid value: {detail}"
+            case let .syntax(detail) => f"invalid TOML: {detail}"
+        }
+    }
+}
+
 /// Errors produced while parsing or serializing TOML documents.
 pub enum TomlError: Equatable, Debug {
     /// Syntax error at 1-based `(line, column, message)`.
@@ -101,6 +116,18 @@ pub enum TomlError: Equatable, Debug {
     case typeMismatch(String)
     /// Codec-layer error during `Encode` / `Decode` integration.
     case codec(CodecError)
+}
+
+impl Display for TomlError {
+    func description() -> String {
+        match self {
+            case let .syntax(line, column, detail) => f"invalid TOML at line {line}, column {column}: {detail}"
+            case let .duplicateKey(key) => f"duplicate TOML key {key!r}"
+            case let .conflictingTable(path) => f"conflicting TOML table {path!r}"
+            case let .typeMismatch(detail) => f"unexpected TOML type: {detail}"
+            case let .codec(error) => error.description()
+        }
+    }
 }
 
 /// Dynamic TOML v1.0 value tree.

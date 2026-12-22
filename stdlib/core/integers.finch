@@ -110,6 +110,17 @@ pub enum ParseIntError: Equatable, Debug {
     case overflow
 }
 
+impl Display for ParseIntError {
+    func description() -> String {
+        match self {
+            case .empty => "expected at least one digit"
+            case let .invalidDigit(digit) => f"invalid digit {digit!r}"
+            case let .invalidRadix(radix) => f"radix {radix} is outside 2...36"
+            case .overflow => "integer is out of range"
+        }
+    }
+}
+
 // Private helpers
 
 func digitValue(_ code: Int) -> Int? {

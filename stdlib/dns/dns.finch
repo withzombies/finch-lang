@@ -79,6 +79,20 @@ pub enum RecordType: Equatable, Debug {
     case txt
 }
 
+impl Display for RecordType {
+    func description() -> String {
+        match self {
+            case .a => "A"
+            case .aaaa => "AAAA"
+            case .ptr => "PTR"
+            case .cname => "CNAME"
+            case .mx => "MX"
+            case .srv => "SRV"
+            case .txt => "TXT"
+        }
+    }
+}
+
 /// TXT contains the original character strings. A DNS character string
 /// is arbitrary bytes and need not be valid UTF-8.
 pub enum RecordData: Equatable, Debug {
@@ -151,6 +165,28 @@ pub enum ResolveError: Equatable, Debug {
     case httpStatus(Int)
     /// The HTTPS transport could not complete the request.
     case httpsTransport(String)
+}
+
+impl Display for ResolveError {
+    func description() -> String {
+        match self {
+            case let .invalidHost(host) => f"invalid host name {host!r}"
+            case let .internationalName(host) => f"host name {host!r} is not ASCII"
+            case let .notFound(host) => f"host {host!r} not found"
+            case let .noAddresses(host) => f"host {host!r} has no usable address"
+            case .timedOut => "DNS lookup timed out"
+            case let .temporaryFailure(code) => f"temporary DNS failure (code {code})"
+            case let .resolverFailure(code) => f"DNS lookup failed (code {code})"
+            case let .refused(code) => f"DNS server refused the query (code {code})"
+            case .protocolError => "malformed DNS response"
+            case let .nxDomain(name) => f"domain {name!r} does not exist"
+            case .randomUnavailable => "no secure random bytes available"
+            case let .transport(detail) => f"DNS transport error: {detail}"
+            case let .tlsTransport(error) => f"DNS transport error: {error}"
+            case let .httpStatus(status) => f"DNS server returned HTTP status {status}"
+            case let .httpsTransport(detail) => f"DNS over HTTPS failed: {detail}"
+        }
+    }
 }
 
 impl HostResolver for Resolver {

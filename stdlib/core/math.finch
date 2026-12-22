@@ -244,3 +244,14 @@ pub enum MathError: Equatable, Debug {
     /// Arithmetic result could not be represented without overflow.
     case overflow
 }
+
+impl Display for MathError {
+    func description() -> String {
+        match self {
+            case .divisionByZero => "division by zero"
+            case let .negativeExponent(exponent) => f"negative exponent {exponent}"
+            case .invalidRange => "lower bound exceeds the upper bound"
+            case .overflow => "arithmetic overflow"
+        }
+    }
+}
