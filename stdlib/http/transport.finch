@@ -339,41 +339,10 @@ func httpSocks5Tunnel(
 ) -> Result<Void, HttpError> {
     let (host, explicitPort) = httpSplitUrlAuthority(authority)?
     let port = explicitPort ?? 80
-    let useAuth = !username.isEmpty
-    sock.writeBytes([5, 1, if useAuth { 2 } else { 0 }]).mapError(httpLinkError)?
-    let reader = HttpBufReader.create({ n in sock.read(maxBytes: n) })
-    let choice = reader.readExact(2)?
-    if choice[0] != UInt8(5) || choice[1] == UInt8(255) {
-        return .err(.transport("socks5 proxy rejected greeting"))
-    }
-    if choice[1] == UInt8(2) {
-        let u = username.utf8.toArray()
-        let p = password.utf8.toArray()
-        let auth = [UInt8(1), UInt8(u.count)].appending(contentsOf: u)
-            .appending(UInt8(p.count))
-            .appending(contentsOf: p)
-        sock.writeBytes(auth).mapError(httpLinkError)?
-        let status = reader.readExact(2)?
-        if status[1] != UInt8(0) {
-            return .err(.transport("socks5 authentication failed"))
-        }
-    }
-    let req = io.socks5ConnectRequest(host: host, port: port).mapError(httpLinkError)?
-    sock.writeBytes(req).mapError(httpLinkError)?
-    let head = reader.readExact(4)?
-    if head[0] != UInt8(5) || head[1] != UInt8(0) {
-        return .err(.transport(f"socks5 CONNECT failed with code {Int(head[1])}"))
-    }
-    let atyp = Int(head[3])
-    if atyp == 1 {
-        let _ = reader.readExact(6)?
-    } else if atyp == 4 {
-        let _ = reader.readExact(18)?
-    } else if atyp == 3 {
-        let len = reader.readExact(1)?
-        let _ = reader.readExact(Int(len[0]) + 2)?
-    }
-    return .ok(())
+    return io.socks5Connect(
+        io.SocketTransport.wrap(sock), host: host, port: port,
+        username: if username.isEmpty { .none } else { .some(username) }, password: .some(password)
+    ).mapError(httpLinkError)
 }
 
 func httpConnectTunnel(

@@ -66,6 +66,77 @@ pub struct Socks5Connector<Inner: StreamConnector> {
     pub let password: String? = nil
 }
 
+/// Ask the SOCKS5 proxy on the other end of `t` to connect to `host` and `port`.
+/// Offers "no authentication", and RFC 1929 authentication too when `username` is
+/// set. Afterwards the target answers on `t`. The caller closes `t` if this fails.
+pub func socks5Connect<T: ByteTransport>(
+    _ t: T,
+    host: String,
+    port: Int,
+    username: String?,
+    password: String?
+) -> Result<Void, IOError> {
+    let useAuth = username.isSome
+    // A proxy that needs no password may refuse a client that offers only one with a password.
+    let greeting: [UInt8] = if useAuth {
+        [UInt8(5), UInt8(2), UInt8(0), UInt8(2)]
+    } else {
+        [UInt8(5), UInt8(1), UInt8(0)]
+    }
+    t.writeAll(greeting)?
+    t.flush()?
+    let choice = t.readExact(2)?
+    if choice[0] != UInt8(5) {
+        return .err(.other(f"socks5: proxy replied with version {Int(choice[0])}"))
+    }
+    let method = Int(choice[1])
+    if method == 255 {
+        return .err(.other("socks5: no acceptable authentication method"))
+    }
+    if method == 2 && useAuth {
+        let user = (username ?? "").utf8.toArray()
+        let pass = (password ?? "").utf8.toArray()
+        if user.count > 255 || pass.count > 255 {
+            return .err(.other("socks5: credentials longer than 255 bytes"))
+        }
+        let auth = [UInt8(1), UInt8(user.count)]
+            .appending(contentsOf: user)
+            .appending(UInt8(pass.count))
+            .appending(contentsOf: pass)
+        t.writeAll(auth)?
+        t.flush()?
+        let status = t.readExact(2)?
+        if status[1] != UInt8(0) {
+            return .err(.other("socks5: authentication failed"))
+        }
+    } else if method != 0 {
+        return .err(.other(f"socks5: proxy selected unsupported method {method}"))
+    }
+    let req = socks5ConnectRequest(host: host, port: port)?
+    t.writeAll(req)?
+    t.flush()?
+    let head = t.readExact(4)?
+    if head[0] != UInt8(5) {
+        return .err(.other("socks5: malformed reply"))
+    }
+    let rep = Int(head[1])
+    if rep != 0 {
+        return .err(.other(f"socks5: {tpSocks5ReplyText(rep)}"))
+    }
+    let atyp = Int(head[3])
+    if atyp == 1 {
+        let _ = t.readExact(6)?
+    } else if atyp == 4 {
+        let _ = t.readExact(18)?
+    } else if atyp == 3 {
+        let len = t.readExact(1)?
+        let _ = t.readExact(Int(len[0]) + 2)?
+    } else {
+        return .err(.other(f"socks5: unknown bound address type {atyp}"))
+    }
+    return .ok(())
+}
+
 /// Performs the proxy side of a SOCKS5 handshake on `client` and returns the requested
 /// `"host:port"` target. When `username` is set, requires RFC 1929 authentication. The
 /// caller dials the target and then calls `socks5Reply(_:code:)`.
@@ -148,7 +219,7 @@ impl<Inner: StreamConnector> StreamConnector for Socks5Connector<Inner> {
     func connect(_ endpoint: String) -> Result<Inner.Transport, IOError> {
         let target = splitHostPort(endpoint)?
         let t = self.inner.connect(self.proxyAddress)?
-        match tpSocks5Handshake(t, host: target.0, port: target.1, username: self.username, password: self.password) {
+        match socks5Connect(t, host: target.0, port: target.1, username: self.username, password: self.password) {
             case .ok(_) => {
                 return .ok(t)
             }
@@ -174,72 +245,4 @@ func tpSocks5ReplyText(_ rep: Int) -> String {
         case 8 => "address type not supported"
         case _ => f"unknown reply code {rep}"
     }
-}
-
-func tpSocks5Handshake<T: ByteTransport>(
-    _ t: T,
-    host: String,
-    port: Int,
-    username: String?,
-    password: String?
-) -> Result<Void, IOError> {
-    let useAuth = username.isSome
-    // A proxy that needs no password may refuse a client that offers only one with a password.
-    let greeting: [UInt8] = if useAuth {
-        [UInt8(5), UInt8(2), UInt8(0), UInt8(2)]
-    } else {
-        [UInt8(5), UInt8(1), UInt8(0)]
-    }
-    t.writeAll(greeting)?
-    t.flush()?
-    let choice = t.readExact(2)?
-    if choice[0] != UInt8(5) {
-        return .err(.other(f"socks5: proxy replied with version {Int(choice[0])}"))
-    }
-    let method = Int(choice[1])
-    if method == 255 {
-        return .err(.other("socks5: no acceptable authentication method"))
-    }
-    if method == 2 && useAuth {
-        let user = (username ?? "").utf8.toArray()
-        let pass = (password ?? "").utf8.toArray()
-        if user.count > 255 || pass.count > 255 {
-            return .err(.other("socks5: credentials longer than 255 bytes"))
-        }
-        let auth = [UInt8(1), UInt8(user.count)]
-            .appending(contentsOf: user)
-            .appending(UInt8(pass.count))
-            .appending(contentsOf: pass)
-        t.writeAll(auth)?
-        t.flush()?
-        let status = t.readExact(2)?
-        if status[1] != UInt8(0) {
-            return .err(.other("socks5: authentication failed"))
-        }
-    } else if method != 0 {
-        return .err(.other(f"socks5: proxy selected unsupported method {method}"))
-    }
-    let req = socks5ConnectRequest(host: host, port: port)?
-    t.writeAll(req)?
-    t.flush()?
-    let head = t.readExact(4)?
-    if head[0] != UInt8(5) {
-        return .err(.other("socks5: malformed reply"))
-    }
-    let rep = Int(head[1])
-    if rep != 0 {
-        return .err(.other(f"socks5: {tpSocks5ReplyText(rep)}"))
-    }
-    let atyp = Int(head[3])
-    if atyp == 1 {
-        let _ = t.readExact(6)?
-    } else if atyp == 4 {
-        let _ = t.readExact(18)?
-    } else if atyp == 3 {
-        let len = t.readExact(1)?
-        let _ = t.readExact(Int(len[0]) + 2)?
-    } else {
-        return .err(.other(f"socks5: unknown bound address type {atyp}"))
-    }
-    return .ok(())
 }
