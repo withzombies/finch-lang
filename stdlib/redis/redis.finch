@@ -309,8 +309,5 @@ func ioToRedis(_ error: IOError) -> RedisError {
 }
 
 func liftIO<T>(_ result: Result<T, IOError>) -> Result<T, RedisError> {
-    return match result {
-        case let .ok(v) => .ok(v)
-        case let .err(e) => .err(ioToRedis(e))
-    }
+    result.mapError(ioToRedis)
 }

@@ -416,10 +416,6 @@ func http1ReadRequestFromReader(_ reader: HttpBufReader) -> Result<Request, Http
     )
 }
 
-func httpSocketWrite(_ socket: Socket, _ bytes: [UInt8]) -> Result<Void, IOError> {
-    socket.writeBytes(bytes)
-}
-
 func httpParseNonNegInt(_ text: String) -> Int? {
     if text.isEmpty || text.utf8.count > 15 { return nil }
     var acc = 0

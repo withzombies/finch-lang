@@ -1,0 +1,60 @@
+// Compare the queue with a plain array while bytes arrive and leave in uneven pieces.
+
+func check(_ queue: ByteQueue, holds plain: [UInt8]) {
+    #expect(queue.count() == plain.count)
+    let (same, whole) = queue.consume { bytes, start in (0, bytes.slice(start..<bytes.count)) }
+    #expect(whole == plain && same.count() == plain.count)
+    for offset in 0..<plain.count { #expect(queue.byte(at: offset) == .some(plain[offset])) }
+    #expect(queue.byte(at: plain.count).isNone && queue.byte(at: -1).isNone)
+    for from in 0...plain.count {
+        for limit in [0, 1, plain.count / 2, plain.count, Int.max] {
+            let stop = if limit < plain.count { limit } else { plain.count }
+            let expected = if from < stop { plain.firstIndex(of: 7, in: from..<stop) } else { nil }
+            #expect(queue.index(of: 7, from: from, limit: limit) == expected)
+        }
+    }
+}
+
+@Test
+func queueMatchesAnArrayForEveryArrangementOfPieces() {
+    var next = 0
+    for added in [0, 1, 3, 8] {
+        for taken in [0, 1, 2, 5, 9, 40] {
+            var queue = ByteQueue()
+            var plain: [UInt8] = []
+            for round in 0..<6 {
+                for piece in 0..<(round % 3 + 1) {
+                    var bytes: [UInt8] = []
+                    for _ in 0..<(added + piece) {
+                        bytes = bytes.appending(UInt8(next % 11))
+                        next += 1
+                    }
+                    queue = queue.appending(bytes)
+                    plain = plain.appending(contentsOf: bytes)
+                }
+                check(queue, holds: plain)
+                let n = if taken < plain.count { taken } else { plain.count }
+                let (rest, first) = queue.take(taken)
+                #expect(first == plain.prefix(n))
+                plain = plain.slice(n..<plain.count)
+                check(rest, holds: plain)
+                check(queue.consume { _, _ in (taken, ()) }.0, holds: plain)
+                queue = if round % 2 == 0 { rest } else { rest.joined() }
+            }
+        }
+    }
+    #expect(ByteQueue().take(-1).1.isEmpty)
+}
+
+@Test
+func queueKeepsItsBytesAfterReleasingALargeArray() {
+    let big = "abcdefgh".repeating(8192).utf8.toArray()
+    var queue = ByteQueue().appending(big).appending([1, 2, 3])
+    var seen: [UInt8] = []
+    while queue.count() > 0 {
+        let (rest, part) = queue.take(1000)
+        seen = seen.appending(contentsOf: part)
+        queue = rest
+    }
+    #expect(seen == big.appending(contentsOf: [1, 2, 3]))
+}

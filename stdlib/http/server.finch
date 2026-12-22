@@ -189,7 +189,7 @@ pub func writeHttp1Response(
     chunked: Bool = false
 ) -> Result<Void, HttpError> {
     let wire = http1SerializeResponse(response, chunked: chunked)
-    return match httpSocketWrite(socket, wire) {
+    return match socket.writeBytes(wire) {
         case .ok(_) => .ok(())
         case let .err(e) => .err(.transport(io.errorMessage(e)))
     }

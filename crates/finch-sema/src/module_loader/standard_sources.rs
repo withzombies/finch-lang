@@ -55,6 +55,7 @@ standard_modules! {
         "io/io_tests",
         "io/path_and_addr",
         "io/transport",
+        "io/read_ahead",
         "io/socket",
         "io/udp",
         "io/udp_tests",
@@ -122,8 +123,10 @@ standard_modules! {
         "bytes/bytes",
         "bytes/writer",
         "bytes/reader",
+        "bytes/queue",
         "bytes/pack",
         "bytes/bytes_tests",
+        "bytes/queue_tests",
         "bytes/pack_tests",
     ],
     "mem" => STD_MEM [

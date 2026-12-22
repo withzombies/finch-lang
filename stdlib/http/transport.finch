@@ -349,7 +349,7 @@ func httpSocks5Tunnel(
     } else {
         [UInt8(5), UInt8(1), UInt8(0)]
     }
-    match httpSocketWrite(sock, greeting) {
+    match sock.writeBytes(greeting) {
         case .ok(_) => {}
         case let .err(e) => {
             return .err(.transport(io.errorMessage(e)))
@@ -366,7 +366,7 @@ func httpSocks5Tunnel(
         let auth = [UInt8(1), UInt8(u.count)].appending(contentsOf: u)
             .appending(UInt8(p.count))
             .appending(contentsOf: p)
-        match httpSocketWrite(sock, auth) {
+        match sock.writeBytes(auth) {
             case .ok(_) => {}
             case let .err(e) => {
                 return .err(.transport(io.errorMessage(e)))
@@ -379,7 +379,7 @@ func httpSocks5Tunnel(
     }
     let req = io.socks5ConnectRequest(host: host, port: port)
         .mapError { e in HttpError.transport(io.errorMessage(e)) }?
-    match httpSocketWrite(sock, req) {
+    match sock.writeBytes(req) {
         case .ok(_) => {}
         case let .err(e) => {
             return .err(.transport(io.errorMessage(e)))
@@ -413,7 +413,7 @@ func httpConnectTunnel(
         req = req + "Proxy-Authorization: Basic \(b64)\r\n"
     }
     req = req + "\r\n"
-    match httpSocketWrite(sock, req.utf8.toArray()) {
+    match sock.writeBytes(req.utf8.toArray()) {
         case .ok(_) => {}
         case let .err(e) => {
             return .err(.transport(io.errorMessage(e)))

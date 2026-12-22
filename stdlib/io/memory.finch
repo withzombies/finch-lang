@@ -9,6 +9,7 @@
 // precondition(client.allBytesWritten() == "ping\r\n".utf8.toArray())
 // ```
 
+import bytes
 import tasks
 
 /// One end of an in-memory duplex byte pipe. Create connected ends with
@@ -19,25 +20,22 @@ import tasks
 /// stream for the peer once queued bytes are drained. The last reference
 /// to an end going away has the same effect.
 pub class MemoryDuplexTransport {
-    let inbox: PipeDirection
-    let outbox: PipeDirection
-    let pending: Mutex<[UInt8]>
-    let bytesSent: Atomic<Int>
+    let inbox: MemoryPipe
+    let outbox: MemoryPipe
+    let pending: ReadAhead = ReadAhead()
+    let closed: Atomic<Int> = Atomic(0)
+    let bytesSent: Atomic<Int> = Atomic(0)
 }
 
 impl MemoryDuplexTransport {
     /// Creates two connected ends `(a, b)`.
     pub static func pair() -> (MemoryDuplexTransport, MemoryDuplexTransport) {
-        let empty: [UInt8] = []
-        let aToB = PipeDirection(bytes: Mutex(empty), closed: Atomic(0))
-        let bToA = PipeDirection(bytes: Mutex(empty), closed: Atomic(0))
-        let a = MemoryDuplexTransport(
-            inbox: bToA, outbox: aToB, pending: Mutex(empty), bytesSent: Atomic(0)
+        let aToB = MemoryPipe.create()
+        let bToA = MemoryPipe.create()
+        return (
+            MemoryDuplexTransport(inbox: bToA, outbox: aToB),
+            MemoryDuplexTransport(inbox: aToB, outbox: bToA),
         )
-        let b = MemoryDuplexTransport(
-            inbox: aToB, outbox: bToA, pending: Mutex(empty), bytesSent: Atomic(0)
-        )
-        return (a, b)
     }
 
     /// Use this end of a pipe and close it on every exit. The peer can
@@ -47,51 +45,127 @@ impl MemoryDuplexTransport {
     }
 
     /// Returns `true` once either end has been closed.
-    pub func isClosed() -> Bool {
-        self.outbox.closed.read() > 0 || self.inbox.closed.read() > 0
-    }
+    pub func isClosed() -> Bool { self.outbox.isClosed() }
 
     /// Returns the total number of bytes written through this end.
     pub func totalBytesWritten() -> Int {
         self.bytesSent.read()
     }
 
+    // The peer may drain what this end sent. This end reads nothing more.
     func rawRead(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        var spins = 0
-        while true {
-            if self.outbox.closed.read() > 0 {
-                return .err(.closed)
-            }
-            // An empty read is EOF only after observing the peer close.
-            let closed = self.inbox.closed.read() > 0
-            let got = tpTakeUpTo(self.inbox.bytes, maxBytes)
-            if !got.isEmpty || closed {
-                return .ok(got)
-            }
-            if spins < 64 {
-                tasks.yieldNow()
-            } else {
-                tasks.sleep(milliseconds: 1)
-            }
-            spins += 1
-        }
-        return .err(.closed)
+        let got = self.inbox.read(maxBytes)?
+        return if self.closed.read() > 0 { .err(.closed) } else { .ok(got) }
     }
 }
 
 // The endpoints share directions, never a reference to the other
 // endpoint. The last writer leaving must wake a reader waiting for EOF.
 impl Drop for MemoryDuplexTransport {
-    func drop() {
-        if self.outbox.closed.read() == 0 { _ = self.outbox.closed.add(1) }
+    func drop() { closeBoth(self.inbox, self.outbox) }
+}
+
+/// One direction of an in-memory connection. A reader waits for bytes or for
+/// the pipe to close, and drains what was written before that.
+pub class MemoryPipe {
+    let held: Mutex<bytes.ByteQueue> = Mutex(bytes.ByteQueue())
+    let closed: Atomic<Int> = Atomic(0)
+}
+
+impl MemoryPipe {
+    /// Creates an empty open pipe.
+    pub static func create() -> MemoryPipe { MemoryPipe() }
+
+    /// Signal end of input on every exit. Previously queued bytes remain readable.
+    pub func use<T>(_ body: (MemoryPipe) -> T) -> T {
+        scoped { body(self) } onExit: { self.close() }
     }
+
+    /// Marks the pipe closed. Queued bytes remain readable.
+    pub func close() { _ = self.closed.add(1) }
+
+    /// `true` once either side closed the pipe.
+    pub func isClosed() -> Bool { self.closed.read() > 0 }
+
+    /// Waits for up to `maxBytes`. An empty result means the pipe closed and
+    /// every queued byte was read.
+    pub func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+        var spins = 0
+        while true {
+            // Observe close before draining. Sampling it after an empty read can
+            // lose the last write if the peer appends and closes in between.
+            let closed = self.isClosed()
+            let got = self.held.withLock { held in held.take(maxBytes) }
+            if !got.isEmpty || closed { return .ok(got) }
+            spins = idle(after: spins)
+        }
+        return .ok([])
+    }
+
+    /// Queues every byte, or returns `.closed` without queueing any.
+    pub func write(_ chunk: [UInt8]) -> Result<Void, IOError> {
+        // Check under the lock that publishes the bytes. A reader that
+        // observes close must wait for any already admitted write to finish.
+        let accepted = self.held.withLock { held in
+            if self.isClosed() { return (held, false) }
+            return (held.appending(chunk), true)
+        }
+        return if accepted { .ok(()) } else { .err(.closed) }
+    }
+}
+
+/// Connections or messages waiting for one in-memory listener. It closes like a
+/// `MemoryPipe`: whatever was accepted before the close can still be taken.
+pub class MemoryQueue<T: Send> {
+    let items: Mutex<[T]>
+    let closed: Atomic<Int> = Atomic(0)
+}
+
+impl<T: Send> MemoryQueue<T> {
+    /// Creates an empty open queue.
+    pub static func create() -> MemoryQueue<T> { MemoryQueue(items: Mutex([])) }
+
+    /// Refuse new items when the block ends. Items queued before that remain available.
+    pub func use<U>(_ body: (MemoryQueue<T>) -> U) -> U {
+        scoped { body(self) } onExit: { self.close() }
+    }
+
+    /// Queues `item`, or returns `false` once the queue is closed.
+    pub func push(_ item: T) -> Bool {
+        self.items.withLock { items in
+            if self.isClosed() { return (items, false) }
+            return (items.appending(item), true)
+        }
+    }
+
+    /// Waits for the oldest item. Returns nil once the queue is closed and empty.
+    pub func next() -> T? {
+        var spins = 0
+        while true {
+            let closed = self.isClosed()
+            let found: T? = self.items.withLock { items in
+                if items.isEmpty { return (items, nil) }
+                return (items.removingFirst(), items.first)
+            }
+            if found.isSome || closed { return found }
+            spins = idle(after: spins)
+        }
+        return nil
+    }
+
+    /// Refuses new items. Queued items remain available.
+    pub func close() { _ = self.closed.add(1) }
+
+    /// `true` once the queue was closed.
+    pub func isClosed() -> Bool { self.closed.read() > 0 }
 }
 
 /// Wraps any `ByteTransport` and records every byte slice read and written, in order,
 /// for protocol debugging and tests.
 pub class RecordingTransport<Inner: ByteTransport> {
     let inner: Inner
-    let pending: Mutex<[UInt8]>
+    let pending: ReadAhead = ReadAhead()
     let readLog: Mutex<[[UInt8]]>
     let writeLog: Mutex<[[UInt8]]>
 }
@@ -100,8 +174,7 @@ pub class RecordingTransport<Inner: ByteTransport> {
 pub func recording<Inner: ByteTransport>(_ inner: Inner) -> RecordingTransport<Inner> {
     let r: [[UInt8]] = []
     let w: [[UInt8]] = []
-    let pending: [UInt8] = []
-    return RecordingTransport(inner: inner, pending: Mutex(pending), readLog: Mutex(r), writeLog: Mutex(w))
+    return RecordingTransport(inner: inner, readLog: Mutex(r), writeLog: Mutex(w))
 }
 
 impl<Inner: ByteTransport> RecordingTransport<Inner> {
@@ -150,22 +223,13 @@ impl<Inner: ByteTransport> RecordingTransport<Inner> {
 
 impl ByteReader for MemoryDuplexTransport {
     func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        let me = self
-        return tpBufferedRead(self.pending, maxBytes, { n in me.rawRead(n) })
+        self.pending.read(maxBytes, from: { n in self.rawRead(n) })
     }
 }
 
 impl ByteWriter for MemoryDuplexTransport {
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        let accepted = self.outbox.bytes.withLock { q in
-            if self.isClosed() {
-                return (q, false)
-            }
-            return (q.appending(contentsOf: bytes), true)
-        }
-        if !accepted {
-            return .err(.closed)
-        }
+        self.outbox.write(bytes)?
         let _ = self.bytesSent.add(bytes.count)
         return .ok(())
     }
@@ -173,13 +237,11 @@ impl ByteWriter for MemoryDuplexTransport {
 
 impl ByteTransport for MemoryDuplexTransport {
     func readExact(_ count: Int) -> Result<[UInt8], IOError> {
-        let me = self
-        return tpBufferedReadExact(self.pending, count, { n in me.rawRead(n) })
+        self.pending.readExact(count, from: { n in self.rawRead(n) })
     }
 
     func readLine() -> Result<String, IOError> {
-        let me = self
-        return tpBufferedReadLine(self.pending, 4096, { n in me.rawRead(n) })
+        self.pending.readLine(from: { n in self.rawRead(n) })
     }
 
     func flush() -> Result<Void, IOError> {
@@ -187,14 +249,14 @@ impl ByteTransport for MemoryDuplexTransport {
     }
 
     func close() {
-        if self.outbox.closed.read() == 0 { _ = self.outbox.closed.add(1) }
+        _ = self.closed.add(1)
+        closeBoth(self.inbox, self.outbox)
     }
 }
 
 impl<Inner: ByteTransport> ByteReader for RecordingTransport<Inner> {
     func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        let source = self.inner
-        let got = tpBufferedRead(self.pending, maxBytes, { n in source.read(n) })?
+        let got = self.pending.read(maxBytes, from: { n in self.inner.read(n) })?
         self.recordRead(got)
         return .ok(got)
     }
@@ -209,17 +271,15 @@ impl<Inner: ByteTransport> ByteWriter for RecordingTransport<Inner> {
 
 impl<Inner: ByteTransport> ByteTransport for RecordingTransport<Inner> {
     func readExact(_ count: Int) -> Result<[UInt8], IOError> {
-        let source = self.inner
-        let got = tpBufferedReadExact(self.pending, count, { n in source.read(n) })?
+        let got = self.pending.readExact(count, from: { n in self.inner.read(n) })?
         self.recordRead(got)
         return .ok(got)
     }
 
     func readLine() -> Result<String, IOError> {
-        let source = self.inner
-        let raw = tpBufferedLineBytes(self.pending, 4096, { n in source.read(n) })?
+        let raw = self.pending.lineBytes(chunk: 4096, name: "line", from: { n in self.inner.read(n) })?
         self.recordRead(raw)
-        return tpLineFromBytes(raw)
+        return lineText(raw, name: "line")
     }
 
     func flush() -> Result<Void, IOError> {
@@ -233,9 +293,13 @@ impl<Inner: ByteTransport> ByteTransport for RecordingTransport<Inner> {
 
 // Private helpers
 
-// A direction owns its byte queue and the flag set by its writer.
-// The two endpoints view that same direction as an inbox and an outbox.
-class PipeDirection {
-    let bytes: Mutex<[UInt8]>
-    let closed: Atomic<Int>
+// Yield while the other task is probably busy producing, then stop using the CPU.
+func idle(after spins: Int) -> Int {
+    if spins < 64 { tasks.yieldNow() } else { tasks.sleep(milliseconds: 1) }
+    return spins + 1
+}
+
+func closeBoth(_ inbox: MemoryPipe, _ outbox: MemoryPipe) {
+    outbox.close()
+    inbox.close()
 }

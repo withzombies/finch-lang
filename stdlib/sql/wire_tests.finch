@@ -135,14 +135,14 @@ func wireWithLastWriterReleased() -> WireStream {
 func sqlPipeUseEndsInputEvenWhenTheProducerFails() {
     let pipe = MemoryPipe.create()
     let failure: Result<Void, IOError> = pipe.use { output in
-        memoryPipeWrite(output, [7])?
+        output.write([7])?
         return .err(.limitExceeded)
     }
     #expect(failure == .err(.limitExceeded))
     #expect(pipe.isClosed())
-    #expect(memoryPipeRead(pipe, 0) == .err(.other("read size must be positive")))
-    #expect(memoryPipeRead(pipe, 4) == .ok([7]))
-    #expect(memoryPipeRead(pipe, 4) == .ok([]))
+    #expect(pipe.read(0) == .err(.other("read size must be positive")))
+    #expect(pipe.read(4) == .ok([7]))
+    #expect(pipe.read(4) == .ok([]))
 }
 
 @Test

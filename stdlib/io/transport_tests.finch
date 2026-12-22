@@ -392,9 +392,8 @@ func lineLimitCountsPayloadAcrossChunkBoundaries() {
     let payload = "a".repeating(limit)
     for ending in ["\n", "\r\n", ""] {
         let empty: [UInt8] = []
-        let pending = Mutex(empty)
         var reads = 0
-        let line = tpBufferedReadLine(pending, limit + 2, { _ in
+        let line = ReadAhead().readLine(chunk: limit + 2, from: { _ in
             reads += 1
             if reads == 1 { return .ok(tpBytes(payload)) }
             if reads == 2 { return .ok(tpBytes(ending)) }
@@ -408,4 +407,46 @@ func lineLimitCountsPayloadAcrossChunkBoundaries() {
     writer.close()
     #expect(reader.readLine() == .err(.other("line exceeds 1 MiB")))
     #expect(reader.readExact(tooLong.count) == .ok(tooLong))
+}
+
+@Test
+func aCancelledReadKeepsTheBytesThatAlreadyArrived() {
+    let (sender, receiver) = MemoryDuplexTransport.pair()
+    #expect(sender.writeAll(tpBytes("hel")).isOk)
+    let line = tasks.withTimeout(milliseconds: 20) { receiver.readLine() }
+    #expect(line == .err(.expired))
+    #expect(sender.writeAll(tpBytes("lo\nab")).isOk)
+    #expect(receiver.readLine() == .ok("hello"))
+    let exact = tasks.withTimeout(milliseconds: 20) { receiver.readExact(4) }
+    #expect(exact == .err(.expired))
+    #expect(sender.writeAll(tpBytes("cd")).isOk)
+    #expect(receiver.readExact(4) == .ok(tpBytes("abcd")))
+}
+
+@Test
+func readAheadNeverReturnsMoreThanAskedAndRequestsOnlyWhatFits() {
+    let input = ShortSource(input: bytes.ByteReader.fromBytes(tpBytes("abcdefgh\nrest")))
+    let held = ReadAhead()
+    // A link can deliver more than one call wants, as a TLS record does.
+    #expect(held.read(2, from: { _ in .ok(tpBytes("0123")) }) == .ok(tpBytes("01")))
+    #expect(held.readExact(3, chunk: 8, from: { n in input.read(n) }) == .ok(tpBytes("23a")))
+    #expect(held.readThrough(10, limit: 5, chunk: 64, from: { n in input.read(n) }) == .ok(nil))
+    #expect(held.count() == 5)
+    #expect(held.readLine(from: { n in input.read(n) }) == .ok("bcdefgh"))
+    #expect(held.fill(chunk: 1, from: { _ in .ok([]) }) == .err(.closed))
+    #expect(input.sizes == [8, 4, 2, 4096, 4096])
+}
+
+@Test
+func aClosedQueueReturnsWhatItAccepted() {
+    let queue: MemoryQueue<Int> = MemoryQueue.create()
+    #expect(queue.push(1) && queue.push(2))
+    queue.close()
+    #expect(!queue.push(3) && queue.isClosed())
+    #expect(queue.next() == .some(1) && queue.next() == .some(2) && queue.next().isNone)
+    let waiting: MemoryQueue<Int> = MemoryQueue.create()
+    par let found = waiting.next()
+    tasks.sleep(milliseconds: 5)
+    waiting.close()
+    #expect(found.isNone)
 }

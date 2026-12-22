@@ -93,6 +93,7 @@ func main() {
 | :--- | :--- |
 | `ByteWriter.empty()` / `fromBytes(_:)` | Mutable binary encoder (`writeU8`..`writeU64BE`/`LE`, `writeF32BE`/`LE`, `writeF64BE`/`LE`, `writeCString`, `writeUleb128`, `toBytes()`). |
 | `ByteReader.fromBytes(_:)` | Checked binary decoder returning `Result<_, PackError>` without mutating cursor on EOF. |
+| `ByteQueue()` | Bytes that arrive in pieces. `appending(_:)` adds at the end, `take(_:)` removes from the front and `index(of:)` finds a delimiter, without copying the bytes that stay. |
 | `bytes.pack(_ format: String, _ values: [PackValue])` / `unpack` / `calcSize` | Format-string binary struct packing (`>`, `<`, `B`, `H`, `I`, `Q`, `q`, `d`, `s`). |
 | `bytes.float64ToBits(_:)` / `bytes.float64FromBits(_:)` | Exact IEEE-754 binary64 bit conversion (forwarding to `Float64.toBits()` / `Float64.fromBits(_:)`). |
 | `bytes.hexdump(_:)` | Canonical 16-byte-per-line hex + ASCII dump. |

@@ -1,6 +1,8 @@
 // Check connection lifetimes and framing across transports, proxies and pooled
 // checkouts.
 
+import tasks
+
 @Test
 func sqlMemoryNetworkRebindKeepsPendingConnectionsWithTheirListener() {
     let net = MemoryNetwork.create()

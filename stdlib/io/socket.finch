@@ -16,16 +16,15 @@ import encoding
 /// read while another writes.
 pub class SocketTransport {
     let socket: Socket
-    let pending: Mutex<[UInt8]>
+    let pending: ReadAhead
     let chunkSize: Int
 }
 
 impl SocketTransport {
     /// Wraps an already-connected `socket`, reading in chunks of up to `chunkSize` bytes.
     pub static func wrap(_ socket: Socket, chunkSize: Int = 16384) -> SocketTransport {
-        let none: [UInt8] = []
         let size = if chunkSize < 1 { 1 } else { chunkSize }
-        return SocketTransport(socket: socket, pending: Mutex(none), chunkSize: size)
+        return SocketTransport(socket: socket, pending: ReadAhead(), chunkSize: size)
     }
 
     /// Connects a TCP socket to `address` (`"127.0.0.1:8080"`) and wraps it.
@@ -47,11 +46,7 @@ impl SocketTransport {
 
     /// Returns how many prefetched bytes are buffered but not yet consumed.
     pub func bufferedCount() -> Int {
-        self.pending.withLock { q in (q, q.count) }
-    }
-
-    func rawRead(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        self.socket.read(maxBytes: maxBytes)
+        self.pending.count()
     }
 }
 
@@ -76,8 +71,7 @@ pub struct TcpConnector {
 
 impl ByteReader for SocketTransport {
     func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        let sock = self.socket
-        return tpBufferedRead(self.pending, maxBytes, { n in sock.read(maxBytes: n) })
+        self.pending.read(maxBytes, from: { n in self.socket.read(maxBytes: n) })
     }
 }
 
@@ -86,19 +80,17 @@ impl ByteWriter for SocketTransport {
         if bytes.isEmpty {
             return .ok(())
         }
-        return tpSocketWrite(self.socket, bytes)
+        return self.socket.writeBytes(bytes)
     }
 }
 
 impl ByteTransport for SocketTransport {
     func readExact(_ count: Int) -> Result<[UInt8], IOError> {
-        let sock = self.socket
-        return tpBufferedReadExact(self.pending, count, { n in sock.read(maxBytes: n) })
+        self.pending.readExact(count, from: { n in self.socket.read(maxBytes: n) })
     }
 
     func readLine() -> Result<String, IOError> {
-        let sock = self.socket
-        return tpBufferedReadLine(self.pending, self.chunkSize, { n in sock.read(maxBytes: n) })
+        self.pending.readLine(chunk: self.chunkSize, from: { n in self.socket.read(maxBytes: n) })
     }
 
     func flush() -> Result<Void, IOError> {
@@ -115,145 +107,4 @@ impl StreamConnector for TcpConnector {
         let socket = io.Socket.connect(endpoint)?
         return .ok(SocketTransport.wrap(socket, chunkSize: self.readChunkSize))
     }
-}
-
-// Private helpers
-
-func tpSocketWrite(_ socket: Socket, _ bytes: [UInt8]) -> Result<Void, IOError> {
-    socket.writeBytes(bytes)
-}
-
-func tpTakeAll(_ pending: Mutex<[UInt8]>) -> [UInt8] {
-    pending.withLock { q in
-        let none: [UInt8] = []
-        return (none, q)
-    }
-}
-
-func tpTakeUpTo(_ pending: Mutex<[UInt8]>, _ maxBytes: Int) -> [UInt8] {
-    pending.withLock { q in
-        if q.count <= maxBytes {
-            let none: [UInt8] = []
-            return (none, q)
-        }
-        return (q.slice(maxBytes..<q.count), q.slice(0..<maxBytes))
-    }
-}
-
-func tpPushFront(_ pending: Mutex<[UInt8]>, _ bytes: [UInt8]) {
-    if bytes.isEmpty {
-        return
-    }
-    let _ = pending.update { q in bytes.appending(contentsOf: q) }
-}
-
-// Keep the exact bytes, including a terminator, until the consumer asks
-// for text. A trailing CR at EOF is data. Only CR followed by LF is framing.
-func tpLineFromBytes(_ raw: [UInt8]) -> Result<String, IOError> {
-    var end = raw.count
-    if end > 0 && raw[end - 1] == UInt8(10) {
-        end -= 1
-        if end > 0 && raw[end - 1] == UInt8(13) {
-            end -= 1
-        }
-    }
-    guard let text = String.fromUtf8(raw.prefix(end)) else {
-        return .err(.other("invalid UTF-8 in line"))
-    }
-    return .ok(text)
-}
-
-func tpBufferedRead(
-    _ pending: Mutex<[UInt8]>,
-    _ maxBytes: Int,
-    _ raw: (Int) -> Result<[UInt8], IOError>
-) -> Result<[UInt8], IOError> {
-    guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
-    let buffered = tpTakeUpTo(pending, maxBytes)
-    if !buffered.isEmpty {
-        return .ok(buffered)
-    }
-    return raw(maxBytes)
-}
-
-func tpBufferedReadExact(
-    _ pending: Mutex<[UInt8]>,
-    _ count: Int,
-    _ raw: (Int) -> Result<[UInt8], IOError>
-) -> Result<[UInt8], IOError> {
-    if count <= 0 {
-        let none: [UInt8] = []
-        return .ok(none)
-    }
-    var acc = tpTakeUpTo(pending, count)
-    while acc.count < count {
-        match raw(count - acc.count) {
-            case let .ok(more) => {
-                if more.isEmpty {
-                    tpPushFront(pending, acc)
-                    return .err(.closed)
-                }
-                acc = acc.appending(contentsOf: more)
-            }
-            case let .err(e) => {
-                tpPushFront(pending, acc)
-                return .err(e)
-            }
-        }
-    }
-    return .ok(acc)
-}
-
-func tpBufferedReadLine(
-    _ pending: Mutex<[UInt8]>,
-    _ chunk: Int,
-    _ raw: (Int) -> Result<[UInt8], IOError>
-) -> Result<String, IOError> {
-    tpLineFromBytes(tpBufferedLineBytes(pending, chunk, raw)?)
-}
-
-func tpBufferedLineBytes(
-    _ pending: Mutex<[UInt8]>,
-    _ chunk: Int,
-    _ raw: (Int) -> Result<[UInt8], IOError>
-) -> Result<[UInt8], IOError> {
-    let limit = 1_048_576
-    var acc = tpTakeAll(pending)
-    var scanFrom = 0
-    while true {
-        let newline = acc.firstIndex(of: 10, in: scanFrom..<acc.count)
-        let size = newline ?? acc.count
-        // At the limit one extra CR may be the first half of CRLF.
-        // Test the first line itself even when LF arrived in this chunk.
-        if size > limit && !(size == limit + 1 && acc[limit] == UInt8(13)) {
-            tpPushFront(pending, acc)
-            return .err(.other("line exceeds 1 MiB"))
-        }
-        if let idx = newline {
-            tpPushFront(pending, acc.slice((idx + 1)..<acc.count))
-            return .ok(acc.prefix(idx + 1))
-        }
-        scanFrom = acc.count
-        let room = limit + 2 - acc.count
-        match raw(if chunk < room { chunk } else { room }) {
-            case let .ok(more) => {
-                if more.isEmpty {
-                    if acc.isEmpty {
-                        return .err(.closed)
-                    }
-                    if acc.count > limit {
-                        tpPushFront(pending, acc)
-                        return .err(.other("line exceeds 1 MiB"))
-                    }
-                    return .ok(acc)
-                }
-                acc = acc.appending(contentsOf: more)
-            }
-            case let .err(e) => {
-                tpPushFront(pending, acc)
-                return .err(e)
-            }
-        }
-    }
-    return .err(.closed)
 }

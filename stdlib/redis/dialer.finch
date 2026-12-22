@@ -132,30 +132,20 @@ pub func socks5ConnectRequest(_ target: String) -> Result<[UInt8], RedisError> {
 /// An in-memory "network" for tests: `RedisDialer.memory(hub)` connects to it and a
 /// server green thread calls `accept()`.
 pub class MemoryHub {
-    let pending: Mutex<[PendingDial]>
+    let pending: io.MemoryQueue<MemoryTransport>
     let dialed: Mutex<[String]>
-    let closed: Atomic<Int>
 }
 
 impl MemoryHub {
     /// Creates an open hub with no pending connections.
     pub static func create() -> MemoryHub {
-        let none: [PendingDial] = []
-        let names: [String] = []
-        return MemoryHub(pending: Mutex(none), dialed: Mutex(names), closed: Atomic(0))
+        MemoryHub(pending: io.MemoryQueue.create(), dialed: Mutex([]))
     }
 
     /// Opens a client stream to `address`, queueing the server end for `accept()`.
     pub func connect(_ address: String) -> Result<RedisStream, RedisError> {
         let pair = memoryTransportPair()
-        let server = PendingDial(address: address, transport: pair.1)
-        let accepted = self.pending.withLock { items in
-            if self.closed.read() > 0 {
-                return (items, false)
-            }
-            return (items.appending(server), true)
-        }
-        if !accepted {
+        if !self.pending.push(pair.1) {
             return .err(.connection("memory hub is closed"))
         }
         _ = self.dialed.update { items in items.appending(address) }
@@ -164,24 +154,8 @@ impl MemoryHub {
 
     /// Waits for the next client connection; fails with `.closed` once the hub is closed.
     pub func accept() -> Result<RedisStream, RedisError> {
-        while true {
-            let closed = self.closed.read() > 0
-            let next: PendingDial? = self.pending.withLock { items in
-                if items.isEmpty {
-                    let none: PendingDial? = nil
-                    return (items, none)
-                }
-                return (items.removingFirst(), items.first)
-            }
-            if let dial = next {
-                return .ok(RedisStream.overMemory(dial.transport))
-            }
-            if closed {
-                return .err(.closed)
-            }
-            tasks.yieldNow()
-        }
-        return .err(.closed)
+        guard let transport = self.pending.next() else { return .err(.closed) }
+        return .ok(RedisStream.overMemory(transport))
     }
 
     /// Every address passed to `connect`, in order.
@@ -196,7 +170,7 @@ impl MemoryHub {
 
     /// Stops accepting; parked `accept()` calls return `.closed`.
     pub func close() {
-        _ = self.closed.add(1)
+        self.pending.close()
     }
 }
 
@@ -297,9 +271,4 @@ func httpConnectTunnel(_ stream: RedisStream, _ target: String) -> Result<Void, 
         return .err(.connection("http proxy: CONNECT " + target + " failed: " + statusLine))
     }
     return .ok(())
-}
-
-struct PendingDial {
-    let address: String
-    let transport: MemoryTransport
 }

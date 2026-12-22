@@ -1,0 +1,160 @@
+// Keep the bytes a link delivers beyond the ones a caller asked for. The
+// transports in this library share these rules for short and long reads.
+// ```finch
+// import io
+// let input = ["PING\r", "\nab", "cd"].iter()
+// let held = io.ReadAhead.new()
+// let link: (Int) -> Result<[UInt8], IOError> = { _ in .ok((input.next() ?? "").utf8.toArray()) }
+// precondition(held.readLine(from: link) == .ok("PING"))
+// precondition(held.readExact(3, from: link) == .ok("abc".utf8.toArray()))
+// precondition(held.read(8, from: link) == .ok("d".utf8.toArray()))
+// ```
+
+import bytes
+
+/// Bytes read from a link and not yet delivered. The `from` closure reads the
+/// link and returns an empty array at the end of input. Bytes stay here until
+/// a call can deliver them, so an error, the end of input or a cancelled wait
+/// loses nothing. One task should read at a time.
+pub class ReadAhead {
+    let held: Mutex<bytes.ByteQueue> = Mutex(bytes.ByteQueue())
+}
+
+impl ReadAhead {
+    /// Creates an empty buffer.
+    pub static func new() -> ReadAhead { ReadAhead() }
+
+    /// The number of bytes waiting for delivery.
+    pub func count() -> Int { self.held.read().count() }
+
+    /// Returns up to `maxBytes`, reading the link only if no bytes are waiting.
+    pub func read(_ maxBytes: Int, from link: (Int) -> Result<[UInt8], IOError>) -> Result<[UInt8], IOError> {
+        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+        let ready = self.take(maxBytes)
+        if !ready.isEmpty { return .ok(ready) }
+        let more = link(maxBytes)?
+        if more.count <= maxBytes { return .ok(more) }
+        self.append(more)
+        return .ok(self.take(maxBytes))
+    }
+
+    /// Returns exactly `count` bytes, or `.closed` if the input ends first. Each
+    /// link read asks for the missing bytes, or for `chunk` if that is larger.
+    pub func readExact(
+        _ count: Int, chunk: Int = 1, from link: (Int) -> Result<[UInt8], IOError>
+    ) -> Result<[UInt8], IOError> {
+        if count <= 0 { return .ok([]) }
+        while true {
+            let (taken, missing) = self.takeAll(count)
+            if missing == 0 { return .ok(taken) }
+            let more = link(if chunk > missing { chunk } else { missing })?
+            if more.isEmpty { return .err(.closed) }
+            if more.count == count && missing == count { return .ok(more) }
+            self.append(more)
+        }
+        return .err(.closed)
+    }
+
+    /// Returns a UTF-8 line of up to 1 MiB without its LF or CRLF. The end of
+    /// input also ends a line, and a CR there is text. Errors refer to `name`.
+    pub func readLine(
+        chunk: Int = 4096, name: String = "line", from link: (Int) -> Result<[UInt8], IOError>
+    ) -> Result<String, IOError> {
+        lineText(self.lineBytes(chunk: chunk, name: name, from: link)?, name: name)
+    }
+
+    /// Returns the bytes through the first `byte`, which must be among the next
+    /// `limit`. Returns nil and keeps every byte once `limit` bytes wait without
+    /// it or the input ends.
+    pub func readThrough(
+        _ byte: UInt8, limit: Int, chunk: Int, from link: (Int) -> Result<[UInt8], IOError>
+    ) -> Result<[UInt8]?, IOError> {
+        var scanned = 0
+        while true {
+            let (found, waiting) = self.takeThrough(byte, limit: limit, scanned: scanned)
+            if found.isSome || waiting >= limit { return .ok(found) }
+            scanned = waiting
+            let more = link(if chunk < limit - scanned { chunk } else { limit - scanned })?
+            if more.isEmpty { return .ok(nil) }
+            self.append(more)
+        }
+        return .ok(nil)
+    }
+
+    /// Passes the waiting bytes to `parse` as an array and the offset of the first
+    /// one. Removes as many as `parse` reports and returns its other result.
+    pub func consume<T: Send>(_ parse: ([UInt8], Int) -> (Int, T)) -> T {
+        self.held.withLock { held in
+            held.consume(parse)
+        }
+    }
+
+    /// Removes and returns up to `limit` waiting bytes without reading the link.
+    pub func take(_ limit: Int) -> [UInt8] {
+        self.held.withLock { held in held.take(limit) }
+    }
+
+    /// Reads the link once and keeps the bytes, or returns `.closed` at the end of input.
+    pub func fill(chunk: Int, from link: (Int) -> Result<[UInt8], IOError>) -> Result<Void, IOError> {
+        let more = link(chunk)?
+        if more.isEmpty { return .err(.closed) }
+        self.append(more)
+        return .ok(())
+    }
+
+    /// Adds bytes that arrived some other way, after the ones already waiting.
+    pub func append(_ more: [UInt8]) {
+        _ = self.held.update { held in held.appending(more) }
+    }
+
+    // Every one of `count` bytes, or none of them and how many are missing.
+    func takeAll(_ count: Int) -> ([UInt8], Int) {
+        self.held.withLock { held in
+            let missing = count - held.count()
+            if missing > 0 { return (held, ([], missing)) }
+            let (rest, taken) = held.take(count)
+            return (rest, (taken, 0))
+        }
+    }
+
+    // The line with its ending, exactly as received.
+    func lineBytes(
+        chunk: Int, name: String, from link: (Int) -> Result<[UInt8], IOError>
+    ) -> Result<[UInt8], IOError> {
+        let limit = 1_048_576
+        var line = self.readThrough(10, limit: limit + 1, chunk: chunk, from: link)?
+        // One byte past the limit is allowed only as the CR of a CRLF.
+        if line.isNone && self.count() > limit && self.held.read().byte(at: limit) == .some(13) {
+            line = self.readThrough(10, limit: limit + 2, chunk: chunk, from: link)?
+        }
+        if let whole = line { return .ok(whole) }
+        if self.count() > limit { return .err(.other(f"{name} exceeds 1 MiB")) }
+        let last = self.take(limit)
+        return if last.isEmpty { .err(.closed) } else { .ok(last) }
+    }
+
+    // The bytes through `byte`, or nil and how many bytes are waiting.
+    func takeThrough(_ byte: UInt8, limit: Int, scanned: Int) -> ([UInt8]?, Int) {
+        self.held.withLock { held in
+            guard let end = held.index(of: byte, from: scanned, limit: limit) else {
+                return (held, (nil, held.count()))
+            }
+            let (rest, taken) = held.take(end + 1)
+            return (rest, (.some(taken), 0))
+        }
+    }
+}
+
+// Private helpers
+
+func lineText(_ line: [UInt8], name: String) -> Result<String, IOError> {
+    var end = line.count
+    if line.last == .some(10) {
+        end -= 1
+        if end > 0 && line[end - 1] == 13 { end -= 1 }
+    }
+    guard let text = String.fromUtf8(line.prefix(end)) else {
+        return .err(.other(f"invalid UTF-8 in {name}"))
+    }
+    return .ok(text)
+}
