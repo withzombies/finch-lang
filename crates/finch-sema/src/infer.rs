@@ -6669,18 +6669,26 @@ impl<'a> FnChecker<'a> {
                 .take()
                 .unwrap_or_else(|| HirExpr::error(args.get(ai).map_or(span, |a| a.span)));
             let raw_pty = &sig.params[pi].ty;
-            // Inference has seen all arguments. A diagnosed argument such as
-            // `print(pair.99)` cannot determine T. Keep the original error
-            // without blaming the caller for omitting a type annotation.
-            if ha.ty.is_error()
-                && let Ty::Param { id, .. } = raw_pty
-                && (matches!(ha.kind, HirExprKind::ModuleLet(id)
+            // Inference has seen all arguments. A failed argument (possibly
+            // diagnosed at a local's initializer) can only explain gaps in
+            // its own parameter. Preserve evidence from other arguments and
+            // still report an ambiguous result type in `build<T, E>(_: [T])`.
+            if !sig.generics.is_empty()
+                && ha.ty.contains_error()
+                && (matches!(ha.kind, HirExprKind::Local(_))
+                    || matches!(ha.kind, HirExprKind::ModuleLet(id)
                     if self.ctx.module_lets.get(&id).is_some_and(|ml| ml.failed_dependency()))
                     || self.bag.diagnostics().iter().any(|d| {
                         d.is_error() && d.primary_span().is_some_and(|s| ha.span.contains_span(s))
                     }))
             {
-                subst.entry(*id).or_insert(Ty::Error);
+                for gp in &sig.generics {
+                    if subst.get(&gp.id).is_none_or(Ty::contains_infer)
+                        && mentions_unbound_param(raw_pty, std::slice::from_ref(gp))
+                    {
+                        subst.insert(gp.id, Ty::Error);
+                    }
+                }
             }
             let final_pty = self
                 .where_env
@@ -6877,19 +6885,6 @@ impl<'a> FnChecker<'a> {
                 .where_env
                 .normalize(self.ctx, &owner.substitute(&subst, self_ty));
             *static_receiver = Some(Box::new(resolved));
-        }
-        // A broken argument was already reported. Say no more if it would
-        // have settled every type parameter that is still unknown.
-        let unknown = |id| subst.get(&id).is_none_or(Ty::contains_infer);
-        let explained = |param: &crate::hir::HirGenericParam| {
-            sig.params.iter().zip(&hargs).any(|(p, arg)| {
-                arg.ty.contains_error()
-                    && mentions_unbound_param(&p.ty, std::slice::from_ref(param))
-            })
-        };
-        let mut unknown = sig.generics.iter().filter(|p| unknown(p.id)).peekable();
-        if unknown.peek().is_some() && unknown.all(explained) {
-            return HirExpr::error(span);
         }
         let resolved_targs = self.validate_callable(&sig, &subst, self_ty, span);
         if resolved_targs.iter().any(Ty::is_error) {

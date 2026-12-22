@@ -445,6 +445,30 @@ fn bad_generic_arguments_do_not_hide_or_duplicate_the_primary_diagnostic() {
 }
 
 #[test]
+fn an_invalid_local_only_explains_the_generics_of_its_parameter() {
+    let build = "func build<T, E>(_ values: [T]) -> E? { nil }";
+    let src = format!("{build}\nfunc main() {{ let values = missing()\n let _ = build(values) }}");
+    let out = check_source("test.finch", &src);
+    let errors = out.diagnostics.diagnostics();
+    assert_eq!(out.diagnostics.error_count(), 2, "{errors:?}");
+    assert!(
+        errors.iter().any(|d| d.message.contains("missing")),
+        "{errors:?}"
+    );
+    assert!(
+        errors.iter().any(|d| {
+            d.message
+                .contains("cannot infer generic type parameter `E`")
+                && d.primary_span().and_then(|s| out.source_map.snippet(s)) == Some("build(values)")
+        }),
+        "{errors:?}"
+    );
+    assert_ok(&format!(
+        "{build}\nfunc main() {{ let values = [1, 2]\n let result: Int? = build(values) }}"
+    ));
+}
+
+#[test]
 fn optional_chaining_flattening_and_strict_result_separation() {
     assert_reject(
         "func bad(_ n: Int?) { let unused = n?.0 }",
