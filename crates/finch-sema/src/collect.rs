@@ -713,14 +713,14 @@ impl SemaContext {
     }
 
     /// The stored fields of a struct or class. Other types have none.
-    pub(crate) fn stored_fields(&self, id: DefId) -> &[FieldInfo] {
+    pub fn stored_fields(&self, id: DefId) -> &[FieldInfo] {
         let fields = self.structs.get(&id).map(|s| &s.fields);
         fields
             .or_else(|| self.classes.get(&id).map(|c| &c.fields))
             .map_or(&[], Vec::as_slice)
     }
 
-    pub(crate) fn computed_properties(&self, id: DefId) -> &[ComputedPropInfo] {
+    pub fn computed_properties(&self, id: DefId) -> &[ComputedPropInfo] {
         let properties = self.structs.get(&id).map(|s| &s.computed_props);
         properties
             .or_else(|| self.classes.get(&id).map(|c| &c.computed_props))

@@ -641,6 +641,22 @@ pub struct CompletionItem {
     pub insert_text_format: Option<u8>,
 }
 
+impl CompletionItem {
+    /// An item that inserts `name`. Items sort by `group`, then by name.
+    pub(crate) fn named(name: &str, kind: CompletionItemKind, group: &str) -> Self {
+        Self {
+            label: name.to_owned(),
+            kind: Some(kind as u8),
+            detail: None,
+            documentation: None,
+            sort_text: Some(format!("{group}_{name}")),
+            filter_text: Some(name.to_owned()),
+            insert_text: Some(name.to_owned()),
+            insert_text_format: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompletionList {

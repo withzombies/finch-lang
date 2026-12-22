@@ -1,6 +1,6 @@
 //! Hierarchical `textDocument/documentSymbol` and `workspace/symbol` providers.
 
-use finch_diagnostics::SourceFile;
+use finch_diagnostics::{SourceFile, Span};
 use finch_syntax::ast::{self, DeclKind, ImplItem, TypeKind};
 
 use crate::analysis::clamp_selection_range;
@@ -74,97 +74,60 @@ pub fn workspace_symbols(
     results
 }
 
+/// An unnamed symbol with no detail or children.
+fn symbol(source: &SourceFile, kind: SymbolKind, whole: Span, name: Span) -> DocumentSymbol {
+    let range = span_to_range(source, whole);
+    DocumentSymbol {
+        name: String::new(),
+        detail: None,
+        kind: kind as u8,
+        range,
+        selection_range: clamp_selection_range(range, span_to_range(source, name)),
+        children: None,
+    }
+}
+
+fn member_symbols(
+    source: &SourceFile,
+    fields: &[ast::FieldDecl],
+    properties: &[ast::ComputedPropDecl],
+) -> Vec<DocumentSymbol> {
+    let fields = fields.iter().map(|f| DocumentSymbol {
+        name: f.name.name.clone(),
+        detail: Some(render_type_expr(&f.ty)),
+        ..symbol(source, SymbolKind::Field, f.span, f.name.span)
+    });
+    let properties = properties.iter().map(|p| DocumentSymbol {
+        name: p.name.name.clone(),
+        detail: Some(render_type_expr(&p.ty)),
+        ..symbol(source, SymbolKind::Property, p.span, p.name.span)
+    });
+    fields.chain(properties).collect()
+}
+
 fn decl_to_document_symbol(src_file: &SourceFile, decl: &ast::Decl) -> Option<DocumentSymbol> {
     match &decl.kind {
         DeclKind::Struct(s) => {
-            let range = span_to_range(src_file, decl.span);
-            let sel = clamp_selection_range(range, span_to_range(src_file, s.name.span));
-            let mut children = Vec::new();
-            for field in &s.fields {
-                let fr = span_to_range(src_file, field.span);
-                let fs = clamp_selection_range(fr, span_to_range(src_file, field.name.span));
-                children.push(DocumentSymbol {
-                    name: field.name.name.clone(),
-                    detail: Some(render_type_expr(&field.ty)),
-                    kind: SymbolKind::Field as u8,
-                    range: fr,
-                    selection_range: fs,
-                    children: None,
-                });
-            }
-            for prop in &s.computed_props {
-                let pr = span_to_range(src_file, prop.span);
-                let ps = clamp_selection_range(pr, span_to_range(src_file, prop.name.span));
-                children.push(DocumentSymbol {
-                    name: prop.name.name.clone(),
-                    detail: Some(render_type_expr(&prop.ty)),
-                    kind: SymbolKind::Property as u8,
-                    range: pr,
-                    selection_range: ps,
-                    children: None,
-                });
-            }
+            let children = member_symbols(src_file, &s.fields, &s.computed_props);
             Some(DocumentSymbol {
                 name: s.name.name.clone(),
                 detail: Some("struct".to_string()),
-                kind: SymbolKind::Struct as u8,
-                range,
-                selection_range: sel,
-                children: if children.is_empty() {
-                    None
-                } else {
-                    Some(children)
-                },
+                children: (!children.is_empty()).then_some(children),
+                ..symbol(src_file, SymbolKind::Struct, decl.span, s.name.span)
             })
         }
         DeclKind::Class(c) => {
-            let range = span_to_range(src_file, decl.span);
-            let sel = clamp_selection_range(range, span_to_range(src_file, c.name.span));
-            let mut children = Vec::new();
-            for field in &c.fields {
-                let fr = span_to_range(src_file, field.span);
-                let fs = clamp_selection_range(fr, span_to_range(src_file, field.name.span));
-                children.push(DocumentSymbol {
-                    name: field.name.name.clone(),
-                    detail: Some(render_type_expr(&field.ty)),
-                    kind: SymbolKind::Field as u8,
-                    range: fr,
-                    selection_range: fs,
-                    children: None,
-                });
-            }
-            for prop in &c.computed_props {
-                let pr = span_to_range(src_file, prop.span);
-                let ps = clamp_selection_range(pr, span_to_range(src_file, prop.name.span));
-                children.push(DocumentSymbol {
-                    name: prop.name.name.clone(),
-                    detail: Some(render_type_expr(&prop.ty)),
-                    kind: SymbolKind::Property as u8,
-                    range: pr,
-                    selection_range: ps,
-                    children: None,
-                });
-            }
+            let children = member_symbols(src_file, &c.fields, &c.computed_props);
             Some(DocumentSymbol {
                 name: c.name.name.clone(),
                 detail: Some(if c.is_actor { "actor" } else { "class" }.to_string()),
-                kind: SymbolKind::Class as u8,
-                range,
-                selection_range: sel,
-                children: if children.is_empty() {
-                    None
-                } else {
-                    Some(children)
-                },
+                children: (!children.is_empty()).then_some(children),
+                ..symbol(src_file, SymbolKind::Class, decl.span, c.name.span)
             })
         }
         DeclKind::Enum(e) => {
-            let range = span_to_range(src_file, decl.span);
-            let sel = clamp_selection_range(range, span_to_range(src_file, e.name.span));
             let mut children = Vec::new();
             for case in &e.cases {
-                let cr = span_to_range(src_file, case.span);
-                let cs = clamp_selection_range(cr, span_to_range(src_file, case.name.span));
                 let detail = if case.payload.is_empty() {
                     None
                 } else {
@@ -185,39 +148,28 @@ fn decl_to_document_symbol(src_file: &SourceFile, decl: &ast::Decl) -> Option<Do
                 children.push(DocumentSymbol {
                     name: case.name.name.clone(),
                     detail,
-                    kind: SymbolKind::EnumMember as u8,
-                    range: cr,
-                    selection_range: cs,
-                    children: None,
+                    ..symbol(src_file, SymbolKind::EnumMember, case.span, case.name.span)
                 });
             }
             Some(DocumentSymbol {
                 name: e.name.name.clone(),
                 detail: Some("enum".to_string()),
-                kind: SymbolKind::Enum as u8,
-                range,
-                selection_range: sel,
-                children: if children.is_empty() {
-                    None
-                } else {
-                    Some(children)
-                },
+                children: (!children.is_empty()).then_some(children),
+                ..symbol(src_file, SymbolKind::Enum, decl.span, e.name.span)
             })
         }
         DeclKind::Trait(t) => {
-            let range = span_to_range(src_file, decl.span);
-            let sel = clamp_selection_range(range, span_to_range(src_file, t.name.span));
             let mut children = Vec::new();
             for assoc in &t.assoc_types {
-                let ar = span_to_range(src_file, assoc.span);
-                let asel = clamp_selection_range(ar, span_to_range(src_file, assoc.name.span));
                 children.push(DocumentSymbol {
                     name: assoc.name.name.clone(),
                     detail: Some("associatedtype".to_string()),
-                    kind: SymbolKind::TypeParameter as u8,
-                    range: ar,
-                    selection_range: asel,
-                    children: None,
+                    ..symbol(
+                        src_file,
+                        SymbolKind::TypeParameter,
+                        assoc.span,
+                        assoc.name.span,
+                    )
                 });
             }
             for m in &t.methods {
@@ -226,19 +178,11 @@ fn decl_to_document_symbol(src_file: &SourceFile, decl: &ast::Decl) -> Option<Do
             Some(DocumentSymbol {
                 name: t.name.name.clone(),
                 detail: Some("trait".to_string()),
-                kind: SymbolKind::Interface as u8,
-                range,
-                selection_range: sel,
-                children: if children.is_empty() {
-                    None
-                } else {
-                    Some(children)
-                },
+                children: (!children.is_empty()).then_some(children),
+                ..symbol(src_file, SymbolKind::Interface, decl.span, t.name.span)
             })
         }
         DeclKind::Impl(imp) => {
-            let range = span_to_range(src_file, decl.span);
-            let sel = clamp_selection_range(range, span_to_range(src_file, imp.target_ty.span));
             let target_str = render_type_expr(&imp.target_ty);
             let name = match &imp.trait_ref {
                 Some(tr) => format!("impl {} for {target_str}", tr.path.dotted()),
@@ -248,16 +192,10 @@ fn decl_to_document_symbol(src_file: &SourceFile, decl: &ast::Decl) -> Option<Do
             for item in &imp.items {
                 match item {
                     ImplItem::Init(init) => {
-                        let ir = span_to_range(src_file, init.span);
-                        let isel = clamp_selection_range(ir, ir);
                         let label = render_param_list_brief(&init.params);
                         children.push(DocumentSymbol {
                             name: format!("init{label}"),
-                            detail: None,
-                            kind: SymbolKind::Constructor as u8,
-                            range: ir,
-                            selection_range: isel,
-                            children: None,
+                            ..symbol(src_file, SymbolKind::Constructor, init.span, init.span)
                         });
                     }
                     ImplItem::Method(m) => {
@@ -267,42 +205,21 @@ fn decl_to_document_symbol(src_file: &SourceFile, decl: &ast::Decl) -> Option<Do
             }
             Some(DocumentSymbol {
                 name,
-                detail: None,
-                kind: SymbolKind::Object as u8,
-                range,
-                selection_range: sel,
-                children: if children.is_empty() {
-                    None
-                } else {
-                    Some(children)
-                },
+                children: (!children.is_empty()).then_some(children),
+                ..symbol(src_file, SymbolKind::Object, decl.span, imp.target_ty.span)
             })
         }
         DeclKind::Func(f) => Some(func_to_document_symbol(src_file, f, SymbolKind::Function)),
-        DeclKind::ModuleLet(ml) => {
-            let range = span_to_range(src_file, decl.span);
-            let sel = clamp_selection_range(range, span_to_range(src_file, ml.name.span));
-            Some(DocumentSymbol {
-                name: ml.name.name.clone(),
-                detail: ml.ty.as_ref().map(render_type_expr),
-                kind: SymbolKind::Constant as u8,
-                range,
-                selection_range: sel,
-                children: None,
-            })
-        }
-        DeclKind::TypeAlias(ta) => {
-            let range = span_to_range(src_file, decl.span);
-            let sel = clamp_selection_range(range, span_to_range(src_file, ta.name.span));
-            Some(DocumentSymbol {
-                name: ta.name.name.clone(),
-                detail: Some(format!("= {}", render_type_expr(&ta.target))),
-                kind: SymbolKind::Interface as u8,
-                range,
-                selection_range: sel,
-                children: None,
-            })
-        }
+        DeclKind::ModuleLet(ml) => Some(DocumentSymbol {
+            name: ml.name.name.clone(),
+            detail: ml.ty.as_ref().map(render_type_expr),
+            ..symbol(src_file, SymbolKind::Constant, decl.span, ml.name.span)
+        }),
+        DeclKind::TypeAlias(ta) => Some(DocumentSymbol {
+            name: ta.name.name.clone(),
+            detail: Some(format!("= {}", render_type_expr(&ta.target))),
+            ..symbol(src_file, SymbolKind::Interface, decl.span, ta.name.span)
+        }),
         DeclKind::Import(_) | DeclKind::Error => None,
     }
 }
@@ -312,8 +229,6 @@ fn func_to_document_symbol(
     f: &ast::FuncDecl,
     kind: SymbolKind,
 ) -> DocumentSymbol {
-    let range = span_to_range(src_file, f.span);
-    let sel = clamp_selection_range(range, span_to_range(src_file, f.name.span));
     let mut detail = render_param_list_brief(&f.params);
     if let Some(ret) = &f.ret_ty {
         detail.push_str(" -> ");
@@ -325,10 +240,7 @@ fn func_to_document_symbol(
     DocumentSymbol {
         name: f.name.name.clone(),
         detail: Some(detail),
-        kind: kind as u8,
-        range,
-        selection_range: sel,
-        children: None,
+        ..symbol(src_file, kind, f.span, f.name.span)
     }
 }
 

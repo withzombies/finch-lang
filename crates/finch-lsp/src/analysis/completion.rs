@@ -332,14 +332,9 @@ impl<'a> DotCollector<'a> {
             self.push_item(
                 format!("prop:{prop_name}"),
                 CompletionItem {
-                    label: prop_name.clone(),
-                    kind: Some(CompletionItemKind::Property as u8),
                     detail: Some(prop_ty),
                     documentation: Some(MarkupContent::markdown(prop_doc)),
-                    sort_text: Some(format!("0_{prop_name}")),
-                    filter_text: Some(prop_name.clone()),
-                    insert_text: Some(prop_name),
-                    insert_text_format: None,
+                    ..CompletionItem::named(&prop_name, CompletionItemKind::Property, "0")
                 },
             );
         }
@@ -351,14 +346,8 @@ impl<'a> DotCollector<'a> {
                 self.push_item(
                     format!("field:{name}"),
                     CompletionItem {
-                        label: name.clone(),
-                        kind: Some(CompletionItemKind::Field as u8),
                         detail: Some(self.ctx.display_ty(&tf.ty)),
-                        documentation: None,
-                        sort_text: Some(format!("0_{name}")),
-                        filter_text: Some(name.clone()),
-                        insert_text: Some(name),
-                        insert_text_format: None,
+                        ..CompletionItem::named(&name, CompletionItemKind::Field, "0")
                     },
                 );
             }
@@ -366,112 +355,55 @@ impl<'a> DotCollector<'a> {
 
         // 3. Struct/Class stored fields, computed properties, synthesized `copy(...)`.
         if let Some(def_id) = receiver_ty.nominal_def() {
-            if let Some(st) = self.ctx.structs.get(&def_id) {
-                for f in &st.fields {
-                    if !is_visible_from(f.vis, st.module_id, self.mod_id) {
-                        continue;
-                    }
-                    let doc = self.snap.doc_for_span(f.span).map(MarkupContent::markdown);
-                    self.push_item(
-                        format!("field:{}", f.name),
-                        CompletionItem {
-                            label: f.name.clone(),
-                            kind: Some(CompletionItemKind::Field as u8),
-                            detail: Some(self.ctx.display_ty(&f.ty)),
-                            documentation: doc,
-                            sort_text: Some(format!("0_{}", f.name)),
-                            filter_text: Some(f.name.clone()),
-                            insert_text: Some(f.name.clone()),
-                            insert_text_format: None,
-                        },
-                    );
+            let owner = self.ctx.def_module(def_id).unwrap_or(self.mod_id);
+            let hidden = self.ctx.is_actor(receiver_ty) && !is_self;
+            for f in self.ctx.stored_fields(def_id) {
+                if hidden || !is_visible_from(f.vis, owner, self.mod_id) {
+                    continue;
                 }
-                for prop in &st.computed_props {
-                    if !is_visible_from(prop.vis, st.module_id, self.mod_id) {
-                        continue;
-                    }
-                    let doc = self
-                        .snap
-                        .doc_for_span(prop.span)
-                        .map(MarkupContent::markdown);
-                    self.push_item(
-                        format!("prop:{}", prop.name),
-                        CompletionItem {
-                            label: prop.name.clone(),
-                            kind: Some(CompletionItemKind::Property as u8),
-                            detail: Some(self.ctx.display_ty(&prop.ty)),
-                            documentation: doc,
-                            sort_text: Some(format!("0_{}", prop.name)),
-                            filter_text: Some(prop.name.clone()),
-                            insert_text: Some(prop.name.clone()),
-                            insert_text_format: None,
-                        },
-                    );
+                let doc = self.snap.doc_for_span(f.span).map(MarkupContent::markdown);
+                self.push_item(
+                    format!("field:{}", f.name),
+                    CompletionItem {
+                        detail: Some(self.ctx.display_ty(&f.ty)),
+                        documentation: doc,
+                        ..CompletionItem::named(&f.name, CompletionItemKind::Field, "0")
+                    },
+                );
+            }
+            for prop in self.ctx.computed_properties(def_id) {
+                if !is_visible_from(prop.vis, owner, self.mod_id) {
+                    continue;
                 }
-                if let Some(ops) = &st.synthesized_ops
-                    && is_visible_from(ops.vis, st.module_id, self.mod_id)
-                {
-                    let sig = format_struct_copy_sig(self.ctx, st, self.mod_id);
-                    self.push_item(
-                        "fn:copy".to_string(),
-                        CompletionItem {
-                            label: "copy(...)".to_string(),
-                            kind: Some(CompletionItemKind::Method as u8),
-                            detail: Some(sig),
-                            documentation: Some(MarkupContent::markdown(
-                                "Synthesized copy constructor. Omitted fields retain their values.",
-                            )),
-                            sort_text: Some("1_copy".to_string()),
-                            filter_text: Some("copy".to_string()),
-                            insert_text: Some("copy".to_string()),
-                            insert_text_format: None,
-                        },
-                    );
-                }
-            } else if let Some(cl) = self.ctx.classes.get(&def_id) {
-                for f in &cl.fields {
-                    if (cl.is_actor && !is_self)
-                        || !is_visible_from(f.vis, cl.module_id, self.mod_id)
-                    {
-                        continue;
-                    }
-                    let doc = self.snap.doc_for_span(f.span).map(MarkupContent::markdown);
-                    self.push_item(
-                        format!("field:{}", f.name),
-                        CompletionItem {
-                            label: f.name.clone(),
-                            kind: Some(CompletionItemKind::Field as u8),
-                            detail: Some(self.ctx.display_ty(&f.ty)),
-                            documentation: doc,
-                            sort_text: Some(format!("0_{}", f.name)),
-                            filter_text: Some(f.name.clone()),
-                            insert_text: Some(f.name.clone()),
-                            insert_text_format: None,
-                        },
-                    );
-                }
-                for prop in &cl.computed_props {
-                    if !is_visible_from(prop.vis, cl.module_id, self.mod_id) {
-                        continue;
-                    }
-                    let doc = self
-                        .snap
-                        .doc_for_span(prop.span)
-                        .map(MarkupContent::markdown);
-                    self.push_item(
-                        format!("prop:{}", prop.name),
-                        CompletionItem {
-                            label: prop.name.clone(),
-                            kind: Some(CompletionItemKind::Property as u8),
-                            detail: Some(self.ctx.display_ty(&prop.ty)),
-                            documentation: doc,
-                            sort_text: Some(format!("0_{}", prop.name)),
-                            filter_text: Some(prop.name.clone()),
-                            insert_text: Some(prop.name.clone()),
-                            insert_text_format: None,
-                        },
-                    );
-                }
+                let doc = self
+                    .snap
+                    .doc_for_span(prop.span)
+                    .map(MarkupContent::markdown);
+                self.push_item(
+                    format!("prop:{}", prop.name),
+                    CompletionItem {
+                        detail: Some(self.ctx.display_ty(&prop.ty)),
+                        documentation: doc,
+                        ..CompletionItem::named(&prop.name, CompletionItemKind::Property, "0")
+                    },
+                );
+            }
+            if let Some(st) = self.ctx.structs.get(&def_id)
+                && let Some(ops) = &st.synthesized_ops
+                && is_visible_from(ops.vis, st.module_id, self.mod_id)
+            {
+                let sig = format_struct_copy_sig(self.ctx, st, self.mod_id);
+                self.push_item(
+                    "fn:copy".to_string(),
+                    CompletionItem {
+                        label: "copy(...)".to_string(),
+                        detail: Some(sig),
+                        documentation: Some(MarkupContent::markdown(
+                            "Synthesized copy constructor. Omitted fields retain their values.",
+                        )),
+                        ..CompletionItem::named("copy", CompletionItemKind::Method, "1")
+                    },
+                );
             }
 
             // 4. Inherent instance methods on nominal type (user structs/classes/enums + stdlib opaques).
@@ -539,14 +471,9 @@ impl<'a> DotCollector<'a> {
                 self.push_item(
                     format!("val:{name}"),
                     CompletionItem {
-                        label: name.clone(),
-                        kind: Some(CompletionItemKind::Constant as u8),
                         detail: Some(self.ctx.display_ty(&ml.ty)),
                         documentation: doc,
-                        sort_text: Some(format!("0_{name}")),
-                        filter_text: Some(name.clone()),
-                        insert_text: Some(name.clone()),
-                        insert_text_format: None,
+                        ..CompletionItem::named(name, CompletionItemKind::Constant, "0")
                     },
                 );
             }
@@ -569,14 +496,9 @@ impl<'a> DotCollector<'a> {
             self.push_item(
                 format!("type:{name}"),
                 CompletionItem {
-                    label: name.clone(),
-                    kind: Some(kind as u8),
                     detail: Some(format!("{}.{}", scope.name, name)),
                     documentation: doc,
-                    sort_text: Some(format!("1_{name}")),
-                    filter_text: Some(name.clone()),
-                    insert_text: Some(name.clone()),
-                    insert_text_format: None,
+                    ..CompletionItem::named(name, kind, "1")
                 },
             );
         }
@@ -595,16 +517,12 @@ impl<'a> DotCollector<'a> {
                     format!("case:{}", case.name),
                     CompletionItem {
                         label,
-                        kind: Some(CompletionItemKind::EnumMember as u8),
                         detail: Some(detail),
                         documentation: self
                             .snap
                             .doc_for_span(case.span)
                             .map(MarkupContent::markdown),
-                        sort_text: Some(format!("0_{}", case.name)),
-                        filter_text: Some(case.name.clone()),
-                        insert_text: Some(case.name.clone()),
-                        insert_text_format: None,
+                        ..CompletionItem::named(&case.name, CompletionItemKind::EnumMember, "0")
                     },
                 );
             }
@@ -925,14 +843,8 @@ fn complete_import_module(
     for &(std_mod, _) in STDLIB_MODULES {
         if matches(std_mod) && seen.insert(std_mod.to_string()) {
             items.push(CompletionItem {
-                label: std_mod.to_string(),
-                kind: Some(CompletionItemKind::Module as u8),
                 detail: Some("standard library module".to_string()),
-                documentation: None,
-                sort_text: Some(format!("0_{std_mod}")),
-                filter_text: Some(std_mod.to_string()),
-                insert_text: Some(std_mod.to_string()),
-                insert_text_format: None,
+                ..CompletionItem::named(std_mod, CompletionItemKind::Module, "0")
             });
         }
     }
@@ -1009,13 +921,8 @@ fn complete_leading_dot(
                     };
                     items.push(CompletionItem {
                         label,
-                        kind: Some(CompletionItemKind::EnumMember as u8),
                         detail: Some(detail),
-                        documentation: None,
-                        sort_text: Some(format!("0_{}", case.name)),
-                        filter_text: Some(case.name.clone()),
-                        insert_text: Some(case.name.clone()),
-                        insert_text_format: None,
+                        ..CompletionItem::named(&case.name, CompletionItemKind::EnumMember, "0")
                     });
                 }
             }
@@ -1058,13 +965,9 @@ fn complete_leading_dot(
                     };
                     items.push(CompletionItem {
                         label,
-                        kind: Some(CompletionItemKind::EnumMember as u8),
                         detail: Some(detail),
                         documentation: snap.doc_for_span(case.span).map(MarkupContent::markdown),
-                        sort_text: Some(format!("1_{}", case.name)),
-                        filter_text: Some(case.name.clone()),
-                        insert_text: Some(case.name.clone()),
-                        insert_text_format: None,
+                        ..CompletionItem::named(&case.name, CompletionItemKind::EnumMember, "1")
                     });
                 }
             }
@@ -1101,14 +1004,8 @@ fn complete_identifiers(
                     && seen.insert(format!("local:{}", local.name))
                 {
                     items.push(CompletionItem {
-                        label: local.name.clone(),
-                        kind: Some(CompletionItemKind::Variable as u8),
                         detail: Some(snap.ctx.display_ty(&local.ty)),
-                        documentation: None,
-                        sort_text: Some(format!("0_{}", local.name)),
-                        filter_text: Some(local.name.clone()),
-                        insert_text: Some(local.name.clone()),
-                        insert_text_format: None,
+                        ..CompletionItem::named(&local.name, CompletionItemKind::Variable, "0")
                     });
                 }
             }
@@ -1123,14 +1020,8 @@ fn complete_identifiers(
                     && seen.insert(format!("local:{}", local.name))
                 {
                     items.push(CompletionItem {
-                        label: local.name.clone(),
-                        kind: Some(CompletionItemKind::Variable as u8),
                         detail: Some(lg.ctx.display_ty(&local.ty)),
-                        documentation: None,
-                        sort_text: Some(format!("0_{}", local.name)),
-                        filter_text: Some(local.name.clone()),
-                        insert_text: Some(local.name.clone()),
-                        insert_text_format: None,
+                        ..CompletionItem::named(&local.name, CompletionItemKind::Variable, "0")
                     });
                 }
             }
@@ -1185,13 +1076,13 @@ fn complete_identifiers(
                             .map(MarkupContent::markdown);
                         items.push(CompletionItem {
                             label,
-                            kind: Some(CompletionItemKind::Function as u8),
                             detail: Some(format_func_sig(&snap.ctx, sig)),
                             documentation: doc,
-                            sort_text: Some(format!("{sort_group}_{}", sig.name)),
-                            filter_text: Some(sig.name.clone()),
-                            insert_text: Some(sig.name.clone()),
-                            insert_text_format: None,
+                            ..CompletionItem::named(
+                                &sig.name,
+                                CompletionItemKind::Function,
+                                sort_group,
+                            )
                         });
                     }
                 }
@@ -1206,14 +1097,9 @@ fn complete_identifiers(
                 && seen.insert(format!("val:{name}"))
             {
                 items.push(CompletionItem {
-                    label: name.clone(),
-                    kind: Some(CompletionItemKind::Constant as u8),
                     detail: Some(snap.ctx.display_ty(&ml.ty)),
                     documentation: snap.doc_for_span(ml.span).map(MarkupContent::markdown),
-                    sort_text: Some(format!("{sort_group}_{name}")),
-                    filter_text: Some(name.clone()),
-                    insert_text: Some(name.clone()),
-                    insert_text_format: None,
+                    ..CompletionItem::named(name, CompletionItemKind::Constant, sort_group)
                 });
             }
         }
@@ -1232,14 +1118,9 @@ fn complete_identifiers(
                     .or_else(|| WellKnown::from_def_id(def_id).and_then(well_known_doc))
                     .map(MarkupContent::markdown);
                 items.push(CompletionItem {
-                    label: name.clone(),
-                    kind: Some(kind as u8),
                     detail: Some(type_kind_label(&snap.ctx, def_id).to_string()),
                     documentation: doc,
-                    sort_text: Some(format!("{sort_group}_{name}")),
-                    filter_text: Some(name.clone()),
-                    insert_text: Some(name.clone()),
-                    insert_text_format: None,
+                    ..CompletionItem::named(name, kind, sort_group)
                 });
             }
         }
@@ -1267,14 +1148,8 @@ fn complete_identifiers(
     ] {
         if matches(prim) && seen.insert(format!("type:{prim}")) {
             items.push(CompletionItem {
-                label: prim.to_string(),
-                kind: Some(CompletionItemKind::Struct as u8),
                 detail: Some("built-in type".to_string()),
-                documentation: None,
-                sort_text: Some(format!("2_{prim}")),
-                filter_text: Some(prim.to_string()),
-                insert_text: Some(prim.to_string()),
-                insert_text_format: None,
+                ..CompletionItem::named(prim, CompletionItemKind::Struct, "2")
             });
         }
     }
@@ -1291,14 +1166,8 @@ fn complete_identifiers(
         }
         if matches(std_mod) && seen.insert(format!("mod:{std_mod}")) {
             items.push(CompletionItem {
-                label: std_mod.to_string(),
-                kind: Some(CompletionItemKind::Module as u8),
                 detail: Some("standard library module".to_string()),
-                documentation: None,
-                sort_text: Some(format!("3_{std_mod}")),
-                filter_text: Some(std_mod.to_string()),
-                insert_text: Some(std_mod.to_string()),
-                insert_text_format: None,
+                ..CompletionItem::named(std_mod, CompletionItemKind::Module, "3")
             });
         }
     }
@@ -1310,14 +1179,8 @@ fn complete_identifiers(
         {
             if matches(imp_name) && seen.insert(format!("mod:{imp_name}")) {
                 items.push(CompletionItem {
-                    label: imp_name.clone(),
-                    kind: Some(CompletionItemKind::Module as u8),
                     detail: Some("imported module".to_string()),
-                    documentation: None,
-                    sort_text: Some(format!("3_{imp_name}")),
-                    filter_text: Some(imp_name.clone()),
-                    insert_text: Some(imp_name.clone()),
-                    insert_text_format: None,
+                    ..CompletionItem::named(imp_name, CompletionItemKind::Module, "3")
                 });
             }
         }
@@ -1327,14 +1190,8 @@ fn complete_identifiers(
     for kw in FINCH_KEYWORDS {
         if matches(kw) && seen.insert(format!("kw:{kw}")) {
             items.push(CompletionItem {
-                label: kw.to_string(),
-                kind: Some(CompletionItemKind::Keyword as u8),
                 detail: Some("keyword".to_string()),
-                documentation: None,
-                sort_text: Some(format!("4_{kw}")),
-                filter_text: Some(kw.to_string()),
-                insert_text: Some(kw.to_string()),
-                insert_text_format: None,
+                ..CompletionItem::named(kw, CompletionItemKind::Keyword, "4")
             });
         }
     }
