@@ -37,6 +37,8 @@ DIRECT = {
         "workspace::contracts::proof_directory_scope_contract": "crate::workspace::include_source_dir",
     },
     "finch-rt": {
+        "kani_proofs::task_contracts::proof_first_dispatch_contract": "crate::sched::task::fill_once",
+        "kani_proofs::task_contracts::proof_child_claim_contract": "crate::scope::claim::take_child",
         "kani_proofs::task_contracts::proof_stack_extension_contract": "crate::sched::segments::extend",
         "kani_proofs::task_contracts::proof_segment_size_contract": "crate::sched::segments::segment_size",
         "kani_proofs::task_contracts::proof_child_admission_contract": "crate::scope::admission::admit",

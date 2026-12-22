@@ -72,8 +72,8 @@ thread_local! {
     static MAPPINGS: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Each pool holds a single size of empty stack. Roots can be reused by
-/// any worker in the runtime. A worker keeps its extensions separately.
+/// Each pool holds a single size of empty stack. A worker keeps its
+/// own roots and, separately, its own extensions. Neither needs a lock.
 /// No borrow of a pool survives a call to the adapter or a context switch.
 pub(crate) struct SparePool<T>([Option<T>; 2]);
 

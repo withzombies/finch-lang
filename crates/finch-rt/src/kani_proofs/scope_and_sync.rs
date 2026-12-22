@@ -264,7 +264,11 @@ pub(super) fn proof_scope_child_entry_and_publication() {
     let mut admission = Admission::Open;
     assert!(admission.is_open());
     let mut child = ChildSlot::new(kani::any());
-    assert!(child.task_id.is_none() && !child.started && !child.finished);
+    assert!(
+        child.task_id.is_none()
+            && child.runner == crate::scope::claim::Runner::Queue
+            && !child.finished
+    );
     let task = TaskId(kani::any::<u64>().max(1));
     let draining = !kani::any::<bool>();
     if draining {
@@ -323,7 +327,7 @@ pub(super) fn proof_scope_child_entry_and_publication() {
     let cancelled_at_publication = before || (!publish_first && between);
     assert_eq!(entered, !cancelled_at_entry);
     assert_eq!(notify, cancelled_at_publication && !finished);
-    assert_eq!(child.started, entered);
+    assert_eq!(child.runner == crate::scope::claim::Runner::Worker, entered);
     assert!(child.task_id == Some(task));
     assert_eq!(child.finished, finished);
     if finished {
@@ -336,6 +340,153 @@ pub(super) fn proof_scope_child_entry_and_publication() {
         kani::cover!(publish_first && before && notify);
         kani::cover!(before && !cancel_before && between && cancel_between && !entered);
         kani::cover!(cancelled_at_publication && finished && !notify);
+    }
+}
+
+/// The owner may claim a published child before a worker enters it. Try each
+/// order, with a cancellation before, between or after the two attempts.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::stub_verified(crate::scope::claim::take_child))]
+pub(super) fn proof_child_has_one_runner() {
+    use crate::scope::claim::Runner;
+    use crate::scope::scope::{Admission, ChildSlot};
+    use crate::sync::TaskId;
+
+    let task = TaskId(kani::any::<u64>().max(1));
+    let mut child = ChildSlot::new(kani::any());
+    let draining: bool = kani::any();
+    let mut admission = if draining {
+        Admission::Draining
+    } else {
+        Admission::Open
+    };
+    assert!(!child.publish_task(admission, task));
+    let stop_at: u8 = kani::any();
+    let whole: bool = kani::any();
+    let mut stop = |now: u8, admission: &mut Admission, child: &mut ChildSlot| {
+        if now == stop_at {
+            if whole {
+                admission.cancel();
+            }
+            let told = child.cancel();
+            // A sticky signal would outlive the scope on the owner's task.
+            assert!(
+                told == (child.runner != Runner::Owner).then_some(task),
+                "cancel the owner through its scope only"
+            );
+        }
+    };
+    let owner_first: bool = kani::any();
+    stop(0, &mut admission, &mut child);
+    let first = if owner_first {
+        child.claim(admission)
+    } else {
+        child.enter(admission, task)
+    };
+    stop(1, &mut admission, &mut child);
+    let second = if owner_first {
+        child.enter(admission, task)
+    } else {
+        child.claim(admission)
+    };
+    stop(2, &mut admission, &mut child);
+    assert_eq!(first, stop_at != 0, "only cancellation refuses a child");
+    assert!(!second || !first, "run a child once");
+    assert!(!second, "a cancelled child never starts");
+    let expected = match (first, owner_first) {
+        (false, _) => Runner::Queue,
+        (true, true) => Runner::Owner,
+        (true, false) => Runner::Worker,
+    };
+    assert!(child.runner == expected);
+    #[cfg(kani)]
+    {
+        kani::cover!(first && owner_first && stop_at == 1, "stop a claimed child");
+        kani::cover!(
+            first && !owner_first && stop_at == 2,
+            "stop a worker's child"
+        );
+        kani::cover!(!first && draining && whole, "cancel during a drain");
+    }
+}
+
+/// Every address handed to a claimed child points into its own live frame.
+/// The child writes them as generated code would, then the frame closes.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_claimed_call_frame() {
+    use crate::scope::claim::{Compiled, close_frame, open_frame};
+    use crate::scope::owned_par::Pack;
+    static ABANDONED: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: Counts a release and never reads the pointer.
+    unsafe extern "C" fn abandon(_: *mut u8) {
+        ABANDONED.fetch_add(1, Ordering::Relaxed);
+    }
+    extern "C" fn discard(_: usize) {}
+    // SAFETY: Never called here. The proof stands in for the generated call.
+    unsafe extern "C" fn value(
+        _: *mut u8,
+        _: *mut crate::scope::RtScope,
+        _: u64,
+        _: *mut usize,
+    ) -> u8 {
+        0
+    }
+    // SAFETY: Never called here, like the entry above.
+    unsafe extern "C" fn closure(_: *mut u8, _: *mut u8) -> u8 {
+        0
+    }
+    ABANDONED.store(0, Ordering::Relaxed);
+    let mut captures = 0_u8;
+    let ptr = &raw mut captures;
+    // SAFETY: The local outlives the frame, which takes the pack once.
+    let pack = unsafe { Pack::new(ptr, abandon) };
+    let returns: bool = kani::any();
+    let (before, after): (u64, u64) = (kani::any(), kani::any());
+    let (id, word): (u64, usize) = (kani::any(), kani::any());
+    let work = if returns {
+        Compiled::Value {
+            entry: value,
+            pack,
+            discard,
+            propagates_err: false,
+        }
+    } else {
+        Compiled::Closure {
+            entry: closure,
+            env: pack,
+        }
+    };
+    let frame = open_frame(work, before, id);
+    // SAFETY: The frame is live and only this block writes through the
+    // addresses that it gives the child.
+    let done = unsafe {
+        let call = &raw const (*frame).call;
+        assert_eq!((*call).child, id);
+        if returns {
+            assert_eq!((*call).first, ptr, "pass the captures first");
+            *(*call).second.cast::<u64>() = after;
+            *(*call).word = word;
+        } else {
+            assert_eq!((*call).second, ptr, "pass the captures second");
+            let header = (*call).first;
+            assert!(header.addr().is_multiple_of(16));
+            header.write_bytes(1, 32);
+        }
+        close_frame(frame)
+    };
+    assert_eq!(done.scope, if returns { after } else { before });
+    assert_eq!(done.word, if returns { word } else { 0 });
+    assert_eq!(done.child, id);
+    assert_eq!(done.discard.is_some(), returns);
+    assert_eq!(
+        ABANDONED.load(Ordering::Relaxed),
+        0,
+        "the child consumes its captures"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(returns && word == usize::MAX, "a value child");
+        kani::cover!(!returns, "a closure child");
     }
 }
 
@@ -958,6 +1109,8 @@ pub(super) fn run_smoke_proofs() {
     proof_signal_subscription();
     proof_trap_site_lookup();
     proof_scope_child_entry_and_publication();
+    proof_child_has_one_runner();
+    proof_claimed_call_frame();
     proof_actor_static_site_and_mailbox();
     proof_actor_registry_transitions();
     proof_scope_c_abi_handle_and_null_guards();

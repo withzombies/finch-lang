@@ -326,7 +326,6 @@ pub(crate) struct RuntimeInner {
     unstarted: AtomicUsize,
     // A child may finish on a different worker from its spawning parent.
     // Only completed roots go here. Never wait for a cache hit.
-    spare_roots: Mutex<SparePool<GuardedStack>>,
     workers: Mutex<WorkerSnapshot>,
     worker_threads: Mutex<Vec<JoinHandle<()>>>,
     pub(crate) poller: Arc<OsPoller>,
@@ -356,7 +355,6 @@ impl RuntimeInner {
             permits,
             global_stealable: Mutex::new(VecDeque::new()),
             unstarted: AtomicUsize::new(0),
-            spare_roots: Mutex::new(SparePool::new()),
             workers: Mutex::new(Arc::new(Vec::new())),
             worker_threads: Mutex::new(Vec::new()),
             poller,
@@ -665,31 +663,6 @@ impl RuntimeInner {
         None
     }
 
-    fn new_task(&self, id: TaskId, entry: Box<dyn FnOnce() + Send>) -> io::Result<Arc<Task>> {
-        let spare = self.spare_roots.try_lock().ok().and_then(|mut p| p.take());
-        let stack = match spare {
-            Some(stack) => stack,
-            None => GuardedStack::allocate_default()?,
-        };
-        Ok(Task::on_stack(
-            id,
-            entry,
-            finch_task_entry_trampoline,
-            stack,
-        ))
-    }
-
-    fn recycle_root(&self, stack: GuardedStack) {
-        // A full or busy pool releases the mapping immediately. Drop the
-        // guard before munmap, just as new_task unlocks before mmap.
-        drop(
-            self.spare_roots
-                .try_lock()
-                .ok()
-                .and_then(|mut p| p.put(stack)),
-        );
-    }
-
     pub(crate) fn spawn_task<F>(self: &Arc<Self>, f: F) -> io::Result<TaskHandle>
     where
         F: FnOnce() + Send + 'static,
@@ -709,7 +682,7 @@ impl RuntimeInner {
         F: FnOnce() + Send + 'static,
         R: FnOnce(&Arc<Task>),
     {
-        let task = self.new_task(id, Box::new(f))?;
+        let task = Task::unstarted(id, Box::new(f), finch_task_entry_trampoline);
         before_enqueue(&task);
         self.live_tasks.fetch_add(1, Ordering::AcqRel);
         let handle = TaskHandle::new(Arc::clone(&task));
@@ -725,7 +698,7 @@ impl RuntimeInner {
     where
         F: FnOnce() + Send + 'static,
     {
-        let task = self.new_task(TaskId::next(), Box::new(f))?;
+        let task = Task::unstarted(TaskId::next(), Box::new(f), finch_task_entry_trampoline);
         self.live_tasks.fetch_add(1, Ordering::AcqRel);
         let handle = TaskHandle::new(Arc::clone(&task));
         self.enqueue_local_stealable(worker_idx, task);
@@ -826,7 +799,6 @@ impl RuntimeInner {
         for h in handles {
             let _ = h.join();
         }
-        *self.spare_roots.lock().unwrap_or_else(|e| e.into_inner()) = SparePool::new();
         self.blocking_pool.shutdown();
         crate::sched_bridge::release_idle_storage();
         crate::sync::actor::waits::release_idle_storage();
@@ -946,7 +918,7 @@ unsafe extern "C" fn finch_task_entry_trampoline(arg: *mut c_void) -> ! {
     // until after this trampoline switches back to the scheduler.
     // KANI: proof_worker_context_switch_and_stack_reclaim_state
     let task: &Task = unsafe { &*task_ptr };
-    super::segments::install(task.root_bounds);
+    super::segments::install(task.root_bounds());
 
     // SAFETY: This is the task's first and only launch; take the entry closure once.
     // KANI: proof_task_take_once_slot_and_context_ptr
@@ -1268,6 +1240,18 @@ pub(crate) fn with_worker_native_stack<R>(f: impl FnOnce(Option<&GuardedStack>) 
     })
 }
 
+/// A task that never starts never needs a stack. The first worker to run it
+/// takes one of its own empty roots or maps a new one.
+fn root_stack(spare: &mut SparePool<GuardedStack>) -> GuardedStack {
+    spare
+        .take()
+        .map_or_else(GuardedStack::allocate_default, Ok)
+        .unwrap_or_else(|error| {
+            eprintln!("finch runtime fatal: failed to create a green-thread stack: {error}");
+            std::process::abort()
+        })
+}
+
 fn worker_thread_main(
     runtime: Arc<RuntimeInner>,
     worker: Arc<WorkerSlot>,
@@ -1288,6 +1272,8 @@ fn worker_thread_main(
     ACTIVE_WORKER_TLS.with(|cell| cell.set(tls_ptr));
 
     let mut dispatch_tick: usize = 0;
+    // A task stays on the worker that starts it, so its root comes back here.
+    let mut spare_roots = SparePool::new();
 
     while !runtime.shutdown.load(Ordering::Acquire) {
         // Acquire an execution permit before claiming work.
@@ -1338,6 +1324,10 @@ fn worker_thread_main(
                 worker.index, pinned_idx
             );
             let epoch = task.begin_execution();
+            // SAFETY: claim_runnable and begin_execution above make this
+            // worker the only one that can touch the suspended task.
+            // KANI: proof_task_take_once_slot_and_context_ptr
+            unsafe { task.prepare_stack(|| root_stack(&mut spare_roots)) };
 
             {
                 let mut ctrl = worker.control.lock().unwrap_or_else(|e| e.into_inner());
@@ -1416,7 +1406,7 @@ fn worker_thread_main(
                     if let Some(stack) = unsafe { task.take_completed_stack() } {
                         #[cfg(finch_sanitize = "address")]
                         super::asan::retire_root(&stack);
-                        runtime.recycle_root(stack);
+                        drop(spare_roots.put(stack));
                     }
                     drop(task);
                     runtime.mark_task_finished();
@@ -1895,8 +1885,36 @@ mod tests {
 
     #[cfg(not(any(miri, kani)))]
     #[test]
-    fn successive_tasks_reuse_empty_roots_across_workers_and_keep_their_own_handles()
-    -> io::Result<()> {
+    fn a_queued_task_has_no_stack_until_a_worker_runs_it() -> io::Result<()> {
+        let rt = Runtime::with_config(RuntimeConfig {
+            worker_permits: 1,
+            max_spare_workers: 0,
+            ..RuntimeConfig::default()
+        })?;
+        let (tell, started) = std::sync::mpsc::channel();
+        let (resume, gate) = std::sync::mpsc::channel::<()>();
+        // Hold the only worker while the second task waits in its queue.
+        let running = rt.spawn(move || {
+            let _ = tell.send(());
+            let _ = gate.recv();
+        })?;
+        started.recv().expect("first task started");
+        let empty = super::super::segments::Bounds::default();
+        let queued = rt.spawn(yield_current_task)?;
+        assert_ne!(running.task().root_bounds(), empty);
+        assert_eq!(queued.task().root_bounds(), empty);
+        resume.send(()).expect("first task still waits");
+        rt.wait_idle();
+        assert_ne!(queued.task().root_bounds(), empty);
+        assert_eq!(queued.join_blocking(), TaskTerminal::Completed);
+        rt.shutdown();
+        Ok(())
+    }
+
+    #[cfg(not(any(miri, kani)))]
+    #[test]
+    fn successive_tasks_reuse_an_empty_root_per_worker_and_keep_their_own_handles() -> io::Result<()>
+    {
         let rt = Runtime::with_config(RuntimeConfig {
             worker_permits: 2,
             max_spare_workers: 0,
@@ -1904,31 +1922,22 @@ mod tests {
         })?;
         let first = rt.spawn(yield_current_task)?;
         rt.wait_idle();
-        let bounds = first.task().root_bounds;
-        let inner = Arc::clone(&rt.inner);
+        let mut roots = vec![first.task().root_bounds()];
         for i in 0..256 {
             let handle = rt.spawn_on_worker_stealable(i % 2, yield_current_task)?;
             assert_ne!(handle.id(), first.id());
-            assert_eq!(handle.task().root_bounds, bounds);
             rt.wait_idle();
+            let bounds = handle.task().root_bounds();
+            if !roots.contains(&bounds) {
+                roots.push(bounds);
+            }
             assert_eq!(handle.join_blocking(), TaskTerminal::Completed);
             assert_eq!(handle.terminal_count(), 1);
         }
+        assert!(roots.len() <= 2, "each worker reuses its own root");
         assert_eq!(first.join_blocking(), TaskTerminal::Completed);
         assert_eq!(first.terminal_count(), 1);
-        // A busy cache is just a miss on both acquisition and completion.
-        {
-            let mut pool = inner.spare_roots.lock().unwrap();
-            let handle = rt.spawn(yield_current_task)?;
-            assert_ne!(handle.task().root_bounds, bounds);
-            rt.wait_idle();
-            let root = pool.take().expect("first root still cached");
-            assert_eq!(super::super::segments::Bounds::of(&root), bounds);
-            assert!(pool.take().is_none());
-            assert!(pool.put(root).is_none());
-        }
         rt.shutdown();
-        assert!(inner.spare_roots.lock().unwrap().take().is_none());
         Ok(())
     }
 

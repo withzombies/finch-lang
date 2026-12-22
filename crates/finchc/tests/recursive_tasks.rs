@@ -336,3 +336,108 @@ fn placement_preserves_overlap_failures_context_and_cleanup() {
         assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
     }
 }
+
+/// A waiting parent and the workers race for each queued child. The winner
+/// must not be visible, so run every program often enough to see both.
+const CLAIMS: &str = r#"import sync
+import tasks
+
+let released = Atomic(0)
+let finished = Atomic(0)
+
+class Ticket { let id: Int }
+impl Drop for Ticket { func drop() { _ = released.add(1) } }
+
+class Flag { let n: Atomic<Int> = Atomic(0) }
+impl Flag {
+    func raise() { _ = self.n.add(1) }
+    func count() -> Int { self.n.read() }
+    func wait() { while self.n.read() == 0 { tasks.sleep(milliseconds: 1) } }
+}
+
+func warmUp(_ n: Int) -> Int {
+    var total = 0
+    for i in 0..<n { total = total &+ i }
+    return total
+}
+
+func meet(_ mine: Flag, _ other: Flag) -> Int {
+    mine.raise()
+    other.wait()
+    return 1
+}
+
+func waitsForSibling(_ a: Flag, _ b: Flag) -> Int {
+    par let x = meet(a, b)
+    par let y = meet(b, a)
+    let base = warmUp(10)
+    return x + y + base
+}
+
+func fails(after flag: Flag) -> Result<Int, String> {
+    flag.wait()
+    return .err("stop")
+}
+
+func slow(_ flag: Flag) -> Int {
+    let ticket = Ticket(id: 1)
+    flag.raise()
+    tasks.sleep(milliseconds: 20_000)
+    return finished.add(1) + ticket.id
+}
+
+func siblingStops() -> Result<Int, String> {
+    let flag = Flag()
+    par let b = slow(flag)
+    par let a = fails(after: flag)?
+    let base = warmUp(10)
+    return .ok(b + a + base)
+}
+
+func countAll(_ n: Int) -> Int {
+    let done = Flag()
+    withScope { scope in
+        for _ in 0..<n { scope.spawn { done.raise() } }
+    }
+    return done.count()
+}
+
+func timesOut() -> Result<Int, tasks.TimeoutError<String>> {
+    tasks.withTimeout(milliseconds: 20) { () -> Result<Int, String> in
+        withScope { scope in
+            scope.spawn { _ = slow(Flag()) }
+            scope.spawn { _ = slow(Flag()) }
+        }
+        return .ok(1)
+    }
+}
+
+func main() {
+    print(waitsForSibling(Flag(), Flag()))
+    print(f"{siblingStops()!r}")
+    print(countAll(1000))
+    print(timesOut().isOk)
+    print(f"{finished.read()} {released.read() >= 2}")
+    let region = tasks.Scoped<String>(default: "none")
+    let seen = Mutex("")
+    withScope { scope in
+        region.withValue("east") {
+            scope.spawn { seen.withLock { _ in (region.value(), ()) } }
+        }
+    }
+    print(seen.read())
+}
+"#;
+
+#[test]
+fn a_claimed_child_behaves_like_a_scheduled_one() {
+    let expected = "47\nerr(\"stop\")\n1000\nfalse\n0 true\neast\n";
+    for release in [false, true] {
+        let (_dir, binary) = common::build_finch_profile("claims", CLAIMS, release);
+        for _ in 0..20 {
+            let out = common::run_bounded(&mut Command::new(&binary), Duration::from_secs(15));
+            assert!(out.status.success(), "release={release}: {out:?}");
+            assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+        }
+    }
+}

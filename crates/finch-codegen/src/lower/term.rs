@@ -1171,6 +1171,21 @@ fn lower_specialized_runtime_call(
 
         symbols::RT_SCOPE_DRAIN if lowered_args.len() == 1 => {
             let scope_ptr = fl.expect_scalar(lowered_args[0].0, "rt_scope_drain scope", span)?;
+            // Run children that no worker has started, one after another,
+            // then wait for the rest.
+            let next = fb.create_block();
+            let run = fb.create_block();
+            let wait = fb.create_block();
+            fb.ins().jump(next, &[]);
+            fb.switch_to_block(next);
+            let claim_ref = fl.runtime_func_ref(fb, "rt_scope_claim_next")?;
+            let call = fb.ins().call(claim_ref, &[scope_ptr]);
+            let claim = fb.inst_results(call)[0];
+            fb.ins().brif(claim, run, &[], wait, &[]);
+            fb.switch_to_block(run);
+            call_claimed_child(fl, fb, claim)?;
+            fb.ins().jump(next, &[]);
+            fb.switch_to_block(wait);
             let (_, out_err_addr) = FuncLowering::alloc_temp_slot(fb, 8, 8);
             let zero = fb.ins().iconst(types::I64, 0);
             fb.ins()
@@ -1589,6 +1604,19 @@ fn lower_specialized_runtime_call(
             let zero = fb.ins().iconst(PTR_CLIF_TYPE, 0);
             fb.ins()
                 .store(MemFlagsData::trusted(), zero, out_word_addr, 0);
+
+            // The child may still be queued. Run it here instead of waiting.
+            let run = fb.create_block();
+            let read = fb.create_block();
+            let claim_ref = fl.runtime_func_ref(fb, "rt_par_claim")?;
+            let call = fb.ins().call(claim_ref, &[par_task]);
+            let claim = fb.inst_results(call)[0];
+            fb.ins().brif(claim, run, &[], read, &[]);
+            fb.switch_to_block(run);
+            fb.set_cold_block(run);
+            call_claimed_child(fl, fb, claim)?;
+            fb.ins().jump(read, &[]);
+            fb.switch_to_block(read);
 
             let join_ref = fl.runtime_func_ref(fb, "rt_par_join_owned")?;
             let call_inst = fb.ins().call(join_ref, &[par_task, out_word_addr]);
@@ -2280,6 +2308,32 @@ fn emit_par_cleanup(
 
 /// Both worker entry and inline calls must set the status before handing
 /// the outcome to its destructor, even when no success value was written.
+/// Call a claimed child through the words at the start of its frame, which
+/// `finch_rt::scope::claim::Call` defines. Both kinds of child take pointer
+/// words in registers. A closure's entry ignores the last two.
+fn call_claimed_child(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    fb: &mut FunctionBuilder<'_>,
+    claim: Value,
+) -> Result<(), CodegenError> {
+    let word = |fb: &mut FunctionBuilder<'_>, index: i32| {
+        let offset = index * PTR_SIZE as i32;
+        fb.ins()
+            .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), claim, offset)
+    };
+    let entry = word(fb, 0);
+    let args = [1, 2, 3, 4].map(|index| word(fb, index));
+    let mut sig = Signature::new(default_call_conv(fl.cg.target));
+    sig.params.extend([AbiParam::new(PTR_CLIF_TYPE); 4]);
+    sig.returns.push(AbiParam::new(types::I8));
+    let sig = fb.import_signature(sig);
+    let call = fb.ins().call_indirect(sig, entry, &args);
+    let status = fb.inst_results(call)[0];
+    let finish = fl.runtime_func_ref(fb, "rt_claim_finish")?;
+    fb.ins().call(finish, &[claim, status]);
+    Ok(())
+}
+
 fn call_par_thunk(
     fb: &mut FunctionBuilder<'_>,
     thunk: FuncRef,

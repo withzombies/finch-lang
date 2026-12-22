@@ -11,6 +11,9 @@ pub(super) struct ChildCancellation {
     tasks: Vec<TaskId>,
     nested: Vec<Arc<Scope>>,
     join_waiters: Vec<WaiterHandle>,
+    /// A cancelled child runs on the owner's task. Interrupt that task for
+    /// this scope only, because the owner continues after the scope ends.
+    owner: bool,
 }
 
 impl ScopeInner {
@@ -18,12 +21,13 @@ impl ScopeInner {
         self.admission.close();
         let mut tasks = Vec::new();
         let mut join_waiters = Vec::new();
+        let mut owner = false;
         let except = except.and_then(Self::child_index);
-        for (index, slot) in self.children.iter_mut().enumerate() {
-            if Some(index) != except
-                && let Some(tid) = slot.cancel()
-            {
-                tasks.push(tid);
+        for (index, child) in self.children.iter_mut().enumerate() {
+            let slot = &mut child.slot;
+            if Some(index) != except {
+                tasks.extend(slot.cancel());
+                owner |= slot.runs_on_owner();
             }
             // A parent can be joining a different child from the one that failed.
             join_waiters.append(&mut slot.join_waiters);
@@ -38,6 +42,7 @@ impl ScopeInner {
                 .filter_map(Weak::upgrade)
                 .collect(),
             join_waiters,
+            owner,
         }
     }
 }
@@ -45,7 +50,7 @@ impl ChildCancellation {
     /// Close each scope before descending. Deliver interrupts to its tasks
     /// only after all nested scopes have closed. Keep the child alive until
     /// that delivery completes, without holding two scope locks at once.
-    pub(super) fn notify(mut self, failed_scope: Option<&Scope>) {
+    pub(super) fn notify(mut self, scope: &Scope, failed: bool) {
         let mut parents = Vec::new();
         loop {
             if let Some(child) = self.nested.pop() {
@@ -53,22 +58,22 @@ impl ChildCancellation {
                     parents.push((self, child));
                     self = next;
                 }
-            } else if let Some((parent, _child)) = parents.pop() {
-                self.deliver(None);
+            } else if let Some((parent, child)) = parents.pop() {
+                self.deliver(&child, false);
                 self = parent;
             } else {
-                self.deliver(failed_scope);
+                self.deliver(scope, failed);
                 return;
             }
         }
     }
 
-    fn deliver(self, failed_scope: Option<&Scope>) {
+    fn deliver(self, scope: &Scope, failed: bool) {
         let hooks = scheduler_hooks();
         for task in self.tasks {
             hooks.notify_task_interrupted(task, Interruption::Cancelled);
         }
-        if let Some(scope) = failed_scope {
+        if failed || self.owner {
             scope.notify_owner_targeted();
         }
         for waiter in self.join_waiters {
@@ -82,7 +87,7 @@ impl Scope {
     /// and nested child scopes without waiting for them to exit.
     pub fn cancel(&self) {
         if let Some(batch) = self.begin_cancellation() {
-            batch.notify(None);
+            batch.notify(self, false);
         }
     }
 

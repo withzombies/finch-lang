@@ -59,6 +59,10 @@ REQUIRED = {
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 4,
     },
     "runtime": {
+        "kani_proofs::task_contracts::proof_first_dispatch_contract": 2,
+        "kani_proofs::task_contracts::proof_child_claim_contract": 3,
+        "kani_proofs::scope_and_sync::proof_child_has_one_runner": 3,
+        "kani_proofs::scope_and_sync::proof_claimed_call_frame": 2,
         "kani_proofs::task_contracts::proof_stack_extension_contract": 3,
         "kani_proofs::task_contracts::proof_segment_size_contract": 3,
         "kani_proofs::task_contracts::proof_child_admission_contract": 4,

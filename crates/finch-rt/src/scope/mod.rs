@@ -3,6 +3,7 @@
 
 pub(crate) mod admission;
 pub mod cancellation;
+pub(crate) mod claim;
 pub mod context;
 pub mod deadline;
 pub mod owned_par;

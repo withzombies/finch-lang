@@ -10,7 +10,7 @@ use crate::sync::bridge::ScopeId;
 
 /// A child inheriting the earlier deadline also inherits its owner. The
 /// owner alone may translate that expiry into a local `.expired` result.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Deadline {
     limit: Instant,
     owner: ScopeId,

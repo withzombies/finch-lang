@@ -693,6 +693,20 @@ pub(super) fn proof_task_take_once_slot_and_context_ptr() {
     // SAFETY: Second call sees `None` without double-taking.
     assert_eq!(unsafe { take_once_slot(&cell) }, None);
 
+    // Created on the first dispatch, kept by later ones and reclaimed once.
+    let mut slot = None;
+    let mut made = 0;
+    for _ in 0..3 {
+        crate::sched::task::fill_once(&mut slot, || {
+            made += 1;
+            v
+        });
+    }
+    assert_eq!(made, 1, "map one stack for every dispatch of a task");
+    let cell = UnsafeCell::new(slot);
+    // SAFETY: `cell` is exclusively owned on this stack frame.
+    assert_eq!(unsafe { take_once_slot(&cell) }, Some(v));
+
     let sp: usize = kani::any();
     let entry: usize = kani::any();
     let arg: usize = kani::any();

@@ -4,7 +4,9 @@
 #[cfg(all(feature = "kani-check", not(kani)))]
 use super::kani;
 use crate::sched::segments::{RESERVE, SEGMENT_BYTES, TASK_LIMIT, extend, segment_size};
+use crate::sched::task::fill_once;
 use crate::scope::admission::{Launch, admit};
+use crate::scope::claim::{Runner, take_child};
 use finch_abi::tbb::SiblingAdmission;
 
 fn check_extend(used: usize, size: usize) {
@@ -120,8 +122,44 @@ pub(super) fn proof_child_admission_contract() {
     }
 }
 
+/// A task passes through many dispatches. Only the first may map a stack.
+#[cfg_attr(kani, kani::proof_for_contract(crate::sched::task::fill_once))]
+pub(super) fn proof_first_dispatch_contract() {
+    let before: Option<u32> = if kani::any() { Some(kani::any()) } else { None };
+    let fresh: u32 = kani::any();
+    let mut slot = before;
+    let made = fill_once(&mut slot, || fresh);
+    assert_eq!(slot, before.or(Some(fresh)), "keep the first stack");
+    #[cfg(kani)]
+    {
+        kani::cover!(made, "first dispatch");
+        kani::cover!(!made && slot != Some(fresh), "later dispatch");
+    }
+}
+
+/// The race proof composes this decision for two attempts in either order.
+#[cfg_attr(kani, kani::proof_for_contract(crate::scope::claim::take_child))]
+pub(super) fn proof_child_claim_contract() {
+    let by = if kani::any() {
+        Runner::Worker
+    } else {
+        Runner::Owner
+    };
+    let now = if kani::any() { Runner::Queue } else { by };
+    let next = take_child(now, kani::any(), by);
+    assert!(next.is_none() || now == Runner::Queue, "take a child once");
+    #[cfg(kani)]
+    {
+        kani::cover!(next == Some(Runner::Owner), "the parent runs it");
+        kani::cover!(next == Some(Runner::Worker), "a worker runs it");
+        kani::cover!(next.is_none() && now == Runner::Queue, "cancelled first");
+    }
+}
+
 #[cfg(not(kani))]
 pub(super) fn run_smoke_proofs() {
+    proof_child_claim_contract();
+    proof_first_dispatch_contract();
     proof_stack_extension_contract();
     proof_segment_size_contract();
     proof_child_admission_contract();

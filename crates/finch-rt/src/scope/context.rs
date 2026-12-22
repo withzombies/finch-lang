@@ -47,6 +47,15 @@ impl Snapshot {
         })
     }
 
+    /// The same binding list. Equal values in separate lists do not count.
+    pub(super) fn is(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     fn lookup(&self, key: i64) -> Option<&Node> {
         let mut next = self.0.as_deref();
         while let Some(node) = next {

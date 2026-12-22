@@ -224,11 +224,14 @@ fn check_cycles(name: &str, exercise: &str, cancelled: &[&[&str]], trapped: &[&[
                     "{name} release={release} {args:?} diagnosed before the independent child succeeded"
                 );
             }
+            // A parent can run an unstarted child itself. The task then
+            // waits for its own turn, with no join between two tasks.
+            let own_turn = error.matches(" waiting for ").count() == 1;
             if args.contains(&"--join") {
-                assert!(error.contains("child join"), "{error}");
+                assert!(own_turn || error.contains("child join"), "{error}");
             }
             if args.contains(&"--drain") {
-                assert!(error.contains("child drain"), "{error}");
+                assert!(own_turn || error.contains("child drain"), "{error}");
             }
         }
     }

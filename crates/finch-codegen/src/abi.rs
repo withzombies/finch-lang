@@ -493,6 +493,8 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
             &[PTR_CLIF_TYPE, types::I8, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
             &[PTR_CLIF_TYPE],
         ),
+        "rt_scope_claim_next" | "rt_par_claim" => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
+        "rt_claim_finish" => make(&[PTR_CLIF_TYPE, types::I8], &[]),
         "rt_scope_signal_owned_err" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[]),
         "rt_par_join_owned" | "rt_par_join_raw" => {
             make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8])

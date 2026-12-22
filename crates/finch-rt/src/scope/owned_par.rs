@@ -4,12 +4,13 @@
 //! transfers the value, while scope exit drops unclaimed values.
 use std::sync::{Arc, Mutex};
 
+use super::claim::Compiled;
 use super::scope::{
     ChildHandle, ChildOutcome, JoinOutcome, Payload, RawPayload, RtChildEntryFn, RtScope, Scope,
 };
 use finch_abi::CallStatus;
 
-type Discard = extern "C" fn(usize);
+pub(crate) type Discard = extern "C" fn(usize);
 type Abandon = unsafe extern "C" fn(*mut u8);
 
 /// Own an argument pack until its child entry takes responsibility for it.
@@ -68,6 +69,16 @@ enum Pending {
 
 /// An opaque reference borrowed from the enclosing scope until it ends.
 pub struct RtOwnedParTask(Pending);
+
+impl RtOwnedParTask {
+    /// The scope and handle of a child that has its own task.
+    pub(super) fn scheduled(&self) -> Option<(&Arc<Scope>, ChildHandle)> {
+        match &self.0 {
+            Pending::Child(scope, child) => Some((scope, *child)),
+            Pending::Inline(_) => None,
+        }
+    }
+}
 
 fn track(scope: &RtScope, slot: Pending) -> *const RtOwnedParTask {
     let handle = Arc::new(RtOwnedParTask(slot));
@@ -133,25 +144,16 @@ pub unsafe extern "C" fn rt_par_spawn_owned(
     let Some(scope) = (unsafe { scope.as_ref() }) else {
         return std::ptr::null();
     };
-    let owner = Arc::clone(&scope.scope);
-    let task = scope
-        .scope
-        .spawn_internal(propagates_err != 0, move |child| {
-            let mut raw_scope = RtScope::from_arc(owner);
-            if propagates_err != 0 {
-                raw_scope.child_error = Some((child.child_id(), Mutex::new(None)));
-            }
-            let mut word = 0;
-            // SAFETY: This is the unique consuming call. The stack scope and
-            // output word stay live throughout the synchronous child entry.
-            // KANI: proof_par_result_ownership
-            let status = unsafe { entry(pack.take(), &mut raw_scope, child.child_id(), &mut word) };
-            let error = raw_scope.child_error.take().and_then(|(_, slot)| {
-                slot.into_inner()
-                    .unwrap_or_else(|poison| poison.into_inner())
-            });
-            finish_outcome(status, word, discard, error)
-        });
+    let propagates_err = propagates_err != 0;
+    let task = scope.scope.spawn_compiled(
+        propagates_err,
+        Compiled::Value {
+            entry,
+            pack,
+            discard,
+            propagates_err,
+        },
+    );
     task.map_or(std::ptr::null(), |h| {
         track(scope, Pending::Child(Arc::clone(&scope.scope), h))
     })

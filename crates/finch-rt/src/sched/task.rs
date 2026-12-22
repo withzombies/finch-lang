@@ -13,7 +13,7 @@
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use crate::sched::context::{CpuContext, TaskEntryFn};
 use crate::sched::park::ParkStateMachine;
@@ -83,12 +83,16 @@ pub struct Task {
     terminal_count: AtomicUsize,
     /// Saved CPU context (only mutated while exclusively owned by one worker).
     context: UnsafeCell<CpuContext>,
-    /// Installed on first entry. Each suspended continuation saves the active bounds.
-    pub(super) root_bounds: super::segments::Bounds,
+    /// Written with the stack on first dispatch and installed on first entry.
+    /// Each suspended continuation saves the active bounds.
+    root_bounds: OnceLock<super::segments::Bounds>,
+    /// Runs on the new stack when a worker first dispatches this task.
+    trampoline: TaskEntryFn,
     // A parked task can resume on a linked segment, far from its root.
     #[cfg(finch_sanitize = "address")]
     pub(super) resume_bounds: Mutex<super::segments::Bounds>,
-    /// Owned guarded stack (taken and dropped ONLY on the scheduler stack on completion).
+    /// Empty until a worker first runs the task, so a queued child costs only
+    /// its closure. Taken and dropped ONLY on the scheduler stack on completion.
     stack: UnsafeCell<Option<GuardedStack>>,
     /// Entry closure (taken once by the task trampoline on first start).
     entry: UnsafeCell<Option<Box<dyn FnOnce() + Send + 'static>>>,
@@ -106,6 +110,18 @@ pub(crate) unsafe fn take_once_slot<T>(cell: &UnsafeCell<Option<T>>) -> Option<T
     // SAFETY: Caller guarantees exclusive access to `cell`.
     // KANI: proof_task_take_once_slot_and_context_ptr
     unsafe { (*cell.get()).take() }
+}
+
+/// Fill an empty slot and report whether this call did it. A task switches
+/// between workers' queues many times but receives one stack.
+#[cfg_attr(kani, kani::modifies(slot))]
+#[cfg_attr(kani, kani::ensures(|made: &bool| slot.is_some() && *made == old(slot.is_none())))]
+pub(crate) fn fill_once<T>(slot: &mut Option<T>, make: impl FnOnce() -> T) -> bool {
+    let empty = slot.is_none();
+    if empty {
+        *slot = Some(make());
+    }
+    empty
 }
 
 // SAFETY: `Task` synchronizes all cross-thread state via atomics, `ParkStateMachine`,
@@ -134,23 +150,17 @@ impl Task {
         entry: Box<dyn FnOnce() + Send + 'static>,
         trampoline_entry: TaskEntryFn,
     ) -> std::io::Result<Arc<Self>> {
-        Ok(Self::on_stack(
-            id,
-            entry,
-            trampoline_entry,
-            GuardedStack::allocate_default()?,
-        ))
+        Ok(Self::unstarted(id, entry, trampoline_entry))
     }
 
-    /// Only the empty mapping can be recycled. Registers, completion, park
-    /// state, entry and task identity are initialized afresh on every spawn.
-    pub(super) fn on_stack(
+    /// Registers, completion, park state, entry and task identity are
+    /// initialized afresh on every spawn. The stack arrives on first dispatch.
+    pub(super) fn unstarted(
         id: TaskId,
         entry: Box<dyn FnOnce() + Send + 'static>,
         trampoline_entry: TaskEntryFn,
-        stack: GuardedStack,
     ) -> Arc<Self> {
-        let task = Arc::new(Self {
+        Arc::new(Self {
             id,
             park: ParkStateMachine::new_runnable(),
             sync_registration: Default::default(),
@@ -162,27 +172,51 @@ impl Task {
             executing_workers: AtomicUsize::new(0),
             terminal_count: AtomicUsize::new(0),
             context: UnsafeCell::new(CpuContext::default()),
-            root_bounds: super::segments::Bounds::of(&stack),
+            root_bounds: OnceLock::new(),
+            trampoline: trampoline_entry,
             #[cfg(finch_sanitize = "address")]
-            resume_bounds: Mutex::new(super::segments::Bounds::of(&stack)),
-            stack: UnsafeCell::new(Some(stack)),
+            resume_bounds: Mutex::new(super::segments::Bounds::default()),
+            stack: UnsafeCell::new(None),
             entry: UnsafeCell::new(Some(entry)),
             completion: Mutex::new(CompletionSlot { terminal: None }),
             completion_cv: Condvar::new(),
-        });
+        })
+    }
 
-        let task_raw = Arc::as_ptr(&task) as *mut c_void;
-        // SAFETY: `task` was just created and has not been published to any queue yet;
-        // we hold exclusive access to `stack` and `context`.
+    /// Give the task its stack and first register state. Only an empty
+    /// mapping may arrive here. Later dispatches change nothing.
+    ///
+    /// # Safety
+    /// The caller has claimed this task's execution and it is not running.
+    // KANI: proof_task_take_once_slot_and_context_ptr
+    pub(super) unsafe fn prepare_stack(self: &Arc<Self>, make: impl FnOnce() -> GuardedStack) {
+        // SAFETY: The execution claim gives this worker the only access.
+        // KANI: proof_task_take_once_slot_and_context_ptr
+        let slot = unsafe { &mut *self.stack.get() };
+        if !fill_once(slot, make) {
+            return;
+        }
+        let Some(stack) = slot.as_ref() else {
+            return;
+        };
+        let bounds = super::segments::Bounds::of(stack);
+        let _ = self.root_bounds.set(bounds);
+        #[cfg(finch_sanitize = "address")]
+        {
+            *self.resume_bounds.lock().unwrap_or_else(|e| e.into_inner()) = bounds;
+        }
+        let task_raw = Arc::as_ptr(self) as *mut c_void;
+        // SAFETY: The same claim covers the saved registers of a task that
+        // has never run.
         // KANI: proof_task_take_once_slot_and_context_ptr
         unsafe {
-            if let Some(stack_ref) = (*task.stack.get()).as_ref() {
-                *task.context.get() =
-                    CpuContext::init_for_task(stack_ref, trampoline_entry, task_raw);
-            }
+            *self.context.get() = CpuContext::init_for_task(stack, self.trampoline, task_raw);
         }
+    }
 
-        task
+    /// Empty bounds before the first dispatch.
+    pub(super) fn root_bounds(&self) -> super::segments::Bounds {
+        self.root_bounds.get().copied().unwrap_or_default()
     }
 
     /// Returns `Some(worker_idx)` if this task's stack is already active and pinned,

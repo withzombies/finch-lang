@@ -48,16 +48,16 @@
   {
     "id": "child-entry-run-cancelled",
     "path": "crates/finch-rt/src/scope/scope.rs",
-    "before": "if self.cancelled || admission == Admission::Cancelled {",
-    "after": "if admission == Admission::Cancelled {",
+    "before": "let cancelled = self.cancelled || admission == Admission::Cancelled;",
+    "after": "let cancelled = admission == Admission::Cancelled;",
     "harness": "kani_proofs::scope_and_sync::proof_scope_child_entry_and_publication",
     "expect": "assertion failed: entered == !cancelled_at_entry"
   },
   {
     "id": "child-entry-reject-drain",
     "path": "crates/finch-rt/src/scope/scope.rs",
-    "before": "if self.cancelled || admission == Admission::Cancelled {",
-    "after": "if self.cancelled || !admission.is_open() {",
+    "before": "let cancelled = self.cancelled || admission == Admission::Cancelled;",
+    "after": "let cancelled = self.cancelled || !admission.is_open();",
     "harness": "kani_proofs::scope_and_sync::proof_scope_child_entry_and_publication",
     "expect": "assertion failed: entered == !cancelled_at_entry"
   },
@@ -3602,5 +3602,56 @@
     "after": "needed.checked_add(RESERVE - 1)?",
     "harness": "kani_proofs::task_contracts::proof_segment_size_contract",
     "expect": "|out: &Option<usize>| match *out { Some(size) => size >= SEGMENT_BYTES && size - RESERVE >= needed && (size == SEGMENT_BYTES || size - RESERVE == needed) && size <= isize::MAX as usize, None => needed > isize::MAX as usize - RESERVE, }"
+  },
+  {
+    "id": "claim-started-child",
+    "path": "crates/finch-rt/src/scope/claim.rs",
+    "before": "(now == Runner::Queue && !cancelled)",
+    "after": "(now != Runner::Owner && !cancelled)",
+    "harness": "kani_proofs::task_contracts::proof_child_claim_contract",
+    "expect": "|out: &Option<Runner>| match *out { Some(next) => now == Runner::Queue && !cancelled && next == by, None => now != Runner::Queue || cancelled, }"
+  },
+  {
+    "id": "claim-cancelled-child",
+    "path": "crates/finch-rt/src/scope/claim.rs",
+    "before": "(now == Runner::Queue && !cancelled)",
+    "after": "(now == Runner::Queue)",
+    "harness": "kani_proofs::task_contracts::proof_child_claim_contract",
+    "expect": "|out: &Option<Runner>| match *out { Some(next) => now == Runner::Queue && !cancelled && next == by, None => now != Runner::Queue || cancelled, }"
+  },
+  {
+    "id": "claim-keep-queued-task",
+    "path": "crates/finch-rt/src/scope/scope.rs",
+    "before": "        if taken {\n            self.task_id = None;\n        }\n",
+    "after": "",
+    "harness": "kani_proofs::scope_and_sync::proof_child_has_one_runner",
+    "expect": "cancel the owner through its scope only"
+  },
+  {
+    "id": "claim-frame-swap-arguments",
+    "path": "crates/finch-rt/src/scope/claim.rs",
+    "before": "        if discard.is_some() {\n            (*frame)",
+    "after": "        if discard.is_none() {\n            (*frame)",
+    "harness": "kani_proofs::scope_and_sync::proof_claimed_call_frame",
+    "expect": "pass the captures first",
+    "related": [
+      "pass the captures second"
+    ]
+  },
+  {
+    "id": "claim-frame-lose-result",
+    "path": "crates/finch-rt/src/scope/claim.rs",
+    "before": "        word: frame.word,\n",
+    "after": "        word: 0,\n",
+    "harness": "kani_proofs::scope_and_sync::proof_claimed_call_frame",
+    "expect": "assertion failed: done.word == if returns { word } else { 0 }"
+  },
+  {
+    "id": "stack-replace-on-dispatch",
+    "path": "crates/finch-rt/src/sched/task.rs",
+    "before": "    let empty = slot.is_none();\n",
+    "after": "    let empty = true;\n",
+    "harness": "kani_proofs::task_contracts::proof_first_dispatch_contract",
+    "expect": "|made: &bool| slot.is_some() && *made == old(slot.is_none())"
   }
 ]
