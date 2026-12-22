@@ -32,8 +32,8 @@ pub(crate) fn ops_layout_ok(ops: &ElemOps) -> bool {
 }
 
 extern "C" fn promote_child(child: *mut ObjHeader, _ctx: *mut u8) {
-    // SAFETY: `visit_strong` only reports live strong children of a value
-    // exclusively owned (task-locally) by the promoting task.
+    // SAFETY: `visit_strong` only reports live strong children of the value.
+    // The caller of `elem_promote` answers for its local children.
     // KANI: proof_stream_elem_box_kernels
     unsafe { crate::arc::header::rt_make_shared(child) };
 }
@@ -46,8 +46,9 @@ extern "C" fn promote_child(child: *mut ObjHeader, _ctx: *mut u8) {
 /// left untouched.
 ///
 /// # Safety
-/// `ptr` must point to an initialized value described by `ops`, and the
-/// calling task must have exclusive local access to its `Local` portion.
+/// `ptr` must point to an initialized value described by `ops`. The calling
+/// task must be the only one with a path to the objects in it that still have
+/// a local count. An [`ElemBox`] ensures this for the value it owns.
 // KANI: proof_stream_elem_box_kernels
 pub(crate) unsafe fn elem_promote(ptr: *mut u8, ops: &ElemOps) {
     if ops.retain.is_none() {
@@ -223,10 +224,17 @@ impl ElemBox {
     }
 
     /// Promotes reachable ARC children to `Shared` before cross-task publication.
+    ///
+    /// A stage calls this in the task that produced the value and before it
+    /// hands on the box. That is sound only for a `Send` element. Another task
+    /// may still hold an alias of any other one, with a local count. The type
+    /// checker has to require `Send` for each stage that starts a task.
     pub(crate) fn promote(&mut self) {
         if self.live {
             let ops = self.ops;
-            // SAFETY: Live owned value; the current task holds it exclusively.
+            // SAFETY: The box owns a live value. `&mut self` keeps other uses
+            // of the box out. A `Send` value with a local count has not been
+            // published yet, so only the task that made it can reach it.
             // KANI: proof_stream_elem_box_kernels
             unsafe { elem_promote(self.as_mut_ptr(), &ops) };
         }

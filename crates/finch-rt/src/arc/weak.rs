@@ -59,10 +59,19 @@ pub(crate) const fn weak_table_shard_index(addr: usize) -> usize {
     mixed & (NUM_SHARDS - 1)
 }
 
+// Who else could use a slot? A `weak var` is a stored property of a class. The
+// type checker keeps such a class within one task (E0421) and allows no weak
+// property in an actor (E0105). The compiler emits each store, load and clear
+// in the task that holds the object, and the destroy call after its last
+// claim is gone. "Exclusively writable" below rests on these two rules. The
+// runtime cannot check them. The control block is different: tasks share it,
+// and its own lock protects it.
+
 /// Replaces `*slot` with `new_block` and returns the displaced pointer (or null if `slot` is null).
 ///
 /// # Safety
-/// A non-null `slot` holds an initialized pointer and is exclusively writable.
+/// A non-null `slot` holds an initialized pointer. The task that holds the
+/// enclosing object calls this, so no other task uses the slot.
 // KANI: proof_arc_weak_control_block_state_machine
 #[inline]
 #[cfg_attr(kani, kani::requires(slot.is_null() || kani::mem::can_dereference(slot)))]
@@ -345,9 +354,10 @@ unsafe fn invalidate_weak_for_inner(target: *mut ObjHeader) {
 /// `slot`. Storing a null `target` clears `slot`.
 ///
 /// # Safety
-/// - `slot` must be either null (no-op) or an exclusively writable pointer to a
-///   `weak var` storage slot (initially null or holding a previous
-///   `*mut WeakControlBlock` from `rt_weak_store`).
+/// - `slot` must be either null (no-op) or a pointer to a `weak var` storage
+///   slot (initially null or holding a previous `*mut WeakControlBlock` from
+///   `rt_weak_store`). The calling task holds the enclosing object, and the
+///   type checker lets no other task reach it (E0421).
 /// - If `target` is non-null, the caller must hold a live strong reference to
 ///   `target` for the duration of this call.
 #[unsafe(no_mangle)]
@@ -391,13 +401,14 @@ pub unsafe extern "C" fn rt_weak_store(slot: *mut *mut WeakControlBlock, target:
 /// refer to the same control block.
 ///
 /// # Safety
-/// The initialized slot is exclusively writable, owns any displaced claim,
+/// The slot is initialized and the caller, as the task that holds the
+/// enclosing object, is its only user. It owns any displaced claim
 /// and receives either null or a separately owned claim.
 // KANI: proof_weak_slot_claims
 #[cfg_attr(kani, kani::requires(!slot.is_null() && crate::kani_proofs::weak::valid_slot(slot)))]
 #[cfg_attr(kani, kani::requires(block.is_null() || crate::kani_proofs::weak::has_claim(block)))]
 unsafe fn install_claim(slot: *mut *mut WeakControlBlock, block: *mut WeakControlBlock) {
-    // SAFETY: The caller grants exclusive access to the initialized slot.
+    // SAFETY: The caller is the only user of the initialized slot.
     // KANI: proof_weak_slot_claims
     let prev = unsafe { weak_slot_replace(slot, block) };
     if !prev.is_null() {
@@ -413,7 +424,8 @@ unsafe fn install_claim(slot: *mut *mut WeakControlBlock, block: *mut WeakContro
 /// # Safety
 /// `slot` must be either null (returns null) or a valid pointer to a weak slot
 /// initialized to null or managed by `rt_weak_store` / `rt_weak_clear`.
-/// The slot itself cannot be overwritten during this call.
+/// The calling task holds the enclosing object. The type checker lets no other
+/// task reach it (E0421), so nobody overwrites the slot during this call.
 #[unsafe(no_mangle)]
 // KANI: proof_weak_upgrade_order
 #[cfg_attr(kani, kani::requires(crate::kani_proofs::weak::valid_slot(slot)))]
@@ -443,8 +455,9 @@ pub unsafe extern "C" fn rt_weak_load(slot: *mut *mut WeakControlBlock) -> *mut 
 /// Clears a weak slot to `nil` (null) and releases its control-block claim.
 ///
 /// # Safety
-/// A non-null slot is exclusively writable, initialized, and owns any
-/// non-null control-block claim stored in it.
+/// A non-null slot is initialized and owns any non-null control-block claim
+/// stored in it. The calling task holds the enclosing object, and the type
+/// checker lets no other task reach it (E0421).
 #[unsafe(no_mangle)]
 // KANI: proof_weak_slot_claims
 #[cfg_attr(kani, kani::requires(crate::kani_proofs::weak::valid_slot(slot)))]
@@ -452,7 +465,7 @@ pub unsafe extern "C" fn rt_weak_clear(slot: *mut *mut WeakControlBlock) {
     if slot.is_null() {
         return;
     }
-    // SAFETY: The initialized slot is exclusively writable and owns any prior claim.
+    // SAFETY: The caller is the only user of the slot, which owns any prior claim.
     // KANI: proof_weak_slot_claims
     unsafe { install_claim(slot, core::ptr::null_mut()) };
 }
@@ -461,8 +474,9 @@ pub unsafe extern "C" fn rt_weak_clear(slot: *mut *mut WeakControlBlock) {
 /// is torn down (`guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 ///
 /// # Safety
-/// A non-null slot is exclusively writable, initialized, and owns any
-/// non-null control-block claim stored in it.
+/// A non-null slot is initialized and owns any non-null control-block claim
+/// stored in it. The last claim on the enclosing object is gone, or the
+/// calling task still holds that object, so nobody else can reach the slot.
 #[unsafe(no_mangle)]
 // KANI: proof_weak_slot_claims
 #[cfg_attr(kani, kani::requires(crate::kani_proofs::weak::valid_slot(slot)))]

@@ -736,8 +736,9 @@ pub(crate) unsafe fn flip_local_header_to_shared(obj: *mut ObjHeader) {
 /// changing the discovered counts so cycles and diamonds keep their edges.
 ///
 /// # Safety
-/// The caller must hold a live root (or pass null) and have exclusive
-/// task-local access to its local descendants until publication completes.
+/// The caller must hold a live root (or pass null). It is the only task with a
+/// path to the local descendants until this returns, because nobody has
+/// published them. See `publication::publish` for who ensures this.
 #[unsafe(no_mangle)]
 // KANI: proof_publication_graph
 pub unsafe extern "C" fn rt_make_shared(root: *mut ObjHeader) {
@@ -757,9 +758,10 @@ pub unsafe extern "C" fn rt_make_shared(root: *mut ObjHeader) {
 /// several tasks, including one captured by a second closure.
 ///
 /// # Safety
-/// If `root` is non-null, the caller must hold a live strong reference to `root`
-/// and have exclusive task-local access to the local portion of the graph prior
-/// to transfer.
+/// If `root` is non-null, the caller must hold a live strong reference to it.
+/// It is the only task with a path to the local part of the graph, and the
+/// receiver becomes the only one. The front end rejects a sender that keeps
+/// using a moved value, and the handoff pass ends its aliases before this.
 #[unsafe(no_mangle)]
 // KANI: proof_publication_transfer
 pub unsafe extern "C" fn rt_make_shared_leaves(root: *mut ObjHeader) {

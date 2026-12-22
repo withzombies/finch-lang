@@ -70,7 +70,15 @@ impl Privacy {
 }
 
 /// # Safety
-/// The caller holds the root alive and exclusively owns its local graph.
+/// The caller holds the root alive. No other task may use a local object that
+/// the root reaches. The compiler ensures this. A positive count means that no
+/// task has published the object, so only the task that made it, or received it
+/// by `move`, has a path to it. The handoff pass emits this call in that task,
+/// before the call that gives another task the root. It ends the sender's
+/// aliases first and flushes the local suspects, which the MIR verifier
+/// requires (MIR012, MIR013). Runtime code that publishes a value it was given
+/// has the same duty.
+///
 /// Visitors report live strong fields without mutating their owner. A
 /// transfer may leave private nodes local only if the sender gives them up.
 // KANI: proof_publication_graph
@@ -97,7 +105,8 @@ pub(super) unsafe fn publish<const TRANSFER: bool>(root: Object) {
             continue;
         }
         // SAFETY: Every object reached through the visitor has a live
-        // incoming strong edge. Only the owning task can touch local fields.
+        // incoming strong edge. Its count is read before its fields. The
+        // caller is the only task with a path to it if that count is local.
         // KANI: proof_publication_graph
         let header = unsafe { &*obj };
         if header.count.load(Ordering::Acquire) <= 0 {
