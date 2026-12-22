@@ -563,18 +563,18 @@ impl<'pkg> LowerCtx<'pkg> {
             .collect()
     }
 
+    fn facts(&self, def: DefId) -> TypeFacts {
+        let facts = self.package.type_facts.get(&def);
+        facts.cloned().unwrap_or_default()
+    }
+
     /// Ensures a monomorphized user `struct` definition.
     pub fn ensure_struct(&mut self, def: DefId, args: &[Ty]) -> StructId {
         let key = (def, args.to_vec());
         if let Some(&sid) = self.struct_cache.get(&key) {
             return sid;
         }
-        let facts = self
-            .package
-            .type_facts
-            .get(&def)
-            .cloned()
-            .unwrap_or_default();
+        let facts = self.facts(def);
         let owner = Ty::Struct {
             def,
             args: args.to_vec(),
@@ -754,12 +754,7 @@ impl<'pkg> LowerCtx<'pkg> {
         if let Some(&cid) = self.class_cache.get(&key) {
             return cid;
         }
-        let facts = self
-            .package
-            .type_facts
-            .get(&def)
-            .cloned()
-            .unwrap_or_default();
+        let facts = self.facts(def);
         let self_ty = Ty::Class {
             def,
             args: args.to_vec(),
@@ -818,12 +813,7 @@ impl<'pkg> LowerCtx<'pkg> {
         if let Some(&oid) = self.opaque_cache.get(&key) {
             return oid;
         }
-        let facts = self
-            .package
-            .type_facts
-            .get(&def)
-            .cloned()
-            .unwrap_or_default();
+        let facts = self.facts(def);
         let display_name = self.package.display_ty(&Ty::Opaque {
             def,
             args: args.to_vec(),
