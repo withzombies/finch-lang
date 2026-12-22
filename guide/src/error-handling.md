@@ -99,6 +99,85 @@ func quote(for trip: Trip) -> Result<Int, CostError> {
 
 If `hotel(trip)` fails while `flight(trip)` is still running, `?` immediately requests cancellation of the sibling task and wakes the parent — even before `air` is read — and waits for all sibling cleanup to finish before returning the error. Without `?`, `par let` leaves the `Result` as ordinary data for you to inspect later.
 
+## Printing an error
+
+Put an error in an f-string to describe it to a person. Every error type
+in the standard library works this way. Use `!r` to see the case and its
+payload while debugging.
+
+```finch
+import strings
+
+func main() {
+    if let error = strings.parseInt("12x").err() {
+        assert(f"cannot read the count: {error}" == "cannot read the count: invalid digit \"x\"")
+        assert(f"{error!r}" == "ParseIntError.invalidDigit(\"x\")")
+    }
+}
+```
+
+Give your own error the same behavior. Derive `Debug` and implement
+`Display`. Start in lower case, leave off the final period and name the
+value that caused the failure. Put a wrapped error in the text too, so
+its cause is not lost.
+
+```finch
+import fs
+
+enum ImportError: Debug {
+    case unreadable(fs.FsError)
+    case tooManyRows(Int)
+}
+
+impl Display for ImportError {
+    func description() -> String {
+        match self {
+            case let .unreadable(error) => f"cannot read the import: {error}"
+            case let .tooManyRows(count) => f"import has {count} rows"
+        }
+    }
+}
+
+func main() {
+    assert(f"{ImportError.tooManyRows(9000)}" == "import has 9000 rows")
+    assert(f"{ImportError.unreadable(.notFound("a.csv"))}".contains("a.csv"))
+}
+```
+
+**Reject** an error with no `Display` in a plain field, with `E0398`.
+The label names the field and suggests an implementation or `!r`.
+
+```finch,compile_fail
+enum ImportError: Debug { case empty }
+func main() { print(f"{ImportError.empty}") }
+```
+
+Finch prints everything unless a value is explicitly secret. Passwords in
+database and Redis settings, TLS private keys and the key types in `crypto`
+print as `[REDACTED]`. So do the values of four HTTP headers in their debug
+form: `Authorization`, `Cookie`, `Proxy-Authorization` and `Set-Cookie`.
+A token in a URL or in any other header is printed, and an error repeats
+the text it was given. If your own type holds a secret, write its `Debug`
+by hand and leave that field out.
+
+```finch
+struct Login {
+    let user: String
+    let password: String
+}
+
+impl Debug for Login {
+    func debugDescription() -> String {
+        f"Login(user: {self.user!r}, password: [REDACTED])"
+    }
+}
+
+func main() {
+    let login = Login(user: "ada", password: "swordfish")
+    assert(f"{login!r}" == "Login(user: \"ada\", password: [REDACTED])")
+}
+```
+
 ## Returning an error from `main`
 
 A command can use `?` all the way up to `main`. At the program boundary,
@@ -123,8 +202,8 @@ func main() -> Result<Void, String> {
 This prints `Reserved` and succeeds. Change the argument to `0` and
 the command writes `Choose at least one seat` to stderr. The `?` ends
 `main` before it can print `Reserved`. For a domain error, implement
-`Display` to choose the message. An `IOError` already has one, so a
-missing file ends the command with `not found`. An error without `Display` shows its
+`Display` to choose the message. Library errors already have one, so an
+`IOError` for a missing file ends the command with `not found`. An error without `Display` shows its
 `Debug` text, and one with neither shows only the name of its type.
 
 **Reject** propagating a `String` error into a function that promises
