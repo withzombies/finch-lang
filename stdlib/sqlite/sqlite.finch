@@ -82,6 +82,9 @@ impl SqliteDb {
         }
     }
 
+    // An unknown handle is closed, which ends its transaction.
+    func inTransaction() -> Bool { rt_sqlite_in_transaction(self.dbId) == 1 }
+
     /// Closes this SQLite3 connection idempotently.
     pub func close() {
         if self.closedFlag.fetchAdd(1) == 0 {

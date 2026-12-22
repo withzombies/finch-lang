@@ -26,6 +26,8 @@ pub class MySqlConn {
     pub let connectionId: Int
     let deprecateEof: Bool
     let closedFlag: Atomic<Int>
+    /// The status flags of the last OK or EOF packet.
+    let status: Atomic<Int> = Atomic(0)
 }
 
 impl MySqlConn {
@@ -155,6 +157,7 @@ impl MySqlConn {
         }
         if body[0] == 0 {
             let outcome = parseOkPacket(body)?
+            self.remember(statusFlags(body, okLayout: true)?)
             return .ok(.ok(sql.QueryResult(
                 columns: [], rows: [], rowsAffected: outcome.rowsAffected, lastInsertId: outcome.lastInsertId
             )))
@@ -181,7 +184,10 @@ impl MySqlConn {
                 // The server can also give up between two rows.
                 case let .err(refused) => { return .ok(.err(refused)) }
             }
-            if isEofPacket(packet) { break }
+            if isEofPacket(packet) {
+                self.remember(statusFlags(packet, okLayout: self.deprecateEof)?)
+                break
+            }
             // A malformed row still has a valid packet boundary. Consume the
             // rest of this result before the caller sends another command.
             if rowError.isSome { continue }
@@ -199,6 +205,11 @@ impl MySqlConn {
         if let error = rowError { return .ok(.err(error)) }
         return .ok(.ok(sql.QueryResult(columns: columns, rows: rows, rowsAffected: 0, lastInsertId: nil)))
     }
+
+    // Only the task whose turn it is writes the flags.
+    func remember(_ flags: Int) { _ = self.status.add(flags - self.status.read()) }
+
+    func inTransaction() -> Bool { (self.status.read() & SERVER_STATUS_IN_TRANS) != 0 }
 
     // An error packet ends the reply and leaves the session usable, unless it
     // says that the server is about to hang up.
@@ -242,5 +253,18 @@ impl sql.SqlExecutor for MySqlConn {
 
     func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
         self.executePrepared(sqlText, params: params)
+    }
+
+    // START TRANSACTION would silently commit an open transaction. Check and
+    // send in one turn, so that no other task can begin one in between.
+    func beginTransaction() -> Result<Void, sql.SqlError> {
+        self.stream.request { stream in
+            if self.inTransaction() {
+                return .ok(.err(.transaction("a transaction is already open on this connection")))
+            }
+            let text = self.dialect().beginStatement().utf8.toArray()
+            writePacket(stream, seq: 0, payload: [COM_QUERY].appending(contentsOf: text))?
+            return .ok((self.readQueryResult(.text)?).map { _ in () })
+        }
     }
 }

@@ -268,10 +268,25 @@ impl PostgresConn {
         return self.request(batch.toBytes())
     }
 
+    // ReadyForQuery reports a working or failed transaction after every statement.
+    func inTransaction() -> Bool { self.txStatus.read() != 73 }
+
     func request(_ messages: [UInt8]) -> Result<sql.QueryResult, sql.SqlError> {
         self.stream.request { stream in
             stream.writeAll(messages).mapError { e in sql.sqlErrorFromIO(e) }?
             return self.readQueryCycle()
+        }
+    }
+
+    // Check the state and send the statement in one turn, so that no other
+    // task can change the state in between.
+    func control(_ sqlText: String, refuse: (Int) -> String?) -> Result<Void, sql.SqlError> {
+        self.stream.request { stream in
+            if let why = refuse(self.txStatus.read()) { return .ok(.err(.transaction(why))) }
+            let w = bytes.ByteWriter.empty()
+            writeCString(w, sqlText)
+            stream.writeAll(writeFramed(81, w.toBytes())).mapError { e in sql.sqlErrorFromIO(e) }?
+            return .ok((self.readQueryCycle()?).map { _ in () })
         }
     }
 
@@ -365,5 +380,19 @@ impl sql.SqlExecutor for PostgresConn {
 
     func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
         self.runExtended(sqlText, params: params)
+    }
+
+    func beginTransaction() -> Result<Void, sql.SqlError> {
+        self.control(self.dialect().beginStatement()) { status in
+            if status == 73 { nil } else { .some("a transaction is already open on this connection") }
+        }
+    }
+
+    // After a failed statement the server would answer COMMIT with ROLLBACK
+    // and no error, although it stored nothing.
+    func commitTransaction() -> Result<Void, sql.SqlError> {
+        self.control("COMMIT") { status in
+            if status == 69 { .some("an earlier statement failed, so nothing can be stored") } else { nil }
+        }
     }
 }

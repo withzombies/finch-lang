@@ -1,0 +1,46 @@
+// The server's status flags say whether a transaction is open. The driver and
+// the pool trust them and not the text of the statement.
+
+func isTransactionError<T>(_ result: Result<T, sql.SqlError>) -> Bool {
+    match result { case .err(.transaction(_)) => true case _ => false }
+}
+
+func okWithStatus(_ server: sql.WireStream, _ flags: UInt8) {
+    _ = writePacket(server, seq: 1, payload: [0, 0, 0, flags, 0, 0, 0])
+}
+
+@Test
+func mysqlTransactionStateComesFromTheServer() {
+    let (client, server) = sql.WireStream.memoryPair()
+    let db = sharedMyConn(client)
+    okWithStatus(server, 3)
+    #expect(db.beginTransaction() == .ok(()))
+    // START TRANSACTION would commit the outer work.
+    #expect(isTransactionError(db.beginTransaction()))
+    okWithStatus(server, 2)
+    #expect(db.commitTransaction() == .ok(()))
+    #expect(!db.inTransaction())
+    // A SELECT reports the flags in the packet after its last row. The older
+    // packet has a warning count first, here 3.
+    #expect(statusFlags([254, 0, 0, 1, 0, 0, 0], okLayout: true) == .ok(1))
+    #expect(statusFlags([254, 3, 0, 1, 0], okLayout: false) == .ok(1))
+}
+
+@Test
+func mysqlPoolRefusesAStatementThatLeavesATransactionOpen() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("my-open:3306"))
+    let config = MySqlConfig.connect(host: "my-open", port: 3306, user: "u", password: "pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
+    let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
+    withScope { scope in
+        scope.spawn { runMockMyServer(listener, opts: opts, state: makeMyMockState(), maxConns: 2) }
+        let pool = MySqlPool.create(config, maxConnections: 1)
+        #expect(isTransactionError(sql.exec(pool, "START TRANSACTION")))
+        #expect(pool.evictedCount() == 1)
+        #expect(sql.withTransaction(pool) { tx in sql.exec(tx, "SELECT id, owner FROM accounts") }.isOk)
+        #expect(pool.openedCount() == 2)
+        #expect(pool.evictedCount() == 1)
+        pool.close()
+    }
+}

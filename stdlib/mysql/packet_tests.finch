@@ -1,11 +1,11 @@
 // Encode the packets and inspect statement parameters sent to the test peer.
 
-func myBuildOkPacket(affected: Int, lastId: Int) -> [UInt8] {
+func myBuildOkPacket(affected: Int, lastId: Int, status: UInt16 = 2) -> [UInt8] {
     let w = bytes.ByteWriter.empty()
     w.writeU8(0)
     writeLenEncInt(w, affected)
     writeLenEncInt(w, lastId)
-    w.writeU16LE(2) // SERVER_STATUS_AUTOCOMMIT
+    w.writeU16LE(status) // 2 is SERVER_STATUS_AUTOCOMMIT
     w.writeU16LE(0)
     return w.toBytes()
 }

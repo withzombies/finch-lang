@@ -65,7 +65,12 @@ impl PostgresPool {
             open: { PostgresConn.connect(self.config) },
             isClosed: { c in c.isClosed() },
             discard: { c in c.close() },
-            body: body
+            body: { conn in
+                let result = body(conn)
+                if !conn.inTransaction() { return result }
+                conn.close()
+                return sql.transactionLeftOpen(result)
+            }
         )
     }
 }
@@ -81,6 +86,14 @@ impl sql.SqlExecutor for PostgresPool {
 
     func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
         self.lend { conn in conn.query(sqlText, params: params) }
+    }
+
+    func beginTransaction() -> Result<Void, sql.SqlError> {
+        self.lend { conn in conn.beginTransaction() }
+    }
+
+    func commitTransaction() -> Result<Void, sql.SqlError> {
+        self.lend { conn in conn.commitTransaction() }
     }
 
     func pinned<T>(_ body: (PostgresPool) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {

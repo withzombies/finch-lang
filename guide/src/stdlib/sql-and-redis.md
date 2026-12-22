@@ -255,6 +255,22 @@ the permit for you. Use the argument passed to the transaction block for
 **all** its statements. A second checkout can get a different connection
 or wait forever for the one you already have.
 
+A pooled call such as `pool.execute("BEGIN", params: [])` leaves a transaction
+open that no later call can finish. The pool asks the server after each
+borrow. If a transaction is still open, the pool closes the connection, which
+rolls the work back, and the call returns `.err(.transaction(...))` instead of
+`.ok`. If the call had already failed, you get its own error. Session settings
+are not reset: `SET`, temporary tables and MySQL's `GET_LOCK` stay on the
+connection for the next caller, so set them on a connection of your own.
+
+Transactions do not nest. A second `sql.withTransaction` on a connection that
+already has one returns `.err(.transaction(...))`, because its `COMMIT` would
+end the outer one. Use `withSavepoint` for that in SQLite. A transaction does
+not reserve a shared connection: a statement from another task joins it and is
+rolled back with it. Give each task its own connection or use a pool. In
+PostgreSQL a transaction with a failed statement cannot commit, so
+`withTransaction` reports an error even if the block ignored that failure.
+
 `sql.withTransaction` commits a successful block and attempts a rollback
 if the block returns an error. Cancelling a running transaction or SQLite
 savepoint discards the connection. A surviving alias cannot commit the

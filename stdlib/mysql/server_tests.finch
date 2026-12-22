@@ -163,7 +163,7 @@ func myHandleTextQuery(_ stream: sql.WireStream, _ q: String, _ state: MyMockSta
     _ = state.queriesServed.add(1)
     let upper = q.uppercased()
     if upper == "START TRANSACTION" || upper == "BEGIN" {
-        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0))
+        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0, status: 3))
         return
     }
     if upper == "COMMIT" {

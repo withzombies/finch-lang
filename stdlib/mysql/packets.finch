@@ -153,6 +153,20 @@ func parseOkPacket(_ body: [UInt8]) -> Result<sql.ExecOutcome, sql.SqlError> {
     return .ok(sql.ExecOutcome(rowsAffected: affected, lastInsertId: lastId))
 }
 
+// The packet after the last row has the layout of an OK packet if both sides
+// agreed on DEPRECATE_EOF. The older one starts with a warning count.
+func statusFlags(_ body: [UInt8], okLayout: Bool) -> Result<Int, sql.SqlError> {
+    let r = bytes.ByteReader.fromBytes(body.dropFirst(1))
+    if okLayout {
+        _ = readLenEncInt(r)?
+        _ = readLenEncInt(r)?
+    } else {
+        _ = r.readU16LE()
+    }
+    let flags = r.readU16LE().mapError { _ in sql.SqlError.protocolError("truncated mysql status flags") }?
+    return .ok(Int(flags))
+}
+
 func isEofPacket(_ body: [UInt8]) -> Bool {
     !body.isEmpty && body[0] == 254 && body.count < 9
 }
@@ -409,6 +423,8 @@ let CLIENT_SECURE_CONNECTION: Int = 32768
 let CLIENT_PLUGIN_AUTH: Int = 524288
 
 let CLIENT_DEPRECATE_EOF: Int = 16777216
+
+let SERVER_STATUS_IN_TRANS: Int = 1
 
 let COM_QUIT: UInt8 = 1
 

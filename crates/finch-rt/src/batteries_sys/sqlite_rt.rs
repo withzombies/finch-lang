@@ -220,6 +220,7 @@ mod os_impl {
         fn sqlite3_column_text(stmt: *mut Sqlite3Stmt, col: c_int) -> *const u8;
         fn sqlite3_column_blob(stmt: *mut Sqlite3Stmt, col: c_int) -> *const c_void;
         fn sqlite3_column_bytes(stmt: *mut Sqlite3Stmt, col: c_int) -> c_int;
+        fn sqlite3_get_autocommit(db: *mut Sqlite3Db) -> c_int;
         fn sqlite3_changes(db: *mut Sqlite3Db) -> c_int;
         fn sqlite3_last_insert_rowid(db: *mut Sqlite3Db) -> i64;
     }
@@ -524,6 +525,18 @@ mod os_impl {
             }
         }
         Ok(())
+    }
+
+    /// SQLite leaves autocommit mode for as long as a transaction is open.
+    pub(super) fn in_transaction(db_id: i64) -> Option<bool> {
+        let conn_arc = CONNECTIONS.get(db_id)?;
+        let conn = conn_arc.lock().ok()?;
+        if conn.raw.is_null() {
+            return None;
+        }
+        // SAFETY: The registry entry keeps the handle open and its mutex is held.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        Some(unsafe { sqlite3_get_autocommit(conn.raw) } == 0)
     }
 
     fn extra_statement() -> (u8, String) {
@@ -840,6 +853,10 @@ mod os_impl {
         }
     }
 
+    pub(super) fn in_transaction(_db_id: i64) -> Option<bool> {
+        None
+    }
+
     pub(super) fn query_db(
         db_id: i64,
         _sql: &str,
@@ -949,4 +966,13 @@ fn sqlite_query(db_id: i64, sql: Input<'_>, params_wire: Input<'_>) -> *mut ObjH
         Ok(wire) => alloc_u8_array_handle(&wire),
         Err((code, msg)) => alloc_err_wire(code, &msg),
     }
+}
+
+buffer_export! {
+    /// Whether a transaction is open: 1, 0, or -1 for an unknown handle.
+    fn rt_sqlite_in_transaction(db_id: i64) -> i64 => sqlite_in_transaction;
+}
+
+fn sqlite_in_transaction(db_id: i64) -> i64 {
+    crate::sched::native::foreign(|| os_impl::in_transaction(db_id)).map_or(-1, i64::from)
 }

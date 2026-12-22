@@ -41,5 +41,7 @@ pub use datetime_rt::{
 pub use fs_rt::*;
 pub use http_rt::rt_http_exchange;
 pub use process_rt::*;
-pub use sqlite_rt::{rt_sqlite_close, rt_sqlite_dispose, rt_sqlite_open, rt_sqlite_query};
+pub use sqlite_rt::{
+    rt_sqlite_close, rt_sqlite_dispose, rt_sqlite_in_transaction, rt_sqlite_open, rt_sqlite_query,
+};
 pub use watch_rt::{rt_watch_close, rt_watch_open, rt_watch_poll, rt_watch_read};

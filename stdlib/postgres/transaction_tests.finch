@@ -1,0 +1,51 @@
+// The server says after every statement whether a transaction is open. The driver
+// and the pool trust that and not the text of the statement.
+
+func isTransactionError<T>(_ result: Result<T, sql.SqlError>) -> Bool {
+    match result { case .err(.transaction(_)) => true case _ => false }
+}
+
+@Test
+func pgTransactionStateComesFromTheServer() {
+    let (client, server) = sql.WireStream.memoryPair()
+    let db = sharedPgConn(client)
+    pgSendCmdComplete(server, "BEGIN")
+    pgSendReady(server, status: 84)
+    #expect(db.beginTransaction() == .ok(()))
+    // A second BEGIN would let the inner COMMIT end the outer transaction.
+    #expect(isTransactionError(db.beginTransaction()))
+    pgSendError(server, code: "42P01", msg: "no such table")
+    pgSendReady(server, status: 69)
+    #expect(db.simpleQuery("SELECT * FROM missing").isErr)
+    // The server would answer COMMIT with ROLLBACK and no error.
+    #expect(isTransactionError(db.commitTransaction()))
+    pgSendCmdComplete(server, "ROLLBACK")
+    pgSendReady(server, status: 73)
+    #expect(db.simpleQuery("ROLLBACK").isOk)
+    #expect(!db.inTransaction())
+}
+
+@Test
+func pgPoolRefusesAStatementThatLeavesATransactionOpen() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("pg:5432"))
+    let opts = PgServerOptions(authMode: "ok", password: "", allowSsl: false, sslKey: 0)
+    let config = PostgresConfig.connect(host: "pg", port: 5432, user: "u", password: "", database: "db")
+        .withDialer(sql.WireDialer.memory(net))
+    withScope { scope in
+        scope.spawn { runMockPgServer(listener, opts: opts, state: makePgMockState(), maxConns: 2) }
+        let pool = PostgresPool.create(config, maxConnections: 1)
+        #expect(isTransactionError(sql.exec(pool, "BEGIN")))
+        #expect(pool.evictedCount() == 1)
+        #expect(sql.exec(pool, "SELECT * FROM users").isOk)
+        #expect(pool.openedCount() == 2)
+        // A block that ends its own transaction keeps the connection.
+        let ended = pool.pinned { db in
+            _ = sql.exec(db, "BEGIN")?
+            return sql.exec(db, "COMMIT")
+        }
+        #expect(ended.isOk)
+        #expect(pool.evictedCount() == 1)
+        pool.close()
+    }
+}

@@ -321,3 +321,28 @@ func sqliteTopLevelConvenienceOpenHelpers() {
         case .err(_) => #expect(false)
     }
 }
+
+@Test(arguments: ["BEGIN", "BEGIN; INSERT INTO t VALUES (1)", "BEGIN; no such statement"])
+func sqlitePoolRefusesAStatementThatLeavesATransactionOpen(_ text: String) {
+    let done = tempfile.withTempDir { (dir) -> Result<Void, fs.FsError> in
+        #expect(leaveOpen(text, path: dir.path() + "/open.db").isOk)
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+func leaveOpen(_ text: String, path: String) -> Result<Void, sql.SqlError> {
+    let pool = openPool(path, maxConnections: 1)?
+    _ = pool.execute("CREATE TABLE t (n INT)", params: [])?
+    #expect(pool.execBatch(text).isErr)
+    let left: Result<Int, sql.SqlError> = pool.pinned { db in
+        _ = db.execute("BEGIN", params: [])?
+        _ = db.execute("INSERT INTO t VALUES (2)", params: [])?
+        return .ok(1)
+    }
+    #expect(match left { case .err(.transaction(_)) => true case _ => false })
+    // Nothing is stored, and the next caller starts outside a transaction.
+    #expect(sql.queryOne(pool, "SELECT count(*) AS n FROM t") { row in row.int("n") } == .ok(0))
+    #expect(sql.withTransaction(pool) { tx in sql.exec(tx, "INSERT INTO t VALUES (3)") }.isOk)
+    return .ok(())
+}

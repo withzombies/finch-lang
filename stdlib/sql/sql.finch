@@ -23,6 +23,15 @@ pub trait SqlExecutor {
     func pinned<T>(_ body: (Self) -> Result<T, SqlError>) -> Result<T, SqlError> {
         body(self)
     }
+    /// Starts a transaction. A connection that already has one returns `.transaction`,
+    /// because an inner `COMMIT` would end the outer transaction.
+    func beginTransaction() -> Result<Void, SqlError> {
+        self.execute(self.dialect().beginStatement(), params: []).map { _ in () }
+    }
+    /// Commits the open transaction. `.ok` means that the server stored the work.
+    func commitTransaction() -> Result<Void, SqlError> {
+        self.execute("COMMIT", params: []).map { _ in () }
+    }
 }
 
 /// Runs a parameterless statement on any executor.
@@ -131,18 +140,19 @@ pub func queryOptional<DB: SqlExecutor, T>(
 }
 
 /// Runs `body` inside `BEGIN` ... `COMMIT`, rolling back automatically when `body`
-/// returns `.err`. Pools pin a single connection for the whole transaction.
+/// returns `.err`. Pools pin a single connection for the whole transaction. Transactions
+/// do not nest: a second one on the same connection returns `.transaction`.
 pub func withTransaction<DB: SqlExecutor, T>(_ db: DB, body: (DB) -> Result<T, SqlError>) -> Result<T, SqlError> {
     db.pinned { conn in
         let empty: [SqlValue] = []
-        match conn.execute(conn.dialect().beginStatement(), params: empty) {
+        match conn.beginTransaction() {
             case .ok(_) => {}
             case let .err(e) => { return .err(.transaction(f"BEGIN failed: {e}")) }
         }
         let result = body(conn)
         match result {
             case let .ok(value) => {
-                match conn.execute("COMMIT", params: empty) {
+                match conn.commitTransaction() {
                     case .ok(_) => { return .ok(value) }
                     case let .err(e) => {
                         let _ = conn.execute("ROLLBACK", params: empty)
