@@ -198,6 +198,11 @@ update if its keys have a handwritten `Hashable` or `Equatable`. That code
 could read the field during the update. Keys that request both in their
 header, as in `struct Key: Equatable, Hashable`, avoid the copy.
 
+Replacing a struct that holds a collection, as in
+`order = order.copy(items: order.items.appending(item))`, still copies the
+collection, because the old struct shares it until the assignment. In a loop,
+build the collection in a local variable and construct the struct once.
+
 Use `appending(contentsOf:)` to combine two arrays. The order within
 each array stays the same.
 
