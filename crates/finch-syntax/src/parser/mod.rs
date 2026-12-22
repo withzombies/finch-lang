@@ -294,6 +294,11 @@ impl<'src> Parser<'src> {
         }
     }
 
+    /// Whether another item follows in a parenthesized list. Allows a final comma.
+    pub(crate) fn eat_comma_in_parens(&mut self) -> bool {
+        self.eat(&TokenKind::Comma).is_some() && !self.at(&TokenKind::RParen)
+    }
+
     pub(crate) fn eat_kw(&mut self, kw: Keyword) -> Option<Span> {
         if self.at_kw(kw) {
             Some(self.bump().span)
