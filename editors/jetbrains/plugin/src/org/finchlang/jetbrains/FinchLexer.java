@@ -14,7 +14,7 @@ import java.util.Set;
 /**
  * UTF-16 offsets, like the IntelliJ editor. Keep interpolation frames in an
  * interned table. A token's restart state is a small integer even when the
- * editor is inside an f-string nested in a raw multiline interpolation.
+ * editor is inside an f-string nested in the field of a multiline one.
  */
 public final class FinchLexer extends LexerBase {
     private static final Set<String> KEYWORDS = Set.of(
@@ -24,7 +24,7 @@ public final class FinchLexer extends LexerBase {
         "continue", "par", "self", "Self", "any", "true", "false", "nil", "_"
     );
 
-    private enum Kind { CODE, STRING, TEMPLATE, EXPRESSION, FIELD, SPEC }
+    private enum Kind { CODE, STRING, TEMPLATE, FIELD, SPEC }
     private record Mode(Kind kind, int parent, int hashes, int quotes, int depth) {
         Mode nested(int delta) { return new Mode(kind, parent, hashes, quotes, depth + delta); }
     }
@@ -76,7 +76,7 @@ public final class FinchLexer extends LexerBase {
         }
         Mode mode = modes.get(state);
         type = switch (mode.kind) {
-            case CODE, EXPRESSION, FIELD -> code(mode);
+            case CODE, FIELD -> code(mode);
             case STRING, TEMPLATE -> string(mode);
             case SPEC -> formatSpec(mode);
         };
@@ -130,12 +130,12 @@ public final class FinchLexer extends LexerBase {
         if (c >= '0' && c <= '9') return number();
 
         ++end;
-        if (mode.kind == Kind.FIELD || mode.kind == Kind.EXPRESSION) {
-            if (mode.depth == 0 && c == (mode.kind == Kind.FIELD ? '}' : ')')) {
+        if (mode.kind == Kind.FIELD) {
+            if (mode.depth == 0 && c == '}') {
                 next = mode.parent;
                 return INTERPOLATION_END;
             }
-            if (mode.depth == 0 && c == ':' && mode.kind == Kind.FIELD) {
+            if (mode.depth == 0 && c == ':') {
                 next = intern(new Mode(Kind.SPEC, mode.parent, 0, 0, 0));
                 return FORMAT;
             }
@@ -229,8 +229,8 @@ public final class FinchLexer extends LexerBase {
         return true;
     }
 
-    private IElementType interpolate(Kind kind) {
-        next = intern(new Mode(kind, state, 0, 0, 0));
+    private IElementType interpolate() {
+        next = intern(new Mode(Kind.FIELD, state, 0, 0, 0));
         return INTERPOLATION_START;
     }
 
@@ -247,7 +247,6 @@ public final class FinchLexer extends LexerBase {
             if (ch == '\\' && repeated(end + 1, '#', mode.hashes)) {
                 if (end > start) break;
                 end += 1 + mode.hashes;
-                if (take('(')) return interpolate(Kind.EXPRESSION);
                 if (end < limit) {
                     char escape = at(end++);
                     if (escape == 'u' && take('{')) {
@@ -265,7 +264,7 @@ public final class FinchLexer extends LexerBase {
                 if (ch == '{') {
                     if (end > start) break;
                     ++end;
-                    return interpolate(Kind.FIELD);
+                    return interpolate();
                 }
             }
             if (mode.quotes == 1 && (ch == '\n' || ch == '\r')) {
@@ -282,7 +281,7 @@ public final class FinchLexer extends LexerBase {
     }
 
     private IElementType formatSpec(Mode mode) {
-        if (take('{')) return interpolate(Kind.FIELD);
+        if (take('{')) return interpolate();
         if (take('}')) {
             next = mode.parent;
             return INTERPOLATION_END;

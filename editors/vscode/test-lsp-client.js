@@ -326,7 +326,7 @@ async function testRealFinchLspEndToEnd() {
   const brokenSource = [
     "func greet(name: String) -> String {",
     '    let badge = "🐦 Finch"',
-    '    return "\\(badge): \\(name)"',
+    '    return f"{badge}: {name}"',
     "}",
     "",
     "func main() {",

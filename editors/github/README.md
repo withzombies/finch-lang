@@ -9,11 +9,13 @@ The repository root [`.gitattributes`](../../.gitattributes) maps `*.finch` file
 *.finch linguist-language=Swift
 ```
 
-Because Finch's lexical syntax (comments, strings, interpolation, types, argument labels, and declaration structure) closely matches Swift, this immediately enables syntax highlighting on GitHub for:
+Because Finch's lexical syntax (comments, strings, types, argument labels, and declaration structure) closely matches Swift, this immediately enables syntax highlighting on GitHub for:
 
 - `.finch` source files in the repository browser
 - File diffs and pull request reviews
 - Repository language detection for `.finch` files
+
+The Swift grammar colors an f-string as plain text, including its fields.
 
 You can verify the Git attributes locally at any time:
 

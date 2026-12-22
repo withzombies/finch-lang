@@ -226,9 +226,6 @@
           "patterns": [
             {
               "include": "#raw-escape-2"
-            },
-            {
-              "include": "#raw-interpolation-2"
             }
           ]
         },
@@ -249,9 +246,6 @@
           "patterns": [
             {
               "include": "#raw-escape-1"
-            },
-            {
-              "include": "#raw-interpolation-1"
             }
           ]
         },
@@ -272,9 +266,6 @@
           "patterns": [
             {
               "include": "#string-escape"
-            },
-            {
-              "include": "#string-interpolation"
             }
           ]
         },
@@ -295,9 +286,6 @@
           "patterns": [
             {
               "include": "#raw-escape-2"
-            },
-            {
-              "include": "#raw-interpolation-2"
             }
           ]
         },
@@ -318,9 +306,6 @@
           "patterns": [
             {
               "include": "#raw-escape-1"
-            },
-            {
-              "include": "#raw-interpolation-1"
             }
           ]
         },
@@ -341,9 +326,6 @@
           "patterns": [
             {
               "include": "#string-escape"
-            },
-            {
-              "include": "#string-interpolation"
             }
           ]
         }
@@ -361,7 +343,7 @@
       "name": "constant.character.escape.finch",
       "match": "\\\\##(?:[\"'\\\\nrt0]|u\\{[0-9a-fA-F]{1,8}\\})"
     },
-    "interpolation-parens": {
+    "field-parens": {
       "begin": "\\(",
       "beginCaptures": {
         "0": {
@@ -382,97 +364,7 @@
           "include": "#strings"
         },
         {
-          "include": "#interpolation-parens"
-        },
-        {
-          "include": "$self"
-        }
-      ]
-    },
-    "string-interpolation": {
-      "name": "meta.embedded.line.finch",
-      "contentName": "source.finch",
-      "begin": "\\\\\\(",
-      "beginCaptures": {
-        "0": {
-          "name": "punctuation.section.embedded.begin.finch"
-        }
-      },
-      "end": "\\)",
-      "endCaptures": {
-        "0": {
-          "name": "punctuation.section.embedded.end.finch"
-        }
-      },
-      "patterns": [
-        {
-          "include": "#comments"
-        },
-        {
-          "include": "#strings"
-        },
-        {
-          "include": "#interpolation-parens"
-        },
-        {
-          "include": "$self"
-        }
-      ]
-    },
-    "raw-interpolation-1": {
-      "name": "meta.embedded.line.finch",
-      "contentName": "source.finch",
-      "begin": "\\\\#\\(",
-      "beginCaptures": {
-        "0": {
-          "name": "punctuation.section.embedded.begin.finch"
-        }
-      },
-      "end": "\\)",
-      "endCaptures": {
-        "0": {
-          "name": "punctuation.section.embedded.end.finch"
-        }
-      },
-      "patterns": [
-        {
-          "include": "#comments"
-        },
-        {
-          "include": "#strings"
-        },
-        {
-          "include": "#interpolation-parens"
-        },
-        {
-          "include": "$self"
-        }
-      ]
-    },
-    "raw-interpolation-2": {
-      "name": "meta.embedded.line.finch",
-      "contentName": "source.finch",
-      "begin": "\\\\##\\(",
-      "beginCaptures": {
-        "0": {
-          "name": "punctuation.section.embedded.begin.finch"
-        }
-      },
-      "end": "\\)",
-      "endCaptures": {
-        "0": {
-          "name": "punctuation.section.embedded.end.finch"
-        }
-      },
-      "patterns": [
-        {
-          "include": "#comments"
-        },
-        {
-          "include": "#strings"
-        },
-        {
-          "include": "#interpolation-parens"
+          "include": "#field-parens"
         },
         {
           "include": "$self"
@@ -732,7 +624,7 @@
           "include": "#strings"
         },
         {
-          "include": "#interpolation-parens"
+          "include": "#field-parens"
         },
         {
           "include": "#format-field"

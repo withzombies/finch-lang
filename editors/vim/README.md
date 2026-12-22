@@ -5,7 +5,7 @@ Syntax highlighting, filetype detection, filetype plugin settings, and indentati
 ## Files
 
 - `ftdetect/finch.vim` — associates `*.finch` with filetype `finch`
-- `syntax/finch.vim` — Finch keywords, contextual actor declarations and `move` arguments, prelude built-ins, core types and traits, `#if` directives, `@Test` / `#expect`, single/multiline/raw strings with escapes and nested interpolations, `///` doc comments, nestable `/* ... */` block comments, numbers, operators, argument labels, and leading-dot enum cases
+- `syntax/finch.vim` — Finch keywords, contextual actor declarations and `move` arguments, prelude built-ins, core types and traits, `#if` directives, `@Test` / `#expect`, single/multiline/raw strings with escapes and nested f-string fields, `///` doc comments, nestable `/* ... */` block comments, numbers, operators, argument labels, and leading-dot enum cases
 - `ftplugin/finch.vim` — `commentstring`, `comments`, `suffixesadd`, and `b:undo_ftplugin`
 - `indent/finch.vim` — brace, parenthesis, bracket, and `match` arm indentation with `b:undo_indent`
 

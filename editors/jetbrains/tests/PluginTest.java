@@ -61,7 +61,7 @@ public final class PluginTest {
         assert tokens.stream().filter(t -> t.type == INTERPOLATION_START).count() == 2;
 
         String interleaved = "actor Flight { var count = 1 }\nlet actor = move\n"
-                + "let x = ##\"🐦 \\##(f\"{f(42)}\")\"##\nlet y = \"\"\"\n\\(flight.read())\n\"\"\"\n"
+                + "let x = f\"🐦 {f\"{f(42)}\"}\"\nlet y = f\"\"\"\n{flight.read()}\n\"\"\"\n"
                 + "@Test func verify() { #expect(1_000.2e-4 > 0xF) }\n";
         var mix = scan(interleaved, true);
         assert mix.contains(new Lexeme(KEYWORD, "actor"));

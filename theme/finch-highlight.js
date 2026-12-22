@@ -138,16 +138,16 @@
             relevance: 0,
         };
 
-        // Balanced nested parentheses inside string interpolation expressions
-        // such as `"total: \(quote(for: paris))"`.
-        var INTERP_PARENS = {
+        // Balanced nested parentheses inside f-string fields such as
+        // `f"total: {quote(for: paris)}"`.
+        var FIELD_PARENS = {
             begin: /\(/,
             end: /\)/,
             keywords: KEYWORDS,
             contains: [],
         };
 
-        var INTERP_FIELD = {
+        var FIELD = {
             className: "subst",
             begin: /\{/,
             end: /\}/,
@@ -157,30 +157,6 @@
 
         var FIELD_ESCAPE = { className: "escape", begin: /\{\{|\}\}/ };
 
-        var INTERP_STD = {
-            className: "subst",
-            begin: /\\\(/,
-            end: /\)/,
-            keywords: KEYWORDS,
-            contains: [],
-        };
-
-        var INTERP_RAW1 = {
-            className: "subst",
-            begin: /\\#\(/,
-            end: /\)/,
-            keywords: KEYWORDS,
-            contains: [],
-        };
-
-        var INTERP_RAW2 = {
-            className: "subst",
-            begin: /\\##\(/,
-            end: /\)/,
-            keywords: KEYWORDS,
-            contains: [],
-        };
-
         // String literals (ordered longest-delimiter first).
         var STRING = {
             className: "string",
@@ -188,52 +164,52 @@
                 {
                     begin: /##"""/,
                     end: /"""##/,
-                    contains: [INTERP_RAW2, ESCAPE_RAW2],
+                    contains: [ESCAPE_RAW2],
                 },
                 {
                     begin: /#"""/,
                     end: /"""#/,
-                    contains: [INTERP_RAW1, ESCAPE_RAW1],
+                    contains: [ESCAPE_RAW1],
                 },
                 {
                     begin: /\bf"""/,
                     end: /"""/,
-                    contains: [ESCAPE_STD, FIELD_ESCAPE, INTERP_FIELD],
+                    contains: [ESCAPE_STD, FIELD_ESCAPE, FIELD],
                 },
                 {
                     begin: /"""/,
                     end: /"""/,
-                    contains: [INTERP_STD, ESCAPE_STD],
+                    contains: [ESCAPE_STD],
                 },
                 {
                     begin: /##"/,
                     end: /"##/,
                     illegal: /\n/,
-                    contains: [INTERP_RAW2, ESCAPE_RAW2],
+                    contains: [ESCAPE_RAW2],
                 },
                 {
                     begin: /#"/,
                     end: /"#/,
                     illegal: /\n/,
-                    contains: [INTERP_RAW1, ESCAPE_RAW1],
+                    contains: [ESCAPE_RAW1],
                 },
                 {
                     begin: /\bf"/,
                     end: /"/,
                     illegal: /\n/,
-                    contains: [ESCAPE_STD, FIELD_ESCAPE, INTERP_FIELD],
+                    contains: [ESCAPE_STD, FIELD_ESCAPE, FIELD],
                 },
                 {
                     begin: /"/,
                     end: /"/,
                     illegal: /\n/,
-                    contains: [INTERP_STD, ESCAPE_STD],
+                    contains: [ESCAPE_STD],
                 },
             ],
         };
 
-        var INTERP_INNER = [
-            INTERP_PARENS,
+        var FIELD_INNER = [
+            FIELD_PARENS,
             STRING,
             NUMBER,
             ATTRIBUTE_OR_DIRECTIVE,
@@ -243,11 +219,8 @@
             ENUM_CASE,
             MEMBER_ACCESS,
         ];
-        INTERP_PARENS.contains = INTERP_INNER;
-        INTERP_STD.contains = INTERP_INNER;
-        INTERP_FIELD.contains = [INTERP_FIELD].concat(INTERP_INNER);
-        INTERP_RAW1.contains = INTERP_INNER;
-        INTERP_RAW2.contains = INTERP_INNER;
+        FIELD_PARENS.contains = FIELD_INNER;
+        FIELD.contains = [FIELD].concat(FIELD_INNER);
 
         return {
             name: "Finch",

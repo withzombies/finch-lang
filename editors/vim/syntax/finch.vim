@@ -122,7 +122,7 @@ syn match finchAttribute /@Test\>/
 syn match finchMacro /#expect\>/
 
 " ---------------------------------------------------------------------------
-" Strings, escapes, and nested interpolations
+" Strings, escapes and nested f-string fields
 " ---------------------------------------------------------------------------
 
 " Standard escapes (`\n`, `\r`, `\t`, `\\`, `\"`, `\'`, `\0`, `\u{HEX}`)
@@ -137,31 +137,20 @@ syn match finchRawEscape1 contained /\\#u{[0-9a-fA-F]\{1,8}}/
 syn match finchRawEscape2 contained /\\##["'\\nrt0]/
 syn match finchRawEscape2 contained /\\##u{[0-9a-fA-F]\{1,8}}/
 
-" Nested parentheses helper inside string interpolations
-syn region finchInterpolationParens start=+(+ end=+)+ transparent contained
-      \ contains=TOP,finchInterpolationParens
-
-" String interpolations (`\(...)`, `\#(...)`, `\##(...)`)
-syn region finchInterpolation matchgroup=finchInterpolationDelim
-      \ start=+\\(+ end=+)+ contained
-      \ contains=TOP,finchInterpolationParens
-syn region finchRawInterpolation1 matchgroup=finchInterpolationDelim
-      \ start=+\\#(+ end=+)+ contained
-      \ contains=TOP,finchInterpolationParens
-syn region finchRawInterpolation2 matchgroup=finchInterpolationDelim
-      \ start=+\\##(+ end=+)+ contained
-      \ contains=TOP,finchInterpolationParens
+" Nested parentheses helper inside f-string fields
+syn region finchFieldParens start=+(+ end=+)+ transparent contained
+      \ contains=TOP,finchFieldParens
 
 " Standard single-line & multiline strings (multiline defined AFTER single-line)
 syn region finchString start=+"+ end=+"+ oneline
-      \ contains=finchEscape,finchInterpolation,@Spell
+      \ contains=finchEscape,@Spell
 syn region finchMultilineString start=+"""+ end=+"""+
-      \ contains=finchEscape,finchInterpolation,@Spell fold
+      \ contains=finchEscape,@Spell fold
 
 " Formatted strings nest ordinary Finch expressions and dynamic dimensions.
-syn region finchFormatField matchgroup=finchInterpolationDelim
+syn region finchFormatField matchgroup=finchFieldDelim
       \ start=+{+ end=+}+ contained
-      \ contains=TOP,finchFormatField,finchInterpolationParens
+      \ contains=TOP,finchFormatField,finchFieldParens
 syn match finchFormatEscape contained /{{\|}}/
 syn region finchFormatString start=+\<f"+ end=+"+ oneline
       \ contains=finchEscape,finchFormatField,finchFormatEscape,@Spell
@@ -170,15 +159,15 @@ syn region finchFormatMultilineString start=+\<f"""+ end=+"""+
 
 " Raw 1-hash single-line & multiline strings (`#"..."#`, `#"""..."""#`)
 syn region finchRawString1 start=+#"+ end=+"#+ oneline
-      \ contains=finchRawEscape1,finchRawInterpolation1,@Spell
+      \ contains=finchRawEscape1,@Spell
 syn region finchRawMultilineString1 start=+#"""+ end=+"""#+
-      \ contains=finchRawEscape1,finchRawInterpolation1,@Spell fold
+      \ contains=finchRawEscape1,@Spell fold
 
 " Raw 2-hash single-line & multiline strings (`##"..."##`, `##"""..."""##`)
 syn region finchRawString2 start=+##"+ end=+"##+ oneline
-      \ contains=finchRawEscape2,finchRawInterpolation2,@Spell
+      \ contains=finchRawEscape2,@Spell
 syn region finchRawMultilineString2 start=+##"""+ end=+"""##+
-      \ contains=finchRawEscape2,finchRawInterpolation2,@Spell fold
+      \ contains=finchRawEscape2,@Spell fold
 
 " ---------------------------------------------------------------------------
 " Comments (`//`, `///` doc comments, and nestable `/* ... */`)
@@ -239,7 +228,7 @@ hi def link finchRawMultilineString2 String
 hi def link finchEscape             SpecialChar
 hi def link finchRawEscape1         SpecialChar
 hi def link finchRawEscape2         SpecialChar
-hi def link finchInterpolationDelim Special
+hi def link finchFieldDelim Special
 
 hi def link finchDirective          PreProc
 hi def link finchCondPredicate      PreProc
