@@ -24,6 +24,7 @@ pub(crate) mod monomorphize;
 mod numeric;
 mod owners;
 pub(crate) mod pattern;
+mod prelude_text;
 mod rebuild;
 mod records;
 mod search;

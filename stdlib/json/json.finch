@@ -24,17 +24,3 @@ impl Display for JsonError {
         }
     }
 }
-
-impl Debug for JsonError {
-    /// Names the case and its payload, matching a synthesized `Debug`.
-    func debugDescription() -> String {
-        match self {
-            case let .invalidSyntax(detail) => f"JsonError.invalidSyntax({detail!r})"
-            case let .missingKey(key) => f"JsonError.missingKey({key!r})"
-            case let .unknownKey(key) => f"JsonError.unknownKey({key!r})"
-            case let .duplicateKey(key) => f"JsonError.duplicateKey({key!r})"
-            case let .invalidValue(detail) => f"JsonError.invalidValue({detail!r})"
-            case .ambiguousNull => "JsonError.ambiguousNull"
-        }
-    }
-}

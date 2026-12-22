@@ -187,28 +187,4 @@ impl<'pkg> LowerCtx<'pkg> {
         );
         b.ret(span);
     }
-
-    /// The text of an `IOError`, and the only place that chooses it. A case
-    /// that carries a message shows that message.
-    pub(super) fn emit_io_error_description(&mut self, b: &mut MirBuilder, ty: &Ty, span: Span) {
-        let value = Place::local(LocalId::new(1));
-        let tag = b.new_temp(MirType::i64(), None, span);
-        b.assign(tag, Rvalue::Discriminant(value.clone()), span);
-        for arm in self.case_arms(b, ty, tag, span) {
-            b.switch_to_block(arm.block);
-            let text = match arm.case.name.as_str() {
-                "closed" => Operand::const_str("stream closed"),
-                "unsupported" => Operand::const_str("unsupported I/O operation"),
-                "limitExceeded" => Operand::const_str("byte limit exceeded"),
-                "notFound" => Operand::const_str("not found"),
-                "other" => Operand::Copy(value.clone().variant_payload(arm.case.tag, 0)),
-                _ => {
-                    self.emit_internal_error("missing text for an `IOError` case", span);
-                    Operand::const_str("")
-                }
-            };
-            b.assign(LocalId::RETURN_PLACE, Rvalue::Use(text), span);
-            b.ret(span);
-        }
-    }
 }

@@ -1453,7 +1453,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             WellKnown::Display => {
                 if matches!(
                     concrete_self,
-                    Ty::Int(_) | Ty::Bool | Ty::String | Ty::Float64 | Ty::Opaque { .. }
+                    Ty::Never
+                        | Ty::Int(_)
+                        | Ty::Bool
+                        | Ty::String
+                        | Ty::Float64
+                        | Ty::Opaque { .. }
                 ) && (concrete_self.is_unicode_scalar()
                     || !matches!(concrete_self, Ty::Opaque { .. }))
                     && let Some(arg0) = call_args.first()

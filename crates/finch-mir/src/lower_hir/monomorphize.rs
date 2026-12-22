@@ -908,12 +908,12 @@ impl<'pkg> LowerCtx<'pkg> {
             ));
         }
 
-        if concrete_self.is_io_error()
-            && matches!(
-                WellKnown::from_def_id(trait_def),
-                Some(WellKnown::Display | WellKnown::Debug)
-            )
-        {
+        let compiler_text = match WellKnown::from_def_id(trait_def) {
+            Some(WellKnown::Display) => concrete_self.is_prelude_error(),
+            Some(WellKnown::Debug) => concrete_self.is_prelude_enum() || concrete_self.is_range(),
+            _ => false,
+        };
+        if compiler_text {
             return Some(self.request_synthesized_trait_method(
                 trait_def,
                 concrete_self.clone(),
@@ -1257,8 +1257,11 @@ impl<'pkg> LowerCtx<'pkg> {
             Some(WellKnown::Debug) if matches!(target_ty, Ty::Struct { .. } | Ty::Enum { .. }) => {
                 self.emit_synth_debug(&mut b, &target_ty, span);
             }
-            Some(WellKnown::Display) if target_ty.is_io_error() => {
-                self.emit_io_error_description(&mut b, &target_ty, span);
+            Some(WellKnown::Display) if target_ty.is_prelude_error() => {
+                self.emit_error_description(&mut b, &target_ty, span);
+            }
+            Some(WellKnown::Debug) if target_ty.is_range() => {
+                self.emit_range_debug(&mut b, &target_ty, span);
             }
             Some(kind @ (WellKnown::Debug | WellKnown::Display)) => {
                 let receiver = Operand::copy_local(LocalId::new(1));
@@ -3476,6 +3479,8 @@ impl<'pkg> LowerCtx<'pkg> {
                 );
                 b.switch_to_block(bb_next);
             }
+            // No value of this type exists, so no path prints this.
+            Ty::Never => b.assign(out, Rvalue::Use(Operand::const_str("")), span),
             _ if ty.is_unicode_scalar() => {
                 let scalars = b.new_temp(self.lower_ty(&Ty::array(ty.clone())), None, span);
                 b.assign(

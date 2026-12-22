@@ -22,8 +22,8 @@ func main() {
     assert!(out.is_ok(), "{:?}", out.diagnostics);
 }
 
-/// `IOError` prints without an import. The other prelude errors do not have
-/// text of their own, and no program can replace the wording of this one.
+/// Prelude errors print without an import. A plain prelude enum has only its
+/// debug form, and no program can replace the wording of an error.
 #[test]
 fn io_errors_are_printable_and_keep_their_text() {
     let out = check_source(
@@ -34,6 +34,8 @@ func show<T: Display>(_ value: T) -> String { value.description() }
 func demo(error: IOError) {
     print(error)
     print(f"{error} {error!r} {show(error)} {Job(error: error)!r}")
+    let never: TimeoutError<Never> = .expired
+    print(f"{never} {never!r} {Ordering.less!r}")
 }
 "#,
     );
@@ -41,9 +43,15 @@ func demo(error: IOError) {
 
     for (source, code, at) in [
         (
-            r#"func demo(error: ServiceError) { print(f"{error}") }"#,
+            // Its argument has no text form, so neither does the error.
+            r#"func demo(error: TimeoutError<Ordering>) { print(f"{error}") }"#,
             "E0398",
             "error",
+        ),
+        (
+            r#"func demo(order: Ordering) { print(f"{order}") }"#,
+            "E0398",
+            "order",
         ),
         (
             r#"impl Display for IOError { func description() -> String { "mine" } }"#,

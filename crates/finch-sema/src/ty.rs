@@ -322,10 +322,29 @@ impl Ty {
         matches!(self, Self::Enum { def, .. } if WellKnown::from_def_id(*def).is_some())
     }
 
-    /// The compiler supplies `Display` and `Debug` for this enum, so a program
-    /// can print an I/O error without importing `io`.
-    pub fn is_io_error(&self) -> bool {
-        matches!(self, Self::Enum { def, .. } if *def == WellKnown::IOError.def_id())
+    /// Error enums that the compiler registers and describes. A program can
+    /// print one without importing a module. `JsonError` belongs to `json`,
+    /// which describes it in Finch.
+    pub fn is_prelude_error(&self) -> bool {
+        matches!(self, Self::Enum { def, .. } if matches!(
+            WellKnown::from_def_id(*def),
+            Some(
+                WellKnown::IOError
+                    | WellKnown::EncodeError
+                    | WellKnown::DecodeError
+                    | WellKnown::SendError
+                    | WellKnown::ServiceError
+                    | WellKnown::StartupError
+                    | WellKnown::TimeoutError
+                    | WellKnown::CancellationError
+            )
+        ))
+    }
+
+    /// `Range` or `ClosedRange`. Both hold two `Int` bounds.
+    pub fn is_range(&self) -> bool {
+        matches!(self, Self::Opaque { def, .. }
+            if *def == WellKnown::Range.def_id() || *def == WellKnown::ClosedRange.def_id())
     }
 
     /// Returns `true` if this type is `Ty::Never`.
