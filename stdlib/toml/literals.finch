@@ -300,9 +300,5 @@ func isControlByteDisallowedInString(_ b: Int) -> Bool {
 }
 
 func joinKeyPath(_ segments: [String]) -> String {
-    var parts: [String] = []
-    for seg in segments {
-        parts = parts.appending(formatTomlKey(seg))
-    }
-    return parts.join(".")
+    segments.map { segment in formatTomlKey(segment) }.join(".")
 }

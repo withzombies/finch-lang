@@ -77,11 +77,7 @@ impl MemorySink {
     /// Formats all currently stored records using `formatter`.
     pub func formatAll<F: LogFormatter>(using formatter: F) -> [String] {
         let snap = self.storage.read()
-        var out: [String] = []
-        for rec in snap {
-            out = out.appending(formatter.format(rec))
-        }
-        return out
+        return snap.map { record in formatter.format(record) }
     }
 }
 
@@ -112,11 +108,7 @@ pub struct RedactingSink<S: LogSink> {
 
 /// Creates a `RedactingSink` for exactly these keys. Whole names match, ignoring case.
 pub func makeRedactingSink<S: LogSink>(_ inner: S, keys: [String]) -> RedactingSink<S> {
-    var lowered: [String] = []
-    for k in keys {
-        lowered = lowered.appending(k.lowercased())
-    }
-    return RedactingSink(inner: inner, sensitiveKeys: lowered)
+    RedactingSink(inner: inner, sensitiveKeys: keys.map { key in key.lowercased() })
 }
 
 impl<F: LogFormatter> LogSink for ConsoleSink<F> {

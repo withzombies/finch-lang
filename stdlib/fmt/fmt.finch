@@ -156,11 +156,7 @@ pub func renderTable(headers: [String], rows: [[String]], alignments: [Alignment
     }
     var lines: [String] = []
     lines = lines.appending(renderTableRow(headers, widths: widths, alignments: alignments))
-    var sepParts: [String] = []
-    for w in widths {
-        sepParts = sepParts.appending(repeatGlyph("─", count: w))
-    }
-    lines = lines.appending(sepParts.join("  "))
+    lines = lines.appending(widths.map { w in repeatGlyph("─", count: w) }.join("  "))
     for row in rows {
         lines = lines.appending(renderTableRow(row, widths: widths, alignments: alignments))
     }

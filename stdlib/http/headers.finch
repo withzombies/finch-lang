@@ -49,11 +49,7 @@ impl Headers {
 
     /// Creates a `Headers` collection from `(name, value)` pairs.
     pub static func fromPairs(_ pairs: [(String, String)]) -> Headers {
-        var fields: [HeaderField] = []
-        for pair in pairs {
-            fields = fields.appending(HeaderField(name: pair.0, value: pair.1))
-        }
-        return Headers(entries: fields)
+        Headers(entries: pairs.map { pair in HeaderField(name: pair.0, value: pair.1) })
     }
 
     /// Creates a `Headers` collection from `(name, value)` pairs (shorthand for `fromPairs`).

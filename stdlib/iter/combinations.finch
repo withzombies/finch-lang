@@ -60,13 +60,7 @@ pub func combinations<T>(_ items: [T], k: Int) -> [[T]] {
     }
     var out: [[T]] = []
     while true {
-        var combo: [T] = []
-        var c = 0
-        while c < k {
-            combo = combo.appending(items[indices[c]])
-            c += 1
-        }
-        out = out.appending(combo)
+        out = out.appending(indices.map { idx in items[idx] })
 
         // Advance rightmost index that has not reached its upper bound
         var pos = k - 1
@@ -123,11 +117,7 @@ pub func permutations<T>(_ items: [T], k: Int) -> [[T]] {
     }
     var out: [[T]] = []
     for indexSeq in partials {
-        var perm: [T] = []
-        for idx in indexSeq {
-            perm = perm.appending(items[idx])
-        }
-        out = out.appending(perm)
+        out = out.appending(indexSeq.map { idx in items[idx] })
     }
     return out
 }

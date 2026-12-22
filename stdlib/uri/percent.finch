@@ -42,11 +42,7 @@ pub func percentDecode(_ raw: String) -> Result<String, UriError> {
 
 /// Encodes key-value pairs as `key=value&...` with RFC 3986 percent-encoding.
 pub func encodeQuery(_ pairs: [(String, String)]) -> String {
-    var parts: [String] = []
-    for pair in pairs {
-        parts = parts.appending(f"{percentEncode(pair.0)}={percentEncode(pair.1)}")
-    }
-    return parts.join("&")
+    pairs.map { pair in f"{percentEncode(pair.0)}={percentEncode(pair.1)}" }.join("&")
 }
 
 // Private helpers

@@ -204,11 +204,7 @@ impl ObjectIdentifier {
 
     /// Formats the OID in canonical dotted-decimal notation (e.g. `"1.3.101.112"`).
     pub func toString() -> String {
-        var parts: [String] = []
-        for arc in self.arcs {
-            parts = parts.appending(f"{arc}")
-        }
-        return parts.join(".")
+        self.arcs.map { arc in f"{arc}" }.join(".")
     }
 
     /// Encodes the OID content octets using base-128 VLQ subidentifiers.

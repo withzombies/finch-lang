@@ -74,11 +74,7 @@ impl LogFormatter for TextFormatter {
             line = f"#{record.sequence} +{record.elapsedMicros}us " + line
         }
         if !record.attrs.isEmpty {
-            var pairs: [String] = []
-            for attr in record.attrs {
-                pairs = pairs.appending(attr.description())
-            }
-            line = line + " " + pairs.join(" ")
+            line = line + " " + record.attrs.map { attr in attr.description() }.join(" ")
         }
         // A line break in a message or key would otherwise start a forged record.
         return term.Line.from([term.Span.text(line)]).plain()

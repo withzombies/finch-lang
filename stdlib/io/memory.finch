@@ -202,21 +202,13 @@ impl<Inner: ByteTransport> RecordingTransport<Inner> {
 
     /// Returns every byte read, concatenated.
     pub func allBytesRead() -> [UInt8] {
-        var out: [UInt8] = []
-        for chunk in self.readLog.read() {
-            out = out.appending(contentsOf: chunk)
-        }
-        return out
+        self.readLog.read().flatMap { chunk in chunk }
     }
 
     /// Returns every attempted write, concatenated. A partial write followed
     /// by an error cannot tell the recorder how many bytes reached the peer.
     pub func allBytesWritten() -> [UInt8] {
-        var out: [UInt8] = []
-        for chunk in self.writeLog.read() {
-            out = out.appending(contentsOf: chunk)
-        }
-        return out
+        self.writeLog.read().flatMap { chunk in chunk }
     }
 
     func recordRead(_ bytes: [UInt8]) {
