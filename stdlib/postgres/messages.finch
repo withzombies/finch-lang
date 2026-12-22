@@ -34,6 +34,11 @@ func writeCString(_ w: bytes.ByteWriter, _ text: String) {
     w.writeU8(0)
 }
 
+// A NUL ends the text on the wire, so the server would read only a part.
+func refuseNul(_ text: String, _ what: String) -> Result<Void, sql.SqlError> {
+    if text.contains("\u{0}") { .err(.syntax(f"the postgres {what} contains a NUL character")) } else { .ok(()) }
+}
+
 func writeFramed(_ tag: UInt8, _ payload: [UInt8]) -> [UInt8] {
     let w = bytes.ByteWriter.empty()
     w.writeU8(tag)
@@ -304,7 +309,7 @@ func performSaslScram(_ stream: sql.WireStream, _ config: PostgresConfig, _ mech
         return .err(.auth("server did not offer SCRAM-SHA-256"))
     }
 
-    let clientNonce = makeClientNonce(config.user)
+    let clientNonce = makeClientNonce()?
     let clientFirstBare = f"n=,r={clientNonce}"
     let clientFirstFull = f"n,,{clientFirstBare}"
     let initWriter = bytes.ByteWriter.empty()
@@ -337,7 +342,7 @@ func performSaslScram(_ stream: sql.WireStream, _ config: PostgresConfig, _ mech
         return .err(.protocolError(f"SCRAM iteration count out of range: {iterations}"))
     }
 
-    let salted = pbkdf2HmacSha256(password: config.password.utf8.toArray(), salt: saltBytes, iterations: iterations)
+    let salted = pbkdf2HmacSha256(password: preparedPassword(config.password).utf8.toArray(), salt: saltBytes, iterations: iterations)
     let clientKey = hash.hmacSha256(key: salted, data: "Client Key".utf8.toArray())
     let storedKey = hash.sha256(clientKey)
     let clientFinalNoProof = f"c=biws,r={combinedNonce}"

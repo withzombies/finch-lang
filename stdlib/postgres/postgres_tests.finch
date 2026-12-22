@@ -226,3 +226,11 @@ func pgStartTlsRequireRejectsNAndPreferFallsBack() {
     }
     #expect(state.sslUpgrades.read() == 0)
 }
+
+@Test
+func pgPasswordsArePreparedLikeTheServerDoes() {
+    #expect(preparedPassword("plain \\ 'text'") == "plain \\ 'text'")
+    // A combining accent, an ordinal letter, a no-break space and a soft hyphen.
+    #expect(preparedPassword("u\u{308}\u{AA}\u{A0}x\u{AD}") == "\u{FC}a x")
+    #expect(makeClientNonce() != makeClientNonce())
+}

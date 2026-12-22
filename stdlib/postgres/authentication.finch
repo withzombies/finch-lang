@@ -10,6 +10,7 @@
 // precondition(encoding.encodeHex(key) == "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b")
 // ```
 
+import crypto
 import encoding
 import hash
 
@@ -33,13 +34,35 @@ pub func pbkdf2HmacSha256(password: [UInt8], salt: [UInt8], iterations: Int) -> 
 
 // Private helpers
 
-let NONCE_SEQ = Atomic(1)
+// A recorded login is worthless for another nonce, so nobody may predict it.
+func makeClientNonce() -> Result<String, sql.SqlError> {
+    let random = crypto.randomBytes(18).mapError { _ in sql.SqlError.auth("no random bytes for the login") }?
+    return .ok(encoding.encodeBase64(random))
+}
 
-func makeClientNonce(_ user: String) -> String {
-    let seq = NONCE_SEQ.fetchAdd(1)
-    let seed = f"finch-pg-scram:{seq}:{user}".utf8.toArray()
-    let digest = hash.sha256(seed)
-    return encoding.encodeBase64(digest.slice(0..<18))
+// SASLprep, as the server applies it before it stores a password: other kinds
+// of spaces become a space, invisible characters disappear and NFKC joins the
+// rest. The server keeps a password with a character that Unicode 3.2 did not
+// know as it is. That differs from this only if NFKC would change the password.
+func preparedPassword(_ password: String) -> String {
+    let raw = password.utf8.toArray()
+    if raw.count == password.scalars.toArray().count { return password }
+    var parts: [String] = []
+    for scalar in password.scalars {
+        let code = Int(scalar.value())
+        if code == 0xA0 || code == 0x1680 || (0x2000...0x200B).contains(code) || code == 0x202F || code == 0x205F || code == 0x3000 {
+            parts = parts.appending(" ")
+        } else if !isInvisible(code) {
+            parts = parts.appending(String.fromScalars([scalar]))
+        }
+    }
+    return parts.join("").normalized(.nfkc)
+}
+
+// Table B.1 of RFC 3454.
+func isInvisible(_ code: Int) -> Bool {
+    code == 0xAD || code == 0x34F || code == 0x1806 || (0x180B...0x180D).contains(code) ||
+        code == 0x200C || code == 0x200D || code == 0x2060 || (0xFE00...0xFE0F).contains(code) || code == 0xFEFF
 }
 
 func xorEqualBytes(_ a: [UInt8], _ b: [UInt8]) -> [UInt8] {

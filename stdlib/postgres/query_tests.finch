@@ -445,3 +445,37 @@ func pgParameterCountUsesAllSixteenBits() {
         db.close()
     }
 }
+
+func pgSendRows(_ server: sql.WireStream, _ name: String, rows: [String]) {
+    pgSendRowDesc(server, cols: [(name, PG_OID_TEXT)])
+    for value in rows { pgSendDataRow(server, cells: [.some(value)]) }
+    pgSendCmdComplete(server, f"SELECT {rows.count}")
+}
+
+@Test
+func pgReplyKeepsTheLastResultAndSkipsNotifications() {
+    let (client, server) = sql.WireStream.memoryPair()
+    let db = sharedPgConn(client)
+    pgSendRows(server, "a", rows: ["1", "2"])
+    let news = bytes.ByteWriter.empty()
+    news.writeI32BE(41)
+    writeCString(news, "channel")
+    writeCString(news, "payload")
+    _ = server.writeAll(writeFramed(65, news.toBytes()))
+    pgSendRows(server, "b", rows: ["3"])
+    _ = server.writeAll(writeFramed(65, news.toBytes()))
+    pgSendReady(server, status: 73)
+    let result = db.simpleQuery("SELECT a FROM t; SELECT 3 AS b")
+    #expect(result.map { r in r.columnNames() } == .ok(["b"]))
+    #expect(result.map { r in r.rows.map { row in row.values } } == .ok([[.text("3")]]))
+}
+
+@Test
+func pgRefusesANulBeforeItSendsAnything() {
+    let (client, _) = sql.WireStream.memoryPair()
+    let db = sharedPgConn(client)
+    let refused: Result<sql.QueryResult, sql.SqlError> = .err(.syntax("the postgres statement contains a NUL character"))
+    #expect(db.simpleQuery("SELECT 1\u{0}") == refused)
+    #expect(db.runExtended("SELECT 1\u{0}", params: []) == refused)
+    #expect(!db.isClosed())
+}
