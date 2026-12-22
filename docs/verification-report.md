@@ -829,7 +829,7 @@ Running real CBMC (`cargo kani`) on a systems runtime is very different from ver
    - *Fix:* Pure kernels accept explicit slices/fixed buffers or `BTreeMap`/linear tables, and `codec::escape_json_string` uses a deterministic hex lookup table rather than `format!`.
 3. **Untyped heap function-pointer over-approximation.**
    - Loading a `fn` pointer back out of untyped heap metadata (`*dict_meta_ptr` / `*set_meta_ptr` / `*array_meta_ptr`) causes CBMC's points-to analysis to over-approximate it as *every* address-taken function in the crate—exploding state space by pulling SipHash and recursive ARC destructors into every probe iteration.
-   - *Fix:* Extracted `array_get_with_meta`, `dict_insert_with_meta`, `dict_get_with_meta`, and `set_insert_with_meta` taking typed metadata arguments directly, letting CBMC verify all 24 Slice A production harnesses in under 2 minutes with zero ICEs.
+   - *Fix:* Extracted `array_get_with_meta`, `dict_insert_with_meta`, `dict_get_with_meta`, and `set_insert_with_meta` taking typed metadata arguments directly, letting CBMC verify all 24 Slice A production harnesses in under 2 minutes with zero ICEs. Dictionaries and sets now share `collections/table.rs`, which is generic over the `TableOps` trait, so its proofs supply their own typed operations.
 4. **Keeping `global_asm!` out of CBMC while still proving the real assembly.**
    - *Fix:* Gated `global_asm!` blocks with `#[cfg(not(kani))]` (providing stubs for Kani/Miri) while `sched::asm_verify_arm64` decodes the real assembled `u32` words from memory on macOS arm64 (Mach-O) and Linux arm64 (ELF) and proves their exact operational semantics in CBMC.
 
@@ -885,7 +885,7 @@ Below is the complete ledger of real issues uncovered during our Kani, Miri, and
   min_cap.next_power_of_two().max(MIN_CAP)
   ```
   `saturating_mul(4)` clamped at `usize::MAX`, `/ 3` yielded `usize::MAX / 3`, and `.next_power_of_two()` returned `0x8000_0000_0000_0000`—silently returning a table capacity **smaller than `entries`** (or panicking on overflow in `next_power_of_two` for values `> 1 << 63`).
-- **Fix:** Replaced with `checked_capacity_for_entries` / `checked_capacity_for_elements` using `checked_mul(4)?.checked_add(2)? / 3` and `checked_next_power_of_two()` (aborting cleanly on impossible allocation sizes), proven across all `0..=usize::MAX` in CBMC.
+- **Fix:** Replaced with `checked_capacity_for_entries` / `checked_capacity_for_elements` using `checked_mul(4)?.checked_add(2)? / 3` and `checked_next_power_of_two()` (aborting cleanly on impossible allocation sizes), proven across all `0..=usize::MAX` in CBMC. Both collections now call `table::checked_capacity`, which `proof_table_capacity_and_layout` checks.
 - **Why ordinary tests missed it:** No unit test can allocate `usize::MAX / 4` hash-table entries on a real machine.
 
 #### 5. Workspace Dependency DAG Silently Accepted Unknown Roots and Dangling Edges
