@@ -603,8 +603,8 @@ pub(super) fn proof_string_cluster_counts() {
     let text = if kani::any() { "" } else { "é" };
     let input = string_from_str(text);
     let bits = i64::MIN as usize;
-    // SAFETY: Input and result are either the empty sentinel or fresh, live
-    // strings. Each nonempty buffer is deallocated exactly once below.
+    // SAFETY: Input and result are either the empty sentinel or the same live
+    // string, whose storage is deallocated exactly once below.
     unsafe {
         let output = match (from_end, drop) {
             (false, false) => rt_string_prefix(input, bits),
@@ -616,7 +616,8 @@ pub(super) fn proof_string_cluster_counts() {
         assert_eq!(string_as_str(output), expected);
         assert_eq!(output.is_null(), expected.is_empty());
         if !output.is_null() {
-            string_free_storage_only(output.cast::<ObjHeader>());
+            let shared = output == input && !(*input).is_uniquely_owned();
+            assert!(shared, "a whole string takes a claim, not a copy");
         }
         if !input.is_null() {
             string_free_storage_only(input.cast::<ObjHeader>());

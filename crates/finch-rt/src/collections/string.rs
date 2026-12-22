@@ -14,8 +14,9 @@
 //!   `unicode-normalization`.
 
 use crate::ffi::{Input, borrow_finch_string, output_slot};
+use core::marker::PhantomData;
 use core::mem::MaybeUninit;
-use std::alloc::{Layout, alloc, dealloc, handle_alloc_error, realloc};
+use std::alloc::Layout;
 use std::cmp::Ordering as CmpOrdering;
 use std::str::Utf8Error;
 
@@ -26,9 +27,13 @@ use finch_abi::{
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::array::{array_elem_ops_string, rt_array_data_ptr, rt_array_len, rt_array_push};
+use super::array::{
+    array_elem_ops_string, array_from_slice, extend, rt_array_data_ptr, rt_array_len,
+};
+use super::buffer;
+use super::elem::Transfer;
 use crate::arc::claim::Claim;
-use crate::arc::header::{record_allocation, record_deallocation, try_demote_unique_cow_buffer};
+use crate::arc::header::{rt_rc_inc, try_demote_unique_cow_buffer};
 
 /// Unique static `TypeDesc::type_id` for Finch UTF-8 `String` CoW buffers.
 pub const STRING_TYPE_ID: u64 = 0x4649_4E43_485F_5354; // "FINCH_ST"
@@ -69,7 +74,7 @@ pub(crate) fn string_buffer_layout(cap: usize) -> Option<Layout> {
     Layout::from_size_align(total, core::mem::align_of::<BufferHeader>()).ok()
 }
 
-/// The layout for a new or larger buffer. Traps if it cannot exist.
+/// The layout of a buffer. Traps if it cannot exist.
 fn allocation_layout(cap: usize) -> Layout {
     string_buffer_layout(cap).unwrap_or_else(|| {
         eprintln!("finch runtime trap: string buffer allocation size overflow");
@@ -77,6 +82,7 @@ fn allocation_layout(cap: usize) -> Layout {
     })
 }
 
+#[inline]
 fn joined_len(first: usize, second: usize) -> usize {
     first.checked_add(second).unwrap_or_else(|| {
         eprintln!("finch runtime trap: string concatenation length overflow");
@@ -86,12 +92,13 @@ fn joined_len(first: usize, second: usize) -> usize {
 
 /// The capacity for `needed` bytes in a buffer of `cap` that is too small.
 /// Growing by half keeps a sequence of appends linear and leaves at most a
-/// third of the bytes unused.
+/// third of the bytes unused. The allocation then ends with a whole word,
+/// which the allocator reserves anyway and a short text soon needs.
 #[cfg_attr(kani, kani::requires(needed > cap))]
-#[cfg_attr(kani, kani::ensures(|grown| *grown >= needed && (*grown == needed || *grown - cap <= cap / 2)))]
+#[cfg_attr(kani, kani::ensures(|grown| *grown >= needed && (*grown <= needed | 7 || *grown - cap <= cap / 2 + 7)))]
 #[cfg_attr(kani, kani::ensures(|grown| cap > usize::MAX - cap / 2 || *grown - cap >= cap / 2))]
 pub(crate) fn grown_capacity(cap: usize, needed: usize) -> usize {
-    needed.max(cap.saturating_add(cap / 2))
+    needed.max(cap.saturating_add(cap / 2)) | 7
 }
 
 /// Destructor and storage deallocator for `String` CoW buffers (`VARIABLE_SIZE`).
@@ -104,13 +111,8 @@ extern "C" fn string_destroy_and_dealloc(payload: *mut u8) {
     // allocated via `string_buffer_layout(cap)`.
     // KANI: proof_string_utf8_validation_and_slice_bounds
     unsafe {
-        let cap = (*buf).cap;
-        let Some(layout) = string_buffer_layout(cap) else {
-            eprintln!("finch runtime trap: corrupted string buffer layout");
-            std::process::abort();
-        };
-        record_deallocation();
-        dealloc(payload, layout);
+        let layout = allocation_layout((*buf).cap);
+        buffer::free(payload.cast(), layout);
     }
 }
 
@@ -138,7 +140,9 @@ pub static STRING_TYPE_DESC: TypeDesc = TypeDesc {
 
 /// Copy validated UTF-8 into a new local buffer. Empty strings use the null sentinel.
 pub fn string_from_str(s: &str) -> *mut BufferHeader {
-    copy_string_parts(s, "", None)
+    string_with(s.len(), |rest| {
+        rest.push(s);
+    })
 }
 
 enum AsciiCase {
@@ -151,7 +155,13 @@ fn copy_case(text: &str, case: AsciiCase) -> *mut BufferHeader {
     // inputs let Rust convert the ASCII prefix as part of Unicode mapping,
     // without making a separate pass over the source first.
     if text.len() <= 32 && text.is_ascii() {
-        return copy_string_parts(text, "", Some(case));
+        return string_with(text.len(), |rest| {
+            let copy = rest.push(text);
+            match case {
+                AsciiCase::Lower => copy.make_ascii_lowercase(),
+                AsciiCase::Upper => copy.make_ascii_uppercase(),
+            }
+        });
     }
     let mapped = match case {
         AsciiCase::Lower => text.to_lowercase(),
@@ -160,42 +170,68 @@ fn copy_case(text: &str, case: AsciiCase) -> *mut BufferHeader {
     string_from_str(&mapped)
 }
 
-// Only whole validated strings enter this kernel, so the join is a UTF-8
-// boundary. Apply ASCII case changes in the fresh allocation to avoid an
-// intermediate String. Neither mapping changes byte lengths or UTF-8 validity.
+/// The bytes of a new string that have not been written yet.
+struct Unwritten<'a> {
+    next: *mut u8,
+    left: usize,
+    buffer: PhantomData<&'a mut u8>,
+}
+
+impl<'a> Unwritten<'a> {
+    /// Copies `part` to the front and returns the copy. A join of whole
+    /// strings is always a UTF-8 boundary.
+    #[inline]
+    fn push(&mut self, part: &str) -> &'a mut str {
+        assert!(part.len() <= self.left, "string part past the end");
+        // SAFETY: The part fits in the unwritten bytes of an allocation that
+        // is not published yet, so it cannot overlap them. Each byte is
+        // handed out once, as the copy of valid UTF-8.
+        // KANI: proof_string_concat_ownership
+        unsafe {
+            let at = self.next;
+            // Most separators are one byte, which needs no call.
+            if let [byte] = part.as_bytes() {
+                at.write(*byte);
+            } else {
+                core::ptr::copy_nonoverlapping(part.as_ptr(), at, part.len());
+            }
+            self.next = at.add(part.len());
+            self.left -= part.len();
+            let copy = core::slice::from_raw_parts_mut(at, part.len());
+            core::str::from_utf8_unchecked_mut(copy)
+        }
+    }
+}
+
+/// Allocates a string of exactly `len` bytes, which `fill` has to write.
 #[inline]
-fn copy_string_parts(first: &str, second: &str, case: Option<AsciiCase>) -> *mut BufferHeader {
-    let len = joined_len(first.len(), second.len());
+fn string_with(len: usize, fill: impl FnOnce(&mut Unwritten<'_>)) -> *mut BufferHeader {
     if len == 0 {
         return EMPTY_BUFFER_HANDLE;
     }
-    let layout = allocation_layout(len);
-    // SAFETY: `layout.size() >= BUFFER_HEADER_SIZE + 2 > 0` with valid alignment.
-    // KANI: proof_string_utf8_validation_and_slice_bounds
-    let raw = unsafe { alloc(layout) };
-    if raw.is_null() {
-        handle_alloc_error(layout);
-    }
-    let hdr = raw.cast::<BufferHeader>();
-    // SAFETY: The fresh allocation cannot overlap either input. Their
-    // checked total fits between the aligned header and the terminator.
-    // The exclusive slice covers only the initialized payload.
+    // SAFETY: The new allocation has room for `len` bytes and the terminator.
+    // All of them are written before the buffer is returned.
     // KANI: proof_string_concat_ownership
-    let payload = unsafe {
-        hdr.write(BufferHeader::new_local(&STRING_TYPE_DESC, len, len));
-        let data = buffer_data_ptr(hdr, 1);
-        core::ptr::copy_nonoverlapping(first.as_ptr(), data, first.len());
-        core::ptr::copy_nonoverlapping(second.as_ptr(), data.add(first.len()), second.len());
+    unsafe {
+        let buf = buffer::allocate(allocation_layout(len), &STRING_TYPE_DESC, len, len);
+        let data = buffer_data_ptr(buf, 1);
+        let mut rest = Unwritten {
+            next: data,
+            left: len,
+            buffer: PhantomData,
+        };
+        fill(&mut rest);
+        assert!(rest.left == 0, "string ends before its length");
         *data.add(len) = 0;
-        core::slice::from_raw_parts_mut(data, len)
-    };
-    match case {
-        None => {}
-        Some(AsciiCase::Lower) => payload.make_ascii_lowercase(),
-        Some(AsciiCase::Upper) => payload.make_ascii_uppercase(),
+        buf
     }
-    record_allocation();
-    hdr
+}
+
+fn join_two(first: &str, second: &str) -> *mut BufferHeader {
+    string_with(joined_len(first.len(), second.len()), |rest| {
+        rest.push(first);
+        rest.push(second);
+    })
 }
 
 /// Validates a raw C-ABI `(ptr, len)` UTF-8 byte input without constructing a
@@ -477,14 +513,7 @@ pub(crate) unsafe fn append_to_unique(mut buf: *mut BufferHeader, more: &str) ->
         // SAFETY: `cap` gives the layout of the original allocation. Both
         // layouts have the same alignment. The old address is not used again.
         // KANI: proof_string_append_growth
-        let raw = unsafe { realloc(buf.cast::<u8>(), old, new.size()) };
-        if raw.is_null() {
-            handle_alloc_error(new);
-        }
-        buf = raw.cast();
-        // SAFETY: The reallocation moved the initialized header.
-        // KANI: proof_string_append_growth
-        unsafe { (*buf).cap = grown };
+        buf = unsafe { buffer::enlarge(buf, old, new, grown) };
     }
     // SAFETY: `needed <= cap`, with room for the terminator. `more` belongs
     // to another allocation. Both parts are UTF-8, and so is their join.
@@ -536,7 +565,7 @@ pub unsafe extern "C" fn rt_string_concat(
                 .into_raw()
                 .cast();
         }
-        let joined = copy_string_parts(start, more, None);
+        let joined = join_two(start, more);
         drop(old);
         joined
     }
@@ -706,6 +735,44 @@ fn split_clusters(text: &str, bits: usize, from: CountFrom) -> (&str, &str) {
     text.split_at(cut)
 }
 
+/// Selects one side of a cut and returns it as a string.
+///
+/// # Safety
+/// `handle` must be null or a live Finch `String` that stays live and
+/// immutable during the call.
+// KANI: proof_string_cluster_counts
+unsafe fn cluster_part(
+    handle: *const BufferHeader,
+    count: usize,
+    from: CountFrom,
+    pick: impl for<'a> FnOnce((&'a str, &'a str)) -> &'a str,
+) -> *mut BufferHeader {
+    // SAFETY: The part borrows the live string only until it is copied.
+    // KANI: proof_string_cluster_counts
+    unsafe {
+        let text = borrow_finch_string(&handle);
+        part_of(handle, pick(split_clusters(text, count, from)))
+    }
+}
+
+/// Returns a part of a string. The whole string is shared, not copied.
+///
+/// # Safety
+/// `handle` must be null or a live Finch `String`, and `part` a slice of it.
+// KANI: proof_string_case_and_trim
+unsafe fn part_of(handle: *const BufferHeader, part: &str) -> *mut BufferHeader {
+    // SAFETY: The caller's claim keeps the string live while this takes
+    // another one. An edit through either makes a copy first.
+    // KANI: proof_string_case_and_trim
+    unsafe {
+        if part.len() < buffer_len(handle) {
+            return string_from_str(part);
+        }
+        rt_rc_inc(handle.cast_mut().cast());
+    }
+    handle.cast_mut()
+}
+
 /// Returns a newly owned Finch `String` containing the first `count`
 /// extended grapheme clusters of `handle`, preserving exact original UTF-8 bytes.
 ///
@@ -718,11 +785,9 @@ pub unsafe extern "C" fn rt_string_prefix(
     handle: *const BufferHeader,
     count: usize,
 ) -> *mut BufferHeader {
-    // SAFETY: The borrowed string stays live until the selected bytes are copied.
+    // SAFETY: The caller satisfies the same contract.
     // KANI: proof_string_cluster_counts
-    let text = unsafe { string_as_str(handle) };
-    let (selected, _) = split_clusters(text, count, CountFrom::Start);
-    string_from_str(selected)
+    unsafe { cluster_part(handle, count, CountFrom::Start, |cut| cut.0) }
 }
 
 /// Returns a newly owned Finch `String` containing the last `count`
@@ -737,11 +802,9 @@ pub unsafe extern "C" fn rt_string_suffix(
     handle: *const BufferHeader,
     count: usize,
 ) -> *mut BufferHeader {
-    // SAFETY: The borrowed string stays live until the selected bytes are copied.
+    // SAFETY: The caller satisfies the same contract.
     // KANI: proof_string_cluster_counts
-    let text = unsafe { string_as_str(handle) };
-    let (_, selected) = split_clusters(text, count, CountFrom::End);
-    string_from_str(selected)
+    unsafe { cluster_part(handle, count, CountFrom::End, |cut| cut.1) }
 }
 
 /// Returns a newly owned `String` dropping the first `count` extended grapheme clusters.
@@ -755,11 +818,9 @@ pub unsafe extern "C" fn rt_string_drop_first(
     handle: *const BufferHeader,
     count: usize,
 ) -> *mut BufferHeader {
-    // SAFETY: The borrowed string stays live until the selected bytes are copied.
+    // SAFETY: The caller satisfies the same contract.
     // KANI: proof_string_cluster_counts
-    let text = unsafe { string_as_str(handle) };
-    let (_, selected) = split_clusters(text, count, CountFrom::Start);
-    string_from_str(selected)
+    unsafe { cluster_part(handle, count, CountFrom::Start, |cut| cut.1) }
 }
 
 /// Returns a newly owned `String` dropping the last `count` extended grapheme clusters.
@@ -773,11 +834,9 @@ pub unsafe extern "C" fn rt_string_drop_last(
     handle: *const BufferHeader,
     count: usize,
 ) -> *mut BufferHeader {
-    // SAFETY: The borrowed string stays live until the selected bytes are copied.
+    // SAFETY: The caller satisfies the same contract.
     // KANI: proof_string_cluster_counts
-    let text = unsafe { string_as_str(handle) };
-    let (selected, _) = split_clusters(text, count, CountFrom::End);
-    string_from_str(selected)
+    unsafe { cluster_part(handle, count, CountFrom::End, |cut| cut.0) }
 }
 
 /// Steps one extended grapheme cluster starting at `*byte_offset`, advancing
@@ -911,7 +970,7 @@ pub unsafe extern "C" fn rt_string_from_utf8_lossy_array(
 
 pub(crate) fn repair_utf8(prefix: &str, suffix: &[u8]) -> *mut BufferHeader {
     let repaired = String::from_utf8_lossy(suffix);
-    copy_string_parts(prefix, &repaired, None)
+    join_two(prefix, &repaired)
 }
 
 /// Normalizes `handle` using the specified Unicode [`NormalizationForm`] tag
@@ -1063,8 +1122,7 @@ pub unsafe extern "C" fn rt_string_byte_offset_of(
 pub unsafe extern "C" fn rt_string_trimmed(handle: *const BufferHeader) -> *mut BufferHeader {
     // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
     // KANI: proof_string_case_and_trim
-    let s = unsafe { borrow_finch_string(&handle) };
-    string_from_str(s.trim())
+    unsafe { part_of(handle, borrow_finch_string(&handle).trim()) }
 }
 
 /// Returns a newly owned lowercased `String`.
@@ -1176,20 +1234,16 @@ pub unsafe extern "C" fn rt_string_lines(handle: *const BufferHeader) -> *mut Bu
     string_array(s.lines())
 }
 
-// Push each piece directly. The array owns the retained claim and the
-// original source can be released as soon as the traversal finishes.
+/// Copies each piece into a new string that the array owns.
 fn string_array<'a>(parts: impl Iterator<Item = &'a str>) -> *mut BufferHeader {
     let ops = array_elem_ops_string();
     let mut array = EMPTY_BUFFER_HANDLE;
     for part in parts {
         let elem = string_from_str(part);
-        // SAFETY: The element is a live string or the empty sentinel. Push
-        // consumes this array, retaining the element before its local release.
+        // SAFETY: The element is an owned string or the empty handle, and its
+        // claim moves into an array without another owner.
         // KANI: proof_string_parts
-        unsafe {
-            array = rt_array_push(array, (&raw const elem).cast(), &ops);
-            crate::arc::header::rt_rc_dec(elem.cast());
-        }
+        array = unsafe { extend(array, &ops, (&raw const elem).cast(), 1, Transfer::Move) };
     }
     array
 }
@@ -1219,15 +1273,8 @@ pub unsafe extern "C" fn rt_string_scalars_to_array(
     // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
     // KANI: proof_string_scalar_units
     let s = unsafe { borrow_finch_string(&handle) };
-    let ops = crate::collections::array::array_elem_ops_copy::<u32>();
-    let mut arr = EMPTY_BUFFER_HANDLE;
-    for ch in s.chars() {
-        let scalar = ch as u32;
-        // SAFETY: `scalar` matches `u32` layout in `ops`.
-        // KANI: proof_string_scalar_units
-        arr = unsafe { rt_array_push(arr, (&raw const scalar).cast(), &ops) };
-    }
-    arr
+    let scalars: Vec<u32> = s.chars().map(u32::from).collect();
+    array_from_slice(&scalars)
 }
 
 /// Joins an `Array<String>` using `separator` into a newly owned Finch `String`.
@@ -1257,15 +1304,18 @@ pub unsafe extern "C" fn rt_array_join_strings(
             borrow_finch_string(&separator),
         )
     };
-    let mut out = String::new();
-    for (i, part) in parts.iter().enumerate() {
-        if i > 0 {
-            out.push_str(sep);
+    // SAFETY: The immutable array keeps each member live. No temporary
+    // retain or release is needed while copying its bytes.
+    // KANI: proof_string_join
+    let text = |part| unsafe { borrow_finch_string(part) };
+    let total = parts.iter().map(|part| text(part).len());
+    let gaps = sep.len().saturating_mul(len - 1);
+    string_with(total.fold(gaps, joined_len), |rest| {
+        for (i, part) in parts.iter().enumerate() {
+            if i > 0 {
+                rest.push(sep);
+            }
+            rest.push(text(part));
         }
-        // SAFETY: The immutable array keeps each member live. No temporary
-        // retain or release is needed while copying its bytes.
-        // KANI: proof_string_join
-        out.push_str(unsafe { borrow_finch_string(part) });
-    }
-    string_from_str(&out)
+    })
 }

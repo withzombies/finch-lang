@@ -3275,8 +3275,8 @@
   {
     "id": "string-reverse-concat",
     "path": "crates/finch-rt/src/collections/string.rs",
-    "before": "copy_string_parts(start, more, None)",
-    "after": "copy_string_parts(more, start, None)",
+    "before": "join_two(start, more)",
+    "after": "join_two(more, start)",
     "harness": "kani_proofs::string::proof_string_concat_ownership",
     "expect": "owned string must preserve the exact bytes"
   },
@@ -3335,16 +3335,16 @@
   {
     "id": "string-uppercase-as-lowercase",
     "path": "crates/finch-rt/src/collections/string.rs",
-    "before": "Some(AsciiCase::Upper) => payload.make_ascii_uppercase(),",
-    "after": "Some(AsciiCase::Upper) => payload.make_ascii_lowercase(),",
+    "before": "AsciiCase::Upper => copy.make_ascii_uppercase(),",
+    "after": "AsciiCase::Upper => copy.make_ascii_lowercase(),",
     "harness": "kani_proofs::string::proof_string_case_and_trim",
     "expect": "owned string must preserve the exact bytes"
   },
   {
     "id": "string-only-trim-leading",
     "path": "crates/finch-rt/src/collections/string.rs",
-    "before": "string_from_str(s.trim())",
-    "after": "string_from_str(s.trim_start())",
+    "before": "borrow_finch_string(&handle).trim()",
+    "after": "borrow_finch_string(&handle).trim_start()",
     "harness": "kani_proofs::string::proof_string_case_and_trim",
     "expect": "owned string must preserve the exact bytes"
   },
@@ -3391,24 +3391,24 @@
   {
     "id": "string-truncate-scalar",
     "path": "crates/finch-rt/src/collections/string.rs",
-    "before": "let scalar = ch as u32;",
-    "after": "let scalar = (ch as u32) & 0x7f;",
+    "before": ".map(u32::from)",
+    "after": ".map(|ch| u32::from(ch) & 0x7f)",
     "harness": "kani_proofs::string::proof_string_scalar_units",
     "expect": "scalar array uses the decoded code point"
   },
   {
     "id": "string-skip-first-separator",
     "path": "crates/finch-rt/src/collections/string.rs",
-    "before": "if i > 0 {\n            out.push_str(sep);",
-    "after": "if i > 1 {\n            out.push_str(sep);",
+    "before": "if i > 0 {\n                rest.push(sep);",
+    "after": "if i > 1 {\n                rest.push(sep);",
     "harness": "kani_proofs::string::proof_string_join",
-    "expect": "empty adjacent parts require their separator"
+    "expect": "string ends before its length"
   },
   {
     "id": "string-lines-keeps-extra-owner",
     "path": "crates/finch-rt/src/collections/string.rs",
-    "before": "crate::arc::header::rt_rc_dec(elem.cast());",
-    "after": "let _ = elem;",
+    "before": "(&raw const elem).cast(), 1, Transfer::Move)",
+    "after": "(&raw const elem).cast(), 1, Transfer::Copy)",
     "harness": "kani_proofs::string::proof_string_parts",
     "expect": "the array must own exactly one string claim",
     "related": [
@@ -3991,8 +3991,8 @@
   {
     "id": "string-concat-frees-early",
     "path": "crates/finch-rt/src/collections/string.rs",
-    "before": "let joined = copy_string_parts(start, more, None);\n        drop(old);\n        joined",
-    "after": "drop(old);\n        copy_string_parts(start, more, None)",
+    "before": "let joined = join_two(start, more);\n        drop(old);\n        joined",
+    "after": "drop(old);\n        join_two(start, more)",
     "harness": "kani_proofs::string::proof_string_concat_last_claim",
     "expect": "memcpy source region readable"
   },
