@@ -473,7 +473,7 @@ impl Display for AttrValue {
     func description() -> String {
         match self {
             case .text(s) => s
-            case .num(n) => "\(n)"
+            case .num(n) => f"{n}"
         }
     }
 }
@@ -490,7 +490,7 @@ struct Record {
 func formatRecord(_ record: Record) -> String {
     var out = "rec"
     for a in record.attrs {
-        out = out + " \(a.key)=\(a.value)"
+        out = out + f" {a.key}={a.value}"
     }
     return out
 }
@@ -1419,7 +1419,7 @@ impl Cursor for Pages {
     func next() -> Page? {
         if self.current == 2 { return nil }
         self.current += 1
-        return .some(Page(title: "page \(self.current)"))
+        return .some(Page(title: f"page {self.current}"))
     }
 }
 func stop(_ pages: Pages) -> String {
@@ -1698,7 +1698,7 @@ func main() {
     let bar = "####"
     let name = "fetch"
     let id = "a1b2c3d4"
-    let before = "\(fmt.padRight(name, width: 12)) │\(bar)│ \(fmt.padLeft(elapsed, width: 8))  \(id)"
+    let before = f"{fmt.padRight(name, width: 12)} │{bar}│ {fmt.padLeft(elapsed, width: 8)}  {id}"
     let after = f"{name:<12} │{bar}│ {elapsed:>8}  {id}"
     precondition(before == after)
     print(after)
@@ -1718,7 +1718,7 @@ func main() {
     let half = 0.5
     print(f"{a} {b} {c} {d} {e:#x}")
     print(f"{u} {v} {w} {x} {y:#X}")
-    print("\(x) \(half)")
+    print(f"{x} {half}")
 }
 "#####;
     let expected = r#"1
@@ -1817,7 +1817,7 @@ func main() {
     precondition(path.join("one") == "one")
     precondition(path.join(parts: path.split(file)) == file)
     precondition(path.relative(from: "/site/docs", to: "/site/img/a.png") == .some("../img/a.png"))
-    print(path.join(p.dir, "\(p.stem).old\(p.ext)"))
+    print(path.join(p.dir, f"{p.stem}.old{p.ext}"))
 }
 "#,
     );
@@ -2815,7 +2815,7 @@ func main() {
 import term
 func main() {
     let row = LineBuilder.new()
-    [1, 2].parEach { n in row.append("\(n)") }
+    [1, 2].parEach { n in row.append(f"{n}") }
 }
 "#,
     );
@@ -2835,7 +2835,7 @@ func main() {
     let row = Line.from([term.Span.text("birds", style: Style.new().fg(.red))])
     [1,2,3,4,5,6,7,8].parEach { n in
         for _ in 0..<10 {
-            let record = row.appending(term.Span.text(" \(n)"))
+            let record = row.appending(term.Span.text(f" {n}"))
             precondition(record.write(mode: .always, to: .stdout))
         }
     }

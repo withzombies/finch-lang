@@ -17,7 +17,7 @@ func main() -> Result<Void, String> {
     right = old
     precondition(left == 3 && right == 2)
     precondition((text.count != 0) == true)
-    print("\(text) \(count)")
+    print(f"{text} {count}")
     return .ok(())
 }
 "#;

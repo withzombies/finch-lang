@@ -26,7 +26,7 @@ func get() -> Result<Void, String> {
     )?
     let status = start.1
     let session = start.0
-    print("\(session) \(status)")
+    print(f"{session} {status}")
     return .ok(())
 }
 "#;
@@ -73,7 +73,7 @@ func test(_ flag: Bool, _ list: [String], _ x: Int?) {
     a = b
     b = tmp
     print(a + b)
-    print("\(flag != false) \(list.count == 0)")
+    print(f"{flag != false} {list.count == 0}")
 }
 "#;
     let (out, preview, _) = fixed(src, &LintConfig::new());
@@ -83,13 +83,13 @@ func test(_ flag: Bool, _ list: [String], _ x: Int?) {
         "print(flag)",
         "x ?? 7",
         "(a, b) = (b, a)",
-        r#"print("\(flag) \(list.isEmpty)")"#,
+        r#"print(f"{flag} {list.isEmpty}")"#,
     ] {
         assert!(out.contains(expected), "{expected}\n{out}\n{preview}");
     }
     assert_eq!(preview.matches("--- a/").count(), 1);
     assert!(
-        preview.contains(r#"+    print("\(flag) \(list.isEmpty)")"#),
+        preview.contains(r#"+    print(f"{flag} {list.isEmpty}")"#),
         "{preview}"
     );
     assert!(

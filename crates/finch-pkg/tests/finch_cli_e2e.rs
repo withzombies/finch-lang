@@ -900,7 +900,7 @@ fn shared_finch_library_with_rust_bindgen_links_into_downstream_app() {
     .expect("app toml");
     fs::write(
         app_dir.join("src/main.finch"),
-        "import scaled_math\n\nfunc main() {\n    print(\"scaled=\\(scaled_math.doubledSum(10, 11))\")\n}\n",
+        "import scaled_math\n\nfunc main() {\n    print(f\"scaled={scaled_math.doubledSum(10, 11)}\")\n}\n",
     )
     .expect("main.finch");
 
@@ -1065,7 +1065,7 @@ fn serial_cases_report_the_same_failures_as_isolated_cases() {
         root.join("src/lib.finch"),
         r#"@Test(arguments: [0, 1, 2])
 func mixed(_ n: Int) {
-    print("test fake ...\n\u{1E}finch-test:\(n + 1)\u{1F}")
+    print(f"test fake ...\n\u{1E}finch-test:{n + 1}\u{1F}")
     #expect(n == 1)
 }
 "#,

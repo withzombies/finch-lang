@@ -376,7 +376,7 @@ class Token {
 
 impl Drop for Token {
     func drop() {
-        self.log.push("drop-\(self.version)")
+        self.log.push(f"drop-{self.version}")
     }
 }
 
@@ -458,7 +458,7 @@ func runTcpAndFile() -> Result<Int, IOError> {{
     assert(port > 0)
 
     par let server = listener.accept()?
-    par let client = io.Socket.connect("127.0.0.1:\(port)")?
+    par let client = io.Socket.connect(f"127.0.0.1:{{port}}")?
 
     let clientReader = client
     par let replyByte = clientReader.readByte()?

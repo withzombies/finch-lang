@@ -89,8 +89,8 @@ func find(_ name: String, _ value: String) -> Lookup {
 
 func main() {
     let description = match find(":path", "/demo") {
-        case let .exact(i) => "reuse row \(i)"
-        case let .nameOnly(i) => "reuse name \(i)"
+        case let .exact(i) => f"reuse row {i}"
+        case let .nameOnly(i) => f"reuse name {i}"
         case .missing => "send both"
     }
     precondition(description == "reuse name 0")

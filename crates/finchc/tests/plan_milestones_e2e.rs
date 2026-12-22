@@ -765,7 +765,7 @@ fn multi_module_default_trait_method_edit_rebuilds_cleanly() {
 pub trait Scored {
     func points() -> Int
     func label() -> String {
-        "\(self.points()) points"
+        f"{self.points()} points"
     }
 }
 "#,
@@ -827,7 +827,7 @@ func main() {
 pub trait Scored {
     func points() -> Int
     func label() -> String {
-        "\(self.points()) pts"
+        f"{self.points()} pts"
     }
 }
 "#,
@@ -928,13 +928,13 @@ func runFallible(_ log: Log, _ tokenVal: Int, _ shouldFail: Bool) -> Result<Int,
         log.push("acq")
         return tokenVal
     }) { token in
-        log.push("body-\(token)")
+        log.push(f"body-{token}")
         if shouldFail {
             return .err(.boom)
         }
         return .ok(token * 6)
     } onExit: { token in
-        log.push("exit-\(token)")
+        log.push(f"exit-{token}")
     }
 }
 
@@ -1680,11 +1680,11 @@ class Requests {
 }
 
 func probe(_ port: Int, _ request: String, _ status: Int) -> Result<Void, HttpError> {
-    let sock = Socket.connect("127.0.0.1:\(port)").mapError { _ in HttpError.transport("connect") }?
+    let sock = Socket.connect(f"127.0.0.1:{port}").mapError { _ in HttpError.transport("connect") }?
     return scoped {
         sock.writeBytes(request.utf8.toArray()).mapError { _ in HttpError.transport("write") }?
         let bytes = sock.read(maxBytes: 100).mapError { _ in HttpError.transport("read") }?
-        precondition((String.fromUtf8(bytes) ?? "").hasPrefix("HTTP/1.1 \(status) "))
+        precondition((String.fromUtf8(bytes) ?? "").hasPrefix(f"HTTP/1.1 {status} "))
         return .ok(())
     } onExit: { sock.close() }
 }
@@ -1714,9 +1714,9 @@ func run() -> Result<Void, HttpError> {
     probe(port, "GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\n", 413)?
     probe(port, "GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nz\r\n", 400)?
     let large = "0123456789012345678901234567890123456789012345678901234567890123456789"
-    probe(port, "GET / HTTP/1.1\r\nX-Header: \(large)\r\nY-Header: \(large)\r\n\r\n", 431)?
+    probe(port, f"GET / HTTP/1.1\r\nX-Header: {large}\r\nY-Header: {large}\r\n\r\n", 431)?
     probe(port, "GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n", 200)?
-    let url = "http://127.0.0.1:\(port)/slow"
+    let url = f"http://127.0.0.1:{port}/slow"
     par let first = client.get(url)
     while state.entered.read() == 0 { tasks.sleep(milliseconds: 1) }
     par let second = client.get(url)
@@ -1828,18 +1828,18 @@ func download(_ blocks: Int) -> Result<Void, HttpError> {
         let progress = Progress()
         par let service = serve(listener, progress, blocks)
         let client = http.clientWithTransport(GreenHttp1Transport.direct())
-        let req = Request.get("http://127.0.0.1:\(listener.localPort())/file")
+        let req = Request.get(f"http://127.0.0.1:{listener.localPort()}/file")
         let result: Result<Int, BodyError<IOError>> = client.withResponseBody(req) { head, reader in
             precondition(head.status == 200)
             let limited = io.limitReader(reader, maxBytes: blocks * 16384)
-            return io.withWriter("OUTPUT_DIRECTORY/output-\(blocks)") { file in
+            return io.withWriter(f"OUTPUT_DIRECTORY/output-{blocks}") { file in
                 io.pumpBytes(from: limited, to: SlowFile(progress: progress, file: file))
             }
         }
         precondition(result.ok() == .some(16384 * blocks))
         service?
         precondition(progress.written.read() == progress.offered.read())
-        print("\(blocks) blocks, peak \(progress.peak.read())")
+        print(f"{blocks} blocks, peak {progress.peak.read()}")
         return .ok(())
     } onExit: { listener.close() }
 }

@@ -8,20 +8,20 @@ fn process_interpolation_warns_only_at_command_and_shell_sinks() {
 func shell(_ source: String) -> String { source }
 func main() {
     let name = "May notes"
-    let _ = process.run("echo \(name)")
-    let _ = process.runText("printf " + "\(name)")
-    let _ = process.runChecked(("echo \(name)"))
-    let _ = process.Command.parse("ls \(name)")
-    let _ = process.Command.shell("ls \(name)")
-    let _ = process.shellChecked("ls \(name)")
-    let _ = process.shell("ls \(name)", args: [name])
-    let _ = process.run("echo", args: ["\(name)"])
-    let _ = process.run("\(name)", args: [])
-    let _ = process.shell("printf '%s' \"$1\"", args: ["\(name)"])
-    let _ = process.Command.new("echo").arg("\(name)")
+    let _ = process.run(f"echo {name}")
+    let _ = process.runText("printf " + f"{name}")
+    let _ = process.runChecked((f"echo {name}"))
+    let _ = process.Command.parse(f"ls {name}")
+    let _ = process.Command.shell(f"ls {name}")
+    let _ = process.shellChecked(f"ls {name}")
+    let _ = process.shell(f"ls {name}", args: [name])
+    let _ = process.run("echo", args: [f"{name}"])
+    let _ = process.run(f"{name}", args: [])
+    let _ = process.shell("printf '%s' \"$1\"", args: [f"{name}"])
+    let _ = process.Command.new("echo").arg(f"{name}")
     let _ = process.run(f"printf {name}")
-    let _ = process.Command.shellWith("ls \(name)", shell: .posixSh)
-    let _ = shell("ls \(name)")
+    let _ = process.Command.shellWith(f"ls {name}", shell: .posixSh)
+    let _ = shell(f"ls {name}")
 }"#;
     let out = check_source("process_warnings.finch", source);
     let diagnostics = out.diagnostics.diagnostics();
@@ -49,10 +49,10 @@ fn command_branches_warn_for_dynamic_interpolation_only() {
     let source = r#"import process
 func main() {
     let item = "two words"
-    let _ = process.run(if item.isEmpty { "echo" } else { "echo \(item)" })
+    let _ = process.run(if item.isEmpty { "echo" } else { f"echo {item}" })
     let _ = process.shell(match item { case "" => "echo" case _ => f"echo {item}" })
-    let _ = process.run("echo \("one") \(-1) \(1 + 2) \((2 + 3) * 4)")
-    let _ = process.run("echo", args: [if item.isEmpty { "" } else { "\(item)" }])
+    let _ = process.run(f"echo {"one"} {-1} {1 + 2} {(2 + 3) * 4}")
+    let _ = process.run("echo", args: [if item.isEmpty { "" } else { f"{item}" }])
 }"#;
     let out = check_source("command_branches.finch", source);
     let diagnostics = out.diagnostics.diagnostics();

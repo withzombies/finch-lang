@@ -49,7 +49,7 @@ fn uses_in_calls_interpolation_and_closures_count_once() {
     let src = r#"func main() {
     let point = (1, 2)
     let show = { print(point.0) }
-    print("\(point.1) \(point.1)")
+    print(f"{point.1} {point.1}")
     show()
 }"#;
     let (n, msg) = lint(src);

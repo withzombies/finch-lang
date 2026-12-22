@@ -248,7 +248,7 @@ func main() {
     check { stop in _ = rows(stop).hasSuffix(rows(stop)) }
     check { stop in _ = rows(stop) == rows(stop) }
     check { stop in _ = f"{rows(stop)!r}" }
-    print("called \(calls.read()) cleaned \(cleaned.read()) resumed \(resumed.read())")
+    print(f"called {calls.read()} cleaned {cleaned.read()} resumed {resumed.read()}")
 }
 "#;
     check_both_profiles("scans", source, b"called 14 cleaned 14 resumed 0\n");
@@ -294,7 +294,7 @@ func main() {
     check { _ = numbers.splitLast(separator: -1) }
     check { _ = numbers.hasPrefix(numbers) }
     check { _ = numbers.hasSuffix(numbers) }
-    print("cleaned \(cleaned.read()) resumed \(resumed.read())")
+    print(f"cleaned {cleaned.read()} resumed {resumed.read()}")
 }
 "#;
     check_both_profiles("scalar_scans", source, b"cleaned 8 resumed 0\n");
@@ -345,7 +345,7 @@ func main() {
     check { items in
         for _ in items.filter({ x in x.number < 0 }) { precondition(false) }
     }
-    print("visited \(visits.read()) released \(releases.read()) resumed \(resumed.read())")
+    print(f"visited {visits.read()} released {releases.read()} resumed {resumed.read()}")
 }
 "#;
     check_both_profiles(
@@ -401,9 +401,9 @@ func main() {
         guard case .err(.cancelled) = result else { precondition(false); return }
         precondition(released.read() == i + 1 && cleaned.read() == i + 1)
     }
-    print("runs=\(ran.read()) continued=\(continued.read()) cleanups=\(cleaned.read()) drops=\(released.read())")
+    print(f"runs={ran.read()} continued={continued.read()} cleanups={cleaned.read()} drops={released.read()}")
     withScope { scope in scope.spawn { _ = ran.add(1) } }
-    print("fresh=\(ran.read())")
+    print(f"fresh={ran.read()}")
 }
 "#;
     check_both_profiles(

@@ -816,8 +816,8 @@ fn serial_cases_resume_at_the_untouched_suffix_after_a_trap() {
 let seen = Atomic(0)
 @Test(arguments: [0, 1, 2])
 func mixed(_ n: Int) {
-    print("row=\(n) visit=\(seen.add(1))")
-    print("test fake ...\n\u{1E}finch-test:\(n + 1)\u{1F}")
+    print(f"row={n} visit={seen.add(1)}")
+    print(f"test fake ...\n\u{1E}finch-test:{n + 1}\u{1F}")
     #expect(n == 1)
 }
 "#,

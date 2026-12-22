@@ -283,7 +283,7 @@ fn forwarding_helpers_preserve_the_callers_sharing_obligation() {
         "let items = [\"a\": job]\nlaunch(items[\"a\"]!)",
         "var items = [\"a\": good()]\nitems[\"a\"] = job\nlaunch(items[\"a\"]!)",
         "var items = [good()]\nitems[report(job)] = good()",
-        "print(\"index \\(report(job))\")",
+        "print(f\"index {report(job)}\")",
         "let receiver: Dispatcher? = .some(Dispatcher())\n_ = receiver?.run(job)",
     ] {
         let source = format!(
@@ -2077,7 +2077,7 @@ func run(_ a: Ticket, _ b: Ticket) {
         "_ = [a, b].sorted()",
         "_ = [a, b].sorted(by: { x, y in x < y })",
         "_ = [a].contains(where: { x in x < b })",
-        r#"let text = "before: \(a < b)""#,
+        r#"let text = f"before: {a < b}""#,
         "var ids = [0]; ids[if a < b { 0 } else { 0 }] = 1",
     ] {
         assert_reject(

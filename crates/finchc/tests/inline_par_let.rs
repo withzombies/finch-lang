@@ -334,11 +334,11 @@ func main() {
         guard case .err(.cancelled) = result else { precondition(false); return }
         let deadline = tasks.withTimeout(milliseconds: 100) { compete(gate, pool) }
         guard case .err(.expired) = deadline else { precondition(false); return }
-        print("ran=\(gate.ran.read()) continued=\(gate.continued.read()) cleaned=\(gate.cleaned.read()) drops=\(drops.read())")
+        print(f"ran={gate.ran.read()} continued={gate.continued.read()} cleaned={gate.cleaned.read()} drops={drops.read()}")
         _ = gate.release.add(1)
     }
     precondition(compete(gate, pool).ok() == .some(42))
-    print("fresh=\(gate.ran.read()) continued=\(gate.continued.read()) cleaned=\(gate.cleaned.read()) drops=\(drops.read())")
+    print(f"fresh={gate.ran.read()} continued={gate.continued.read()} cleaned={gate.cleaned.read()} drops={drops.read()}")
 }
 "#;
     run(

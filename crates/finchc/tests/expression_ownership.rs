@@ -148,7 +148,7 @@ func main() {
     let someNil: Int? = nil
     let layer: Int?? = wrap(someNil)
     precondition(layer.isSome)
-    print("ok projection calls=\(c.calls)")
+    print(f"ok projection calls={c.calls}")
 }
 "#;
     check_both("optional_chain", src, "ok projection calls=6\n");

@@ -119,8 +119,8 @@ fn coming_from_chapter_compiles_every_finch_example() {
     );
     assert_eq!(report.files_scanned, 1);
     assert_eq!(
-        report.passed, 4,
-        "expected all 4 Finch examples (Swift, Go, Ruby, Python) in coming-from.md to pass"
+        report.passed, 5,
+        "expected the examples for Swift, Go, Ruby and Python and the rejected Swift string"
     );
     assert_eq!(
         report.ignored, 0,

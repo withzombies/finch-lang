@@ -791,7 +791,7 @@ fn default_trait_methods_and_static_trait_methods() {
 trait Scored {
     func points() -> Int
     func label() -> String {
-        "\(self.points()) points"
+        f"{self.points()} points"
     }
 }
 struct Bonus { let amount: Int }
@@ -819,7 +819,7 @@ func main() {
         r#"
 trait Scored {
     func points() -> Int
-    func label() -> String { "\(self.amount)" }
+    func label() -> String { f"{self.amount}" }
 }
 "#,
         "has no member `amount`",

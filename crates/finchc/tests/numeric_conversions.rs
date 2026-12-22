@@ -112,10 +112,10 @@ fn all_integer_pairs_agree_on_sign_width_and_boundaries() {
                 r#"func check{name}(_ n: {from}, _ fits: Bool) {{
     let bits = {to}(truncatingIfNeeded: n)
     let exact = {to}(exactly: n)
-    let values = "{name}(\(n)) truncating=\(bits) exact=\(exact)"
+    let values = f"{name}({{n}}) truncating={{bits}} exact={{exact!r}}"
     if fits {{
         let checked = {to}(n)
-        print("\(values) checked=\(checked)")
+        print(f"{{values}} checked={{checked}}")
     }} else {{
         print(values)
     }}
@@ -143,7 +143,7 @@ func run{name}() {{"#
                 let fits = (min..=max).contains(n);
                 writeln!(source, "    check{name}({n}, {fits})").expect("write case");
                 let values = if fits {
-                    format!("exact={n} checked={n}")
+                    format!("exact=some({n}) checked={n}")
                 } else {
                     String::from("exact=nil")
                 };

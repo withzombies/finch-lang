@@ -155,13 +155,13 @@ func main() {
         tasks.sleep(milliseconds: (7 - x) * 15)
         return x * 10
     }.toArray()
-    print(ordered.map { x in "\(x)" }.join(","))
+    print(ordered.map { x in f"{x}" }.join(","))
 
     let arrOrdered = items.parMapOrdered(limit: 8) { x in
         tasks.sleep(milliseconds: (7 - x) * 10)
         return x + 1
     }
-    print(arrOrdered.map { x in "\(x)" }.join(","))
+    print(arrOrdered.map { x in f"{x}" }.join(","))
 
     // Unordered completion order: item 7 finishes first (0ms) vs item 0 (140ms).
     let unordered = items.stream().parMap(limit: 8) { x in
@@ -363,7 +363,7 @@ func main() {
     match io.Listener.bind("127.0.0.1:0") {
         case let .ok(listener) => {
             let port = listener.localPort()
-            let addr = "127.0.0.1:\(port)"
+            let addr = f"127.0.0.1:{port}"
             withScope { scope in
                 _ = scope.spawn {
                     tasks.sleep(milliseconds: 20)

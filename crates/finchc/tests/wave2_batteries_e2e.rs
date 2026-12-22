@@ -389,7 +389,7 @@ func runTlsShowcase() -> String {
     var result = "tls-err"
     match tls.SelfSignedIdentity.generate(["localhost", "127.0.0.1"]) {
         case let .err(e) => {
-            result = "tls cert: \(e)"
+            result = f"tls cert: {e}"
         }
         case let .ok(identity) => {
             let serverCfg = tls.TlsServerConfig.fromIdentity(identity).withAlpn(["h2", "http/1.1"])
@@ -398,7 +398,7 @@ func runTlsShowcase() -> String {
                 .withRootCaPem(identity.certPem)
                 .withAlpn(["h2", "http/1.1"])
             let ioRes: Result<String, IOError> = io.withListener("127.0.0.1:0", body: { listener in
-                let addr = "127.0.0.1:\(listener.localPort())"
+                let addr = f"127.0.0.1:{listener.localPort()}"
                 return withScope { scope in
                     scope.spawn {
                         match listener.accept() {
@@ -433,7 +433,7 @@ func runTlsShowcase() -> String {
                             match reply {
                                 case let .ok(echoed) => {
                                     let text = redis.utf8String(echoed) ?? "bad"
-                                    return .ok("\(ver)/\(alpn)/\(text)")
+                                    return .ok(f"{ver}/{alpn}/{text}")
                                 }
                                 case let .err(e) => {
                                     return .err(e)
@@ -441,7 +441,7 @@ func runTlsShowcase() -> String {
                             }
                         }
                         case let .err(e) => {
-                            return .err(.other("tls connect: \(e)"))
+                            return .err(.other(f"tls connect: {e}"))
                         }
                     }
                 }
@@ -504,7 +504,7 @@ func runCrossDbShowcase() -> String {
         let repo = Repository(db: pgPool)
         let out = match repo.findById(42) {
             case let .ok(u) => u.name
-            case let .err(e) => "pg-err:\(e)"
+            case let .err(e) => f"pg-err:{e}"
         }
         pgPool.close()
         return out
@@ -532,13 +532,13 @@ func runCrossDbShowcase() -> String {
         let repo = Repository(db: myPool)
         let out = match repo.findById(42) {
             case let .ok(u) => u.name
-            case let .err(e) => "my-err:\(e)"
+            case let .err(e) => f"my-err:{e}"
         }
         myPool.close()
         return out
     }
 
-    return "\(sqliteName)|\(pgName)|\(myName)"
+    return f"{sqliteName}|{pgName}|{myName}"
 }
 
 func runRedisShowcase() -> Int {
@@ -596,22 +596,22 @@ func runHttpShowcase() -> String {
     var result = "http-err"
     match io.Listener.bind("127.0.0.1:0") {
         case let .err(e) => {
-            result = "http bind: \(e)"
+            result = f"http bind: {io.errorMessage(e)}"
         }
         case let .ok(listener) => {
             let port = listener.localPort()
-            let url = "http://127.0.0.1:\(port)/hello"
+            let url = f"http://127.0.0.1:{port}/hello"
             result = scoped {
                 withScope { scope in
                     scope.spawn {
                         _ = http.serveOnce(listener, handler: { req in
-                            http.Response.ok("hi:\(req.url)")
+                            http.Response.ok(f"hi:{req.url}")
                         })
                     }
                     let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
                     return match client.get(url) {
-                        case let .ok(resp) => "\(resp.status):\(resp.text().unwrapOr(""))"
-                        case let .err(e) => "http get: \(e)"
+                        case let .ok(resp) => f"{resp.status}:{resp.text().unwrapOr("")}"
+                        case let .err(e) => f"http get: {e}"
                     }
                 }
             } onExit: {
@@ -651,7 +651,7 @@ func main() {
         case let .ok(z) => z.instant == inst
         case .err(_) => false
     }
-    print("\(ix)|\(parsedIx)")
+    print(f"{ix}|{parsedIx}")
 
     // 6. Crypto (ChaCha20-Poly1305 + Ed25519) & Hash (BLAKE3 + SHA-256)
     var cryptoOk = false
@@ -687,7 +687,7 @@ func main() {
     }
     let b3 = hash.blake3Hex(strBytes("abc")).count
     let s256 = hash.sha256Hex(strBytes("abc")).count
-    print("\(cryptoOk)|\(sigOk)|\(b3)|\(s256)")
+    print(f"{cryptoOk}|{sigOk}|{b3}|{s256}")
 
     // 7. Compress (gzip/gunzip) & Regex
     var gzOk = false
@@ -723,7 +723,7 @@ func main() {
         }
         case .err(_) => {}
     }
-    print("\(gzOk)|\(reOk)")
+    print(f"{gzOk}|{reOk}")
 
     // 8. FS (MemFs + OsFs) & Tempfile
     let memFs = fs.MemFs.empty()
@@ -737,7 +737,7 @@ func main() {
         return osFs.readString(p)
     })
     let osRead = osRes.unwrapOr("fs-err")
-    print("\(memRead == "port = 9090\n")|\(osRead)")
+    print(f"{memRead == "port = 9090\n"}|{osRead}")
 
     // 9. HTTP Server + Client
     print(runHttpShowcase())
@@ -767,7 +767,7 @@ func main() {
         case .err(_) => false
     }
     let j = json.encode(UserRecord(id: 7, name: "Ada")).unwrapOr("")
-    print("\(tomlOk)|\(oid)|\(hex)|\(fround)|\(bigOk)|\(ctOk)|\(sink.count())|\(tpOk)|\(j)")
+    print(f"{tomlOk}|{oid}|{hex}|{fround}|{bigOk}|{ctOk}|{sink.count()}|{tpOk}|{j}")
 }
 "#;
 

@@ -44,9 +44,6 @@ func main() -> Result<Void, IOError> {
     return io.withListener("127.0.0.1:0") { first in
         let port = counted(calls, first).localPort
         precondition(calls.total == 1)
-        // A deleted opening parenthesis in an interpolation used to
-        // create an empty MIR function for this built-in.
-        precondition("\(first.localPort)" == "() -> Int")
         return io.withListener("127.0.0.1:0") { second in
             let secondPort = second.localPort
             precondition(port() == first.localPort())

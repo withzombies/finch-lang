@@ -1792,7 +1792,7 @@ fn t30_string_interpolation_utf8_clusters_normalize_slice() {
 func main() {
     let name = "Finch"
     let n = 42
-    let msg = "Hello, \(name)! answer=\(n)"
+    let msg = f"Hello, {name}! answer={n}"
     let c = msg.count
     let b = msg.utf8.count
     let p = msg.prefix(5)

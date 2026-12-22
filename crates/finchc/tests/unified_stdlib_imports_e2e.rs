@@ -56,7 +56,7 @@ func main() {{
     let bonus: Duration = Duration.milliseconds(500)
     assert(dur.millis == 2000)
     assert(bonus.millis == 500)
-    print("time=\(dur.millis + bonus.millis)")
+    print(f"time={{dur.millis + bonus.millis}}")
 
     // 2. `math`: qualified & unqualified helpers + MathError
     let g = math.gcd(42, 18)
@@ -69,7 +69,7 @@ func main() {{
         case .err(.divisionByZero) => {{}}
         case _ => {{ assert(false) }}
     }}
-    print("math=\(g),\(l),\(p),\(c),\(s)")
+    print(f"math={{g}},{{l}},{{p}},{{c}},{{s}}")
 
     // 3. `strings`: radix parseInt, formatInt, padLeft, reverseClusters
     let parsed = strings.parseInt("ff", radix: 16).unwrapOr(0)
@@ -77,7 +77,7 @@ func main() {{
     let padded = strings.padLeft("7", toLength: 3, with: "0")
     let rev = reverseClusters("finch")
     assert(parsed == 255 && formatted == "ff" && padded == "007" && rev == "hcnif")
-    print("strings=\(parsed),\(formatted),\(padded),\(rev)")
+    print(f"strings={{parsed}},{{formatted}},{{padded}},{{rev}}")
 
     // 4. `collections`: Queue, Stack, Pair, Either, chunked, frequencies
     let q0: collections.Queue<Int> = collections.emptyQueue()
@@ -94,7 +94,7 @@ func main() {{
     let chunks = collections.chunked([1, 2, 3, 4, 5], size: 2)
     let freqs = frequencies(["a", "b", "a"])
     assert(chunks.count == 3 && freqs.get("a", default: 0) == 2)
-    print("collections=\(first.unwrapOr(0)),\(eitherLeft(e2).unwrapOr(0)),\(chunks.count)")
+    print(f"collections={{first.unwrapOr(0)}},{{eitherLeft(e2).unwrapOr(0)}},{{chunks.count}}")
 
     // 5. `io`: unified runtime File + pure-Finch withFile, HostPort, joinPath, normalizePath
     guard case let .ok(hp) = io.HostPort.parse("127.0.0.1:8080") else {{ return }}
@@ -109,7 +109,7 @@ func main() {{
         f.readLine()
     }}).unwrapOr("")
     assert(fileFirstLine == "hello unified stdlib")
-    print("io=\(hp.port),\(norm),\(fileFirstLine)")
+    print(f"io={{hp.port}},{{norm}},{{fileFirstLine}}")
 
     // 6. `tasks`: unified RetryPolicy + retry + parFilter + yieldNow
     let policy = tasks.RetryPolicy.immediate(attempts: 3)
@@ -125,7 +125,7 @@ func main() {{
     }}).unwrapOr(0)
     let evens = tasks.parFilter([1, 2, 3, 4, 5, 6], limit: 2, predicate: {{ x in x % 2 == 0 }})
     assert(retryVal == 42 && evens.count == 3)
-    print("tasks=\(retryVal),\(evens.count)")
+    print(f"tasks={{retryVal}},{{evens.count}}")
 
     // 7. `sync`: unified Atomic/Mutex/Service + OnceFlag, TokenBucket, BoundedQueue, ActorCell
     let flag = sync.OnceFlag.create()
@@ -141,7 +141,7 @@ func main() {{
     let m2 = sync.Mutex(32)
     let lockedSum = sync.withLocks(m1, m2) {{ a, b in ((a, b), a + b) }}
     assert(lockedSum == 42)
-    print("sync=\(popped),\(lockedSum)")
+    print(f"sync={{popped}},{{lockedSum}}")
 
     // 8. `streams`: unified chain/zip + takeStream, dropStream, foldStream, countStream
     let chained = streams.chain([1, 2, 3], [4, 5])
@@ -149,7 +149,7 @@ func main() {{
     let tail2 = dropStream(streams.chain([1, 2, 3], [4, 5]), count: 3)
     let total = streams.foldStream(streams.chain([10, 20], [12]), initial: 0, combine: {{ acc, x in acc + x }})
     assert(head3.count == 3 && tail2.count == 2 && total == 42)
-    print("streams=\(head3.count),\(tail2.count),\(total)")
+    print(f"streams={{head3.count}},{{tail2.count}},{{total}}")
 
     // 9. `codec` + `json`: roundTripJson, applyField
     let cfg = Config(host: "finch.local", port: 443)
@@ -159,7 +159,7 @@ func main() {{
     let keptPort = applyField(80, .missing)
     assert(cfgJson == cfg && cfgJson2 == cfg)
     assert(patchedPort == 443 && keptPort == 80)
-    print("codec=\(cfgJson.host):\(cfgJson2.port),\(patchedPort),\(keptPort)")
+    print(f"codec={{cfgJson.host}}:{{cfgJson2.port}},{{patchedPort}},{{keptPort}}")
 }}
 "#
     );

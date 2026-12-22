@@ -277,7 +277,7 @@ func wrap<K: Hashable>(_ key: K) -> Int {
 func main() {
     let packet = Packet(
         rows: [], index: [:], previous: nil, read: .err("empty"),
-        describe: { x in "next = \(x + 1)" }, key: 42
+        describe: { x in f"next = {x + 1}" }, key: 42
     )
     let fields = Fields(pair: (0, "a"), rows: [0: "b"])
     let values = Values(item: .some(1), read: .ok(2))
@@ -805,7 +805,7 @@ enum DbError { case failed }
 
 func describe(_ r: Result<Int?, DbError>) -> String {
     match r {
-        case let .ok(.some(n)) => "\(n)"
+        case let .ok(.some(n)) => f"{n}"
         case .ok(.none) => "Guest"
         case let .err(_) => "err"
     }

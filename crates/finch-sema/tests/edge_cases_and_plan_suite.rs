@@ -623,7 +623,7 @@ fn one_field_wrapper_structs_distinct_nominal_identity() {
         r#"
 struct OrderID { let raw: Int }
 struct CustomerID { let raw: Int }
-func receipt(_ id: OrderID) -> String { "Order \(id.raw)" }
+func receipt(_ id: OrderID) -> String { f"Order {id.raw}" }
 func main() {
     let newtype = 42
     print(receipt(OrderID(raw: newtype)))
@@ -635,7 +635,7 @@ func main() {
         r#"
 struct OrderID { let raw: Int }
 struct CustomerID { let raw: Int }
-func receipt(_ id: OrderID) -> String { "Order \(id.raw)" }
+func receipt(_ id: OrderID) -> String { f"Order {id.raw}" }
 func main() {
     let _ = receipt(CustomerID(raw: 42))
 }
@@ -646,7 +646,7 @@ func main() {
     assert_reject(
         r#"
 struct OrderID { let raw: Int }
-func receipt(_ id: OrderID) -> String { "Order \(id.raw)" }
+func receipt(_ id: OrderID) -> String { f"Order {id.raw}" }
 func main() {
     let _ = receipt(42)
 }

@@ -255,7 +255,7 @@ fn nested_input_stops_at_a_source_location_instead_of_overflowing() {
         ("", "a", "[0]"),
         ("", "a", ".count"),
         ("if true {", "return", "}"),
-        (r#""\("#, "1", r#")""#),
+        (r#"f"{"#, "1", r#"}""#),
     ] {
         let statement = format!("{}{}{}", left.repeat(n), leaf, right.repeat(n));
         verify(

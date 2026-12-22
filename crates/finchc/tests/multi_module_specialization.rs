@@ -82,7 +82,7 @@ func main() {
         precondition(b == 8 * i + 235)
         sum += a + b
     }
-    print("ok ticket \(sum)")
+    print(f"ok ticket {sum}")
 }
 "#,
     );
