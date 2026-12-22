@@ -213,8 +213,8 @@ fn concrete_machine_layouts_for_structs_enums_classes_closures_and_existentials(
     assert_eq!(cl.payload_size, 16);
     assert_eq!(cl.alloc_size, OBJ_HEADER_SIZE + 16);
     assert_eq!(cl.alloc_align, 8);
-    assert_eq!(cl.field_offset_from_obj(0), Some(OBJ_HEADER_SIZE));
-    assert_eq!(cl.field_offset_from_obj(1), Some(OBJ_HEADER_SIZE + 8));
+    assert_eq!(cl.payload_offset + cl.fields[0].offset, OBJ_HEADER_SIZE);
+    assert_eq!(cl.payload_offset + cl.fields[1].offset, OBJ_HEADER_SIZE + 8);
     assert!(cl.fields[1].is_weak);
     assert_eq!(cl.fields[1].size, 8);
 
@@ -229,7 +229,6 @@ fn concrete_machine_layouts_for_structs_enums_classes_closures_and_existentials(
     );
     assert_eq!(closure_l.size, 16);
     assert_eq!(closure_l.align, 8);
-    assert_eq!(closure_l.scalar_lanes.len(), 2);
 
     let exist_l = cache.type_layout(
         &m,

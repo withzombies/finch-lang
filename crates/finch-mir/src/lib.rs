@@ -21,8 +21,8 @@ pub mod verify;
 mod kani_proofs;
 
 pub use builder::{
-    AcquireSpec, ForLoopResult, ForLoopSpec, ForLoopTargets, MirBuilder, ParLetPropagateErr,
-    ParLetSlot, ParLetSpec, ScopedBodyTargets, ScopedResult, ScopedSpec,
+    AcquireSpec, MirBuilder, ParLetPropagateErr, ParLetSlot, ParLetSpec, ScopedBodyTargets,
+    ScopedResult, ScopedSpec,
 };
 pub use finch_abi::CallStatus;
 pub use finch_diagnostics::Span;

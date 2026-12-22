@@ -323,19 +323,9 @@ impl MirFunction {
         self.locals.get(local.index())
     }
 
-    /// Returns a mutable reference to the declaration of `local`, if in bounds.
-    pub fn local_decl_mut(&mut self, local: LocalId) -> Option<&mut LocalDecl> {
-        self.locals.get_mut(local.index())
-    }
-
     /// Returns the basic block for `id`, if in bounds.
     pub fn block(&self, id: BlockId) -> Option<&BasicBlock> {
         self.blocks.get(id.index())
-    }
-
-    /// Returns a mutable reference to the basic block for `id`, if in bounds.
-    pub fn block_mut(&mut self, id: BlockId) -> Option<&mut BasicBlock> {
-        self.blocks.get_mut(id.index())
     }
 
     /// Returns the scope metadata for `id`, if in bounds.
@@ -394,20 +384,5 @@ impl MirFunction {
             scope_data.exit_action = Some(id);
         }
         id
-    }
-
-    /// Computes predecessor block lists for every basic block in the CFG.
-    pub fn predecessors(&self) -> Vec<Vec<BlockId>> {
-        let mut preds = vec![Vec::new(); self.blocks.len()];
-        for block in &self.blocks {
-            if let Some(term) = &block.terminator {
-                for succ in term.kind.successors() {
-                    if let Some(slot) = preds.get_mut(succ.index()) {
-                        slot.push(block.id);
-                    }
-                }
-            }
-        }
-        preds
     }
 }

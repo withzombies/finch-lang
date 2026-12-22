@@ -18,8 +18,6 @@ pub enum Projection {
     },
     /// Bounds-checked element indexing into an `Array` using `LocalId` index.
     Index(LocalId),
-    /// Dereference of a compiler-internal boxed storage slot (e.g. shared mutable capture box).
-    DerefBox,
 }
 
 /// A typed memory/slot location rooted at a function local (`_N`).
@@ -54,13 +52,6 @@ impl Place {
         self.projections.is_empty()
     }
 
-    /// Returns `true` if any projection traverses through heap indirection (`ClassField` or `DerefBox`).
-    pub fn traverses_heap(&self) -> bool {
-        self.projections
-            .iter()
-            .any(|p| matches!(p, Projection::ClassField(_) | Projection::DerefBox))
-    }
-
     /// Appends a `Struct` / `Tuple` field projection.
     pub fn field(mut self, index: usize) -> Self {
         self.projections.push(Projection::Field(index));
@@ -83,12 +74,6 @@ impl Place {
     /// Appends an `Array` index projection.
     pub fn index(mut self, idx: LocalId) -> Self {
         self.projections.push(Projection::Index(idx));
-        self
-    }
-
-    /// Appends a `DerefBox` projection.
-    pub fn deref_box(mut self) -> Self {
-        self.projections.push(Projection::DerefBox);
         self
     }
 
@@ -168,14 +153,6 @@ impl MirConst {
     /// Creates a `Float64` constant from an `f64`.
     pub fn float64(value: f64) -> Self {
         Self::Float64(value.to_bits())
-    }
-
-    /// Interprets a `Float64` constant back into an `f64`.
-    pub fn as_f64(&self) -> Option<f64> {
-        match *self {
-            Self::Float64(bits) => Some(f64::from_bits(bits)),
-            _ => None,
-        }
     }
 
     /// Returns the concrete [`MirType`] of this constant.

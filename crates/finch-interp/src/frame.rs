@@ -210,7 +210,6 @@ impl<'m> Frame<'m> {
         for proj in &place.projections {
             value = match *proj {
                 Projection::ClassField(i) => heap.field(value.id()?, i)?,
-                Projection::DerefBox => heap.field(value.id()?, 0)?,
                 Projection::Index(id) => heap.element(value, self.local(id)?.index()?)?,
                 _ => {
                     let (fields, index) = inline_field(value, proj)?;
@@ -280,20 +279,17 @@ impl<'m> Frame<'m> {
         heap: &'a mut Heap<'m>,
         place: &Place,
     ) -> Eval<&'a mut Value> {
-        let split = place
-            .projections
-            .iter()
-            .rposition(|p| matches!(p, Projection::ClassField(_) | Projection::DerefBox));
-        let (mut value, path) = if let Some(i) = split {
+        let mut steps = place.projections.iter().enumerate().rev();
+        let object = steps.find_map(|(i, step)| match *step {
+            Projection::ClassField(field) => Some((i, field)),
+            _ => None,
+        });
+        let (mut value, path) = if let Some((i, field)) = object {
             let prefix = Place {
                 local: place.local,
                 projections: place.projections[..i].to_vec(),
             };
             let id = self.read(heap, &prefix)?.id()?;
-            let field = match place.projections[i] {
-                Projection::ClassField(field) => field,
-                _ => 0,
-            };
             (heap.field_mut(id, field)?, &place.projections[i + 1..])
         } else {
             let Slot::Live(value) = self.slot_mut(place.local)? else {

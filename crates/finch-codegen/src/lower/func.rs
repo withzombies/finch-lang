@@ -9,7 +9,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataId, FuncId as ClifFuncId, Module};
-use finch_abi::{OBJ_HEADER_SIZE, symbols};
+use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_mir::{BlockId, MirFunction, MirType, Operand, Place, Projection};
 
@@ -545,32 +545,15 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
                         }),
                     )
                 }
-                (Projection::ClassField(_) | Projection::DerefBox, MirType::Class(id)) => {
-                    let index = match projection {
-                        Projection::ClassField(index) => *index,
-                        _ => 0,
-                    };
+                (Projection::ClassField(index), MirType::Class(id)) => {
                     let layout = self.cg.layouts.class_layout(self.cg.mir, *id);
-                    let field = layout.fields.get(index).cloned().map(|field| FieldLayout {
+                    let field = layout.fields.get(*index).cloned().map(|field| FieldLayout {
                         offset: layout.payload_offset + field.offset,
                         ..field
                     });
                     (
                         register.or_else(|| addr.map(|addr| load_ptr(fb, addr, 0))),
                         field,
-                    )
-                }
-                (Projection::DerefBox, MirType::OpaqueHandle(_) | MirType::RawPtr) => {
-                    let field = FieldLayout {
-                        offset: OBJ_HEADER_SIZE,
-                        ty: ty.clone(),
-                        size: 0,
-                        align: 1,
-                        is_weak: false,
-                    };
-                    (
-                        register.or_else(|| addr.map(|addr| load_ptr(fb, addr, 0))),
-                        Some(field),
                     )
                 }
                 (Projection::Index(index), MirType::Array(elem_ty)) => {

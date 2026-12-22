@@ -295,11 +295,6 @@ impl MirModule {
                     MirType::Array(elem) => elem,
                     _ => return None,
                 },
-                Projection::DerefBox => match ty {
-                    MirType::Class(cid) => &self.class_def(*cid)?.fields.first()?.ty,
-                    MirType::OpaqueHandle(_) | MirType::RawPtr => ty,
-                    _ => return None,
-                },
             };
         }
         Some(ty)

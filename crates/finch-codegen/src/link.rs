@@ -26,8 +26,6 @@ pub struct LinkOptions {
     /// Additional static archives (e.g. generated Rust FFI wrapper `lib<pkg>.a` files)
     /// or pre-compiled `.o` objects.
     pub extra_libs: Vec<PathBuf>,
-    /// Extra raw flags passed to the platform linker driver.
-    pub extra_flags: Vec<String>,
     /// Optional path where the primary `.o` object file is kept for inspection
     /// (`guide/src/getting-started.md#running-single-file-scripts-with-finchc` line 57).
     pub keep_object: Option<PathBuf>,
@@ -45,7 +43,6 @@ impl LinkOptions {
             output_path: output_path.into(),
             runtime_lib: None,
             extra_libs: Vec::new(),
-            extra_flags: Vec::new(),
             keep_object: None,
             driver: None,
             link_system_libs: true,
@@ -61,12 +58,6 @@ impl LinkOptions {
     /// Appends an additional static archive (e.g. Rust wrapper `lib<pkg>.a`) or object file.
     pub fn with_extra_lib(mut self, path: impl Into<PathBuf>) -> Self {
         self.extra_libs.push(path.into());
-        self
-    }
-
-    /// Appends an extra raw flag passed to the linker driver.
-    pub fn with_extra_flag(mut self, flag: impl Into<String>) -> Self {
-        self.extra_flags.push(flag.into());
         self
     }
 
@@ -282,9 +273,6 @@ pub fn link_objects(
                     .arg("-lm");
             }
         }
-    }
-    for flag in &options.extra_flags {
-        cmd.arg(flag);
     }
     cmd.arg("-o").arg(&staged.path);
 

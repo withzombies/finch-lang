@@ -105,11 +105,6 @@ impl BinaryOp {
         )
     }
 
-    /// Returns `true` if this operation is explicit wrapping arithmetic (`&+`, `&-`, `&*`).
-    pub const fn is_wrapping(self) -> bool {
-        matches!(self, Self::WrapAdd | Self::WrapSub | Self::WrapMul)
-    }
-
     /// Returns `true` if this operation yields a `Bool` result.
     pub const fn is_comparison(self) -> bool {
         matches!(

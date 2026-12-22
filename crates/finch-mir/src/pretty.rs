@@ -350,9 +350,6 @@ pub fn format_place(place: &Place) -> String {
             Projection::Index(idx) => {
                 let _ = write!(out, "[{idx}]");
             }
-            Projection::DerefBox => {
-                out = format!("(*{out})");
-            }
         }
     }
     out

@@ -1,5 +1,5 @@
-//! Concrete machine layouts, field offsets, enum tag/union geometry, and
-//! scalar lane decomposition for MIR types on 64-bit Finch targets.
+//! Concrete machine layouts, field offsets and enum tag/union geometry for
+//! MIR types on 64-bit Finch targets.
 
 mod packing;
 
@@ -7,10 +7,7 @@ pub(crate) use packing::{Packing, TaggedUnion};
 use std::collections::HashMap;
 
 use cranelift_codegen::ir::types;
-use finch_abi::{
-    ExistentialBox, OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE, REGISTER_PAYLOAD_MAX_BYTES,
-    aligned_payload_offset,
-};
+use finch_abi::{ExistentialBox, OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE};
 use finch_mir::{ClassId, EnumId, MirModule, MirType, StructId};
 
 /// Round a known layout up to a power of two. Use `checked_align_up`
@@ -126,16 +123,18 @@ pub struct ClassLayout {
 }
 
 impl ClassLayout {
-    /// Byte offset of `field_index` relative to the object header pointer (`*mut ObjHeader`).
-    pub fn field_offset_from_obj(&self, field_index: usize) -> Option<usize> {
-        self.fields
-            .get(field_index)
-            .map(|f| self.payload_offset + f.offset)
-    }
-
-    /// Byte offset of `field_index` relative to the payload pointer (`*mut u8`).
-    pub fn field_offset_from_payload(&self, field_index: usize) -> Option<usize> {
-        self.fields.get(field_index).map(|f| f.offset)
+    /// The allocation that holds these fields behind an object header.
+    fn holding(payload: StructLayout) -> Self {
+        let alloc_align = OBJ_HEADER_ALIGN.max(payload.align);
+        let payload_offset = align_up(OBJ_HEADER_SIZE, payload.align);
+        Self {
+            alloc_size: align_up(payload_offset + payload.size, alloc_align),
+            alloc_align,
+            payload_offset,
+            payload_size: payload.size,
+            payload_align: payload.align,
+            fields: payload.fields,
+        }
     }
 }
 
@@ -164,12 +163,26 @@ pub struct TypeLayout {
     pub align: usize,
     /// Preferred storage representation.
     pub repr: StorageRepr,
-    /// Scalar lane types when the value can be passed/returned in registers
-    /// (`<= REGISTER_PAYLOAD_MAX_BYTES` and flattened cleanly into `<= 2` scalar lanes).
-    pub scalar_lanes: Vec<types::Type>,
 }
 
 impl TypeLayout {
+    const fn register(size: usize, ty: types::Type) -> Self {
+        Self {
+            size,
+            align: size,
+            repr: StorageRepr::Scalar(ty),
+        }
+    }
+
+    const fn aggregate(size: usize, align: usize) -> Self {
+        let repr = if size == 0 {
+            StorageRepr::ZeroSized
+        } else {
+            StorageRepr::Memory { size, align }
+        };
+        Self { size, align, repr }
+    }
+
     /// Returns `true` if this value has zero size.
     pub const fn is_zero_sized(&self) -> bool {
         self.size == 0
@@ -191,11 +204,6 @@ impl TypeLayout {
             StorageRepr::Scalar(ty) => Some(ty),
             StorageRepr::Memory { .. } => Some(PTR_CLIF_TYPE),
         }
-    }
-
-    /// Returns `true` if this value fits in direct register lanes (`<= REGISTER_PAYLOAD_MAX_BYTES`).
-    pub fn fits_in_registers(&self) -> bool {
-        self.size <= REGISTER_PAYLOAD_MAX_BYTES && self.scalar_lanes.len() <= 2
     }
 }
 
@@ -223,71 +231,15 @@ impl LayoutCache {
         cache
     }
 
-    /// Returns the Cranelift scalar type for a primitive/handle `MirType`, or `None` for composites/void.
-    pub fn scalar_clif_type(ty: &MirType) -> Option<types::Type> {
-        match ty {
-            MirType::Bool => Some(types::I8),
-            MirType::Int { bits, .. } => match bits {
-                8 => Some(types::I8),
-                16 => Some(types::I16),
-                32 => Some(types::I32),
-                64 => Some(types::I64),
-                _ => Some(types::I64),
-            },
-            MirType::Float64 => Some(types::F64),
-            MirType::String
-            | MirType::Array(_)
-            | MirType::Dict(_, _)
-            | MirType::Set(_)
-            | MirType::Stream(_)
-            | MirType::Class(_)
-            | MirType::FnPtr { .. }
-            | MirType::OpaqueHandle(_)
-            | MirType::RawPtr => Some(PTR_CLIF_TYPE),
-            MirType::Void
-            | MirType::Tuple(_)
-            | MirType::Struct(_)
-            | MirType::Enum(_)
-            | MirType::Closure { .. }
-            | MirType::Existential { .. } => None,
-        }
-    }
-
     /// Computes the machine [`TypeLayout`] for any [`MirType`].
     pub fn type_layout(&mut self, module: &MirModule, ty: &MirType) -> TypeLayout {
         match ty {
-            MirType::Void => TypeLayout {
-                size: 0,
-                align: 1,
-                repr: StorageRepr::ZeroSized,
-                scalar_lanes: Vec::new(),
-            },
-            MirType::Bool => TypeLayout {
-                size: 1,
-                align: 1,
-                repr: StorageRepr::Scalar(types::I8),
-                scalar_lanes: vec![types::I8],
-            },
-            MirType::Int { bits, .. } => {
-                let (size, clif_ty) = match bits {
-                    8 => (1, types::I8),
-                    16 => (2, types::I16),
-                    32 => (4, types::I32),
-                    _ => (8, types::I64),
-                };
-                TypeLayout {
-                    size,
-                    align: size,
-                    repr: StorageRepr::Scalar(clif_ty),
-                    scalar_lanes: vec![clif_ty],
-                }
-            }
-            MirType::Float64 => TypeLayout {
-                size: 8,
-                align: 8,
-                repr: StorageRepr::Scalar(types::F64),
-                scalar_lanes: vec![types::F64],
-            },
+            MirType::Void => TypeLayout::aggregate(0, 1),
+            MirType::Bool | MirType::Int { bits: 8, .. } => TypeLayout::register(1, types::I8),
+            MirType::Int { bits: 16, .. } => TypeLayout::register(2, types::I16),
+            MirType::Int { bits: 32, .. } => TypeLayout::register(4, types::I32),
+            MirType::Int { .. } => TypeLayout::register(8, types::I64),
+            MirType::Float64 => TypeLayout::register(8, types::F64),
             MirType::String
             | MirType::Array(_)
             | MirType::Dict(_, _)
@@ -296,95 +248,66 @@ impl LayoutCache {
             | MirType::Class(_)
             | MirType::FnPtr { .. }
             | MirType::OpaqueHandle(_)
-            | MirType::RawPtr => TypeLayout {
-                size: PTR_SIZE,
-                align: PTR_ALIGN,
-                repr: StorageRepr::Scalar(PTR_CLIF_TYPE),
-                scalar_lanes: vec![PTR_CLIF_TYPE],
-            },
-            MirType::Closure { .. } => TypeLayout {
-                size: 2 * PTR_SIZE,
-                align: PTR_ALIGN,
-                repr: StorageRepr::Memory {
-                    size: 2 * PTR_SIZE,
-                    align: PTR_ALIGN,
-                },
-                scalar_lanes: vec![PTR_CLIF_TYPE, PTR_CLIF_TYPE],
-            },
+            | MirType::RawPtr => TypeLayout::register(PTR_SIZE, PTR_CLIF_TYPE),
+            MirType::Closure { .. } => TypeLayout::aggregate(2 * PTR_SIZE, PTR_ALIGN),
             MirType::Existential { .. } => {
-                let size = core::mem::size_of::<ExistentialBox>();
-                let align = core::mem::align_of::<ExistentialBox>();
-                TypeLayout {
-                    size,
-                    align,
-                    repr: StorageRepr::Memory { size, align },
-                    scalar_lanes: vec![PTR_CLIF_TYPE, PTR_CLIF_TYPE],
-                }
+                TypeLayout::aggregate(size_of::<ExistentialBox>(), align_of::<ExistentialBox>())
             }
             MirType::Tuple(elems) => {
                 let layout = self.tuple_layout(module, elems);
-                self.composite_type_layout(layout.size, layout.align)
+                TypeLayout::aggregate(layout.size, layout.align)
             }
-            MirType::Struct(sid) => {
-                let layout = self.struct_layout(module, *sid).clone();
-                self.composite_type_layout(layout.size, layout.align)
+            MirType::Struct(id) => {
+                let layout = self.struct_layout(module, *id);
+                TypeLayout::aggregate(layout.size, layout.align)
             }
-            MirType::Enum(eid) => {
-                let layout = self.enum_layout(module, *eid).clone();
-                self.composite_type_layout(layout.size, layout.align)
+            MirType::Enum(id) => {
+                let layout = self.enum_layout(module, *id);
+                TypeLayout::aggregate(layout.size, layout.align)
             }
-        }
-    }
-
-    fn composite_type_layout(&self, size: usize, align: usize) -> TypeLayout {
-        if size == 0 {
-            return TypeLayout {
-                size: 0,
-                align: align.max(1),
-                repr: StorageRepr::ZeroSized,
-                scalar_lanes: Vec::new(),
-            };
-        }
-        let scalar_lanes = if size <= REGISTER_PAYLOAD_MAX_BYTES {
-            pack_bytes_into_lanes(size)
-        } else {
-            Vec::new()
-        };
-        TypeLayout {
-            size,
-            align,
-            repr: StorageRepr::Memory { size, align },
-            scalar_lanes,
         }
     }
 
     /// Computes field offsets for an anonymous tuple of types.
     pub fn tuple_layout(&mut self, module: &MirModule, elems: &[MirType]) -> StructLayout {
-        self.compute_fields_layout(module, elems.iter().map(|ty| (ty, false)))
+        self.record(module, elems.iter().map(|ty| (ty, false)))
     }
 
-    fn compute_fields_layout<'a>(
+    fn record<'a>(
         &mut self,
         module: &MirModule,
         definitions: impl ExactSizeIterator<Item = (&'a MirType, bool)>,
     ) -> StructLayout {
         let mut packing = Packing::at(0);
-        let mut fields = Vec::with_capacity(definitions.len());
-        for (ty, is_weak) in definitions {
-            let fl = self.type_layout(module, ty);
-            fields.push(FieldLayout {
-                offset: packing.place(fl.size, fl.align),
-                ty: ty.clone(),
-                size: fl.size,
-                align: fl.align,
-                is_weak,
-            });
-        }
+        let fields = self.place(module, &mut packing, definitions);
         StructLayout {
             size: packing.size(),
             align: packing.align,
             fields,
         }
+    }
+
+    /// Place fields one after another. A weak field holds one pointer to a
+    /// control block, whatever its type is.
+    fn place<'a>(
+        &mut self,
+        module: &MirModule,
+        packing: &mut Packing,
+        definitions: impl ExactSizeIterator<Item = (&'a MirType, bool)>,
+    ) -> Vec<FieldLayout> {
+        let mut fields = Vec::with_capacity(definitions.len());
+        for (ty, is_weak) in definitions {
+            let stored = if is_weak { &MirType::RawPtr } else { ty };
+            let TypeLayout { size, align, .. } = self.type_layout(module, stored);
+            fields.push(FieldLayout {
+                offset: packing.place(size, align),
+                ty: ty.clone(),
+                size,
+                align,
+                is_weak,
+            });
+        }
+        fields
     }
 
     /// Computes and caches the layout of `StructId`.
@@ -393,8 +316,7 @@ impl LayoutCache {
             let fields = module
                 .struct_def(id)
                 .map_or(&[][..], |def| def.fields.as_slice());
-            let layout =
-                self.compute_fields_layout(module, fields.iter().map(|f| (&f.ty, f.is_weak)));
+            let layout = self.record(module, fields.iter().map(|f| (&f.ty, f.is_weak)));
             self.structs.insert(id, layout);
         }
         &self.structs[&id]
@@ -404,191 +326,85 @@ impl LayoutCache {
     pub fn enum_layout(&mut self, module: &MirModule, id: EnumId) -> &EnumLayout {
         if !self.enums.contains_key(&id) {
             let def = module.enum_def(id);
-            let beside_tag = def.and_then(|d| d.beside_tag);
-            let variants_def = def.map(|d| d.variants.clone()).unwrap_or_default();
-
-            if variants_def.is_empty() {
+            let beside_tag = def.and_then(|def| def.beside_tag);
+            let cases = def.map_or(&[][..], |def| def.variants.as_slice());
+            let layout = if cases.is_empty() {
                 // Empty enum (`Never`): zero-sized, no discriminant tag.
-                self.enums.insert(
-                    id,
-                    EnumLayout {
-                        size: 0,
-                        align: 1,
-                        tag_offset: 0,
-                        has_tag: false,
-                        payload_offset: 0,
-                        variants: Vec::new(),
-                    },
-                );
-            } else {
-                // First pass: find max payload alignment across all variants.
-                let mut max_payload_align = 1usize;
-                type VariantFieldSizes = Vec<(MirType, usize, usize)>;
-                let mut variant_field_layouts: Vec<(u32, VariantFieldSizes)> =
-                    Vec::with_capacity(variants_def.len());
-                for v in &variants_def {
-                    let mut v_fields = Vec::with_capacity(v.fields.len());
-                    for fty in &v.fields {
-                        let fl = self.type_layout(module, fty);
-                        max_payload_align = max_payload_align.max(fl.align);
-                        v_fields.push((fty.clone(), fl.size, fl.align));
-                    }
-                    variant_field_layouts.push((v.tag, v_fields));
+                EnumLayout {
+                    size: 0,
+                    align: 1,
+                    tag_offset: 0,
+                    has_tag: false,
+                    payload_offset: 0,
+                    variants: Vec::new(),
                 }
-
-                let mut union = TaggedUnion::new(max_payload_align);
-                let mut variants = Vec::with_capacity(variant_field_layouts.len());
-                for (tag, v_fields) in variant_field_layouts {
+            } else {
+                // All payloads start at one offset, which suits every case.
+                let fields = cases.iter().flat_map(|case| &case.fields);
+                let align = fields.map(|ty| self.type_layout(module, ty).align).max();
+                let mut union = TaggedUnion::new(align.unwrap_or(1));
+                let mut variants = Vec::with_capacity(cases.len());
+                for case in cases {
                     let mut packing = Packing::at(union.payload_offset);
-                    let mut fields = Vec::with_capacity(v_fields.len());
-                    for (index, (fty, fsize, falign)) in v_fields.into_iter().enumerate() {
+                    let mut fields = Vec::with_capacity(case.fields.len());
+                    for (index, ty) in case.fields.iter().enumerate() {
+                        let TypeLayout { size, align, .. } = self.type_layout(module, ty);
                         let beside_tag = (beside_tag == Some(index))
-                            .then(|| union.room_beside_tag(fsize, falign))
+                            .then(|| union.room_beside_tag(size, align))
                             .flatten();
                         fields.push(FieldLayout {
-                            offset: beside_tag.unwrap_or_else(|| packing.place(fsize, falign)),
-                            ty: fty,
-                            size: fsize,
-                            align: falign,
+                            offset: beside_tag.unwrap_or_else(|| packing.place(size, align)),
+                            ty: ty.clone(),
+                            size,
+                            align,
                             is_weak: false,
                         });
                     }
-                    let end_offset = union.add_variant((!fields.is_empty()).then_some(packing));
                     variants.push(EnumVariantLayout {
-                        tag,
+                        tag: case.tag,
+                        end_offset: union.add_variant((!fields.is_empty()).then_some(packing)),
                         fields,
-                        end_offset,
                     });
                 }
-
-                self.enums.insert(
-                    id,
-                    EnumLayout {
-                        size: union.size(),
-                        align: union.align,
-                        tag_offset: 0,
-                        has_tag: true,
-                        payload_offset: union.payload_offset,
-                        variants,
-                    },
-                );
-            }
+                EnumLayout {
+                    size: union.size(),
+                    align: union.align,
+                    tag_offset: 0,
+                    has_tag: true,
+                    payload_offset: union.payload_offset,
+                    variants,
+                }
+            };
+            self.enums.insert(id, layout);
         }
         &self.enums[&id]
     }
 
     /// Computes and caches the heap object layout of `ClassId`.
-    ///
-    /// Note: `weak var` fields are stored as a single pointer (`*mut WeakControlBlock`,
-    /// 8 bytes, 8-byte aligned) regardless of the source-level `Optional<Class>` MIR type.
     pub fn class_layout(&mut self, module: &MirModule, id: ClassId) -> &ClassLayout {
         if !self.classes.contains_key(&id) {
-            let def_fields = module
+            let fields = module
                 .class_def(id)
-                .map(|d| d.fields.clone())
-                .unwrap_or_default();
-
-            let mut packing = Packing::at(0);
-            let mut fields = Vec::with_capacity(def_fields.len());
-            for f in &def_fields {
-                let (fsize, falign) = if f.is_weak {
-                    (PTR_SIZE, PTR_ALIGN)
-                } else {
-                    let fl = self.type_layout(module, &f.ty);
-                    (fl.size, fl.align)
-                };
-                fields.push(FieldLayout {
-                    offset: packing.place(fsize, falign),
-                    ty: f.ty.clone(),
-                    size: fsize,
-                    align: falign,
-                    is_weak: f.is_weak,
-                });
-            }
-
-            let payload_size = packing.size();
-            let payload_align = packing.align;
-            let alloc_align = OBJ_HEADER_ALIGN.max(payload_align);
-            let payload_offset = aligned_payload_offset(OBJ_HEADER_SIZE, payload_align);
-            let alloc_size = align_up(payload_offset + payload_size, alloc_align);
-
-            self.classes.insert(
-                id,
-                ClassLayout {
-                    alloc_size,
-                    alloc_align,
-                    payload_offset,
-                    payload_size,
-                    payload_align,
-                    fields,
-                },
-            );
+                .map_or(&[][..], |def| def.fields.as_slice());
+            let fields = self.record(module, fields.iter().map(|f| (&f.ty, f.is_weak)));
+            self.classes.insert(id, ClassLayout::holding(fields));
         }
         &self.classes[&id]
     }
 
-    /// Computes a heap box layout for boxing an arbitrary concrete [`MirType`]
-    /// (used for `any Trait` existential payloads and closure environments).
+    /// The object that boxes one value for `any Trait`.
     pub fn boxed_value_layout(&mut self, module: &MirModule, ty: &MirType) -> ClassLayout {
-        let fl = self.type_layout(module, ty);
-        let payload_align = fl.align.max(1);
-        let payload_size = fl.size;
-        let alloc_align = OBJ_HEADER_ALIGN.max(payload_align);
-        let payload_offset = aligned_payload_offset(OBJ_HEADER_SIZE, payload_align);
-        let alloc_size = align_up(payload_offset + payload_size, alloc_align);
-        ClassLayout {
-            alloc_size,
-            alloc_align,
-            payload_offset,
-            payload_size,
-            payload_align,
-            fields: vec![FieldLayout {
-                offset: 0,
-                ty: ty.clone(),
-                size: fl.size,
-                align: fl.align,
-                is_weak: false,
-            }],
-        }
+        self.closure_env_layout(module, std::slice::from_ref(ty))
     }
 
-    /// Computes a heap object layout for a closure capture environment holding `capture_tys`.
+    /// The object that holds what a closure captures.
     pub fn closure_env_layout(
         &mut self,
         module: &MirModule,
         capture_tys: &[MirType],
     ) -> ClassLayout {
-        let sl = self.tuple_layout(module, capture_tys);
-        let payload_align = sl.align.max(1);
-        let payload_size = sl.size;
-        let alloc_align = OBJ_HEADER_ALIGN.max(payload_align);
-        let payload_offset = aligned_payload_offset(OBJ_HEADER_SIZE, payload_align);
-        let alloc_size = align_up(payload_offset + payload_size, alloc_align);
-        ClassLayout {
-            alloc_size,
-            alloc_align,
-            payload_offset,
-            payload_size,
-            payload_align,
-            fields: sl.fields,
-        }
+        ClassLayout::holding(self.tuple_layout(module, capture_tys))
     }
-}
-
-/// Packs a composite value of `size <= 16` bytes into 1 or 2 integer register lanes.
-fn pack_bytes_into_lanes(size: usize) -> Vec<types::Type> {
-    if size == 0 {
-        Vec::new()
-    } else if size <= 8 {
-        vec![types::I64]
-    } else {
-        vec![types::I64, types::I64]
-    }
-}
-
-/// Returns `true` if `ty` contains any `MirType` slot that owns an ARC heap claim.
-pub fn type_has_arc_slots(module: &MirModule, ty: &MirType) -> bool {
-    ty.needs_arc(module)
 }
 
 #[cfg(test)]
@@ -751,10 +567,6 @@ mod tests {
         assert!(cl.fields[1].is_weak);
         assert_eq!(cl.fields[1].size, PTR_SIZE);
         assert_eq!(cl.fields[1].align, PTR_ALIGN);
-        assert_eq!(
-            cl.field_offset_from_obj(0),
-            Some(cl.payload_offset + cl.fields[0].offset)
-        );
 
         // Boxed value and closure env layouts.
         let boxed = cache.boxed_value_layout(&module, &MirType::Struct(sid));

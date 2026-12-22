@@ -304,10 +304,8 @@ fn binary_op_distinguishes_checked_and_wrapping_arithmetic() {
         BinaryOp::Rem,
     ] {
         assert!(op.is_checked());
-        assert!(!op.is_wrapping());
     }
     for op in [BinaryOp::WrapAdd, BinaryOp::WrapSub, BinaryOp::WrapMul] {
-        assert!(op.is_wrapping());
         assert!(!op.is_checked());
     }
     for op in [
