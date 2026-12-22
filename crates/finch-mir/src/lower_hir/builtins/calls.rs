@@ -130,19 +130,19 @@ fn defaults(wk: WellKnown) -> Option<(usize, usize, i64)> {
 
 impl FnLowerer<'_, '_> {
     /// Evaluate an expression. `None` means that it diverged.
-    pub(super) fn eval(&mut self, expr: &HirExpr) -> Option<Operand> {
+    pub(in crate::lower_hir) fn eval(&mut self, expr: &HirExpr) -> Option<Operand> {
         let value = self.lower_expr(expr);
         self.is_live().then_some(value)
     }
 
     /// Append the values of `args` in source order.
-    pub(super) fn eval_all(
+    pub(in crate::lower_hir) fn eval_all(
         &mut self,
         mut operands: Vec<Operand>,
         args: &[HirExpr],
     ) -> Option<Vec<Operand>> {
-        for arg in args {
-            operands.push(self.eval(arg)?);
+        for (i, arg) in args.iter().enumerate() {
+            operands.push(self.eval_before(arg, &args[i + 1..])?);
         }
         Some(operands)
     }

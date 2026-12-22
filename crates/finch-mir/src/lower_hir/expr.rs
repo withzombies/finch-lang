@@ -4,8 +4,11 @@
 
 use finch_abi::symbols;
 use finch_diagnostics::Span;
-use finch_sema::hir::{BinaryOp as AstBinOp, HirCondition, HirField, UnaryOp as AstUnOp};
+use finch_sema::hir::{
+    BinaryOp as AstBinOp, HirCondition, HirField, HirStmt, HirStmtKind, UnaryOp as AstUnOp,
+};
 use finch_sema::updates::{Operands, UpdateKind, update};
+use finch_sema::visit::{Visitor, visit_expr};
 use finch_sema::{CallTarget, ConstValue, DefId, HirExpr, HirExprKind, Ty, WellKnown};
 
 use crate::ir::{
@@ -15,6 +18,25 @@ use crate::ir::{
 
 use super::fn_lower::FnLowerer;
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
+
+/// Whether evaluating `expr` can give a variable another value or move it
+/// away. A closure in `expr` does not count: a variable that it assigns lives
+/// in a cell, and reading the cell copies the value.
+fn assigns_variable(expr: &HirExpr) -> bool {
+    struct Search(bool);
+    impl Visitor for Search {
+        fn statement(&mut self, statement: &HirStmt) {
+            self.0 |= matches!(statement.kind, HirStmtKind::Assign { .. });
+        }
+        fn expression(&mut self, expr: &HirExpr) -> bool {
+            self.0 |= matches!(expr.kind, HirExprKind::Move { .. });
+            !self.0 && !matches!(expr.kind, HirExprKind::Closure { .. })
+        }
+    }
+    let mut search = Search(false);
+    visit_expr(expr, &mut search);
+    search.0
+}
 
 impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// Source closures always take an outcome pointer, including when
@@ -112,11 +134,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     _ => MirType::i64(),
                 };
                 let mut ops = Vec::with_capacity(elems.len());
-                for e in elems {
-                    let op = self.lower_expr(e);
-                    if !self.is_live() {
+                for (i, e) in elems.iter().enumerate() {
+                    let Some(op) = self.eval_before(e, &elems[i + 1..]) else {
                         return Operand::const_void();
-                    }
+                    };
                     let op = if let Some(ref exp_ty) = elem_sema_ty {
                         self.coerce_to_expected(op, &e.ty, exp_ty, e.span)
                     } else {
@@ -147,11 +168,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     self.b
                         .save_as("dict_lit", Operand::empty(mty.clone()), mty.clone(), span);
                 for (k, v) in entries {
-                    let kop = self.lower_expr(k);
-                    let vop = self.lower_expr(v);
-                    if !self.is_live() {
+                    let kop = self.eval_before(k, std::slice::from_ref(v));
+                    let (Some(kop), Some(vop)) = (kop, self.eval(v)) else {
                         return Operand::const_void();
-                    }
+                    };
                     let kop = if let Some(ref kt) = k_sema_ty {
                         self.coerce_to_expected(kop, &k.ty, kt, k.span)
                     } else {
@@ -383,6 +403,18 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.internal_error_operand("missing module constant", expr_ty, span)
     }
 
+    /// Evaluate `expr`, the operand before `later`. The result can name the
+    /// place of a variable, so it needs a copy if `later` assigns one. The
+    /// caller can read the result more than once, as with a variable.
+    pub(super) fn eval_before(&mut self, expr: &HirExpr, later: &[HirExpr]) -> Option<Operand> {
+        let value = self.eval(expr)?;
+        if !matches!(value, Operand::Copy(_)) || !later.iter().any(assigns_variable) {
+            return Some(value);
+        }
+        let ty = self.lower_ty(&expr.ty);
+        Some(Operand::copy_local(self.b.save(value, ty, expr.span)))
+    }
+
     /// Freeze the current value before evaluating any later side effects.
     pub(super) fn save_expr(&mut self, expr: &HirExpr) -> Option<LocalId> {
         let value = self.lower_expr(expr);
@@ -551,10 +583,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
 
         // 3. Evaluate LHS then RHS left-to-right.
-        let lval = self.lower_expr(lhs);
-        if !self.is_live() {
+        let Some(lval) = self.eval_before(lhs, std::slice::from_ref(rhs)) else {
             return Operand::const_void();
-        }
+        };
         if op == AstBinOp::Add && self.resolve_ty(&lhs.ty) == Ty::String {
             let more = Operands::Values(std::slice::from_ref(rhs));
             return self.lower_update(UpdateKind::StringJoin, lval, &lhs.ty, &more, span);
@@ -1178,13 +1209,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             && (self.ctx.options.optimize
                 || id.declaration().lowering == finch_abi::builtins::Lowering::Runtime)
         {
-            let mut operands = Vec::with_capacity(args.len());
-            for arg in args {
-                operands.push(self.lower_expr(arg));
-                if !self.is_live() {
-                    return Operand::const_void();
-                }
-            }
+            let Some(operands) = self.eval_all(Vec::new(), args) else {
+                return Operand::const_void();
+            };
             // Argument evaluation can exhaust the request budget. Never
             // start new I/O in that case. Release operations must still
             // consume their handle, and a successful acquisition must
@@ -1222,7 +1249,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
 
         // Evaluate the receiver once before dispatch.
-        let eval_rec = receiver.and_then(|r| self.eval_receiver(r));
+        let eval_rec = receiver.and_then(|receiver| {
+            let value = self.eval_before(receiver, args)?;
+            Some((value, self.resolve_ty(&receiver.ty)))
+        });
         if !self.is_live() {
             return Operand::const_void();
         }
@@ -1632,11 +1662,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         mut expected: impl Iterator<Item = &'b Ty>,
         out: &mut Vec<Operand>,
     ) -> bool {
-        for arg in args {
-            let value = self.lower_expr(arg);
-            if !self.is_live() {
+        for (i, arg) in args.iter().enumerate() {
+            let Some(value) = self.eval_before(arg, &args[i + 1..]) else {
                 return false;
-            }
+            };
             let value = match expected.next() {
                 Some(ty) => self.coerce_to_expected(value, &arg.ty, ty, arg.span),
                 None => value,

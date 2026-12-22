@@ -390,7 +390,7 @@ impl FnLowerer<'_, '_> {
         span: Span,
     ) -> Option<Operand> {
         let [key, fallback] = args else { return None };
-        let key = self.eval(key)?;
+        let key = self.eval_before(key, std::slice::from_ref(fallback))?;
         let fallback = self.eval(fallback)?;
         let ty = self.lower_ty(ret_ty);
         let optional = MirType::Enum(self.ctx.ensure_optional_mir(&ty));
