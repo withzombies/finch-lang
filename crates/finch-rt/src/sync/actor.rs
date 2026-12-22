@@ -309,6 +309,7 @@ pub extern "C" fn rt_actor_exit(actor: *mut ObjHeader) {
 pub extern "C" fn rt_actor_inline_enter() {
     let task = scheduler_hooks().current_task_id();
     frames(task).push(task, None);
+    crate::scope::nesting::enter_inline();
 }
 
 /// Restore the parent's turn only after the inline child finishes cleanup.
@@ -316,6 +317,7 @@ pub extern "C" fn rt_actor_inline_enter() {
 pub extern "C" fn rt_actor_inline_exit() {
     let task = scheduler_hooks().current_task_id();
     frames(task).pop(task, None);
+    crate::scope::nesting::exit_inline();
 }
 
 #[cfg(test)]

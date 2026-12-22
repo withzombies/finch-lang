@@ -215,25 +215,31 @@ func depth(_ n: Int) -> Int {
 func main() { precondition(depth(20_000) == 20_000) }
 ```
 
-Finch runs the child on the parent's stack in two cases:
+Finch runs the child on the parent's stack in three cases:
 
 - The child is the last `par let` before the parent reads an answer.
   Earlier siblings still go to other workers.
-- The parent starts waiting and a child has not begun. This includes
-  `scope.spawn` children at the end of `withScope`.
+- The child's `scope.spawn` is the last thing that `withScope` does. It can
+  be inside an `if` or `match`, but not in a loop.
+- The parent starts waiting and a child has not begun.
 
 The child keeps its own result, failure and cancellation. Endless recursion
-of the first kind stops with a stack overflow message and a source line.
+of the first two kinds stops with a stack overflow message and a source line.
 
-Do not rely on this to bound memory. A free worker can take a waiting child
-first and give it a new stack. A function that starts two children at every
+Do not rely on this to bound memory. In the third case a free worker can
+take the child first and give it a new stack. A function that starts two children at every
 level can queue tasks faster than they finish. Finch has no limit on the
 number of tasks. If input controls the depth, limit it or use a loop with a
 worklist.
 
 `finch lint` warns with `L0028` when every path through a function calls or
 starts it again. It cannot see a loop in the data, such as two folders that
-contain each other.
+contain each other. If tasks are nested 100,000 deep, the running program
+prints one warning with the line that starts them, and continues:
+
+```text
+finch runtime warning: tasks are nested 100000 deep, probably endless recursion, in a task started at main.finch:6:13
+```
 
 Now both answers matter. At depth ten this tree has 1,024 leaves.
 Give the whole tree one pool so its branches share the same limit.

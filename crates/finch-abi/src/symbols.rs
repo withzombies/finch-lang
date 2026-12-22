@@ -102,6 +102,7 @@ pub const RT_TASK_READ: &str = "rt_task_read";
 pub const RT_TASK_JOIN: &str = "rt_task_join";
 pub const RT_SCOPE_SIGNAL_ERR: &str = "rt_scope_signal_err";
 pub const RT_SCOPE_CANCEL: &str = "rt_scope_cancel";
+pub const RT_SCOPE_HOLD_NEXT: &str = "rt_scope_hold_next";
 pub const RT_SCOPE_DRAIN: &str = "rt_scope_drain";
 pub const RT_SCOPE_END: &str = "rt_scope_end";
 pub const RT_SCOPE_WITH_TIMEOUT: &str = "rt_scope_with_timeout";
@@ -511,6 +512,12 @@ pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
     },
     RuntimeSymbol {
         name: RT_SCOPE_CANCEL,
+        category: SymbolCategory::Scheduler,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_SCOPE_HOLD_NEXT,
         category: SymbolCategory::Scheduler,
         may_park: false,
         may_trap: false,

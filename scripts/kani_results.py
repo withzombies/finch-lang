@@ -61,11 +61,10 @@ REQUIRED = {
     "runtime": {
         "kani_proofs::task_contracts::proof_first_dispatch_contract": 2,
         "kani_proofs::task_contracts::proof_child_claim_contract": 3,
-        "kani_proofs::scope_and_sync::proof_child_has_one_runner": 3,
-        "kani_proofs::scope_and_sync::proof_claimed_call_frame": 2,
         "kani_proofs::task_contracts::proof_stack_extension_contract": 3,
         "kani_proofs::task_contracts::proof_segment_size_contract": 3,
         "kani_proofs::task_contracts::proof_child_admission_contract": 4,
+        "kani_proofs::task_contracts::proof_task_nesting_contract": 3,
         "kani_proofs::uring::proof_file_admission": 5,
         "kani_proofs::uring::proof_descriptor_ownership": 3,
         "kani_proofs::io_calls::file::proof_io_file_leases": 4,
@@ -228,6 +227,8 @@ REQUIRED = {
         "kani_proofs::codec_and_core_io::proof_core_io_print_c_abi_null_and_primitives": 4,
     },
     "scheduler": {
+        "kani_proofs::scope_and_sync::proof_child_has_one_runner": 3,
+        "kani_proofs::scope_and_sync::proof_claimed_call_frame": 2,
         "kani_proofs::ring_queue::proof_uring_reaped_completions": 4,
         "kani_proofs::ring_queue::proof_uring_sqe_retry": 4,
         "kani_proofs::ring_queue::proof_uring_submission_accepted": 1,

@@ -3653,5 +3653,29 @@
     "after": "    let empty = true;\n",
     "harness": "kani_proofs::task_contracts::proof_first_dispatch_contract",
     "expect": "|made: &bool| slot.is_some() && *made == old(slot.is_none())"
+  },
+  {
+    "id": "nesting-count-wraps",
+    "path": "crates/finch-rt/src/scope/nesting.rs",
+    "before": "parent.saturating_add(1)",
+    "after": "parent.wrapping_add(1)",
+    "harness": "kani_proofs::task_contracts::proof_task_nesting_contract",
+    "expect": "|out: &(u32, bool)| { let next = u64::from(parent) + 1; u64::from(out.0) == next.min(u64::from(u32::MAX)) && out.1 == (next >= u64::from(DEEP) && !warned) }"
+  },
+  {
+    "id": "nesting-warn-late",
+    "path": "crates/finch-rt/src/scope/nesting.rs",
+    "before": "next >= DEEP && !warned",
+    "after": "next > DEEP && !warned",
+    "harness": "kani_proofs::task_contracts::proof_task_nesting_contract",
+    "expect": "|out: &(u32, bool)| { let next = u64::from(parent) + 1; u64::from(out.0) == next.min(u64::from(u32::MAX)) && out.1 == (next >= u64::from(DEEP) && !warned) }"
+  },
+  {
+    "id": "nesting-warn-again",
+    "path": "crates/finch-rt/src/scope/nesting.rs",
+    "before": "next >= DEEP && !warned",
+    "after": "next >= DEEP",
+    "harness": "kani_proofs::task_contracts::proof_task_nesting_contract",
+    "expect": "|out: &(u32, bool)| { let next = u64::from(parent) + 1; u64::from(out.0) == next.min(u64::from(u32::MAX)) && out.1 == (next >= u64::from(DEEP) && !warned) }"
   }
 ]

@@ -7,12 +7,14 @@
 
 mod tree;
 
+use super::admission::{Launch as Launching, admit};
 use super::claim::{Compiled, Place, Runner, take_child};
 use std::any::Any;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use finch_abi::CallStatus;
+use finch_abi::tbb::SiblingAdmission;
 
 use crate::sched::park::WaitPolicy;
 use crate::sync::actor::waits;
@@ -261,6 +263,9 @@ struct Launch {
     source: Option<waits::FallibleChild>,
 }
 
+/// The scheduler's entry for a child.
+type Start = Box<dyn FnOnce(TaskId) + Send + 'static>;
+
 struct Child {
     slot: ChildSlot,
     launch: Option<Launch>,
@@ -280,6 +285,10 @@ struct ScopeInner {
     live_count: usize,
     /// The first child that a draining owner has not considered yet.
     next_claim: usize,
+    /// The compiler proved that the owner drains right after the next spawn.
+    hold_next: bool,
+    /// That child, registered but not queued. The drain runs or queues it.
+    held: Option<(u64, Start)>,
     children: Vec<Child>,
     first_error: Option<FirstErrorSlot>,
     secondary_errors: Vec<SecondaryErrorInfo>,
@@ -383,6 +392,8 @@ impl Scope {
                 admission: Admission::Open,
                 live_count: 0,
                 next_claim: 0,
+                hold_next: false,
+                held: None,
                 children: Vec::new(),
                 first_error: None,
                 secondary_errors: Vec::new(),
@@ -580,7 +591,13 @@ impl Scope {
         F: FnOnce(&ChildContext, Option<Compiled>) -> ChildOutcome + Send + 'static,
     {
         let place = compiled.as_ref().and_then(|_| Place::here());
-        let child_id = {
+        let at = Launching {
+            cancelled: false,
+            masked: scheduler_hooks().is_cancel_masked(),
+            bounded: place.is_none(),
+            parent_waits: true,
+        };
+        let (child_id, hold) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if !inner.admission.is_open() {
                 drop(inner);
@@ -589,6 +606,9 @@ impl Scope {
             }
             let child_id = inner.children.len() as u64 + 1;
             inner.live_count += 1;
+            // Anything that would refuse the claim at the drain queues now.
+            let hold =
+                std::mem::take(&mut inner.hold_next) && admit(at) == Some(SiblingAdmission::Inline);
             let source = propagates_err
                 .then(|| waits::register_fallible(self.id, child_id, self.owner_task_id));
             inner.children.push(Child {
@@ -599,14 +619,14 @@ impl Scope {
                     source,
                 }),
             });
-            child_id
+            (child_id, hold)
         };
 
         let scope_for_child = Arc::clone(self);
         // Children inherit the parent's ambient `tasks.Pool` and stage depth.
         let inherited_ambient = crate::scope::pool::inherit_snapshot();
         let interruptible = waits::can_be_interrupted();
-        let task_id = scheduler_hooks().spawn_child_task(Box::new(move |tid| {
+        let start: Start = Box::new(move |tid| {
             let (enter, launch) = {
                 let mut inner = scope_for_child
                     .inner
@@ -643,8 +663,22 @@ impl Scope {
             let outcome = work(&ctx, compiled);
             drop(ambient_guard);
             scope_for_child.finish_child(child_id, outcome, source);
-        }));
+        });
+        if hold {
+            self.lock().held = Some((child_id, start));
+        } else {
+            self.queue(child_id, start);
+        }
 
+        Some(ChildHandle {
+            scope_id: self.id,
+            child_id,
+        })
+    }
+
+    fn queue(&self, child_id: u64, start: Start) {
+        super::nesting::check();
+        let task_id = scheduler_hooks().spawn_child_task(start);
         // Record task_id and catch any cancellation that raced with spawning.
         let need_cancel_notify = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -656,11 +690,31 @@ impl Scope {
         if need_cancel_notify {
             scheduler_hooks().notify_task_interrupted(task_id, Interruption::Cancelled);
         }
+    }
 
-        Some(ChildHandle {
-            scope_id: self.id,
-            child_id,
-        })
+    /// Keep the next compiled child away from the workers. The caller drains
+    /// this scope right after that spawn and does nothing else in between.
+    pub(super) fn hold_next(&self) {
+        self.lock().hold_next = true;
+    }
+
+    /// Run the held child here if this task still may, or queue it. A child
+    /// cancelled in the meantime also goes through the queue, which finishes
+    /// it without entering its body.
+    pub(super) fn claim_held(&self) -> Option<(u64, Compiled)> {
+        let (child_id, start) = self.lock().held.take()?;
+        let claimed = self.claim(Some(child_id));
+        if claimed.is_none() {
+            self.queue(child_id, start);
+        }
+        claimed
+    }
+
+    fn queue_held(&self) {
+        let held = self.lock().held.take();
+        if let Some((child_id, start)) = held {
+            self.queue(child_id, start);
+        }
     }
 
     /// Delivers a targeted interruption (`Interruption::Targeted(self.id)`) to
@@ -970,6 +1024,7 @@ impl Scope {
     pub fn drain(&self) -> ScopeExitOutcome {
         let _mask = CancelMaskGuard::enter();
         self.close();
+        self.queue_held();
         let hooks = scheduler_hooks();
 
         // A nested function can own a separate scope without an explicit
@@ -1475,6 +1530,22 @@ pub unsafe extern "C" fn rt_free_raw(ptr: *mut u8, size: usize) {
     // SAFETY: Caller guarantees `ptr` was allocated by `rt_alloc_raw(size)`.
     // KANI: proof_scope_raw_alloc_free_alignment_and_zeroing
     unsafe { std::alloc::dealloc(ptr, layout) };
+}
+
+/// Announce that the owner drains `scope` right after its next spawn, so the
+/// child can wait for that drain instead of a worker.
+///
+/// # Safety
+/// `scope` must be null or a valid live `RtScope` pointer.
+// SAFETY: The generated caller borrows its open scope for this call only.
+// KANI: proof_scope_c_abi_handle_and_null_guards
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_scope_hold_next(scope: *mut RtScope) {
+    // SAFETY: The caller supplies a live scope or null.
+    // KANI: proof_scope_c_abi_handle_and_null_guards
+    if let Some(scope) = unsafe { scope.as_ref() } {
+        scope.scope.hold_next();
+    }
 }
 
 /// Spawns a zero-arg `ThreeExit` void Finch closure (`scope.spawn { ... }`).

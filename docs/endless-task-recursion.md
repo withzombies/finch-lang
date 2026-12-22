@@ -1,9 +1,10 @@
 # Bug — Recursion that starts tasks still uses all memory
 
-**Status** — Partly fixed. Examples 1 and 2 now stop with a message and a
-source line. Examples 3, 4 and 5 still use all memory, which is
-[accepted](#decision-no-limit-but-a-warning). A lint warns about all but
-example 4. See [what changed](#what-changed).
+**Status** — Fixed as far as intended. Examples 1, 2 and 3 now stop with a
+message and a source line. Examples 4 and 5 still use all memory, which is
+[accepted](#decision-no-limit-but-warnings), and print a warning first. A
+lint reports all but example 4 before the program runs. See
+[what changed](#what-changed).
 
 **Severity** — High. A small mistake can use all the memory on the machine.
 In a server that starts tasks while following user data, a loop in that data
@@ -31,23 +32,26 @@ here every task makes one call and then waits.
 No new limit was added. Recursive tasks now need fewer stacks:
 
 - The last `par let` before a wait runs on its parent's stack.
+- A `scope.spawn` that ends a `withScope` body does the same.
 - A queued task has no stack until a worker first runs it.
 - A waiting parent can run a child that no worker has started.
 - More ordinary calls that end a function become loops.
 
 Release builds, one run each, on an 18-core machine that was also running
-tests. A watchdog killed examples 3 and 4 at 4 GiB and example 5 at 20 GiB.
+tests. A watchdog killed example 4 at 6 GiB and example 5 at 20 GiB.
 
 | Example | Result | Time | Peak memory |
 | --- | --- | --- | --- |
-| 1. `par let` | Stack overflow message | 0.8 s | 1.4 GiB |
-| 2. Three functions | Stack overflow message | 0.6 s | 1.4 GiB |
-| 3. `scope.spawn` | Killed | 5.9 s | over 4 GiB |
-| 4. Loop in the data | Killed | 6.0 s | over 4 GiB |
-| 5. Two tasks per call | Killed | 11.4 s | over 20 GiB |
+| 1. `par let` | Stack overflow message | 0.4 s | 1.5 GiB |
+| 2. Three functions | Stack overflow message | 0.4 s | 1.6 GiB |
+| 3. `scope.spawn` | Stack overflow message | 1.3 s | 4.1 GiB |
+| 4. Loop in the data | Warning, then killed | 5.7 s | over 6 GiB |
+| 5. Two tasks per call | Warning, then killed | 10.6 s | over 20 GiB |
 
-In examples 3 and 4, other workers sometimes take the child before its
-parent can. Each time the chain moves to a new stack, so no single stack
+Example 3 uses more because every level also opens a scope on the heap.
+
+In example 4 the `spawn` is in a loop, so the compiler cannot tell which
+one is last. Other workers sometimes take the child before its parent can. Each time the chain moves to a new stack, so no single stack
 reaches its limit. Example 5 keeps one deep stack on each worker. With 18
 workers that alone allows about 25 GiB, plus the queued tasks.
 
@@ -56,14 +60,14 @@ Programs that end use much less memory:
 | Program | Before | After |
 | --- | --- | --- |
 | Two `par let` calls per level, 17 levels | 1,095 MiB | 75 to 83 MiB |
-| 20,000 nested `scope.spawn` | about 360 MiB | 108 to 171 MiB |
+| 20,000 nested `scope.spawn` | about 360 MiB | 43 MiB |
 | 20,000 nested `par let` | about 360 MiB | 17 to 25 MiB |
 
 One case costs more. Starting 200,000 nearly empty children takes the
 same time but about 50% more CPU (3.1 s to 4.6 s).
 
 The sections below describe the original bug. The cause still applies to
-examples 3 to 5.
+examples 4 and 5.
 
 ## Examples
 
@@ -251,7 +255,7 @@ uses less memory. It was tested only with `par let`.
 
 For user data, keep a set of visited items or limit the depth.
 
-## Decision: no limit, but a warning
+## Decision: no limit, but warnings
 
 Recursion that starts tasks without end may still use all memory, as it does
 in Go and Java. Finch will not add a limit on nesting or on the number of
@@ -272,8 +276,18 @@ function is correct for a folder tree and the loop is in the data. The rule
 gave no warnings on the standard library, the examples and the stress
 projects.
 
-A warning at run time, printed once when tasks are nested very deeply, could
-help with example 4. It is not built.
+At run time, Finch prints one warning when tasks are nested 100,000 deep and
+lets the program continue:
+
+```text
+finch runtime warning: tasks are nested 100000 deep, probably endless recursion, in a task started at main.finch:6:13
+```
+
+Children that share a stack count as levels too. The warning appears for
+examples 4 and 5. A valid program that nests this deeply also sees it.
+
+Holding back the last `spawn` of a loop could stop example 4 as well. It was
+left out because a held child must never wait while its parent is still busy.
 
 ## Found in the same tests
 

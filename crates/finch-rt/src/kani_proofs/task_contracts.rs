@@ -7,6 +7,7 @@ use crate::sched::segments::{RESERVE, SEGMENT_BYTES, TASK_LIMIT, extend, segment
 use crate::sched::task::fill_once;
 use crate::scope::admission::{Launch, admit};
 use crate::scope::claim::{Runner, take_child};
+use crate::scope::nesting::{DEEP, step};
 use finch_abi::tbb::SiblingAdmission;
 
 fn check_extend(used: usize, size: usize) {
@@ -119,6 +120,29 @@ pub(super) fn proof_child_admission_contract() {
             bounded: bits & 4 != 0,
             parent_waits: bits & 8 != 0,
         });
+    }
+}
+
+/// Counting levels must not wrap, and one program gets one warning.
+#[cfg_attr(kani, kani::proof_for_contract(crate::scope::nesting::step))]
+pub(super) fn proof_task_nesting_contract() {
+    let parent: u32 = kani::any();
+    let warned: bool = kani::any();
+    let (level, warn) = step(parent, warned);
+    assert!(level > parent || parent == u32::MAX, "a child is deeper");
+    #[cfg(kani)]
+    {
+        kani::cover!(warn && level == DEEP, "the first deep task");
+        kani::cover!(!warn && level > DEEP, "already reported");
+        kani::cover!(level == parent, "the count stays at its end");
+    }
+    #[cfg(not(kani))]
+    {
+        assert_eq!(step(DEEP - 2, false), (DEEP - 1, false));
+        assert_eq!(step(DEEP - 1, false), (DEEP, true));
+        assert_eq!(step(DEEP - 1, true), (DEEP, false));
+        assert_eq!(step(u32::MAX, false), (u32::MAX, true));
+        let _ = warn;
     }
 }
 

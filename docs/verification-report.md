@@ -129,7 +129,9 @@ guarantees at a call.
 
 ### What the task contracts cover
 
-The scheduler keeps small decisions in functions with contracts:
+The scheduler keeps small decisions in functions with contracts. The
+admission contract also decides whether a final `scope.spawn` is held back.
+
 
 | Decision | What the contract promises |
 | --- | --- |
@@ -138,6 +140,7 @@ The scheduler keeps small decisions in functions with contracts:
 | Admit a sibling | Inline only when the parent would wait, with no mask, cancellation or pool limit. A limited pool decides separately |
 | First dispatch | An empty stack slot is filled once and a filled one is left alone |
 | Claim a child | One runner at most, and a cancelled child is never entered |
+| Count nested tasks | The count never wraps, and the warning starts at the exact level and only if none was printed |
 
 `proof_child_has_one_runner` uses the checked claim contract through
 `stub_verified` while it tries the claim, start and cancel orders.

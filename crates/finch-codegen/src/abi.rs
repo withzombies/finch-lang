@@ -460,7 +460,9 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         "rt_service_serve_closure" => make(&[PTR_CLIF_TYPE; 10], &[types::I8]),
         "rt_service_call_closure" => make(&[PTR_CLIF_TYPE; 6], &[types::I8]),
         symbols::RT_SCOPE_BEGIN => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),
-        symbols::RT_SCOPE_CANCEL | symbols::RT_SCOPE_END => make(&[PTR_CLIF_TYPE], &[]),
+        symbols::RT_SCOPE_CANCEL | symbols::RT_SCOPE_HOLD_NEXT | symbols::RT_SCOPE_END => {
+            make(&[PTR_CLIF_TYPE], &[])
+        }
         symbols::RT_SCOPE_SIGNAL_ERR => make(&[PTR_CLIF_TYPE, types::I64, types::I64], &[]),
         symbols::RT_SCOPE_DRAIN => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8]),
         "rt_alloc_raw" => make(&[types::I64], &[PTR_CLIF_TYPE]),

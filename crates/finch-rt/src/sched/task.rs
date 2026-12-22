@@ -12,7 +12,7 @@
 
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use crate::sched::context::{CpuContext, TaskEntryFn};
@@ -71,6 +71,8 @@ pub struct Task {
     pub(crate) bindings: Mutex<crate::scope::context::Snapshot>,
     /// Earliest active request deadline, inherited at launch.
     pub(crate) deadline: Mutex<Option<crate::scope::deadline::Deadline>>,
+    /// Parents above this task, including those that share its stack.
+    pub(crate) nesting: AtomicU32,
     /// Worker index once started (`UNPINNED_WORKER` while unstarted and stealable).
     pinned_worker: AtomicUsize,
     /// Monotonic dispatch epoch incremented each time a worker begins running this task.
@@ -165,6 +167,7 @@ impl Task {
             park: ParkStateMachine::new_runnable(),
             sync_registration: Default::default(),
             bindings: Mutex::new(crate::scope::context::Snapshot::capture()),
+            nesting: AtomicU32::new(crate::scope::nesting::below_current()),
             deadline: Mutex::new(crate::scope::deadline::snapshot()),
             pinned_worker: AtomicUsize::new(UNPINNED_WORKER),
             dispatch_epoch: AtomicU64::new(0),

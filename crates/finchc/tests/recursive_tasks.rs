@@ -71,7 +71,14 @@ func third(_ n: Int) -> Int {
     return next &+ 1
 }
 
+func visit(_ n: Int) {
+    withScope { scope in
+        scope.spawn { visit(n &+ 1) }
+    }
+}
+
 func main() {
+    if process.args().contains("spawn") { visit(0) }
     if process.args().contains("one") { print(total(0)) }
     if process.args().contains("three") { print(first(0)) }
 }
@@ -81,7 +88,7 @@ func main() {
 fn endless_children_stop_with_a_message_and_a_line() {
     for release in [false, true] {
         let (_dir, binary) = common::build_finch_profile("endless", ENDLESS, release);
-        for case in ["one", "three"] {
+        for case in ["one", "three", "spawn"] {
             let (out, peak) = run_watched(&binary, &[case]);
             let error = String::from_utf8_lossy(&out.stderr);
             assert_eq!(
@@ -94,6 +101,163 @@ fn endless_children_stop_with_a_message_and_a_line() {
                     && error.contains("endless.finch:"),
                 "{case} release={release}: {error}"
             );
+        }
+    }
+}
+
+/// The list decides whether this ends, so the compiler cannot place the
+/// child. Finch keeps running the program and says once what is wrong.
+const LOOPED_DATA: &str = r#"import process
+
+struct Folder { let children: [Int] }
+
+func visit(_ folders: [Folder], _ index: Int, _ left: Int) {
+    if left == 0 { return }
+    withScope { scope in
+        for child in folders[index].children {
+            scope.spawn { visit(folders, child, left - 1) }
+        }
+    }
+}
+
+func main() {
+    let folders = [Folder(children: [1]), Folder(children: [0])]
+    let levels = if process.args().contains("deep") { 101_000 } else { 90_000 }
+    for _ in 0..<2 { visit(folders, 0, levels) }
+    print("done")
+}
+"#;
+
+#[test]
+fn deeply_nested_tasks_warn_once_and_continue() {
+    for release in [false, true] {
+        let (_dir, binary) = common::build_finch_profile("looped", LOOPED_DATA, release);
+        for deep in [false, true] {
+            let args: &[&str] = if deep { &["deep"] } else { &[] };
+            let (out, peak) = run_watched(&binary, args);
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "peak={peak} KiB: {error}");
+            assert_eq!(out.stdout, b"done\n");
+            let warnings = error.matches("tasks are nested 100000 deep").count();
+            assert_eq!(warnings, usize::from(deep), "release={release}: {error}");
+            assert_eq!(error.contains("looped.finch:9:13"), deep, "{error}");
+        }
+    }
+}
+
+const LAST_SPAWN: &str = r#"import sync
+import tasks
+
+let log = Atomic(0)
+// Each kind of child adds its own power of ten.
+func note(_ amount: Int) { _ = log.add(amount) }
+func taken() -> Int {
+    let total = log.read()
+    _ = log.add(-total)
+    return total
+}
+
+// The last child waits for an earlier one, and the reverse.
+func siblings(_ lastWaits: Bool) {
+    let ready = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            if lastWaits { _ = ready.add(1) } else { while ready.read() == 0 { tasks.yieldNow() } }
+            note(1)
+        }
+        scope.spawn {
+            if lastWaits { while ready.read() == 0 { tasks.yieldNow() } }
+            note(10)
+            if !lastWaits { _ = ready.add(1) }
+        }
+    }
+    print(taken())
+}
+// This sibling is waited for before the scope ends, so it needs a running child.
+func beside() {
+    let ready = Atomic(0)
+    let got = withScope { scope in
+        par let seen = waitFor(ready)
+        scope.spawn { _ = ready.add(1) }
+        return seen
+    }
+    print(got)
+}
+func waitFor(_ ready: Atomic<Int>) -> Int {
+    while ready.read() == 0 { tasks.yieldNow() }
+    return ready.read()
+}
+func branches(_ n: Int) {
+    withScope { scope in
+        if n == 0 { scope.spawn { note(100) } } else {
+            match n % 2 {
+                case 0 => scope.spawn { note(1_000) }
+                case _ => { scope.spawn { note(10_000) } }
+            }
+        }
+    }
+}
+func cancelled() {
+    let stop = tasks.Cancellation()
+    let result = tasks.withCancellation(stop) { () -> Result<Int, Never> in
+        withScope { scope in
+            stop.cancel()
+            scope.spawn { note(100_000) }
+        }
+        return .ok(1)
+    }
+    print(f"{result.isOk} {taken()}")
+}
+func timed() {
+    let result = tasks.withTimeout(milliseconds: 30) { () -> Result<Int, Never> in
+        withScope { scope in
+            scope.spawn { scoped { tasks.sleep(milliseconds: 5000) } onExit: { note(1_000_000) } }
+        }
+        return .ok(1)
+    }
+    print(f"{result.isOk} {taken()}")
+}
+func pooled() {
+    let n = Atomic(0)
+    tasks.withPool(limit: 2) { withScope { scope in scope.spawn { _ = n.add(1) } } }
+    print(n.read())
+}
+func inCleanup() {
+    scoped { note(10_000_000) } onExit: { note(100_000_000) }
+    print(taken())
+}
+func depth(_ n: Int, _ seen: Atomic<Int>) {
+    _ = seen.add(1)
+    if n == 0 { return }
+    withScope { scope in scope.spawn { depth(n - 1, seen) } }
+}
+func main() {
+    siblings(true)
+    siblings(false)
+    beside()
+    for n in 0..<3 { branches(n) }
+    print(taken())
+    cancelled()
+    timed()
+    pooled()
+    inCleanup()
+    let seen = Atomic(0)
+    depth(20_000, seen)
+    print(seen.read())
+}
+"#;
+
+/// The last child waits for its parent's drain. Siblings, cancellation,
+/// deadlines, pools and cleanup must not notice.
+#[test]
+fn a_last_spawn_keeps_its_scope_semantics() {
+    let expected = "11\n11\n1\n11100\nfalse 0\nfalse 1000000\n1\n110000000\n20001\n";
+    for release in [false, true] {
+        let (_dir, binary) = common::build_finch_profile("last_spawn", LAST_SPAWN, release);
+        for _ in 0..10 {
+            let out = common::run_bounded(&mut Command::new(&binary), Duration::from_secs(30));
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
         }
     }
 }

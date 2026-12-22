@@ -494,6 +494,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
             // ---- Scope / Service / Channel / Tasks / Streams / IO ----
             WellKnown::ScopeSpawnMethod => {
+                if self.ctx.last_spawns.contains(&span)
+                    && let Some((scope, _)) = &eval_rec
+                {
+                    let scope = scope.clone();
+                    self.emit_runtime_call(symbols::RT_SCOPE_HOLD_NEXT, vec![scope], None, span);
+                }
                 self.lower_publication(symbols::RT_SCOPE_SPAWN, eval_rec, args, ret_ty, span)
             }
             WellKnown::ScopeServeMethod => {
@@ -1899,6 +1905,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             // Always invoke the `withScope { scope in ... }` closure via `MirCallee::Closure`
             // so `return` and `?` inside the closure return into `withScope`'s result rather
             // than escaping out of the enclosing function.
+            super::waits::last_spawns(body_expr, &mut self.ctx.last_spawns);
             let cl_op = self.lower_expr(body_expr);
             if !self.is_live() {
                 return Operand::const_void();

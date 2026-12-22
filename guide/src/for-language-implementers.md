@@ -646,7 +646,9 @@ A general program cannot rely on constant-space tail calls.
 
 A parent that must add one to the answer needs its frame. It does not need
 a second stack. If a child is the last one started before a wait, the
-compiler asks the runtime for permission to call it directly. A parent
+compiler asks the runtime for permission to call it directly. For a
+`scope.spawn` that ends a `withScope` body, the runtime holds the child back
+until the scope drains, so no worker can take it first. A parent
 that reaches a wait can also claim a child that no worker has started.
 The worker and the parent settle this under the scope lock, and the loser
 leaves the child alone.

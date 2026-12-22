@@ -54,8 +54,8 @@ use finch_rt::sched::{
 };
 use finch_rt::scope::{
     BodyOutcome, Scope, ScopeExitOutcome, TimeoutError, WithTimeoutOutcome, rt_scope_begin,
-    rt_scope_cancel, rt_scope_drain, rt_scope_end, rt_scope_signal_err, rt_scope_spawn,
-    rt_scope_with_timeout, rt_task_join, with_timeout,
+    rt_scope_cancel, rt_scope_drain, rt_scope_end, rt_scope_hold_next, rt_scope_signal_err,
+    rt_scope_spawn, rt_scope_with_timeout, rt_task_join, with_timeout,
 };
 use finch_rt::sync::{
     Channel, ChannelRecvError, Interruption, Mutex, Service, rt_atomic_add, rt_atomic_fetch_add,
@@ -218,6 +218,10 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
         (
             symbols::RT_SCOPE_DRAIN,
             rt_scope_drain as *const () as usize,
+        ),
+        (
+            symbols::RT_SCOPE_HOLD_NEXT,
+            rt_scope_hold_next as *const () as usize,
         ),
         (symbols::RT_SCOPE_END, rt_scope_end as *const () as usize),
         (

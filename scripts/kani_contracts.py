@@ -42,6 +42,7 @@ DIRECT = {
         "kani_proofs::task_contracts::proof_stack_extension_contract": "crate::sched::segments::extend",
         "kani_proofs::task_contracts::proof_segment_size_contract": "crate::sched::segments::segment_size",
         "kani_proofs::task_contracts::proof_child_admission_contract": "crate::scope::admission::admit",
+        "kani_proofs::task_contracts::proof_task_nesting_contract": "crate::scope::nesting::step",
         "kani_proofs::uring::proof_file_admission": "crate::io::file::lease::admit",
         "kani_proofs::uring::proof_descriptor_ownership": "crate::io::descriptor::take_new",
         "kani_proofs::codec_handles::proof_codec_list_bounds": "crate::codec::indexed",

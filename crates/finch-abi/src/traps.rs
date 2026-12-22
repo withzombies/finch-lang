@@ -55,8 +55,9 @@ pub const CALL_STATUS: u32 = 10;
 /// A return address. It explains no signal by itself.
 pub const CALL: u32 = 11;
 
-/// Runtime functions that stop the program when their caller made a mistake.
-pub const CALLS: [&str; 8] = [
+/// Runtime functions that name their caller's line in a message. The last
+/// three can warn about endlessly nested tasks. The others stop the program.
+pub const CALLS: [&str; 11] = [
     crate::symbols::RT_ARRAY_GET,
     crate::symbols::RT_ARRAY_SET,
     crate::symbols::RT_SEMAPHORE_NEW,
@@ -65,6 +66,9 @@ pub const CALLS: [&str; 8] = [
     crate::symbols::RT_ATOMIC_ADD,
     crate::symbols::RT_ATOMIC_FETCH_ADD,
     "rt_string_byte_at",
+    "rt_scope_spawn_closure_void",
+    "rt_scope_claim_next",
+    "rt_par_spawn_owned",
 ];
 
 /// The text after `finch runtime trap: `.

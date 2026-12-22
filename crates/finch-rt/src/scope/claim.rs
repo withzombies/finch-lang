@@ -228,8 +228,8 @@ impl Compiled {
 /// One child taken by its parent and not yet finished.
 pub type RtClaim = Frame<RtScope>;
 
-fn open(scope: &Arc<Scope>, child: Option<u64>) -> *mut RtClaim {
-    let Some((child, work)) = scope.claim(child) else {
+fn open(scope: &Arc<Scope>, claimed: Option<(u64, Compiled)>) -> *mut RtClaim {
+    let Some((child, work)) = claimed else {
         return std::ptr::null_mut();
     };
     let propagates_err = matches!(
@@ -273,7 +273,9 @@ pub unsafe extern "C" fn rt_scope_claim_next(scope: *mut RtScope) -> *mut RtClai
     scope.scope.close();
     let hooks = scheduler_hooks();
     hooks.set_cancel_masked(false);
-    let claim = open(&scope.scope, None);
+    // The held child has no worker coming for it, so it goes first.
+    let next = scope.scope.claim_held().or_else(|| scope.scope.claim(None));
+    let claim = open(&scope.scope, next);
     // SAFETY: A non-null claim is the new frame that open allocated. Nothing
     // else refers to it before this function returns.
     // KANI: proof_claimed_call_frame
@@ -300,7 +302,7 @@ pub unsafe extern "C" fn rt_par_claim(task: *const RtOwnedParTask) -> *mut RtCla
     // KANI: proof_par_result_ownership
     let child = unsafe { task.as_ref() }.and_then(RtOwnedParTask::scheduled);
     child.map_or(std::ptr::null_mut(), |(scope, child)| {
-        open(scope, Some(child.child_id))
+        open(scope, scope.claim(Some(child.child_id)))
     })
 }
 
@@ -474,5 +476,66 @@ mod tests {
             drain(&scope.scope);
         });
         assert_eq!(RUNS.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn a_held_child_runs_at_the_drain_or_through_the_queue() {
+        static RUNS: AtomicUsize = AtomicUsize::new(0);
+        static TASK: AtomicU64 = AtomicU64::new(0);
+        // SAFETY: The captureless test closure reads no pointers.
+        unsafe extern "C" fn work(_: *mut u8, _: *mut u8) -> u8 {
+            RUNS.fetch_add(1, Ordering::Relaxed);
+            TASK.store(scheduler_hooks().current_task_id().0, Ordering::Relaxed);
+            CallStatus::Ok.as_u8()
+        }
+        // Several workers look for work while the child is held.
+        let runtime = Runtime::with_config(RuntimeConfig {
+            worker_permits: 4,
+            ..RuntimeConfig::default()
+        })
+        .unwrap();
+        let task = runtime
+            .spawn(|| {
+                let me = scheduler_hooks().current_task_id().0;
+                let held = || {
+                    let mut scope = RtScope::from_arc(Scope::begin(None));
+                    scope.scope.hold_next();
+                    // SAFETY: The live scope supervises a captureless closure.
+                    unsafe {
+                        rt_scope_spawn_closure_void(&raw mut scope, work, std::ptr::null_mut())
+                    };
+                    scope
+                };
+                let mut scope = held();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                assert_eq!(RUNS.load(Ordering::Relaxed), 0, "no worker may start it");
+                assert_eq!(run_waiting(&mut scope, || {}), 1);
+                assert_eq!(TASK.load(Ordering::Relaxed), me);
+                drain(&scope.scope);
+
+                // A drain without the claim loop still runs the child.
+                drain(&held().scope);
+                assert_eq!(RUNS.load(Ordering::Relaxed), 2);
+                assert_ne!(TASK.load(Ordering::Relaxed), me);
+
+                // A cancelled one finishes without its body.
+                let mut scope = held();
+                scope.scope.cancel();
+                assert_eq!(run_waiting(&mut scope, || {}), 0);
+                drain(&scope.scope);
+                assert_eq!(RUNS.load(Ordering::Relaxed), 2);
+
+                // Cleanup hands its child to a worker from the start.
+                let hooks = scheduler_hooks();
+                hooks.set_cancel_masked(true);
+                let scope = held();
+                assert!(scope.scope.claim_held().is_none());
+                hooks.set_cancel_masked(false);
+                drain(&scope.scope);
+                assert_eq!(RUNS.load(Ordering::Relaxed), 3);
+            })
+            .unwrap();
+        assert_eq!(task.join_blocking(), TaskTerminal::Completed);
+        runtime.shutdown();
     }
 }

@@ -31,7 +31,7 @@ pub(crate) mod types;
 mod waits;
 mod witness;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 use finch_sema::{
@@ -120,6 +120,8 @@ pub(crate) struct LowerCtx<'pkg> {
     pending_keys: VecDeque<(MirType, Ty)>,
     pub witness_cache: HashMap<(Vec<DefId>, Ty), WitnessTableId>,
     pub next_synthetic_id: u32,
+    /// `scope.spawn` calls that end the body of their `withScope`.
+    pub last_spawns: HashSet<Span>,
 }
 
 impl<'pkg> LowerCtx<'pkg> {
@@ -219,6 +221,7 @@ impl<'pkg> LowerCtx<'pkg> {
             pending_keys: VecDeque::new(),
             witness_cache: HashMap::new(),
             next_synthetic_id: 0,
+            last_spawns: HashSet::new(),
         }
     }
 

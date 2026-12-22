@@ -1,13 +1,18 @@
-//! Find a `par let` child whose parent has nothing left to do but wait.
+//! Find a child whose parent has nothing left to do but wait.
 //!
 //! Such a child can run on its parent's stack. The parent saves a task and
 //! gives up no overlap. Between the launch and the first read of this child
 //! it may only read values, including the answers of earlier children.
 //! A call or an allocation could overlap with the child, so either one
 //! keeps the child on a stack of its own.
+//!
+//! The same holds for a `scope.spawn` that ends the body of `withScope`.
+use std::collections::HashSet;
+
+use finch_diagnostics::Span;
 use finch_sema::hir::{HirAssignTarget, HirCondition, HirStringPart};
 use finch_sema::{
-    CallTarget, HirBlock, HirExpr, HirExprKind, HirStmtKind, LocalId as SemaLocalId, Ty,
+    CallTarget, HirBlock, HirExpr, HirExprKind, HirStmtKind, LocalId as SemaLocalId, Ty, WellKnown,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -152,4 +157,67 @@ fn expr(value: &HirExpr, child: SemaLocalId) -> Next {
 
 fn scalar(value: &HirExpr) -> bool {
     matches!(value.ty, Ty::Bool | Ty::Int(_) | Ty::Float64)
+}
+
+/// Collect each `scope.spawn` after which this `withScope` body is over.
+pub(super) fn last_spawns(body: &HirExpr, found: &mut HashSet<Span>) {
+    if let HirExprKind::Closure { params, body, .. } = &body.kind
+        && let Some(scope) = params.first()
+    {
+        last_in_block(body, scope.local_id, found);
+    }
+}
+
+fn last_in_block(block: &HirBlock, scope: SemaLocalId, found: &mut HashSet<Span>) {
+    // Leaving a block with a `par let` waits for that child first. It might
+    // depend on the spawned one, which nobody would have started.
+    if block
+        .stmts
+        .iter()
+        .any(|stmt| matches!(stmt.kind, HirStmtKind::ParLet { .. }))
+    {
+        return;
+    }
+    match (
+        block.tail_expr.as_deref(),
+        block.stmts.last().map(|stmt| &stmt.kind),
+    ) {
+        (Some(value), _) | (None, Some(HirStmtKind::Expr(value))) => {
+            last_in_expr(value, scope, found);
+        }
+        _ => {}
+    }
+}
+
+fn last_in_expr(value: &HirExpr, scope: SemaLocalId, found: &mut HashSet<Span>) {
+    match &value.kind {
+        HirExprKind::Call {
+            receiver: Some(receiver),
+            target: CallTarget::Direct { def_id, .. },
+            args,
+            ..
+        } if *def_id == WellKnown::ScopeSpawnMethod.def_id()
+            && matches!(receiver.kind, HirExprKind::Local(id) if id == scope)
+            && matches!(args.as_slice(), [arg] if matches!(arg.kind, HirExprKind::Closure { .. })) =>
+        {
+            found.insert(value.span);
+        }
+        HirExprKind::Block(block) => last_in_block(block, scope, found),
+        HirExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            last_in_block(then_branch, scope, found);
+            if let Some(other) = else_branch {
+                last_in_expr(other, scope, found);
+            }
+        }
+        HirExprKind::Match { arms, .. } => {
+            for arm in arms {
+                last_in_expr(&arm.body, scope, found);
+            }
+        }
+        _ => {}
+    }
 }

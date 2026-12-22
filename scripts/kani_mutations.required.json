@@ -913,5 +913,10 @@
   "workspace::contracts::proof_directory_scope_contract": [
     "pkg-include-target",
     "pkg-skip-nested-bin"
+  ],
+  "kani_proofs::task_contracts::proof_task_nesting_contract": [
+    "nesting-count-wraps",
+    "nesting-warn-again",
+    "nesting-warn-late"
   ]
 }

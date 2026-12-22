@@ -6,6 +6,7 @@ pub mod cancellation;
 pub(crate) mod claim;
 pub mod context;
 pub mod deadline;
+pub(crate) mod nesting;
 pub mod owned_par;
 pub mod pool;
 pub mod race;
@@ -20,7 +21,8 @@ pub use cancellation::{
 pub use scope::{
     ChildContext, ChildHandle, ChildOutcome, JoinOutcome, Payload, RtChild, RtChildEntryFn,
     RtScope, Scope, ScopeExitOutcome, SecondaryErrorInfo, rt_scope_begin, rt_scope_cancel,
-    rt_scope_drain, rt_scope_end, rt_scope_signal_err, rt_scope_spawn, rt_task_join, with_scope,
+    rt_scope_drain, rt_scope_end, rt_scope_hold_next, rt_scope_signal_err, rt_scope_spawn,
+    rt_task_join, with_scope,
 };
 pub use timeout::{
     RtTimeoutBodyFn, TimeoutError, WithTimeoutOutcome, rt_scope_with_timeout,
