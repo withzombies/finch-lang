@@ -16,7 +16,8 @@ SIZES = {
 }
 
 # Each of these cases gates progress until the named number of tasks have
-# started. Allow the two cached roots to survive between waves.
+# started. A worker keeps up to two empty roots, which the next wave reuses.
+CACHED_ROOTS = 2
 WAVES = {
     "stop500": (500, 1),
     "stop5000": (5000, 1),
@@ -84,7 +85,16 @@ def linux_stacks(command, epoll):
         return linux_counts(folder.glob("vm.*"))
 
 
-def check_stacks(results, linux):
+def worker_count():
+    """Return the workers that the runtime starts on this machine."""
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
+def check_stacks(results, linux, workers=None):
+    workers = workers or worker_count()
+
     def total(case, operation, key):
         return results[case].get(f"stack:{operation}-{SIZES[key]}", 0)
 
@@ -109,7 +119,7 @@ def check_stacks(results, linux):
             raise RuntimeError(f"{case} has missing guards")
         if case in WAVES:
             width, waves = WAVES[case]
-            if roots < (width - 2) * waves:
+            if roots < (width - CACHED_ROOTS * workers) * waves:
                 raise RuntimeError(f"{case} observed only {roots} root mappings")
         if case == "stacks" and not growth:
             raise RuntimeError("deep descent never linked a segment")

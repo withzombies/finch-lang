@@ -116,6 +116,17 @@ class StackTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "missing startup"):
             check_stacks({"idle": {}}, linux=True)
 
+    def test_each_worker_can_reuse_two_roots_in_a_wave(self):
+        def check(roots):
+            counts = {f"stack:{call}-{ROOT}": roots for call in ("mmap", "munmap")}
+            counts[f"stack:mprotect-{PAGE}"] = roots
+            with redirect_stdout(StringIO()):
+                check_stacks({"idle": self.idle, "joins4x": counts}, linux=True, workers=4)
+
+        check(4 * (5000 - 8))
+        with self.assertRaisesRegex(RuntimeError, "observed only"):
+            check(4 * (5000 - 8) - 1)
+
     def test_dtrace_startup_offset_cannot_hide_a_missing_release(self):
         key = f"stack:munmap-{ROOT}"
         sample = {"idle": {key: 1}, "tails": self.idle.copy()}
