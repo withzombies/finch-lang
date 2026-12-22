@@ -59,7 +59,7 @@ func removeIfUnchanged(_ root: fs.Root, _ name: String, token: String, digest: S
     }
     let checksum = hash.Sha256.streaming()
     let checked = root.readChunks(name, matching: .some(token)) { chunk in
-        checksum.writeAll(chunk).mapError { e in fs.FsError.io(f"digest update failed: {io.errorMessage(e)}") }
+        checksum.writeAll(chunk).mapError { e in fs.FsError.io(f"digest update failed: {e}") }
     }
     return match checked {
         case .err(.notFound(_)) => .ok(())
@@ -209,13 +209,13 @@ func saveBinary<R: io.ByteReader>(
             // after the writer has successfully finished.
             let count = encoder.use { gzip in
                 io.pumpBytes(from: body, to: io.teeWriter(original, gzip))
-            }.mapError { e in f"cannot save '{name}' and its gzip copy: {io.errorMessage(e)}" }?
+            }.mapError { e in f"cannot save '{name}' and its gzip copy: {e}" }?
             return .ok(SavedBytes(
                 diskMs: raw.diskMs + sidecar.diskMs, count: count,
                 digest: digest.finalizeHex(), gzipDigest: .some(checksum.finalizeHex())
             ))
         }
-        let count = io.pumpBytes(from: body, to: original).mapError { e in f"cannot save '{name}': {io.errorMessage(e)}" }?
+        let count = io.pumpBytes(from: body, to: original).mapError { e in f"cannot save '{name}': {e}" }?
         return .ok(SavedBytes(diskMs: raw.diskMs, count: count, digest: digest.finalizeHex(), gzipDigest: nil))
     }
 }

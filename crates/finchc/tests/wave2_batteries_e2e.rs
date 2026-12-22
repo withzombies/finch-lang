@@ -596,7 +596,7 @@ func runHttpShowcase() -> String {
     var result = "http-err"
     match io.Listener.bind("127.0.0.1:0") {
         case let .err(e) => {
-            result = f"http bind: {io.errorMessage(e)}"
+            result = f"http bind: {e}"
         }
         case let .ok(listener) => {
             let port = listener.localPort()
