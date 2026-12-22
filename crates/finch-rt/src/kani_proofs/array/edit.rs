@@ -20,6 +20,7 @@ pub(super) fn run_smoke_proofs() {
     proof_array_enlarge_large();
     proof_array_push_second();
     proof_array_insert_order();
+    proof_array_insert_full();
     proof_array_insert_copy();
     proof_array_remove_claims();
 }
@@ -254,14 +255,57 @@ fn check_second(copy: bool, full: bool) {
 pub(in crate::kani_proofs) fn proof_array_insert_order() {
     // A constant index keeps the size of each shift concrete.
     // `proof_insertion_index_contract` checks every other one.
-    both_choices(|full| {
-        both_choices(|start| {
-            if start {
-                check_insert(kani::any(), -1, full);
-            } else {
-                both_choices(|end| check_insert(kani::any(), if end { 3 } else { 1 }, full));
-            }
-        });
+    both_choices(|start| {
+        if start {
+            check_insert(kani::any(), -1, false);
+        } else {
+            both_choices(|end| check_insert(kani::any(), if end { 3 } else { 1 }, false));
+        }
+    });
+}
+
+/// A full array is enlarged before the elements move. The proof is separate
+/// so that the solver sees one allocation path at a time.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        fixtures::reject_nested_drop
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::read_array_meta, fixtures::byte_meta)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::collections::array::with_aligned_temp,
+        crate::kani_proofs::table::byte_temp
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::enlarge, fixtures::enlarge_bytes)
+)]
+pub(in crate::kani_proofs) fn proof_array_insert_full() {
+    // A constant index keeps the size of each shift concrete.
+    // `proof_insertion_index_contract` checks every other one.
+    both_choices(|start| {
+        if start {
+            check_insert(kani::any(), -1, true);
+        } else {
+            both_choices(|end| check_insert(kani::any(), if end { 3 } else { 1 }, true));
+        }
     });
 }
 
@@ -370,8 +414,7 @@ fn check_insert(values: [u8; 2], index: isize, full: bool) {
     {
         kani::cover!(index < 0, "clamp to the start");
         kani::cover!(index == 1, "insert between two elements");
-        kani::cover!(index == 1 && full, "enlarge and shift the last one");
-        kani::cover!(index == 3 && full, "enlarge and append");
+        kani::cover!(index == 3, "clamp to the end");
     }
 }
 

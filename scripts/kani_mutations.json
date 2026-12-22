@@ -3831,6 +3831,20 @@
     "expect": "remove changed wrong claims"
   },
   {
+    "id": "array-insert-keeps-old-buffer",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "buf = enlarge(buf, meta, len + 1);",
+    "after": "enlarge(buf, meta, len + 1);",
+    "harness": "kani_proofs::array::edit::proof_array_insert_full",
+    "expect": "insert lost the order",
+    "related": [
+      "Kani does not support reasoning about pointer to unallocated memory",
+      "Offset result and original pointer must point to the same allocation",
+      "memmove destination region writeable",
+      "dereference failure: pointer outside object bounds"
+    ]
+  },
+  {
     "id": "array-insert-ignores-index",
     "path": "crates/finch-rt/src/collections/array_edit.rs",
     "before": "insertion_index(index, (*buf).len), elem_ptr",

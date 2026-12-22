@@ -90,6 +90,9 @@
   "kani_proofs::array::edit::proof_array_insert_copy": [
     "array-insert-copy-overlaps"
   ],
+  "kani_proofs::array::edit::proof_array_insert_full": [
+    "array-insert-keeps-old-buffer"
+  ],
   "kani_proofs::array::edit::proof_array_insert_order": [
     "array-insert-ignores-index",
     "array-insert-short-shift"
