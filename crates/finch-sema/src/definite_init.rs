@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
 use crate::collect::{FieldInfo, SemaContext};
+use crate::first_stores::FirstStores;
 use crate::hir::{
     FuncKind, HirAssignTarget, HirBlock, HirCondition, HirExpr, HirExprKind, HirFunction,
     HirPattern, HirPatternKind, HirStmt, HirStmtKind,
@@ -100,18 +101,20 @@ struct InitChecker<'a> {
     /// Which enclosing callable forbids a normal return, if any.
     never_kind: Option<&'static str>,
     continue_states: Vec<Vec<FlowState>>,
+    first_stores: &'a mut FirstStores,
     bag: &'a mut DiagnosticBag,
 }
 
 /// Runs definite initialization, `let` single-assignment, `guard` divergence,
 /// `init` field coverage, partial-`self` escape, and return coverage checks on `func`.
-pub fn check_function_definite_init(
+pub(crate) fn check_function_definite_init(
     ctx: &SemaContext,
     func: &HirFunction,
     bag: &mut DiagnosticBag,
-) {
+) -> FirstStores {
+    let mut first_stores = FirstStores::default();
     let Some(body) = &func.body else {
-        return;
+        return first_stores;
     };
 
     let is_init = func.kind == FuncKind::Init;
@@ -185,10 +188,12 @@ pub fn check_function_definite_init(
         is_init,
         never_kind: None,
         continue_states: Vec::new(),
+        first_stores: &mut first_stores,
         bag,
     };
 
     checker.check_callable_body(body, state, &func.ret_ty, func.span, Some(&func.name));
+    first_stores
 }
 
 /// A statement that cannot reach the next statement also cannot contribute
@@ -400,6 +405,7 @@ impl<'a> InitChecker<'a> {
                         is_init: self.is_init,
                         never_kind: self.never_kind,
                         continue_states: Vec::new(),
+                        first_stores: &mut *self.first_stores,
                         bag: &mut pass2_bag,
                     };
                     for cond in conditions {
@@ -474,6 +480,7 @@ impl<'a> InitChecker<'a> {
                         is_init: self.is_init,
                         never_kind: self.never_kind,
                         continue_states: Vec::new(),
+                        first_stores: &mut *self.first_stores,
                         bag: &mut pass2_bag,
                     };
                     pass2_checker.mark_pattern_init(pattern, InitState::Init, &mut back_state);
@@ -611,6 +618,12 @@ impl<'a> InitChecker<'a> {
                         .with_primary_label(span, "`let` binding was already initialized"),
                     );
                 }
+                self.first_stores.record(
+                    *loc,
+                    span,
+                    prev == InitState::Uninit,
+                    prev == InitState::MaybeInit,
+                );
                 state.locals.insert(*loc, InitState::Init);
             }
             HirAssignTarget::Field {

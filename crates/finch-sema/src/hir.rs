@@ -8,6 +8,7 @@ use finch_diagnostics::Span;
 pub use finch_syntax::ast::{AssignOp, BinaryOp, UnaryOp};
 use serde::{Deserialize, Serialize};
 
+use crate::first_stores::FirstStore;
 use crate::ids::{
     CallableKey, ClosureId, ConformanceId, DefId, LocalId, ModuleId, PackageId, TypeParamId,
 };
@@ -660,7 +661,20 @@ pub struct HirLocal {
     /// An exclusive transfer may retire this local's mutable capture cell.
     /// The listed assignments start a fresh lifetime if the cell is boxed.
     pub cell_rebindings: Option<Vec<Span>>,
+    /// Assignments that can give a `var` declared empty its first value.
+    pub first_stores: Vec<FirstStore>,
     pub span: Span,
+}
+
+impl HirLocal {
+    /// Whether the assignment at `span` begins a new lifetime. If closures
+    /// share the variable, it then needs a new cell instead of a store.
+    pub fn needs_new_cell(&self, span: Span) -> bool {
+        self.cell_rebindings
+            .as_ref()
+            .is_some_and(|sites| sites.contains(&span))
+            || self.first_stores.iter().any(|store| store.span == span)
+    }
 }
 
 /// Kind of function/method represented by a [`HirFunction`].

@@ -657,7 +657,7 @@ fn check_callable(
         checked
     });
 
-    let hf = HirFunction {
+    let mut hf = HirFunction {
         def_id: sig.def_id,
         module_id: sig.module_id,
         kind: sig.kind,
@@ -679,7 +679,7 @@ fn check_callable(
     };
 
     crate::type_bounds::check_function(checker.ctx, &hf, &checker.where_env, checker.bag);
-    check_function_definite_init(ctx, &hf, bag);
+    check_function_definite_init(ctx, &hf, bag).apply(&mut hf);
     hf
 }
 
@@ -751,6 +751,7 @@ impl<'a> FnChecker<'a> {
             par_let_propagates,
             needs_mutable_box: false,
             cell_rebindings: None,
+            first_stores: Vec::new(),
             span,
         });
         id

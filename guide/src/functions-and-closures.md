@@ -337,6 +337,20 @@ func main() {
 }
 ```
 
+A shared `var` can be declared first and given its value later, as long as
+each path assigns it once before the closure. Finch rejects an assignment
+that may or may not be the first one:
+
+```finch,compile_fail
+func main() {
+    var visits: Int
+    if 1 < 2 { visits = 1 }
+    visits = 2 // error: `visits` needs an initial value because a closure shares it
+    let visit = { visits += 1 }
+    visit()
+}
+```
+
 You do not write `@escaping` or lifetime annotations on closures. The compiler infers automatically whether a closure runs inline, gets stored in a data structure, or crosses into another task. If a closure tries to capture a local `var` or task-local class instance and send it to a parallel task, the compiler catches the data race at compile time (see [Task isolation and `move`](isolation-and-sending.md)).
 
 When a Rust library takes a callback, keep the Finch closure on a Finch

@@ -966,3 +966,79 @@ func main() {
         ),
     );
 }
+
+/// The first assignment creates the cell that the closure shares, on every
+/// path and once per loop turn.
+#[test]
+fn closures_share_a_variable_assigned_after_its_declaration() {
+    let source = r#"
+class Bird { let id: Int }
+func branches(_ flag: Bool) -> Int {
+    var total: Int
+    if flag { total = 10 } else { total = 20 }
+    let add = { total = total + 1 }
+    add()
+    total = total + 100
+    add()
+    return total
+}
+func loops() -> [Int] {
+    var readers: [() -> Int] = []
+    for i in 0..<3 {
+        var seen: Int
+        seen = i
+        readers = readers.appending({ seen = seen + 10
+            return seen })
+        seen = seen + 1
+    }
+    return readers.map { r in r() + r() }
+}
+func objects() -> (Int, String) {
+    var bird: Bird
+    var name: String
+    (bird, name) = (Bird(id: 7), "wren")
+    let swap = { bird = Bird(id: bird.id + 1)
+        name = name + "!" }
+    swap()
+    swap()
+    return (bird.id, name)
+}
+func unused(_ flag: Bool) -> Int {
+    var total: Int
+    if flag { return 0 }
+    total = 5
+    [1, 2].forEach { n in total = total + n }
+    return total
+}
+func inside() -> Int {
+    let outer = { () -> Int in
+        var n: Int
+        n = 1
+        let bump = { n = n * 3 }
+        bump()
+        bump()
+        return n
+    }
+    return outer()
+}
+func matched(_ x: Int?) -> Int {
+    var n: Int
+    match x { case .some(let v) => { n = v }
+        case .none => { n = -1 } }
+    let bump = { n = n + 1 }
+    bump()
+    return n
+}
+func main() {
+    print(f"{branches(true)} {branches(false)} {loops()!r}")
+    let (id, name) = objects()
+    print(f"{id} {name}")
+    print(f"{unused(false)} {unused(true)} {inside()} {matched(.some(4))} {matched(nil)}")
+}
+"#;
+    both_backends(
+        "late_values",
+        source,
+        "112 122 [32, 34, 36]\n9 wren!!\n8 0 9 5 0\n",
+    );
+}

@@ -569,3 +569,19 @@ func main() {{
         assert!(result.status.success(), "release={release}: {result:?}");
     }
 }
+
+#[test]
+fn shared_variables_need_one_clear_first_assignment() {
+    // The same assignments are fine while no closure shares the variable.
+    let branch = |rest: &str| {
+        format!("func main() {{ var n: Int\nif 1 < 2 {{ n = 1 }}\nn = 2\n{rest}\nprint(n) }}")
+    };
+    verify(&branch(""), None);
+    let error = Some(("E0381", "`n` needs an initial value"));
+    verify(&branch("let add = { n = n + 1 }\nadd()"), error);
+    // On the second turn an earlier closure already shares `n`.
+    verify(
+        "func main() { var n: Int\nvar all: [() -> Int] = []\nfor i in 0..<3 { n = i\nall = all.appending({ n }) }\nprint(all.count) }",
+        error,
+    );
+}

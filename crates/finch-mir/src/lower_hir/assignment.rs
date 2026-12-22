@@ -125,8 +125,7 @@ impl FnLowerer<'_, '_> {
                 if self
                     .hir_locals_meta
                     .get(id)
-                    .and_then(|local| local.cell_rebindings.as_ref())
-                    .is_some_and(|sites| sites.contains(&span))
+                    .is_some_and(|local| local.needs_new_cell(span))
                     && matches!(self.locals.get(id), Some(LocalBinding::MutableBox { .. })) =>
             {
                 Target::FreshCell(*id)
