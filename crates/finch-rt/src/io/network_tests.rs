@@ -664,3 +664,125 @@ fn a_ready_udp_reader_waits_one_turn_of_each_computing_task() {
     // second round covers a switch between the two.
     assert!((1..=2 * COMPUTING).contains(&most), "{most} turns");
 }
+
+fn payloads(batch: &super::socket::batch::Batch) -> Vec<(Vec<u8>, SocketAddr)> {
+    let packets = batch.packets().into_iter();
+    packets
+        .map(|(parts, from)| (parts.concat(), from))
+        .collect()
+}
+
+#[test]
+fn udp_batch_keeps_order_senders_and_large_packets_in_both_families() {
+    let runtime = one_worker();
+    let task = runtime
+        .spawn(|| {
+            for bind in ["127.0.0.1:0", "[::1]:0"] {
+                let local = dial::bind_target(bind).unwrap();
+                let server = UdpSocket::bind(local).unwrap();
+                let to = server.local_addr().unwrap();
+                // macOS sends more than 9,216 bytes only with a larger buffer.
+                let one = UdpSocket::connect(to).unwrap();
+                one.set_buffer_size(BufferSide::Send, 100_000).unwrap();
+                let two = UdpSocket::connect(to).unwrap();
+                let mut sent = vec![];
+                let largest = if local.is_ipv4() { 65_507 } else { 65_527 };
+                for (len, from) in [
+                    (1, &one),
+                    (2048, &two),
+                    (largest, &one),
+                    (0, &one),
+                    (2049, &two),
+                ] {
+                    let bytes: Vec<u8> = (0..len).map(|at: usize| (at * 7 + len) as u8).collect();
+                    from.send(&bytes).unwrap();
+                    sent.push((bytes, from.local_addr().unwrap()));
+                }
+                // macOS can deliver a little later than it accepts.
+                sleep_current_task(Duration::from_millis(100));
+                let limit = || Some(Deadline::new(2000).unwrap());
+                let first = payloads(&server.receive_many(2, limit()).unwrap());
+                assert_eq!(first, sent[..2]);
+                let rest = payloads(&server.receive_many(usize::MAX, limit()).unwrap());
+                assert_eq!(rest, sent[2..]);
+                let short = Some(Deadline::new(5).unwrap());
+                assert!(matches!(
+                    server.receive_many(9, short),
+                    Err(IoError::TimedOut)
+                ));
+            }
+        })
+        .unwrap();
+    assert_eq!(task.join_blocking(), TaskTerminal::Completed);
+    runtime.shutdown();
+}
+
+/// Four readers take turns, with and without batches, and are cancelled all
+/// the time. Every packet still comes out exactly once.
+#[test]
+fn udp_batches_lose_and_repeat_nothing_when_readers_are_cancelled() {
+    const PACKETS: u32 = 4000;
+    let runtime = Runtime::with_config(RuntimeConfig {
+        worker_permits: 4,
+        ..RuntimeConfig::default()
+    })
+    .unwrap();
+    let (server, client) = udp_pair(&runtime);
+    let (found, numbers) = mpsc::channel::<Vec<u32>>();
+    let read = |batched: bool| {
+        let (server, found) = (server.clone(), found.clone());
+        runtime
+            .spawn(move || {
+                let number = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().unwrap());
+                // A cancelled task gets no new time limit.
+                while let Ok(limit) = Deadline::new(10_000).map(Some) {
+                    let got = if batched {
+                        let batch = server.receive_many(5, limit);
+                        batch.map(|b| payloads(&b).iter().map(|(p, _)| number(p)).collect())
+                    } else {
+                        server
+                            .receive_until(4, limit)
+                            .map(|(p, _)| vec![number(&p)])
+                    };
+                    let Ok(got) = got else { break };
+                    found.send(got).unwrap();
+                    if current_task().unwrap().park.is_cancel_active() {
+                        break;
+                    }
+                }
+            })
+            .unwrap()
+    };
+    let mut seen = vec![0; PACKETS as usize];
+    let mut sent = 0;
+    let mut readers =
+        std::collections::VecDeque::from([read(true), read(false), read(true), read(true)]);
+    let mut done = vec![];
+    let mut total = 0;
+    while total < PACKETS {
+        // Keep few enough in flight that no buffer runs over.
+        while sent < PACKETS && sent < total + 200 {
+            client.send(&sent.to_le_bytes()).unwrap();
+            sent += 1;
+        }
+        let reader = readers.pop_front().unwrap();
+        runtime.cancel(&reader, 1);
+        done.push(reader);
+        readers.push_back(read(!done.len().is_multiple_of(4)));
+        let first = numbers.recv_timeout(Duration::from_secs(10));
+        let mut got = Some(first.expect("a packet was lost"));
+        while let Some(batch) = got {
+            for number in batch {
+                seen[number as usize] += 1;
+                total += 1;
+            }
+            got = numbers.try_recv().ok();
+        }
+    }
+    assert!(seen.iter().all(|&count| count == 1));
+    server.close();
+    for task in done.into_iter().chain(readers) {
+        assert_eq!(task.join_blocking(), TaskTerminal::Completed);
+    }
+    runtime.shutdown();
+}

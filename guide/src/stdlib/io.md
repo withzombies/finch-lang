@@ -343,6 +343,7 @@ an address for a hostname, resolve it with `dns.lookup` first.
 | `send(_:to:)` | Send one packet from a bound socket to a numeric address. |
 | `send(_:)` | Send one packet on a connected socket. You cannot override the peer with `to:`. |
 | `receive(maxBytes:)` | Wait for one `Datagram` with `bytes: [UInt8]` and `source: SocketAddress`. The default limit is 65,535 bytes. |
+| `receive(upTo:)` | Wait for a packet and [take the ones that wait behind it](#many-packets-at-once), at most 64. |
 | `close()` | Close all aliases. Pending receivers wake with `.closed`. Repeated calls are harmless. |
 
 An empty packet is a message. There is no end-of-stream marker. If the
@@ -378,6 +379,64 @@ block exits, including on error or cancellation. If you already have a
 bound or connected socket, `socket.use { peer in … }` does the same. See the
 [UDP echo example](../files-and-networking.md#sending-a-udp-datagram)
 for a client and a server.
+
+### Many packets at once
+
+`receive()` takes one packet from the system in each call. When packets
+arrive faster than that, take those that already wait together with
+`receive(upTo:)`. Hand them to another task, so that the reading task is soon
+back at the socket:
+
+```finch
+import io
+import iter
+
+func main() -> Result<Void, IOError> {
+    io.withUdpSocket("127.0.0.1:0") { server in
+        let sender = io.UdpSocket.connect(address: server.localAddress()?)?
+        for number in 0..<100 { sender.send([UInt8(number)])? }
+
+        // A task of its own reads up to 4 batches ahead and then waits.
+        let batches = iter.unfold(initial: server) { socket in
+            match socket.receive(upTo: 64) {
+                case let .ok(packets) => .some((packets, socket))
+                case .err(_) => nil
+            }
+        }.buffer(capacity: 4)
+
+        var seen = 0
+        for packets in batches {
+            for packet in packets {
+                precondition(packet.bytes == [UInt8(seen)])
+                seen += 1
+            }
+            if seen == 100 { break }
+        }
+        return .ok(())
+    }
+}
+```
+
+The call waits only until there is one packet. It returns that packet and
+those behind it, in the order in which they arrived, and never waits to fill
+the batch. A batch has at most 64 packets, also if you ask for more. Zero or
+a negative number is an error. On Linux a batch takes one system call. macOS
+has no such call, so Finch reads the packets there one by one.
+
+No packet is cut off, whatever its size, so a batch can hold up to 4 MiB. Each
+packet has its own memory of the size that it needs. If you keep one, the rest
+of the batch is still released. On Linux each thread that reads batches also
+keeps room for them. This room uses about 128 KiB for small packets and grows
+to at most 4 MiB when large ones arrive.
+
+If the system reports an error after some packets, you get the packets, and
+the next call returns the error. Several tasks can read batches and single
+packets from the same socket. Each packet goes to one of them.
+
+A cancelled call leaves its packets for the next reader. `tasks.withTimeout`
+needs more care: it drops the result of its block if the time runs out while
+the block returns. To lose no packet, store the batch in a variable outside
+the block, as soon as you have it.
 
 ### Room for waiting packets
 

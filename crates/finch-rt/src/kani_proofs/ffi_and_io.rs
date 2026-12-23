@@ -779,6 +779,90 @@ pub(super) fn proof_socket_option_words() {
     }
 }
 
+/// Whatever count, lengths and addresses come back, the packets stay within
+/// the room of their own message, in order, and only a known kind of address
+/// of full length names a sender.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(5))]
+pub(super) fn proof_udp_batch() {
+    // One fewer than there is room for, and more. Fixed numbers keep the
+    // addresses in the proof simple.
+    check_udp_batch(1);
+    check_udp_batch(3);
+}
+
+fn check_udp_batch(limit: usize) {
+    use crate::io::socket::batch::Room;
+
+    const N: usize = 2;
+    const SMALL: usize = 2;
+    const LARGE: usize = 3;
+    let count: i32 = kani::any();
+    let lens: [u32; N] = kani::any();
+    let name_lens: [u32; N] = kani::any();
+    let families: [u16; N] = kani::any();
+    let mut room = Room::<N, SMALL, LARGE>::new();
+    let filled = room.fill(limit, |messages| {
+        assert!(messages.len() == limit.min(N), "never lend more than asked");
+        for (index, message) in messages.iter_mut().enumerate() {
+            message.len = lens[index];
+            // SAFETY: These are the places that the room lends. The proof
+            // checks that each one is valid for its length.
+            // KANI: proof_udp_batch
+            unsafe {
+                for (part, mark) in [(0, 0x10), (1, 0x20)] {
+                    let part = message.header.msg_iov.add(part).read();
+                    let bytes = part.iov_base.cast::<u8>();
+                    for at in 0..part.iov_len {
+                        bytes.add(at).write(mark + index as u8);
+                    }
+                }
+                let mut name = [index as u8; 28];
+                name[..2].copy_from_slice(&families[index].to_ne_bytes());
+                message.header.msg_name.cast::<[u8; 28]>().write(name);
+            }
+            message.header.msg_namelen = name_lens[index];
+        }
+        count
+    });
+    let Some(filled) = filled else {
+        assert!(count < 0);
+        return;
+    };
+    assert!(
+        filled <= limit && filled <= N && filled <= count as usize,
+        "the count stays within the room"
+    );
+    for index in 0..filled {
+        let ([head, tail], source) = room.packet(index);
+        assert!(
+            head.len() + tail.len() == (lens[index] as usize).min(SMALL + LARGE),
+            "a packet keeps its length within its room"
+        );
+        assert!(tail.is_empty() || head.len() == SMALL);
+        assert!(
+            head.first().is_none_or(|&mark| mark == 0x10 + index as u8)
+                && tail.last().is_none_or(|&mark| mark == 0x20 + index as u8),
+            "a packet reads only its own room"
+        );
+        let known = (i32::from(families[index]) == libc::AF_INET && name_lens[index] >= 16)
+            || (i32::from(families[index]) == libc::AF_INET6 && name_lens[index] >= 28);
+        assert!(source.is_some() == known, "only a complete address counts");
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(
+            filled == N && lens[0] == 5 && lens[1] == 0,
+            "full and empty"
+        );
+        kani::cover!(filled == N && count > N as i32, "a count beyond the room");
+        kani::cover!(
+            filled == N && room.packet(0).1.is_some() && room.packet(1).1.is_none(),
+            "a known and an unknown sender"
+        );
+    }
+}
+
 /// Runs every Kani proof harness in this module as a concrete smoke test under `kani-check`.
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
@@ -795,6 +879,7 @@ pub(super) fn run_smoke_proofs() {
     proof_udp_adapter();
     proof_udp_buffer_sizes();
     proof_socket_option_words();
+    proof_udp_batch();
     proof_finch_io_string_and_error_encoding();
     proof_finch_io_c_abi_null_and_zero_len_guards();
 }

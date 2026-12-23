@@ -131,6 +131,7 @@ REQUIRED = {
         "kani_proofs::ffi_and_io::proof_socket_address_contract": 3,
         "kani_proofs::ffi_and_io::proof_socket_option_words": 3,
         "kani_proofs::ffi_and_io::proof_udp_buffer_sizes": 3,
+        "kani_proofs::ffi_and_io::proof_udp_batch": 3,
         "kani_proofs::foreign_slots::proof_foreign_binary_view": 2,
         "kani_proofs::foreign_slots::proof_foreign_string_view": 2,
         "kani_proofs::foreign_slots::proof_foreign_buffer_delivery": 3,

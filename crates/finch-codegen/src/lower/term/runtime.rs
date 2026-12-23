@@ -257,6 +257,7 @@ pub(crate) fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
         | RT_FINCH_UDP_SEND
         | RT_FINCH_UDP_SEND_TO
         | RT_FINCH_UDP_RECEIVE
+        | RT_FINCH_UDP_RECEIVE_MANY
         | RT_FINCH_UDP_SET_BUFFER
         | RT_FINCH_UDP_BUFFER
         | RT_FINCH_UDP_DROPPED
@@ -415,8 +416,8 @@ fn planned(
     };
     let target = Target::of(fl, reply, call);
     if let (Reply::Checked(_), Some(value)) = (reply, &target.0) {
-        // Only a datagram has two words, for its bytes and its sender.
-        let datagram = name == RT_FINCH_UDP_RECEIVE;
+        // Only datagrams have two words, for their bytes and their senders.
+        let datagram = matches!(name, RT_FINCH_UDP_RECEIVE | RT_FINCH_UDP_RECEIVE_MANY);
         let words = PTR_SIZE * (1 + usize::from(datagram));
         if value.size > words || (datagram && value.size != words) {
             let message = format!("{name} cannot return {} bytes", value.size);

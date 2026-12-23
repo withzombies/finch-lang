@@ -6,7 +6,8 @@ use super::socket::udp::{BufferSide, buffer_request};
 use super::{IoError, UdpSocket, dial};
 use crate::arc::rt_handle::{HandleDesc, new_handle};
 use crate::batteries::input::buffer_export;
-use crate::collections::string::string_from_str;
+use crate::collections::string::{byte_arrays, string_array, string_from_str};
+use crate::sched::worker::mask_cancellation;
 use finch_abi::{BufferHeader, ObjHeader};
 use std::net::SocketAddr;
 
@@ -93,6 +94,51 @@ fn receive(socket: Option<&UdpSocket>, limit: i64, ok: &mut Packet, err: &mut Bu
         ok,
         err,
     )
+}
+
+/// Return the packets and their senders in two arrays of the same length. An
+/// empty text stands for the sender of the packet before, so that a program
+/// reads each address once.
+///
+/// Finch then builds its values in a loop, and a cancelled task leaves a loop
+/// early. The packets have left the socket and would be lost, so success
+/// delays cancellation until [`received`].
+fn receive_many(socket: Option<&UdpSocket>, limit: i64, ok: &mut Packet, err: &mut Buffer) -> i32 {
+    let limit = match usize::try_from(limit) {
+        Ok(limit) if limit > 0 => limit,
+        _ => {
+            *err = string_from_str(&format!(
+                "receive(upTo:) needs a number of at least 1, not {limit}"
+            ));
+            return IOERR_OTHER;
+        }
+    };
+    let batch = socket
+        .ok_or(IoError::Closed)
+        .and_then(|s| s.receive_many(limit, None));
+    let arrays = batch.map(|batch| {
+        let packets = batch.packets();
+        let mut last = None;
+        let senders: Vec<String> = packets
+            .iter()
+            .map(|(_, source)| match last.replace(*source) {
+                Some(before) if before == *source => String::new(),
+                _ => source.to_string(),
+            })
+            .collect();
+        [
+            byte_arrays(packets.iter().map(|(parts, _)| *parts)),
+            string_array(senders.iter().map(String::as_str)),
+        ]
+    });
+    if arrays.is_ok() {
+        mask_cancellation(true);
+    }
+    finish(arrays, ok, err)
+}
+
+fn received(_: Option<&UdpSocket>) {
+    mask_cancellation(false);
 }
 
 /// Finch passes 0 for the receive buffer and 1 for the send buffer.
@@ -186,6 +232,10 @@ buffer_export! {
         out(ok: Packet, err: Buffer) -> i32 => receive, IOERR_OTHER;
 }
 buffer_export! {
+    fn rt_finch_udp_receive_many(socket: udp, limit: i64)
+        out(ok: Packet, err: Buffer) -> i32 => receive_many, IOERR_OTHER;
+}
+buffer_export! {
     fn rt_finch_udp_set_buffer(socket: udp, which: i64, bytes: i64)
         out(ok: i64, err: Buffer) -> i32 => set_buffer, IOERR_OTHER;
 }
@@ -199,4 +249,7 @@ buffer_export! {
 }
 buffer_export! {
     fn rt_finch_udp_close(socket: udp) -> () => close;
+}
+buffer_export! {
+    fn rt_finch_udp_received(socket: udp) -> () => received;
 }

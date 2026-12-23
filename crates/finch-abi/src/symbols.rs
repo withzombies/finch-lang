@@ -353,6 +353,7 @@ runtime_symbols! {
     RT_FINCH_UDP_CONNECT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_connect", parks;
     RT_FINCH_UDP_LOCAL(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_local", parks;
     RT_FINCH_UDP_PEER(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_peer", parks;
+    RT_FINCH_UDP_RECEIVE_MANY(Ptr, I64, Ptr, Ptr) -> I32 = "rt_finch_udp_receive_many", parks;
     RT_FINCH_UDP_SET_BUFFER(Ptr, I64, I64, Ptr, Ptr) -> I32 = "rt_finch_udp_set_buffer", parks;
     RT_FINCH_UDP_BUFFER(Ptr, I64, Ptr, Ptr) -> I32 = "rt_finch_udp_buffer", parks;
     RT_FINCH_UDP_DROPPED(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_dropped", parks;
@@ -378,6 +379,7 @@ runtime_symbols! {
     RT_FINCH_FILE_WRITE_BYTES(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_write_bytes", parks;
     RT_FINCH_LISTENER_LOCAL_PORT(Ptr) -> I64 = "rt_finch_listener_local_port";
     RT_FINCH_LISTENER_CLOSE(Ptr) = "rt_finch_listener_close";
+    RT_FINCH_UDP_RECEIVED(Ptr) = "rt_finch_udp_received";
     RT_FINCH_UDP_CLOSE(Ptr) = "rt_finch_udp_close";
     RT_FINCH_SOCKET_IS_QUIET(Ptr) -> I8 = "rt_finch_socket_is_quiet";
     RT_FINCH_SOCKET_CLOSE(Ptr) = "rt_finch_socket_close";

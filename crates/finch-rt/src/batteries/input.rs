@@ -139,7 +139,7 @@ mod tests {
         use crate::io::finch_io::{IOERR_CLOSED, IOERR_OTHER};
         use crate::io::{
             rt_finch_udp_buffer, rt_finch_udp_close, rt_finch_udp_dropped, rt_finch_udp_receive,
-            rt_finch_udp_set_buffer,
+            rt_finch_udp_receive_many, rt_finch_udp_set_buffer,
         };
         let other = string_from_str("wrong handle").cast::<ObjHeader>();
         // SAFETY: Each input is null or an owned live ARC object. The
@@ -155,6 +155,10 @@ mod tests {
                 let status = rt_finch_udp_receive(socket, 1, &mut pair, core::ptr::null_mut());
                 assert_eq!(status, IOERR_OTHER);
                 rt_finch_udp_close(socket);
+                pair = [core::ptr::dangling_mut(); 2];
+                let status = rt_finch_udp_receive_many(socket, 1, &mut pair, &mut err);
+                assert_eq!(status, IOERR_CLOSED);
+                assert!(pair[0].is_null() && pair[1].is_null() && err.is_null());
                 let mut size = 7;
                 assert_eq!(
                     rt_finch_udp_dropped(socket, &mut size, &mut err),

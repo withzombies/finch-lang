@@ -1833,14 +1833,20 @@ pub unsafe extern "C" fn rt_sleep_ms(_task: *mut c_void, millis: i64) -> u8 {
 // KANI: proof_worker_c_abi_entry_and_poll_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_scoped_mask_set(_task: *mut c_void, masked: u8) -> u8 {
+    u8::from(mask_cancellation(masked != 0))
+}
+
+/// Delay the cancellation of the current task until the matching call with
+/// `false`. Pairs can nest. Returns whether it was already delayed.
+pub(crate) fn mask_cancellation(masked: bool) -> bool {
     let Some(task) = current_task() else {
-        return 0;
+        return false;
     };
-    let previous = task.park.set_cancel_masked(masked != 0);
-    if masked == 0 {
+    let previous = task.park.set_cancel_masked(masked);
+    if !masked {
         crate::batteries_sys::dispose::flush(false);
     }
-    u8::from(previous)
+    previous
 }
 
 /// Begin (`begins != 0`) or end the `==` or `hash` of a key. Its caller cannot

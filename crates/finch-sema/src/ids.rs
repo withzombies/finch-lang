@@ -606,6 +606,8 @@ well_known! {
     RangePosition = 497,
     RangeValue = 498,
     SocketResetMethod = 499,
+    UdpReceiveMany = 500,
+    UdpReceived = 501,
 }
 
 impl WellKnown {
@@ -740,6 +742,7 @@ impl WellKnown {
                 | Self::UdpSend
                 | Self::UdpSendTo
                 | Self::UdpReceive
+                | Self::UdpReceiveMany
                 | Self::UdpSetBuffer
                 | Self::UdpBuffer
                 | Self::UdpDropped

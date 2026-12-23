@@ -169,3 +169,116 @@ func udpCountsTheLossWhereTheSystemDoes() {
     }
     #expect(loss == .ok(()))
 }
+
+@Test
+func udpReceivesWaitingPacketsTogetherInOrder() {
+    #expect(tasks.withTimeout(milliseconds: 10000) { udpBatch("127.0.0.1:0") } == .ok(()))
+    #expect(tasks.withTimeout(milliseconds: 10000) { udpBatch("[::1]:0") } == .ok(()))
+}
+
+func udpBatch(_ host: String) -> Result<Void, IOError> {
+    let server = UdpSocket.bind(host)?
+    return server.use { socket in
+        let to = socket.localAddress()?
+        let one = UdpSocket.connect(address: to, buffers: .send(100_000))?
+        let two = UdpSocket.connect(address: to)?
+        let large = (0..<65000).stream().map { n in UInt8(n % 251) }.toArray()
+        let sent: [[UInt8]] = [[1], large, [], [2, 2]]
+        for bytes in sent { one.send(bytes)? }
+        two.send([3])?
+        var packets: [Datagram] = []
+        while packets.count < 5 { packets = packets.appending(contentsOf: socket.receive(upTo: 3)?) }
+        #expect(packets.map { p in p.bytes.count } == [1, 65000, 0, 2, 1])
+        #expect(packets[1].bytes == large && packets[4].bytes == [3])
+        let first = one.localAddress()?
+        #expect(packets.prefix(4).allSatisfy { p in p.source == first })
+        #expect(packets[4].source == two.localAddress()?)
+
+        // Neither zero nor less takes a packet, and a huge number means 64.
+        for _ in 0..<70 { two.send([7])? }
+        for count in [0, -1, Int.min] {
+            guard case let .err(.other(why)) = socket.receive(upTo: count) else {
+                #expect(false)
+                break
+            }
+            #expect(why == f"receive(upTo:) needs a number of at least 1, not {count}")
+        }
+        var arrived = 0
+        while arrived < 70 {
+            let count = (socket.receive(upTo: 1_000_000)?).count
+            #expect(count >= 1 && count <= 64)
+            arrived += count
+        }
+        #expect(arrived == 70)
+        return .ok(())
+    }
+}
+
+// Time runs out again and again while the readers work through waiting packets. What
+// they took from the system still reaches `total`, which a time limit does not undo.
+// A lone reader does not wait for a turn, and changing senders give it more to do
+// between the system and the caller. So time often runs out right there.
+@Test
+func udpBatchesSurviveShortTimeLimitsAndSeveralReaders() {
+    let total: Atomic<Int> = Atomic(0)
+    let result = tasks.withTimeout(milliseconds: 60000) {
+        withUdpSocket("127.0.0.1:0") { server in
+            let one = UdpSocket.connect(address: server.localAddress()?)?
+            let two = UdpSocket.connect(address: server.localAddress()?)?
+            for round in 1...100 {
+                for _ in 0..<1000 {
+                    one.send([1])?
+                    two.send([1])?
+                }
+                withScope { scope in
+                    for reader in 0..<(if round % 5 == 0 { 3 } else { 1 }) {
+                        scope.spawn {
+                            while total.read() < round * 2000 {
+                                let _ = tasks.withTimeout(milliseconds: 1) { countPackets(server, reader, total) }
+                            }
+                        }
+                    }
+                }
+            }
+            return .ok(())
+        }
+    }
+    #expect(result == .ok(()) && total.read() == 200000)
+}
+
+func countPackets(_ server: UdpSocket, _ reader: Int, _ total: Atomic<Int>) -> Result<Void, IOError> {
+    while true {
+        let count = if reader == 1 {
+            (server.receive(maxBytes: 9)?).bytes.count
+        } else {
+            (server.receive(upTo: 64)?).count
+        }
+        _ = total.add(count)
+    }
+}
+
+// More readers than a machine has cores, each with a packet waiting at any time. The
+// last task only runs if they give up their thread between batches.
+@Test
+func udpFloodsLetOtherTasksRun() {
+    let stop: Atomic<Int> = Atomic(0)
+    let flooded = tasks.withTimeout(milliseconds: 60000) { () -> Result<Void, IOError> in
+        withScope { scope in
+            for _ in 0..<200 {
+                scope.spawn {
+                    let _: Result<Void, IOError> = withUdpSocket("127.0.0.1:0") { socket in
+                        let here = socket.localAddress()?
+                        while stop.read() == 0 {
+                            socket.send([1], to: here)?
+                            for packet in socket.receive(upTo: 64)? { #expect(packet.bytes == [1]) }
+                        }
+                        return .ok(())
+                    }
+                }
+            }
+            scope.spawn { _ = stop.add(1) }
+        }
+        return .ok(())
+    }
+    #expect(flooded == .ok(()))
+}

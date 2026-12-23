@@ -403,6 +403,7 @@ fn finish_cancelled_turn_wait<'a>(
     Err(IoError::Cancelled)
 }
 
+pub(crate) mod batch;
 #[cfg(any(target_os = "linux", kani, feature = "kani-check", test))]
 pub(crate) mod option;
 pub(crate) mod read;

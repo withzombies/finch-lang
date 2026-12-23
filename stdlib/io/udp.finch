@@ -115,6 +115,35 @@ impl UdpSocket {
         return .ok(Datagram(bytes: bytes, source: udpAddress(endpoint)?))
     }
 
+    /// Wait for a packet, and return it with the packets that wait behind it, in the
+    /// order in which they arrived. There are at most `count` and at most 64. The call
+    /// never waits to get more. Each packet has its own memory, so keeping one does not
+    /// keep the others. An error after the first packet is returned by the next call.
+    /// A `count` of zero or less is an error.
+    pub func receive(upTo count: Int) -> Result<[Datagram], IOError> {
+        let (payloads, senders) = rt_finch_udp_receive_many(self, count)?
+        // The runtime delays cancellation from here, because it would end the loop
+        // early and lose packets. Every path must reach `rt_finch_udp_received`.
+        var packets: [Datagram] = []
+        var source: SocketAddress? = nil
+        var failure: IOError? = nil
+        for index in 0..<payloads.count {
+            // No text means that the packet has the sender of the one before.
+            if !senders[index].isEmpty {
+                match udpAddress(senders[index]) {
+                    case let .ok(address) => { source = .some(address) }
+                    case let .err(error) => { failure = .some(error) }
+                }
+            }
+            if let sender = source {
+                packets = packets.appending(Datagram(bytes: payloads[index], source: sender))
+            }
+        }
+        rt_finch_udp_received(self)
+        if let error = failure { return .err(error) }
+        return .ok(packets)
+    }
+
     /// Use a bound or connected socket until `body` finishes. Close all
     /// aliases on success, error or cancellation.
     pub func use<T>(_ body: (UdpSocket) -> T) -> T {

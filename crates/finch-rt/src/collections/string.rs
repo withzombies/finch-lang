@@ -1235,12 +1235,22 @@ pub unsafe extern "C" fn rt_string_lines(handle: *const BufferHeader) -> *mut Bu
 }
 
 /// Copies each piece into a new string that the array owns.
-fn string_array<'a>(parts: impl Iterator<Item = &'a str>) -> *mut BufferHeader {
+pub(crate) fn string_array<'a>(parts: impl Iterator<Item = &'a str>) -> *mut BufferHeader {
+    leaf_array(parts.map(string_from_str))
+}
+
+/// Copies the two parts of each item into a new `[UInt8]` that the array owns.
+pub(crate) fn byte_arrays<'a>(items: impl Iterator<Item = [&'a [u8]; 2]>) -> *mut BufferHeader {
+    leaf_array(items.map(|[a, b]| crate::batteries::wire::alloc_u8_array_from_parts(a, b).cast()))
+}
+
+/// Every element is a new string or byte array that nobody else owns. The
+/// two have the same operations, since both are shareable without cycles.
+fn leaf_array(elements: impl Iterator<Item = *mut BufferHeader>) -> *mut BufferHeader {
     let ops = array_elem_ops_string();
     let mut array = EMPTY_BUFFER_HANDLE;
-    for part in parts {
-        let elem = string_from_str(part);
-        // SAFETY: The element is an owned string or the empty handle, and its
+    for elem in elements {
+        // SAFETY: The element is an owned buffer or the empty handle, and its
         // claim moves into an array without another owner.
         // KANI: proof_string_parts
         array = unsafe { extend(array, &ops, (&raw const elem).cast(), 1, Transfer::Move) };

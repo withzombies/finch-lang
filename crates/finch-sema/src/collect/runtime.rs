@@ -35,12 +35,16 @@ impl SemaContext {
             UdpReceive "rt_finch_udp_receive"(receiver(), arg("limit", Ty::int()))
                 -> io_result(Ty::tuple([bytes(), Ty::String])),
                 parks("rt_finch_udp_receive", refused);
+            UdpReceiveMany "rt_finch_udp_receive_many"(receiver(), arg("limit", Ty::int()))
+                -> io_result(Ty::tuple([Ty::array(bytes()), Ty::array(Ty::String)])),
+                parks("rt_finch_udp_receive_many", refused);
             UdpSetBuffer "rt_finch_udp_set_buffer"(receiver(), side(), arg("bytes", Ty::int()))
                 -> io_result(Ty::int()), parks("rt_finch_udp_set_buffer", refused);
             UdpBuffer "rt_finch_udp_buffer"(receiver(), side()) -> io_result(Ty::int()),
                 parks("rt_finch_udp_buffer", refused);
             UdpDropped "rt_finch_udp_dropped"(receiver()) -> io_result(Ty::int()),
                 parks("rt_finch_udp_dropped", refused);
+            UdpReceived "rt_finch_udp_received"(receiver()) -> Ty::Void;
             UdpClose "rt_finch_udp_close"(receiver()) -> Ty::Void, exit_safe();
         }
     }

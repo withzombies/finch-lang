@@ -3230,6 +3230,22 @@
     "expect": "only positive C int sizes reach the system"
   },
   {
+    "id": "udp-batch-trust-count",
+    "path": "crates/finch-rt/src/io/socket/batch.rs",
+    "before": "self.filled = count.min(self.messages.len());",
+    "after": "self.filled = count;",
+    "harness": "kani_proofs::ffi_and_io::proof_udp_batch",
+    "expect": "the count stays within the room"
+  },
+  {
+    "id": "udp-batch-short-address",
+    "path": "crates/finch-rt/src/io/socket/batch.rs",
+    "before": "IPV6 if len >= 28 =>",
+    "after": "IPV6 if len >= 16 =>",
+    "harness": "kani_proofs::ffi_and_io::proof_udp_batch",
+    "expect": "only a complete address counts"
+  },
+  {
     "id": "io-empty-socket-before-lookup",
     "path": "crates/finch-rt/src/io/finch_io.rs",
     "before": "let Some((resource, reply)) = (unsafe { call::request(&sock, &SOCKET, &out_ok, &out_err_msg) })\n    else {\n        return IOERR_CLOSED;\n    };\n    let cap = clamp_finch_io_cap(max_bytes);",

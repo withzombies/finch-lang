@@ -1,13 +1,14 @@
 //! Datagram boundaries survive every retry. A zero-byte receive is a packet.
 //! TCP's serialized direction turns also protect simultaneous UDP readers.
 
+use super::batch::{Batch, Held, MOST_PACKETS};
 use super::{IoError, PollDirection, SocketInner, acquire_direction_turn};
 use crate::io::{deadline::Deadline, dial};
 use rustix::buffer::spare_capacity;
 use rustix::net::{RecvFlags, recvfrom};
 use socket2::SockRef;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket as Native};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// A standard UDP datagram fits in the 16-bit IP payload length, minus
 /// at least the UDP header. A receive buffer this large fits either family.
@@ -85,6 +86,7 @@ impl BufferSide {
 pub struct UdpSocket {
     inner: Arc<SocketInner<Native>>,
     peer: Option<SocketAddr>,
+    held: Arc<Mutex<Held>>,
 }
 
 impl UdpSocket {
@@ -125,6 +127,7 @@ impl UdpSocket {
         Ok(Self {
             inner: SocketInner::from_configured_fd(socket),
             peer,
+            held: Arc::default(),
         })
     }
 
@@ -223,24 +226,90 @@ impl UdpSocket {
         let source = self
             .inner
             .wait_for_readiness(PollDirection::Read, deadline, |socket| {
-                retry(|| {
-                    bytes.clear();
-                    let (_, _, source) =
-                        recvfrom(socket, spare_capacity(&mut bytes), RecvFlags::empty())?;
-                    let source = source.ok_or(rustix::io::Errno::IO)?;
-                    Ok(SocketAddr::try_from(source)?)
-                })
+                if let Some((held, source)) = self.held().next()? {
+                    bytes = held;
+                    return Ok(source);
+                }
+                read_packet(socket, &mut bytes)
             })?;
-        if bytes.len() > limit {
-            return Err(IoError::Os(libc::EMSGSIZE));
+        within(limit, bytes, source)
+    }
+
+    /// Wait for a packet, and take those that wait behind it, up to `limit`
+    /// and [`MOST_PACKETS`]. Do not suspend while holding the result.
+    pub(crate) fn receive_many(
+        &self,
+        limit: usize,
+        deadline: Option<Deadline>,
+    ) -> Result<Batch, IoError> {
+        let limit = limit.clamp(1, MOST_PACKETS);
+        let cb = self.inner.poller.as_ref().map(|(_, _, cb)| cb);
+        let _turn = acquire_direction_turn(&self.inner.read_dir, cb)?;
+        let batch = self
+            .inner
+            .wait_for_readiness(PollDirection::Read, deadline, |socket| {
+                match self.held().next_batch(limit)? {
+                    Some(packets) => Ok(Batch::Owned(packets)),
+                    None => self.read_batch(socket, limit),
+                }
+            })?;
+        // A task that must stop cannot use the packets any more. Keep them
+        // for the next reader, who gets them before newer ones.
+        if let Err(stopped) = crate::io::deadline::check_cancellation() {
+            self.held().give_back(batch.into_owned());
+            return Err(stopped);
         }
-        Ok((bytes, source))
+        Ok(batch)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read_batch(&self, socket: &Native, limit: usize) -> Result<Batch, IoError> {
+        retry(|| super::batch::Lent::receive(socket, limit)).map(Batch::Lent)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn read_batch(&self, socket: &Native, limit: usize) -> Result<Batch, IoError> {
+        let mut room = Vec::with_capacity(MAX_DATAGRAM);
+        let (packets, late) = super::batch::read_waiting(limit, || {
+            let source = read_packet(socket, &mut room)?;
+            Ok((room.as_slice().to_vec(), source))
+        })?;
+        if let Some(error) = late {
+            self.held().fail_later(error);
+        }
+        Ok(Batch::Owned(packets))
+    }
+
+    /// Only the task whose turn it is to read takes this lock.
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Close all aliases and wake active and queued receivers.
     pub fn close(&self) {
         self.inner.close_once();
     }
+}
+
+/// Replace what is in `bytes` with one packet that fits in its capacity.
+fn read_packet(socket: &Native, bytes: &mut Vec<u8>) -> Result<SocketAddr, IoError> {
+    retry(|| {
+        bytes.clear();
+        let (_, _, source) = recvfrom(socket, spare_capacity(bytes), RecvFlags::empty())?;
+        let source = source.ok_or(rustix::io::Errno::IO)?;
+        Ok(SocketAddr::try_from(source)?)
+    })
+}
+
+fn within(
+    limit: usize,
+    bytes: Vec<u8>,
+    source: SocketAddr,
+) -> Result<(Vec<u8>, SocketAddr), IoError> {
+    if bytes.len() > limit {
+        return Err(IoError::Os(libc::EMSGSIZE));
+    }
+    Ok((bytes, source))
 }
 
 fn retry<T>(mut operation: impl FnMut() -> std::io::Result<T>) -> Result<T, IoError> {
