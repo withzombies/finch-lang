@@ -65,3 +65,18 @@ without these answers. They matter before moving becomes the default.
     hides are hidden today. *Recommended: no guessing, and a way for a program to mark its
     own headers.*
 21. **Should `SecretBytes` overwrite its memory when it is released?**
+
+## Values that a block must give back
+
+[RFC](open/lent-values.md#unresolved-questions). Nothing waits for these. Questions 23 to 27
+matter only if the prototype works.
+
+22. **Build a prototype of `lent`?** *Recommended: yes, and nothing more for now.* The
+    compiler would refuse a block that keeps its `tx`. The number in `tx` already makes that
+    mistake safe while the program runs.
+23. **Is `lent` the right word?** *Recommended: yes.*
+24. **Do functions that pass a lent value on inherit the promise?** *Recommended: yes.*
+25. **Must an implementation of a trait repeat the word?** *Recommended: yes.*
+26. **May a lent value go to an actor?** *Recommended: not at first.*
+27. **Refuse if a trait implementation that is never used keeps the value?** *Recommended:
+    yes, and name that implementation in the error.*

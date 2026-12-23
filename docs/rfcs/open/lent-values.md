@@ -22,10 +22,11 @@ pub func withTransaction<DB: SqlExecutor, T>(
 It means: *the block may use this value and may not keep it*. Callers write nothing new,
 and `tx` stays an ordinary `SqlitePool`.
 
-The recommendation is to **accept the design and build it in two steps**. The first step
-moves the HTTP body to the new rule, which deletes a special case. The second is for
-transactions and needs a prototype first. With today's analysis, the compiler would refuse
-nearly every correct transaction. [That is the main risk](#the-main-problem-false-refusals).
+The recommendation is to **build only a prototype now**. With today's analysis, the
+compiler would refuse nearly every correct transaction.
+[That is the main risk](#the-main-problem-false-refusals). If the prototype removes it, the
+HTTP body moves to the new rule first, which deletes a special case, and transactions
+follow.
 
 ## Background
 
