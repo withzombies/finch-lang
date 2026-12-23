@@ -170,10 +170,13 @@ impl<T: Send> MemoryQueue<T> {
 }
 
 /// Wraps any `ByteTransport` and records every byte slice read and written, in order,
-/// for protocol debugging and tests.
+/// for protocol debugging and tests. Tasks that read at once take turns, and so do
+/// tasks that write, because the transcripts have the order of the link.
 pub class RecordingTransport<Inner: ByteTransport> {
     let inner: Inner
     let pending: ReadAhead = ReadAhead()
+    let reading: Semaphore = Semaphore(1)
+    let writing: Semaphore = Semaphore(1)
     let readLog: Mutex<[[UInt8]]>
     let writeLog: Mutex<[[UInt8]]>
 }
@@ -256,30 +259,38 @@ impl ByteTransport for MemoryDuplexTransport {
 
 impl<Inner: ByteTransport> ByteReader for RecordingTransport<Inner> {
     func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        let got = self.pending.read(maxBytes, from: { n in self.inner.read(n) })?
-        self.recordRead(got)
-        return .ok(got)
+        self.reading.withPermit {
+            let got = self.pending.read(maxBytes, from: { n in self.inner.read(n) })?
+            self.recordRead(got)
+            return .ok(got)
+        }
     }
 }
 
 impl<Inner: ByteTransport> ByteWriter for RecordingTransport<Inner> {
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        self.writeLog.withLock { log in (log.appending(bytes), ()) }
-        return self.inner.writeAll(bytes)
+        self.writing.withPermit {
+            self.writeLog.withLock { log in (log.appending(bytes), ()) }
+            return self.inner.writeAll(bytes)
+        }
     }
 }
 
 impl<Inner: ByteTransport> ByteTransport for RecordingTransport<Inner> {
     func readExact(_ count: Int) -> Result<[UInt8], IOError> {
-        let got = self.pending.readExact(count, from: { n in self.inner.read(n) })?
-        self.recordRead(got)
-        return .ok(got)
+        self.reading.withPermit {
+            let got = self.pending.readExact(count, from: { n in self.inner.read(n) })?
+            self.recordRead(got)
+            return .ok(got)
+        }
     }
 
     func readLine() -> Result<String, IOError> {
-        let raw = self.pending.lineBytes(chunk: 4096, name: "line", from: { n in self.inner.read(n) })?
-        self.recordRead(raw)
-        return lineText(raw, name: "line")
+        self.reading.withPermit {
+            let raw = self.pending.lineBytes(chunk: 4096, name: "line", from: { n in self.inner.read(n) })?
+            self.recordRead(raw)
+            return lineText(raw, name: "line")
+        }
     }
 
     func flush() -> Result<Void, IOError> {

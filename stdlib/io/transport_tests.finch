@@ -540,3 +540,42 @@ func tasksThatReadOneMemoryEndTakeTurns() {
     }
     #expect(lines.unwrapOr([]) == [.ok("abcdef"), .ok("x")])
 }
+
+// A link that takes longer for its first write than for the second one.
+class UnevenLink {
+    let sent: Mutex<[UInt8]> = Mutex([])
+    // The test takes the only permit, so a wait for it lasts the whole limit.
+    let pause: Semaphore = Semaphore(1)
+}
+
+impl ByteReader for UnevenLink {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> { .ok([]) }
+}
+
+impl ByteWriter for UnevenLink {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
+        if chunk == [1] { _ = self.pause.withPermit(waitingAtMost: 40) {} }
+        self.sent.withLock { sent in (sent.appending(contentsOf: chunk), ()) }
+        return .ok(())
+    }
+}
+
+impl ByteTransport for UnevenLink {
+    func readExact(_ count: Int) -> Result<[UInt8], IOError> { .err(.closed) }
+    func readLine() -> Result<String, IOError> { .err(.closed) }
+    func flush() -> Result<Void, IOError> { .ok(()) }
+    func close() {}
+}
+
+@Test
+func recordingHasTheOrderInWhichTheLinkSent() {
+    let link = UnevenLink()
+    link.pause.acquire()
+    let recorder = recording(link)
+    withScope { scope in
+        scope.spawn { #expect(recorder.writeAll([1]).isOk) }
+        while recorder.writeTranscript().isEmpty { tasks.sleep(milliseconds: 1) }
+        #expect(recorder.writeAll([2]).isOk)
+    }
+    #expect(recorder.allBytesWritten() == link.sent.read())
+}
