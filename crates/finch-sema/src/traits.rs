@@ -296,6 +296,31 @@ fn conformances_overlap(a: &Ty, b: &Ty) -> bool {
     }
 }
 
+/// The associated types that the target of `imp` binds for each supertrait of `trait_def`.
+/// A missing implementation is reported by the supertrait check.
+fn inherited_bindings(
+    ctx: &SemaContext,
+    imp: &ImplInfo,
+    trait_def: DefId,
+) -> Vec<(DefId, BTreeMap<String, Ty>)> {
+    let mut supers = HashSet::new();
+    crate::assoc::add_supertraits(ctx, &mut supers, trait_def);
+    supers.remove(&trait_def);
+    let mut out: Vec<_> = ctx
+        .impls
+        .values()
+        .filter(|other| other.target_ty == imp.target_ty)
+        .filter_map(|other| {
+            let sup = other.trait_def.filter(|sup| supers.contains(sup))?;
+            // The implementation of the supertrait reports its own errors.
+            let bindings = infer_assoc_bindings(ctx, other, sup, &mut DiagnosticBag::new());
+            Some((sup, bindings))
+        })
+        .collect();
+    out.sort_by_key(|(sup, _)| *sup);
+    out
+}
+
 fn validate_conformance_methods(
     ctx: &SemaContext,
     imp: &ImplInfo,
@@ -330,6 +355,16 @@ fn validate_conformance_methods(
         .iter()
         .map(|&m| (ctx.funcs[&m].callable_key.clone(), m))
         .collect();
+
+    // A requirement can name an associated type of a supertrait. Conformances are not
+    // stored yet, so take those from the supertrait's own implementation.
+    let inherited = inherited_bindings(ctx, imp, trait_def);
+    let resolve = |ty: &Ty| {
+        let own = substitute_assoc(ty, trait_def, &imp.target_ty, assoc_bindings);
+        inherited.iter().fold(own, |ty, (sup, bindings)| {
+            substitute_assoc(&ty, *sup, &imp.target_ty, bindings)
+        })
+    };
 
     // Check every requirement of the trait.
     for &req_id in &tinfo.methods {
@@ -393,12 +428,7 @@ fn validate_conformance_methods(
 
                 // 3. Compare parameter types & return type after substituting `Self` and assoc bindings.
                 for (rp, ip) in req.params.iter().zip(impl_sig.params.iter()) {
-                    let expected = substitute_assoc(
-                        &rp.ty.substitute(&subst, Some(&imp.target_ty)),
-                        trait_def,
-                        &imp.target_ty,
-                        assoc_bindings,
-                    );
+                    let expected = resolve(&rp.ty.substitute(&subst, Some(&imp.target_ty)));
                     if !expected.is_error() && !ip.ty.is_error() && expected != ip.ty {
                         bag.emit(
                             Diagnostic::error(format!(
@@ -414,12 +444,7 @@ fn validate_conformance_methods(
                         );
                     }
                 }
-                let expected_ret = substitute_assoc(
-                    &req.ret_ty.substitute(&subst, Some(&imp.target_ty)),
-                    trait_def,
-                    &imp.target_ty,
-                    assoc_bindings,
-                );
+                let expected_ret = resolve(&req.ret_ty.substitute(&subst, Some(&imp.target_ty)));
                 if !expected_ret.is_error()
                     && !impl_sig.ret_ty.is_error()
                     && expected_ret != impl_sig.ret_ty

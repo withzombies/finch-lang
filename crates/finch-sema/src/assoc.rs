@@ -469,7 +469,7 @@ fn is_concrete_rigid(ty: &Ty) -> bool {
     )
 }
 
-fn add_supertraits(ctx: &SemaContext, out: &mut HashSet<DefId>, root: DefId) {
+pub(crate) fn add_supertraits(ctx: &SemaContext, out: &mut HashSet<DefId>, root: DefId) {
     if !out.insert(root) {
         return;
     }
