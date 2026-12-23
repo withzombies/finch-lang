@@ -313,6 +313,58 @@ Not all should get the word.
 | `withPermit`, `withLock`, `sync.withLocks` | **No.** A permit passes nothing. A lock passes the current value, which may be kept. |
 | `mem.withPooledBuffer` | **No.** The block must *return* the buffer, which `lent` forbids. |
 
+### What a kept value does today
+
+We kept a value from several blocks and used it afterwards. Only the first group is
+dangerous, because the program goes on with wrong data and without an error.
+
+| Kept from | Used later |
+| --- | --- |
+| `redis.RedisPool.withConnection` | **Works on somebody else's connection.** A late `SET` went into another borrower's `MULTI`, and both calls returned `.ok`. |
+| `sql.WireStream.request` | **Reads the reply of another request.** Only authors of drivers meet this. |
+| `sql.withTransaction` | An error, since `tx` has a number |
+| `io.withFile`, `process.withChild` | `.err(.closed)` |
+| `tempfile.withTempDir` | The path no longer exists |
+| `mem.withPooledBuffer` | Its own correct copy. The value cannot be damaged. |
+
+So outside transactions, `lent` finds a dangerous mistake only for connections that go back
+to a pool. The [shared module](shared-connections.md) will give those a number too. For the
+rest it reports earlier what is already an error. It also helps applications that write
+such a block for their own resource and have no check at all.
+
+## Would it make programs faster?
+
+**Hardly by itself.** We looked for speed because a value that nobody keeps needs less
+bookkeeping. There is a large cost of this kind, but the word is not what removes it.
+
+Before a call, Finch adds one to the reference count of each object that it passes, and
+the called function subtracts one at its end. With one task this costs little. When several
+cores do it to the *same* object, they wait for each other. This program calls a small
+function 1,000,000 times in each task, on a Mac with 6 fast cores out of 18:
+
+| One shared object, only read | 1 task | 8 tasks |
+| --- | --- | --- |
+| Its field is read without passing the object | 9 ns | 10 to 14 ns |
+| Its method is called | 15 ns | **1,420 ns** |
+| It is a parameter | 18 ns | **1,430 ns** |
+| A struct with the object is a parameter | 19 ns | **1,400 to 1,420 ns** |
+| An array is a parameter | 19 ns | **1,370 to 1,430 ns** |
+| It is a parameter of a trait method | 20 ns | **1,360 to 1,460 ns** |
+
+Eight tasks together then finish fewer calls than one task alone. In a separate run, tasks
+that each had their own object stayed at 12 to 19 ns.
+
+The remedy is to let the caller keep the object alive during the call and to count only
+when the called function stores it. Swift passes most parameters this way. It needs no word
+in the source. If it is the rule for every call, it also covers traits and closures, where
+the compiler cannot see the called function. The compiler has a `borrowed_params` set for
+this, used today only for mutexes and atomics. **This should be its own piece of work, and
+it does not depend on `lent`.**
+
+What the word could add is small: a closure with captured variables could stay on the stack
+when it goes to a trait method. That call took 31 ns, compared with 25 ns for a known
+function and 14 ns for a closure without captures.
+
 ## What the number must still do
 
 The compiler cannot replace the check while the program runs. These cases remain:
@@ -331,7 +383,8 @@ The number is the guarantee. `lent` is an earlier and clearer message for most m
 
 ## Drawbacks
 
-- **The benefit is modest.** The number already makes the mistake safe. We read the
+- **The benefit is modest.** The number already makes the mistake safe, and
+  [programs do not become faster](#would-it-make-programs-faster). We read the
   transactions in `finch-wisps`, and none keeps its connection.
 - **Correct code can be refused.** The person who gets the error may not be able to change
   the helper that caused it. There is no way to say "trust me", and we do not propose one.
@@ -435,6 +488,9 @@ number in `tx` landed. The small programs are not part of the repository.
 - A kept `tx`, a returned `tx`, and a task on an outer scope all ran their statement on a
   SQLite pool and got `.ok`. With the number they should get an error.
 - The table of false refusals and the small copy of the pattern.
+- The tables of kept values and of call times, with the same compiler, in release mode and
+  on one Mac. The call times are from two runs that agreed. The generated code shows the
+  count going up before the call and down in the called function.
 
 **Read only:** the ownership pass, the number in `stdlib/sql/session.finch`, the drivers and
 `finch-wisps`. For other languages we read the linked pages and ran nothing.
