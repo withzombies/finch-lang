@@ -38,7 +38,8 @@ func readingOnlyTheFirstBufferedRowLeavesTheNextCommandAligned() {
     for skipEof in [true, false] {
         let (front, peer) = sql.WireStream.memoryPair()
         let client = MySqlConn(
-            stream: front, serverVersion: "test", connectionId: 1, deprecateEof: skipEof, closedFlag: Atomic(0)
+            stream: front, serverVersion: "test", connectionId: 1, deprecateEof: skipEof,
+        state: MySqlState(), session: sql.SqlSession.create()
         )
         let column = myBuildColDef("bird", colType: MYSQL_TYPE_VAR_STRING)
         #expect(writePacket(peer, seq: 1, payload: [1]).isOk)

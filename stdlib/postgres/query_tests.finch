@@ -352,7 +352,8 @@ func pgInvalidRowDrainsItsQueryBeforeTheNextOne() {
     let pair = sql.WireStream.memoryPair()
     let params: [String: String] = [:]
     let client = PostgresConn(
-        stream: pair.0, serverParams: Mutex(params), txStatus: Atomic(73), closedFlag: Atomic(0)
+        stream: pair.0, state: PostgresState(serverParams: Mutex(params), txStatus: Atomic(73)),
+        session: sql.SqlSession.create()
     )
     pgSendRowDesc(pair.1, cols: [("name", PG_OID_TEXT)])
     pgSendDataRow(pair.1, cells: [.some("Pip"), .some("extra")])

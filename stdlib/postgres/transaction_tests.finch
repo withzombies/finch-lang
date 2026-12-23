@@ -13,18 +13,33 @@ func pgTransactionStateComesFromTheServer() {
     let db = sharedPgConn(client)
     pgSendCmdComplete(server, "BEGIN")
     pgSendReady(server, status: 84)
-    #expect(db.beginTransaction() == .ok(()))
-    // A second BEGIN would let the inner COMMIT end the outer transaction.
-    #expect(isTransactionError(db.beginTransaction()))
-    pgSendError(server, code: "42P01", msg: "no such table")
-    pgSendReady(server, status: 69)
-    #expect(db.simpleQuery("SELECT * FROM missing").isErr)
-    // The server would answer COMMIT with ROLLBACK and no error.
-    #expect(isTransactionError(db.commitTransaction()))
+    let block = db.pinned { db in
+        #expect(db.beginTransaction() == .ok(()))
+        // A second BEGIN would let the inner COMMIT end the outer transaction.
+        #expect(isTransactionError(db.beginTransaction()))
+        pgSendError(server, code: "42P01", msg: "no such table")
+        pgSendReady(server, status: 69)
+        #expect(db.simpleQuery("SELECT * FROM missing").isErr)
+        // The server would answer COMMIT with ROLLBACK and no error.
+        #expect(isTransactionError(db.commitTransaction()))
+        pgSendCmdComplete(server, "ROLLBACK")
+        pgSendReady(server, status: 73)
+        #expect(db.simpleQuery("ROLLBACK").isOk)
+        return .ok(())
+    }
+    #expect(block.isOk && !db.inTransaction())
+}
+
+@Test
+func pgTransactionAsTextIsUndone() {
+    let (client, server) = sql.WireStream.memoryPair()
+    let db = sharedPgConn(client)
+    pgSendCmdComplete(server, "BEGIN")
+    pgSendReady(server, status: 84)
     pgSendCmdComplete(server, "ROLLBACK")
     pgSendReady(server, status: 73)
-    #expect(db.simpleQuery("ROLLBACK").isOk)
-    #expect(!db.inTransaction())
+    #expect(isTransactionError(db.simpleQuery("BEGIN")))
+    #expect(!db.inTransaction() && !db.isClosed())
 }
 
 @Test
@@ -35,19 +50,19 @@ func pgPoolRefusesAStatementThatLeavesATransactionOpen() {
     let config = PostgresConfig.connect(host: "pg", port: 5432, user: "u", password: "", database: "db")
         .withDialer(sql.WireDialer.memory(net))
     withScope { scope in
-        scope.spawn { runMockPgServer(listener, opts: opts, state: makePgMockState(), maxConns: 2) }
+        scope.spawn { runMockPgServer(listener, opts: opts, state: makePgMockState(), maxConns: 1) }
         let pool = PostgresPool.create(config, maxConnections: 1)
         #expect(isTransactionError(sql.exec(pool, "BEGIN")))
-        #expect(pool.evictedCount() == 1)
+        // The driver rolled it back, so the pool can keep the connection.
         #expect(sql.exec(pool, "SELECT * FROM users").isOk)
-        #expect(pool.openedCount() == 2)
+        #expect(pool.openedCount() == 1 && pool.evictedCount() == 0)
         // A block that ends its own transaction keeps the connection.
         let ended = pool.pinned { db in
             _ = sql.exec(db, "BEGIN")?
             return sql.exec(db, "COMMIT")
         }
         #expect(ended.isOk)
-        #expect(pool.evictedCount() == 1)
+        #expect(pool.evictedCount() == 0)
         pool.close()
     }
 }
@@ -68,8 +83,11 @@ func pgOtherTasksWaitForATransactionToEnd() {
         }
         par let first = sql.withTransaction(db) { tx in
             tasks.sleep(milliseconds: 60)
-            par let child = sql.exec(db, "SELECT * FROM users")
+            par let child = sql.exec(tx, "SELECT * FROM users")
             _ = child?
+            // The connection around the block is refused, in a child too.
+            par let around = sql.exec(db, "SELECT * FROM users")
+            #expect(isTransactionError(around) && isTransactionError(sql.exec(db, "SELECT 1")))
             #expect(tx.transactionStatus() == "T")
             return .ok(1)
         }

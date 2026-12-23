@@ -33,33 +33,48 @@ pub func openPool(_ path: String, maxConnections: Int) -> Result<SqlitePool, sql
 /// A SQLite3 database connection (`Send`, backed by `SQLITE_OPEN_FULLMUTEX` and
 /// implementing `sql.SqlExecutor`).
 pub class SqliteDb {
+    let handle: SqliteHandle
+    let session: sql.SqlSession
+}
+
+// Shared by a connection and those that its blocks receive. The last one closes it.
+class SqliteHandle {
     let dbId: Int
-    let closedFlag: Atomic<Int>
-    let session: sql.SqlSession = sql.SqlSession()
+    let closedFlag: Atomic<Int> = Atomic(0)
+}
+
+impl Drop for SqliteHandle {
+    func drop() {
+        if self.closedFlag.read() == 0 { let _ = rt_sqlite_dispose(self.dbId) }
+    }
 }
 
 impl SqliteDb {
+    static func over(_ id: Int) -> SqliteDb {
+        SqliteDb(handle: SqliteHandle(dbId: id), session: sql.SqlSession.create())
+    }
+
     /// Opens a fresh private in-memory SQLite3 database.
     pub static func openInMemory() -> Result<SqliteDb, sql.SqlError> {
         let id = openRawSqlite(":memory:", flags: SQLITE_OPEN_MEMORY_MODE)?
-        return .ok(SqliteDb(dbId: id, closedFlag: Atomic(0)))
+        return .ok(SqliteDb.over(id))
     }
 
     /// Opens (or creates) a SQLite3 database file at `path`.
     pub static func open(_ path: String) -> Result<SqliteDb, sql.SqlError> {
         let id = openRawSqlite(path, flags: SQLITE_OPEN_RW_CREATE)?
-        return .ok(SqliteDb(dbId: id, closedFlag: Atomic(0)))
+        return .ok(SqliteDb.over(id))
     }
 
     /// Opens an existing SQLite3 database file at `path` in read-only mode.
     pub static func openReadOnly(_ path: String) -> Result<SqliteDb, sql.SqlError> {
         let id = openRawSqlite(path, flags: SQLITE_OPEN_READONLY_MODE)?
-        return .ok(SqliteDb(dbId: id, closedFlag: Atomic(0)))
+        return .ok(SqliteDb.over(id))
     }
 
     /// Returns `true` after `close()` has been called.
     pub func isClosed() -> Bool {
-        self.closedFlag.read() > 0
+        self.handle.closedFlag.read() > 0
     }
 
     /// Use this connection until the block ends. Close it for every alias
@@ -78,19 +93,33 @@ impl SqliteDb {
             returned = true
             return value
         } onExit: {
-            if (closeOnReturn || !returned) && self.closedFlag.fetchAdd(1) == 0 {
-                let _ = rt_sqlite_dispose(self.dbId)
+            if (closeOnReturn || !returned) && self.handle.closedFlag.fetchAdd(1) == 0 {
+                let _ = rt_sqlite_dispose(self.handle.dbId)
             }
         }
     }
 
+    // Gives a block its own connection, which stops working when the block ends.
+    func block<T>(_ body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+        self.session.hold(undo: { self.undo() }) { held in
+            SqliteDb(handle: self.handle, session: held).withLifetime(closeOnReturn: false, body)
+        }
+    }
+
+    // Rolls back a transaction that nothing would end. The caller has the turn.
+    func undo() -> Bool {
+        if !self.inTransaction() { return false }
+        _ = rt_sqlite_query(self.handle.dbId, "ROLLBACK", [])
+        return true
+    }
+
     // An unknown handle is closed, which ends its transaction.
-    func inTransaction() -> Bool { rt_sqlite_in_transaction(self.dbId) == 1 }
+    func inTransaction() -> Bool { rt_sqlite_in_transaction(self.handle.dbId) == 1 }
 
     /// Closes this SQLite3 connection idempotently.
     pub func close() {
-        if self.closedFlag.fetchAdd(1) == 0 {
-            closeRawSqlite(self.dbId)
+        if self.handle.closedFlag.fetchAdd(1) == 0 {
+            closeRawSqlite(self.handle.dbId)
         }
     }
 
@@ -112,7 +141,7 @@ impl SqliteDb {
     // Like `runQuery`, but returns nil instead of waiting for a locked file.
     func runUnlessLocked(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult?, sql.SqlError> {
         let bound = self.bind(sqlText, params)?
-        return self.session.run {
+        return self.session.run(undo: { self.undo() }) {
             let wire = self.answer(bound.0, bound.1)?
             if lockLimit(wire).isSome { return .ok(nil) }
             return decodeQueryResultWire(wire).map { result in .some(result) }
@@ -128,13 +157,13 @@ impl SqliteDb {
     // Another task can close the connection while this one waits.
     func answer(_ sqlText: String, _ params: [UInt8]) -> Result<[UInt8], sql.SqlError> {
         if self.isClosed() { return .err(.closed) }
-        return .ok(rt_sqlite_query(self.dbId, sqlText, params))
+        return .ok(rt_sqlite_query(self.handle.dbId, sqlText, params))
     }
 
     // The task sleeps while another connection has the lock. A wait inside SQLite
     // would block a thread, which the owner of the lock may need to finish.
     func send(_ sqlText: String, params: [UInt8]) -> Result<sql.QueryResult, sql.SqlError> {
-        self.session.run {
+        self.session.run(undo: { self.undo() }) {
             let start = rt_monotonic_micros()
             var pause = 1
             while true {
@@ -151,9 +180,7 @@ impl SqliteDb {
     /// Runs `body` inside a named SQLite `SAVEPOINT`, releasing on `.ok` and
     /// rolling back to the savepoint on `.err`.
     pub func withSavepoint<T>(_ name: String, body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        self.session.hold {
-            self.withLifetime(closeOnReturn: false) { connection in connection.savepoint(name, body) }
-        }
+        self.block { connection in connection.savepoint(name, body) }
     }
 
     func savepoint<T>(_ name: String, _ body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
@@ -189,7 +216,7 @@ impl SqliteDb {
 
 impl sql.SqlExecutor for SqliteDb {
     func pinned<T>(_ body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        self.session.hold { self.withLifetime(closeOnReturn: false, body) }
+        self.block(body)
     }
 
     func dialect() -> sql.SqlDialect {
@@ -203,11 +230,5 @@ impl sql.SqlExecutor for SqliteDb {
 
     func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
         self.runQuery(sqlText, params: params)
-    }
-}
-
-impl Drop for SqliteDb {
-    func drop() {
-        if self.closedFlag.read() == 0 { let _ = rt_sqlite_dispose(self.dbId) }
     }
 }

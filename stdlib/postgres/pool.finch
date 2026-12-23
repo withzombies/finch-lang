@@ -98,9 +98,9 @@ impl sql.SqlExecutor for PostgresPool {
 
     func pinned<T>(_ body: (PostgresPool) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
         if self.pinnedConn.isSome { return body(self) }
-        return self.lend { conn in
+        return self.lend { conn in conn.pinned { conn in
             let leased = PostgresPool(config: self.config, pool: self.pool, pinnedConn: .some(conn))
-            return conn.pinned { _ in body(leased) }
-        }
+            return body(leased)
+        } }
     }
 }

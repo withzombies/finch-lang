@@ -19,7 +19,8 @@ pub trait SqlExecutor {
     /// Runs a statement and collects every returned row.
     func query(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError>
     /// Runs `body` against an executor pinned to one physical connection (pools override
-    /// this so transactions never hop between connections).
+    /// this so transactions never hop between connections). The argument stops working when
+    /// `body` ends, and the original executor returns `.transaction` inside it.
     func pinned<T>(_ body: (Self) -> Result<T, SqlError>) -> Result<T, SqlError> {
         body(self)
     }
@@ -142,6 +143,9 @@ pub func queryOptional<DB: SqlExecutor, T>(
 /// Runs `body` inside `BEGIN` ... `COMMIT`, rolling back automatically when `body`
 /// returns `.err`. Pools pin a single connection for the whole transaction. Transactions
 /// do not nest: a second one on the same connection returns `.transaction`.
+///
+/// Use the argument of `body` for every statement, also in child tasks. Inside the block
+/// `db` returns `.transaction`, and so does the argument once the block has ended.
 pub func withTransaction<DB: SqlExecutor, T>(_ db: DB, body: (DB) -> Result<T, SqlError>) -> Result<T, SqlError> {
     db.pinned { conn in
         let empty: [SqlValue] = []

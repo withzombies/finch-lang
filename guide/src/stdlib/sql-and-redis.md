@@ -246,11 +246,11 @@ cancelled while it waits has sent nothing, and the connection stays open.
 
 `sql.withTransaction` holds the connection until it has committed or rolled
 back, and so does a SQLite savepoint. Other tasks wait, for a single statement
-as well as for a transaction of their own. Every statement of the block belongs
-to the transaction, through the block's argument or through `db`, and so do the
-statements of tasks that the block starts. A task that runs on after the block
-waits its turn like any other. Do not wait inside the block for a task that
-needs the same connection, because it is waiting for you.
+as well as for a transaction of their own. The block's argument stands for the
+connection during this one transaction. Statements sent through it belong to the
+transaction, from the block and from the tasks that it starts. Inside the block
+`db` itself returns an error. Do not wait there for a task from outside that needs
+the same connection, because it is waiting for you.
 
 If a task is cancelled while its statement runs, the rest of the answer
 could reach the next caller. `PostgresConn` and `MySqlConn` close for
@@ -260,15 +260,20 @@ connection instead. Use a pool to run statements at the same time.
 For a pool, pass the pool straight to `sql.queryOne`, `sql.exec` or
 `sql.withTransaction`. Each operation borrows a connection and releases
 the permit for you. Use the argument passed to the transaction block for
-**all** its statements. A second checkout can get a different connection
-or wait forever for the one you already have.
+**all** its statements, also in child tasks. Inside the block, a call on the pool
+or the connection around it returns `.err(.transaction(...))`. It would not be part
+of the transaction and could wait forever for the connection you already have.
+If you keep the argument after the block has ended, every call on it returns the
+same kind of error, so late work cannot end up in someone else's transaction.
 
-A pooled call such as `pool.execute("BEGIN", params: [])` leaves a transaction
-open that no later call can finish. The pool asks the server after each
-borrow. If a transaction is still open, the pool closes the connection, which
-rolls the work back, and the call returns `.err(.transaction(...))` instead of
-`.ok`. If the call had already failed, you get its own error. The same happens
-in MySQL when autocommit is off, and the message says so. Session settings
+`BEGIN` as text works only on a connection that a block keeps for you, such as the
+argument of `pinned`, and the block must also end it. Anywhere else other tasks
+could join the transaction. The driver asks the server after each statement. If a
+transaction is still open, it is rolled back and the call returns
+`.err(.transaction(...))` instead of `.ok`. If the call had already failed, you get
+its own error. When autocommit is off in MySQL, every statement leaves a
+transaction open. A connection of your own allows that, and a pool closes the
+connection and says why. Session settings
 are not reset: `SET`, temporary tables and MySQL's `GET_LOCK` stay on the
 connection for the next caller, so set them on a connection of your own.
 
@@ -298,8 +303,7 @@ an HTTP request, outside the block.
 
 Another pool or process can have the lock too. A write then keeps trying for up to
 five seconds and returns `.err(.connection("database is locked"))`.
-From `withTransaction` it is a `.transaction` error. A write on the pool inside
-your own transaction also ends this way, because it waits for a lock that you hold.
+From `withTransaction` it is a `.transaction` error.
 
 Three kinds of work still wait inside SQLite, on a thread: `execBatch`, a statement
 after a `BEGIN` that you wrote yourself, and a savepoint outside a transaction.

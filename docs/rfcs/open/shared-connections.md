@@ -355,8 +355,8 @@ The default for the time limit also has to be chosen. Other libraries use about 
 
 **Part 1**, in this order:
 
-1. The number in `tx`, and decisions 1, 2 and 4. All the SQL drivers use one class for
-   this, `sql.SqlSession`, so most of the work is in one place.
+1. *Done.* The number in `tx`, and decisions 1, 2 and 4. All the SQL drivers use one type
+   for this, `sql.SqlSession`, so most of the work is in one place.
 2. A wait for a permit with a time limit. Today `tasks.withTimeout { gate.acquire() }` can
    lose the permit for good. Then decision 3.
 3. A way to look at a socket without waiting, and the check for dead connections.

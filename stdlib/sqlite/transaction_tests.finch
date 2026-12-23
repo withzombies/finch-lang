@@ -353,7 +353,7 @@ func sqliteOtherTasksWaitForATransactionToEnd() -> Result<Void, sql.SqlError> {
     _ = db.execBatch("CREATE TABLE t (n INT)")?
     par let failed: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
         _ = sql.exec(tx, "INSERT INTO t VALUES (1)")?
-        par let child = sql.exec(db, "INSERT INTO t VALUES (2)")
+        par let child = sql.exec(tx, "INSERT INTO t VALUES (2)")
         _ = child?
         tasks.sleep(milliseconds: 60)
         return .err(.decode("undo"))

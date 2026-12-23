@@ -25,6 +25,7 @@ const NOT_DATA: &[(&str, &[&str])] = &[
             "redis.TcpTransport",
             "sql.MemoryPendingConnection",
             "sql.MemoryWireTransport",
+            "sql.SqlSession",
             "sql.TcpWireTransport",
             "sql.WireListener",
             "sql.WireStream",

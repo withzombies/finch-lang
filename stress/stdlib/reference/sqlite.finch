@@ -9,14 +9,16 @@ func aResultRetainsItsSnapshotAcrossRollback() {
         #expect(false)
         return
     }
-    db.use { conn in
+    let ended = db.pinned { conn in
         #expect(conn.execBatch("CREATE TABLE t (n INT); INSERT INTO t VALUES (1); BEGIN; INSERT INTO t VALUES (2)").isOk)
         let before = conn.query("SELECT n FROM t ORDER BY n", params: [])
         #expect(conn.execute("ROLLBACK", params: []).isOk)
         let after = conn.query("SELECT n FROM t ORDER BY n", params: [])
         #expect(before == .ok(sql.QueryResult.fromRows(columns: ["n"], rows: [[.int(1)], [.int(2)]])))
         #expect(after == .ok(sql.QueryResult.fromRows(columns: ["n"], rows: [[.int(1)]])))
+        return .ok(())
     }
+    #expect(ended.isOk)
 }
 
 // https://github.com/transact-rs/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/sqlite/types.rs#L41

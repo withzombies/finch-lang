@@ -10,8 +10,8 @@ func liveDatabase(_ id: Int) -> Bool {
 
 func onlyDatabaseId() -> Result<Int, sql.SqlError> {
     let db = inMemory()?
-    precondition(liveDatabase(db.dbId))
-    return .ok(db.dbId)
+    precondition(liveDatabase(db.handle.dbId))
+    return .ok(db.handle.dbId)
 }
 
 @Test
@@ -23,12 +23,12 @@ func sqliteLastReleaseAndUseBothRemoveTheNativeHandle() {
     #expect(!liveDatabase(id))
     let alias = db
     let failed: Result<Void, String> = db.use { connection in
-        precondition(liveDatabase(connection.dbId))
+        precondition(liveDatabase(connection.handle.dbId))
         return .err("done")
     }
     #expect(failed.err() == .some("done"))
     #expect(alias.isClosed())
-    #expect(!liveDatabase(alias.dbId))
+    #expect(!liveDatabase(alias.handle.dbId))
     alias.close()
 }
 
@@ -41,12 +41,12 @@ func sqliteUseStillClosesIfTheTaskIsCancelled() {
     let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, Never> in
         return db.use { connection in
             tasks.sleep(milliseconds: 5000)
-            return .ok(connection.dbId)
+            return .ok(connection.handle.dbId)
         }
     }
     #expect(timed == .err(.expired))
     #expect(db.isClosed())
-    #expect(!liveDatabase(db.dbId))
+    #expect(!liveDatabase(db.handle.dbId))
 }
 
 @Test
@@ -69,7 +69,7 @@ func cancelledTransactionAndSavepointCannotCommitThroughAnAlias() {
             return sql.withTransaction(db, body: change)
         }
         #expect(timed == .err(.expired) && started)
-        #expect(alias.isClosed() && !liveDatabase(alias.dbId))
+        #expect(alias.isClosed() && !liveDatabase(alias.handle.dbId))
         #expect(alias.execBatch("COMMIT").err() == .some(.closed))
     }
 }
@@ -370,15 +370,18 @@ func sqlitePoolReportsALockedFileInsteadOfSkippingItsSettings() {
             #expect(false)
             return .ok(())
         }
-        #expect(owner.execBatch("BEGIN EXCLUSIVE").isOk)
-        // The deadline shortens the five second wait for the lock.
-        let early = tasks.withTimeout(milliseconds: 200) { () -> Result<Void, sql.SqlError> in
-            let pool = openPool(path, maxConnections: 1)?
-            pool.close()
-            return .ok(())
+        let released = owner.pinned { own in
+            _ = own.execBatch("BEGIN EXCLUSIVE")?
+            // The deadline shortens the five second wait for the lock.
+            let early = tasks.withTimeout(milliseconds: 200) { () -> Result<Void, sql.SqlError> in
+                let pool = openPool(path, maxConnections: 1)?
+                pool.close()
+                return .ok(())
+            }
+            #expect(!early.isOk)
+            return own.execBatch("COMMIT")
         }
-        #expect(!early.isOk)
-        #expect(owner.execBatch("COMMIT").isOk)
+        #expect(released.isOk)
         guard case let .ok(pool) = openPool(path, maxConnections: 1) else {
             #expect(false)
             return .ok(())

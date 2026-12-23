@@ -304,18 +304,27 @@ func sqlPoolShutdownRejectsQueuedCheckoutsAndDiscardsLiveOnes() {
     let discarded = Atomic(0)
     let waiting = Atomic(0)
     let refused = Atomic(0)
+    let borrowed = Atomic(0)
     withScope { scope in
+        scope.spawn {
+            while borrowed.read() == 0 { tasks.yieldNow() }
+            _ = waiting.add(1)
+            let next: Result<Int, SqlError> = poolWithConnection(
+                pool, open: { .ok(2) }, isClosed: { _ in false }, discard: { _ in }, body: { entry in .ok(entry) }
+            )
+            if next == .err(.closed) { _ = refused.add(1) }
+        }
         let first: Result<Int, SqlError> = poolWithConnection(
             pool, open: { .ok(1) }, isClosed: { _ in false }, discard: { _ in _ = discarded.add(1) }, body: { id in
-                scope.spawn {
-                    _ = waiting.add(1)
-                    let next: Result<Int, SqlError> = poolWithConnection(
-                        pool, open: { .ok(2) }, isClosed: { _ in false }, discard: { _ in }, body: { entry in .ok(entry) }
-                    )
-                    if next == .err(.closed) { _ = refused.add(1) }
-                }
+                _ = borrowed.add(1)
                 while waiting.read() == 0 { tasks.yieldNow() }
                 tasks.sleep(milliseconds: 10)
+                // A call from here, or from a task started here, could wait forever.
+                let inner = { () -> Result<Int, SqlError> in
+                    poolWithConnection(pool, open: { .ok(3) }, isClosed: { _ in false }, discard: { _ in }, body: { entry in .ok(entry) })
+                }
+                par let child = inner()
+                #expect(isRefused(child) && isRefused(inner()))
                 poolClose(pool) { _ in _ = discarded.add(1) }
                 return .ok(id)
             })

@@ -29,27 +29,12 @@ pub struct SqlitePool {
     let openFlags: Int
     let pool: sql.SqlPool<SqliteDb>
     let pinnedConn: SqliteDb?
+    // SQLite lets one connection write at a time. The writers of a pool queue here, in
+    // order, before they borrow a connection. Readers do not come here.
     let writers: WriteTurn
 }
 
-// SQLite lets one connection write at a time. The writers of a pool queue here,
-// in order, before they borrow a connection. Readers do not come here.
-class WriteTurn {
-    let turn: Semaphore = Semaphore(1)
-    // True for the task that has the turn and for the tasks that it starts.
-    let inside: tasks.Scoped<Bool>
-}
-
-impl WriteTurn {
-    init() { self.inside = tasks.Scoped<Bool>(default: false) }
-
-    // A writer inside another one would wait for itself. It goes on to the lock
-    // of the file, where the wait has a limit.
-    func take<T>(_ body: () -> T) -> T {
-        if self.inside.value() { return body() }
-        return self.turn.withPermit { self.inside.withValue(true, body) }
-    }
-}
+class WriteTurn { let turn: Semaphore = Semaphore(1) }
 
 impl SqlitePool {
     /// Opens a concurrent SQLite3 connection pool targeting `path` with up to
@@ -94,9 +79,11 @@ impl SqlitePool {
     }
 
     // Connections of a memory pool share no file, and a read-only one never writes.
-    func writing<T>(_ body: () -> T) -> T {
+    func writing<T>(_ body: () -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
         if self.pinnedConn.isSome || self.openFlags != SQLITE_OPEN_RW_CREATE { return body() }
-        return self.writers.take(body)
+        // A writer inside another one would wait for itself.
+        if let error = sql.poolRefusal(self.pool) { return .err(error) }
+        return self.writers.turn.withPermit(body)
     }
 
     // A transaction already holds its connection. Anything else borrows one.
@@ -118,7 +105,7 @@ impl SqlitePool {
 
     func openOne() -> Result<SqliteDb, sql.SqlError> {
         let id = openRawSqlite(self.path, flags: self.openFlags)?
-        let db = SqliteDb(dbId: id, closedFlag: Atomic(0))
+        let db = SqliteDb.over(id)
         if let error = self.configure(db).err() {
             db.close()
             return .err(error)
@@ -185,10 +172,10 @@ impl sql.SqlExecutor for SqlitePool {
     func pinned<T>(_ body: (SqlitePool) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
         if self.pinnedConn.isSome { return body(self) }
         return self.writing {
-            self.lend { conn in
+            self.lend { conn in conn.pinned { conn in
                 let leased = SqlitePool(path: self.path, openFlags: self.openFlags, pool: self.pool, pinnedConn: .some(conn), writers: self.writers)
-                return conn.pinned { _ in body(leased) }
-            }
+                return body(leased)
+            } }
         }
     }
 }

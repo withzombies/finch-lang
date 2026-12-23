@@ -5,7 +5,8 @@ func bindPreservesNullAndEmptyTextOnTheWire() {
     let (front, peer) = sql.WireStream.memoryPair()
     let settings: [String: String] = [:]
     let client = PostgresConn(
-        stream: front, serverParams: Mutex(settings), txStatus: Atomic(73), closedFlag: Atomic(0)
+        stream: front, state: PostgresState(serverParams: Mutex(settings), txStatus: Atomic(73)),
+        session: sql.SqlSession.create()
     )
     pgSendCmdComplete(peer, "SELECT 0")
     pgSendReady(peer, status: 73)
@@ -37,7 +38,8 @@ func noRowsStillCarriesTheColumnDescriptions() {
     let (front, peer) = sql.WireStream.memoryPair()
     let settings: [String: String] = [:]
     let client = PostgresConn(
-        stream: front, serverParams: Mutex(settings), txStatus: Atomic(73), closedFlag: Atomic(0)
+        stream: front, state: PostgresState(serverParams: Mutex(settings), txStatus: Atomic(73)),
+        session: sql.SqlSession.create()
     )
     pgSendRowDesc(peer, cols: [("name", PG_OID_TEXT), ("n", PG_OID_INT8)])
     pgSendCmdComplete(peer, "SELECT 0")

@@ -1,76 +1,117 @@
-// Let tasks share one database connection. A driver holds a `SqlSession` and sends
-// every statement through `run` and every transaction through `hold`.
+// Let tasks share one database connection. A driver keeps a `SqlSession` in its
+// connection and sends every statement through `run` and every transaction through
+// `hold`. The block of `hold` receives a session of its own, for the connection that
+// the driver passes to the caller.
 //
 // ```finch
 // import sql
-// let session = sql.SqlSession()
-// let answer: Result<Int, sql.SqlError> = session.hold {
-//     // The same task, and its children, still get through.
-//     session.run { .ok(42) }
+// let session = sql.SqlSession.create()
+// let answer: Result<Int, sql.SqlError> = session.hold(undo: { false }) { held in
+//     // Child tasks can use `held` too. After the block it returns an error.
+//     held.run(undo: { false }) { .ok(42) }
 // }
 // precondition(answer == .ok(42))
 // ```
 
 import tasks
 
-/// Decides whose statement a connection runs next. A block passed to `hold` keeps
-/// the connection until it ends. Statements of that block and of the tasks that it
-/// starts belong to it. Statements of other tasks wait.
-pub class SqlSession {
+/// Decides whose statement a connection runs next. A block passed to `hold` keeps the
+/// connection until it ends, and receives a session with the number of the block.
+/// Statements sent through that session belong to the block, whichever task sends them.
+pub struct SqlSession {
+    let line: SessionLine
+    // The block that this session was made for, or 0 outside a block.
+    let block: Int
+}
+
+// What all the sessions of one connection share.
+class SessionLine {
     // Held for a whole block, or for one statement outside any block.
     let session: Semaphore = Semaphore(1)
     // Held for one statement.
     let turn: Semaphore = Semaphore(1)
-    // The block that holds the session, or 0. Numbers are never used again.
+    // The block that has the connection, or 0. Numbers are never used again.
     let holder: Atomic<Int> = Atomic(0)
     let blocks: Atomic<Int> = Atomic(0)
-    // The block that the running task belongs to. A child inherits it and can
-    // outlive the block.
-    let current: tasks.Scoped<SqlBlock>
+    // The block that the running task is in. It only finds a call that goes around
+    // the block. A task can outlive its block, so compare it with `holder`.
+    let current: tasks.Scoped<Int>
 }
 
-struct SqlBlock {
-    let number: Int
-    let isInner: Bool = false
+impl SessionLine {
+    init() { self.current = tasks.Scoped<Int>(default: 0) }
 }
 
 impl SqlSession {
-    /// Creates the state for one connection. No block holds it yet.
-    pub init() { self.current = tasks.Scoped<SqlBlock>(default: SqlBlock(number: 0)) }
+    /// Creates the session of a new connection. No block has the connection yet.
+    pub static func create() -> SqlSession { SqlSession(line: SessionLine(), block: 0) }
 
     /// Runs one statement when it is this task's turn. The wait can be cancelled.
-    pub func run<T>(_ statement: () -> Result<T, SqlError>) -> Result<T, SqlError> {
-        let block = self.current.value()
-        if block.number != 0 {
-            let answer: Result<T, SqlError>? = self.turn.withPermit {
-                // Look again during the turn. The block can end while this waits,
-                // and the statement must not end up in the next transaction.
-                if self.holder.read() == block.number { .some(statement()) } else { nil }
+    ///
+    /// `undo` runs after a statement outside any block, in the same turn. If the statement
+    /// left a transaction open, it rolls the transaction back and returns `true`. The
+    /// caller then gets an error, because other tasks would join the transaction.
+    pub func run<T>(undo: () -> Bool, _ statement: () -> Result<T, SqlError>) -> Result<T, SqlError> {
+        if self.block != 0 {
+            return self.line.turn.withPermit {
+                // Look during the turn. The block can end while this waits.
+                if self.line.holder.read() == self.block {
+                    statement()
+                } else {
+                    .err(blockEnded())
+                }
             }
-            if let answer { return answer }
-            if block.isInner { return .err(.transaction("the block around this one has already ended")) }
         }
-        return self.session.withPermit { self.turn.withPermit(statement) }
+        if self.isAround() { return .err(aroundTheBlock("connection")) }
+        return self.line.session.withPermit {
+            self.line.turn.withPermit {
+                let result = statement()
+                return if undo() { transactionLeftOpen(result) } else { result }
+            }
+        }
     }
 
-    /// Runs `body` while this task and its children have the connection to
-    /// themselves. A block inside the block does not wait.
-    pub func hold<T>(_ body: () -> T) -> T {
-        let outer = self.current.value()
-        if outer.number != 0 && self.holder.read() == outer.number {
-            return self.current.withValue(outer.copy(isInner: true), body)
+    /// Runs `body` with a session that has the connection to itself. Calling this on
+    /// that session again does not wait. `undo` runs at the end, as in `run`.
+    pub func hold<T>(undo: () -> Bool, _ body: (SqlSession) -> Result<T, SqlError>) -> Result<T, SqlError> {
+        if self.block != 0 {
+            return if self.line.holder.read() == self.block {
+                body(self)
+            } else {
+                .err(blockEnded())
+            }
         }
-        return self.session.withPermit {
+        if self.isAround() { return .err(aroundTheBlock("connection")) }
+        return self.line.session.withPermit {
             // Clear the holder before the permit goes to the next task.
             scoped(acquire: { () -> Int in
-                let number = self.blocks.add(1)
-                _ = self.holder.add(number)
+                let number = self.line.blocks.add(1)
+                _ = self.line.holder.add(number)
                 return number
             }) { number in
-                self.current.withValue(SqlBlock(number: number), body)
+                self.line.current.withValue(number) {
+                    let result = body(SqlSession(line: self.line, block: number))
+                    return if self.line.turn.withPermit(undo) {
+                        transactionLeftOpen(result)
+                    } else {
+                        result
+                    }
+                }
             } onExit: { number in
-                _ = self.holder.add(-number)
+                _ = self.line.holder.add(-number)
             }
         }
     }
+
+    // Whether the task is in a block of this connection but uses another session.
+    func isAround() -> Bool {
+        let current = self.line.current.value()
+        return current != 0 && self.line.holder.read() == current
+    }
+}
+
+func blockEnded() -> SqlError { .transaction("the block that this connection was made for has ended") }
+
+func aroundTheBlock(_ what: String) -> SqlError {
+    .transaction(f"this {what} is in use by the block around this call; use the one that the block receives")
 }

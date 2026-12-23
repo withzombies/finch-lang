@@ -3,7 +3,11 @@
 @Test import tasks
 
 func sharedPgConn(_ stream: sql.WireStream) -> PostgresConn {
-    PostgresConn(stream: stream, serverParams: Mutex([:]), txStatus: Atomic(73), closedFlag: Atomic(0))
+    PostgresConn(
+        stream: stream,
+        state: PostgresState(serverParams: Mutex([:]), txStatus: Atomic(73)),
+        session: sql.SqlSession.create()
+    )
 }
 
 // Answer every query with its own text. Stop in the middle to let other tasks run.

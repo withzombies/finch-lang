@@ -3,7 +3,10 @@
 @Test import tasks
 
 func sharedMyConn(_ stream: sql.WireStream) -> MySqlConn {
-    MySqlConn(stream: stream, serverVersion: "8.4", connectionId: 1, deprecateEof: true, closedFlag: Atomic(0))
+    MySqlConn(
+        stream: stream, serverVersion: "8.4", connectionId: 1, deprecateEof: true,
+        state: MySqlState(), session: sql.SqlSession.create()
+    )
 }
 
 // Answer every query with its own text. Stop in the middle to let other tasks run.

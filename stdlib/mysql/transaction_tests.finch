@@ -16,12 +16,15 @@ func mysqlTransactionStateComesFromTheServer() {
     let (client, server) = sql.WireStream.memoryPair()
     let db = sharedMyConn(client)
     okWithStatus(server, 3)
-    #expect(db.beginTransaction() == .ok(()))
-    // START TRANSACTION would commit the outer work.
-    #expect(isTransactionError(db.beginTransaction()))
-    okWithStatus(server, 2)
-    #expect(db.commitTransaction() == .ok(()))
-    #expect(!db.inTransaction())
+    let block = db.pinned { db in
+        #expect(db.beginTransaction() == .ok(()))
+        // START TRANSACTION would commit the outer work.
+        #expect(isTransactionError(db.beginTransaction()))
+        okWithStatus(server, 2)
+        #expect(db.commitTransaction() == .ok(()))
+        return .ok(())
+    }
+    #expect(block.isOk && !db.inTransaction())
     // A SELECT reports the flags in the packet after its last row. The older
     // packet has a warning count first, here 3.
     #expect(statusFlags([254, 0, 0, 1, 0, 0, 0], okLayout: true) == .ok(1))
@@ -36,13 +39,11 @@ func mysqlPoolRefusesAStatementThatLeavesATransactionOpen() {
         .withDialer(sql.WireDialer.memory(net))
     let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
     withScope { scope in
-        scope.spawn { runMockMyServer(listener, opts: opts, state: makeMyMockState(), maxConns: 2) }
+        scope.spawn { runMockMyServer(listener, opts: opts, state: makeMyMockState(), maxConns: 1) }
         let pool = MySqlPool.create(config, maxConnections: 1)
         #expect(isTransactionError(sql.exec(pool, "START TRANSACTION")))
-        #expect(pool.evictedCount() == 1)
         #expect(sql.withTransaction(pool) { tx in sql.exec(tx, "SELECT id, owner FROM accounts") }.isOk)
-        #expect(pool.openedCount() == 2)
-        #expect(pool.evictedCount() == 1)
+        #expect(pool.openedCount() == 1 && pool.evictedCount() == 0)
         pool.close()
     }
 }
@@ -57,14 +58,18 @@ func mysqlOtherTasksWaitForATransactionToEnd() {
             while case let .ok(packet) = readPacket(server) {
                 let text = String.fromUtf8Lossy(packet.1.dropFirst(1))
                 seen.withLock { old in (old.appending(text), ()) }
-                okWithStatus(server, if text == "COMMIT" || text == "ROLLBACK" || text == "other" { 2 } else { 3 })
+                okWithStatus(server, if text == "COMMIT" || text == "ROLLBACK" || text == "other" {
+                    2
+                } else {
+                    3
+                })
             }
         }
         par let first = sql.withTransaction(db) { tx in
             tasks.sleep(milliseconds: 60)
             _ = sql.exec(tx, "one")?
-            // The outer handle and a child belong to the block too.
-            par let child = sql.exec(db, "two")
+            #expect(isTransactionError(sql.exec(db, "around the block")))
+            par let child = sql.exec(tx, "two")
             return child
         }
         tasks.sleep(milliseconds: 20)

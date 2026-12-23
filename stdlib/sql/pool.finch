@@ -12,6 +12,7 @@
 // ```
 
 import sync
+import tasks
 
 /// `Send` green-thread connection pool: a `Semaphore` bounds concurrent checkouts,
 /// idle connections live in a `Mutex`, and broken connections are evicted.
@@ -25,6 +26,18 @@ pub class SqlPool<C: Send> {
     let inUse: Atomic<Int>
     let peakInUse: Mutex<Int>
     let closedFlag: Atomic<Int>
+    // The loan that the running task is in. A task can outlive it.
+    let loan: tasks.Scoped<PoolLoan?>
+}
+
+class PoolLoan { let isOver: Atomic<Int> = Atomic(0) }
+
+/// The error for a call on the pool from inside a block that already has one of its
+/// connections. Such a call could wait forever for a connection. Its statement would
+/// not be part of the block's transaction either.
+pub func poolRefusal<C: Send>(_ pool: SqlPool<C>) -> SqlError? {
+    guard let loan = pool.loan.value() else { return nil }
+    return if loan.isOver.read() == 0 { .some(aroundTheBlock("pool")) } else { nil }
 }
 
 /// Creates an empty pool allowing at most `maxConnections` (minimum 1) concurrent checkouts.
@@ -39,13 +52,15 @@ pub func makeSqlPool<C: Send>(maxConnections: Int) -> SqlPool<C> {
         evicted: Atomic(0),
         inUse: Atomic(0),
         peakInUse: Mutex(0),
-        closedFlag: Atomic(0)
+        closedFlag: Atomic(0),
+        loan: tasks.Scoped<PoolLoan?>(default: nil)
     )
 }
 
 /// Checks out a connection (reusing an idle one or calling `open`), runs `body`, and
 /// returns the connection to the idle list. Afterwards the pool asks `isClosed`, whatever
-/// `body` returned, and gives a closed connection to `discard` instead.
+/// `body` returned, and gives a closed connection to `discard` instead. A call from
+/// inside `body` returns `poolRefusal`.
 pub func poolWithConnection<C: Send, T>(
     _ pool: SqlPool<C>,
     open: () -> Result<C, SqlError>,
@@ -56,6 +71,7 @@ pub func poolWithConnection<C: Send, T>(
     if pool.closedFlag.read() > 0 {
         return .err(.closed)
     }
+    if let error = poolRefusal(pool) { return .err(error) }
     return pool.gate.withPermit {
         // A waiter may have queued before the pool was shut down.
         if pool.closedFlag.read() > 0 { return .err(.closed) }
@@ -77,7 +93,12 @@ pub func poolWithConnection<C: Send, T>(
         }
         let result = pool.inUse.withIncrement { now in
             _ = pool.peakInUse.update { prev in if now > prev { now } else { prev } }
-            return body(conn)
+            let loan = PoolLoan()
+            return scoped {
+                pool.loan.withValue(.some(loan)) { body(conn) }
+            } onExit: {
+                _ = loan.isOver.add(1)
+            }
         }
         // Check shutdown under the same lock that drains the list.
         // The discard callback can do I/O, so invoke it after unlocking.

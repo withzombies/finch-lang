@@ -2950,18 +2950,20 @@ import sql
 func main() -> Result<Void, SqlError> {
     let db = sqlite.open("TEST_DATABASE")?
     let writer = sqlite.open("TEST_DATABASE")?
-    let _ = db.execBatch("CREATE TABLE IF NOT EXISTS events(id INTEGER); BEGIN IMMEDIATE;")?
     let _ = writer.execBatch("PRAGMA busy_timeout=3000;")?
-    let limit = tasks.withTimeout(milliseconds: 40) { () -> Result<Int, SqlError> in
-        let _ = writer.execBatch("INSERT INTO events VALUES (1);")?
-        return .ok(1)
-    }
-    match limit {
-        case .err(.expired) => print("expired")
-        case let .err(.operation(e)) => print(e)
-        case .ok(_) => print("unexpected")
-    }
-    let _ = db.execBatch("ROLLBACK;")?
+    let _ = db.pinned { own in
+        let _ = own.execBatch("CREATE TABLE IF NOT EXISTS events(id INTEGER); BEGIN IMMEDIATE;")?
+        let limit = tasks.withTimeout(milliseconds: 40) { () -> Result<Int, SqlError> in
+            let _ = writer.execBatch("INSERT INTO events VALUES (1);")?
+            return .ok(1)
+        }
+        match limit {
+            case .err(.expired) => print("expired")
+            case let .err(.operation(e)) => print(e)
+            case .ok(_) => print("unexpected")
+        }
+        return own.execBatch("ROLLBACK;")
+    }?
     let ms = sql.queryOne(writer, "PRAGMA busy_timeout", decodeRow: { r in r.int("timeout") })?
     print(ms)
     let busy = tasks.withTimeout(milliseconds: 20) { () -> Result<Int, SqlError> in
@@ -3231,7 +3233,7 @@ func main() {
     let fresh = process.withSignalCancel([.terminate]) { stop -> Result<Int, String> in
         precondition(!stop.isCancelled())
         let db = sqlite.inMemory().mapError { _ in "cannot open database" }?
-        let _ = db.execBatch("CREATE TABLE rows(id INTEGER); BEGIN;").mapError { _ in "cannot start" }?
+        let _ = db.execBatch("CREATE TABLE rows(id INTEGER);").mapError { _ in "cannot start" }?
         precondition(fs.write("next", "waiting").isOk)
         let _ = db.execBatch("WITH RECURSIVE items(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM items WHERE i<250000) INSERT INTO rows SELECT i FROM items;").mapError { _ in "cannot insert" }?
         let cancel = tasks.withCancellation(stop) { () -> Result<Int, Never> in
@@ -3239,7 +3241,6 @@ func main() {
             return .ok(42)
         }
         precondition(stop.isCancelled() && cancel.isErr)
-        let _ = db.execBatch("COMMIT;").mapError { _ in "cannot commit" }?
         let rows = sql.queryOne(db, "SELECT COUNT(*) AS n FROM rows", decodeRow: { row in row.int("n") }).mapError { _ in "cannot read" }?
         db.close()
         return .ok(rows)
