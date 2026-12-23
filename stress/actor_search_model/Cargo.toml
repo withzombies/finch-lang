@@ -1,0 +1,8 @@
+[package]
+name = "actor-search-model"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Not part of the compiler's workspace. It has no dependencies.
+[workspace]

@@ -411,6 +411,19 @@ Their times are shown and have no limit yet.
 python3 -I scripts/test-scaling.py
 ```
 
+## Try every order of memory
+
+The search for unreachable actors runs next to the program. The
+[models](actor_search_model/src/main.rs) try every execution of a few small
+threads, including the old values that arm64 may return for a relaxed read.
+The good models must hold. The ones that are broken on purpose must fail.
+They check the design and not the source of the runtime. `--quick` leaves out
+the largest case, which takes half a minute.
+
+```sh
+cargo run --release --locked --manifest-path stress/actor_search_model/Cargo.toml
+```
+
 ## Trace the runtime
 
 Build the [release tools and matching runtime](../AGENTS.md#build-and-test-from-the-repository-root).

@@ -40,6 +40,9 @@ for pkg in "${KANI_CHECK_CRATES[@]}"; do
     cargo test -p "$pkg" --features kani-check --lib
 done
 
+echo "    -> every order of memory in the models of the actor search"
+cargo run --release --locked --manifest-path stress/actor_search_model/Cargo.toml
+
 echo "==> [2/5] Native assembly, register preservation and object code"
 ./scripts/verify-asm.sh
 
