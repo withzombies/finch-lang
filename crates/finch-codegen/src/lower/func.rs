@@ -612,6 +612,16 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
                 }
                 _ => (None, None),
             };
+            // A value without a size has no address, and neither have its parts.
+            if let (LocalStorage::ZeroSized, Projection::Field(_), Some(field)) =
+                (storage, projection, &field)
+                && field.size == 0
+                && !field.is_weak
+            {
+                ty = field.ty.clone();
+                is_weak = false;
+                continue;
+            }
             let (Some(base), Some(field)) = (base, field) else {
                 return Err(self.invalid(missing(&ty), span));
             };
