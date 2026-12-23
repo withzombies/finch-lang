@@ -1,7 +1,7 @@
 # RFC — What a timeout promises
 
-**Status** — Accepted on 23 December 2026, being built on `wip/timeout-contract`. The
-[plan](#plan) has the steps. Steps 1 and 2 and the HTTP half of step 3 are done there. Today's rules stay in force until each step lands. *Today*
+**Status** — Accepted on 23 December 2026, being built. The [plan](#plan) has the steps. Steps 1 and
+2 and the HTTP half of step 3 are done. Step 4 waits on `wip/duration-limits`. Today's rules stay in force until each step lands. *Today*
 describes the compiler at `cc1fe49` (December 2026). *Proposed* describes a possible change. The rules in force are in
 [the tasks chapter](../../../guide/src/stdlib/tasks.md#taskswithtimeout).
 

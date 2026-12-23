@@ -1,8 +1,8 @@
 # RFC — HTTP bodies in pieces
 
-**Status** — Accepted on 23 December 2026. Step 1, the repairs of today's server, is being built on
-`wip/server-repairs`, and the search for step 3 on `wip/multipart-reader`. Steps 2 and 4 follow the
-repairs, because they change the same code. *Today* describes the compiler and library at `86aa7140`
+**Status** — Accepted on 23 December 2026. Step 1, the repairs of
+today's server, is done except for the new rule for slow uploads. Step 2 is being built on
+`wip/server-repairs`, and the search for step 3 on `wip/multipart-reader`. *Today* describes the compiler and library at `86aa7140`
 (December 2026). Examples marked `ignore` show the proposed API and do not compile. The main parts
 ran in a [prototype](#what-was-checked) written in Finch.
 

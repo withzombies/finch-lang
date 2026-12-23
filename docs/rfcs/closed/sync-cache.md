@@ -1,10 +1,9 @@
 # RFC — A cache that loads each value once
 
-**Status** — Accepted on 23 December 2026 and built on `wip/sync-cache`. It is not on `main` yet. It
-follows the repair of `getOrInsert` on `wip/callbacks-under-locks`, which contains the flights that
-the cache uses. No question is open. *Today* describes the compiler and library at `86aa7140`
-(December 2026). Examples marked `ignore` need the new library. [What was
-checked](#what-was-checked) separates what we ran, read and guess. No speed was measured yet.
+**Status** — Implemented. See [`Cache<K, V, E>`](../../../guide/src/stdlib/sync.md#cachek-v-e).
+All three steps of the [plan](#plan) are done. *Today* describes the compiler and library at
+`86aa7140` (December 2026), before the change. [What was checked](#what-was-checked) separates what
+we ran, read and guess. No speed was measured yet.
 
 ## Summary
 
@@ -216,7 +215,7 @@ impl<K: Hashable & Send, V: Send, E: Send> Cache<K, V, E> {
 - Without `lasting`, a value never ends by time. `forget` and a full cache still remove it. Then
   `staleFor` and `clock` would do nothing, and such a call does not compile.
 - Zero for `lasting` means that nothing is kept, but callers at the same moment still share one
-  load. This follows [the RFC about timeouts](timeouts.md#4-units).
+  load. This follows [the RFC about timeouts](../open/timeouts.md#4-units).
 - `E` is part of the type because those who wait get the same error. For a load that cannot fail,
   use `Never`.
 - `time.elapsed` is new. It returns the time since the program started, from a clock that never goes
@@ -341,7 +340,7 @@ documented promise and contains the code that the cache needs. `upsert` keeps it
 
 **A hit** takes one turn of its part and copies the reference. It meets other tasks at the same
 places as `ConcurrentMap.get`. Wisps measured that on an Apple M5 Max, before
-[the divided counter](unreachable-actors.md), in one run:
+[the divided counter](../open/unreachable-actors.md), in one run:
 
 | Tasks at once | 1 | 2 | 4 | 8 |
 | --- | --- | --- | --- | --- |
@@ -358,7 +357,7 @@ compiler's output for one `get` shows where tasks still meet after the divided c
 | The mutex itself, if it is taken | The task goes to sleep and is woken | The same |
 
 The first row is the reason why more shards cannot help. All tasks change one number six times for
-each read. This is what [step 3 of passing shared objects](shared-object-calls.md#step-3-borrow-what-the-function-does-not-keep)
+each read. This is what [step 3 of passing shared objects](../open/shared-object-calls.md#step-3-borrow-what-the-function-does-not-keep)
 would remove: `get` and its helper only look at the array. The last row is what `Let a running task
 take a mutex before a woken one` on `wip/faster-locks-and-deadlock-check` improves. We *expect* these
 two to be the main causes. A measurement has to confirm it.
@@ -591,7 +590,7 @@ guess until then. x64 was not tested. The whole `verify-unsafe.sh` was not run.
 ## References
 
 - The request: `crates/wisp/rfcs/0004-cache.md` in `finch-wisps`
-- [Passing shared objects without waiting for other cores](shared-object-calls.md)
-- [Finding unreachable actors without slowing every task](unreachable-actors.md)
-- [What a timeout promises](timeouts.md)
+- [Passing shared objects without waiting for other cores](../open/shared-object-calls.md)
+- [Finding unreachable actors without slowing every task](../open/unreachable-actors.md)
+- [What a timeout promises](../open/timeouts.md)
 - [Working inside a map callback](../../../guide/src/stdlib/sync.md#working-inside-a-map-callback)
