@@ -161,7 +161,7 @@ func requestBuildersKeepTheOriginalAndRespectExistingHeaders() {
     #expect(updated.headers.contentType() == .some("text/csv"))
     #expect(updated.bodyText() == .ok("a,b"))
     #expect(updated.method == .post && updated.version == .http2)
-    #expect(updated.timeoutMs == 0 && !updated.followRedirects)
+    #expect(updated.timeoutMs == -5 && !updated.followRedirects)
 }
 
 @Test

@@ -254,6 +254,9 @@ pub(crate) const fn should_release_uninvoked_env(ran: bool, env_ptr: *mut u8) ->
 /// boundary, writing its full outcome record into `outcome_ptr` and setting `*out_expired`
 /// (`0 = completed`, `1 = expired`, `2 = ancestor cancelled`).
 ///
+/// `duration_ms` is the caller's `Int`. A negative limit means that no time
+/// is left, exactly like zero.
+///
 /// # Safety
 /// - `fn_ptr` must be a valid `ThreeExit` closure `(outcome_ptr, env_ptr) -> u8`.
 /// - `outcome_ptr` must point to writable 16-byte-aligned outcome storage.
@@ -262,7 +265,7 @@ pub(crate) const fn should_release_uninvoked_env(ran: bool, env_ptr: *mut u8) ->
 // KANI: proof_timeout_three_exit_env_cleanup_and_trampoline
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_timeout_call_three_exit(
-    duration_ms: u64,
+    duration_ms: i64,
     fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8) -> u8,
     env_ptr: *mut u8,
     outcome_ptr: *mut u8,
@@ -277,7 +280,7 @@ pub unsafe extern "C" fn rt_timeout_call_three_exit(
             let mut payload = 0;
             rt_scope_with_timeout(
                 std::ptr::null_mut(),
-                duration_ms,
+                u64::try_from(duration_ms).unwrap_or(0),
                 body,
                 ctx,
                 &mut payload,

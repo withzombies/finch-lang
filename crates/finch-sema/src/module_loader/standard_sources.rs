@@ -39,7 +39,7 @@ macro_rules! standard_modules {
 }
 
 standard_modules! {
-    "tasks" => STD_TASKS ["tasks/tasks", "tasks/tasks_tests"],
+    "tasks" => STD_TASKS ["tasks/tasks", "tasks/tasks_tests", "tasks/timeout_tests"],
     "sync" => STD_SYNC [
         "sync/sync",
         "sync/concurrent",

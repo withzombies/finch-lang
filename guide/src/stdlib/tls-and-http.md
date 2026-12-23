@@ -239,7 +239,9 @@ func buildClients(token: String) -> Clients {
 ### Limit the response before reading it
 
 Use `withTimeoutMs` to bound the wait and `withResponseLimit` to bound
-the body. A limit of zero permits an empty reply. An exact fit succeeds.
+the body. A response limit of zero permits an empty reply. An exact fit
+succeeds. A timeout of zero means no timeout. A negative one, such as the
+rest of a budget that has run out, returns `.timeout` and sends nothing.
 Check the status before decoding the payload.
 
 ```finch

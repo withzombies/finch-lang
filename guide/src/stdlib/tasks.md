@@ -278,15 +278,91 @@ pub func withTimeout<T, E>(
 ) -> Result<T, TimeoutError<E>>
 ```
 
-`work` runs on the calling task. Its time budget starts when you call
-`withTimeout`. Waiting for the runtime to process the timer uses part of
-that budget. A zero budget skips `work`.
+`work` runs where you wrote it, on the calling task. It can change a captured
+`var` and use an open file or a plain class from the code around it.
 
-If time runs out first, Finch cancels the operation, waits for its
-children to clean up and returns `.err(.expired)`. Cleanup can take
-the total time past the deadline. Otherwise Finch returns `.ok(v)`
-for success or `.err(.operation(e))` for an error from `work`.
-This call can suspend, so you cannot use it in `onExit` or `Drop.drop()`.
+```finch
+import tasks
+
+class Report { var lines: Int = 0 }
+
+func main() {
+    let report = Report()
+    var steps = 0
+    let result = tasks.withTimeout(milliseconds: 1000) { () -> Result<Int, Never> in
+        report.lines += 1
+        steps += 1
+        return .ok(report.lines)
+    }
+    precondition(result == .ok(1) && steps == 1)
+}
+```
+
+#### What you can rely on
+
+- The block runs on the calling task. Its captures, its result and its error
+  need not be `Send`. That also holds if the block goes through your own
+  function, a trait method or a stored closure first.
+- The block runs at most once. A limit of zero or less skips it, so you can
+  pass what is left of a budget without checking its sign.
+- The block stops at its next wait or loop iteration. Tail recursion counts
+  as a loop.
+- `onExit` and `Drop` run and all children finish before the call returns.
+  Nothing keeps running.
+- A block that returns before the deadline keeps its result. You get `.ok(v)`,
+  or `.err(.operation(e))` for its own error.
+- A result that is ready after the deadline is dropped once, and you get
+  `.err(.expired)`.
+- Children inherit the deadline. A nested limit can shorten the time and never
+  extend it.
+- If an outer limit ends first, the code after the inner call does not run.
+- A blocking library call does not start after the deadline.
+
+#### What a timeout cannot do
+
+- **Return at an exact time.** Cleanup counts, and two kinds of work have no
+  point where they can stop. A *recursion without a loop*, such as a plain
+  `fib`, runs to its end. A *native call*, such as a password hash or reading
+  a large file at once, has to return first. If it can take long, give it its
+  own limit or use a [child process](process.md).
+- **Undo an effect.** A file written before the deadline stays, although you
+  get `.expired`. A remote server may go on with a request that you no longer
+  wait for.
+- **Report a late error.** After the deadline an error is usually a consequence
+  of it, such as a closed socket. Finch cannot tell the two apart, so the error
+  is dropped and `.expired` carries no value.
+
+A block that wants its own late error can record it:
+
+```finch
+import tasks
+
+enum LoadError: Equatable { case unreadable }
+
+func load(_ depth: Int) -> Result<Int, LoadError> {
+    // A recursion without a loop cannot stop at the deadline.
+    if fib(depth) > 0 { return .err(.unreadable) }
+    return .ok(depth)
+}
+
+func fib(_ n: Int) -> Int { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+
+func main() {
+    var failure: LoadError? = nil
+    let result = tasks.withTimeout(milliseconds: 20) {
+        load(37).mapError { e in
+            failure = .some(e)
+            return e
+        }
+    }
+    precondition(result.isErr && failure == .some(.unreadable))
+}
+```
+
+`withTimeout` can suspend, so you cannot use it in `onExit` or `Drop.drop()`.
+Its time starts when you call it.
+
+Handle the three outcomes with a `match`:
 
 ```finch,no_run
 import tasks
@@ -315,9 +391,7 @@ a 500 ms request, a database call with its own two-second timeout has at most
 expiry, or the remaining duration rounded up to the next millisecond.
 Finch checks the budget after evaluating the arguments to a blocking
 standard library operation. If computing the text passed to `fs.write`
-uses up the last millisecond, the write never starts. A timeout cannot
-undo a write that already started. Closing handles, draining children and
-running mandatory cleanup can take longer than the budget.
+uses up the last millisecond, the write never starts.
 
 ```finch
 import tasks

@@ -468,6 +468,9 @@ func fetchBounded(_ id: Int) -> Result<String, TimeoutError<FetchError>> {
 - `.expired` — the timeout elapsed and the inner task was cancelled and drained.
 - `.operation(E)` — the operation returned its own domain error before the deadline.
 
+The block runs on your task, so its captures need not be `Send`. The
+[`tasks` chapter](stdlib/tasks.md#taskswithtimeout) lists what a timeout promises.
+
 When wrapping an infallible operation, return `.ok(value)` inside the block and use `TimeoutError<Never>` (or `CancellationError<Never>`), so exhaustive `match` only needs `.ok` and `.expired` (or `.cancelled`).
 
 ### Nested cancellation and timeouts

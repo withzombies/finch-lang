@@ -1,0 +1,133 @@
+// What `withTimeout` promises about the task, the limit and a late result.
+
+@Test import crypto
+
+// A plain class with a mutable field is not `Send`. A block that could run on
+// another task would not compile with it.
+class Tally {
+    var count: Int = 0
+}
+
+enum StepError {
+    case refused(Tally)
+}
+
+trait Limiter {
+    func run(_ work: () -> Result<Int, String>) -> Result<Int, TimeoutError<String>>
+}
+
+struct Within { let ms: Int }
+
+impl Limiter for Within {
+    func run(_ work: () -> Result<Int, String>) -> Result<Int, TimeoutError<String>> {
+        tasks.withTimeout(milliseconds: self.ms, work)
+    }
+}
+
+struct StoredWork { let work: () -> Result<Int, String> }
+
+func limited<T, E>(_ work: () -> Result<T, E>) -> Result<T, TimeoutError<E>> {
+    tasks.withTimeout(milliseconds: 60_000, work)
+}
+
+func limitedTwice<T, E>(_ work: () -> Result<T, E>) -> Result<T, TimeoutError<E>> {
+    limited(work)
+}
+
+func through<L: Limiter>(_ limiter: L, _ work: () -> Result<Int, String>) -> Result<Int, TimeoutError<String>> {
+    limiter.run(work)
+}
+
+@Test
+func aBlockChangesWhatItsCallerOwns() {
+    let tally = Tally()
+    var calls = 0
+    let count = { () -> Result<Int, String> in
+        tally.count += 1
+        calls += 1
+        return .ok(tally.count)
+    }
+    #expect(tasks.withTimeout(milliseconds: 60_000, count) == .ok(1))
+    #expect(limited(count) == .ok(2))
+    #expect(limitedTwice(count) == .ok(3))
+    #expect(through(Within(ms: 60_000), count) == .ok(4))
+    let hidden: any Limiter = Within(ms: 60_000)
+    #expect(hidden.run(count) == .ok(5))
+    let stored = StoredWork(work: count)
+    #expect(tasks.withTimeout(milliseconds: 60_000, stored.work) == .ok(6))
+    #expect(tally.count == 6 && calls == 6)
+}
+
+@Test
+func aResultAndAnErrorNeedNotBeSend() {
+    let tally = Tally()
+    let same = limited { () -> Result<Tally, Never> in
+        tally.count += 1
+        return .ok(tally)
+    }
+    if case let .ok(back) = same { back.count += 1 }
+    let failed = limited { () -> Result<Int, StepError> in .err(.refused(tally)) }
+    if case let .err(.operation(.refused(back))) = failed { back.count += 1 }
+    #expect(tally.count == 3)
+}
+
+@Test
+func aNegativeLimitSkipsTheBlock() {
+    var calls = 0
+    for limit in [0, -1, -30, Int.min] {
+        let result = tasks.withTimeout(milliseconds: limit) { () -> Result<Int, Never> in
+            calls += 1
+            return .ok(1)
+        }
+        #expect(result == .err(.expired))
+    }
+    #expect(calls == 0)
+}
+
+class Drops { let count: Atomic<Int> = Atomic(0) }
+
+class Ticket { let drops: Drops }
+
+impl Drop for Ticket {
+    func drop() { _ = self.drops.count.add(1) }
+}
+
+enum LateError {
+    case refused(Ticket)
+}
+
+// A password hash is one native call that takes far longer than the limits
+// below. It has no point where it can stop, so the block goes on afterwards.
+@Test
+func aLateResultIsDroppedOnce() {
+    let drops = Drops()
+    var finished = false
+    let result = tasks.withTimeout(milliseconds: 30) { () -> Result<Ticket, Never> in
+        let slow = crypto.Argon2Params(mCostKib: 65_536, tCost: 6, pCost: 1)
+        finished = crypto.hashPassword("finch", params: slow).isOk
+        return .ok(Ticket(drops: drops))
+    }
+    let expired = match result {
+        case .err(.expired) => true
+        case .ok(_) => false
+    }
+    #expect(expired && finished)
+    #expect(drops.count.read() == 1)
+}
+
+@Test
+func aLateErrorIsDroppedOnceAndABlockCanRecordItsOwn() {
+    let drops = Drops()
+    var recorded = ""
+    let result = tasks.withTimeout(milliseconds: 30) { () -> Result<Int, LateError> in
+        let slow = crypto.Argon2Params(mCostKib: 65_536, tCost: 6, pCost: 1)
+        if crypto.hashPassword("finch", params: slow).isOk { recorded = "refused" }
+        return .err(.refused(Ticket(drops: drops)))
+    }
+    let expired = match result {
+        case .err(.expired) => true
+        case _ => false
+    }
+    #expect(expired && recorded == "refused")
+    #expect(drops.count.read() == 1)
+}

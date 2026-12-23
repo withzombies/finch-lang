@@ -1,7 +1,7 @@
 # RFC — What a timeout promises
 
 **Status** — Accepted on 23 December 2026, being built on `wip/timeout-contract`. The
-[plan](#plan) has the steps. Today's rules stay in force until each step lands. *Today*
+[plan](#plan) has the steps. Step 1 is done there. Today's rules stay in force until each step lands. *Today*
 describes the compiler at `cc1fe49` (December 2026). *Proposed* describes a possible change. The rules in force are in
 [the tasks chapter](../../../guide/src/stdlib/tasks.md#taskswithtimeout).
 
@@ -126,17 +126,18 @@ func bounded(_ ms: Int) -> Result<Int, LoadError> {
 ### 1. The contract
 
 **Recommendation:** put this list in the tasks chapter and in the comment on
-`withTimeout`. Add the missing tests.
+`withTimeout`. Add the missing tests. *Done.* The rules are in
+[the chapter](../../../guide/src/stdlib/tasks.md#what-you-can-rely-on).
 
-| Guarantee | Test today |
+| Guarantee | Test |
 | --- | --- |
-| The block runs on the calling task. Its captures, result and error need not be `Send`. | Runtime only: [`timeout_preserves_task_identity…`](../../../crates/finch-rt/tests/sync_and_scopes.rs). **Missing** for captures in Finch code, and through a trait, `any` and a stored closure |
+| The block runs on the calling task. Its captures, result and error need not be `Send`. | Runtime: [`timeout_preserves_task_identity…`](../../../crates/finch-rt/tests/sync_and_scopes.rs). Captures in Finch code, through a trait, `any` and a stored closure: [`aBlockChangesWhatItsCallerOwns`](../../../stdlib/tasks/timeout_tests.finch). Result and error: [`aResultAndAnErrorNeedNotBeSend`](../../../stdlib/tasks/timeout_tests.finch) |
 | The block runs at most once. A limit of 0 skips it. | [`deadlineUsesEarliestTimeAndSkipsExpiredWork`](../../../stdlib/tasks/tasks_tests.finch) |
-| A negative limit skips it too. | **Missing, and false today** |
+| A negative limit skips it too. | [`aNegativeLimitSkipsTheBlock`](../../../stdlib/tasks/timeout_tests.finch). False before step 1 |
 | The block stops at a wait or a loop iteration, tail recursion included. | [`tail_recursion.rs`](../../../crates/finchc/tests/tail_recursion.rs), [`structured.finch`](../../../stress/rust_callbacks/profile/src/structured.finch) |
 | `onExit` and `Drop` run, and all children finish, before the call returns. | [`timeout_preserves_task_identity…`](../../../crates/finch-rt/tests/sync_and_scopes.rs), [`recursive_tasks.rs`](../../../crates/finchc/tests/recursive_tasks.rs) |
 | A block that returned before the deadline keeps its result. | [`deadlineUses…`](../../../stdlib/tasks/tasks_tests.finch), [`timeout_preserves…`](../../../crates/finch-rt/tests/sync_and_scopes.rs) |
-| A result finished after the deadline is dropped once. The caller gets `.expired`. | Partly: [`cancellation_boundaries.finch`](../../../stress/cancellation_boundaries.finch) uses a loop, which stops early. **Missing** for a late native call and a late error |
+| A result finished after the deadline is dropped once. The caller gets `.expired`. | [`cancellation_boundaries.finch`](../../../stress/cancellation_boundaries.finch) uses a loop, which stops early. A late native call: [`aLateResultIsDroppedOnce`](../../../stdlib/tasks/timeout_tests.finch). A late error: [`aLateErrorIsDroppedOnceAndABlockCanRecordItsOwn`](../../../stdlib/tasks/timeout_tests.finch) |
 | Children inherit the deadline. | [`deadlineUses…`](../../../stdlib/tasks/tasks_tests.finch) |
 | A nested limit can shorten the time, never extend it. | [`deadlineUses…`](../../../stdlib/tasks/tasks_tests.finch) |
 | If an outer limit ends first, code after the inner call does not run. | [`outer_timeout_overrides_inner…`](../../../crates/finch-rt/tests/sync_and_scopes.rs), [`cancellation_boundaries.finch`](../../../stress/cancellation_boundaries.finch) |
@@ -239,6 +240,10 @@ A block that cannot fail still needs `() -> Result<Int, Never> in`. Guessing
 
 **Recommendation:** fix negative limits now, by treating them as 0. Move to
 `Duration` in one separate change before 1.0.
+
+*Done in step 1:* a negative limit leaves no time in `tasks.withTimeout` and in `http`
+`withTimeoutMs`, where the request returns `.timeout` and sends nothing. There, 0 still
+means *no limit* until step 4. The table shows the state before.
 
 The labels do name their unit, so the unit is rarely the problem. The meaning
 of zero and below is:
@@ -494,7 +499,7 @@ Each step can land alone.
 
 | Step | Work | Go on if |
 | --- | --- | --- |
-| 1 | Write the contract, add the missing tests, treat a negative limit as 0 | The tests pass on both systems |
+| 1 | Write the contract, add the missing tests, treat a negative limit as 0. In `http`, where 0 is *no limit*, a negative one is a timeout. *Done.* | The tests pass on both systems. They do, on macOS and Linux arm64. |
 | 2 | `flattened`, used in the nine calls that need it | |
 | 3 | SQLite and HTTP notice a cancelled token | A server stops while a handler is in a query |
 | 4 | `Duration` for every limit, wait, pause and delay, with `nil` for *no limit*. One cutover on `wip/duration-limits`, without a time in which both forms exist. A script makes the mechanical edits, and runs again over the other branches at the merge. | No call takes a plain number of milliseconds, and none reads 0 as *no limit* |

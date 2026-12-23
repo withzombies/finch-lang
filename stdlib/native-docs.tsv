@@ -335,5 +335,5 @@ tasks.parRace	Returns the first result after cancelling the other task and waiti
 tasks.sleep	Parks the current green task for the requested milliseconds so the worker can run other tasks.
 tasks.withCancellation	Runs an operation under a cancellation handle and distinguishes cancellation from an operation error.
 tasks.withPool	Runs a body under a new or existing worker quota shared by nested parallel work.
-tasks.withTimeout	Runs an operation with a deadline in milliseconds and drains cancelled work before reporting expiry.
+tasks.withTimeout	Runs the block on the calling task, at most once, and waits for its cleanup and its children before returning. Nothing it uses has to be `Send`. A limit of zero or less skips it. The block stops at its next wait or loop iteration, so a native call or a recursion without a loop can make it late. After the deadline the caller gets `.expired`: a late result or error is dropped, and an effect that already happened stays.
 tasks.yieldNow	Gives other ready tasks a chance to run without promising which task will run next.

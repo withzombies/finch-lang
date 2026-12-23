@@ -121,6 +121,28 @@ func retryDelayCountsAgainstTheRequestDeadline() {
 }
 
 @Test
+func aNegativeTimeoutSendsNothingAndZeroHasNoLimit() {
+    let mock = MockHttpTransport.create()
+    mock.onAny("*", outcome: .respond(Response.ok("ready")))
+    let client = clientWithTransport(mock)
+    let request = Request.get("https://test/late")
+    for late in [request.withTimeoutMs(-30), request.copy(timeoutMs: Int.min)] {
+        #expect(client.send(late) == .err(.timeout))
+        let streamed: Result<Int, BodyError<IOError>> = client.withResponseBody(late) { head, _ in
+            .ok(head.status)
+        }
+        let expired = match streamed {
+            case .err(.request(.timeout)) => true
+            case _ => false
+        }
+        #expect(expired)
+        #expect(NativeHttpTransport().send(late) == .err(.timeout))
+    }
+    #expect(mock.requestCount() == 0)
+    #expect(client.send(request.withTimeoutMs(0)).isOk)
+}
+
+@Test
 func refuseInvalidBufferedHeadersBeforeWriting() {
     let mock = MockHttpTransport.create()
     let client = clientWithTransport(mock)

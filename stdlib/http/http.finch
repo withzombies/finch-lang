@@ -131,7 +131,7 @@ impl<T: StreamingTransport> Client<T> {
         _ request: Request, consume: (ResponseHead, BodyReader) -> Result<V, E>
     ) -> Result<V, BodyError<E>> {
         let next = request.copy(url: httpJoinBaseUrl(self.baseUrl, request.url))
-        if next.timeoutMs <= 0 { return self.consumeResponse(next, consume) }
+        if next.timeoutMs == 0 { return self.consumeResponse(next, consume) }
         let timed: Result<V, TimeoutError<BodyError<E>>> = tasks.withTimeout(milliseconds: next.timeoutMs) {
             self.consumeResponse(next, consume)
         }
@@ -301,7 +301,7 @@ func httpJoinBaseUrl(_ baseUrl: String, _ target: String) -> String {
 func httpWithDeadline(
     _ timeout: Int, _ body: () -> Result<Response, HttpError>
 ) -> Result<Response, HttpError> {
-    if timeout <= 0 { return body() }
+    if timeout == 0 { return body() }
     let result = tasks.withTimeout(milliseconds: timeout, body)
     return match result {
         case let .ok(response) => .ok(response)

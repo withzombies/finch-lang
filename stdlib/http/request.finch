@@ -29,7 +29,7 @@ pub struct Request: Equatable, Debug {
     pub let body: [UInt8]
     /// Preferred HTTP version for native transport negotiation.
     pub let version: HttpVersion
-    /// Timeout in milliseconds (`0` disables timeout).
+    /// Timeout in milliseconds. `0` disables it. Below zero no time is left.
     pub let timeoutMs: Int
     /// Whether transports should automatically follow 3xx redirects.
     pub let followRedirects: Bool
@@ -170,9 +170,11 @@ impl Request {
         self.copy(version: v)
     }
 
-    /// Returns a copy with request timeout `ms` milliseconds (`0` disables timeout).
+    /// Returns a copy with request timeout `ms` milliseconds. `0` disables the
+    /// timeout. A negative number means that no time is left, so the request
+    /// fails with `.timeout` and nothing is sent.
     pub func withTimeoutMs(_ ms: Int) -> Request {
-        self.copy(timeoutMs: if ms < 0 { 0 } else { ms })
+        self.copy(timeoutMs: ms)
     }
 
     /// Returns a copy controlling whether 3xx redirects are followed automatically.
