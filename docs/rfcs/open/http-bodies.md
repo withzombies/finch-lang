@@ -10,6 +10,7 @@ ran in a [prototype](#what-was-checked) written in Finch.
 a whole reply. So 32 unfinished uploads hold 525 MB, a stranger is refused only after the last byte,
 and an export has to fit in memory. This RFC adds one method to `HttpHandler`, called when the
 headers have arrived. It says what to do with the body: collect it, refuse it, or read it in pieces.
+Each way ends in an `Answer`, which can be sent whole or in pieces.
 
 ```finch,ignore
 let router = http.Router.builder()
@@ -18,7 +19,7 @@ let router = http.Router.builder()
         guard signedIn(route.request) else { return .ok(http.Answer.text(401, "sign in first")) }
         return .ok(keepPhotos(http.MultipartReader.over(body, for: route.request)?)?)
     }
-    .stream("/birds.csv") { _ in http.Answer.stream(contentType: "text/csv") { out in writeBirds(out) } }
+    .answer(.get, "/birds.csv") { _ in http.Answer.stream(contentType: "text/csv") { out in writeBirds(out) } }
 ```
 
 Existing handlers do not change. We also tried what browsers show when the answer comes early.
@@ -75,6 +76,9 @@ There is one limit for all routes, 16 MiB by default. Raising it for videos rais
 sign-in page. The last row is a bug on its own: `readTimeoutMs` limits a slow request, and nothing
 limits a client that is slow to take its reply.
 
+The server also writes its own refusals, such as `400`, `408` and `413`. A program cannot change
+them. They have no error page, no request id and no CORS headers, and no access log sees them.
+
 ### Forms and events
 
 `http.MultipartForm` writes a form with files, and nothing reads one. `bodyText()` returns the
@@ -113,8 +117,9 @@ Both limits must be written. Memory stays the same for any size, because the cli
 as fast as the handler reads.
 
 The `?` is enough for errors. If the client sent too much, was too slow or left, `read` fails, the
-file is not replaced, and the server answers `413` or `408`. **Do not act on a body before
-you have read its end.** A browser may also send the same request twice, see
+file is not replaced, and the server answers `413` or `408`. A block that wants to know more asks
+`body.failure`, which is `.tooLarge`, `.tooSlow`, `.malformed` or `.clientLeft`. **Do not act on a
+body before you have read its end.** A browser may also send the same request twice, see
 [below](#what-browsers-do-with-an-early-answer).
 
 The reader ends with the block. Kept longer, it returns `.err(.closed)`. It has one position, so
@@ -144,7 +149,7 @@ is the file name that the browser sent. **Never use it as a path.**
 ### Send a reply in pieces
 
 ```finch,ignore
-.stream("/birds.csv") { route in
+.answer(.get, "/birds.csv") { route in
     http.Answer.stream(contentType: "text/csv") { out in
         out.writeAll("name,weight\n".utf8.toArray())?
         for bird in birds.all() { out.writeAll(line(bird).utf8.toArray())? }
@@ -153,9 +158,14 @@ is the file name that the browser sent. **Never use it as a path.**
 }
 ```
 
-Give `length:` if you know it, so that the browser can show progress. If the block returns an
-error, the status has already been sent. The server then breaks the connection, so the client
-knows that the reply is incomplete. Check what can fail *before* you return the answer.
+`answer` takes any method, and `atMost:` for its body. The block gets the complete request, as with
+`post`, and returns an `Answer` instead of a `Response`. So a search that arrives as a form can also
+be answered in pieces.
+
+Give `length:` if you know it, so that the browser can show progress. The status goes out with the
+first piece. If the block fails later, it is too late for an error page. The server then breaks the
+connection, so the client knows that the reply is incomplete. Check what can fail *before* you
+write.
 
 ### Files and events
 
@@ -173,6 +183,66 @@ http.Answer.events { events in
 `file` sends the size and answers a request for a range, so a film can be moved forward. `events`
 sends each event at once and keeps the connection alive between them.
 
+### Shape the refusals of the server
+
+```finch,ignore
+func refused(_ refusal: http.Refusal) -> http.Answer {
+    log.info("refused", status: refusal.status, url: refusal.request.map { r in r.url } ?? "unknown")
+    return http.Answer.from(errorPage(refusal.status))
+}
+```
+
+Without this method the client gets the same short text as today.
+
+### Wrap a handler
+
+Middleware wraps a handler in another one. The block of a reply runs **after** `begin` has returned.
+So middleware that measures or limits a request has to wrap the block too. This one lets a fixed
+number of requests in. It counts a reply in pieces until its last byte is sent, and a whole one until
+it is ready:
+
+```finch,ignore
+/// One request in progress. The place is free again when nobody keeps this object.
+class Held { let gate: Gate }
+impl Drop for Held { func drop() { self.gate.permits.release() } }
+
+func begin(_ request: http.Request) -> http.Intake {
+    if case .busy = self.gate.permits.tryAcquire() { return .answer(http.Answer.text(503, "busy")) }
+    let held = Held(gate: self.gate)
+    return match self.inner.begin(request) {
+        case let .answer(answer) => .answer(keep(held, answer))
+        case let .collect(atMost, run) => .collect(atMost: atMost, { whole in keep(held, run(whole)) })
+        case let .receive(atMost, within, run) => .receive(atMost: atMost, within: within, { body in
+            .ok(keep(held, run(body)?))
+        })
+    }
+}
+
+func keep(_ held: Held, _ answer: http.Answer) -> http.Answer {
+    match answer.body {
+        case .whole(_) => answer
+        case let .pieces(length, run) => answer.copy(body: .pieces(length: length, { out in
+            _ = held.gate
+            return run(out)
+        }))
+    }
+}
+```
+
+Use `Drop` here and not `withPermit` in the block. The block may never run, for a `HEAD` request or
+when an outer wrapper returns another answer.
+
+A framework writes the `match` with three cases once. We wanted to offer `intake.map { ... }`
+instead. The compiler refuses it: a helper may pass only
+[its own parameters](../../../guide/src/functions-and-closures.md#functions-that-share-an-argument)
+to a closure that it was given, and here the answer comes out of `self`.
+
+```text
+error[E0421]: cannot share task-local `now` (`Answer`) across tasks
+  |             case let .answer(now) => .answer(change(now))
+  |                                                     ^^^ the parent still has access to this value
+```
+
 ## Reference-level explanation
 
 ### The API
@@ -183,14 +253,18 @@ pub trait HttpHandler: Send {
     func upgrade(_ request: Request) -> UpgradeReply? { nil }
 
     /// Called when the headers have arrived. `request.body` is empty.
-    func begin(_ request: Request) -> Intake { .collect(atMost: nil) }
+    func begin(_ request: Request) -> Intake {
+        .collect(atMost: nil, { whole in Answer.from(self.handle(whole)) })
+    }
+    /// Called when the server refuses a request by itself.
+    func refused(_ refusal: Refusal) -> Answer { Answer.text(refusal.status, refusal.text) }
 }
 
 pub enum Intake {
-    /// Read it all, then call `handle`. Nil means the limit of the server.
-    case collect(atMost: Int?)
     /// Answer now. The body is not used.
     case answer(Answer)
+    /// Read it all, then run the block. Nil means the limit of the server.
+    case collect(atMost: Int?, (Request) -> Answer)
     /// Give the body to the block.
     case receive(atMost: Int, within: Duration, (BodyReader) -> Result<Answer, IOError>)
 }
@@ -205,25 +279,54 @@ pub enum AnswerBody {
     case whole([UInt8])
     case pieces(length: Int?, (BodyWriter) -> Result<Void, IOError>)
 }
+
+pub struct Refusal {
+    pub let status: Int
+    /// What the server would send.
+    pub let text: String
+    /// Nil if the headers were not complete or not valid.
+    pub let request: Request?
+}
+
+pub enum BodyFailure { case tooLarge; case tooSlow; case malformed; case clientLeft }
 ```
 
-`Answer` has `from(response)`, `text`, `stream`, `events`, `file` and `withHeader`. `Router`
-implements `begin`: `atMost:` on the existing methods gives `.collect`, `receive` gives `.receive`
-and `stream`, for `GET`, gives `.answer`.
+- `Answer` has `from(response)`, `text`, `stream`, `events`, `file` and `withHeader`.
+  `answer.whole()` gives the `Response` back, or `nil` for a body in pieces. Middleware that stores
+  or compresses a reply starts there.
+- `Answer` holds a closure, so it is not `Send` and not `Equatable`. To keep a reply in an actor or
+  to compare it in a test, use `whole()`.
+- **Everybody can build an `Intake`, an `Answer` and an `AnswerBody`, and take them apart.** This is
+  a promise, because wrappers depend on it.
+- `request.bodyUnread` is true while a body was announced and nobody has collected it. Its default is
+  `false`, so existing code keeps its meaning. An `Idempotency` layer that compares bodies can then
+  see that it has nothing to compare. `request.body` alone looks the same as an empty upload.
+- `body.failure` is a `BodyFailure?`. The errors of `read` stay `IOError`.
+- `Router` implements `begin`. `atMost:` on the existing methods and `answer` give `.collect`, and
+  `receive` gives `.receive`.
 
-A handler that wraps another one forwards `begin`, as it forwards `upgrade` today. If it forgets,
-a `receive` or `stream` route answers `501`, like a forgotten `upgrade`. It cannot go wrong silently.
+A handler that wraps another one forwards `begin` and `refused`, as it forwards `upgrade` today. If it
+forgets `begin`, a `receive` or `answer` route gives `501`, like a forgotten `upgrade`. If it forgets
+`refused`, the client gets the short text.
 
 ### Order
 
 1. The server reads the headers. If they ask for another protocol, `upgrade` comes first, as today.
-2. It calls `begin`. A `Content-Length` above the limit is `413`, and no body byte is read.
+2. It calls `begin`. For `.collect`, a `Content-Length` above the limit is `413` at once, and no body
+   byte is read. For `.receive` the block runs, and its first `read` fails with `.tooLarge`.
 3. `Expect: 100-continue`: the server sends `100` just before it reads the first body byte. If it
    refuses, it never sends `100`, and `curl` sends nothing. HTTP/1.0 requests are not asked. An
    unknown expectation gets `417`.
 4. The block in an `Intake` runs once, on the task of the connection. The handler of a route is
    shared by all connections, so its captures must be `Send`, as today.
-5. The server sends the answer, then drops what is left of the body.
+5. The server sends the answer and lets go of it. Only then does it drop what is left of the body, so
+   a wrapper such as the one above does not count a refused upload.
+
+**Why the `.receive` block runs although the body is too large.** A stranger then gets `401` and not
+`413`, and learns nothing about the limits of the route. A body in chunks announces no size and
+behaves this way in any case. The price is the work that a block does before its first `read`, for
+an upload that must fail. No body byte is read for it. A `.collect` block needs the body, so there
+the server can only refuse. A guard for such a route belongs in `begin`.
 
 ### When reading fails
 
@@ -240,14 +343,42 @@ a `receive` or `stream` route answers `501`, like a forgotten `upgrade`. It cann
 A block that returns `.ok` decides for itself. All failures stay. A later `read` fails as well, so
 half a body never looks like a whole one.
 
+### Refusals
+
+`refused` is called for each answer that the server gives by itself: the rows above
+except "The client left", bad or oversized headers, headers that take too long, and a reply whose
+block failed before anything was sent.
+
+| Case | What happens |
+| --- | --- |
+| The headers are incomplete or invalid | `refusal.request` is `nil`. The server does not pass on half a request |
+| No byte arrived, the TLS handshake failed, or the client left | Nobody can read an answer. The connection closes and `refused` is not called |
+| `refused` takes longer than 5 seconds | It is cancelled, and the client gets `refusal.text` |
+| The body of its answer fails before anything is sent | The client gets `refusal.text`. `refused` is not called again |
+| It fails later | The connection is reset, as for each reply |
+
+It returns an `Answer` and no `Result`, so it has to deal with its own errors. It runs on the task
+of the connection and keeps the place in `maxInFlight`. That is why it has a time limit: anybody
+can cause a refusal. Five seconds is a guess.
+
 ### Time
 
 - `within` is the whole time from `begin` until the body has ended. It cannot be extended.
 - The rule of `readTimeoutMs` goes on: 30 seconds, plus time for at least 500 bytes a second. In a
   `receive` block it counts only while `read` waits, so a slow database is not the client's fault.
-- **New for every reply:** the same rule for writing. A client that takes less than 500 bytes a
-  second, after the first 30 seconds of waiting, is cut off. It counts only while a write waits.
-  A quiet event stream is not affected.
+- **New for every reply:** the server sends pieces of at most 16 KiB, and the client has **60 seconds
+  to take each one**. `writeTimeout:` on `Server.bind` changes this, and `nil` removes it.
+
+The clock for writing runs only while a write waits. An event stream that is silent for an hour is
+not cut off, and neither is a client that waits for a slow block. After `upgrade` the server has no
+part in the connection, so the limit ends there.
+
+The rule for reading is not used for writing. There, bytes that arrived earlier buy time for later.
+For a reply this means that a client that took 50 MB may then stop for a day. In the prototype such
+a client was not cut off, and with a time for each piece it was. The time must not be short either.
+On Linux, a client with a large buffer that took a steady 5,000 bytes a second let one write wait
+for 44 seconds. The server cannot see that such a client is alive. nginx and Apache use 60 seconds
+too. To hold a place, a client has to take about 270 bytes a second.
 
 Limits are a `Duration`, as [decided for timeouts](timeouts.md#4-units).
 
@@ -256,12 +387,23 @@ Limits are a `Duration`, as [decided for timeouts](timeouts.md#4-units).
 If the body has not ended when the answer is sent, the server:
 
 1. sends the answer with `Connection: close`,
-2. reads and drops until the body ends, the client closes, 5 seconds pass without a byte, or
+2. takes a **place for dropping** and frees the place in `maxInFlight`. If no such place is free, it
+   closes at once,
+3. reads and drops until the body ends, the client closes, 5 seconds pass without a byte, or
    30 seconds pass in total,
-3. closes.
+4. closes.
 
-`dropWithin:` on `Server.bind` changes the 30 seconds. Zero closes at once. Dropping uses one
-buffer. The connection keeps its place in `maxInFlight`, as an upload does today.
+`Server.bind` gets two settings: `dropWithin:`, 30 seconds, and `maxDropping:`, 64 places. Zero in
+either closes at once. Dropping uses one buffer.
+
+The separate places limit what refused strangers can hold. However many come, they cannot take a
+place from a request that is served. They can fill the places for dropping. Then a refused visitor
+sees what the first row of the next table shows: Chrome and `curl` show a `401` or `413`, Firefox
+shows its own error page if the body is large, WebKit does so for most `401`, and Chrome for a
+redirect. The service itself goes on.
+
+No connection moves to another task. The server has `maxInFlight + maxDropping` workers, and one
+accepts a connection only while it holds a place in `maxInFlight`.
 
 The answer goes first, because `curl` and sometimes WebKit stop when they see it. No new socket
 operation is needed: closing only the sending half first made no difference in our tests.
@@ -315,9 +457,37 @@ This has three consequences:
 impl MultipartReader {
     pub static func over(_ body: BodyReader, for request: Request,
         maxParts: Int = 100, maxHeaderBytes: Int = 8_192) -> Result<MultipartReader, IOError>
+    /// The next part, or nil after the last boundary. Skips what is left of the part before.
     pub func next() -> Result<Part?, IOError>
 }
+
+pub struct Part {
+    /// The name of the form field.
+    pub let name: String
+    /// The file name that the browser sent, exactly as sent. Nil if this is not a file.
+    pub let givenName: String?
+    /// The content type that the browser claims. Nil if it sent none.
+    pub let givenType: String?
+    /// All headers of the part.
+    pub let headers: Headers
+}
+
+impl io.ByteReader for Part {
+    /// An empty array means the end of the part.
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError>
+}
+
+impl Part {
+    /// The rest of the part. More than `atMost` is a failure of the form, `413`.
+    pub func bytes(atMost: Int) -> Result<[UInt8], IOError>
+    /// The same as UTF-8. Other bytes are a failure of the form, `400`.
+    pub func text(atMost: Int) -> Result<String, IOError>
+}
 ```
+
+`givenName` and `givenType` come from the client. The type can be a lie, and so can the end of the
+name. There is no limit for the size of one file: count while you read, or let `atMost` of the route
+hold. A form cannot be resumed, and nothing reports progress.
 
 Every byte counts against something:
 
@@ -327,7 +497,7 @@ Every byte counts against something:
 | Headers of one part, names and file names included | `maxHeaderBytes` |
 | Before the first boundary | `maxHeaderBytes` |
 | Number of parts, empty ones too | `maxParts` |
-| Text that the program keeps | `part.text(atMost:)`, which has no default |
+| Bytes that the program keeps | `part.bytes(atMost:)` and `part.text(atMost:)`, without a default |
 
 - It holds one piece of 16 KiB, one boundary and the headers of one part.
 - The search must be linear and native, whatever the bytes are. See [Prior art](#prior-art).
@@ -345,9 +515,31 @@ Every byte counts against something:
 - Without `length` the server uses chunks. For an HTTP/1.0 client it ends the body by closing.
 - With `length`, one byte too many is an error of `writeAll`. One too few counts as a failure.
 - The server owns `Content-Length`, `Transfer-Encoding` and `Connection`.
-- For `HEAD` the block does not run. A body with `204` or `304` becomes a `500` before anything is sent.
+- For `HEAD` the block does not run, so a wrapper around the block does not run either.
+- A body with `204` or `304` becomes a `500` before anything is sent.
 - The `BodyReader` is closed before the reply starts. A handler cannot read and write at the same
   time, which browsers do not support over HTTP/1.1 either *(from memory)*. Use a WebSocket.
+
+**What a wrapper can rely on.** We tried three wrappers together, for a time limit, a number of
+requests in progress and an access log:
+
+| What happened | Client sees | Place is free again | Line in the access log |
+| --- | --- | --- | --- |
+| Complete reply | All of it | After the last byte | Written after the last byte |
+| The time limit ends during the reply | A reply that breaks off | Yes | "broken" |
+| The client leaves | | Yes, at the next write | "broken" |
+| The block fails after its first bytes | A reply that breaks off | Yes | "broken" |
+| The block fails before anything is sent | `500` from `refused` | Yes | "broken", then the refusal |
+| The server cancels the connection | A reply that breaks off | Yes | **None.** Cleanup ran and could count it |
+| An outer wrapper returns another answer | That answer | Yes | **None** |
+| `HEAD` | The headers | Yes | **None** |
+
+- The status is sent with the first piece, not before. So a block that fails before its first
+  `flush` or 16 KiB still becomes a clean `500`.
+- A log wrapper calls `out.flush()` after the block and then writes its line. That means "handed to the
+  operating system", not "received". For `HEAD` it logs when it wraps.
+- After a cancellation only an exit action runs, and it must not wait. It can count, but not write a line.
+- A time limit around the reply also ends event streams. A framework has to leave them out.
 
 **If the block fails after the status**, the server resets the connection, without the last chunk.
 We tried replies that break off. With chunks or a length, `fetch` failed in all three browsers while
@@ -378,6 +570,7 @@ This needs one new operation, a file reader that starts at an offset.
 ### Cancellation and stopping
 
 - A cancelled task closes the connection, without a last chunk and without dropping the rest.
+- Connections that only drop are closed as soon as the server begins to stop.
 - `serve(until:)` gives running uploads and replies `graceMs`, as today.
 - A client that leaves is noticed at the next read or write. A block that only computes goes on.
 
@@ -395,20 +588,27 @@ does not mention connections, so both can come later:
 
 ### The points for the whole machine
 
-- **Parallel:** each connection has its own task, and nothing is shared between them. Reader and writer stay
-  on one task, because a body is one sequence of bytes with one position. The pieces are `Send`.
+- **Parallel:** each connection has its own task. They share only the two counts of places. Reader
+  and writer stay on one task, because a body is one sequence of bytes with one position. The pieces
+  are `Send`.
 - **Tasks can move:** nothing depends on a thread.
 - **Memory:** at most 64 KiB of headers, one piece of 16 KiB in, one out, and for a form one more
-  piece and 8 KiB. The buffers of the operating system come on top.
+  piece and 8 KiB. A refused upload holds one buffer, in at most 64 places. The buffers of the
+  operating system come on top.
 - **Short call:** `post` stays as it is, and gets the repairs in step 1.
 
 ## Drawbacks
 
-- `HttpHandler` has a third method, and wrappers have to forward it.
-- There are two types for what a server sends, `Response` and `Answer`.
-- A refused browser upload still uses the network and a place for up to 30 seconds. Strangers can
-  hold places that way. They can do so today with a slow upload.
-- The new write limit cuts off clients that worked before, if they are slower than 500 bytes a second.
+- `HttpHandler` has four methods, and wrappers have to forward them. A forgotten `refused` is not
+  noticed, because the short text still appears.
+- There are two types for what a server sends, `Response` and `Answer`. A framework has to choose one.
+  Wisps [tried it](#what-was-checked): 37 errors in 10 files besides its tests, mostly
+  `.ok(response)` that becomes `.ok(Answer.from(response))`. Two tests stopped compiling
+  because `Answer` is not `Send`.
+- Middleware around a reply in pieces is harder to write than around a value. Whoever forgets the
+  block limits or logs only the time before the first byte, and no error says so.
+- A refused browser upload still uses the network for up to 30 seconds, and one of 64 more places.
+- The new write limit cuts off clients that worked before, if they take less than 16 KiB a minute.
 - Every open event stream needs a place, so `maxInFlight` has to be larger than the number of viewers.
 
 ## Rationale and alternatives
@@ -428,7 +628,26 @@ then `handle(request, body:)` is called. We keep its idea, a decision after the 
   wrapper that forwards only one of them compiles. The default of the second then calls `handle` with
   an empty body, which looks like an empty upload.
 - **`.answer`.** Any route can refuse before its body arrives, also one that collects.
+- **Each way ends in an `Answer`.** If `.collect` led to `handle`, a route that collects could never
+  reply in pieces, and middleware would have two types of result.
 - **The reply.** `Response` holds all its bytes, so the second direction needs an answer as well.
+
+### Refuse a large `Content-Length` before the block runs
+
+This is simpler and saves the block's work. But a guard in a `receive` block would then be skipped for
+exactly the requests that announce their size, and not for those in chunks. The same stranger would
+get `413` or `401`, depending on how the client sends.
+
+### A hook when the reply is done
+
+`answer.whenDone { outcome in ... }` would run once, also for `HEAD` and for an answer that nobody
+sends. It would suit a log. It cannot stop a slow block, compress it or hold a permit during it, so
+wrapping is needed in any case. After a cancellation it could not wait either. One way is enough.
+
+### Refuse new uploads when the places for dropping are full
+
+The server could stop accepting instead of closing at once. Then strangers who upload slowly could
+stop the service for everybody. A wrong error page for a refused visitor is the smaller damage.
 
 ### A lazy body on `Request`
 
@@ -486,6 +705,7 @@ the prior art shows how often this parser goes wrong. One that is tested well is
 | **Tomcat** (Java) | [`maxSwallowSize`](https://tomcat.apache.org/tomcat-11.0-doc/config/http.html): drops up to 2 MiB, else "the client is unlikely to see the response" | The same problem, with a limit in bytes. Ours shows that bytes are the wrong unit |
 | **JDK server** (Java) | [`sendResponseHeaders`](https://github.com/openjdk/jdk/blob/master/src/jdk.httpserver/share/classes/com/sun/net/httpserver/HttpExchange.java) takes a length. 0 means unknown, -1 means none | `Int?` instead of special numbers |
 | **nginx** | [`lingering_close`](https://nginx.org/en/docs/http/ngx_http_core_module.html#lingering_close): drops for 30 s, or until 5 s without data. About `413` it says that "browsers cannot correctly display this error" | Our numbers. The sentence is true for Firefox when the time is too short |
+| **nginx**, slow readers | [`send_timeout`](https://nginx.org/en/docs/http/ngx_http_core_module.html#send_timeout): 60 s "between two successive write operations, not for the transmission of the whole response". [Apache](https://httpd.apache.org/docs/2.4/mod/core.html#timeout) waits 60 s as well when "the send buffer is full" | The same rule and the same time for our writes |
 | **Rack, Rails** | A reply body is [a list or a callable that gets the stream](https://github.com/rack/rack/blob/main/SPEC.rdoc). In [`ActionController::Live`](https://github.com/rails/rails/blob/main/actionpack/lib/action_controller/metal/live.rb) forgetting `close` may leave the socket "open forever", and the `ETag` middleware buffers the stream | The block owns the end. Middleware must know that a body is a stream |
 | **Chromium** | After a reset it accepts [only 1xx, 4xx and 5xx](https://chromium.googlesource.com/chromium/src/+/main/net/http/http_stream_parser.cc) | Explains the `303` column: a redirect to the sign-in page is the case that breaks |
 
@@ -524,7 +744,12 @@ func backup(w http.ResponseWriter, r *http.Request) {
 - **Order:** no `100` before the first read. A refused `curl` upload sends no body byte.
 - **Failures:** each row of [the table](#when-reading-fails). A reply that fails after 1 byte, after
   one chunk and one byte before its announced length. `curl` must report each as incomplete.
-- **Slow clients:** one that sends or takes one byte a second loses its place in time.
+- **Slow clients:** one that sends or takes one byte a second loses its place in time. So does one
+  that takes 50 MB and then stops. One that takes 5,000 bytes a second gets all of its reply.
+- **Wrappers:** each row of [the table](#replies-in-pieces), also with TLS. The count of requests in
+  progress is zero after each.
+- **Refusals:** each row of [the table](#refusals), and `401` before `413` with a length and with chunks.
+- **Places for dropping:** with all of them taken, a normal request is still answered at once.
 - **Compile-time:** a `BodyReader` or `BodyWriter` in another task is refused.
 - **Scaling:** `scripts/test-scaling.py` with uploads on one task, on one per core and on many more.
 
@@ -537,31 +762,37 @@ Each step can land alone.
 
 | Step | Work | Go on if |
 | --- | --- | --- |
-| 1 | Repairs without new API: `100 Continue`, dropping the rest after `413`, a limit for slow readers | Firefox shows the `413`, and 5 MB from `curl` do not wait a second |
-| 2 | `begin`, `Intake`, `Answer` with whole bodies, `atMost:` and `receive` | A `401` comes before the body, and memory stays level for 1 GiB |
+| 1 | Repairs without new handlers: `100 Continue`, the limit for slow readers, dropping the rest after `413` in separate places | Firefox shows the `413`, 5 MB from `curl` do not wait a second, and a client that never reads loses its place |
+| 2 | `begin`, `Intake`, `refused`, `Answer` with whole bodies, `atMost:`, `receive` and `bodyUnread` | A `401` comes before the body, and memory stays level for 1 GiB |
 | 3 | `MultipartReader` with a native search | The worst input stays within four times |
-| 4 | `Answer.stream` and `BodyWriter` | A reply that fails is seen as incomplete |
+| 4 | `Answer.stream`, `BodyWriter` and the router's `answer` | A reply that fails is seen as incomplete, and the three wrappers pass |
 | 5 | `Answer.events` | A server with open streams stops within its grace period |
 | 6 | A file reader with an offset, `Answer.file` and ranges | |
+
+Wisps needs steps 1 to 4 in this order. Steps 5 and 6 can wait. `AnswerBody.pieces` exists from step 2, so
+that a framework has to change its types only once. Until step 4 the server answers it with `500`.
 
 ## Unresolved questions
 
 38. **One method `begin` that returns a block, instead of the two methods from Wisps?**
-    *Recommended: yes. A wrapper that forgets it fails visibly.*
+    *Recommended: yes. Each way then ends in an `Answer`, and a wrapper that forgets it fails visibly.*
 39. **A new type `Answer`, instead of a stream inside `Response`?** *Recommended: yes. Middleware that
-    reads a body then has to say what it does with a stream. Wisps has to change three files and one
-    type name.*
-40. **May the server read and drop a refused body for up to 30 seconds, by default?** *Recommended:
-    yes. Otherwise Firefox shows its own error page, and may send the request twice.*
-41. **May the server cut off clients that take less than 500 bytes a second?** *Recommended: yes, for
-    all replies. Today one such client keeps its place for as long as it likes.*
+    reads a body then has to say what it does with a stream. In Wisps this costs small changes in
+    10 files.*
+40. **May the server read and drop a refused body for up to 30 seconds, by default, in at most 64
+    places of their own?** *Recommended: yes. Otherwise Firefox shows its own error page, and may send
+    the request twice.*
+41. **May the server cut off a client that does not take 16 KiB within 60 seconds?** *Recommended: yes,
+    for all replies. Today one such client keeps its place for as long as it likes.*
 42. **Should `MultipartReader` be in the standard library?** *Recommended: yes, beside
     `MultipartForm`.*
 
 ## Future possibilities
 
-Keep-alive and an HTTP/2 server. Compression of streams. A client that sends a body from a
-block, with the same `BodyWriter`. Reading and writing at the same time over HTTP/2.
+Keep-alive and an HTTP/2 server. Compression of replies in pieces: it needs a `BodyWriter` over
+another one, which passes `flush` on, and gzip in pieces, because `compress` has only whole arrays.
+A client that sends a body from a block, with the same `BodyWriter`. Reading and writing at the same
+time over HTTP/2.
 
 ## What was checked
 
@@ -579,13 +810,36 @@ block, with the same `BodyWriter`. Reading and writing at the same time over HTT
   - 64 MiB in a form took 0.96 s with zeros, 0.97 s with random bytes and 2.6 s with only CR, the worst
     case of its search. The machine was busy. These are single runs.
   - A `401` before 1 MB and 20 MB was shown by Chrome, Firefox and WebKit in all 30 runs.
+- **Run, wrappers and refusals:** a second version of the prototype at `b130204d`, on the same machine,
+  with one client script and one complete run after its last change:
+  - The table of [what a wrapper can rely on](#replies-in-pieces), with a limit of 1.5 s, two requests at
+    a time and a log. The number of requests in progress was zero after each row. A third
+    request got `503` while two replies were being sent.
+  - `refused` without a request, with one, slower than its limit (1 s there) and with a body that
+    fails. A body over its limit got `401` without a key and `413` with one.
+  - With two places for dropping, both held by silent uploads, a third was closed at once and a normal
+    request was answered.
+  - Both rules for slow readers, with 1 s instead of 60. The wait of 44 s comes from a separate script
+    in Python, with 50 MB taken quickly before. With 20,000 bytes a second it was 22 s.
+  - `Answer` with `==` (`E0356`) and in another task (`E0421`), `whole()`, and the refused `map`.
+- **Run by the review from Wisps,** in copies of Wisps at `d3eac3a` with stand-in types, not by us:
+  - The 37 errors in 10 files, and the two tests (`E0421`, `E0423`).
+  - Five of its middlewares work unchanged inside a `.receive` block. `Csrf` refused with nothing read.
+  - `Timeout` with 20 ms did not stop a reply of 100 ms, and `ConcurrencyLimit` with 1 let a second
+    request in. That is why this RFC promises that a reply can be wrapped.
+  - `Idempotency` gave the first reply for a different body with the same key. That is the reason for
+    `bodyUnread`.
+  - The review also proposed the block in `.collect`, `refused`, `whole()` and the separate places.
 - **Prototype only in part:** it reads only bodies with a length, ignores `within`, and has no events,
-  files, ranges or TLS.
+  files, ranges or TLS. `bodyUnread` and `part.bytes` were not built. The time limit was tried around the
+  reply and not around the block that reads. The browsers were not run again for the separate
+  places: closing at once is a row of their table.
 - **Read:** the sources and pages that are linked, and `stdlib/http` and `stdlib/io`.
 - **Not tested:** Safari itself, any browser on Windows, Linux or a phone, HTTPS, proxies, HTTP/2,
   and links slower than ours. A reset can behave differently on other systems, and Chromium's
   tolerance depends on it. Dropping everything avoids the reset, so we expect the same result there.
-- **Guessed:** 30 seconds, 16 KiB, 100 parts and 8 KiB are taken from other systems or chosen.
+- **Guessed:** 30 and 60 seconds, 16 KiB, 100 parts and 8 KiB are taken from other systems or chosen. So
+  are 64 places for dropping and 5 seconds for `refused`.
 
 ## References
 
