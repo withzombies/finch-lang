@@ -104,8 +104,9 @@ cannot fit in `Int`.
 | Type / Trait | Role | Key APIs |
 | :--- | :--- | :--- |
 | `Clock: Send` | Injectable time source | `SystemClock` (OS UTC + local IANA zone), `FixedClock` (deterministic testing), `nowZoned(using:)` |
-| `Instant` | Physical UTC timeline | `Instant.now()`, `fromEpochSeconds`, `fromEpochMillis`, `parseRfc3339`, `checkedRfc3339()`, `checkedInZone(_:)` |
-| `CivilDate` | Zoneless Gregorian date (`year`, `month`, `day`) | `CivilDate.of(year:month:day:)`, `parseIso`, `weekday()`, `isoWeek()`, `addingMonths(_:overflow:)` (`.constrain` / `.reject`), `atTime(_:)` |
+| `Instant` | Physical UTC timeline | `Instant.now()`, `fromEpochSeconds`, `fromEpochMillis`, `parseRfc3339`, `checkedRfc3339()`, `checkedInZone(_:)`, [mail and HTTP dates](#dates-in-mail-and-http-headers) |
+| `CivilDate` | Zoneless Gregorian date (`year`, `month`, `day`) | `CivilDate.of(year:month:day:)`, `parseIso`, `weekday()`, `monthOfYear()`, `isoWeek()`, `addingMonths(_:overflow:)` (`.constrain` / `.reject`), `atTime(_:)` |
+| `Weekday` & `Month` | Named days and months, in English | `f"{month}"` prints `December`, `shortName()` returns `Dec` |
 | `CivilTime` / `CivilDateTime` | Zoneless wall-clock time / date+time | `CivilTime.of(hour:minute:second:nanosecond:)`, `CivilDateTime.parseIso`, `.inZone(_:disambiguation:)` |
 | `Span` | Calendar + clock duration (`years`, `months`, `days`, `hours`, `minutes`, `seconds`, `nanoseconds`) | Fluent builders (`Span.days(2)`, `.withHours(3)`, `.negated()`) |
 | `UtcOffset` & `TimeZone` | Fixed offsets and full IANA zones via pure-Finch RFC 8536 `TZif` + POSIX footer parser | `TimeZone.utc()`, `TimeZone.fixed(_:)`, `TimeZone.system()`, `TimeZone.iana("America/New_York")`, `Disambiguation` (`.compatible`, `.earlier`, `.later`, `.reject`) |
@@ -158,6 +159,36 @@ example, `formatIso()` can display `+24:00`, but `UtcOffset.parse` rejects
 it. The same limit applies when reading a timestamp written by
 `Zoned.toRfc3339()` or `Zoned.toRfc9557()`. To preserve a wider fixed
 offset, save its `totalSeconds` alongside the instant.
+
+### Dates in mail and HTTP headers
+
+Both headers have a fixed form with English names. `toRfc5322()` writes the date of a mail and
+`toHttpDate()` the one for `Date`, `Last-Modified` and `Expires`. A header has whole seconds,
+so round down before you compare a stored time with one that a browser sends back.
+
+```finch
+import datetime
+
+// Whether the browser's copy is out of date. It ignores a header that it cannot read.
+func isNewer(_ changed: Instant, than header: String) -> Bool {
+    guard let seen = Instant.parseHttpDate(header).ok() else { return true }
+    return changed.epochSeconds > seen.epochSeconds
+}
+
+func main() {
+    let changed = Instant.fromEpochSeconds(1_798_000_084)
+    precondition(changed.toRfc5322() == "Wed, 23 Dec 2026 04:28:04 +0000")
+    precondition(changed.toHttpDate() == "Wed, 23 Dec 2026 04:28:04 GMT")
+    precondition(!isNewer(changed, than: "Wed, 23 Dec 2026 04:28:04 GMT"))
+    precondition(isNewer(changed, than: "yesterday"))
+}
+```
+
+`parseHttpDate` reads the three forms of [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.7)
+and nothing else. `parseRfc5322` also reads what old mail contains: comments, folded lines, years
+of two digits and zone names such as `EST`. Both refuse a weekday that does not fit the date,
+an unknown zone and a leap second (`:60`). Use `checkedRfc5322()` or `checkedHttpDate()` for a
+time from outside the program, because a year must be in `0...9999`.
 
 ### Reading a timestamp with a zone
 

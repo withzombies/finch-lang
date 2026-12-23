@@ -1,0 +1,114 @@
+// Name a month, for a date that people read. The names are English. `f"{month}"` prints
+// the full name and `shortName()` its first three letters.
+//
+// ```finch
+// import datetime
+//
+// func main() -> Result<Void, datetime.DateTimeError> {
+//     let date = datetime.CivilDate.of(year: 2026, month: 12, day: 23)?
+//     let month = date.monthOfYear()
+//     precondition(f"{date.day} {month} {date.year}" == "23 December 2026")
+//     precondition(month.shortName() == "Dec" && month.number() == 12)
+//     return .ok(())
+// }
+// ```
+
+/// Month of the Gregorian calendar (`January = 1` through `December = 12`).
+pub enum Month: Equatable, Debug {
+    /// Month 1.
+    case january
+    /// Month 2.
+    case february
+    /// Month 3.
+    case march
+    /// Month 4.
+    case april
+    /// Month 5.
+    case may
+    /// Month 6.
+    case june
+    /// Month 7.
+    case july
+    /// Month 8.
+    case august
+    /// Month 9.
+    case september
+    /// Month 10.
+    case october
+    /// Month 11.
+    case november
+    /// Month 12.
+    case december
+}
+
+impl Month {
+    /// Returns the month's number (`1` for January through `12` for December).
+    pub func number() -> Int {
+        match self {
+            case .january => 1
+            case .february => 2
+            case .march => 3
+            case .april => 4
+            case .may => 5
+            case .june => 6
+            case .july => 7
+            case .august => 8
+            case .september => 9
+            case .october => 10
+            case .november => 11
+            case .december => 12
+        }
+    }
+
+    /// Returns the 3-letter English month abbreviation (`"Jan"`..`"Dec"`).
+    pub func shortName() -> String { self.description().prefix(3) }
+
+    /// Constructs a `Month` from its number (`1` = January .. `12` = December).
+    pub static func fromNumber(_ n: Int) -> Result<Month, DateTimeError> {
+        match n {
+            case 1 => .ok(.january)
+            case 2 => .ok(.february)
+            case 3 => .ok(.march)
+            case 4 => .ok(.april)
+            case 5 => .ok(.may)
+            case 6 => .ok(.june)
+            case 7 => .ok(.july)
+            case 8 => .ok(.august)
+            case 9 => .ok(.september)
+            case 10 => .ok(.october)
+            case 11 => .ok(.november)
+            case 12 => .ok(.december)
+            case _ => .err(.outOfRange(f"month must be 1..=12, got {n}"))
+        }
+    }
+}
+
+impl CivilDate {
+    /// Returns the month of this date with its name. `month` has only the number.
+    pub func monthOfYear() -> Month { requireValue(Month.fromNumber(self.month)) }
+}
+
+impl Hashable for Month {
+    func hash(into hasher: Hasher) {
+        hasher.combine(self.number())
+    }
+}
+
+impl Display for Month {
+    func description() -> String {
+        match self {
+            case .january => "January"
+            case .february => "February"
+            case .march => "March"
+            case .april => "April"
+            case .may => "May"
+            case .june => "June"
+            case .july => "July"
+            case .august => "August"
+            case .september => "September"
+            case .october => "October"
+            case .november => "November"
+            case .december => "December"
+        }
+    }
+}

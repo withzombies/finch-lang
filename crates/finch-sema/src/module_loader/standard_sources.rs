@@ -167,6 +167,8 @@ standard_modules! {
     "datetime" => STD_DATETIME [
         "datetime/datetime",
         "datetime/date",
+        "datetime/month",
+        "datetime/headers",
         "datetime/time",
         "datetime/span",
         "datetime/offset",
@@ -175,6 +177,7 @@ standard_modules! {
         "datetime/zoned",
         "datetime/clock",
         "datetime/calendar_tests",
+        "datetime/headers_tests",
         "datetime/instant_tests",
         "datetime/zone_tests",
     ],

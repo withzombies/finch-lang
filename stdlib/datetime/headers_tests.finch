@@ -1,0 +1,130 @@
+// Dates of mail and HTTP headers, and the names of months. Most mail cases are the examples
+// of RFC 5322, appendix A. The HTTP forms come from RFC 9110, section 5.6.7.
+
+func at(_ rfc3339: String) -> Result<Instant, DateTimeError> { Instant.parseRfc3339(rfc3339) }
+
+@Test
+func monthsHaveNamesAndNumbers() {
+    let numbers = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    let names = numbers.map { n in requireValue(Month.fromNumber(n)) }
+    #expect(names.map { month in month.shortName() }.join(" ") == "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec")
+    #expect(names.map { month in month.number() } == numbers)
+    #expect(f"{Month.may} {Month.september}" == "May September")
+    #expect(Month.fromNumber(0).isErr && Month.fromNumber(13).isErr)
+    #expect(CivilDate.parseIso("2024-02-29").map { date in date.monthOfYear() } == .ok(.february))
+}
+
+@Test(arguments: [
+    (0, "Thu, 01 Jan 1970 00:00:00"),
+    (-1, "Wed, 31 Dec 1969 23:59:59"),
+    (784_111_777, "Sun, 06 Nov 1994 08:49:37"),
+    (1_798_000_084, "Wed, 23 Dec 2026 04:28:04"),
+    (253_402_300_799, "Fri, 31 Dec 9999 23:59:59"),
+    (-62_167_219_200, "Sat, 01 Jan 0000 00:00:00"),
+])
+func headerDatesAreWrittenAndReadBack(seconds: Int, text: String) {
+    let instant = Instant.fromEpochSeconds(seconds)
+    #expect(instant.toRfc5322() == text + " +0000")
+    #expect(instant.toHttpDate() == text + " GMT")
+    #expect(Instant.parseRfc5322(text + " +0000") == .ok(instant))
+    #expect(Instant.parseHttpDate(text + " GMT") == .ok(instant))
+}
+
+@Test
+func headerDatesHaveFourDigitsForTheYearAndNoFraction() {
+    for seconds in [-62_167_219_201, 253_402_300_800, Int.max, Int.min] {
+        #expect(Instant.fromEpochSeconds(seconds).checkedRfc5322().isErr)
+        #expect(Instant.fromEpochSeconds(seconds).checkedHttpDate().isErr)
+    }
+    #expect(at("2026-12-23T04:28:04.999Z").map { t in t.toHttpDate() } == .ok("Wed, 23 Dec 2026 04:28:04 GMT"))
+}
+
+@Test(arguments: [
+    ("Fri, 21 Nov 1997 09:55:06 -0600", "1997-11-21T15:55:06Z"),
+    ("Tue, 1 Jul 2003 10:52:37 +0200", "2003-07-01T08:52:37Z"),
+    ("Thu,\r\n      13\r\n        Feb\r\n          1969\r\n      23:32\r\n               -0330 (Newfoundland Time)", "1969-02-14T03:02:00Z"),
+    ("21 Nov 97 09:55:06 GMT", "1997-11-21T09:55:06Z"),
+    ("Fri, 21 Nov 1997 09(comment):   55  :  06 -0600", "1997-11-21T15:55:06Z"),
+    ("Wed, 23 Dec 2026 04:28 +0000 (a \\) (nested) one)", "2026-12-23T04:28:00Z"),
+    ("wed, 23 DEC 2026 04:28:04 gmt", "2026-12-23T04:28:04Z"),
+    ("23 Dec 49 00:00 PDT", "2049-12-23T07:00:00Z"),
+    ("23 Dec 126 00:00 EST", "2026-12-23T05:00:00Z"),
+    ("Sun, 29 Feb 2004 23:59:59 -0000", "2004-02-29T23:59:59Z"),
+])
+func mailDatesOfTheStandardAndOfOldProgramsAreRead(text: String, expected: String) {
+    #expect(Instant.parseRfc5322(text) == at(expected))
+}
+
+@Test(arguments: [
+    "", ",", "Wed", "Wed,", "(", "Wed, 23 Dec 2026",
+    "Thu, 23 Dec 2026 04:28:04 +0000",
+    "Wednesday, 23 Dec 2026 04:28:04 +0000",
+    "Wed, 23 Dec 2026 04:28:04",
+    "Wed, 23 Dec 2026 04:28:04 CET",
+    "Wed, 23 Dec 2026 04:28:04 A",
+    "Wed, 23 Dec 2026 04:28:04 +01:00",
+    "Wed, 23 Dec 2026 04:28:04 +01",
+    "Wed, 23 Dec 2026 04:28:04 +2400",
+    "Wed, 23 Dec 2026 04:28:04 +0000 x",
+    "Wed, 23 Dec 2026 04:28:04 +0000 (open",
+    "Wed, 23 Dec 2026 04:28:04 +0000 (open\\)",
+    "Wed, 23 Dec 2026 04:28:04:05 +0000",
+    "Wed, 23 Dec 2026 4:28:04 +0000",
+    "Wed, 23 Dec 2026 24:00:00 +0000",
+    "Wed, 23 Dec 2026 04:28:60 +0000",
+    "Wed, 023 Dec 2026 04:28:04 +0000",
+    "Wed, 23 Dec 6 04:28:04 +0000",
+    "Wed, 23 Dec 12026 04:28:04 +0000",
+    "Wed, 23 Dez 2026 04:28:04 +0000",
+    "Wed, 23 December 2026 04:28:04 +0000",
+    "29 Feb 2026 04:28:04 +0000",
+    "Wed, 23 Dec 2026 04:28:04 +0000é",
+    "2026-12-23T04:28:04Z",
+])
+func otherMailDatesAreRefused(text: String) {
+    #expect(Instant.parseRfc5322(text).isErr)
+}
+
+@Test(arguments: [
+    "Sun, 06 Nov 1994 08:49:37 GMT",
+    "Sunday, 06-Nov-94 08:49:37 GMT",
+    "Sun Nov  6 08:49:37 1994",
+])
+func httpDatesHaveThreeForms(text: String) {
+    #expect(Instant.parseHttpDate(text) == at("1994-11-06T08:49:37Z"))
+}
+
+@Test
+func aShortYearIsAtMostFiftyYearsAhead() {
+    let today = requireValue(at("2026-12-23T00:00:00Z"))
+    #expect(httpDate("Wednesday, 23-Dec-26 04:28:04 GMT", today: today) == at("2026-12-23T04:28:04Z"))
+    #expect(httpDate("Wednesday, 23-Dec-76 04:28:04 GMT", today: today) == at("2076-12-23T04:28:04Z"))
+    #expect(httpDate("Friday, 23-Dec-77 04:28:04 GMT", today: today) == at("1977-12-23T04:28:04Z"))
+    #expect(httpDate("Thursday, 23-Dec-99 04:28:04 GMT", today: today) == at("1999-12-23T04:28:04Z"))
+}
+
+@Test(arguments: [
+    "", ",", "GMT", "yesterday",
+    "Mon, 06 Nov 1994 08:49:37 GMT",
+    "Sun, 06 Nov 1994 08:49:37 UTC",
+    "Sun, 06 Nov 1994 08:49:37 +0000",
+    "Sun, 06 Nov 1994 08:49:37 GMT ",
+    " Sun, 06 Nov 1994 08:49:37 GMT",
+    "sun, 06 nov 1994 08:49:37 gmt",
+    "Sun, 6 Nov 1994 08:49:37 GMT",
+    "Sun, 31 Nov 1994 08:49:37 GMT",
+    "Sun, 06 Nov 1994 08:49:60 GMT",
+    "Sun, 06 Nov 1994 08.49.37 GMT",
+    "Monday, 06-Nov-94 08:49:37 GMT",
+    "Sunday, 06-Nov-1994 08:49:37 GMT",
+    "Sun, 06-Nov-94 08:49:37 GMT",
+    "Sun Nov 6 08:49:37 1994",
+    "Sun Nov 06 08:49:37 1994",
+    "Sun Nov  6 08:49:37 199x",
+    "Sün Nov 6 08:49:37 1994",
+    "aaaaaaaaaaaaaaaaaaaaaaaa,",
+    "éééééééééééé",
+])
+func otherHttpDatesAreRefused(text: String) {
+    #expect(Instant.parseHttpDate(text).isErr)
+}

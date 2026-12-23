@@ -1,0 +1,203 @@
+// Write and read the dates of mail and HTTP headers. Both forms are fixed by standards and
+// always in English. They hold whole seconds, so a fraction is left out.
+//
+// ```finch
+// import datetime
+//
+// func main() {
+//     let sent = datetime.Instant.fromEpochSeconds(1_798_000_084)
+//     precondition(sent.toRfc5322() == "Wed, 23 Dec 2026 04:28:04 +0000")
+//     precondition(sent.toHttpDate() == "Wed, 23 Dec 2026 04:28:04 GMT")
+//     precondition(datetime.Instant.parseHttpDate(sent.toHttpDate()) == .ok(sent))
+//     precondition(datetime.Instant.parseRfc5322("23 Dec 2026 05:28 +0100 (Berlin)").isOk)
+// }
+// ```
+
+impl Instant {
+    /// Formats the `Date` header of a mail, as in `"Wed, 23 Dec 2026 04:28:04 +0000"`. Traps
+    /// if the UTC year is outside `0...9999`. Use `checkedRfc5322()` on external data.
+    pub func toRfc5322() -> String { requireValue(self.checkedRfc5322()) }
+
+    /// Formats the date of a mail, or returns `.outOfRange` if the UTC year is outside `0...9999`.
+    pub func checkedRfc5322() -> Result<String, DateTimeError> { headerDate(self, zone: "+0000") }
+
+    /// Parses the date of a mail (RFC 5322).
+    ///
+    /// The weekday and the seconds may be missing. Comments, folded lines, years of two or
+    /// three digits and the zone names `UT`, `UTC`, `GMT`, `Z`, `EST`, `EDT`, `CST`, `CDT`,
+    /// `MST`, `MDT`, `PST` and `PDT` are accepted, because old mail has them. Another zone
+    /// name is an error and so is a weekday that does not fit the date.
+    pub static func parseRfc5322(_ text: String) -> Result<Instant, DateTimeError> { mailDate(text) }
+
+    /// Formats an HTTP date for headers such as `Date`, `Last-Modified` and `Expires`, as in
+    /// `"Wed, 23 Dec 2026 04:28:04 GMT"`. Traps if the UTC year is outside `0...9999`. Use
+    /// `checkedHttpDate()` on external data.
+    pub func toHttpDate() -> String { requireValue(self.checkedHttpDate()) }
+
+    /// Formats an HTTP date, or returns `.outOfRange` if the UTC year is outside `0...9999`.
+    pub func checkedHttpDate() -> Result<String, DateTimeError> { headerDate(self, zone: "GMT") }
+
+    /// Parses an HTTP date in one of the three forms of RFC 9110:
+    /// `"Sun, 06 Nov 1994 08:49:37 GMT"`, `"Sunday, 06-Nov-94 08:49:37 GMT"` and
+    /// `"Sun Nov  6 08:49:37 1994"`.
+    ///
+    /// Nothing else is accepted. A server ignores an `If-Modified-Since` that it cannot read.
+    /// A year of two digits is the latest one that is at most 50 years ahead of today.
+    pub static func parseHttpDate(_ text: String) -> Result<Instant, DateTimeError> {
+        httpDate(text, today: Instant.now())
+    }
+}
+
+// Private helpers
+
+func headerDate(_ at: Instant, zone: String) -> Result<String, DateTimeError> {
+    let utc = epochSecondsToCivilParts(at.epochSeconds, nanos: 0)?
+    let (date, year) = (utc.date, utc.date.year)
+    if year < 0 { return .err(.outOfRange(f"year {year} does not fit a header, which has four digits")) }
+    return .ok(f"{date.weekday().shortName()}, {date.day:02d} {date.monthOfYear().shortName()} {year:04d} {utc.time.formatIso()} {zone}")
+}
+
+// `name` is a short English name in any case.
+func monthNumber(_ name: String) -> Int? {
+    let wanted = name.lowercased()
+    for n in 1...12 {
+        if Month.fromNumber(n).map({ month in month.shortName().lowercased() }) == .ok(wanted) { return .some(n) }
+    }
+    return nil
+}
+
+func headerInstant(_ date: CivilDate, _ time: CivilTime, _ offset: UtcOffset) -> Instant {
+    let local = civilPartsToLocalEpochSeconds(CivilDateTime(date: date, time: time))
+    return Instant(epochSeconds: local - offset.totalSeconds, nanosecond: 0)
+}
+
+// Read the fields at their fixed places, write the date in the same form and compare. This
+// checks everything else: the weekday, every space and the end.
+func httpDate(_ text: String, today: Instant) -> Result<Instant, DateTimeError> {
+    let raw = text.utf8.toArray()
+    let wrong: Result<Instant, DateTimeError> = .err(.invalidFormat(f"not an HTTP date: '{text}'"))
+    let isAsctime = raw.count == 24
+    let comma = text.utf8.firstIndex(where: { byte in byte == 44 }) ?? 0
+    let isShortYear = comma > 3
+    // Where the day, the month, the year and the clock begin.
+    let clockAfter = if isShortYear { 12 } else { 14 }
+    let (dayAt, monthAt, yearAt, clockAt) =
+        if isAsctime { (8, 4, 20, 11) } else { (comma + 2, comma + 5, comma + 9, comma + clockAfter) }
+    let dayDigits = if isAsctime && raw[8] == 32 { 1 } else { 2 }
+    guard let day = parseExactDigits(raw, start: dayAt + 2 - dayDigits, count: dayDigits) else { return wrong }
+    guard let month = monthNumber(text.slice(utf8: monthAt..<(monthAt + 3)) ?? "") else { return wrong }
+    guard let digits = parseExactDigits(raw, start: yearAt, count: if isShortYear { 2 } else { 4 }) else { return wrong }
+    let year = if isShortYear { nearbyYear(digits, today)? } else { digits }
+    let time = CivilTime.parseIso(text.slice(utf8: clockAt..<(clockAt + 8)) ?? "")?
+    let date = CivilDate.of(year: year, month: month, day: day)?
+    let instant = headerInstant(date, time, UtcOffset.utc())
+    let (weekday, name, clock) = (date.weekday(), date.monthOfYear().shortName(), time.formatIso())
+    let written = if isAsctime {
+        f"{weekday.shortName()} {name} {if day < 10 { " " } else { "" }}{day} {clock} {year:04d}"
+    } else if isShortYear {
+        f"{weekday}, {day:02d}-{name}-{digits:02d} {clock} GMT"
+    } else {
+        instant.checkedHttpDate()?
+    }
+    return if written == text { .ok(instant) } else { wrong }
+}
+
+func nearbyYear(_ digits: Int, _ today: Instant) -> Result<Int, DateTimeError> {
+    let utc = epochSecondsToCivilParts(today.epochSeconds, nanos: 0)?
+    let latest = utc.date.year + 50
+    return .ok(latest - unitRemainder(latest - digits, 100))
+}
+
+func mailDate(_ text: String) -> Result<Instant, DateTimeError> {
+    let wrong: Result<Instant, DateTimeError> = .err(.invalidFormat(f"not a mail date: '{text}'"))
+    guard let tokens = headerTokens(text) else { return wrong }
+    let hasWeekday = tokens.count > 1 && tokens[1] == ","
+    let fields = if hasWeekday { tokens.dropFirst(2) } else { tokens }
+    // day month year hour : minute [: second] zone
+    let hasSeconds = fields.count == 9 && fields[6] == ":"
+    if !(hasSeconds || fields.count == 7) || fields[4] != ":" { return wrong }
+    guard let day = headerNumber(fields[0], digits: 1...2), let month = monthNumber(fields[1]) else { return wrong }
+    guard let written = headerNumber(fields[2], digits: 2...4) else { return wrong }
+    guard let hour = headerNumber(fields[3], digits: 2...2), let minute = headerNumber(fields[5], digits: 2...2) else { return wrong }
+    guard let second = headerNumber(if hasSeconds { fields[7] } else { "00" }, digits: 2...2) else { return wrong }
+    let year = match fields[2].utf8.count {
+        case 2 => if written < 50 { 2000 + written } else { 1900 + written }
+        case 3 => 1900 + written
+        case _ => written
+    }
+    let offset = mailZone(fields[fields.count - 1])?
+    let date = CivilDate.of(year: year, month: month, day: day)?
+    if hasWeekday && tokens[0].lowercased() != date.weekday().shortName().lowercased() {
+        return .err(.invalidFormat(f"{date} is a {date.weekday()}, not '{tokens[0]}'"))
+    }
+    return .ok(headerInstant(date, CivilTime.of(hour: hour, minute: minute, second: second)?, offset))
+}
+
+func mailZone(_ name: String) -> Result<UtcOffset, DateTimeError> {
+    if name.hasPrefix("+") || name.hasPrefix("-") {
+        if name.utf8.count != 5 { return .err(.invalidFormat(f"a mail date needs an offset such as +0100, not '{name}'")) }
+        return UtcOffset.parse(name)
+    }
+    let hours = match name.uppercased() {
+        case "UT" | "UTC" | "GMT" | "Z" => 0
+        case "EDT" => -4
+        case "EST" | "CDT" => -5
+        case "CST" | "MDT" => -6
+        case "MST" | "PDT" => -7
+        case "PST" => -8
+        case _ => { return .err(.unknownTimeZone(name)) }
+    }
+    return UtcOffset.fromSeconds(hours * SECONDS_PER_HOUR)
+}
+
+func headerNumber(_ field: String, digits: ClosedRange<Int>) -> Int? {
+    let raw = field.utf8.toArray()
+    if !digits.contains(raw.count) { return nil }
+    return parseExactDigits(raw, start: 0, count: raw.count)
+}
+
+// Splits into words, numbers with an optional sign, commas and colons. Spaces, line breaks
+// and comments only separate them. Returns `nil` if anything else appears.
+func headerTokens(_ text: String) -> [String]? {
+    let raw = text.utf8.toArray()
+    var tokens: [String] = []
+    var at = 0
+    while at < raw.count {
+        let start = at
+        let byte = raw[at]
+        at += 1
+        if byte == 32 || (byte >= 9 && byte <= 13) { continue }
+        if byte == 40 {
+            guard let end = commentEnd(raw, after: at) else { return nil }
+            at = end
+            continue
+        }
+        if isLetter(byte) {
+            while at < raw.count && isLetter(raw[at]) { at += 1 }
+        } else if isDigit(byte) || byte == 43 || byte == 45 {
+            while at < raw.count && isDigit(raw[at]) { at += 1 }
+        } else if byte != 44 && byte != 58 {
+            return nil
+        }
+        tokens = tokens.appending(text.slice(utf8: start..<at) ?? "")
+    }
+    return .some(tokens)
+}
+
+// Comments can contain comments, and a backslash takes the next character literally.
+func commentEnd(_ raw: [UInt8], after start: Int) -> Int? {
+    var depth = 1
+    var at = start
+    while at < raw.count {
+        let byte = raw[at]
+        at += if byte == 92 { 2 } else { 1 }
+        if byte == 40 { depth += 1 }
+        if byte == 41 { depth -= 1 }
+        if depth == 0 { return .some(at) }
+    }
+    return nil
+}
+
+func isLetter(_ byte: UInt8) -> Bool { (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) }
+
+func isDigit(_ byte: UInt8) -> Bool { byte >= 48 && byte <= 57 }
