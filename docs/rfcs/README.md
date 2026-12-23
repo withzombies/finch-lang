@@ -9,7 +9,7 @@ right where an old RFC differs.
 
 | RFC | State | What it needs |
 | --- | --- | --- |
-| [Sharing database connections between tasks](open/shared-connections.md) | Implemented, except row streaming | [Two slower results](open/shared-connections.md#before-and-after-the-move) to explain, and the RFC below |
+| [Sharing database connections between tasks](open/shared-connections.md) | Implemented, except row streaming | The RFC below. [Before and after](open/shared-connections.md#before-and-after-the-move) has the measurements. |
 | [Read SQL rows one at a time](open/streaming-queries.md) | Accepted | It starts after the shared connections. [One question](open/streaming-queries.md#unresolved-questions) has to be checked again. |
 | [What a timeout promises](open/timeouts.md) | Proposed | [Four questions](open/timeouts.md#unresolved-questions) |
 | [Letting a waiting task resume on another worker](open/task-migration.md) | Partly accepted | A test mode is being built, off by default. [Whether it becomes the default](open/task-migration.md#unresolved-questions) is open. |

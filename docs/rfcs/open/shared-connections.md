@@ -3,8 +3,8 @@
 **Status** — Accepted and implemented, except for [row streaming](streaming-queries.md).
 All [decisions](#decisions) are taken. The guide describes the result in
 [Writing a driver](../../../guide/src/stdlib/writing-a-driver.md) and
-[SQL and Redis](../../../guide/src/stdlib/sql-and-redis.md). Some small calls became slower,
-as [the measurements](#before-and-after-the-move) show. The examples here do not compile on
+[SQL and Redis](../../../guide/src/stdlib/sql-and-redis.md). Small SQLite calls became
+slower, as [the measurements](#before-and-after-the-move) show. The examples here do not compile on
 their own.
 
 ## Summary
@@ -405,8 +405,8 @@ The first version kept the free connections in one list under a mutex. Tasks tha
 a mutex gather on one thread and stay there. With such a pool, ten tasks did only as much as
 one, even when each call worked for 150 µs outside the lock.
 
-Now every connection has its own place, and a task claims one with an atomic step. It takes
-the first free place that has a connection, so the same few do the work when little is going
+Now every connection has its own place, and a task claims one with an atomic step. One number
+says which of 62 places are free, so a call does not visit the others. It takes the first free place that has a connection, so the same few do the work when little is going
 on. A cancelled task gives its place back in the same way.
 
 Calls per second on a Mac with 10 cores, which other programs were using too. One run each,
@@ -425,43 +425,53 @@ so only the large differences mean anything:
 | | 8 | 100 | 48,000 | 190,000 | |
 
 What still limits a block that does nothing is counting the references to the shared pool.
-That affects [every shared object](../../shared-object-calls.md) and not only this one.
+That affects [every shared object](shared-object-calls.md) and not only this one.
 
 ### Before and after the move
 
-These numbers are preliminary. They were taken on a Mac with 10 cores while other programs
-were running. A full comparison follows when all the work is done. "Before" is part 1 with
-the old pools. All values are calls per second.
+"Before" is part 1 with the old pools. Both versions ran in turns on a Mac with 10 cores, and
+nothing else used it, except that a test suite was finishing during the SQLite rounds. All
+values are calls per second, the median of three rounds, or five for SQLite. Every answer
+was compared with the right one, and none was wrong.
 
-Real servers in containers, with a pool of 8. PostgreSQL and MySQL had one undisturbed round.
-Of the Redis runs, the first is shown:
+Real servers in containers, with a pool of 8:
 
 | Server | Request | 1 task | 10 tasks | 100 tasks |
 | --- | --- | --- | --- | --- |
-| PostgreSQL 19 | Query | 2,998 → 2,862 | 14,888 → 15,424 | 15,706 → 16,129 |
-| | Transaction | 1,307 → 1,287 | 6,134 → 5,970 | 6,097 → 5,934 |
-| MySQL 8.4 | Query | 2,055 → 1,963 | 8,547 → 8,559 | 8,583 → 8,462 |
-| | Transaction | 985 → 969 | 4,672 → 4,454 | 4,705 → 4,524 |
-| Redis 8.12 | `GET` | 3,503 → 3,144 | 18,832 → 16,659 | 18,939 → 18,416 |
+| PostgreSQL 19 | Query | 3,654 → 3,259 | 15,189 → 15,544 | 15,748 → 16,216 |
+| | Transaction | 1,354 → 1,284 | 6,116 → 5,988 | 6,153 → 5,899 |
+| MySQL 8.4 | Query | 2,061 → 2,047 | 8,571 → 8,620 | 8,645 → 8,583 |
+| | Transaction | 1,034 → 977 | 4,683 → 4,545 | 4,694 → 4,484 |
+| Redis 8.12 | `GET` | 3,534 → 3,331 | 18,966 → 18,639 | 18,975 → 18,604 |
+| | 20 `GET` in a pipeline | 3,048 → 3,270 | 13,114 → 13,937 | 13,071 → 13,793 |
 
-SQLite, with a pool of 10 and the median of nine rounds:
+Redis with a pool of 100:
+
+| Request | 1 task | 10 tasks | 100 tasks |
+| --- | --- | --- | --- |
+| `GET` | 3,664 → 3,445 | 21,598 → 21,436 | 32,258 → 32,867 |
+| 20 `GET` in a pipeline | 937 → 1,677 | 10,781 → 12,820 | 14,981 → 22,471 |
+
+SQLite, with a pool of 10:
 
 | Work | 1 task | 10 tasks | 100 tasks |
 | --- | --- | --- | --- |
-| Read that computes for 0.1 ms | 9,700 → 9,500 | 16,300 → 49,300 | 18,300 → 50,300 |
-| Small read | 107,500 → 87,700 | 67,200 → 45,600 | 64,100 → 45,400 |
-| Transaction with a read and a write | 38,800 → 29,000 | 28,400 → 23,500 | 27,800 → 22,200 |
+| Read that computes for 0.1 ms | 9,624 → 9,293 | 15,384 → 44,843 | 14,430 → 44,642 |
+| Small read | 106,382 → 83,449 | 70,175 → 56,127 | 65,789 → 73,081 |
+| Transaction with a read and a write | 39,215 → 28,169 | 27,777 → 20,408 | 23,668 → 19,230 |
 
-Reads that do real work now use the cores. A small call costs 1 to 2 µs more, probably for
-the checks before and after each loan.
+Reads that do real work now use the cores. A small SQLite read costs 2 to 4 µs more and a
+transaction 10 to 13 µs, probably for the checks before and after each loan and block. With a
+server behind a socket this is hardly visible.
 
-Two results are worse and not explained yet:
+The first version lost half of the `GET` calls with 100 connections and 100 tasks. Every call
+looked at all the places from the first one on, and each look takes a reference to an object
+that all cores share. Now a call reads from one number which of 62 places are free. Pipelines
+were slow for the same reason: each of the 20 replies used the stream once. The driver now
+takes all replies that have arrived in one step.
 
-- With a pool of 100 and 100 tasks, Redis fell from about 33,000 to 16,200 `GET` per second,
-  and from 15,800 to 7,300 pipelines. This is one sample. Every task looks for a free place
-  from the first one on, which may be the reason. If so, the SQL pools have it too.
-- With a PostgreSQL server in memory and 10 tasks, transactions fell from 7,200–12,100 to
-  2,700–3,200 per second.
+Transactions on a PostgreSQL server in memory vary between 2,500 and 8,500 per second in both
+versions. The pipes in memory wait by looking again after a pause, so that measures the pause.
 
 ## What has been tested
 
