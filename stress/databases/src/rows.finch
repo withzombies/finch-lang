@@ -1,0 +1,404 @@
+// What `withRows` must do on every database, on one connection and on a pool.
+
+import collections
+import fs
+import tasks
+import trace
+
+/// What the checks need to know about the handle that they get.
+struct RowKit {
+    let label: String
+    let dialect: sql.SqlDialect
+    /// A pool refuses writes, and a cancelled block costs it only one connection.
+    let isPool: Bool
+    /// A cancelled block closes a network connection. SQLite only ends the statement.
+    let survivesCancel: Bool
+    /// A statement that takes seconds before its first row.
+    let slow: String
+}
+
+func rowChecks<DB: sql.SqlExecutor & Send>(_ report: Report, _ kit: RowKit, open: (() -> Result<DB, sql.SqlError>) & Send) {
+    let name = "rows " + kit.label
+    let table = "finch_rows_" + kit.label
+    report.check(name + " sizes") { rowSizes(done(open(), "connect")?) }
+    report.check(name + " values") { rowValues(done(open(), "connect")?, kit, table) }
+    report.check(name + " in parallel") { rowsInParallel(done(open(), "connect")?) }
+    report.check(name + " use several threads") { rowsUseThreads(done(open(), "connect")?) }
+    report.check(name + " early exits") { rowExits(done(open(), "connect")?) }
+    report.check(name + " late server error") { rowLateError(done(open(), "connect")?) }
+    report.check(name + " cancelled") { rowCancel(kit, open) }
+    report.check(name + " second statement") { rowBusy(done(open(), "connect")?) }
+    report.check(name + " other task") { rowNeighbour(done(open(), "connect")?) }
+    report.check(name + " writes") { rowWrites(done(open(), "connect")?, kit, table + "_w") }
+    report.check(name + " two handles") { rowRequests(done(open(), "connect")?, done(open(), "connect")?) }
+    report.check(name + " memory") { rowMemory(done(open(), "connect")?, kit) }
+}
+
+func readAll<DB: sql.SqlExecutor>(_ db: DB, _ text: String) -> Result<[Int], sql.SqlError> {
+    db.withRows(text, params: []) { rows in
+        var all: [Int] = []
+        for row in rows { all = all.appending((row?).int("n")?) }
+        return .ok(all)
+    }
+}
+
+func rowSizes<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, String> {
+    for count in [0, 1, 2, 255, 256, 257, 512, 513, 5000] {
+        let text = f"SELECT n FROM ({manyRows()}) t WHERE n < {count} ORDER BY n"
+        same(readAll(db, text), .ok(upTo(count)), f"{count} rows")?
+    }
+    // One row is larger than a block, and the others share one.
+    for size in [0, 65_000, 65_536, 70_000, 3_000_000] {
+        let value = "ü".repeating(size / 2)
+        let sizes = db.withRows(f"SELECT $1 AS v, n FROM ({manyRows()}) t WHERE n < 3", params: [.text(value)]) { rows in
+            var found: [Bool] = []
+            for row in rows { found = found.appending((row?).text("v")? == value) }
+            return .ok(found)
+        }
+        same(sizes, .ok([true, true, true]), f"values of {size} bytes")?
+    }
+    return alive(db, "rows")
+}
+
+/// `query` and `withRows` must agree about every value, name and error.
+func rowValues<DB: sql.SqlExecutor>(_ db: DB, _ kit: RowKit, _ table: String) -> Result<Void, String> {
+    let w = words(kit.dialect)
+    _ = run(db, f"DROP TABLE IF EXISTS {table}")?
+    _ = run(db, f"CREATE TABLE {table} (id {w.key}, a BIGINT, b {w.float}, c {w.text}, d {w.bytes})")?
+    let raw: [UInt8] = [0, 255, 10, 39]
+    let lines: [[sql.SqlValue]] = [
+        [.int(1), .int(Int.min), .float(-0.1), .text("Ünï 'q'"), .blob(raw)],
+        [.int(2), .nullValue, .nullValue, .nullValue, .nullValue],
+        [.int(3), .int(0), .float(1.25e-7), .text(""), .blob([])],
+    ]
+    for line in lines { _ = done(sql.exec(db, f"INSERT INTO {table} VALUES ($1, $2, $3, $4, $5)", params: line), "insert")? }
+    let text = f"SELECT * FROM {table} WHERE id > $1 ORDER BY id"
+    let whole = done(db.query(text, params: [.int(0)]), "query")?
+    let streamed = done(db.withRows(text, params: [.int(0)]) { rows in
+        var all: [([String], [sql.SqlValue])] = []
+        for row in rows {
+            let row = row?
+            all = all.appending((row.columns, row.values))
+        }
+        return .ok(all)
+    }, "rows")?
+    same(streamed.map { line in line.1 }, whole.rows.map { row in row.values }, "values")?
+    same(streamed.map { line in line.0 }, whole.rows.map { row in row.columns }, "names")?
+    same(whole.rows.map { row in row.values }, lines, "stored values")?
+    let wrong = "SELECT nothing FROM no_such_table"
+    same(readAll(db, wrong), sql.queryAll(db, wrong) { row in row.int("n") }, "the error of a wrong statement")?
+    _ = run(db, f"DROP TABLE {table}")?
+    return alive(db, "a wrong statement")
+}
+
+func rowsInParallel<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, String> {
+    let text = f"SELECT n FROM ({manyRows()}) t WHERE n < 20000 ORDER BY n"
+    for limit in [1, 0, 1000] {
+        let ordered = db.withRows(text, params: []) { rows in
+            collections.collectResults(rows.tryParMapOrdered(limit: limit) { row in row.int("n") }.toArray())
+        }
+        same(ordered, .ok(upTo(20_000)), f"ordered rows with limit {limit}")?
+        let free = db.withRows(text, params: []) { rows in
+            collections.collectResults(rows.tryParMap(limit: limit) { row in row.int("n") }.toArray())
+        }
+        same(free.map { all in all.sorted() }, .ok(upTo(20_000)), f"rows with limit {limit}")?
+    }
+    return alive(db, "parallel stages")
+}
+
+/// How many calls run now, and whether four of them ever did.
+class Meeting {
+    let active: Atomic<Int> = Atomic(0)
+    let hasMet: Atomic<Int> = Atomic(0)
+}
+
+/// The calls spin without a wait, so each of the four that meet has a thread of its own.
+func rowsUseThreads<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, String> {
+    let meeting = Meeting()
+    let counted = db.withRows(f"SELECT n FROM ({manyRows()}) t WHERE n < 400", params: []) { rows in
+        .ok(rows.tryParMap(limit: 4) { row -> Result<Int, sql.SqlError> in
+            if meeting.active.add(1) == 4 { _ = meeting.hasMet.add(1) }
+            let start = trace.Instant.now()
+            while meeting.hasMet.read() == 0 && millisSince(start) < 200 {}
+            _ = meeting.active.add(-1)
+            return row.int("n")
+        }.toArray().count)
+    }
+    same(counted, .ok(400), "rows")?
+    return that(meeting.hasMet.read() > 0, "four calls never ran at the same time")
+}
+
+func rowExits<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, String> {
+    for count in [3, 100_000] {
+        let text = f"SELECT n FROM ({manyRows()}) t WHERE n < {count}"
+        let first = db.withRows(text, params: []) { rows in
+            for row in rows { return (row?).int("n").map { _ in "one" } }
+            return .ok("none")
+        }
+        same(first, .ok("one"), "stop after one row")?
+        alive(db, "a stop after one row")?
+        let ignored = db.withRows(text, params: []) { _ in .ok(7) }
+        same(ignored, .ok(7), "a block that reads nothing")?
+        alive(db, "a block that reads nothing")?
+        let own: Result<Int, sql.SqlError> = db.withRows(text, params: []) { rows in
+            for row in rows {
+                _ = row?
+                return .err(.decode("mine"))
+            }
+            return .ok(0)
+        }
+        same(own, .err(.decode("mine")), "the error of the block")?
+        alive(db, "an error of the block")?
+        let wrong = db.withRows(text, params: []) { rows in
+            var sum = 0
+            for word in rows.tryMap({ row in row.text("missing") }) { sum += (word?).count }
+            return .ok(sum)
+        }
+        same(wrong, .err(.columnNotFound("missing")), "a row that does not decode")?
+        alive(db, "a row that does not decode")?
+        // One call fails. The others stop, and so does the reading.
+        let failed: Result<Int, sql.SqlError> = db.withRows(text, params: []) { rows in
+            var sum = 0
+            for n in rows.tryParMap({ row in
+                let n = row.int("n")?
+                return if n == 2 { .err(.decode("two")) } else { .ok(n) }
+            }) { sum += n? }
+            return .ok(sum)
+        }
+        same(failed, .err(.decode("two")), "a call that fails")?
+        alive(db, "a call that fails")?
+    }
+    // Rows are values, and stay after the block.
+    let kept = done(db.withRows(f"SELECT n FROM ({manyRows()}) t WHERE n < 300 ORDER BY n", params: []) { rows in
+        var all: [sql.SqlRow] = []
+        for row in rows { all = all.appending(row?) }
+        return .ok(all)
+    }, "kept rows")?
+    return same(kept.map { row in row.int("n").unwrapOr(-1) }, upTo(300), "rows after the block")
+}
+
+/// The statement fails for the number 50,000, after it has returned rows.
+func rowLateError<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, String> {
+    let bad = f"SELECT ABS(CASE WHEN n = 50000 THEN -9223372036854775807 - 1 ELSE n END) AS n FROM ({manyRows()}) t"
+    for _ in 0..<3 {
+        let seen = done(db.withRows(bad, params: []) { rows in
+            var good = 0
+            var errors = 0
+            var isLast = false
+            for row in rows {
+                isLast = row.isErr
+                if isLast { errors += 1 } else { good += 1 }
+            }
+            return .ok((good > 0, errors, isLast))
+        }, "a block that counts the error")?
+        that(seen.0, "rows before the error")?
+        same(seen.1, 1, "errors")?
+        that(seen.2, "the error must be the last item")?
+        alive(db, "a late error")?
+        that(readAll(db, bad).isErr, "a loop with `?` must return the late error")?
+        alive(db, "a late error that ends the block")?
+        // An early stop does not hide which statement the next answer belongs to.
+        _ = db.withRows(bad, params: []) { rows in
+            for row in rows { return row.map { _ in 1 } }
+            return .ok(0)
+        }
+        alive(db, "a stop before the late error")?
+    }
+    return .ok(())
+}
+
+func rowCancel<DB: sql.SqlExecutor & Send>(_ kit: RowKit, _ open: () -> Result<DB, sql.SqlError>) -> Result<Void, String> {
+    let db = done(open(), "connect")?
+    let usable = { (what: String) -> Result<Void, String> in
+        if kit.isPool || kit.survivesCancel { return alive(db, what) }
+        let next = echo(db, 1)
+        return that(next == .err(.closed), f"after {what} the connection must be closed, not {next!r}")
+    }
+    let inBlock = tasks.withTimeout(milliseconds: 100) {
+        db.withRows(manyRows(), params: []) { rows in
+            for row in rows {
+                _ = row?
+                tasks.sleep(milliseconds: 10_000)
+            }
+            return .ok(1)
+        }
+    }
+    expired(inBlock, "a block that sleeps")?
+    usable("a cancelled block")?
+    let other = done(open(), "connect")?
+    let start = trace.Instant.now()
+    expired(tasks.withTimeout(milliseconds: 150) { readAll(other, kit.slow) }, "a statement that is slow")?
+    that(millisSince(start) < 3000, f"the wait ended after {millisSince(start)} ms")?
+    // A stage whose reader stops cancels its tasks, and that keeps the connection.
+    let third = done(open(), "connect")?
+    for _ in 0..<10 {
+        let first = third.withRows(f"SELECT n FROM ({manyRows()}) t WHERE n < 3000", params: []) { rows in
+            for n in rows.tryParMap(limit: 8, { row in row.int("n") }) { return n.map { _ in 1 } }
+            return .ok(0)
+        }
+        same(first, .ok(1), "one result of a stage")?
+        alive(third, "a stage that stopped early")?
+    }
+    return .ok(())
+}
+
+func isBusy<T>(_ result: Result<T, sql.SqlError>) -> Bool { if case .err(.busy(_)) = result { true } else { false } }
+
+func rowBusy<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, String> {
+    let text = f"SELECT n FROM ({manyRows()}) t WHERE n < 2000"
+    let tryIt = { (db: DB, place: String) -> Result<Void, String> in
+        let answers = tasks.withTimeout(milliseconds: 20_000) {
+            db.withRows(text, params: []) { rows in
+                par let child = echo(db, 2)
+                var all = [isBusy(echo(db, 1)), isBusy(child), isBusy(readAll(db, "SELECT 1 AS n"))]
+                let calls = rows.tryParMap(limit: 4) { row -> Result<Bool, sql.SqlError> in
+                    _ = row.int("n")?
+                    return .ok(isBusy(echo(db, 3)))
+                }
+                var count = 0
+                for busy in calls {
+                    count += 1
+                    if !(busy?) { all = all.appending(false) }
+                }
+                return .ok((all, count))
+            }
+        }
+        return match answers {
+            case let .ok((busy, count)) => {
+                same(busy, [true, true, true], f"`.busy` {place}")?
+                same(count, 2000, f"rows {place}")
+            }
+            case let .err(error) => .err(f"{place}: {error}")
+        }
+    }
+    tryIt(db, "outside a transaction")?
+    alive(db, "a refused statement")?
+    let inside = done(sql.withTransaction(db) { tx in .ok(tryIt(tx, "in a transaction")) }, "transaction")?
+    inside?
+    // A block with its own error type.
+    let named: Result<Int, String> = db.withRows("SELECT 1 AS n", params: [], mapError: { e in f"{e}" }) { rows in
+        for row in rows { return .err(f"own error, {(row?).int("n").isOk}") }
+        return .ok(0)
+    }
+    same(named, .err("own error, true"), "an error of another type")?
+    return alive(db, "a transaction")
+}
+
+/// A task that has nothing to do with the block waits for it and then succeeds.
+func rowNeighbour<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, String> {
+    let reading = Atomic(0)
+    par let others = { () -> [Result<Int, sql.SqlError>] in
+        while reading.read() == 0 { tasks.sleep(milliseconds: 1) }
+        return upTo(20).parMapOrdered(limit: 10) { n in echo(db, n) }
+    }()
+    let sum = db.withRows(manyRows(), params: []) { rows in
+        var sum = 0
+        for row in rows {
+            sum += (row?).int("n")?
+            if reading.read() == 0 {
+                _ = reading.add(1)
+                tasks.sleep(milliseconds: 50)
+            }
+        }
+        return .ok(sum)
+    }
+    same(sum, .ok(4_999_950_000), "sum of the rows")?
+    let expected: [Result<Int, sql.SqlError>] = upTo(20).map { n in .ok(n) }
+    return same(others, expected, "answers of the others")
+}
+
+func rowWrites<DB: sql.SqlExecutor>(_ db: DB, _ kit: RowKit, _ table: String) -> Result<Void, String> {
+    _ = run(db, f"DROP TABLE IF EXISTS {table}")?
+    _ = run(db, f"CREATE TABLE {table} (n INT)")?
+    let count = { () -> Result<sql.SqlValue, String> in one(db, f"SELECT COUNT(*) FROM {table}") }
+    // MySQL has no RETURNING. MariaDB has it, but shares the dialect.
+    let returning = if kit.dialect == .mysql { "" } else { " RETURNING n" }
+    let insert = f"INSERT INTO {table} SELECT n FROM ({manyRows()}) t{if kit.dialect == .sqlite { " WHERE true" } else { "" }}{returning}"
+    let stop = { (db: DB) -> Result<Int, sql.SqlError> in
+        db.withRows(insert, params: []) { rows in
+            for row in rows { return (row?).int("n").map { _ in 1 } }
+            return .ok(1)
+        }
+    }
+    if kit.isPool {
+        let refused = stop(db)
+        same(refused.err().map(kind), .some("transaction"), f"the error of a write, {refused!r}")?
+        same(count()?, .int(0), "rows after a refused write")?
+    } else {
+        same(stop(db), .ok(1), "a write on a connection")?
+        same(count()?, .int(100_000), "rows after a write that nobody read to the end")?
+        _ = run(db, f"DELETE FROM {table}")?
+    }
+    let both = sql.withTransaction(db) { tx in
+        let first = stop(tx)?
+        // The same connection goes on, and the transaction is still open.
+        _ = sql.exec(tx, f"INSERT INTO {table} VALUES (-1)")?
+        return .ok(first)
+    }
+    same(both, .ok(1), "a write in a transaction")?
+    same(count()?, .int(100_001), "rows after the commit")?
+    let undone: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
+        _ = stop(tx)?
+        return .err(.decode("undo"))
+    }
+    same(undone, .err(.decode("undo")), "the error of the block")?
+    same(count()?, .int(100_001), "rows after a rollback")?
+    _ = run(db, f"DROP TABLE {table}")?
+    return alive(db, "writes")
+}
+
+/// Twenty requests stream from one handle and load more from another.
+func rowRequests<DB: sql.SqlExecutor & Send>(_ main: DB, _ lookup: DB) -> Result<Void, String> {
+    let all = tasks.withTimeout(milliseconds: 120_000) { () -> Result<[Result<Int, sql.SqlError>], Never> in
+        .ok(upTo(20).parMapOrdered(limit: 20) { _ in
+            main.withRows(f"SELECT n FROM ({manyRows()}) t WHERE n < 40", params: []) { rows in
+                var sum = 0
+                for row in rows { sum += echo(lookup, (row?).int("n")?)? }
+                return .ok(sum)
+            }
+        })
+    }
+    let expected: [Result<Int, sql.SqlError>] = upTo(20).map { _ in .ok(780) }
+    return same(all.unwrapOr([]), expected, "sums")
+}
+
+/// The memory of this process that is in use, or nil on macOS.
+func residentBytes() -> Int? {
+    guard let text = fs.readString("/proc/self/statm").ok() else { return nil }
+    let words = text.split(separator: " ")
+    return if words.count > 1 { strings.parseInt(words[1]).ok().map { pages in pages * 4096 } } else { nil }
+}
+
+/// 100,000 rows of 1,000 bytes. All together they would need 100 MB.
+func rowMemory<DB: sql.SqlExecutor>(_ db: DB, _ kit: RowKit) -> Result<Void, String> {
+    let filler = if kit.dialect == .sqlite { "printf('%.*c', 1000, 'x')" } else { "REPEAT('x', 1000)" }
+    let text = f"SELECT n, {filler} AS v FROM ({manyRows()}) t"
+    for parallel in [false, true] {
+        let before = residentBytes() ?? 0
+        var most = before
+        var bytes = 0
+        var count = 0
+        let note = { (size: Int) -> Void in
+            bytes += size
+            count += 1
+            if count % 5000 == 0 {
+                let now = residentBytes() ?? 0
+                if now > most { most = now }
+            }
+        }
+        let size = { (row: sql.SqlRow) -> Result<Int, sql.SqlError> in row.text("v").map { v in v.utf8.count } }
+        let read = db.withRows(text, params: []) { rows in
+            if parallel {
+                for found in rows.tryParMap(size) { note(found?) }
+            } else {
+                for found in rows.tryMap(size) { note(found?) }
+            }
+            return .ok(count)
+        }
+        same(read, .ok(100_000), "rows")?
+        same(bytes, 100_000_000, "bytes")?
+        print(f"memory {kit.label} {if parallel { "parallel" } else { "loop" }} grew by {(most - before) / 1024} KiB")
+        that(most - before < 40_000_000, f"memory grew by {most - before} bytes")?
+    }
+    return .ok(())
+}

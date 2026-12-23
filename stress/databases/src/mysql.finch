@@ -42,6 +42,12 @@ func checkMySql(_ report: Report, _ s: Settings) {
     report.check("contract kept its connections") { same(pool.evictedCount(), 0, "evicted connections") }
     pool.close()
     let kit = MyKit(settings: s)
+    let slow = "SELECT SLEEP(8) AS n"
+    rowChecks(report, RowKit(label: "connection", dialect: .mysql, isPool: false, survivesCancel: false, slow: slow)) {
+        mysql.MySqlConn.connect(myConfig(s))
+    }
+    rowChecks(report, RowKit(label: "pool", dialect: .mysql, isPool: true, survivesCancel: true, slow: slow)) { .ok(kit.make(1)) }
+    report.check("rows keep a session lock") { myRowsKeepLock(kit) }
     pools(report, kit)
     sharedConnection(report, kit)
     report.check("pool transaction left open") {
@@ -428,4 +434,29 @@ func autocommitOffEverywhere(_ kit: MyKit) -> Result<Void, String> {
 func contains<T: Debug>(_ result: Result<T, sql.SqlError>, _ words: String, _ what: String) -> Result<Void, String> {
     if case let .err(.transaction(text)) = result, text.contains(words) { return .ok(()) }
     return .err(f"{what}: got {result!r}, want .transaction with '{words}'")
+}
+
+/// A session lock lives on the connection. In a block of its own `withRows` reads to the end and
+/// keeps the connection, and on a pool it may replace it.
+func myRowsKeepLock(_ kit: MyKit) -> Result<Void, String> {
+    let pool = kit.make(1)
+    let stop = { (db: mysql.MySqlPool) -> Result<Int, sql.SqlError> in
+        db.withRows(manyRows(), params: []) { rows in
+            for row in rows { return (row?).int("n").map { _ in 1 } }
+            return .ok(0)
+        }
+    }
+    let held = pool.pinned { db in
+        let got = sql.queryOne(db, "SELECT GET_LOCK('finch_rows', 1) AS n") { row in row.int("n") }?
+        let first = stop(db)?
+        let mine = sql.queryOne(db, "SELECT IS_USED_LOCK('finch_rows') = CONNECTION_ID() AS n") { row in row.int("n") }?
+        return .ok([got, first, mine])
+    }
+    same(held, .ok([1, 1, 1]), "the lock, one row and the lock after it")?
+    let before = one(pool, kit.session())?
+    same(stop(pool), .ok(1), "a stop on the pool")?
+    let after = one(pool, kit.session())?
+    that(before != after, "a stop with much left must replace the connection")?
+    kit.close(pool)
+    return .ok(())
 }

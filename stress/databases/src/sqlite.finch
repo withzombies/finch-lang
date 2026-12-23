@@ -19,6 +19,10 @@ func checkSqlite(_ report: Report, _ s: Settings) {
     }
     contract(report, "memory", .sqlite) { liteOpen(":memory:") }
     contract(report, "file", .sqlite) { liteOpen(file) }
+    let lite = RowKit(label: "memory", dialect: .sqlite, isPool: false, survivesCancel: true, slow: liteSlow)
+    rowChecks(report, lite) { liteOpen(":memory:") }
+    rowChecks(report, lite.copy(label: "file")) { liteOpen(file) }
+    rowChecks(report, lite.copy(label: "pool", isPool: true)) { sqlite.openPool(file, maxConnections: 1) }
     if let pool = sqlite.openPool(file, maxConnections: 4).ok() {
         report.check("pool many tasks") { liteTasks(pool) }
         pool.close()

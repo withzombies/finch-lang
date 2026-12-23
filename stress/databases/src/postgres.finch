@@ -38,6 +38,11 @@ func checkPostgres(_ report: Report, _ s: Settings) {
     report.check("contract kept its connections") { same(pool.evictedCount(), 0, "evicted connections") }
     pool.close()
     let kit = PgKit(settings: s)
+    let slow = "SELECT 1 AS n FROM pg_sleep(8)"
+    rowChecks(report, RowKit(label: "connection", dialect: .postgres, isPool: false, survivesCancel: false, slow: slow)) {
+        postgres.PostgresConn.connect(pgConfig(s))
+    }
+    rowChecks(report, RowKit(label: "pool", dialect: .postgres, isPool: true, survivesCancel: true, slow: slow)) { .ok(kit.make(1)) }
     pools(report, kit)
     sharedConnection(report, kit)
     report.check("pool transaction left open") {
@@ -53,6 +58,8 @@ func checkPostgres(_ report: Report, _ s: Settings) {
         pingsWhenIdle(kit.make(1).pingingAfterIdle(milliseconds: 20), session: kit.session()) { pool in kit.opened(pool) }
     }
     report.check("driver kit") { kitPassed(connections.checkDriver(PgTested(server: postgres.PostgresServer.create(pgConfig(s))))) }
+    report.check("rows with a parallel plan") { pgRowsInParallel(kit) }
+    report.check("server notices a cancelled query") { pgNoticesCancel(kit) }
     report.check("types") { pgTypes(s) }
     report.check("type parameters") { pgTypeParameters(s) }
     report.check("server errors") { pgErrors(s) }
