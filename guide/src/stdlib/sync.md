@@ -376,6 +376,10 @@ A snapshot can therefore include changes made while it was being collected.
 For a consistent snapshot, wait for writers to finish or keep the whole
 dictionary in one `Mutex`.
 
+The `==` and `hash` of an element or a key run during the turn of a shard.
+They must not use the same collection. An insert from there can be lost
+although it returned `true`. A slow `==` holds up the shard.
+
 ### `ConcurrentSet<T: Hashable & Send>`
 
 - **`Send`**: Always `Send` (requires `T: Hashable & Send`).

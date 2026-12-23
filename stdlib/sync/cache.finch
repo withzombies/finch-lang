@@ -29,7 +29,9 @@ import time
 /// Use `Never` for a load that cannot fail. A cache is for work that takes long, such
 /// as a request to another service.
 ///
-/// All operations can wait, so none is allowed in `onExit` or `drop`.
+/// All operations can wait, so none is allowed in `onExit` or `drop`. The `==` and
+/// `hash` of a key hold up a part of the cache. They must not use the same cache,
+/// because a change from there can be lost.
 pub class Cache<K: Hashable & Send, V: Send, E: Send> {
     let parts: Shards<CachePart<K, V, E>>
     // `nil` is `time.elapsed`. A stored closure can be part of a reference cycle, and so
@@ -110,7 +112,7 @@ impl<K: Hashable & Send, V: Send, E: Send> Cache<K, V, E> {
     }
 
     /// Count the entries, including loads that are running and values that have ended
-    /// but were not asked for since.
+    /// but were not asked for since. This looks at one part of the cache after the other.
     pub func count() -> Int {
         self.parts.total { part in part.count() }
     }

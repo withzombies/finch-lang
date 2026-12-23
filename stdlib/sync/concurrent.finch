@@ -18,6 +18,9 @@
 
 /// Concurrent set with one owner per shard. Copies share the same 32 shards.
 /// Operations across shards read or update one shard at a time.
+///
+/// `==` and `hash` of an element run during the turn of a shard. They must not use the
+/// same set, because an insert from there can be lost. A slow `==` holds up the shard.
 pub struct ConcurrentSet<T: Hashable & Send> {
     let shards: Shards<SetPart<T>>
 }
@@ -101,6 +104,9 @@ impl<T: Hashable & Send> ConcurrentSet<T> {
 
 /// Concurrent dictionary with one owner per shard. Copies share the same 32
 /// shards. Operations across shards read or update one shard at a time.
+///
+/// `==` and `hash` of a key run during the turn of a shard. They must not use the
+/// same map, because an insert from there can be lost. A slow `==` holds up the shard.
 pub struct ConcurrentMap<K: Hashable & Send, V: Send> {
     let shards: Shards<Table<K, V>>
 }
