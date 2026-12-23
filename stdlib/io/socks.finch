@@ -106,6 +106,7 @@ pub func socks5Accept<T: ByteTransport>(
     }
     let req = client.readExact(4)?
     if req[1] != UInt8(1) {
+        socks5Reply(client, code: 7)?
         return .err(.other("socks5: only CONNECT is supported"))
     }
     let atyp = Int(req[3])
@@ -125,7 +126,7 @@ pub func socks5Accept<T: ByteTransport>(
             return .err(.other("socks5: invalid domain"))
         }
     } else {
-        let _ = client.writeAll([UInt8(5), UInt8(8), UInt8(0), UInt8(1), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0)])
+        socks5Reply(client, code: 8)?
         return .err(.other(f"socks5: unsupported address type {atyp}"))
     }
     let portBytes = client.readExact(2)?
@@ -183,8 +184,9 @@ func tpSocks5Handshake<T: ByteTransport>(
     password: String?
 ) -> Result<Void, IOError> {
     let useAuth = username.isSome
+    // A proxy that needs no password may refuse a client that offers only one with a password.
     let greeting: [UInt8] = if useAuth {
-        [UInt8(5), UInt8(1), UInt8(2)]
+        [UInt8(5), UInt8(2), UInt8(0), UInt8(2)]
     } else {
         [UInt8(5), UInt8(1), UInt8(0)]
     }
@@ -198,7 +200,7 @@ func tpSocks5Handshake<T: ByteTransport>(
     if method == 255 {
         return .err(.other("socks5: no acceptable authentication method"))
     }
-    if method == 2 {
+    if method == 2 && useAuth {
         let user = (username ?? "").utf8.toArray()
         let pass = (password ?? "").utf8.toArray()
         if user.count > 255 || pass.count > 255 {

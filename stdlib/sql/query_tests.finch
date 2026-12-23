@@ -285,12 +285,6 @@ func sqlUtf8DecodeAndFloatFormatting() {
     #expect(hexLower([0, 15, 255]) == "000fff")
     #expect(hexDecode("DEadbe") == .some([0xDE, 0xAD, 0xBE]))
     #expect(hexDecode("abc").isNone)
-    #expect(splitHostPort("db.local:5432") == .ok(("db.local", 5432)))
-    #expect(splitHostPort("[::1]:6379") == .ok(("::1", 6379)))
-    #expect(splitHostPort("nope").isErr)
-    for bad in ["[not:ip]:443", "::1:443", "300.1.1.1:6379", "host:0"] {
-        #expect(splitHostPort(bad).isErr)
-    }
 }
 
 @Test

@@ -1,7 +1,7 @@
 // RESP values, partial input and round trips, including malformed frames.
 
 @Test
-func testRedisErrorDisplayAndClassification() {
+func redisErrorsSayWhatHappened() {
     let connErr: RedisError = .connection("refused")
     let protoErr: RedisError = .protocolError("bad frame")
     let srvErr: RedisError = .server("ERR boom")
@@ -16,12 +16,6 @@ func testRedisErrorDisplayAndClassification() {
     #expect(closedErr.description().contains("closed"))
     #expect(authErr.description().contains("WRONGPASS"))
 
-    #expect(isConnectionFatal(connErr))
-    #expect(isConnectionFatal(protoErr))
-    #expect(isConnectionFatal(closedErr))
-    #expect(!isConnectionFatal(srvErr))
-    #expect(!isConnectionFatal(typeErr))
-    #expect(!isConnectionFatal(authErr))
     #expect(connErr == .connection("refused"))
     #expect(connErr != srvErr)
 }

@@ -87,7 +87,7 @@ func wireStreamUpgradeSwapsTransformMidStream() {
     #expect(server.readExact(4) == .ok("SSL?".utf8.toArray()))
     let upgrader: any WireUpgrader & Send = XorWireUpgrader(key: 0x5A)
     let secureClient = client.upgradeWith(upgrader, serverName: "db.local")
-    let secureServer = server.upgrade({ s in XorWireUpgrader(key: 0x5A).upgradeStream(s, serverName: "db.local") })
+    let secureServer = server.upgradeWith(upgrader, serverName: "db.local")
     match (secureClient, secureServer) {
         case let (.ok(c), .ok(s)) => {
             #expect(c.writeText("secret").isOk)

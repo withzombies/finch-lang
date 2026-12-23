@@ -122,6 +122,41 @@ func transportSocks5ConnectorRejectsBadCredentials() {
     #expect(outcome.1 == "socks5: authentication failed")
 }
 
+// The client offers its login, but a proxy that needs none can ignore it.
+@Test
+func transportSocks5ConnectorAcceptsAProxyWithoutLogin() {
+    let (client, proxySide) = MemoryDuplexTransport.pair()
+    let connector = Socks5Connector(
+        inner: TpFixedConnector(end: client), proxyAddress: "proxy:1080", username: .some("alice"), password: .some("s3cret")
+    )
+    let target: Result<String, IOError> = withScope { _ in
+        par let dialed = tpDial(connector, "db.local:5432")?
+        let target = socks5Accept(proxySide, username: nil, password: nil)?
+        socks5Reply(proxySide, code: 0)?
+        return .ok(target)
+    }
+    #expect(target == .ok("db.local:5432"))
+}
+
+// A proxy must choose a method that the client offered.
+@Test
+func transportSocks5ConnectorRefusesAMethodItDidNotOffer() {
+    let (client, proxySide) = MemoryDuplexTransport.pair()
+    #expect(proxySide.writeAll([5, 2]).isOk)
+    let handshake = tpSocks5Handshake(client, host: "db.local", port: 5432, username: nil, password: nil)
+    #expect(handshake == .err(.other("socks5: proxy selected unsupported method 2")))
+}
+
+@Test
+func transportSocks5AcceptAnswersACommandItDoesNotKnow() {
+    let (client, proxySide) = MemoryDuplexTransport.pair()
+    // BIND in place of CONNECT.
+    #expect(client.writeAll([5, 1, 0, 5, 2, 0, 1]).isOk)
+    #expect(socks5Accept(proxySide, username: nil, password: nil).isErr)
+    #expect(client.readExact(2) == .ok([5, 0]))
+    #expect(client.readExact(10) == .ok([5, 7, 0, 1, 0, 0, 0, 0, 0, 0]))
+}
+
 @Test
 func transportSocks5ConnectorReportsRefusedReply() {
     let ends = MemoryDuplexTransport.pair()

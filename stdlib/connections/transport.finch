@@ -22,12 +22,6 @@ pub trait WireTransport {
     func close()
 }
 
-/// TCP transport over a green-thread `io.Socket`.
-pub struct TcpWireTransport {
-    /// Connected socket used for both reads and writes. Closing the transport closes this socket.
-    pub let socket: Socket
-}
-
 /// One direction of an in-memory duplex connection.
 pub typealias MemoryPipe = io.MemoryPipe
 
@@ -35,14 +29,6 @@ pub typealias MemoryPipe = io.MemoryPipe
 pub struct MemoryWireTransport {
     let inbox: MemoryPipe
     let outbox: MemoryPipe
-}
-
-/// Toy reversible XOR "cipher" used to exercise STARTTLS upgrade plumbing in tests.
-/// It provides NO security. Use `TlsWireUpgrader` for a real connection.
-pub struct XorWireTransport {
-    let inner: any WireTransport & Send
-    /// Byte applied to each incoming and outgoing byte in protocol tests.
-    pub let key: UInt8
 }
 
 /// Buffered, `Send` duplex byte stream used by every wire-protocol driver.
@@ -251,13 +237,8 @@ impl WireStream {
         }
     }
 
-    /// Replaces this stream mid-connection (PostgreSQL `SSLRequest` / MySQL `CLIENT_SSL`
-    /// STARTTLS): `transformer` receives this stream and returns the secured stream.
-    pub func upgrade(_ transformer: (WireStream) -> Result<WireStream, IOError>) -> Result<WireStream, IOError> {
-        transformer(self)
-    }
-
-    /// Upgrades through a `Send` `WireUpgrader` (the form used by pools and dialers).
+    /// Replaces this stream in the middle of a connection, for servers that switch to TLS
+    /// after a request, such as PostgreSQL and MySQL. Use only the returned stream.
     pub func upgradeWith(_ upgrader: any WireUpgrader & Send, serverName: String) -> Result<WireStream, IOError> {
         upgrader.upgradeStream(self, serverName: serverName)
     }
@@ -307,24 +288,6 @@ impl WireStream {
     }
 }
 
-impl WireTransport for TcpWireTransport {
-    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
-        return self.socket.read(maxBytes: maxBytes)
-    }
-
-    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        if bytes.isEmpty {
-            return .ok(())
-        }
-        return self.socket.writeBytes(bytes)
-    }
-
-    func close() {
-        self.socket.close()
-    }
-}
-
 impl WireTransport for MemoryWireTransport {
     func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         self.inbox.read(maxBytes)
@@ -337,22 +300,6 @@ impl WireTransport for MemoryWireTransport {
     func close() {
         self.outbox.close()
         self.inbox.close()
-    }
-}
-
-impl WireTransport for XorWireTransport {
-    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
-        let raw = self.inner.readSome(maxBytes)?
-        return .ok(xorBytes(raw, self.key))
-    }
-
-    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        self.inner.writeAll(xorBytes(bytes, self.key))
-    }
-
-    func close() {
-        self.inner.close()
     }
 }
 
@@ -376,6 +323,14 @@ impl io.ByteReader for WireStream {
 
 impl io.ByteWriter for WireStream {
     func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> { self.rawWriteAll(chunk) }
+}
+
+// `readLine` is stricter than the trait asks. A line without its end is `.closed`.
+impl io.ByteTransport for WireStream {
+    func readExact(_ count: Int) -> Result<[UInt8], IOError> { self.readExact(count) }
+    func readLine() -> Result<String, IOError> { self.readLine() }
+    func flush() -> Result<Void, IOError> { .ok(()) }
+    func close() { self.close() }
 }
 
 // Private helpers

@@ -1,4 +1,4 @@
-// Shared driver conversions for text columns, numbers, bytes and endpoint addresses.
+// Shared driver conversions for text columns, numbers and bytes.
 // ```finch
 // import sql
 // let price = 0.29999999999999993
@@ -8,7 +8,6 @@
 // ```
 
 import encoding
-import io
 import strings
 
 /// Reads the text of `column` from the wire. A database can hold text in another
@@ -68,9 +67,4 @@ pub func parseFloat64(_ text: String) -> Float64? {
     }
     if lower == "-infinity" || lower == "-inf" { return .some(-1.0 / 0.0) }
     return nil
-}
-
-/// Splits `"host:port"` (or `"[v6]:port"`) into its host and numeric port.
-pub func splitHostPort(_ endpoint: String) -> Result<(String, Int), IOError> {
-    io.splitHostPort(endpoint)
 }

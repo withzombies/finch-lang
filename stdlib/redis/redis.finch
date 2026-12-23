@@ -211,16 +211,6 @@ pub enum RedisError: Equatable, Debug {
     case transaction(String)
 }
 
-/// Classifies errors after which a connection can no longer be trusted.
-pub func isConnectionFatal(_ error: RedisError) -> Bool {
-    return match error {
-        case .connection(_) => true
-        case .protocolError(_) => true
-        case .closed => true
-        case _ => false
-    }
-}
-
 impl connections.ConnectionError for RedisError {
     static func from(_ problem: connections.Problem) -> RedisError {
         match problem {

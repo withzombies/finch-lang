@@ -8,8 +8,7 @@
 // precondition(server.readLine() == .ok("hello"))
 // ```
 
-import endian
-import ip
+import io
 
 /// Copies bytes from `source` to `sink` until end of stream, then closes `sink`.
 pub func pumpWire(from source: WireStream, to sink: WireStream) {
@@ -45,116 +44,28 @@ pub func relayWire(_ a: WireStream, _ b: WireStream) {
 /// Serves one SOCKS5 client on `client`: negotiates (optionally requiring
 /// `username`/`password`), dials the requested target through `upstream`, and relays.
 pub func serveSocks5Client(_ client: WireStream, upstream: WireDialer, username: String, password: String) -> Result<Void, IOError> {
-    let greet = client.readExact(2)?
-    if Int(greet[0]) != 5 {
-        client.close()
-        return .err(.other("not a SOCKS5 client"))
-    }
-    let methods = client.readExact(Int(greet[1]))?
-    let wantAuth = !username.isEmpty
-    var offered = false
-    for m in methods {
-        if (wantAuth && m == 2) || (!wantAuth && m == 0) {
-            offered = true
-        }
-    }
-    if !offered {
-        client.writeAll([5, 255])?
-        client.close()
-        return .err(.other("client offered no acceptable SOCKS5 method"))
-    }
-    if wantAuth {
-        client.writeAll([5, 2])?
-        let ver = client.readExact(2)?
-        let user = client.readExact(Int(ver[1]))?
-        let plen = client.readByte()?
-        let pass = client.readExact(Int(plen))?
-        if String.fromUtf8Lossy(user) != username || String.fromUtf8Lossy(pass) != password {
-            client.writeAll([1, 1])?
-            client.close()
-            return .err(.other("SOCKS5 authentication failed"))
-        }
-        client.writeAll([1, 0])?
-    } else {
-        client.writeAll([5, 0])?
-    }
-    let head = client.readExact(4)?
-    if Int(head[1]) != 1 {
-        client.writeAll([5, 7, 0, 1, 0, 0, 0, 0, 0, 0])?
-        client.close()
-        return .err(.other("unsupported SOCKS5 command"))
-    }
-    var host = ""
-    let atyp = Int(head[3])
-    if atyp == 1 || atyp == 4 {
-        let octets = client.readExact(if atyp == 1 { 4 } else { 16 })?
-        guard case let .ok(address) = ip.IpAddress.fromBytes(octets) else {
-            client.close()
-            return .err(.other("invalid SOCKS5 address"))
-        }
-        host = address.description()
-    } else if atyp == 3 {
-        let len = client.readByte()?
-        let name = client.readExact(Int(len))?
-        host = String.fromUtf8Lossy(name)
-        if host.contains("%") || host.contains(":") {
-            client.close()
-            return .err(.other("SOCKS5 invalid domain"))
-        }
-    } else {
-        client.writeAll([5, 8, 0, 1, 0, 0, 0, 0, 0, 0])?
-        client.close()
-        return .err(.other("unsupported SOCKS5 address type"))
-    }
-    let pb = client.readExact(2)?
-    guard let value = endian.readU16(pb, at: 0, order: .big) else {
-        client.close()
-        return .err(.other("truncated SOCKS5 port"))
-    }
-    let port = Int(value)
-    guard case let .ok(endpoint) = io.HostPort.of(host, port: port) else {
-        client.close()
-        return .err(.other("invalid SOCKS5 endpoint"))
-    }
-    match upstream.dial(endpoint.format()) {
-        case let .ok(target) => {
-            client.writeAll([5, 0, 0, 1, 0, 0, 0, 0, 0, 0])?
-            relayWire(client, target)
-            return .ok(())
-        }
-        case let .err(e) => {
-            client.writeAll([5, 5, 0, 1, 0, 0, 0, 0, 0, 0])?
-            client.close()
-            return .err(e)
-        }
-    }
+    let hasLogin = !username.isEmpty
+    let asked = io.socks5Accept(
+        client, username: if hasLogin { .some(username) } else { nil }, password: if hasLogin { .some(password) } else { nil }
+    )
+    if asked.isErr { client.close() }
+    let endpoint = asked?
+    return tunnel(client, upstream.dial(endpoint)) { isOpen in io.socks5Reply(client, code: if isOpen { 0 } else { 5 }) }
 }
 
 /// Serves one HTTP `CONNECT` client on `client`, dialing the target through `upstream`.
 pub func serveHttpConnectClient(_ client: WireStream, upstream: WireDialer) -> Result<Void, IOError> {
-    let requestLine = client.readLine()?
-    while true {
-        let line = client.readLine()?
-        if line.isEmpty {
-            break
-        }
-    }
-    let fields = requestLine.split(separator: " ")
-    if fields.count < 3 || fields[0] != "CONNECT" {
-        client.writeText("HTTP/1.1 405 Method Not Allowed\r\n\r\n")?
+    let asked = io.httpConnectAccept(client)
+    if asked.isErr {
+        _ = io.httpConnectReply(client, status: 405, reason: "Method Not Allowed")
         client.close()
-        return .err(.other("expected CONNECT request"))
     }
-    match upstream.dial(fields[1]) {
-        case let .ok(target) => {
-            client.writeText("HTTP/1.1 200 Connection Established\r\n\r\n")?
-            relayWire(client, target)
-            return .ok(())
-        }
-        case let .err(e) => {
-            client.writeText("HTTP/1.1 502 Bad Gateway\r\n\r\n")?
-            client.close()
-            return .err(e)
+    let (endpoint, _) = asked?
+    return tunnel(client, upstream.dial(endpoint)) { isOpen in
+        if isOpen {
+            io.httpConnectReply(client, status: 200, reason: "Connection Established")
+        } else {
+            io.httpConnectReply(client, status: 502, reason: "Bad Gateway")
         }
     }
 }
@@ -197,4 +108,19 @@ pub func runHttpConnectProxy(_ listener: WireListener, upstream: WireDialer, cou
             served += 1
         }
     }
+}
+
+// Private helpers
+
+// Tells the client whether the target answered, and relays if it did.
+func tunnel(
+    _ client: WireStream, _ target: Result<WireStream, IOError>, reply: (Bool) -> Result<Void, IOError>
+) -> Result<Void, IOError> {
+    let told = reply(target.isOk)
+    if target.isErr || told.isErr { client.close() }
+    let server = target?
+    if told.isErr { server.close() }
+    told?
+    relayWire(client, server)
+    return .ok(())
 }
