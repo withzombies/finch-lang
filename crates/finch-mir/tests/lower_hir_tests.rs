@@ -9,7 +9,8 @@
 )]
 
 use finch_mir::{
-    HandoffMode, LowerOptions, MirModule, format_module, lower_typed_package, verify_module,
+    HandoffMode, LowerOptions, MirCallee, MirModule, StatementKind, TerminatorKind, format_module,
+    lower_typed_package, verify_module,
 };
 use finch_sema::{
     ExternalFuncSummary, ExternalModuleSummary, ExternalParamSummary, ModuleInput, PackageInput,
@@ -2907,4 +2908,63 @@ func main() {
     let body = dump.split("fn first").nth(1).expect("lowered function");
     let body = body.split("\n  }").next().expect("function body");
     assert!(!body.contains("RcInc("), "{dump}");
+}
+
+/// A callback has no source of its own. If the runtime has to stop the program
+/// in one, the message names the `==` or `hash` that the callback called.
+#[test]
+fn key_callbacks_hold_outer_cancellation_and_name_the_user_method() {
+    let src = r#"
+struct Key { let n: Int }
+impl Equatable for Key {
+    func equals(_ other: Key) -> Bool { self.n == other.n }
+}
+impl Hashable for Key {
+    func hash(into hasher: Hasher) { hasher.combine(self.n) }
+}
+func main() {
+    print(Set<Key>().inserting(Key(n: 1)).count)
+}
+"#;
+    let (m, _) = lower_ok(src);
+    for (name, method) in [("equals", "func equals"), ("hash", "func hash")] {
+        let prefix = format!("__finch_key_{name}_");
+        let callback = m
+            .functions
+            .iter()
+            .find(|f| f.symbol.starts_with(&prefix))
+            .expect("key callback");
+        let marks: Vec<_> = callback
+            .blocks
+            .iter()
+            .flat_map(|block| &block.statements)
+            .filter_map(|s| match s.kind {
+                StatementKind::SetKeyCallback(begins) => Some(begins),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(marks, [true, false], "{name}");
+        let called = callback
+            .blocks
+            .iter()
+            .filter_map(|block| block.terminator.as_ref())
+            .find(|end| {
+                matches!(
+                    end.kind,
+                    TerminatorKind::Call {
+                        callee: MirCallee::Direct(_),
+                        ..
+                    }
+                )
+            })
+            .expect("a call of the user's method");
+        let declared = src.find(method).expect("declaration") as u32;
+        let line = src[declared as usize..].find('\n').expect("one line") as u32;
+        let start = called.span.start.0;
+        assert!(
+            (declared..declared + line).contains(&start) && callback.span == called.span,
+            "{name}: {:?}",
+            called.span
+        );
+    }
 }

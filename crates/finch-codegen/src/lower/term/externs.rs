@@ -75,8 +75,7 @@ pub(super) fn lower(
                 && returns_status
                 && (call.dest.is_none() || call.layout.is_zero_sized()) =>
         {
-            dispatch_status(fb, status, call.exits);
-            Ok(())
+            dispatch_status(fl, fb, status, call.exits)
         }
         (None, Some(result)) => call.finish(fl, fb, LoweredValue::Scalar(result)),
         (None, None) => call.finish(fl, fb, LoweredValue::ZeroSized),

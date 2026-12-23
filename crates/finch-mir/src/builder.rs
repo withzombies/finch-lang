@@ -191,6 +191,11 @@ impl MirBuilder {
         self.emit(StatementKind::SetCancelMask(masked), span);
     }
 
+    /// Emits `SetKeyCallback(begins)`.
+    pub fn set_key_callback(&mut self, begins: bool, span: Span) {
+        self.emit(StatementKind::SetKeyCallback(begins), span);
+    }
+
     /// Emits `StorageDead(local)`.
     pub fn storage_dead(&mut self, local: LocalId, span: Span) {
         self.emit(StatementKind::StorageDead(local), span);

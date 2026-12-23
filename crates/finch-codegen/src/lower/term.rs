@@ -645,6 +645,8 @@ fn dispatch_outcome(
             fb.ins().jump(edge, &[]);
         } else if fl.outcome_ptr.is_some() {
             fb.ins().return_(&[status]);
+        } else if exit == CallStatus::Cancel {
+            stop_at_held_cancel(fl, fb)?;
         } else {
             fb.ins().trap(TRAP_INVALID_CALL_STATUS);
         }
@@ -666,30 +668,59 @@ fn branch_on(
     fb.ins().brif(test, yes, &[], no, &[]);
 }
 
+/// This function holds cancellation back, so nothing it calls may report one.
+/// If the runtime breaks that rule, say so and name the line.
+fn stop_at_held_cancel(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    fb: &mut FunctionBuilder<'_>,
+) -> Result<(), CodegenError> {
+    fl.call_runtime(fb, symbols::RT_HELD_CANCEL, &[])?;
+    fb.ins().trap(TRAP_INVALID_CALL_STATUS);
+    Ok(())
+}
+
 /// Take the exit that `status` selects after a call without a payload.
-fn dispatch_status(fb: &mut FunctionBuilder<'_>, status: Value, exits: Exits) {
+fn dispatch_status(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    fb: &mut FunctionBuilder<'_>,
+    status: Value,
+    exits: Exits,
+) -> Result<(), CodegenError> {
     for (exit, edge) in [
         (CallStatus::Ok, Some(exits.ok)),
         (CallStatus::Err, exits.err),
         (CallStatus::Cancel, exits.cancel),
     ] {
-        if let Some(edge) = edge {
-            let other = fb.create_block();
-            branch_on(fb, status, exit, edge, other);
-            fb.switch_to_block(other);
+        if edge.is_none() && exit == CallStatus::Err {
+            continue;
         }
+        let take = edge.unwrap_or_else(|| fb.create_block());
+        let other = fb.create_block();
+        branch_on(fb, status, exit, take, other);
+        if edge.is_none() {
+            fb.switch_to_block(take);
+            stop_at_held_cancel(fl, fb)?;
+        }
+        fb.switch_to_block(other);
     }
     fb.ins().trap(TRAP_INVALID_CALL_STATUS);
+    Ok(())
 }
 
 /// Continue here after success. Any other status takes the cancellation edge.
-fn unless_cancelled(fb: &mut FunctionBuilder<'_>, status: Value, cancel: Option<Block>) {
+fn unless_cancelled(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    fb: &mut FunctionBuilder<'_>,
+    status: Value,
+    cancel: Option<Block>,
+) -> Result<(), CodegenError> {
     let ready = fb.create_block();
     let other = cancel.unwrap_or_else(|| fb.create_block());
     branch_on(fb, status, CallStatus::Ok, ready, other);
     if cancel.is_none() {
         fb.switch_to_block(other);
-        fb.ins().trap(TRAP_INVALID_CALL_STATUS);
+        stop_at_held_cancel(fl, fb)?;
     }
     fb.switch_to_block(ready);
+    Ok(())
 }

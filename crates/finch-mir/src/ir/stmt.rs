@@ -315,6 +315,9 @@ pub enum StatementKind {
     ConsumeExitAction(ExitActionId),
     /// Toggle cancellation masking (`true` during mandatory cleanup / drains, `false` to restore).
     SetCancelMask(bool),
+    /// Begin (`true`) or end (`false`) the `==` or `hash` of a key. Only a
+    /// cancellation or a deadline from outside of it waits for the end.
+    SetKeyCallback(bool),
     /// Mark the start of a local slot's storage lifetime.
     StorageLive(LocalId),
     /// Assert the end of a local slot's storage lifetime.
@@ -361,6 +364,7 @@ macro_rules! statement_visitors {
                 | Self::ArmExitAction(_)
                 | Self::ConsumeExitAction(_)
                 | Self::SetCancelMask(_)
+                | Self::SetKeyCallback(_)
                 | Self::StorageLive(_)
                 | Self::StorageDead(_)
                 | Self::PollCheck => {}

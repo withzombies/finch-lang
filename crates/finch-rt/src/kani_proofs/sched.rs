@@ -570,16 +570,16 @@ pub(super) fn proof_nested_boundary_interrupt_precedence() {
     let local = ScopeId(kani::any());
     let cancelled: bool = kani::any();
     let mut signals = PendingInterruptions::default();
-    assert_eq!(signals.pending(Some(local)), None);
+    assert_eq!(signals.pending(Some(local), |_| true), None);
     signals.record(Interruption::Targeted(first));
-    assert_eq!(signals.pending(Some(first)), None);
+    assert_eq!(signals.pending(Some(first), |_| true), None);
     signals.record(Interruption::Targeted(second));
     signals.record(Interruption::Targeted(first));
     if cancelled {
         signals.record(Interruption::Cancelled);
     }
-    let ordinary = signals.pending(None);
-    let outer = signals.pending(Some(local));
+    let ordinary = signals.pending(None, |_| true);
+    let outer = signals.pending(Some(local), |_| true);
     if cancelled {
         assert_eq!(ordinary, Some(Interruption::Cancelled));
         assert_eq!(outer, ordinary);
@@ -601,7 +601,7 @@ pub(super) fn proof_nested_boundary_interrupt_precedence() {
     } else {
         (second != first).then_some(Interruption::Targeted(second))
     };
-    assert_eq!(signals.pending(None), next);
+    assert_eq!(signals.pending(None, |_| true), next);
     assert_eq!(signals.consume(second), second != first);
     assert_eq!(signals.any(), cancelled);
 }

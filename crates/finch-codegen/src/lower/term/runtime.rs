@@ -513,20 +513,17 @@ fn planned(
         (Reply::Value, None, _) => call.finish(fl, fb, LoweredValue::ZeroSized),
         (Reply::Filled, _, Some(out)) => call.finish_from(fl, fb, out),
         (Reply::Status, Some(status), Some(out)) => {
-            unless_cancelled(fb, status, call.exits.cancel);
+            unless_cancelled(fl, fb, status, call.exits.cancel)?;
             call.finish_from(fl, fb, out)
         }
-        (Reply::Status, Some(status), None) => {
-            dispatch_status(fb, status, call.exits);
-            Ok(())
-        }
+        (Reply::Status, Some(status), None) => dispatch_status(fl, fb, status, call.exits),
         // Releasing several locks cannot fail.
         (Reply::Status, None, None) => call.finish(fl, fb, LoweredValue::ZeroSized),
         (Reply::Optional, Some(found), Some(out)) => {
             write_optional(fl, fb, call, &target, found, out)
         }
         (Reply::Next, Some(status), Some(out)) => {
-            unless_cancelled(fb, status, call.exits.cancel);
+            unless_cancelled(fl, fb, status, call.exits.cancel)?;
             let found = found.map(|found| load(fb, types::I8, found, 0));
             let found = found.unwrap_or(status);
             write_optional(fl, fb, call, &target, found, out)

@@ -108,10 +108,10 @@ func manyWaitingRequestsReceiveTheirOwnReplies() {
 }
 
 // Comparing two keys sends a request. A comparison cannot be interrupted, so its request
-// has to finish even after the time limit around it. This uses the transport, because
-// `Client` adds a time limit of its own, and that does not work in a comparison yet.
+// has to finish even after the time limit around it.
 class Answers {
     let address: String
+    let send: ((Request) -> Bool) & Send
     let good: Atomic<Int>
     let bad: Atomic<Int>
 }
@@ -124,7 +124,7 @@ struct AskingKey {
 impl Equatable for AskingKey {
     func equals(_ other: AskingKey) -> Bool {
         let request = Request.post(self.answers.address).withBytes([1, 2, 3, 4, 5, 6])
-        let count = if NativeHttpTransport().send(request).isOk { self.answers.good.add(1) } else { self.answers.bad.add(1) }
+        let count = if (self.answers.send)(request) { self.answers.good.add(1) } else { self.answers.bad.add(1) }
         return count < 0 || self.n == other.n
     }
 }
@@ -135,11 +135,18 @@ impl Hashable for AskingKey {
 
 @Test
 func aRequestThatCannotBeInterruptedFinishesAfterTheTimeLimit() {
+    comparesUntilTheTimeLimit { request in NativeHttpTransport().send(request).isOk }
+    // `Client` adds a time limit of its own, which begins inside of the comparison.
+    comparesUntilTheTimeLimit { request in defaultClient().send(request).isOk }
+    comparesUntilTheTimeLimit { request in clientWithTransport(GreenHttp1Transport.direct()).send(request).isOk }
+}
+
+func comparesUntilTheTimeLimit(_ send: ((Request) -> Bool) & Send) {
     guard let listener = silentServer().ok() else {
         #expect(false)
         return
     }
-    let answers = Answers(address: f"http://127.0.0.1:{listener.localPort()}/", good: Atomic(0), bad: Atomic(0))
+    let answers = Answers(address: f"http://127.0.0.1:{listener.localPort()}/", send: send, good: Atomic(0), bad: Atomic(0))
     let stop = tasks.Cancellation()
     withScope { scope in
         scope.spawn { _ = tasks.withCancellation(stop) { serveConcurrent(listener, maxRequests: 100_000, handler: Echo()) } }

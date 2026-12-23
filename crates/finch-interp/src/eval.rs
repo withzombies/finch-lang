@@ -182,7 +182,7 @@ impl<'m> Heap<'m> {
                     return Err(invalid(format!("cleanup {id} was not armed")));
                 }
             }
-            SetCancelMask(mask) => frame.masked = *mask,
+            SetCancelMask(mask) | SetKeyCallback(mask) => frame.masked = *mask,
             PollCheck => {
                 if frame.grant {
                     return Err(invalid("poll before arming mandatory cleanup"));

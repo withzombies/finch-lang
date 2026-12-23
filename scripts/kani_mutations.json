@@ -208,9 +208,9 @@
   },
   {
     "id": "mask-ignore-entry",
-    "path": "crates/finch-rt/src/sched/park.rs",
-    "before": "self.cancel_mask_depth = self.cancel_mask_depth.saturating_add(1);",
-    "after": "self.cancel_mask_depth = 0;",
+    "path": "crates/finch-rt/src/sync/hold.rs",
+    "before": "self.cleanups.saturating_add(1)",
+    "after": "0",
     "harness": "kani_proofs::mega_sched_arm64::proof_scope_cancel_mask_depth_nesting",
     "expect": "pending cancellation stays masked until exit",
     "related": [
@@ -219,9 +219,9 @@
   },
   {
     "id": "mask-clear-all-on-exit",
-    "path": "crates/finch-rt/src/sched/park.rs",
-    "before": "self.cancel_mask_depth = self.cancel_mask_depth.saturating_sub(1);",
-    "after": "self.cancel_mask_depth = 0;",
+    "path": "crates/finch-rt/src/sync/hold.rs",
+    "before": "self.cleanups.saturating_sub(1)",
+    "after": "0",
     "harness": "kani_proofs::mega_sched_arm64::proof_scope_cancel_mask_depth_nesting",
     "expect": "only the outermost mask exit may expose cancellation",
     "related": [
@@ -3701,6 +3701,22 @@
     "after": "needed.checked_add(RESERVE - 1)?",
     "harness": "kani_proofs::task_contracts::proof_segment_size_contract",
     "expect": "|out: &Option<usize>| match *out { Some(size) => size >= SEGMENT_BYTES && size - RESERVE >= needed && (size == SEGMENT_BYTES || size - RESERVE == needed) && size <= isize::MAX as usize, None => needed > isize::MAX as usize - RESERVE, }"
+  },
+  {
+    "id": "callback-sees-outer-cancel",
+    "path": "crates/finch-rt/src/sync/hold.rs",
+    "before": "(Some(_), Interruption::Cancelled) => false,",
+    "after": "(Some(_), Interruption::Cancelled) => true,",
+    "harness": "kani_proofs::task_contracts::proof_held_signal_contract",
+    "expect": "|acts: &bool| { let outside = held.callback.is_some_and(|mark| match cause { Interruption::Cancelled => true, Interruption::Targeted(scope) => scope.0 <= mark.0, }); *acts == match policy { WaitPolicy::IgnoreCancellation => false, WaitPolicy::ForwardToChildren => !outside, WaitPolicy::FollowMask => !outside && !held.cleanup, } }"
+  },
+  {
+    "id": "callback-end-drops-outer-mark",
+    "path": "crates/finch-rt/src/sync/hold.rs",
+    "before": "self.callbacks.pop().and_then(|callback| callback.limit)",
+    "after": "self.callbacks.drain(..).next_back().and_then(|callback| callback.limit)",
+    "harness": "kani_proofs::task_contracts::proof_key_callbacks_restore_the_outer_mark",
+    "expect": "the outer mark applies again"
   },
   {
     "id": "claim-started-child",

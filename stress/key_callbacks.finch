@@ -1,0 +1,251 @@
+// The `==` and `hash` of a key run in the middle of a collection's work, which cannot stop
+// there. A cancellation or a time limit from outside waits until they return. Scopes and
+// time limits that begin inside of them work as usual.
+
+import sync
+import tasks
+import time
+
+struct ProbeKey {
+    let n: Int
+    let waitsInHash: Bool
+    let work: (() -> Void) & Send
+}
+
+impl Equatable for ProbeKey {
+    func equals(_ other: ProbeKey) -> Bool {
+        if !self.waitsInHash { (self.work)() }
+        return self.n == other.n
+    }
+}
+
+impl Hashable for ProbeKey {
+    func hash(into hasher: Hasher) {
+        if self.waitsInHash { (self.work)() }
+        hasher.combine(1)
+    }
+}
+
+// Collections with one key in them, which look for another one.
+enum Place: Debug, Equatable {
+    case set
+    case dictionary
+    case map
+    case hash
+}
+
+func everyPlace() -> [Place] { [.set, .dictionary, .map, .hash] }
+
+func compareKeys(_ place: Place, _ work: (() -> Void) & Send) -> Bool {
+    let first = ProbeKey(n: 1, waitsInHash: place == .hash, work: work)
+    let second = ProbeKey(n: 2, waitsInHash: place == .hash, work: work)
+    return match place {
+        case .set | .hash => Set<ProbeKey>().inserting(first).inserting(second).count == 2
+        case .dictionary => {
+            let none: [ProbeKey: Int] = [:]
+            none.inserting(1, forKey: first).inserting(2, forKey: second)[second] == .some(2)
+        }
+        case .map => {
+            let map: sync.ConcurrentMap<ProbeKey, Int> = sync.ConcurrentMap.new()
+            map.getOrInsert(first) { 1 } + map.getOrInsert(second) { 2 } == 3
+        }
+    }
+}
+
+func late(_ n: Int) -> Int {
+    tasks.sleep(milliseconds: 2)
+    return n
+}
+
+func scopeFinishes() -> Bool {
+    let ended = Atomic(0)
+    withScope { scope in
+        for _ in 0..<3 { scope.spawn { _ = ended.add(late(1)) } }
+    }
+    return ended.read() == 3
+}
+
+func parLetFinishes() -> Bool {
+    par let left = late(1)
+    par let right = late(2)
+    return left + right == 3
+}
+
+func longLimitDoesNotPass() -> Bool {
+    tasks.withTimeout(milliseconds: 60_000) { () -> Result<Int, Never> in .ok(late(1)) } == .ok(1)
+}
+
+func shortLimitPasses() -> Bool {
+    let result = tasks.withTimeout(milliseconds: 1) { () -> Result<Int, Never> in
+        tasks.sleep(milliseconds: 60_000)
+        return .ok(1)
+    }
+    return result == .err(.expired)
+}
+
+func refuse() -> Result<Int, String> {
+    tasks.sleep(milliseconds: 1)
+    return .err("refused")
+}
+
+func waitLong() -> Result<Int, String> {
+    tasks.sleep(milliseconds: 60_000)
+    return .ok(1)
+}
+
+func bothOrNone() -> Result<Int, String> {
+    par let slow = waitLong()?
+    par let bad = refuse()?
+    return .ok(slow + bad)
+}
+
+func failureStopsSiblings() -> Bool { bothOrNone() == .err("refused") }
+
+// The end of the inner `==` must not end the outer one.
+func innerKeysFinish() -> Bool {
+    let inner = Tally()
+    let same = compareKeys(.set) { if scopeFinishes() { _ = inner.good.add(1) } }
+    return same && inner.good.read() > 0 && scopeFinishes() && parLetFinishes()
+}
+
+func everyWork() -> [(String, (() -> Bool) & Send)] {
+    [("scope", scopeFinishes), ("par let", parLetFinishes), ("long limit", longLimitDoesNotPass),
+        ("short limit", shortLimitPasses), ("failure", failureStopsSiblings),
+        ("inner keys", innerKeysFinish)]
+}
+
+func check(_ holds: Bool, _ name: String) {
+    if !holds { print(f"wrong: {name}") }
+}
+
+class Tally {
+    let began: Atomic<Int> = Atomic(0)
+    let good: Atomic<Int> = Atomic(0)
+    let after: Atomic<Int> = Atomic(0)
+}
+
+impl Tally {
+    // Every callback that began has finished its work, and nothing ran after the wait.
+    func isComplete() -> Bool {
+        self.began.read() > 0 && self.good.read() == self.began.read() && self.after.read() == 0
+    }
+}
+
+func finishesAfterACancellation() {
+    for place in everyPlace() {
+        for (name, work) in everyWork() {
+            let tally = Tally()
+            let stop = tasks.Cancellation()
+            let cut = tasks.withCancellation(stop) { () -> Result<Int, Never> in
+                _ = compareKeys(place) {
+                    _ = tally.began.add(1)
+                    stop.cancel()
+                    if work() { _ = tally.good.add(1) }
+                }
+                tasks.sleep(milliseconds: 60_000)
+                _ = tally.after.add(1)
+                return .ok(1)
+            }
+            check(cut == .err(.cancelled) && tally.isComplete(), f"{place!r}, {name}")
+        }
+    }
+}
+
+func finishesAfterATimeLimit() {
+    for place in everyPlace() {
+        for (name, work) in everyWork() {
+            let tally = Tally()
+            let cut = tasks.withTimeout(milliseconds: 5) { () -> Result<Int, Never> in
+                _ = compareKeys(place) {
+                    _ = tally.began.add(1)
+                    tasks.sleep(milliseconds: 10)
+                    if work() { _ = tally.good.add(1) }
+                }
+                tasks.sleep(milliseconds: 60_000)
+                _ = tally.after.add(1)
+                return .ok(1)
+            }
+            check(cut == .err(.expired) && tally.isComplete(), f"{place!r}, {name}")
+        }
+    }
+}
+
+// The limit reaches a child task as well, and its callback finishes there.
+func finishesInAChildTask() {
+    for (name, work) in everyWork() {
+        let tally = Tally()
+        let cut = tasks.withTimeout(milliseconds: 5) { () -> Result<Int, Never> in
+            withScope { scope in
+                for place in everyPlace() {
+                    scope.spawn {
+                        _ = compareKeys(place) {
+                            _ = tally.began.add(1)
+                            tasks.sleep(milliseconds: 10)
+                            if work() { _ = tally.good.add(1) }
+                        }
+                        tasks.sleep(milliseconds: 60_000)
+                        _ = tally.after.add(1)
+                    }
+                }
+            }
+            _ = tally.after.add(1)
+            return .ok(1)
+        }
+        check(cut == .err(.expired) && tally.isComplete(), name)
+    }
+}
+
+func worksWithoutALimit() {
+    for place in everyPlace() {
+        for (name, work) in everyWork() {
+            let tally = Tally()
+            let same = compareKeys(place) {
+                _ = tally.began.add(1)
+                if work() { _ = tally.good.add(1) }
+            }
+            check(same && tally.isComplete(), f"{place!r}, {name}")
+        }
+    }
+}
+
+func sameKey(_ n: Int, _ work: (() -> Void) & Send) -> ProbeKey {
+    ProbeKey(n: n, waitsInHash: false, work: work)
+}
+
+// A cache compares its keys in Finch code, which can stop in an `==`. The entry that it
+// was about to make is then missing, and the cache goes on working.
+func aCacheStopsInTheComparison() {
+    for (name, work) in everyWork() {
+        let tally = Tally()
+        let stop = tasks.Cancellation()
+        let cache: sync.Cache<ProbeKey, Int, String> =
+            sync.Cache.new(atMost: 64, lasting: time.Duration.milliseconds(60_000))
+        let compare: (() -> Void) & Send = {
+            _ = tally.began.add(1)
+            if work() { _ = tally.good.add(1) }
+        }
+        check(cache.get(sameKey(1, compare)) { .ok(1) } == .ok(1), name)
+        let cut = tasks.withCancellation(stop) { () -> Result<Int, Never> in
+            _ = cache.get(sameKey(2) { stop.cancel(); compare() }) { .ok(2) }
+            tasks.sleep(milliseconds: 60_000)
+            _ = tally.after.add(1)
+            return .ok(1)
+        }
+        check(cut == .err(.cancelled) && tally.after.read() == 0, name)
+        let began = tally.began.read()
+        let good = tally.good.read()
+        check(cache.get(sameKey(1, compare)) { .ok(5) } == .ok(1), name)
+        check(cache.get(sameKey(3, compare)) { .ok(3) } == .ok(3), name)
+        let compared = tally.began.read() - began
+        check(compared > 0 && tally.good.read() - good == compared, name)
+    }
+}
+
+func main() {
+    finishesAfterACancellation()
+    finishesAfterATimeLimit()
+    finishesInAChildTask()
+    worksWithoutALimit()
+    aCacheStopsInTheComparison()
+    print("finished")
+}

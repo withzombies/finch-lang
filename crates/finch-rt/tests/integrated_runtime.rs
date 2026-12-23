@@ -236,6 +236,14 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
             rt_scoped_mask_set as *const () as usize,
         ),
         (
+            symbols::RT_KEY_CALLBACK_SET,
+            finch_rt::sched::rt_key_callback_set as *const () as usize,
+        ),
+        (
+            symbols::RT_HELD_CANCEL,
+            finch_rt::sched::rt_held_cancel as *const () as usize,
+        ),
+        (
             symbols::RT_CANCEL_IS_REQUESTED,
             rt_cancel_is_requested as *const () as usize,
         ),

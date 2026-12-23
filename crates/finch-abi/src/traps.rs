@@ -71,7 +71,7 @@ pub const KEY_FILES: [&str; 2] = ["stdlib/sync/flights.finch", "stdlib/sync/conc
 
 /// Runtime functions that name their caller's line in a message. The last
 /// three can warn about endlessly nested tasks. The others stop the program.
-pub const CALLS: [&str; 12] = [
+pub const CALLS: [&str; 13] = [
     crate::symbols::RT_ARRAY_GET,
     crate::symbols::RT_ARRAY_SET,
     crate::symbols::RT_SEMAPHORE_NEW,
@@ -79,6 +79,7 @@ pub const CALLS: [&str; 12] = [
     crate::symbols::RT_MUTEX_LOCK_MULTI,
     crate::symbols::RT_ATOMIC_ADD,
     crate::symbols::RT_ATOMIC_FETCH_ADD,
+    crate::symbols::RT_HELD_CANCEL,
     "rt_string_byte_at",
     "rt_task_nested_update",
     "rt_scope_spawn_closure_void",

@@ -3,11 +3,15 @@
 
 #[cfg(all(feature = "kani-check", not(kani)))]
 use super::kani;
+use crate::sched::park::WaitPolicy;
 use crate::sched::segments::{RESERVE, SEGMENT_BYTES, TASK_LIMIT, extend, segment_size};
 use crate::sched::task::fill_once;
 use crate::scope::admission::{Launch, admit};
 use crate::scope::claim::{Runner, take_child};
 use crate::scope::nesting::{DEEP, step};
+use crate::sync::bridge::{Interruption, ScopeId};
+use crate::sync::hold::{Held, Hold, acts};
+use crate::sync::interruptions::PendingInterruptions;
 use finch_abi::tbb::SiblingAdmission;
 
 fn check_extend(used: usize, size: usize) {
@@ -181,8 +185,102 @@ pub(super) fn proof_child_claim_contract() {
     }
 }
 
+fn any_cause() -> Interruption {
+    if kani::any() {
+        Interruption::Cancelled
+    } else {
+        Interruption::Targeted(ScopeId(kani::any()))
+    }
+}
+
+/// Every wait and every poll asks this one question about a signal.
+#[cfg_attr(kani, kani::proof_for_contract(crate::sync::hold::acts))]
+pub(super) fn proof_held_signal_contract() {
+    let held = Held {
+        cleanup: kani::any(),
+        callback: if kani::any() {
+            Some(ScopeId(kani::any()))
+        } else {
+            None
+        },
+    };
+    let policy = if kani::any() {
+        WaitPolicy::FollowMask
+    } else if kani::any() {
+        WaitPolicy::ForwardToChildren
+    } else {
+        WaitPolicy::IgnoreCancellation
+    };
+    let cause = any_cause();
+    let now = acts(cause, held, policy);
+    assert!(
+        !now || held.callback.is_none() || cause != Interruption::Cancelled,
+        "a callback never sees the end of its own task"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(now && held.callback.is_some(), "a limit inside acts");
+        kani::cover!(
+            !now && !held.cleanup && policy == WaitPolicy::FollowMask,
+            "a limit outside waits"
+        );
+        kani::cover!(
+            now && held.cleanup && policy == WaitPolicy::ForwardToChildren,
+            "an ending scope still tells its children"
+        );
+    }
+}
+
+/// Two nested callbacks and one signal from anywhere. The end of the inner
+/// callback brings back the outer mark, and the end of both brings the signal.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+pub(super) fn proof_key_callbacks_restore_the_outer_mark() {
+    let outer: u64 = kani::any();
+    let inner: u64 = kani::any();
+    kani::assume(outer < inner);
+    let id: u64 = kani::any();
+    let cancelled: bool = kani::any();
+    let mut signals = PendingInterruptions::default();
+    signals.record(if cancelled {
+        Interruption::Cancelled
+    } else {
+        Interruption::Targeted(ScopeId(id))
+    });
+    let mut hold = Hold::default();
+    let acts = |hold: &Hold| {
+        hold.pending(&signals, WaitPolicy::FollowMask, None)
+            .is_some()
+    };
+    assert!(acts(&hold), "nothing holds a signal back");
+    hold.begin_callback(ScopeId(outer), None);
+    let in_outer = acts(&hold);
+    assert!(
+        in_outer == (!cancelled && id > outer),
+        "only what began inside acts"
+    );
+    hold.begin_callback(ScopeId(inner), None);
+    let in_inner = acts(&hold);
+    assert!(
+        in_inner == (!cancelled && id > inner),
+        "only what began inside acts"
+    );
+    hold.end_callback();
+    assert!(acts(&hold) == in_outer, "the outer mark applies again");
+    hold.end_callback();
+    assert!(acts(&hold), "the signal arrives after the callback");
+    #[cfg(kani)]
+    {
+        kani::cover!(in_outer && !in_inner, "between the two marks");
+        kani::cover!(in_inner, "inside both");
+        kani::cover!(cancelled, "the task was cancelled");
+    }
+}
+
 #[cfg(not(kani))]
 pub(super) fn run_smoke_proofs() {
+    proof_held_signal_contract();
+    proof_key_callbacks_restore_the_outer_mark();
     proof_task_nesting_contract();
     proof_child_claim_contract();
     proof_first_dispatch_contract();

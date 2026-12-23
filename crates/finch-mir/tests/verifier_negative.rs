@@ -287,6 +287,17 @@ fn reject_uninitialized_return_slot_and_unbalanced_cancel_mask() {
     b_mask.set_cancel_mask(true, Span::DUMMY);
     b_mask.ret(Span::DUMMY);
     assert_rejects(&m, &b_mask.finish(), VerifyErrorKind::UnbalancedCancelMask);
+
+    let mut b_key = MirBuilder::new_function(
+        FuncId::new(1),
+        "leaked_key_callback",
+        vec![],
+        MirType::Void,
+        Span::DUMMY,
+    );
+    b_key.set_key_callback(true, Span::DUMMY);
+    b_key.ret(Span::DUMMY);
+    assert_rejects(&m, &b_key.finish(), VerifyErrorKind::UnbalancedCancelMask);
 }
 
 #[test]

@@ -230,6 +230,8 @@ void rt_weak_destroy(void **slot) {
 
 uint8_t rt_poll_check(void *task) { (void)task; return 0; }
 uint8_t rt_scoped_mask_set(void *task, uint8_t masked) { (void)task; (void)masked; return 0; }
+void rt_key_callback_set(uint8_t begins) { (void)begins; }
+void rt_held_cancel(void) { fputs("held cancel\n", stderr); exit(9); }
 
 static void mock_array_destroy(uint8_t *payload) {
     MockArray *arr = (MockArray *)(payload - sizeof(ObjHeader));
@@ -2598,4 +2600,57 @@ fn native_projected_array_index_write_preserves_owner_and_updates_field() {
     );
     assert_eq!(code, Some(0), "stderr: {stderr}");
     assert_eq!(stdout, "999\n42\nlive=0\n");
+}
+
+/// A function that holds cancellation back has no exit for one. If a call
+/// reports it anyway, the program stops with a message and no bare trap.
+#[test]
+fn a_cancellation_in_code_that_holds_it_back_stops_with_a_message() {
+    let rt_dir = TempDir::new().unwrap();
+    let mock_rt = build_mock_runtime_archive(rt_dir.path());
+    let mut m = MirModule::new("held_cancel");
+    let mut leaf = MirBuilder::new_function(
+        FuncId::new(0),
+        "cancelled",
+        vec![],
+        MirType::Bool,
+        Span::DUMMY,
+    );
+    leaf.func_mut().is_cancellable = true;
+    leaf.propagate_cancel(Span::DUMMY);
+    let leaf = m.add_function(leaf.finish());
+
+    let mut main = MirBuilder::new_function(
+        FuncId::new(1),
+        "finch_main",
+        vec![],
+        MirType::Void,
+        Span::DUMMY,
+    );
+    main.func_mut().is_cancellable = false;
+    let out = main.new_temp(MirType::Bool, None, Span::DUMMY);
+    let next = main.new_block();
+    main.call(
+        MirCallee::Direct(leaf),
+        vec![],
+        Some(Place::local(out)),
+        next,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    main.switch_to_block(next);
+    main.ret(Span::DUMMY);
+    let main = m.add_function(main.finish());
+    m.entry_fn = Some(main);
+
+    for outcomes in [OutcomeAllocation::StackSlot, OutcomeAllocation::Heap] {
+        let options = CodegenOptions::host()
+            .unwrap()
+            .with_entry_mode(EntryMode::RuntimeMain)
+            .with_outcome_allocation(outcomes);
+        let (code, _, stderr) = compile_link_and_run(&m, options, &mock_rt);
+        assert_eq!((code, stderr.as_str()), (Some(9), "held cancel\n"));
+    }
 }

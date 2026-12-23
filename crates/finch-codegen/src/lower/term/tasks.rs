@@ -187,8 +187,7 @@ pub(super) fn spawn(
     let environment = load_ptr(fb, *addr, PTR_SIZE);
     let args = [scope, function, environment];
     let status = fl.runtime_value(fb, symbols::RT_SCOPE_SPAWN_CLOSURE_VOID, &args)?;
-    dispatch_status(fb, status, call.exits);
-    Ok(())
+    dispatch_status(fl, fb, status, call.exits)
 }
 
 /// `par let x = f(args...)` as `(scope, thunk, args...)`.

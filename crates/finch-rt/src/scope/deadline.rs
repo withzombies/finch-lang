@@ -10,7 +10,7 @@ use crate::sync::bridge::ScopeId;
 
 /// A child inheriting the earlier deadline also inherits its owner. The
 /// owner alone may translate that expiry into a local `.expired` result.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Deadline {
     limit: Instant,
     owner: ScopeId,
@@ -19,6 +19,12 @@ pub(crate) struct Deadline {
 pub(crate) fn snapshot() -> Option<Deadline> {
     let task = current_task()?;
     *task.deadline.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Replace the deadline around a task for the length of a key callback.
+pub(crate) fn exchange(task: &Task, deadline: Option<Deadline>) -> Option<Deadline> {
+    let mut current = task.deadline.lock().unwrap_or_else(|e| e.into_inner());
+    std::mem::replace(&mut *current, deadline)
 }
 
 /// The clock may expire before the scheduler delivers the timer callback.
@@ -133,6 +139,49 @@ mod tests {
                 assert_eq!(snapshot().unwrap().owner, ScopeId(1));
                 drop(outer);
                 assert!(snapshot().is_none());
+            })
+            .unwrap();
+        assert_eq!(parent.join_blocking(), TaskTerminal::Completed);
+        assert_eq!(
+            receive.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Some(ScopeId(2))
+        );
+        runtime.wait_idle();
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn a_key_callback_sees_only_deadlines_that_begin_inside_of_it() {
+        use crate::sched::worker::{cancellation_pending, rt_key_callback_set};
+        use crate::sched::{Runtime, RuntimeConfig, TaskTerminal, spawn_current};
+        use std::sync::mpsc;
+
+        let runtime = Runtime::with_config(RuntimeConfig {
+            worker_permits: 1,
+            ..RuntimeConfig::default()
+        })
+        .unwrap();
+        let (send, receive) = mpsc::channel();
+        let parent = runtime
+            .spawn(move || {
+                let now = Instant::now();
+                let outer = enter(now, 0, ScopeId(1)).unwrap();
+                assert!(cancellation_pending());
+                rt_key_callback_set(1);
+                assert!(!cancellation_pending() && snapshot().is_none());
+                // The outer limit is earlier, but it does not hide this one.
+                let inner = enter(now, 60_000, ScopeId(2)).unwrap();
+                rt_key_callback_set(1);
+                assert!(snapshot().is_none());
+                rt_key_callback_set(0);
+                assert_eq!(snapshot().unwrap().owner, ScopeId(2));
+                spawn_current(move || send.send(snapshot().map(|d| d.owner)).unwrap()).unwrap();
+                drop(inner);
+                assert!(snapshot().is_none());
+                rt_key_callback_set(0);
+                assert!(cancellation_pending());
+                assert_eq!(expired_owner(), Some(ScopeId(1)));
+                drop(outer);
             })
             .unwrap();
         assert_eq!(parent.join_blocking(), TaskTerminal::Completed);

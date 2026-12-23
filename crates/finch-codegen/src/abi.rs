@@ -365,6 +365,7 @@ mod tests {
                 (symbols::RT_STRING_FROM_BOOL, 0),
                 (symbols::RT_PRINT_BOOL, 0),
                 (symbols::RT_SCOPED_MASK_SET, 1),
+                (symbols::RT_KEY_CALLBACK_SET, 0),
                 ("rt_codec_enc_boolean", 1),
             ] {
                 let sig = known_runtime_signature(symbol, conv).expect("known runtime import");

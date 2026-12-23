@@ -113,6 +113,17 @@ pub(crate) fn nested_update() -> ! {
     )
 }
 
+/// Code that cannot stop halfway holds cancellation back and has no way to
+/// report one. No program should get here.
+#[cold]
+#[inline(never)]
+pub(crate) fn held_cancel() -> ! {
+    in_program(
+        "a cancellation reached code that has to finish, such as the == or hash of a key",
+        crate::sched::traps::caller(),
+    )
+}
+
 /// Generated code has no unwind tables, so its overflow ends the process.
 #[cold]
 #[inline(never)]

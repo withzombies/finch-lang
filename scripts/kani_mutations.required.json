@@ -926,6 +926,12 @@
   "kani_proofs::task_contracts::proof_first_dispatch_contract": [
     "stack-replace-on-dispatch"
   ],
+  "kani_proofs::task_contracts::proof_held_signal_contract": [
+    "callback-sees-outer-cancel"
+  ],
+  "kani_proofs::task_contracts::proof_key_callbacks_restore_the_outer_mark": [
+    "callback-end-drops-outer-mark"
+  ],
   "kani_proofs::task_contracts::proof_segment_size_contract": [
     "contract-segment-reserve"
   ],

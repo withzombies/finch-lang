@@ -225,6 +225,7 @@ impl Checker<'_, '_, '_> {
                 }
             }
             StatementKind::SetCancelMask(masked) => self.state.cancel_masked = *masked,
+            StatementKind::SetKeyCallback(begins) => self.state.key_callback = *begins,
             // Starting a fresh storage lifetime resets the slot. Neither marker
             // releases a claim.
             StatementKind::StorageLive(local) | StatementKind::StorageDead(local) => {
@@ -662,6 +663,12 @@ impl Checker<'_, '_, '_> {
             report.error(VerifyErrorKind::UndrainedChildScope { scope_local }, format!(
                 "child scope `{scope_local}` was started with `rt_scope_begin` but not drained before exit"
             ));
+        }
+        if state.key_callback {
+            report.error(
+                VerifyErrorKind::UnbalancedCancelMask,
+                "function exited inside a key callback (`SetKeyCallback(true)`)",
+            );
         }
         // Only a cleanup function may leave with the mask set.
         if !func.is_exit_action && state.cancel_masked {

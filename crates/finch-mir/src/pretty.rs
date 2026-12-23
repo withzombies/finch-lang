@@ -568,6 +568,7 @@ pub fn format_statement(module: &MirModule, stmt: &Statement) -> String {
         StatementKind::ArmExitAction(id) => format!("ArmExitAction({id})"),
         StatementKind::ConsumeExitAction(id) => format!("ConsumeExitAction({id})"),
         StatementKind::SetCancelMask(masked) => format!("SetCancelMask({masked})"),
+        StatementKind::SetKeyCallback(begins) => format!("SetKeyCallback({begins})"),
         StatementKind::StorageLive(local) => format!("StorageLive({local})"),
         StatementKind::StorageDead(local) => format!("StorageDead({local})"),
         StatementKind::PollCheck => "PollCheck".to_owned(),

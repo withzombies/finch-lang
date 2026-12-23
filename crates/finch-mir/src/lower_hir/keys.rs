@@ -12,7 +12,10 @@ use finch_sema::{DefId, Ty, WellKnown};
 
 use super::LowerCtx;
 use crate::builder::MirBuilder;
-use crate::ir::{BinaryOp, FuncId, LocalId, MirModule, MirType, Operand, Place, Rvalue};
+use crate::ir::{
+    BinaryOp, FuncId, LocalId, MirCallee, MirFunction, MirModule, MirType, Operand, Place, Rvalue,
+    TerminatorKind,
+};
 
 /// The SplitMix64 finalizer used by `Hasher.finish()`, before casting to Int.
 /// Set members use the same finalizer before combining their contributions.
@@ -168,9 +171,9 @@ impl LowerCtx<'_> {
                 b.rc_inc(right, span);
             }
         }
-        // C callbacks have no cancellation status channel. Delay sticky
-        // cancellation until the current key operation returns to Finch.
-        b.set_cancel_mask(true, span);
+        // The operation that calls this cannot stop halfway. Let what comes
+        // from outside wait, but not a scope or a time limit in the user's code.
+        b.set_key_callback(true, span);
         let value = if zero {
             if hash {
                 Operand::copy_local(right)
@@ -201,8 +204,34 @@ impl LowerCtx<'_> {
             ))
         };
         b.set(LocalId::RETURN_PLACE, value, span);
-        b.set_cancel_mask(false, span);
+        b.set_key_callback(false, span);
         b.ret(span);
-        self.module.functions[id.index()] = b.finish();
+        let mut callback = b.finish();
+        self.locate_key_calls(&mut callback);
+        self.module.functions[id.index()] = callback;
+    }
+
+    /// A callback has no source of its own. If it has to stop the program, it
+    /// names the `==` or `hash` that it called.
+    fn locate_key_calls(&self, callback: &mut MirFunction) {
+        for block in &mut callback.blocks {
+            let Some(end) = &mut block.terminator else {
+                continue;
+            };
+            let TerminatorKind::Call {
+                callee: MirCallee::Direct(called),
+                ..
+            } = &end.kind
+            else {
+                continue;
+            };
+            let at = self.module.functions[called.index()].span;
+            if callback.span == Span::DUMMY {
+                callback.span = at;
+            }
+            if callback.span.file == at.file {
+                end.span = at;
+            }
+        }
     }
 }

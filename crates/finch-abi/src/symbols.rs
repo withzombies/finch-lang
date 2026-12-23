@@ -137,6 +137,10 @@ runtime_symbols! {
     RT_SCOPE_END(Ptr) = "rt_scope_end";
     RT_SCOPE_WITH_TIMEOUT = "rt_scope_with_timeout", parks;
     RT_SCOPED_MASK_SET(Ptr, I8) -> I8 = "rt_scoped_mask_set";
+    /// Begin (1) or end (0) the `==` or `hash` of a key.
+    RT_KEY_CALLBACK_SET(I8) = "rt_key_callback_set";
+    /// Stop because a cancellation reached code that holds it back.
+    RT_HELD_CANCEL() = "rt_held_cancel";
     RT_CANCEL_IS_REQUESTED(Ptr) -> I8 = "rt_cancel_is_requested";
 
     // FFI Bridge
@@ -516,6 +520,7 @@ mod tests {
         assert!(!lookup_runtime_symbol(RT_MUTEX_UNLOCK).unwrap().parks);
         assert!(!lookup_runtime_symbol(RT_SEMAPHORE_RELEASE).unwrap().parks);
         assert!(!lookup_runtime_symbol(RT_SCOPED_MASK_SET).unwrap().parks);
+        assert!(!lookup_runtime_symbol(RT_KEY_CALLBACK_SET).unwrap().parks);
         assert!(!lookup_runtime_symbol(RT_RC_DEC).unwrap().parks);
 
         // Blocking/parking invariants: join, drain, mutex lock, socket read may park.

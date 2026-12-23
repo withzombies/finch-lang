@@ -63,6 +63,7 @@ pub(super) struct BlockState {
     pub(super) pending_grants: grants::Pending,
     pub(super) flush_state: FlushState,
     pub(super) cancel_masked: bool,
+    pub(super) key_callback: bool,
     /// Maps a temporary local holding a displaced old claim back to the place it came from,
     /// until that place is overwritten.
     pub(super) displaced_from: BTreeMap<LocalId, BTreeSet<Place>>,
@@ -132,6 +133,7 @@ impl BlockState {
             pending_grants: grants::Pending::default(),
             flush_state: FlushState::NotFlushed,
             cancel_masked: func.is_exit_action,
+            key_callback: false,
             displaced_from: BTreeMap::new(),
         }
     }
@@ -173,6 +175,10 @@ impl BlockState {
 
         if incoming.cancel_masked && !self.cancel_masked {
             self.cancel_masked = true;
+            changed = true;
+        }
+        if incoming.key_callback && !self.key_callback {
+            self.key_callback = true;
             changed = true;
         }
 

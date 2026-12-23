@@ -1,6 +1,6 @@
 //! MIR [`Statement`] lowering: `Assign`, `WeakStore`, `WeakClear`, `RcInc`,
 //! `RcDec` (acyclic/cyclic), `MakeShared`, `MakeSharedLeaves`, `FlushSuspects`,
-//! `SetCancelMask`, `PollCheck`, and lifetime/exit-action markers.
+//! `SetCancelMask`, `SetKeyCallback`, `PollCheck`, and lifetime/exit-action markers.
 
 use cranelift_codegen::ir::{InstBuilder, Value, condcodes::IntCC, types};
 use cranelift_frontend::FunctionBuilder;
@@ -80,6 +80,12 @@ pub fn lower_statement(
             let task = fb.ins().iconst(PTR_CLIF_TYPE, 0);
             let flag = fb.ins().iconst(types::I8, i64::from(*masked));
             fl.call_runtime(fb, symbols::RT_SCOPED_MASK_SET, &[task, flag])?;
+            Ok(())
+        }
+
+        StatementKind::SetKeyCallback(begins) => {
+            let flag = fb.ins().iconst(types::I8, i64::from(*begins));
+            fl.call_runtime(fb, symbols::RT_KEY_CALLBACK_SET, &[flag])?;
             Ok(())
         }
 

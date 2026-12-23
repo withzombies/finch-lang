@@ -166,6 +166,7 @@ impl Flow {
                     | StatementKind::ArmExitAction(_)
                     | StatementKind::ConsumeExitAction(_)
                     | StatementKind::SetCancelMask(_)
+                    | StatementKind::SetKeyCallback(_)
                     | StatementKind::PollCheck => {}
                 }
             }

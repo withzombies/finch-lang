@@ -378,13 +378,19 @@ pub struct Scope {
     inner: Mutex<ScopeInner>,
 }
 
+/// An ID above that of every scope which this task has begun, and below that
+/// of every scope which it begins later.
+pub(crate) fn mark() -> ScopeId {
+    ScopeId(NEXT_SCOPE_ID.next())
+}
+
 impl Scope {
     /// Begins a new structured scope owned by the currently executing task.
     ///
     /// If `parent` is already cancelled, the new scope starts cancelled with
     /// admission closed.
     pub fn begin(parent: Option<Arc<Scope>>) -> Arc<Self> {
-        let id = ScopeId(NEXT_SCOPE_ID.next());
+        let id = mark();
         let owner_task_id = scheduler_hooks().current_task_id();
 
         let scope = Arc::new(Self {

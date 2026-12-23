@@ -53,16 +53,21 @@ impl PendingInterruptions {
     }
 
     /// Task cancellation always wins. When resolving a boundary, look
-    /// past its own signal to find any interruption from its caller.
-    pub(crate) fn pending(&self, local: Option<ScopeId>) -> Option<Interruption> {
-        if self.cancelled {
+    /// past its own signal to find any interruption from its caller. A signal
+    /// that may not act yet stays recorded and hides no other one.
+    pub(crate) fn pending(
+        &self,
+        local: Option<ScopeId>,
+        acts: impl Fn(Interruption) -> bool,
+    ) -> Option<Interruption> {
+        if self.cancelled && acts(Interruption::Cancelled) {
             return Some(Interruption::Cancelled);
         }
         self.targets
             .iter()
-            .copied()
-            .find(|id| Some(*id) != local)
-            .map(Interruption::Targeted)
+            .filter(|id| Some(**id) != local)
+            .map(|id| Interruption::Targeted(*id))
+            .find(|cause| acts(*cause))
     }
 }
 
@@ -82,7 +87,7 @@ mod tests {
         assert!(signals.consume(ScopeId(15)));
         assert!(!signals.consume(ScopeId(15)));
         assert_eq!(
-            signals.pending(Some(ScopeId(27))),
+            signals.pending(Some(ScopeId(27)), |_| true),
             Some(Interruption::Targeted(ScopeId(9)))
         );
         assert!(signals.consume(ScopeId(27)));

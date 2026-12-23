@@ -19,7 +19,9 @@
 //! Committed grants (`WakeReason::Grant { payload }`) are stored independently of
 //! wake/cancellation flags so simultaneous cancellation and grant preserve BOTH facts.
 
+use crate::scope::deadline::Deadline;
 use crate::sync::bridge::{Interruption, ScopeId};
+use crate::sync::hold::Hold;
 use crate::sync::interruptions::PendingInterruptions;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -154,7 +156,7 @@ pub(crate) struct ParkInner {
     pending_reasons: WakeReasons,
     committed_grant: Option<usize>,
     signals: PendingInterruptions,
-    cancel_mask_depth: u32,
+    hold: Hold,
     wait_policy: WaitPolicy,
     total_enqueues: usize,
 }
@@ -176,7 +178,7 @@ impl ParkInner {
             pending_reasons: WakeReasons::EMPTY,
             committed_grant: None,
             signals: PendingInterruptions::default(),
-            cancel_mask_depth: 0,
+            hold: Hold::default(),
             wait_policy: WaitPolicy::FollowMask,
             total_enqueues: 0,
         }
@@ -241,7 +243,7 @@ impl ParkInner {
     }
 
     pub(crate) fn is_cancel_active(&self) -> bool {
-        self.signals.any() && self.cancel_mask_depth == 0
+        self.interruption(WaitPolicy::FollowMask, None).is_some()
     }
 
     pub(crate) fn is_cancel_sticky(&self) -> bool {
@@ -249,13 +251,19 @@ impl ParkInner {
     }
 
     pub(crate) fn set_cancel_masked(&mut self, masked: bool) -> bool {
-        let was_masked = self.cancel_mask_depth > 0;
-        if masked {
-            self.cancel_mask_depth = self.cancel_mask_depth.saturating_add(1);
-        } else {
-            self.cancel_mask_depth = self.cancel_mask_depth.saturating_sub(1);
-        }
-        was_masked
+        self.hold.set_cleanup(masked)
+    }
+
+    fn interruption(&self, policy: WaitPolicy, local: Option<ScopeId>) -> Option<Interruption> {
+        self.hold.pending(&self.signals, policy, local)
+    }
+
+    pub(crate) fn begin_callback(&mut self, mark: ScopeId, limit: Option<Deadline>) {
+        self.hold.begin_callback(mark, limit);
+    }
+
+    pub(crate) fn end_callback(&mut self) -> Option<Deadline> {
+        self.hold.end_callback()
     }
 
     pub(crate) fn prepare_with_policy(&mut self, policy: WaitPolicy) -> u64 {
@@ -313,7 +321,7 @@ impl ParkInner {
     }
 
     fn cancel_wakes_waiter(&self) -> bool {
-        self.wait_policy.wakes_on_cancel(self.cancel_mask_depth > 0)
+        self.interruption(self.wait_policy, None).is_some()
     }
 
     // Both a readiness event and a cancellation must respect the same
@@ -354,7 +362,7 @@ impl ParkInner {
             "commit_park_after_switch requires Parking({expected_gen}), found {:?}",
             self.state
         );
-        let wake_for_cancel = self.signals.any() && self.cancel_wakes_waiter();
+        let wake_for_cancel = self.cancel_wakes_waiter();
         if self.pending_wake || wake_for_cancel {
             if wake_for_cancel {
                 self.pending_reasons.insert(WakeReasons::CANCELLED);
@@ -460,9 +468,20 @@ impl ParkStateMachine {
         self.lock().set_cancel_masked(masked)
     }
 
-    /// Returns `true` if cancellation is currently masked (`cancel_mask_depth > 0`).
+    /// Returns `true` while a cleanup holds back every cancellation.
     pub fn is_cancel_masked(&self) -> bool {
-        self.lock().cancel_mask_depth > 0
+        self.lock().hold.in_cleanup()
+    }
+
+    /// Hold back what comes from outside of a key callback. `mark` is a fresh
+    /// scope ID and `limit` the deadline around the task.
+    pub(crate) fn begin_callback(&self, mark: ScopeId, limit: Option<Deadline>) {
+        self.lock().begin_callback(mark, limit);
+    }
+
+    /// Let everything act again that an outer callback does not hold back.
+    pub(crate) fn end_callback(&self) -> Option<Deadline> {
+        self.lock().end_callback()
     }
 
     /// Returns `true` if unconditional (ancestor/task) cancellation has been requested.
@@ -491,12 +510,7 @@ impl ParkStateMachine {
         if !self.is_cancel_sticky() {
             return None;
         }
-        let inner = self.lock();
-        if policy.wakes_on_cancel(inner.cancel_mask_depth > 0) {
-            inner.signals.pending(local)
-        } else {
-            None
-        }
+        self.lock().interruption(policy, local)
     }
 
     /// Transitions `Running -> Parking(gen)` and returns the fresh wait `generation`.

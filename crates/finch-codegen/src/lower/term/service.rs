@@ -103,7 +103,7 @@ pub(super) fn lower(
         err: Some(failure),
         cancel: call.exits.cancel,
     };
-    dispatch_status(fb, status, exits);
+    dispatch_status(fl, fb, status, exits)?;
 
     fb.switch_to_block(success);
     store_tag(fb, result, 0);

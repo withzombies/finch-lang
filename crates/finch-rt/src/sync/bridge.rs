@@ -8,6 +8,7 @@
 //! every scope, cancellation, timeout, mutex, semaphore, channel, and service
 //! invariant runs for real.
 
+use super::hold::Hold;
 use super::interruptions::PendingInterruptions;
 use crate::sched::park::WaitPolicy;
 use std::collections::HashMap;
@@ -440,7 +441,7 @@ pub(crate) fn run_timer_callback(callback: Box<dyn FnOnce() + Send + 'static>) {
 
 struct TaskState {
     signals: PendingInterruptions,
-    cancel_mask_depth: u32,
+    hold: Hold,
     next_generation: u64,
     active_waiter_gen: Option<u64>,
     woken_gen: Option<u64>,
@@ -450,7 +451,7 @@ impl TaskState {
     fn new() -> Self {
         Self {
             signals: PendingInterruptions::default(),
-            cancel_mask_depth: 0,
+            hold: Hold::default(),
             next_generation: 0,
             active_waiter_gen: None,
             woken_gen: None,
@@ -458,10 +459,7 @@ impl TaskState {
     }
 
     fn interruption(&self, policy: WaitPolicy) -> Option<Interruption> {
-        if !policy.wakes_on_cancel(self.cancel_mask_depth > 0) {
-            return None;
-        }
-        self.signals.pending(None)
+        self.hold.pending(&self.signals, policy, None)
     }
 }
 
@@ -634,7 +632,8 @@ impl SchedulerHooks for DefaultSchedulerHooks {
     fn outer_interruption(&self, local: ScopeId) -> Option<Interruption> {
         let (_, tcb) = self.current_tcb();
         let st = tcb.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.signals.pending(Some(local))
+        st.hold
+            .pending(&st.signals, WaitPolicy::ForwardToChildren, Some(local))
     }
 
     fn consume_targeted_interrupt(&self, scope_id: ScopeId) -> bool {
@@ -646,19 +645,13 @@ impl SchedulerHooks for DefaultSchedulerHooks {
     fn set_cancel_masked(&self, masked: bool) -> bool {
         let (_, tcb) = self.current_tcb();
         let mut st = tcb.state.lock().unwrap_or_else(|e| e.into_inner());
-        let prev = st.cancel_mask_depth > 0;
-        if masked {
-            st.cancel_mask_depth = st.cancel_mask_depth.saturating_add(1);
-        } else {
-            st.cancel_mask_depth = st.cancel_mask_depth.saturating_sub(1);
-        }
-        prev
+        st.hold.set_cleanup(masked)
     }
 
     fn is_cancel_masked(&self) -> bool {
         let (_, tcb) = self.current_tcb();
         let st = tcb.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.cancel_mask_depth > 0
+        st.hold.in_cleanup()
     }
 
     fn notify_task_interrupted(&self, task_id: TaskId, cause: Interruption) {

@@ -1762,6 +1762,31 @@ pub unsafe extern "C" fn rt_scoped_mask_set(_task: *mut c_void, masked: u8) -> u
     u8::from(previous)
 }
 
+/// Begin (`begins != 0`) or end the `==` or `hash` of a key. Its caller cannot
+/// be cancelled halfway, so a cancellation or a deadline from outside waits for
+/// the end. Calls nest. Never parks.
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_key_callback_set(begins: u8) {
+    let Some(task) = current_task() else {
+        return;
+    };
+    if begins != 0 {
+        let limit = crate::scope::deadline::exchange(&task, None);
+        task.park.begin_callback(crate::scope::scope::mark(), limit);
+    } else {
+        let limit = task.park.end_callback();
+        crate::scope::deadline::exchange(&task, limit);
+    }
+}
+
+/// A call reported a cancellation to code that holds it back. Stop with the
+/// line of that code instead of an illegal instruction.
+#[cold]
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_held_cancel() {
+    crate::trap::held_cancel()
+}
+
 /// A wait on a native lock may have consumed the remaining budget.
 pub(crate) fn cancellation_pending() -> bool {
     current_task().is_some_and(|task| {
