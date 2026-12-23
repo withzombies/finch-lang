@@ -1,0 +1,212 @@
+// Lend connections to many tasks, some of which are late, cancelled or in error.
+
+@Test import tasks
+
+class FakeConn {
+    let id: Int
+    let closed: Atomic<Int> = Atomic(0)
+}
+
+func hammerPool(_ pool: SqlPool<FakeConn>, _ ids: Atomic<Int>, _ successes: Atomic<Int>, workers: Int) {
+    withScope { scope in
+        var i = 0
+        while i < workers {
+            let n = i
+            scope.spawn {
+                let r: Result<Int, SqlError> = poolWithConnection(
+                    pool,
+                    open: { .ok(FakeConn(id: ids.add(1))) },
+                    isUsable: { c in c.closed.read() == 0 },
+                    discard: { c in },
+                    body: { c in
+                        tasks.yieldNow()
+                        tasks.yieldNow()
+                        return .ok(c.id + n * 0)
+                    }
+                )
+                if r.isOk {
+                    _ = successes.add(1)
+                }
+            }
+            i += 1
+        }
+    }
+}
+
+@Test
+func sqlPoolBoundsConcurrentCheckoutsAcrossGreenThreads() {
+    let pool: SqlPool<FakeConn> = makeSqlPool(maxConnections: 4)
+    let ids = Atomic(0)
+    let successes = Atomic(0)
+    hammerPool(pool, ids, successes, workers: 16)
+    #expect(successes.read() == 16)
+    #expect(poolOpenedCount(pool) <= 4)
+    #expect(poolPeakInUse(pool) <= 4)
+    #expect(poolPeakInUse(pool) >= 1)
+    #expect(poolIdleCount(pool) == poolOpenedCount(pool))
+    #expect(poolEvictedCount(pool) == 0)
+}
+
+@Test
+func sqlPoolEvictsClosedConnectionsWhateverTheBlockReturned() {
+    let pool: SqlPool<FakeConn> = makeSqlPool(maxConnections: 2)
+    let ids = Atomic(0)
+    let discarded = Atomic(0)
+    let first: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1))) }, isUsable: { c in c.closed.read() == 0 }, discard: { c in _ = discarded.add(1) }, body: { c in .ok(c.id) })
+    #expect(first == .ok(1))
+    let broken: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1))) }, isUsable: { c in c.closed.read() == 0 }, discard: { c in _ = discarded.add(1) }, body: { c in
+        _ = c.closed.add(1)
+        return .err(.transaction("COMMIT failed"))
+    })
+    #expect(broken.isErr)
+    #expect(poolEvictedCount(pool) == 1)
+    #expect(poolIdleCount(pool) == 0)
+    let sqlErr: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1))) }, isUsable: { c in c.closed.read() == 0 }, discard: { c in _ = discarded.add(1) }, body: { c in .err(.connection("of another server")) })
+    #expect(sqlErr == .err(.connection("of another server")))
+    #expect(poolIdleCount(pool) == 1)
+    let reused: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1))) }, isUsable: { c in c.closed.read() == 0 }, discard: { c in _ = discarded.add(1) }, body: { c in .ok(c.id) })
+    #expect(reused == .ok(2))
+    poolClose(pool, discard: { c in _ = discarded.add(1) })
+    #expect(discarded.read() == 2)
+    let after: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: 0)) }, isUsable: { c in c.closed.read() == 0 }, discard: { c in }, body: { c in .ok(c.id) })
+    #expect(after == .err(.closed))
+}
+
+@Test
+func sqlPoolShutdownRejectsQueuedCheckoutsAndDiscardsLiveOnes() {
+    let pool: SqlPool<Int> = makeSqlPool(maxConnections: 1)
+    let discarded = Atomic(0)
+    let waiting = Atomic(0)
+    let refused = Atomic(0)
+    let borrowed = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            while borrowed.read() == 0 { tasks.yieldNow() }
+            _ = waiting.add(1)
+            let next: Result<Int, SqlError> = poolWithConnection(
+                pool, open: { .ok(2) }, isUsable: { _ in true }, discard: { _ in }, body: { entry in .ok(entry) }
+            )
+            if next == .err(.closed) { _ = refused.add(1) }
+        }
+        let first: Result<Int, SqlError> = poolWithConnection(
+            pool, open: { .ok(1) }, isUsable: { _ in true }, discard: { _ in _ = discarded.add(1) }, body: { id in
+                _ = borrowed.add(1)
+                while waiting.read() == 0 { tasks.yieldNow() }
+                tasks.sleep(milliseconds: 10)
+                // A call from here, or from a task started here, could wait forever.
+                let inner = { () -> Result<Int, SqlError> in
+                    poolWithConnection(pool, open: { .ok(3) }, isUsable: { _ in true }, discard: { _ in }, body: { entry in .ok(entry) })
+                }
+                par let child = inner()
+                #expect(isRefused(child) && isRefused(inner()))
+                poolClose(pool) { _ in _ = discarded.add(1) }
+                return .ok(id)
+            })
+        #expect(first == .ok(1))
+    }
+    #expect(discarded.read() == 1)
+    #expect(refused.read() == 1)
+    #expect(poolOpenedCount(pool) == 1)
+    #expect(poolIdleCount(pool) == 0)
+}
+
+// Borrows a numbered connection from `pool`.
+func borrowed<T>(
+    _ pool: SqlPool<FakeConn>, _ ids: Atomic<Int>, within limit: Int, for purpose: String,
+    _ body: (FakeConn) -> Result<T, SqlError>
+) -> Result<T, SqlError> {
+    poolWithConnection(
+        pool, waitingAtMost: limit, purpose: purpose, open: { .ok(FakeConn(id: ids.add(1))) },
+        isUsable: { c in c.closed.read() == 0 }, discard: { c in _ = c.closed.add(1) }, body: body
+    )
+}
+
+@Test
+func sqlPoolSaysWhoHasTheConnectionsWhenTheWaitEnds() {
+    let pool: SqlPool<FakeConn> = makeSqlPool(maxConnections: 2)
+    let ids = Atomic(0)
+    let inside = Atomic(0)
+    let finish = Atomic(0)
+    withScope { scope in
+        for purpose in ["SELECT slow", "a transaction"] {
+            scope.spawn {
+                let answer = borrowed(pool, ids, within: 5000, for: purpose) { c in
+                    _ = inside.add(1)
+                    while finish.read() == 0 { tasks.sleep(milliseconds: 1) }
+                    return .ok(c.id)
+                }
+                #expect(answer.isOk)
+            }
+        }
+        while inside.read() < 2 { tasks.sleep(milliseconds: 1) }
+        match borrowed(pool, ids, within: 20, for: "SELECT 1") { c in .ok(c.id) } {
+            case let .err(.busy(text)) => {
+                #expect(text.hasPrefix("waited 20 ms for one of 2 connections; in use by "))
+                #expect(text.contains("SELECT slow for ") && text.contains("a transaction for "))
+            }
+            case _ => #expect(false)
+        }
+        _ = finish.add(1)
+    }
+    // Giving up took nothing from the pool.
+    #expect(borrowed(pool, ids, within: 0, for: "SELECT 1") { c in .ok(c.id) }.isOk)
+    #expect(poolOpenedCount(pool) == 2 && poolIdleCount(pool) == 2)
+}
+
+@Test
+func sqlPoolReplacesAConnectionThatDiedWhileIdle() {
+    let pool: SqlPool<FakeConn> = makeSqlPool(maxConnections: 1)
+    let ids = Atomic(0)
+    let kept: Mutex<FakeConn?> = Mutex(nil)
+    let first = borrowed(pool, ids, within: 100, for: "SELECT 1") { c in
+        _ = kept.update { _ in .some(c) }
+        return .ok(c.id)
+    }
+    #expect(first == .ok(1) && poolIdleCount(pool) == 1)
+    if let conn = kept.read() { _ = conn.closed.add(1) }
+    #expect(borrowed(pool, ids, within: 100, for: "SELECT 1") { c in .ok(c.id) } == .ok(2))
+    #expect(poolEvictedCount(pool) == 1 && poolIdleCount(pool) == 1)
+}
+
+@Test
+func sqlPoolGetsAConnectionBackFromACancelledTask() {
+    let pool: SqlPool<FakeConn> = makeSqlPool(maxConnections: 1)
+    let ids = Atomic(0)
+    let late = tasks.withTimeout(milliseconds: 20) {
+        borrowed(pool, ids, within: 1000, for: "SELECT slow") { c in
+            tasks.sleep(milliseconds: 60_000)
+            return .ok(c.id)
+        }
+    }
+    #expect(late.isErr)
+    #expect(poolIdleCount(pool) == 1)
+    #expect(borrowed(pool, ids, within: 1000, for: "SELECT 1") { c in .ok(c.id) } == .ok(1))
+    #expect(poolOpenedCount(pool) == 1 && poolIdleCount(pool) == 1)
+}
+
+@Test
+func sqlPoolKeepsEveryConnectionWhileTasksGiveUpOrAreCancelled() {
+    let pool: SqlPool<FakeConn> = makeSqlPool(maxConnections: 3)
+    let ids = Atomic(0)
+    let together = Atomic(0)
+    let most = Atomic(0)
+    withScope { scope in
+        for worker in 0..<32 {
+            scope.spawn {
+                for turn in 0..<25 {
+                    _ = tasks.withTimeout(milliseconds: 1 + (worker + turn) % 4) {
+                        borrowed(pool, ids, within: worker % 3, for: "SELECT 1") { c in
+                            let now = together.add(1)
+                            if now > 3 { _ = most.add(1) }
+                            scoped { tasks.sleep(milliseconds: turn % 3) } onExit: { _ = together.add(-1) }
+                            return .ok(c.id)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #expect(most.read() == 0 && together.read() == 0)
+    #expect(poolOpenedCount(pool) <= 3 && poolEvictedCount(pool) == 0)
+    #expect(poolIdleCount(pool) == poolOpenedCount(pool))
+}

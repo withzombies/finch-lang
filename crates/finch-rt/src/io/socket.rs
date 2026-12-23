@@ -671,6 +671,15 @@ impl Socket {
             .ok_or(IoError::Unsupported)
     }
 
+    /// Whether the peer has neither closed the connection nor sent anything
+    /// that is still unread. This looks once and never waits.
+    pub fn is_quiet(&self) -> bool {
+        let guard = self.inner.fd.read().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().is_some_and(|socket| {
+            native::receive(socket, &mut [0], true) == Err(IoError::WouldBlock)
+        })
+    }
+
     /// Connect to a numeric peer using the poller for both families.
     pub fn connect(addr: SocketAddr) -> Result<Self, IoError> {
         let deadline = super::deadline::Deadline::new(super::dial::DEFAULT_TIMEOUT_MS)?;

@@ -273,3 +273,36 @@ func sqliteTransactionAsTextIsUndone() -> Result<Void, sql.SqlError> {
     #expect(sql.queryOne(db, "SELECT sum(n) AS n FROM t") { row in row.int("n") } == .ok(6))
     return .ok(())
 }
+
+@Test
+func sqliteWriterGivesUpAndSaysWhoHasTheTurn() {
+    let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        withCounter(folder.path()) { (_, pool) in
+            let inside = Atomic(0)
+            let finish = Atomic(0)
+            withScope { scope in
+                scope.spawn {
+                    let answer = sql.withTransaction(pool) { tx in
+                        _ = inside.add(1)
+                        while finish.read() == 0 { tasks.sleep(milliseconds: 1) }
+                        return counter(tx)
+                    }
+                    #expect(answer.isOk)
+                }
+                while inside.read() == 0 { tasks.sleep(milliseconds: 1) }
+                match sql.exec(pool.waitingAtMost(milliseconds: 20), "UPDATE t SET n = n + 1") {
+                    case let .err(.busy(text)) => {
+                        #expect(text.hasPrefix("waited 20 ms for the turn to write; in use by a transaction for "))
+                    }
+                    case _ => #expect(false)
+                }
+                // A read does not need the turn.
+                #expect(counter(pool.waitingAtMost(milliseconds: 1000)).isOk)
+                _ = finish.add(1)
+            }
+            return .ok(())
+        }
+        return .ok(())
+    }
+    #expect(done.isOk)
+}

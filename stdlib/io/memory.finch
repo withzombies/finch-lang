@@ -87,6 +87,9 @@ impl MemoryPipe {
     /// `true` once either side closed the pipe.
     pub func isClosed() -> Bool { self.closed.read() > 0 }
 
+    /// Whether the pipe is open and has nothing to read.
+    pub func isQuiet() -> Bool { !self.isClosed() && self.held.read().count() == 0 }
+
     /// Waits for up to `maxBytes`. An empty result means the pipe closed and
     /// every queued byte was read.
     pub func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {

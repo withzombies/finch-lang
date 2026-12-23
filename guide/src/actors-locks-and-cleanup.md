@@ -518,6 +518,23 @@ let maybeReply = gate.tryWithPermit {
 # }
 ```
 
+To limit the wait, say how many milliseconds it may take. The result is `nil`
+if no permit was free in time. Work that has started can take longer:
+
+```finch
+# func loadReport() -> Int { 42 }
+# func main() {
+let gate = Semaphore(4)
+match gate.withPermit(waitingAtMost: 500) { loadReport() } {
+    case let .some(report) => print(report)
+    case .none => print("busy, try again later")
+}
+# }
+```
+
+Do not put `tasks.withTimeout` around `gate.acquire()` for this. The time can
+run out just after the task got the permit, and nobody would release it.
+
 Permits are acquired and released via `scoped` internally, so a permit is always returned even if the body fails via `?` or is cancelled.
 
 ## Atomic counters and module state

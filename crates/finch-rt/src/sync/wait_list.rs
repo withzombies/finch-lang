@@ -91,6 +91,14 @@ impl<T> WaitList<T> {
         }
         Woken::Waiting
     }
+
+    /// Gives up a place after [`Self::check`] found the task still waiting.
+    /// Holding the lock since that check rules out an answer in between.
+    pub(crate) fn leave(&mut self, ticket: &Ticket) {
+        self.waiting
+            .retain(|(other, _)| other.arrival != ticket.arrival);
+        scheduler_hooks().retire_waiter(&ticket.waiter);
+    }
 }
 
 #[cfg(test)]

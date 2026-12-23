@@ -1,10 +1,10 @@
 // Borrow a connection for the duration of a closure. The pool limits concurrent
-// checkouts and tracks connections it has to evict.
+// checkouts, limits the wait for one and replaces connections that the server closed.
 // ```finch
 // import sql
 // let pool: sql.SqlPool<Int> = sql.makeSqlPool(maxConnections: 1)
 // let id: Result<Int, sql.SqlError> = sql.poolWithConnection(
-//     pool, open: { .ok(42) }, isClosed: { _ in false }, discard: { _ in }, body: { id in .ok(id) }
+//     pool, open: { .ok(42) }, isUsable: { _ in true }, discard: { _ in }, body: { id in .ok(id) }
 // )
 // precondition(id == .ok(42))
 // precondition(sql.poolIdleCount(pool) == 1)
@@ -14,104 +14,193 @@
 import sync
 import tasks
 
+/// How long a call waits for a connection of a pool unless the program says otherwise.
+pub let defaultPoolWaitMillis = 30_000
+
 /// `Send` green-thread connection pool: a `Semaphore` bounds concurrent checkouts,
-/// idle connections live in a `Mutex`, and broken connections are evicted.
+/// idle connections live in a `Mutex`, and broken connections are evicted. Tasks get
+/// connections in the order in which they asked.
 pub class SqlPool<C: Send> {
     /// Maximum simultaneous checkouts. `makeSqlPool` raises values below one to one.
     pub let maxConnections: Int
     let gate: Semaphore
-    let idle: Mutex<[C]>
-    let opened: Atomic<Int>
-    let evicted: Atomic<Int>
-    let inUse: Atomic<Int>
-    let peakInUse: Mutex<Int>
-    let closedFlag: Atomic<Int>
-    // The loan that the running task is in. A task can outlive it.
-    let loan: tasks.Scoped<PoolLoan?>
+    let shelf: Mutex<PoolShelf<C>>
+    let opened: Atomic<Int> = Atomic(0)
+    let evicted: Atomic<Int> = Atomic(0)
+    // The borrower that the running task belongs to. A task can outlive it.
+    let borrower: tasks.Scoped<PoolBorrower?>
 }
 
-class PoolLoan { let isOver: Atomic<Int> = Atomic(0) }
+// Everything that changes when a connection is lent or comes back.
+struct PoolShelf<C: Send> {
+    let idle: [C]
+    // Lent connections by loan number. A cancelled borrower cannot take the lock, so
+    // its connection stays here until another task needs one.
+    let lent: [Int: PoolLoan<C>]
+    let loans: Int
+    let peak: Int
+    let isClosed: Bool
+}
+
+struct PoolLoan<C: Send> {
+    let conn: C
+    let borrower: PoolBorrower
+}
+
+// `purpose` appears in the error of a task that waited in vain.
+class PoolBorrower {
+    let purpose: String
+    let since: Int
+    let done: Atomic<Int> = Atomic(0)
+}
+
+impl PoolBorrower {
+    func isDone() -> Bool { self.done.read() > 0 }
+}
 
 /// The error for a call on the pool from inside a block that already has one of its
 /// connections. Such a call could wait forever for a connection. Its statement would
 /// not be part of the block's transaction either.
 pub func poolRefusal<C: Send>(_ pool: SqlPool<C>) -> SqlError? {
-    guard let loan = pool.loan.value() else { return nil }
-    return if loan.isOver.read() == 0 { .some(aroundTheBlock("pool")) } else { nil }
+    guard let borrower = pool.borrower.value() else { return nil }
+    return if borrower.isDone() { nil } else { .some(aroundTheBlock("pool")) }
 }
 
 /// Creates an empty pool allowing at most `maxConnections` (minimum 1) concurrent checkouts.
 pub func makeSqlPool<C: Send>(maxConnections: Int) -> SqlPool<C> {
     let cap = if maxConnections < 1 { 1 } else { maxConnections }
-    let empty: [C] = []
+    let shelf: PoolShelf<C> = PoolShelf(idle: [], lent: [:], loans: 0, peak: 0, isClosed: false)
     return SqlPool(
         maxConnections: cap,
         gate: Semaphore(cap),
-        idle: Mutex(empty),
-        opened: Atomic(0),
-        evicted: Atomic(0),
-        inUse: Atomic(0),
-        peakInUse: Mutex(0),
-        closedFlag: Atomic(0),
-        loan: tasks.Scoped<PoolLoan?>(default: nil)
+        shelf: Mutex(shelf),
+        borrower: tasks.Scoped<PoolBorrower?>(default: nil)
     )
 }
 
-/// Checks out a connection (reusing an idle one or calling `open`), runs `body`, and
-/// returns the connection to the idle list. Afterwards the pool asks `isClosed`, whatever
-/// `body` returned, and gives a closed connection to `discard` instead. A call from
-/// inside `body` returns `poolRefusal`.
+/// Checks out a connection, runs `body`, and returns the connection to the idle list.
+///
+/// The pool asks `isUsable` before it lends an idle connection and again when `body` has
+/// ended, whatever `body` returned. It gives an unusable one to `discard`, and calls `open`
+/// if no idle one is left. `isUsable` must not wait.
+///
+/// A task waits at most `waitingAtMost` milliseconds for its turn. Then the call returns
+/// `.busy` with the `purpose` of every loan. A call from inside `body` returns `poolRefusal`.
 pub func poolWithConnection<C: Send, T>(
     _ pool: SqlPool<C>,
+    waitingAtMost limit: Int = defaultPoolWaitMillis,
+    purpose: String = "other work",
     open: () -> Result<C, SqlError>,
-    isClosed: (C) -> Bool,
+    isUsable: (C) -> Bool,
     discard: (C) -> Void,
     body: (C) -> Result<T, SqlError>
 ) -> Result<T, SqlError> {
-    if pool.closedFlag.read() > 0 {
-        return .err(.closed)
-    }
+    if pool.shelf.read().isClosed { return .err(.closed) }
     if let error = poolRefusal(pool) { return .err(error) }
-    return pool.gate.withPermit {
-        // A waiter may have queued before the pool was shut down.
-        if pool.closedFlag.read() > 0 { return .err(.closed) }
-        let taken: C? = pool.idle.withLock { items in
-            if items.isEmpty {
-                let none: C? = nil
-                return (items, none)
+    let answer = pool.gate.withPermit(waitingAtMost: limit) {
+        let borrower = PoolBorrower(purpose: purpose, since: rt_monotonic_micros())
+        // Arm this before the connection is on loan, so that no exit can lose it.
+        return scoped {
+            let loan = pool.borrow(borrower, open, isUsable, discard)?
+            let result = pool.borrower.withValue(.some(borrower)) { body(loan.1) }
+            // The discard callback can do I/O, so it runs without the lock.
+            if !pool.giveBack(loan.0, isUsable(loan.1)) {
+                _ = pool.evicted.add(1)
+                discard(loan.1)
             }
-            return (items.removingFirst(), items.first)
+            return result
+        } onExit: {
+            _ = borrower.done.add(1)
         }
-        var picked: C? = taken
-        if taken.isNone {
-            let fresh = open()?
-            _ = pool.opened.add(1)
-            picked = .some(fresh)
-        }
-        guard let conn = picked else {
-            return .err(.closed)
-        }
-        let result = pool.inUse.withIncrement { now in
-            _ = pool.peakInUse.update { prev in if now > prev { now } else { prev } }
-            let loan = PoolLoan()
-            return scoped {
-                pool.loan.withValue(.some(loan)) { body(conn) }
-            } onExit: {
-                _ = loan.isOver.add(1)
-            }
-        }
-        // Check shutdown under the same lock that drains the list.
-        // The discard callback can do I/O, so invoke it after unlocking.
-        let kept = !isClosed(conn) && pool.idle.withLock { items in
-            if pool.closedFlag.read() > 0 { return (items, false) }
-            return (items.appending(conn), true)
-        }
-        if !kept {
-            _ = pool.evicted.add(1)
+    }
+    return answer ?? .err(pool.busy(after: limit))
+}
+
+impl<C: Send> SqlPool<C> {
+    // Returns the loan's number and its connection.
+    func borrow(
+        _ borrower: PoolBorrower, _ open: () -> Result<C, SqlError>, _ isUsable: (C) -> Bool, _ discard: (C) -> Void
+    ) -> Result<(Int, C), SqlError> {
+        while let (number, conn) = self.takeIdle(borrower) {
+            if isUsable(conn) { return .ok((number, conn)) }
+            _ = self.giveBack(number, false)
+            _ = self.evicted.add(1)
             discard(conn)
         }
-        return result
+        // A waiter may have queued before the pool was shut down.
+        if self.shelf.read().isClosed { return .err(.closed) }
+        let fresh = open()?
+        _ = self.opened.add(1)
+        return .ok((self.shelf.withLock { shelf in shelf.lending(fresh, to: borrower) }, fresh))
     }
+
+    func takeIdle(_ borrower: PoolBorrower) -> (Int, C)? {
+        self.shelf.withLock { shelf in
+            // The connection that came back last is the least likely to have been closed.
+            if let conn = shelf.idle.last {
+                let (next, number) = shelf.copy(idle: shelf.idle.removingLast()).lending(conn, to: borrower)
+                return (next, .some((number, conn)))
+            }
+            for (number, loan) in shelf.lent {
+                if loan.borrower.isDone() {
+                    let (next, renewed) = shelf.copy(lent: shelf.lent.removing(number)).lending(loan.conn, to: borrower)
+                    return (next, .some((renewed, loan.conn)))
+                }
+            }
+            return (shelf, nil)
+        }
+    }
+
+    // `false` if the pool does not keep the connection.
+    func giveBack(_ number: Int, _ isUsable: Bool) -> Bool {
+        self.shelf.withLock { shelf in
+            guard let loan = shelf.lent[number] else { return (shelf, false) }
+            let rest = shelf.copy(lent: shelf.lent.removing(number))
+            if !isUsable || shelf.isClosed { return (rest, false) }
+            return (rest.copy(idle: rest.idle.appending(loan.conn)), true)
+        }
+    }
+
+    func busy(after limit: Int) -> SqlError {
+        let lent = self.shelf.read().lent.values.map { loan in loan.borrower }.filter { by in !by.isDone() }
+        let uses = lent.map { by in (by.purpose, by.since) }
+        return poolBusy(waiting: limit, for: f"one of {self.maxConnections} connections", behind: uses)
+    }
+}
+
+impl<C: Send> PoolShelf<C> {
+    func lending(_ conn: C, to borrower: PoolBorrower) -> (PoolShelf<C>, Int) {
+        let number = self.loans + 1
+        let lent = self.lent.inserting(PoolLoan(conn: conn, borrower: borrower), forKey: number)
+        var peak = self.peak
+        if lent.count > peak {
+            let active = lent.values.filter { loan in !loan.borrower.isDone() }.count
+            if active > peak { peak = active }
+        }
+        return (self.copy(lent: lent, loans: number, peak: peak), number)
+    }
+
+    // Connections that no running borrower has.
+    func unused() -> [C] {
+        let left = self.lent.values.filter { loan in loan.borrower.isDone() }.map { loan in loan.conn }
+        return self.idle.appending(contentsOf: left)
+    }
+}
+
+/// The error of a task that waited in vain. `behind` has what each holder does and since
+/// when, in microseconds of the monotonic clock.
+pub func poolBusy(waiting limit: Int, for what: String, behind holders: [(String, Int)]) -> SqlError {
+    let now = rt_monotonic_micros()
+    let uses = holders.sorted(by: { a, b in a.1 < b.1 }).map { (purpose, since) in
+        f"{shortened(purpose)} for {(now - since) / 1000} ms"
+    }
+    return .busy(f"waited {limit} ms for {what}; in use by {uses.joined(separator: ", ")}")
+}
+
+func shortened(_ text: String) -> String {
+    let limit = 80
+    let start = text.prefix(limit)
+    return if start == text { text } else { start + "..." }
 }
 
 /// The answer for a borrower that left a transaction open. The driver closes such a
@@ -125,7 +214,7 @@ pub func transactionLeftOpen<T>(
 
 /// Number of idle connections currently cached.
 pub func poolIdleCount<C: Send>(_ pool: SqlPool<C>) -> Int {
-    pool.idle.read().count
+    pool.shelf.read().unused().count
 }
 
 /// Total connections opened over the pool's lifetime.
@@ -133,21 +222,19 @@ pub func poolOpenedCount<C: Send>(_ pool: SqlPool<C>) -> Int {
     pool.opened.read()
 }
 
-/// Total connections found closed after a checkout.
+/// Total connections found closed before or after a checkout.
 pub func poolEvictedCount<C: Send>(_ pool: SqlPool<C>) -> Int {
     pool.evicted.read()
 }
 
 /// Highest number of simultaneous checkouts observed.
 pub func poolPeakInUse<C: Send>(_ pool: SqlPool<C>) -> Int {
-    pool.peakInUse.read()
+    pool.shelf.read().peak
 }
 
 /// Closes the pool: new checkouts fail with `.closed` and idle connections are discarded.
 pub func poolClose<C: Send>(_ pool: SqlPool<C>, discard: (C) -> Void) {
-    _ = pool.closedFlag.add(1)
-    let empty: [C] = []
-    let drained: [C] = pool.idle.withLock { items in (empty, items) }
+    let drained = pool.shelf.withLock { shelf in (shelf.copy(idle: [], lent: [:], isClosed: true), shelf.unused()) }
     for c in drained {
         discard(c)
     }

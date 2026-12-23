@@ -3187,6 +3187,14 @@
     "expect": "missing socket takes priority over an empty read"
   },
   {
+    "id": "io-missing-socket-is-quiet",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "handle_ref(sock, &SOCKET) }.is_some_and(Socket::is_quiet)",
+    "after": "handle_ref(sock, &SOCKET) }.is_none_or(Socket::is_quiet)",
+    "harness": "kani_proofs::io_calls::proof_io_absent_socket",
+    "expect": "a missing socket is not ready for reuse"
+  },
+  {
     "id": "io-reader-created-from-missing-file",
     "path": "crates/finch-rt/src/io/finch_io.rs",
     "before": "return IOERR_CLOSED;\n    };\n    if !reply.requested() {\n        return IOERR_OTHER;\n    }\n    reply.finish(resource.reader(),",

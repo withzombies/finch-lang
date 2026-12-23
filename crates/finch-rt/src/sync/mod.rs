@@ -51,8 +51,9 @@ pub use mutex::{
     with_locks_6, with_locks_7, with_locks_8, with_locks_9, with_locks_10, with_locks_slice,
 };
 pub use semaphore::{
-    PermitAttempt, PermitGuard, RtSemaphore, Semaphore, SemaphoreStats, rt_semaphore_acquire,
-    rt_semaphore_free, rt_semaphore_new, rt_semaphore_release, rt_semaphore_try_acquire,
+    NoPermit, PermitAttempt, PermitGuard, RtSemaphore, Semaphore, SemaphoreStats,
+    rt_semaphore_acquire, rt_semaphore_acquire_within, rt_semaphore_free, rt_semaphore_new,
+    rt_semaphore_release, rt_semaphore_try_acquire,
 };
 pub use service::{
     DEFAULT_MAILBOX_CAPACITY, RtService, RtServiceCallFn, RtServiceFactoryFn, Service,

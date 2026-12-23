@@ -329,6 +329,7 @@ standard_modules! {
         "sql/session_tests",
         "sql/wire_tests",
         "sql/transport_tests",
+        "sql/pool_tests",
         "sql/tls_tests",
     ],
     "mysql" => STD_MYSQL [

@@ -401,6 +401,19 @@ pub unsafe extern "C" fn rt_finch_socket_peer_endpoint(
     })
 }
 
+/// Whether the peer has neither closed nor sent something unread. Never waits.
+/// An absent socket is not quiet.
+///
+/// # Safety
+/// `sock` must be null or a live `Socket` handle.
+// KANI: proof_io_absent_socket
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_finch_socket_is_quiet(sock: *mut ObjHeader) -> bool {
+    // SAFETY: A live handle stays borrowed through this call.
+    // KANI: proof_io_absent_socket
+    unsafe { handle_ref(sock, &SOCKET) }.is_some_and(Socket::is_quiet)
+}
+
 /// Reads up to `max_bytes` bytes from `sock`, returning a Finch `Array<UInt8>`.
 ///
 /// # Safety

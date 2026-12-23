@@ -228,112 +228,39 @@ func withListener<T>(_ address: String, body: (Listener) -> Result<T, IOError>) 
     }
 }
 
-class FakeConn {
-    let id: Int
-    let closed: Atomic<Int> = Atomic(0)
+@Test
+func wireIsQuietOnlyWhileNobodyHasSpokenOrLeft() -> Result<Void, IOError> {
+    let (client, server) = WireStream.memoryPair()
+    #expect(client.isQuiet() && server.isQuiet())
+    server.writeText("late\nmore\n")?
+    #expect(!client.isQuiet())
+    #expect(client.readLine() == .ok("late"))
+    // The second line is in the buffer now and not on the wire.
+    #expect(!client.isQuiet())
+    #expect(client.readLine() == .ok("more"))
+    #expect(client.isQuiet())
+    server.close()
+    #expect(!client.isQuiet() && !server.isQuiet())
+    return .ok(())
 }
 
-func hammerPool(_ pool: SqlPool<FakeConn>, _ ids: Atomic<Int>, _ successes: Atomic<Int>, workers: Int) {
-    withScope { scope in
-        var i = 0
-        while i < workers {
-            let n = i
-            scope.spawn {
-                let r: Result<Int, SqlError> = poolWithConnection(
-                    pool,
-                    open: { .ok(FakeConn(id: ids.add(1))) },
-                    isClosed: { c in c.closed.read() > 0 },
-                    discard: { c in },
-                    body: { c in
-                        tasks.yieldNow()
-                        tasks.yieldNow()
-                        return .ok(c.id + n * 0)
-                    }
-                )
-                if r.isOk {
-                    _ = successes.add(1)
-                }
-            }
-            i += 1
+@Test
+func wireNoticesThatATcpPeerHungUp() -> Result<Void, IOError> {
+    let listener = WireListener.bindTcp("127.0.0.1:0")?
+    return listener.use { listener in
+        let client = WireDialer.tcp().dial(listener.endpoint())?
+        let server = listener.accept()?
+        #expect(client.isQuiet())
+        server.close()
+        var looks = 0
+        while client.isQuiet() && looks < 1000 {
+            tasks.sleep(milliseconds: 5)
+            looks += 1
         }
+        #expect(!client.isQuiet())
+        client.close()
+        return .ok(())
     }
-}
-
-@Test
-func sqlPoolBoundsConcurrentCheckoutsAcrossGreenThreads() {
-    let pool: SqlPool<FakeConn> = makeSqlPool(maxConnections: 4)
-    let ids = Atomic(0)
-    let successes = Atomic(0)
-    hammerPool(pool, ids, successes, workers: 16)
-    #expect(successes.read() == 16)
-    #expect(poolOpenedCount(pool) <= 4)
-    #expect(poolPeakInUse(pool) <= 4)
-    #expect(poolPeakInUse(pool) >= 1)
-    #expect(poolIdleCount(pool) == poolOpenedCount(pool))
-    #expect(poolEvictedCount(pool) == 0)
-}
-
-@Test
-func sqlPoolEvictsClosedConnectionsWhateverTheBlockReturned() {
-    let pool: SqlPool<FakeConn> = makeSqlPool(maxConnections: 2)
-    let ids = Atomic(0)
-    let discarded = Atomic(0)
-    let first: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1))) }, isClosed: { c in c.closed.read() > 0 }, discard: { c in _ = discarded.add(1) }, body: { c in .ok(c.id) })
-    #expect(first == .ok(1))
-    let broken: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1))) }, isClosed: { c in c.closed.read() > 0 }, discard: { c in _ = discarded.add(1) }, body: { c in
-        _ = c.closed.add(1)
-        return .err(.transaction("COMMIT failed"))
-    })
-    #expect(broken.isErr)
-    #expect(poolEvictedCount(pool) == 1)
-    #expect(poolIdleCount(pool) == 0)
-    let sqlErr: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1))) }, isClosed: { c in c.closed.read() > 0 }, discard: { c in _ = discarded.add(1) }, body: { c in .err(.connection("of another server")) })
-    #expect(sqlErr == .err(.connection("of another server")))
-    #expect(poolIdleCount(pool) == 1)
-    let reused: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1))) }, isClosed: { c in c.closed.read() > 0 }, discard: { c in _ = discarded.add(1) }, body: { c in .ok(c.id) })
-    #expect(reused == .ok(2))
-    poolClose(pool, discard: { c in _ = discarded.add(1) })
-    #expect(discarded.read() == 2)
-    let after: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: 0)) }, isClosed: { c in c.closed.read() > 0 }, discard: { c in }, body: { c in .ok(c.id) })
-    #expect(after == .err(.closed))
-}
-
-@Test
-func sqlPoolShutdownRejectsQueuedCheckoutsAndDiscardsLiveOnes() {
-    let pool: SqlPool<Int> = makeSqlPool(maxConnections: 1)
-    let discarded = Atomic(0)
-    let waiting = Atomic(0)
-    let refused = Atomic(0)
-    let borrowed = Atomic(0)
-    withScope { scope in
-        scope.spawn {
-            while borrowed.read() == 0 { tasks.yieldNow() }
-            _ = waiting.add(1)
-            let next: Result<Int, SqlError> = poolWithConnection(
-                pool, open: { .ok(2) }, isClosed: { _ in false }, discard: { _ in }, body: { entry in .ok(entry) }
-            )
-            if next == .err(.closed) { _ = refused.add(1) }
-        }
-        let first: Result<Int, SqlError> = poolWithConnection(
-            pool, open: { .ok(1) }, isClosed: { _ in false }, discard: { _ in _ = discarded.add(1) }, body: { id in
-                _ = borrowed.add(1)
-                while waiting.read() == 0 { tasks.yieldNow() }
-                tasks.sleep(milliseconds: 10)
-                // A call from here, or from a task started here, could wait forever.
-                let inner = { () -> Result<Int, SqlError> in
-                    poolWithConnection(pool, open: { .ok(3) }, isClosed: { _ in false }, discard: { _ in }, body: { entry in .ok(entry) })
-                }
-                par let child = inner()
-                #expect(isRefused(child) && isRefused(inner()))
-                poolClose(pool) { _ in _ = discarded.add(1) }
-                return .ok(id)
-            })
-        #expect(first == .ok(1))
-    }
-    #expect(discarded.read() == 1)
-    #expect(refused.read() == 1)
-    #expect(poolOpenedCount(pool) == 1)
-    #expect(poolIdleCount(pool) == 0)
 }
 
 struct OpenedStream {

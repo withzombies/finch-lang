@@ -63,6 +63,10 @@ impl TlsConnection {
     /// Ends the connection without writing. Cleanup can call this.
     pub func abort() { self.output.abort() }
 
+    /// Whether the connection is open and every byte that was decrypted has been read.
+    /// This does not look at the link.
+    pub func isQuiet() -> Bool { !self.isClosed() && self.input.held.count() == 0 }
+
     /// True once the connection has ended for every task that uses it.
     pub func isClosed() -> Bool { self.output.isClosed() }
 }

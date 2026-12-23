@@ -410,7 +410,8 @@
     "io-reader-created-from-missing-file"
   ],
   "kani_proofs::io_calls::proof_io_absent_socket": [
-    "io-empty-socket-before-lookup"
+    "io-empty-socket-before-lookup",
+    "io-missing-socket-is-quiet"
   ],
   "kani_proofs::io_calls::proof_io_reader_error": [
     "io-wrong-reader-diagnostic"

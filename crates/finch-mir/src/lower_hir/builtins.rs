@@ -84,7 +84,9 @@ impl FnLowerer<'_, '_> {
             MutexReadMethod | MutexUpdateMethod | MutexWithLockMethod => {
                 self.lower_mutex_method(wk, (value, ty), args, ret_ty, span)
             }
-            SemaphoreWithPermitMethod | SemaphoreTryWithPermitMethod => {
+            SemaphoreWithPermitMethod
+            | SemaphoreWithPermitWithinMethod
+            | SemaphoreTryWithPermitMethod => {
                 self.lower_with_permit(wk, (value, ty), args, ret_ty, span)
             }
             SemaphoreTryAcquireMethod => self.lower_try_acquire(value, ret_ty, span),

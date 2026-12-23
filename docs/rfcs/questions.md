@@ -2,24 +2,7 @@
 
 Written on 22 December 2026. Each has a recommendation, so "yes" is enough, for example
 "1 to 4 yes, 5 no". Remove a question here when it is answered and record the answer in
-its RFC. The first group blocks work that is ready to start.
-
-## Blocking work now
-
-1. **How should a timed wait for a permit look?**
-   *Recommended: `gate.withPermit(waitingAtMost: ...) { ... }`.* Today a timeout around
-   `gate.acquire()` can lose the permit for good. In a test, 0 of 4 came back. The limit
-   covers only the wait, and the permit always comes back.
-2. **How long should a call wait for a pool connection by default?**
-   *Recommended: 30 seconds, adjustable for each pool.* It needs question 1.
-
-## Shared connections
-
-[RFC](open/shared-connections.md#decisions). These are for part 2, the shared module.
-
-3. **The name of the module?** *Recommended: `connections`.*
-4. **How does a driver say "the server answered with an error"?**
-   *Recommended: named cases, `.answer` and `.refused`.*
+its RFC. The numbers do not change when others are removed.
 
 ## Reading SQL rows one at a time
 
@@ -32,7 +15,6 @@ its RFC. The first group blocks work that is ready to start.
 7. **May a task from an outer scope get `.busy`, although it only had to wait?** This was
    written before each transaction got its own connection, which may make it unnecessary.
    *Recommended: do not answer yet. I will check it against the new rules first.*
-8. **Should `busy` be its own error?** *Recommended: yes*, before 1.0.
 
 ## Timeouts
 
@@ -40,7 +22,7 @@ its RFC. The first group blocks work that is ready to start.
 
 9. Should recursion without a loop check for a deadline? The cost is not measured.
 10. Is a `Duration` type wanted before 1.0? If so, should `.seconds(5)` work first?
-    This also decides how `waitingAtMost:` in question 1 is written.
+    `waitingAtMost:` on a permit and on a pool would then take one.
 11. Should a late error be kept, for example inside `.expired`?
 12. Should Postgres and MySQL ask the server to stop a cancelled query?
 

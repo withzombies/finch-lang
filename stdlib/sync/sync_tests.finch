@@ -249,6 +249,78 @@ func syncSemaphoreWithPermitAndTryWithPermit() {
 }
 
 @Test
+func aPermitWaitWithALimitRunsOrGivesUp() {
+    let gate = Semaphore(1)
+    #expect(gate.withPermit(waitingAtMost: 0) { 1 } == .some(1))
+    gate.withPermit {
+        #expect(gate.withPermit(waitingAtMost: 0) { 2 }.isNone)
+        #expect(gate.withPermit(waitingAtMost: 5) { 2 }.isNone)
+        #expect(gate.withPermit(waitingAtMost: -1) { 2 }.isNone)
+    }
+    // The limit is for the wait. Slow work keeps its permit.
+    let slow = gate.withPermit(waitingAtMost: 1) {
+        tasks.sleep(milliseconds: 20)
+        return 3
+    }
+    #expect(slow == .some(3))
+    #expect(gate.tryAcquire() == .granted)
+    gate.release()
+}
+
+@Test
+func aLimitEndsOnlyTheWaitThatPassedIt() {
+    let gate = Semaphore(1)
+    gate.acquire()
+    par let short = gate.withPermit(waitingAtMost: 5) { 1 }
+    par let long = gate.withPermit(waitingAtMost: 60_000) { 2 }
+    #expect(short.isNone)
+    gate.release()
+    #expect(long == .some(2))
+}
+
+@Test
+func permitsSurviveLimitsAndCancellation() {
+    // The permit often arrives just as the limit or the cancellation does.
+    let gate = Semaphore(4)
+    let ran = Atomic(0)
+    let late = Atomic(0)
+    withScope { scope in
+        for task in 0..<64 {
+            scope.spawn {
+                for _ in 0..<40 {
+                    let got = tasks.withTimeout(milliseconds: 1 + task % 3) { () -> Result<Int?, Never> in
+                        .ok(gate.withPermit(waitingAtMost: 1 + task % 2) {
+                            tasks.sleep(milliseconds: 1)
+                            return ran.add(1)
+                        })
+                    }
+                    if got == .ok(nil) { _ = late.add(1) }
+                }
+            }
+        }
+    }
+    #expect(ran.read() > 0 && late.read() > 0)
+    for _ in 0..<4 { #expect(gate.tryAcquire() == .granted) }
+    #expect(gate.tryAcquire() == .busy)
+    for _ in 0..<4 { gate.release() }
+}
+
+@Test
+func aCancelledWaitIsNotALateOne() {
+    let gate = Semaphore(1)
+    let after = Atomic(0)
+    gate.withPermit {
+        let ended = tasks.withTimeout(milliseconds: 5) { () -> Result<Void, Never> in
+            let got = gate.withPermit(waitingAtMost: 60_000) { 1 }
+            if got.isNone { _ = after.add(1) }
+            return .ok(())
+        }
+        #expect(ended == .err(.expired))
+    }
+    #expect(after.read() == 0)
+}
+
+@Test
 func syncServiceStartupOkConcurrentCallsAndPostScopeClosed() {
     let handle = Service<SyncCounterActor>()
 

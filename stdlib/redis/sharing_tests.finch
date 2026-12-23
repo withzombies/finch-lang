@@ -125,3 +125,53 @@ func redisPoolClosesAConnectionThatACallerChanged() {
         hub.close()
     }
 }
+
+// Answers PING. The first connection ends once `restart` is set, and then sets it to 2.
+func servePings(_ hub: MemoryHub, _ restart: Atomic<Int>) {
+    var first = true
+    while case let .ok(server) = hub.accept() {
+        while server.readValue().isOk {
+            _ = server.writeAll("+PONG\r\n".utf8.toArray())
+            if first {
+                while restart.read() == 0 { tasks.sleep(milliseconds: 1) }
+                server.close()
+                _ = restart.add(1)
+            }
+        }
+        first = false
+    }
+}
+
+@Test
+func redisPoolReplacesAConnectionThatTheServerClosedWhileItWasIdle() {
+    let hub = MemoryHub.create()
+    let restart = Atomic(0)
+    withScope { scope in
+        scope.spawn { servePings(hub, restart) }
+        let pool = RedisPool.create("mem", options: RedisOptions(), dialer: RedisDialer.memory(hub), maxConnections: 1)
+        #expect(pool.ping() == .ok("PONG") && pool.idleCount() == 1)
+        _ = restart.add(1)
+        while restart.read() < 2 { tasks.sleep(milliseconds: 1) }
+        #expect(pool.ping() == .ok("PONG"))
+        #expect(pool.evictedCount() == 1 && pool.openedCount() == 2)
+        pool.close()
+        hub.close()
+    }
+}
+
+@Test
+func redisPoolReturnsAnErrorWhenNoConnectionComesFree() {
+    let hub = MemoryHub.create()
+    let pool = RedisPool.create(
+        "mem", options: RedisOptions(), dialer: RedisDialer.memory(hub), maxConnections: 1, waitingAtMost: 20
+    )
+    let outer = pool.withConnection { _ in
+        // This used to wait forever.
+        let inner = pool.ping()
+        #expect(inner == .err(.busy("waited 20 ms for one of 1 connections")))
+        return .ok(1)
+    }
+    #expect(outer == .ok(1) && pool.idleCount() == 1)
+    pool.close()
+    hub.close()
+}

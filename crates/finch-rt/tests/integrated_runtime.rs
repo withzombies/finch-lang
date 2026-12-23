@@ -63,9 +63,10 @@ use finch_rt::sync::{
     Channel, ChannelRecvError, Interruption, Mutex, Service, rt_atomic_add, rt_atomic_fetch_add,
     rt_atomic_new, rt_atomic_read, rt_atomic_store, rt_channel_close, rt_channel_new,
     rt_channel_recv, rt_channel_send, rt_mutex_lock, rt_mutex_lock_multi, rt_mutex_new,
-    rt_mutex_unlock, rt_mutex_unlock_multi, rt_semaphore_acquire, rt_semaphore_new,
-    rt_semaphore_release, rt_semaphore_try_acquire, rt_service_call, rt_service_close,
-    rt_service_new, rt_service_serve, run_in_fresh_task, scheduler_hooks, with_locks_2,
+    rt_mutex_unlock, rt_mutex_unlock_multi, rt_semaphore_acquire, rt_semaphore_acquire_within,
+    rt_semaphore_new, rt_semaphore_release, rt_semaphore_try_acquire, rt_service_call,
+    rt_service_close, rt_service_new, rt_service_serve, run_in_fresh_task, scheduler_hooks,
+    with_locks_2,
 };
 
 static RUNTIME_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -423,6 +424,10 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
         (
             symbols::RT_SEMAPHORE_ACQUIRE,
             rt_semaphore_acquire as *const () as usize,
+        ),
+        (
+            symbols::RT_SEMAPHORE_ACQUIRE_WITHIN,
+            rt_semaphore_acquire_within as *const () as usize,
         ),
         (
             symbols::RT_SEMAPHORE_TRY_ACQUIRE,

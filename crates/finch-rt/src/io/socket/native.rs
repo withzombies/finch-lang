@@ -162,14 +162,24 @@ mod tests {
         assert!(matches!(alias.accept(), Err(IoError::Closed)));
 
         // Closing the listener leaves the accepted stream usable.
+        assert!(accepted.is_quiet());
         client.write_all(b"y").unwrap();
-        assert_eq!(accepted.read_byte(), Ok(b'y'));
+        while accepted.is_quiet() {
+            std::thread::yield_now();
+        }
+        assert_eq!(accepted.read_byte(), Ok(b'y'), "a look takes nothing");
+        assert!(accepted.is_quiet() && client.is_quiet());
         let (a, b) = Socket::pair().unwrap();
+        let (left, gone) = Socket::pair().unwrap();
+        assert!(left.is_quiet());
+        gone.close();
+        assert!(!left.is_quiet(), "the end of the stream is news too");
         for socket in [client, accepted, a, b] {
             assert_ready(&socket.inner);
             let alias = socket.clone();
             socket.close();
             alias.close();
+            assert!(!alias.is_quiet());
             assert_eq!(alias.native_close_count(), 1);
             assert_eq!(alias.read_byte(), Err(IoError::Closed));
             assert_eq!(alias.write(b"z"), Err(IoError::Closed));

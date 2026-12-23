@@ -29,12 +29,17 @@ pub struct SqlitePool {
     let openFlags: Int
     let pool: sql.SqlPool<SqliteDb>
     let pinnedConn: SqliteDb?
+    let waitLimit: Int = sql.defaultPoolWaitMillis
     // SQLite lets one connection write at a time. The writers of a pool queue here, in
     // order, before they borrow a connection. Readers do not come here.
     let writers: WriteTurn
 }
 
-class WriteTurn { let turn: Semaphore = Semaphore(1) }
+class WriteTurn {
+    let turn: Semaphore = Semaphore(1)
+    // What the writer does and since when, for the error of one that waited in vain.
+    let now: Mutex<(String, Int)> = Mutex(("", 0))
+}
 
 impl SqlitePool {
     /// Opens a concurrent SQLite3 connection pool targeting `path` with up to
@@ -58,9 +63,14 @@ impl SqlitePool {
         return .ok(p)
     }
 
+    /// The same pool with another limit for the wait for a connection, and for a writer's
+    /// turn. Without this, a call returns `.busy` after 30 seconds. The limit does not apply
+    /// to the statement.
+    pub func waitingAtMost(milliseconds: Int) -> SqlitePool { self.copy(waitLimit: milliseconds) }
+
     /// Runs `ddl` on a checked-out connection.
     pub func execBatch(_ ddl: String) -> Result<sql.ExecOutcome, sql.SqlError> {
-        self.writing { self.lend { conn in conn.execBatch(ddl) } }
+        self.writing(ddl) { limit in self.lend(for: ddl, limit) { conn in conn.execBatch(ddl) } }
     }
 
     /// Number of currently idle SQLite handles in this pool.
@@ -79,20 +89,32 @@ impl SqlitePool {
     }
 
     // Connections of a memory pool share no file, and a read-only one never writes.
-    func writing<T>(_ body: () -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        if self.pinnedConn.isSome || self.openFlags != SQLITE_OPEN_RW_CREATE { return body() }
+    // `body` receives what is left of the time limit for a connection.
+    func writing<T>(_ purpose: String, _ body: (Int) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+        if self.pinnedConn.isSome || self.openFlags != SQLITE_OPEN_RW_CREATE { return body(self.waitLimit) }
         // A writer inside another one would wait for itself.
         if let error = sql.poolRefusal(self.pool) { return .err(error) }
-        return self.writers.turn.withPermit(body)
+        let start = rt_monotonic_micros()
+        let answer = self.writers.turn.withPermit(waitingAtMost: self.waitLimit) {
+            _ = self.writers.now.update { _ in (purpose, rt_monotonic_micros()) }
+            let waited = (rt_monotonic_micros() - start) / 1000
+            return body(if waited < self.waitLimit { self.waitLimit - waited } else { 0 })
+        }
+        if let answer = answer { return answer }
+        let (writer, since) = self.writers.now.read()
+        return .err(sql.poolBusy(waiting: self.waitLimit, for: "the turn to write", behind: [(writer, since)]))
     }
 
     // A transaction already holds its connection. Anything else borrows one.
-    func lend<T>(_ body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+    func lend<T>(for purpose: String, _ limit: Int, _ body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
         if let conn = self.pinnedConn { return body(conn) }
         return sql.poolWithConnection(
             self.pool,
+            waitingAtMost: limit,
+            purpose: purpose,
             open: { self.openOne() },
-            isClosed: { c in c.isClosed() },
+            // An open transaction is left over from a borrower that was cancelled.
+            isUsable: { c in !c.isClosed() && !c.inTransaction() },
             discard: { c in c.close() },
             body: { conn in
                 let result = body(conn)
@@ -146,34 +168,34 @@ impl sql.SqlExecutor for SqlitePool {
     }
 
     func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
-        self.writing { self.lend { conn in conn.execute(sqlText, params: params) } }
+        self.writing(sqlText) { limit in self.lend(for: sqlText, limit) { conn in conn.execute(sqlText, params: params) } }
     }
 
     func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
         if self.pinnedConn.isNone {
             // A read never waits for a writer. `INSERT ... RETURNING` can find the file
             // locked. It then gives the connection back and queues with the writers.
-            let first = self.lend { conn in conn.runUnlessLocked(sqlText, params: params) }?
+            let first = self.lend(for: sqlText, self.waitLimit) { conn in conn.runUnlessLocked(sqlText, params: params) }?
             if let answer = first { return .ok(answer) }
         }
-        return self.writing { self.lend { conn in conn.query(sqlText, params: params) } }
+        return self.writing(sqlText) { limit in self.lend(for: sqlText, limit) { conn in conn.query(sqlText, params: params) } }
     }
 
     // A plain BEGIN takes the lock with the first change. SQLite refuses that at once
     // if another connection wrote after this one had read. Take the lock now instead.
     func beginTransaction() -> Result<Void, sql.SqlError> {
-        self.lend { conn in conn.execute("BEGIN IMMEDIATE", params: []).map { _ in () } }
+        self.lend(for: "BEGIN", self.waitLimit) { conn in conn.execute("BEGIN IMMEDIATE", params: []).map { _ in () } }
     }
 
     func commitTransaction() -> Result<Void, sql.SqlError> {
-        self.lend { conn in conn.commitTransaction() }
+        self.lend(for: "COMMIT", self.waitLimit) { conn in conn.commitTransaction() }
     }
 
     func pinned<T>(_ body: (SqlitePool) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
         if self.pinnedConn.isSome { return body(self) }
-        return self.writing {
-            self.lend { conn in conn.pinned { conn in
-                let leased = SqlitePool(path: self.path, openFlags: self.openFlags, pool: self.pool, pinnedConn: .some(conn), writers: self.writers)
+        return self.writing("a transaction") { limit in
+            self.lend(for: "a transaction", limit) { conn in conn.pinned { conn in
+                let leased = self.copy(pinnedConn: .some(conn))
                 return body(leased)
             } }
         }

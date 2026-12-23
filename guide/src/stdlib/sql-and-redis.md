@@ -277,7 +277,40 @@ connection and says why. Session settings
 are not reset: `SET`, temporary tables and MySQL's `GET_LOCK` stay on the
 connection for the next caller, so set them on a connection of your own.
 
-Transactions do not nest. A second `sql.withTransaction` on a connection that
+### When every connection is in use
+
+A call on a pool waits up to 30 seconds for a connection. Tasks get connections in
+the order in which they asked. If the time runs out, nothing was sent and the error
+says what the connections are used for:
+
+```text
+pool is busy: waited 30000 ms for one of 8 connections; in use by SELECT * FROM birds
+for 31544 ms, a transaction for 30012 ms
+```
+
+This usually means that a block does slow work while it has a connection, or that
+the pool is too small. `waitingAtMost` gives the same pool another limit. The limit
+covers only the wait for a connection. Use `tasks.withTimeout` to limit the
+statement too:
+
+```finch
+import postgres
+import sql
+
+func report(_ pool: postgres.PostgresPool) -> Result<sql.QueryResult, sql.SqlError> {
+    let patient = pool.waitingAtMost(milliseconds: 120_000)
+    return patient.query("SELECT * FROM birds", params: [])
+}
+```
+
+Servers close connections that are idle for long, and all of them when they restart.
+The pool looks at a connection before it lends it, without waiting, and opens another
+one if the server has closed it. A connection can still fail during a statement. You
+then get the error, because the pool cannot know whether the server ran the statement.
+
+### Transactions do not nest
+
+A second `sql.withTransaction` on a connection that
 already has one returns `.err(.transaction(...))`, because its `COMMIT` would
 end the outer one. Use `withSavepoint` for that in SQLite. In
 PostgreSQL a transaction with a failed statement cannot commit, so
@@ -293,7 +326,7 @@ can leave the outcome unknown. Check the stored result before retrying.
 
 SQLite lets one connection write at a time and any number read. The writers of a
 `SqlitePool` wait in order, before they borrow a connection. A waiting task uses
-no thread. Reads go on in the meantime and see the last committed state.
+no thread, and gives up with `.err(.busy(...))` after the limit of the pool. Reads go on in the meantime and see the last committed state.
 
 `sql.withTransaction` on a pool takes the write lock at the start, with `BEGIN
 IMMEDIATE`. A transaction can therefore read a value and then change it, and
@@ -431,6 +464,10 @@ func rename(_ pool: redis.RedisPool, from old: String, to new: String) -> Result
     pool.pipeline([["MULTI"], ["RENAME", old, new], ["SET", "renamed", new], ["EXEC"]])
 }
 ```
+
+A call waits up to 30 seconds for a connection and then returns `.err(.busy(...))`.
+Pass `waitingAtMost:` to `RedisPool.create` for another limit. The pool replaces a
+connection that the server closed while it was idle.
 
 Calling `pool.close()` shuts the pool down
 for everyone. It drains idle connections and prevents new checkouts.

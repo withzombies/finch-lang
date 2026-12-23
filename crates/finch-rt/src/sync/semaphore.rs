@@ -22,6 +22,14 @@ pub enum PermitAttempt {
     Busy,
 }
 
+/// Why [`Semaphore::acquire_within`] ended without a permit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoPermit {
+    /// The limit passed first.
+    TooLate,
+    Interrupted(Interruption),
+}
+
 /// Snapshot of semaphore conservation counters.
 ///
 /// Always satisfies `available + held + in_transit == capacity`.
@@ -192,11 +200,35 @@ impl Semaphore {
         G: FnOnce(),
         R: FnOnce(),
     {
+        self.wait_for_permit(None, on_after_uncontended_assign, on_resume_after_park)
+            .map_err(|end| match end {
+                NoPermit::Interrupted(cause) => cause,
+                // Without a limit no wait ends this way.
+                NoPermit::TooLate => Interruption::Cancelled,
+            })
+    }
+
+    /// Waits at most `limit_ms` for a permit. Zero takes a free permit but
+    /// never waits. A permit granted just before the limit is kept.
+    pub fn acquire_within(&self, limit_ms: u64) -> Result<PermitGuard<'_>, NoPermit> {
+        self.wait_for_permit(Some(limit_ms), || {}, || {})
+    }
+
+    fn wait_for_permit<G, R>(
+        &self,
+        limit_ms: Option<u64>,
+        on_after_uncontended_assign: G,
+        on_resume_after_park: R,
+    ) -> Result<PermitGuard<'_>, NoPermit>
+    where
+        G: FnOnce(),
+        R: FnOnce(),
+    {
         let hooks = scheduler_hooks();
 
         // Check cancellation BEFORE uncontended assignment.
         if let Some(intr) = hooks.check_interruption() {
-            return Err(intr);
+            return Err(NoPermit::Interrupted(intr));
         }
 
         let mut ticket = {
@@ -206,12 +238,33 @@ impl Semaphore {
                 on_after_uncontended_assign();
                 return Ok(PermitGuard { sem: self });
             }
+            if limit_ms == Some(0) {
+                return Err(NoPermit::TooLate);
+            }
             st.waiters.push(())
         };
+        let deadline = limit_ms.map(|limit| {
+            let limit = limit.saturating_mul(1_000_000);
+            hooks.now_ns().saturating_add(limit)
+        });
+        // Time ends this wait, so it is never part of a deadlock.
+        let _external_wake = deadline.map(|_| crate::sync::actor::waits::interruptible());
         let mut resume_hook = Some(on_resume_after_park);
 
         loop {
+            // The timer only wakes the task. The list decides, under its
+            // lock, whether the permit or the limit came first.
+            let waiter = ticket.waiter;
+            let timer = deadline.map(|at| {
+                let wake = move || {
+                    scheduler_hooks().wake_waiter(&waiter);
+                };
+                hooks.schedule_timer(at, Box::new(wake))
+            });
             ticket.park();
+            if let Some(timer) = timer {
+                hooks.cancel_timer(timer);
+            }
             if let Some(cb) = resume_hook.take() {
                 cb();
             }
@@ -224,8 +277,13 @@ impl Semaphore {
                     return Ok(PermitGuard { sem: self });
                 }
                 // Withdrew before a grant and owes nothing.
-                Woken::Interrupted(intr, ()) => return Err(intr),
-                Woken::Waiting => {}
+                Woken::Interrupted(intr, ()) => return Err(NoPermit::Interrupted(intr)),
+                Woken::Waiting => {
+                    if deadline.is_some_and(|at| hooks.now_ns() >= at) {
+                        st.waiters.leave(&ticket);
+                        return Err(NoPermit::TooLate);
+                    }
+                }
             }
         }
     }
@@ -358,6 +416,30 @@ pub unsafe extern "C" fn rt_semaphore_acquire(sem: *mut RtSemaphore) -> u8 {
             CallStatus::Ok.as_u8()
         }
         Err(_) => CallStatus::Cancel.as_u8(),
+    }
+}
+
+/// Waits at most `limit_ms` milliseconds for a permit
+/// (`finch_abi::symbols::RT_SEMAPHORE_ACQUIRE_WITHIN`).
+///
+/// Returns `1` with a committed permit, which the caller must release, and
+/// `0` without one. After `0` the caller checks for cancellation, because
+/// that ends the wait too.
+///
+/// # Safety
+/// `sem` must be a valid live pointer returned by `rt_semaphore_new`.
+// KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_semaphore_acquire_within(sem: *mut RtSemaphore, limit_ms: i64) -> u8 {
+    // SAFETY: Caller holds a semaphore claim for the duration of this call.
+    // KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
+    let sem_ref = unsafe { semaphore(sem) };
+    match sem_ref.acquire_within(u64::try_from(limit_ms).unwrap_or(0)) {
+        Ok(guard) => {
+            std::mem::forget(guard);
+            1
+        }
+        Err(_) => 0,
     }
 }
 

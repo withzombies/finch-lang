@@ -135,6 +135,7 @@ pub(crate) fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
         RT_STRING_SLICE_UTF8 | RT_STRING_BYTE_OFFSET_OF | RT_STRING_FROM_UTF8_ARRAY => {
             (&[Words, Out], Optional)
         }
+        RT_SEMAPHORE_ACQUIRE_WITHIN => (&[Word(0), Word(1)], Value),
         RT_MUTEX_LOCK_MULTI | RT_MUTEX_UNLOCK_MULTI => (&[Data(0), Word(1)], Status),
 
         RT_TASK_BIND => (&[Word(0), Address(1), Elems(Of::Arg(1))], Value),

@@ -60,6 +60,9 @@ impl RedisConn {
     }
 }
 
+/// How long a call waits for a connection of a pool unless the program says otherwise.
+pub let defaultPoolWaitMillis = 30_000
+
 /// A bounded, `Send` connection pool. A `Semaphore` caps concurrent checkouts,
 /// healthy links return to the idle list, and links that failed with connection or
 /// protocol errors are closed and evicted.
@@ -67,20 +70,24 @@ pub class RedisPool {
     let address: String
     let options: RedisOptions
     let dialer: RedisDialer
+    let size: Int
     let permits: Semaphore
     let idle: Mutex<[RedisStream]>
     let opened: Atomic<Int>
     let evicted: Atomic<Int>
     let shutdown: Atomic<Int>
+    let waitLimit: Int
 }
 
 impl RedisPool {
-    /// Creates a pool of at most `maxConnections` links to `address`.
+    /// Creates a pool of at most `maxConnections` links to `address`. A call waits up to
+    /// `waitingAtMost` milliseconds for one of them and then returns `.busy`.
     pub static func create(
         _ address: String,
         options: RedisOptions,
         dialer: RedisDialer,
-        maxConnections: Int
+        maxConnections: Int,
+        waitingAtMost waitLimit: Int = defaultPoolWaitMillis
     ) -> RedisPool {
         let none: [RedisStream] = []
         let size = if maxConnections < 1 { 1 } else { maxConnections }
@@ -88,11 +95,13 @@ impl RedisPool {
             address: address,
             options: options,
             dialer: dialer,
+            size: size,
             permits: Semaphore(size),
             idle: Mutex(none),
             opened: Atomic(0),
             evicted: Atomic(0),
-            shutdown: Atomic(0)
+            shutdown: Atomic(0),
+            waitLimit: waitLimit
         )
     }
 
@@ -101,13 +110,14 @@ impl RedisPool {
     /// It closes one that is still in a transaction, watches a key or has another
     /// database, user or setting.
     pub func withConnection<T>(_ body: (RedisConn) -> Result<T, RedisError>) -> Result<T, RedisError> {
-        return self.permits.withPermit {
+        let answer = self.permits.withPermit(waitingAtMost: self.waitLimit) {
             let link = self.checkout()?
             let conn = RedisConn(stream: link, options: self.options)
             let result = link.exchange { body(conn) }
             self.checkin(link)
             return result
         }
+        return answer ?? .err(.busy(f"waited {self.waitLimit} ms for one of {self.size} connections"))
     }
 
     /// Pipelines `commands` over one pooled connection. A whole transaction from
@@ -145,18 +155,13 @@ impl RedisPool {
     }
 
     func checkout() -> Result<RedisStream, RedisError> {
+        while let link = self.idle.withLock({ items in (items.removingLast(), items.last) }) {
+            if link.isQuiet() { return .ok(link) }
+            // The server closed it, for example after its idle limit or a restart.
+            self.evict(link)
+        }
         if self.shutdown.read() > 0 {
             return .err(.closed)
-        }
-        let reused: RedisStream? = self.idle.withLock { items in
-            if items.isEmpty {
-                let none: RedisStream? = nil
-                return (items, none)
-            }
-            return (items.removingLast(), items.last)
-        }
-        if let link = reused {
-            return .ok(link)
         }
         let link = self.dialer.dial(self.address)?
         match redisHandshake(link, options: self.options) {
@@ -171,13 +176,17 @@ impl RedisPool {
     }
 
     func checkin(_ link: RedisStream) {
-        if link.state.read().isClean() && !link.isClosed() {
+        if link.state.read().isClean() && link.isQuiet() {
             let kept = self.idle.withLock { items in
                 if self.shutdown.read() > 0 { return (items, false) }
                 return (items.appending(link), true)
             }
             if kept { return }
         }
+        self.evict(link)
+    }
+
+    func evict(_ link: RedisStream) {
         link.close()
         _ = self.evicted.add(1)
     }
@@ -267,6 +276,8 @@ pub enum RedisError: Equatable, Debug {
     case typeMismatch(String)
     /// The connection or pool is closed.
     case closed
+    /// Every connection of the pool stayed in use for the whole wait. Nothing was sent.
+    case busy(String)
     /// Authentication failed (`WRONGPASS`, `NOAUTH`).
     case auth(String)
     /// This connection or pool cannot run the command. Nothing was sent.
@@ -307,6 +318,7 @@ impl Display for RedisError {
             case let .server(m) => "redis server error: " + m
             case let .typeMismatch(m) => "redis type mismatch: " + m
             case .closed => "redis connection closed"
+            case let .busy(m) => "redis pool is busy: " + m
             case let .unsupported(m) => "redis command not supported here: " + m
             case let .auth(m) => "redis authentication failed: " + m
         }

@@ -233,6 +233,10 @@ impl MySqlConn {
 
     func autocommits() -> Bool { (self.state.status.read() & SERVER_STATUS_AUTOCOMMIT) != 0 }
 
+    // Closed by neither side, with no message waiting. Servers send an error before
+    // they hang up on an idle connection.
+    func isQuiet() -> Bool { self.state.closedFlag.read() == 0 && self.stream.isQuiet() }
+
     func inTransaction() -> Bool { (self.state.status.read() & SERVER_STATUS_IN_TRANS) != 0 }
 
     // An error packet ends the reply and leaves the session usable, unless it

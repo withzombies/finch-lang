@@ -204,6 +204,20 @@ impl WireStream {
         if case let .secure(layer) = self.backend { layer.innermost } else { self.backend }
     }
 
+    /// Whether the stream is open and the peer has neither closed it nor sent anything that
+    /// is still unread. Between two requests anything else means that the connection should
+    /// not be used again. This never waits. A custom transport cannot be asked, so only the
+    /// local end counts there.
+    pub func isQuiet() -> Bool {
+        if self.isClosed() || self.bufferedCount() > 0 { return false }
+        return match self.backend {
+            case let .tcp(socket) => socket.isQuiet()
+            case let .memory(inbox, _) => inbox.isQuiet()
+            case let .secure(layer) => layer.tls.isQuiet() && layer.raw.isQuiet()
+            case .custom(_) => true
+        }
+    }
+
     /// Whether the local end of this stream was closed or cancelled.
     pub func isClosed() -> Bool { self.pending.closed.read() > 0 }
 

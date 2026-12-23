@@ -72,6 +72,7 @@ impl SemaContext {
 
         let work = self.type_parameter("T", &[]);
         let tried = self.type_parameter("T", &[]);
+        let timed = self.type_parameter("T", &[]);
         declare! { self, Owner::Method(WellKnown::Semaphore);
             SemaphoreAcquireMethod "acquire"() -> Ty::Void,
                 parks("Semaphore.acquire", "`Semaphore.acquire` can park waiting for a permit");
@@ -82,6 +83,12 @@ impl SemaContext {
                 arg("work", func([], work.ty())).at_most_once(),
             ) -> work.ty(),
                 generic([work]),
+                parks("Semaphore.withPermit", "`Semaphore.withPermit` can park acquiring a permit");
+            SemaphoreWithPermitWithinMethod "withPermit"(
+                named("waitingAtMost", Ty::int()),
+                arg("work", func([], timed.ty())).at_most_once(),
+            ) -> Ty::optional(timed.ty()),
+                generic([timed]),
                 parks("Semaphore.withPermit", "`Semaphore.withPermit` can park acquiring a permit");
             SemaphoreTryWithPermitMethod "tryWithPermit"(
                 arg("work", func([], tried.ty())).at_most_once(),
@@ -281,6 +288,7 @@ impl SemaContext {
                 parks("Socket.io", waits);
             SocketWriteBytesMethod "writeBytes"(arg("bytes", bytes())) -> io_result(Ty::Void),
                 parks("Socket.io", waits);
+            SocketIsQuietMethod "isQuiet"() -> Ty::Bool, exit_safe();
             SocketCloseMethod "close"() -> Ty::Void, exit_safe();
         }
 

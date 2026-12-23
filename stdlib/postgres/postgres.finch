@@ -279,6 +279,10 @@ impl PostgresConn {
     }
 
     // ReadyForQuery reports a working or failed transaction after every statement.
+    // Closed by neither side, with no message waiting. Servers send an error before
+    // they hang up on an idle connection.
+    func isQuiet() -> Bool { self.state.closedFlag.read() == 0 && self.stream.isQuiet() }
+
     func inTransaction() -> Bool { self.state.txStatus.read() != 73 }
 
     // Rolls back a transaction that nothing would end. The caller has the turn.

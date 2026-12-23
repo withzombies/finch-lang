@@ -280,7 +280,12 @@ impl FnLowerer<'_, '_> {
     ) -> Option<Operand> {
         let ty = self.ctx.lower_ty(&ty);
         let permits = self.b.save(value, ty, span);
-        let work = self.save_expr(args.first()?)?;
+        let (work, limit) = args.split_last()?;
+        let limit = match limit.first() {
+            Some(limit) => Some(self.save_expr(limit)?),
+            None => None,
+        };
+        let work = self.save_expr(work)?;
         let args = vec![Operand::copy_local(permits)];
         let run = |b: &mut MirBuilder, result: &MirType, exits: ScopedBodyTargets| {
             let dest = (!result.is_void()).then_some(exits.result_local);
@@ -305,12 +310,23 @@ impl FnLowerer<'_, '_> {
         let optional = *optional;
         let value = self.ctx.lower_ty(&value);
         let out = self.b.new_temp(result, None, span);
-        let granted =
-            self.b
-                .runtime_value(RT_SEMAPHORE_TRY_ACQUIRE, args.clone(), MirType::u8(), span);
+        let mut attempt = args.clone();
+        attempt.extend(limit.map(Operand::copy_local));
+        let symbol = match limit {
+            Some(_) => RT_SEMAPHORE_ACQUIRE_WITHIN,
+            None => RT_SEMAPHORE_TRY_ACQUIRE,
+        };
+        let granted = self.b.runtime_value(symbol, attempt, MirType::u8(), span);
         let (granted, busy) = self.b.fork(granted, span);
         let done = self.b.new_block();
         self.b.switch_to_block(busy);
+        if limit.is_some() {
+            // Cancellation can also end the wait. It must not look like `nil`.
+            let late = self.b.new_block();
+            let cancel = self.make_cancel_block(span);
+            self.b.poll_or_cancel(late, Some(cancel), span);
+            self.b.switch_to_block(late);
+        }
         self.b
             .set_variant(out, optional, OPT_NONE_TAG, Vec::new(), span);
         self.b.goto(done, span);

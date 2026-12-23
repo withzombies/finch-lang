@@ -594,6 +594,8 @@ well_known! {
     JsonDecodeIgnoringUnknownKeys = 487,
     EncoderFloatMethod = 488,
     DecoderFloatMethod = 489,
+    SemaphoreWithPermitWithinMethod = 490,
+    SocketIsQuietMethod = 491,
 }
 
 impl WellKnown {
@@ -651,6 +653,7 @@ impl WellKnown {
                 | Self::IntMaxMethod
                 | Self::IntClampedToMethod
                 | Self::SocketCloseMethod
+                | Self::SocketIsQuietMethod
                 | Self::UdpClose
                 | Self::FileCloseMethod
                 | Self::ListenerLocalPortMethod
@@ -701,6 +704,7 @@ impl WellKnown {
                 | Self::SyncWithLocks10
                 | Self::SemaphoreAcquireMethod
                 | Self::SemaphoreWithPermitMethod
+                | Self::SemaphoreWithPermitWithinMethod
                 | Self::ServiceCallMethod
                 | Self::ScopeServeMethod
                 | Self::ChannelSendMethod

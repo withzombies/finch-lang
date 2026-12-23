@@ -127,6 +127,10 @@ fn no_peer(_: &Socket) -> Result<std::net::SocketAddr, IoError> {
     panic!("absent socket peer")
 }
 #[cfg(kani)]
+fn no_look(_: &Socket) -> bool {
+    panic!("absent socket look")
+}
+#[cfg(kani)]
 fn no_socket_close(_: &Socket) {
     panic!("absent socket close")
 }
@@ -157,6 +161,10 @@ fn absent_socket(limit: i64) {
             rt_finch_socket_peer_endpoint(null_mut(), &mut value, &mut error),
             IOERR_CLOSED
         );
+        assert!(
+            !rt_finch_socket_is_quiet(null_mut()),
+            "a missing socket is not ready for reuse"
+        );
         rt_finch_socket_close(null_mut());
     }
     assert!(
@@ -179,6 +187,7 @@ fn absent_socket(limit: i64) {
     kani::stub(crate::io::socket::Socket::write_all, no_socket_write)
 )]
 #[cfg_attr(kani, kani::stub(crate::io::socket::Socket::peer_addr, no_peer))]
+#[cfg_attr(kani, kani::stub(crate::io::socket::Socket::is_quiet, no_look))]
 #[cfg_attr(kani, kani::stub(crate::io::socket::Socket::close, no_socket_close))]
 pub(super) fn proof_io_absent_socket() {
     #[cfg(kani)]

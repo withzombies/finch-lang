@@ -97,6 +97,17 @@ enum StreamCleanup {
     case memory(MemoryEndpoint)
 }
 
+impl StreamCleanup {
+    // A user's transport cannot be asked.
+    func isQuiet() -> Bool {
+        match self {
+            case let .tcp(socket) => socket.isQuiet()
+            case let .memory(endpoint) => endpoint.inbox.isQuiet()
+            case .custom => true
+        }
+    }
+}
+
 impl RedisStream {
     /// Wraps a transport with an empty read buffer.
     pub static func wrap(_ transport: any RedisTransport & Send) -> RedisStream {
@@ -125,6 +136,10 @@ impl RedisStream {
 
     /// True if this stream was closed or its exchange was cancelled.
     pub func isClosed() -> Bool { self.closed.read() > 0 }
+
+    // Open on both sides and with nothing to read. Anything that arrives between two
+    // requests would be taken for the next reply.
+    func isQuiet() -> Bool { !self.isClosed() && self.unread.count() == 0 && self.cleanup.isQuiet() }
 
     /// Close this stream after the block. Cancellation invalidates all
     /// aliases and closes built-in transports without invoking user code.

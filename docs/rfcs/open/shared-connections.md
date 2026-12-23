@@ -1,8 +1,8 @@
 # RFC — Sharing database connections between tasks
 
-**Status** — Accepted in part, not implemented. Four [decisions](#decisions) were taken
-on 22 December 2026 and two are open. Examples marked `ignore` show the proposed API and
-do not compile yet.
+**Status** — Accepted. Part 1 is implemented and part 2 is not. All
+[decisions](#decisions) are taken. Examples marked `ignore` show the proposed API and do
+not compile on their own.
 
 ## Summary
 
@@ -342,19 +342,20 @@ Taken on 22 December 2026:
 3. The wait for a pool connection has a default limit.
 4. `BEGIN` and similar commands as text are refused on a shared connection.
 
-Open, with the recommendation first:
+Taken on 23 December 2026, when the work on this RFC was approved with its
+recommendations:
 
 5. **The name of the module.** *`connections`*. Short names such as `link` clash with the
    variables that drivers use.
 6. **How a driver reports a reply.** *Named cases*, `.answer` and `.refused`. A nested
    `Result` needs no new type, but `.ok(.err(e))` is hard to read.
-
 7. **The default time limit of decision 3.** *30 seconds*, adjustable for each pool. Other
    libraries use about the same.
 8. **A timed wait for a permit.** *`gate.withPermit(waitingAtMost: ...) { ... }`*. Today
    `tasks.withTimeout { gate.acquire() }` can lose the permit for good, if the time runs out
    just as the task gets it. The limit covers the wait and not the work inside, and the
-   permit always comes back. The pool needs this for decision 3.
+   permit always comes back. The pool needs this for decision 3. The limit is a number of
+   milliseconds, as everywhere else, until there is a `Duration` type.
 
 ## Plan
 
@@ -362,9 +363,10 @@ Open, with the recommendation first:
 
 1. *Done.* The number in `tx`, and decisions 1, 2 and 4. All the SQL drivers use one type
    for this, `sql.SqlSession`, so most of the work is in one place.
-2. A wait for a permit with a time limit. Today `tasks.withTimeout { gate.acquire() }` can
-   lose the permit for good. Then decision 3.
-3. A way to look at a socket without waiting, and the check for dead connections.
+2. *Done.* A wait for a permit with a time limit. Before, `tasks.withTimeout { gate.acquire() }` could
+   lose the permit for good. Then decision 3. The new error is `.busy`, and it says what
+   each connection is used for.
+3. *Done.* `Socket.isQuiet()`, a way to look at a socket without waiting, and the check for dead connections.
 
 **Part 2:**
 

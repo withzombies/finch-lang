@@ -206,6 +206,7 @@ runtime_symbols! {
     RT_MUTEX_UNLOCK_MULTI(Ptr, I64) = "rt_mutex_unlock_multi";
     RT_SEMAPHORE_NEW(I64) -> Ptr = "rt_semaphore_new";
     RT_SEMAPHORE_ACQUIRE(Ptr) -> I8 = "rt_semaphore_acquire", parks;
+    RT_SEMAPHORE_ACQUIRE_WITHIN(Ptr, I64) -> I8 = "rt_semaphore_acquire_within", parks;
     RT_SEMAPHORE_TRY_ACQUIRE(Ptr) -> I8 = "rt_semaphore_try_acquire";
     RT_SEMAPHORE_RELEASE(Ptr) = "rt_semaphore_release";
     RT_SERVICE_NEW(I64) -> Ptr = "rt_service_new";
@@ -362,6 +363,7 @@ runtime_symbols! {
     RT_FINCH_LISTENER_LOCAL_PORT(Ptr) -> I64 = "rt_finch_listener_local_port";
     RT_FINCH_LISTENER_CLOSE(Ptr) = "rt_finch_listener_close";
     RT_FINCH_UDP_CLOSE(Ptr) = "rt_finch_udp_close";
+    RT_FINCH_SOCKET_IS_QUIET(Ptr) -> I8 = "rt_finch_socket_is_quiet";
     RT_FINCH_SOCKET_CLOSE(Ptr) = "rt_finch_socket_close";
     RT_FINCH_FILE_CLOSE(Ptr) = "rt_finch_file_close";
 

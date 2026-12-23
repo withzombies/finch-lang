@@ -662,7 +662,9 @@ network round trip of 20 ms, and TLS.
    *Recommended: accept it for now.* The message says what to do, and without the id
    a parallel worker would hang. The rule would be exact if the hold also knew in
    which scope a task runs, which needs help from the runtime.
-4. **Should `busy` be its own error?** *Recommended: yes*, and before 1.0.
+
+Answered: `SqlError.busy` is its own error. The [pools](shared-connections.md#what-the-pool-does)
+return it when a task waited in vain for a connection.
 
 ## Future possibilities
 

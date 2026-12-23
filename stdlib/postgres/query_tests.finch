@@ -337,6 +337,46 @@ func pgPoolEvictsBrokenConnectionAndOpensReplacement() {
 }
 
 @Test
+func pgPoolReplacesAConnectionThatTheServerClosedWhileItWasIdle() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("pg-idle:5432"))
+    let state = makePgMockState()
+    let opts = PgServerOptions(authMode: "ok", password: "", allowSsl: false, sslKey: 0)
+    let cfg = PostgresConfig.connect(host: "pg-idle", port: 5432, user: "u", password: "", database: "db")
+        .withDialer(sql.WireDialer.memory(net))
+    let pool = PostgresPool.create(cfg, maxConnections: 1)
+    let restart = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            if case let .ok(raw) = listener.accept(), case let .ok(s) = servePgStartupRes(raw, opts, state) {
+                _ = readBackendMessage(s)
+                pgSendCmdComplete(s, "SELECT 0")
+                pgSendReady(s, status: 73)
+                while restart.read() == 0 { tasks.sleep(milliseconds: 1) }
+                // A server says why before it hangs up. Nobody asked for this message.
+                pgSendError(s, code: "57P01", msg: "terminating connection due to administrator command")
+                s.close()
+                _ = restart.add(1)
+            }
+            if case let .ok(raw) = listener.accept() { servePgConnection(raw, opts, state) }
+        }
+        // `pinned` sends nothing itself, so the one message is this query.
+        #expect(pool.pinned { db in
+            match db.pinnedConn {
+                case let .some(conn) => conn.simpleQuery("SELECT 1")
+                case nil => .err(.closed)
+            }
+        }.isOk)
+        _ = restart.add(1)
+        while restart.read() < 2 { tasks.sleep(milliseconds: 1) }
+        let name = sql.queryOne(pool, "SELECT * FROM users WHERE id = $1", params: [.int(1)], decodeRow: { r in r.text("name") })
+        #expect(name == .ok("Ada"))
+        #expect(pool.evictedCount() == 1 && pool.openedCount() == 2)
+        pool.close()
+    }
+}
+
+@Test
 func pgDataRowMustMatchDescription() {
     let name = PgColMeta(name: "name", oid: PG_OID_TEXT, format: 0)
     let empty: [UInt8] = [0, 1, 0, 0, 0, 0]

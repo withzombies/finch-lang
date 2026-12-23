@@ -19,6 +19,7 @@ pub struct MySqlPool {
     pub let config: MySqlConfig
     let pool: sql.SqlPool<MySqlConn>
     let pinnedConn: MySqlConn?
+    let waitLimit: Int = sql.defaultPoolWaitMillis
 }
 
 impl MySqlPool {
@@ -30,6 +31,10 @@ impl MySqlPool {
             pinnedConn: nil
         )
     }
+
+    /// The same pool with another limit for the wait for a connection. Without this, a
+    /// call returns `.busy` after 30 seconds. The limit does not apply to the statement.
+    pub func waitingAtMost(milliseconds: Int) -> MySqlPool { self.copy(waitLimit: milliseconds) }
 
     /// Number of currently idle connections in the pool.
     pub func idleCount() -> Int {
@@ -57,12 +62,15 @@ impl MySqlPool {
     }
 
     // A transaction already holds its connection. Anything else borrows one.
-    func lend<T>(_ body: (MySqlConn) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+    func lend<T>(for purpose: String, _ body: (MySqlConn) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
         if let conn = self.pinnedConn { return body(conn) }
         return sql.poolWithConnection(
             self.pool,
+            waitingAtMost: self.waitLimit,
+            purpose: purpose,
             open: { MySqlConn.connect(self.config) },
-            isClosed: { c in c.isClosed() },
+            // An open transaction is left over from a borrower that was cancelled.
+            isUsable: { c in !c.inTransaction() && c.isQuiet() },
             discard: { c in c.close() },
             body: { conn in
                 let result = body(conn)
@@ -81,25 +89,25 @@ impl sql.SqlExecutor for MySqlPool {
     }
 
     func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
-        self.lend { conn in conn.execute(sqlText, params: params) }
+        self.lend(for: sqlText) { conn in conn.execute(sqlText, params: params) }
     }
 
     func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        self.lend { conn in conn.query(sqlText, params: params) }
+        self.lend(for: sqlText) { conn in conn.query(sqlText, params: params) }
     }
 
     func beginTransaction() -> Result<Void, sql.SqlError> {
-        self.lend { conn in conn.beginTransaction() }
+        self.lend(for: "BEGIN") { conn in conn.beginTransaction() }
     }
 
     func commitTransaction() -> Result<Void, sql.SqlError> {
-        self.lend { conn in conn.commitTransaction() }
+        self.lend(for: "COMMIT") { conn in conn.commitTransaction() }
     }
 
     func pinned<T>(_ body: (MySqlPool) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
         if self.pinnedConn.isSome { return body(self) }
-        return self.lend { conn in conn.pinned { conn in
-            let leased = MySqlPool(config: self.config, pool: self.pool, pinnedConn: .some(conn))
+        return self.lend(for: "a transaction") { conn in conn.pinned { conn in
+            let leased = self.copy(pinnedConn: .some(conn))
             return body(leased)
         } }
     }

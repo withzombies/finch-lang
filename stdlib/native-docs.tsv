@@ -225,7 +225,7 @@ Semaphore.acquire	Waits for one permit. The caller must release it after use.
 Semaphore.release	Returns one permit and lets a waiting task proceed when possible.
 Semaphore.tryAcquire	Takes a permit immediately if available and reports `.busy` otherwise.
 Semaphore.tryWithPermit	Runs the body only if a permit is immediately available, then releases it. Returns `nil` when busy.
-Semaphore.withPermit	Waits for a permit, runs the body and releases the permit on every exit.
+Semaphore.withPermit	Waits for a permit, runs the body and releases the permit on every exit. With `waitingAtMost:` it waits at most that many milliseconds and returns `nil` if no permit was free in time.
 Send	Marks types that Finch can safely share across task boundaries.
 SendError	Distinguishes a closed destination from one that is temporarily full.
 SendError.case.closed	The receiver has closed.
@@ -254,6 +254,7 @@ Set.union	Combines both sets, including each distinct member once.
 Socket	A shareable TCP connection. A read and a write can proceed concurrently.
 Socket.close	Closes the connection for all aliases. Repeated closes are harmless.
 Socket.connect	Opens a TCP connection. The timed host overload shares its deadline across lookup and connection attempts.
+Socket.isQuiet	Whether the peer has neither closed the connection nor sent anything still unread. Looks once and never waits. A pool uses it to find a connection that the server closed.
 Socket.peerEndpoint	Returns the connected peer's numeric address and port as text.
 Socket.read	Reads up to the byte limit. With a positive limit, an empty array signals end of stream.
 Socket.readByte	Returns one byte as an integer from 0 through 255, or `.err(.closed)` at end of stream.
