@@ -1,0 +1,79 @@
+// How long does a call to an actor take while the runtime looks for
+// unreachable actors? One actor holds many objects. The program calls it, or
+// an actor that has nothing to do with it, and keeps the longest time.
+//
+// `--times` prints the times, with up to a million objects. The search may use
+// a hundredth of the time, so a run has to last long enough for one. The other
+// modes only check that calls and searches do not disturb each other.
+import log
+import process
+import tasks
+
+class Node { let n: Int  let next: Node?  let owner: Holder? }
+
+actor Holder { var nodes: [Node] = [] }
+
+impl Holder {
+    func fill(_ count: Int) {
+        self.nodes = (0..<count).stream().map { i in Node(n: i, next: nil, owner: nil) }.toArray()
+    }
+    func size() -> Int { self.nodes.count }
+}
+
+actor Counter { var n: Int = 0 }
+
+impl Counter {
+    func add() -> Int {
+        self.n += 1
+        return self.n
+    }
+}
+
+// Ordinary safe points, at which a search may begin.
+func rest(milliseconds: Int) {
+    let start = log.Instant.now()
+    while log.Instant.now().elapsedMicros(since: start) < milliseconds * 1_000 {
+        tasks.sleep(milliseconds: 1)
+    }
+}
+
+// The longest of the calls that begin within this time, in microseconds.
+func longest(milliseconds: Int, _ call: () -> Int) -> Int {
+    let start = log.Instant.now()
+    var worst = 0
+    while log.Instant.now().elapsedMicros(since: start) < milliseconds * 1_000 {
+        let one = log.Instant.now()
+        _ = call()
+        worst = worst.max(log.Instant.now().elapsedMicros(since: one))
+    }
+    return worst
+}
+
+func measure(_ count: Int, milliseconds: Int) {
+    let holder = Holder()
+    holder.fill(count)
+    let counter = Counter()
+    par let searches = rest(milliseconds: milliseconds)
+    let elsewhere = longest(milliseconds: milliseconds) { counter.add() }
+    _ = searches
+    par let more = rest(milliseconds: milliseconds)
+    let itself = longest(milliseconds: milliseconds) { holder.size() }
+    _ = more
+    precondition(holder.size() == count)
+    if process.args().contains("--times") {
+        print(f"{count} objects: longest call to another actor {elsewhere} us, to their own {itself} us")
+    }
+}
+
+func main() {
+    let args = process.args()
+    let (sizes, milliseconds) = if args.contains("--times") {
+        ([0, 100_000, 1_000_000], 20_000)
+    } else if args.contains("--heavy") {
+        ([0, 10_000, 100_000], 500)
+    } else {
+        ([0, 1_000], 100)
+    }
+    for size in sizes { measure(size, milliseconds: milliseconds) }
+    print(f"ok actor_pauses sizes={sizes.count}")
+}
