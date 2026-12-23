@@ -25,7 +25,6 @@ pub class SqlPool<C: Send> {
     pub let maxConnections: Int
     let gate: Semaphore
     let shelf: Mutex<PoolShelf<C>>
-    let opened: Atomic<Int> = Atomic(0)
     let evicted: Atomic<Int> = Atomic(0)
     // The borrower that the running task belongs to. A task can outlive it.
     let borrower: tasks.Scoped<PoolBorrower?>
@@ -39,6 +38,9 @@ struct PoolShelf<C: Send> {
     let lent: [Int: PoolLoan<C>]
     let loans: Int
     let peak: Int
+    // Counted when the pool takes the connection. A task that is cancelled right after
+    // `open` drops its connection, which closes it.
+    let opened: Int
     let isClosed: Bool
 }
 
@@ -69,7 +71,7 @@ pub func poolRefusal<C: Send>(_ pool: SqlPool<C>) -> SqlError? {
 /// Creates an empty pool allowing at most `maxConnections` (minimum 1) concurrent checkouts.
 pub func makeSqlPool<C: Send>(maxConnections: Int) -> SqlPool<C> {
     let cap = if maxConnections < 1 { 1 } else { maxConnections }
-    let shelf: PoolShelf<C> = PoolShelf(idle: [], lent: [:], loans: 0, peak: 0, isClosed: false)
+    let shelf: PoolShelf<C> = PoolShelf(idle: [], lent: [:], loans: 0, peak: 0, opened: 0, isClosed: false)
     return SqlPool(
         maxConnections: cap,
         gate: Semaphore(cap),
@@ -130,8 +132,10 @@ impl<C: Send> SqlPool<C> {
         // A waiter may have queued before the pool was shut down.
         if self.shelf.read().isClosed { return .err(.closed) }
         let fresh = open()?
-        _ = self.opened.add(1)
-        return .ok((self.shelf.withLock { shelf in shelf.lending(fresh, to: borrower) }, fresh))
+        let number = self.shelf.withLock { shelf in
+            shelf.copy(opened: shelf.opened + 1).lending(fresh, to: borrower)
+        }
+        return .ok((number, fresh))
     }
 
     func takeIdle(_ borrower: PoolBorrower) -> (Int, C)? {
@@ -218,9 +222,9 @@ pub func poolIdleCount<C: Send>(_ pool: SqlPool<C>) -> Int {
     pool.shelf.read().unused().count
 }
 
-/// Total connections opened over the pool's lifetime.
+/// Total connections that the pool received over its lifetime.
 pub func poolOpenedCount<C: Send>(_ pool: SqlPool<C>) -> Int {
-    pool.opened.read()
+    pool.shelf.read().opened
 }
 
 /// Total connections found closed before or after a checkout.

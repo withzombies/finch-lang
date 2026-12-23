@@ -185,6 +185,40 @@ func sqlPoolGetsAConnectionBackFromACancelledTask() {
     #expect(poolOpenedCount(pool) == 1 && poolIdleCount(pool) == 1)
 }
 
+// The time limit passes while `open` works without a wait, so the task ends before the
+// pool has its connection.
+@Test
+func sqlPoolCountsOnlyTheConnectionsThatItReceived() {
+    let pool: SqlPool<FakeConn> = makeSqlPool(maxConnections: 1)
+    let ids = Atomic(0)
+    for _ in 0..<3 {
+        let late: Result<Int, tasks.TimeoutError<SqlError>> = tasks.withTimeout(milliseconds: 2) {
+            poolWithConnection(
+                pool, open: { .ok(openedSlowly(ids)) }, isUsable: { _ in true }, discard: { _ in }, body: { c in .ok(c.id) }
+            )
+        }
+        #expect(late.isErr)
+    }
+    #expect(ids.read() == 3 && poolOpenedCount(pool) == 0 && poolIdleCount(pool) == 0)
+    #expect(borrowed(pool, ids, within: 1000, for: "SELECT 1") { c in .ok(c.id) } == .ok(4))
+    #expect(poolOpenedCount(pool) == 1 && poolIdleCount(pool) == 1)
+}
+
+// Calls instead of a loop, because a loop ends at once when its task is cancelled.
+func openedSlowly(_ ids: Atomic<Int>) -> FakeConn {
+    let start = rt_monotonic_micros()
+    let conn = FakeConn(id: ids.add(1))
+    busyUntil(start + 20_000, 24)
+    return conn
+}
+
+func busyUntil(_ end: Int, _ depth: Int) {
+    if depth == 0 || rt_monotonic_micros() > end { return }
+    busyUntil(end, depth - 1)
+    busyUntil(end, depth - 1)
+    _ = rt_monotonic_micros()
+}
+
 @Test
 func sqlPoolKeepsEveryConnectionWhileTasksGiveUpOrAreCancelled() {
     let pool: SqlPool<FakeConn> = makeSqlPool(maxConnections: 3)
