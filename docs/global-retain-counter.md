@@ -1,8 +1,7 @@
 # Bug — All tasks meet at one counter
 
-**Status** — Open. The repair is accepted and comes right after the shared connections.
-[The RFC on unreachable actors](rfcs/open/unreachable-actors.md) proposes how, and
-[question 33](rfcs/questions.md#unreachable-actors) decides it.
+**Status** — Open. The repair is decided and comes right after the shared connections:
+[divide the counter](rfcs/open/unreachable-actors.md#the-proposal-divide-the-counter).
 
 **Severity** — High for servers. Programs stay correct, but more cores do not make them
 faster.
@@ -148,12 +147,11 @@ separate, smaller cost, which appears only if several tasks use the *same* objec
 ## The repair
 
 1. Add this program to the scaling test, so that the problem cannot return.
-2. Split the counter into two parts for each core. A task uses one of them. The search closes all parts
-   before it compares the counts. This covers every type, also closures and routes.
+2. Split the counter into two parts for each core. A task uses one of them. The search closes
+   all parts before it compares the counts. This covers every type, also closures and routes.
 
-This is what we recommend. Only the runtime changes. A mistake here could free an object that
-is still in use, so the proofs of the actor search, Miri and the sanitizers have to cover the
-new version. The RFC has [the design](rfcs/open/unreachable-actors.md#the-proposal-divide-the-counter),
+Only the runtime changes. A mistake here could free an object that is still in use, so the
+proofs of the actor search, Miri and the sanitizers have to cover the new version. The RFC has [the design](rfcs/open/unreachable-actors.md#the-proposal-divide-the-counter),
 [the alternatives](rfcs/open/unreachable-actors.md#alternatives) and
 [the tests](rfcs/open/unreachable-actors.md#what-the-change-needs).
 

@@ -523,7 +523,7 @@ x64. Atomic instructions behave differently on each.
     again if one shared object is still slow after step 3.
 
 **Decided on 23 December 2026:** the gate is repaired first, on its own, right after the shared
-connections (question 28). How to do it is [question 33](unreachable-actors.md#unresolved-questions).
+connections (question 28). It [divides the counter](unreachable-actors.md#the-proposal-divide-the-counter).
 
 ## Future possibilities
 

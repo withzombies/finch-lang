@@ -1,9 +1,8 @@
 # RFC — Finding unreachable actors without slowing every task
 
-**Status** — The repair of the counter is accepted and comes right after the shared
-connections. This RFC proposes how to do it. The way is not decided yet
-([question 33](#unresolved-questions)), and nothing is implemented. *Today* describes the
-source at `6193d425` (December 2026).
+**Status** — Accepted in part. The counter is divided into two parts for each core, right after
+the shared connections (steps 1a to 1c of the [plan](#plan)). Not implemented yet. The choice
+of what to check is open. *Today* describes the source at `6193d425` (December 2026).
 
 ## Summary
 
@@ -386,9 +385,8 @@ program it found one of three possible results. Do not use its silence as eviden
 
 ## Unresolved questions
 
-33. **How should the counter leave the path of ordinary references?** *Recommended: divide it
-    into two parts for each core and let the search close all of them.* A version next to each count is
-    faster by a few nanoseconds and changes much more.
+Decided on 23 December 2026: divide the counter, as [described above](#the-proposal-divide-the-counter).
+
 34. **Which objects should a search check?** *Recommended: keep today's paced search.* Work on
     its pauses if a program shows that they matter, before any list of suspects.
 35. **Should the small checker join the repository** and run with the other checks? *Recommended:
