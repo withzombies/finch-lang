@@ -257,6 +257,9 @@ pub(crate) fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
         | RT_FINCH_UDP_SEND
         | RT_FINCH_UDP_SEND_TO
         | RT_FINCH_UDP_RECEIVE
+        | RT_FINCH_UDP_SET_BUFFER
+        | RT_FINCH_UDP_BUFFER
+        | RT_FINCH_UDP_DROPPED
         | RT_FINCH_SOCKET_CONNECT
         | RT_FINCH_SOCKET_CONNECT_HOST
         | RT_FINCH_SOCKET_PEER_ENDPOINT

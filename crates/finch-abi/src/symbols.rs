@@ -349,6 +349,9 @@ runtime_symbols! {
     RT_FINCH_UDP_CONNECT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_connect", parks;
     RT_FINCH_UDP_LOCAL(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_local", parks;
     RT_FINCH_UDP_PEER(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_peer", parks;
+    RT_FINCH_UDP_SET_BUFFER(Ptr, I64, I64, Ptr, Ptr) -> I32 = "rt_finch_udp_set_buffer", parks;
+    RT_FINCH_UDP_BUFFER(Ptr, I64, Ptr, Ptr) -> I32 = "rt_finch_udp_buffer", parks;
+    RT_FINCH_UDP_DROPPED(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_dropped", parks;
     RT_FINCH_SOCKET_CONNECT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_connect", parks;
     RT_FINCH_SOCKET_PEER_ENDPOINT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_peer_endpoint", parks;
     RT_FINCH_SOCKET_READ_BYTE(Ptr, Ptr, Ptr) -> I32 = "rt_finch_socket_read_byte", parks;

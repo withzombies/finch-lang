@@ -387,7 +387,11 @@ func greet(_ client: io.UdpSocket) -> Result<Void, IOError> {
 }
 ```
 
-See [UDP packet limits and cleanup](stdlib/io.md#udp-datagrams) for
-empty packets, size limits and cancellation.
+The system also drops packets when a program is too busy to read them.
+A socket has room for 4 MiB of waiting packets, or for less if the system
+does not allow that. See [Room for waiting packets](stdlib/io.md#room-for-waiting-packets)
+to choose a size and to count what was lost, and
+[UDP packet limits and cleanup](stdlib/io.md#udp-datagrams) for empty
+packets, size limits and cancellation.
 
 Next, [encode and decode JSON](json-and-rust-interop.md).

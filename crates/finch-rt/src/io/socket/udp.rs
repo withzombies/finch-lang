@@ -5,6 +5,7 @@ use super::{IoError, PollDirection, SocketInner, acquire_direction_turn};
 use crate::io::{deadline::Deadline, dial};
 use rustix::buffer::spare_capacity;
 use rustix::net::{RecvFlags, recvfrom};
+use socket2::SockRef;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket as Native};
 use std::sync::Arc;
 
@@ -18,6 +19,65 @@ pub(crate) const fn receive_capacity(limit: usize) -> usize {
         MAX_DATAGRAM
     } else {
         limit + 1
+    }
+}
+
+/// Packets wait in the receive buffer while the program is busy, and the
+/// system drops those that do not fit. Its own default holds about 90 packets
+/// of a video call on Linux. Every socket asks for this much instead. The
+/// system uses memory only for packets that wait.
+pub(crate) const USUAL_RECEIVE_BUFFER: usize = 4 * 1024 * 1024;
+
+/// Linux counts its bookkeeping in the size of a buffer. It doubles the size
+/// that a program asks for and reports the doubled one. macOS reports what
+/// was asked for. Divide by this to get the same meaning on both.
+const REPORTED_PER_BYTE: usize = if cfg!(target_os = "linux") { 2 } else { 1 };
+
+pub(crate) const fn usable_size(reported: usize, per_byte: usize) -> usize {
+    reported / per_byte
+}
+
+/// The system takes the size as a C int. Linux reads a negative one as the
+/// largest size it allows and raises a zero to its minimum.
+pub(crate) const fn buffer_request(bytes: i64) -> Option<usize> {
+    if bytes >= 1 && bytes <= i32::MAX as i64 {
+        Some(bytes as usize)
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BufferSide {
+    Receive,
+    Send,
+}
+
+impl BufferSide {
+    fn read(self, socket: &Native) -> Result<usize, IoError> {
+        let socket = SockRef::from(socket);
+        let reported = match self {
+            Self::Receive => socket.recv_buffer_size(),
+            Self::Send => socket.send_buffer_size(),
+        };
+        reported
+            .map(|size| usable_size(size, REPORTED_PER_BYTE))
+            .map_err(dial::io_error)
+    }
+
+    fn ask(self, socket: &Native, bytes: usize) -> Result<(), IoError> {
+        let socket = SockRef::from(socket);
+        let answer = match self {
+            Self::Receive => socket.set_recv_buffer_size(bytes),
+            Self::Send => socket.set_send_buffer_size(bytes),
+        };
+        match answer.map_err(dial::io_error) {
+            // Some versions of macOS refuse a size above the limit and keep
+            // the old buffer. Others give the limit, as Linux does. In both
+            // cases the size that is read afterwards tells the truth.
+            Err(IoError::Os(libc::ENOBUFS)) => Ok(()),
+            other => other,
+        }
     }
 }
 
@@ -51,6 +111,14 @@ impl UdpSocket {
         crate::io::deadline::check_cancellation()?;
         let socket = Native::bind(local).map_err(dial::io_error)?;
         socket.set_nonblocking(true).map_err(dial::io_error)?;
+        // Take what the system allows, and keep a larger system default. The
+        // socket works with any size, so a failure here is not an error.
+        if BufferSide::Receive
+            .read(&socket)
+            .is_ok_and(|size| size < USUAL_RECEIVE_BUFFER)
+        {
+            let _ = BufferSide::Receive.ask(&socket, USUAL_RECEIVE_BUFFER);
+        }
         if let Some(peer) = peer {
             socket.connect(peer).map_err(dial::io_error)?;
         }
@@ -60,22 +128,44 @@ impl UdpSocket {
         })
     }
 
-    pub fn local_addr(&self) -> Result<SocketAddr, IoError> {
+    fn with_native<T>(
+        &self,
+        ask: impl FnOnce(&Native) -> Result<T, IoError>,
+    ) -> Result<T, IoError> {
         let guard = self.inner.fd.read().unwrap_or_else(|e| e.into_inner());
-        guard
-            .as_ref()
-            .ok_or(IoError::Closed)?
-            .local_addr()
-            .map_err(dial::io_error)
+        ask(guard.as_ref().ok_or(IoError::Closed)?)
+    }
+
+    pub fn local_addr(&self) -> Result<SocketAddr, IoError> {
+        self.with_native(|socket| socket.local_addr().map_err(dial::io_error))
     }
 
     pub fn peer_addr(&self) -> Result<SocketAddr, IoError> {
-        let guard = self.inner.fd.read().unwrap_or_else(|e| e.into_inner());
-        guard
-            .as_ref()
-            .ok_or(IoError::Closed)?
-            .peer_addr()
-            .map_err(dial::io_error)
+        self.with_native(|socket| socket.peer_addr().map_err(dial::io_error))
+    }
+
+    /// The size of a buffer, in the bytes that a program would ask for.
+    pub fn buffer_size(&self, side: BufferSide) -> Result<usize, IoError> {
+        self.with_native(|socket| side.read(socket))
+    }
+
+    /// Ask for a size and return what the system gave, which can be less.
+    pub fn set_buffer_size(&self, side: BufferSide, bytes: usize) -> Result<usize, IoError> {
+        self.with_native(|socket| {
+            side.ask(socket, bytes)?;
+            side.read(socket)
+        })
+    }
+
+    /// How many arriving packets the system has dropped at this socket.
+    /// macOS counts them only for the whole machine, so there is no answer.
+    pub fn dropped_packets(&self) -> Result<Option<u32>, IoError> {
+        self.with_native(|_socket| {
+            #[cfg(target_os = "linux")]
+            return Ok(super::option::dropped_packets(_socket));
+            #[cfg(not(target_os = "linux"))]
+            Ok(None)
+        })
     }
 
     /// Send one whole packet on a socket with a fixed peer.

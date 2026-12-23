@@ -3195,6 +3195,25 @@
     ]
   },
   {
+    "id": "socket-partial-option",
+    "path": "crates/finch-rt/src/io/socket/option.rs",
+    "before": "len as usize == size",
+    "after": "len as usize <= size",
+    "harness": "kani_proofs::ffi_and_io::proof_socket_option_words",
+    "expect": "only a complete answer counts",
+    "related": [
+      "every word comes from the system"
+    ]
+  },
+  {
+    "id": "udp-empty-buffer",
+    "path": "crates/finch-rt/src/io/socket/udp.rs",
+    "before": "bytes >= 1 && bytes",
+    "after": "bytes >= 0 && bytes",
+    "harness": "kani_proofs::ffi_and_io::proof_udp_buffer_sizes",
+    "expect": "only positive C int sizes reach the system"
+  },
+  {
     "id": "io-empty-socket-before-lookup",
     "path": "crates/finch-rt/src/io/finch_io.rs",
     "before": "let Some((resource, reply)) = (unsafe { call::request(&sock, &SOCKET, &out_ok, &out_err_msg) })\n    else {\n        return IOERR_CLOSED;\n    };\n    let cap = clamp_finch_io_cap(max_bytes);",

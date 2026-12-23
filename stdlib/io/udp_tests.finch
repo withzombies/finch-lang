@@ -90,3 +90,82 @@ func udpCancelledReadLeavesSocketUsableAndScopedExitClosesAliases() {
     }
     #expect(closed.localAddress() == .err(.closed))
 }
+
+@Test
+func udpBuffersHaveTheSizeThatWasAskedFor() {
+    let sizes: Result<Void, IOError> = withUdpSocket("127.0.0.1:0", buffers: .receive(50_000)) { server in
+        let address = server.localAddress()?
+        #expect((server.receiveBufferSize()?) == 50_000)
+        let sender = UdpSocket.connect(address: address, buffers: .send(60_000))?
+        #expect((sender.sendBufferSize()?) == 60_000)
+        // The other buffer keeps its usual size.
+        #expect((sender.receiveBufferSize()?) > 50_000)
+        let both = UdpSocket.connect(address.description(), buffers: .both(receive: 40_000, send: 30_000))?
+        #expect((both.receiveBufferSize()?) == 40_000 && (both.sendBufferSize()?) == 30_000)
+        return .ok(())
+    }
+    #expect(sizes == .ok(()))
+}
+
+@Test
+func udpRefusesSizesThatMakeNoSenseOrThatTheSystemDoesNotGive() {
+    for size in [0, -1, Int.min, 2_147_483_648, Int.max] {
+        for buffers in [UdpBuffers.receive(size), .send(size), .both(receive: 50_000, send: size)] {
+            guard case let .err(.other(why)) = UdpSocket.bind("127.0.0.1:0", buffers: buffers) else {
+                #expect(false)
+                return
+            }
+            #expect(why.contains("needs a size from 1 to 2147483647 bytes") && why.contains(f"not {size}"))
+        }
+    }
+    // An administrator can allow this much only on Linux, where half of it is the most.
+    guard case let .err(.other(why)) = UdpSocket.bind("127.0.0.1:0", buffers: .receive(2_147_483_647)) else {
+        #expect(false)
+        return
+    }
+    #expect(why.contains("of the 2147483647 bytes for the receive buffer"))
+    #expect(why.contains("net.core.rmem_max") || why.contains("kern.ipc.maxsockbuf"))
+}
+
+// Send before anybody reads. The count comes from the size that the system really gave,
+// so the test also holds where an administrator allows less.
+@Test
+func udpKeepsABurstThatFitsInTheBuffer() {
+    let burst: Result<Void, IOError> = withUdpSocket("127.0.0.1:0") { server in
+        let client = UdpSocket.connect(address: server.localAddress()?)?
+        let packet = (0..<1000).stream().map { _ in UInt8(7) }.toArray()
+        let sent = (server.receiveBufferSize()?) / 2 / packet.count
+        for _ in 0..<sent { client.send(packet)? }
+        var arrived = 0
+        while arrived < sent {
+            let next = tasks.withTimeout(milliseconds: 3000) { server.receive() }
+            guard case .ok(_) = next else { break }
+            arrived += 1
+        }
+        #expect(arrived == sent)
+        let dropped = server.droppedPackets()?
+        #expect(dropped == nil || dropped == .some(0))
+        return .ok(())
+    }
+    #expect(burst == .ok(()))
+}
+
+@Test
+func udpCountsTheLossWhereTheSystemDoes() {
+    let loss: Result<Void, IOError> = withUdpSocket("127.0.0.1:0", buffers: .receive(20_000)) { server in
+        let client = UdpSocket.connect(address: server.localAddress()?)?
+        let packet = (0..<1000).stream().map { _ in UInt8(7) }.toArray()
+        for _ in 0..<200 { client.send(packet)? }
+        if let dropped = server.droppedPackets()? {
+            var arrived = 0
+            while arrived + dropped < 200 {
+                let next = tasks.withTimeout(milliseconds: 3000) { server.receive() }
+                guard case .ok(_) = next else { break }
+                arrived += 1
+            }
+            #expect(dropped > 0 && arrived + dropped == 200)
+        }
+        return .ok(())
+    }
+    #expect(loss == .ok(()))
+}

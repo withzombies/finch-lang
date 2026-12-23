@@ -338,6 +338,12 @@
     "socket-swap-port",
     "socket-truncate-address"
   ],
+  "kani_proofs::ffi_and_io::proof_socket_option_words": [
+    "socket-partial-option"
+  ],
+  "kani_proofs::ffi_and_io::proof_udp_buffer_sizes": [
+    "udp-empty-buffer"
+  ],
   "kani_proofs::foreign_slots::proof_foreign_binary_view": [
     "foreign-accept-invalid-utf8",
     "foreign-truncate-binary"

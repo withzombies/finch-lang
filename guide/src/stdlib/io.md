@@ -335,6 +335,9 @@ an address for a hostname, resolve it with `dns.lookup` first.
 | --- | --- |
 | `UdpSocket.bind(_:)` or `bind(address:)` | Receive from any peer. A local port of zero requests a free port. |
 | `UdpSocket.connect(_:)` or `connect(address:)` | Select a fixed peer on a nonzero port. The kernel filters packets from other sources. |
+| `buffers:` on `bind`, `connect` and `withUdpSocket` | [Choose how much can wait](#room-for-waiting-packets) in the system. |
+| `receiveBufferSize()`, `sendBufferSize()` | Read how many bytes can wait. |
+| `droppedPackets()` | Count the packets that the system dropped at this socket. `nil` on macOS. |
 | `localAddress()` | Read the bound endpoint, including the actual port. |
 | `peerAddress()` | Read the fixed peer of a connected socket. A bound socket returns an error. |
 | `send(_:to:)` | Send one packet from a bound socket to a numeric address. |
@@ -376,6 +379,97 @@ bound or connected socket, `socket.use { peer in … }` does the same. See the
 [UDP echo example](../files-and-networking.md#sending-a-udp-datagram)
 for a client and a server.
 
+### Room for waiting packets
+
+Packets that arrive while your program is busy wait in the receive buffer
+of the socket. When it is full, the system drops the rest and tells
+nobody. The sender does not notice either.
+
+Every socket asks for a receive buffer of 4 MiB, which holds about 3,600
+packets of 1,200 bytes. The system uses memory only for packets that
+wait. Linux allows just 212,992 bytes unless an administrator raises the
+limit, and Finch then takes what it can get. `receiveBufferSize()` says
+how much that is.
+
+To choose a size, multiply the rate by the longest pause. A server that
+receives 100 megabits a second and can be busy for 200 milliseconds
+needs 12,500,000 × 0.2 = 2,500,000 bytes. Name the size if your program
+depends on it. Opening the socket then fails if the system gives less:
+
+```finch
+import io
+
+func openForCalls(_ local: String) -> Result<io.UdpSocket, IOError> {
+    match io.UdpSocket.bind(local, buffers: .receive(2_500_000)) {
+        case let .ok(socket) => .ok(socket)
+        case let .err(problem) => {
+            // Without `buffers:` a socket takes what the system allows.
+            print(f"calls may lose packets: {problem}")
+            return io.UdpSocket.bind(local)
+        }
+    }
+}
+
+func main() -> Result<Void, IOError> {
+    let calls = openForCalls("127.0.0.1:0")?
+    return calls.use { socket in
+        print(f"room for {socket.receiveBufferSize()?} bytes")
+        if let lost = socket.droppedPackets()? {
+            print(f"{lost} packets lost so far")
+        }
+        return .ok(())
+    }
+}
+```
+
+On a Linux system with the usual limit this prints `calls may lose
+packets: the system gave 212992 of the 2500000 bytes for the receive
+buffer. An administrator can raise net.core.rmem_max`.
+
+| `buffers:` | What the socket gets |
+| --- | --- |
+| `.standard` | Up to 4 MiB for arriving packets, and the system's usual send buffer. This is the default. |
+| `.receive(bytes)` | This much for arriving packets, or an error. It can be less than 4 MiB. |
+| `.send(bytes)` | This much for packets that wait to be sent, or an error. |
+| `.both(receive: bytes, send: bytes)` | Both sizes, or an error. |
+
+A full send buffer loses nothing, since `send` waits for room. On macOS
+its size is also the largest packet that you can send, 9,216 bytes
+unless you ask for more. A size of zero, a negative size and one above
+2,147,483,647 are errors. Linux raises a very small size to its own
+minimum.
+
+The sizes mean the same on both systems: what you ask for is what you
+read back. Tools such as `ss` show twice the number on Linux, because the
+system adds its bookkeeping for each packet. That bookkeeping does not
+depend on the length, so a buffer holds fewer bytes when packets are
+small.
+
+An administrator raises the limits like this. The commands last until
+the next restart. To keep a setting on Linux, put the line without
+`sysctl -w` in a file in `/etc/sysctl.d`.
+
+```sh
+sudo sysctl -w net.core.rmem_max=8388608     # Linux, receive
+sudo sysctl -w net.core.wmem_max=8388608     # Linux, send
+sudo sysctl -w kern.ipc.maxsockbuf=16777216  # macOS, both, 8388608 by default
+```
+
+**UDP can always lose packets.** A larger buffer only covers a pause. It
+does not help a program that is too slow all the time, and packets also
+get lost in the network, where no count on your machine shows them. Let
+one task do nothing but receive and hand the packets on, number them if a
+gap matters, and send again what must arrive. Log `droppedPackets()` from
+time to time: if it grows, the program was too slow or the buffer too
+small. macOS counts only for the whole machine, as `dropped due to full
+socket buffers` in `netstat -s -p udp`.
+
+quic-go asks for 7 MiB and logs a warning if it gets less. Go, Node.js,
+Netty and Rust's `socket2` leave the size to the program and give less
+without an error, so the program has to read it back. Finch asks for more
+than the system default, as quic-go does. A size that you name yourself is
+a promise, so there less is an error.
+
 ## Scoped Resource Helpers
 
 When you have a path or an address, a single call can open, use and
@@ -408,7 +502,7 @@ and let the owner decide when to close the connection.
 | `withReader` | `pub func withReader<T>(_ path: String, body: (Reader) -> Result<T, IOError>) -> Result<T, IOError>` | Opens one read-only cursor. The parent file closes when the block ends. |
 | `withListener` | `pub func withListener<T>(_ address: String, body: (Listener) -> Result<T, IOError>) -> Result<T, IOError>` | Binds `address`, runs `body(listener)`, and always closes `listener` on exit. |
 | `withConnection` | `pub func withConnection<T>(_ address: String, body: (Socket) -> Result<T, IOError>) -> Result<T, IOError>` | Connects to `address`, runs `body(socket)`, and always closes `socket` on exit. |
-| `withUdpSocket` | `pub func withUdpSocket<T>(_ local: String, body: (UdpSocket) -> Result<T, IOError>) -> Result<T, IOError>` | Binds a local UDP address and closes the socket on exit. |
+| `withUdpSocket` | `pub func withUdpSocket<T>(_ local: String, buffers: UdpBuffers = .standard, body: (UdpSocket) -> Result<T, IOError>) -> Result<T, IOError>` | Binds a local UDP address and closes the socket on exit. |
 | `sendAndReceiveLine` | `pub func sendAndReceiveLine(_ socket: Socket, line: String) -> Result<String, IOError>` | Writes `line` to `socket` and reads a single reply line. |
 
 ---

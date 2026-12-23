@@ -600,6 +600,9 @@ well_known! {
     SocketIsQuietMethod = 491,
     JsonErrorPlace = 492,
     StreamBatchedTimedMethod = 493,
+    UdpSetBuffer = 494,
+    UdpBuffer = 495,
+    UdpDropped = 496,
 }
 
 impl WellKnown {
@@ -733,6 +736,9 @@ impl WellKnown {
                 | Self::UdpSend
                 | Self::UdpSendTo
                 | Self::UdpReceive
+                | Self::UdpSetBuffer
+                | Self::UdpBuffer
+                | Self::UdpDropped
                 | Self::SocketConnectMethod
                 | Self::SocketConnectHostMethod
                 | Self::SocketPeerEndpointMethod

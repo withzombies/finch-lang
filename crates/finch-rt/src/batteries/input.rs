@@ -137,7 +137,10 @@ mod tests {
     #[test]
     fn miri_udp_receive_checks_handles_and_initializes_both_return_words() {
         use crate::io::finch_io::{IOERR_CLOSED, IOERR_OTHER};
-        use crate::io::{rt_finch_udp_close, rt_finch_udp_receive};
+        use crate::io::{
+            rt_finch_udp_buffer, rt_finch_udp_close, rt_finch_udp_dropped, rt_finch_udp_receive,
+            rt_finch_udp_set_buffer,
+        };
         let other = string_from_str("wrong handle").cast::<ObjHeader>();
         // SAFETY: Each input is null or an owned live ARC object. The
         // checked descriptor rejects the string before payload access.
@@ -152,6 +155,31 @@ mod tests {
                 let status = rt_finch_udp_receive(socket, 1, &mut pair, core::ptr::null_mut());
                 assert_eq!(status, IOERR_OTHER);
                 rt_finch_udp_close(socket);
+                let mut size = 7;
+                assert_eq!(
+                    rt_finch_udp_dropped(socket, &mut size, &mut err),
+                    IOERR_CLOSED
+                );
+                assert_eq!(
+                    rt_finch_udp_buffer(socket, 0, &mut size, &mut err),
+                    IOERR_CLOSED
+                );
+                assert_eq!(
+                    rt_finch_udp_set_buffer(socket, 1, 9, &mut size, &mut err),
+                    IOERR_CLOSED
+                );
+                assert!(size == 0 && err.is_null());
+                // A size that makes no sense is refused before the socket is used.
+                assert_eq!(
+                    rt_finch_udp_set_buffer(socket, 1, 0, &mut size, &mut err),
+                    IOERR_OTHER
+                );
+                let why = crate::collections::string::string_as_str(err);
+                assert_eq!(
+                    why,
+                    "a send buffer needs a size from 1 to 2147483647 bytes, not 0"
+                );
+                rt_rc_dec(err.cast());
             }
             rt_rc_dec(other);
         }

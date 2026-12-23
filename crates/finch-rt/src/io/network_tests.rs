@@ -4,12 +4,15 @@
 
 use super::deadline::Deadline;
 use super::resolver::{ResolveError, resolve_with};
-use super::{File, Listener, Socket, dial};
+use super::socket::udp::{BufferSide, USUAL_RECEIVE_BUFFER};
+use super::{File, IoError, Listener, Socket, UdpSocket, dial};
 use crate::sched::blocking_pool::BlockingPool;
+use crate::sched::park::ParkState;
+use crate::sched::worker::{current_task, interrupted_at_poll};
 use crate::sched::{Runtime, RuntimeConfig, TaskTerminal, sleep_current_task};
 use socket2::{Domain, Type};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -327,7 +330,6 @@ fn shutdown_releases_all_pending_admissions() {
 }
 #[test]
 fn udp_preserves_boundaries_and_filters_peers_in_both_families() {
-    use super::{IoError, UdpSocket};
     let runtime = one_worker();
     let task = runtime
         .spawn(|| {
@@ -389,7 +391,6 @@ fn udp_preserves_boundaries_and_filters_peers_in_both_families() {
 
 #[test]
 fn udp_single_worker_cancellation_passes_the_turn_and_close_wakes_all_aliases() {
-    use super::{IoError, UdpSocket};
     let runtime = one_worker();
     let (opened, endpoint) = mpsc::channel();
     let owner = runtime
@@ -474,4 +475,192 @@ fn a_burst_before_the_first_accept_waits_in_the_kernel() {
     for _ in &clients {
         listener.accept().unwrap();
     }
+}
+
+/// Open two sockets with a runtime and give them to the test, which can then
+/// send while no task reads.
+fn udp_pair(runtime: &Runtime) -> (UdpSocket, UdpSocket) {
+    let (opened, sockets) = mpsc::channel();
+    let owner = runtime
+        .spawn(move || {
+            let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+            let client = UdpSocket::connect(server.local_addr().unwrap()).unwrap();
+            opened.send((server, client)).unwrap();
+        })
+        .unwrap();
+    assert_eq!(owner.join_blocking(), TaskTerminal::Completed);
+    sockets.recv().unwrap()
+}
+
+/// Read until nothing arrives for a while, and count.
+fn drain(runtime: &Runtime, socket: &UdpSocket) -> usize {
+    let (counted, count) = mpsc::channel();
+    let socket = socket.clone();
+    let reader = runtime
+        .spawn(move || {
+            let mut packets = 0;
+            while socket
+                .receive_until(2000, Some(Deadline::new(300).unwrap()))
+                .is_ok()
+            {
+                packets += 1;
+            }
+            counted.send(packets).unwrap();
+        })
+        .unwrap();
+    assert_eq!(reader.join_blocking(), TaskTerminal::Completed);
+    count.recv().unwrap()
+}
+
+#[test]
+fn udp_buffers_have_the_size_that_was_given() {
+    let runtime = one_worker();
+    let (server, client) = udp_pair(&runtime);
+    let plain = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let doubled = if cfg!(target_os = "linux") { 2 } else { 1 };
+    let system = socket2::SockRef::from(&plain).recv_buffer_size().unwrap() / doubled;
+    for socket in [&server, &client] {
+        let usual = socket.buffer_size(BufferSide::Receive).unwrap();
+        let most = socket
+            .set_buffer_size(BufferSide::Receive, USUAL_RECEIVE_BUFFER)
+            .unwrap();
+        assert_eq!(usual, most.max(system));
+    }
+    for side in [BufferSide::Receive, BufferSide::Send] {
+        for size in [50_000, 20_000, 60_000] {
+            assert_eq!(server.set_buffer_size(side, size), Ok(size));
+            assert_eq!(server.buffer_size(side), Ok(size));
+        }
+        // Whatever the limit is, the answer names the size that is in use.
+        let given = server.set_buffer_size(side, i32::MAX as usize).unwrap();
+        assert_eq!(server.buffer_size(side), Ok(given));
+        #[cfg(target_os = "linux")]
+        {
+            let name = match side {
+                BufferSide::Receive => "rmem_max",
+                BufferSide::Send => "wmem_max",
+            };
+            let path = format!("/proc/sys/net/core/{name}");
+            let limit = std::fs::read_to_string(path).unwrap();
+            let limit = limit.trim().parse::<usize>().unwrap();
+            assert_eq!(given, limit.min(i32::MAX as usize / 2));
+        }
+    }
+    server.close();
+    assert_eq!(
+        server.buffer_size(BufferSide::Receive),
+        Err(IoError::Closed)
+    );
+    assert_eq!(server.dropped_packets(), Err(IoError::Closed));
+    runtime.shutdown();
+}
+
+/// Linux says exactly how many packets did not fit.
+#[test]
+fn udp_loss_is_counted_where_the_system_counts_it() {
+    let runtime = one_worker();
+    let (server, client) = udp_pair(&runtime);
+    server.set_buffer_size(BufferSide::Receive, 20_000).unwrap();
+    let before = server.dropped_packets().unwrap();
+    let sent = (0..200).filter(|_| client.send(&[7; 1000]).is_ok()).count();
+    let arrived = drain(&runtime, &server);
+    let after = server.dropped_packets().unwrap();
+    if cfg!(target_os = "linux") {
+        assert_eq!(before, Some(0));
+        assert!(arrived < sent, "200,000 bytes do not fit in 20,000");
+        assert_eq!(after, Some((sent - arrived) as u32));
+    } else {
+        assert_eq!((before, after), (None, None));
+    }
+    runtime.shutdown();
+}
+
+/// Reading what has already arrived never goes back to the scheduler.
+#[test]
+fn udp_reads_waiting_packets_in_one_turn() {
+    let runtime = one_worker();
+    let (server, client) = udp_pair(&runtime);
+    let reader = runtime
+        .spawn(move || {
+            let task = current_task().unwrap();
+            for _ in 0..50 {
+                client.send(&[7; 100]).unwrap();
+            }
+            // Wait for the last packet, which macOS can deliver a little later.
+            sleep_current_task(Duration::from_millis(100));
+            let turn = task.dispatch_epoch();
+            for _ in 0..50 {
+                assert_eq!(server.receive(100).unwrap().0.len(), 100);
+            }
+            assert_eq!(task.dispatch_epoch(), turn);
+        })
+        .unwrap();
+    assert_eq!(reader.join_blocking(), TaskTerminal::Completed);
+    runtime.shutdown();
+}
+
+/// Once its packet has arrived, a reader waits for one turn of each computing
+/// task on its worker. Count the turns, since time says nothing on a busy
+/// machine. The computing tasks see when the poller makes the reader ready.
+#[test]
+fn a_ready_udp_reader_waits_one_turn_of_each_computing_task() {
+    const COMPUTING: usize = 3;
+    const PACKETS: usize = 10;
+    let runtime = one_worker();
+    let (server, client) = udp_pair(&runtime);
+    let limit = Duration::from_secs(20);
+    // Turns of computing tasks since the reader became ready.
+    let turns = Arc::new(AtomicUsize::new(0));
+    let (started, reader_task) = mpsc::channel();
+    let (read, waits) = mpsc::channel();
+    let counted = turns.clone();
+    let reader = runtime
+        .spawn(move || {
+            started.send(current_task().unwrap()).unwrap();
+            for _ in 0..PACKETS {
+                server.receive(1).unwrap();
+                read.send(counted.swap(0, Ordering::SeqCst)).unwrap();
+            }
+        })
+        .unwrap();
+    let waiting = reader_task.recv_timeout(limit).unwrap();
+    let running = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let computing: Vec<_> = (0..COMPUTING)
+        .map(|_| {
+            let (turns, running, stop) = (turns.clone(), running.clone(), stop.clone());
+            let waiting = waiting.clone();
+            runtime
+                .spawn(move || {
+                    let task = current_task().unwrap();
+                    running.fetch_add(1, Ordering::SeqCst);
+                    let mut counted = 0;
+                    while !stop.load(Ordering::Relaxed) {
+                        let turn = task.dispatch_epoch();
+                        if turn != counted && waiting.park.state() == ParkState::Runnable {
+                            counted = turn;
+                            turns.fetch_add(1, Ordering::SeqCst);
+                        }
+                        interrupted_at_poll();
+                    }
+                })
+                .unwrap()
+        })
+        .collect();
+    wait(|| running.load(Ordering::SeqCst) == COMPUTING);
+    let mut most = 0;
+    for _ in 0..PACKETS {
+        client.send(&[1]).unwrap();
+        most = most.max(waits.recv_timeout(limit).unwrap());
+    }
+    stop.store(true, Ordering::SeqCst);
+    for task in computing {
+        assert_eq!(task.join_blocking(), TaskTerminal::Completed);
+    }
+    assert_eq!(reader.join_blocking(), TaskTerminal::Completed);
+    runtime.shutdown();
+    println!("the reader waited for at most {most} turns of {COMPUTING} computing tasks");
+    // The poller marks the reader ready just before it joins the queue. A
+    // second round covers a switch between the two.
+    assert!((1..=2 * COMPUTING).contains(&most), "{most} turns");
 }

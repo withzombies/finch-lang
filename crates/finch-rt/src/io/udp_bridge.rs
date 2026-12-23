@@ -2,6 +2,7 @@
 //! owned buffers together. Neither buffer escapes on failure.
 
 use super::finch_io::{IOERR_OTHER, STATUS_OK, alloc_finch_u8_array, io_error_status_code};
+use super::socket::udp::{BufferSide, buffer_request};
 use super::{IoError, UdpSocket, dial};
 use crate::arc::rt_handle::{HandleDesc, new_handle};
 use crate::batteries::input::buffer_export;
@@ -94,6 +95,67 @@ fn receive(socket: Option<&UdpSocket>, limit: i64, ok: &mut Packet, err: &mut Bu
     )
 }
 
+/// Finch passes 0 for the receive buffer and 1 for the send buffer.
+fn side(number: i64) -> Result<BufferSide, IoError> {
+    match number {
+        0 => Ok(BufferSide::Receive),
+        1 => Ok(BufferSide::Send),
+        _ => Err(IoError::InvalidInput),
+    }
+}
+
+fn buffer(socket: Option<&UdpSocket>, which: i64, ok: &mut i64, err: &mut Buffer) -> i32 {
+    let size = socket
+        .ok_or(IoError::Closed)
+        .and_then(|s| s.buffer_size(side(which)?));
+    finish(size.map(|bytes| bytes as i64), ok, err)
+}
+
+/// A program that asks for a size needs it. Less is an error that names the
+/// setting, not a smaller buffer that shows up later as lost packets.
+fn set_buffer(
+    socket: Option<&UdpSocket>,
+    which: i64,
+    bytes: i64,
+    ok: &mut i64,
+    err: &mut Buffer,
+) -> i32 {
+    let linux = cfg!(target_os = "linux");
+    let (name, setting) = match side(which) {
+        Ok(BufferSide::Send) if linux => ("send", "net.core.wmem_max"),
+        Ok(BufferSide::Send) => ("send", "kern.ipc.maxsockbuf"),
+        _ if linux => ("receive", "net.core.rmem_max"),
+        _ => ("receive", "kern.ipc.maxsockbuf"),
+    };
+    let Some(wanted) = buffer_request(bytes) else {
+        let most = i32::MAX;
+        *err = string_from_str(&format!(
+            "a {name} buffer needs a size from 1 to {most} bytes, not {bytes}"
+        ));
+        return IOERR_OTHER;
+    };
+    let given = socket
+        .ok_or(IoError::Closed)
+        .and_then(|s| s.set_buffer_size(side(which)?, wanted));
+    if let Ok(given) = given
+        && given < wanted
+    {
+        *err = string_from_str(&format!(
+            "the system gave {given} of the {wanted} bytes for the {name} buffer. \
+             An administrator can raise {setting}"
+        ));
+        return IOERR_OTHER;
+    }
+    finish(given.map(|bytes| bytes as i64), ok, err)
+}
+
+fn dropped(socket: Option<&UdpSocket>, ok: &mut i64, err: &mut Buffer) -> i32 {
+    let count = socket
+        .ok_or(IoError::Closed)
+        .and_then(UdpSocket::dropped_packets);
+    finish(count.map(|known| known.map_or(-1, i64::from)), ok, err)
+}
+
 fn close(socket: Option<&UdpSocket>) {
     if let Some(socket) = socket {
         socket.close();
@@ -122,6 +184,18 @@ buffer_export! {
 buffer_export! {
     fn rt_finch_udp_receive(socket: udp, limit: i64)
         out(ok: Packet, err: Buffer) -> i32 => receive, IOERR_OTHER;
+}
+buffer_export! {
+    fn rt_finch_udp_set_buffer(socket: udp, which: i64, bytes: i64)
+        out(ok: i64, err: Buffer) -> i32 => set_buffer, IOERR_OTHER;
+}
+buffer_export! {
+    fn rt_finch_udp_buffer(socket: udp, which: i64)
+        out(ok: i64, err: Buffer) -> i32 => buffer, IOERR_OTHER;
+}
+buffer_export! {
+    /// Return -1 where the system does not count.
+    fn rt_finch_udp_dropped(socket: udp) out(ok: i64, err: Buffer) -> i32 => dropped, IOERR_OTHER;
 }
 buffer_export! {
     fn rt_finch_udp_close(socket: udp) -> () => close;

@@ -6,6 +6,8 @@
 use super::kani;
 
 use core::ffi::c_void;
+#[cfg(kani)]
+use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::Ordering;
 use std::net::{Ipv4Addr, SocketAddrV4};
 
@@ -669,6 +671,114 @@ pub(super) fn proof_udp_adapter() {
     assert_eq!(pair[1].is_null(), present);
 }
 
+/// The sizes that a program can ask for fit in a C int, and a size that was
+/// given in full is never reported as less than what was asked for.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_udp_buffer_sizes() {
+    use crate::io::socket::udp::{buffer_request, usable_size};
+
+    let bytes: i64 = kani::any();
+    let request = buffer_request(bytes);
+    assert!(
+        request.is_some() == (bytes > 0 && bytes <= i64::from(i32::MAX)),
+        "only positive C int sizes reach the system"
+    );
+    let Some(wanted) = request else {
+        #[cfg(kani)]
+        {
+            kani::cover!(bytes == 0, "zero is refused");
+            kani::cover!(bytes > i64::from(i32::MAX), "too large is refused");
+        }
+        return;
+    };
+    assert_eq!(wanted as i64, bytes);
+    // Linux reports the double and macOS the size itself.
+    for per_byte in [1, 2] {
+        assert!(
+            usable_size(wanted * per_byte, per_byte) == wanted,
+            "a buffer given in full has the size that was asked for"
+        );
+        assert!(usable_size(wanted * per_byte - 1, per_byte) < wanted);
+    }
+    #[cfg(kani)]
+    kani::cover!(bytes == i64::from(i32::MAX), "the largest size");
+}
+
+#[cfg(kani)]
+static ANSWERED: AtomicUsize = AtomicUsize::new(0);
+
+/// Fill any number of whole or partial words, or refuse.
+// SAFETY: The caller lends `len` and as many writable bytes as it says.
+// KANI: proof_socket_option_words
+#[cfg(kani)]
+unsafe fn any_socket_option(
+    _: libc::c_int,
+    _: libc::c_int,
+    _: libc::c_int,
+    value: *mut libc::c_void,
+    len: *mut libc::socklen_t,
+) -> libc::c_int {
+    if kani::any() {
+        return -1;
+    }
+    // SAFETY: Every write stays within the length that the caller lent.
+    // KANI: proof_socket_option_words
+    unsafe {
+        let room = len.read() as usize;
+        let filled: usize = kani::any();
+        kani::assume(filled <= room);
+        for index in 0..3 {
+            if (index + 1) * 4 <= filled {
+                value.cast::<u32>().add(index).write(7 + index as u32);
+            }
+        }
+        len.write(filled as libc::socklen_t);
+        ANSWERED.store(filled, Ordering::Relaxed);
+    }
+    0
+}
+
+/// The system writes only the three words that it was lent, and an answer
+/// that is refused or incomplete is no answer.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(5))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::io::socket::option::ask_system, any_socket_option)
+)]
+pub(super) fn proof_socket_option_words() {
+    #[cfg(kani)]
+    {
+        use crate::io::socket::option::option_words;
+        // SAFETY: The replaced system call never uses the descriptor.
+        // KANI: proof_socket_option_words
+        let socket = unsafe { std::os::fd::BorrowedFd::borrow_raw(3) };
+        let words = option_words::<3>(socket, 1, 1);
+        let filled = ANSWERED.load(Ordering::Relaxed);
+        assert!(
+            words.is_some() == (filled == 12),
+            "only a complete answer counts"
+        );
+        if let Some(words) = words {
+            // Compare words, since comparing arrays loops over their bytes.
+            assert!(
+                words[0] == 7 && words[1] == 8 && words[2] == 9,
+                "every word comes from the system"
+            );
+        }
+        kani::cover!(words.is_some(), "a complete answer");
+        kani::cover!(filled == 4, "a partial answer");
+        kani::cover!(filled == 0, "no answer");
+    }
+    #[cfg(not(any(kani, miri)))]
+    {
+        let file = std::fs::File::open("/dev/null").map(|file| {
+            crate::io::socket::option::option_words::<1>(&file, libc::SOL_SOCKET, libc::SO_RCVBUF)
+        });
+        assert!(matches!(file, Ok(None)), "a file has no socket options");
+    }
+}
+
 /// Runs every Kani proof harness in this module as a concrete smoke test under `kani-check`.
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
@@ -683,6 +793,8 @@ pub(super) fn run_smoke_proofs() {
     proof_socket_sockaddr_in_and_errno_roundtrip();
     proof_socket_c_abi_handle_and_slice_guards();
     proof_udp_adapter();
+    proof_udp_buffer_sizes();
+    proof_socket_option_words();
     proof_finch_io_string_and_error_encoding();
     proof_finch_io_c_abi_null_and_zero_len_guards();
 }

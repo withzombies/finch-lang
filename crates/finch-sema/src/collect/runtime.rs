@@ -17,6 +17,7 @@ impl SemaContext {
         let bytes = || Ty::array(Ty::u8());
         let data = || arg("bytes", bytes());
         let endpoint = || arg("endpoint", Ty::String);
+        let side = || arg("side", Ty::int());
         let refused = "UDP I/O is not permitted during cleanup";
         declare! { self, Owner::Private(module);
             UdpBind "rt_finch_udp_bind"(endpoint()) -> io_result(socket()),
@@ -34,6 +35,12 @@ impl SemaContext {
             UdpReceive "rt_finch_udp_receive"(receiver(), arg("limit", Ty::int()))
                 -> io_result(Ty::tuple([bytes(), Ty::String])),
                 parks("rt_finch_udp_receive", refused);
+            UdpSetBuffer "rt_finch_udp_set_buffer"(receiver(), side(), arg("bytes", Ty::int()))
+                -> io_result(Ty::int()), parks("rt_finch_udp_set_buffer", refused);
+            UdpBuffer "rt_finch_udp_buffer"(receiver(), side()) -> io_result(Ty::int()),
+                parks("rt_finch_udp_buffer", refused);
+            UdpDropped "rt_finch_udp_dropped"(receiver()) -> io_result(Ty::int()),
+                parks("rt_finch_udp_dropped", refused);
             UdpClose "rt_finch_udp_close"(receiver()) -> Ty::Void, exit_safe();
         }
     }

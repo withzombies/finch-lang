@@ -21,27 +21,49 @@ pub struct Datagram: Equatable, Debug {
     pub let source: SocketAddress
 }
 
+/// Room for packets that wait in the system, in bytes. Packets that do not fit are lost.
+/// Opening a socket fails if the system gives less than a size named here.
+pub enum UdpBuffers: Equatable, Debug {
+    /// Ask for 4 MiB for arriving packets and take what the system allows.
+    case standard
+    /// Have at least this much room for packets that arrive while the program is busy.
+    case receive(Int)
+    /// Have at least this much room for packets that wait to be sent. On macOS this is also
+    /// the size of the largest packet that the socket can send.
+    case send(Int)
+    /// Choose both sizes.
+    case both(receive: Int, send: Int)
+}
+
+// The numbers that the runtime uses for the two buffers of a socket.
+let receiveSide = 0
+let sendSide = 1
+
 impl UdpSocket {
     /// Listen for datagrams on a numeric endpoint such as `"127.0.0.1:0"`.
     /// Port zero lets the operating system choose a free port.
-    pub static func bind(_ local: String) -> Result<UdpSocket, IOError> {
-        rt_finch_udp_bind(local)
+    pub static func bind(_ local: String, buffers: UdpBuffers = .standard) -> Result<UdpSocket, IOError> {
+        (rt_finch_udp_bind(local)?).sized(buffers)
     }
 
     /// Bind to an IPv4 or IPv6 address and port.
-    pub static func bind(address: SocketAddress) -> Result<UdpSocket, IOError> {
-        UdpSocket.bind(address.description())
+    pub static func bind(
+        address: SocketAddress, buffers: UdpBuffers = .standard
+    ) -> Result<UdpSocket, IOError> {
+        UdpSocket.bind(address.description(), buffers: buffers)
     }
 
     /// Fix a numeric peer, filtering incoming packets to this sender.
     /// No handshake takes place and the destination port must be nonzero.
-    pub static func connect(_ peer: String) -> Result<UdpSocket, IOError> {
-        rt_finch_udp_connect(peer)
+    pub static func connect(_ peer: String, buffers: UdpBuffers = .standard) -> Result<UdpSocket, IOError> {
+        (rt_finch_udp_connect(peer)?).sized(buffers)
     }
 
     /// Open a UDP socket for a single peer with an ephemeral local port.
-    pub static func connect(address: SocketAddress) -> Result<UdpSocket, IOError> {
-        UdpSocket.connect(address.description())
+    pub static func connect(
+        address: SocketAddress, buffers: UdpBuffers = .standard
+    ) -> Result<UdpSocket, IOError> {
+        UdpSocket.connect(address.description(), buffers: buffers)
     }
 
     /// Return the bound address, including the port chosen by the OS.
@@ -52,6 +74,25 @@ impl UdpSocket {
     /// Return the fixed peer. A socket created with `bind` has no peer.
     pub func peerAddress() -> Result<SocketAddress, IOError> {
         udpAddress(rt_finch_udp_peer(self)?)
+    }
+
+    /// Return the size of the buffer for arriving packets, in the bytes that `buffers`
+    /// would ask for. Linux itself reports twice this number.
+    pub func receiveBufferSize() -> Result<Int, IOError> {
+        rt_finch_udp_buffer(self, receiveSide)
+    }
+
+    /// Return the size of the buffer for packets that wait to be sent.
+    pub func sendBufferSize() -> Result<Int, IOError> {
+        rt_finch_udp_buffer(self, sendSide)
+    }
+
+    /// Return how many packets the system has dropped at this socket since it was opened,
+    /// nearly always because the receive buffer was full. The result is `nil` on macOS,
+    /// which counts only for the whole machine. The count starts over after 2^32 packets.
+    pub func droppedPackets() -> Result<Int?, IOError> {
+        let count = rt_finch_udp_dropped(self)?
+        return .ok(if count < 0 { nil } else { .some(count) })
     }
 
     /// Send a single message to the fixed peer of a connected socket.
@@ -84,14 +125,28 @@ impl UdpSocket {
     pub func close() {
         rt_finch_udp_close(self)
     }
+
+    func sized(_ buffers: UdpBuffers) -> Result<UdpSocket, IOError> {
+        match buffers {
+            case .standard => {}
+            case let .receive(size) => { rt_finch_udp_set_buffer(self, receiveSide, size)? }
+            case let .send(size) => { rt_finch_udp_set_buffer(self, sendSide, size)? }
+            case let .both(receive, send) => {
+                rt_finch_udp_set_buffer(self, receiveSide, receive)?
+                rt_finch_udp_set_buffer(self, sendSide, send)?
+            }
+        }
+        return .ok(self)
+    }
 }
 
 /// Bind a socket for the duration of the block. Close it on success, error or cancellation.
 pub func withUdpSocket<T>(
     _ local: String,
+    buffers: UdpBuffers = .standard,
     body: (UdpSocket) -> Result<T, IOError>
 ) -> Result<T, IOError> {
-    let socket = UdpSocket.bind(local)?
+    let socket = UdpSocket.bind(local, buffers: buffers)?
     return socket.use(body)
 }
 
