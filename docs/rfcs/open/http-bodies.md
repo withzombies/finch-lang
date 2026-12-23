@@ -1,9 +1,10 @@
 # RFC — HTTP bodies in pieces
 
-**Status** — Accepted on 23 December 2026. Step 1, the repairs of
-today's server, is done except for the new rule for slow uploads. Step 2 is being built on
-`wip/server-repairs`, and the search for step 3 on `wip/multipart-reader`. *Today* describes the compiler and library at `86aa7140`
-(December 2026). Examples marked `ignore` show the proposed API and do not compile. The main parts
+**Status** — Accepted on 23 December 2026, being built. Steps 1 to 3 of the [plan](#plan) are done:
+the repairs of today's server, `begin` with whole and piecewise bodies, and the reader for forms.
+Step 4, streamed replies, is being built on `wip/server-repairs`. The rules in force are in
+[the HTTP chapter](../../../guide/src/stdlib/tls-and-http.md). *Today* describes the compiler and
+library at `86aa7140` (December 2026). Examples marked `ignore` show the proposed API and do not compile. The main parts
 ran in a [prototype](#what-was-checked) written in Finch.
 
 ## Summary
