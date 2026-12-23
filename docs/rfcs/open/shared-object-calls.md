@@ -16,7 +16,8 @@ There are two causes, and they need different repairs:
 1. **A gate that the whole program shares.** Each time a task takes another reference to a
    shared object with a `String`, an array or an object in it, Finch changes one counter
    that belongs to the entire process. Tasks meet there even when their objects have
-   nothing to do with each other. This was most of the loss in the Wisp test.
+   nothing to do with each other. This was most of the loss in the Wisp test. It has
+   [its own report](../../global-retain-counter.md) with a program that shows it.
 2. **The count of the object itself.** Each call adds one and subtracts one. Tasks that pass
    the *same* object meet there.
 
@@ -624,7 +625,9 @@ import are counted more than once.
 
 **Guessed**
 
-- That Linux and x64 show the same picture. Nothing ran there.
+- That x64 shows the same picture. On Linux arm64 only the
+  [small program for the gate](../../global-retain-counter.md#reproduction) ran, with the
+  same result.
 - The effect on code size and memory.
 - How much of the gain remains with a real network and with `main` as it is now.
 - That step 3 can reach half of its limit.
