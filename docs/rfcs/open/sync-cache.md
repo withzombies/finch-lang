@@ -303,8 +303,11 @@ load grows with the size. [The next section](#what-one-operation-costs) shows th
 The time of a value starts when its load *starts*. The request proposed the end. But the data was
 read at some moment in between, so only the start allows a simple promise: **`get` never returns data
 that was read longer ago than `lasting`**, plus `staleFor` if you asked for it. The one exception is
-a caller who waited for the load itself. A load that takes longer than `lasting` is shared and not
-kept.
+a caller who waited for the load itself. A load
+that takes `lasting` plus `staleFor` or longer is shared and not kept. One that takes longer than
+`lasting` alone is kept as a value that has already ended. The next caller loads anew, and the others
+get the old value meanwhile. Without this rule a slow service would never have a value in the cache,
+although `staleFor` is meant for it.
 
 `staleFor` adds a second period. If a value has ended but is still within it:
 
@@ -495,7 +498,9 @@ that is more than twice as slow as `ConcurrentMap.get` with one task.
 | 1 | `getOrInsert` with flights, and the clearer text about `upsert` | `get` and `set` are at most 5% slower with one task |
 | 2 | `time.elapsed`, and `Cache` with `get`, `forget`, `forgetAll` and `count`. The guide chapter. | All tests above, except `staleFor` |
 | 3 | `staleFor` | Its tests |
-| 4 | Wisps replaces what fits. It keeps `Idempotency`, which bounds bytes. | |
+
+Wisps replaces none of its three maps with the cache. Two of them read a value, change it and write
+it back in one step, and the third bounds bytes. The cache is for new code in applications.
 
 Step 1 is useful if everything else is turned down. Measure before step 1, in a quiet moment: the
 program of Wisps, before and after the divided counter.
