@@ -8,23 +8,23 @@ its RFC. The numbers do not change when others are removed.
 
 [RFC](open/streaming-queries.md#unresolved-questions).
 
-5. **May `withRows` on a pool refuse writes?** *Recommended: yes.* The error is immediate
-   and always the same.
-6. **May a pool close a connection when the reader stops early and much is left?**
-   *Recommended: yes.*
 7. **May a task from an outer scope get `.busy`, although it only had to wait?** This was
    written before each transaction got its own connection, which may make it unnecessary.
    *Recommended: do not answer yet. I will check it against the new rules first.*
 
 ## Timeouts
 
-[RFC](open/timeouts.md#unresolved-questions). The RFC gives no recommendation for these.
+[RFC](open/timeouts.md#unresolved-questions), with what other languages and drivers do.
 
-9. Should recursion without a loop check for a deadline? The cost is not measured.
-10. Is a `Duration` type wanted before 1.0? If so, should `.seconds(5)` work first?
-    `waitingAtMost:` on a permit and on a pool would then take one.
-11. Should a late error be kept, for example inside `.expired`?
-12. Should Postgres and MySQL ask the server to stop a cancelled query?
+9. **Should recursion without a loop stop at a deadline?** *Recommended: yes, if a prototype
+   costs at most 2% in the benchmarks.* It would use the stack check that recursive functions
+   have anyway. A plain check in each call makes `fib` 2.2 times slower.
+10. **Should limits be a `Duration` before 1.0?** *Recommended: yes,* written
+    `Duration.seconds(5)`. `waitingAtMost:` on a permit and on a pool would take one too.
+11. **Should a late error be kept inside `.expired`?** *Recommended: no.* It is usually a
+    consequence of the deadline, and Finch cannot tell.
+12. **Should a cancelled query be stopped on the server?** *Recommended: PostgreSQL yes, by
+    default. MySQL no,* because its command can hit the wrong query behind a load balancer.
 
 ## Tasks that move between threads
 
@@ -40,36 +40,3 @@ without these answers. They matter before moving becomes the default.
 17. **May a future that is `Send` move during a call?**
 18. **May `finch-rt` use loom for tests?**
 19. **Which computers may run the 72 hour tests?**
-
-## Secrets in logs
-
-20. **Should headers such as `X-API-Key` be marked as secret?** Only the headers that OkHttp
-    hides are hidden today. *Recommended: no guessing, and a way for a program to mark its
-    own headers.*
-21. **Should `SecretBytes` overwrite its memory when it is released?**
-
-## Passing shared objects
-
-[RFC](open/shared-object-calls.md#unresolved-questions). Tasks that share an object, or only
-use objects that were once shared, wait for each other. Numbers 22 to 27 are taken elsewhere.
-
-29. **What decides whether calls borrow their arguments?** *Recommended: at least 10% more
-    requests in Wisp with 8 tasks,* measured after the gate is repaired.
-30. **At a call through a closure or a trait, may the type decide?** Objects are borrowed, and
-    arrays, strings and values that hold them are handed over. *Recommended: yes.* Otherwise
-    a closure that builds an array would copy it each time.
-31. **May a temporary value live until the call returns?** Today a function can free it
-    earlier. *Recommended: yes,* with a limit of 5% on peak memory.
-32. **Should a program be able to mark an object as never freed?** *Recommended: no.* Look
-    again if one shared object is still slow after that.
-
-## Unreachable actors
-
-[RFC](open/unreachable-actors.md#unresolved-questions). The counter that all shared objects meet
-at is divided right after the shared connections. Then the search stops holding up actor calls.
-None of these questions holds up the first change.
-
-34. **Which objects should that search check?** *Recommended: keep today's search,* which reads
-    everything that idle actors can reach and uses a hundredth of the time.
-35. **Should the small checker for memory order join the repository?** *Recommended: yes,* with
-    the first change. It takes half a minute, or three seconds without its largest case.

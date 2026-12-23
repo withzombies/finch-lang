@@ -1,7 +1,8 @@
 # RFC — What a timeout promises
 
 **Status** — Proposed, not implemented. Today's rules stay in force until a
-decision is made. *Today* describes the compiler at `cc1fe49` (December
+decision is made. Four [questions](#unresolved-questions) wait for an answer, each
+with a recommendation. *Today* describes the compiler at `cc1fe49` (December
 2026). *Proposed* describes a possible change. The rules in force are in
 [the tasks chapter](../../../guide/src/stdlib/tasks.md#taskswithtimeout).
 
@@ -16,7 +17,9 @@ This RFC proposes to:
 1. Write the guarantees down as a contract and test each one.
 2. Fix a negative limit, which today means *no limit*.
 3. Add one method that turns `TimeoutError<E>` into the caller's error.
-4. Pass time limits as `Duration`, as a separate change.
+4. Pass time limits as `Duration`, as a separate change before 1.0.
+5. Stop a recursion at its deadline, if that costs almost nothing.
+6. Ask PostgreSQL to stop a query that nobody waits for any more.
 
 It recommends against a timeout that abandons its block, a deadline object,
 a way to extend a limit and a way to shield cleanup from one.
@@ -157,15 +160,18 @@ others are one run.
 | Failing system DNS lookup | 1 ms | under 0.5 ms |
 | Child process | 20 ms | 2.4–2.6 ms |
 | Child process that ignores the stop signal | 30 ms | 251 ms |
-| Reading a 1 GB file at once | 5 ms | 246–335 ms |
+| Reading a 1 GB file at once | 5 ms | 246–335 ms, Linux 233–241 ms |
 | Argon2 password hash | 5 ms | 378–390 ms |
 | Rust binding that sleeps 300 ms | 20 ms | 285 ms |
-| Recursion with no loop, `fib(40)` | 20 ms | 1253 ms |
+| Recursion with no loop, `fib(40)` | 20 ms | 1253 ms, Linux 1801–1819 ms |
+
+The Linux numbers are five release runs on arm64 with 10 cores, at `4a4b8fac`, while a
+test suite was running.
 
 A busy loop *is* interrupted, because the compiler puts a check in loops. It
 puts none in an ordinary call, so recursion outside tail position runs to the
-end. Treat that as a bug to investigate, since a check in every call may cost
-too much. Until then the contract should name it.
+end. [Section 8](#8-a-recursion-without-a-loop) proposes a repair. Until then
+the contract should name it.
 
 #### Closures and traits
 
@@ -253,9 +259,14 @@ The proposed rule is that zero means no time is left and `nil` means no limit.
 A call becomes `tasks.withTimeout(Duration.milliseconds(250)) { load(id) }`.
 
 `Duration` cannot be negative, and `subtractingClamped` stops at zero. The bug
-above could not be written. Calls get longer, because `.seconds(5)` works only
-for enum cases today. Allowing it for static functions first would keep them
-short.
+above could not be written. A permit and a pool, which have a `waitingAtMost:`,
+would take a `Duration` too.
+
+**Write the type out.** `.seconds(5)` works only for enum cases today. Finch does
+not look up static functions that way, and the compiler tells the caller to write
+the type. `Duration.seconds(5)` is a few letters longer, has one spelling and needs
+no change to the language. If Finch allows the short form one day, these calls stay
+valid. So the units need not wait for it.
 
 Counted in `.finch` files, guides and Rust tests, 308 arguments in 96 files
 limit time in `finch-lang`, and 62 in 16 files in `finch-wisps`. There are 154
@@ -319,11 +330,102 @@ it has to wait for one that is inside a SQLite query.
   `Drop` must be short and may not wait, and they already run after the
   deadline. Work that waits, such as a commit, belongs in the block.
 
+### 8. A recursion without a loop
+
+**Recommendation:** build a prototype that uses the stack check, and keep it if it is
+nearly free.
+
+A function that calls itself has no point where it can stop. The simple repair is a check in
+every call. A loop of one turn makes today's compiler add one, so we could measure it:
+
+| Linux arm64, five release runs | Plain | With a check in every call |
+| --- | --- | --- |
+| `fib(38)` | 695–706 ms | 1498–1546 ms |
+| `fib(40)` with a limit of 20 ms, late by | 1801–1819 ms | 0 ms |
+
+It stops on time and takes **2.2 times as long**. That is too much. There is a cheaper way.
+A function that calls itself already asks at its start whether enough stack is left:
+
+```text
+is there room for my frame?   yes: go on       (the usual case)
+                              no:  slow path   (link another piece of stack)
+```
+
+When a task has to stop, the runtime could claim that no stack is left. The next call then
+takes the slow path, which looks for the real reason. The usual case gets no new
+instruction. Go did exactly this for years.
+
+One cost remains. A function that can stop returns a status besides its value, and callers
+test it. Functions with a loop do that already, recursive ones without a loop would have to.
+The 2.2 above includes this, and we do not know its share. So the prototype has to pass a
+limit: no program in `scripts/bench-finch.py` more than 2% slower, and `fib(38)` at most 10%
+slower. If it fails, the contract keeps naming the exception.
+
+A second difficulty is that another thread sets the mark while the task runs. The field that
+holds the room then has to be atomic. A relaxed read costs the same on arm64 and x64.
+
+### 9. An error that arrives late
+
+**Recommendation:** do not keep it. `.expired` stays without a value.
+
+After the deadline an error is usually a *consequence* of it. A socket reports that it was
+closed, SQLite that it was interrupted. Finch cannot tell these from a real failure without
+guessing. `.expired(late: error)` would show misleading errors most of the time, and each
+`match` would have to handle a value that few callers want.
+
+A block that wants its own error can record it, because it runs on the caller's task:
+
+```finch,ignore
+var failure: LoadError? = nil
+let result = tasks.withTimeout(milliseconds: 250) {
+    load(id).mapError { e in
+        failure = .some(e)
+        return e
+    }
+}
+```
+
+The contract should say that a late error is dropped, and the guide should show this.
+
+### 10. Telling the database server
+
+**Recommendation:** yes for PostgreSQL, by default. Not for MySQL, where the guide should
+show the server's own limit.
+
+Closing a connection does not end a query on the server. It can go on, hold locks and use a
+core, although nobody reads its answer.
+
+**PostgreSQL** has a message for this. The client opens a second connection and sends the
+number of the first one with a secret that the server gave it. The driver reads past that
+secret today and would have to keep it. The server never answers, and the message can arrive
+after the query has ended. Drivers that keep the connection therefore risk that it stops the
+*next* query. pgx sleeps 100 ms to avoid that. Finch closes the connection anyway, so there
+is no next query. The rules would be:
+
+- The cancelled task does not wait. It closes its connection and hands the message on.
+- At most one message for each connection that a pool may open, with a time limit and the
+  same TLS settings. If it fails, nothing more happens.
+- `close()` on a pool waits for none of them.
+
+**MySQL** has only `KILL`, with a number and no secret. It needs a second connection with a
+full login. If a load balancer or a failover sends that login to another server, the same
+number can belong to somebody else's query of the same user. That is a rare and very
+confusing failure, so it should not happen by default. MySQL can limit a query itself:
+
+```sql
+SELECT /*+ MAX_EXECUTION_TIME(1000) */ name FROM birds
+```
+
+The limit applies to `SELECT` statements that only read. The guide should show it, and
+`statement_timeout` for PostgreSQL, which also helps if the program itself is gone.
+
 ## Drawbacks
 
 - A written contract limits later changes to the runtime.
 - `flattened` lets callers hide that a call timed out.
 - `Duration` touches more than 350 limits and makes most calls longer.
+- If recursive functions can stop, each of them returns a status that callers test.
+- A burst of cancelled queries opens as many short connections to PostgreSQL.
 - HTTP, its server and process commands read 0 as *no limit*. Code that passes
   0 to them has to pass `nil`.
 
@@ -338,51 +440,98 @@ open file from outside it.
 
 ## Prior art
 
-**Swift** had this same debate. SE-0526, `withDeadline`, was returned twice and
-then accepted in 2026. It says that many existing versions need a `@Sendable`,
-escaping closure, which is "hard to compose in isolated context". It rejected
-that because the block could not use its actor's state. It waits for the block
-after cancelling it, and returns a late result as a success. The first version
-wrapped errors like `TimeoutError<E>`. The reviewers objected that a real
-failure arriving late gets the wrong cause. Swift now puts a reason on the
-cancellation error. Finch has the same loss, listed under *not guaranteed*.
+### What a timeout does with its block
 
-**Kotlin** documents that a timeout may happen "even after the block finishes
-executing but before the caller gets resumed", so returning a resource needs
-care. In Finch a discarded value is released and its `Drop` runs. In Kotlin a
-limit of 0 or less skips the block.
+| System | What it does | What it teaches |
+| --- | --- | --- |
+| **Swift** | [SE-0526](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0526-deadline.md), `withDeadline`, was returned twice and accepted in 2026. It says that many existing versions need a `@Sendable`, escaping closure, which is hard to use inside an actor. It rejected that and waits for the block after cancelling it. | The same choice as Finch, after a long debate. The block stays with its caller. |
+| **Kotlin** | A timeout may happen "[even after the block finishes executing](https://github.com/Kotlin/kotlinx.coroutines/blob/master/kotlinx-coroutines-core/common/src/Timeout.kt) but before the caller gets resumed", so returning a resource needs care. A limit of 0 or less skips the block. | Finch releases a dropped value and runs its `Drop`. A negative limit should skip the block here too. |
+| **Python** | `wait_for` waits for the cancelled work [since 3.7](https://docs.python.org/3/library/asyncio-task.html#timeouts). A race with completion could still swallow a cancellation. Version 3.12 rebuilt it on `asyncio.timeout`, which runs in the current task. | It moved step by step to what Finch does |
+| **Trio** | Nested scopes, each with a deadline. Its author showed that [`timeout=` arguments do not combine](https://vorpus.org/blog/timeouts-and-cancellation-for-humans/). Cleanup can be shielded. | One block for several operations. Finch needs no shield, because cleanup may not wait. |
+| **Go** | A [context](https://pkg.go.dev/context) carries a deadline, and an earlier parent wins. Cancelling "does not wait for the work to stop". | Nested limits behave the same. Work that goes on in the background is what we avoid. |
+| **Rust**, Tokio | [`timeout`](https://docs.rs/tokio/latest/tokio/time/fn.timeout.html) drops the future. One that never yields can finish late without an error. | Finch checks in loops, so a busy loop does stop |
+| **Java**, **.NET**, **Elixir** | [`orTimeout`](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/CompletableFuture.html), [`WaitAsync`](https://learn.microsoft.com/en-us/dotnet/api/system.threading.tasks.task.waitasync) and [`Task.yield`](https://hexdocs.pm/elixir/Task.html) return early and leave the work running. [Stephen Toub](https://devblogs.microsoft.com/pfxteam/how-do-i-cancel-non-cancelable-async-operations/): you can cancel the wait and not the work. | A hard timeout has a price, which its caller cannot see |
 
-**Python** changed `wait_for` in 3.7 to wait for the cancelled work. A race with
-completion could still swallow a cancellation. Version 3.12 rebuilt it on
-`asyncio.timeout`, which runs in the current task. That limit can be moved.
+### Stopping a recursion
 
-**Trio** uses nested scopes, each with a deadline. Its author showed that
-`timeout=` arguments do not combine. A deadline can change, and cleanup can be
-shielded. **Go** passes a deadline in a context, and an earlier parent wins.
-Cancelling "does not wait for the work to stop".
+| System | What it does | What it teaches |
+| --- | --- | --- |
+| **Go** | For years it interrupted only at the [start of a function](https://go.googlesource.com/proposal/+/refs/heads/master/design/24543-non-cooperative-preemption.md). It marked the stack as full, and the check that was there anyway did the rest. *(The mark is from memory.)* Tight loops never stopped, and checks in loops cost 7.8% on average. Go 1.14 switched to signals. | The exact opposite of our gap. We have the loops and lack the functions, and the free half is missing. Signals need a map of every instruction. |
+| **OCaml** | Its [checks](https://github.com/ocaml/ocaml/pull/10039) are in loops and at the start of functions that can end in a tail call to themselves. A first version covered more functions and made code 6–11% larger. The final one needs 2.2–3.6%. | It accepts our gap. The authors note that the time is then limited only by the depth of the stack. `fib` shows that this can still be long. |
+| **Erlang** | Every function call counts against a budget, after which another process runs. *(From memory.)* | It always works, in a virtual machine where a call costs more anyway |
+| **Swift**, **Kotlin** | The code has to ask, with `Task.isCancelled` or `ensureActive()`. *(From memory.)* | Easy to forget. A Finch loop does it without being asked. |
 
-**Rust.** Tokio's `timeout` drops the future. One that never yields can finish
-late without an error. Whether dropping loses data depends on each future,
-which Tokio calls cancellation safety.
+### Units
 
-**Others** return early and leave the work running: Java's `orTimeout`, .NET's
-`WaitAsync` and Elixir's `Task.yield`. Stephen Toub's advice for .NET is that
-you can cancel the wait and not the work. In Erlang a late reply could reach
-the caller's mailbox until OTP 24. Java's `StructuredTaskScope` waits for its
-threads, and one that ignores interrupts can delay it "indefinitely".
+| System | What it does | What it teaches |
+| --- | --- | --- |
+| **Kotlin** | [`withTimeout`](https://github.com/Kotlin/kotlinx.coroutines/blob/master/kotlinx-coroutines-core/common/src/Timeout.kt) first took a number of milliseconds and later a `Duration`. Both still exist. The [design](https://github.com/Kotlin/KEEP/blob/master/proposals/stdlib/durations-and-time-measurement.md) calls units in parameter names "prone to mistakes". | Change it before 1.0. Later it means two spellings for good. |
+| **Go** | [`time.Duration`](https://pkg.go.dev/time#Duration) is a number, so `Sleep(5)` compiles and means 5 nanoseconds. | The type must not accept a plain number |
+| **Rust** | [`Duration`](https://doc.rust-lang.org/std/time/struct.Duration.html) cannot be negative and is written `Duration::from_secs(5)`. | Writing the type out is accepted in practice |
+| **Swift** | `.seconds(5)` works, because Swift finds static functions this way. | Shorter, and it needs a language rule that Finch does not have |
+
+### A late error
+
+| System | What it does | What it teaches |
+| --- | --- | --- |
+| **Swift** | The first version wrapped errors, like `TimeoutError<E>`. Reviewers objected that a failure arriving late gets the wrong cause. Now the block's own error passes through, and `CancellationError` carries a reason. | Nothing gets lost, but the caller cannot be sure whether time ran out. We prefer the certain answer. |
+| **Go** | The function returns its own error. [`context.Cause`](https://pkg.go.dev/context#Cause) says why the context ended. | Two places to look. The cause is one that the *caller* chose, not the late failure. |
+| **Python** | `TimeoutError` replaces the cancellation, which stays attached as its cause. *(From memory.)* | Attaching costs little where every error has room for another. An enum case does not. |
+
+### Telling the database server
+
+| System | What it does | What it teaches |
+| --- | --- | --- |
+| **PostgreSQL** | A [cancel request](https://www.postgresql.org/docs/current/protocol-flow.html#PROTOCOL-FLOW-CANCELING-REQUESTS) goes over a new connection, with a secret. There is "no direct way to tell whether a cancel request has succeeded". | Send it and do not wait |
+| **pgx** for Go | Closes the connection by default. A program can [choose to send the request](https://github.com/jackc/pgx/blob/master/pgconn/pgconn.go) and keep the connection. The source calls that "inherently racy" and sleeps 100 ms. | The danger comes from keeping the connection. We send the request and close it. |
+| **tokio-postgres** for Rust | Hands out a [`CancelToken`](https://github.com/sfackler/rust-postgres/blob/master/tokio-postgres/src/cancel_token.rs). The program has to use it. | Easy to forget, so it should be the default |
+| **asyncpg** for Python | Sends the request itself when a task is cancelled, and [waits for it](https://github.com/MagicStack/asyncpg/blob/master/asyncpg/protocol/protocol.pyx) before the next use | An automatic request works in a widely used driver |
+| **go-sql-driver** for MySQL | [Closes the connection](https://github.com/go-sql-driver/mysql#contextcontext-support). A request to [stop the query as well](https://github.com/go-sql-driver/mysql/issues/731) was answered: not done. | The best-known driver leaves it out too |
+| **MySQL** | [`KILL QUERY`](https://dev.mysql.com/doc/refman/8.4/en/kill.html) needs a login, and a user may stop only their own. [`MAX_EXECUTION_TIME`](https://dev.mysql.com/doc/refman/8.4/en/optimizer-hints.html) limits a reading `SELECT`. | A limit on the server cannot hit the wrong query |
+
+## Plan
+
+Each step can land alone.
+
+| Step | Work | Go on if |
+| --- | --- | --- |
+| 1 | Write the contract, add the missing tests, treat a negative limit as 0 | The tests pass on both systems |
+| 2 | `flattened`, used in the nine calls that need it | |
+| 3 | SQLite and HTTP notice a cancelled token | A server stops while a handler is in a query |
+| 4 | `Duration` for every limit, with `nil` for *no limit* | Question 10 is answered |
+| 5 | PostgreSQL: keep the secret and send the request | A test sees the query disappear on a real server, and 1,000 cancelled queries at once stay within the limit |
+| 6 | The prototype for recursion | It stays within the limits in [section 8](#8-a-recursion-without-a-loop) |
 
 ## Unresolved questions
 
-1. Should recursion without a loop check for a deadline, and what does it cost?
-2. Is `Duration` wanted before 1.0? If so, should `.seconds(5)` work first?
-3. Should a late error be kept, for example as a value inside `.expired`?
-4. Should Postgres and MySQL ask the server to stop a cancelled query?
-5. We measured on macOS only. Does reading a large file on Linux stop sooner?
+The numbers are those of [the list of questions](../questions.md).
+
+9. **Should recursion without a loop stop at a deadline?** *Recommended: yes, if the
+   [prototype](#8-a-recursion-without-a-loop) with the stack check costs at most 2% in the
+   benchmarks and 10% in `fib`.* A plain check in each call costs 115%.
+10. **Should limits be a `Duration` before 1.0?** *Recommended: yes,* written out as
+    `Duration.seconds(5)`. It [need not wait](#4-units) for `.seconds(5)`.
+11. **Should a late error be kept inside `.expired`?** *Recommended: no.* It is
+    [usually a consequence](#9-an-error-that-arrives-late) of the deadline.
+12. **Should a cancelled query be stopped on the server?** *Recommended:
+    [PostgreSQL yes, by default. MySQL no](#10-telling-the-database-server),* with the
+    server's own limit in the guide.
+
+Answered: a large file read on Linux is as late as on macOS.
 
 ## Future possibilities
 
 `CancellationError` has the same shape and could gain the same method. Large
 file reads could check the deadline between blocks.
+
+## What was checked
+
+- **Run:** the examples, the tables of late returns and the cost of a check in every call.
+- **Read:** the linked sources, the stack check in the compiler and the login of both
+  drivers. For Swift, the proposal and its reviews.
+- **Not run:** a cancel request, `KILL`, and any version with the changed stack check. The
+  limits in the plan are our choice.
+- **Not tested:** x64.
 
 ## References
 

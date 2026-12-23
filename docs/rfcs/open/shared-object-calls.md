@@ -2,8 +2,8 @@
 
 **Status** — Accepted in part. Step 2, [the divided counter](unreachable-actors.md), is finished on
 the branch `wip/divided-retain-counter` and lands after the shared connections. A new Wisp
-measurement then decides whether borrowing (step 3) is worth building. That step is not
-accepted. *Today* describes the source at `f7fac2d7` (December 2026), before the repair.
+measurement then decides about borrowing (step 3). It is accepted if Wisp answers at least 10%
+more requests with 8 tasks. All questions are answered. *Today* describes the source at `f7fac2d7` (December 2026), before the repair.
 Measurements used the compiler installed on 22 December, which is a few commits older.
 [What was checked](#what-was-checked) separates what we ran, what we read and what we guess.
 
@@ -514,17 +514,19 @@ x64. Atomic instructions behave differently on each.
 
 ## Unresolved questions
 
-29. **What decides whether borrowing is built?** *Recommended: at least 10% more requests in
-    Wisp with 8 tasks,* measured after the gate is repaired.
-30. **At a call through a closure or a trait, may the type decide?** Objects are borrowed,
-    and values that can change in place are handed over. *Recommended: yes.*
-31. **May a temporary value live until the call returns?** Today a function can free it
-    earlier. *Recommended: yes,* with a limit of 5% on peak memory.
-32. **Should a program be able to mark an object as never freed?** *Recommended: no.* Look
-    again if one shared object is still slow after step 3.
+None. The answers are below.
 
-**Decided on 23 December 2026:** the gate is repaired first, on its own, right after the shared
-connections (question 28). It [divides the counter](unreachable-actors.md#the-proposal-divide-the-counter).
+**Decided on 23 December 2026:**
+
+- Borrowing is built only if it brings at least 10% more requests in Wisp with 8 tasks,
+  measured after the gate is repaired (question 29).
+- At a call through a closure or a trait the type decides. Objects are borrowed, and values that
+  can change in place are handed over (30).
+- A temporary value may live until the call returns, with a limit of 5% on peak memory (31).
+- A program cannot mark an object as never freed. We look again if one shared object is still
+  slow after step 3 (32).
+- The gate is repaired first, on its own, right after the shared connections (28). It
+  [divides the counter](unreachable-actors.md#the-proposal-divide-the-counter).
 
 ## Future possibilities
 

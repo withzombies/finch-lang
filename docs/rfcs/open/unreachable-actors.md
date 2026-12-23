@@ -3,7 +3,7 @@
 **Status** — Accepted in part, being built. **Step 1**, the divided counter, was accepted on
 23 December 2026. It is finished on the branch `wip/divided-retain-counter`, and lands on `main`
 after the shared connections and the full checks. **Step 2**, a search that does not hold others
-up, is proposed here and waits for a review. *Today* describes the source at `9f482c16`
+up, is proposed here. Its questions are answered, and the design waits for a review. *Today* describes the source at `9f482c16`
 (December 2026), before both.
 
 ## Summary
@@ -625,12 +625,12 @@ Decided on 23 December 2026:
 - A dead group in a very large program may stay for up to twice as long in exchange for short
   pauses. With a million objects that is 29 seconds and not 15.
 
-34. **Which objects should a search check?** *Recommended: keep today's paced search* over
-    everything that idle actors can reach. Suspects would cost something on every release and
-    would not shorten the pauses.
-35. **Should the small checker join the repository** and run with the other checks?
-    *Recommended: yes, with step 1b.* It takes half a minute, or three seconds without its
-    largest case. This also bears on [question 18](../questions.md).
+- The search checks what it checks today: everything that idle actors can reach, at intervals
+  (question 34). Suspects would cost something on every release and would not shorten the pauses.
+- The small checker for memory order joins the repository with step 1b and runs with the other
+  checks (35). It takes half a minute, or three seconds without its largest case.
+
+No question is open.
 
 ## What was checked
 

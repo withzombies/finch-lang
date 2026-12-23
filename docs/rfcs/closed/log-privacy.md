@@ -376,11 +376,13 @@ passwords among the data to remove, mask, hash or encrypt [16].
    never supports `Encode`.
 4. An explicit error status on a span wins over the error's text.
 
-## Unresolved questions
+Decided on 23 December 2026, **not built yet**:
 
-1. Should a caller be able to mark one HTTP header value as secret? The debug
-   form of a header already hides `Authorization`, `Cookie`,
+5. A caller can mark one HTTP header as secret. The library does not guess from a
+   name such as `X-API-Key`. The debug form goes on hiding `Authorization`, `Cookie`,
    `Proxy-Authorization` and `Set-Cookie`, whose meaning HTTP fixes.
+6. `mem.SecretBytes` may overwrite its memory when it is released. Today only `wipe()`
+   does, because the time depends on the length and `Drop` has to be bounded.
 
 ## Future possibilities
 

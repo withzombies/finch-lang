@@ -10,11 +10,11 @@ right where an old RFC differs.
 | RFC | State | What it needs |
 | --- | --- | --- |
 | [Sharing database connections between tasks](open/shared-connections.md) | Accepted in part | [Four decisions](open/shared-connections.md#decisions) |
-| [Read SQL rows one at a time](open/streaming-queries.md) | Proposed | [Four decisions](open/streaming-queries.md#unresolved-questions). It builds on the shared connection. |
-| [What a timeout promises](open/timeouts.md) | Proposed | [Five questions](open/timeouts.md#unresolved-questions) |
+| [Read SQL rows one at a time](open/streaming-queries.md) | Accepted | It starts after the shared connections. [One question](open/streaming-queries.md#unresolved-questions) has to be checked again. |
+| [What a timeout promises](open/timeouts.md) | Proposed | [Four questions](open/timeouts.md#unresolved-questions) |
 | [Letting a waiting task resume on another worker](open/task-migration.md) | Partly accepted | A test mode is being built, off by default. [Whether it becomes the default](open/task-migration.md#unresolved-questions) is open. |
-| [Finding unreachable actors without slowing every task](open/unreachable-actors.md) | Accepted in part | Step 1, the divided counter, is built and lands after the shared connections. Step 2, a search that holds up no calls, waits for a review and has [two questions](open/unreachable-actors.md#unresolved-questions). |
-| [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Accepted in part | The repair is built and lands next. Then a Wisp measurement decides about borrowing, which has [four questions](open/shared-object-calls.md#unresolved-questions). |
+| [Finding unreachable actors without slowing every task](open/unreachable-actors.md) | Accepted in part | Step 1, the divided counter, is built and lands after the shared connections. Step 2, a search that holds up no calls, waits for a review. |
+| [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Accepted in part | The repair is built and lands next. Borrowing follows if Wisp gains at least 10%. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 

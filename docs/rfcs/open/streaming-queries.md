@@ -1,6 +1,7 @@
 # RFC — Read SQL rows one at a time
 
-**Status** — Proposed, not implemented. *Today* describes the compiler and
+**Status** — Accepted on 23 December 2026, not implemented. It starts after the
+shared connections. [Question 7](#unresolved-questions) is open. *Today* describes the compiler and
 library at `c3924a82` (December 2026). *Proposed* describes a possible design.
 The proposed API ran against a stand-in library with a fake driver. Driver
 behavior and timings come from throwaway changes to a copy of the drivers.
@@ -655,13 +656,14 @@ network round trip of 20 ms, and TLS.
 
 ## Unresolved questions
 
-1. **May `withRows` on a pool refuse writes?** *Recommended: yes.* The error is clear,
-   immediate and always the same. The alternative reads every reply to the end.
-2. **May a pool close a connection after a long stop?** *Recommended: yes.*
-3. **A task started in an outer scope gets `.busy`** although it only had to wait.
-   *Recommended: accept it for now.* The message says what to do, and without the id
-   a parallel worker would hang. The rule would be exact if the hold also knew in
-   which scope a task runs, which needs help from the runtime.
+7. **A task started in an outer scope gets `.busy`** although it only had to wait. This
+   was written before each transaction got its own connection, which may make it
+   unnecessary. *Recommended: check it against the new rules first.*
+
+Decided on 23 December 2026:
+
+- `withRows` on a pool refuses writes. The error is clear, immediate and always the same.
+- A pool may close a connection if the reader stops early and much is left.
 
 Answered: `SqlError.busy` is its own error. The [pools](shared-connections.md#what-the-pool-does)
 return it when a task waited in vain for a connection.
