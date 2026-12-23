@@ -70,7 +70,7 @@ fn build_and_verify_isolated_runs(example_name: &str, iterations: usize, expecte
     // build directory so the binary cannot rely on any build-time artifacts.
     let isolated_dir = TempDir::new().expect("isolated run tempdir");
     let isolated_bin = isolated_dir.path().join(example_name);
-    fs::copy(&built_bin, &isolated_bin).expect("copy standalone binary to isolated dir");
+    fs::rename(&built_bin, &isolated_bin).expect("move standalone binary to isolated dir");
     drop(build_dir);
 
     for iter in 1..=iterations {

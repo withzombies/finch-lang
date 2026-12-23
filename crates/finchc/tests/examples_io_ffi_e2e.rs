@@ -61,7 +61,7 @@ fn build_and_run_isolated(source_path: &Path, bin_name: &str, use_cache: bool) -
     // with stripped environment (`env -i PATH=/usr/bin:/bin`).
     let run_dir = TempDir::new().expect("isolated run tempdir");
     let isolated_bin = run_dir.path().join(bin_name);
-    fs::copy(&built_bin, &isolated_bin).expect("copy compiled binary to isolated run dir");
+    fs::rename(&built_bin, &isolated_bin).expect("move compiled binary to isolated run dir");
 
     // Remove the build directory before running so the binary cannot depend on
     // any build-time objects, caches, or archives.
@@ -203,7 +203,7 @@ fn example_tcp_ping_pong_runs_standalone() {
 
     let run_dir = TempDir::new().expect("temp file run dir");
     let isolated_bin = run_dir.path().join("tcp_ping_pong");
-    fs::copy(&built_bin, &isolated_bin).expect("copy tcp_ping_pong binary");
+    fs::rename(&built_bin, &isolated_bin).expect("move tcp_ping_pong binary");
     fs::write(
         run_dir.path().join("finch_io_demo.tmp"),
         "line-one\nline-two\n",

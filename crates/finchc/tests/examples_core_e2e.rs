@@ -74,10 +74,11 @@ fn build_and_run_isolated(example_name: &str) -> Vec<String> {
         built_bin.display()
     );
 
-    // Copy ONLY the standalone binary into a separate clean directory.
+    // Move ONLY the standalone binary into a separate clean directory. Linux refuses to
+    // run a copy while a process that another test starts still has it open for writing.
     let isolated_dir = TempDir::new().expect("isolated run tempdir");
     let isolated_bin = isolated_dir.path().join(example_name);
-    fs::copy(&built_bin, &isolated_bin).expect("copy standalone binary to isolated dir");
+    fs::rename(&built_bin, &isolated_bin).expect("move standalone binary to isolated dir");
     drop(build_dir);
 
     let run_out = Command::new(&isolated_bin)
