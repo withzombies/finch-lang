@@ -25,4 +25,13 @@ its RFC. The numbers do not change when others are removed.
     a client that is gone would hold its place that long. *Recommended: keep 60 seconds, as nginx and
     Apache do, and let a program change it.*
 
-The next free number is 56.
+## Open files
+
+No RFC yet.
+
+56. **May a Finch program raise its own limit for open files when it starts,** as Go programs do since
+    Go 1.19? On macOS the usual limit is 256, so only 32 HTTP requests run at once and the rest wait
+    their turn. A child process would get the old limit back. *Recommended: yes, as its own small
+    change with a test on both systems.*
+
+The next free number is 57.
