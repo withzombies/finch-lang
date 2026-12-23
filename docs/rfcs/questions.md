@@ -27,6 +27,20 @@ without these answers. They matter before moving becomes the default.
 18. **May `finch-rt` use loom for tests?**
 19. **Which computers may run the 72 hour tests?**
 
+## HTTP bodies in pieces
+
+[RFC](open/http-bodies.md#unresolved-questions). Asked for by Wisps. *Recommended: yes* to all.
+
+38. **One method `begin` that is asked when the headers are there,** instead of the two methods that
+    Wisps proposed? A wrapper that forgets to pass it on then fails visibly.
+39. **A new type `Answer` for a reply in pieces,** instead of a stream inside `Response`? Middleware
+    that reads a body then has to say what it does with a stream.
+40. **May the server read and drop a refused body for up to 30 seconds, by default?** Otherwise
+    Firefox shows its own error page, and may send the request twice.
+41. **May the server cut off a client that takes less than 500 bytes a second of a reply?** Today such
+    a client keeps its place without a limit.
+42. **Should `MultipartReader` be in the standard library?**
+
 ## A cache that loads each value once
 
 [RFC](open/sync-cache.md#unresolved-questions). Asked for by Wisps. *Recommended: yes* to all.

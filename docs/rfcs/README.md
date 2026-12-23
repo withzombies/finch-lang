@@ -16,17 +16,16 @@ right where an old RFC differs.
 | [Finding unreachable actors without slowing every task](open/unreachable-actors.md) | Being built | Step 1, the divided counter, is on `main`. Step 2, a search that holds up no calls, has started. |
 | [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Being built | The divided counter is on `main`. A prototype of borrowing has started, and stays if Wisp gains at least 10% on a quiet machine. |
 | [A cache that loads each value once](open/sync-cache.md) | Being built | `getOrInsert` is repaired first. [Five questions](open/sync-cache.md#unresolved-questions) are built as recommended and can still change. |
+| [HTTP bodies in pieces](open/http-bodies.md) | Proposed | [Five questions](open/http-bodies.md#unresolved-questions). Step 1 repairs faults of today's server without a new API. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 
 ## Requested, without an RFC here yet
 
-These came from `finch-wisps` on 23 December 2026. An RFC for the first is being
-written here, and is not accepted. The designs are in `crates/wisp/rfcs/` there.
+These came from `finch-wisps` on 23 December 2026. The designs are in `crates/wisp/rfcs/` there.
 
 | Request | Written down in | First step |
 | --- | --- | --- |
-| Read a request body in pieces, with a limit for each route, and `http.MultipartReader` | `0002-uploads.md` | Try what browsers show if the answer comes before the body has arrived. Then one RFC, together with sending large replies in pieces. |
 | Send a value to a PostgreSQL `uuid` column without a cast. Today every text parameter is declared as `text`. | [Text parameters](../postgres-text-parameters.md) | After the row streaming, which changes the same driver. Test sending text without a type, and numbers with one. |
 | A JSON error that says where the value was, such as `["address", "zip"]` | `0003-validation.md`, and issue 14 | Being built |
 | The bounds of a `ClosedRange` | `0003-validation.md` | Being built, no RFC needed |
