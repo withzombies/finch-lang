@@ -1,8 +1,8 @@
 # RFC — HTTP bodies in pieces
 
-**Status** — Accepted in part on 23 December 2026. Step 1, the repairs of today's server, is being
-built on `wip/server-repairs`. The new API is proposed and waits for an answer to
-[three questions](#unresolved-questions). *Today* describes the compiler and library at `86aa7140`
+**Status** — Accepted on 23 December 2026. Step 1, the repairs of today's server, is being built on
+`wip/server-repairs`, and the search for step 3 on `wip/multipart-reader`. Steps 2 and 4 follow the
+repairs, because they change the same code. *Today* describes the compiler and library at `86aa7140`
 (December 2026). Examples marked `ignore` show the proposed API and do not compile. The main parts
 ran in a [prototype](#what-was-checked) written in Finch.
 
@@ -776,21 +776,17 @@ that a framework has to change its types only once. Until step 4 the server answ
 
 ## Unresolved questions
 
-38. **One method `begin` that returns a block, instead of the two methods from Wisps?**
-    *Recommended: yes. Each way then ends in an `Answer`, and a wrapper that forgets it fails visibly.*
-39. **A new type `Answer`, instead of a stream inside `Response`?** *Recommended: yes. Middleware that
-    reads a body then has to say what it does with a stream. In Wisps this costs small changes in
-    10 files.*
-42. **Should `MultipartReader` be in the standard library?** *Recommended: yes, beside
-    `MultipartForm`.*
+None. Ryan answered all five on 23 December 2026, each with yes:
 
-Two questions are answered, both with yes:
-
+- **38.** One method `begin` that returns a block, instead of the two methods from Wisps. Each way
+  then ends in an `Answer`, and a wrapper that forgets it fails visibly.
+- **39.** A new type `Answer`, instead of a stream inside `Response`.
 - **40.** The server may read and drop a refused body for up to 30 seconds. The limit of 64 separate
   places was added after the answer.
 - **41.** The server may cut off a client that reads its reply too slowly. The answer was given for a
   rule of 500 bytes a second. Our test then showed that this rule lets a client stop for a day after
   a large download, so the plan is now 16 KiB within 60 seconds. That number can still be changed.
+- **42.** `MultipartReader` belongs in the standard library, beside `MultipartForm`.
 
 ## Future possibilities
 
