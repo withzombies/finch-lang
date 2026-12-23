@@ -2,8 +2,8 @@
 
 **Status** — A review at `1ef212d0`, 2026-12-23, of every place in `stdlib` that runs a
 caller's code or waits for I/O while it holds a mutex, an actor turn, a permit or a place in
-a pool. Five bugs are fixed on this branch. The open points are in
-[a list with programs](#open-points).
+a pool. The branch was later rebased, and the bugs that it found are repaired. Two points are
+[still open](#open-points).
 
 "Run" in the last column means that a program showed the result on Linux arm64. "Read" means
 that it comes from the source only.
@@ -25,11 +25,11 @@ These run a callback under a lock by design.
 
 | Operation | Holds | 1 Re-entry | 2 Others | 3 Order | 4 Left behind | 5 Two turns | 6 Parts | Verdict |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `Mutex.withLock`, `update` | mutex | traps, names the line | users of the mutex | hangs | no | no | — | Intended. Use `sync.withLocks` for two. Run |
+| `Mutex.withLock`, `update` | mutex | traps, names the line | users of the mutex | hangs, other work adds a check | no | no | — | Intended. Use `sync.withLocks` for two. Run |
 | `sync.withLocks` | 2–10 mutexes | traps | users of them | no, fixed order | no | no | — | Intended. Read |
 | `Semaphore.withPermit`, `tryWithPermit` | permit | needs a second permit, hangs without one | if no permit is free | hangs | no, permit returns | no | — | Intended. The guide says so now. Run |
 | Actor methods | turn | allowed | callers of the actor | traps, names the cycle | no | no | — | Intended. Run |
-| `Service.call` | owner task | own call gives `.unavailable`, A to B to A hangs | callers of the service | hangs | no | no | — | Intended, but see [the cycle](#services-that-call-each-other-hang). Run |
+| `Service.call` | owner task | own call gives `.unavailable`, A to B to A hangs | callers of the service | hangs | no | no | — | Intended, but see [the cycle](#open-points). Run |
 | `tasks.withPool` with nested `parMap` | place | runs inline, finishes at `limit: 1` | shares the limit | no | no | — | — | Good. Run |
 | `OnceFlag.callOnce` | nothing, a claim | gives `false` | no | — | claim stays | no | — | Intended. Documentation added. Run |
 | `TokenBucket`, `BoundedQueue`, `ActorCell` | mutex or service | no callback | no | — | no | no | — | Good. Read |
@@ -38,16 +38,39 @@ These run a callback under a lock by design.
 
 | Operation | Holds | 1 Re-entry | 2 Others | 3 Order | 4 Left behind | 5 Two turns | 6 Parts | Verdict |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ConcurrentMap.getOrInsert`, `upsert` | shard | — | — | — | — | — | — | Repaired in separate work, not reviewed here |
-| `ConcurrentSet` and `ConcurrentMap` one-key calls | shard actor, during `==` | allowed, but [an insert can be lost](#an-insert-from--can-be-lost) | the shard, and all whole-map calls | traps | no | no | — | Open. Run |
-| `isEmpty` | shard, one at a time | — | — | — | — | — | [can be true when never empty](#isempty-can-be-true-for-a-set-that-never-was) | Open. Run |
+| `ConcurrentMap.getOrInsert`, `upsert` | the key, was: the shard | own key stops the program and names its line, other keys allowed | tasks that change this key | two keys in opposite order hang, like two mutexes | nothing, the next task runs its own callback | no | — | **Repaired** in `5240510b` and `de7a2dd0`. Run |
+| `sync.Cache.get` | the key, during `load` | as above | callers for this key, unless an old value may be shown | as above | nothing, the next task runs its own `load` | no, a load that was forgotten is not kept | — | Good. Run |
+| `sync.Cache`, `==` and `hash` of a key | a part of the cache | allowed, but a change can be lost | the part | traps | no | no | — | As for `ConcurrentMap`. Documentation added. Read |
+| `sync.Cache.count`, `forgetAll` | one part at a time | — | — | — | — | — | not one moment. There is no `isEmpty` | Documentation added. Read |
+| `ConcurrentSet` and `ConcurrentMap` one-key calls | shard actor, during `==` | allowed, but an insert can be lost | the shard, and all whole-map calls | traps | no | no | — | `==` and `hash` must not use the collection. The guide says so now. Run |
+| `isEmpty` | shard, one at a time | — | — | — | — | — | was: could be true when never empty | **Fixed.** Run |
 | `count` | as above | — | — | — | — | — | can count a moved item twice or not at all | Guide says so. Run |
 | `clear`, `snapshot` | as above | — | — | — | — | — | not one moment | Guide says so. Read |
 | `keys`, `values`, `toArray`, `toSet`, `insertAll` | as above | — | — | — | — | — | not one moment | Type comment says so. Read |
-| `tasks.Combinable.record`, `recordAt` | stripe mutex | traps, but only on the same stripe | the stripe | [hangs](#combinable-can-hang) | no | no | — | Open. Run |
-| `Combinable.combine`, `values`, `reset` | stripe, not during `merge` | allowed | no | no | no | — | not one moment, not documented | Open. Read |
-| `streams.worklist(dedupBy:)` | OS lock of a key shard, during `==` | can hang | [can stop the program](#a-slow--stops-a-worklist) | can hang | no | no | — | Open bug in the runtime. Run |
+| `tasks.Combinable.record`, `recordAt` | stripe mutex | refused with a message, also from a child task | the stripe | refused, was: hangs | no | no | — | **Fixed.** Run |
+| `Combinable.combine`, `values`, `reset` | stripe, not during `merge` | allowed | no | no | no | — | not one moment | Documentation added. Read |
+| `streams.worklist(dedupBy:)` | nothing during `==` and `hash`, was an OS lock | allowed, was: could hang | no, was: could stop the program | no | no | no | — | **Fixed.** Run |
 | `parMap`, `parReduce`, `streams.merge` | nothing during the callback | — | the limit only | no | no | — | — | Good. Read |
+
+## Locks of the OS in the runtime
+
+`finch-rt` uses `std::sync::Mutex` for its own tables. A task that waits while it holds one
+blocks an OS thread, and can continue in another one. These places run or could run a
+callback from Finch.
+
+| Place in `crates/finch-rt/src` | Callback | Lock during the callback |
+| --- | --- | --- |
+| `stream/worklist.rs`, keys seen so far | `dedupBy`, `hash`, `==` | was: held during `==`. **Fixed** |
+| `stream/worklist.rs`, the queue | the worker | none |
+| `stream/mod.rs`, `pull_source.rs`, `pipe.rs`, `par_stage.rs` | stages, sources and reducers | none. The cursor is taken out first |
+| `collections/array_par.rs`, `table.rs` | `map`, `sort`, `==`, `hash` | none |
+| `sync/service.rs`, `service/typed.rs` | startup and `call` | none. The owner task runs them |
+| `sync/mutex.rs`, `semaphore.rs`, `actor/` | `withLock`, `withPermit`, methods | none. The task holds the runtime's own lock |
+| `sync/channel.rs`, `scope/` | none | — |
+| `arc/` | `Drop` hooks and generated visitors | short. They cannot wait |
+| `batteries_sys/` for SQLite, regex, TLS and `watch` | none | — |
+
+All of these come from reading, except the first, which was run.
 
 ## I/O, TLS, HTTP and WebSocket
 
@@ -79,6 +102,7 @@ These run a callback under a lock by design.
 | Operation | Holds | 1 Re-entry | 2 Others | 3 Order | 4 Left behind | 5 Two turns | 6 Parts | Verdict |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `process.Child` writes | permit | no callback | other writers of the child | no | was: half a line, and the next write continued it | no | — | **Fixed.** Run |
+| `process` calls that a timeout interrupts | a thread watches the child | — | no | — | was: a timeout around other work could end a started child | — | — | **Fixed.** Run |
 | `tempfile.TempFile.persist`, `cleanup` | mutex during the rename | no callback | `path()` waits for the rename | no | was: a file that nobody removed | was: a write between rename and record | — | **Fixed.** Run |
 | `TempDir.keep` during `cleanup` | nothing | no callback | no | — | no | returns a path that is gone | — | Minor. Read |
 | `fs.MemFs`, `fs.PendingDirectory`, `fs.OutputFile` | mutex, no caller code | — | no | — | no | the check is repeated when publishing | — | Good. Read |
@@ -102,156 +126,29 @@ does not let a hook wait, start work or call unknown code.
 - **A temporary file.** `writeString` during `persist` could make a new file under the old
   name. This happened in 235 of 300 rounds of a test program. A write after `cleanup()` also
   brought the file back. It returns `.notFound` now.
+- **A slow `==` in a worklist.** `streams.worklist(dedupBy:)` compared keys under a lock of
+  the OS. If `==` waited, the other workers blocked their threads, and even a time limit did
+  not fire. Now a worker copies the keys with the same hash, compares them without the lock
+  and looks again before it adds its own.
+- **A time limit during `==` or `hash`.** These run to the end, because the collection needs
+  an answer. `tasks.sleep` ignored that when a time limit passed, and the program died with
+  an illegal instruction. This was so for a plain `Set` too. The block ends afterwards now. A `==` that opens a
+  scope [still has the problem](#a-time-limit-during-a--that-opens-a-scope).
+- **A started child and a timeout.** A `withTimeout` that expired in the task that started a
+  child could end the child, in about 15 of 100 rounds of a test program. Only `run` and the
+  other calls that wait for the whole job watch the calling task now. The
+  [guide](../guide/src/stdlib/process.md) says when a child ends.
+- **Nested updates of a `Combinable`.** They worked, trapped or hung, depending on the
+  stripe. Now each one stops the program with a message that names the mistake.
+- **`isEmpty` of `ConcurrentSet` and `ConcurrentMap`.** With one item that only moved, 2946
+  of 200,000 calls returned `true`. Each shard counts its inserts now. The call looks at the
+  shards twice, and an equal count shows that all were empty in between.
 
-The last two add an error where a call used to succeed. No documentation promised the old
-behavior, but a program can notice.
+Writes to a child after a cut-off write, and to a temporary file after `cleanup()`, return an
+error where the call used to succeed. No documentation promised the old behavior, but a
+program can notice.
 
 ## Open points
-
-These are in files with other work in progress, or change a promise.
-
-### A slow `==` stops a worklist
-
-`streams.worklist(dedupBy:)` compares keys in `DedupSet::admit` in
-`crates/finch-rt/src/stream/worklist.rs`. It holds a `std::sync::Mutex` there, which blocks
-the whole OS thread. If the caller's `==` waits, the other workers block their threads on
-that lock. This program did not finish in 90 seconds, and its own time limit did not fire.
-Without the `sleep` it ends at once with 50 items.
-
-```finch,no_run
-import streams
-import tasks
-
-struct Key { let n: Int }
-
-impl Equatable for Key {
-    func equals(_ other: Key) -> Bool {
-        tasks.sleep(milliseconds: 1)
-        return self.n == other.n
-    }
-}
-
-impl Hashable for Key {
-    func hash(into hasher: Hasher) { hasher.combine(1) }
-}
-
-func main() {
-    let found = streams.worklist(seeds: [0, 1, 2, 3], dedupBy: { (n: Int) in Key(n: n % 50) }, limit: 16) { n, feeder in
-        if n < 200 { _ = feeder.push(n + 7) }
-        return n
-    }.toArray()
-    print(found.count)
-}
-```
-
-An `==` that takes a `Mutex` with contention hangs in the same way. **Suggested fix:** use
-the runtime's own mutex, which parks the task, for each shard.
-
-### Combinable can hang
-
-`record` picks the next stripe, so a nested `record` normally works. It traps when it meets
-the same stripe, and two tasks can wait for each other. This program hangs.
-
-```finch,no_run
-import tasks
-
-func main() {
-    let sum = tasks.Combinable<Int>.of(0)
-    par let a = sum.recordAt(0) { n in
-        tasks.sleep(milliseconds: 50)
-        sum.recordAt(1) { m in m + 1 }
-        return n + 1
-    }
-    par let b = sum.recordAt(1) { n in
-        tasks.sleep(milliseconds: 50)
-        sum.recordAt(0) { m in m + 1 }
-        return n + 1
-    }
-    let _ = (a, b)
-    print(sum.values().count)
-}
-```
-
-The comment says to avoid it. **Suggested fix:** say what happens, or refuse every nested
-call on the same accumulator with a trap. `combine`, `values` and `reset` should also say
-that they visit one stripe at a time.
-
-### An insert from `==` can be lost
-
-An actor lets its own task in again. `SetPart.insert` reads the set, compares keys and then
-stores the new set. An insert from inside that comparison returns `true`, and the outer one
-then replaces the set without it.
-
-```finch,no_run
-import sync
-
-class Box {
-    let set: sync.ConcurrentSet<Item>
-    let calls: Atomic<Int>
-}
-
-struct Item {
-    let n: Int
-    let box: Box?
-}
-
-impl Equatable for Item {
-    func equals(_ other: Item) -> Bool {
-        // The second comparison is the one in `inserting`.
-        if let box = self.box {
-            if box.calls.add(1) == 2 { print(box.set.insert(Item(n: 7, box: nil))) }
-        }
-        return self.n == other.n
-    }
-}
-
-impl Hashable for Item {
-    func hash(into hasher: Hasher) { hasher.combine(1) }
-}
-
-func main() {
-    let set = sync.ConcurrentSet<Item>.new()
-    let box = Box(set: set, calls: Atomic(0))
-    _ = set.insert(Item(n: 1, box: .some(box)))
-    _ = set.insert(Item(n: 2, box: .some(box)))
-    print(set.contains(Item(n: 7, box: nil)))
-}
-```
-
-It prints `true` and then `false`. No sensible `==` does this. **Suggested fix:** document
-that `==` and `hash` must not use the collection.
-
-### `isEmpty` can be true for a set that never was
-
-The comment says "when every shard is currently empty". The call looks at one shard after
-the other. Here a task always adds the next number before it removes the last one.
-
-```finch,no_run
-import sync
-
-func main() {
-    let set = sync.ConcurrentSet<Int>.new()
-    _ = set.insert(0)
-    let stop = Atomic(0)
-    var empty = 0
-    withScope { scope in
-        scope.spawn {
-            var n = 0
-            while stop.read() == 0 {
-                _ = set.insert(n + 1)
-                _ = set.remove(n)
-                n += 1
-            }
-        }
-        for _ in 0..<200_000 { if set.isEmpty() { empty += 1 } }
-        _ = stop.add(1)
-    }
-    print(empty)
-}
-```
-
-It printed 2946. **Suggested fix:** say in both types that the answer is exact only while
-nobody changes the collection, and name `isEmpty` in the guide next to `count`.
 
 ### Services that call each other hang
 
@@ -274,40 +171,46 @@ func main() {
 }
 ```
 
-Two mutexes in opposite order hang silently as well. **Suggested fix:** let the check for
-actor cycles in the runtime follow services and mutexes too.
+The check on `wip/actor-search-pauses` stops two mutexes in opposite order, but it does not
+follow a service. This program hangs there too. **Suggested fix:** record `Service.call` as a
+wait for the task that owns the service. The runtime knows that task. A call that waits for a
+place in a full queue needs the same record. A later `close` can still end such a wait, so a
+cycle through a service should be a warning unless nobody else can close it.
 
-### A timeout can end a child process
+### A time limit during a `==` that opens a scope
 
-This is a bug of another kind, found by a test for this review. A thread watches each child.
-`Job::check` in `crates/finch-rt/src/batteries_sys/process_rt/owner.rs` asks whether the task
-that started the child is cancelled. A `withTimeout` that expires in that task looks the same
-for a moment. If the thread looks then, it ends the child, and every later call on the child
-returns `ProcessError.io("task cancelled")`.
+The compiler holds back a cancellation while the `==` or `hash` of a key runs, because the
+collection needs an answer. A scope inside of it does not follow that. `withScope`, `par let`,
+`withTimeout` and so also `http.Client.send` report the cancellation when they end, and the
+program dies with an illegal instruction and no message.
 
 ```finch,no_run
-import process
 import tasks
 
-func main() {
-    let cat = process.Command.new("/bin/sh").arg("-c").arg("sleep 0.3; cat").stdinPiped().timeoutMs(10_000)
-    var failed = 0
-    for _ in 0..<100 {
-        let _: Result<Void, process.ProcessError> = process.withChild(cat) { child in
-            let text = "a".repeating(1_000_000)
-            _ = tasks.withTimeout(milliseconds: 100) { child.writeStdinLine(text) }
-            child.closeStdin()
-            if child.readStdoutLine().isErr { failed += 1 }
-            return .ok(())
-        }
+struct Key { let n: Int }
+
+impl Equatable for Key {
+    func equals(_ other: Key) -> Bool {
+        withScope { scope in scope.spawn { tasks.sleep(milliseconds: 3) } }
+        return self.n == other.n
     }
-    print(failed)
+}
+
+impl Hashable for Key {
+    func hash(into hasher: Hasher) { hasher.combine(1) }
+}
+
+func main() {
+    let cut = tasks.withTimeout(milliseconds: 40) { () -> Result<Int, String> in
+        var seen: Set<Key> = Set()
+        for n in 0..<200 { seen = seen.inserting(Key(n: n)) }
+        return .ok(seen.count)
+    }
+    print(cut == .err(.expired))
 }
 ```
 
-It printed 15 before this branch and 14 with it. A timeout inside `scope.spawn` can do the
-same, because a scope may run its last child on its own task. **Suggested fix:** watch the
-task only for calls that wait until the child ends, such as `run`. That is a condition on
-`Mode::Capture` in `Job::check`. With it, a similar program had no failure in 120 rounds,
-against 15 without it. For `spawn`, `withChild` and `Drop` already end the child when its
-block is cancelled. The edit is not on this branch, because it changes when a child ends.
+Every scope also holds back cancellation while it ends, so the runtime cannot tell the two
+apart. **Suggested fix:** give key callbacks a mark of their own. While it is set, a scope
+neither passes the cancellation to its children nor reports it, and children get no deadline.
+A smaller step is to refuse an `==` or `hash` that starts tasks when the program is compiled.
