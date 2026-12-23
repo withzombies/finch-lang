@@ -110,7 +110,7 @@ impl RedisPool {
     /// It closes one that is still in a transaction, watches a key or has another
     /// database, user or setting.
     pub func withConnection<T>(_ body: (RedisConn) -> Result<T, RedisError>) -> Result<T, RedisError> {
-        let answer = self.permits.withPermit(waitingAtMost: self.waitLimit) {
+        let answer = self.permits.withPermit(waitingAtMost: self.waitLimit) { () -> Result<T, RedisError> in
             let link = self.checkout()?
             let conn = RedisConn(stream: link, options: self.options)
             let result = link.exchange { body(conn) }

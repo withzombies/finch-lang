@@ -139,7 +139,8 @@ func sqlPoolSaysWhoHasTheConnectionsWhenTheWaitEnds() {
             }
         }
         while inside.read() < 2 { tasks.sleep(milliseconds: 1) }
-        match borrowed(pool, ids, within: 20, for: "SELECT 1") { c in .ok(c.id) } {
+        let late = borrowed(pool, ids, within: 20, for: "SELECT 1") { c in .ok(c.id) }
+        match late {
             case let .err(.busy(text)) => {
                 #expect(text.hasPrefix("waited 20 ms for one of 2 connections; in use by "))
                 #expect(text.contains("SELECT slow for ") && text.contains("a transaction for "))

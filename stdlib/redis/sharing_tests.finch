@@ -1,6 +1,8 @@
 // Several tasks use one connection. Each must get the answer to its own command,
 // and a pool must not pass on what a caller changed.
 
+@Test import tasks
+
 // Answer every ECHO. Stop in the middle to let other tasks run.
 func echoCommands(_ server: RedisStream, pause: () -> Void) {
     while case let .ok(.array(words)) = server.readValue() {
@@ -126,28 +128,26 @@ func redisPoolClosesAConnectionThatACallerChanged() {
     }
 }
 
-// Answers PING. The first connection ends once `restart` is set, and then sets it to 2.
-func servePings(_ hub: MemoryHub, _ restart: Atomic<Int>) {
-    var first = true
-    while case let .ok(server) = hub.accept() {
-        while server.readValue().isOk {
-            _ = server.writeAll("+PONG\r\n".utf8.toArray())
-            if first {
-                while restart.read() == 0 { tasks.sleep(milliseconds: 1) }
-                server.close()
-                _ = restart.add(1)
-            }
-        }
-        first = false
-    }
-}
-
 @Test
 func redisPoolReplacesAConnectionThatTheServerClosedWhileItWasIdle() {
     let hub = MemoryHub.create()
     let restart = Atomic(0)
     withScope { scope in
-        scope.spawn { servePings(hub, restart) }
+        scope.spawn {
+            // The first connection ends once `restart` is set, and then sets it to 2.
+            var first = true
+            while case let .ok(server) = hub.accept() {
+                while server.readValue().isOk {
+                    _ = server.writeAll("+PONG\r\n".utf8.toArray())
+                    if first {
+                        while restart.read() == 0 { tasks.sleep(milliseconds: 1) }
+                        server.close()
+                        _ = restart.add(1)
+                    }
+                }
+                first = false
+            }
+        }
         let pool = RedisPool.create("mem", options: RedisOptions(), dialer: RedisDialer.memory(hub), maxConnections: 1)
         #expect(pool.ping() == .ok("PONG") && pool.idleCount() == 1)
         _ = restart.add(1)

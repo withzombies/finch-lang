@@ -381,7 +381,7 @@ registry! {
     rt_task_remaining_ms ["tasks"] () -> Int, Pure;
     rt_task_pop ["tasks"] (Int) -> Bool, Cleanup;
     rt_signal_unregister ["process"] (Int) -> Bool, Cleanup;
-    rt_monotonic_micros ["http", "log", "sqlite", "trace"] () -> Int, Cleanup;
+    rt_monotonic_micros ["http", "log", "sql", "sqlite", "trace"] () -> Int, Cleanup;
     rt_datetime_now_utc ["datetime"] () -> Bytes, Allocate;
     rt_sqlite_open ["sqlite"] (Text, Int) -> Bytes, Blocking;
     rt_sqlite_close ["sqlite"] (Int) -> Bytes, Release;

@@ -29,7 +29,7 @@ pub struct SqlitePool {
     let openFlags: Int
     let pool: sql.SqlPool<SqliteDb>
     let pinnedConn: SqliteDb?
-    let waitLimit: Int = sql.defaultPoolWaitMillis
+    let waitLimit: Int
     // SQLite lets one connection write at a time. The writers of a pool queue here, in
     // order, before they borrow a connection. Readers do not come here.
     let writers: WriteTurn
@@ -48,7 +48,7 @@ impl SqlitePool {
     /// cannot be set up this way is closed and its error returned.
     pub static func open(path: String, maxConnections: Int) -> Result<SqlitePool, sql.SqlError> {
         let flags = if path == ":memory:" { SQLITE_OPEN_MEMORY_MODE } else { SQLITE_OPEN_RW_CREATE }
-        let p = SqlitePool(path: path, openFlags: flags, pool: sql.makeSqlPool(maxConnections: maxConnections), pinnedConn: nil, writers: WriteTurn())
+        let p = SqlitePool(path: path, openFlags: flags, pool: sql.makeSqlPool(maxConnections: maxConnections), pinnedConn: nil, waitLimit: sql.defaultPoolWaitMillis, writers: WriteTurn())
         // Eagerly validate that the database can be opened and enable WAL on files.
         let probe = p.openOne()?
         probe.close()
@@ -57,7 +57,7 @@ impl SqlitePool {
 
     /// Opens a read-only SQLite3 connection pool targeting `path`.
     pub static func openReadOnly(path: String, maxConnections: Int) -> Result<SqlitePool, sql.SqlError> {
-        let p = SqlitePool(path: path, openFlags: SQLITE_OPEN_READONLY_MODE, pool: sql.makeSqlPool(maxConnections: maxConnections), pinnedConn: nil, writers: WriteTurn())
+        let p = SqlitePool(path: path, openFlags: SQLITE_OPEN_READONLY_MODE, pool: sql.makeSqlPool(maxConnections: maxConnections), pinnedConn: nil, waitLimit: sql.defaultPoolWaitMillis, writers: WriteTurn())
         let probe = p.openOne()?
         probe.close()
         return .ok(p)

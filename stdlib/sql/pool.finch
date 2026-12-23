@@ -97,7 +97,7 @@ pub func poolWithConnection<C: Send, T>(
 ) -> Result<T, SqlError> {
     if pool.shelf.read().isClosed { return .err(.closed) }
     if let error = poolRefusal(pool) { return .err(error) }
-    let answer = pool.gate.withPermit(waitingAtMost: limit) {
+    let answer = pool.gate.withPermit(waitingAtMost: limit) { () -> Result<T, SqlError> in
         let borrower = PoolBorrower(purpose: purpose, since: rt_monotonic_micros())
         // Arm this before the connection is on loan, so that no exit can lose it.
         return scoped {
@@ -121,7 +121,7 @@ impl<C: Send> SqlPool<C> {
     func borrow(
         _ borrower: PoolBorrower, _ open: () -> Result<C, SqlError>, _ isUsable: (C) -> Bool, _ discard: (C) -> Void
     ) -> Result<(Int, C), SqlError> {
-        while let (number, conn) = self.takeIdle(borrower) {
+        while case let .some((number, conn)) = self.takeIdle(borrower) {
             if isUsable(conn) { return .ok((number, conn)) }
             _ = self.giveBack(number, false)
             _ = self.evicted.add(1)
@@ -162,7 +162,7 @@ impl<C: Send> SqlPool<C> {
     }
 
     func busy(after limit: Int) -> SqlError {
-        let lent = self.shelf.read().lent.values.map { loan in loan.borrower }.filter { by in !by.isDone() }
+        let lent = self.shelf.read().lent.values().map { loan in loan.borrower }.filter { by in !by.isDone() }
         let uses = lent.map { by in (by.purpose, by.since) }
         return poolBusy(waiting: limit, for: f"one of {self.maxConnections} connections", behind: uses)
     }
@@ -174,7 +174,7 @@ impl<C: Send> PoolShelf<C> {
         let lent = self.lent.inserting(PoolLoan(conn: conn, borrower: borrower), forKey: number)
         var peak = self.peak
         if lent.count > peak {
-            let active = lent.values.filter { loan in !loan.borrower.isDone() }.count
+            let active = lent.values().filter { loan in !loan.borrower.isDone() }.count
             if active > peak { peak = active }
         }
         return (self.copy(lent: lent, loans: number, peak: peak), number)
@@ -182,7 +182,7 @@ impl<C: Send> PoolShelf<C> {
 
     // Connections that no running borrower has.
     func unused() -> [C] {
-        let left = self.lent.values.filter { loan in loan.borrower.isDone() }.map { loan in loan.conn }
+        let left = self.lent.values().filter { loan in loan.borrower.isDone() }.map { loan in loan.conn }
         return self.idle.appending(contentsOf: left)
     }
 }
@@ -191,10 +191,11 @@ impl<C: Send> PoolShelf<C> {
 /// when, in microseconds of the monotonic clock.
 pub func poolBusy(waiting limit: Int, for what: String, behind holders: [(String, Int)]) -> SqlError {
     let now = rt_monotonic_micros()
-    let uses = holders.sorted(by: { a, b in a.1 < b.1 }).map { (purpose, since) in
-        f"{shortened(purpose)} for {(now - since) / 1000} ms"
+    let uses = holders.sorted(by: { a, b in a.1 < b.1 }).map { holder in
+        let (purpose, since) = holder
+        return f"{shortened(purpose)} for {(now - since) / 1000} ms"
     }
-    return .busy(f"waited {limit} ms for {what}; in use by {uses.joined(separator: ", ")}")
+    return .busy(f"waited {limit} ms for {what}; in use by {uses.join(", ")}")
 }
 
 func shortened(_ text: String) -> String {

@@ -20,7 +20,7 @@ pub struct PostgresPool {
     pub let config: PostgresConfig
     let pool: sql.SqlPool<PostgresConn>
     let pinnedConn: PostgresConn?
-    let waitLimit: Int = sql.defaultPoolWaitMillis
+    let waitLimit: Int
 }
 
 impl PostgresPool {
@@ -29,7 +29,8 @@ impl PostgresPool {
         PostgresPool(
             config: config,
             pool: sql.makeSqlPool(maxConnections: maxConnections),
-            pinnedConn: nil
+            pinnedConn: nil,
+            waitLimit: sql.defaultPoolWaitMillis
         )
     }
 

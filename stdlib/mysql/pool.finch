@@ -19,7 +19,7 @@ pub struct MySqlPool {
     pub let config: MySqlConfig
     let pool: sql.SqlPool<MySqlConn>
     let pinnedConn: MySqlConn?
-    let waitLimit: Int = sql.defaultPoolWaitMillis
+    let waitLimit: Int
 }
 
 impl MySqlPool {
@@ -28,7 +28,8 @@ impl MySqlPool {
         MySqlPool(
             config: config,
             pool: sql.makeSqlPool(maxConnections: maxConnections),
-            pinnedConn: nil
+            pinnedConn: nil,
+            waitLimit: sql.defaultPoolWaitMillis
         )
     }
 
