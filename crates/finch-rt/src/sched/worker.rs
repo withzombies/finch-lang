@@ -140,7 +140,7 @@ impl WorkerSlot {
         }
     }
 
-    fn has_pinned(&self) -> bool {
+    pub(crate) fn has_pinned(&self) -> bool {
         self.with_queues(|queues| !queues.pinned.is_empty())
     }
 }
@@ -745,16 +745,18 @@ impl RuntimeInner {
     where
         F: FnOnce() + Send + 'static,
     {
-        self.spawn_task_with_id(TaskId::next(), f, |_| {})
+        self.spawn_task_with_id(TaskId::next(), f, |_| {}, false)
     }
 
     /// Allocates a new green thread with `id`, invokes `before_enqueue(&task)` while
-    /// the task is not yet runnable, and enqueues it onto the scheduler.
+    /// the task is not yet runnable, and enqueues it onto the scheduler. A
+    /// `shared` task goes to the global queue, after the tasks of this worker.
     pub(crate) fn spawn_task_with_id<F, R>(
         self: &Arc<Self>,
         id: TaskId,
         f: F,
         before_enqueue: R,
+        shared: bool,
     ) -> io::Result<TaskHandle>
     where
         F: FnOnce() + Send + 'static,
@@ -764,7 +766,12 @@ impl RuntimeInner {
         before_enqueue(&task);
         self.live_tasks.fetch_add(1, Ordering::AcqRel);
         let handle = TaskHandle::new(Arc::clone(&task));
-        self.enqueue_task(task);
+        if shared {
+            self.offer_stealable(None, task);
+            self.wake_idle_worker(current_worker_index());
+        } else {
+            self.enqueue_task(task);
+        }
         Ok(handle)
     }
 

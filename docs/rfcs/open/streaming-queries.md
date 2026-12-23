@@ -591,11 +591,17 @@ more than it gains. Two things in the runtime, not in SQL, held back the rest:
    builds strings took 628 ms on one task and 2,668 ms on eight. Without the counters
    it took 609 and 110 ms. `c3924a82` has since removed them from ordinary builds.
    The first row of the table still includes them.
-2. **A parallel stream stage can leave cores idle.** This is still open. With 5,000
-   heavy items, the stage took 4.1 s and `Array.parMapOrdered` 1.1 s.
-   `JobSender::submit` gives up its turn after starting each worker, and a started
-   task never moves to another core. Without that pause it took 1.3 s, but a million
-   light items took 5.7 to 13.6 s and not 0.8 s. So the pause cannot simply go.
+2. **A parallel stream stage left cores idle.** With 5,000 heavy items, the stage took 4.1 s
+   and `Array.parMapOrdered` 1.1 s. The task that reads the source gave up its turn after
+   starting each worker, so the workers began on its thread, and a started task never leaves
+   its thread. Without that pause it took 1.3 s, but a million light items took 5.7 to 13.6 s
+   and not 0.8 s. So the pause could not simply go.
+
+   Now the stage looks at the time of each call. As long as no call takes more than 100 µs,
+   it does what it did. After a longer one, the pause goes away, and a worker whose thread has
+   other tasks to run continues as a new task that an idle thread takes. In a test with four
+   threads, 200 to 330 of 400 calls ran on all four at once. Before, none did. The times have
+   to be measured again on a quiet machine.
 
 ## Prior art
 
@@ -613,8 +619,8 @@ more than it gains. Two things in the runtime, not in SQL, held back the rest:
 
 ## Implementation plan
 
-1. Land the shared connection and pool, with the seven points above, and `.busy`.
-2. Let a parallel stream stage use every core. See [Measurements](#measurements).
+1. *Done.* Land the shared connection and pool.
+2. *Done.* Let a parallel stream stage use every core. See [Measurements](#measurements).
 3. Give `pinned`, `poolWithConnection` and `withTransaction` `mapError:`.
 4. Add `SqlRows` and `withRows` to `sql`, with `MockSqlDb`. The mock can place an
    error after a given number of rows.

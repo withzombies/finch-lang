@@ -1,7 +1,8 @@
 //! Worker demand for parallel stream stages.
 
 use super::pipe::Pipe;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 /// Account for occupied workers and the part of the queue that can run
 /// before the consumer frees further in-flight slots.
@@ -26,12 +27,42 @@ pub(crate) fn needs_worker(previous: usize, started: usize, limit: usize) -> boo
 /// worker or reader a turn even when the configured window never fills.
 pub(crate) const TURN_INTERVAL: usize = 64;
 
+/// A started task stays on its thread. Starting a worker elsewhere, or moving
+/// one, costs a few microseconds, so only calls longer than this are worth it.
+const LONG_CALL: Duration = Duration::from_micros(100);
+
+/// When a worker should leave a thread that has other tasks to run. It cannot
+/// take its stack along, but between two calls it can hand its place to a new
+/// task, which any idle thread may take. The scope keeps a small record of each
+/// task until it ends. So the `n`th move needs `n` more long calls, and an
+/// endless stream makes far fewer moves than calls.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Moves {
+    made: usize,
+    calls: usize,
+}
+
+impl Moves {
+    /// Counts one long call. Returns whether to move after it.
+    pub(crate) fn after_call(&mut self, crowded: bool) -> bool {
+        self.calls = self.calls.saturating_add(1);
+        if !crowded || self.calls <= self.made {
+            return false;
+        }
+        self.made = self.made.saturating_add(1);
+        self.calls = 0;
+        true
+    }
+}
+
 /// One feeder adds jobs and starts reusable workers. The count covers jobs
 /// still in the queue or in a callback, excluding published output. The pipe
 /// carries ownership and synchronization, so the count needs no fences.
 pub(super) struct Jobs<T> {
     pub(super) pipe: Pipe<T>,
     pending: AtomicUsize,
+    /// Whether one call was long. It is a hint and orders nothing.
+    long: AtomicBool,
 }
 
 impl<T: Send> Jobs<T> {
@@ -39,7 +70,19 @@ impl<T: Send> Jobs<T> {
         Self {
             pipe: Pipe::new(cap, 1),
             pending: AtomicUsize::new(0),
+            long: AtomicBool::new(false),
         }
+    }
+
+    /// Runs the call of one job. Also returns whether it took long.
+    pub(super) fn time<R>(&self, call: impl FnOnce() -> R) -> (R, bool) {
+        let start = Instant::now();
+        let result = call();
+        let long = start.elapsed() > LONG_CALL;
+        if long && !self.long.load(Ordering::Relaxed) {
+            self.long.store(true, Ordering::Relaxed);
+        }
+        (result, long)
     }
 
     pub(super) fn sender(&self, limit: usize) -> JobSender<'_, T> {
@@ -78,9 +121,15 @@ impl<T: Send> JobSender<'_, T> {
                 return false;
             }
             self.started += 1;
-            self.steps = TURN_INTERVAL;
+            // Light calls run fastest next to the feeder, without waking other
+            // threads. A long one would keep the feeder from starting the next
+            // worker, and the worker could never leave this thread. Go on
+            // instead, so that idle threads take the new workers.
+            if !self.jobs.long.load(Ordering::Relaxed) {
+                self.steps = TURN_INTERVAL;
+            }
         }
-        if self.steps == TURN_INTERVAL {
+        if self.steps >= TURN_INTERVAL {
             self.steps = 0;
             crate::sched::yield_current_task();
         }
@@ -189,6 +238,16 @@ mod tests {
                 check(ordered, || Pull::Item(ElemBox::scalar(1_i64)), false, true);
             }
         });
+    }
+
+    #[test]
+    fn an_endless_stream_moves_its_workers_ever_more_rarely() {
+        let mut moves = Moves::default();
+        assert!(!moves.after_call(false), "moved without a reason");
+        assert!(moves.after_call(true));
+        let calls = 1_000_000;
+        let made = (0..calls).filter(|_| moves.after_call(true)).count();
+        assert!((1_000..1_500).contains(&made), "{made} moves");
     }
 
     #[test]

@@ -16,10 +16,11 @@ use finch_abi::{CallStatus, ObjHeader};
 
 use crate::collections::array::ElemOps;
 use crate::scope::pool::{PoolInner, acquire_slot, current_pool};
-use crate::stream::demand::{Jobs, worker_ceiling};
+use crate::stream::demand::{Jobs, Moves, worker_ceiling};
 use crate::stream::elem_box::{ElemBox, UNIT_OPS, read_ops};
 use crate::stream::pipe::{
-    ArrayBuilder, Pipe, Pull, StageCtl, TimedPull, WriterGuard, spawn_stage_worker,
+    ArrayBuilder, Pipe, Pull, StageCtl, TimedPull, WriterGuard, offer_stage_worker,
+    spawn_stage_worker,
 };
 use crate::stream::thunk::Closure;
 use crate::stream::{
@@ -593,47 +594,82 @@ fn par_map_feeder(
     cur.close();
 }
 
-fn par_map_worker(
-    shared: &ParMapShared,
-    f: &Closure,
+/// What every worker of one `parMap` traversal needs.
+#[derive(Clone)]
+struct ParMapWorker {
+    writer: Arc<OutWriter>,
+    f: Arc<Closure>,
     out_ops: ElemOps,
-    pool: Option<&Arc<PoolInner>>,
+    pool: Option<Arc<PoolInner>>,
+    control: Arc<StageCtl>,
     depth: u32,
-) {
-    loop {
-        match shared.input.pipe.pop() {
-            Pull::Item((seq, x)) => {
-                let slot = match pool {
-                    Some(p) => match acquire_slot(p, depth) {
-                        Ok(s) => s,
-                        Err(_) => {
-                            drop(x);
-                            shared.out.cancel();
-                            break;
+}
+
+impl ParMapWorker {
+    fn start(self) -> bool {
+        let scope = Arc::clone(&self.writer.ctx.scope);
+        let control = Arc::clone(&self.control);
+        let depth = self.depth;
+        spawn_stage_worker(&scope, &control, depth, move || {
+            self.work(Moves::default());
+        })
+    }
+
+    /// `moves` includes those that brought the worker to this task.
+    fn work(self, mut moves: Moves) {
+        if !self.run(&mut moves) {
+            return;
+        }
+        let writer = Arc::clone(&self.writer);
+        let control = Arc::clone(&self.control);
+        if !offer_stage_worker(&writer.ctx.scope, &control, self.depth, move || {
+            self.work(moves);
+        }) {
+            writer.shared.out.cancel();
+        }
+    }
+
+    /// Returns true if a new task should go on in its place.
+    fn run(&self, moves: &mut Moves) -> bool {
+        let shared = &self.writer.shared;
+        loop {
+            match shared.input.pipe.pop() {
+                Pull::Item((seq, x)) => {
+                    let slot = match &self.pool {
+                        Some(p) => match acquire_slot(p, self.depth) {
+                            Ok(s) => s,
+                            Err(_) => {
+                                drop(x);
+                                shared.out.cancel();
+                                return false;
+                            }
+                        },
+                        None => None,
+                    };
+                    let (r, long) = shared.input.time(|| self.f.call1(x, self.out_ops));
+                    drop(slot);
+                    shared.input.complete();
+                    match r {
+                        Ok(mut y) => {
+                            y.promote();
+                            if !shared.out.push(seq, y) {
+                                return false;
+                            }
                         }
-                    },
-                    None => None,
-                };
-                let r = f.call1(x, out_ops);
-                drop(slot);
-                shared.input.complete();
-                match r {
-                    Ok(mut y) => {
-                        y.promote();
-                        if !shared.out.push(seq, y) {
-                            break;
+                        Err(_) => {
+                            shared.out.cancel();
+                            return false;
                         }
                     }
-                    Err(_) => {
-                        shared.out.cancel();
-                        break;
+                    if long && moves.after_call(scheduler_hooks().is_crowded()) {
+                        return true;
                     }
                 }
-            }
-            Pull::Eof => break,
-            Pull::Cancel => {
-                shared.out.cancel();
-                break;
+                Pull::Eof => return false,
+                Pull::Cancel => {
+                    shared.out.cancel();
+                    return false;
+                }
             }
         }
     }
@@ -678,17 +714,18 @@ impl Source for ParMapSource {
             ctx: ctx.clone(),
         });
         let up = self.up.clone();
-        let f = Arc::clone(&self.f);
-        let (out_ops, depth) = (self.out_ops, self.depth);
-        let control = Arc::clone(&ctl);
-        if !spawn_stage_worker(&ctx.scope, &ctl, depth, move || {
+        let worker = ParMapWorker {
+            writer: output,
+            f: Arc::clone(&self.f),
+            out_ops: self.out_ops,
+            pool,
+            control: Arc::clone(&ctl),
+            depth: self.depth,
+        };
+        if !spawn_stage_worker(&ctx.scope, &ctl, self.depth, move || {
+            let output = &worker.writer;
             par_map_feeder(&output.shared, &up, &output.ctx, limit, || {
-                let writer = Arc::clone(&output);
-                let f = Arc::clone(&f);
-                let pool = pool.clone();
-                spawn_stage_worker(&output.ctx.scope, &control, depth, move || {
-                    par_map_worker(&writer.shared, &f, out_ops, pool.as_ref(), depth);
-                })
+                worker.clone().start()
             });
         }) {
             shared.out.cancel();
@@ -884,45 +921,88 @@ impl Reducer {
     }
 }
 
-fn reduce_worker(
-    input: &Jobs<ElemBox>,
-    results: &Pipe<ElemBox>,
-    red: &Reducer,
-    pool: Option<&Arc<PoolInner>>,
+/// What every worker of one `parReduce` needs.
+#[derive(Clone)]
+struct ReduceWorker {
+    input: Arc<Jobs<ElemBox>>,
+    writer: Arc<WriterGuard<ElemBox>>,
+    red: Arc<Reducer>,
+    pool: Option<Arc<PoolInner>>,
+    scope: Arc<crate::scope::Scope>,
+    control: Arc<StageCtl>,
     depth: u32,
-) {
-    let mut acc: Option<ElemBox> = None;
-    loop {
-        match input.pipe.pop() {
-            Pull::Item(x) => {
-                let slot = match pool {
-                    Some(p) => match acquire_slot(p, depth) {
-                        Ok(s) => s,
-                        Err(_) => {
-                            results.cancel();
-                            return;
-                        }
-                    },
-                    None => None,
-                };
-                let r = red.fold_into(&mut acc, x);
-                drop(slot);
-                input.complete();
-                if r.is_err() {
-                    results.cancel();
-                    return;
-                }
+}
+
+impl ReduceWorker {
+    fn start(self) -> bool {
+        let scope = Arc::clone(&self.scope);
+        let control = Arc::clone(&self.control);
+        let depth = self.depth;
+        spawn_stage_worker(&scope, &control, depth, move || {
+            self.work(Moves::default(), None);
+        })
+    }
+
+    /// `moves` and `acc` come from the task that this one replaces.
+    fn work(self, mut moves: Moves, mut acc: Option<ElemBox>) {
+        let leaves = self.run(&mut moves, &mut acc);
+        if let Some(a) = &mut acc {
+            // The next task or the merge can run on another thread.
+            a.promote();
+        }
+        let writer = Arc::clone(&self.writer);
+        if !leaves {
+            if let Some(a) = acc {
+                let _ = writer.pipe().push(a);
             }
-            Pull::Eof => break,
-            Pull::Cancel => {
-                results.cancel();
-                return;
-            }
+            return;
+        }
+        let scope = Arc::clone(&self.scope);
+        let control = Arc::clone(&self.control);
+        if !offer_stage_worker(&scope, &control, self.depth, move || {
+            self.work(moves, acc);
+        }) {
+            writer.pipe().cancel();
         }
     }
-    if let Some(mut a) = acc {
-        a.promote();
-        let _ = results.push(a);
+
+    /// Returns true if a new task should go on in its place.
+    fn run(&self, moves: &mut Moves, acc: &mut Option<ElemBox>) -> bool {
+        let results = self.writer.pipe();
+        loop {
+            match self.input.pipe.pop() {
+                Pull::Item(x) => {
+                    let slot = match &self.pool {
+                        Some(p) => match acquire_slot(p, self.depth) {
+                            Ok(s) => s,
+                            Err(_) => {
+                                *acc = None;
+                                results.cancel();
+                                return false;
+                            }
+                        },
+                        None => None,
+                    };
+                    let (r, long) = self.input.time(|| self.red.fold_into(acc, x));
+                    drop(slot);
+                    self.input.complete();
+                    if r.is_err() {
+                        *acc = None;
+                        results.cancel();
+                        return false;
+                    }
+                    if long && moves.after_call(scheduler_hooks().is_crowded()) {
+                        return true;
+                    }
+                }
+                Pull::Eof => return false,
+                Pull::Cancel => {
+                    *acc = None;
+                    results.cancel();
+                    return false;
+                }
+            }
+        }
     }
 }
 
@@ -941,22 +1021,19 @@ fn stream_reduce(up: SourceRef, limit: i64, red: Arc<Reducer>) -> Result<ElemBox
         let results = Arc::new(Pipe::new(0, 1));
         let ctl = StageCtl::new();
         let jobs = Arc::clone(&input);
-        let output = Arc::new(WriterGuard::new(Arc::clone(&results)));
-        let reducer = Arc::clone(&red);
-        let control = Arc::clone(&ctl);
+        let worker = ReduceWorker {
+            input: Arc::clone(&input),
+            writer: Arc::new(WriterGuard::new(Arc::clone(&results))),
+            red: Arc::clone(&red),
+            pool,
+            scope: Arc::clone(scope),
+            control: Arc::clone(&ctl),
+            depth,
+        };
         let ok = spawn_stage_worker(scope, &ctl, depth, move || {
+            let output = &worker.writer;
             let mut sender = jobs.sender(limit);
-            let end = pump(&up, &ctx, |x| {
-                sender.submit(x, || {
-                    let input = Arc::clone(&jobs);
-                    let writer = Arc::clone(&output);
-                    let red = Arc::clone(&reducer);
-                    let pool = pool.clone();
-                    spawn_stage_worker(&ctx.scope, &control, depth, move || {
-                        reduce_worker(&input, writer.pipe(), &red, pool.as_ref(), depth);
-                    })
-                })
-            });
+            let end = pump(&up, &ctx, |x| sender.submit(x, || worker.clone().start()));
             match end {
                 PumpEnd::Eof => {}
                 PumpEnd::Cancel => sender.cancel(|| output.pipe().cancel()),

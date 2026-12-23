@@ -362,3 +362,73 @@ fn one_worker_can_consume_a_wide_window_and_expand_a_single_seed() {
     assert_eq!(task.join_blocking(), TaskTerminal::Completed);
     rt.shutdown();
 }
+
+static TOGETHER: AtomicUsize = AtomicUsize::new(0);
+const CORES: usize = 4;
+
+/// Computes until every core is in a call, or for 3 ms. It never gives up its
+/// thread, so two workers on one thread cannot be in a call together.
+unsafe extern "C" fn green_compute(outcome: *mut u8, _env: *mut u8, arg: *mut u8) -> u8 {
+    tracked(|| {
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_millis(3) {
+            if CUR.load(Ordering::SeqCst) == CORES {
+                TOGETHER.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_micros(300));
+                break;
+            }
+            std::hint::spin_loop();
+        }
+    });
+    unsafe { put(outcome, arg.cast::<i64>().read()) };
+    0
+}
+
+/// A task cannot leave the thread that it started on. The feeder used to give
+/// its thread to each new worker, so they gathered there and left cores idle.
+#[test]
+#[cfg_attr(miri, ignore)] // Real threads must compute at the same time.
+fn long_calls_of_a_stage_spread_over_every_core() {
+    let _lock = RUNTIME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for ordered in [true, false] {
+        CUR.store(0, Ordering::SeqCst);
+        TOGETHER.store(0, Ordering::SeqCst);
+        let rt = Runtime::with_config(RuntimeConfig {
+            worker_permits: CORES,
+            ..RuntimeConfig::default()
+        })
+        .unwrap();
+        let main = rt
+            // SAFETY: The stage receives valid element operations, a null
+            // environment and a thunk of the declared type.
+            .spawn(move || unsafe {
+                let source = rt_stream_from_range(0, 400, false);
+                let calls = rt_stream_par_map(
+                    source,
+                    CORES as i64,
+                    0,
+                    ordered,
+                    green_compute as *const (),
+                    std::ptr::null_mut(),
+                    &I64_OPS,
+                    &I64_OPS,
+                );
+                rt_rc_dec(source);
+                let mut seen = to_vec(calls);
+                rt_rc_dec(calls);
+                if !ordered {
+                    seen.sort_unstable();
+                }
+                assert_eq!(seen, (0..400).collect::<Vec<i64>>());
+            })
+            .unwrap();
+        assert_eq!(main.join_blocking(), TaskTerminal::Completed);
+        let together = TOGETHER.load(Ordering::SeqCst);
+        println!("{together} of 400 calls met all others");
+        assert!(
+            together >= 200,
+            "only {together} calls ran on every core at once"
+        );
+        rt.shutdown();
+    }
+}

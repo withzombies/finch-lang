@@ -146,6 +146,37 @@ impl GreenThreadSchedulerHooks {
         }
     }
 
+    /// Starts a child on this runtime. `shared` puts it in the global queue.
+    fn spawn_green(
+        &self,
+        work: Box<dyn FnOnce(SyncTaskId) + Send + 'static>,
+        shared: bool,
+    ) -> SyncTaskId {
+        let mut work = Some(work);
+        let spawned = with_current_worker(|runtime, worker| {
+            let work = work.take()?;
+            let sched_id = SchedTaskId::next();
+            let id = to_sync_task_id(sched_id);
+            // Register the child's bridge slot BEFORE the task is enqueued so
+            // immediate parent cancellation before first start always finds it.
+            let register = |task: &Arc<Task>| {
+                self.register_green_task(task, worker);
+            };
+            if let Err(err) =
+                runtime.spawn_task_with_id(sched_id, move || work(id), register, shared)
+            {
+                eprintln!("finch runtime fatal: failed to spawn green-thread child task: {err}");
+                std::process::abort();
+            }
+            Some(id)
+        });
+        match (spawned.flatten(), work) {
+            (Some(id), _) => id,
+            (None, Some(work)) => default_scheduler_hooks().spawn_child_task(work),
+            (None, None) => std::process::abort(),
+        }
+    }
+
     fn register_green_task<'a>(
         &self,
         task: &'a Arc<Task>,
@@ -234,27 +265,15 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
     }
 
     fn spawn_child_task(&self, work: Box<dyn FnOnce(SyncTaskId) + Send + 'static>) -> SyncTaskId {
-        let mut work = Some(work);
-        let spawned = with_current_worker(|runtime, worker| {
-            let work = work.take()?;
-            let sched_id = SchedTaskId::next();
-            let id = to_sync_task_id(sched_id);
-            // Register the child's bridge slot BEFORE the task is enqueued so
-            // immediate parent cancellation before first start always finds it.
-            let register = |task: &Arc<Task>| {
-                self.register_green_task(task, worker);
-            };
-            if let Err(err) = runtime.spawn_task_with_id(sched_id, move || work(id), register) {
-                eprintln!("finch runtime fatal: failed to spawn green-thread child task: {err}");
-                std::process::abort();
-            }
-            Some(id)
-        });
-        match (spawned.flatten(), work) {
-            (Some(id), _) => id,
-            (None, Some(work)) => default_scheduler_hooks().spawn_child_task(work),
-            (None, None) => std::process::abort(),
-        }
+        self.spawn_green(work, false)
+    }
+
+    fn is_crowded(&self) -> bool {
+        with_current_worker(|_, worker| worker.has_pinned()).unwrap_or(false)
+    }
+
+    fn offer_child_task(&self, work: Box<dyn FnOnce(SyncTaskId) + Send + 'static>) -> SyncTaskId {
+        self.spawn_green(work, true)
     }
 
     fn create_waiter(&self) -> WaiterHandle {

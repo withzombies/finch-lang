@@ -74,6 +74,17 @@ pub trait SchedulerHooks: Send + Sync + 'static {
     /// before or as the child becomes runnable.
     fn spawn_child_task(&self, work: Box<dyn FnOnce(TaskId) + Send + 'static>) -> TaskId;
 
+    /// Like [`Self::spawn_child_task`], but the calling thread first runs what
+    /// only it can run, so that an idle thread takes the new task.
+    fn offer_child_task(&self, work: Box<dyn FnOnce(TaskId) + Send + 'static>) -> TaskId {
+        self.spawn_child_task(work)
+    }
+
+    /// Whether other tasks that cannot leave this thread wait for it.
+    fn is_crowded(&self) -> bool {
+        false
+    }
+
     /// Allocates a fresh generation-counted wait registration for the current task.
     fn create_waiter(&self) -> WaiterHandle;
 
