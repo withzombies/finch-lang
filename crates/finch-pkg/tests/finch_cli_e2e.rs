@@ -810,6 +810,41 @@ fn checking_an_edit_preserves_metadata_for_the_built_archive() {
 }
 
 #[cfg(unix)]
+/// The tool holds the standard library and the code generator. A new build of it
+/// often has the same version, so the version alone must not keep old programs.
+#[test]
+fn a_new_build_of_the_tool_compiles_every_package_again() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let runtime = finchc::locate_runtime_lib(&finchc::RuntimeSearchConfig {
+        allow_cargo_build: true,
+        ..Default::default()
+    })
+    .expect("locate runtime");
+    let tool = root.join("installed-finch");
+    fs::copy(finch_bin(), &tool).expect("install the tool");
+    write_sample_package(root, "main.finch", "func main() { print(42) }");
+    let build = |expected: &str| {
+        let out = Command::new(&tool)
+            .current_dir(root)
+            .args(["build", "-v", "--runtime-lib"])
+            .arg(&runtime)
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("run the tool");
+        assert_ok(&out, expected);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(expected), "{stderr}");
+    };
+    build("Compiling sample");
+    build("Fresh sample");
+    let replacement = root.join("next-finch");
+    fs::copy(finch_bin(), &replacement).expect("build the tool again");
+    fs::rename(replacement, &tool).expect("replace the tool");
+    build("Compiling sample");
+    build("Fresh sample");
+}
+
 #[test]
 fn warm_build_revalidates_the_runtime_at_the_same_path() {
     let tmp = TempDir::new().expect("tempdir");

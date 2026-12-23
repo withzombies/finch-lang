@@ -450,7 +450,7 @@ impl<'a> BuildSession<'a> {
             self.config,
             &upstream_fps,
             &rust_bindings,
-        );
+        )?;
 
         let deps_dir = self.deps_dir();
         let archive_path = deps_dir.join(format!("lib{}.a", pkg.name));
@@ -540,7 +540,7 @@ impl<'a> BuildSession<'a> {
             self.config,
             &dep_fps,
             &rust_bindings,
-        );
+        )?;
 
         let deps_dir = self.deps_dir();
         let binary_path = self.config.executable(self.ws, bin);

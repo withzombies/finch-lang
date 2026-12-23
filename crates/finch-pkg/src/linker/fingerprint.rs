@@ -20,7 +20,7 @@ pub(super) fn compute(
     config: &BuildConfig,
     upstream: &BTreeMap<String, String>,
     bindings: &[ResolvedRustBinding],
-) -> String {
+) -> Result<String, BuildError> {
     let mut hash = Fingerprint::default();
     hash.update_str(if config.release {
         "finch-build-v5-checked-stack-production"
@@ -28,6 +28,12 @@ pub(super) fn compute(
         "finch-build-v5-checked-stack-dwarf"
     });
     hash.update_str(COMPILER_VERSION);
+    // This program holds the code generator and the standard library. A build
+    // from source replaces both and keeps the version.
+    let tool =
+        std::env::current_exe().map_err(DriverError::io("find this tool", Path::new("finch")))?;
+    hash.replaceable(&tool)
+        .map_err(DriverError::io("fingerprint this tool", &tool))?;
     hash.update_u64(u64::from(ABI_VERSION));
     hash.update_str(target.canonical_triple());
     hash.update_str(config.profile_dir_name());
@@ -73,7 +79,7 @@ pub(super) fn compute(
         hash.update_str(&binding.package_name);
         hash.update_u64(binding.binding.summary.fingerprint);
     }
-    hash.finish_hex()
+    Ok(hash.finish_hex())
 }
 
 /// The source prefix lets a cold build defer resolving archives until after
@@ -87,7 +93,7 @@ pub(super) fn binary(source_key: &str, options: &LinkOptions) -> Result<String, 
     }
     if let Some(runtime) = &options.runtime_lib {
         hash.update_bytes(runtime.as_os_str().as_encoded_bytes());
-        hash.runtime(runtime)
+        hash.replaceable(runtime)
             .map_err(DriverError::io("fingerprint runtime archive", runtime))?;
     }
     // Cargo may copy a fresh staticlib back to its output path even on a
@@ -126,10 +132,10 @@ impl Fingerprint {
         Ok(())
     }
 
-    // Debug runtimes can exceed 150 MiB. Track replacement by device and
+    // Debug runtimes and tools can exceed 150 MiB. Track replacement by device and
     // inode, and in-place edits by change time even when mtime is preserved.
     #[cfg(unix)]
-    fn runtime(&mut self, path: &Path) -> std::io::Result<()> {
+    fn replaceable(&mut self, path: &Path) -> std::io::Result<()> {
         use std::os::unix::fs::MetadataExt;
         let meta = path.metadata()?;
         self.update_u64(meta.dev());
@@ -143,7 +149,7 @@ impl Fingerprint {
     }
 
     #[cfg(not(unix))]
-    fn runtime(&mut self, path: &Path) -> std::io::Result<()> {
+    fn replaceable(&mut self, path: &Path) -> std::io::Result<()> {
         self.contents(path)
     }
 
@@ -208,6 +214,7 @@ mod tests {
             &BTreeMap::new(),
             &[],
         )
+        .expect("fingerprint")
     }
 
     #[test]
