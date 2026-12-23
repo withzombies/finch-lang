@@ -1059,7 +1059,7 @@ As Finch expanded from 11 to 35 standard library modules (crypto, TLS, bignum, c
   - `proof_batt_sys_watch_wire_and_diff`: timeout clamping, symbolic vnode `fflags` classification, and bounded path wire decoding.
   - `proof_batt_sys_datetime_and_tz_validation`: 12-byte big-endian UTC timestamp encoding, pre-epoch normalization, and strict TZif path-traversal rejection (`../`, leading `/`, NUL).
   - `proof_batt_sys_sqlite_tlv_and_flags`: `SQLITE_OPEN_FULLMUTEX` flag mapping, return-code clamping, open-path resolution, and direct CBMC verification of production `sqlite_text_from_raw`, `sqlite_blob_from_raw`, and `sqlite_next_stmt_offset`.
-  - `proof_batt_sys_http_wire_and_headers`: method/URL/header CRLF-injection rejection, version mapping, status clamping, and direct CBMC verification of production `unsafe extern "C"` `body_write_cb` and `header_write_cb` (including null pointers, `size * nmemb` overflow, and `MAX_RESP_BODY_BYTES` 64 MiB cap).
+  - `proof_batt_sys_http_wire_and_headers`: method/URL/header CRLF-injection rejection, version mapping, status clamping, and direct CBMC verification of production `unsafe extern "C"` `body_write_cb`, `header_write_cb` and `socket_cb` (including null pointers, `size * nmemb` overflow, the `MAX_RESP_BODY_BYTES` 64 MiB cap, and one entry for each socket that libcurl waits for).
   - `proof_batt_sys_process_wire_and_validation`: `clamp_pipe_read_max` (`1..=16 MiB` across all `i64`), `ErrorKind` code mapping, fixed-size spawn (13-byte) and wait (7-byte) wire encoders, and empty-spec rejection. *(Windows `PATHEXT` helper `which_candidate_names` in `process_rt.rs` is not yet included in this CBMC harness.)*
 
 #### Nested closure environments kept a non-atomic count across tasks

@@ -73,9 +73,9 @@ pub(super) fn proof_fs_copy_identity() {
 }
 use crate::batteries_sys::http_rt::{
     BodyAccumulator, CURL_HTTP_VERSION_1_1, CURL_HTTP_VERSION_2_0, CURL_HTTP_VERSION_3,
-    CURL_HTTP_VERSION_NONE, HeaderAccumulator, MAX_RESP_BODY_BYTES, body_write_cb,
+    CURL_HTTP_VERSION_NONE, HeaderAccumulator, MAX_RESP_BODY_BYTES, SocketInterests, body_write_cb,
     clamp_http_status, curl_rc_to_u8, header_write_cb, map_curl_negotiated_version,
-    map_http_version_pref,
+    map_http_version_pref, socket_cb,
 };
 use crate::batteries_sys::process_rt::{
     PROC_ERR_CLOSED, PROC_ERR_INVALID_INPUT, PROC_ERR_NOT_FOUND, PROC_ERR_PERMISSION_DENIED,
@@ -514,6 +514,34 @@ pub(super) fn proof_batt_sys_http_wire_and_headers() {
         }
         Err(_) => assert_ne!(len, 2),
     }
+
+    // The socket callback keeps one entry for a socket and forgets a removed one.
+    let mut interests = SocketInterests::default();
+    let (first, second): (i32, i32) = (kani::any(), kani::any());
+    for what in [first, second] {
+        // SAFETY: `interests` is live and has no other user during the call.
+        let code = unsafe {
+            socket_cb(
+                core::ptr::null_mut(),
+                7,
+                what,
+                (&raw mut interests).cast(),
+                core::ptr::null_mut(),
+            )
+        };
+        assert_eq!(code, 0);
+        let expected = [(7, what & 3)];
+        let known = if what & 3 == 0 { 0 } else { 1 };
+        assert!(
+            interests.as_slice() == &expected[..known],
+            "one entry for each socket that curl waits for"
+        );
+    }
+    #[cfg(kani)]
+    kani::cover!(
+        first & 3 != 0 && second & 3 != 0,
+        "a waiting socket changes its interest"
+    );
 
     // Directly prove production `unsafe` `body_write_cb` and `header_write_cb`.
     // Re-derive raw `userdata` pointers after each direct access to `body_acc` / `hdr_acc`

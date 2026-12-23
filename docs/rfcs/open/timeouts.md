@@ -1,7 +1,7 @@
 # RFC — What a timeout promises
 
 **Status** — Accepted on 23 December 2026, being built on `wip/timeout-contract`. The
-[plan](#plan) has the steps. Steps 1 and 2 are done there. Today's rules stay in force until each step lands. *Today*
+[plan](#plan) has the steps. Steps 1 and 2 and the HTTP half of step 3 are done there. Today's rules stay in force until each step lands. *Today*
 describes the compiler at `cc1fe49` (December 2026). *Proposed* describes a possible change. The rules in force are in
 [the tasks chapter](../../../guide/src/stdlib/tasks.md#taskswithtimeout).
 
@@ -317,6 +317,12 @@ limit wins, and each level reports its own expiry.
 | Postgres and MySQL calls close the connection. They send the server no request to stop, so the query may go on. | Reading |
 | `waitWithTimeout` leaves the child process running. This is documented. | Reading |
 
+*Done for HTTP in step 3:* a request notices a cancelled token at once, and code after a
+stopped request does not run. The task waits for libcurl's sockets without a thread. That
+was necessary: a task that has started stays on its thread, so a request that blocked the
+thread could also hold up the task that wanted to cancel it. A SQLite query still blocks its
+thread. Its progress check notices a token, but only if the task that cancels can run.
+
 The first one matters most. `http.Server` stops its handlers with a token, so
 it has to wait for one that is inside a SQLite query.
 
@@ -501,7 +507,7 @@ Each step can land alone.
 | --- | --- | --- |
 | 1 | Write the contract, add the missing tests, treat a negative limit as 0. In `http`, where 0 is *no limit*, a negative one is a timeout. *Done.* | The tests pass on both systems. They do, on macOS and Linux arm64. |
 | 2 | `flattened`, used in the nine calls that need it. *Done here:* five in `http`, `dns` and `websocket`. The other four are in `finch-wisps`. The new pool in `connections` can use it too. | |
-| 3 | SQLite and HTTP notice a cancelled token | A server stops while a handler is in a query |
+| 3 | SQLite and HTTP notice a cancelled token. *Done for HTTP.* SQLite is on `wip/faster-locks-and-deadlock-check`. | A server stops while a handler is in a query. It does while a handler is in an HTTP request: [`aServerStopsWhileAHandlerWaitsForARequest`](../../../stdlib/http/cancel_tests.finch). |
 | 4 | `Duration` for every limit, wait, pause and delay, with `nil` for *no limit*. One cutover on `wip/duration-limits`, without a time in which both forms exist. A script makes the mechanical edits, and runs again over the other branches at the merge. | No call takes a plain number of milliseconds, and none reads 0 as *no limit* |
 | 5 | PostgreSQL: keep the secret and send the request | A test sees the query disappear on a real server, and 1,000 cancelled queries at once stay within the limit |
 | 6 | The prototype for recursion | It stays within the limits in [section 8](#8-a-recursion-without-a-loop) |

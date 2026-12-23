@@ -273,6 +273,7 @@ standard_modules! {
         "http/qpack",
         "http/client_tests",
         "http/limits_tests",
+        "http/cancel_tests",
         "http/redirect_tests",
         "http/upload_tests",
         "http/server_tests",

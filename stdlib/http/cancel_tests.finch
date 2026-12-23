@@ -1,0 +1,108 @@
+// A request stops waiting when its task is cancelled, long before its own limit.
+
+// Accepts connections in its backlog and never answers.
+func silentServer() -> Result<Listener, HttpError> {
+    io.Listener.bind("127.0.0.1:0").mapError(httpLinkError)
+}
+
+func stopsWhenCancelled<T: HttpTransport>(_ transport: T, limitMs: Int) -> Result<Bool, HttpError> {
+    let silent = silentServer()?
+    let request = Request.get(f"http://127.0.0.1:{silent.localPort()}/").withTimeoutMs(limitMs)
+    let client = clientWithTransport(transport)
+    let stop = tasks.Cancellation()
+    let started = rt_monotonic_micros()
+    par let canceller = {
+        tasks.sleep(milliseconds: 100)
+        stop.cancel()
+        return true
+    }()
+    let result = tasks.withCancellation(stop) { client.send(request) }
+    let elapsedMs = (rt_monotonic_micros() - started) / 1000
+    let cancelled = match result {
+        case .err(.cancelled) => true
+        case _ => false
+    }
+    silent.close()
+    return .ok(canceller && cancelled && elapsedMs < 5000)
+}
+
+@Test
+func aCancelledRequestStopsWaiting() {
+    #expect(stopsWhenCancelled(NativeHttpTransport(), limitMs: 10_000) == .ok(true))
+    #expect(stopsWhenCancelled(GreenHttp1Transport.direct(), limitMs: 10_000) == .ok(true))
+}
+
+@Test
+func aRequestWithoutItsOwnLimitStopsAtTheDeadlineAroundIt() {
+    let silent = silentServer()
+    #expect(silent.isOk)
+    let address = f"http://127.0.0.1:{silent.map { s in s.localPort() }.unwrapOr(0)}/"
+    let request = Request.get(address).withTimeoutMs(0)
+    let started = rt_monotonic_micros()
+    var resumed = false
+    let result = tasks.withTimeout(milliseconds: 100) { () -> Result<Response, HttpError> in
+        let reply = clientWithTransport(NativeHttpTransport()).send(request)
+        resumed = true
+        return reply
+    }
+    #expect(result == .err(.expired) && !resumed)
+    #expect((rt_monotonic_micros() - started) / 1000 < 5000)
+}
+
+func stopsDuringARequest() -> Result<Bool, HttpError> {
+    let silent = silentServer()?
+    let upstream = Request.get(f"http://127.0.0.1:{silent.localPort()}/").withTimeoutMs(10_000)
+    let entered = tasks.Cancellation()
+    let router = Router.builder()
+        .get("/") { _ in
+            entered.cancel()
+            return defaultClient().send(upstream).unwrapOr(Response.statusOnly(502))
+        }
+        .build()?
+    let server = Server.bind("127.0.0.1:0", maxInFlight: 2, graceMs: 300)?
+    let stop = tasks.Cancellation()
+    let page = Request.get(f"http://127.0.0.1:{server.localPort()}/").withTimeoutMs(10_000)
+    par let serving = server.serve(router, until: stop)
+    par let reply = clientWithTransport(GreenHttp1Transport.direct()).send(page)
+    httpWaitForSignal(entered)
+    let started = rt_monotonic_micros()
+    stop.cancel()
+    serving?
+    let elapsedMs = (rt_monotonic_micros() - started) / 1000
+    silent.close()
+    return .ok(reply.isErr && elapsedMs < 5000)
+}
+
+@Test
+func aServerStopsWhileAHandlerWaitsForARequest() {
+    #expect(stopsDuringARequest() == .ok(true))
+}
+
+struct Echo {}
+
+impl HttpHandler for Echo {
+    func handle(_ request: Request) -> Response {
+        // Some replies come late, so requests of several tasks wait at once.
+        tasks.sleep(milliseconds: request.body.count % 7)
+        return Response.bytes(200, request.body, contentType: "application/octet-stream")
+    }
+}
+
+@Test
+func manyWaitingRequestsReceiveTheirOwnReplies() {
+    guard let listener = silentServer().ok() else {
+        #expect(false)
+        return
+    }
+    let address = f"http://127.0.0.1:{listener.localPort()}/"
+    var sizes: [Int] = []
+    for n in 0..<64 { sizes = sizes.appending(n * 16_411) }
+    par let served = serveConcurrent(listener, maxRequests: sizes.count, handler: Echo())
+    let replies = sizes.parMapOrdered(limit: 64) { size in
+        let body = f"finch-{size}-".repeating(size / 13).utf8.toArray()
+        return defaultClient().send(Request.post(address).withBytes(body)).ok()?.body == .some(body)
+    }
+    #expect(replies.allSatisfy { same in same })
+    #expect(served == .ok(sizes.count))
+    listener.close()
+}

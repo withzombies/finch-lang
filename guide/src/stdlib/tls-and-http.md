@@ -242,6 +242,8 @@ Use `withTimeoutMs` to bound the wait and `withResponseLimit` to bound
 the body. A response limit of zero permits an empty reply. An exact fit
 succeeds. A timeout of zero means no timeout. A negative one, such as the
 rest of a budget that has run out, returns `.timeout` and sends nothing.
+A request also stops when its task is cancelled. While it waits for the
+server it occupies no thread, so other tasks go on.
 Check the status before decoding the payload.
 
 ```finch
@@ -521,7 +523,8 @@ func main() -> Result<Void, http.HttpError> {
 
 Stopping closes the listener and wakes blocked accepts. Active requests
 have `graceMs` to finish, by default 5 seconds. The server then cancels
-remaining work and drains its workers. An unexpected listener failure
+remaining work and drains its workers. A handler that waits for a request
+of its own stops too. An unexpected listener failure
 reaches the caller after cleanup. A server can start only once.
 
 A client has `readTimeoutMs` to send its request, by default 30 seconds.

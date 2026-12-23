@@ -5,7 +5,7 @@ use std::os::fd::RawFd;
 use std::time::{Duration, Instant};
 
 use crate::sched::blocking_pool::{Admission, BlockingJobHandle};
-use crate::sched::poller_kqueue::PollDirection;
+use crate::sched::poller_kqueue::{PollDirection, PollToken};
 use crate::sched::worker::{active_runtime_inner, current_task, park_current_task};
 
 use super::IoError;
@@ -71,7 +71,7 @@ impl Deadline {
         };
         let poller = &runtime.poller;
         let generation = task.park.prepare_wait();
-        let mut registrations = Vec::with_capacity(fds.len());
+        let mut registrations: Vec<(PollToken, PollDirection)> = Vec::with_capacity(fds.len());
         let mut timer = None;
         let mut switched = false;
         let result = (|| {
@@ -85,8 +85,10 @@ impl Deadline {
             }) {
                 return Ok(());
             }
-            for &(fd, direction) in fds {
-                let token = poller.register_fd(fd);
+            for (i, &(fd, direction)) in fds.iter().enumerate() {
+                // Linux watches a descriptor once, with one token for both directions.
+                let known = fds[..i].iter().position(|(earlier, _)| *earlier == fd);
+                let token = known.map_or_else(|| poller.register_fd(fd), |at| registrations[at].0);
                 registrations.push((token, direction));
                 poller
                     .arm_waiter(
@@ -127,8 +129,11 @@ impl Deadline {
         if let Some(token) = timer {
             poller.cancel_timer(token);
         }
-        for (token, direction) in registrations {
+        for &(token, direction) in &registrations {
             poller.disarm_waiter(token, direction, generation);
+        }
+        for (token, _) in registrations {
+            // A second close of a shared token does nothing.
             poller.close_token(token);
         }
         check_cancellation()?;

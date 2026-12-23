@@ -388,7 +388,7 @@ registry! {
     rt_sqlite_dispose ["sqlite"] (Int) -> Int, Cleanup;
     rt_sqlite_in_transaction ["sqlite"] (Int) -> Int, Blocking;
     rt_sqlite_query ["sqlite"] (Int, Text, Bytes) -> Bytes, Blocking;
-    rt_http_exchange ["http"] (Text, Text, Bytes) -> Bytes, Blocking;
+    rt_http_exchange ["http"] (Text, Text, Bytes) -> Bytes, Wait;
     rt_mem_ct_eq ["mem"] (Bytes, Bytes) -> Int, Allocate;
     rt_mem_wipe_handle ["mem"] (ExclusiveBytes) -> Int, Allocate;
     rt_tls_client_new ["tls"] (Text, Bytes) -> Bytes, Allocate;

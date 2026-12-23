@@ -73,6 +73,10 @@ pub(crate) const fn curl_rc_to_u8(rc: i32) -> u8 {
     if masked == 0 { 1 } else { masked }
 }
 
+/// The wire code that the standard library reads as `HttpError.timeout`.
+#[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
+const CURLE_OPERATION_TIMEDOUT: u8 = 28;
+
 /// Maximum response body size accepted in one exchange (64 MiB).
 pub const MAX_RESP_BODY_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum number of response header pairs captured.
@@ -102,6 +106,50 @@ impl BodyAccumulator {
 pub struct HeaderAccumulator {
     /// Parsed `(name, value)` header pairs for the final response (reset on redirects).
     pub headers: Vec<(String, String)>,
+}
+
+/// The sockets that libcurl waits for, with `CURL_POLL_IN`, `CURL_POLL_OUT` or both.
+#[derive(Debug, Default)]
+pub struct SocketInterests(Vec<(i32, i32)>);
+
+/// Both bits of `CURL_POLL_INOUT`. `CURL_POLL_NONE` and `CURL_POLL_REMOVE` have neither.
+const CURL_POLL_INOUT: i32 = 3;
+
+impl SocketInterests {
+    /// Keep one entry for each socket, or none if libcurl has lost interest in it.
+    pub fn set(&mut self, socket: i32, what: i32) {
+        self.0.retain(|(known, _)| *known != socket);
+        if what & CURL_POLL_INOUT != 0 {
+            self.0.push((socket, what & CURL_POLL_INOUT));
+        }
+    }
+
+    /// The sockets with their interests.
+    pub fn as_slice(&self) -> &[(i32, i32)] {
+        &self.0
+    }
+}
+
+/// libcurl socket callback. It only records what libcurl waits for.
+///
+/// # Safety
+/// `userdata` must be null or point to a live, uniquely accessible
+/// [`SocketInterests`].
+// KANI: proof_batt_sys_http_wire_and_headers
+pub unsafe extern "C" fn socket_cb(
+    _easy: *mut core::ffi::c_void,
+    socket: i32,
+    what: i32,
+    userdata: *mut core::ffi::c_void,
+    _socket_data: *mut core::ffi::c_void,
+) -> i32 {
+    if !userdata.is_null() {
+        // SAFETY: Caller guarantees `userdata` is a valid `&mut SocketInterests`.
+        // KANI: proof_batt_sys_http_wire_and_headers
+        let interests = unsafe { &mut *userdata.cast::<SocketInterests>() };
+        interests.set(socket, what);
+    }
+    0
 }
 
 /// libcurl body write callback.
@@ -185,11 +233,35 @@ mod os_impl {
     use std::ffi::{CStr, CString, c_char, c_int, c_long, c_void};
     use std::sync::Once;
 
+    use crate::io::deadline::Deadline;
+    use crate::sched::native::foreign;
+    use crate::sched::poller_kqueue::PollDirection;
+    use crate::sched::worker::{current_task, yield_current_task};
+
     use super::*;
 
     #[repr(C)]
     struct CurlEasy {
         _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    struct CurlMulti {
+        _private: [u8; 0],
+    }
+
+    /// `CURLMsg`. The `data` union holds a pointer or the result of a transfer.
+    #[repr(C)]
+    struct CurlMsg {
+        msg: c_int,
+        easy: *mut CurlEasy,
+        data: CurlMsgData,
+    }
+
+    #[repr(C)]
+    union CurlMsgData {
+        whatever: *mut c_void,
+        result: c_int,
     }
 
     #[repr(C)]
@@ -199,6 +271,18 @@ mod os_impl {
 
     const CURL_GLOBAL_DEFAULT: c_long = 3;
     const CURLE_OK: c_int = 0;
+    const CURLM_OK: c_int = 0;
+    const CURLMSG_DONE: c_int = 1;
+    const CURL_SOCKET_TIMEOUT: c_int = -1;
+    const CURL_POLL_IN: c_int = 1;
+    const CURL_POLL_OUT: c_int = 2;
+    const CURLMOPT_SOCKETFUNCTION: c_int = 20_001;
+    const CURLMOPT_SOCKETDATA: c_int = 10_002;
+
+    /// Look at the transfer at least this often, like `curl_easy_perform`.
+    const LONGEST_WAIT_MS: i64 = 1000;
+    /// Sessions with open connections that one thread keeps for later requests.
+    const IDLE_SESSIONS: usize = 8;
 
     // Verified against macOS SDK `<curl/curl.h>`.
     const CURLOPT_WRITEDATA: c_int = 10_001;
@@ -227,9 +311,18 @@ mod os_impl {
         userdata: *mut c_void,
     ) -> usize;
 
+    // KANI: proof_batt_sys_http_wire_and_headers
+    type CurlSocketFn = unsafe extern "C" fn(
+        easy: *mut c_void,
+        socket: c_int,
+        what: c_int,
+        userdata: *mut c_void,
+        socket_data: *mut c_void,
+    ) -> c_int;
+
     #[link(name = "curl")]
     // SAFETY: System libcurl C ABI declarations matching `<curl/curl.h>` (macOS/Linux LP64).
-    // `curl_easy_setopt` and `curl_easy_getinfo` are declared variadic (`...`)
+    // `curl_easy_setopt`, `curl_multi_setopt` and `curl_easy_getinfo` are declared variadic (`...`)
     // to match Darwin ARM64 and Linux AAPCS64/SysV varargs ABI.
     // KANI: proof_batt_sys_http_wire_and_headers
     unsafe extern "C" {
@@ -238,9 +331,22 @@ mod os_impl {
         fn curl_easy_reset(curl: *mut CurlEasy);
         fn curl_easy_cleanup(curl: *mut CurlEasy);
         fn curl_easy_setopt(curl: *mut CurlEasy, option: c_int, ...) -> c_int;
-        fn curl_easy_perform(curl: *mut CurlEasy) -> c_int;
         fn curl_easy_getinfo(curl: *mut CurlEasy, info: c_int, ...) -> c_int;
         fn curl_easy_strerror(code: c_int) -> *const c_char;
+        fn curl_multi_init() -> *mut CurlMulti;
+        fn curl_multi_cleanup(multi: *mut CurlMulti) -> c_int;
+        fn curl_multi_setopt(multi: *mut CurlMulti, option: c_int, ...) -> c_int;
+        fn curl_multi_add_handle(multi: *mut CurlMulti, easy: *mut CurlEasy) -> c_int;
+        fn curl_multi_remove_handle(multi: *mut CurlMulti, easy: *mut CurlEasy) -> c_int;
+        fn curl_multi_socket_action(
+            multi: *mut CurlMulti,
+            socket: c_int,
+            events: c_int,
+            running: *mut c_int,
+        ) -> c_int;
+        fn curl_multi_timeout(multi: *mut CurlMulti, milliseconds: *mut c_long) -> c_int;
+        fn curl_multi_info_read(multi: *mut CurlMulti, queued: *mut c_int) -> *mut CurlMsg;
+        fn curl_multi_strerror(code: c_int) -> *const c_char;
         fn curl_slist_append(list: *mut CurlSlist, string: *const c_char) -> *mut CurlSlist;
         fn curl_slist_free_all(list: *mut CurlSlist);
     }
@@ -256,77 +362,169 @@ mod os_impl {
         });
     }
 
-    struct CurlEasyGuard(*mut CurlEasy);
+    /// One easy handle and the multi handle that runs it and keeps its connections.
+    /// The task owns the session during a request, so it can wait without a thread.
+    struct CurlSession {
+        easy: *mut CurlEasy,
+        multi: *mut CurlMulti,
+        /// From `Box::into_raw`. Curl writes to it during calls with `multi`.
+        sockets: *mut SocketInterests,
+    }
 
-    impl Drop for CurlEasyGuard {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                // SAFETY: `self.0` was allocated by `curl_easy_init`.
+    impl CurlSession {
+        fn new() -> Result<Self, (u8, String)> {
+            // SAFETY: Both functions allocate a new handle or return null on OOM.
+            // KANI: proof_batt_sys_http_wire_and_headers
+            let (easy, multi) = unsafe { (curl_easy_init(), curl_multi_init()) };
+            let sockets = Box::into_raw(Box::default());
+            // Dropping a half-made session frees the parts that exist.
+            let session = Self {
+                easy,
+                multi,
+                sockets,
+            };
+            if easy.is_null() || multi.is_null() {
+                return Err((FS_ERR_OTHER, "curl_easy_init failed".to_owned()));
+            }
+            let callback: CurlSocketFn = socket_cb;
+            // SAFETY: `multi` is live. Each option gets the C type that curl expects, and
+            // `sockets` lives until after `curl_multi_cleanup`.
+            // KANI: proof_batt_sys_http_wire_and_headers
+            unsafe {
+                check_multi(curl_multi_setopt(multi, CURLMOPT_SOCKETFUNCTION, callback))?;
+                check_multi(curl_multi_setopt(
+                    multi,
+                    CURLMOPT_SOCKETDATA,
+                    sockets.cast::<c_void>(),
+                ))?;
+            }
+            Ok(session)
+        }
+
+        /// Let curl use the sockets that are ready and handle its timers. Returns
+        /// the result of the transfer once it has ended.
+        fn advance(&self) -> Result<Option<c_int>, (u8, String)> {
+            let mut running: c_int = 0;
+            let sockets = self.sockets().into_iter().map(|(socket, _)| socket);
+            for socket in sockets.chain([CURL_SOCKET_TIMEOUT]) {
+                // SAFETY: The multi handle is live and this task alone uses it. With no
+                // event bits, curl tests the socket itself and ignores one it has closed.
+                // The request keeps every buffer that the easy handle points to alive.
                 // KANI: proof_batt_sys_http_wire_and_headers
-                unsafe {
-                    curl_easy_cleanup(self.0);
-                }
-                self.0 = core::ptr::null_mut();
+                check_multi(unsafe {
+                    curl_multi_socket_action(self.multi, socket, 0, &mut running)
+                })?;
+            }
+            if running > 0 {
+                Ok(None)
+            } else {
+                self.outcome().map(Some)
             }
         }
+
+        fn outcome(&self) -> Result<c_int, (u8, String)> {
+            loop {
+                let mut queued: c_int = 0;
+                // SAFETY: The multi handle is live. A message stays valid until the next
+                // call with this handle.
+                // KANI: proof_batt_sys_http_wire_and_headers
+                let message = unsafe { curl_multi_info_read(self.multi, &mut queued).as_ref() };
+                let Some(message) = message else {
+                    return Err((FS_ERR_OTHER, "curl ended without a result".to_owned()));
+                };
+                if message.msg == CURLMSG_DONE && message.easy == self.easy {
+                    // SAFETY: Curl sets `result` in the union for `CURLMSG_DONE`.
+                    // KANI: proof_batt_sys_http_wire_and_headers
+                    return Ok(unsafe { message.data.result });
+                }
+            }
+        }
+
+        fn sockets(&self) -> Vec<(c_int, c_int)> {
+            // SAFETY: The box is live, and curl touches it only during a call with
+            // `multi`. No such call is running.
+            // KANI: proof_batt_sys_http_wire_and_headers
+            unsafe { &*self.sockets }.as_slice().to_vec()
+        }
+
+        /// How long curl can wait without an event on one of its sockets.
+        fn patience_ms(&self) -> Result<i64, (u8, String)> {
+            let mut milliseconds: c_long = -1;
+            // SAFETY: The multi handle is live and the output is writable.
+            // KANI: proof_batt_sys_http_wire_and_headers
+            check_multi(unsafe { curl_multi_timeout(self.multi, &mut milliseconds) })?;
+            Ok(if milliseconds < 0 {
+                LONGEST_WAIT_MS
+            } else {
+                milliseconds.min(LONGEST_WAIT_MS)
+            })
+        }
+    }
+
+    impl Drop for CurlSession {
+        fn drop(&mut self) {
+            // SAFETY: Curl allocated the handles that are not null. `Lease` has
+            // detached the easy handle. `sockets` came from `Box::into_raw`, and
+            // nothing can call back after the multi handle is gone.
+            // KANI: proof_batt_sys_http_wire_and_headers
+            unsafe {
+                if !self.easy.is_null() {
+                    curl_easy_cleanup(self.easy);
+                }
+                if !self.multi.is_null() {
+                    curl_multi_cleanup(self.multi);
+                }
+                drop(Box::from_raw(self.sockets));
+            }
+        }
+    }
+
+    fn check_multi(code: c_int) -> Result<(), (u8, String)> {
+        if code == CURLM_OK {
+            return Ok(());
+        }
+        // SAFETY: `curl_multi_strerror` returns a static NUL-terminated string.
+        // KANI: proof_batt_sys_http_wire_and_headers
+        let text = unsafe { CStr::from_ptr(curl_multi_strerror(code)) };
+        Err((FS_ERR_OTHER, text.to_string_lossy().into_owned()))
     }
 
     thread_local! {
-        static THREAD_CURL_HANDLE: RefCell<Option<CurlEasyGuard>> = const { RefCell::new(None) };
+        // Requests of several tasks can overlap on one thread, so it keeps a few.
+        static IDLE: RefCell<Vec<CurlSession>> = const { RefCell::new(Vec::new()) };
     }
 
-    /// Borrows the current OS thread's pooled `CURL*` easy handle and resets it
-    /// via `curl_easy_reset` before returning it to `THREAD_CURL_HANDLE` on drop
-    /// so libcurl retains its DNS cache, TLS session cache, and live HTTP/1.1 /
-    /// HTTP/2 connections without retaining any dangling stack pointers.
-    struct PooledCurlHandle(Option<CurlEasyGuard>);
+    /// A session taken from the current thread for one request. It goes back to the
+    /// thread on which the request ends, with its DNS cache, TLS sessions and live
+    /// connections and without a pointer into the request.
+    struct Lease(Option<CurlSession>);
 
-    impl PooledCurlHandle {
-        fn acquire() -> Result<Self, (u8, String)> {
-            let cached = THREAD_CURL_HANDLE
-                .try_with(|slot| slot.borrow_mut().take())
-                .ok()
-                .flatten();
-            let guard = match cached {
-                Some(g) => g,
-                None => {
-                    // SAFETY: `curl_easy_init` allocates a new easy handle or returns null on OOM.
-                    // KANI: proof_batt_sys_http_wire_and_headers
-                    let raw = unsafe { curl_easy_init() };
-                    if raw.is_null() {
-                        return Err((FS_ERR_OTHER, "curl_easy_init failed".to_owned()));
-                    }
-                    CurlEasyGuard(raw)
-                }
-            };
-            // SAFETY: `guard.0` is a live, non-null easy handle owned exclusively by this guard.
-            // KANI: proof_batt_sys_http_wire_and_headers
-            unsafe {
-                curl_easy_reset(guard.0);
-            }
-            Ok(Self(Some(guard)))
-        }
-
-        fn as_ptr(&self) -> *mut CurlEasy {
-            self.0.as_ref().map_or(core::ptr::null_mut(), |g| g.0)
+    impl Lease {
+        fn acquire() -> Result<(Self, *mut CurlEasy), (u8, String)> {
+            let idle = IDLE.try_with(|idle| idle.borrow_mut().pop()).ok().flatten();
+            let session = idle.map_or_else(CurlSession::new, Ok)?;
+            let easy = session.easy;
+            Ok((Self(Some(session)), easy))
         }
     }
 
-    impl Drop for PooledCurlHandle {
+    impl Drop for Lease {
         fn drop(&mut self) {
-            if let Some(guard) = self.0.take() {
-                if !guard.0.is_null() {
-                    // SAFETY: `guard.0` is a live easy handle; `curl_easy_reset` clears all
-                    // request-scoped option pointers (`WRITEDATA`, `HEADERDATA`, `HTTPHEADER`,
-                    // `POSTFIELDS`, etc.) while keeping the connection pool, DNS cache, and
-                    // TLS session cache intact.
-                    // KANI: proof_batt_sys_http_wire_and_headers
-                    unsafe {
-                        curl_easy_reset(guard.0);
-                    }
+            if let Some(session) = self.0.take() {
+                // SAFETY: Both handles are live. Curl closes the connection of an
+                // unfinished transfer and accepts an easy handle that was never
+                // attached. `curl_easy_reset` clears all request-scoped option pointers
+                // (`WRITEDATA`, `HEADERDATA`, `HTTPHEADER`, `POSTFIELDS`, etc.).
+                // KANI: proof_batt_sys_http_wire_and_headers
+                unsafe {
+                    curl_multi_remove_handle(session.multi, session.easy);
+                    curl_easy_reset(session.easy);
                 }
-                let _ = THREAD_CURL_HANDLE.try_with(|slot| {
-                    *slot.borrow_mut() = Some(guard);
+                let _ = IDLE.try_with(|idle| {
+                    let mut idle = idle.borrow_mut();
+                    if idle.len() < IDLE_SESSIONS {
+                        idle.push(session);
+                    }
                 });
             }
         }
@@ -362,11 +560,116 @@ mod os_impl {
         }
     }
 
+    /// A prepared request. The lease comes first, so its drop makes curl forget the
+    /// header list before that is freed.
+    struct Exchange {
+        lease: Lease,
+        _headers: CurlSlistGuard,
+    }
+
+    impl Exchange {
+        fn session(&self) -> Result<&CurlSession, (u8, String)> {
+            let session = self.lease.0.as_ref();
+            session.ok_or_else(|| (FS_ERR_OTHER, "the curl session is gone".to_owned()))
+        }
+
+        /// Run the transfer to its curl result. Curl runs on the native stack in
+        /// short steps. Between them the task waits without a thread, so it notices
+        /// a cancellation at once and does not delay other tasks.
+        fn run(&self) -> Result<c_int, (u8, String)> {
+            let session = self.session()?;
+            loop {
+                interrupted()?;
+                if let Some(result) = foreign(|| session.advance())? {
+                    return Ok(result);
+                }
+                let patience = foreign(|| session.patience_ms())?;
+                if patience > 0 {
+                    wait(&session.sockets(), patience)?;
+                } else if current_task().is_some_and(|task| task.is_yield_requested()) {
+                    yield_current_task();
+                }
+            }
+        }
+
+        fn status(&self) -> Result<(u16, u8), (u8, String)> {
+            let easy = self.session()?.easy;
+            let mut status: c_long = 0;
+            let mut version: c_long = CURL_HTTP_VERSION_1_1 as c_long;
+            // SAFETY: The easy handle is live and both outputs are writable `long`s.
+            // KANI: proof_batt_sys_http_wire_and_headers
+            unsafe {
+                let _ = curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &raw mut status);
+                let _ = curl_easy_getinfo(easy, CURLINFO_HTTP_VERSION, &raw mut version);
+            }
+            Ok((
+                clamp_http_status(status),
+                map_curl_negotiated_version(version),
+            ))
+        }
+    }
+
+    fn wait(sockets: &[(c_int, c_int)], milliseconds: i64) -> Result<(), (u8, String)> {
+        let mut interests = Vec::with_capacity(sockets.len() * 2);
+        for &(socket, what) in sockets {
+            if what & CURL_POLL_IN != 0 {
+                interests.push((socket, PollDirection::Read));
+            }
+            if what & CURL_POLL_OUT != 0 {
+                interests.push((socket, PollDirection::Write));
+            }
+        }
+        let waited = Deadline::new(milliseconds).and_then(|until| until.wait(&interests));
+        interrupted()?;
+        waited.map_err(|_| {
+            (
+                FS_ERR_OTHER,
+                "could not wait for the HTTP connection".to_owned(),
+            )
+        })
+    }
+
     pub(super) fn perform_http_exchange(
         method: &str,
         url: &str,
         spec: &HttpRequestSpec<'_>,
     ) -> Result<Vec<u8>, (u8, String)> {
+        // Curl writes here through pointers until the exchange is dropped. The
+        // frame of a waiting task keeps its address.
+        let mut body = BodyAccumulator {
+            max_bytes: spec.max_response_bytes,
+            ..BodyAccumulator::default()
+        };
+        let mut headers = HeaderAccumulator::default();
+        let (body_ptr, headers_ptr) = (&raw mut body, &raw mut headers);
+        let exchange = foreign(|| prepare(method, url, spec, body_ptr, headers_ptr))?;
+        let ended = exchange.run();
+        let status = foreign(move || {
+            let status = exchange.status();
+            drop(exchange);
+            status
+        });
+        match ended? {
+            CURLE_OK => {
+                let (status, version) = status?;
+                encode_http_response_wire(status, version, &headers.headers, &body.bytes)
+                    .map_err(|m| (FS_ERR_OTHER, m.to_owned()))
+            }
+            _ if body.overflowed => Err((
+                FS_ERR_OTHER,
+                format!("HTTP response body exceeded {} bytes", body.limit()),
+            )),
+            code => Err((curl_rc_to_u8(code), curl_error_message(code))),
+        }
+    }
+
+    fn prepare(
+        method: &str,
+        url: &str,
+        spec: &HttpRequestSpec<'_>,
+        body: *mut BodyAccumulator,
+        headers: *mut HeaderAccumulator,
+    ) -> Result<Exchange, (u8, String)> {
         ensure_curl_global_init();
 
         let c_url = CString::new(url)
@@ -374,7 +677,7 @@ mod os_impl {
         let c_method = CString::new(method)
             .map_err(|_| (FS_ERR_INVALID_INPUT, "HTTP method contains NUL".to_owned()))?;
 
-        // Build request header slist (kept alive across `curl_easy_perform`).
+        // Build request header slist (kept alive by the exchange).
         let mut slist = CurlSlistGuard(core::ptr::null_mut());
         for (k, v) in &spec.headers {
             let line = if v.is_empty() {
@@ -397,24 +700,19 @@ mod os_impl {
             slist.0 = next;
         }
 
-        let mut body_acc = BodyAccumulator {
-            max_bytes: spec.max_response_bytes,
-            ..BodyAccumulator::default()
-        };
-        let mut header_acc = HeaderAccumulator {
-            headers: Vec::new(),
-        };
-
         let write_fn: CurlWriteFn = body_write_cb;
         let header_fn: CurlWriteFn = header_write_cb;
 
-        // Acquired after `c_url`, `c_method`, `slist`, `body_acc`, and `header_acc` so
-        // `PooledCurlHandle::drop` calls `curl_easy_reset` before any pointed-to buffer drops.
-        let pooled_curl = PooledCurlHandle::acquire()?;
-        let curl_ptr = pooled_curl.as_ptr();
+        let (lease, curl_ptr) = Lease::acquire()?;
+        let header_list = slist.0;
+        let exchange = Exchange {
+            lease,
+            _headers: slist,
+        };
 
         // SAFETY: Every `curl_easy_setopt` call passes the exact C type expected by libcurl
-        // for the corresponding `CURLOPT_*` constant; all pointed-to buffers outlive `perform`.
+        // for the corresponding `CURLOPT_*` constant. Curl copies the strings. The caller keeps
+        // the request body and both accumulators alive until it has dropped the exchange.
         // KANI: proof_batt_sys_http_wire_and_headers
         unsafe {
             let mut rc = curl_easy_setopt(curl_ptr, CURLOPT_URL, c_url.as_ptr());
@@ -433,8 +731,8 @@ mod os_impl {
                 let ver_l = map_http_version_pref(spec.version_pref) as c_long;
                 rc = curl_easy_setopt(curl_ptr, CURLOPT_HTTP_VERSION, ver_l);
             }
-            if rc == CURLE_OK && !slist.0.is_null() {
-                rc = curl_easy_setopt(curl_ptr, CURLOPT_HTTPHEADER, slist.0);
+            if rc == CURLE_OK && !header_list.is_null() {
+                rc = curl_easy_setopt(curl_ptr, CURLOPT_HTTPHEADER, header_list);
             }
             if rc == CURLE_OK {
                 if method.eq_ignore_ascii_case("HEAD") {
@@ -460,57 +758,22 @@ mod os_impl {
                 rc = curl_easy_setopt(curl_ptr, CURLOPT_WRITEFUNCTION, write_fn);
             }
             if rc == CURLE_OK {
-                rc = curl_easy_setopt(
-                    curl_ptr,
-                    CURLOPT_WRITEDATA,
-                    core::ptr::addr_of_mut!(body_acc).cast::<c_void>(),
-                );
+                rc = curl_easy_setopt(curl_ptr, CURLOPT_WRITEDATA, body.cast::<c_void>());
             }
             if rc == CURLE_OK {
                 rc = curl_easy_setopt(curl_ptr, CURLOPT_HEADERFUNCTION, header_fn);
             }
             if rc == CURLE_OK {
-                rc = curl_easy_setopt(
-                    curl_ptr,
-                    CURLOPT_HEADERDATA,
-                    core::ptr::addr_of_mut!(header_acc).cast::<c_void>(),
-                );
+                rc = curl_easy_setopt(curl_ptr, CURLOPT_HEADERDATA, headers.cast::<c_void>());
             }
             if rc != CURLE_OK {
                 return Err((curl_rc_to_u8(rc), curl_error_message(rc)));
             }
 
-            let perf_rc = curl_easy_perform(curl_ptr);
-            if perf_rc != CURLE_OK {
-                if body_acc.overflowed {
-                    return Err((
-                        FS_ERR_OTHER,
-                        format!("HTTP response body exceeded {} bytes", body_acc.limit()),
-                    ));
-                }
-                return Err((curl_rc_to_u8(perf_rc), curl_error_message(perf_rc)));
-            }
-
-            let mut status_long: c_long = 0;
-            let _ = curl_easy_getinfo(
-                curl_ptr,
-                CURLINFO_RESPONSE_CODE,
-                core::ptr::addr_of_mut!(status_long),
-            );
-            let mut ver_long: c_long = CURL_HTTP_VERSION_1_1 as c_long;
-            let _ = curl_easy_getinfo(
-                curl_ptr,
-                CURLINFO_HTTP_VERSION,
-                core::ptr::addr_of_mut!(ver_long),
-            );
-
-            drop(pooled_curl);
-
-            let status = clamp_http_status(status_long);
-            let negotiated = map_curl_negotiated_version(ver_long);
-            encode_http_response_wire(status, negotiated, &header_acc.headers, &body_acc.bytes)
-                .map_err(|m| (FS_ERR_OTHER, m.to_owned()))
+            let session = exchange.session()?;
+            check_multi(curl_multi_add_handle(session.multi, session.easy))?;
         }
+        Ok(exchange)
     }
 }
 
@@ -539,6 +802,21 @@ buffer_export! {
     ) -> *mut ObjHeader => http_exchange;
 }
 
+/// The deadline can pass here just before curl reports it, and gives the same error.
+#[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
+fn interrupted() -> Result<(), (u8, String)> {
+    if crate::io::deadline::check_cancellation().is_ok() {
+        return Ok(());
+    }
+    if crate::scope::deadline::expired() {
+        return Err((
+            CURLE_OPERATION_TIMEDOUT,
+            "HTTP request timed out".to_owned(),
+        ));
+    }
+    Err((FS_ERR_OTHER, "HTTP request cancelled".to_owned()))
+}
+
 fn http_exchange(method: Input<'_>, url: Input<'_>, req_wire: Input<'_>) -> *mut ObjHeader {
     let valid_method = match method.checked_text().and_then(validate_http_method) {
         Ok(m) => m,
@@ -550,8 +828,8 @@ fn http_exchange(method: Input<'_>, url: Input<'_>, req_wire: Input<'_>) -> *mut
         Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
     };
 
-    // foreign() returns synchronously. The Finch arguments stay immutable
-    // until curl has completed the transfer and cleared CURLOPT_POSTFIELDS.
+    // The caller keeps its arguments until this call returns, also while the task
+    // waits. Curl has forgotten CURLOPT_POSTFIELDS by then.
     let mut spec = match parse_http_request_wire(req_wire.bytes()) {
         Ok(s) => s,
         Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
@@ -564,10 +842,7 @@ fn http_exchange(method: Input<'_>, url: Input<'_>, req_wire: Input<'_>) -> *mut
         return alloc_err_wire(FS_ERR_OTHER, "HTTP request deadline expired");
     };
     spec.timeout_ms = limit;
-    let result = crate::sched::native::foreign(|| {
-        os_impl::perform_http_exchange(valid_method, valid_url, &spec)
-    });
-    match result {
+    match os_impl::perform_http_exchange(valid_method, valid_url, &spec) {
         Ok(wire) => alloc_u8_array_handle(&wire),
         Err((code, msg)) => alloc_err_wire(code, &msg),
     }

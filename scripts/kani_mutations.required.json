@@ -163,6 +163,9 @@
     "wire-write-inserts",
     "wire-write-swap"
   ],
+  "kani_proofs::batteries_sys::proof_batt_sys_http_wire_and_headers": [
+    "http-socket-listed-twice"
+  ],
   "kani_proofs::batteries_sys::proof_sqlite_wait_budget": [
     "sqlite-waits-on-the-thread"
   ],
