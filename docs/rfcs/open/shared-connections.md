@@ -1,6 +1,7 @@
 # RFC — Sharing database connections between tasks
 
-**Status** — Accepted. Part 1 is implemented and part 2 is not. All
+**Status** — Accepted. Part 1 is implemented. Of part 2 the module, its test kit and the SQL
+drivers are done. The guide chapter, Redis and row streaming are not. All
 [decisions](#decisions) are taken. Examples marked `ignore` show the proposed API and do
 not compile on their own.
 
@@ -212,14 +213,14 @@ pub class Notes { let link: Link<NoteError> }
 impl Notes {
     pub func get(_ name: String) -> Result<String, NoteError> {
         self.link.request(f"GET {name}\n".utf8.toArray()) { stream in
-            let reply = stream.readLine()?
+            let reply = stream.readLine().mapError { e in NoteError.connection(.io(e)) }?
             if reply.hasPrefix("OK ") { return .ok(.answer(reply.dropFirst(3))) }
             if reply.hasPrefix("ERR ") { return .ok(.refused(.server(reply.dropFirst(4)))) }
             return .err(.notAReply(reply))
         }
     }
 
-    pub func hold<T>(_ body: (Notes) -> T) -> T {
+    pub func hold<T>(_ body: (Notes) -> Result<T, NoteError>) -> Result<T, NoteError> {
         self.link.hold { held in body(Notes(link: held)) }
     }
 }
@@ -330,7 +331,7 @@ inconsistent reads.
 - Two tasks that each hold a connection and want the other's still block each other. In
   a pool, the time limit ends this.
 - Drivers outside the library will depend on the new public names.
-- `sql.WireStream`, its dialers and the TLS settings move to the new module, which breaks
+- `sql.WireStream`, its dialers and the TLS settings moved to the new module, which breaks
   code that names them.
 
 ## Decisions
@@ -370,14 +371,43 @@ recommendations:
 
 **Part 2:**
 
-4. Fix a gap in the compiler: it ignores the `Send` requirement of an associated type, so
+4. *Done.* Fix a gap in the compiler: it ignored the `Send` requirement of an associated type, so
    tasks could not share a `Pool<NoteServer>`.
-5. Measure the pool with the new, faster mutexes. Choose between one list of free
-   connections and a flag for each connection.
-6. Add the module, the test kit and a guide chapter, "Writing a driver".
-7. Move Redis, MySQL, PostgreSQL and SQLite, one at a time, with the tests on real servers
-   after each. Delete the old pools.
+5. *Done.* Measure the pool with the new, faster mutexes. Choose between one list of free
+   connections and a flag for each connection. It is a flag, for the reason
+   [below](#one-list-or-a-flag-for-each-connection).
+6. Add the module and the test kit. *Done.* Then a guide chapter, "Writing a driver".
+7. Move the drivers and delete the old pools. *Done* for MySQL, PostgreSQL and SQLite.
+   Redis follows.
 8. Build [row streaming](streaming-queries.md) on top.
+
+### One list or a flag for each connection
+
+The first version kept the free connections in one list under a mutex. Tasks that wait for
+a mutex gather on one thread and stay there. With such a pool, ten tasks did only as much as
+one, even when each call worked for 150 µs outside the lock.
+
+Now every connection has its own place, and a task claims one with an atomic step. It takes
+the first free place that has a connection, so the same few do the work when little is going
+on. A cancelled task gives its place back in the same way.
+
+Calls per second on a Mac with 10 cores, which other programs were using too. One run each,
+so only the large differences mean anything:
+
+| The block | Limit | Tasks | One list | A flag each | Without a pool |
+| --- | --- | --- | --- | --- | --- |
+| Works for about 150 µs | 8 | 1 | 6,800 | 6,000 | 6,000 |
+| | 8 | 10 | 7,000 | 19,000 | 23,000 |
+| | 8 | 100 | 4,100 | 12,000 | 15,000 |
+| | 100 | 100 | 3,900 | 21,000 | 18,000 |
+| Waits for 1 ms | 8 | 10 | 5,700 | 5,900 | |
+| | 100 | 100 | 33,000 | 31,000 | |
+| Does nothing | 8 | 1 | 550,000 | 550,000 | |
+| | 8 | 10 | 42,000 | 170,000 | |
+| | 8 | 100 | 48,000 | 190,000 | |
+
+What still limits a block that does nothing is counting the references to the shared pool.
+That affects [every shared object](../../shared-object-calls.md) and not only this one.
 
 ## What has been tested
 
@@ -386,9 +416,11 @@ A prototype of `Link` and `Pool`, about 200 lines of plain Finch, served 64 task
 wrong answers in six runs, and every connection came back. A separate small program
 showed that a number in the connection refuses late use and still lets children work.
 
-Not tested: `Link` and `Pool` with a real server or TLS, the cost of comparing the number,
-and the speed of any pool with the new mutexes. Earlier speed numbers were withdrawn,
-because the comparisons were not fair.
+The module itself runs the test kit against scripted servers and against real ones:
+PostgreSQL 15 and 19, MySQL 8.4 and MariaDB 11.8.
+
+Not tested: the cost of comparing the number. Earlier speed numbers were withdrawn, because
+the comparisons were not fair.
 
 SQLite had one more problem, which a separate change fixes. A task that waited for the
 write lock of the file blocked an OS thread, and the owner of the lock could need that
