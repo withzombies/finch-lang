@@ -346,8 +346,8 @@ it has to wait for one that is inside a SQLite query.
 
 ### 8. A recursion without a loop
 
-**Recommendation:** build a prototype that uses the stack check, and keep it if it is
-nearly free.
+**Recommendation:** keep the prototype on `wip/recursion-deadline` if it stays within the limits
+below. It works, and counted in instructions it is cheaper than today's check.
 
 A function that calls itself has no point where it can stop. The simple repair is a check in
 every call. A loop of one turn makes today's compiler add one, so we could measure it:
@@ -365,18 +365,58 @@ is there room for my frame?   yes: go on       (the usual case)
                               no:  slow path   (link another piece of stack)
 ```
 
-When a task has to stop, the runtime could claim that no stack is left. The next call then
-takes the slow path, which looks for the real reason. The usual case gets no new
-instruction. Go did exactly this for years.
+When a task has to stop, the runtime claims that no stack is left. The next call then takes the
+slow path, which looks for the real reason. The usual case gets no new instruction.
+[Go did this](https://github.com/golang/go/blob/go1.23.0/src/runtime/preempt.go) for years.
 
-One cost remains. A function that can stop returns a status besides its value, and callers
-test it. Functions with a loop do that already, recursive ones without a loop would have to.
-The 2.2 above includes this, and we do not know its share. So the prototype has to pass a
-limit: no program in `scripts/bench-finch.py` more than 2% slower, and `fib(38)` at most 10%
-slower. If it fails, the contract keeps naming the exception.
+**What it costs.** The first version of this section expected a second cost: that recursive
+functions would have to start returning a status, which callers test. That was wrong. Every
+ordinary Finch function returns one already, with or without a loop. The 2.2 above is the loop
+and its check alone. The processor's own counter gives, for `fib(38)` with 126 million calls:
 
-A second difficulty is that another thread sets the mark while the task runs. The field that
-holds the room then has to be atomic. A relaxed read costs the same on arm64 and x64.
+| Linux arm64, release | Instructions | For each call |
+| --- | --- | --- |
+| Today | 9.68 billion | 76.6 |
+| Prototype | 9.18 billion | 72.6 |
+| With a check in every call | 24.67 billion | 195.1 |
+| Prototype, `fib` changed to return its value without a status | 6.52 billion | 51.6 |
+
+The question about the stack became four instructions shorter, because it now compares with one
+number instead of two. The status costs 21 instructions, but we pay them today. A program grows
+by about 4 KB for the runtime, and by 0.3 and 0.6% in all for the two largest programs in
+`examples/`. **Times are not measured yet.** The limits stay: no program in
+`scripts/bench-finch.py` more than 2% slower, and `fib(38)` at most 10% slower.
+
+**How the mark works.** Each task has one atomic number, its *floor*: the lowest address that a
+frame may reach. A cancellation is recorded first and then sets the floor above every address.
+The number belongs to the task and not to the thread. The other thread need not know where the
+task runs, and a task that has finished or has not started is no special case. Three rules close
+the races:
+
+- The task replaces the floor when it moves to another piece of stack, in one atomic step that
+  leaves a mark alone. Go may [lose a mark here](https://github.com/golang/go/blob/go1.23.0/src/runtime/stack.go#L938),
+  because it asks again. A deadline is reported once.
+- The slow path removes the mark *before* it looks for the cancellation. A mark that arrives
+  later stays for the next call.
+- While the cancellation is active the mark goes back, so callers further up stop as well.
+  During cleanup it stays away, and the end of the cleanup puts it back.
+
+**Which functions stop.** Those from which a chain of calls leads back to themselves, also through
+other functions, closures and traits. An indirect call counts as a call to every function of that
+type. This includes some functions that never recurse. For them it only adds a place where a
+cancellation can end them. All other functions ignore the mark and run on.
+
+**Values.** The called function owns its arguments, so somebody has to release them if it never
+starts. The compiler adds a small second function that does only this and reports the
+cancellation. From there the usual path runs `onExit` and `Drop`. No native frame is skipped,
+because each function returns.
+
+**What still runs to its end:** a recursion inside a closure that Rust calls on its own stack, a
+recursive `hash` or `equals` of a dictionary key until that one call returns, and any native call.
+
+**Not built:** the same mark could ask a long recursion to let another task run. Today only loops
+do that. It would cost nothing on the usual path, but it needs its own rules, because a task must
+not switch while Rust code is on its stack.
 
 ### 9. An error that arrives late
 
@@ -438,7 +478,7 @@ The limit applies to `SELECT` statements that only read. The guide should show i
 - A written contract limits later changes to the runtime.
 - `flattened` lets callers hide that a call timed out.
 - `Duration` touches more than 350 limits and makes most calls longer.
-- If recursive functions can stop, each of them returns a status that callers test.
+- If recursive functions can stop, a cancellation can end them at more places than today.
 - A burst of cancelled queries opens as many short connections to PostgreSQL.
 - HTTP, its server and process commands read 0 as *no limit*. Code that passes
   0 to them has to pass `nil`.
@@ -470,7 +510,7 @@ open file from outside it.
 
 | System | What it does | What it teaches |
 | --- | --- | --- |
-| **Go** | For years it interrupted only at the [start of a function](https://go.googlesource.com/proposal/+/refs/heads/master/design/24543-non-cooperative-preemption.md). It marked the stack as full, and the check that was there anyway did the rest. *(The mark is from memory.)* Tight loops never stopped, and checks in loops cost 7.8% on average. Go 1.14 switched to signals. | The exact opposite of our gap. We have the loops and lack the functions, and the free half is missing. Signals need a map of every instruction. |
+| **Go** | For years it interrupted only at the [start of a function](https://go.googlesource.com/proposal/+/refs/heads/master/design/24543-non-cooperative-preemption.md). It marked the stack as full, and the check that was there anyway did the rest. Tight loops never stopped, and checks in loops cost 7.8% on average. Go 1.14 switched to signals. | The exact opposite of our gap. We have the loops and lack the functions, and the free half is missing. Signals need a map of every instruction. |
 | **OCaml** | Its [checks](https://github.com/ocaml/ocaml/pull/10039) are in loops and at the start of functions that can end in a tail call to themselves. A first version covered more functions and made code 6–11% larger. The final one needs 2.2–3.6%. | It accepts our gap. The authors note that the time is then limited only by the depth of the stack. `fib` shows that this can still be long. |
 | **Erlang** | Every function call counts against a budget, after which another process runs. *(From memory.)* | It always works, in a virtual machine where a call costs more anyway |
 | **Swift**, **Kotlin** | The code has to ask, with `Task.isCancelled` or `ensureActive()`. *(From memory.)* | Easy to forget. A Finch loop does it without being asked. |
@@ -514,7 +554,7 @@ Each step can land alone.
 | 3 | SQLite and HTTP notice a cancelled token. *Done for HTTP.* SQLite is on `wip/faster-locks-and-deadlock-check`. | A server stops while a handler is in a query. It does while a handler is in an HTTP request: [`aServerStopsWhileAHandlerWaitsForARequest`](../../../stdlib/http/cancel_tests.finch). |
 | 4 | `Duration` for every limit, wait, pause and delay, with `nil` for *no limit*. One cutover on `wip/duration-limits`, without a time in which both forms exist. A script makes the mechanical edits, and runs again over the other branches at the merge. | No call takes a plain number of milliseconds, and none reads 0 as *no limit* |
 | 5 | PostgreSQL: keep the secret and send the request | A test sees the query disappear on a real server, and 1,000 cancelled queries at once stay within the limit |
-| 6 | The prototype for recursion | It stays within the limits in [section 8](#8-a-recursion-without-a-loop) |
+| 6 | The prototype for recursion. *Built on `wip/recursion-deadline`, times not measured.* | It stays within the limits in [section 8](#8-a-recursion-without-a-loop) |
 
 ## Unresolved questions
 
@@ -540,8 +580,9 @@ file reads could check the deadline between blocks.
 - **Run:** the examples, the tables of late returns and the cost of a check in every call.
 - **Read:** the linked sources, the stack check in the compiler and the login of both
   drivers. For Swift, the proposal and its reviews.
-- **Not run:** a cancel request, `KILL`, and any version with the changed stack check. The
-  limits in the plan are our choice.
+- **Counted:** instructions and sizes of the prototype for recursion, on Linux arm64.
+- **Not run:** a cancel request and `KILL`. The limits in the plan are our choice.
+- **Not measured:** times of the prototype.
 - **Not tested:** x64.
 
 ## References

@@ -194,6 +194,8 @@ Calling `stop.cancel()` requests a stop. A task can still finish the
 current calculation. Finch checks for cancellation at waits, at
 `tasks.yieldNow()`, when starting a `par let` or `scope.spawn` child
 and before a `while` or `for` loop goes back for another iteration.
+A function that can call itself, directly or through others, also
+checks when it starts.
 A blocking native call may have to finish first.
 Finch waits for children to finish and for armed `onExit` actions to
 run before returning to the caller.

@@ -573,6 +573,13 @@ never asks for I/O also needs to yield occasionally. Compiler-inserted
 poll points, including at loop backedges, let a running task notice
 requests for cancellation or a turn for another task.
 
+A recursion such as `fib` has no loop. It does ask at each call whether
+its frame still fits on the stack. A cancellation raises the task's
+floor above every address, so this check fails. The slow path then
+finds the cancellation, releases the arguments of the call and returns
+the cancelled status. [Go stopped its goroutines this way](https://github.com/golang/go/blob/go1.23.0/src/runtime/preempt.go)
+before it used signals. The usual path does not get longer.
+
 For the two calls to `reserve`, a caller may wait for another actor
 turn. An actor method keeps the turn even while its task is parked.
 A slow network call inside the method therefore releases a worker
