@@ -125,7 +125,7 @@ pub(crate) struct LowerCtx<'pkg> {
     pub listener_box_class: Option<ClassId>,
     pub stream_cursor_opaque: Option<OpaqueId>,
     pub pool_opaque: Option<OpaqueId>,
-    pub closure_env_class: HashMap<Vec<MirType>, ClassId>,
+    pub closure_env_class: HashMap<Vec<(MirType, bool)>, ClassId>,
 
     // Function & witness table monomorphization caches
     pub mono_funcs: HashMap<MonoKey, FuncId>,

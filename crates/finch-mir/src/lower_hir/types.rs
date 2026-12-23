@@ -479,16 +479,32 @@ impl<'pkg> LowerCtx<'pkg> {
 
     /// Ensures a `ClassKind::ClosureEnv` layout matching `AllocClosure`'s capture types.
     pub fn ensure_closure_env_class(&mut self, cap_tys: &[MirType]) -> ClassId {
-        let key = cap_tys.to_vec();
+        let captures: Vec<_> = cap_tys.iter().map(|ty| (ty.clone(), false)).collect();
+        self.ensure_env_class(&captures)
+    }
+
+    /// Each capture says whether the call takes it out of the environment.
+    /// Such a field changes, so nothing may borrow from it.
+    pub(super) fn ensure_env_class(&mut self, captures: &[(MirType, bool)]) -> ClassId {
+        let key = captures.to_vec();
         if let Some(&cid) = self.closure_env_class.get(&key) {
             return cid;
         }
-        let fields: Vec<FieldDef> = cap_tys
+        let fields: Vec<FieldDef> = captures
             .iter()
             .enumerate()
-            .map(|(i, ty)| FieldDef::immutable(format!("cap{i}"), ty.clone()))
+            .map(|(i, (ty, taken))| {
+                let field = if *taken {
+                    FieldDef::mutable
+                } else {
+                    FieldDef::immutable
+                };
+                field(format!("cap{i}"), ty.clone())
+            })
             .collect();
-        let reaches = cap_tys.iter().any(|ty| ty.reaches_cycle(&self.module));
+        let reaches = captures
+            .iter()
+            .any(|(ty, _)| ty.reaches_cycle(&self.module));
         let cid = self.add_own_class(
             format!("ClosureEnv_{}", self.closure_env_class.len()),
             fields,

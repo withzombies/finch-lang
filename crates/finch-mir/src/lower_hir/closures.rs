@@ -117,7 +117,11 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let env_ty = if cap_mir_tys.is_empty() {
             MirType::RawPtr
         } else {
-            let env_cid = self.ctx.ensure_closure_env_class(&cap_mir_tys);
+            let taken = cap_bindings_meta
+                .iter()
+                .map(|(.., transfer)| transfer.is_some());
+            let fields: Vec<_> = cap_mir_tys.into_iter().zip(taken).collect();
+            let env_cid = self.ctx.ensure_env_class(&fields);
             MirType::Class(env_cid)
         };
 
