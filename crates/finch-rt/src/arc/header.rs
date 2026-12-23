@@ -438,12 +438,12 @@ pub unsafe extern "C" fn rt_rc_inc(obj: *mut ObjHeader) {
             hdr.set_cycle_color(CycleColor::Black);
         }
     } else if word < 0 {
-        // Prevent a client claim moving from one graph node to another
-        // during the actor collector's final reachability check. No release
-        // takes this gate, and leaf objects never participate in a cycle.
+        // The actor collector must hear of a client claim that moves from one
+        // graph node to another during its last comparison. No release takes
+        // this gate, and leaf objects never participate in a cycle.
         // SAFETY: The caller owns a live strong claim with a static descriptor.
         // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
-        let _retain = unsafe { hdr.desc() }
+        let retain = unsafe { hdr.desc() }
             .visit_strong
             .map(|_| super::actors::retain_guard());
         // Shared mode: checked atomic increment (more negative = higher count).
@@ -466,6 +466,9 @@ pub unsafe extern "C" fn rt_rc_inc(obj: *mut ObjHeader) {
                 }
             });
         debug_assert!(updated.is_ok());
+        if let Some(retain) = retain {
+            retain.report(obj.addr());
+        }
     } else {
         eprintln!("finch runtime trap: attempted to retain dead (count == 0) ARC object");
         std::process::abort();

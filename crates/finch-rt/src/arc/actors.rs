@@ -8,18 +8,21 @@
 //!    that no task can replace its value and free what the scan has found.
 //! 2. Count *physical* strong edges, once per allocation, including repeated
 //!    fields. Any residual client claim keeps all its descendants alive.
-//! 3. Validate counts with new retains and weak upgrades excluded. Releases
-//!    need no validation lock. Invalidate every retired weak link and reserve
-//!    one teardown claim per dead object before unlocking.
-//! 4. Outside the collector, tear down fields (including weak slots) and run
+//! 3. Compare the counts again while tasks report each reference that they
+//!    take, and decide. [`gate`] explains why that is enough. No task waits.
+//! 4. Invalidate every retired weak link and reserve one teardown claim per
+//!    dead object. Tasks go on meanwhile. A weak reference to a dead object
+//!    gives `nil` from the decision on.
+//! 5. Outside the collector, tear down fields (including weak slots) and run
 //!    outgoing ARC releases. The teardown claims prevent recursive destruction
 //!    inside the group, in any order. No user hook runs under a collector lock.
 
+pub(crate) mod gate;
 pub(crate) mod graph;
 
-use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::cell::RefCell;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use finch_abi::{MAX_STRONG_COUNT, ObjHeader};
@@ -29,161 +32,9 @@ use super::header::rt_rc_dec;
 use super::retire::{Retired, release_group, retire};
 use super::weak::{has_actor_observations, pin_observed_actors};
 use crate::sync::mutex::{self, Pause};
-
-/// One part of the gate that a retain passes. It holds the number of retains
-/// inside, or `VALIDATING` while a search compares counts.
-///
-/// Tasks on different cores use different parts. One number for all of them
-/// made every retain of a shared object wait for the other cores.
-#[repr(align(128))]
-pub(crate) struct Part(AtomicUsize);
-
-/// Room for the largest machine we expect. Unused parts take no memory.
-const MAX_PARTS: usize = if cfg!(kani) { 2 } else { 512 };
-
-// Keep the two admission gates in one collector. Besides making their
-// different roles explicit, this keeps the retain word in its own
-// allocation in Kani 0.68. On macOS an isolated zero-valued atomic was
-// reused as RawVec's immutable zero-capacity constant in the CBMC model.
-struct Collector {
-    scan: Mutex<()>,
-    // The number of threads that have a part.
-    entrants: AtomicUsize,
-    parts: [Part; MAX_PARTS],
-}
-
-static COLLECTOR: Collector = Collector {
-    scan: Mutex::new(()),
-    entrants: AtomicUsize::new(0),
-    parts: [const { Part(AtomicUsize::new(0)) }; MAX_PARTS],
-};
-
-/// Two parts for each core, rounded up to a power of two. The second leaves
-/// room for threads besides the workers.
-pub(crate) fn parts_for(cores: usize) -> usize {
-    cores
-        .saturating_mul(2)
-        .checked_next_power_of_two()
-        .map_or(MAX_PARTS, |parts| parts.clamp(1, MAX_PARTS))
-}
-
-/// The parts in use. Their number is decided once, so a search closes every
-/// part that a retain can enter.
-pub(crate) fn parts() -> &'static [Part] {
-    static COUNT: OnceLock<usize> = OnceLock::new();
-    let count = if cfg!(kani) {
-        MAX_PARTS
-    } else {
-        *COUNT.get_or_init(|| {
-            parts_for(std::thread::available_parallelism().map_or(1, std::num::NonZero::get))
-        })
-    };
-    COLLECTOR.parts.get(..count).unwrap_or(&COLLECTOR.parts)
-}
-
-/// The part of this thread. Two threads may have the same one, which costs
-/// time and not safety.
-fn own_part() -> &'static Part {
-    // The number of the part, or one that does not exist before the first
-    // retain. Kani would take a zero here for RawVec's constant as well.
-    thread_local! {
-        static OWN: Cell<usize> = const { Cell::new(usize::MAX) };
-    }
-    OWN.with(|own| {
-        COLLECTOR.parts.get(own.get()).unwrap_or_else(|| {
-            let entrant = COLLECTOR.entrants.fetch_add(1, Ordering::Relaxed);
-            own.set(entrant % parts().len());
-            &COLLECTOR.parts[own.get()]
-        })
-    })
-}
-
-// A search closes all parts before it compares counts. If a retain is inside
-// one, it tries that part again a few times and then defers the scan. Only the
-// final count recheck and retirement take the exclusive state, never graph
-// tracing or field teardown. Dropping a handle never acquires this gate.
-const VALIDATING: usize = usize::MAX;
-const TRIES: usize = if cfg!(kani) { 1 } else { 200 };
-
-/// A retain that is going on. It leaves the part that it entered, also if the
-/// thread has another one by then.
-pub(crate) struct RetainGuard(&'static Part);
-
-pub(crate) fn retain_guard() -> RetainGuard {
-    own_part().enter()
-}
-
-impl Part {
-    pub(crate) fn enter(&'static self) -> RetainGuard {
-        loop {
-            let retains = self.0.load(Ordering::Relaxed);
-            if retains < VALIDATING - 1
-                && self
-                    .0
-                    .compare_exchange_weak(
-                        retains,
-                        retains + 1,
-                        Ordering::Acquire,
-                        Ordering::Relaxed,
-                    )
-                    .is_ok()
-            {
-                return RetainGuard(self);
-            }
-            core::hint::spin_loop();
-        }
-    }
-
-    fn close(&self) -> bool {
-        for _ in 0..TRIES {
-            if self
-                .0
-                .compare_exchange(0, VALIDATING, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
-            {
-                return true;
-            }
-            // Kani has no model of the pause, and tries only once.
-            if !cfg!(kani) {
-                core::hint::spin_loop();
-            }
-        }
-        false
-    }
-}
-
-impl Drop for RetainGuard {
-    fn drop(&mut self) {
-        self.0.0.fetch_sub(1, Ordering::Release);
-    }
-}
-
-/// While this exists and `begin` has returned it, no retain is going on.
-pub(crate) struct Validation {
-    closed: usize,
-}
-
-impl Validation {
-    fn begin() -> Option<Self> {
-        // Dropping this opens the closed parts again, also after giving up.
-        let mut gate = Self { closed: 0 };
-        for part in parts() {
-            if !part.close() {
-                return None;
-            }
-            gate.closed += 1;
-        }
-        Some(gate)
-    }
-}
-
-impl Drop for Validation {
-    fn drop(&mut self) {
-        for part in parts().iter().take(self.closed) {
-            part.0.store(0, Ordering::Release);
-        }
-    }
-}
+use gate::Check;
+pub(crate) use gate::retain_guard;
+use graph::Graph;
 
 type Object = *mut ObjHeader;
 
@@ -241,27 +92,40 @@ pub(crate) unsafe fn visit_edges(
     Some(edges)
 }
 
-/// Concurrent retains may have invalidated the optimistic snapshot. Only a
-/// complete, current match may keep the gate closed through retirement.
+/// A group that nobody can reach any more. Tasks report references until the
+/// whole group has been retired.
+pub(crate) struct Dead {
+    pub(crate) graph: Graph,
+    check: Check,
+}
+
+/// Compares the counts of the candidates while tasks report the references
+/// that they take, and keeps those that are dead. Returns nothing if the
+/// announcement did not reach all tasks.
 ///
 /// # Safety
 /// Each candidate is pinned through a stable edge or an owned registry pin
-/// until the returned validation guard is dropped.
-// SAFETY: Caller retains the pins and excludes admission throughout the check.
+/// until this returns, and its recorded edges are all of its strong fields.
+// SAFETY: The caller retains the pins and keeps the fields unchanged.
 // KANI: proof_actor_edges_recheck
-pub(crate) unsafe fn validate_candidates(
-    candidates: impl IntoIterator<Item = (Object, usize, bool)>,
-) -> Option<Validation> {
-    let gate = Validation::begin()?;
-    for (obj, incoming, pinned) in candidates {
-        // SAFETY: Each input remains live for the duration of validation.
+pub(crate) unsafe fn confirm(mut graph: Graph) -> Option<Dead> {
+    let check = Check::begin(graph.keys().map(|obj| obj.addr()).collect())?;
+    let mut changed = gate::Set::new();
+    for (&obj, node) in &graph {
+        // SAFETY: Each input remains live until the decision.
         // KANI: proof_actor_edges_recheck
         let count = unsafe { (*obj).count.load(Ordering::Acquire) };
-        if !exclusively_internal(count, incoming, pinned) {
-            return None;
+        if !exclusively_internal(count, node.incoming, node.pinned) {
+            changed.insert(obj.addr());
         }
     }
-    Some(gate)
+    let mut alive = gate::Set::new();
+    graph::set_aside(&graph, &mut alive, changed);
+    let alive = check.decide(alive, |alive, reports| {
+        graph::set_aside(&graph, alive, reports);
+    });
+    graph.retain(|obj, _| !alive.contains(&obj.addr()));
+    Some(Dead { graph, check })
 }
 
 /// # Safety
@@ -269,12 +133,12 @@ pub(crate) unsafe fn validate_candidates(
 /// satisfies [`visit_edges`] until this returns, not only during one visit. It
 /// reports an idle actor under the same registry lock used by turn admission,
 /// and a free mutex under the lock that decides its next owner.
-// SAFETY: collect holds pins and the turn registry until all retirements commit.
+// SAFETY: collect holds pins and the turn registry until the decision.
 // KANI: proof_actor_edges_identify
 pub(crate) unsafe fn identify(
     pins: &mut Vec<Object>,
     stable: &dyn Fn(Object) -> bool,
-) -> Vec<Retired> {
+) -> Option<Dead> {
     // SAFETY: Every object is a pinned root or is held through a chain
     // of stable strong fields. Nothing in use is ever traversed.
     // KANI: proof_actor_edges_identify
@@ -284,24 +148,29 @@ pub(crate) unsafe fn identify(
     let read = |obj: Object| unsafe { (*obj).count.load(Ordering::Acquire) };
     let graph = graph::isolated(pins, visit, read);
     if graph.is_empty() {
-        return Vec::new();
+        return None;
     }
-    let candidates = graph
-        .iter()
-        .map(|(&obj, node)| (obj, node.incoming, node.pinned));
-    // SAFETY: Root pins and stable outgoing edges outlive the validation.
+    // SAFETY: Root pins and stable outgoing edges outlive the decision.
     // KANI: proof_actor_edges_identify
-    let Some(_validation) = (unsafe { validate_candidates(candidates) }) else {
-        return Vec::new();
-    };
-    pins.retain(|ptr| !graph.contains_key(ptr));
-    let mut retired = Vec::new();
-    for (obj, node) in graph {
-        // SAFETY: No external edge, admission or upgrade can reach this
-        // group. Existing collector pins become the teardown claims.
+    let dead = unsafe { confirm(graph) }?;
+    pins.retain(|ptr| !dead.graph.contains_key(ptr));
+    Some(dead)
+}
+
+/// Detaches a dead group for teardown. No lock is held, because nobody can
+/// reach a member. Only a weak reference still leads to one, and the desk
+/// refuses it until this has removed it.
+pub(crate) fn detach(dead: Dead) -> Vec<Retired> {
+    let Dead { graph, check } = dead;
+    let retired = graph
+        .into_iter()
+        // SAFETY: The decision proved that no external edge, admission or
+        // upgrade can reach this group, and the check is still announced.
+        // Existing collector pins become the teardown claims.
         // KANI: proof_actor_edges_identify
-        retired.push(unsafe { retire(obj, node.incoming, node.edges) });
-    }
+        .map(|(obj, node)| unsafe { retire(obj, node.incoming, node.edges) })
+        .collect();
+    drop(check);
     retired
 }
 
@@ -343,7 +212,7 @@ fn try_observe<T>(inspect: impl FnOnce() -> T) -> Option<T> {
     if !has_actor_observations() {
         return None;
     }
-    let _collector = COLLECTOR.scan.try_lock().ok()?;
+    let _search = gate::try_scan()?;
     Some(inspect())
 }
 
@@ -375,9 +244,9 @@ fn now_ns() -> u64 {
 }
 
 /// The search at an ordinary safe point, such as a yield, the end of a task or
-/// the transfer of a value to another one. It reads everything that idle actors can reach and pauses their free
-/// mutexes meanwhile. Programs reach such points all the time, so its cost
-/// must not depend on how often they do.
+/// the transfer of a value to another one. It reads everything that idle
+/// actors can reach and pauses their free mutexes meanwhile. Programs reach
+/// such points all the time, so its cost must not depend on how often they do.
 pub(crate) fn collect_sometimes() -> usize {
     if !has_actor_observations() {
         return 0;
@@ -398,14 +267,15 @@ pub(crate) fn collect_sometimes() -> usize {
 pub(crate) fn collect() -> usize {
     let Some((pins, retired)) = try_observe(|| {
         let mut pins = pin_observed_actors();
-        let retired = crate::sync::actor::with_idle_actors(|idle| {
+        let dead = crate::sync::actor::with_idle_actors(|idle| {
             let paused = Paused::default();
             // SAFETY: Each pin is a live owned claim. The registry and the
-            // paused mutexes keep every visited graph unchanged until it has
-            // been validated and detached.
+            // paused mutexes keep every visited graph unchanged until the
+            // decision.
             // KANI: proof_actor_edges_pin_return
             unsafe { identify(&mut pins, &|obj| paused.stable(obj, idle)) }
         });
+        let retired = dead.map_or_else(Vec::new, detach);
         (pins, retired)
     }) else {
         return 0;

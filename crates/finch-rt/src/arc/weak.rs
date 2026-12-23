@@ -440,16 +440,30 @@ pub unsafe extern "C" fn rt_weak_load(slot: *mut *mut WeakControlBlock) -> *mut 
         return core::ptr::null_mut();
     }
 
-    // Order the upgrade before taking the target lock, as retirement
-    // invalidates all weak links while holding the exclusive validation gate.
-    let _upgrade = super::actors::retain_guard();
+    // Enter the gate before taking the target lock. The collector never waits
+    // for this lock while it closes a part of the gate.
+    let upgrade = super::actors::retain_guard();
     // SAFETY: Non-null `block` in `slot` is kept alive by the slot's `weak_refs`
     // claim for the duration of this call.
     // KANI: proof_weak_upgrade_order
     let mut state = unsafe { (*block).state.lock().unwrap_or_else(|e| e.into_inner()) };
+    // The collector may have declared the target dead without having reached
+    // this block yet. Otherwise it learns here that somebody uses the target.
+    if !upgrade.may_upgrade(state.target.addr()) {
+        return core::ptr::null_mut();
+    }
     // SAFETY: Holding `state` prevents `invalidate_weak_for` from completing while upgrading.
     // KANI: proof_weak_upgrade_order
     unsafe { weak_state_try_upgrade(&mut state) }
+}
+
+/// Holds the lock that decides between an upgrade and the invalidation.
+#[cfg(test)]
+pub(crate) unsafe fn hold_target(
+    slot: *mut WeakControlBlock,
+) -> std::sync::MutexGuard<'static, WeakTargetState> {
+    // SAFETY: The caller keeps its weak slot until the guard is gone.
+    unsafe { (*slot).state.lock().unwrap() }
 }
 
 /// Clears a weak slot to `nil` (null) and releases its control-block claim.

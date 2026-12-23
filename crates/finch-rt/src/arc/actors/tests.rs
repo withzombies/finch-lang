@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use super::gate::{parts, parts_for};
 use super::*;
 use crate::arc::rt_handle::OwnedHandle;
 use crate::arc::{
@@ -8,8 +9,8 @@ use crate::arc::{
 use crate::collections::array::{array_elem_ops_rc, array_new_cyclic, rt_array_push};
 use crate::sync::{rt_actor_enter, rt_actor_exit};
 use finch_abi::{OBJ_HEADER_SIZE, TypeDesc, TypeFlags, VisitCallbackFn};
-use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::{Arc, Mutex};
 
 // The prompt-release test excludes collectors, while the cycle test
 // needs its collection attempts to make progress.
@@ -40,6 +41,18 @@ fn automatic_searches_use_a_small_share_of_the_time() {
     assert!(may_search(paid_after(0, 5_000, 10_000_000), 5_000));
     assert!(!may_search(paid_after(0, 5_000, 10_000_001), 5_000));
     assert_eq!(paid_after(u64::MAX, 1, u64::MAX), u64::MAX);
+}
+
+/// Waits up to `seconds`. Miri on macOS has no timed wait.
+fn becomes_true(seconds: u64, condition: impl Fn() -> bool) -> bool {
+    let end = Instant::now() + std::time::Duration::from_secs(seconds);
+    while !condition() {
+        if Instant::now() >= end {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+    true
 }
 
 static ACTOR: TypeDesc = TypeDesc {
@@ -234,7 +247,7 @@ fn a_mutex_is_read_only_while_no_task_can_own_it() {
             rt_rc_inc(actor);
             let paused = Paused::default();
             let mut pins = vec![actor];
-            assert!(identify(&mut pins, &|obj| paused.stable(obj, &|_| true)).is_empty());
+            assert!(identify(&mut pins, &|obj| paused.stable(obj, &|_| true)).is_none());
             drop(paused);
             rt_rc_dec(actor);
             VISITS.load(Ordering::SeqCst)
@@ -270,25 +283,27 @@ fn the_gate_has_two_parts_for_each_core() {
     }
 }
 
-#[test]
-fn a_retain_in_any_part_defers_the_comparison() {
-    // Another test may be retaining something, so opening can take a while.
-    let closes = || {
-        let end = Instant::now() + std::time::Duration::from_secs(10);
-        while Instant::now() < end {
-            if Validation::begin().is_some() {
-                return true;
-            }
-            std::thread::yield_now();
+// Another test may be retaining something, so an announcement can fail.
+fn announce(members: &[Object]) -> Check {
+    let end = Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Some(check) = Check::begin(members.iter().map(|obj| obj.addr()).collect()) {
+            return check;
         }
-        false
-    };
+        assert!(Instant::now() < end, "a retain does not end");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_retain_in_any_part_defers_the_announcement() {
+    let _search = gate::scan();
     for part in parts() {
         let retain = part.enter();
-        assert!(Validation::begin().is_none());
+        assert!(Check::begin(gate::Set::new()).is_none());
         drop(retain);
     }
-    assert!(closes());
+    drop(announce(&[]));
     // All parts are open again, for every thread.
     for part in parts() {
         drop(part.enter());
@@ -296,43 +311,170 @@ fn a_retain_in_any_part_defers_the_comparison() {
 }
 
 #[test]
-fn no_retain_overlaps_a_comparison() {
-    // Each thread changes its own number only inside the gate. During a
-    // comparison all numbers must stand still and be even.
-    let rounds = if cfg!(miri) { 20 } else { 20_000 };
-    let numbers: [AtomicUsize; 4] = std::array::from_fn(|_| AtomicUsize::new(0));
-    let mut compared = 0;
-    std::thread::scope(|scope| {
-        let running: Vec<_> = numbers
-            .iter()
-            .map(|number| {
-                scope.spawn(move || {
-                    for _ in 0..rounds {
-                        let _retain = retain_guard();
-                        number.fetch_add(1, Ordering::Relaxed);
-                        number.fetch_add(1, Ordering::Relaxed);
-                    }
-                })
-            })
-            .collect();
-        while running.iter().any(|thread| !thread.is_finished()) {
-            if let Some(_gate) = Validation::begin() {
-                let read = || numbers.each_ref().map(|n| n.load(Ordering::Relaxed));
-                let first = read();
-                assert!(first.iter().all(|n| n % 2 == 0));
-                std::hint::spin_loop();
-                assert_eq!(first, read());
-                compared += 1;
-            }
-            std::thread::yield_now();
-        }
+fn a_reference_that_is_taken_during_a_comparison_keeps_what_it_leads_to() {
+    let _search = gate::scan();
+    let [a, b, c] = [actor(), actor(), actor()];
+    let [a, b, c] = [&a, &b, &c].map(OwnedHandle::as_ptr);
+    let node = |edges: Vec<Object>| graph::Node::new(edges, 1, false);
+    let graph = graph::Graph::from([(a, node(vec![b])), (b, node(vec![])), (c, node(vec![]))]);
+    let check = announce(&[a, b, c]);
+    // SAFETY: The handles outlive this. Each claim is returned.
+    unsafe {
+        rt_rc_inc(a);
+        rt_rc_dec(a);
+    }
+    let alive = check.decide(gate::Set::new(), |alive, reports| {
+        graph::set_aside(&graph, alive, reports);
     });
-    assert!(
-        numbers
-            .iter()
-            .all(|n| n.load(Ordering::Relaxed) == 2 * rounds)
-    );
-    eprintln!("{compared} comparisons");
+    assert_eq!(*alive, gate::Set::from([a.addr(), b.addr()]));
+}
+
+#[test]
+fn a_weak_reference_to_a_dead_object_is_nil_from_the_decision_on() {
+    let _search = gate::scan();
+    let target = actor();
+    let mut slot = core::ptr::null_mut();
+    // SAFETY: The handle keeps the target alive, and only this thread uses
+    // the slot. Every upgrade is released.
+    unsafe {
+        rt_weak_store(&raw mut slot, target.as_ptr());
+        let check = announce(&[target.as_ptr()]);
+        let found = rt_weak_load(&raw mut slot);
+        assert_eq!(found, target.as_ptr());
+        rt_rc_dec(found);
+        let mut reported = Vec::new();
+        check.decide(gate::Set::new(), |_, reports| reported.extend(reports));
+        assert_eq!(reported, [target.as_ptr().addr()]);
+        assert!(rt_weak_load(&raw mut slot).is_null());
+        drop(check);
+        // This decision was not a real one, so the target is still there.
+        let found = rt_weak_load(&raw mut slot);
+        assert_eq!(found, target.as_ptr());
+        rt_rc_dec(found);
+        rt_weak_destroy(&raw mut slot);
+    }
+}
+
+// A search that has declared a group dead still has to detach it, which takes
+// long for a large one. Tasks that take a reference waited for this before.
+#[test]
+fn a_retain_does_not_wait_until_a_dead_group_is_detached() {
+    let _test = ACTOR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let other = actor();
+    let mut slot = core::ptr::null_mut();
+    // SAFETY: The ring keeps no claims but those in its own fields. Only this
+    // thread uses the slot, which outlives the held lock and the search.
+    unsafe {
+        let ring = rt_alloc_obj(&ACTOR);
+        open(ring);
+        rt_actor_exit(ring);
+        let link = rt_alloc_obj(&LINK);
+        rt_make_shared(link);
+        rt_weak_store(&raw mut slot, link);
+        // The search needs this lock to remove the weak reference.
+        let held = crate::arc::weak::hold_target(slot);
+        link.add(1).cast::<Object>().write(ring);
+        ring.add(1).cast::<Object>().write(link);
+        let ring = ring.addr();
+        let done = AtomicBool::new(false);
+        let retained = AtomicBool::new(false);
+        let in_time = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    collect();
+                    std::thread::yield_now();
+                }
+            });
+            let decided = becomes_true(10, || gate::declared_dead(ring));
+            scope.spawn(|| {
+                rt_rc_inc(other.as_ptr());
+                rt_rc_dec(other.as_ptr());
+                retained.store(true, Ordering::Relaxed);
+            });
+            let in_time = becomes_true(5, || retained.load(Ordering::Relaxed));
+            done.store(true, Ordering::Relaxed);
+            drop(held);
+            decided && in_time
+        });
+        assert!(in_time, "a retain waited for a search");
+        assert!(rt_weak_load(&raw mut slot).is_null());
+        rt_weak_destroy(&raw mut slot);
+    }
+}
+
+// Each task holds one reference into a ring and walks along it. It takes the
+// next reference before it releases the last, or finds the ring again through
+// a weak reference. Some search always runs. Miri notices a use after a free.
+#[test]
+fn a_group_stays_as_long_as_a_task_walks_through_it() {
+    let _test = ACTOR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    const TASKS: usize = 3;
+    let (rounds, steps) = if cfg!(miri) { (3, 6) } else { (200, 200) };
+    for _ in 0..rounds {
+        let done = AtomicUsize::new(0);
+        let mut observer = core::ptr::null_mut();
+        // SAFETY: Every task starts with a claim of its own on the first
+        // actor and returns the one that it ends with. The fields of the ring
+        // do not change. Each weak slot belongs to one thread.
+        unsafe {
+            let [a, b] = [(); 2].map(|()| {
+                let obj = rt_alloc_obj(&ACTOR);
+                open(obj);
+                rt_actor_exit(obj);
+                obj
+            });
+            a.add(1).cast::<Object>().write(b);
+            rt_rc_inc(a);
+            b.add(1).cast::<Object>().write(a);
+            rt_weak_store(&raw mut observer, a);
+            let tasks: Vec<_> = (0..TASKS)
+                .map(|_| OwnedHandle::retain(a).unwrap())
+                .collect();
+            rt_rc_dec(a);
+            std::thread::scope(|scope| {
+                for (i, start) in tasks.into_iter().enumerate() {
+                    let done = &done;
+                    scope.spawn(move || {
+                        let mut at = start.into_raw();
+                        let mut weak = core::ptr::null_mut();
+                        for step in 0..steps * (i + 1) {
+                            let next = if step % 3 == 2 {
+                                rt_weak_store(&raw mut weak, at);
+                                rt_weak_load(&raw mut weak)
+                            } else {
+                                let next = at.add(1).cast::<Object>().read();
+                                rt_rc_inc(next);
+                                next
+                            };
+                            assert!(!next.is_null(), "this task still holds the group");
+                            rt_rc_dec(at);
+                            at = next;
+                        }
+                        rt_rc_dec(at);
+                        rt_weak_destroy(&raw mut weak);
+                        done.fetch_add(1, Ordering::Relaxed);
+                    });
+                }
+                while done.load(Ordering::Relaxed) < TASKS {
+                    collect();
+                    std::thread::yield_now();
+                }
+            });
+            // Nobody can reach the group now, so a search frees it.
+            let end = Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                collect();
+                let found = rt_weak_load(&raw mut observer);
+                if found.is_null() {
+                    break;
+                }
+                rt_rc_dec(found);
+                assert!(Instant::now() < end, "a dead group stays");
+                std::thread::yield_now();
+            }
+            rt_weak_destroy(&raw mut observer);
+        }
+    }
 }
 
 #[test]
@@ -392,7 +534,7 @@ fn last_release_of_uncycled_actor_is_prompt() {
             .write(resource);
         // Entry registers this actor for collection. Keep parallel scans
         // from taking a temporary strong pin so our release is the last.
-        let _collector = COLLECTOR.scan.lock().unwrap();
+        let _search = gate::scan();
         open(actor);
         rt_actor_exit(actor);
         assert_eq!(drops.load(Ordering::SeqCst), 0);
@@ -415,29 +557,25 @@ fn actor() -> OwnedHandle {
 /// Runs `other` on a second thread while a search reads the fields of an
 /// actor. Returns whether it came back before the search went on.
 fn finishes_during_a_search(other: impl FnOnce() + Send) -> bool {
-    use std::sync::mpsc::{Receiver, Sender, channel};
-
     static READER: TypeDesc = TypeDesc {
         type_id: 0xAC10_0014,
         visit_strong: Some(wait_for_the_other_thread),
         ..ACTOR
     };
-    type Meeting = (Sender<()>, Receiver<()>);
-    static MEETING: Mutex<Option<Meeting>> = Mutex::new(None);
-    static FINISHED: AtomicUsize = AtomicUsize::new(0);
+    static READING: AtomicBool = AtomicBool::new(false);
+    static CAME_BACK: AtomicBool = AtomicBool::new(false);
+    static IN_TIME: AtomicBool = AtomicBool::new(false);
 
     extern "C" fn wait_for_the_other_thread(_: *mut u8, _: VisitCallbackFn, _: *mut u8) {
-        let Some((begin, done)) = MEETING.lock().unwrap().take() else {
-            return;
-        };
-        begin.send(()).unwrap();
-        let finished = done.recv_timeout(std::time::Duration::from_secs(5)).is_ok();
-        FINISHED.store(usize::from(finished), Ordering::SeqCst);
+        if !READING.swap(true, Ordering::Relaxed) {
+            let in_time = becomes_true(5, || CAME_BACK.load(Ordering::Relaxed));
+            IN_TIME.store(in_time, Ordering::Relaxed);
+        }
     }
 
-    let (begin, began) = channel();
-    let (finish, done) = channel();
-    *MEETING.lock().unwrap() = Some((begin, done));
+    // One test at a time uses this. The caller holds ACTOR_TESTS.
+    READING.store(false, Ordering::Relaxed);
+    CAME_BACK.store(false, Ordering::Relaxed);
     // SAFETY: The test keeps its claim until all searches have ended. The
     // fields are null and the visitor does not read them.
     unsafe {
@@ -445,18 +583,19 @@ fn finishes_during_a_search(other: impl FnOnce() + Send) -> bool {
         open(actor);
         rt_actor_exit(actor);
         std::thread::scope(|scope| {
-            scope.spawn(move || {
-                began.recv().unwrap();
+            scope.spawn(|| {
+                assert!(becomes_true(10, || READING.load(Ordering::Relaxed)));
                 other();
-                let _ = finish.send(());
+                CAME_BACK.store(true, Ordering::Relaxed);
             });
-            while MEETING.lock().unwrap().is_some() {
+            while !READING.load(Ordering::Relaxed) {
                 collect();
+                std::thread::yield_now();
             }
         });
         rt_rc_dec(actor);
     }
-    FINISHED.load(Ordering::SeqCst) == 1
+    IN_TIME.load(Ordering::Relaxed)
 }
 
 #[test]

@@ -580,8 +580,8 @@ Step 1 and step 2 are one piece of work in separate commits. Step 1 can land wit
 | 1a | *Done.* Add two workloads to `stress/parallel_scaling.finch`: each task uses its own shared object with a `String`, and its own shared closure. | Both fail the limit of 4 between one task and eight. Otherwise find out why first. |
 | 1b | *Done.* Divide the counter in `arc/actors.rs`. `header.rs` and `weak.rs` keep calling `retain_guard()`. Add the proofs and mutations for step 1. | Both workloads stay under 4. One task is at most 2% slower. All checks pass. Then land it and close the bug. |
 | 1c | Repeat the Wisp test with 1, 8 and 16 tasks | This decides about the next steps in [the RFC on shared objects](shared-object-calls.md#plan), not about step 2 |
-| 2a | Add a test that measures the longest call during a search, with 100,000 and 1,000,000 objects elsewhere and in the called actor. Merge `wip/faster-locks-and-deadlock-check` first. | It fails today |
-| 2b | The announcement, reports of references, and retirement with open parts. Actor calls still stop as today. | With a million dead objects, no task waits longer than 0.1 ms to take a reference |
+| 2a | *Done.* `stress/actor_pauses.finch --times` prints the times. A test in `arc/actors/tests.rs` calls an actor in the middle of a search and is ignored until step 2c. Add a test that measures the longest call during a search, with 100,000 and 1,000,000 objects elsewhere and in the called actor. Merge `wip/faster-locks-and-deadlock-check` first. | It fails today |
+| 2b | *Built, the limit is not measured yet.* The announcement, reports of references, and retirement with open parts. Actor calls still stop as today. | With a million dead objects, no task waits longer than 0.1 ms to take a reference |
 | 2c | Marks and the desk for actors, mutexes and dying actors. Reading in chunks, also inside arrays and tables. No pins. | The limits below |
 | 2d | Slices of 1 ms that go on at later safe points | With one worker, other tasks wait at most 5 ms for a search |
 | 2e | The complete checks for step 2, on all three platforms | All pass, and every mutation fails where it should |

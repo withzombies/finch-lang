@@ -153,6 +153,15 @@ pub(crate) fn actor_invariant(reason: &str) -> ! {
     std::process::abort();
 }
 
+/// The search for unreachable actors declared an object dead that a task still
+/// uses. Its memory is about to be freed.
+#[cold]
+#[inline(never)]
+pub(crate) fn retained_dead_object() -> ! {
+    eprintln!("finch runtime trap: a task uses an object of an unreachable group of actors");
+    std::process::abort();
+}
+
 /// Tasks that wait for each other, where nothing can cancel any of them. The
 /// runtime never takes a turn or a mutex away and never unwinds across a C ABI.
 #[cold]

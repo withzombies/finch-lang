@@ -250,6 +250,78 @@ fn upgrade_order(shared: bool, release_first: bool) {
     }
 }
 
+// The search declares an object dead before it has removed the weak references
+// to it. Its count is not zero then, so only the desk can refuse an upgrade.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::stub(crate::arc::weak::register, model::register))]
+#[cfg_attr(kani, kani::stub(crate::arc::weak::unregister, model::unregister))]
+#[cfg_attr(kani, kani::unwind(5))]
+pub(super) fn proof_weak_declared_dead() {
+    #[cfg(kani)]
+    {
+        model::start();
+        declared_dead(kani::any(), kani::any());
+    }
+    #[cfg(not(kani))]
+    for member in [false, true] {
+        for decided in [false, true] {
+            declared_dead(member, decided);
+        }
+    }
+}
+
+fn declared_dead(member: bool, decided: bool) {
+    use crate::arc::actors::gate;
+    #[cfg(not(kani))]
+    let _search = gate::scan();
+    let header = ObjHeader::new_shared(&CLASS);
+    let target = (&raw const header).cast_mut();
+    let mut slot: *mut WeakControlBlock = null_mut();
+    let mut members = gate::Set::new();
+    if member {
+        members.insert(target.addr());
+    }
+    // SAFETY: The slot is exclusive and the header outlives it. Every
+    // successful upgrade is returned.
+    unsafe {
+        rt_weak_store(&raw mut slot, target);
+        if let Some(check) = gate::Check::begin(members) {
+            if decided {
+                check.decide(gate::Set::new(), |_, _| {});
+            }
+            let owned = rt_weak_load(&raw mut slot);
+            assert!(
+                owned.is_null() == (member && decided),
+                "a dead object is nil from the decision on"
+            );
+            if !owned.is_null() {
+                assert_eq!(rc_dec_step_kernel(owned, false), RcDecStep::KeepAlive);
+            }
+            if !decided {
+                let mut reported = false;
+                check.decide(gate::Set::new(), |_, reports| {
+                    reported = reports.contains(&target.addr());
+                });
+                assert!(reported == member, "an upgrade keeps a member alive");
+            }
+        } else {
+            // A retain in another native test was in the way.
+            #[cfg(kani)]
+            panic!("no retain is going on");
+        }
+        assert_eq!(rc_dec_step_kernel(target, false), RcDecStep::DestroyNow);
+        invalidate_weak_for(target);
+        rt_weak_destroy(&raw mut slot);
+    }
+    drained(1);
+    #[cfg(kani)]
+    {
+        kani::cover!(member && decided, "refuse a dead object");
+        kani::cover!(member && !decided, "report an upgrade");
+        kani::cover!(!member && decided, "upgrade an unrelated object");
+    }
+}
+
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::stub(crate::arc::weak::register, model::register))]
 #[cfg_attr(kani, kani::stub(crate::arc::weak::unregister, model::unregister))]
@@ -440,6 +512,7 @@ pub(super) fn smoke() {
             upgrade_order(shared, release_first);
         }
     }
+    proof_weak_declared_dead();
     proof_weak_actor_pins();
     proof_weak_slot_retarget();
     retarget(true);

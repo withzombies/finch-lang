@@ -168,69 +168,155 @@ pub(super) fn proof_actor_edges_alias_accounting() {
     }
 }
 
-// Return admission and immediate retry separately. A refused scan
-// cannot retain the validation gate after it exits.
-fn validate_pair(retained: bool, ongoing: Option<usize>) -> (bool, bool) {
-    use crate::arc::actors::{parts, validate_candidates};
+/// The search must be the only one that announces itself. Kani runs a single
+/// thread.
+fn exclusive() -> impl Drop {
+    #[cfg(not(kani))]
+    return crate::arc::actors::gate::scan();
+    #[cfg(kani)]
+    {
+        struct Alone;
+        impl Drop for Alone {
+            fn drop(&mut self) {}
+        }
+        Alone
+    }
+}
+
+// Return which of two candidates are dead, or nothing if the search gave up.
+fn confirm_pair(retained: bool, ongoing: Option<usize>) -> Option<[bool; 2]> {
+    use crate::arc::actors::{confirm, gate, graph::Graph, graph::Node};
+    let _search = exclusive();
     let mut first = Slot::new(true);
     let mut second = Slot::new(true);
     let a = first.pin(false, false);
     let b = second.pin(true, false);
-    // A retain may complete between the snapshot and the final check.
+    // A retain may complete between the snapshot and the comparison.
     if retained {
         // SAFETY: Retain through the still-live pin without reborrowing the slot.
         unsafe {
             (*b).count.fetch_sub(1, Ordering::AcqRel);
         }
     }
-    let guard = ongoing.map(|part| parts()[part].enter());
-    // SAFETY: Both self groups are retained by private stack fixtures.
-    // Every field and the root pins remain live throughout validation.
-    let valid = unsafe { validate_candidates([(a, 1, true), (b, 2, true)]) };
-    let accepted = valid.is_some();
-    drop(valid);
+    let guard = ongoing.map(|part| gate::parts()[part].enter());
+    let mut graph = Graph::new();
+    graph.insert(a, Node::new(Vec::new(), 1, true));
+    graph.insert(b, Node::new(Vec::new(), 2, true));
+    // SAFETY: Both self groups are retained by private stack fixtures. Every
+    // field and the root pins remain live throughout the comparison.
+    let dead = unsafe { confirm(graph) };
+    let kept = dead
+        .as_ref()
+        .map(|dead| [a, b].map(|obj| dead.graph.contains_key(&obj)));
+    assert!(
+        dead.is_none() || (ongoing.is_none() && gate::announced()),
+        "announce the comparison to a retain in any part"
+    );
+    drop(dead);
     drop(guard);
-    // An unsuccessful validation must also release its gate.
-    // SAFETY: The same two pins are live. Only the first is checked.
-    let retry = unsafe { validate_candidates([(a, 1, true)]) };
-    (accepted, retry.is_some())
+    assert!(gate::at_rest(), "open every part again on every return");
+    kept
 }
 
 #[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::actors::graph::set_aside,
+        crate::arc::actors::graph::set_aside_leaves
+    )
+)]
 pub(super) fn proof_actor_edges_recheck() {
     #[cfg(kani)]
     {
-        use crate::arc::actors::parts;
+        use crate::arc::actors::gate::parts;
         let retained = kani::any::<bool>();
         let ongoing = kani::any::<Option<usize>>();
         kani::assume(ongoing.is_none_or(|part| part < parts().len()));
-        let (accepted, retry) = validate_pair(retained, ongoing);
+        let dead = confirm_pair(retained, ongoing);
         assert!(
-            accepted == (!retained && ongoing.is_none()),
-            "recheck all candidates under the retain gate"
+            dead.is_some() || ongoing.is_some(),
+            "give up only for a retain that goes on"
         );
-        assert!(retry, "release validation gate on every return");
+        assert!(
+            dead.is_none_or(|dead| dead == [true, !retained]),
+            "compare the count of every candidate"
+        );
         kani::cover!(!retained && ongoing.is_none(), "stable paired candidates");
         kani::cover!(
             retained && ongoing.is_none(),
             "second candidate gained a client"
         );
-        kani::cover!(
-            ongoing == Some(0),
-            "retain in the first part defers collection"
-        );
-        kani::cover!(
-            ongoing == Some(1),
-            "retain in the last part defers collection"
-        );
+        kani::cover!(ongoing == Some(0), "retain in the first part");
+        kani::cover!(ongoing == Some(1), "retain in the last part");
     }
     #[cfg(not(kani))]
     {
-        // A simultaneous retain in another test may defer a valid retry,
-        // but can never make either of these invalid scans succeed.
-        assert!(!validate_pair(true, None).0);
-        assert!(!validate_pair(false, Some(0)).0);
+        // A simultaneous retain in another test may defer a valid decision,
+        // but can never change what an announced one says.
+        let dead = confirm_pair(true, None);
+        assert!(dead.is_none_or(|dead| dead == [true, false]));
+        assert!(confirm_pair(false, Some(0)).is_none());
+    }
+}
+
+// A task takes and returns a reference after the counts were read. Only its
+// report tells the search about it.
+fn report_one(member: bool, retained: bool) {
+    use crate::arc::{actors::gate, rt_rc_inc};
+    let _search = exclusive();
+    let mut actor = Slot::new(true);
+    let obj = actor.pin(false, false);
+    let mut members = gate::Set::new();
+    if member {
+        members.insert(obj.addr());
+    }
+    let Some(check) = gate::Check::begin(members) else {
+        // A retain in another native test was in the way.
+        #[cfg(kani)]
+        panic!("no retain is going on");
+        #[cfg(not(kani))]
+        return;
+    };
+    if retained {
+        // SAFETY: The pin keeps the actor alive. Return the new claim.
+        unsafe {
+            rt_rc_inc(obj);
+            assert!((*obj).raw_count_word(Ordering::Acquire) == -3);
+            (*obj).count.fetch_add(1, Ordering::Release);
+        }
+    }
+    let mut rounds = 0;
+    let alive = check.decide(gate::Set::new(), |alive, reports| {
+        rounds += 1;
+        for obj in reports {
+            alive.insert(obj);
+        }
+    });
+    assert!(
+        alive.contains(&obj.addr()) == (member && retained),
+        "a member with a new reference is alive"
+    );
+    assert!(rounds == usize::from(member && retained));
+    #[cfg(kani)]
+    {
+        kani::cover!(member && retained, "a report arrives in time");
+        kani::cover!(!member && retained, "an unrelated object is not reported");
+        kani::cover!(member && !retained, "a dead member");
+    }
+}
+
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+pub(super) fn proof_actor_edges_report() {
+    #[cfg(kani)]
+    report_one(kani::any(), kani::any());
+    #[cfg(not(kani))]
+    for member in [false, true] {
+        for retained in [false, true] {
+            report_one(member, retained);
+        }
     }
 }
 
@@ -238,7 +324,8 @@ pub(super) fn proof_actor_edges_recheck() {
 // graph on the entire domain of the single-actor replacement. Check both
 // the root identity and the metadata used during detachment.
 fn compare_graph(client: bool) {
-    use crate::arc::actors::graph::{isolated, singleton};
+    use crate::arc::actors::gate::Set;
+    use crate::arc::actors::graph::{isolated, set_aside, set_aside_leaves, singleton};
     let actor = core::ptr::dangling_mut::<ObjHeader>();
     let visit = |_: Object| Some(Vec::new());
     let count = |_: Object| -1 - isize::from(client);
@@ -253,6 +340,16 @@ fn compare_graph(client: bool) {
         assert!(member.is_some() != client);
         if let Some(node) = member {
             assert!(node.pinned && node.incoming == 0 && node.edges.is_empty());
+        }
+        for spread in [set_aside, set_aside_leaves] {
+            let mut from = Set::new();
+            from.insert(actor.addr());
+            let mut alive = Set::new();
+            spread(&graph, &mut alive, from);
+            assert!(
+                alive.contains(&actor.addr()) != client,
+                "a reported member is alive"
+            );
         }
     }
     #[cfg(kani)]
@@ -273,25 +370,24 @@ pub(super) fn proof_actor_edges_singleton() {
     }
 }
 
-// This actor has no weak observers. At the registry boundary check both
-// the teardown reservation and exclusion of a second validation.
+// This actor has no weak observers. At the registry boundary check both the
+// teardown reservation and that a weak load would still ask the desk.
 #[cfg(kani)]
 unsafe fn unobserved(obj: Object) {
-    use crate::arc::actors::validate_candidates;
     // SAFETY: The fixture holds the live actor through the collector pin.
     unsafe {
         assert_eq!((*obj).raw_count_word(Ordering::Acquire), -1);
-        assert!(
-            validate_candidates([]).is_none(),
-            "hold the validation gate through retirement"
-        );
     }
+    assert!(
+        crate::arc::actors::gate::announced(),
+        "tasks ask the desk until the weak references are gone"
+    );
 }
 
 /// The last client can leave after the collector takes a pin. Only an idle
 /// actor with no remaining client and no retain in progress can retire.
 #[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(kani, kani::unwind(4))]
 #[cfg_attr(kani, kani::stub(crate::arc::weak::invalidate_weak_for, unobserved))]
 #[cfg_attr(
     kani,
@@ -300,9 +396,22 @@ unsafe fn unobserved(obj: Object) {
         crate::arc::actors::graph::singleton
     )
 )]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::actors::graph::set_aside,
+        crate::arc::actors::graph::set_aside_leaves
+    )
+)]
 pub(super) fn proof_actor_edges_identify() {
+    // Fixed values in each branch let the solver follow one path at a time.
     #[cfg(kani)]
-    identify_one(kani::any(), kani::any());
+    match (kani::any(), kani::any()) {
+        (false, false) => identify_one(false, false),
+        (false, true) => identify_one(false, true),
+        (true, false) => identify_one(true, false),
+        (true, true) => identify_one(true, true),
+    }
     #[cfg(not(kani))]
     for (client, ongoing) in [(false, false), (false, true), (true, false), (true, true)] {
         identify_one(client, ongoing);
@@ -310,7 +419,8 @@ pub(super) fn proof_actor_edges_identify() {
 }
 
 fn identify_one(client: bool, ongoing: bool) {
-    use crate::arc::actors::{identify, retain_guard};
+    use crate::arc::actors::{detach, identify, retain_guard};
+    let _search = exclusive();
     let mut actor = Slot::new(true);
     actor
         .header
@@ -330,7 +440,8 @@ fn identify_one(client: bool, ongoing: bool) {
     let eligible = !client && !ongoing;
     // SAFETY: Only this task can use the idle actor. The fields are null.
     // Its pin and any client claim remain live across discovery.
-    let scan = |pins: &mut Vec<Object>| unsafe { identify(pins, &|_| true) };
+    let scan =
+        |pins: &mut Vec<Object>| unsafe { identify(pins, &|_| true) }.map_or_else(Vec::new, detach);
     let retired = scan(&mut pins);
     #[cfg(not(kani))]
     let retired = {
@@ -349,7 +460,7 @@ fn identify_one(client: bool, ongoing: bool) {
     drop(guard);
     assert!(
         retired.len() == usize::from(eligible),
-        "only retire the isolated actor after successful validation"
+        "only retire the isolated actor after an announced comparison"
     );
     if eligible {
         assert!(pins.is_empty(), "transfer the pin to the retired group");
@@ -414,10 +525,13 @@ mod boundary {
     pub(super) unsafe fn busy(
         pins: &mut Vec<Object>,
         stable: &dyn Fn(Object) -> bool,
-    ) -> Vec<Retired> {
+    ) -> Option<crate::arc::actors::Dead> {
         assert!(REGISTRY.locked.load(Ordering::Relaxed));
         assert!(pins.len() == 1 && !stable(pins[0]));
-        Vec::new()
+        None
+    }
+    pub(super) fn never(_: crate::arc::actors::Dead) -> Vec<Retired> {
+        panic!("a busy actor may not be retired");
     }
     // SAFETY: There can be no group members in this fixture.
     pub(super) unsafe fn empty(group: Vec<Retired>) {
@@ -445,6 +559,7 @@ mod boundary {
     kani::stub(crate::sync::actor::with_idle_actors, boundary::registry)
 )]
 #[cfg_attr(kani, kani::stub(crate::arc::actors::identify, boundary::busy))]
+#[cfg_attr(kani, kani::stub(crate::arc::actors::detach, boundary::never))]
 #[cfg_attr(kani, kani::stub(crate::arc::retire::release_group, boundary::empty))]
 #[cfg_attr(kani, kani::stub(crate::arc::header::rt_rc_dec, boundary::unpin))]
 pub(super) fn proof_actor_edges_pin_return() {
@@ -466,23 +581,26 @@ pub(super) fn proof_actor_edges_pin_return() {
     run(false, false, true);
 }
 // SAFETY: The actor is private to this fixture and never enters the global weak
-// registry. A simultaneous retain elsewhere may defer validation. Retry
+// registry. A simultaneous retain elsewhere may defer the decision. Retry
 // the scan with the same owned pin, as the next safe point would.
 #[cfg(not(kani))]
 unsafe fn native_scan(obj: Object, idle: bool, eligible: bool) -> usize {
-    use crate::arc::{actors::identify, retire::release_group, rt_rc_dec};
+    use crate::arc::{actors::detach, actors::identify, retire::release_group, rt_rc_dec};
+    let search = exclusive();
     let mut pins = vec![obj];
     let mut retries = 0;
     loop {
         // SAFETY: The sole pin protects a stable, isolated and fully
         // initialized graph. No other thread can access this actor.
-        let retired = unsafe { identify(&mut pins, &|_| idle) };
+        let dead = unsafe { identify(&mut pins, &|_| idle) };
+        let retired = dead.map_or_else(Vec::new, detach);
         if eligible && retired.is_empty() && retries < 99 {
             retries += 1;
             std::thread::yield_now();
             continue;
         }
         let count = retired.len();
+        drop(search);
         // SAFETY: Each pin was consumed by retirement or is still ours.
         unsafe {
             release_group(retired);
@@ -530,6 +648,7 @@ pub(super) fn smoke() {
     proof_actor_edges_count_contract();
     proof_actor_edges_alias_accounting();
     proof_actor_edges_recheck();
+    proof_actor_edges_report();
     proof_actor_edges_singleton();
     proof_actor_edges_identify();
     proof_actor_edges_pin_return();

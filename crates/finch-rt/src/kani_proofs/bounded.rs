@@ -127,6 +127,10 @@ impl<K: Eq, V> Map<K, V> {
         self.into_iter()
     }
 
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &K> {
+        self.iter().map(|(k, _)| k)
+    }
+
     pub(crate) fn values(&self) -> impl Iterator<Item = &V> {
         self.iter().map(|(_, v)| v)
     }
@@ -168,6 +172,12 @@ impl<K, V> IntoIterator for Map<K, V> {
 
 pub(crate) struct Set<K>(Map<K, ()>);
 
+impl<K: Eq> Default for Set<K> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<K: Eq> Set<K> {
     pub(crate) fn new() -> Self {
         Self(Map::new())
@@ -177,6 +187,25 @@ impl<K: Eq> Set<K> {
     }
     pub(crate) fn contains(&self, key: &K) -> bool {
         self.0.contains_key(key)
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl<K> IntoIterator for Set<K> {
+    type Item = K;
+    type IntoIter = std::iter::Chain<
+        std::iter::Map<std::option::IntoIter<(K, ())>, fn((K, ())) -> K>,
+        std::iter::Map<std::option::IntoIter<(K, ())>, fn((K, ())) -> K>,
+    >;
+    fn into_iter(self) -> Self::IntoIter {
+        let key: fn((K, ())) -> K = |(key, ())| key;
+        let Map(first, second) = self.0;
+        first
+            .into_iter()
+            .map(key)
+            .chain(second.into_iter().map(key))
     }
 }
 
@@ -207,6 +236,16 @@ fn graph_counts_and_removal_agree_with_std() {
         for k in 2..=4 {
             assert_eq!(pinned.contains(&k), native.contains(&k));
         }
+        let index: Map<_, _> = {
+            let mut index = Map::new();
+            for key in keys {
+                index.insert(key, ());
+            }
+            index
+        };
+        assert_eq!(index.keys().copied().collect::<HashSet<_>>(), native);
+        assert!(!seen.is_empty() && Set::<usize>::new().is_empty());
+        assert_eq!(seen.into_iter().collect::<HashSet<_>>(), native);
         assert_eq!(counts.values().copied().sum::<usize>(), keys.len());
         for (&key, value) in &mut counts {
             *value += key;

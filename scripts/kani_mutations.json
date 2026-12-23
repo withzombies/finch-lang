@@ -2472,34 +2472,34 @@
   {
     "id": "actor-check-first-candidate-only",
     "path": "crates/finch-rt/src/arc/actors.rs",
-    "before": "for (obj, incoming, pinned) in candidates {",
-    "after": "for (obj, incoming, pinned) in candidates.into_iter().take(1) {",
+    "before": "for (&obj, node) in &graph {",
+    "after": "for (&obj, node) in (&graph).into_iter().take(1) {",
     "harness": "kani_proofs::actor_edges::proof_actor_edges_recheck",
-    "expect": "recheck all candidates under the retain gate"
+    "expect": "compare the count of every candidate"
   },
   {
     "id": "actor-close-first-part-only",
-    "path": "crates/finch-rt/src/arc/actors.rs",
-    "before": "for part in parts() {\n            if !part.close() {",
-    "after": "for part in parts().iter().take(1) {\n            if !part.close() {",
+    "path": "crates/finch-rt/src/arc/actors/gate.rs",
+    "before": "for part in parts() {",
+    "after": "for part in parts().iter().take(1) {",
     "harness": "kani_proofs::actor_edges::proof_actor_edges_recheck",
-    "expect": "recheck all candidates under the retain gate"
+    "expect": "announce the comparison to a retain in any part"
   },
   {
     "id": "actor-leave-parts-closed",
-    "path": "crates/finch-rt/src/arc/actors.rs",
-    "before": "gate.closed += 1;",
-    "after": "gate.closed = 1;",
+    "path": "crates/finch-rt/src/arc/actors/gate.rs",
+    "before": "self.0.fetch_and(!CLOSED, Ordering::Relaxed);",
+    "after": "",
     "harness": "kani_proofs::actor_edges::proof_actor_edges_recheck",
-    "expect": "release validation gate on every return"
+    "expect": "open every part again on every return"
   },
   {
     "id": "actor-leak-validation",
-    "path": "crates/finch-rt/src/arc/actors.rs",
-    "before": "if !exclusively_internal(count, incoming, pinned) {",
-    "after": "if !exclusively_internal(count, incoming, pinned) {\n            std::mem::forget(gate);",
+    "path": "crates/finch-rt/src/arc/actors/gate.rs",
+    "before": "check.announced += 1;",
+    "after": "check.announced = 1;",
     "harness": "kani_proofs::actor_edges::proof_actor_edges_recheck",
-    "expect": "release validation gate on every return"
+    "expect": "open every part again on every return"
   },
   {
     "id": "actor-leak-collector-pin",
@@ -2889,18 +2889,66 @@
   {
     "id": "actor-keep-retired-pin",
     "path": "crates/finch-rt/src/arc/actors.rs",
-    "before": "pins.retain(|ptr| !graph.contains_key(ptr));",
+    "before": "pins.retain(|ptr| !dead.graph.contains_key(ptr));",
     "after": "let _ = pins;",
     "harness": "kani_proofs::actor_edges::proof_actor_edges_identify",
     "expect": "transfer the pin to the retired group"
   },
   {
     "id": "actor-ignore-refused-validation",
-    "path": "crates/finch-rt/src/arc/actors.rs",
-    "before": "let Some(_validation) = (unsafe { validate_candidates(candidates) }) else {\n        return Vec::new();\n    };",
-    "after": "let _validation = unsafe { validate_candidates(candidates) };",
+    "path": "crates/finch-rt/src/arc/actors/gate.rs",
+    "before": "if !part.announce() {\n                return None;",
+    "after": "if !part.announce() {\n                break;",
     "harness": "kani_proofs::actor_edges::proof_actor_edges_identify",
-    "expect": "only retire the isolated actor after successful validation"
+    "expect": "tasks ask the desk until the weak references are gone"
+  },
+  {
+    "id": "actor-announce-over-retain",
+    "path": "crates/finch-rt/src/arc/actors/gate.rs",
+    "before": "if self.0.load(Ordering::Acquire) & RETAINS == 0 {",
+    "after": "if self.0.load(Ordering::Acquire) != 0 {",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_recheck",
+    "expect": "announce the comparison to a retain in any part"
+  },
+  {
+    "id": "actor-detach-unannounced",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "let Dead { graph, check } = dead;",
+    "after": "let Dead { graph, check } = dead;\n    drop(check);\n    let check = ();",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_identify",
+    "expect": "tasks ask the desk until the weak references are gone"
+  },
+  {
+    "id": "actor-forget-report",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "retain.report(obj.addr());",
+    "after": "let _ = &retain;",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_report",
+    "expect": "a member with a new reference is alive"
+  },
+  {
+    "id": "actor-decide-over-reports",
+    "path": "crates/finch-rt/src/arc/actors/gate.rs",
+    "before": "Desk::Open(reports) if !reports.is_empty() =>",
+    "after": "Desk::Open(reports) if false =>",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_report",
+    "expect": "a member with a new reference is alive"
+  },
+  {
+    "id": "weak-upgrade-declared-dead",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "if !upgrade.may_upgrade(state.target.addr()) {",
+    "after": "if !upgrade.may_upgrade(state.target.addr()) && false {",
+    "harness": "kani_proofs::weak::proof_weak_declared_dead",
+    "expect": "a dead object is nil from the decision on"
+  },
+  {
+    "id": "weak-unreported-upgrade",
+    "path": "crates/finch-rt/src/arc/actors/gate.rs",
+    "before": "!self.concerns(obj) || report_at(&mut desk(), obj)",
+    "after": "!self.concerns(obj)\n            || !matches!(&*desk(), Desk::Decided(alive) if !alive.contains(&obj))",
+    "harness": "kani_proofs::weak::proof_weak_declared_dead",
+    "expect": "an upgrade keeps a member alive"
   },
   {
     "id": "actor-discard-external-claim",

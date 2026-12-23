@@ -42,6 +42,7 @@
     "actor-ignore-pin"
   ],
   "kani_proofs::actor_edges::proof_actor_edges_identify": [
+    "actor-detach-unannounced",
     "actor-ignore-refused-validation",
     "actor-keep-retired-pin"
   ],
@@ -49,8 +50,15 @@
     "actor-leak-collector-pin"
   ],
   "kani_proofs::actor_edges::proof_actor_edges_recheck": [
+    "actor-announce-over-retain",
     "actor-check-first-candidate-only",
-    "actor-leak-validation"
+    "actor-close-first-part-only",
+    "actor-leak-validation",
+    "actor-leave-parts-closed"
+  ],
+  "kani_proofs::actor_edges::proof_actor_edges_report": [
+    "actor-decide-over-reports",
+    "actor-forget-report"
   ],
   "kani_proofs::actor_edges::proof_actor_edges_singleton": [
     "actor-discard-external-claim"
@@ -1032,6 +1040,10 @@
     "weak-leaked-actor-observation",
     "weak-pin-ordinary-class",
     "weak-skip-actor-pin"
+  ],
+  "kani_proofs::weak::proof_weak_declared_dead": [
+    "weak-unreported-upgrade",
+    "weak-upgrade-declared-dead"
   ],
   "kani_proofs::weak::proof_weak_invalidation": [
     "weak-tombstone-not-dead"

@@ -3,7 +3,7 @@
 //! have outstanding slots. No hashing, OS locks or concurrent scheduling
 //! are modeled. The callbacks run while this shard is exclusively borrowed.
 
-use core::cell::{RefCell, RefMut};
+use core::cell::{Ref, RefCell, RefMut};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::Relaxed};
 
@@ -12,13 +12,25 @@ use crate::arc::weak::WeakControlBlock;
 pub(crate) type StateGuard<'a, T> = RefMut<'a, T>;
 pub(crate) struct StateLock<T>(RefCell<T>);
 
+// SAFETY: A harness has a single thread. The gate of the actor search keeps
+// its locks in a static object.
+unsafe impl<T: Send> Sync for StateLock<T> {}
+
 impl<T> StateLock<T> {
-    pub(crate) fn new(value: T) -> Self {
+    pub(crate) const fn new(value: T) -> Self {
         Self(RefCell::new(value))
     }
 
     pub(crate) fn lock(&self) -> std::sync::LockResult<RefMut<'_, T>> {
         Ok(self.0.borrow_mut())
+    }
+
+    pub(crate) fn read(&self) -> std::sync::LockResult<Ref<'_, T>> {
+        Ok(self.0.borrow())
+    }
+
+    pub(crate) fn write(&self) -> std::sync::LockResult<RefMut<'_, T>> {
+        self.lock()
     }
 
     pub(crate) fn try_lock(&self) -> std::sync::TryLockResult<RefMut<'_, T>> {
