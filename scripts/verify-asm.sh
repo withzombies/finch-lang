@@ -14,6 +14,18 @@ cargo test --locked -p finch-rt --lib sched::asm_verify
 cargo test --locked --release -p finch-rt --lib "sched::context_$arch"
 cargo build --locked --release -p finch-rt
 LIB_RT="${CARGO_TARGET_DIR:-target}/release/libfinch_rt.a"
+
+# A program without traps has no trap table. One strong reference to its ends,
+# in any object file of the runtime, stops such a program from linking.
+if [[ "$(uname -s)" == Linux ]]; then
+    TRAP_ENDS="$(nm "$LIB_RT" 2>/dev/null | grep -E ' __(start|stop)_finch_traps$' || true)"
+    if [[ -z "$TRAP_ENDS" ]] || grep -qvE ' w __' <<<"$TRAP_ENDS"; then
+        echo "ERROR: the ends of the trap table must be weak in ${LIB_RT}" >&2
+        echo "$TRAP_ENDS" >&2
+        exit 1
+    fi
+fi
+
 if [[ "$arch" == x64 ]]; then
     ./scripts/verify-x64-asm.sh --self-test
     ./scripts/verify-x64-asm.sh "$LIB_RT"

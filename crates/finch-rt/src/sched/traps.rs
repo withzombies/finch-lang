@@ -352,22 +352,45 @@ mod os {
         }
     }
 
-    // A program without traps has no section, so both symbols must be weak.
+    /// The address of a linker symbol, or null when no object defines it.
+    /// A program without traps has no section, so the symbols must be weak.
+    /// That applies to one object file only, and rustc spreads this module over
+    /// several. So each reference carries its own `.weak`. The address comes from
+    /// the global offset table, since a missing symbol has none near the code.
     #[cfg(target_os = "linux")]
-    std::arch::global_asm!(".weak __start_finch_traps", ".weak __stop_finch_traps");
+    macro_rules! weak_address {
+        ($name:literal) => {{
+            let address: *const Row;
+            // SAFETY: This reads one entry of the global offset table, which the
+            // loader filled before main. It changes no memory, stack or flags.
+            // KANI: proof_trap_site_lookup
+            unsafe {
+                #[cfg(target_arch = "aarch64")]
+                std::arch::asm!(
+                    concat!(".weak ", $name),
+                    concat!("adrp {0}, :got:", $name),
+                    concat!("ldr {0}, [{0}, :got_lo12:", $name, "]"),
+                    out(reg) address,
+                    options(pure, readonly, nostack, preserves_flags)
+                );
+                #[cfg(target_arch = "x86_64")]
+                std::arch::asm!(
+                    concat!(".weak ", $name),
+                    concat!("mov {0}, qword ptr [rip + ", $name, "@GOTPCREL]"),
+                    out(reg) address,
+                    options(pure, readonly, nostack, preserves_flags)
+                );
+            }
+            address
+        }};
+    }
 
     #[cfg(target_os = "linux")]
     fn rows() -> &'static [Row] {
-        // SAFETY: Only the addresses of these linker symbols are used.
-        // KANI: proof_trap_site_lookup
-        unsafe extern "C" {
-            #[link_name = "__start_finch_traps"]
-            static START: [Row; 0];
-            #[link_name = "__stop_finch_traps"]
-            static STOP: [Row; 0];
-        }
-        let first = (&raw const START).cast::<Row>();
-        let size = (&raw const STOP).addr().wrapping_sub(first.addr());
+        let first = weak_address!("__start_finch_traps");
+        let size = weak_address!("__stop_finch_traps")
+            .addr()
+            .wrapping_sub(first.addr());
         // SAFETY: The linker defines both ends of the joined section, or
         // leaves both null when no object has one.
         // KANI: proof_trap_site_lookup
