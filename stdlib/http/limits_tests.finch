@@ -306,3 +306,13 @@ func httpReaderSplitsLongHeaderAndRejectsBareLfAfterAConsumedLine() {
     #expect(malformed.readHeaderLine() == .ok("OK"))
     #expect(malformed.readHeaderLine() == .err(.protocolError("missing CRLF in HTTP line")))
 }
+
+@Test
+func headerNamesDifferOnlyInTheCaseOfAsciiLetters() {
+    let headers = Headers.empty().append("X-Tag_1", "a").append("@[]", "b").append("É", "c")
+    #expect(headers.get("x-tAG_1") == .some("a") && headers.get("X-Tag_") == nil && headers.get("X-Tag-1") == nil)
+    // These differ in the same bit as a letter and its capital.
+    #expect(headers.get("`[]") == nil && headers.get("@{}") == nil)
+    #expect(headers.get("É") == .some("c") && headers.get("é") == nil)
+    #expect(headers.removing("X-TAG_1").entries.count == 2 && headers.set("x-tag_1", "d").getAll("X-Tag_1") == ["d"])
+}

@@ -103,9 +103,8 @@ impl Headers {
 
     /// Returns the first value matching `name` (case-insensitive), or `nil`.
     pub func get(_ name: String) -> String? {
-        let needle = name.lowercased()
         for field in self.entries {
-            if field.name.lowercased() == needle {
+            if httpSameName(field.name, name) {
                 return .some(field.value)
             }
         }
@@ -114,10 +113,9 @@ impl Headers {
 
     /// Returns all values matching `name` (case-insensitive) in insertion order.
     pub func getAll(_ name: String) -> [String] {
-        let needle = name.lowercased()
         var out: [String] = []
         for field in self.entries {
-            if field.name.lowercased() == needle {
+            if httpSameName(field.name, name) {
                 out = out.appending(field.value)
             }
         }
@@ -135,11 +133,10 @@ impl Headers {
     }
 
     func setting(_ new: HeaderField) -> Headers {
-        let needle = new.name.lowercased()
         var out: [HeaderField] = []
         var inserted = false
         for field in self.entries {
-            if field.name.lowercased() == needle {
+            if httpSameName(field.name, new.name) {
                 if !inserted {
                     out = out.appending(new)
                     inserted = true
@@ -161,10 +158,9 @@ impl Headers {
 
     /// Returns a copy with all entries matching `name` (case-insensitive) removed.
     pub func removing(_ name: String) -> Headers {
-        let needle = name.lowercased()
         var out: [HeaderField] = []
         for field in self.entries {
-            if field.name.lowercased() != needle {
+            if !httpSameName(field.name, name) {
                 out = out.appending(field)
             }
         }
@@ -234,4 +230,19 @@ func validateBufferedRequest(_ request: Request) -> Result<Void, HttpError> {
         return .err(.protocolError("multiple Host headers"))
     }
     return .ok(())
+}
+
+// Every lookup compares with each header, so this makes no lowercase copies.
+// Only ASCII letters have two forms in a header name.
+func httpSameName(_ a: String, _ b: String) -> Bool {
+    let (left, right) = (a.utf8, b.utf8)
+    if left.count != right.count { return false }
+    for i in 0..<left.count {
+        let (x, y) = (left[i], right[i])
+        if x != y {
+            let folded = x | 32
+            if folded != y | 32 || folded < 97 || folded > 122 { return false }
+        }
+    }
+    return true
 }
