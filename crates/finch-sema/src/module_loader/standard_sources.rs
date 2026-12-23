@@ -46,6 +46,7 @@ standard_modules! {
         "sync/flights",
         "sync/sync_tests",
         "sync/concurrent_tests",
+        "sync/concurrent_callback_tests",
         "sync/flights_tests",
     ],
     "streams" => STD_STREAMS ["streams/streams"],

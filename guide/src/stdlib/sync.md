@@ -365,12 +365,15 @@ An actor owns each shard. A key's hash selects its shard with
 `hasher.finish() & 31`. Copies of the collection share the same shards.
 Tasks working on different shards can make progress independently.
 
-A single-key change waits only for other changes to its shard. While a callback
-of `upsert` or `getOrInsert` runs, readers still see the old value. The callback
-must not change the same map, because its key can share the shard. Operations such as `count`, `snapshot`
-and `clear` visit one shard at a time. A snapshot can therefore include
-changes made while it was being collected. For a consistent snapshot, wait
-for writers to finish or keep the whole dictionary in one `Mutex`.
+A callback of `getOrInsert` or `upsert` holds only its own key. Every other key
+of the map stays free, also in the same shard. Readers do not wait and still see
+the old value. [Working inside a map callback](#working-inside-a-map-callback)
+has the details.
+
+Operations such as `count`, `snapshot` and `clear` visit one shard at a time.
+A snapshot can therefore include changes made while it was being collected.
+For a consistent snapshot, wait for writers to finish or keep the whole
+dictionary in one `Mutex`.
 
 ### `ConcurrentSet<T: Hashable & Send>`
 
@@ -404,7 +407,7 @@ for writers to finish or keep the whole dictionary in one `Mutex`.
 | `containsKey` | `func containsKey(_ key: K) -> Bool` | Returns `true` if `key` is present in its shard. |
 | `set` | `func set(_ key: K, _ value: V) -> V?` | Inserts or replaces `key`, returning its previous value if any. |
 | `insertIfAbsent` | `func insertIfAbsent(_ key: K, _ value: V) -> Bool` | Inserts only when `key` is absent; returns `true` if inserted. |
-| `getOrInsert` | `func getOrInsert(_ key: K, default make: () -> V) -> V` | Returns the existing value, or inserts and returns `make()` when absent. |
+| `getOrInsert` | `func getOrInsert(_ key: K, default make: () -> V) -> V` | Returns the existing value, or inserts and returns `make()` when absent. One task runs `make` while others wait for its value. |
 | `upsert` | `func upsert(_ key: K, default make: () -> V, update: (V) -> V) -> V` | Updates the existing value with `update` or inserts `make()` when absent, returning the stored value. |
 | `remove` | `func remove(_ key: K) -> V?` | Removes `key`, returning its previous value if present. |
 | `count` | `func count() -> Int` | Total entry count summed across all 32 shards. |
@@ -435,36 +438,51 @@ func main() {
 
 ### Working inside a map callback
 
-`getOrInsert` checks the key, calls `make` if needed and stores the result
-under one shard lock. If several tasks ask for the same missing key, the
-first one to insert it runs the factory. The others read its result as long
-as the key stays present. `upsert` holds the same lock while it runs the
-selected callback.
+If several tasks ask `getOrInsert` for the same missing key, one of them runs
+`make`. The others wait and get its value. If that task is cancelled, the next
+one runs its own `make`. A task that waits can be cancelled too. Nothing
+about the key stays behind.
 
-**Avoid re-entering the map.** Calling `counts.count()` from a callback
-on `counts` would try to lock the same shard twice and abort the program.
-Even a different key can share that shard. A copy of the map also shares
-its locks.
+`upsert` lets one task at a time work on a key. Its callback sees the value
+that the previous change left, and runs once.
 
-Read dependencies before starting the update. Here each region gets the
-default limit in effect when the caller read it.
+A callback can use the map, but not change its own key. Here the total needs
+another entry:
 
 ```finch
 import sync
 
 func main() {
-    let limits: sync.ConcurrentMap<String, Int> = sync.ConcurrentMap.from([("default", 10)])
-    let fallback = limits.get("default") ?? 0
-    let limit = limits.getOrInsert("west", default: { fallback })
-    precondition(limit == 10)
+    let sizes = sync.ConcurrentMap<String, Int>.new()
+    let total = sizes.getOrInsert("total") { 1 + sizes.getOrInsert("part") { 2 } }
+    precondition(total == 3)
+    precondition(sizes.get("part") == .some(2))
 }
 ```
 
-Another task could change `"default"` between the read and the insertion.
-If both keys must change together, use a single `Mutex` around the dictionary
-and update both entries in one `withLock` call. For slow work such as a disk
-read, prepare the value outside the lock and use `insertIfAbsent` if several
-tasks can safely do that work.
+What other operations on the key do while its callback runs:
+
+| Operation | What happens |
+| :--- | :--- |
+| `get`, `containsKey`, `snapshot` | See the old value, or no value. They do not wait. |
+| `set`, `remove`, `insertIfAbsent`, `upsert` | Wait for the callback, then see its result. |
+| `getOrInsert` | Returns a value that is present. Otherwise it waits. |
+| `clear` | Does not wait. The caller of the callback still gets its result, but the map does not keep it. If another task asks for the key after `clear`, it starts its own callback. |
+
+**A callback must not change its own key.** It would wait for itself. The
+program stops, also when other keys lie between, as in `a` asks for `b` and `b`
+asks for `a`:
+
+```text
+finch runtime trap: this task already holds the mutex it is locking at stdlib/sync/flights.finch:33:9
+```
+
+Two *tasks* can also wait for each other, if one computes `a` and asks for `b`
+while the other computes `b` and asks for `a`. Neither would ever finish. Let
+keys depend on each other in one direction only.
+
+If two keys must change together, use a single `Mutex` around the dictionary
+and update both entries in one `withLock` call.
 
 ---
 

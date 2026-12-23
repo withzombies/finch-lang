@@ -125,7 +125,8 @@ impl<K: Hashable & Send, R: Send> Flights<K, R> {
     func slot(of key: K) -> FlightSlot<K, R>? {
         if self.slots.isEmpty { return nil }
         for slot in self.slots[hashOf(key)] ?? [] {
-            if let flight = slot.flight { if flight.key == key { return .some(slot) } }
+            guard let flight = slot.flight else { continue }
+            if flight.key == key { return .some(slot) }
         }
         return nil
     }

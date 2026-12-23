@@ -265,7 +265,6 @@ func syncConcurrentMapCrudAndAtomicOps() {
 @Test
 func syncConcurrentMapRunsOneDefaultUnderContention() {
     let limits: ConcurrentMap<String, Int> = ConcurrentMap.from([("default", 10)])
-    // Read dependencies before entering the shard's critical section.
     let fallback = limits.get("default") ?? 0
     let factoryCalls = Atomic(0)
     withScope { scope in

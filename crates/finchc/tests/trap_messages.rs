@@ -158,3 +158,52 @@ fn a_trap_names_its_cause_and_source_line_in_both_profiles() {
         assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
     }
 }
+
+const OWN_KEY: &str = r#"import process
+import sync
+
+func main() {
+    let args = process.args()
+    let map = sync.ConcurrentMap<String, Int>.new()
+    if args.contains("same") {
+        print(map.getOrInsert("a") { map.getOrInsert("a") { 1 } })
+    }
+    if args.contains("between") {
+        print(map.getOrInsert("a") { map.getOrInsert("b") { map.getOrInsert("a") { 1 } } })
+    }
+    if args.contains("change") {
+        print(map.upsert("a", default: { map.set("a", 1) ?? 0 }, update: { n in n }))
+    }
+    for i in 0..<200 {
+        _ = map.getOrInsert("a") { map.getOrInsert(f"key {i}") { i } }
+        _ = map.remove("a")
+    }
+    print(map.count())
+}
+"#;
+
+/// A callback that needs its own key could never finish. Other keys are fine,
+/// whatever shard they are in.
+#[test]
+fn a_map_callback_that_asks_for_its_own_key_stops_the_program() {
+    for release in [false, true] {
+        let (dir, bin) = common::build_finch_profile("own_key", OWN_KEY, release);
+        for flag in ["same", "between", "change"] {
+            let out = common::run_bounded(
+                Command::new(&bin).arg(flag).current_dir(dir.path()),
+                Duration::from_secs(10),
+            );
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                error.starts_with(
+                    "finch runtime trap: this task already holds the mutex it is locking"
+                ) && error.contains("sync/flights.finch"),
+                "{flag} release={release}: {error}"
+            );
+            assert_eq!(out.status.signal(), Some(nix::libc::SIGABRT), "{flag}");
+        }
+        let out = common::run_bounded(&mut Command::new(&bin), Duration::from_secs(10));
+        assert!(out.status.success(), "release={release}: {out:?}");
+        assert_eq!(out.stdout, b"200\n", "release={release}");
+    }
+}

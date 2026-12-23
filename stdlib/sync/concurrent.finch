@@ -102,12 +102,12 @@ impl<T: Hashable & Send> ConcurrentSet<T> {
 /// Concurrent dictionary with one owner per shard. Copies share the same 32
 /// shards. Operations across shards read or update one shard at a time.
 pub struct ConcurrentMap<K: Hashable & Send, V: Send> {
-    let shards: Shards<MapPart<K, V>>
+    let shards: Shards<Table<K, V>>
 }
 
 /// Creates an empty 32-shard `ConcurrentMap<K, V>`.
 pub func makeConcurrentMap<K: Hashable & Send, V: Send>() -> ConcurrentMap<K, V> {
-    ConcurrentMap(shards: Shards.of { MapPart(table: Table(), turn: Mutex(0)) })
+    ConcurrentMap(shards: Shards.of { Table(flights: Flights()) })
 }
 
 /// Creates a 32-shard `ConcurrentMap<K, V>` populated from `(key, value)` pairs.
@@ -133,7 +133,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
 
     /// Returns the value associated with `key`, or `nil` if absent.
     pub func get(_ key: K) -> V? {
-        self.shards.holding(key).table.get(key)
+        self.shards.holding(key).get(key)
     }
 
     /// Returns `true` if `key` is currently present in its shard.
@@ -142,81 +142,117 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
     }
 
     /// Inserts or replaces the value for `key`, returning the previous value if any.
+    /// Waits while a callback of `getOrInsert` or `upsert` works on this key.
     pub func set(_ key: K, _ value: V) -> V? {
-        self.changing(key) { table in table.set(key, value) }
+        match self.shards.holding(key).set(key, value) {
+            case let .done(old) => old
+            case .busy => self.change(key) { old in (.store(value), old) }
+        }
     }
 
     /// Inserts `(key, value)` only when `key` is absent, returning `true` iff inserted.
+    /// Waits while a callback of `getOrInsert` or `upsert` works on this key.
     pub func insertIfAbsent(_ key: K, _ value: V) -> Bool {
-        self.changing(key) { table in table.insertIfAbsent(key, value) }
+        match self.shards.holding(key).insertIfAbsent(key, value) {
+            case let .done(inserted) => inserted
+            case .busy => self.change(key) { old in
+                if old.isSome {
+                    (.keep, false)
+                } else {
+                    (.store(value), true)
+                }
+            }
+        }
     }
 
-    /// Return the existing value or call `make` once to insert a missing key.
-    /// Other changes to the key's shard wait for `make`, while readers still see
-    /// the key as missing. Changing the same shard from `make` aborts the program.
+    /// Return the existing value or call `make` to insert a missing key. However many
+    /// tasks ask for the key, one runs `make` and the others wait for its value. If
+    /// that task is cancelled, the next one runs its own `make`.
+    ///
+    /// `make` can use other keys of this map. Only changes to its own key wait for it,
+    /// and readers see the key as missing. Changing its own key from `make` stops the
+    /// program. A value that `make` started before `clear` is returned and not stored.
     pub func getOrInsert(_ key: K, default make: () -> V) -> V {
-        self.changing(key) { table in
-            if let existing = table.get(key) { return existing }
+        if let existing = self.get(key) { return existing }
+        return self.change(key) { old in
+            if let existing = old { return (.keep, existing) }
             let created = make()
-            _ = table.set(key, created)
-            return created
+            return (.store(created), created)
         }
     }
 
     /// Atomically update an existing value or insert `make()` for a missing key.
-    /// Return the new value. Other changes to the key's shard wait for the
-    /// callback, while readers still see the old value. Avoid changing this map
-    /// from either callback, even for a different key.
+    /// Return the new value. One of the two callbacks runs, once.
+    ///
+    /// The callbacks can use other keys of this map. Only changes to their own key
+    /// wait for them, and readers still see the old value. Changing their own key from
+    /// a callback stops the program. A result that a callback started before `clear`
+    /// is returned and not stored.
     pub func upsert(_ key: K, default make: () -> V, update: (V) -> V) -> V {
-        self.changing(key) { table in
-            let next = if let existing = table.get(key) { update(existing) } else { make() }
-            _ = table.set(key, next)
-            return next
+        self.change(key) { old in
+            let next = if let existing = old { update(existing) } else { make() }
+            return (.store(next), next)
         }
     }
 
     /// Removes `key` from its shard, returning its previous value if present.
+    /// Waits while a callback of `getOrInsert` or `upsert` works on this key.
     pub func remove(_ key: K) -> V? {
-        self.changing(key) { table in table.remove(key) }
+        match self.shards.holding(key).remove(key) {
+            case let .done(old) => old
+            case .busy => self.change(key) { old in (.remove, old) }
+        }
     }
 
-    // Every change takes a turn, so none can slip in between a callback's look at
-    // the old value and its result.
-    func changing<R>(_ key: K, _ change: (Table<K, V>) -> R) -> R {
-        let part = self.shards.holding(key)
-        return part.turn.withLock { n in (n, change(part.table)) }
+    // Decide about `key` from its value, as the only task that changes it. No turn of
+    // the shard is held during `decide`.
+    func change<R>(_ key: K, _ decide: (V?) -> (Edit<V>, R)) -> R {
+        let table = self.shards.holding(key)
+        while true {
+            let flight = table.join(key)
+            let answer: Answer<R> = flight.alone {
+                guard case let .current(old) = table.start(flight) else { return .busy }
+                let (edit, reply) = decide(old)
+                table.finish(flight, edit)
+                return .done(reply)
+            }
+            // `clear` detached the flight while this task waited. Join the next one.
+            if case let .done(reply) = answer { return reply }
+        }
     }
 
     /// Returns the total entry count summed across all shards.
     pub func count() -> Int {
-        self.shards.total { part in part.table.count() }
+        self.shards.total { part in part.count() }
     }
 
     /// Returns `true` when every shard is currently empty.
     pub func isEmpty() -> Bool {
-        self.shards.all.allSatisfy { part in part.table.count() == 0 }
+        self.shards.all.allSatisfy { part in part.count() == 0 }
     }
 
-    /// Removes all entries from every shard.
+    /// Removes all entries from every shard, one shard at a time. Does not wait for
+    /// callbacks of `getOrInsert` and `upsert` that are running. Their results count
+    /// as removed too.
     pub func clear() {
-        for part in self.shards.all { part.turn.withLock { n in (n, part.table.clear()) } }
+        for part in self.shards.all { part.clear() }
     }
 
     /// Collects a snapshot of all keys across shards into an array (unordered).
     pub func keys() -> [K] {
-        self.shards.gather { part in part.table.entries().keys() }
+        self.shards.gather { part in part.entries().keys() }
     }
 
     /// Collects a snapshot of all values across shards into an array (unordered).
     pub func values() -> [V] {
-        self.shards.gather { part in part.table.entries().values() }
+        self.shards.gather { part in part.entries().values() }
     }
 
     /// Copy entries one shard at a time. Concurrent writes can appear in some
     /// shards while other shards still reflect earlier values.
     pub func snapshot() -> [K: V] {
         var out: [K: V] = [:]
-        for part in self.shards.all { out = out.merging(part.table.entries()) }
+        for part in self.shards.all { out = out.merging(part.entries()) }
         return out
     }
 }
@@ -276,46 +312,90 @@ impl<T: Hashable & Send> SetPart<T> {
     func clear() { self.held = Set() }
 }
 
-class MapPart<K: Hashable & Send, V: Send> {
-    let table: Table<K, V>
-    let turn: Mutex<Int>
+// What to do with a key after a callback has seen its value.
+enum Edit<V: Send> {
+    case keep
+    case store(V)
+    case remove
 }
 
+// A change that must not overtake a callback on the same key is `busy`.
+enum Answer<R> {
+    case done(R)
+    case busy
+}
+
+enum Start<V: Send> {
+    case current(V?)
+    case detached
+}
+
+// The values of a shard, and the keys that a callback works on. A key has a flight
+// while any task runs or waits to change it. The flights share no result, because
+// each task has to see the value that the one before it left.
 actor Table<K: Hashable & Send, V: Send> {
     var held: [K: V] = [:]
+    let flights: Flights<K, Void>
 }
 
 impl<K: Hashable & Send, V: Send> Table<K, V> {
     func get(_ key: K) -> V? { self.held[key] }
 
-    func set(_ key: K, _ value: V) -> V? {
+    func set(_ key: K, _ value: V) -> Answer<V?> {
+        if self.flights.find(key).isSome { return .busy }
         let old = self.held[key]
         self.held = self.held.inserting(value, forKey: key)
-        return old
+        return .done(old)
     }
 
-    func insertIfAbsent(_ key: K, _ value: V) -> Bool {
-        if self.held.containsKey(key) { return false }
+    func insertIfAbsent(_ key: K, _ value: V) -> Answer<Bool> {
+        if self.held.containsKey(key) { return .done(false) }
+        if self.flights.find(key).isSome { return .busy }
         self.held = self.held.inserting(value, forKey: key)
-        return true
+        return .done(true)
     }
 
-    func remove(_ key: K) -> V? {
+    func remove(_ key: K) -> Answer<V?> {
+        if self.flights.find(key).isSome { return .busy }
         let old = self.held[key]
         if old.isSome { self.held = self.held.removing(key) }
-        return old
+        return .done(old)
+    }
+
+    func join(_ key: K) -> Flight<K, Void> { self.flights.join(key) }
+
+    // One turn tells whether the flight still counts and what the key holds. A later
+    // `clear` then comes after this change, and `finish` has nothing to store.
+    func start(_ flight: Flight<K, Void>) -> Start<V> {
+        if flight.isCurrent() {
+            .current(self.held[flight.key])
+        } else {
+            .detached
+        }
+    }
+
+    func finish(_ flight: Flight<K, Void>, _ edit: Edit<V>) {
+        if !flight.isCurrent() { return }
+        match edit {
+            case .keep => {}
+            case let .store(value) => { self.held = self.held.inserting(value, forKey: flight.key) }
+            case .remove => { self.held = self.held.removing(flight.key) }
+        }
     }
 
     func count() -> Int { self.held.count }
     func entries() -> [K: V] { self.held }
-    func clear() { self.held = [:] }
+    func inFlight() -> Int { self.flights.count() }
+
+    func clear() {
+        self.flights.forgetAll()
+        self.held = [:]
+    }
 }
 
 // Any hash, including the minimum `Int`, selects one of the 32 parts.
 func shardMask(_ raw: Int) -> Int { raw & 31 }
 
 func shardIndexFor<K: Hashable>(_ key: K) -> Int {
-    let hasher = Hasher()
-    key.hash(into: hasher)
-    return shardMask(hasher.finish())
+    shardMask(hashOf(key))
 }
