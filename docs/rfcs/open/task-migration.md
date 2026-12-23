@@ -1,9 +1,10 @@
 # RFC — Letting a waiting task resume on another worker
 
-**Status** — Partly accepted. Ryan has asked for forced moves as a test mode.
-Stages 0 to 3 are being built, with the default off. Whether tasks move by
-default is **not decided**. In Finch today a started task stays on one OS
-worker until it ends. *Today* describes the runtime at `61999cc0` (December
+**Status** — Paused on 23 December 2026. Ryan has put the subject aside, so nobody works on it, and
+nothing else waits for it. In Finch a started task stays on one OS worker until it ends. Stages 0 to
+3 and a test mode that moves every task exist on unfinished branches, saved under
+`refs/saved/2026-12-23/`. They are not on `main`. The [questions](#unresolved-questions) stay
+unanswered until the work goes on. *Today* describes the runtime at `61999cc0` (December
 2026). *Prototype* describes a throwaway build that was measured and deleted.
 
 ## Summary

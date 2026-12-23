@@ -37,6 +37,7 @@ The **Status** line comes first and says what is true today:
 | Proposed | Waits for a decision. Nothing may be built on it. |
 | Accepted, or accepted in part | Name the accepted steps and the date. |
 | Being built | Name the finished steps, and the branch if they are not on `main` yet. |
+| Paused | Say since when, what exists and where it is saved. Nobody works on it. Its questions stay in the RFC and not in `questions.md`. |
 | Implemented | Link the guide chapter that now has the rules. |
 | Turned down | Say why in one or two sentences, so nobody has to propose it again. |
 
