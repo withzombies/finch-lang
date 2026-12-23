@@ -132,14 +132,8 @@ impl<T: StreamingTransport> Client<T> {
     ) -> Result<V, BodyError<E>> {
         let next = request.copy(url: httpJoinBaseUrl(self.baseUrl, request.url))
         if next.timeoutMs == 0 { return self.consumeResponse(next, consume) }
-        let timed: Result<V, TimeoutError<BodyError<E>>> = tasks.withTimeout(milliseconds: next.timeoutMs) {
-            self.consumeResponse(next, consume)
-        }
-        return match timed {
-            case let .ok(value) => .ok(value)
-            case let .err(.operation(error)) => .err(error)
-            case .err(.expired) => .err(.request(.timeout))
-        }
+        return tasks.withTimeout(milliseconds: next.timeoutMs) { self.consumeResponse(next, consume) }
+            .mapError { e in e.flattened(expired: .request(.timeout)) }
     }
 
     func consumeResponse<V, E>(
@@ -302,10 +296,6 @@ func httpWithDeadline(
     _ timeout: Int, _ body: () -> Result<Response, HttpError>
 ) -> Result<Response, HttpError> {
     if timeout == 0 { return body() }
-    let result = tasks.withTimeout(milliseconds: timeout, body)
-    return match result {
-        case let .ok(response) => .ok(response)
-        case let .err(.operation(error)) => .err(error)
-        case .err(.expired) => .err(.timeout)
-    }
+    return tasks.withTimeout(milliseconds: timeout, body)
+        .mapError { e in e.flattened(expired: .timeout) }
 }

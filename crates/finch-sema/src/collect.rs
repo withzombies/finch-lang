@@ -2883,16 +2883,19 @@ fn collect_module_let(
     );
 }
 
-/// These types are seeded in the prelude for name lookup. Only their
-/// standard library module owns inherent APIs.
-fn library_owner(def: DefId) -> Option<ModuleId> {
-    match WellKnown::from_def_id(def)? {
-        WellKnown::Socket | WellKnown::Listener | WellKnown::File | WellKnown::Reader => {
-            Some(ModuleId::STD_IO)
+/// These types are seeded in the prelude for name lookup. Only their canonical
+/// standard-library source owns inherent APIs.
+fn owns_seeded_type(ctx: &SemaContext, module: ModuleId, nominal: DefId) -> bool {
+    let owner = match WellKnown::from_def_id(nominal) {
+        Some(WellKnown::Socket | WellKnown::Listener | WellKnown::File | WellKnown::Reader) => {
+            ModuleId::STD_IO
         }
-        WellKnown::JsonError => Some(ModuleId::STD_JSON),
-        _ => None,
-    }
+        Some(WellKnown::JsonError) => ModuleId::STD_JSON,
+        Some(WellKnown::TimeoutError) => ModuleId::STD_TASKS,
+        _ => return false,
+    };
+    let module = ctx.modules.get(&module);
+    module.is_some_and(|m| m.trusted_toolchain.as_slice() == [owner])
 }
 
 fn collect_impl<'src>(
@@ -2932,9 +2935,7 @@ fn collect_impl<'src>(
         && let Some(nom_def) = target_nominal
         && let Some(owner_mod) = ctx.def_module(nom_def)
         && owner_mod != mid
-        && !ctx.modules.get(&mid).is_some_and(|m| {
-            library_owner(nom_def).is_some_and(|home| m.trusted_toolchain.as_slice() == [home])
-        })
+        && !owns_seeded_type(ctx, mid, nom_def)
     {
         bag.emit(
             Diagnostic::error(format!(

@@ -1,7 +1,7 @@
 # RFC — What a timeout promises
 
 **Status** — Accepted on 23 December 2026, being built on `wip/timeout-contract`. The
-[plan](#plan) has the steps. Step 1 is done there. Today's rules stay in force until each step lands. *Today*
+[plan](#plan) has the steps. Steps 1 and 2 are done there. Today's rules stay in force until each step lands. *Today*
 describes the compiler at `cc1fe49` (December 2026). *Proposed* describes a possible change. The rules in force are in
 [the tasks chapter](../../../guide/src/stdlib/tasks.md#taskswithtimeout).
 
@@ -205,7 +205,7 @@ not.
 
 ### 3. The shape of the result
 
-**Recommendation:** keep `Result<T, TimeoutError<E>>`. Add one method:
+**Recommendation:** keep `Result<T, TimeoutError<E>>`. Add one method. *Done.*
 
 ```finch,ignore
 impl<E> TimeoutError<E> {
@@ -214,7 +214,7 @@ impl<E> TimeoutError<E> {
 }
 ```
 
-The five-line `match` that ends `http.httpWithDeadline` becomes
+The five-line `match` that ended `http.httpWithDeadline` became
 `result.mapError { e in e.flattened(expired: .timeout) }`.
 
 | Option | For | Against |
@@ -500,7 +500,7 @@ Each step can land alone.
 | Step | Work | Go on if |
 | --- | --- | --- |
 | 1 | Write the contract, add the missing tests, treat a negative limit as 0. In `http`, where 0 is *no limit*, a negative one is a timeout. *Done.* | The tests pass on both systems. They do, on macOS and Linux arm64. |
-| 2 | `flattened`, used in the nine calls that need it | |
+| 2 | `flattened`, used in the nine calls that need it. *Done here:* five in `http`, `dns` and `websocket`. The other four are in `finch-wisps`. The new pool in `connections` can use it too. | |
 | 3 | SQLite and HTTP notice a cancelled token | A server stops while a handler is in a query |
 | 4 | `Duration` for every limit, wait, pause and delay, with `nil` for *no limit*. One cutover on `wip/duration-limits`, without a time in which both forms exist. A script makes the mechanical edits, and runs again over the other branches at the merge. | No call takes a plain number of milliseconds, and none reads 0 as *no limit* |
 | 5 | PostgreSQL: keep the secret and send the request | A test sees the query disappear on a real server, and 1,000 cancelled queries at once stay within the limit |

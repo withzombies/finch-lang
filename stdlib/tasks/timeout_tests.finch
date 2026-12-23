@@ -131,3 +131,14 @@ func aLateErrorIsDroppedOnceAndABlockCanRecordItsOwn() {
     #expect(expired && recorded == "refused")
     #expect(drops.count.read() == 1)
 }
+
+@Test
+func flattenedKeepsTheOwnErrorAndNamesAnExpiry() {
+    let own: TimeoutError<TaskStepError> = .operation(.transient(3))
+    let late: TimeoutError<TaskStepError> = .expired
+    #expect(own.flattened(expired: .cancelled) == .transient(3))
+    #expect(late.flattened(expired: .cancelled) == .cancelled)
+    let result = tasks.withTimeout(milliseconds: 0) { slowStep(1, delayMs: 0) }
+        .mapError { e in e.flattened(expired: .cancelled) }
+    #expect(result == .err(.cancelled))
+}

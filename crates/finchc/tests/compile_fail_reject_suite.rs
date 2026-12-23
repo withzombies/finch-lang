@@ -935,6 +935,21 @@ impl Span {
 }
 
 #[test]
+fn reject_methods_on_timeout_error_outside_the_tasks_module() {
+    assert_compile_fails(
+        "timeout_error_method",
+        r#"
+impl<E> TimeoutError<E> {
+    func isExpired() -> Bool { true }
+}
+
+func main() {}
+"#,
+        &["inherent `impl TimeoutError` is only allowed in its defining module"],
+    );
+}
+
+#[test]
 fn reject_assigning_to_read_only_computed_property() {
     assert_compile_fails(
         "assign_computed_property",

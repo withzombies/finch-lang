@@ -24,17 +24,12 @@ pub func connect(_ address: String) -> Result<Connection, WebSocketError> {
 pub func connect(_ address: String, options: Options) -> Result<Connection, WebSocketError> {
     let url = endpoint(address)?
     let request = offer(url, options)?
-    let result = tasks.withTimeout(milliseconds: options.timeoutMs) { () -> Result<Connection, WebSocketError> in
+    return tasks.withTimeout(milliseconds: options.timeoutMs) { () -> Result<Connection, WebSocketError> in
         let socket = io.Socket.connect(url.authority()).mapError(connectionFailure)?
         let opening = negotiate(socket, url, request, options)
         if opening.isErr { socket.close() }
         return opening
-    }
-    return match result {
-        case let .ok(peer) => .ok(peer)
-        case let .err(.operation(error)) => .err(error)
-        case .err(.expired) => .err(.timeout)
-    }
+    }.mapError { e in e.flattened(expired: .timeout) }
 }
 
 func connectionFailure(_ error: IOError) -> WebSocketError {

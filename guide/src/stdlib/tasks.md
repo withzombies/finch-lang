@@ -267,7 +267,8 @@ pub enum TimeoutError<E> {
 }
 ```
 
-Derived `Send` when `E: Send`.
+Derived `Send` when `E: Send`. `error.flattened(expired:)` turns it into an `E`,
+as [shown below](#taskswithtimeout).
 
 ### `tasks.withTimeout`
 
@@ -380,6 +381,37 @@ match result {
     case let .err(.operation(err)) => handleError(err)
 }
 ```
+
+Often a timeout is just one more case of your own error. `flattened` says which
+one, and leaves the operation's own error as it is:
+
+```finch
+import tasks
+
+enum FetchError: Equatable {
+    case tooSlow
+    case offline
+}
+
+func fetch(_ ms: Int) -> Result<Int, FetchError> {
+    if ms < 0 { return .err(.offline) }
+    tasks.sleep(milliseconds: ms)
+    return .ok(ms)
+}
+
+func bounded(_ ms: Int) -> Result<Int, FetchError> {
+    tasks.withTimeout(milliseconds: 250) { fetch(ms) }
+        .mapError { e in e.flattened(expired: .tooSlow) }
+}
+
+func main() {
+    precondition(bounded(0) == .ok(0))
+    precondition(bounded(5000) == .err(.tooSlow))
+    precondition(bounded(-1) == .err(.offline))
+}
+```
+
+If the block fails with a different type, map that error inside the block first.
 
 Each timeout gives the task a deadline on a monotonic clock. Its children,
 including stream workers, inherit the deadline at launch. A nested timeout

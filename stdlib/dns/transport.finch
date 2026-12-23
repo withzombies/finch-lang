@@ -59,14 +59,8 @@ impl DnsRoute {
         // One budget covers question construction, connection, authentication,
         // any TCP fallback, and parsing. Outer task cancellation still unwinds.
         let route = self
-        let result = tasks.withTimeout(milliseconds: timeout) { () -> Result<DnsAnswer, ResolveError> in
-            return route.exchange(name, kind, timeout)
-        }
-        return match result {
-            case let .ok(value) => .ok(value)
-            case let .err(.operation(err)) => .err(err)
-            case .err(.expired) => .err(.timedOut)
-        }
+        return tasks.withTimeout(milliseconds: timeout) { route.exchange(name, kind, timeout) }
+            .mapError { e in e.flattened(expired: .timedOut) }
     }
 
     func exchange(_ name: String, _ kind: RecordType, _ timeout: Int) -> Result<DnsAnswer, ResolveError> {

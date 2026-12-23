@@ -24,6 +24,17 @@ pub func remainingMilliseconds() -> Int? {
     return .some(remaining)
 }
 
+// Declared by the compiler. This module adds the method.
+impl<E> TimeoutError<E> {
+    /// The operation's own error, or `expired` if time ran out.
+    pub func flattened(expired: E) -> E {
+        match self {
+            case .expired => expired
+            case let .operation(error) => error
+        }
+    }
+}
+
 /// A key with a default value. Children inherit the binding in effect at
 /// launch, independently of the worker that later executes their work.
 pub class Scoped<T: Send> {

@@ -88,16 +88,11 @@ impl Connection {
         if self.isClosed() { return .ok(()) }
         let payload = closePayload(code, reason)?
         return scoped {
-            let result: Result<Void, TimeoutError<WebSocketError>> = tasks.withTimeout(milliseconds: 1000) {
+            tasks.withTimeout(milliseconds: 1000) { () -> Result<Void, WebSocketError> in
                 self.line.transmit(.close, payload)?
                 while !self.isClosed() { _ = self.collectMessage()? }
                 return .ok(())
-            }
-            return match result {
-                case .ok(_) => .ok(())
-                case let .err(.operation(error)) => .err(error)
-                case .err(.expired) => .err(.timeout)
-            }
+            }.mapError { e in e.flattened(expired: .timeout) }
         } onExit: {
             self.abort()
         }
