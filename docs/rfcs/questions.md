@@ -4,15 +4,6 @@ Written on 22 December 2026. Each has a recommendation, so "yes" is enough, for 
 "1 to 4 yes, 5 no". Remove a question here when it is answered and record the answer in
 its RFC. The numbers do not change when others are removed.
 
-## Reading SQL rows one at a time
-
-[RFC](open/streaming-queries.md#unresolved-questions).
-
-7. **May a task that was started inside a transaction, but belongs to a scope around it, be refused
-   when it uses the same pool?** Checked on 23 December: this still happens, and at once, with an
-   error that says what to do. Waiting instead could hang, because the transaction may be waiting
-   for that task. *Recommended: yes, keep refusing.*
-
 ## Tasks that move between threads
 
 [RFC](open/task-migration.md#unresolved-questions). The test mode can be built and run

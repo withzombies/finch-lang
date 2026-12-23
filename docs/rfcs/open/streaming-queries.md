@@ -1,7 +1,7 @@
 # RFC — Read SQL rows one at a time
 
 **Status** — Accepted on 23 December 2026, being built on
-`wip/row-streaming`. [Question 7](#unresolved-questions) is open. *Today* describes the compiler and
+`wip/row-streaming`. No question is open. *Today* describes the compiler and
 library at `c3924a82` (December 2026). *Proposed* describes a possible design.
 The proposed API ran against a stand-in library with a fake driver. Driver
 behavior and timings come from throwaway changes to a copy of the drivers.
@@ -656,9 +656,10 @@ network round trip of 20 ms, and TLS.
 
 ## Unresolved questions
 
-7. **A task started in an outer scope gets `.busy`** although it only had to wait. This
-   was written before each transaction got its own connection, which may make it
-   unnecessary. *Recommended: check it against the new rules first.*
+7. **A task from an outer scope is refused, although it only had to wait.** *Answered on 23 December
+   2026: yes, keep refusing.* It happens to a task that is started inside a transaction, belongs to
+   a scope around it and uses the same pool while the transaction is open. Waiting could hang,
+   because the transaction may be waiting for that task. The error says what to do instead.
 
 Decided on 23 December 2026:
 
