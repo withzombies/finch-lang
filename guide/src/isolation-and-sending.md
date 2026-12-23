@@ -108,6 +108,36 @@ func main() {
 }
 ```
 
+### Sharing a type that stores an associated type
+
+A generic type can store a value whose type each implementation chooses. Declare
+that [associated type](traits-and-generics.md) `Send` if tasks share the owner:
+
+```finch
+trait Endpoint {
+    associatedtype Conn: Send
+    func open() -> Self.Conn
+}
+
+class Pool<E: Endpoint & Send> {
+    let endpoint: E
+    let idle: Mutex<[E.Conn]>
+}
+
+struct Echo { let port: Int }
+impl Endpoint for Echo { func open() -> Int { self.port } }
+
+func main() {
+    let pool = Pool(endpoint: Echo(port: 7), idle: Mutex([]))
+    par let first = pool.idle.update { items in items.appending(pool.endpoint.open()) }
+    precondition(first == [7])
+}
+```
+
+**Reject:** without `: Send` after `Conn`, the compiler reports the capture of `pool`
+in the `par let`, because some endpoint could use a type that must stay on one task.
+With it, an `impl` that chooses such a type is an error.
+
 ### Sharing a stored closure
 
 A function type says nothing about the variables a closure captured. A

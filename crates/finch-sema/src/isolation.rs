@@ -456,6 +456,19 @@ fn check_field_ty_send(
                 ))
             }
         }
+        Ty::AssocProj { assoc_name, .. } => {
+            // The trait's own declaration holds for every implementation.
+            let env = WhereEnv::default();
+            match env.normalize(ctx, ty) {
+                known if !matches!(known, Ty::AssocProj { .. }) => {
+                    check_field_ty_send(ctx, &known, tp_indices, current_send, cond_params)
+                }
+                open if env.has_bound(ctx, &open, WellKnown::Send.def_id()) => Ok(()),
+                _ => Err(format!(
+                    "associated type `{assoc_name}` is not declared `Send`"
+                )),
+            }
+        }
         _ => Err("cannot prove `Send`".to_string()),
     }
 }
