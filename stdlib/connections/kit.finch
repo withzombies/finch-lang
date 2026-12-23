@@ -82,7 +82,7 @@ pub struct KitReport: Equatable, Debug {
 /// check that takes longer than `withinSeconds` counts as a failure.
 pub func checkDriver<D: TestedDriver & Send>(
     _ driver: D, limit: Int = 4, cancelled: Int = 3000, withinSeconds: Int = 60
-) -> KitReport {
+) -> KitReport where D.Failure: Debug {
     let kit = Kit(driver: driver, limit: limit, seconds: withinSeconds, findings: Findings())
     kit.onOneConnection("own answers") { c in kit.answers(c) }
     kit.onOneConnection("a refused request") { c in kit.refusal(c) }
@@ -109,7 +109,7 @@ struct Kit<D: TestedDriver & Send> {
     let findings: Findings
 }
 
-impl<D: TestedDriver & Send> Kit<D> {
+impl<D: TestedDriver & Send> Kit<D> where D.Failure: Debug {
     func expect(_ isRight: Bool, _ what: String) {
         if isRight { return }
         // One line for each kind of failure is enough.
@@ -119,10 +119,7 @@ impl<D: TestedDriver & Send> Kit<D> {
     func skip(_ what: String) { _ = self.findings.skipped.update { known in known.appending(what) } }
 
     func onOneConnection(_ name: String, _ check: (D.Connection) -> Void) {
-        guard case let .ok(connection) = self.driver.open() else {
-            self.expect(false, f"{name}: cannot open a connection")
-            return
-        }
+        guard let connection = self.open() else { return }
         self.limited(name) { check(connection) }
         self.driver.close(connection)
     }
@@ -261,10 +258,15 @@ impl<D: TestedDriver & Send> Kit<D> {
         }
         self.expect(cut.contains(true) || calls == 0, "no deadline came before its reply, so nothing was tested")
         self.expect(pool.idleCount() == pool.openedCount() - pool.evictedCount(), "the pool lost count of its connections")
+        // Wait until the server has room for all of them.
+        for connection in upTo(self.limit).map({ _ in self.open() }) {
+            if let connection = connection { self.driver.close(connection) }
+        }
+        tasks.sleep(milliseconds: 100)
         // All connections at the same time, so that a lost one is missed.
         let inside = Atomic(0)
         let together = upTo(self.limit).parMap(limit: self.limit) { n in
-            pool.waitingAtMost(milliseconds: 10_000).withConnection { c in
+            let answer = pool.waitingAtMost(milliseconds: 10_000).withConnection { c in
                 _ = inside.add(1)
                 var looks = 0
                 while inside.read() < self.limit && looks < 10_000 {
@@ -273,11 +275,27 @@ impl<D: TestedDriver & Send> Kit<D> {
                 }
                 self.expect(inside.read() == self.limit, "a connection did not come back after cancelled requests")
                 return self.driver.number(c, n)
-            }.ok() == .some(n)
+            }
+            if let error = answer.err() { self.expect(false, f"a connection was unusable after cancelled requests: {error!r}") }
+            return answer.ok() == .some(n)
         }
-        self.expect(!together.contains(false), "a connection was unusable after cancelled requests")
+        self.expect(!together.contains(false), "not every connection answered after cancelled requests")
         self.expect(pool.idleCount() == self.limit, "not every connection came back to the pool")
         pool.close()
+    }
+
+    // Opens a connection. The kit cancels thousands of requests, each of which closes one,
+    // and a server needs a moment to end so many sessions. Until then it can refuse a new
+    // one, which is not a fault of the driver.
+    func open() -> D.Connection? {
+        var last = self.driver.open()
+        for _ in 0..<100 {
+            if last.isOk { break }
+            tasks.sleep(milliseconds: 100)
+            last = self.driver.open()
+        }
+        if let error = last.err() { self.expect(false, f"cannot open a connection: {error!r}") }
+        return last.ok()
     }
 
     func interrupting() {
@@ -299,10 +317,7 @@ impl<D: TestedDriver & Send> Kit<D> {
     func stopping(_ interruption: Interruption, _ what: String, _ fault: (Int) -> Fault) {
         for bytes in 0..<100_000 {
             interruption.set(.none)
-            guard case let .ok(connection) = self.driver.open() else {
-                self.expect(false, f"cannot open a connection to one that {what}")
-                return
-            }
+            guard let connection = self.open() else { return }
             interruption.set(fault(bytes))
             let answer = tasks.withTimeout(milliseconds: 50) { self.driver.number(connection, 1234) }
             interruption.set(.none)
