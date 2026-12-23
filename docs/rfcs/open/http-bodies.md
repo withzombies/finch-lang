@@ -1,6 +1,8 @@
 # RFC — HTTP bodies in pieces
 
-**Status** — Proposed, not implemented. *Today* describes the compiler and library at `86aa7140`
+**Status** — Accepted in part on 23 December 2026. Step 1, the repairs of today's server, is being
+built on `wip/server-repairs`. The new API is proposed and waits for an answer to
+[three questions](#unresolved-questions). *Today* describes the compiler and library at `86aa7140`
 (December 2026). Examples marked `ignore` show the proposed API and do not compile. The main parts
 ran in a [prototype](#what-was-checked) written in Finch.
 
@@ -779,13 +781,16 @@ that a framework has to change its types only once. Until step 4 the server answ
 39. **A new type `Answer`, instead of a stream inside `Response`?** *Recommended: yes. Middleware that
     reads a body then has to say what it does with a stream. In Wisps this costs small changes in
     10 files.*
-40. **May the server read and drop a refused body for up to 30 seconds, by default, in at most 64
-    places of their own?** *Recommended: yes. Otherwise Firefox shows its own error page, and may send
-    the request twice.*
-41. **May the server cut off a client that does not take 16 KiB within 60 seconds?** *Recommended: yes,
-    for all replies. Today one such client keeps its place for as long as it likes.*
 42. **Should `MultipartReader` be in the standard library?** *Recommended: yes, beside
     `MultipartForm`.*
+
+Two questions are answered, both with yes:
+
+- **40.** The server may read and drop a refused body for up to 30 seconds. The limit of 64 separate
+  places was added after the answer.
+- **41.** The server may cut off a client that reads its reply too slowly. The answer was given for a
+  rule of 500 bytes a second. Our test then showed that this rule lets a client stop for a day after
+  a large download, so the plan is now 16 KiB within 60 seconds. That number can still be changed.
 
 ## Future possibilities
 

@@ -32,9 +32,11 @@ without these answers. They matter before moving becomes the default.
 [RFC](open/http-bodies.md#unresolved-questions). Asked for by Wisps. *Recommended: yes* to all.
 
 38. **One method `begin` that is asked when the headers are there,** instead of the two methods that
-    Wisps proposed? A wrapper that forgets to pass it on then fails visibly.
+    Wisps proposed? Each way then ends in an `Answer`, and a wrapper that forgets to pass it on fails
+    visibly. Wisps agrees.
 39. **A new type `Answer` for a reply in pieces,** instead of a stream inside `Response`? Middleware
-    that reads a body then has to say what it does with a stream.
+    that reads a body then has to say what it does with a stream. In Wisps this costs small changes in
+    10 files, which its session finds acceptable.
 42. **Should `MultipartReader` be in the standard library?**
 
 ## A cache that loads each value once

@@ -16,7 +16,7 @@ right where an old RFC differs.
 | [Finding unreachable actors without slowing every task](open/unreachable-actors.md) | Being built | Step 1, the divided counter, is on `main`. Step 2, a search that holds up no calls, has started. |
 | [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Being built | The divided counter is on `main`. A prototype of borrowing has started, and stays if Wisp gains at least 10% on a quiet machine. |
 | [A cache that loads each value once](open/sync-cache.md) | Being built | `getOrInsert` is repaired first. [Five questions](open/sync-cache.md#unresolved-questions) are built as recommended and can still change. |
-| [HTTP bodies in pieces](open/http-bodies.md) | Accepted in part | Step 1, the repairs of today's server, is being built. The new API is being revised after a review by Wisps, and has [open questions](open/http-bodies.md#unresolved-questions). |
+| [HTTP bodies in pieces](open/http-bodies.md) | Accepted in part | Step 1, the repairs of today's server, is being built. The new API was revised after a review by Wisps, and has [three open questions](open/http-bodies.md#unresolved-questions). |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 
