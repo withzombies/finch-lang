@@ -1122,7 +1122,10 @@ where
 /// Parks the current green thread for `duration` using a reactor timer,
 /// returning `true` if completed normally or `false` if interrupted by cancellation.
 pub fn sleep_current_task(duration: Duration) -> bool {
-    let duration = match crate::scope::deadline::remaining() {
+    // The `==` or `hash` of a key cannot be interrupted, because its caller
+    // expects an answer. The mask holds back a deadline like a cancellation.
+    let limit = crate::io::deadline::task_limit();
+    let duration = match limit.map(|end| end.saturating_duration_since(Instant::now())) {
         Some(remaining) if remaining.is_zero() => return false,
         Some(remaining) => duration.min(remaining),
         None => duration,
@@ -1165,7 +1168,7 @@ pub fn sleep_current_task(duration: Duration) -> bool {
     rt.poller.cancel_timer(timer_token);
     !outcome.cancel_requested
         && outcome.reasons.contains(WakeReasons::TIMED_OUT)
-        && !crate::scope::deadline::expired()
+        && !crate::scope::deadline::expired_at(limit)
 }
 
 /// RAII guard bracketing a blocking C/OS call with `enter_worker_foreign()` /

@@ -141,7 +141,8 @@ impl Deadline {
     }
 }
 
-fn task_limit() -> Option<Instant> {
+/// The deadline around this task, unless cancellation is held back.
+pub(crate) fn task_limit() -> Option<Instant> {
     if current_task().is_some_and(|t| t.park.is_cancel_masked()) {
         return None;
     }

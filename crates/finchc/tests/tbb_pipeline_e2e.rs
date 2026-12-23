@@ -413,3 +413,35 @@ func main() {
         ]
     );
 }
+
+/// The comparison of a key cannot be interrupted. The time limit used to stop
+/// the whole program there with an illegal instruction.
+#[test]
+fn a_time_limit_during_a_key_comparison_ends_the_block() {
+    let src = r#"import tasks
+
+struct SlowKey { let n: Int }
+
+impl Equatable for SlowKey {
+    func equals(_ other: SlowKey) -> Bool {
+        tasks.sleep(milliseconds: 1)
+        return self.n == other.n
+    }
+}
+
+impl Hashable for SlowKey {
+    func hash(into hasher: Hasher) { hasher.combine(1) }
+}
+
+func main() {
+    let cut = tasks.withTimeout(milliseconds: 40) { () -> Result<Int, String> in
+        var seen: Set<SlowKey> = Set()
+        for n in 0..<1000 { seen = seen.inserting(SlowKey(n: n)) }
+        return .ok(seen.count)
+    }
+    print(cut == .err(.expired))
+}
+"#;
+    let (lines, _) = run_finch("slow_set_key", src);
+    assert_eq!(lines, ["true"]);
+}
