@@ -91,6 +91,7 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
     verify!((i64) -> i64; rt_term_basic);
     verify!((Borrow, Borrow, i64, i64, u8) -> i64; rt_text_find);
     verify!((Borrow, Borrow) -> i64; rt_text_count_occurrences);
+    verify!((Borrow, Borrow, i64) -> i64; rt_bytes_find);
     verify!((Borrow, i64) -> Owned; rt_text_previous_cluster);
     verify!((Borrow) -> u8; rt_text_valid_utf8);
     verify!((Borrow, FloatOut) -> u8; rt_text_parse_float64);

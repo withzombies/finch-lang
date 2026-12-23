@@ -6,6 +6,8 @@
 //! the dependency-free [`input`], [`wire`], [`math_rt`], and [`mem_rt`] modules so Miri and
 //! Kani verify them directly even with `--no-default-features`.
 
+pub(crate) mod bytes_rt;
+pub use bytes_rt::rt_bytes_find;
 pub mod endian_rt;
 pub use endian_rt::*;
 pub mod format_rt;

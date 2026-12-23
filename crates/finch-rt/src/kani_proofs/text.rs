@@ -4,6 +4,7 @@
 use super::kani;
 use core::sync::atomic::Ordering::Relaxed;
 
+use crate::batteries::bytes_rt::find_bytes;
 use crate::batteries::text_rt::valid_scalar;
 use crate::collections::array::{array_bytes, array_free_storage_only, array_from_slice};
 use crate::collections::string::STRING_TYPE_DESC;
@@ -21,6 +22,63 @@ pub(super) fn proof_terminal_palette() {
     }
     if index == 231 {
         assert_eq!([r, g, b], [255; 3]);
+    }
+}
+
+/// The first match, for every text of four bytes and every needle of three.
+/// The needle can overlap itself, so a wrong table skips a match or invents one.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(6))]
+pub(super) fn proof_byte_search() {
+    let data = [
+        kani::any::<u8>(),
+        kani::any::<u8>(),
+        kani::any::<u8>(),
+        kani::any::<u8>(),
+    ];
+    let needle = [kani::any::<u8>(), kani::any::<u8>(), kani::any::<u8>()];
+    let at =
+        |i: usize| data[i] == needle[0] && data[i + 1] == needle[1] && data[i + 2] == needle[2];
+    let expected = if at(0) {
+        0
+    } else if at(1) {
+        1
+    } else {
+        -1
+    };
+    let found = find_bytes(&data, &needle, 0);
+    assert!(found == expected, "find the first match and only a match");
+    let later = find_bytes(&data, &needle, 1);
+    assert!(
+        later == if at(1) { 1 } else { -1 },
+        "count the offset from the start of the data"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(found == 0 && later == 1, "a match that overlaps the next");
+        kani::cover!(
+            found == 1 && data[0] == needle[0] && data[1] == needle[1],
+            "a match that begins inside a failed one"
+        );
+        kani::cover!(found == -1, "no match");
+    }
+}
+
+/// Finch passes the start as a signed word. Every value outside the data is a miss.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+pub(super) fn proof_byte_search_start() {
+    let from = kani::any::<i64>();
+    let found = find_bytes(&[7, 7], &[7], from);
+    let inside = from == 0 || from == 1;
+    assert!(
+        found == if inside { from } else { -1 },
+        "refuse a start outside the data"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(found == 1, "a start inside the data");
+        kani::cover!(from < 0, "a negative start");
     }
 }
 
@@ -66,6 +124,8 @@ pub(super) fn proof_unicode_units_adapter() {
 
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
+    proof_byte_search();
+    proof_byte_search_start();
     proof_terminal_palette();
     proof_unicode_scalar();
     proof_unicode_units_adapter();

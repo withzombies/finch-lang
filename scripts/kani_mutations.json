@@ -4115,6 +4115,30 @@
     "expect": "a copy owns what its only counted column holds"
   },
   {
+    "id": "byte-search-forgets-overlap",
+    "path": "crates/finch-rt/src/batteries/bytes_rt.rs",
+    "before": "matched = *shorter;",
+    "after": "_ = shorter;\n        matched = 0;",
+    "harness": "kani_proofs::text::proof_byte_search",
+    "expect": "find the first match and only a match"
+  },
+  {
+    "id": "byte-search-offset-in-the-tail",
+    "path": "crates/finch-rt/src/batteries/bytes_rt.rs",
+    "before": "|offset| from + offset as i64",
+    "after": "|offset| offset as i64",
+    "harness": "kani_proofs::text::proof_byte_search",
+    "expect": "count the offset from the start of the data"
+  },
+  {
+    "id": "byte-search-miss-as-start",
+    "path": "crates/finch-rt/src/batteries/bytes_rt.rs",
+    "before": "found.map_or(-1, |offset|",
+    "after": "found.map_or(0, |offset|",
+    "harness": "kani_proofs::text::proof_byte_search_start",
+    "expect": "refuse a start outside the data"
+  },
+  {
     "id": "array-bytes-of-a-string",
     "path": "crates/finch-rt/src/collections/array.rs",
     "before": "if len == 0 || !is_array((*buf).header.desc().type_id) {",

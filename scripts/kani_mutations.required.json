@@ -949,6 +949,13 @@
   "kani_proofs::tbb_engine::proof_stream_pull_factory": [
     "stream-tag-demands-exact-size"
   ],
+  "kani_proofs::text::proof_byte_search": [
+    "byte-search-forgets-overlap",
+    "byte-search-offset-in-the-tail"
+  ],
+  "kani_proofs::text::proof_byte_search_start": [
+    "byte-search-miss-as-start"
+  ],
   "kani_proofs::text::proof_unicode_units_adapter": [
     "array-bytes-of-a-string"
   ],
