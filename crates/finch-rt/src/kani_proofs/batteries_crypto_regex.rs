@@ -740,8 +740,9 @@ unsafe fn assert_wiped_by_release(secret: *mut ObjHeader, bytes: &[u8; 2]) {
         );
         let array = secret.cast::<BufferHeader>();
         let meta = read_array_meta(array);
+        assert!(meta.ops.release.is_some(), "the secret array is marked");
         let Some(release) = meta.ops.release else {
-            panic!("the secret array is marked");
+            return;
         };
         // Miri gives one function several addresses, so there the stored callback
         // itself has to wipe the bytes.
