@@ -35,10 +35,6 @@ without these answers. They matter before moving becomes the default.
     Wisps proposed? A wrapper that forgets to pass it on then fails visibly.
 39. **A new type `Answer` for a reply in pieces,** instead of a stream inside `Response`? Middleware
     that reads a body then has to say what it does with a stream.
-40. **May the server read and drop a refused body for up to 30 seconds, by default?** Otherwise
-    Firefox shows its own error page, and may send the request twice.
-41. **May the server cut off a client that takes less than 500 bytes a second of a reply?** Today such
-    a client keeps its place without a limit.
 42. **Should `MultipartReader` be in the standard library?**
 
 ## A cache that loads each value once
