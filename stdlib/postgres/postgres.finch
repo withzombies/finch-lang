@@ -95,7 +95,6 @@ struct PostgresWire {
 class PostgresState {
     let serverParams: Mutex<[String: String]>
     let txStatus: Atomic<Int>
-    let closedFlag: Atomic<Int> = Atomic(0)
 }
 
 impl PostgresConn {
@@ -200,10 +199,8 @@ impl PostgresConn {
         return "I"
     }
 
-    /// Returns `true` once closed.
-    pub func isClosed() -> Bool {
-        self.wire.state.closedFlag.read() > 0 || self.link.isClosed()
-    }
+    /// Whether the connection was closed, by the program or after a request that was cut short.
+    pub func isClosed() -> Bool { self.link.isClosed() }
 
     /// Use this connection for one block. On return, including an error,
     /// send the protocol's quit message. On cancellation close the wire
@@ -218,9 +215,7 @@ impl PostgresConn {
 
     /// Sends PostgreSQL `Terminate ('X')` and closes the underlying stream.
     pub func close() {
-        if self.wire.state.closedFlag.fetchAdd(1) == 0 {
-            self.link.close(sending: writeFramed(88, []))
-        }
+        self.link.close(sending: writeFramed(88, []))
     }
 
     /// Runs a text using the Simple Query protocol (`'Q'`). If it holds several
@@ -315,10 +310,6 @@ impl PostgresConn {
 
         return .ok(batch.toBytes())
     }
-
-    // Closed by neither side, with no message waiting. Servers send an error before
-    // they hang up on an idle connection.
-    func isQuiet() -> Bool { self.wire.state.closedFlag.read() == 0 && self.link.isQuiet() }
 
     // Check the state and send the statement in one turn, so that no other
     // task can change the state in between.

@@ -37,7 +37,6 @@ struct MySqlWire {
 
 // Shared by a connection and those that its blocks receive.
 class MySqlState {
-    let closedFlag: Atomic<Int> = Atomic(0)
     // The status flags of the last OK or EOF packet.
     let status: Atomic<Int> = Atomic(0)
 }
@@ -65,10 +64,8 @@ impl MySqlConn {
         )
     }
 
-    /// Returns `true` after `close()` has been called.
-    pub func isClosed() -> Bool {
-        self.wire.state.closedFlag.read() > 0 || self.link.isClosed()
-    }
+    /// Whether the connection was closed, by the program or after a request that was cut short.
+    pub func isClosed() -> Bool { self.link.isClosed() }
 
     /// Use this connection for one block. On return, including an error,
     /// send the protocol's quit message. On cancellation close the wire
@@ -94,9 +91,7 @@ impl MySqlConn {
 
     /// Sends `COM_QUIT (0x01)` and closes the stream idempotently.
     pub func close() {
-        if self.wire.state.closedFlag.fetchAdd(1) == 0 {
-            self.link.close(sending: [1, 0, 0, 0, COM_QUIT])
-        }
+        self.link.close(sending: [1, 0, 0, 0, COM_QUIT])
     }
 
     /// Runs a statement via the MySQL text protocol (`COM_QUERY 0x03`).
@@ -122,10 +117,6 @@ impl MySqlConn {
     func over(_ link: connections.Link<sql.SqlError>) -> MySqlConn {
         MySqlConn(serverVersion: self.serverVersion, connectionId: self.connectionId, wire: self.wire, link: link)
     }
-
-    // Closed by neither side, with no message waiting. Servers send an error before
-    // they hang up on an idle connection.
-    func isQuiet() -> Bool { self.wire.state.closedFlag.read() == 0 && self.link.isQuiet() }
 }
 
 impl MySqlWire {

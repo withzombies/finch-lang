@@ -39,7 +39,8 @@ impl connections.Driver for MySqlServer {
         if connection.wire.inTransaction() {
             return .leftOpen(if connection.wire.autocommits() { "a transaction" } else { "a transaction (autocommit is off in this session)" })
         }
-        return if connection.isQuiet() { .ready } else { .unusable }
+        // Servers send an error before they hang up on an idle connection.
+        return connection.link.readiness()
     }
 
     func lend<T>(

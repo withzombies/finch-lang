@@ -55,3 +55,14 @@ func pgCancelledQueryClosesTheConnectionAndAWaiterDoesNot() {
         #expect(db.isClosed())
     }
 }
+
+@Test
+func pgClosingTwiceSendsOneFarewell() {
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = sharedPgConn(client)
+    db.use { held in held.close() }
+    db.close()
+    #expect(db.isClosed())
+    #expect(server.readBytes(maxBytes: 100) == .ok([88, 0, 0, 0, 4]))
+    #expect(server.readBytes(maxBytes: 100) == .ok([]))
+}

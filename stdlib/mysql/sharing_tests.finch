@@ -93,3 +93,14 @@ func mysqlLastPacketOfAResultCanCarryText() {
     let long = last.appending(contentsOf: "x".repeating(20).utf8.toArray())
     #expect(isEofPacket(long, okLayout: true) && !isEofPacket(long, okLayout: false))
 }
+
+@Test
+func mysqlClosingTwiceSendsOneFarewell() {
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = sharedMyConn(client)
+    db.use { held in held.close() }
+    db.close()
+    #expect(db.isClosed())
+    #expect(server.readBytes(maxBytes: 100) == .ok([1, 0, 0, 0, COM_QUIT]))
+    #expect(server.readBytes(maxBytes: 100) == .ok([]))
+}

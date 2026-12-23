@@ -415,5 +415,3 @@ let PG_OID_TEXT: Int = 25
 let PG_OID_FLOAT4: Int = 700
 
 let PG_OID_FLOAT8: Int = 701
-
-let PG_OID_VARCHAR: Int = 1043

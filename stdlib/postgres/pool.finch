@@ -39,7 +39,8 @@ impl connections.Driver for PostgresServer {
 
     func readiness(_ connection: PostgresConn) -> connections.Readiness {
         if connection.wire.inTransaction() { return .leftOpen("a transaction") }
-        return if connection.isQuiet() { .ready } else { .unusable }
+        // Servers send an error before they hang up on an idle connection.
+        return connection.link.readiness()
     }
 
     func lend<T>(
