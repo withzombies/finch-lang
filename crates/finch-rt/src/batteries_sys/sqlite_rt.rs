@@ -652,6 +652,34 @@ mod os_impl {
         })
     }
 
+    /// The names of the columns that the statement returns now.
+    ///
+    /// # Safety
+    /// `stmt` is a live prepared statement that no other thread uses.
+    // SAFETY: Each name is copied before the next call into SQLite.
+    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+    unsafe fn column_names(stmt: *mut Sqlite3Stmt) -> Vec<String> {
+        // SAFETY: The caller keeps `stmt` alive.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        let count = unsafe { sqlite3_column_count(stmt) };
+        (0..count)
+            .map(|column| {
+                // SAFETY: `column < count` on a live statement.
+                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                let name = unsafe { sqlite3_column_name(stmt, column) };
+                if name.is_null() {
+                    return String::new();
+                }
+                // SAFETY: SQLite returns NUL-terminated text that lives until the
+                // next call for this statement.
+                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                unsafe { CStr::from_ptr(name) }
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    }
+
     pub(super) fn query_db(
         db_id: i64,
         sql: &str,
@@ -767,40 +795,28 @@ mod os_impl {
                 unsafe { bind_params(db, stmt_guard.0, bindings)? };
             }
 
-            // SAFETY: `stmt_guard.0` is a live prepared statement.
-            // KANI: proof_batt_sys_sqlite_tlv_and_flags
-            let col_count_raw = unsafe { sqlite3_column_count(stmt_guard.0) };
-            let col_count = usize::try_from(col_count_raw).unwrap_or(0);
-            let mut cols = Vec::with_capacity(col_count);
-            for c in 0..col_count {
-                let c_idx = c_int::try_from(c).unwrap_or(0);
-                // SAFETY: `c_idx < col_count` on live statement.
-                // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                let name_ptr = unsafe { sqlite3_column_name(stmt_guard.0, c_idx) };
-                let col_name = if name_ptr.is_null() {
-                    String::new()
-                } else {
-                    // SAFETY: SQLite returns a NUL-terminated UTF-8 column name valid while `stmt` lives.
-                    // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                    unsafe { CStr::from_ptr(name_ptr) }
-                        .to_string_lossy()
-                        .into_owned()
-                };
-                cols.push(col_name);
-            }
-
             // SAFETY: `db` is live.
             // KANI: proof_batt_sys_sqlite_tlv_and_flags
             let changes_before = unsafe { sqlite3_total_changes(db) };
+            let mut cols: Option<Vec<String>> = None;
             let mut rows: Vec<Vec<SqlValue>> = Vec::new();
             loop {
                 budget.refresh()?;
                 // SAFETY: `stmt_guard.0` is live.
                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
                 let step_rc = unsafe { sqlite3_step(stmt_guard.0) };
+                if step_rc != SQLITE_ROW && step_rc != SQLITE_DONE {
+                    return Err(budget.failure(step_rc));
+                }
+                // The first step prepares the statement again if another
+                // connection has changed the table. Only then the columns are
+                // those of the rows.
+                // SAFETY: `stmt_guard.0` is live.
+                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                let cols = cols.get_or_insert_with(|| unsafe { column_names(stmt_guard.0) });
                 if step_rc == SQLITE_ROW {
-                    let mut row = Vec::with_capacity(col_count);
-                    for c in 0..col_count {
+                    let mut row = Vec::with_capacity(cols.len());
+                    for (c, name) in cols.iter().enumerate() {
                         let c_idx = c_int::try_from(c).unwrap_or(0);
                         // SAFETY: `c_idx < col_count` on stepped row.
                         // KANI: proof_batt_sys_sqlite_tlv_and_flags
@@ -831,7 +847,6 @@ mod os_impl {
                                 match unsafe { sqlite_text_from_raw(ptr, n) } {
                                     Some(text) => text,
                                     None => {
-                                        let name = cols.get(c).map_or("", String::as_str);
                                         return Err((
                                             SQL_BRIDGE_TEXT,
                                             format!("column '{name}' holds text that is not UTF-8"),
@@ -855,10 +870,8 @@ mod os_impl {
                         row.push(cell);
                     }
                     rows.push(row);
-                } else if step_rc == SQLITE_DONE {
-                    break;
                 } else {
-                    return Err(budget.failure(step_rc));
+                    break;
                 }
             }
 
@@ -878,7 +891,7 @@ mod os_impl {
                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
                 last_rowid = unsafe { sqlite3_last_insert_rowid(db) };
             }
-            if col_count > 0 {
+            if let Some(cols) = cols.filter(|cols| !cols.is_empty()) {
                 final_cols = cols;
                 final_rows = rows;
             }

@@ -459,3 +459,33 @@ func sqliteRefusesAParameterWithoutAValue() {
     #expect(sql.queryOne(db, "SELECT $2 AS v", params: [.int(1), .int(2)], decodeRow: { row in row.int("v") }) == .ok(2))
     db.close()
 }
+
+@Test
+func sqliteNamesTheColumnsAfterAnotherConnectionChangedTheTable() {
+    let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let path = folder.path() + "/t.sqlite"
+        guard case let .ok(one) = open(path), case let .ok(two) = open(path) else {
+            #expect(false)
+            return .ok(())
+        }
+        #expect(one.execBatch("CREATE TABLE t (id INTEGER, old TEXT, name TEXT); INSERT INTO t VALUES (1, 'old', 'Wren')").isOk)
+        let names = { () -> [String] in
+            two.query("SELECT * FROM t", params: []).map({ found in found.columns.map { column in column.name } }).unwrapOr([])
+        }
+        let name = { () -> String? in
+            sql.queryOne(two, "SELECT * FROM t", decodeRow: { row in row.text("name") }).ok()
+        }
+        #expect(names() == ["id", "old", "name"])
+        #expect(one.execBatch("ALTER TABLE t DROP COLUMN old").isOk)
+        #expect(name() == .some("Wren"))
+        #expect(one.execBatch("ALTER TABLE t ADD COLUMN age INTEGER").isOk)
+        #expect(names() == ["id", "name", "age"])
+        // A result without rows has the new names too.
+        #expect(one.execBatch("DELETE FROM t; ALTER TABLE t DROP COLUMN age").isOk)
+        #expect(names() == ["id", "name"])
+        one.close()
+        two.close()
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
