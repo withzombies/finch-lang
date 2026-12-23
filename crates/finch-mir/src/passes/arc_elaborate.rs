@@ -88,7 +88,8 @@ pub(super) fn elaborate(
 ) -> ArcElaborateStats {
     // Promote last-use copies first so the forward analysis sees moves on
     // every path, including a last use on just one branch of a conditional.
-    let promoted = last_use::promote(module, func, calls);
+    let promoted = last_use::promote(module, func, calls)
+        .saturating_sub(last_use::keep_replaced_until_written(module, func));
     let init_in = compute_init_states(module, func);
     let mut elaborator = Elaborator {
         module,
@@ -734,15 +735,36 @@ impl Elaborator<'_> {
     }
 }
 
+fn empty_moved(claims: &[bool], op: &Operand, state: &mut [InitState]) {
+    if let Some(local) = op.moved().filter(|local| claims[local.index()]) {
+        state[local.index()] = InitState::Uninit;
+    }
+}
+
+/// What a statement leaves in each slot.
+pub(super) fn apply_statement(claims: &[bool], kind: &StatementKind, state: &mut [InitState]) {
+    kind.for_each_operand(|op| empty_moved(claims, op, state));
+    match kind {
+        StatementKind::Assign { dest, .. } if dest.is_local() => {
+            state[dest.local.index()] = InitState::Init;
+        }
+        StatementKind::RcDec { place, .. } if place.is_local() => {
+            state[place.local.index()] = InitState::Uninit;
+        }
+        StatementKind::StorageLive(l) | StatementKind::StorageDead(l) => {
+            state[l.index()] = InitState::Uninit;
+        }
+        _ => {}
+    }
+}
+
 /// Which locals hold a value at the start of each block, or nothing for a
 /// block that no path reaches.
-fn compute_init_states(module: &MirModule, func: &MirFunction) -> Vec<Option<Vec<InitState>>> {
+pub(super) fn compute_init_states(
+    module: &MirModule,
+    func: &MirFunction,
+) -> Vec<Option<Vec<InitState>>> {
     let claims: Vec<_> = func.locals.iter().map(|d| d.owns_claim(module)).collect();
-    let empty = |state: &mut [InitState], op: &Operand| {
-        if let Some(local) = op.moved().filter(|local| claims[local.index()]) {
-            state[local.index()] = InitState::Uninit;
-        }
-    };
     let mut entry = vec![InitState::Uninit; func.locals.len()];
     for &param in &func.params {
         entry[param.index()] = InitState::Init;
@@ -757,24 +779,13 @@ fn compute_init_states(module: &MirModule, func: &MirFunction) -> Vec<Option<Vec
         };
         let block = &func.blocks[bb.index()];
         for stmt in &block.statements {
-            stmt.kind.for_each_operand(|op| empty(&mut state, op));
-            match &stmt.kind {
-                StatementKind::Assign { dest, .. } if dest.is_local() => {
-                    state[dest.local.index()] = InitState::Init;
-                }
-                StatementKind::RcDec { place, .. } if place.is_local() => {
-                    state[place.local.index()] = InitState::Uninit;
-                }
-                StatementKind::StorageLive(l) | StatementKind::StorageDead(l) => {
-                    state[l.index()] = InitState::Uninit;
-                }
-                _ => {}
-            }
+            apply_statement(&claims, &stmt.kind, &mut state);
         }
         let Some(term) = &block.terminator else {
             continue;
         };
-        term.kind.for_each_operand(|op| empty(&mut state, op));
+        term.kind
+            .for_each_operand(|op| empty_moved(&claims, op, &mut state));
         // Only the first edge of a call, for success, has its result.
         let mut success = None;
         if let TerminatorKind::Call { dest, handoff, .. } = &term.kind {

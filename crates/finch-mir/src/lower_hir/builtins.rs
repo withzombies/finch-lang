@@ -12,7 +12,9 @@ use finch_sema::{DefId, HirExpr, Ty, WellKnown};
 
 use super::fn_lower::FnLowerer;
 use super::search::Search;
-use crate::ir::{BinaryOp, BlockId, ClassId, LocalId, MirType, Operand, Place, Rvalue, UnaryOp};
+use crate::ir::{
+    BinaryOp, BlockId, ClassId, LocalId, LocalKind, MirType, Operand, Place, Rvalue, UnaryOp,
+};
 
 mod calls;
 mod collections;
@@ -26,6 +28,49 @@ mod streams;
 impl FnLowerer<'_, '_> {
     /// Lowers a `WellKnown` call with an already-evaluated optional receiver.
     pub(super) fn lower_well_known_call(
+        &mut self,
+        wk: WellKnown,
+        eval_rec: Option<(Operand, Ty)>,
+        args: &[HirExpr],
+        type_args: &[Ty],
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let first = self.b.func().locals.len();
+        let result = self.lower_well_known(wk, eval_rec, args, type_args, ret_ty, span);
+        self.end_temporaries(first, &result, span);
+        result
+    }
+
+    /// End what the call kept for itself: receivers, closures, arguments and
+    /// an acquired value. A closure owns its captures. If it stayed until the
+    /// function returned, so would every object that it uses. In a loop the
+    /// next turn would release them, and for `scoped(acquire:)` that is too
+    /// late: nothing may happen between an acquisition and its exit action.
+    fn end_temporaries(&mut self, first: usize, result: &Operand, span: Span) {
+        if !self.is_live() {
+            return;
+        }
+        let kept = match result {
+            Operand::Copy(place) | Operand::Move(place) => Some(place.local),
+            Operand::Const(_) => None,
+        };
+        let locals = &self.b.func().locals;
+        let ended: Vec<_> = (first..locals.len())
+            .rev()
+            .filter(|&index| {
+                let local = &locals[index];
+                local.kind == LocalKind::Temp && local.ty.needs_arc(&self.ctx.module)
+            })
+            .map(|index| LocalId::new(index as u32))
+            .filter(|&local| Some(local) != kept)
+            .collect();
+        for local in ended {
+            self.b.storage_dead(local, span);
+        }
+    }
+
+    fn lower_well_known(
         &mut self,
         wk: WellKnown,
         eval_rec: Option<(Operand, Ty)>,

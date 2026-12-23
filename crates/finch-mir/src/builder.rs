@@ -463,7 +463,7 @@ impl MirBuilder {
         let resource_local = spec
             .acquire
             .as_ref()
-            .map(|a| self.new_local(a.resource_ty.clone(), false, Some("acquired".into()), span));
+            .map(|a| self.new_temp(a.resource_ty.clone(), Some("acquired".into()), span));
 
         let action_id = self
             .func

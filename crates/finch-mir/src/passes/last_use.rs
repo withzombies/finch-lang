@@ -8,7 +8,7 @@ use crate::ir::{
     StatementKind, TerminatorKind,
 };
 
-use super::arc_elaborate::CallConventions;
+use super::arc_elaborate::{CallConventions, InitState, apply_statement, compute_init_states};
 
 /// Promote every last use in `func` and return how many there were.
 pub(super) fn promote(
@@ -88,6 +88,73 @@ pub(super) fn promote(
         }
     }
     last.promoted
+}
+
+/// In `x = x.map { ... }` the call saves `x` and ends that snapshot before the
+/// result is stored. Moving `x` into the snapshot would release the old value
+/// before its replacement is in place. Give such a snapshot a claim of its own
+/// and return how many moves this took back.
+///
+/// If the call consumes the snapshot, nothing is left to release at its end.
+/// Then the move stays, so that `x = x.appending(y)` can reuse the storage.
+pub(super) fn keep_replaced_until_written(module: &MirModule, func: &mut MirFunction) -> usize {
+    let claims: Vec<_> = func.locals.iter().map(|d| d.owns_claim(module)).collect();
+    // The snapshot and the local that it took its value from.
+    let snapshot = |kind: &StatementKind| match kind {
+        StatementKind::Assign {
+            dest,
+            value: Rvalue::Use(value),
+        } => Some((
+            dest.whole()?,
+            value.moved().filter(|source| claims[source.index()])?,
+        )),
+        _ => None,
+    };
+    let sources: BTreeMap<_, _> = func
+        .blocks
+        .iter()
+        .flat_map(|block| &block.statements)
+        .filter_map(|stmt| snapshot(&stmt.kind))
+        .collect();
+    let ends_one =
+        func.blocks.iter().flat_map(|block| &block.statements).any(
+            |stmt| matches!(&stmt.kind, StatementKind::StorageDead(l) if sources.contains_key(l)),
+        );
+    if !ends_one {
+        return 0;
+    }
+
+    let mut early = BTreeSet::new();
+    for (block, state) in func.blocks.iter().zip(compute_init_states(module, func)) {
+        let Some(mut state) = state else { continue };
+        let mut ended = BTreeMap::new();
+        for stmt in &block.statements {
+            match &stmt.kind {
+                StatementKind::StorageDead(local) if state[local.index()] != InitState::Uninit => {
+                    if let Some(source) = sources.get(local) {
+                        ended.insert(*source, *local);
+                    }
+                }
+                StatementKind::Assign { dest, .. } if dest.is_local() => {
+                    early.extend(ended.remove(&dest.local).map(|local| (local, dest.local)));
+                }
+                _ => {}
+            }
+            apply_statement(&claims, &stmt.kind, &mut state);
+        }
+    }
+
+    let mut kept = 0;
+    for stmt in func.blocks.iter_mut().flat_map(|b| &mut b.statements) {
+        if let Some(pair) = snapshot(&stmt.kind)
+            && early.contains(&pair)
+            && let StatementKind::Assign { value, .. } = &mut stmt.kind
+        {
+            *value = Rvalue::Use(Operand::copy_local(pair.1));
+            kept += 1;
+        }
+    }
+    kept
 }
 
 /// How often the rest of an instruction reads each local.

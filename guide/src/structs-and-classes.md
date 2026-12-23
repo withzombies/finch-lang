@@ -356,6 +356,12 @@ impl Drop for TempReservation {
 }
 ```
 
+An object that only a local binding refers to ends when its block ends. In
+a loop that is the end of each turn, also after `continue`, `break` or
+`return`. A closure keeps the objects that it uses. The closure in
+`withScope { ... }`, `scoped { ... }` or `items.map { ... }` ends with that
+call, so it does not keep an object any longer than its block.
+
 Keep three safety rules in mind when implementing `Drop`:
 
 1. **Acyclic classes only.** The compiler only allows `impl Drop` for classes proven not to reach strong reference cycles, ensuring `drop()` runs deterministically on final strong release (after weak references are zeroed and before fields are torn down).
