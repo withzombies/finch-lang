@@ -464,10 +464,11 @@ time to time: if it grows, the program was too slow or the buffer too
 small. macOS counts only for the whole machine, as `dropped due to full
 socket buffers` in `netstat -s -p udp`.
 
-quic-go asks for 7 MiB and logs a warning if it gets less. Go, Node.js,
+The makers of quic-go [recommend about 7 MB](https://quic-go.net/docs/quic/optimizations/)
+for a server that receives a lot. Go, Node.js,
 Netty and Rust's `socket2` leave the size to the program and give less
 without an error, so the program has to read it back. Finch asks for more
-than the system default, as quic-go does. A size that you name yourself is
+than the system default. A size that you name yourself is
 a promise, so there less is an error.
 
 ## Scoped Resource Helpers
