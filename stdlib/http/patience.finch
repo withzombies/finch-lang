@@ -141,6 +141,8 @@ class RefusedClient {
 
 impl RefusedClient {
     static func after(_ reply: ReplyLink, _ reader: HttpBufReader) -> RefusedClient {
+        // A slow upload can have left most of its body here.
+        if case .unknown = reader.rest { reader.advance(to: reader.buf.count) }
         let body = match reader.rest {
             case .unknown => noBodyState()
             case let .bytes(count) => .some(HttpBodyState(reader: reader, chunked: false, remaining: count, limit: Int.max))
@@ -155,7 +157,7 @@ impl RefusedClient {
             if data.isOk { return data }
             // Without framing, only the client knows where its body ends.
             self.body = nil
-            self.reader.buf = []
+            self.reader.advance(to: self.reader.buf.count)
         }
         return self.reply.link.read(maxBytes: 16384)
     }

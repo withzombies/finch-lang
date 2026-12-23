@@ -198,6 +198,25 @@ func aBrokenRequestIsDroppedUntilTheClientStops() {
 }
 
 @Test
+func aDroppedUploadKeepsNothingOfItsBody() {
+    // A client that stops in the middle is refused with 408, after a million bytes.
+    let parts = MockChunks(chunks: [postHead("Content-Length: 2000000").utf8.toArray(), "x".repeating(1_000_000).utf8.toArray()])
+    let reader = HttpBufReader.create({ n in
+        let part = parts.read(n)?
+        return if part.isEmpty { .err(.other("too slow")) } else { .ok(part) }
+    })
+    #expect(http1ReadRequestFromReader(reader).isErr && reader.buf.count >= 1_000_000)
+    let done: Result<Void, IOError> = io.withListener("127.0.0.1:0") { listener in
+        let socket = Socket.connect(f"127.0.0.1:{listener.localPort()}")?
+        let refused = RefusedClient.after(ReplyLink(link: tls.SocketLink.plain(socket)), reader)
+        #expect(refused.reader.buf.isEmpty)
+        socket.close()
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+@Test
 func droppingEndsAfterItsWholeTime() {
     let passed = withPatientServer(Limits(dropMs: 400)) { site in
         let link = site.open(postHead("Content-Length: 900000000"))?
