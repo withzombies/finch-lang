@@ -1,0 +1,142 @@
+// Read the rows of a statement in blocks. The statement stays open between two of them.
+// ```finch
+// import sqlite
+// import sql
+// func main() -> Result<Void, sql.SqlError> {
+//     let db = sqlite.inMemory()?
+//     let numbers = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n"
+//     // This statement has no end. SQLite computes only what the loop asks for.
+//     let sum = db.withRows(numbers, params: []) { rows in
+//         var sum = 0
+//         for row in rows {
+//             let i = (row?).int("i")?
+//             if i > 1000 { return .ok(sum) }
+//             sum += i
+//         }
+//         return .ok(sum)
+//     }
+//     precondition(sum == .ok(500500))
+//     return .ok(())
+// }
+// ```
+
+import bytes
+
+// One open statement. Its connection has a turn for as long as this is used.
+class SqliteRows {
+    let dbId: Int
+    let number: Int
+    let columns: [String]
+    // The rows that came with the start of the statement.
+    let first: Mutex<SqliteBlock?>
+    // Whether SQLite has more rows.
+    let isOpen: Atomic<Int>
+}
+
+// Some rows as the runtime encoded them, from `start` in `wire`.
+struct SqliteBlock {
+    let wire: [UInt8]
+    let start: Int
+    let isLast: Bool
+}
+
+impl SqliteDb {
+    func readRows<T, E>(
+        _ sqlText: String, params: [sql.SqlValue], for session: sql.RowSession,
+        mapError: ((sql.SqlError) -> E) & Send, _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> {
+        let bound = self.bind(sqlText, params).mapError(mapError)?
+        var own: E? = nil
+        let result = self.turns.run(refusing: .some(sql.stillReading())) {
+            let wire = self.untilUnlocked { rt_sqlite_rows_open(self.handle.dbId, bound.0, bound.1, session == .kept) }?
+            let rows = SqliteRows.over(self.handle.dbId, wire)?
+            return scoped {
+                sql.lendRows(rows, for: session, mapError: mapError, body).mapError { error -> sql.SqlError in
+                    own = .some(error)
+                    return .closed
+                }
+            } onExit: {
+                // Only a cancelled block leaves it open.
+                if rows.isOpen.read() > 0 { _ = rt_sqlite_rows_end(rows.dbId, rows.number) }
+            }
+        }
+        return sql.blockResult(result, error: own, mapError)
+    }
+}
+
+impl SqliteRows {
+    static func over(_ dbId: Int, _ wire: [UInt8]) -> Result<SqliteRows, sql.SqlError> {
+        if wire.isEmpty || wire[0] == 0 { return .err(decodeWireError(wire)) }
+        let r = bytes.ByteReader.fromBytes(wire)
+        _ = r.readU8()
+        let number = Int(mapPack(r.readI64BE(), "truncated sqlite statement number")?)
+        let count = Int(mapPack(r.readU32BE(), "truncated sqlite column count")?)
+        var columns: [String] = []
+        for _ in 0..<count {
+            let size = Int(mapPack(r.readU32BE(), "truncated sqlite column name length")?)
+            columns = columns.appending(String.fromUtf8Lossy(mapPack(r.readExact(size), "truncated sqlite column name")?))
+        }
+        let isLast = mapPack(r.readU8(), "truncated sqlite block")? == 0
+        let first = SqliteBlock(wire: wire, start: wire.count - r.remaining(), isLast: isLast)
+        return .ok(SqliteRows(
+            dbId: dbId, number: number, columns: columns, first: Mutex(.some(first)), isOpen: Atomic(if isLast { 0 } else { 1 })
+        ))
+    }
+}
+
+impl sql.RowReply for SqliteRows {
+    func next() -> Result<sql.RowBlock?, sql.SqlError> {
+        let first = self.first.withLock { first in (nil, first) }
+        if let block = first { return .ok(self.block(block)) }
+        if self.isOpen.read() == 0 { return .ok(nil) }
+        let wire = rt_sqlite_rows_next(self.dbId, self.number, false)
+        if wire.count < 2 || wire[0] == 0 {
+            self.close()
+            return .err(decodeWireError(wire))
+        }
+        let isLast = wire[1] == 0
+        if isLast { self.close() }
+        return .ok(self.block(SqliteBlock(wire: wire, start: 2, isLast: isLast)))
+    }
+
+    // SQLite has made every change with its first row, so nothing has to be read.
+    func finish() -> Result<Void, sql.SqlError> {
+        if self.isOpen.read() == 0 { return .ok(()) }
+        self.close()
+        let wire = rt_sqlite_rows_next(self.dbId, self.number, true)
+        return if wire.isEmpty || wire[0] == 0 { .err(decodeWireError(wire)) } else { .ok(()) }
+    }
+}
+
+impl SqliteRows {
+    func close() { _ = self.isOpen.add(-self.isOpen.read()) }
+
+    // Nil for the end, if no rows and no error came with it.
+    func block(_ block: SqliteBlock) -> sql.RowBlock? {
+        // A count of 0 and no error.
+        if block.isLast && block.wire.count - block.start == 5 { return nil }
+        let columns = self.columns
+        return .some(sql.RowBlock.of(size: block.wire.count) { decodeSqliteBlock(block, columns) })
+    }
+}
+
+func decodeSqliteBlock(_ block: SqliteBlock, _ columns: [String]) -> sql.DecodedRows {
+    let r = bytes.ByteReader.fromBytes(block.wire)
+    _ = r.skip(block.start)
+    var values: [[sql.SqlValue]] = []
+    let problem = readSqliteRows(r, columns.count) { cells in values = values.appending(cells) }
+    return sql.DecodedRows.of(columns: columns, values: values, problem: problem.err())
+}
+
+func readSqliteRows(_ r: bytes.ByteReader, _ columns: Int, _ each: ([sql.SqlValue]) -> Void) -> Result<Void, sql.SqlError> {
+    let count = Int(mapPack(r.readU32BE(), "truncated sqlite row count")?)
+    for _ in 0..<count {
+        var cells: [sql.SqlValue] = []
+        for _ in 0..<columns { cells = cells.appending(readWireValue(r)?) }
+        each(cells)
+    }
+    let code = Int(mapPack(r.readU8(), "truncated sqlite block end")?)
+    if code == 0 { return .ok(()) }
+    let text = mapPack(r.readExact(r.remaining()), "truncated sqlite error")?
+    return .err(classifySqliteError(code, String.fromUtf8Lossy(text)))
+}

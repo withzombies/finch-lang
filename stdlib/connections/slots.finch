@@ -70,7 +70,11 @@ struct Parked<C: Send> {
 }
 
 // Says whether the block that a task was started in still runs.
-class Borrower { let done: Atomic<Int> = Atomic(0) }
+class Borrower {
+    let done: Atomic<Int> = Atomic(0)
+    // What a call on the pool from inside the block gets.
+    let refusal: Problem
+}
 
 impl Borrower {
     func isDone() -> Bool { self.done.read() > 0 }

@@ -20,11 +20,39 @@ pub trait SqlExecutor {
     func execute(_ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError>
     /// Runs a statement and collects every returned row.
     func query(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError>
-    /// Runs `body` against an executor pinned to one physical connection (pools override
-    /// this so transactions never hop between connections). The argument stops working when
-    /// `body` ends, and the original executor returns `.transaction` inside it.
+    /// Runs one statement and lends its rows to `body`. They arrive as `body` asks for them,
+    /// so memory does not grow with their number. Each one is a `Result`, because a statement
+    /// can fail after it has returned rows. `mapError` makes an error of `body`'s type.
+    ///
+    /// The connection belongs to `body` until it ends. Another statement on it returns
+    /// `.busy` there. A statement that writes needs `withTransaction` if this is a pool.
+    ///
+    /// Every executor has to implement this one. Without that it returns `.server`.
+    func withRows<T, E>(
+        _ sqlText: String, params: [SqlValue], mapError: ((SqlError) -> E) & Send,
+        _ body: (SqlRows<SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> {
+        .err(mapError(.server("this executor cannot lend rows, because it does not implement withRows(_:params:mapError:_:)")))
+    }
+    /// Runs one statement and lends its rows to `body`, which fails with `SqlError`.
+    func withRows<T>(
+        _ sqlText: String, params: [SqlValue], _ body: (SqlRows<SqlRow, SqlError>) -> Result<T, SqlError>
+    ) -> Result<T, SqlError> {
+        self.withRows(sqlText, params: params, mapError: { e in e }, body)
+    }
+    /// Runs `body` against an executor that uses one physical connection, so that a
+    /// transaction never changes to another. The argument stops working when `body` ends, and
+    /// the original executor returns `.transaction` inside it. `mapError` makes an error of
+    /// `body`'s type.
+    ///
+    /// Every executor has to implement this one. Without that it returns `.transaction` and
+    /// does not run `body`, because the statements could use different connections.
+    func pinned<T, E>(mapError: ((SqlError) -> E) & Send, _ body: (Self) -> Result<T, E>) -> Result<T, E> {
+        .err(mapError(.transaction("this executor has no transactions, because it does not implement pinned(mapError:_:)")))
+    }
+    /// Runs `body`, which fails with `SqlError`, on one physical connection.
     func pinned<T>(_ body: (Self) -> Result<T, SqlError>) -> Result<T, SqlError> {
-        body(self)
+        self.pinned(mapError: { e in e }, body)
     }
     /// Starts a transaction. A connection that already has one returns `.transaction`,
     /// because an inner `COMMIT` would end the outer transaction.
@@ -150,15 +178,23 @@ pub func queryOptional<DB: SqlExecutor, T>(
 /// Use the argument of `body` for every statement, also in child tasks. Inside the block
 /// `db` returns `.transaction`, and so does the argument once the block has ended.
 pub func withTransaction<DB: SqlExecutor, T>(_ db: DB, body: (DB) -> Result<T, SqlError>) -> Result<T, SqlError> {
-    db.pinned { conn in
+    withTransaction(db, mapError: { e in e }, body: body)
+}
+
+/// Like the other `withTransaction`, for a block with its own error type. `mapError` turns the
+/// errors of the transaction itself into that type. An error of `body` stays as it is.
+pub func withTransaction<DB: SqlExecutor, T, E>(
+    _ db: DB, mapError: ((SqlError) -> E) & Send, body: (DB) -> Result<T, E>
+) -> Result<T, E> {
+    db.pinned(mapError: mapError) { conn in
         let empty: [SqlValue] = []
         match conn.beginTransaction() {
             case .ok(_) => {}
-            case let .err(e) => { return .err(.transaction(f"BEGIN failed: {e}")) }
+            case let .err(e) => { return .err(mapError(.transaction(f"BEGIN failed: {e}"))) }
         }
         // The argument of `body` ends here, before COMMIT. A statement of a late task that
         // still waits for its turn would otherwise run after the transaction.
-        let result = conn.pinned(body)
+        let result = conn.pinned(mapError: mapError, body)
         match result {
             case let .ok(value) => {
                 match conn.commitTransaction() {
@@ -166,8 +202,8 @@ pub func withTransaction<DB: SqlExecutor, T>(_ db: DB, body: (DB) -> Result<T, S
                     case let .err(e) => {
                         let _ = conn.execute("ROLLBACK", params: empty)
                         // A deferred constraint is checked only here.
-                        if case .constraint(_) = e { return .err(e) }
-                        return .err(.transaction(f"COMMIT failed: {e}"))
+                        if case .constraint(_) = e { return .err(mapError(e)) }
+                        return .err(mapError(.transaction(f"COMMIT failed: {e}")))
                     }
                 }
             }
@@ -217,8 +253,9 @@ pub enum SqlError: Equatable, Debug {
     case protocolError(String)
     /// A row could not be decoded into the target `Decode` type.
     case decode(String)
-    /// Every connection of the pool stayed in use for the whole wait. The text says
-    /// what each of them is used for. Nothing was sent.
+    /// Every connection of the pool stayed in use for the whole wait, and the text says
+    /// what each of them is used for. Or the block around the call still reads rows from
+    /// this connection. Nothing was sent.
     case busy(String)
     /// The connection or pool has already been closed.
     case closed
@@ -259,7 +296,7 @@ impl Display for SqlError {
             case let .server(msg) => f"server error: {msg}"
             case let .protocolError(msg) => f"protocol error: {msg}"
             case let .decode(msg) => f"decode error: {msg}"
-            case let .busy(msg) => f"pool is busy: {msg}"
+            case let .busy(msg) => f"connection is busy: {msg}"
             case .closed => "connection closed"
         }
     }

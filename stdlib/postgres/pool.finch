@@ -30,6 +30,11 @@ impl sql.SqlDriver for PostgresServer {
     static func create(_ config: PostgresConfig) -> PostgresServer { PostgresServer(config: config) }
 
     func dialect() -> sql.SqlDialect { .postgres }
+
+    func withRows<T, E>(
+        on connection: PostgresConn, _ sqlText: String, params: [sql.SqlValue],
+        mapError: ((sql.SqlError) -> E) & Send, _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> { connection.readRows(sqlText, params: params, for: .once, mapError: mapError, body) }
 }
 
 impl connections.Driver for PostgresServer {

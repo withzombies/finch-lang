@@ -40,11 +40,12 @@ func lockLimit(_ wire: [UInt8]) -> Int? {
     return strings.parseInt(String.fromUtf8Lossy(wire.slice(2..<wire.count))).ok()
 }
 
-// The low byte of SQLite's error number, and the codes 252 to 255 which
+// The low byte of SQLite's error number, and the codes 250 to 255 which
 // sqlite_rt.rs in finch-rt uses for errors of its own.
 func classifySqliteError(_ code: Int, _ text: String) -> sql.SqlError {
     let msg = f"{text} (SQLite error {code})"
     return match code {
+        case 250 => sql.writesNeedTransaction()
         case 252 => .decode(text)
         case 253 => .protocolError(text)
         case 254 => .connection(text)

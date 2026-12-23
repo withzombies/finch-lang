@@ -1,0 +1,210 @@
+// Read the rows of a statement while the server sends them. A server gives up after 60 seconds
+// if the program does not read, so keep slow work out of the block or raise `net_write_timeout`.
+// ```finch
+// import mysql
+// import sql
+// func heaviest(_ pool: mysql.MySqlPool) -> Result<Int, sql.SqlError> {
+//     pool.withRows("SELECT weight FROM birds WHERE seen > ?", params: [.int(2020)]) { rows in
+//         var most = 0
+//         for row in rows {
+//             let weight = (row?).int("weight")?
+//             if weight > most { most = weight }
+//         }
+//         return .ok(most)
+//     }
+// }
+// ```
+
+// The rest of a reply after the names of the columns.
+class MySqlRows {
+    let wire: MySqlWire
+    let session: sql.RowSession
+    let statement: Int
+    let columns: [MySqlColDef]
+    // 1 after the packet that ends the rows.
+    let isComplete: Atomic<Int>
+    let failure: Mutex<sql.SqlError?> = Mutex(nil)
+}
+
+// What `MySqlRows` found at the front of the bytes that have arrived.
+enum MySqlPart {
+    // Whole packets with rows.
+    case rows([UInt8])
+    // The end, which is already dealt with.
+    case end
+    // Nothing whole. The next packet ends after this many bytes, or a later one.
+    case partial(Int)
+    case invalid(sql.SqlError)
+}
+
+let mysqlBlockBytes = 65_536
+
+impl MySqlConn {
+    func readRows<T, E>(
+        _ sqlText: String, params: [sql.SqlValue], for session: sql.RowSession,
+        mapError: ((sql.SqlError) -> E) & Send, _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> {
+        sql.readRows(over: self.link, for: session, mapError: mapError, ask: { stream in
+            let wire = self.wire.copy(stream: stream)
+            let (nativeSql, boundParams) = match wire.bind(sqlText, params) {
+                case let .ok(bound) => bound
+                case let .err(refused) => { return .ok(.refused(refused)) }
+            }
+            if session == .once, case let .refused(error) = wire.exchangeText("START TRANSACTION READ ONLY")? {
+                return .ok(.refused(error))
+            }
+            let started = wire.startRows(nativeSql, boundParams, session)?
+            if session == .once, case let .refused(error) = started {
+                _ = wire.exchangeText("ROLLBACK")?
+                return .ok(.refused(sql.explainRefusedWrite(error)))
+            }
+            return .ok(started)
+        }, body)
+    }
+}
+
+impl MySqlWire {
+    func startRows(
+        _ nativeSql: String, _ boundParams: [sql.SqlValue], _ session: sql.RowSession
+    ) -> Result<connections.Reply<MySqlRows, sql.SqlError>, sql.SqlError> {
+        let statement = match self.prepare(nativeSql, boundParams)? {
+            case let .answer(statement) => statement
+            case let .refused(error) => { return .ok(.refused(error)) }
+        }
+        writePacket(self.stream, seq: 0, payload: buildStmtExecutePayload(statement, boundParams))?
+        let (columns, isComplete): ([MySqlColDef], Int) = match self.readResultHead()? {
+            case let .answer(.columns(columns)) => (columns, 0)
+            case .answer(.outcome(_)) => ([], 1)
+            case let .refused(error) => {
+                self.closeStatement(statement)?
+                return .ok(.refused(error))
+            }
+        }
+        return .ok(.answer(MySqlRows(
+            wire: self, session: session, statement: statement, columns: columns, isComplete: Atomic(isComplete)
+        )))
+    }
+
+    // Closes the connection in the middle of a reply. The server ends its transaction.
+    func abandon() {
+        self.stream.close()
+        self.remember(self.state.status.read() & (SERVER_STATUS_IN_TRANS ^ 0xffff))
+    }
+
+    func settle(_ rows: MySqlRows) -> Result<Void, sql.SqlError> {
+        self.closeStatement(rows.statement)?
+        if rows.session == .kept { return .ok(()) }
+        // It has only read, so there is nothing that this could lose.
+        return self.exchangeText("COMMIT").map { _ in () }
+    }
+}
+
+impl sql.RowReply for MySqlRows {
+    func next() -> Result<sql.RowBlock?, sql.SqlError> {
+        while self.isComplete.read() == 0 {
+            let part: MySqlPart = self.wire.stream.consume { data, start in self.part(data, start) }
+            match part {
+                case let .rows(packets) => {
+                    let columns = self.columns
+                    return .ok(.some(sql.RowBlock.of(size: packets.count) { decodeMySqlRows(packets, columns) }))
+                }
+                case .end => {}
+                case let .invalid(error) => { return .err(error) }
+                case let .partial(count) => {
+                    self.wire.stream.waitForMore(until: count).mapError { e in sql.sqlErrorFromIO(e) }?
+                }
+            }
+        }
+        let failure: sql.SqlError? = self.failure.withLock { failure in (nil, failure) }
+        if let error = failure { return .err(error) }
+        return .ok(nil)
+    }
+
+    func finish() -> Result<Void, sql.SqlError> {
+        let rest = sql.skipRows(self, for: self.session)
+        if self.isComplete.read() == 0 || self.wire.settle(self).isErr { self.wire.abandon() }
+        return rest.map { _ in () }
+    }
+}
+
+impl MySqlRows {
+    // Runs while the bytes still belong to the stream. If the task is cancelled in here, the
+    // next one finds the same packet again.
+    func part(_ data: [UInt8], _ start: Int) -> (Int, MySqlPart) {
+        var at = start
+        while true {
+            let (end, isWhole) = mysqlMessageEnd(data, at)
+            if end - at > MYSQL_MESSAGE_LIMIT { return (0, .invalid(.protocolError(f"mysql message exceeds {MYSQL_MESSAGE_LIMIT} bytes"))) }
+            let isFirst = at == start
+            if !isWhole {
+                return if isFirst { (0, .partial(end - start)) } else { (at - start, .rows(data.slice(start..<at))) }
+            }
+            if end == at + 4 { return (0, .invalid(.protocolError("empty mysql packet"))) }
+            let first = data[at + 4]
+            // A row starts with 0. These packets are short.
+            let isEnd = first == 255 || (first == 254 && isEofPacket(data.slice((at + 4)..<end), okLayout: self.wire.deprecateEof))
+            if !isFirst && (isEnd || end - start > mysqlBlockBytes) { return (at - start, .rows(data.slice(start..<at))) }
+            if isEnd {
+                if let error = self.note(data.slice((at + 4)..<end)).err() { return (0, .invalid(error)) }
+                return (end - start, .end)
+            }
+            at = end
+        }
+        return (0, .end)
+    }
+
+    func note(_ packet: [UInt8]) -> Result<Void, sql.SqlError> {
+        match checkReply(packet)? {
+            case .ok(_) => { self.wire.remember(statusFlags(packet, okLayout: self.wire.deprecateEof)?) }
+            // The server can also give up between two rows.
+            case let .err(error) => { _ = self.failure.update { _ in .some(error) } }
+        }
+        _ = self.isComplete.add(1)
+        return .ok(())
+    }
+}
+
+// Where the message at `at` ends, with all of its packets, and whether it has arrived. If not,
+// at least the bytes up to the first number are missing.
+func mysqlMessageEnd(_ data: [UInt8], _ at: Int) -> (Int, Bool) {
+    var next = at
+    while next + 4 <= data.count {
+        let size = Int(data[next]) + Int(data[next + 1]) * 256 + Int(data[next + 2]) * 65536
+        next += 4 + size
+        if next > data.count { return (next, false) }
+        if size < MYSQL_PACKET_LIMIT { return (next, true) }
+    }
+    return (next + 4, false)
+}
+
+func decodeMySqlRows(_ packets: [UInt8], _ columns: [MySqlColDef]) -> sql.DecodedRows {
+    var values: [[sql.SqlValue]] = []
+    var problem: sql.SqlError? = nil
+    var at = 0
+    while at < packets.count {
+        let (end, _) = mysqlMessageEnd(packets, at)
+        match decodeBinaryRow(mysqlMessage(packets, at, end), cols: columns) {
+            case let .ok(cells) => { values = values.appending(cells) }
+            case let .err(error) => {
+                problem = .some(error)
+                break
+            }
+        }
+        at = end
+    }
+    return sql.DecodedRows.of(columns: columns.map { column in column.name }, values: values, problem: problem)
+}
+
+// The content of a message without the headers of its packets.
+func mysqlMessage(_ data: [UInt8], _ start: Int, _ end: Int) -> [UInt8] {
+    if end - start < 4 + MYSQL_PACKET_LIMIT { return data.slice((start + 4)..<end) }
+    var message: [UInt8] = []
+    var at = start
+    while at < end {
+        let rest = end - at - 4
+        let size = if rest < MYSQL_PACKET_LIMIT { rest } else { MYSQL_PACKET_LIMIT }
+        message = message.appending(contentsOf: data.slice((at + 4)..<(at + 4 + size)))
+        at += 4 + size
+    }
+    return message
+}

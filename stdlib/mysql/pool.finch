@@ -28,6 +28,11 @@ impl sql.SqlDriver for MySqlServer {
     static func create(_ config: MySqlConfig) -> MySqlServer { MySqlServer(config: config) }
 
     func dialect() -> sql.SqlDialect { .mysql }
+
+    func withRows<T, E>(
+        on connection: MySqlConn, _ sqlText: String, params: [sql.SqlValue],
+        mapError: ((sql.SqlError) -> E) & Send, _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> { connection.readRows(sqlText, params: params, for: .once, mapError: mapError, body) }
 }
 
 impl connections.Driver for MySqlServer {

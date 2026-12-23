@@ -1,0 +1,314 @@
+// Read rows from a reply that a test controls. The drivers test real replies.
+
+@Test import collections
+@Test import tasks
+
+// `count` rows in blocks of `perBlock`, numbered from 0.
+class NumberReply {
+    let count: Int
+    let perBlock: Int = 10
+    // The statement fails after the last row.
+    let failure: SqlError? = nil
+    // This row cannot be decoded.
+    let badRow: Int = -1
+    // The time that the server needs for a block.
+    let pause: (() -> Void) & Send = {}
+    let taken: Atomic<Int> = Atomic(0)
+    let readers: Atomic<Int> = Atomic(0)
+    let finished: Atomic<Int> = Atomic(0)
+}
+
+impl RowReply for NumberReply {
+    func next() -> Result<RowBlock?, SqlError> {
+        // Two tasks must not read the reply at once.
+        precondition(self.readers.add(1) == 1)
+        let pause = self.pause
+        scoped { pause() } onExit: { _ = self.readers.add(-1) }
+        let start = self.taken.fetchAdd(self.perBlock)
+        if start >= self.count {
+            guard let error = self.failure, start < self.count + self.perBlock else { return .ok(nil) }
+            return .err(error)
+        }
+        let end = if start + self.perBlock < self.count { start + self.perBlock } else { self.count }
+        let bad = self.badRow
+        return .ok(.some(RowBlock.of(size: 100_000) {
+            var cells: [[SqlValue]] = []
+            for n in start..<end {
+                if n == bad { return DecodedRows.of(columns: ["n"], values: cells, problem: .some(.decode("bad row"))) }
+                cells = cells.appending([.int(n)])
+            }
+            return DecodedRows.of(columns: ["n"], values: cells)
+        }))
+    }
+
+    func finish() -> Result<Void, SqlError> {
+        _ = self.finished.add(1)
+        return skipRows(self, for: .kept).map { _ in () }
+    }
+}
+
+func reading<T>(
+    _ reply: NumberReply, _ body: (SqlRows<SqlRow, SqlError>) -> Result<T, SqlError>
+) -> Result<T, SqlError> {
+    lendRows(reply, for: .kept, mapError: { e in e }, body)
+}
+
+func numbers(_ rows: SqlRows<SqlRow, SqlError>) -> Result<[Int], SqlError> {
+    var out: [Int] = []
+    for row in rows { out = out.appending((row?).int("n")?) }
+    return .ok(out)
+}
+
+func upTo(_ count: Int) -> [Int] {
+    var out: [Int] = []
+    for n in 0..<count { out = out.appending(n) }
+    return out
+}
+
+@Test
+func rowsArriveInOrderInALoopAndInParallel() {
+    for count in [0, 1, 9, 10, 11, 20, 1000] {
+        #expect(reading(NumberReply(count: count), numbers) == .ok(upTo(count)))
+        for limit in [0, 1, 3, 100] {
+            let ordered = reading(NumberReply(count: count)) { rows in
+                collections.collectResults(rows.tryParMapOrdered(limit: limit) { row in row.int("n") }.toArray())
+            }
+            #expect(ordered == .ok(upTo(count)))
+            let free = reading(NumberReply(count: count)) { rows in
+                collections.collectResults(rows.tryParMap(limit: limit) { row in row.int("n") }.toArray())
+            }
+            #expect(free.map { all in all.sorted() } == .ok(upTo(count)))
+        }
+    }
+}
+
+@Test
+func rowsErrorOfTheDatabaseIsTheLastItem() {
+    let late: SqlError = .server("division by zero")
+    let seen = reading(NumberReply(count: 25, failure: .some(late))) { rows in
+        var items: [Result<Int, SqlError>] = []
+        for row in rows { items = items.appending(row.andThen { row in row.int("n") }) }
+        // Another loop finds nothing more, and no second error.
+        for _ in rows { items = items.appending(.ok(-1)) }
+        return .ok(items)
+    }
+    let expected: [Result<Int, SqlError>] = upTo(25).map { n in .ok(n) }
+    #expect(seen == .ok(expected.appending(.err(late))))
+    let parallel = reading(NumberReply(count: 25, failure: .some(late))) { rows in
+        .ok(rows.tryParMapOrdered { row in row.int("n") }.toArray())
+    }
+    #expect(parallel == seen)
+}
+
+@Test
+func rowsEndAtOneThatCannotBeDecoded() {
+    let expected: [Result<Int, SqlError>] = upTo(13).map { n in .ok(n) }
+    let seen = reading(NumberReply(count: 200, badRow: 13)) { rows in
+        var items: [Result<Int, SqlError>] = []
+        for row in rows { items = items.appending(row.andThen { row in row.int("n") }) }
+        return .ok(items)
+    }
+    #expect(seen == .ok(expected.appending(.err(.decode("bad row")))))
+    let parallel = reading(NumberReply(count: 200, badRow: 13)) { rows in
+        .ok(rows.tryParMapOrdered { row in row.int("n") }.toArray())
+    }
+    #expect(parallel == seen)
+}
+
+@Test
+func rowsGoOnAfterAnErrorOfTryMap() {
+    let odd = reading(NumberReply(count: 5)) { rows in
+        let odd = rows.tryMap { row in row.int("n") }.tryMap { n -> Result<Int, SqlError> in
+            if n % 2 == 1 { .ok(n * 10) } else { .err(.decode(f"{n} is even")) }
+        }
+        var items: [Result<Int, SqlError>] = []
+        for n in odd { items = items.appending(n) }
+        return .ok(items)
+    }
+    let expected: [Result<Int, SqlError>] = [
+        .err(.decode("0 is even")), .ok(10), .err(.decode("2 is even")), .ok(30), .err(.decode("4 is even"))
+    ]
+    #expect(odd == .ok(expected))
+}
+
+@Test
+func rowsTryMapReachesTheParallelForms() {
+    let doubled = reading(NumberReply(count: 100)) { rows in
+        let twice = rows.tryMap { row in row.int("n").map { n in 2 * n } }
+        return collections.collectResults(twice.tryParMapOrdered { n in .ok(n + 1) }.toArray())
+    }
+    #expect(doubled == .ok(upTo(100).map { n in 2 * n + 1 }))
+}
+
+@Test
+func rowsSharedByTasksGoToOneEach() {
+    let sums = reading(NumberReply(count: 1000, failure: .some(.server("late")))) { rows in
+        // Each task returns its sum, or the error.
+        .ok(upTo(8).parMap(limit: 8) { _ -> Result<Int, SqlError> in
+            var sum = 0
+            for row in rows { sum += (row?).int("n")? }
+            return .ok(sum)
+        })
+    }
+    guard case let .ok(sums) = sums else { #expect(false); return }
+    #expect(sums.filter { sum in sum.isErr } == [.err(.server("late"))])
+}
+
+@Test
+func rowsKeptAfterTheBlockAreClosed() {
+    let reply = NumberReply(count: 100)
+    let kept = reading(reply) { rows in .ok(rows) }
+    guard case let .ok(rows) = kept else { #expect(false); return }
+    let taken = reply.taken.read()
+    for _ in 0..<2 {
+        var items: [Result<SqlRow, SqlError>] = []
+        for row in rows { items = items.appending(row) }
+        #expect(items == [.err(.closed)])
+    }
+    let late = rows.tryParMapOrdered { row in row.int("n") }.toArray()
+    #expect(late == [.err(.closed)])
+    #expect(reply.taken.read() == taken)
+}
+
+@Test
+func rowsFinishOnEveryOrdinaryExit() {
+    let stopped = NumberReply(count: 1000)
+    let first = reading(stopped) { rows in
+        for row in rows { return (row?).int("n") }
+        return .ok(-1)
+    }
+    #expect(first == .ok(0) && stopped.finished.read() == 1)
+    // An error among the rest is reported, unless the block has failed itself.
+    let failing: SqlError = .server("late")
+    #expect(reading(NumberReply(count: 50, failure: .some(failing))) { _ in .ok(1) } == .err(failing))
+    let own: Result<Int, SqlError> = reading(NumberReply(count: 50, failure: .some(failing))) { _ in .err(.decode("mine")) }
+    #expect(own == .err(.decode("mine")))
+    // The block got the error and decided to go on.
+    let handled = reading(NumberReply(count: 50, failure: .some(failing))) { rows in
+        var count = 0
+        for row in rows { if row.isOk { count += 1 } }
+        return .ok(count)
+    }
+    #expect(handled == .ok(50))
+}
+
+@Test
+func rowsLeftOfAPoolAreSkippedOnlyUpToAMebibyte() {
+    // Blocks count as 100,000 bytes each.
+    #expect(skipRows(NumberReply(count: 100), for: .once) == .ok(true))
+    let long = NumberReply(count: 100_000)
+    #expect(skipRows(long, for: .once) == .ok(false))
+    #expect(long.taken.read() == 110)
+    #expect(skipRows(long, for: .kept) == .ok(true))
+}
+
+@Test
+func rowsAFailedCallStopsTheReading() {
+    let reply = NumberReply(count: 1_000_000)
+    var taken = 0
+    let result: Result<Int, SqlError> = reading(reply) { rows in
+        let checked = rows.tryParMapOrdered(limit: 4) { row -> Result<Int, SqlError> in
+            let n = row.int("n")?
+            return if n == 1000 { .err(.decode("stop")) } else { .ok(n) }
+        }
+        for n in checked {
+            if n.isErr {
+                taken = reply.taken.read()
+                return n
+            }
+        }
+        return .ok(0)
+    }
+    #expect(result == .err(.decode("stop")))
+    #expect(taken < 20_000)
+}
+
+@Test
+func rowsASlowReaderStopsTheServer() {
+    let reply = NumberReply(count: 1_000_000)
+    let taken = reading(reply) { rows in
+        let read = rows.tryParMapOrdered { row in row.int("n") }
+        for n in read {
+            _ = n?
+            tasks.sleep(milliseconds: 200)
+            return .ok(reply.taken.read())
+        }
+        return .ok(0)
+    }
+    guard case let .ok(taken) = taken else { #expect(false); return }
+    // A few blocks for each core.
+    #expect(taken < 20_000)
+}
+
+class Calls {
+    let inside: Atomic<Int> = Atomic(0)
+    let most: Atomic<Int> = Atomic(0)
+}
+
+@Test
+func rowsRunTheirCallsTogether() {
+    let calls = Calls()
+    let all = reading(NumberReply(count: 64)) { rows in
+        collections.collectResults(rows.tryParMap(limit: 8) { row in
+            let now = calls.inside.add(1)
+            tasks.sleep(milliseconds: 5)
+            if now > calls.most.read() { _ = calls.most.add(now - calls.most.read()) }
+            _ = calls.inside.add(-1)
+            return row.int("n")
+        }.toArray())
+    }
+    #expect(all.isOk)
+    #expect(calls.most.read() >= 6 && calls.most.read() <= 8)
+}
+
+@Test
+func rowsACancelledReaderLeavesTheReplyToOthers() {
+    let reply = NumberReply(count: 100, pause: { tasks.sleep(milliseconds: 20) })
+    let rest = reading(reply) { rows in
+        // This one takes the first block, which arrived with the start, and is cancelled while
+        // it waits for the second.
+        let cut = tasks.withTimeout(milliseconds: 5) { numbers(rows) }
+        #expect(cut.isErr)
+        return numbers(rows)
+    }
+    #expect(rest == .ok(upTo(100).dropFirst(10)))
+}
+
+enum ExportError: Equatable, Debug {
+    case sql(SqlError)
+    case full
+}
+
+@Test
+func rowsAndTransactionsKeepTheErrorOfTheBlock() {
+    let db = MockSqlDb.create()
+    let bad: SqlError = .server("gone")
+    db.expectQuery("birds", columns: ["n"], rows: [[.int(1)], [.int(2)]], thenError: .some(bad))
+    let late = db.withRows("SELECT n FROM birds", params: [], mapError: { e in ExportError.sql(e) }) { rows in
+        var sum = 0
+        for row in rows { sum += (row?).int("n").mapError { e in ExportError.sql(e) }? }
+        return .ok(sum)
+    }
+    #expect(late == .err(.sql(bad)))
+    let full: Result<Int, ExportError> = withTransaction(db, mapError: { e in ExportError.sql(e) }) { _ in .err(.full) }
+    #expect(full == .err(.full))
+    #expect(db.executedSql().last == .some("ROLLBACK"))
+    db.expectError("COMMIT", error: bad)
+    let lost = withTransaction(db, mapError: { e in ExportError.sql(e) }) { _ in .ok(1) }
+    #expect(lost == .err(.sql(.transaction("COMMIT failed: server error: gone"))))
+}
+
+@Test
+func rowsOfTheMockFollowTheRulesOfAConnection() {
+    let db = MockSqlDb.create()
+    db.stub("birds", reply: .rows(QueryResult.fromRows(columns: ["n"], rows: upTo(20).map { n in [.int(n)] })))
+    let inner = db.withRows("SELECT n FROM birds", params: []) { rows in
+        #expect(exec(db, "DELETE FROM birds") == .err(SqlError.from(stillReading())))
+        return numbers(rows)
+    }
+    #expect(inner == .ok(upTo(20)))
+    #expect(db.query("SELECT n FROM birds", params: []).map { all in all.count() } == .ok(20))
+    #expect(db.calls().count == 2)
+    let unknown: Result<Int, SqlError> = db.withRows("SELECT 1", params: []) { _ in .ok(1) }
+    #expect(unknown.isErr)
+}

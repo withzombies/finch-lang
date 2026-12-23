@@ -174,7 +174,26 @@ impl PostgresConn {
             }
         }
 
-        return .ok(PostgresConn.over(stream, PostgresState(serverParams: Mutex(paramsMap), txStatus: Atomic(readyStatus))))
+        let db = PostgresConn.over(stream, PostgresState(serverParams: Mutex(paramsMap), txStatus: Atomic(readyStatus)))
+        db.noticeWhenWeLeave()?
+        return .ok(db)
+    }
+
+    // A server that computes does not look at its connection, so it would go on for a cancelled
+    // query. PostgreSQL 14 and later can look every second. This keeps a value that the user or
+    // the database already has. If the server refuses, the connection works all the same.
+    func noticeWhenWeLeave() -> Result<Void, sql.SqlError> {
+        // "16.4" and "19beta1" both start with the number.
+        var major = 0
+        for digit in (self.parameter("server_version") ?? "").utf8 {
+            if digit < 48 || digit > 57 || major > 999 { break }
+            major = major * 10 + Int(digit) - 48
+        }
+        if major < 14 { return .ok(()) }
+        let name = "client_connection_check_interval"
+        return self.wire.exchangeText(
+            f"SELECT set_config('{name}', '1000', false) WHERE current_setting('{name}') = '0'"
+        ).map { _ in () }
     }
 
     static func over(_ stream: connections.WireStream, _ state: PostgresState) -> PostgresConn {
@@ -245,7 +264,11 @@ impl PostgresConn {
         }
     }
 
-    func extendedMessages(_ sqlText: String, _ params: [sql.SqlValue]) -> Result<[UInt8], sql.SqlError> {
+    // For `.once` the statement runs in a transaction that only reads. All messages go
+    // together, so that costs no round trip.
+    func extendedMessages(
+        _ sqlText: String, _ params: [sql.SqlValue], for session: sql.RowSession = .kept
+    ) -> Result<[UInt8], sql.SqlError> {
         // The server reports this setting at login and after each change.
         let escapes = self.parameter("standard_conforming_strings") == .some("off")
         let (queryText, values) = sql.bindPlaceholders(sqlText, params: params, for: .postgres, backslashEscapes: .some(escapes))?
@@ -261,53 +284,11 @@ impl PostgresConn {
         if size > PG_MAX_MESSAGE { return .err(.syntax(f"a PostgreSQL statement with its parameters is limited to 1 GiB, not {size} bytes")) }
 
         let batch = bytes.ByteWriter.empty()
-
-        // 1. Parse ('P'): unnamed stmt "", query, param OIDs
-        let parseW = bytes.ByteWriter.empty()
-        parseW.writeU8(0)
-        writeCString(parseW, queryText)
-        parseW.writeU16BE(UInt16(values.count))
-        for v in values {
-            parseW.writeI32BE(Int32(pgParamOid(v)))
-        }
-        batch.writeBytes(writeFramed(80, parseW.toBytes()))
-
-        // 2. Bind ('B'): unnamed portal "", unnamed stmt "", text format for all params, values, text results
-        let bindW = bytes.ByteWriter.empty()
-        bindW.writeU8(0)
-        bindW.writeU8(0)
-        bindW.writeI16BE(0)
-        bindW.writeU16BE(UInt16(values.count))
-        for cell in cells {
-            match cell {
-                case let .some(raw) => {
-                    bindW.writeI32BE(Int32(raw.count))
-                    bindW.writeBytes(raw)
-                }
-                case nil => {
-                    bindW.writeI32BE(-1)
-                }
-            }
-        }
-        bindW.writeI16BE(0)
-        batch.writeBytes(writeFramed(66, bindW.toBytes()))
-
-        // 3. Describe ('D'): portal 'P', name ""
-        let descW = bytes.ByteWriter.empty()
-        descW.writeU8(80)
-        descW.writeU8(0)
-        batch.writeBytes(writeFramed(68, descW.toBytes()))
-
-        // 4. Execute ('E'): portal "", max rows 0 (unlimited)
-        let execW = bytes.ByteWriter.empty()
-        execW.writeU8(0)
-        execW.writeI32BE(0)
-        batch.writeBytes(writeFramed(69, execW.toBytes()))
-
-        // 5. Sync ('S')
-        let empty: [UInt8] = []
-        batch.writeBytes(writeFramed(83, empty))
-
+        if session == .once { writeStatement(batch, "BEGIN READ ONLY", oids: [], cells: [], describe: false) }
+        writeStatement(batch, queryText, oids: values.map(pgParamOid), cells: cells, describe: true)
+        if session == .once { writeStatement(batch, "COMMIT", oids: [], cells: [], describe: false) }
+        // Sync ('S')
+        batch.writeBytes(writeFramed(83, []))
         return .ok(batch.toBytes())
     }
 
@@ -340,6 +321,21 @@ impl PostgresWire {
         writeCString(w, sqlText)
         self.stream.writeAll(writeFramed(81, w.toBytes())).mapError { e in sql.sqlErrorFromIO(e) }?
         return self.readQueryCycle()
+    }
+
+    func rememberSetting(_ payload: [UInt8]) -> Result<Void, sql.SqlError> {
+        let (name, value) = parseParameter(payload)?
+        self.state.serverParams.withLock { known in
+            var next = known
+            next[name] = value
+            return (next, ())
+        }
+        return .ok(())
+    }
+
+    func rememberStatus(_ payload: [UInt8]) {
+        guard let status = payload.first else { return }
+        _ = self.state.txStatus.add(Int(status) - self.state.txStatus.read())
     }
 
     // ReadyForQuery ends every reply, so only that returns `.ok`.
@@ -382,12 +378,7 @@ impl PostgresWire {
                 // 'A' is a notification for a session that listens. It can arrive at any time.
             } else if tag == 83 {
                 // 'S' ParameterStatus, a setting that this session has changed
-                let (name, value) = parseParameter(payload)?
-                self.state.serverParams.withLock { known in
-                    var next = known
-                    next[name] = value
-                    return (next, ())
-                }
+                self.rememberSetting(payload)?
             } else if tag == 84 {
                 // 'T' RowDescription. All rows can share this array of labels.
                 match parseRowDescription(payload) {
@@ -423,10 +414,7 @@ impl PostgresWire {
                 firstError = .some(parseErrorResponse(payload))
             } else if tag == 90 {
                 // 'Z' ReadyForQuery
-                if !payload.isEmpty {
-                    let prev = self.state.txStatus.read()
-                    _ = self.state.txStatus.add(Int(payload[0]) - prev)
-                }
+                self.rememberStatus(payload)
                 done = true
             } else {
                 return .err(.protocolError(f"unexpected postgres message tag {Int(tag)}"))
@@ -441,8 +429,20 @@ impl PostgresWire {
 }
 
 impl sql.SqlExecutor for PostgresConn {
-    func pinned<T>(_ body: (PostgresConn) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        self.link.hold { held in body(PostgresConn(wire: self.wire, link: held)) }
+    func withRows<T, E>(
+        _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,
+        _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> { self.readRows(sqlText, params: params, for: .kept, mapError: mapError, body) }
+
+    func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (PostgresConn) -> Result<T, E>) -> Result<T, E> {
+        var own: E? = nil
+        let result = self.link.hold { held in
+            body(PostgresConn(wire: self.wire, link: held)).mapError { error -> sql.SqlError in
+                own = .some(error)
+                return .closed
+            }
+        }
+        return sql.blockResult(result, error: own, mapError)
     }
 
     func dialect() -> sql.SqlDialect {

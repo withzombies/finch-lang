@@ -186,8 +186,9 @@ func servePgStartupRes(_ rawStream: connections.WireStream, _ opts: PgServerOpti
 
     // ParameterStatus + BackendKeyData + ReadyForQuery
     let ps = bytes.ByteWriter.empty()
+    // Later versions get one more statement after the login, which the counts here leave out.
     writeCString(ps, "server_version")
-    writeCString(ps, "16.4-finch")
+    writeCString(ps, "13.4-finch")
     let _ = stream.writeAll(writeFramed(83, ps.toBytes()))
     let bk = bytes.ByteWriter.empty()
     bk.writeI32BE(1234)

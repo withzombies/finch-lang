@@ -148,7 +148,9 @@ impl SqliteDb {
     func runUnlessLocked(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult?, sql.SqlError> {
         let bound = self.bind(sqlText, params)?
         return self.turns.run {
-            let wire = self.answer(bound.0, bound.1)?
+            // Another task can close the connection while this one waits.
+            if self.isClosed() { return .err(.closed) }
+            let wire = rt_sqlite_query(self.handle.dbId, bound.0, bound.1)
             if lockLimit(wire).isSome { return .ok(nil) }
             return decodeQueryResultWire(wire).map { result in .some(result) }
         }
@@ -160,26 +162,27 @@ impl SqliteDb {
         return .ok((bound.0, encodeParamsWire(bound.1)))
     }
 
-    // Another task can close the connection while this one waits.
-    func answer(_ sqlText: String, _ params: [UInt8]) -> Result<[UInt8], sql.SqlError> {
-        if self.isClosed() { return .err(.closed) }
-        return .ok(rt_sqlite_query(self.handle.dbId, sqlText, params))
-    }
-
     // The task sleeps while another connection has the lock. A wait inside SQLite
     // would block a thread, which the owner of the lock may need to finish.
     func send(_ sqlText: String, params: [UInt8]) -> Result<sql.QueryResult, sql.SqlError> {
         self.turns.run {
-            let start = rt_monotonic_micros()
-            var pause = 1
-            while true {
-                let wire = self.answer(sqlText, params)?
-                guard let limit = lockLimit(wire) else { return decodeQueryResultWire(wire) }
-                let left = limit - (rt_monotonic_micros() - start) / 1000
-                if left <= 0 { return .err(classifySqliteError(5, "database is locked")) }
-                tasks.sleep(milliseconds: if pause < left { pause } else { left })
-                pause = if pause < 8 { pause * 2 } else { 10 }
-            }
+            decodeQueryResultWire(self.untilUnlocked { rt_sqlite_query(self.handle.dbId, sqlText, params) }?)
+        }
+    }
+
+    // Tries again as long as another connection has the lock.
+    func untilUnlocked(_ ask: () -> [UInt8]) -> Result<[UInt8], sql.SqlError> {
+        let start = rt_monotonic_micros()
+        var pause = 1
+        while true {
+            // Another task can close the connection while this one waits.
+            if self.isClosed() { return .err(.closed) }
+            let wire = ask()
+            guard let limit = lockLimit(wire) else { return .ok(wire) }
+            let left = limit - (rt_monotonic_micros() - start) / 1000
+            if left <= 0 { return .err(classifySqliteError(5, "database is locked")) }
+            tasks.sleep(milliseconds: if pause < left { pause } else { left })
+            pause = if pause < 8 { pause * 2 } else { 10 }
         }
     }
 
@@ -221,8 +224,20 @@ impl SqliteDb {
 }
 
 impl sql.SqlExecutor for SqliteDb {
-    func pinned<T>(_ body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        self.block(body)
+    func withRows<T, E>(
+        _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,
+        _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> { self.readRows(sqlText, params: params, for: .kept, mapError: mapError, body) }
+
+    func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (SqliteDb) -> Result<T, E>) -> Result<T, E> {
+        var own: E? = nil
+        let result = self.block { held in
+            body(held).mapError { error -> sql.SqlError in
+                own = .some(error)
+                return .closed
+            }
+        }
+        return sql.blockResult(result, error: own, mapError)
     }
 
     func dialect() -> sql.SqlDialect {

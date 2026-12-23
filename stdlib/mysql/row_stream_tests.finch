@@ -1,0 +1,153 @@
+// The packets of `withRows`, byte for byte, and a reply that arrives in pieces.
+
+// The status of a server in a transaction, and of one outside.
+let myOpen = 3
+let myIdle = 2
+
+func myPacket(_ seq: Int, _ payload: [UInt8]) -> [UInt8] {
+    let size = payload.count
+    let head: [UInt8] = [UInt8(size % 256), UInt8(size / 256 % 256), UInt8(size / 65536), UInt8(seq % 256)]
+    return head.appending(contentsOf: payload)
+}
+
+func myOk(_ status: Int) -> [UInt8] { myPacket(1, [0, 0, 0, UInt8(status), 0, 0, 0]) }
+
+// Statement 9 with one column and no parameters.
+func myPrepared() -> [UInt8] {
+    myPacket(1, [0, 9, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]).appending(contentsOf: myPacket(2, myBuildColDef("n", colType: MYSQL_TYPE_LONGLONG)))
+}
+
+func myHead() -> [UInt8] {
+    myPacket(1, [1]).appending(contentsOf: myPacket(2, myBuildColDef("n", colType: MYSQL_TYPE_LONGLONG)))
+}
+
+func myNumberRow(_ n: Int) -> [UInt8] {
+    myPacket(n % 200 + 3, [0, 0, UInt8(n % 256), UInt8(n / 256), 0, 0, 0, 0, 0, 0])
+}
+
+// The packet after the last row, in the layout of an OK packet.
+func myEnd(_ status: Int) -> [UInt8] { myPacket(4, [254, 0, 0, UInt8(status), 0, 0, 0]) }
+
+func myRowsReply(_ numbers: [Int], end: [UInt8]) -> [UInt8] {
+    numbers.reduce(myHead()) { all, n in all.appending(contentsOf: myNumberRow(n)) }.appending(contentsOf: end)
+}
+
+/// Reads one command for each reply and returns the commands. COM_STMT_CLOSE has no reply.
+func myPeer(_ server: connections.WireStream, _ replies: [[UInt8]], size: Int = 1_000_000) -> [[UInt8]] {
+    var commands: [[UInt8]] = []
+    for reply in replies {
+        guard case let .ok((_, body)) = readPacket(server) else { return commands }
+        commands = commands.appending(body)
+        var at = 0
+        while at < reply.count {
+            let end = if at + size < reply.count { at + size } else { reply.count }
+            _ = server.writeAll(reply.slice(at..<end))
+            at = end
+        }
+    }
+    return commands
+}
+
+func myNumbers(_ rows: sql.SqlRows<sql.SqlRow, sql.SqlError>) -> Result<[Int], sql.SqlError> {
+    var all: [Int] = []
+    for row in rows { all = all.appending((row?).int("n")?) }
+    return .ok(all)
+}
+
+func myCommand(_ code: UInt8, _ text: String) -> [UInt8] { [code].appending(contentsOf: text.utf8.toArray()) }
+
+@Test
+func myRowsRunInATransactionThatOnlyReads() {
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = sharedMyConn(client)
+    par let commands = myPeer(server, [
+        myOk(myOpen), myPrepared(), myRowsReply([1, 2, 300], end: myEnd(myOpen)), [], myOk(myIdle),
+    ])
+    let read = db.readRows("SELECT n FROM t", params: [], for: .once, mapError: { e in e }, myNumbers)
+    #expect(read == .ok([1, 2, 300]))
+    let sent = commands
+    #expect(sent.count == 5)
+    #expect(sent[0] == myCommand(COM_QUERY, "START TRANSACTION READ ONLY"))
+    #expect(sent[1] == myCommand(COM_STMT_PREPARE, "SELECT n FROM t"))
+    #expect(sent[2].slice(0..<5) == [COM_STMT_EXECUTE, 9, 0, 0, 0])
+    #expect(sent[3] == [COM_STMT_CLOSE, 9, 0, 0, 0])
+    #expect(sent[4] == myCommand(COM_QUERY, "COMMIT"))
+    #expect(!db.isClosed())
+}
+
+@Test
+func myRowsReadAReplyInPiecesOfAnySize() {
+    for size in [1, 2, 3, 5, 7, 64, 100_000] {
+        for fails in [false, true] {
+            let (client, server) = connections.WireStream.memoryPair()
+            let db = sharedMyConn(client)
+            let end = if fails { myPacket(5, myBuildErrPacket(code: 1317, state: "70100", msg: "interrupted")) } else { myEnd(myIdle) }
+            par let commands = myPeer(server, [myPrepared(), myRowsReply([41, 42], end: end), []], size: size)
+            var good: [Int] = []
+            let read = db.withRows("SELECT n", params: []) { rows in
+                for row in rows { good = good.appending((row?).int("n")?) }
+                return .ok(1)
+            }
+            #expect(good == [41, 42])
+            #expect(read.isErr == fails)
+            #expect(commands.last == .some([COM_STMT_CLOSE, 9, 0, 0, 0]))
+            #expect(!db.isClosed())
+        }
+    }
+}
+
+@Test
+func myRowsExplainARefusedWriteAndRollBack() {
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = sharedMyConn(client)
+    let error = myPacket(1, myBuildErrPacket(code: 1792, state: "25006", msg: "Cannot execute statement in a READ ONLY transaction."))
+    par let commands = myPeer(server, [myOk(myOpen), myPrepared(), error, [], myOk(myIdle)])
+    let refused = db.readRows("INSERT INTO t VALUES (1)", params: [], for: .once, mapError: { e in e }, myNumbers)
+    #expect(refused == .err(sql.writesNeedTransaction()))
+    #expect(commands.last == .some(myCommand(COM_QUERY, "ROLLBACK")))
+    #expect(!db.isClosed())
+}
+
+/// A short rest is read, and a long one closes a connection that was lent for this statement.
+@Test
+func myRowsCloseTheConnectionOnlyIfMuchIsLeft() {
+    var many: [Int] = []
+    for n in 0..<120_000 { many = many.appending(n % 60_000) }
+    for (numbers, session, isClosed) in [([1, 2, 3], sql.RowSession.once, false), (many, .once, true), (many, .kept, false)] {
+        let (client, server) = connections.WireStream.memoryPair()
+        let db = sharedMyConn(client)
+        withScope { scope in
+            scope.spawn {
+                let reply = myRowsReply(numbers, end: myEnd(myIdle))
+                _ = if session == .once {
+                    myPeer(server, [myOk(myOpen), myPrepared(), reply, [], myOk(myIdle)])
+                } else {
+                    myPeer(server, [myPrepared(), reply, []])
+                }
+            }
+            let first = db.readRows("SELECT n", params: [], for: session, mapError: { e in e }) { rows in
+                for row in rows { return row.map { _ in 1 } }
+                return .ok(0)
+            }
+            #expect(first == .ok(1))
+            #expect(db.isClosed() == isClosed)
+            db.close()
+            server.close()
+        }
+    }
+}
+
+/// A message of 16 MiB or more comes in several packets, and the last can be empty.
+@Test
+func myMessagesOfSeveralPacketsAreJoined() {
+    let large = "x".repeating(MYSQL_PACKET_LIMIT).utf8.toArray()
+    let head: [UInt8] = [255, 255, 255, 0]
+    let first = head.appending(contentsOf: large)
+    for tail in [0, 5] {
+        let data = first.appending(contentsOf: myPacket(1, "y".repeating(tail).utf8.toArray()))
+        let (end, isWhole) = mysqlMessageEnd(data, 0)
+        #expect(isWhole && end == data.count)
+        #expect(mysqlMessage(data, 0, end).count == MYSQL_PACKET_LIMIT + tail)
+        #expect(!mysqlMessageEnd(first, 0).1)
+    }
+}

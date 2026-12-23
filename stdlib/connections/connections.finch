@@ -55,8 +55,9 @@ pub enum Problem: Equatable, Debug {
     case io(IOError)
     /// The connection or the pool was closed before.
     case closed
-    /// Every connection of the pool stayed in use for the whole wait. The text says what
-    /// each of them is used for. Nothing was sent.
+    /// Every connection of the pool stayed in use for the whole wait, and the text says what
+    /// each of them is used for. Or the block around the call still reads a reply from this
+    /// connection. Nothing was sent.
     case busy(String)
     /// The program used a connection in a place where it cannot work. The text says what
     /// to do. Nothing was sent.

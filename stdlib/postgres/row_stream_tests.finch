@@ -1,0 +1,201 @@
+// The messages of `withRows`, byte for byte, and a reply that arrives in pieces.
+
+@Test import tasks
+
+let pgIdle: UInt8 = 73
+
+func pgHead(_ server: connections.WireStream, begins: Bool) {
+    if begins {
+        _ = server.writeAll(writeFramed(49, []))
+        _ = server.writeAll(writeFramed(50, []))
+        pgSendCmdComplete(server, "BEGIN")
+    }
+    _ = server.writeAll(writeFramed(49, []))
+    _ = server.writeAll(writeFramed(50, []))
+    pgSendRowDesc(server, cols: [("n", 20)])
+}
+
+// The messages up to Sync, each with its tag.
+func pgRequest(_ server: connections.WireStream) -> [(UInt8, [UInt8])] {
+    var all: [(UInt8, [UInt8])] = []
+    while case let .ok(message) = readBackendMessage(server) {
+        all = all.appending(message)
+        if message.0 == 83 { return all }
+    }
+    return all
+}
+
+func pgTags(_ messages: [(UInt8, [UInt8])]) -> [UInt8] { messages.map { message in message.0 } }
+
+func pgNumbers(_ rows: sql.SqlRows<sql.SqlRow, sql.SqlError>) -> Result<[Int], sql.SqlError> {
+    var all: [Int] = []
+    for row in rows { all = all.appending((row?).int("n")?) }
+    return .ok(all)
+}
+
+/// All statements go in one message group, and Execute has no row limit. With one the server
+/// would not use parallel workers.
+@Test
+func pgRowsSendOneGroupWithoutARowLimit() {
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = sharedPgConn(client)
+    par let request = { () -> [(UInt8, [UInt8])] in
+        let request = pgRequest(server)
+        pgHead(server, begins: true)
+        for n in 1..<4 { pgSendDataRow(server, cells: [.some(f"{n}")]) }
+        pgSendCmdComplete(server, "SELECT 3")
+        _ = server.writeAll(writeFramed(49, []))
+        _ = server.writeAll(writeFramed(50, []))
+        pgSendCmdComplete(server, "COMMIT")
+        pgSendReady(server, status: pgIdle)
+        return request
+    }()
+    let read = db.readRows("SELECT n FROM t", params: [], for: .once, mapError: { e in e }, pgNumbers)
+    #expect(read == .ok([1, 2, 3]))
+    let sent = request
+    // Parse, Bind, Execute for BEGIN and COMMIT, with Describe for the statement, and one Sync.
+    #expect(pgTags(sent) == [80, 66, 69, 80, 66, 68, 69, 80, 66, 69, 83])
+    #expect(String.fromUtf8Lossy(sent[0].1).contains("BEGIN READ ONLY"))
+    #expect(String.fromUtf8Lossy(sent[7].1).contains("COMMIT"))
+    for message in sent { if message.0 == 69 { #expect(message.1 == [0, 0, 0, 0, 0]) } }
+    #expect(!db.isClosed())
+}
+
+/// Two rows, an error between other messages, and a reply cut at every byte.
+@Test
+func pgRowsReadAReplyInPiecesOfAnySize() {
+    for size in [1, 2, 3, 5, 7, 64, 100_000] {
+        let (client, server) = connections.WireStream.memoryPair()
+        let (whole, copy) = connections.WireStream.memoryPair()
+        pgHead(whole, begins: false)
+        pgSendDataRow(whole, cells: [.some("41")])
+        _ = whole.writeAll(writeFramed(83, "TimeZone\0UTC\0".utf8.toArray()))
+        pgSendDataRow(whole, cells: [.some("42")])
+        pgSendError(whole, code: "22012", msg: "division by zero")
+        pgSendReady(whole, status: pgIdle)
+        whole.close()
+        var reply: [UInt8] = []
+        while case let .ok(part) = copy.readBytes(maxBytes: 65_536) {
+            if part.isEmpty { break }
+            reply = reply.appending(contentsOf: part)
+        }
+        let db = sharedPgConn(client)
+        withScope { scope in
+            scope.spawn {
+                _ = pgRequest(server)
+                var at = 0
+                while at < reply.count {
+                    let end = if at + size < reply.count { at + size } else { reply.count }
+                    _ = server.writeAll(reply.slice(at..<end))
+                    tasks.yieldNow()
+                    at = end
+                }
+            }
+            var good: [Int] = []
+            let read = db.withRows("SELECT n", params: []) { rows in
+                var failure: sql.SqlError? = nil
+                for row in rows {
+                    match row {
+                        case let .ok(row) => { good = good.appending(row.int("n")?) }
+                        case let .err(error) => { failure = .some(error) }
+                    }
+                }
+                return .ok(f"{failure!r}")
+            }
+            #expect(good == [41, 42])
+            #expect((read.ok() ?? "").contains("division by zero"))
+        }
+        #expect(db.parameter("TimeZone") == .some("UTC") && !db.isClosed())
+    }
+}
+
+/// The error of the statement ends the transaction, and ROLLBACK follows in the same turn.
+@Test
+func pgRowsExplainARefusedWriteAndRollBack() {
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = sharedPgConn(client)
+    par let texts = { () -> [UInt8] in
+        _ = pgRequest(server)
+        _ = server.writeAll(writeFramed(49, []))
+        _ = server.writeAll(writeFramed(50, []))
+        pgSendCmdComplete(server, "BEGIN")
+        pgSendError(server, code: "25006", msg: "cannot execute INSERT in a read-only transaction")
+        pgSendReady(server, status: 69)
+        guard case let .ok((_, body)) = readBackendMessage(server) else { return [] }
+        pgSendCmdComplete(server, "ROLLBACK")
+        pgSendReady(server, status: pgIdle)
+        return body
+    }()
+    let refused = db.readRows("INSERT INTO t VALUES (1)", params: [], for: .once, mapError: { e in e }, pgNumbers)
+    #expect(refused == .err(sql.writesNeedTransaction()))
+    #expect(String.fromUtf8Lossy(texts).contains("ROLLBACK"))
+    #expect(!db.isClosed() && db.transactionStatus() == "I")
+}
+
+/// A short rest is read, and a long one closes a connection that was lent for this statement.
+@Test
+func pgRowsCloseTheConnectionOnlyIfMuchIsLeft() {
+    for (count, session, isClosed) in [(10, sql.RowSession.once, false), (6000, .once, true), (6000, .kept, false)] {
+        let (client, server) = connections.WireStream.memoryPair()
+        let db = sharedPgConn(client)
+        withScope { scope in
+            scope.spawn {
+                _ = pgRequest(server)
+                pgHead(server, begins: session == .once)
+                for _ in 0..<count { pgSendDataRow(server, cells: [.some("0".repeating(400))]) }
+                pgSendCmdComplete(server, "SELECT")
+                pgSendReady(server, status: pgIdle)
+            }
+            let first = db.readRows("SELECT n", params: [], for: session, mapError: { e in e }) { rows in
+                for row in rows { return row.map { _ in 1 } }
+                return .ok(0)
+            }
+            #expect(first == .ok(1))
+            #expect(db.isClosed() == isClosed)
+            db.close()
+            server.close()
+        }
+    }
+}
+
+/// A server that sends nothing sensible. The connection must not go on.
+@Test
+func pgRowsRefuseMessagesThatDoNotBelongHere() {
+    for bad in [writeFramed(90, []).slice(0..<1).appending(contentsOf: [0, 0, 0, 1]), writeFramed(72, [1])] {
+        let (client, server) = connections.WireStream.memoryPair()
+        let db = sharedPgConn(client)
+        withScope { scope in
+            scope.spawn {
+                _ = pgRequest(server)
+                pgHead(server, begins: false)
+                _ = server.writeAll(bad)
+            }
+            let read = db.withRows("SELECT n", params: [], pgNumbers)
+            guard case .err(.protocolError(_)) = read else {
+                #expect(false)
+                return
+            }
+            #expect(db.isClosed())
+        }
+    }
+}
+
+/// A server that computes would not notice a cancelled query without this setting.
+@Test
+func pgLoginAsksNewServersToNoticeAClosedConnection() {
+    for (version, asks, refuses) in [("13.9", false, false), ("14.0", true, false), ("19beta1 (Debian)", true, true), ("", false, false)] {
+        let (client, server) = connections.WireStream.memoryPair()
+        let state = PostgresState(serverParams: Mutex(["server_version": version]), txStatus: Atomic(73))
+        let db = PostgresConn.over(client, state)
+        par let asked = { () -> String in
+            guard case let .ok((tag, body)) = readBackendMessage(server) else { return "" }
+            if refuses { pgSendError(server, code: "42704", msg: "unrecognized") } else { pgSendCmdComplete(server, "SELECT 1") }
+            pgSendReady(server, status: pgIdle)
+            return if tag == 81 { String.fromUtf8Lossy(body) } else { "" }
+        }()
+        #expect(db.noticeWhenWeLeave() == .ok(()))
+        #expect(!db.isClosed())
+        db.close()
+        #expect(asked.contains("client_connection_check_interval") == asks)
+    }
+}

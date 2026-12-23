@@ -51,7 +51,7 @@ func pgTrustAuthConnectAndServerParameters() {
         }
         match PostgresConn.connect(cfg) {
             case let .ok(conn) => {
-                #expect(conn.parameter("server_version") == .some("16.4-finch"))
+                #expect(conn.parameter("server_version") == .some("13.4-finch"))
                 #expect(conn.transactionStatus() == "I")
                 #expect(conn.dialect() == .postgres)
                 conn.close()
@@ -83,7 +83,7 @@ func pgCleartextAuthSuccessAndFailure() {
         }
         match PostgresConn.connect(goodCfg) {
             case let .ok(conn) => {
-                #expect(conn.parameter("server_version") == .some("16.4-finch"))
+                #expect(conn.parameter("server_version") == .some("13.4-finch"))
                 conn.close()
             }
             case .err(_) => #expect(false)
@@ -220,7 +220,7 @@ func pgStartTlsRequireRejectsNAndPreferFallsBack() {
         }
         match PostgresConn.connect(prefCfg) {
             case let .ok(conn) => {
-                #expect(conn.parameter("server_version") == .some("16.4-finch"))
+                #expect(conn.parameter("server_version") == .some("13.4-finch"))
                 conn.close()
             }
             case .err(_) => #expect(false)

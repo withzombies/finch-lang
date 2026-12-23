@@ -23,6 +23,18 @@ pub trait SqlDriver: connections.Driver {
 
     /// The SQL that the server understands.
     func dialect() -> SqlDialect
+
+    /// `SqlExecutor.withRows` for a connection that the pool lent for this statement only. It
+    /// refuses a statement that writes, with `writesNeedTransaction`. So it may close the
+    /// connection if the block stops early and much is left. See `RowSession.once`.
+    ///
+    /// Every driver has to implement this. Without that it returns `.server`.
+    func withRows<T, E>(
+        on connection: Self.Connection, _ sqlText: String, params: [SqlValue],
+        mapError: ((SqlError) -> E) & Send, _ body: (SqlRows<SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> {
+        .err(mapError(.server("this driver cannot lend rows, because it does not implement withRows(on:_:params:mapError:_:)")))
+    }
 }
 
 /// Lends connections to statements and transactions. Tasks can share it. Pass it to
@@ -107,9 +119,36 @@ impl<D: SqlDriver & Send> SqlExecutor for SqlPool<D> where D.Connection: SqlExec
         self.pool.withConnection(for: "COMMIT") { conn in conn.commitTransaction() }
     }
 
-    func pinned<T>(_ body: (SqlPool<D>) -> Result<T, SqlError>) -> Result<T, SqlError> {
-        self.pool.withConnection(for: "a transaction") { conn in conn.pinned { conn in
-            body(self.copy(pool: self.pool.lending(conn)))
+    func withRows<T, E>(
+        _ sqlText: String, params: [SqlValue], mapError: ((SqlError) -> E) & Send,
+        _ body: (SqlRows<SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> {
+        let driver = self.pool.driver()
+        // A transaction has its connection for longer than this statement.
+        let isKept = self.pool.isLending()
+        var own: E? = nil
+        let result = self.pool.withConnection(for: sqlText, refusing: .some(stillReadingPool())) { conn in
+            let result = if isKept {
+                conn.withRows(sqlText, params: params, mapError: mapError, body)
+            } else {
+                driver.withRows(on: conn, sqlText, params: params, mapError: mapError, body)
+            }
+            return result.mapError { error -> SqlError in
+                own = .some(error)
+                return .closed
+            }
+        }
+        return blockResult(result, error: own, mapError)
+    }
+
+    func pinned<T, E>(mapError: ((SqlError) -> E) & Send, _ body: (SqlPool<D>) -> Result<T, E>) -> Result<T, E> {
+        var own: E? = nil
+        let result = self.pool.withConnection(for: "a transaction") { conn in conn.pinned { conn in
+            body(self.copy(pool: self.pool.lending(conn))).mapError { error -> SqlError in
+                own = .some(error)
+                return .closed
+            }
         } }
+        return blockResult(result, error: own, mapError)
     }
 }

@@ -1,0 +1,154 @@
+// The statement that stays open while a block reads its rows.
+
+@Test import fs
+@Test import tempfile
+
+let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n"
+
+func firstRow(_ db: SqliteDb, _ text: String) -> Result<Int, sql.SqlError> {
+    db.withRows(text, params: []) { rows in
+        for row in rows { return (row?).intAt(0) }
+        return .ok(-1)
+    }
+}
+
+@Test
+func sqliteRowsComputeOnlyWhatTheLoopAsksFor() {
+    let sum = inMemory().andThen { db in
+        db.withRows(endless, params: []) { rows in
+            var sum = 0
+            for row in rows {
+                let i = (row?).int("i")?
+                if i > 1000 { return .ok(sum) }
+                sum += i
+            }
+            return .ok(-1)
+        }
+    }
+    #expect(sum == .ok(500500))
+}
+
+@Test
+func sqliteRowsEndTheStatementOnEveryExit() {
+    let done = inMemory().andThen { db -> Result<Void, sql.SqlError> in
+        _ = db.execBatch("CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (1), (2)")?
+        #expect(firstRow(db, endless) == .ok(1))
+        // An open statement would lock the table.
+        _ = db.execBatch("DROP TABLE t; CREATE TABLE t (n INTEGER)")?
+        let cancelled = tasks.withTimeout(milliseconds: 50) {
+            db.withRows(endless, params: []) { rows in
+                for row in rows {
+                    _ = row?
+                    tasks.sleep(milliseconds: 5000)
+                }
+                return .ok(0)
+            }
+        }
+        #expect(cancelled == .err(.expired))
+        _ = db.execBatch("DROP TABLE t")?
+        return .ok(())
+    }
+    #expect(done == .ok(()))
+}
+
+@Test
+func sqliteALateEndDoesNotTouchTheNextStatement() {
+    let done = inMemory().andThen { db -> Result<Void, sql.SqlError> in
+        let id = db.handle.dbId
+        let noValues: [UInt8] = [0, 0, 0, 0]
+        let old = SqliteRows.over(id, rt_sqlite_rows_open(id, endless, noValues, true))?
+        let new = SqliteRows.over(id, rt_sqlite_rows_open(id, endless, noValues, true))?
+        #expect(old.number != new.number)
+        _ = rt_sqlite_rows_end(id, old.number)
+        #expect(rt_sqlite_rows_next(id, new.number, false)[0] == 1)
+        #expect(rt_sqlite_rows_next(id, old.number, false)[0] == 0)
+        #expect(new.finish() == .ok(()))
+        #expect(rt_sqlite_rows_next(id, new.number, false)[0] == 0)
+        return .ok(())
+    }
+    #expect(done == .ok(()))
+}
+
+/// To interrupt a statement that writes would undo the whole transaction.
+@Test
+func sqliteACancelledReaderOfAWriteKeepsTheTransaction() {
+    let count = inMemory().andThen { db -> Result<Int, sql.SqlError> in
+        _ = db.execBatch("CREATE TABLE t (n INTEGER)")?
+        let text = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000) INSERT INTO t SELECT i FROM n RETURNING n"
+        return sql.withTransaction(db) { tx in
+            _ = sql.exec(tx, "INSERT INTO t VALUES (0)")?
+            for _ in 0..<20 {
+                let one = tx.withRows(text, params: []) { rows in
+                    // The loop stops, which cancels the tasks that still read.
+                    for n in rows.tryParMap(limit: 4, { row in row.int("n") }) { return n }
+                    return .ok(-1)
+                }
+                #expect(one.isOk)
+            }
+            return sql.queryOne(tx, "SELECT count(*) AS n FROM t") { row in row.int("n") }
+        }
+    }
+    #expect(count == .ok(100_001))
+}
+
+@Test
+func sqliteAPoolRefusesWritesInWithRows() {
+    let done = openPool(":memory:", maxConnections: 1).andThen { pool -> Result<Void, sql.SqlError> in
+        _ = pool.execBatch("CREATE TABLE t (n INTEGER)")?
+        for text in ["INSERT INTO t VALUES (1)", "INSERT INTO t VALUES (1) RETURNING n", "DROP TABLE t"] {
+            let refused = pool.withRows(text, params: []) { _ in .ok(1) }
+            #expect(refused == .err(sql.writesNeedTransaction()))
+        }
+        #expect(sql.queryOne(pool, "SELECT count(*) AS n FROM t") { row in row.int("n") } == .ok(0))
+        return .ok(())
+    }
+    #expect(done == .ok(()))
+}
+
+@Test
+func sqliteRowsWaitForAnotherConnectionThatWrites() {
+    let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let path = folder.path() + "/rows.db"
+        let seen = SqliteDb.open(path).andThen { owner -> Result<Int, sql.SqlError> in
+            _ = owner.execBatch("CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (7)")?
+            let reader = SqliteDb.open(path)?
+            _ = reader.execBatch("PRAGMA busy_timeout = 5000")?
+            return owner.pinned { owner in
+                _ = owner.execBatch("BEGIN EXCLUSIVE")?
+                par let read = firstRow(reader, "SELECT n FROM t")
+                tasks.sleep(milliseconds: 50)
+                _ = owner.execBatch("COMMIT")?
+                return read
+            }
+        }
+        #expect(seen == .ok(7))
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+@Test
+func sqliteRowsRefuseASecondStatementAndBadText() {
+    let done = inMemory().andThen { db -> Result<Void, sql.SqlError> in
+        #expect(firstRow(db, "SELECT 1; SELECT 2").isErr)
+        #expect(firstRow(db, "SELECT $1").isErr)
+        #expect(firstRow(db, "-- nothing") == .ok(-1))
+        // The rows before a text that is not UTF-8 still arrive.
+        let text = "SELECT 'ok' AS v UNION ALL SELECT CAST(x'ff' AS TEXT)"
+        let found = db.withRows(text, params: []) { rows in
+            var good: [String] = []
+            var errors = 0
+            for row in rows {
+                match row {
+                    case let .ok(row) => { good = good.appending(row.text("v")?) }
+                    case .err(_) => { errors += 1 }
+                }
+            }
+            #expect(errors == 1)
+            return .ok(good)
+        }
+        #expect(found == .ok(["ok"]))
+        return .ok(())
+    }
+    #expect(done == .ok(()))
+}

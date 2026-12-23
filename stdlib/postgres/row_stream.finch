@@ -1,0 +1,193 @@
+// Read the rows of a statement while the server sends them. TCP makes the server wait if the
+// program reads slowly.
+// ```finch
+// import postgres
+// import sql
+// func heaviest(_ pool: postgres.PostgresPool) -> Result<Int, sql.SqlError> {
+//     pool.withRows("SELECT weight FROM birds WHERE seen > $1", params: [.int(2020)]) { rows in
+//         var most = 0
+//         for row in rows {
+//             let weight = (row?).int("weight")?
+//             if weight > most { most = weight }
+//         }
+//         return .ok(most)
+//     }
+// }
+// ```
+
+// The rest of a reply after the names of the columns.
+class PostgresRows {
+    let wire: PostgresWire
+    let session: sql.RowSession
+    let columns: [PgColMeta]
+    // 1 after ReadyForQuery, the last message.
+    let isComplete: Atomic<Int> = Atomic(0)
+    // The text of an ErrorResponse. ReadyForQuery still follows.
+    let failure: Mutex<[UInt8]?> = Mutex(nil)
+}
+
+// What `PostgresRows` found at the front of the bytes that have arrived.
+enum PgPart {
+    // Whole DataRow messages.
+    case rows([UInt8])
+    // Another message, which is already dealt with.
+    case other
+    // Nothing whole. The next message ends after this many bytes.
+    case partial(Int)
+    case invalid(sql.SqlError)
+}
+
+let pgBlockBytes = 65_536
+
+impl PostgresConn {
+    func readRows<T, E>(
+        _ sqlText: String, params: [sql.SqlValue], for session: sql.RowSession,
+        mapError: ((sql.SqlError) -> E) & Send, _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> {
+        sql.readRows(over: self.link, for: session, mapError: mapError, ask: { stream in
+            let messages = match self.extendedMessages(sqlText, params, for: session) {
+                case let .ok(messages) => messages
+                case let .err(refused) => { return .ok(.refused(refused)) }
+            }
+            stream.writeAll(messages).mapError { e in sql.sqlErrorFromIO(e) }?
+            return self.wire.copy(stream: stream).startRows(session)
+        }, body)
+    }
+}
+
+impl PostgresWire {
+    // Reads up to the columns of the statement.
+    func startRows(_ session: sql.RowSession) -> Result<connections.Reply<PostgresRows, sql.SqlError>, sql.SqlError> {
+        while true {
+            let (tag, payload) = readBackendMessage(self.stream)?
+            // '1' and '2' for each statement, 'C' for BEGIN, 'N' Notice, 'A' Notification.
+            if tag == 49 || tag == 50 || tag == 67 || tag == 78 || tag == 65 { continue }
+            if tag == 83 {
+                self.rememberSetting(payload)?
+            } else if tag == 110 {
+                // 'n' NoData, for a statement without rows
+                return .ok(.answer(PostgresRows(wire: self, session: session, columns: [])))
+            } else if tag == 84 {
+                // 'T' RowDescription
+                return .ok(.answer(PostgresRows(wire: self, session: session, columns: parseRowDescription(payload)?)))
+            } else if tag == 69 {
+                // 'E' ErrorResponse
+                let rest = PostgresRows(wire: self, session: session, columns: [], failure: Mutex(.some(payload)))
+                let error = rest.next().err() ?? parseErrorResponse(payload)
+                _ = rest.finish()
+                return if self.stream.isClosed() { .err(error) } else { .ok(.refused(error)) }
+            } else {
+                return .err(.protocolError(f"unexpected postgres message tag {Int(tag)}"))
+            }
+        }
+        return .err(.closed)
+    }
+}
+
+impl sql.RowReply for PostgresRows {
+    func next() -> Result<sql.RowBlock?, sql.SqlError> {
+        while self.isComplete.read() == 0 {
+            let part: PgPart = self.wire.stream.consume { data, start in self.part(data, start) }
+            match part {
+                case let .rows(messages) => {
+                    let columns = self.columns
+                    return .ok(.some(sql.RowBlock.of(size: messages.count) { decodePgRows(messages, columns) }))
+                }
+                case .other => {}
+                case let .invalid(error) => { return .err(error) }
+                case let .partial(count) => {
+                    if let error = self.wire.stream.waitForMore(until: count).err() {
+                        // A server that ends the session says why before it hangs up.
+                        return .err(self.serverError() ?? sql.sqlErrorFromIO(error))
+                    }
+                }
+            }
+        }
+        if let error = self.serverError() {
+            _ = self.failure.update { _ in nil }
+            return .err(error)
+        }
+        return .ok(nil)
+    }
+
+    func finish() -> Result<Void, sql.SqlError> {
+        let rest = sql.skipRows(self, for: self.session)
+        if self.isComplete.read() == 0 {
+            self.wire.stream.close()
+        } else if self.session == .once && self.wire.inTransaction() && self.wire.exchangeText("ROLLBACK").isErr {
+            self.wire.stream.close()
+        }
+        return rest.map { _ in () }
+    }
+}
+
+impl PostgresRows {
+    func serverError() -> sql.SqlError? {
+        guard let payload = self.failure.read() else { return nil }
+        let error = parseErrorResponse(payload)
+        return .some(if self.session == .once { sql.explainRefusedWrite(error) } else { error })
+    }
+
+    // Runs while the bytes still belong to the stream. If the task is cancelled in here, the
+    // next one finds the same message again.
+    func part(_ data: [UInt8], _ start: Int) -> (Int, PgPart) {
+        var at = start
+        while at + 5 <= data.count {
+            let size = pgMessageSize(data, at)
+            if size < 4 || size > 67_108_864 { return (0, .invalid(.protocolError(f"invalid postgres message length {size}"))) }
+            let end = at + 1 + size
+            if data[at] == 68 {
+                // 'D' DataRow
+                if end > data.count || (at > start && end - start > pgBlockBytes) { break }
+                at = end
+                continue
+            }
+            if at > start { break }
+            if end > data.count { return (0, .partial(end - start)) }
+            if let error = self.note(data[at], data.slice((at + 5)..<end)).err() { return (0, .invalid(error)) }
+            return (end - start, .other)
+        }
+        if at > start { return (at - start, .rows(data.slice(start..<at))) }
+        return (0, .partial(if at + 5 <= data.count { 1 + pgMessageSize(data, at) } else { 5 }))
+    }
+
+    func note(_ tag: UInt8, _ payload: [UInt8]) -> Result<Void, sql.SqlError> {
+        if tag == 90 {
+            // 'Z' ReadyForQuery
+            self.wire.rememberStatus(payload)
+            _ = self.isComplete.add(1)
+        } else if tag == 69 {
+            // 'E' ErrorResponse
+            _ = self.failure.update { _ in .some(payload) }
+        } else if tag == 83 {
+            // 'S' ParameterStatus
+            return self.wire.rememberSetting(payload)
+        } else if !(tag == 67 || tag == 73 || tag == 49 || tag == 50 || tag == 78 || tag == 65) {
+            // 'C' CommandComplete, 'I' EmptyQueryResponse, and '1' and '2' for the COMMIT
+            return .err(.protocolError(f"unexpected postgres message tag {Int(tag)}"))
+        }
+        return .ok(())
+    }
+}
+
+func pgMessageSize(_ data: [UInt8], _ at: Int) -> Int {
+    Int(data[at + 1]) * 16777216 + Int(data[at + 2]) * 65536 + Int(data[at + 3]) * 256 + Int(data[at + 4])
+}
+
+func decodePgRows(_ messages: [UInt8], _ columns: [PgColMeta]) -> sql.DecodedRows {
+    var values: [[sql.SqlValue]] = []
+    var problem: sql.SqlError? = nil
+    var at = 0
+    while at < messages.count {
+        let end = at + 1 + pgMessageSize(messages, at)
+        match parseDataRow(messages.slice((at + 5)..<end), cols: columns) {
+            case let .ok(cells) => { values = values.appending(cells) }
+            case let .err(error) => {
+                problem = .some(error)
+                break
+            }
+        }
+        at = end
+    }
+    return sql.DecodedRows.of(columns: columns.map { column in column.name }, values: values, problem: problem)
+}

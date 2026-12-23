@@ -115,6 +115,14 @@ impl WireStream {
         return self.pending.bytes.fill(chunk: 65536, from: { n in self.rawReadSome(n) })
     }
 
+    /// Waits until `count` bytes have arrived that nobody has taken. With this and `consume`
+    /// a task takes a message whole or not at all, so another one can go on after it was
+    /// cancelled.
+    pub func waitForMore(until count: Int) -> Result<Void, IOError> {
+        while self.bufferedCount() < count { self.waitForMore()? }
+        return .ok(())
+    }
+
     /// Reads one byte.
     pub func readByte() -> Result<UInt8, IOError> {
         let one = self.readExact(1)?

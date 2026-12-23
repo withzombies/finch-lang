@@ -48,6 +48,37 @@ func writeFramed(_ tag: UInt8, _ payload: [UInt8]) -> [UInt8] {
     return w.toBytes()
 }
 
+// Parse ('P'), Bind ('B') and Execute ('E') of an unnamed statement, with parameters and
+// results as text and no limit on the rows. A limit would rule out a parallel plan.
+func writeStatement(_ out: bytes.ByteWriter, _ text: String, oids: [Int], cells: [[UInt8]?], describe: Bool) {
+    let parse = bytes.ByteWriter.empty()
+    parse.writeU8(0)
+    writeCString(parse, text)
+    parse.writeU16BE(UInt16(oids.count))
+    for oid in oids { parse.writeI32BE(Int32(oid)) }
+    out.writeBytes(writeFramed(80, parse.toBytes()))
+
+    let bind = bytes.ByteWriter.empty()
+    bind.writeU8(0)
+    bind.writeU8(0)
+    bind.writeI16BE(0)
+    bind.writeU16BE(UInt16(cells.count))
+    for cell in cells {
+        if let raw = cell {
+            bind.writeI32BE(Int32(raw.count))
+            bind.writeBytes(raw)
+        } else {
+            bind.writeI32BE(-1)
+        }
+    }
+    bind.writeI16BE(0)
+    out.writeBytes(writeFramed(66, bind.toBytes()))
+
+    // Describe ('D') the portal, for the names and types of the columns.
+    if describe { out.writeBytes(writeFramed(68, [80, 0])) }
+    out.writeBytes(writeFramed(69, [0, 0, 0, 0, 0]))
+}
+
 func readBackendMessage(_ stream: connections.WireStream) -> Result<(UInt8, [UInt8]), sql.SqlError> {
     let header = stream.readExact(5).mapError { e in sql.sqlErrorFromIO(e) }?
     let tag = header[0]

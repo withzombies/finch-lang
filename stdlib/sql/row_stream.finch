@@ -1,0 +1,355 @@
+// Read the rows of a statement as they arrive. `SqlExecutor.withRows` lends them to a block.
+// ```finch
+// import sql
+// let db = sql.MockSqlDb.create()
+// db.expectQuery("FROM birds", columns: ["weight"], rows: [[.int(9)], [.int(18)], [.int(510)]])
+// let heavy = db.withRows("SELECT weight FROM birds", params: []) { rows in
+//     for weight in rows.tryMap({ row in row.int("weight") }) {
+//         let weight = weight?
+//         if weight > 10 { return .ok(weight) }
+//     }
+//     return .ok(0)
+// }
+// precondition(heavy == .ok(18))
+// ```
+
+import connections
+import iter
+
+/// The rows of one statement, inside a `withRows` block. Read them with `for`. Each item is a
+/// `Result`. After an error from the database the rows end. If the statement fails before its
+/// first row, the block does not run and the call returns the error.
+///
+/// Several tasks can read them at once, and each row goes to one of them. An error also goes
+/// to only one, so check the result of every task. `tryParMap` does this for you. After the
+/// block a loop over them gets one `.closed` error and ends.
+pub class SqlRows<T, E> {
+    let feed: RowFeed
+    let convert: ((SqlRow) -> Result<T, SqlError>) & Send
+    let mapError: ((SqlError) -> E) & Send
+}
+
+/// The position of one `for` in `SqlRows`. All of them take from the same rows.
+pub class SqlRowCursor<T, E> {
+    let rows: SqlRows<T, E>
+    var block: [SqlRow] = []
+    var next: Int = 0
+    // Comes after the rows of `block`.
+    var problem: SqlError? = nil
+    var isOver: Bool = false
+}
+
+impl<T, E> Iterable for SqlRows<T, E> {
+    func cursor(in scope: Scope) -> SqlRowCursor<T, E> { SqlRowCursor(rows: self) }
+}
+
+impl<T, E> Cursor for SqlRowCursor<T, E> {
+    func next() -> Result<T, E>? {
+        while true {
+            if self.next < self.block.count {
+                let row = self.block[self.next]
+                self.next += 1
+                return .some(self.rows.read(.ok(row)))
+            }
+            if let problem = self.problem {
+                self.problem = nil
+                self.rows.feed.endRows()
+                return .some(.err(self.rows.mapError(problem)))
+            }
+            if self.isOver { return nil }
+            match self.rows.feed.next() {
+                case let .ok(.some(block)) => {
+                    let found = block.decode()
+                    self.block = found.rows
+                    self.problem = found.problem
+                    self.isOver = found.problem.isSome
+                    self.next = 0
+                }
+                case .ok(nil) => { self.isOver = true }
+                case let .err(error) => {
+                    self.isOver = true
+                    return .some(.err(self.rows.mapError(error)))
+                }
+            }
+        }
+        return nil
+    }
+}
+
+impl<T, E> SqlRows<T, E> {
+    /// The same rows, changed by `transform`. If it fails, the error is the item of this row
+    /// and the next row still follows.
+    pub func tryMap<U>(_ transform: ((T) -> Result<U, SqlError>) & Send) -> SqlRows<U, E> {
+        let convert = self.convert
+        return SqlRows(feed: self.feed, convert: { row in convert(row).andThen(transform) }, mapError: self.mapError)
+    }
+
+    func read(_ row: Result<SqlRow, SqlError>) -> Result<T, E> { row.andThen(self.convert).mapError(self.mapError) }
+}
+
+impl<T: Send, E: Send> SqlRows<T, E> {
+    /// Decodes rows and calls `transform` on every core. The results come as they finish. At
+    /// most `limit` calls run at a time, or one for each core without it.
+    ///
+    /// If the results are read slowly, the calls wait, then the reading, then the server. For
+    /// rows that need almost no work a plain loop is faster.
+    pub func tryParMap<U: Send>(
+        limit: Int = 0, _ transform: ((T) -> Result<U, E>) & Send
+    ) -> Stream<Result<U, E>> {
+        self.feed.decoded().parMap(limit: if limit > 0 { limit } else { rt_task_cores() }) { row in self.read(row).andThen(transform) }
+    }
+
+    /// Like `tryParMap`, but the results come in the order of the rows.
+    pub func tryParMapOrdered<U: Send>(
+        limit: Int = 0, _ transform: ((T) -> Result<U, E>) & Send
+    ) -> Stream<Result<U, E>> {
+        self.feed.decoded().parMapOrdered(limit: if limit > 0 { limit } else { rt_task_cores() }) { row in self.read(row).andThen(transform) }
+    }
+}
+
+// ------------------------------------------------------------ for drivers
+
+/// Helps to write the `mapError:` form of `SqlExecutor.pinned` around a call that knows only
+/// `SqlError`, such as `connections.Link.hold`. Returns the error of the block if it had one, or
+/// else the result of the call.
+/// ```finch
+/// import connections
+/// import sql
+/// func pinned<T, E>(
+///     _ link: connections.Link<sql.SqlError>, mapError: (sql.SqlError) -> E,
+///     _ body: (connections.Link<sql.SqlError>) -> Result<T, E>
+/// ) -> Result<T, E> {
+///     var own: E? = nil
+///     let result = link.hold { held in
+///         body(held).mapError { error -> sql.SqlError in
+///             own = .some(error)
+///             // Nobody sees this one.
+///             return .closed
+///         }
+///     }
+///     return sql.blockResult(result, error: own, mapError)
+/// }
+/// ```
+pub func blockResult<T, E>(_ result: Result<T, SqlError>, error own: E?, _ mapError: (SqlError) -> E) -> Result<T, E> {
+    if let own = own { return .err(own) }
+    return result.mapError(mapError)
+}
+
+/// Rows that a driver read from the server together, not decoded yet. A driver makes blocks of
+/// whole rows and at most 64 KiB, or one larger row. It never waits to fill one.
+pub struct RowBlock {
+    let size: Int
+    /// Decodes the rows. Any task can call this, also while the next block is read, so it must
+    /// not touch the connection.
+    pub let decode: (() -> DecodedRows) & Send
+}
+
+/// The rows of one block.
+pub struct DecodedRows {
+    let rows: [SqlRow]
+    let problem: SqlError?
+}
+
+impl RowBlock {
+    /// A block that took `size` bytes on the wire.
+    pub static func of(size: Int, decode: (() -> DecodedRows) & Send) -> RowBlock { RowBlock(size: size, decode: decode) }
+}
+
+impl DecodedRows {
+    /// The rows with these `values`. After a `problem` no more rows follow.
+    pub static func of(columns: [String], values: [[SqlValue]], problem: SqlError? = nil) -> DecodedRows {
+        // Rows of other blocks are used on other cores. With a name list of their own, those
+        // cores do not count the uses of the same array.
+        let names = columns.map { name in name }
+        return DecodedRows(rows: values.map { cells in SqlRow(columns: names, values: cells) }, problem: problem)
+    }
+}
+
+/// The reply to one statement, which a driver reads in blocks for `lendRows`. One task at a
+/// time calls these.
+pub trait RowReply {
+    /// Returns the next rows, or nil after the last byte of the reply. An error of the
+    /// database, also one that comes only at the end, is `.err`. Later calls return nil.
+    ///
+    /// The task can be cancelled while this waits, and another one calls it again. So take a
+    /// message from the connection only when all of it has arrived.
+    func next() -> Result<RowBlock?, SqlError>
+
+    /// Called once when the block has ended, unless it was cancelled. If rows are left, ends
+    /// the statement, for example with `skipRows`. An error means that the statement failed.
+    func finish() -> Result<Void, SqlError>
+}
+
+/// How long the connection of a statement lives.
+pub enum RowSession: Equatable, Debug {
+    /// A pool lent it for this statement only. The statement must not write, and a driver may
+    /// close the connection if much is left.
+    case once
+    /// It goes on afterwards, for example with a transaction. The driver reads to the end.
+    case kept
+}
+
+/// `SqlExecutor.withRows` for a driver with a `connections.Link`. The statement gets one turn.
+///
+/// `ask` sends it and reads the start of the reply, up to the names of the columns. It returns
+/// `.refused` if the server said no and that reply was read to its end. After `.err` the
+/// connection closes. If `RowReply.finish` does not reach the end, it closes the stream itself.
+pub func readRows<R: RowReply & Send, T, E>(
+    over link: connections.Link<SqlError>, for session: RowSession, mapError: ((SqlError) -> E) & Send,
+    ask: (connections.WireStream) -> Result<connections.Reply<R, SqlError>, SqlError>,
+    _ body: (SqlRows<SqlRow, E>) -> Result<T, E>
+) -> Result<T, E> {
+    var own: E? = nil
+    let result: Result<T, SqlError> = link.withTurn(refusing: .some(stillReading())) { stream in
+        let reply = match ask(stream)? {
+            case let .answer(reply) => reply
+            case let .refused(error) => { return .ok(.refused(error)) }
+        }
+        match lendRows(reply, for: session, mapError: mapError, body) {
+            case let .ok(value) => { return .ok(.answer(value)) }
+            case let .err(error) => {
+                own = .some(error)
+                return .ok(.refused(.closed))
+            }
+        }
+    }
+    return blockResult(result, error: own, mapError)
+}
+
+/// Lends the rows of `reply` to `body` and then finishes the reply. A driver without a `Link`
+/// calls this in the turn of the statement. If the statement fails before its first row, `body`
+/// does not run.
+pub func lendRows<R: RowReply & Send, T, E>(
+    _ reply: R, for session: RowSession, mapError: ((SqlError) -> E) & Send,
+    _ body: (SqlRows<SqlRow, E>) -> Result<T, E>
+) -> Result<T, E> {
+    // A statement that fails before its first row fails the whole call.
+    let first = match reply.next() {
+        case let .ok(first) => first
+        case let .err(error) => {
+            _ = reply.finish()
+            return .err(mapError(error))
+        }
+    }
+    let feed = RowFeed(read: { reply.next() }, first: Mutex(first), ended: Atomic(if first.isSome { 0 } else { 1 }))
+    let rows: SqlRows<SqlRow, E> = SqlRows(feed: feed, convert: { row in .ok(row) }, mapError: mapError)
+    let result = scoped { body(rows) } onExit: { feed.close() }
+    // A task that was started outside the block can still wait for rows.
+    let finished = feed.turn.withPermit { reply.finish() }
+    // The block saw enough, and a pool lets nothing be written. So an error among the rest
+    // changes nothing there.
+    if result.isOk && session == .kept, let error = finished.err() { return .err(mapError(error)) }
+    return result
+}
+
+/// Reads what is left of `reply`, for `RowReply.finish`. For `.once` it stops after 1 MiB.
+/// Returns false if the end was not reached. Then the driver has to close the connection.
+pub func skipRows<R: RowReply>(_ reply: R, for session: RowSession) -> Result<Bool, SqlError> {
+    var skipped = 0
+    while session == .kept || skipped <= 1_048_576 {
+        guard let block = reply.next()? else { return .ok(true) }
+        skipped += block.size
+    }
+    return .ok(false)
+}
+
+/// The error of a call on a connection from inside the block that reads its rows.
+pub func stillReading() -> connections.Problem {
+    .busy("this task is still reading rows from this connection. Read a group and end the block first")
+}
+
+/// The same for a call on a pool from inside a block that reads rows through it.
+pub func stillReadingPool() -> connections.Problem {
+    .busy("this task is still reading rows from a connection of this pool. Read a group and end the block first, or use a second pool")
+}
+
+/// `error`, or `writesNeedTransaction` if a server refused a write because the transaction only
+/// reads. PostgreSQL, MySQL and MariaDB have the same SQLSTATE for this.
+pub func explainRefusedWrite(_ error: SqlError) -> SqlError {
+    if case let .transaction(text) = error, text.contains("SQLSTATE 25006") { writesNeedTransaction() } else { error }
+}
+
+/// The error of `withRows` on a pool for a statement that writes.
+pub func writesNeedTransaction() -> SqlError {
+    .transaction("withRows on a pool only reads. Use withTransaction for a statement that writes")
+}
+
+// Private helpers
+
+// Gives the blocks of one reply to any number of tasks.
+class RowFeed {
+    let read: (() -> Result<RowBlock?, SqlError>) & Send
+    let first: Mutex<RowBlock?>
+    // Held by the task that reads the reply.
+    let turn: Semaphore = Semaphore(1)
+    // The rows have ended for every reader. The reply may go on.
+    let ended: Atomic<Int>
+    let closed: Atomic<Int> = Atomic(0)
+}
+
+impl RowFeed {
+    func next() -> Result<RowBlock?, SqlError> {
+        self.turn.withPermit {
+            if self.closed.read() > 0 { return .err(.closed) }
+            if self.ended.read() > 0 { return .ok(nil) }
+            let ready = self.first.withLock { first in (nil, first) }
+            if ready.isSome { return .ok(ready) }
+            let block = self.read()
+            if case .ok(.some(_)) = block { return block }
+            self.endRows()
+            return block
+        }
+    }
+
+    func endRows() { _ = self.ended.add(1) }
+
+    func close() { _ = self.closed.add(1) }
+
+    // Every row in order. Blocks are decoded on several tasks, and single rows come out, so
+    // that slow work on them is spread evenly.
+    func decoded() -> Stream<Result<SqlRow, SqlError>> {
+        let blocks = iter.asStream(RowBlocks(feed: self)).parMapOrdered(limit: rt_task_cores()) { block -> DecodedRows in
+            match block {
+                case let .ok(block) => block.decode()
+                case let .err(error) => DecodedRows(rows: [], problem: .some(error))
+            }
+        }
+        let failure = BlockFailure()
+        return iter.streamFlatMap(blocks) { found -> [Result<SqlRow, SqlError>] in
+            // Later blocks may have been read already.
+            if failure.count.read() > 0 { return [] }
+            let rows: [Result<SqlRow, SqlError>] = found.rows.map { row in .ok(row) }
+            guard let problem = found.problem else { return rows }
+            _ = failure.count.add(1)
+            self.endRows()
+            return rows.appending(.err(problem))
+        }
+    }
+}
+
+class BlockFailure { let count: Atomic<Int> = Atomic(0) }
+
+class RowBlocks { let feed: RowFeed }
+
+class RowBlockCursor {
+    let feed: RowFeed
+    var isOver: Bool = false
+}
+
+impl Iterable for RowBlocks {
+    func cursor(in scope: Scope) -> RowBlockCursor { RowBlockCursor(feed: self.feed) }
+}
+
+impl Cursor for RowBlockCursor {
+    func next() -> Result<RowBlock, SqlError>? {
+        if self.isOver { return nil }
+        match self.feed.next() {
+            case let .ok(.some(block)) => { return .some(.ok(block)) }
+            case .ok(nil) => { return nil }
+            case let .err(error) => {
+                self.isOver = true
+                return .some(.err(error))
+            }
+        }
+    }
+}

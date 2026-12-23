@@ -75,8 +75,13 @@ impl<E: ConnectionError & Send> Link<E> {
 
     /// Like `request`, for one that sends again after it has read something, or that needs
     /// the state of the connection to write its message. `body` sends and reads.
-    pub func withTurn<T>(_ body: (WireStream) -> Result<Reply<T, E>, E>) -> Result<T, E> {
-        self.turns.run { self.complete { body(self.now(canSend: true)) } }
+    ///
+    /// `body` can also give parts of a long reply to a block of the program, and child tasks
+    /// can read them. A call from there on this connection gets `refusing` as its error.
+    pub func withTurn<T>(
+        refusing: Problem? = nil, _ body: (WireStream) -> Result<Reply<T, E>, E>
+    ) -> Result<T, E> {
+        self.turns.run(refusing: refusing) { self.complete { body(self.now(canSend: true)) } }
     }
 
     /// Gives the connection to `body` until it ends, for a transaction for example. Child

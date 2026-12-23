@@ -13,6 +13,9 @@
 pub enum MockSqlReply: Equatable, Debug {
     /// Return these rows for a query. An execution uses the result’s affected count and insert ID.
     case rows(QueryResult)
+    /// Return these rows from `withRows` and then the error. A query and an execution return
+    /// only the error.
+    case rowsThenFailure(QueryResult, SqlError)
     /// Return an affected count and optional insert ID. A query receives the same summary with no rows.
     case exec(ExecOutcome)
     /// Return the supplied error when a query or execution matches the expectation.
@@ -45,6 +48,8 @@ pub class MockSqlDb {
     var mockDialect: SqlDialect
     var expectations: [MockSqlExpectation]
     var history: [MockSqlCall]
+    // While a `withRows` block runs.
+    var isReading: Bool
 }
 
 impl MockSqlDb {
@@ -57,12 +62,14 @@ impl MockSqlDb {
     pub static func create(dialect: SqlDialect) -> MockSqlDb {
         let exps: [MockSqlExpectation] = []
         let calls: [MockSqlCall] = []
-        return MockSqlDb(mockDialect: dialect, expectations: exps, history: calls)
+        return MockSqlDb(mockDialect: dialect, expectations: exps, history: calls, isReading: false)
     }
 
-    /// Queues a one-shot query reply for SQL containing `fragment`.
-    pub func expectQuery(_ fragment: String, columns: [String], rows: [[SqlValue]]) {
-        let reply: MockSqlReply = .rows(QueryResult.fromRows(columns: columns, rows: rows))
+    /// Queues a one-shot query reply for SQL containing `fragment`. With `thenError` the
+    /// statement fails after the last of these rows, as a database can.
+    pub func expectQuery(_ fragment: String, columns: [String], rows: [[SqlValue]], thenError: SqlError? = nil) {
+        let result = QueryResult.fromRows(columns: columns, rows: rows)
+        let reply: MockSqlReply = if let error = thenError { .rowsThenFailure(result, error) } else { .rows(result) }
         self.expectations = self.expectations.appending(MockSqlExpectation(fragment: fragment, reply: reply, persistent: false))
     }
 
@@ -108,7 +115,10 @@ impl MockSqlDb {
         return n
     }
 
+    // The reply, or nil if nothing was arranged. A call from a `withRows` block is refused as
+    // on a real connection.
     func take(_ sqlText: String, params: [SqlValue]) -> MockSqlReply? {
+        if self.isReading { return .some(.failure(SqlError.from(stillReading()))) }
         self.history = self.history.appending(MockSqlCall(sql: sqlText, params: params))
         var rest: [MockSqlExpectation] = []
         var matched: MockSqlReply? = nil
@@ -130,6 +140,27 @@ impl MockSqlDb {
 }
 
 impl SqlExecutor for MockSqlDb {
+    func withRows<T, E>(
+        _ sqlText: String, params: [SqlValue], mapError: ((SqlError) -> E) & Send,
+        _ body: (SqlRows<SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> {
+        let (rows, problem): ([SqlRow], SqlError?) = match self.take(sqlText, params: params) {
+            case let .some(.rows(result)) => (result.rows, nil)
+            case let .some(.rowsThenFailure(result, e)) => (result.rows, .some(e))
+            case .some(.exec(_)) => ([], nil)
+            case let .some(.failure(e)) => { return .err(mapError(e)) }
+            case nil => { return .err(mapError(.protocolError(f"MockSqlDb: unexpected query: {sqlText}"))) }
+        }
+        self.isReading = true
+        return scoped {
+            lendRows(MockRows(rows: rows, problem: problem), for: .kept, mapError: mapError, body)
+        } onExit: { self.isReading = false }
+    }
+
+    func pinned<T, E>(mapError: ((SqlError) -> E) & Send, _ body: (MockSqlDb) -> Result<T, E>) -> Result<T, E> {
+        body(self)
+    }
+
     func dialect() -> SqlDialect {
         self.mockDialect
     }
@@ -138,6 +169,7 @@ impl SqlExecutor for MockSqlDb {
         match self.take(sqlText, params: params) {
             case let .some(.exec(outcome)) => .ok(outcome)
             case let .some(.rows(result)) => .ok(result.outcome())
+            case let .some(.rowsThenFailure(_, e)) => .err(e)
             case let .some(.failure(e)) => .err(e)
             case nil => if isTransactionControl(sqlText) {
                 .ok(ExecOutcome(rowsAffected: 0, lastInsertId: nil))
@@ -151,6 +183,7 @@ impl SqlExecutor for MockSqlDb {
         match self.take(sqlText, params: params) {
             case let .some(.rows(result)) => .ok(result)
             case let .some(.exec(outcome)) => .ok(QueryResult(columns: QueryResult.empty().columns, rows: QueryResult.empty().rows, rowsAffected: outcome.rowsAffected, lastInsertId: outcome.lastInsertId))
+            case let .some(.rowsThenFailure(_, e)) => .err(e)
             case let .some(.failure(e)) => .err(e)
             case nil => .err(.protocolError(f"MockSqlDb: unexpected query: {sqlText}"))
         }
@@ -158,6 +191,31 @@ impl SqlExecutor for MockSqlDb {
 }
 
 // Private helpers
+
+// Few rows in a block, so that a test can see that a reader stopped early.
+let mockBlockRows = 4
+
+class MockRows {
+    let rows: [SqlRow]
+    let problem: SqlError?
+    let taken: Atomic<Int> = Atomic(0)
+}
+
+impl RowReply for MockRows {
+    func next() -> Result<RowBlock?, SqlError> {
+        let start = self.taken.fetchAdd(mockBlockRows)
+        if start >= self.rows.count {
+            guard let problem = self.problem, start < self.rows.count + mockBlockRows else { return .ok(nil) }
+            return .err(problem)
+        }
+        let end = if start + mockBlockRows < self.rows.count { start + mockBlockRows } else { self.rows.count }
+        let part = self.rows.slice(start..<end)
+        return .ok(.some(RowBlock.of(size: 0) { DecodedRows(rows: part, problem: nil) }))
+    }
+
+    // Unlike a server, the mock does not fail for rows that nobody asked for.
+    func finish() -> Result<Void, SqlError> { .ok(()) }
+}
 
 func isTransactionControl(_ sqlText: String) -> Bool {
     let upper = sqlText.trimmed().uppercased()

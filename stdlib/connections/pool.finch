@@ -117,15 +117,16 @@ impl<D: Driver & Send> Pool<D> {
     ///
     /// Inside `body` use the connection. A call on the pool returns `.misuse` there, because
     /// it could wait forever and would not be part of the same transaction. After `body` the
-    /// connection returns an error, so do not keep it.
+    /// connection returns an error, so do not keep it. `refusing` replaces the `.misuse`.
     pub func withConnection<T>(
-        for purpose: String = "other work", _ body: (D.Connection) -> Result<T, D.Failure>
+        for purpose: String = "other work", refusing: Problem? = nil,
+        _ body: (D.Connection) -> Result<T, D.Failure>
     ) -> Result<T, D.Failure> {
         if let connection = self.held { return body(connection) }
         if self.core.isClosed() { return .err(failure(.closed)) }
         if let error = self.refusal() { return .err(error) }
         let answer = self.core.gate.withPermit(waitingAtMost: self.waitLimit) { () -> Result<T, D.Failure> in
-            let borrower = Borrower()
+            let borrower = Borrower(refusal: refusing ?? aroundTheBlock("pool"))
             return scoped {
                 self.core.borrower.withValue(.some(borrower)) { self.core.lend(for: purpose, self.checks, body) }
             } onExit: {
@@ -145,7 +146,7 @@ impl<D: Driver & Send> Pool<D> {
     /// that waits for something else before it borrows asks this first.
     pub func refusal() -> D.Failure? {
         guard let borrower = self.core.borrower.value() else { return nil }
-        return if self.held.isSome || borrower.isDone() { nil } else { .some(failure(aroundTheBlock("pool"))) }
+        return if self.held.isSome || borrower.isDone() { nil } else { .some(failure(borrower.refusal)) }
     }
 
     /// Closes the free connections and refuses new calls with `.closed`. A connection that is

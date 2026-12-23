@@ -45,8 +45,15 @@ class Line<E: ConnectionError & Send> {
     // The block and the turn that the running task is in. They only find a call that could
     // wait for itself. A task can outlive both, so check that they still run.
     let inBlock: tasks.Scoped<Part?>
-    let inTurn: tasks.Scoped<Int>
+    let inTurn: tasks.Scoped<Turn>
     let undo: (() -> Result<String?, E>) & Send
+}
+
+// One turn, and what a call from inside it gets in place of a turn of its own.
+struct Turn {
+    // 0 outside every turn.
+    let number: Int
+    let refusal: Problem
 }
 
 // Says which turn is running. Numbers are never used again.
@@ -85,23 +92,26 @@ impl<E: ConnectionError & Send> Turns<E> {
 
     static func with(_ clock: TurnClock, undo: (() -> Result<String?, E>) & Send) -> Turns<E> {
         let line = Line<E>(
-            clock: clock, inBlock: tasks.Scoped<Part?>(default: nil), inTurn: tasks.Scoped<Int>(default: 0), undo: undo
+            clock: clock, inBlock: tasks.Scoped<Part?>(default: nil), inTurn: tasks.Scoped<Turn>(default: Turn(number: 0, refusal: midRequest())), undo: undo
         )
         return Turns(line: line, part: nil, isBlock: false)
     }
 
     /// Does `work` when it is this task's turn. The wait can be cancelled.
-    pub func run<T>(_ work: () -> Result<T, E>) -> Result<T, E> {
+    ///
+    /// A call from inside `work`, also from a task that it started, would wait for itself.
+    /// It gets `refusing` as its error.
+    pub func run<T>(refusing: Problem? = nil, _ work: () -> Result<T, E>) -> Result<T, E> {
         if let problem = self.refusal() { return .err(E.from(problem)) }
         if self.isBlock {
-            return self.takeTurn { () -> Result<T, E> in
+            return self.takeTurn(refusing ?? midRequest()) { () -> Result<T, E> in
                 // Look during the turn. The block can end while this waits.
                 if self.isOver() { return .err(E.from(partEnded())) }
                 return work()
             }
         }
         return self.line.session.withPermit {
-            self.takeTurn { () -> Result<T, E> in
+            self.takeTurn(refusing ?? midRequest()) { () -> Result<T, E> in
                 if self.isOver() { return .err(E.from(partEnded())) }
                 self.line.settle()?
                 _ = self.line.unsettled.add(1)
@@ -122,7 +132,7 @@ impl<E: ConnectionError & Send> Turns<E> {
         if self.isBlock { return scoped { body(held) } onExit: { block.end() } }
         return self.line.session.withPermit { () -> Result<T, E> in
             if self.isOver() { return .err(E.from(partEnded())) }
-            if self.line.unsettled.read() > 0 { self.takeTurn { self.line.settle() }? }
+            if self.line.unsettled.read() > 0 { self.takeTurn(midRequest()) { self.line.settle() }? }
             _ = self.line.unsettled.add(1)
             return scoped {
                 self.line.inBlock.withValue(.some(block)) {
@@ -130,7 +140,7 @@ impl<E: ConnectionError & Send> Turns<E> {
                     // First end the block, then take its last turn. A request that still
                     // waits for a turn finds that the block is over.
                     block.end()
-                    return self.takeTurn { self.undoing(result) }
+                    return self.takeTurn(midRequest()) { self.undoing(result) }
                 }
             } onExit: {
                 block.end()
@@ -162,10 +172,10 @@ impl<E: ConnectionError & Send> Turns<E> {
     // Does `work` only if nobody has the turn.
     func tryRun(_ work: () -> Void) { _ = self.line.turn.tryWithPermit(work) }
 
-    func takeTurn<T>(_ work: () -> T) -> T {
+    func takeTurn<T>(_ refusal: Problem, _ work: () -> T) -> T {
         self.line.turn.withPermit {
             scoped(acquire: { self.line.clock.start() }) { number in
-                self.line.inTurn.withValue(number, work)
+                self.line.inTurn.withValue(Turn(number: number, refusal: refusal), work)
             } onExit: { number in
                 self.line.clock.stop(number)
             }
@@ -184,9 +194,7 @@ impl<E: ConnectionError & Send> Turns<E> {
     // A call that would wait for itself, or that belongs to a loan or block that is over.
     func refusal() -> Problem? {
         let turn = self.line.inTurn.value()
-        if turn != 0 && self.line.clock.running.read() == turn {
-            return .some(.misuse("the connection is in the middle of the request around this call; finish that one first"))
-        }
+        if turn.number != 0 && self.line.clock.running.read() == turn.number { return .some(turn.refusal) }
         if self.isOver() { return .some(partEnded()) }
         if self.isBlock { return nil }
         guard let block = self.line.inBlock.value(), !block.isOver() else { return nil }
@@ -204,6 +212,10 @@ impl<E: ConnectionError & Send> Line<E> {
         if undone.isOk { _ = self.unsettled.add(-self.unsettled.read()) }
         return undone
     }
+}
+
+func midRequest() -> Problem {
+    .misuse("the connection is in the middle of the request around this call; finish that one first")
 }
 
 func partEnded() -> Problem { .misuse("the block that this connection was made for has ended") }

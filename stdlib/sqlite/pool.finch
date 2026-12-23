@@ -200,11 +200,33 @@ impl sql.SqlExecutor for SqlitePool {
         self.lend(for: "COMMIT", self.pool.waitLimit) { conn in conn.commitTransaction() }
     }
 
-    func pinned<T>(_ body: (SqlitePool) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        self.writing("a transaction") { limit in
+    // A reader does not queue with the writers. On a loan for this statement only it cannot
+    // write, and the task waits if another process has locked the file.
+    func withRows<T, E>(
+        _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,
+        _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> {
+        let session: sql.RowSession = if self.pool.isLending() { .kept } else { .once }
+        var own: E? = nil
+        let result = self.pool.withConnection(for: sqlText, refusing: .some(sql.stillReadingPool())) { conn in
+            conn.readRows(sqlText, params: params, for: session, mapError: mapError, body).mapError { error -> sql.SqlError in
+                own = .some(error)
+                return .closed
+            }
+        }
+        return sql.blockResult(result, error: own, mapError)
+    }
+
+    func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (SqlitePool) -> Result<T, E>) -> Result<T, E> {
+        var own: E? = nil
+        let result = self.writing("a transaction") { limit in
             self.lend(for: "a transaction", limit) { conn in conn.pinned { conn in
-                body(self.copy(pool: self.pool.lending(conn)))
+                body(self.copy(pool: self.pool.lending(conn))).mapError { error -> sql.SqlError in
+                    own = .some(error)
+                    return .closed
+                }
             } }
         }
+        return sql.blockResult(result, error: own, mapError)
     }
 }

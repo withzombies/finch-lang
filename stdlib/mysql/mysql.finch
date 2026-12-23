@@ -105,8 +105,7 @@ impl MySqlConn {
         // One turn covers all three steps, and the text is read by the rules
         // that the session has in this turn.
         self.link.withTurn { stream in
-            let escapes = (self.wire.state.status.read() & SERVER_STATUS_NO_BACKSLASH_ESCAPES) == 0
-            return match sql.bindPlaceholders(sqlText, params: params, for: .mysql, backslashEscapes: .some(escapes)) {
+            return match self.wire.bind(sqlText, params) {
                 case let .ok((nativeSql, boundParams)) => self.wire.copy(stream: stream).prepareAndRun(nativeSql, boundParams)
                 case let .err(refused) => .ok(.refused(refused))
             }
@@ -120,10 +119,28 @@ impl MySqlConn {
 }
 
 impl MySqlWire {
+    func bind(_ sqlText: String, _ params: [sql.SqlValue]) -> Result<(String, [sql.SqlValue]), sql.SqlError> {
+        let escapes = (self.state.status.read() & SERVER_STATUS_NO_BACKSLASH_ESCAPES) == 0
+        return sql.bindPlaceholders(sqlText, params: params, for: .mysql, backslashEscapes: .some(escapes))
+    }
+
     func prepareAndRun(
         _ nativeSql: String, _ boundParams: [sql.SqlValue]
     ) -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
-        // 1. COM_STMT_PREPARE
+        let statement = match self.prepare(nativeSql, boundParams)? {
+            case let .answer(statement) => statement
+            case let .refused(error) => { return .ok(.refused(error)) }
+        }
+        writePacket(self.stream, seq: 0, payload: buildStmtExecutePayload(statement, boundParams))?
+        let result = self.readQueryResult(.binary)?
+        self.closeStatement(statement)?
+        return .ok(result)
+    }
+
+    // Returns the number that the server gave the statement.
+    func prepare(
+        _ nativeSql: String, _ boundParams: [sql.SqlValue]
+    ) -> Result<connections.Reply<Int, sql.SqlError>, sql.SqlError> {
         let prepW = bytes.ByteWriter.empty()
         prepW.writeU8(COM_STMT_PREPARE)
         prepW.writeBytes(nativeSql.utf8.toArray())
@@ -152,28 +169,23 @@ impl MySqlWire {
                 _ = self.readResultPacket()?
             }
         }
+        // The server would read a wrong count of values as garbage.
+        if numParams == boundParams.count { return .ok(.answer(stmtId)) }
+        self.closeStatement(stmtId)?
+        return .ok(.refused(.syntax(f"mysql expects {numParams} parameters, not {boundParams.count}")))
+    }
 
-        // 2. COM_STMT_EXECUTE. The server would read a wrong count of values as garbage.
-        let result: connections.Reply<sql.QueryResult, sql.SqlError> = if numParams == boundParams.count {
-            writePacket(self.stream, seq: 0, payload: buildStmtExecutePayload(stmtId, boundParams))?
-            self.readQueryResult(.binary)?
-        } else {
-            .refused(.syntax(f"mysql expects {numParams} parameters, not {boundParams.count}"))
-        }
-
-        // 3. COM_STMT_CLOSE (no response expected)
+    // The server does not answer this.
+    func closeStatement(_ statement: Int) -> Result<Void, sql.SqlError> {
         let closeW = bytes.ByteWriter.empty()
         closeW.writeU8(COM_STMT_CLOSE)
-        closeW.writeU32LE(UInt32(stmtId))
-        writePacket(self.stream, seq: 0, payload: closeW.toBytes())?
-        return .ok(result)
+        closeW.writeU32LE(UInt32(statement))
+        return writePacket(self.stream, seq: 0, payload: closeW.toBytes())
     }
 
     // Both protocols start with an OK packet or a column count. They differ
     // only in how the values inside each row are encoded.
-    func readQueryResult(
-        _ format: MySqlRowFormat
-    ) -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
+    func readResultHead() -> Result<connections.Reply<MySqlHead, sql.SqlError>, sql.SqlError> {
         let body = match self.readReply()? {
             case let .ok(body) => body
             case let .err(refused) => { return .ok(.refused(refused)) }
@@ -181,23 +193,32 @@ impl MySqlWire {
         if body[0] == 0 {
             let outcome = parseOkPacket(body)?
             self.remember(statusFlags(body, okLayout: true)?)
-            return .ok(.answer(sql.QueryResult(
-                columns: [], rows: [], rowsAffected: outcome.rowsAffected, lastInsertId: outcome.lastInsertId
-            )))
+            return .ok(.answer(.outcome(outcome)))
         }
         let count = readLenEncInt(bytes.ByteReader.fromBytes(body))?
         var definitions: [MySqlColDef] = []
-        var columns: [sql.SqlColumn] = []
-        var names: [String] = []
-        for index in 0..<count {
-            let column = parseColumnDef41(self.readResultPacket()?)?
-            definitions = definitions.appending(column)
-            columns = columns.appending(sql.SqlColumn(name: column.name, index: index))
-            names = names.appending(column.name)
-        }
+        for _ in 0..<count { definitions = definitions.appending(parseColumnDef41(self.readResultPacket()?)?) }
         if !self.deprecateEof {
             _ = self.readResultPacket()?
         }
+        return .ok(.answer(.columns(definitions)))
+    }
+
+    func readQueryResult(
+        _ format: MySqlRowFormat
+    ) -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
+        let definitions = match self.readResultHead()? {
+            case let .answer(.columns(definitions)) => definitions
+            case let .answer(.outcome(outcome)) => {
+                return .ok(.answer(sql.QueryResult(
+                    columns: [], rows: [], rowsAffected: outcome.rowsAffected, lastInsertId: outcome.lastInsertId
+                )))
+            }
+            case let .refused(error) => { return .ok(.refused(error)) }
+        }
+        let names = definitions.map { column in column.name }
+        var columns: [sql.SqlColumn] = []
+        for name in names { columns = columns.appending(sql.SqlColumn(name: name, index: columns.count)) }
 
         var rows: [sql.SqlRow] = []
         var rowError: sql.SqlError? = nil
@@ -279,14 +300,33 @@ func checkReply(_ body: [UInt8]) -> Result<Result<[UInt8], sql.SqlError>, sql.Sq
     return .ok(.err(error))
 }
 
+// The start of the reply to a statement.
+enum MySqlHead {
+    // It returns no rows.
+    case outcome(sql.ExecOutcome)
+    case columns([MySqlColDef])
+}
+
 enum MySqlRowFormat {
     case text
     case binary
 }
 
 impl sql.SqlExecutor for MySqlConn {
-    func pinned<T>(_ body: (MySqlConn) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        self.link.hold { held in body(self.over(held)) }
+    func withRows<T, E>(
+        _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,
+        _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
+    ) -> Result<T, E> { self.readRows(sqlText, params: params, for: .kept, mapError: mapError, body) }
+
+    func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (MySqlConn) -> Result<T, E>) -> Result<T, E> {
+        var own: E? = nil
+        let result = self.link.hold { held in
+            body(self.over(held)).mapError { error -> sql.SqlError in
+                own = .some(error)
+                return .closed
+            }
+        }
+        return sql.blockResult(result, error: own, mapError)
     }
 
     func dialect() -> sql.SqlDialect {
