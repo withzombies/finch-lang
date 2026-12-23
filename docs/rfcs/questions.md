@@ -82,3 +82,5 @@ use objects that were once shared, wait for each other. Numbers 22 to 27 are tak
     earlier. *Recommended: yes,* with a limit of 5% on peak memory.
 32. **Should a program be able to mark an object as never freed?** *Recommended: no.* Look
     again if one shared object is still slow after that.
+33. **How should the gate go away?** *Recommended: a version next to each count, and a list
+    of suspects for each worker,* if a prototype confirms it on arm64. Otherwise divide the gate.

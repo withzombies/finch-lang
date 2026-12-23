@@ -13,7 +13,7 @@ right where an old RFC differs.
 | [Read SQL rows one at a time](open/streaming-queries.md) | Proposed | [Four decisions](open/streaming-queries.md#unresolved-questions). It builds on the shared connection. |
 | [What a timeout promises](open/timeouts.md) | Proposed | [Five questions](open/timeouts.md#unresolved-questions) |
 | [Letting a waiting task resume on another worker](open/task-migration.md) | Partly accepted | A test mode is being built, off by default. [Whether it becomes the default](open/task-migration.md#unresolved-questions) is open. |
-| [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Proposed | [Five questions](open/shared-object-calls.md#unresolved-questions). The first repair is small and can start alone. |
+| [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Proposed | [Six questions](open/shared-object-calls.md#unresolved-questions). The first repair is small and can start alone. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 

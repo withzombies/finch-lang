@@ -151,7 +151,9 @@ separate, smaller cost, which appears only if several tasks use the *same* objec
 2. Use the counter only for objects whose type can lead to a circle. The compiler already
    knows which ones can. This covers settings and other plain data.
 3. Split the counter into one part for each worker. The search then checks that all parts are
-   zero. This covers closures and routes, whose types do not say what they hold.
+   zero. This covers closures and routes, whose types do not say what they hold. A
+   [second design](rfcs/open/shared-object-calls.md#step-2b-second-design-no-gate-for-references)
+   needs no counter for this at all.
 
 Only the runtime changes. A mistake here could free an object that is still in use, so the
 proofs of the actor search, Miri and the sanitizers have to cover the new version. The RFC

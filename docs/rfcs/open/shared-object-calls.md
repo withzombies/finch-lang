@@ -261,6 +261,61 @@ ones, both could miss each other on arm64.
 
 `9b38f451` divided the records of joins for the same reason.
 
+### Step 2b, second design: no gate for references
+
+This came up after the first draft and looks better. Taking a reference would then cost one
+atomic operation instead of three, and no number is shared by the process.
+
+**The search needs one moment at which all counts were right.** The gate creates that moment
+by stopping everyone. The search can also *find* one. It reads the counts of a group, reads
+them all again, and goes on only if nothing changed in between.
+
+Comparing the counts alone is not enough. A task can release an object and take it again
+between the two reads. So each release also changes a version, kept in the same 64-bit word
+as the count. One instruction changes both. If every word is the same in both reads, nothing
+happened in between, and all counts were right at that moment. If the counts are then all
+explained by references inside the group, nobody outside can reach it, now or later.
+
+A small model tried every order of up to 10 steps with one task, and of up to 7 or 8 with
+two. Two objects refer to each other, and tasks take and release references during a search:
+
+| The search | Orders that end with an object freed in use |
+| --- | --- |
+| Reads each count once, without a gate | 192 |
+| Reads twice and compares the counts | 23 |
+| Reads twice and compares counts and versions | **0** |
+
+The model runs one step at a time. It does not show what weaker memory order on arm64 allows.
+
+- Loading a `weak` reference takes one without having one, so it still needs a gate. It is
+  much rarer, and that gate can be divided as described above.
+- The word has room for both, for example 32 bits for the count and 31 for the version. The
+  search must start again if it was interrupted for so long that a version could repeat.
+- Every place that reads the count has to change, including one in generated code. That is
+  more work than dividing the gate.
+
+### Which actors to check
+
+Today a search starts from *every* live actor that could be in a circle. With a million
+objects one search took 148 ms. The collector for objects of a single task does better: it
+keeps a list of suspects. An object becomes one when a reference to it is released and others
+remain, because only then can a circle lose its last outside reference.
+
+Shared objects can use the same rule, with three differences:
+
+- **One list for each worker.** The head of a single queue would be another number that all
+  cores change, even without a lock.
+- **Not only actors.** The last outside reference can point to a closure or an ordinary
+  object in the circle. Each shared object that can lead to a circle may become a suspect.
+- **A mark on the object** keeps it from being listed twice. A popular object then costs one
+  read for each release, not one entry. If the object is freed first, its entry must become
+  harmless, as a `weak` reference does.
+
+An actor that was busy during a search is listed again when its call ends.
+
+The list decides *what* to check. It does not make the last comparison safe, so it does not
+replace the gate or the versions. The two changes are independent.
+
 ### Step 3: borrow what the function does not keep
 
 This is the larger change. It needs the measurement after step 2 first.
@@ -570,6 +625,8 @@ x64. Atomic instructions behave differently on each.
     earlier. *Recommended: yes,* with a limit of 5% on peak memory.
 32. **Should a program be able to mark an object as never freed?** *Recommended: no.* Look
     again if one shared object is still slow after step 3.
+33. **How should the gate go away?** *Recommended: a version next to each count, and a list
+    of suspects for each worker,* if a prototype confirms it on arm64. Otherwise divide it.
 
 ## Future possibilities
 
