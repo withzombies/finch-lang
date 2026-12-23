@@ -1,5 +1,6 @@
-// Let one task work on a key while others wait for that key only. This file is
-// internal to `sync`. `ConcurrentMap` uses it to run its callbacks.
+// Let one task load a value while others wait for that key only, and share the result
+// with them. This file is internal to `sync` and made for a cache. `ConcurrentMap` uses
+// `Turns` instead, because each of its callbacks needs a turn of its own.
 //
 // ```finch
 // import sync
@@ -25,13 +26,6 @@ impl<K: Hashable & Send, R: Send> Flight<K, R> {
     // Whether the table still knows this flight. Only the owner of the table changes
     // that, so the answer stays true for the rest of the owner's turn.
     func isCurrent() -> Bool { self.detached.read() == 0 }
-
-    // Run `work` as the only task of this flight. A task that is cancelled inside
-    // `work` leaves, and the next one runs its own. A task that already works on this
-    // flight stops the program here, because it would wait for itself.
-    func alone<T>(_ work: () -> T) -> T {
-        self.result.withLock { known in (known, work()) }
-    }
 
     // Return the shared result, or run `load` and share what it returns. An error can
     // be a result too. If `load` returns `nil`, nothing is shared and the next task
