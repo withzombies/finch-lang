@@ -24,8 +24,10 @@ pub class Sender {
     let link: tls.SocketLink
     let toClient: Bool
     let limit: Int
-    // One frame at a time. Pongs and the close reply take turns here too.
+    // One frame at a time. The close reply takes turns here too.
     let turn: Semaphore = Semaphore(1)
+    // The data of the last ping without an answer. Whoever has the turn sends the pong.
+    let unanswered: Mutex<[UInt8]?> = Mutex(nil)
     let closing: Atomic<Int> = Atomic(0)
     let ended: Atomic<Int> = Atomic(0)
     // Progress counters for watchPeer. A pending receive counts as waiting.
@@ -65,12 +67,8 @@ impl Sender {
     // cancelled wait has written nothing, so it leaves the connection usable.
     func transmit(_ kind: Opcode, _ payload: [UInt8]) -> Result<Void, WebSocketError> {
         if kind.control() && payload.count > 125 { return .err(.tooLarge) }
-        let frame = if self.toClient {
-            encodeFrame(kind, payload, [])
-        } else {
-            clientFrame(kind, payload)?
-        }
-        return self.turn.withPermit {
+        let frame = self.frame(kind, payload)?
+        let result: Result<Void, WebSocketError> = self.turn.withPermit {
             if self.isClosed() { return .err(.closed) }
             if kind == .close {
                 // The first close wins. Both ends send at most one.
@@ -78,8 +76,45 @@ impl Sender {
             } else if self.closing.read() > 0 {
                 return .err(.closed)
             }
-            return self.writeFrame(frame)
+            self.writeFrame(frame)?
+            // A failure ends the connection, but this message has gone out.
+            _ = self.sendPong()
+            return .ok(())
         }
+        // A ping can arrive between the last look and the end of the turn.
+        _ = self.sendPongIfFree()
+        return result
+    }
+
+    func frame(_ kind: Opcode, _ payload: [UInt8]) -> Result<[UInt8], WebSocketError> {
+        if self.toClient { .ok(encodeFrame(kind, payload, [])) } else { clientFrame(kind, payload) }
+    }
+
+    // The task that receives must not wait for the turn. A peer that is sending may read
+    // nothing until this end has read, and a writer here would then keep the turn forever.
+    func answer(_ ping: [UInt8]) -> Result<Void, WebSocketError> {
+        // RFC 6455 section 5.5.3 allows one pong for several pings, for the last of them.
+        _ = self.unanswered.update { _ in .some(ping) }
+        return self.sendPongIfFree()
+    }
+
+    func sendPongIfFree() -> Result<Void, WebSocketError> {
+        while self.unanswered.read().isSome {
+            // The task that has the turn looks again when it ends.
+            guard let sent = self.turn.tryWithPermit({ self.sendPong() }) else { return .ok(()) }
+            sent?
+        }
+        return .ok(())
+    }
+
+    // Only for the task that has the turn.
+    func sendPong() -> Result<Void, WebSocketError> {
+        let waiting: [UInt8]? = self.unanswered.withLock { ping in (nil, ping) }
+        guard let data = waiting else { return .ok(()) }
+        if self.isClosed() { return .err(.closed) }
+        // After our close frame only the peer's close matters.
+        if self.closing.read() > 0 { return .ok(()) }
+        return self.writeFrame(self.frame(.pong, data)?)
     }
 
     func writeFrame(_ frame: [UInt8]) -> Result<Void, WebSocketError> {

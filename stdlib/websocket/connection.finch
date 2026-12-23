@@ -113,9 +113,7 @@ impl Connection {
             let frame = self.input.next(self.line.limit - bytes.count, fragmented: first != .continuation)?
             match frame.kind {
                 case .ping => {
-                    // After our close frame only the peer's close matters.
-                    let pong = self.line.transmit(.pong, frame.data)
-                    if pong != .err(.closed) || self.isClosed() { pong? }
+                    self.line.answer(frame.data)?
                     continue
                 }
                 case .pong => { continue }

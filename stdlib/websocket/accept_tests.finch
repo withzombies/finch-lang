@@ -257,6 +257,32 @@ func interruptedSendEndsOnlyAPartlyWrittenConnection() {
     #expect(outcome == .ok(true))
 }
 
+@Test
+func aPingDoesNotStopTheReceiverWhileAnotherTaskSends() {
+    let outcome: Result<Bool, IOError> = io.withListener("127.0.0.1:0") { listener in
+        let near = io.Socket.connect(f"127.0.0.1:{listener.localPort()}")?
+        let far = listener.accept()?
+        return near.use { socket in
+            let link = tls.SocketLink.plain(socket)
+            let line = Sender(link: link, toClient: true, limit: 1024)
+            let input = FrameInput(wire: link, pending: [], line: .some(line), fromClient: true)
+            let channel = Connection(input: input, line: line, selected: nil)
+            // Two pings with the data 7 and 8, then the text "a".
+            far.writeBytes([0x89, 0x81, 1, 1, 1, 1, 6, 0x89, 0x81, 1, 1, 1, 1, 9, 0x81, 0x81, 0, 0, 0, 0, 97])?
+            // A sender that waits for its peer keeps the turn like this.
+            line.turn.acquire()
+            let got = tasks.withTimeout(milliseconds: 5000) { channel.receive() }
+            line.turn.release()
+            #expect(got == .ok(.text("a")))
+            #expect(line.send("b").isOk)
+            // The pong for the last ping follows the message.
+            #expect(io.SocketTransport.wrap(far).readExact(6) == .ok([0x81, 1, 98, 0x8a, 1, 8]))
+            return .ok(true)
+        }
+    }
+    #expect(outcome == .ok(true))
+}
+
 func opening(_ headers: [(String, String)], options: AcceptOptions? = nil) -> Int {
     var fields = http.Headers.empty()
         .set("Host", "bird.test:8080")
