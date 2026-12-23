@@ -44,7 +44,12 @@ class PoolCore<D: Driver & Send> {
     let maximumAge: Int?
     let resetsBetween: Bool
     let gate: Semaphore
-    let shelf: Mutex<Shelf<D.Connection>>
+    let slots: [Slot<D.Connection>]
+    let closed: Atomic<Int> = Atomic(0)
+    let inUse: Atomic<Int> = Atomic(0)
+    // Every call reads the peak, so that must not need a lock. Raising it does, and is rare.
+    let peak: Atomic<Int> = Atomic(0)
+    let raising: Mutex<Int> = Mutex(0)
     // The borrower that the running task belongs to. A task can outlive it.
     let borrower: tasks.Scoped<Borrower?>
 }
@@ -64,9 +69,11 @@ impl<D: Driver & Send> Pool<D> {
         _ driver: D, limit: Int, pingAfterIdle: Int? = nil, maximumAge: Int? = nil, resetsBetween: Bool = false
     ) -> Pool<D> {
         let size = if limit < 1 { 1 } else { limit }
+        var slots: [Slot<D.Connection>] = []
+        for _ in 0..<size { slots = slots.appending(Slot<D.Connection>.empty()) }
         let core = PoolCore(
             driver: driver, limit: size, pingAfterIdle: pingAfterIdle, maximumAge: maximumAge,
-            resetsBetween: resetsBetween, gate: Semaphore(size), shelf: Mutex(Shelf<D.Connection>.empty()),
+            resetsBetween: resetsBetween, gate: Semaphore(size), slots: slots,
             borrower: tasks.Scoped<Borrower?>(default: nil)
         )
         return Pool(core: core, waitLimit: defaultWaitMillis, held: nil)
@@ -95,19 +102,18 @@ impl<D: Driver & Send> Pool<D> {
         for purpose: String = "other work", _ body: (D.Connection) -> Result<T, D.Failure>
     ) -> Result<T, D.Failure> {
         if let connection = self.held { return body(connection) }
-        if self.core.shelf.read().isClosed { return .err(failure(.closed)) }
+        if self.core.isClosed() { return .err(failure(.closed)) }
         if let error = self.refusal() { return .err(error) }
         let answer = self.core.gate.withPermit(waitingAtMost: self.waitLimit) { () -> Result<T, D.Failure> in
-            let borrower = Borrower(purpose: purpose, since: rt_monotonic_micros())
-            // Arm this before the connection is on loan, so that no exit can lose it.
+            let borrower = Borrower()
             return scoped {
-                self.core.borrower.withValue(.some(borrower)) { self.core.lend(to: borrower, body) }
+                self.core.borrower.withValue(.some(borrower)) { self.core.lend(for: purpose, body) }
             } onExit: {
                 _ = borrower.done.add(1)
             }
         }
         if let answer = answer { return answer }
-        let uses = self.core.shelf.read().uses()
+        let uses = self.core.slots.filter { slot in !slot.isFree() }.map { slot in slot.content.read() }.map { c in (c.purpose, c.since) }
         return .err(failure(stillBusy(waiting: self.waitLimit, for: f"one of {self.core.limit} connections", behind: uses)))
     }
 
@@ -121,68 +127,114 @@ impl<D: Driver & Send> Pool<D> {
     /// Closes the free connections and refuses new calls with `.closed`. A connection that is
     /// on loan closes when it comes back.
     pub func close() {
-        let unused = self.core.shelf.withLock { shelf in
-            (shelf.copy(idle: [], lent: shelf.lent.filter { (_, loan) in !loan.borrower.isDone() }, isClosed: true), shelf.unused())
-        }
-        for connection in unused { self.core.driver.close(connection) }
+        _ = self.core.closed.add(1)
+        for slot in self.core.slots { self.core.sweep(slot) }
     }
 
     /// Connections that nobody uses now.
-    pub func idleCount() -> Int { self.core.shelf.read().unused().count }
+    pub func idleCount() -> Int { self.core.slots.filter { slot in slot.unused().isSome }.count }
 
     /// Connections opened so far.
-    pub func openedCount() -> Int { self.core.shelf.read().opened }
+    pub func openedCount() -> Int { self.core.total { content in content.opened } }
 
-    /// Connections closed so far because of a check or because the pool was closed.
-    pub func evictedCount() -> Int { self.core.shelf.read().evicted }
+    /// Connections closed so far because of a check.
+    pub func evictedCount() -> Int { self.core.total { content in content.evicted } }
 
     /// The most loans at one time.
-    pub func peakInUse() -> Int { self.core.shelf.read().peak }
+    pub func peakInUse() -> Int { self.core.peak.read() }
 }
 
 impl<D: Driver & Send> PoolCore<D> {
-    func lend<T>(to borrower: Borrower, _ body: (D.Connection) -> Result<T, D.Failure>) -> Result<T, D.Failure> {
-        let (number, parked) = self.borrow(borrower)?
-        let result = body(parked.connection)
-        return match self.driver.readiness(parked.connection) {
+    func isClosed() -> Bool { self.closed.read() > 0 }
+
+    func total(_ count: (Content<D.Connection>) -> Int) -> Int {
+        var sum = 0
+        for slot in self.slots { sum += count(slot.content.read()) }
+        return sum
+    }
+
+    func lend<T>(for purpose: String, _ body: (D.Connection) -> Result<T, D.Failure>) -> Result<T, D.Failure> {
+        let slot = claimAny(self.slots)
+        let result = scoped {
+            self.count(self.inUse.add(1))
+            return self.use(slot, purpose, body)
+        } onExit: {
+            // A cancelled task leaves its connection in the slot. The next one looks at it.
+            _ = self.inUse.add(-1)
+            slot.release()
+        }
+        if self.isClosed() { self.sweep(slot) }
+        return result
+    }
+
+    func count(_ now: Int) {
+        if now <= self.peak.read() { return }
+        self.raising.withLock { peak in
+            if now <= peak { return (peak, ()) }
+            _ = self.peak.add(now - peak)
+            return (now, ())
+        }
+    }
+
+    func use<T>(_ slot: Slot<D.Connection>, _ purpose: String, _ body: (D.Connection) -> Result<T, D.Failure>) -> Result<T, D.Failure> {
+        slot.change { content in content.copy(purpose: purpose, since: rt_monotonic_micros()) }
+        let connection = self.connection(slot)?
+        let result = body(connection)
+        return match self.driver.readiness(connection) {
             case .ready => {
-                if !self.park(number, parked) { self.evict(number, parked.connection) }
+                slot.setUsed(rt_monotonic_micros())
                 result
             }
             case .unusable => {
-                self.evict(number, parked.connection)
+                self.evict(slot, connection)
                 result
             }
             case let .leftOpen(what) => {
-                self.evict(number, parked.connection)
+                self.evict(slot, connection)
                 if result.isErr { result } else { .err(failure(.leftOpen(what))) }
             }
         }
     }
 
-    func borrow(_ borrower: Borrower) -> Result<(Int, Parked<D.Connection>), D.Failure> {
-        while true {
-            let (number, free) = self.shelf.withLock { shelf in shelf.lend(to: borrower) }
-            guard let parked = free else { return self.open(number, borrower) }
-            if self.passes(parked)? { return .ok((number, parked)) }
-            self.evict(number, parked.connection)
+    func connection(_ slot: Slot<D.Connection>) -> Result<D.Connection, D.Failure> {
+        // A waiter may have queued before the pool was closed.
+        if self.isClosed() { return .err(failure(.closed)) }
+        if let parked = slot.content.read().parked {
+            if self.passes(parked, slot.used.read())? { return .ok(parked.connection) }
+            self.evict(slot, parked.connection)
         }
+        let connection = self.driver.open()?
+        slot.change { content in
+            content.copy(parked: .some(Parked<D.Connection>(connection: connection, opened: rt_monotonic_micros())), opened: content.opened + 1)
+        }
+        return .ok(connection)
     }
 
-    func open(_ number: Int, _ borrower: Borrower) -> Result<(Int, Parked<D.Connection>), D.Failure> {
-        // A waiter may have queued before the pool was closed.
-        let fresh: Result<D.Connection, D.Failure> = if self.shelf.read().isClosed { .err(failure(.closed)) } else { self.driver.open() }
-        if fresh.isErr { self.shelf.withLock { shelf in (shelf.ending(number), ()) } }
-        let connection = fresh?
-        let now = rt_monotonic_micros()
-        let parked = Parked<D.Connection>(connection: connection, opened: now, used: now)
-        self.shelf.withLock { shelf in (shelf.recording(number, .some(parked), borrower).copy(opened: shelf.opened + 1), ()) }
-        return .ok((number, parked))
+    // If closing is cancelled, the connection is still in the slot and the next borrower
+    // closes it again.
+    func evict(_ slot: Slot<D.Connection>, _ connection: D.Connection) {
+        self.driver.close(connection)
+        slot.setUsed(0)
+        slot.change { content in content.copy(parked: nil, evicted: content.evicted + 1) }
+    }
+
+    // Closes the connection of a closed pool, unless a borrower has it. That one calls this
+    // after it gave the slot back, so one of the two always finds it free.
+    func sweep(_ slot: Slot<D.Connection>) {
+        while slot.isFree() {
+            if !slot.claim() { continue }
+            if let parked = slot.content.read().parked {
+                self.driver.close(parked.connection)
+                slot.change { content in content.copy(parked: nil) }
+            }
+            slot.release()
+            return
+        }
     }
 
     // Look first, because that costs nothing. An error is one of the program, which asked
     // for a check that its driver does not have.
-    func passes(_ parked: Parked<D.Connection>) -> Result<Bool, D.Failure> {
+    func passes(_ parked: Parked<D.Connection>, _ used: Int) -> Result<Bool, D.Failure> {
         let connection = parked.connection
         if self.driver.readiness(connection) != .ready { return .ok(false) }
         if self.maximumAge.isNone && self.pingAfterIdle.isNone && !self.resetsBetween { return .ok(true) }
@@ -190,7 +242,7 @@ impl<D: Driver & Send> PoolCore<D> {
         if let age = self.maximumAge, (now - parked.opened) / 1000 >= age { return .ok(false) }
         // A reset is a sign of life too.
         if self.resetsBetween { return self.answers("reset") { self.driver.reset(connection) } }
-        if let idle = self.pingAfterIdle, (now - parked.used) / 1000 >= idle {
+        if let idle = self.pingAfterIdle, (now - used) / 1000 >= idle {
             return self.answers("ping") { self.driver.ping(connection) }
         }
         return .ok(true)
@@ -203,23 +255,6 @@ impl<D: Driver & Send> PoolCore<D> {
             return .err(failure(.misuse(f"the pool is set to use {name}, but its driver has none")))
         }
         return .ok(result.isOk)
-    }
-
-    // `false` if the pool was closed in the meantime.
-    func park(_ number: Int, _ parked: Parked<D.Connection>) -> Bool {
-        let back = parked.copy(used: rt_monotonic_micros())
-        return self.shelf.withLock { shelf in
-            if shelf.isClosed { return (shelf, false) }
-            let rest = shelf.ending(number)
-            return (rest.copy(idle: rest.idle.appending(back)), true)
-        }
-    }
-
-    // Closing can wait, so it does not happen under the lock. If it is cancelled, the
-    // connection is still recorded, and the next borrower closes it.
-    func evict(_ number: Int, _ connection: D.Connection) {
-        self.driver.close(connection)
-        self.shelf.withLock { shelf in (shelf.evicting(number), ()) }
     }
 }
 

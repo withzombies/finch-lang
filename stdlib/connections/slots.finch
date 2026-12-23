@@ -1,0 +1,95 @@
+// The places of a `Pool`, one for each connection. A task claims a place with one atomic
+// step. A list under a lock would be shorter, but tasks that wait for a lock gather on one
+// thread and stay there, so the work inside the blocks would no longer use all cores.
+//
+// ```finch
+// import connections
+// enum Refused: Equatable, Debug { case problem(connections.Problem) }
+// impl connections.ConnectionError for Refused {
+//     static func from(_ problem: connections.Problem) -> Refused { .problem(problem) }
+// }
+// struct Numbers {}
+// impl connections.Driver for Numbers {
+//     func open() -> Result<Int, Refused> { .ok(42) }
+//     func close(_ connection: Int) {}
+//     func readiness(_ connection: Int) -> connections.Readiness { .ready }
+// }
+// let pool = connections.Pool.of(Numbers(), limit: 1)
+// let inside = pool.withConnection { n in
+//     precondition(pool.idleCount() == 0)
+//     return .ok(n)
+// }
+// precondition(inside == .ok(42) && pool.idleCount() == 1)
+// ```
+
+class Slot<C: Send> {
+    // Above 0 while a task has the place or tries to get it. The one that raised it from 0
+    // has it. Giving it back is one step, which also a cancelled task can still do.
+    let claims: Atomic<Int> = Atomic(0)
+    // When its connection came back last, in microseconds. 0 for a place without one.
+    // Only the task that has the place changes this.
+    let used: Atomic<Int> = Atomic(0)
+    let content: Mutex<Content<C>>
+}
+
+struct Content<C: Send> {
+    let parked: Parked<C>?
+    // The last borrower, for the error of a task that waited in vain.
+    let purpose: String
+    let since: Int
+    let opened: Int
+    let evicted: Int
+}
+
+// A connection and the time, in microseconds, when it was opened.
+struct Parked<C: Send> {
+    let connection: C
+    let opened: Int
+}
+
+// Says whether the block that a task was started in still runs.
+class Borrower { let done: Atomic<Int> = Atomic(0) }
+
+impl Borrower {
+    func isDone() -> Bool { self.done.read() > 0 }
+}
+
+impl<C: Send> Slot<C> {
+    static func empty() -> Slot<C> {
+        Slot(content: Mutex(Content(parked: nil, purpose: "", since: 0, opened: 0, evicted: 0)))
+    }
+
+    func isFree() -> Bool { self.claims.read() == 0 }
+
+    func claim() -> Bool {
+        if !self.isFree() { return false }
+        if self.claims.fetchAdd(1) == 0 { return true }
+        self.release()
+        return false
+    }
+
+    func release() { _ = self.claims.add(-1) }
+
+    func setUsed(_ now: Int) { _ = self.used.add(now - self.used.read()) }
+
+    func change(_ change: (Content<C>) -> Content<C>) { _ = self.content.update(change) }
+
+    // The connection, if nobody uses it now.
+    func unused() -> C? {
+        guard self.isFree(), let parked = self.content.read().parked else { return nil }
+        return .some(parked.connection)
+    }
+}
+
+// Claims the first free place that has a connection, or else the first free one. So the same
+// few connections do the work when little is going on. Looking for the one that came back
+// last would do that too, but every task would have to visit every place. The caller has a
+// permit, so a place is free or about to be.
+func claimAny<C: Send>(_ slots: [Slot<C>]) -> Slot<C> {
+    while true {
+        for slot in slots { if slot.used.read() > 0 && slot.claim() { return slot } }
+        for slot in slots { if slot.claim() { return slot } }
+        // Other tasks were faster.
+        tasks.yieldNow()
+    }
+}

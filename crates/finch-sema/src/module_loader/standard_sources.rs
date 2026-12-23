@@ -322,7 +322,7 @@ standard_modules! {
         "connections/link",
         "connections/driver",
         "connections/pool",
-        "connections/shelf",
+        "connections/slots",
         "connections/transport",
         "connections/network",
         "connections/dialer",

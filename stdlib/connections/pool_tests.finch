@@ -249,16 +249,37 @@ func poolKeepsEveryConnectionWhileTasksGiveUpOrAreCancelled() {
     #expect(pool.idleCount() == pool.openedCount())
 }
 
+// Uses both connections at once, so that both are open.
+func openTwo(_ pool: Pool<FakeServer>) {
+    let inside = Atomic(0)
+    let ids = [1, 2].parMap(limit: 2) { _ in
+        pool.withConnection { c in
+            _ = inside.add(1)
+            while inside.read() < 2 { tasks.sleep(milliseconds: 1) }
+            return .ok(c.id)
+        }
+    }
+    #expect(ids.count == 2 && pool.idleCount() == 2)
+}
+
 @Test
-func aSlowOpeningDoesNotTakeTheNumberOfALaterLoan() {
-    let empty = Shelf<Int>.empty()
-    let first = Borrower(purpose: "first", since: 0)
-    let second = Borrower(purpose: "second", since: 0)
-    let (one, (slow, _)) = empty.lend(to: first)
-    let (two, (quick, _)) = one.lend(to: second)
-    // The first connection arrives after the second loan has begun.
-    let three = two.recording(slow, .some(Parked<Int>(connection: 7, opened: 0, used: 0)), first)
-    let (four, (later, _)) = three.lend(to: Borrower(purpose: "third", since: 0))
-    #expect(later != slow && later != quick)
-    #expect(four.lent.count == 3 && four.uses().count == 3)
+func poolUsesTheSameConnectionWhileItIsFree() {
+    let pool = fakePool(5)
+    openTwo(pool)
+    let last = idOf(pool)
+    #expect(idOf(pool) == last && idOf(pool) == last && pool.openedCount() == 2)
+}
+
+@Test
+func aClosedPoolClosesWhatManyBorrowersBringBack() {
+    for round in 0..<200 {
+        let pool = fakePool(4)
+        withScope { scope in
+            for _ in 0..<8 { scope.spawn { for _ in 0..<5 { _ = idOf(pool) } } }
+            for _ in 0..<(round % 7) { tasks.yieldNow() }
+            pool.close()
+        }
+        let counts = pool.driver().counts
+        #expect(counts.closed.read() == counts.opened.read() && pool.idleCount() == 0)
+    }
 }
