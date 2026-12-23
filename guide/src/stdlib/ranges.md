@@ -26,8 +26,9 @@ there is another square leaves card 4 untouched.
 
 ## Ranges at integer limits
 
-Both `Range<Int>` and `ClosedRange<Int>` expose read-only `lowerBound`,
-`upperBound` and `isEmpty`. The endpoints retain the order you wrote.
+`Range<T>` and `ClosedRange<T>` expose read-only `lowerBound` and
+`upperBound` of type `T`. Ranges of integers also have `isEmpty`. The
+endpoints retain the order you wrote.
 The half-open interval `a..<b` is empty when `a >= b`. The closed
 interval `a...b` is empty when `a > b`. Membership and `exactCount()`
 take constant time. An empty range has count `.some(0)`. A count too
@@ -47,6 +48,28 @@ func main() {
     precondition((2..<10).view().stepBy(3).toArray() == [2, 5, 8])
     precondition((2..<10).reversed().stepBy(3).toArray() == [9, 6, 3])
 }
+```
+
+An API can take its limits as a range and read the bounds back.
+
+```finch
+func problem(_ value: Int, allowed: ClosedRange<Int>) -> String? {
+    if allowed.contains(value) { return nil }
+    return .some(f"must be from {allowed.lowerBound} to {allowed.upperBound}")
+}
+
+func main() {
+    precondition(problem(7, allowed: 13...150) == .some("must be from 13 to 150"))
+    precondition(problem(20, allowed: 13...150) == nil)
+}
+```
+
+**Reject** `isEmpty` on a range of another type, such as `Float64`. Compare
+its bounds instead.
+
+```finch,compile_fail
+let shares = 0.25...0.75
+let none = shares.isEmpty
 ```
 
 Array and integer range views support `reversed()` directly and step

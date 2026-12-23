@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use finch_sema::{
     DefId, DiagnosticBag, ImportGraph, PackageAnalysis, PackageInput, SourceMap, SupportedTarget,
-    analyze_loaded_package,
+    WellKnown, analyze_loaded_package,
     collect::{DefInfo, DefKind, SemaContext},
     module_loader::{LoadedPackage, STDLIB_MODULES, embedded_stdlib_sources, load_package_for},
     presentation::format_func_sig,
@@ -137,6 +137,11 @@ impl Catalog<'_> {
                         ""
                     };
                     member.doc = self.note(&format!("{}.{prefix}{}", def.name, member.name))?;
+                }
+            }
+            for range in [WellKnown::Range, WellKnown::ClosedRange] {
+                if def.id == range.def_id() {
+                    native::range_properties(self.ctx, &mut item, range);
                 }
             }
             let name = self.module(def);

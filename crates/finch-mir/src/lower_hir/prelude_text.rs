@@ -96,6 +96,11 @@ impl LowerCtx<'_> {
     /// `0..<3` or `1...3`, as the program would write it.
     pub(super) fn emit_range_debug(&mut self, b: &mut MirBuilder, ty: &Ty, span: Span) {
         let value = Place::local(LocalId::new(1));
+        let Ty::Opaque { args, .. } = ty else {
+            self.emit_internal_error("expected a range for Debug", span);
+            return;
+        };
+        let element = args.first().cloned().unwrap_or(Ty::int());
         let closed = ty.nominal_def() == Some(WellKnown::ClosedRange.def_id());
         let out = b.new_local(MirType::String, true, Some("text".into()), span);
         b.assign(out, Rvalue::Use(Operand::const_str("")), span);
@@ -104,7 +109,7 @@ impl LowerCtx<'_> {
                 self.append_str_const(b, out, before.into(), span);
             }
             let bound = Operand::Copy(value.clone().field(index));
-            let shown = self.emit_to_string_with_cancel(b, bound, &Ty::int(), None, span);
+            let shown = self.emit_debug_with_cancel(b, bound, &element, None, span);
             self.append_str_local(b, out, shown, span);
         }
         b.assign(

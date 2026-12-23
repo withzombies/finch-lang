@@ -167,6 +167,7 @@ Details that commonly cost a compile:
   field without a default is private, and for every class and actor. Offer
   a `pub static func` or a function that builds it.
 - Reading a dictionary gives an optional. An array index out of range traps.
+- `range.lowerBound` and `range.upperBound` read the ends of `a...b` and `a..<b`.
   Use `first`, `last` or `slice` when unsure.
 
 ## Return errors from main

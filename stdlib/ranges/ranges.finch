@@ -392,3 +392,26 @@ func openOnlyWhenDemanded() {
     #expect(toArray(take(sequence, 2)) == [1, 2])
     #expect(opens == 2)
 }
+
+/// An API can take its limits as a range and read them back.
+func limitText<T: Display>(_ range: ClosedRange<T>) -> String {
+    f"{range.lowerBound} to {range.upperBound}"
+}
+
+@Test
+func rangesOfEveryElementTypeGiveTheirBounds() {
+    let ages = 13...150
+    #expect(ages.lowerBound == 13 && ages.upperBound == 150 && !ages.isEmpty)
+    let slots = 0..<8
+    #expect(slots.lowerBound == 0 && slots.upperBound == 8 && !slots.isEmpty)
+    let low: UInt8 = 200
+    let bytes = low...UInt8.max
+    let top: UInt8 = bytes.upperBound
+    #expect(top == 255 && bytes.lowerBound == low && !bytes.isEmpty)
+    #expect((UInt8.max...low).isEmpty && (low..<low).isEmpty && !(low...low).isEmpty)
+    #expect((UInt64.max...1).isEmpty && !(UInt64(1)..<UInt64.max).isEmpty)
+    let shares = 0.25...0.75
+    #expect(shares.upperBound - shares.lowerBound == 0.5)
+    #expect(limitText(bytes) == "200 to 255" && limitText("a"..."f") == "a to f" && limitText(ages) == "13 to 150")
+    #expect(f"{bytes!r} {(low..<low)!r} {shares!r}" == "200...255 200..<200 0.25...0.75")
+}

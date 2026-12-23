@@ -367,7 +367,7 @@ impl Ty {
         ))
     }
 
-    /// `Range` or `ClosedRange`. Both hold two `Int` bounds.
+    /// `Range` or `ClosedRange`. Both hold two bounds of the element type.
     pub fn is_range(&self) -> bool {
         matches!(self, Self::Opaque { def, .. }
             if *def == WellKnown::Range.def_id() || *def == WellKnown::ClosedRange.def_id())

@@ -1850,6 +1850,32 @@ func main() {
 }
 
 #[test]
+fn a_range_gives_its_bounds_to_the_function_that_takes_it() {
+    let lines = run_finch(
+        "range_bounds",
+        r#"
+func limits<T: Display>(_ range: ClosedRange<T>) -> String { f"{range.lowerBound} to {range.upperBound}" }
+func size(_ range: Range<UInt16>) -> UInt16 { range.upperBound - range.lowerBound }
+func main() {
+    let port: UInt16 = 8080
+    print(limits(13...150))
+    print(limits(port...UInt16.max))
+    print(f"{size(port..<8090)} {(port..<port).isEmpty} {port...9000!r}")
+}
+"#,
+    );
+    assert_eq!(lines, ["13 to 150", "8080 to 65535", "10 true 8080...9000"]);
+    let error = check_finch_fails(
+        "range_float_empty",
+        "func main() { print((0.25...0.75).isEmpty) }",
+    );
+    assert!(
+        error.contains("E0341") && error.contains("isEmpty"),
+        "{error}"
+    );
+}
+
+#[test]
 fn ranges_lazy_views_resume_the_original_cursor_after_the_final_match() {
     let lines = run_finch(
         "range_cards",

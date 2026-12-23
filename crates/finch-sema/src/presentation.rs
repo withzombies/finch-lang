@@ -90,6 +90,8 @@ pub fn builtin_properties_for_ty(
     ty: &Ty,
 ) -> Vec<(String, String, &'static str)> {
     let item = |elem: &Ty| format!("{}?", ctx.display_ty(elem));
+    let bound: String;
+    let range: [(&str, &str, &'static str); 3];
     let properties: &[(&str, &str, &'static str)] = match ty {
         Ty::String => &[
             (
@@ -179,6 +181,28 @@ pub fn builtin_properties_for_ty(
             ("count", "Int", "Number of units in this view."),
             ("isEmpty", "Bool", "Returns `true` if this view is empty."),
         ],
+        Ty::Opaque { args, .. } if ty.is_range() => {
+            bound = args.first().map_or_else(String::new, |t| ctx.display_ty(t));
+            range = [
+                (
+                    "lowerBound",
+                    bound.as_str(),
+                    "The bound before the operator, exactly as written.",
+                ),
+                (
+                    "upperBound",
+                    bound.as_str(),
+                    "The bound after the operator, exactly as written. `...` includes it and `..<` does not.",
+                ),
+                (
+                    "isEmpty",
+                    "Bool",
+                    "Returns `true` if a range of integers contains no value.",
+                ),
+            ];
+            let integers = matches!(args.first(), Some(Ty::Int(_)));
+            &range[..if integers { 3 } else { 2 }]
+        }
         _ => &[],
     };
     properties

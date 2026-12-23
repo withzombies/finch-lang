@@ -164,6 +164,8 @@ Finch has two range operators, both producing `Send` (when `T: Send`) and `Itera
 | `start..<end` | `Range<T>` | Half-open: includes `start`, excludes `end`. Empty when `start >= end`. |
 | `start...end` | `ClosedRange<T>` | Closed: includes both `start` and `end`. |
 
+`lowerBound` and `upperBound` read the endpoints back. Ranges of integers also have `isEmpty`. See [ranges at integer limits](ranges.md#ranges-at-integer-limits).
+
 Ranges are used with `for` loops, [`Array.slice(_:)`](collections.md#arrayt-t), [`String.slice(utf8:)`](strings.md#checked-utf-8-slicing), and `Int.clamped(to:)`:
 
 ```finch

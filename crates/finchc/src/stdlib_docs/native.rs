@@ -122,6 +122,18 @@ fn properties(ctx: &SemaContext, item: &mut Item, ty: Ty) {
     }
 }
 
+/// The bounds have the element type. Only integers can tell if any value fits.
+pub(super) fn range_properties(ctx: &SemaContext, item: &mut Item, range: WellKnown) {
+    let of = |element| Ty::well_known_opaque(range, vec![element]);
+    properties(ctx, item, of(*param("T")));
+    let mut integers = Item::new(item.kind, &item.name, String::new(), String::new());
+    properties(ctx, &mut integers, of(Ty::int()));
+    integers
+        .members
+        .retain(|p| item.members.iter().all(|known| known.name != p.name));
+    item.members.append(&mut integers.members);
+}
+
 pub(super) fn primitives(ctx: &SemaContext, module: &mut Module) {
     for (name, sig, ty, doc) in [
         (

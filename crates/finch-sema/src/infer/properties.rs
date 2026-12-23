@@ -26,14 +26,12 @@ fn builtin(ty: &Ty, name: &str) -> Option<(usize, Ty)> {
         (Ty::Array(elem), "last") => Some((3, Ty::optional((**elem).clone()))),
         (Ty::Optional(_), "isSome") | (Ty::Result { .. }, "isOk") => Some((0, Ty::Bool)),
         (Ty::Optional(_), "isNone") | (Ty::Result { .. }, "isErr") => Some((1, Ty::Bool)),
-        (Ty::Opaque { def, args }, _)
-            if (*def == WellKnown::Range.def_id() || *def == WellKnown::ClosedRange.def_id())
-                && args.first() == Some(&Ty::int()) =>
-        {
+        (Ty::Opaque { args, .. }, _) if ty.is_range() => {
+            let bound = args.first()?;
             match name {
-                "lowerBound" => Some((0, Ty::int())),
-                "upperBound" => Some((1, Ty::int())),
-                "isEmpty" => Some((2, Ty::Bool)),
+                "lowerBound" => Some((0, bound.clone())),
+                "upperBound" => Some((1, bound.clone())),
+                "isEmpty" if matches!(bound, Ty::Int(_)) => Some((2, Ty::Bool)),
                 _ => None,
             }
         }
