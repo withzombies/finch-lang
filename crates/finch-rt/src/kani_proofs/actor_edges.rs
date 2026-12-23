@@ -320,6 +320,69 @@ pub(super) fn proof_actor_edges_report() {
     }
 }
 
+// A retain that is still inside when the search ends may read the list of
+// members once more. The search frees it later, and announces nothing before.
+fn member_list(part: usize, inside: bool) {
+    use crate::arc::actors::gate;
+    let _search = exclusive();
+    let actor = Slot::new(true);
+    let obj = ptr::from_ref(&actor).addr();
+    let begin = || {
+        let mut members = gate::Set::new();
+        members.insert(obj);
+        gate::Check::begin(members)
+    };
+    let Some(check) = begin() else {
+        // A retain in another native test was in the way.
+        #[cfg(kani)]
+        panic!("no retain is going on");
+        #[cfg(not(kani))]
+        return;
+    };
+    let guard = gate::parts()[part].enter();
+    let guard = if inside {
+        Some(guard)
+    } else {
+        guard.report(obj);
+        drop(guard);
+        None
+    };
+    drop(check);
+    assert!(
+        gate::has_members() || !inside,
+        "keep the list while a task can read it"
+    );
+    if let Some(guard) = guard {
+        guard.report(obj);
+        assert!(begin().is_none(), "wait for a reader of the last list");
+        guard.report(obj);
+    }
+    #[cfg(kani)]
+    {
+        assert!(gate::has_members() == inside, "free the list at once");
+        let next = begin();
+        assert!(next.is_some(), "the reader has left");
+        drop(next);
+        assert!(!gate::has_members(), "free every list");
+        kani::cover!(inside && part == 1, "a reader in the last part");
+        kani::cover!(!inside, "no reader");
+    }
+}
+
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+pub(super) fn proof_actor_edges_member_list() {
+    #[cfg(kani)]
+    {
+        let last = kani::any::<bool>();
+        member_list(usize::from(last), kani::any());
+    }
+    #[cfg(not(kani))]
+    for inside in [false, true] {
+        member_list(0, inside);
+    }
+}
+
 // The candidate set passed to retirement must agree with the production
 // graph on the entire domain of the single-actor replacement. Check both
 // the root identity and the metadata used during detachment.
@@ -649,6 +712,7 @@ pub(super) fn smoke() {
     proof_actor_edges_alias_accounting();
     proof_actor_edges_recheck();
     proof_actor_edges_report();
+    proof_actor_edges_member_list();
     proof_actor_edges_singleton();
     proof_actor_edges_identify();
     proof_actor_edges_pin_return();

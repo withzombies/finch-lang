@@ -21,18 +21,24 @@
 //! led there, and reading a count synchronizes with every earlier release.
 //! `stress/actor_search_model` tries every execution of this.
 //!
+//! Tasks read the list of members without a lock and without a count. All
+//! tasks would meet there. Only a retain that found `CHECKING` reads the list.
+//! Once the bit is gone, the search looks at each part until it was empty
+//! once. Every reader has left then, and the list is freed. If a reader stays
+//! inside, the next search looks again before it publishes another list.
+//!
 //! A task stays on its thread while it is inside a part. A retain never waits
 //! for anything that could suspend the task.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, TryLockError};
 #[cfg(not(kani))]
-use std::sync::{Mutex, MutexGuard, RwLock};
+use std::sync::{Mutex, MutexGuard};
 
 // Kani cannot follow the locks of the system.
 #[cfg(kani)]
-use crate::kani_proofs::weak::{StateGuard as MutexGuard, StateLock as Mutex, StateLock as RwLock};
+use crate::kani_proofs::weak::{StateGuard as MutexGuard, StateLock as Mutex};
 
 #[cfg(kani)]
 pub(crate) use crate::kani_proofs::bounded::Set;
@@ -61,6 +67,12 @@ const MAX_PARTS: usize = if cfg!(kani) { 2 } else { 512 };
 /// inside takes longer, and then no other task may wait for it.
 const TRIES: usize = if cfg!(kani) { 1 } else { 200 };
 
+/// The objects that a retain has to report. Only the search writes here, and
+/// only while nobody can read. The alignment keeps the words that others
+/// change away from it.
+#[repr(align(128))]
+struct Members(AtomicPtr<Set<usize>>);
+
 /// Reports of tasks, and the answer to them.
 enum Desk {
     /// No comparison is going on.
@@ -79,9 +91,7 @@ struct Gate {
     // The number of threads that have a part.
     entrants: AtomicUsize,
     parts: [Part; MAX_PARTS],
-    // The objects that a retain has to report. Many tasks look at the same
-    // time, and it changes only while no part has the bit.
-    members: RwLock<Option<Set<usize>>>,
+    members: Members,
     desk: Mutex<Desk>,
 }
 
@@ -89,7 +99,7 @@ static GATE: Gate = Gate {
     scan: Mutex::new(()),
     entrants: AtomicUsize::new(0),
     parts: [const { Part(AtomicUsize::new(0)) }; MAX_PARTS],
-    members: RwLock::new(None),
+    members: Members(AtomicPtr::new(core::ptr::null_mut())),
     desk: Mutex::new(Desk::Idle),
 };
 
@@ -112,8 +122,36 @@ fn desk() -> MutexGuard<'static, Desk> {
     GATE.desk.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn publish(members: Option<Set<usize>>) {
-    *GATE.members.write().unwrap_or_else(|e| e.into_inner()) = members;
+impl Members {
+    /// Returns false while a task may still read the list of the last search.
+    fn publish(&self, members: Set<usize>) -> bool {
+        if !self.release() {
+            return false;
+        }
+        // Announcing the search publishes what this points to.
+        self.0
+            .store(Box::into_raw(Box::new(members)), Ordering::Relaxed);
+        true
+    }
+
+    /// Frees the list if every task that can read it has left. The search has
+    /// taken `CHECKING` out of all parts before this.
+    fn release(&self) -> bool {
+        let members = self.0.load(Ordering::Relaxed);
+        if members.is_null() {
+            return true;
+        }
+        if !parts().iter().all(Part::is_seen_empty) {
+            return false;
+        }
+        self.0.store(core::ptr::null_mut(), Ordering::Relaxed);
+        // SAFETY: `publish` made this box. A task reads it only inside a part
+        // that it entered while the bit was set. The bit is gone and each part
+        // has been empty since, so all of them have left.
+        // KANI: proof_actor_edges_member_list
+        drop(unsafe { Box::from_raw(members) });
+        true
+    }
 }
 
 /// Whether tasks have to report references at this moment.
@@ -132,16 +170,17 @@ pub(crate) fn at_rest() -> bool {
         .all(|part| part.0.load(Ordering::Relaxed) & !RETAINS == 0)
 }
 
+/// Whether a list of members exists.
+#[cfg(any(kani, feature = "kani-check"))]
+pub(crate) fn has_members() -> bool {
+    !GATE.members.0.load(Ordering::Relaxed).is_null()
+}
+
 /// Whether the search has declared this object dead and is not done yet.
 #[cfg(test)]
 pub(super) fn declared_dead(obj: usize) -> bool {
-    let member = GATE
-        .members
-        .read()
-        .unwrap()
-        .as_ref()
-        .is_some_and(|members| members.contains(&obj));
-    member && matches!(&*desk(), Desk::Decided(alive) if !alive.contains(&obj))
+    retain_guard().concerns(obj)
+        && matches!(&*desk(), Desk::Decided(alive) if !alive.contains(&obj))
 }
 
 /// Two parts for each core, rounded up to a power of two. The second leaves
@@ -214,13 +253,11 @@ impl Part {
         }
     }
 
-    /// Sets `CHECKING` while no retain is inside. Afterwards each one that is
-    /// inside has seen the bit, and the counts show all that came before.
-    fn announce(&self) -> bool {
-        self.0.fetch_or(CLOSED, Ordering::Relaxed);
+    /// Whether no retain was inside at some moment of this call. Afterwards
+    /// this thread sees all that the earlier ones did.
+    fn is_seen_empty(&self) -> bool {
         for _ in 0..TRIES {
             if self.0.load(Ordering::Acquire) & RETAINS == 0 {
-                self.0.store(CHECKING, Ordering::Release);
                 return true;
             }
             // Kani has no model of the pause, and tries only once.
@@ -228,21 +265,36 @@ impl Part {
                 core::hint::spin_loop();
             }
         }
-        self.0.fetch_and(!CLOSED, Ordering::Relaxed);
         false
+    }
+
+    /// Sets `CHECKING` while no retain is inside. Afterwards each one that is
+    /// inside has seen the bit, and the counts show all that came before.
+    fn announce(&self) -> bool {
+        self.0.fetch_or(CLOSED, Ordering::Relaxed);
+        let empty = self.is_seen_empty();
+        if empty {
+            self.0.store(CHECKING, Ordering::Release);
+        } else {
+            self.0.fetch_and(!CLOSED, Ordering::Relaxed);
+        }
+        empty
     }
 }
 
 impl RetainGuard {
     /// Whether the search has to hear about a reference to this object.
     fn concerns(&self, obj: usize) -> bool {
-        self.checking
-            && GATE
-                .members
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                .is_some_and(|members| members.contains(&obj))
+        // The bit was set after the list had been published, and entering the
+        // part acquired it.
+        self.checking && {
+            let members = GATE.members.0.load(Ordering::Relaxed);
+            // SAFETY: The list exists before the bit is set. The search frees
+            // it only after it has seen this part empty, and this guard is
+            // still inside.
+            // KANI: proof_actor_edges_member_list
+            unsafe { &*members }.contains(&obj)
+        }
     }
 
     /// The task has taken a reference to `obj` through another reference.
@@ -288,7 +340,9 @@ pub(crate) struct Check {
 impl Check {
     /// Returns nothing if a thread stays inside one of the parts.
     pub(crate) fn begin(members: Set<usize>) -> Option<Self> {
-        publish(Some(members));
+        if !GATE.members.publish(members) {
+            return None;
+        }
         *desk() = Desk::Open(Set::new());
         // Dropping this takes the bits away again, also after giving up.
         let mut check = Self { announced: 0 };
@@ -328,12 +382,13 @@ impl Check {
 
 impl Drop for Check {
     fn drop(&mut self) {
-        // A retain that is still inside may report once more. The desk then
-        // ignores it, or the next search treats that object as alive.
+        // A retain that is still inside may report once more, and the desk
+        // ignores it. The next search begins only after it has left.
         for part in parts().iter().take(self.announced) {
             part.0.fetch_and(!CHECKING, Ordering::Release);
         }
-        publish(None);
         *desk() = Desk::Idle;
+        // If a task is still reading, the next search frees the list.
+        GATE.members.release();
     }
 }

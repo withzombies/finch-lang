@@ -180,6 +180,7 @@ REQUIRED = {
         "kani_proofs::worklist::proof_worklist_queue_drain": 2,
         "kani_proofs::actor_edges::proof_actor_edges_recheck": 4,
         "kani_proofs::actor_edges::proof_actor_edges_report": 3,
+        "kani_proofs::actor_edges::proof_actor_edges_member_list": 2,
         "kani_proofs::weak::proof_weak_declared_dead": 3,
         "kani_proofs::actor_edges::proof_actor_edges_count_contract": 3,
         "kani_proofs::actor_edges::proof_actor_edges_alias_accounting": 4,

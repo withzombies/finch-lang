@@ -285,3 +285,110 @@ pub fn weak(c: Check) -> Vec<Model> {
         })
         .collect()
 }
+
+#[derive(Clone, Copy)]
+pub struct List {
+    pub announce_releases: bool,
+    pub look: bool,
+    pub look_acquires: bool,
+    pub leave_releases: bool,
+    pub look_early: bool,
+    pub wait_for_old: bool,
+}
+pub const LIST: List = List {
+    announce_releases: true,
+    look: true,
+    look_acquires: true,
+    leave_releases: true,
+    look_early: false,
+    wait_for_old: true,
+};
+/// The list of members, which a task reads without a lock. Two searches publish one list
+/// each. The first is freed once every part was seen empty after its bit was taken away.
+/// Otherwise the next search looks again, and gives up if a reader may still be inside.
+///
+/// Locations: 0 and 1 the parts, 2 the published list, 3 and 4 what the lists contain.
+/// The objects are the two lists.
+pub fn member_list(c: List, own_parts: bool) -> Vec<Model> {
+    const LISTED: usize = 2;
+    // r3 and r4: the parts. r8: both were seen empty.
+    let look = move || {
+        let order = if c.look_acquires { Acq } else { Rlx };
+        let all = !c.look;
+        vec![
+            Op::Load(0, 3, order),
+            Op::Load(1, 4, order),
+            set(move |r| r[8] = u64::from(all || (r[3] | r[4]) & INFLIGHT == 0)),
+        ]
+    };
+    let announce = move |p| {
+        vec![
+            rmw(p, Rlx, |w| Some(w | CLOSED)),
+            rmw(p, if c.announce_releases { AcqRel } else { Acq }, |w| {
+                (w & INFLIGHT == 0).then_some(CHECKING)
+            }),
+        ]
+    };
+    let search = |list: usize| {
+        let clear = (0..2)
+            .map(|p| rmw(p, Rlx, |w| Some(w & !CHECKING)))
+            .collect();
+        let end = if c.look_early {
+            vec![look(), clear]
+        } else {
+            vec![clear, look()]
+        };
+        cat(vec![
+            vec![
+                Op::Store(3 + list, 1, Rlx),
+                Op::Store(LISTED, 1 + list as u64, Rlx),
+            ],
+            announce(0),
+            // The other part does not empty in time, and the search gives up.
+            vec![Op::Either(2)],
+            announce(1),
+            cat(end),
+            when(
+                |r| r[8] == 1,
+                vec![Op::Free(list), set(move |r| r[7] |= 1 << list)],
+            ),
+        ])
+    };
+    let wait = c.wait_for_old;
+    let again = when(
+        |r| r[7] & 1 == 0,
+        cat(vec![
+            look(),
+            when(|r| r[8] == 1, vec![Op::Free(0), set(|r| r[7] |= 1)]),
+        ]),
+    );
+    let next = when(move |r| r[7] & 1 == 1 || !wait, search(1));
+    let s = cat(vec![search(0), again, next]);
+    let task = |part: usize| {
+        let read = |list: usize| {
+            when(
+                move |r| r[1] == 1 + list as u64,
+                vec![
+                    Op::Load(3 + list, 2, Rlx),
+                    Op::Assert(
+                        "a task reads a list that is not written yet",
+                        Rc::new(|r| r[2] == 1),
+                    ),
+                    Op::Use(list),
+                ],
+            )
+        };
+        let mut p = enter(part);
+        let mut listed = vec![Op::Load(LISTED, 1, Rlx)];
+        listed.extend(read(0));
+        listed.extend(read(1));
+        p.extend(when(|r| r[9] & CHECKING != 0, listed));
+        p.push(rmw(part, if c.leave_releases { Rel } else { Rlx }, |w| {
+            Some(w - 1)
+        }));
+        p
+    };
+    let twice = |part| cat(vec![task(part), task(part)]);
+    let second = if own_parts { twice(1) } else { task(0) };
+    vec![(vec![0; 5], 2, vec![s, twice(0), second])]
+}

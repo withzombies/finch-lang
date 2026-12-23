@@ -46,6 +46,11 @@
     "actor-ignore-refused-validation",
     "actor-keep-retired-pin"
   ],
+  "kani_proofs::actor_edges::proof_actor_edges_member_list": [
+    "actor-free-list-with-reader",
+    "actor-keep-member-list",
+    "actor-look-at-first-part-only"
+  ],
   "kani_proofs::actor_edges::proof_actor_edges_pin_return": [
     "actor-leak-collector-pin"
   ],

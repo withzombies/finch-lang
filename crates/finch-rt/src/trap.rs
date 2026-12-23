@@ -158,7 +158,11 @@ pub(crate) fn actor_invariant(reason: &str) -> ! {
 #[cold]
 #[inline(never)]
 pub(crate) fn retained_dead_object() -> ! {
-    eprintln!("finch runtime trap: a task uses an object of an unreachable group of actors");
+    eprintln!(
+        "finch runtime trap: this is a fault of Finch and not of your program. \
+         The search for unreachable actors was about to free an object that a task still uses. \
+         Please report it with the steps that lead here."
+    );
     std::process::abort();
 }
 

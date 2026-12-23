@@ -2905,8 +2905,8 @@
   {
     "id": "actor-announce-over-retain",
     "path": "crates/finch-rt/src/arc/actors/gate.rs",
-    "before": "if self.0.load(Ordering::Acquire) & RETAINS == 0 {",
-    "after": "if self.0.load(Ordering::Acquire) != 0 {",
+    "before": "let empty = self.is_seen_empty();",
+    "after": "let empty = self.is_seen_empty() || true;",
     "harness": "kani_proofs::actor_edges::proof_actor_edges_recheck",
     "expect": "announce the comparison to a retain in any part"
   },
@@ -2949,6 +2949,30 @@
     "after": "!self.concerns(obj)\n            || !matches!(&*desk(), Desk::Decided(alive) if !alive.contains(&obj))",
     "harness": "kani_proofs::weak::proof_weak_declared_dead",
     "expect": "an upgrade keeps a member alive"
+  },
+  {
+    "id": "actor-free-list-with-reader",
+    "path": "crates/finch-rt/src/arc/actors/gate.rs",
+    "before": "if !parts().iter().all(Part::is_seen_empty) {",
+    "after": "if false {",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_member_list",
+    "expect": "keep the list while a task can read it"
+  },
+  {
+    "id": "actor-look-at-first-part-only",
+    "path": "crates/finch-rt/src/arc/actors/gate.rs",
+    "before": "if !parts().iter().all(Part::is_seen_empty) {",
+    "after": "if !parts().iter().take(1).all(Part::is_seen_empty) {",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_member_list",
+    "expect": "keep the list while a task can read it"
+  },
+  {
+    "id": "actor-keep-member-list",
+    "path": "crates/finch-rt/src/arc/actors/gate.rs",
+    "before": "        GATE.members.release();\n",
+    "after": "",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_member_list",
+    "expect": "free the list at once"
   },
   {
     "id": "actor-discard-external-claim",

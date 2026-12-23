@@ -587,7 +587,9 @@ fn main() {
         false,
         listing(v(|c| c.one_word = false)),
     );
-    use pauses::{CHECK, Check, READ, Read, deciding, reading, weak as weak_check};
+    use pauses::{
+        CHECK, Check, LIST, List, READ, Read, deciding, member_list, reading, weak as weak_check,
+    };
     println!("The search that gives way");
     run(
         "reading while an actor is called and dies",
@@ -600,6 +602,16 @@ fn main() {
         run("comparing, two tasks, 2 moves", true, deciding(CHECK, 2, 2));
     }
     run("comparing, weak load", true, weak_check(CHECK));
+    run(
+        "list of members, a part for each task",
+        true,
+        member_list(LIST, true),
+    );
+    run(
+        "list of members, one part for both tasks",
+        true,
+        member_list(LIST, false),
+    );
     println!("Deliberately broken");
     run(
         "a call does not report",
@@ -640,6 +652,72 @@ fn main() {
             respect_turn: false,
             ..READ
         }),
+    );
+    run(
+        "a list is announced without release",
+        false,
+        member_list(
+            List {
+                announce_releases: false,
+                ..LIST
+            },
+            true,
+        ),
+    );
+    run(
+        "a list is freed without looking",
+        false,
+        member_list(
+            List {
+                look: false,
+                ..LIST
+            },
+            true,
+        ),
+    );
+    run(
+        "the look does not acquire",
+        false,
+        member_list(
+            List {
+                look_acquires: false,
+                ..LIST
+            },
+            true,
+        ),
+    );
+    run(
+        "a reader leaves without release",
+        false,
+        member_list(
+            List {
+                leave_releases: false,
+                ..LIST
+            },
+            true,
+        ),
+    );
+    run(
+        "the look comes before the bit is gone",
+        false,
+        member_list(
+            List {
+                look_early: true,
+                ..LIST
+            },
+            true,
+        ),
+    );
+    run(
+        "the next list does not wait for readers of the last",
+        false,
+        member_list(
+            List {
+                wait_for_old: false,
+                ..LIST
+            },
+            true,
+        ),
     );
     run(
         "parts are not drained",
