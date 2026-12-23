@@ -1,7 +1,8 @@
 # RFC — Passing shared objects without waiting for other cores
 
-**Status** — Proposed, not implemented. *Today* describes the source at `f7fac2d7`
-(December 2026). Measurements used the compiler installed on 22 December, which is a few
+**Status** — Accepted in part, not implemented. The gate is repaired first, right after the
+shared connections. [How](unreachable-actors.md) is proposed separately. Borrowing (step 3)
+waits for a decision. *Today* describes the source at `f7fac2d7` (December 2026). Measurements used the compiler installed on 22 December, which is a few
 commits older. [What was checked](#what-was-checked) separates what we ran, what we read
 and what we guess.
 
@@ -215,106 +216,12 @@ reference, and the search closes it for the last comparison.
 The search itself is rare, and `e9a8a04f` limits it to a hundredth of the time. The cost is
 in the preparation for it, on every reference.
 
-### Step 2a: use the gate only where a cycle is possible
+### Step 2: divide the gate
 
-The compiler knows from the types whether an object can lead to a cycle. It records this
-in the descriptor as `REACHES_CYCLE` and `CAN_CYCLE`. A class with strings and arrays of
-strings cannot.
-
-- `rt_rc_inc` uses the gate only if one of the flags is set.
-- `visit_edges` in `arc/actors.rs` treats other objects as a boundary, as it treats objects
-  without references today. They are never part of a group that the search frees. When
-  their owner is freed, its ordinary release frees them.
-
-Both changes have to land together. If the search still followed such an object, it could
-free one that a task had just taken without the gate.
-
-This covers settings, strings, arrays of plain values and most pools. It does not cover
-routes. A closure or an `any` value can hide a reference, so the compiler assumes that both
-can lead to a cycle.
-
-### Step 2b: divide the gate
-
-Replace the one counter with several, each in its own piece of memory. The search does not
-need a sum. It needs to know that all are zero.
-
-```text
-a task takes a reference             the search compares counts
-------------------------             -------------------------
-part[mine] += 1                      closed = true
-if closed: part[mine] -= 1, wait     if any part is not 0: closed = false, try later
-change the object's count            compare the counts, retire the group
-part[mine] -= 1                      closed = false
-```
-
-Each side writes its own number first and then reads the other's. At least one of them
-sees the other. This needs sequentially consistent operations on both sides. With weaker
-ones, both could miss each other on arm64.
-
-- A task chooses its part by worker when it enters and remembers it until it leaves. It
-  cannot wait in between, so this stays correct when
-  [tasks move between workers](task-migration.md). Other threads, such as those of a Rust
-  library, choose a part by thread.
-- Two threads may use the same part. That is slower and still correct.
-- Loading a `weak` reference uses the same gate and changes with it.
-- The cost for one task is the same two atomic operations as today.
-
-`9b38f451` divided the records of joins for the same reason.
-
-### Step 2b, second design: no gate for references
-
-This came up after the first draft and looks better. Taking a reference would then cost one
-atomic operation instead of three, and no number is shared by the process.
-
-**The search needs one moment at which all counts were right.** The gate creates that moment
-by stopping everyone. The search can also *find* one. It reads the counts of a group, reads
-them all again, and goes on only if nothing changed in between.
-
-Comparing the counts alone is not enough. A task can release an object and take it again
-between the two reads. So each release also changes a version, kept in the same 64-bit word
-as the count. One instruction changes both. If every word is the same in both reads, nothing
-happened in between, and all counts were right at that moment. If the counts are then all
-explained by references inside the group, nobody outside can reach it, now or later.
-
-A small model tried every order of up to 10 steps with one task, and of up to 7 or 8 with
-two. Two objects refer to each other, and tasks take and release references during a search:
-
-| The search | Orders that end with an object freed in use |
-| --- | --- |
-| Reads each count once, without a gate | 192 |
-| Reads twice and compares the counts | 23 |
-| Reads twice and compares counts and versions | **0** |
-
-The model runs one step at a time. It does not show what weaker memory order on arm64 allows.
-
-- Loading a `weak` reference takes one without having one, so it still needs a gate. It is
-  much rarer, and that gate can be divided as described above.
-- The word has room for both, for example 32 bits for the count and 31 for the version. The
-  search must start again if it was interrupted for so long that a version could repeat.
-- Every place that reads the count has to change, including one in generated code. That is
-  more work than dividing the gate.
-
-### Which actors to check
-
-Today a search starts from *every* live actor that could be in a circle. With a million
-objects one search took 148 ms. The collector for objects of a single task does better: it
-keeps a list of suspects. An object becomes one when a reference to it is released and others
-remain, because only then can a circle lose its last outside reference.
-
-Shared objects can use the same rule, with three differences:
-
-- **One list for each worker.** The head of a single queue would be another number that all
-  cores change, even without a lock.
-- **Not only actors.** The last outside reference can point to a closure or an ordinary
-  object in the circle. Each shared object that can lead to a circle may become a suspect.
-- **A mark on the object** keeps it from being listed twice. A popular object then costs one
-  read for each release, not one entry. If the object is freed first, its entry must become
-  harmless, as a `weak` reference does.
-
-An actor that was busy during a search is listed again when its call ends.
-
-The list decides *what* to check. It does not make the last comparison safe, so it does not
-replace the gate or the versions. The two changes are independent.
+Replace the one counter with 64 parts. A task uses one of them, and the search closes all
+before it compares. [The RFC on unreachable actors](unreachable-actors.md) has the design,
+the alternatives, the measurements and the plan. It also explains why the gate comes before
+any change to *which* actors a search checks.
 
 ### Step 3: borrow what the function does not keep
 
@@ -561,8 +468,8 @@ its program. That is why it did not find this. Add five workloads to
 
 | Workload | Today | Must pass after |
 | --- | --- | --- |
-| Each task uses its own shared object with a `String` | about 65 times slower | Step 2a |
-| Each task calls its own shared closure | about 115 times | Step 2b |
+| Each task uses its own shared object with a `String` | about 65 times slower | Step 2 |
+| Each task calls its own shared closure | about 115 times | Step 2 |
 | All tasks pass one object | about 70 times | Step 3 |
 | All tasks call one stored closure | about 170 times | Step 3 |
 | All tasks call one trait object | about 140 times | Step 3 |
@@ -571,16 +478,8 @@ Report the last three from the beginning and enforce them after step 3.
 
 ### Step 2
 
-- `proof_actor_edges_recheck` and `proof_actor_edges_identify` cover the gate now. Extend
-  them to several parts, with a retain in *any* part, and to objects behind the new boundary.
-- Add mutations: check only the first part, read `closed` before writing the part, leave the
-  wrong part, skip the gate for an object with `REACHES_CYCLE`, and follow an object that has
-  neither flag. Each must fail its intended assertion.
-- Kani does not show what two cores can see in a different order. The argument in 2b depends
-  on that. Test the real functions under Miri with many seeds. A model in loom would be
-  better, which is [question 18](../questions.md).
-- Run `stress/actor_cycles.finch` and `stress/actor_mutex_values.finch` for hours on arm64
-  and x64, with tasks that take references during the search, and under the sanitizers.
+The proofs, mutations and stress tests are in
+[the RFC on unreachable actors](unreachable-actors.md#verification).
 
 ### Step 3
 
@@ -603,9 +502,8 @@ Report the last three from the beginning and enforce them after step 3.
 | Step | Work | Go on if |
 | --- | --- | --- |
 | 1 | The five workloads and the Wisp measurement, on the current `main` | The gate is still at least a quarter of the time with 8 tasks. Otherwise explain why and stop. |
-| 2a | The gate only for types that can reach a cycle | The first workload stays under 4. One task is not slower by more than 2%. |
-| 2b | The gate in parts | The second workload stays under 4. The time of a search does not double. |
-| Decide | Repeat the experiment without shared counts on the new build | It answers **at least 10% more** requests with 8 tasks than the build after 2b. Otherwise close this RFC with step 2. |
+| 2 | [The gate in parts](unreachable-actors.md#plan) | The first two workloads stay under 4. One task is not slower by more than 2%. |
+| Decide | Repeat the experiment without shared counts on the new build | It answers **at least 10% more** requests with 8 tasks than the build after step 2. Otherwise close this RFC with step 2. |
 | 3a | A prototype for known functions and `let` fields, behind a compiler switch | It reaches half of that gain, or removes a quarter of all references in Wisp. `fold`, `add` and the sort and append tests are not slower. |
 | 3b | Closures and traits | The last three workloads stay under 4 |
 | 4 | The full checks, then on by default. Keep the switch for one release. | One task: no program in `scripts/bench-finch.py` more than 2% slower. Peak memory at most 5% higher. Code no larger. |
@@ -615,8 +513,6 @@ x64. Atomic instructions behave differently on each.
 
 ## Unresolved questions
 
-28. **May the gate be repaired first, on its own?** *Recommended: yes.* It is small, and it
-    gives most of the gain without a change to the compiler.
 29. **What decides whether borrowing is built?** *Recommended: at least 10% more requests in
     Wisp with 8 tasks,* measured after the gate is repaired.
 30. **At a call through a closure or a trait, may the type decide?** Objects are borrowed,
@@ -625,8 +521,9 @@ x64. Atomic instructions behave differently on each.
     earlier. *Recommended: yes,* with a limit of 5% on peak memory.
 32. **Should a program be able to mark an object as never freed?** *Recommended: no.* Look
     again if one shared object is still slow after step 3.
-33. **How should the gate go away?** *Recommended: a version next to each count, and a list
-    of suspects for each worker,* if a prototype confirms it on arm64. Otherwise divide it.
+
+**Decided on 23 December 2026:** the gate is repaired first, on its own, right after the shared
+connections (question 28). How to do it is [question 33](unreachable-actors.md#unresolved-questions).
 
 ## Future possibilities
 
@@ -676,7 +573,6 @@ import are counted more than once.
 **Read, not run**
 
 - The compiler and runtime files named above, the collectors and the task migration RFC.
-- That step 2a is correct. It follows from what the flags mean and has no proof yet.
 - The papers and documents in [prior art](#prior-art). Their numbers come from other
   programs and machines.
 

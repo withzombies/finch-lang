@@ -1,8 +1,8 @@
 # Bug — All tasks meet at one counter
 
-**Status** — Open. The repair is steps 1 and 2 of
-[the RFC on shared objects](rfcs/open/shared-object-calls.md), which waits for
-[question 28](rfcs/questions.md).
+**Status** — Open. The repair is accepted and comes right after the shared connections.
+[The RFC on unreachable actors](rfcs/open/unreachable-actors.md) proposes how, and
+[question 33](rfcs/questions.md#unreachable-actors) decides it.
 
 **Severity** — High for servers. Programs stay correct, but more cores do not make them
 faster.
@@ -148,17 +148,14 @@ separate, smaller cost, which appears only if several tasks use the *same* objec
 ## The repair
 
 1. Add this program to the scaling test, so that the problem cannot return.
-2. Use the counter only for objects whose type can lead to a circle. The compiler already
-   knows which ones can. This covers settings and other plain data.
-3. Split the counter into one part for each worker. The search then checks that all parts are
-   zero. This covers closures and routes, whose types do not say what they hold. A
-   [second design](rfcs/open/shared-object-calls.md#step-2b-second-design-no-gate-for-references)
-   needs no counter for this at all.
+2. Split the counter into 64 parts. A task uses one of them. The search closes all parts
+   before it compares the counts. This covers every type, also closures and routes.
 
-Only the runtime changes. A mistake here could free an object that is still in use, so the
-proofs of the actor search, Miri and the sanitizers have to cover the new version. The RFC
-has [the design](rfcs/open/shared-object-calls.md#step-2a-use-the-gate-only-where-a-cycle-is-possible)
-and [the tests](rfcs/open/shared-object-calls.md#step-2).
+This is what we recommend. Only the runtime changes. A mistake here could free an object that
+is still in use, so the proofs of the actor search, Miri and the sanitizers have to cover the
+new version. The RFC has [the design](rfcs/open/unreachable-actors.md#the-proposal-divide-the-counter),
+[the alternatives](rfcs/open/unreachable-actors.md#alternatives) and
+[the tests](rfcs/open/unreachable-actors.md#what-the-change-needs).
 
 ## Until then
 

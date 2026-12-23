@@ -71,8 +71,6 @@ without these answers. They matter before moving becomes the default.
 [RFC](open/shared-object-calls.md#unresolved-questions). Tasks that share an object, or only
 use objects that were once shared, wait for each other. Numbers 22 to 27 are taken elsewhere.
 
-28. **May the gate that all shared objects use be repaired first, on its own?**
-    *Recommended: yes.* It was most of the loss in a Wisp test, and only the runtime changes.
 29. **What decides whether calls borrow their arguments?** *Recommended: at least 10% more
     requests in Wisp with 8 tasks,* measured after the gate is repaired.
 30. **At a call through a closure or a trait, may the type decide?** Objects are borrowed, and
@@ -82,5 +80,15 @@ use objects that were once shared, wait for each other. Numbers 22 to 27 are tak
     earlier. *Recommended: yes,* with a limit of 5% on peak memory.
 32. **Should a program be able to mark an object as never freed?** *Recommended: no.* Look
     again if one shared object is still slow after that.
-33. **How should the gate go away?** *Recommended: a version next to each count, and a list
-    of suspects for each worker,* if a prototype confirms it on arm64. Otherwise divide the gate.
+
+## Unreachable actors
+
+[RFC](open/unreachable-actors.md#unresolved-questions). The counter that all shared objects meet
+at is repaired right after the shared connections. Number 33 decides how.
+
+33. **How should the counter leave the path of ordinary references?** *Recommended: divide it
+    into 64 parts and let the search for unreachable actors close all of them.*
+34. **Which objects should that search check?** *Recommended: keep today's search,* which reads
+    everything and uses a hundredth of the time. Work on its pauses if a program needs it.
+35. **Should the small checker for memory order join the repository?** *Recommended: yes,* with
+    the repair. It takes two seconds.
