@@ -2010,6 +2010,8 @@ fn semaphore_grant_before_resumption_withdrawal_and_try_acquire() {
     });
 }
 
+// It waits for real time, which Miri does not provide.
+#[cfg(not(miri))]
 #[test]
 fn a_limited_permit_wait_leaves_no_place_behind() {
     run_in_fresh_task(|_| {
