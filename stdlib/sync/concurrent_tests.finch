@@ -325,3 +325,62 @@ func syncConcurrentMapKeepsReadersMovingWhileACallbackRuns() {
     }
     #expect(map.get("k") == .some(5))
 }
+
+@Test
+func isEmptyIsFalseForAnItemThatOnlyMoves() {
+    // The item goes from the last shard to the first one while the first round looks.
+    var first = 0
+    while shardIndexFor(first) != 0 { first += 1 }
+    var last = 0
+    while shardIndexFor(last) != 31 { last += 1 }
+    let set = ConcurrentSet<Int>.from([last])
+    let map = ConcurrentMap<Int, Int>.from([(last, 1)])
+    var looks = 0
+    #expect(!set.shards.wereEmpty { part in
+        looks += 1
+        if looks == 16 {
+            _ = set.insert(first)
+            _ = set.remove(last)
+        }
+        return part.fillsIfEmpty()
+    })
+    // The second round finds the item in the first shard.
+    #expect(looks == 33 && !set.isEmpty() && set.remove(first) && set.isEmpty())
+
+    // An item that came and went between the rounds is noticed as well.
+    looks = 0
+    _ = map.remove(last)
+    #expect(!map.shards.wereEmpty { part in
+        looks += 1
+        if looks == 16 {
+            _ = map.set(first, 1)
+            _ = map.remove(first)
+        }
+        return part.fillsIfEmpty()
+    })
+    #expect(looks == 64 && map.isEmpty())
+}
+
+@Test
+func isEmptyIsNeverTrueWhileOneItemIsAlwaysPresent() {
+    let set = ConcurrentSet<Int>.from([0])
+    let map = ConcurrentMap<Int, Int>.from([(0, 0)])
+    let done = Atomic(0)
+    let wrong = withScope { scope in
+        scope.spawn {
+            var n = 0
+            while done.read() == 0 {
+                _ = set.insert(n + 1)
+                _ = set.remove(n)
+                _ = map.set(n + 1, n)
+                _ = map.remove(n)
+                n += 1
+            }
+        }
+        var wrong = 0
+        for _ in 0..<20_000 { if set.isEmpty() || map.isEmpty() { wrong += 1 } }
+        _ = done.add(1)
+        return wrong
+    }
+    #expect(wrong == 0)
+}

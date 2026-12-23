@@ -390,7 +390,7 @@ dictionary in one `Mutex`.
 | `remove` | `func remove(_ value: T) -> Bool` | Atomically removes `value`, returning `true` if it was present. |
 | `contains` | `func contains(_ value: T) -> Bool` | Returns `true` if `value` is present in its shard. |
 | `count` | `func count() -> Int` | Total element count summed across all 32 shards. |
-| `isEmpty` | `func isEmpty() -> Bool` | Returns `true` when every shard is empty. |
+| `isEmpty` | `func isEmpty() -> Bool` | Returns `true` only if the whole collection was empty at one moment of the call. |
 | `clear` | `func clear()` | Removes all elements from every shard. |
 | `toArray` | `func toArray() -> [T]` | Collects all elements into an array (unordered). |
 | `toSet` | `func toSet() -> Set<T>` | Collects all elements into a `Set<T>`. |
@@ -412,7 +412,7 @@ dictionary in one `Mutex`.
 | `upsert` | `func upsert(_ key: K, default make: () -> V, update: (V) -> V) -> V` | Updates the existing value with `update` or inserts `make()` when absent, returning the stored value. |
 | `remove` | `func remove(_ key: K) -> V?` | Removes `key`, returning its previous value if present. |
 | `count` | `func count() -> Int` | Total entry count summed across all 32 shards. |
-| `isEmpty` | `func isEmpty() -> Bool` | Returns `true` when every shard is empty. |
+| `isEmpty` | `func isEmpty() -> Bool` | Returns `true` only if the whole collection was empty at one moment of the call. |
 | `clear` | `func clear()` | Removes all entries from every shard. |
 | `keys` / `values` | `func keys() -> [K]` / `func values() -> [V]` | Collects all keys or values across shards (unordered). |
 | `snapshot` | `func snapshot() -> [K: V]` | Collects all entries across shards into a dictionary. |

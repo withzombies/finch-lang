@@ -76,9 +76,9 @@ impl<T: Hashable & Send> ConcurrentSet<T> {
         self.shards.total { part in part.count() }
     }
 
-    /// Returns `true` when every shard is currently empty.
+    /// Returns `true` only if the whole collection was empty at one moment of the call.
     pub func isEmpty() -> Bool {
-        self.shards.all.allSatisfy { part in part.count() == 0 }
+        self.shards.wereEmpty { part in part.fillsIfEmpty() }
     }
 
     /// Removes all elements from every shard.
@@ -227,9 +227,9 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
         self.shards.total { part in part.count() }
     }
 
-    /// Returns `true` when every shard is currently empty.
+    /// Returns `true` only if the whole collection was empty at one moment of the call.
     pub func isEmpty() -> Bool {
-        self.shards.all.allSatisfy { part in part.count() == 0 }
+        self.shards.wereEmpty { part in part.fillsIfEmpty() }
     }
 
     /// Removes all entries from every shard, one shard at a time. Does not wait for
@@ -281,6 +281,23 @@ impl<P> Shards<P> {
         return sum
     }
 
+    // Whether all parts were empty at one moment. `fills` counts the inserts into a part
+    // so far, or is nil for a part with items. An equal sum after a second look means
+    // that no part had an insert between its two looks. So all were empty between the rounds.
+    func wereEmpty(_ fills: (P) -> Int?) -> Bool {
+        guard let before = self.fillsIfAllEmpty(fills) else { return false }
+        return self.fillsIfAllEmpty(fills) == .some(before)
+    }
+
+    func fillsIfAllEmpty(_ fills: (P) -> Int?) -> Int? {
+        var sum = 0
+        for part in self.all {
+            guard let n = fills(part) else { return nil }
+            sum += n
+        }
+        return .some(sum)
+    }
+
     func gather<T>(_ items: (P) -> [T]) -> [T] {
         var out: [T] = []
         for part in self.all { out = out.appending(contentsOf: items(part)) }
@@ -293,12 +310,14 @@ impl<P> Shards<P> {
 // A snapshot costs one copy at the next change.
 actor SetPart<T: Hashable & Send> {
     var held: Set<T> = Set()
+    var fills: Int = 0
 }
 
 impl<T: Hashable & Send> SetPart<T> {
     func insert(_ value: T) -> Bool {
         if self.held.contains(value) { return false }
         self.held = self.held.inserting(value)
+        self.fills += 1
         return true
     }
 
@@ -310,6 +329,7 @@ impl<T: Hashable & Send> SetPart<T> {
 
     func contains(_ value: T) -> Bool { self.held.contains(value) }
     func count() -> Int { self.held.count }
+    func fillsIfEmpty() -> Int? { if self.held.isEmpty { .some(self.fills) } else { nil } }
     func items() -> Set<T> { self.held }
     func clear() { self.held = Set() }
 }
@@ -346,6 +366,7 @@ impl<K: Hashable & Send, V: Send> Spot<K, V> {
 // The values of a shard, and the keys that a callback works on.
 actor Table<K: Hashable & Send, V: Send> {
     var held: [K: V] = [:]
+    var fills: Int = 0
     var era: Int = 0
     let turns: Turns<K>
 }
@@ -373,6 +394,7 @@ impl<K: Hashable & Send, V: Send> Table<K, V> {
         if self.turns.isTaken(key) { return .busy }
         let old = self.held[key]
         self.held = self.held.inserting(value, forKey: key)
+        self.fills += 1
         return .done(old)
     }
 
@@ -380,6 +402,7 @@ impl<K: Hashable & Send, V: Send> Table<K, V> {
         if self.held.containsKey(key) { return .done(false) }
         if self.turns.isTaken(key) { return .busy }
         self.held = self.held.inserting(value, forKey: key)
+        self.fills += 1
         return .done(true)
     }
 
@@ -410,13 +433,17 @@ impl<K: Hashable & Send, V: Send> Table<K, V> {
         if era != self.era { return }
         match edit {
             case .keep => {}
-            case let .store(value) => { self.held = self.held.inserting(value, forKey: key) }
+            case let .store(value) => {
+                self.held = self.held.inserting(value, forKey: key)
+                self.fills += 1
+            }
             case .remove => { self.held = self.held.removing(key) }
         }
         self.turns.finish(key, turn)
     }
 
     func count() -> Int { self.held.count }
+    func fillsIfEmpty() -> Int? { if self.held.isEmpty { .some(self.fills) } else { nil } }
     func entries() -> [K: V] { self.held }
     func inFlight() -> Int { self.turns.count() }
     func remembered() -> Int { self.turns.taken.count }

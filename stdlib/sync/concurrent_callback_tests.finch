@@ -284,3 +284,65 @@ func syncConcurrentMapUpsertStaysAtomicWhenItsCallbackWaits() {
     }
     #expect(map.get("n") == .some(100))
 }
+
+@Test
+func syncConcurrentMapIsEmptyCountsWhatACallbackStores() {
+    let map: ConcurrentMap<String, Int> = ConcurrentMap.new()
+    // Each entry comes and goes in the first shard, after the first round has looked there.
+    var n = 0
+    while shardIndexFor(f"{n}") != 0 { n += 1 }
+    let key = f"{n}"
+    let changes: [() -> Void] = [
+        { _ = map.getOrInsert(key) { 1 } },
+        { _ = map.upsert(key, default: { 1 }, update: { n in n }) },
+        { _ = map.insertIfAbsent(key, 1) },
+        { _ = map.set(key, 1) },
+    ]
+    for change in changes {
+        for clearing in [false, true] {
+            var looks = 0
+            #expect(!map.shards.wereEmpty { part in
+                looks += 1
+                if looks == 16 {
+                    change()
+                    if clearing { map.clear() } else { _ = map.remove(key) }
+                }
+                return part.fillsIfEmpty()
+            })
+            #expect(looks == 64 && map.isEmpty())
+        }
+    }
+    // A cancelled callback stores nothing.
+    let cut = tasks.withTimeout(milliseconds: 5) { () -> Result<Int, Never> in
+        .ok(map.getOrInsert(key) {
+            tasks.sleep(milliseconds: 60_000)
+            return 1
+        })
+    }
+    #expect(cut.isErr && map.isEmpty())
+}
+
+@Test
+func syncConcurrentMapIsNeverEmptyWhileCallbacksMoveAnEntry() {
+    let map: ConcurrentMap<Int, Int> = ConcurrentMap.from([(0, 0)])
+    let done = Atomic(0)
+    let wrong = withScope { scope in
+        scope.spawn {
+            var n = 0
+            while done.read() == 0 {
+                if n % 2 == 0 {
+                    _ = map.getOrInsert(n + 1) { n }
+                } else {
+                    _ = map.upsert(n + 1, default: { n }, update: { old in old })
+                }
+                _ = map.remove(n)
+                n += 1
+            }
+        }
+        var wrong = 0
+        for _ in 0..<20_000 { if map.isEmpty() { wrong += 1 } }
+        _ = done.add(1)
+        return wrong
+    }
+    #expect(wrong == 0)
+}
