@@ -440,8 +440,9 @@ func main() {
 
 If several tasks ask `getOrInsert` for the same missing key, one of them runs
 `make`. The others wait and get its value. If that task is cancelled, the next
-one runs its own `make`. A task that waits can be cancelled too. Nothing
-about the key stays behind.
+one runs its own `make`. A task that waits can be cancelled too. A cancelled
+callback releases its key at once. The map may remember the key itself a
+little longer, until a later callback takes its place.
 
 `upsert` lets one task at a time work on a key. Its callback sees the value
 that the previous change left, and runs once.
@@ -474,7 +475,7 @@ program stops, also when other keys lie between, as in `a` asks for `b` and `b`
 asks for `a`:
 
 ```text
-finch runtime trap: this task already holds the mutex it is locking at stdlib/sync/flights.finch:33:9
+finch runtime trap: this task already holds the mutex it is locking at stdlib/sync/concurrent.finch:357:9
 ```
 
 Two *tasks* can also wait for each other, if one computes `a` and asks for `b`

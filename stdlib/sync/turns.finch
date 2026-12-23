@@ -1,0 +1,107 @@
+// Let one task at a time work on a key of a shared table. This file is internal to
+// `sync`. `ConcurrentMap` uses it while a callback of the caller runs.
+//
+// ```finch
+// import sync
+// func main() {
+//     let visits = sync.ConcurrentMap<String, Int>.new()
+//     withScope { scope in
+//         for _ in 0..<4 {
+//             scope.spawn { _ = visits.upsert("/home", default: { 1 }, update: { n in n + 1 }) }
+//         }
+//     }
+//     precondition(visits.get("/home") == .some(4))
+// }
+// ```
+
+// Private helpers
+
+// The turn of one key. Whoever works on the key holds `gate`. `users` counts the
+// tasks that hold the gate or wait for it. `edits` changes with the key's value, so a
+// task that did not have to wait knows that its first look is still right.
+//
+// A turn serves one key after another, because building one takes several
+// allocations. Only the owner of the table raises `users`, during its own turn. A turn
+// without users is therefore free, and stays free until the owner gives it away.
+class Turn {
+    let gate: Mutex<Int>
+    let users: Atomic<Int>
+    let edits: Atomic<Int>
+}
+
+// The turns of one table. An actor owns this together with its values. It can then
+// look at a value and queue for its key in one turn of the actor. No method waits.
+class Turns<K: Hashable & Send> {
+    var taken: [K: Turn] = [:]
+    var spare: [Turn] = []
+    var sweepAt: Int = 1
+}
+
+let spareTurns: Int = 8
+
+impl<K: Hashable & Send> Turns<K> {
+    // Whether a task works on `key` or waits for it.
+    func isTaken(_ key: K) -> Bool {
+        if self.taken.isEmpty { return false }
+        guard let turn = self.taken[key] else { return false }
+        return turn.users.read() > 0
+    }
+
+    // Return the turn of `key`. The caller must raise `users` before the owner goes on
+    // to another request, and lower it on every way out.
+    func of(_ key: K) -> Turn {
+        if let turn = self.taken[key] { return turn }
+        if self.spare.isEmpty && self.taken.count >= self.sweepAt { self.sweep() }
+        let turn = self.takeSpare() ?? Turn(gate: Mutex(0), users: Atomic(0), edits: Atomic(0))
+        self.taken = self.taken.inserting(turn, forKey: key)
+        return turn
+    }
+
+    func takeSpare() -> Turn? {
+        guard let turn = self.spare.last else { return nil }
+        self.spare = self.spare.removingLast()
+        return .some(turn)
+    }
+
+    // The value of `key` was changed by the task that holds `turn`. If nobody waits, the
+    // key is forgotten and its turn is ready for another one. The caller still holds the
+    // gate for a moment. It runs no callback in that time, so the next task can wait.
+    func finish(_ key: K, _ turn: Turn) {
+        _ = turn.edits.add(1)
+        if turn.users.read() > 1 { return }
+        self.taken = self.taken.removing(key)
+        if self.spare.count < spareTurns { self.spare = self.spare.appending(turn) }
+    }
+
+    // Forget all keys. The turns that are still in use keep their tasks in order, and
+    // the change to `edits` tells those tasks to look at the table again.
+    func detachAll() {
+        for turn in self.taken.values() { _ = turn.edits.add(1) }
+        self.taken = [:]
+        self.sweepAt = 1
+    }
+
+    // How many keys a task works on or waits for.
+    func count() -> Int {
+        self.taken.values().filter { turn in turn.users.read() > 0 }.count
+    }
+
+    // A cancelled callback cannot tell the owner, so its key stays until a later one
+    // needs a turn and finds none. The number of keys has doubled since the last sweep,
+    // so this costs the same on average however many tasks there are.
+    func sweep() {
+        var kept: [K: Turn] = [:]
+        var free = self.spare
+        for (key, turn) in self.taken {
+            if turn.users.read() > 0 {
+                kept = kept.inserting(turn, forKey: key)
+            } else if free.count < spareTurns {
+                free = free.appending(turn)
+            }
+        }
+        // The loop can be cancelled. A turn must never be taken and spare at once.
+        self.taken = kept
+        self.spare = free
+        self.sweepAt = kept.count * 2 + 1
+    }
+}

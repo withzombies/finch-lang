@@ -19,6 +19,11 @@ func inFlight(_ map: ConcurrentMap<String, Int>) -> Int {
     map.shards.total { part in part.inFlight() }
 }
 
+// Keys that a shard still remembers, also those of cancelled callbacks.
+func remembered(_ map: ConcurrentMap<String, Int>) -> Int {
+    map.shards.total { part in part.remembered() }
+}
+
 @Test
 func syncConcurrentMapCallbackUsesOtherKeysOfItsShard() {
     let near = neighbours("total", "part", count: 3)
@@ -147,7 +152,52 @@ func syncConcurrentMapKeepsNoRecordOfCancelledCallbacks() {
         }))
     }
     #expect(cut.isErr && inFlight(map) == 0)
+    // Each cancelled callback gave its place to the next one in its shard.
+    #expect(remembered(map) <= 32)
     #expect(map.snapshot() == ["up": 1])
+}
+
+@Test
+func syncConcurrentMapReleasesTheKeyOfEveryCancelledTask() {
+    let map: ConcurrentMap<String, Int> = ConcurrentMap.new()
+    withScope { scope in
+        for n in 0..<400 {
+            scope.spawn {
+                _ = tasks.withTimeout(milliseconds: n % 4) { () -> Result<Int, Never> in
+                    .ok(map.upsert(f"k{n % 3}", default: { 1 }, update: { old in
+                        tasks.sleep(milliseconds: 1)
+                        return old + 1
+                    }))
+                }
+            }
+        }
+        scope.spawn { for _ in 0..<20 { map.clear() } }
+    }
+    #expect(inFlight(map) == 0)
+    // Nobody holds a key any more, so this does not wait.
+    for n in 0..<3 { _ = map.upsert(f"k{n}", default: { 1 }, update: { old in old }) }
+    #expect(map.count() == 3 && inFlight(map) == 0)
+}
+
+@Test
+func syncConcurrentMapGivesUpTheTurnsOfABurst() {
+    let map: ConcurrentMap<String, Int> = ConcurrentMap.new()
+    let started = Atomic(0)
+    let all = Gate.new()
+    withScope { scope in
+        for n in 0..<500 {
+            scope.spawn {
+                _ = map.getOrInsert(f"key {n}") {
+                    if started.add(1) == 500 { all.open() }
+                    all.pass()
+                    return n
+                }
+            }
+        }
+    }
+    #expect(started.read() == 500 && map.count() == 500)
+    #expect(inFlight(map) == 0 && remembered(map) <= 32)
+    #expect(map.shards.total { part in part.spareTurns() } <= 32 * spareTurns)
 }
 
 @Test

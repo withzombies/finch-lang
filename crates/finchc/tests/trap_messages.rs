@@ -197,7 +197,7 @@ fn a_map_callback_that_asks_for_its_own_key_stops_the_program() {
             assert!(
                 error.starts_with(
                     "finch runtime trap: this task already holds the mutex it is locking"
-                ) && error.contains("sync/flights.finch"),
+                ) && error.contains("sync/concurrent.finch"),
                 "{flag} release={release}: {error}"
             );
             assert_eq!(out.status.signal(), Some(nix::libc::SIGABRT), "{flag}");

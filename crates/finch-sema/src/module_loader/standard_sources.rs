@@ -44,6 +44,7 @@ standard_modules! {
         "sync/sync",
         "sync/concurrent",
         "sync/flights",
+        "sync/turns",
         "sync/sync_tests",
         "sync/concurrent_tests",
         "sync/concurrent_callback_tests",
