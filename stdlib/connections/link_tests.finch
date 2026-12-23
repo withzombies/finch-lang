@@ -1,0 +1,138 @@
+// A link gives each request its own reply, or closes the connection.
+
+func linked() -> (Link<TestError>, WireStream) {
+    let (client, server) = WireStream.memoryPair()
+    return (Link<TestError>.over(client), server)
+}
+
+func line(_ stream: WireStream) -> Result<String, TestError> {
+    stream.readLine().mapError { e in TestError.problem(.io(e)) }
+}
+
+func askLine(_ link: Link<TestError>, _ text: String) -> Result<String, TestError> {
+    link.request((text + "\n").utf8.toArray()) { stream in .ok(.answer(line(stream)?)) }
+}
+
+func readOne(_ link: Link<TestError>) -> Result<Int, TestError> { link.request([1]) { _ in .ok(.answer(1)) } }
+
+func echoLines(_ server: WireStream) {
+    while case let .ok(text) = server.readLine() {
+        tasks.yieldNow()
+        _ = server.writeText(text + "\n")
+    }
+}
+
+@Test
+func linkClosesUnlessTheWholeReplyWasRead() {
+    let (link, server) = linked()
+    // The server said no, but its reply was read to the end.
+    let refused: Result<Int, TestError> = link.request([1]) { _ in .ok(.refused(.server("no"))) }
+    #expect(refused == .err(.server("no")) && !link.isClosed())
+    #expect(readOne(link) == .ok(1))
+    let early: Result<Int, TestError> = link.request([1]) { _ in .err(.protocolError("stopped early")) }
+    #expect(early == .err(.protocolError("stopped early")) && link.isClosed())
+    #expect(readOne(link) == .err(.problem(.closed)))
+    server.close()
+}
+
+@Test
+func linkFarewellIsSentOnlyBetweenRequests() {
+    let (quiet, first) = linked()
+    quiet.close(sending: [7])
+    #expect(first.readExact(1) == .ok([7]))
+    #expect(first.readExact(1) == .err(.closed))
+    let (busy, second) = linked()
+    let cut: Result<Int, TestError> = busy.withTurn { _ in
+        busy.close(sending: [7])
+        return .err(.problem(.closed))
+    }
+    #expect(cut.isErr)
+    #expect(second.readExact(1) == .err(.closed))
+}
+
+@Test
+func linkGivesEachTaskItsOwnReply() {
+    let (link, server) = linked()
+    withScope { scope in
+        scope.spawn { echoLines(server) }
+        let wrong = Atomic(0)
+        _ = upTo(200).parMap(limit: 64) { n in
+            if askLine(link, f"{n}") != .ok(f"{n}") { _ = wrong.add(1) }
+            return n
+        }
+        #expect(wrong.read() == 0)
+        link.close()
+    }
+}
+
+@Test
+func linkReadBlockCannotSendOrAskAgain() {
+    let (link, server) = linked()
+    withScope { scope in
+        scope.spawn { echoLines(server) }
+        let answer: Result<String, TestError> = link.request("one\n".utf8.toArray()) { stream in
+            #expect(stream.writeText("two\n").isErr)
+            #expect(isRefused(askLine(link, "three")))
+            return .ok(.answer(line(stream)?))
+        }
+        #expect(answer == .ok("one") && askLine(link, "four") == .ok("four"))
+        let both: Result<String, TestError> = link.withTurn { stream in
+            _ = stream.writeText("five\n")
+            let five = line(stream)?
+            _ = stream.writeText("six\n")
+            return .ok(.answer(five + " " + line(stream)?))
+        }
+        #expect(both == .ok("five six"))
+        link.close()
+    }
+}
+
+@Test
+func linkHeldByABlockIsForThatBlockOnly() {
+    let (link, server) = linked()
+    let kept: Mutex<Link<TestError>?> = Mutex(nil)
+    withScope { scope in
+        scope.spawn { echoLines(server) }
+        let done: Result<String, TestError> = link.hold { held in
+            _ = kept.update { _ in .some(held) }
+            par let left = askLine(held, "left")
+            par let right = askLine(held, "right")
+            #expect(left == .ok("left") && right == .ok("right") && isRefused(askLine(link, "around")))
+            return askLine(held, "last")
+        }
+        #expect(done == .ok("last") && askLine(link, "after") == .ok("after"))
+        if let old = kept.read() { #expect(isRefused(askLine(old, "late"))) }
+        // Nobody can know what a cancelled block has left on the server.
+        let cut = tasks.withTimeout(milliseconds: 5) {
+            link.hold { _ in
+                tasks.sleep(milliseconds: 60_000)
+                return Result<Int, TestError>.ok(1)
+            }
+        }
+        #expect(cut.isErr && link.isClosed())
+    }
+}
+
+@Test
+func linkUndoesWhatARequestLeavesOpenOrCloses() {
+    let (client, server) = WireStream.memoryPair()
+    let open = OpenFlag()
+    let link = Link<TestError>.over(client, undo: { stream in
+        if open.isOpen.read() == 0 { return .ok(nil) }
+        _ = open.isOpen.add(-1)
+        _ = stream.writeText("undo\n")
+        let answer = line(stream)?
+        return if answer == "undo" { .ok(.some("a transaction")) } else { .err(.protocolError(answer)) }
+    })
+    let begin = { () -> Result<Int, TestError> in
+        link.request([]) { _ in
+            _ = open.isOpen.add(1)
+            return .ok(.answer(1))
+        }
+    }
+    #expect(server.writeText("undo\n").isOk)
+    #expect(begin() == .err(.problem(.leftOpen("a transaction"))) && !link.isClosed())
+    #expect(server.readLine() == .ok("undo"))
+    #expect(server.writeText("what?\n").isOk)
+    #expect(begin() == .err(.protocolError("what?")) && link.isClosed())
+}

@@ -81,12 +81,12 @@ func mysqlLengthEncodedIntAndErrClassification() {
 
 @Test
 func mysqlCachingSha2PasswordAuthAndPing() {
-    let net = sql.MemoryNetwork.create()
-    let listener: sql.WireListener = .memory(net.listen("my:3306"))
+    let net = connections.MemoryNetwork.create()
+    let listener: connections.WireListener = .memory(net.listen("my:3306"))
     let state = makeMyMockState()
     let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "mysql-secret", allowSsl: false, sslKey: 0, requireFullAuth: false)
     let cfg = MySqlConfig.connect(host: "my", port: 3306, user: "root", password: "mysql-secret", database: "app")
-        .withDialer(sql.WireDialer.memory(net))
+        .withDialer(connections.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
@@ -108,12 +108,12 @@ func mysqlCachingSha2PasswordAuthAndPing() {
 
 @Test
 func mysqlCachingSha2RejectsWrongPassword() {
-    let net = sql.MemoryNetwork.create()
-    let listener: sql.WireListener = .memory(net.listen("my:3306"))
+    let net = connections.MemoryNetwork.create()
+    let listener: connections.WireListener = .memory(net.listen("my:3306"))
     let state = makeMyMockState()
     let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "right", allowSsl: false, sslKey: 0, requireFullAuth: false)
     let cfg = MySqlConfig.connect(host: "my", port: 3306, user: "root", password: "wrong", database: "app")
-        .withDialer(sql.WireDialer.memory(net))
+        .withDialer(connections.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
@@ -129,12 +129,12 @@ func mysqlCachingSha2RejectsWrongPassword() {
 
 @Test
 func mysqlNativePasswordAndEmptyPasswordAuth() {
-    let net = sql.MemoryNetwork.create()
-    let listener: sql.WireListener = .memory(net.listen("my-nat:3306"))
+    let net = connections.MemoryNetwork.create()
+    let listener: connections.WireListener = .memory(net.listen("my-nat:3306"))
     let state = makeMyMockState()
     let opts = MyServerOptions(authPlugin: "mysql_native_password", password: "legacy-pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
     let cfg = MySqlConfig.connect(host: "my-nat", port: 3306, user: "u", password: "legacy-pw", database: "app")
-        .withDialer(sql.WireDialer.memory(net))
+        .withDialer(connections.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
@@ -148,10 +148,10 @@ func mysqlNativePasswordAndEmptyPasswordAuth() {
         }
     }
 
-    let listener2: sql.WireListener = .memory(net.listen("my-empty:3306"))
+    let listener2: connections.WireListener = .memory(net.listen("my-empty:3306"))
     let opts2 = MyServerOptions(authPlugin: "caching_sha2_password", password: "", allowSsl: false, sslKey: 0, requireFullAuth: false)
     let cfg2 = MySqlConfig.connect(host: "my-empty", port: 3306, user: "root", password: "", database: "")
-        .withDialer(sql.WireDialer.memory(net))
+        .withDialer(connections.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockMyServer(listener2, opts: opts2, state: state, maxConns: 1)
@@ -168,14 +168,14 @@ func mysqlNativePasswordAndEmptyPasswordAuth() {
 
 @Test
 func mysqlClientSslStartTlsAndFullAuthUpgrade() {
-    let net = sql.MemoryNetwork.create()
-    let listener: sql.WireListener = .memory(net.listen("my-tls:3306"))
+    let net = connections.MemoryNetwork.create()
+    let listener: connections.WireListener = .memory(net.listen("my-tls:3306"))
     let state = makeMyMockState()
     let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "full-auth-pw", allowSsl: true, sslKey: 0x7D, requireFullAuth: true)
-    let upgrader: any sql.WireUpgrader & Send = sql.XorWireUpgrader(key: 0x7D)
+    let upgrader: any connections.WireUpgrader & Send = connections.XorWireUpgrader(key: 0x7D)
     let cfg = MySqlConfig.connect(host: "my-tls", port: 3306, user: "tlsuser", password: "full-auth-pw", database: "app")
-        .withDialer(sql.WireDialer.memory(net))
-        .withTls(sql.WireTlsPolicy.require(upgrader, serverName: "my-tls"))
+        .withDialer(connections.WireDialer.memory(net))
+        .withTls(connections.WireTlsPolicy.require(upgrader, serverName: "my-tls"))
     withScope { scope in
         scope.spawn {
             runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
@@ -195,17 +195,17 @@ func mysqlClientSslStartTlsAndFullAuthUpgrade() {
 
 @Test
 func mysqlSslRequireFailsWhenServerLacksSslAndPreferFallsBack() {
-    let net = sql.MemoryNetwork.create()
-    let listener: sql.WireListener = .memory(net.listen("my-nossl:3306"))
+    let net = connections.MemoryNetwork.create()
+    let listener: connections.WireListener = .memory(net.listen("my-nossl:3306"))
     let state = makeMyMockState()
     let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
-    let upgrader: any sql.WireUpgrader & Send = sql.XorWireUpgrader(key: 0x11)
+    let upgrader: any connections.WireUpgrader & Send = connections.XorWireUpgrader(key: 0x11)
     let reqCfg = MySqlConfig.connect(host: "my-nossl", port: 3306, user: "u", password: "pw", database: "app")
-        .withDialer(sql.WireDialer.memory(net))
-        .withTls(sql.WireTlsPolicy.require(upgrader, serverName: "my-nossl"))
+        .withDialer(connections.WireDialer.memory(net))
+        .withTls(connections.WireTlsPolicy.require(upgrader, serverName: "my-nossl"))
     let prefCfg = MySqlConfig.connect(host: "my-nossl", port: 3306, user: "u", password: "pw", database: "app")
-        .withDialer(sql.WireDialer.memory(net))
-        .withTls(sql.WireTlsPolicy.prefer(upgrader, serverName: "my-nossl"))
+        .withDialer(connections.WireDialer.memory(net))
+        .withTls(connections.WireTlsPolicy.prefer(upgrader, serverName: "my-nossl"))
     withScope { scope in
         scope.spawn {
             runMockMyServer(listener, opts: opts, state: state, maxConns: 2)

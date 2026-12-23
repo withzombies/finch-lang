@@ -103,6 +103,7 @@ import tasks
 import sync
 import tls
 import http
+import connections
 import sql
 import sqlite
 import postgres
@@ -168,7 +169,7 @@ func pgFrame(_ tag: UInt8, _ payload: [UInt8]) -> [UInt8] {
     return w.toBytes()
 }
 
-func pgReadStartup(_ stream: sql.WireStream) -> Result<[UInt8], IOError> {
+func pgReadStartup(_ stream: connections.WireStream) -> Result<[UInt8], IOError> {
     let hdr = stream.readExact(4)?
     let r = bytes.ByteReader.fromBytes(hdr)
     let len = match r.readU32BE() {
@@ -181,7 +182,7 @@ func pgReadStartup(_ stream: sql.WireStream) -> Result<[UInt8], IOError> {
     return stream.readExact(len - 4)
 }
 
-func serveOnePgStartTls(_ initial: sql.WireStream, sslKey: UInt8) {
+func serveOnePgStartTls(_ initial: connections.WireStream, sslKey: UInt8) {
     var stream = initial
     var first: [UInt8] = []
     match pgReadStartup(stream) {
@@ -196,7 +197,7 @@ func serveOnePgStartTls(_ initial: sql.WireStream, sslKey: UInt8) {
     // Check 8-byte SSLRequest magic (80877103 = 0x04D2162F)
     if first.count == 4 && first[0] == 4 && first[1] == 210 && first[2] == 22 && first[3] == 47 {
         _ = stream.writeAll([83]) // 'S' accept STARTTLS
-        match sql.XorWireUpgrader(key: sslKey).upgradeStream(stream, serverName: "pg-host") {
+        match connections.XorWireUpgrader(key: sslKey).upgradeStream(stream, serverName: "pg-host") {
             case let .ok(upgraded) => {
                 stream = upgraded
             }
@@ -275,7 +276,7 @@ func serveOnePgStartTls(_ initial: sql.WireStream, sslKey: UInt8) {
 
 // ---- Minimal Loopback MySQL v10 Responder (Prepared Binary Protocol) ----
 
-func myWritePacket(_ stream: sql.WireStream, seq: UInt8, payload: [UInt8]) -> Result<Void, IOError> {
+func myWritePacket(_ stream: connections.WireStream, seq: UInt8, payload: [UInt8]) -> Result<Void, IOError> {
     let n = payload.count
     let hdr: [UInt8] = [
         UInt8(n & 255),
@@ -287,7 +288,7 @@ func myWritePacket(_ stream: sql.WireStream, seq: UInt8, payload: [UInt8]) -> Re
     return stream.writeAll(payload)
 }
 
-func myReadPacket(_ stream: sql.WireStream) -> Result<(UInt8, [UInt8]), IOError> {
+func myReadPacket(_ stream: connections.WireStream) -> Result<(UInt8, [UInt8]), IOError> {
     let hdr = stream.readExact(4)?
     let len = Int(hdr[0]) | (Int(hdr[1]) << 8) | (Int(hdr[2]) << 16)
     let payload = stream.readExact(len)?
@@ -318,7 +319,7 @@ func myColDef(_ name: String, colType: UInt8) -> [UInt8] {
     return w.toBytes()
 }
 
-func serveOneMySql(_ stream: sql.WireStream) {
+func serveOneMySql(_ stream: connections.WireStream) {
     let hs = bytes.ByteWriter.empty()
     hs.writeU8(10)
     _ = hs.writeCString("8.0.36-finch")
@@ -477,10 +478,10 @@ func runCrossDbShowcase() -> String {
     let sqliteName = sqliteRes.unwrapOr("sqlite-tmp-err")
 
     // 2. PostgreSQL (SOCKS5 proxy + STARTTLS upgrade + PostgresPool)
-    let pgNet = sql.MemoryNetwork.create()
-    let pgUpstreamListener: sql.WireListener = .memory(pgNet.listen("pg-host:5432"))
-    let socksListener: sql.WireListener = .memory(pgNet.listen("socks:1080"))
-    let pgUpgrader: any sql.WireUpgrader & Send = sql.XorWireUpgrader(key: 0x5A)
+    let pgNet = connections.MemoryNetwork.create()
+    let pgUpstreamListener: connections.WireListener = .memory(pgNet.listen("pg-host:5432"))
+    let socksListener: connections.WireListener = .memory(pgNet.listen("socks:1080"))
+    let pgUpgrader: any connections.WireUpgrader & Send = connections.XorWireUpgrader(key: 0x5A)
     let pgCfg = postgres.PostgresConfig.connect(
         host: "pg-host",
         port: 5432,
@@ -488,12 +489,12 @@ func runCrossDbShowcase() -> String {
         password: "",
         database: "app"
     )
-        .withDialer(sql.WireDialer.socks5(proxyAddr: "socks:1080", inner: sql.WireDialer.memory(pgNet)))
-        .withTls(sql.WireTlsPolicy.require(pgUpgrader, serverName: "pg-host"))
+        .withDialer(connections.WireDialer.socks5(proxyAddr: "socks:1080", inner: connections.WireDialer.memory(pgNet)))
+        .withTls(connections.WireTlsPolicy.require(pgUpgrader, serverName: "pg-host"))
     let pgPool = postgres.PostgresPool.create(pgCfg, maxConnections: 2)
     let pgName = withScope { scope in
         scope.spawn {
-            sql.runSocks5Proxy(socksListener, upstream: sql.WireDialer.memory(pgNet), count: 1)
+            connections.runSocks5Proxy(socksListener, upstream: connections.WireDialer.memory(pgNet), count: 1)
         }
         scope.spawn {
             match pgUpstreamListener.accept() {
@@ -511,8 +512,8 @@ func runCrossDbShowcase() -> String {
     }
 
     // 3. MySQL (MySQL v10 prepared binary protocol + MySqlPool)
-    let myNet = sql.MemoryNetwork.create()
-    let myListener: sql.WireListener = .memory(myNet.listen("my-host:3306"))
+    let myNet = connections.MemoryNetwork.create()
+    let myListener: connections.WireListener = .memory(myNet.listen("my-host:3306"))
     let myCfg = mysql.MySqlConfig.connect(
         host: "my-host",
         port: 3306,
@@ -520,7 +521,7 @@ func runCrossDbShowcase() -> String {
         password: "",
         database: "app"
     )
-        .withDialer(sql.WireDialer.memory(myNet))
+        .withDialer(connections.WireDialer.memory(myNet))
     let myPool = mysql.MySqlPool.create(myCfg, maxConnections: 2)
     let myName = withScope { scope in
         scope.spawn {

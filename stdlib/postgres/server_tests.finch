@@ -39,7 +39,7 @@ struct PgServerOptions {
     let sslKey: UInt8
 }
 
-func pgSendError(_ s: sql.WireStream, code: String, msg: String) {
+func pgSendError(_ s: connections.WireStream, code: String, msg: String) {
     let w = bytes.ByteWriter.empty()
     w.writeU8(83) // 'S'
     writeCString(w, "ERROR")
@@ -51,11 +51,11 @@ func pgSendError(_ s: sql.WireStream, code: String, msg: String) {
     let _ = s.writeAll(writeFramed(69, w.toBytes()))
 }
 
-func pgSendReady(_ s: sql.WireStream, status: UInt8) {
+func pgSendReady(_ s: connections.WireStream, status: UInt8) {
     let _ = s.writeAll(writeFramed(90, [status]))
 }
 
-func pgSendRowDesc(_ s: sql.WireStream, cols: [(String, Int)]) {
+func pgSendRowDesc(_ s: connections.WireStream, cols: [(String, Int)]) {
     let w = bytes.ByteWriter.empty()
     w.writeI16BE(Int16(cols.count))
     for c in cols {
@@ -70,7 +70,7 @@ func pgSendRowDesc(_ s: sql.WireStream, cols: [(String, Int)]) {
     let _ = s.writeAll(writeFramed(84, w.toBytes()))
 }
 
-func pgSendDataRow(_ s: sql.WireStream, cells: [String?]) {
+func pgSendDataRow(_ s: connections.WireStream, cells: [String?]) {
     let w = bytes.ByteWriter.empty()
     w.writeI16BE(Int16(cells.count))
     for cell in cells {
@@ -88,20 +88,20 @@ func pgSendDataRow(_ s: sql.WireStream, cells: [String?]) {
     let _ = s.writeAll(writeFramed(68, w.toBytes()))
 }
 
-func pgSendCmdComplete(_ s: sql.WireStream, _ tag: String) {
+func pgSendCmdComplete(_ s: connections.WireStream, _ tag: String) {
     let w = bytes.ByteWriter.empty()
     writeCString(w, tag)
     let _ = s.writeAll(writeFramed(67, w.toBytes()))
 }
 
-func pgSendAuthInt(_ s: sql.WireStream, _ code: Int, extra: [UInt8]) {
+func pgSendAuthInt(_ s: connections.WireStream, _ code: Int, extra: [UInt8]) {
     let w = bytes.ByteWriter.empty()
     w.writeI32BE(Int32(code))
     w.writeBytes(extra)
     let _ = s.writeAll(writeFramed(82, w.toBytes()))
 }
 
-func servePgStartupRes(_ rawStream: sql.WireStream, _ opts: PgServerOptions, _ state: PgMockState) -> Result<sql.WireStream, sql.SqlError> {
+func servePgStartupRes(_ rawStream: connections.WireStream, _ opts: PgServerOptions, _ state: PgMockState) -> Result<connections.WireStream, sql.SqlError> {
     var stream = rawStream
     let lenBytes = stream.readExact(4).mapError { e in sql.sqlErrorFromIO(e) }?
     var msgLen = Int(bytes.ByteReader.fromBytes(lenBytes).readI32BE().mapError { _ in sql.SqlError.protocolError("len") }?)
@@ -110,7 +110,7 @@ func servePgStartupRes(_ rawStream: sql.WireStream, _ opts: PgServerOptions, _ s
     if msgLen == 8 && body.count == 4 && body[0] == 4 && body[1] == 210 && body[2] == 22 && body[3] == 47 {
         if opts.allowSsl {
             let _ = stream.writeAll([83]) // 'S'
-            stream = sql.XorWireUpgrader(key: opts.sslKey)
+            stream = connections.XorWireUpgrader(key: opts.sslKey)
                 .upgradeStream(stream, serverName: "pg").mapError { e in sql.sqlErrorFromIO(e) }?
             _ = state.sslUpgrades.add(1)
         } else {
@@ -197,14 +197,14 @@ func servePgStartupRes(_ rawStream: sql.WireStream, _ opts: PgServerOptions, _ s
     return .ok(stream)
 }
 
-func servePgStartup(_ rawStream: sql.WireStream, _ opts: PgServerOptions, _ state: PgMockState) -> sql.WireStream? {
+func servePgStartup(_ rawStream: connections.WireStream, _ opts: PgServerOptions, _ state: PgMockState) -> connections.WireStream? {
     match servePgStartupRes(rawStream, opts, state) {
         case let .ok(s) => .some(s)
         case .err(_) => nil
     }
 }
 
-func pgDispatchStatement(_ stream: sql.WireStream, _ query: String, _ params: [String?], _ state: PgMockState, _ txByte: UInt8) -> UInt8 {
+func pgDispatchStatement(_ stream: connections.WireStream, _ query: String, _ params: [String?], _ state: PgMockState, _ txByte: UInt8) -> UInt8 {
     _ = state.queriesServed.add(1)
     let q = query.trimmed()
     let upper = q.uppercased()
@@ -364,7 +364,7 @@ func pgDispatchStatement(_ stream: sql.WireStream, _ query: String, _ params: [S
     return txByte
 }
 
-func servePgConnection(_ rawStream: sql.WireStream, _ opts: PgServerOptions, _ state: PgMockState) {
+func servePgConnection(_ rawStream: connections.WireStream, _ opts: PgServerOptions, _ state: PgMockState) {
     guard let stream = servePgStartup(rawStream, opts, state) else {
         return
     }
@@ -460,7 +460,7 @@ func servePgConnection(_ rawStream: sql.WireStream, _ opts: PgServerOptions, _ s
     stream.close()
 }
 
-func runMockPgServer(_ listener: sql.WireListener, opts: PgServerOptions, state: PgMockState, maxConns: Int) {
+func runMockPgServer(_ listener: connections.WireListener, opts: PgServerOptions, state: PgMockState, maxConns: Int) {
     withScope { scope in
         var accepted = 0
         while accepted < maxConns {

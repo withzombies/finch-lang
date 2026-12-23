@@ -1,20 +1,20 @@
 // Read and write packets, column metadata, rows and prepared statement arguments.
 // Keep the protocol constants beside the packet codecs.
 // ```finch
+// import connections
 // import mysql
-// import sql
 // import io
-// struct Greeting { let stream: sql.WireStream }
-// impl sql.WireConnector for Greeting {
-//     func connect(_ endpoint: String) -> Result<sql.WireStream, io.IOError> { .ok(self.stream) }
+// struct Greeting { let stream: connections.WireStream }
+// impl connections.WireConnector for Greeting {
+//     func connect(_ endpoint: String) -> Result<connections.WireStream, io.IOError> { .ok(self.stream) }
 // }
-// let (client, server) = sql.WireStream.memoryPair()
+// let (client, server) = connections.WireStream.memoryPair()
 // // Header for one payload byte, followed by an unsupported protocol version.
 // precondition(server.writeAll([1, 0, 0, 0, 9]).isOk)
 // let config = mysql.MySqlConfig.connect(
 //     host: "local", port: 3306, user: "guest", password: "", database: ""
 // )
-// let dialer = sql.WireDialer.custom(Greeting(stream: client))
+// let dialer = connections.WireDialer.custom(Greeting(stream: client))
 // let result = mysql.MySqlConn.connect(config.withDialer(dialer))
 // precondition(result.isErr)
 // ```
@@ -94,7 +94,7 @@ let MYSQL_PACKET_LIMIT: Int = 16_777_215
 // The largest max_allowed_packet that a server can have.
 let MYSQL_MESSAGE_LIMIT: Int = 1_073_741_824
 
-func writePacket(_ stream: sql.WireStream, seq: UInt8, payload: [UInt8]) -> Result<Void, sql.SqlError> {
+func writePacket(_ stream: connections.WireStream, seq: UInt8, payload: [UInt8]) -> Result<Void, sql.SqlError> {
     var start = 0
     var next = seq
     while true {
@@ -117,7 +117,7 @@ func writePacket(_ stream: sql.WireStream, seq: UInt8, payload: [UInt8]) -> Resu
 let MYSQL_LOGIN_LIMIT: Int = 65_536
 
 // Returns the whole message and the number of its last packet.
-func readPacket(_ stream: sql.WireStream, limit: Int = 1_073_741_824) -> Result<(UInt8, [UInt8]), sql.SqlError> {
+func readPacket(_ stream: connections.WireStream, limit: Int = 1_073_741_824) -> Result<(UInt8, [UInt8]), sql.SqlError> {
     var message: [UInt8] = []
     while true {
         let head = stream.readExact(4).mapError { e in sql.sqlErrorFromIO(e) }?
@@ -132,7 +132,7 @@ func readPacket(_ stream: sql.WireStream, limit: Int = 1_073_741_824) -> Result<
 
 // Every whole packet of a result that has arrived, through the one that ends
 // it, or the next one after a wait. An error also ends a result.
-func readRowPackets(_ stream: sql.WireStream, okLayout: Bool) -> Result<[[UInt8]], sql.SqlError> {
+func readRowPackets(_ stream: connections.WireStream, okLayout: Bool) -> Result<[[UInt8]], sql.SqlError> {
     let arrived = stream.consume { data, start in
         var packets: [[UInt8]] = []
         var at = start

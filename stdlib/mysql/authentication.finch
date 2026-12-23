@@ -49,7 +49,7 @@ func xorBytesEqual(_ a: [UInt8], _ b: [UInt8]) -> [UInt8] {
 
 // A connection that has greeted the server and may already use TLS.
 struct MySqlLogin {
-    let stream: sql.WireStream
+    let stream: connections.WireStream
     let server: MySqlHandshake
     let capabilities: Int
     let nextSeq: UInt8
@@ -57,7 +57,7 @@ struct MySqlLogin {
 }
 
 impl MySqlLogin {
-    static func greet(_ stream: sql.WireStream, _ config: MySqlConfig) -> Result<MySqlLogin, sql.SqlError> {
+    static func greet(_ stream: connections.WireStream, _ config: MySqlConfig) -> Result<MySqlLogin, sql.SqlError> {
         let (_, greeting) = readPacket(stream, limit: MYSQL_LOGIN_LIMIT)?
         let server = parseInitialHandshake(greeting)?
         var capabilities = CLIENT_LONG_PASSWORD | CLIENT_FOUND_ROWS | CLIENT_LONG_FLAG | CLIENT_PROTOCOL_41 | CLIENT_TRANSACTIONS | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH

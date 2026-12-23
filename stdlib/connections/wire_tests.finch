@@ -1,7 +1,7 @@
 // Check buffering and framing across in-memory wire transports.
 
 @Test
-func sqlWireStreamMemoryPairBuffersAndEof() {
+func wireStreamMemoryPairBuffersAndEof() {
     let (client, server) = WireStream.memoryPair()
     #expect(client.writeAll([1, 2, 3, 4, 5]).isOk)
     #expect(client.writeText("line one\r\nline two\n").isOk)
@@ -16,7 +16,7 @@ func sqlWireStreamMemoryPairBuffersAndEof() {
 }
 
 @Test
-func sqlMemoryPipeDeliversLastWriteBeforeEof() {
+func memoryPipeDeliversLastWriteBeforeEof() {
     let drained = Atomic(0)
     for _ in 0..<64 {
         let (reader, writer) = WireStream.memoryPair()
@@ -36,7 +36,7 @@ func sqlMemoryPipeDeliversLastWriteBeforeEof() {
 }
 
 @Test
-func sqlWireStreamConcurrentReaderParksUntilData() {
+func wireStreamConcurrentReaderParksUntilData() {
     let (client, server) = WireStream.memoryPair()
     let total = Atomic(0)
     withScope { scope in
@@ -61,7 +61,7 @@ func sqlWireStreamConcurrentReaderParksUntilData() {
 }
 
 @Test
-func sqlWireStreamReadAheadSpansProtocolChanges() {
+func wireStreamReadAheadSpansProtocolChanges() {
     let (client, server) = WireStream.memoryPair()
     // One read contains the greeting, a transformed packet and a plain trailer.
     let packet = xorBytes("abcde\r\n".utf8.toArray(), 0x5A)
@@ -81,7 +81,7 @@ func sqlWireStreamReadAheadSpansProtocolChanges() {
 }
 
 @Test
-func sqlWireStreamUpgradeSwapsTransformMidStream() {
+func wireStreamUpgradeSwapsTransformMidStream() {
     let (client, server) = WireStream.memoryPair()
     #expect(client.writeText("SSL?").isOk)
     #expect(server.readExact(4) == .ok("SSL?".utf8.toArray()))
@@ -102,7 +102,7 @@ func sqlWireStreamUpgradeSwapsTransformMidStream() {
 }
 
 @Test
-func sqlMemoryNetworkDialAcceptAndRefuse() {
+func memoryNetworkDialAcceptAndRefuse() {
     let net = MemoryNetwork.create()
     let listener = net.listen("db:5432")
     let dialer = WireDialer.memory(net)
@@ -132,7 +132,7 @@ func wireWithLastWriterReleased() -> WireStream {
 }
 
 @Test
-func sqlPipeUseEndsInputEvenWhenTheProducerFails() {
+func pipeUseEndsInputEvenWhenTheProducerFails() {
     let pipe = MemoryPipe.create()
     let failure: Result<Void, IOError> = pipe.use { output in
         output.write([7])?
@@ -146,7 +146,7 @@ func sqlPipeUseEndsInputEvenWhenTheProducerFails() {
 }
 
 @Test
-func sqlWireLastWriterSignalsEofAfterQueuedBytes() {
+func wireLastWriterSignalsEofAfterQueuedBytes() {
     let client = wireWithLastWriterReleased()
     #expect(client.readByte() == .ok(7))
     #expect(client.readByte() == .err(.closed))
@@ -154,7 +154,7 @@ func sqlWireLastWriterSignalsEofAfterQueuedBytes() {
 }
 
 @Test
-func sqlWireUseClosesAliasesAndCancelledExchanges() {
+func wireUseClosesAliasesAndCancelledExchanges() {
     for reuse in [false, true] {
         let (client, server) = WireStream.memoryPair()
         let alias = client.withXorKey(17)
@@ -178,7 +178,7 @@ func sqlWireUseClosesAliasesAndCancelledExchanges() {
 }
 
 @Test
-func sqlListenerUseReleasesNameIncludingAfterCancellation() {
+func listenerUseReleasesNameIncludingAfterCancellation() {
     let network = MemoryNetwork.create()
     let first: WireListener = .memory(network.listen("db"))
     let status = first.use { listener in listener.endpoint() }
@@ -218,7 +218,7 @@ impl WireTransport for ChunkedWireTransport {
 }
 
 @Test
-func sqlWireBoundedLineAcrossViewsAndFragments() {
+func wireBoundedLineAcrossViewsAndFragments() {
     for size in [1, 2, 16384] {
         let (writer, reader) = WireStream.memoryPair()
         let plain = WireStream.wrap(ChunkedWireTransport(inner: reader, chunkSize: size))
@@ -238,7 +238,7 @@ func sqlWireBoundedLineAcrossViewsAndFragments() {
 }
 
 @Test
-func sqlWireBoundedLineAtLimitAndOnOverflow() {
+func wireBoundedLineAtLimitAndOnOverflow() {
     let payload = "a".repeating(65536)
     let (writer, reader) = WireStream.memoryPair()
     #expect(writer.writeText(payload + "\n" + payload + "x\nTAIL").isOk)
@@ -250,7 +250,7 @@ func sqlWireBoundedLineAtLimitAndOnOverflow() {
 }
 
 @Test
-func sqlWireBoundedLineLossyTextAndPartialEof() {
+func wireBoundedLineLossyTextAndPartialEof() {
     let (writer, reader) = WireStream.memoryPair()
     #expect(writer.writeAll([255, 10, 65, 66]).isOk)
     writer.close()
@@ -261,7 +261,7 @@ func sqlWireBoundedLineLossyTextAndPartialEof() {
 }
 
 @Test
-func sqlWireBoundedLineSplitCrlfAndPartialExact() {
+func wireBoundedLineSplitCrlfAndPartialExact() {
     let (writer, reader) = WireStream.memoryPair()
     let payload = "z".repeating(16383)
     #expect(writer.writeText(payload + "\r\nLAST").isOk)
@@ -271,34 +271,6 @@ func sqlWireBoundedLineSplitCrlfAndPartialExact() {
     #expect(reader.bufferedCount() == 4)
     #expect(reader.readBytes(maxBytes: Int.max) == .ok("LAST".utf8.toArray()))
     #expect(reader.readBytes(maxBytes: 1) == .ok([]))
-}
-
-@Test
-func wireRequestClosesTheStreamUnlessTheWholeReplyWasRead() {
-    let refused = Result<Int, SqlError>.err(.syntax("no"))
-    let (client, _) = WireStream.memoryPair()
-    // The statement failed, but its reply was read to the end.
-    #expect(client.request { _ in .ok(refused) } == refused)
-    #expect(client.request { _ in .ok(.ok(1)) } == .ok(1))
-    let early: Result<Int, SqlError> = client.request { _ in .err(.decode("stopped early")) }
-    #expect(early == .err(.decode("stopped early")))
-    #expect(client.isClosed())
-    #expect(client.request { _ in .ok(.ok(1)) } == .err(.closed))
-}
-
-@Test
-func wireFarewellIsSentOnlyBetweenRequests() {
-    let (quiet, first) = WireStream.memoryPair()
-    quiet.close(sending: [7])
-    #expect(first.readExact(1) == .ok([7]))
-    #expect(first.readExact(1) == .err(.closed))
-    let (busy, second) = WireStream.memoryPair()
-    let cut: Result<Int, SqlError> = busy.request { stream in
-        stream.close(sending: [7])
-        return .err(.closed)
-    }
-    #expect(cut == .err(.closed))
-    #expect(second.readExact(1) == .err(.closed))
 }
 
 struct SilentTransport { let closes: SilentCloses }

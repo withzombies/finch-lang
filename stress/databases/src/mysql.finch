@@ -296,7 +296,7 @@ func myMatchesClient(_ s: Settings) -> Result<Void, String> {
     return .ok(())
 }
 
-func myLogin(_ s: Settings, _ user: String, _ password: String, tls: sql.WireTlsPolicy? = nil) -> Result<Void, String> {
+func myLogin(_ s: Settings, _ user: String, _ password: String, tls: connections.WireTlsPolicy? = nil) -> Result<Void, String> {
     let plain = myConfig(s, user: .some(user), password: .some(password))
     let config = if let policy = tls { plain.withTls(policy) } else { plain }
     let db = done(mysql.MySqlConn.connect(config), user)?
@@ -357,7 +357,7 @@ func myPermission(_ s: Settings) -> Result<Void, String> {
 func myTls(_ s: Settings) -> Result<Void, String> {
     let trust = trusting(s)?
     for name in ["localhost", "127.0.0.1"] {
-        let policy = sql.WireTlsPolicy.verified(serverName: name, config: .some(trust))
+        let policy = connections.WireTlsPolicy.verified(serverName: name, config: .some(trust))
         myLogin(s, "tls_user", s.password, tls: .some(policy))?
         let db = done(mysql.MySqlConn.connect(myConfig(s).withTls(policy)), name)?
         let cipher = (done(db.textQuery("SHOW STATUS LIKE 'Ssl_cipher'"), "cipher")?).rows[0].textAt(1)
@@ -366,25 +366,25 @@ func myTls(_ s: Settings) -> Result<Void, String> {
         let text = "x".repeating(17_000_000)
         that(one(db, "SELECT $1 AS t", [.text(text)])? == .text(text), "17 MB over TLS")?
     }
-    let prefer = sql.WireTlsPolicy.prefer(sql.TlsWireUpgrader(config: trust), serverName: "localhost")
+    let prefer = connections.WireTlsPolicy.prefer(connections.TlsWireUpgrader(config: trust), serverName: "localhost")
     myLogin(s, "tls_user", s.password, tls: .some(prefer))?
     _ = fails(mysql.MySqlConn.connect(myConfig(s, user: .some("tls_user"))), "auth", "tls_user without TLS")?
-    let other = sql.WireTlsPolicy.verified(serverName: "db.invalid", config: .some(trust))
+    let other = connections.WireTlsPolicy.verified(serverName: "db.invalid", config: .some(trust))
     _ = fails(mysql.MySqlConn.connect(myConfig(s).withTls(other)), "connection", "another server name")?
-    let stranger = sql.WireTlsPolicy.verified(serverName: "localhost", config: .some(trusting(s, "other-ca.crt")?))
+    let stranger = connections.WireTlsPolicy.verified(serverName: "localhost", config: .some(trusting(s, "other-ca.crt")?))
     _ = fails(mysql.MySqlConn.connect(myConfig(s).withTls(stranger)), "connection", "an unknown authority")?
     let identity = trust.withClientIdentity(certPem: s.certificate("client.crt")?, keyPem: s.certificate("client.key")?)
-    myLogin(s, "cert_user", s.password, tls: .some(sql.WireTlsPolicy.verified(serverName: "localhost", config: .some(identity))))?
-    let anonymous = myConfig(s, user: .some("cert_user")).withTls(sql.WireTlsPolicy.verified(serverName: "localhost", config: .some(trust)))
+    myLogin(s, "cert_user", s.password, tls: .some(connections.WireTlsPolicy.verified(serverName: "localhost", config: .some(identity))))?
+    let anonymous = myConfig(s, user: .some("cert_user")).withTls(connections.WireTlsPolicy.verified(serverName: "localhost", config: .some(trust)))
     that(mysql.MySqlConn.connect(anonymous).isErr, "cert_user without a certificate")?
     return .ok(())
 }
 
 func myWithoutTls(_ s: Settings) -> Result<Void, String> {
     let trust = trusting(s)?
-    let must = mysql.MySqlConn.connect(myConfig(s).withTls(sql.WireTlsPolicy.verified(serverName: "localhost", config: .some(trust))))
+    let must = mysql.MySqlConn.connect(myConfig(s).withTls(connections.WireTlsPolicy.verified(serverName: "localhost", config: .some(trust))))
     _ = fails(must, "connection", "TLS required")?
-    let may = mysql.MySqlConn.connect(myConfig(s).withTls(sql.WireTlsPolicy.prefer(sql.TlsWireUpgrader(config: trust), serverName: "localhost")))
+    let may = mysql.MySqlConn.connect(myConfig(s).withTls(connections.WireTlsPolicy.prefer(connections.TlsWireUpgrader(config: trust), serverName: "localhost")))
     return alive(done(may, "TLS preferred")?, "a plain login")
 }
 

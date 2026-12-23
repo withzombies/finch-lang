@@ -90,6 +90,7 @@
   - [codec](api/codec.md)
   - [collections](api/collections.md)
   - [compress](api/compress.md)
+  - [connections](api/connections.md)
   - [crypto](api/crypto.md)
   - [datetime](api/datetime.md)
   - [dns](api/dns.md)

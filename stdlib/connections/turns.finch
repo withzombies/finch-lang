@@ -1,0 +1,141 @@
+// Decide whose work a connection does next. `Link` uses this for connections with a
+// stream. A driver without one, such as SQLite, uses it directly.
+//
+// ```finch
+// import connections
+// enum StoreError: Equatable, Debug { case problem(connections.Problem) }
+// impl connections.ConnectionError for StoreError {
+//     static func from(_ problem: connections.Problem) -> StoreError { .problem(problem) }
+// }
+// let turns = connections.Turns<StoreError>.create { .ok(nil) }
+// let answer: Result<Int, StoreError> = turns.hold { held in
+//     // Child tasks can use `held` too. After the block it returns an error.
+//     held.run { .ok(42) }
+// }
+// precondition(answer == .ok(42))
+// ```
+
+/// The turns of one connection. A block passed to `hold` keeps the connection until it
+/// ends, and receives turns with the number of the block. Work done through those belongs
+/// to the block, whichever task does it.
+pub struct Turns<E: ConnectionError & Send> {
+    let line: Line<E>
+    // The block that these turns were made for, or 0 outside a block.
+    let block: Int
+}
+
+// What everybody who uses one connection shares.
+class Line<E: ConnectionError & Send> {
+    // Held for a whole block, or for one turn outside any block.
+    let session: Semaphore = Semaphore(1)
+    // Held for one turn.
+    let turn: Semaphore = Semaphore(1)
+    // The block and the turn that have the connection, or 0. Numbers are never used again.
+    let holder: Atomic<Int> = Atomic(0)
+    let running: Atomic<Int> = Atomic(0)
+    let numbers: Atomic<Int> = Atomic(0)
+    // The block and the turn that the running task is in. They only find a call that could
+    // wait for itself. A task can outlive both, so compare them with the two above.
+    let inBlock: tasks.Scoped<Int>
+    let inTurn: tasks.Scoped<Int>
+    let undo: (() -> Result<String?, E>) & Send
+}
+
+impl<E: ConnectionError & Send> Line<E> {
+    init(undo: (() -> Result<String?, E>) & Send) {
+        self.inBlock = tasks.Scoped<Int>(default: 0)
+        self.inTurn = tasks.Scoped<Int>(default: 0)
+        self.undo = undo
+    }
+}
+
+impl<E: ConnectionError & Send> Turns<E> {
+    /// Creates the turns of a new connection.
+    ///
+    /// `undo` runs after each turn outside a block, and at the end of each block, before
+    /// anybody else gets the connection. If something is still open there, such as a
+    /// transaction, it ends that and returns its name. The call then returns `.leftOpen`,
+    /// because the work of other tasks would have become part of it.
+    pub static func create(undo: (() -> Result<String?, E>) & Send) -> Turns<E> {
+        Turns(line: Line(undo: undo), block: 0)
+    }
+
+    /// Does `work` when it is this task's turn. The wait can be cancelled.
+    pub func run<T>(_ work: () -> Result<T, E>) -> Result<T, E> {
+        if let problem = self.refusal() { return .err(E.from(problem)) }
+        if self.block != 0 {
+            return self.takeTurn { () -> Result<T, E> in
+                // Look during the turn. The block can end while this waits.
+                if self.line.holder.read() != self.block { return .err(E.from(blockEnded())) }
+                return work()
+            }
+        }
+        return self.line.session.withPermit {
+            self.takeTurn { self.undoing(work()) }
+        }
+    }
+
+    /// Runs `body` with turns that have the connection to themselves. Calling this on those
+    /// again does not wait.
+    pub func hold<T>(_ body: (Turns<E>) -> Result<T, E>) -> Result<T, E> {
+        if let problem = self.refusal() { return .err(E.from(problem)) }
+        if self.block != 0 { return body(self) }
+        return self.line.session.withPermit {
+            // Clear the holder before the permit goes to the next task.
+            scoped(acquire: { self.line.enter(self.line.holder) }) { number in
+                self.line.inBlock.withValue(number) {
+                    let result = body(Turns(line: self.line, block: number))
+                    return self.takeTurn { self.undoing(result) }
+                }
+            } onExit: { number in
+                _ = self.line.holder.add(-number)
+            }
+        }
+    }
+
+    // Does `work` only if nobody has the turn.
+    func tryRun(_ work: () -> Void) { _ = self.line.turn.tryWithPermit(work) }
+
+    func takeTurn<T>(_ work: () -> T) -> T {
+        self.line.turn.withPermit {
+            scoped(acquire: { self.line.enter(self.line.running) }) { number in
+                self.line.inTurn.withValue(number, work)
+            } onExit: { number in
+                _ = self.line.running.add(-number)
+            }
+        }
+    }
+
+    func undoing<T>(_ result: Result<T, E>) -> Result<T, E> {
+        let undone = self.line.undo()
+        if result.isErr { return result }
+        guard let what = undone? else { return result }
+        return .err(E.from(.leftOpen(what)))
+    }
+
+    // A call that would wait for itself, or that belongs to a block that is over.
+    func refusal() -> Problem? {
+        let turn = self.line.inTurn.value()
+        if turn != 0 && self.line.running.read() == turn {
+            return .some(.misuse("the connection is in the middle of the request around this call; finish that one first"))
+        }
+        let holder = self.line.holder.read()
+        if self.block != 0 { return if holder == self.block { nil } else { .some(blockEnded()) } }
+        let current = self.line.inBlock.value()
+        return if current != 0 && holder == current { .some(aroundTheBlock("connection")) } else { nil }
+    }
+}
+
+impl<E: ConnectionError & Send> Line<E> {
+    func enter(_ place: Atomic<Int>) -> Int {
+        let number = self.numbers.add(1)
+        _ = place.add(number)
+        return number
+    }
+}
+
+func blockEnded() -> Problem { .misuse("the block that this connection was made for has ended") }
+
+func aroundTheBlock(_ what: String) -> Problem {
+    .misuse(f"this {what} is in use by the block around this call; use the one that the block receives")
+}

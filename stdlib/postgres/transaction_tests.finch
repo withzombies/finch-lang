@@ -9,7 +9,7 @@ func isTransactionError<T>(_ result: Result<T, sql.SqlError>) -> Bool {
 
 @Test
 func pgTransactionStateComesFromTheServer() {
-    let (client, server) = sql.WireStream.memoryPair()
+    let (client, server) = connections.WireStream.memoryPair()
     let db = sharedPgConn(client)
     pgSendCmdComplete(server, "BEGIN")
     pgSendReady(server, status: 84)
@@ -27,28 +27,28 @@ func pgTransactionStateComesFromTheServer() {
         #expect(db.simpleQuery("ROLLBACK").isOk)
         return .ok(())
     }
-    #expect(block.isOk && !db.inTransaction())
+    #expect(block.isOk && !db.wire.inTransaction())
 }
 
 @Test
 func pgTransactionAsTextIsUndone() {
-    let (client, server) = sql.WireStream.memoryPair()
+    let (client, server) = connections.WireStream.memoryPair()
     let db = sharedPgConn(client)
     pgSendCmdComplete(server, "BEGIN")
     pgSendReady(server, status: 84)
     pgSendCmdComplete(server, "ROLLBACK")
     pgSendReady(server, status: 73)
     #expect(isTransactionError(db.simpleQuery("BEGIN")))
-    #expect(!db.inTransaction() && !db.isClosed())
+    #expect(!db.wire.inTransaction() && !db.isClosed())
 }
 
 @Test
 func pgPoolRefusesAStatementThatLeavesATransactionOpen() {
-    let net = sql.MemoryNetwork.create()
-    let listener: sql.WireListener = .memory(net.listen("pg:5432"))
+    let net = connections.MemoryNetwork.create()
+    let listener: connections.WireListener = .memory(net.listen("pg:5432"))
     let opts = PgServerOptions(authMode: "ok", password: "", allowSsl: false, sslKey: 0)
     let config = PostgresConfig.connect(host: "pg", port: 5432, user: "u", password: "", database: "db")
-        .withDialer(sql.WireDialer.memory(net))
+        .withDialer(connections.WireDialer.memory(net))
     withScope { scope in
         scope.spawn { runMockPgServer(listener, opts: opts, state: makePgMockState(), maxConns: 1) }
         let pool = PostgresPool.create(config, maxConnections: 1)
@@ -69,11 +69,11 @@ func pgPoolRefusesAStatementThatLeavesATransactionOpen() {
 
 @Test
 func pgOtherTasksWaitForATransactionToEnd() {
-    let net = sql.MemoryNetwork.create()
-    let listener: sql.WireListener = .memory(net.listen("pg-wait:5432"))
+    let net = connections.MemoryNetwork.create()
+    let listener: connections.WireListener = .memory(net.listen("pg-wait:5432"))
     let opts = PgServerOptions(authMode: "ok", password: "", allowSsl: false, sslKey: 0)
     let config = PostgresConfig.connect(host: "pg-wait", port: 5432, user: "u", password: "", database: "db")
-        .withDialer(sql.WireDialer.memory(net))
+        .withDialer(connections.WireDialer.memory(net))
     withScope { scope in
         scope.spawn { runMockPgServer(listener, opts: opts, state: makePgMockState(), maxConns: 1) }
         let opened = PostgresConn.connect(config)

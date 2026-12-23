@@ -7,13 +7,13 @@ func isTransactionError<T>(_ result: Result<T, sql.SqlError>) -> Bool {
     match result { case .err(.transaction(_)) => true case _ => false }
 }
 
-func okWithStatus(_ server: sql.WireStream, _ flags: UInt8) {
+func okWithStatus(_ server: connections.WireStream, _ flags: UInt8) {
     _ = writePacket(server, seq: 1, payload: [0, 0, 0, flags, 0, 0, 0])
 }
 
 @Test
 func mysqlTransactionStateComesFromTheServer() {
-    let (client, server) = sql.WireStream.memoryPair()
+    let (client, server) = connections.WireStream.memoryPair()
     let db = sharedMyConn(client)
     okWithStatus(server, 3)
     let block = db.pinned { db in
@@ -24,7 +24,7 @@ func mysqlTransactionStateComesFromTheServer() {
         #expect(db.commitTransaction() == .ok(()))
         return .ok(())
     }
-    #expect(block.isOk && !db.inTransaction())
+    #expect(block.isOk && !db.wire.inTransaction())
     // A SELECT reports the flags in the packet after its last row. The older
     // packet has a warning count first, here 3.
     #expect(statusFlags([254, 0, 0, 1, 0, 0, 0], okLayout: true) == .ok(1))
@@ -33,10 +33,10 @@ func mysqlTransactionStateComesFromTheServer() {
 
 @Test
 func mysqlPoolRefusesAStatementThatLeavesATransactionOpen() {
-    let net = sql.MemoryNetwork.create()
-    let listener: sql.WireListener = .memory(net.listen("my-open:3306"))
+    let net = connections.MemoryNetwork.create()
+    let listener: connections.WireListener = .memory(net.listen("my-open:3306"))
     let config = MySqlConfig.connect(host: "my-open", port: 3306, user: "u", password: "pw", database: "app")
-        .withDialer(sql.WireDialer.memory(net))
+        .withDialer(connections.WireDialer.memory(net))
     let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
     withScope { scope in
         scope.spawn { runMockMyServer(listener, opts: opts, state: makeMyMockState(), maxConns: 1) }
@@ -50,7 +50,7 @@ func mysqlPoolRefusesAStatementThatLeavesATransactionOpen() {
 
 @Test
 func mysqlOtherTasksWaitForATransactionToEnd() {
-    let (client, server) = sql.WireStream.memoryPair()
+    let (client, server) = connections.WireStream.memoryPair()
     let db = sharedMyConn(client)
     let seen: Mutex<[String]> = Mutex([])
     withScope { scope in
@@ -82,7 +82,7 @@ func mysqlOtherTasksWaitForATransactionToEnd() {
 
 @Test
 func mysqlPlaceholdersFollowTheBackslashSettingOfTheSession() {
-    let (client, server) = sql.WireStream.memoryPair()
+    let (client, server) = connections.WireStream.memoryPair()
     let db = sharedMyConn(client)
     let text = "SELECT 'a\\', ?"
     // By default the backslash keeps the text open, so nothing is sent.

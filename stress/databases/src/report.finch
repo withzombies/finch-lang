@@ -1,6 +1,7 @@
 // Print one line for each check and count the failures. The Python runner
 // reads these lines.
 
+import connections
 import fs
 import process
 import sql

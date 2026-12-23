@@ -72,7 +72,7 @@ func countsVisits() {
 - For `https://` and `wss://`, pass `tls: .some(tls.TlsServerConfig.fromPem(certPem: cert, keyPem: key))`
   to `http.Server.bind`, or put a proxy in front.
 - Postgres and MySQL connect in plaintext by default. Across a network add
-  `.withTls(sql.WireTlsPolicy.verified(serverName: host))`. For Redis use
+  `.withTls(connections.WireTlsPolicy.verified(serverName: host))`. For Redis use
   `redis.RedisDialer.tcp().withTls(serverName: host)`.
 
 ## Accept WebSockets

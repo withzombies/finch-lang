@@ -1030,6 +1030,7 @@ fn matrix_16_import_module_name_completion() {
         "trace",
         "fs",
         "tempfile",
+        "connections",
         "watch",
         "hash",
         "crypto",

@@ -10,6 +10,8 @@
 // precondition(found == .ok("finch"))
 // ```
 
+import connections
+
 /// Anything that can run SQL: a single connection, a pool, or a mock.
 pub trait SqlExecutor {
     /// Dialect used for placeholder and identifier conventions.
@@ -171,6 +173,18 @@ pub func withTransaction<DB: SqlExecutor, T>(_ db: DB, body: (DB) -> Result<T, S
                 let _ = conn.execute("ROLLBACK", params: empty)
                 return .err(e)
             }
+        }
+    }
+}
+
+impl connections.ConnectionError for SqlError {
+    static func from(_ problem: connections.Problem) -> SqlError {
+        match problem {
+            case let .io(error) => sqlErrorFromIO(error)
+            case .closed => .closed
+            case let .busy(text) => .busy(text)
+            case let .misuse(text) => .transaction(text)
+            case let .leftOpen(what) => .transaction(f"{what} was still open, so its work was rolled back; use sql.withTransaction")
         }
     }
 }

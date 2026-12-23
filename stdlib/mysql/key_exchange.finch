@@ -73,7 +73,7 @@ impl RsaPublicKey {
 
 // Ask for the server's key. Return the next sequence number and the reply.
 func requestSealedPassword(
-    _ stream: sql.WireStream,
+    _ stream: connections.WireStream,
     _ password: String,
     nonce: [UInt8],
     seq: UInt8

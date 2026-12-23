@@ -2,15 +2,14 @@
 
 @Test import tasks
 
-func sharedMyConn(_ stream: sql.WireStream) -> MySqlConn {
-    MySqlConn(
-        stream: stream, serverVersion: "8.4", connectionId: 1, deprecateEof: true,
-        state: MySqlState(), session: sql.SqlSession.create()
+func sharedMyConn(_ stream: connections.WireStream) -> MySqlConn {
+    MySqlConn.over(
+        MySqlWire(stream: stream, deprecateEof: true, state: MySqlState()), serverVersion: "8.4", connectionId: 1
     )
 }
 
 // Answer every query with its own text. Stop in the middle to let other tasks run.
-func echoMyQueries(_ server: sql.WireStream, pause: () -> Void) {
+func echoMyQueries(_ server: connections.WireStream, pause: () -> Void) {
     while case let .ok((_, body)) = readPacket(server) {
         if body.first != .some(COM_QUERY) { return }
         _ = writePacket(server, seq: 1, payload: [1])
@@ -27,7 +26,7 @@ func myEcho(_ db: MySqlConn, _ text: String) -> Result<String, sql.SqlError> {
 
 @Test
 func mysqlTasksSharingAConnectionGetTheirOwnAnswers() {
-    let (client, server) = sql.WireStream.memoryPair()
+    let (client, server) = connections.WireStream.memoryPair()
     let db = sharedMyConn(client)
     let names = ["a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg", "hhhhhhhh"]
     withScope { scope in
@@ -42,7 +41,7 @@ func mysqlTasksSharingAConnectionGetTheirOwnAnswers() {
 
 @Test
 func mysqlCancelledQueryClosesTheConnectionAndAWaiterDoesNot() {
-    let (client, server) = sql.WireStream.memoryPair()
+    let (client, server) = connections.WireStream.memoryPair()
     let db = sharedMyConn(client)
     withScope { scope in
         scope.spawn { echoMyQueries(server, pause: { tasks.sleep(milliseconds: 200) }) }
@@ -61,7 +60,7 @@ func mysqlCancelledQueryClosesTheConnectionAndAWaiterDoesNot() {
 
 @Test
 func mysqlMessagesOfSixteenMebibytesUseSeveralPackets() {
-    let (client, server) = sql.WireStream.memoryPair()
+    let (client, server) = connections.WireStream.memoryPair()
     let db = sharedMyConn(client)
     // With the command byte the first question fills one packet exactly, so an
     // empty packet follows. The first byte of its answer looks like an EOF.
@@ -79,7 +78,7 @@ func mysqlMessagesOfSixteenMebibytesUseSeveralPackets() {
 
 @Test
 func mysqlPacketNumbersContinueInALongMessage() {
-    let (client, server) = sql.WireStream.memoryPair()
+    let (client, server) = connections.WireStream.memoryPair()
     par let sent = writePacket(client, seq: 255, payload: "x".repeating(MYSQL_PACKET_LIMIT).utf8.toArray())
     #expect(server.readExact(4) == .ok([255, 255, 255, 255]))
     #expect(server.readExact(MYSQL_PACKET_LIMIT).isOk)

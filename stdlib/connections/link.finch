@@ -1,0 +1,120 @@
+// One connection to a server that answers requests in order. Tasks take turns, so each
+// gets the answer to its own request.
+//
+// ```finch
+// import connections
+// enum EchoError: Equatable, Debug { case problem(connections.Problem) }
+// impl connections.ConnectionError for EchoError {
+//     static func from(_ problem: connections.Problem) -> EchoError { .problem(problem) }
+// }
+// let (client, server) = connections.WireStream.memoryPair()
+// let link = connections.Link<EchoError>.over(client)
+// precondition(server.writeText("half a li").isOk)
+// // This block returns before the end of the line. The rest would answer the next
+// // request, so the connection closes.
+// let early: Result<Int, EchoError> = link.request([10]) { stream in
+//     _ = stream.readExact(4)
+//     return .err(.problem(.misuse("stopped early")))
+// }
+// precondition(early.isErr && link.isClosed())
+// ```
+
+/// One connection with its turns. Tasks can share it, and copies are the same connection.
+pub struct Link<E: ConnectionError & Send> {
+    let stream: WireStream
+    let turns: Turns<E>
+}
+
+impl<E: ConnectionError & Send> Link<E> {
+    /// Shares `stream`, which is connected and logged in. Use it only through the link
+    /// from now on. The server keeps nothing open between two requests.
+    pub static func over(_ stream: WireStream) -> Link<E> {
+        Link(stream: stream, turns: Turns<E>.create { .ok(nil) })
+    }
+
+    /// Shares `stream` with a server that can keep something open, such as a transaction.
+    /// `undo` runs before the connection goes to somebody else. It ends what is open and
+    /// returns its name, or returns nil. After an error the link closes the connection.
+    pub static func over(_ stream: WireStream, undo: ((WireStream) -> Result<String?, E>) & Send) -> Link<E> {
+        Link(stream: stream, turns: Turns<E>.create {
+            // Closing ends everything on the server too.
+            if stream.isClosed() { return .ok(nil) }
+            let undone = stream.exchange(undo)
+            if undone.isErr { stream.close() }
+            return undone
+        })
+    }
+
+    /// Sends `message` when it is this task's turn and reads the reply with `read`.
+    ///
+    /// `read` returns `.ok(.answer(value))` or `.ok(.refused(error))` after the last byte
+    /// of the reply. The connection closes if it returns `.err` or is cancelled, because
+    /// the rest of the reply could answer a later request. `read` cannot send.
+    pub func request<T>(
+        _ message: [UInt8], _ read: (WireStream) -> Result<Reply<T, E>, E>
+    ) -> Result<T, E> {
+        self.turns.run {
+            self.complete { () -> Result<Reply<T, E>, E> in
+                self.send(message)?
+                return self.receive(read)
+            }
+        }
+    }
+
+    /// Like `request`, for one that sends again after it has read something, or that needs
+    /// the state of the connection to write its message. `body` sends and reads.
+    pub func withTurn<T>(_ body: (WireStream) -> Result<Reply<T, E>, E>) -> Result<T, E> {
+        self.turns.run { self.complete { body(self.stream) } }
+    }
+
+    /// Gives the connection to `body` until it ends, for a transaction for example. Child
+    /// tasks can use the link that `body` receives. It returns an error after the block, and
+    /// so does this link inside the block. If `body` is cancelled, the connection closes.
+    pub func hold<T>(_ body: (Link<E>) -> Result<T, E>) -> Result<T, E> {
+        self.turns.hold { turns in
+            self.stream.exchange { _ in body(Link(stream: self.stream, turns: turns)) }
+        }
+    }
+
+    /// Uses the connection for one block and closes it on every exit.
+    pub func use<T>(_ body: (Link<E>) -> T) -> T { self.stream.use { _ in body(self) } }
+
+    /// Closes the connection for everybody who shares it.
+    pub func close() { self.stream.close() }
+
+    /// Closes the connection after a last message that has no reply. If a request is on
+    /// its way, this closes the connection without the message.
+    pub func close(sending farewell: [UInt8]) {
+        self.turns.tryRun { _ = self.stream.writeAll(farewell) }
+        self.stream.close()
+    }
+
+    /// Whether this end was closed, by the program or after a failed request.
+    pub func isClosed() -> Bool { self.stream.isClosed() }
+
+    /// Whether both ends are open and nothing waits to be read. This never waits.
+    pub func isQuiet() -> Bool { self.stream.isQuiet() }
+
+    // Sending and receiving are two steps and only `complete` joins them, so that several
+    // requests can be on their way at once later.
+    func send(_ message: [UInt8]) -> Result<Void, E> {
+        self.stream.writeAll(message).mapError { e in E.from(.io(e)) }
+    }
+
+    func receive<T>(_ read: (WireStream) -> Result<Reply<T, E>, E>) -> Result<Reply<T, E>, E> {
+        read(self.stream.readingOnly())
+    }
+
+    // Closes the connection unless a whole reply was read.
+    func complete<T>(_ exchange: () -> Result<Reply<T, E>, E>) -> Result<T, E> {
+        if self.stream.isClosed() { return .err(E.from(.closed)) }
+        match self.stream.exchange({ _ in exchange() }) {
+            case let .ok(.answer(value)) => { return .ok(value) }
+            case let .ok(.refused(error)) => { return .err(error) }
+            case let .err(error) => {
+                self.stream.close()
+                return .err(error)
+            }
+        }
+    }
+}

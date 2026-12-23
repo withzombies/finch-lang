@@ -17,71 +17,65 @@
 pub struct MySqlPool {
     /// Settings used whenever the pool needs to open a fresh MySQL connection.
     pub let config: MySqlConfig
-    let pool: sql.SqlPool<MySqlConn>
-    let pinnedConn: MySqlConn?
-    let waitLimit: Int
+    let pool: connections.Pool<MySqlServer>
+}
+
+// Tells the pool about MySQL connections.
+struct MySqlServer {
+    let config: MySqlConfig
 }
 
 impl MySqlPool {
     /// Creates a lazy pool bounded to at most `maxConnections` concurrent MySQL sessions.
     pub static func create(_ config: MySqlConfig, maxConnections: Int) -> MySqlPool {
-        MySqlPool(
-            config: config,
-            pool: sql.makeSqlPool(maxConnections: maxConnections),
-            pinnedConn: nil,
-            waitLimit: sql.defaultPoolWaitMillis
-        )
+        MySqlPool(config: config, pool: connections.Pool.of(MySqlServer(config: config), limit: maxConnections))
     }
 
     /// The same pool with another limit for the wait for a connection. Without this, a
     /// call returns `.busy` after 30 seconds. The limit does not apply to the statement.
-    pub func waitingAtMost(milliseconds: Int) -> MySqlPool { self.copy(waitLimit: milliseconds) }
+    pub func waitingAtMost(milliseconds: Int) -> MySqlPool {
+        self.copy(pool: self.pool.waitingAtMost(milliseconds: milliseconds))
+    }
 
     /// Number of currently idle connections in the pool.
     pub func idleCount() -> Int {
-        sql.poolIdleCount(self.pool)
+        self.pool.idleCount()
     }
 
     /// Total connections opened by this pool so far.
     pub func openedCount() -> Int {
-        sql.poolOpenedCount(self.pool)
+        self.pool.openedCount()
     }
 
     /// Total broken connections evicted by this pool.
     pub func evictedCount() -> Int {
-        sql.poolEvictedCount(self.pool)
+        self.pool.evictedCount()
     }
 
     /// Highest number of simultaneous active checkouts observed.
     pub func peakInUse() -> Int {
-        sql.poolPeakInUse(self.pool)
+        self.pool.peakInUse()
     }
 
     /// Closes idle connections and rejects future checkouts with `.closed`.
     pub func close() {
-        sql.poolClose(self.pool, discard: { c in c.close() })
+        self.pool.close()
+    }
+}
+
+impl connections.Driver for MySqlServer {
+    func open() -> Result<MySqlConn, sql.SqlError> { MySqlConn.connect(self.config) }
+
+    func close(_ connection: MySqlConn) { connection.close() }
+
+    func readiness(_ connection: MySqlConn) -> connections.Readiness {
+        if connection.wire.inTransaction() {
+            return .leftOpen(if connection.wire.autocommits() { "a transaction" } else { "a transaction (autocommit is off in this session)" })
+        }
+        return if connection.isQuiet() { .ready } else { .unusable }
     }
 
-    // A transaction already holds its connection. Anything else borrows one.
-    func lend<T>(for purpose: String, _ body: (MySqlConn) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        if let conn = self.pinnedConn { return body(conn) }
-        return sql.poolWithConnection(
-            self.pool,
-            waitingAtMost: self.waitLimit,
-            purpose: purpose,
-            open: { MySqlConn.connect(self.config) },
-            // An open transaction is left over from a borrower that was cancelled.
-            isUsable: { c in !c.inTransaction() && c.isQuiet() },
-            discard: { c in c.close() },
-            body: { conn in
-                let result = body(conn)
-                if !conn.inTransaction() { return result }
-                conn.close()
-                if conn.autocommits() { return sql.transactionLeftOpen(result) }
-                return sql.transactionLeftOpen(result, because: "autocommit is off in this session and the statement was not committed")
-            }
-        )
-    }
+    func ping(_ connection: MySqlConn) -> Result<Void, sql.SqlError>? { .some(connection.ping()) }
 }
 
 impl sql.SqlExecutor for MySqlPool {
@@ -90,26 +84,25 @@ impl sql.SqlExecutor for MySqlPool {
     }
 
     func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
-        self.lend(for: sqlText) { conn in conn.execute(sqlText, params: params) }
+        self.pool.withConnection(for: sqlText) { conn in conn.execute(sqlText, params: params) }
     }
 
     func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        self.lend(for: sqlText) { conn in conn.query(sqlText, params: params) }
+        self.pool.withConnection(for: sqlText) { conn in conn.query(sqlText, params: params) }
     }
 
     func beginTransaction() -> Result<Void, sql.SqlError> {
-        self.lend(for: "BEGIN") { conn in conn.beginTransaction() }
+        self.pool.withConnection(for: "BEGIN") { conn in conn.beginTransaction() }
     }
 
     func commitTransaction() -> Result<Void, sql.SqlError> {
-        self.lend(for: "COMMIT") { conn in conn.commitTransaction() }
+        self.pool.withConnection(for: "COMMIT") { conn in conn.commitTransaction() }
     }
 
     func pinned<T>(_ body: (MySqlPool) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        if self.pinnedConn.isSome { return body(self) }
-        return self.lend(for: "a transaction") { conn in conn.pinned { conn in
-            let leased = self.copy(pinnedConn: .some(conn))
-            return body(leased)
+        if self.pool.isLending() { return body(self) }
+        return self.pool.withConnection(for: "a transaction") { conn in conn.pinned { conn in
+            body(self.copy(pool: self.pool.lending(conn)))
         } }
     }
 }

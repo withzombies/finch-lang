@@ -71,7 +71,7 @@ func brokenServerKeysAreRefused() {
     #expect(sealPassword("p", nonce: [], pem: TEST_KEY.utf8.toArray()).isErr)
 }
 
-func loginOnce(_ listener: sql.WireListener, _ config: MySqlConfig, serverPassword: String) -> Result<Void, sql.SqlError> {
+func loginOnce(_ listener: connections.WireListener, _ config: MySqlConfig, serverPassword: String) -> Result<Void, sql.SqlError> {
     let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: serverPassword, allowSsl: false, sslKey: 0, requireFullAuth: true)
     return withScope { scope in
         scope.spawn { runMockMyServer(listener, opts: opts, state: makeMyMockState(), maxConns: 1) }
@@ -84,18 +84,18 @@ func loginOnce(_ listener: sql.WireListener, _ config: MySqlConfig, serverPasswo
 @Test
 func fullLoginWithoutTlsNeedsADirectLoopbackConnection() -> Result<Void, IOError> {
     let config = MySqlConfig.connect(host: "127.0.0.1", port: 1, user: "root", password: "wren", database: "")
-    let first = sql.WireListener.bindTcp("127.0.0.1:0")?
+    let first = connections.WireListener.bindTcp("127.0.0.1:0")?
     let target = io.HostPort.parse(first.endpoint()).mapError { _ in IOError.other("endpoint") }?
     #expect(loginOnce(first, config.copy(port: target.port), serverPassword: "wren") == .ok(()))
 
-    let second = sql.WireListener.bindTcp("127.0.0.1:0")?
+    let second = connections.WireListener.bindTcp("127.0.0.1:0")?
     let wrong = io.HostPort.parse(second.endpoint()).mapError { _ in IOError.other("endpoint") }?
     #expect(loginOnce(second, config.copy(port: wrong.port), serverPassword: "robin").isErr)
 
     // An address alone is not enough. This connector could lead anywhere.
-    let network = sql.MemoryNetwork.create()
-    let remote: sql.WireListener = .memory(network.listen("127.0.0.1:1"))
-    let refused = loginOnce(remote, config.withDialer(sql.WireDialer.memory(network)), serverPassword: "wren")
+    let network = connections.MemoryNetwork.create()
+    let remote: connections.WireListener = .memory(network.listen("127.0.0.1:1"))
+    let refused = loginOnce(remote, config.withDialer(connections.WireDialer.memory(network)), serverPassword: "wren")
     let explained = match refused {
         case let .err(.auth(text)) => text.contains("requires TLS")
         case _ => false
@@ -106,7 +106,7 @@ func fullLoginWithoutTlsNeedsADirectLoopbackConnection() -> Result<Void, IOError
 
 // The server greets with one method and asks for another after it knows the user.
 func switchLogin(to method: String) -> (Result<Int, sql.SqlError>, [UInt8]) {
-    let (client, server) = sql.WireStream.memoryPair()
+    let (client, server) = connections.WireStream.memoryPair()
     let config = MySqlConfig.connect(host: "db", port: 3306, user: "u", password: "pw", database: "app")
     let greeting = MySqlHandshake(
         serverVersion: "8.4.13", connectionId: 1, capabilities: 0,
@@ -135,7 +135,7 @@ func mysqlServerCanAskForAnotherLoginMethod() {
 
 @Test
 func mysqlServerCannotRepeatALoginRequestOrSendALongOne() {
-    let (client, server) = sql.WireStream.memoryPair()
+    let (client, server) = connections.WireStream.memoryPair()
     let config = MySqlConfig.connect(host: "db", port: 3306, user: "u", password: "pw", database: "app")
     let greeting = MySqlHandshake(
         serverVersion: "8.4.13", connectionId: 1, capabilities: 0,

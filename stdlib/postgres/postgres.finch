@@ -10,6 +10,7 @@
 // ```
 
 import bytes
+import connections
 import io
 import sql
 
@@ -26,9 +27,9 @@ pub struct PostgresConfig {
     /// Initial database. An empty string omits the startup parameter.
     pub let database: String
     /// Opens the stream to `endpoint()`. `connect` defaults to direct TCP.
-    pub let dialer: sql.WireDialer
+    pub let dialer: connections.WireDialer
     /// Controls the PostgreSQL `SSLRequest` upgrade. `connect` disables it by default.
-    pub let tls: sql.WireTlsPolicy
+    pub let tls: connections.WireTlsPolicy
 }
 
 impl Debug for PostgresConfig {
@@ -54,18 +55,18 @@ impl PostgresConfig {
             user: user,
             password: password,
             database: database,
-            dialer: sql.WireDialer.tcp(),
-            tls: sql.WireTlsPolicy.disabled()
+            dialer: connections.WireDialer.tcp(),
+            tls: connections.WireTlsPolicy.disabled()
         )
     }
 
     /// Returns a copy dialed through `dialer` (e.g. SOCKS5, HTTP CONNECT, or memory).
-    pub func withDialer(_ dialer: sql.WireDialer) -> PostgresConfig {
+    pub func withDialer(_ dialer: connections.WireDialer) -> PostgresConfig {
         self.copy(dialer: dialer)
     }
 
     /// Returns a copy using `tls` for mid-connection `SSLRequest` STARTTLS negotiation.
-    pub func withTls(_ tls: sql.WireTlsPolicy) -> PostgresConfig {
+    pub func withTls(_ tls: connections.WireTlsPolicy) -> PostgresConfig {
         self.copy(tls: tls)
     }
 
@@ -80,9 +81,14 @@ impl PostgresConfig {
 /// share it and take turns. A query that is cancelled halfway closes it, because the
 /// rest of the answer could reach the next caller.
 pub class PostgresConn {
-    let stream: sql.WireStream
+    let wire: PostgresWire
+    let link: connections.Link<sql.SqlError>
+}
+
+// The messages of one connection. Whoever has the turn uses them.
+struct PostgresWire {
+    let stream: connections.WireStream
     let state: PostgresState
-    let session: sql.SqlSession
 }
 
 // Shared by a connection and those that its blocks receive.
@@ -105,7 +111,7 @@ impl PostgresConn {
         return opened
     }
 
-    static func start(_ stream: sql.WireStream, _ config: PostgresConfig) -> Result<PostgresConn, sql.SqlError> {
+    static func start(_ stream: connections.WireStream, _ config: PostgresConfig) -> Result<PostgresConn, sql.SqlError> {
         refuseNul(config.user, "user name")?
         refuseNul(config.database, "database name")?
         // Send StartupMessage (protocol 3.0 = 0x00030000)
@@ -169,21 +175,22 @@ impl PostgresConn {
             }
         }
 
-        return .ok(PostgresConn(
-            stream: stream,
-            state: PostgresState(serverParams: Mutex(paramsMap), txStatus: Atomic(readyStatus)),
-            session: sql.SqlSession.create()
-        ))
+        return .ok(PostgresConn.over(stream, PostgresState(serverParams: Mutex(paramsMap), txStatus: Atomic(readyStatus))))
+    }
+
+    static func over(_ stream: connections.WireStream, _ state: PostgresState) -> PostgresConn {
+        let wire = PostgresWire(stream: stream, state: state)
+        return PostgresConn(wire: wire, link: connections.Link<sql.SqlError>.over(stream, undo: { _ in wire.undo() }))
     }
 
     /// Returns a server `ParameterStatus` value reported at startup (e.g. `"server_version"`).
     pub func parameter(_ name: String) -> String? {
-        self.state.serverParams.read()[name]
+        self.wire.state.serverParams.read()[name]
     }
 
     /// Returns the last `ReadyForQuery` transaction indicator (`"I"`, `"T"`, or `"E"`).
     pub func transactionStatus() -> String {
-        let code = self.state.txStatus.read()
+        let code = self.wire.state.txStatus.read()
         if code == 84 {
             return "T"
         }
@@ -195,14 +202,14 @@ impl PostgresConn {
 
     /// Returns `true` once closed.
     pub func isClosed() -> Bool {
-        self.state.closedFlag.read() > 0 || self.stream.isClosed()
+        self.wire.state.closedFlag.read() > 0 || self.link.isClosed()
     }
 
     /// Use this connection for one block. On return, including an error,
     /// send the protocol's quit message. On cancellation close the wire
     /// without waiting for the server.
     pub func use<T>(_ body: (PostgresConn) -> T) -> T {
-        self.stream.use { _ in
+        self.link.use { _ in
             let result = body(self)
             self.close()
             return result
@@ -211,8 +218,8 @@ impl PostgresConn {
 
     /// Sends PostgreSQL `Terminate ('X')` and closes the underlying stream.
     pub func close() {
-        if self.state.closedFlag.fetchAdd(1) == 0 {
-            self.stream.close(sending: writeFramed(88, []))
+        if self.wire.state.closedFlag.fetchAdd(1) == 0 {
+            self.link.close(sending: writeFramed(88, []))
         }
     }
 
@@ -226,20 +233,20 @@ impl PostgresConn {
         refuseNul(sqlText, "statement")?
         let w = bytes.ByteWriter.empty()
         writeCString(w, sqlText)
-        return self.request(writeFramed(81, w.toBytes()))
+        return self.link.request(writeFramed(81, w.toBytes())) { stream in self.wire.copy(stream: stream).readQueryCycle() }
     }
 
     /// Runs a parameterized statement via pipelined `Parse` / `Bind` / `Describe` / `Execute` / `Sync`.
     pub func runExtended(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
         // The text is read in the same turn, because another task can change
         // the settings of the session before that.
-        self.inTurn { stream in
+        self.link.withTurn { stream in
             let messages = match self.extendedMessages(sqlText, params) {
                 case let .ok(messages) => messages
-                case let .err(refused) => { return .ok(.err(refused)) }
+                case let .err(refused) => { return .ok(.refused(refused)) }
             }
             stream.writeAll(messages).mapError { e in sql.sqlErrorFromIO(e) }?
-            return self.readQueryCycle()
+            return self.wire.readQueryCycle()
         }
     }
 
@@ -309,53 +316,43 @@ impl PostgresConn {
         return .ok(batch.toBytes())
     }
 
-    // ReadyForQuery reports a working or failed transaction after every statement.
     // Closed by neither side, with no message waiting. Servers send an error before
     // they hang up on an idle connection.
-    func isQuiet() -> Bool { self.state.closedFlag.read() == 0 && self.stream.isQuiet() }
+    func isQuiet() -> Bool { self.wire.state.closedFlag.read() == 0 && self.link.isQuiet() }
 
+    // Check the state and send the statement in one turn, so that no other
+    // task can change the state in between.
+    func control(_ sqlText: String, refuse: (Int) -> String?) -> Result<Void, sql.SqlError> {
+        self.link.withTurn { _ in
+            if let why = refuse(self.wire.state.txStatus.read()) { return .ok(.refused(.transaction(why))) }
+            return .ok(match self.wire.exchangeText(sqlText)? {
+                case .answer(_) => .answer(())
+                case let .refused(error) => .refused(error)
+            })
+        }
+    }
+}
+
+impl PostgresWire {
+    // ReadyForQuery reports a working or failed transaction after every statement.
     func inTransaction() -> Bool { self.state.txStatus.read() != 73 }
 
-    // Rolls back a transaction that nothing would end. The caller has the turn.
-    func undo() -> Bool {
-        if !self.inTransaction() || self.isClosed() { return false }
-        _ = self.stream.request { _ in self.exchangeText("ROLLBACK") }
-        return true
+    // Rolls back a transaction that nothing would end.
+    func undo() -> Result<String?, sql.SqlError> {
+        if !self.inTransaction() { return .ok(nil) }
+        _ = self.exchangeText("ROLLBACK")?
+        return .ok(.some("a transaction"))
     }
 
-    func exchangeText(_ sqlText: String) -> Result<Result<sql.QueryResult, sql.SqlError>, sql.SqlError> {
+    func exchangeText(_ sqlText: String) -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
         let w = bytes.ByteWriter.empty()
         writeCString(w, sqlText)
         self.stream.writeAll(writeFramed(81, w.toBytes())).mapError { e in sql.sqlErrorFromIO(e) }?
         return self.readQueryCycle()
     }
 
-    // Every statement goes through here, so that a transaction of another task
-    // is over before it starts.
-    func inTurn<T>(
-        _ exchange: (sql.WireStream) -> Result<Result<T, sql.SqlError>, sql.SqlError>
-    ) -> Result<T, sql.SqlError> {
-        self.session.run(undo: { self.undo() }) { self.stream.request(exchange) }
-    }
-
-    func request(_ messages: [UInt8]) -> Result<sql.QueryResult, sql.SqlError> {
-        self.inTurn { stream in
-            stream.writeAll(messages).mapError { e in sql.sqlErrorFromIO(e) }?
-            return self.readQueryCycle()
-        }
-    }
-
-    // Check the state and send the statement in one turn, so that no other
-    // task can change the state in between.
-    func control(_ sqlText: String, refuse: (Int) -> String?) -> Result<Void, sql.SqlError> {
-        self.inTurn { _ in
-            if let why = refuse(self.state.txStatus.read()) { return .ok(.err(.transaction(why))) }
-            return .ok((self.exchangeText(sqlText)?).map { _ in () })
-        }
-    }
-
     // ReadyForQuery ends every reply, so only that returns `.ok`.
-    func readQueryCycle() -> Result<Result<sql.QueryResult, sql.SqlError>, sql.SqlError> {
+    func readQueryCycle() -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
         var metaCols: [PgColMeta] = []
         var names: [String] = []
         var cols: [sql.SqlColumn] = []
@@ -446,18 +443,15 @@ impl PostgresConn {
         }
 
         if let err = firstError {
-            return .ok(.err(err))
+            return .ok(.refused(err))
         }
-        return .ok(.ok(sql.QueryResult(columns: cols, rows: rows, rowsAffected: rowsAffected, lastInsertId: nil)))
+        return .ok(.answer(sql.QueryResult(columns: cols, rows: rows, rowsAffected: rowsAffected, lastInsertId: nil)))
     }
 }
 
 impl sql.SqlExecutor for PostgresConn {
     func pinned<T>(_ body: (PostgresConn) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        self.session.hold(undo: { self.undo() }) { held in
-            let connection = PostgresConn(stream: self.stream, state: self.state, session: held)
-            return self.stream.exchange { _ in body(connection) }
-        }
+        self.link.hold { held in body(PostgresConn(wire: self.wire, link: held)) }
     }
 
     func dialect() -> sql.SqlDialect {

@@ -1,12 +1,13 @@
 // Share a pool across tasks and keep a checked-out connection inside the borrowing
 // closure.
 // ```finch
+// import connections
 // import postgres
 // import sql
 // let db = postgres.PostgresConfig.connect(
 //     host: "local", port: 5432, user: "reader", password: "", database: "birds"
 // )
-// let local = db.withDialer(sql.WireDialer.memory(sql.MemoryNetwork.create()))
+// let local = db.withDialer(connections.WireDialer.memory(connections.MemoryNetwork.create()))
 // let pool = postgres.PostgresPool.create(local, maxConnections: 2)
 // precondition(pool.openedCount() == 0)
 // pool.close()
@@ -18,69 +19,66 @@
 pub struct PostgresPool {
     /// Settings used whenever the pool needs to open a fresh PostgreSQL connection.
     pub let config: PostgresConfig
-    let pool: sql.SqlPool<PostgresConn>
-    let pinnedConn: PostgresConn?
-    let waitLimit: Int
+    let pool: connections.Pool<PostgresServer>
+}
+
+// Tells the pool about PostgreSQL connections.
+struct PostgresServer {
+    let config: PostgresConfig
 }
 
 impl PostgresPool {
     /// Creates a lazy pool bounded to at most `maxConnections` concurrent PostgreSQL sessions.
     pub static func create(_ config: PostgresConfig, maxConnections: Int) -> PostgresPool {
-        PostgresPool(
-            config: config,
-            pool: sql.makeSqlPool(maxConnections: maxConnections),
-            pinnedConn: nil,
-            waitLimit: sql.defaultPoolWaitMillis
-        )
+        PostgresPool(config: config, pool: connections.Pool.of(PostgresServer(config: config), limit: maxConnections))
     }
 
     /// The same pool with another limit for the wait for a connection. Without this, a
     /// call returns `.busy` after 30 seconds. The limit does not apply to the statement.
-    pub func waitingAtMost(milliseconds: Int) -> PostgresPool { self.copy(waitLimit: milliseconds) }
+    pub func waitingAtMost(milliseconds: Int) -> PostgresPool {
+        self.copy(pool: self.pool.waitingAtMost(milliseconds: milliseconds))
+    }
 
     /// Number of currently idle connections in the pool.
     pub func idleCount() -> Int {
-        sql.poolIdleCount(self.pool)
+        self.pool.idleCount()
     }
 
     /// Total connections opened by this pool so far.
     pub func openedCount() -> Int {
-        sql.poolOpenedCount(self.pool)
+        self.pool.openedCount()
     }
 
     /// Total broken connections evicted by this pool.
     pub func evictedCount() -> Int {
-        sql.poolEvictedCount(self.pool)
+        self.pool.evictedCount()
     }
 
     /// Highest number of simultaneous active checkouts observed.
     pub func peakInUse() -> Int {
-        sql.poolPeakInUse(self.pool)
+        self.pool.peakInUse()
     }
 
     /// Closes idle connections and rejects future checkouts with `.closed`.
     pub func close() {
-        sql.poolClose(self.pool, discard: { c in c.close() })
+        self.pool.close()
+    }
+}
+
+impl connections.Driver for PostgresServer {
+    func open() -> Result<PostgresConn, sql.SqlError> { PostgresConn.connect(self.config) }
+
+    func close(_ connection: PostgresConn) { connection.close() }
+
+    func readiness(_ connection: PostgresConn) -> connections.Readiness {
+        if connection.wire.inTransaction() {
+            return .leftOpen("a transaction")
+        }
+        return if connection.isQuiet() { .ready } else { .unusable }
     }
 
-    // A transaction already holds its connection. Anything else borrows one.
-    func lend<T>(for purpose: String, _ body: (PostgresConn) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        if let conn = self.pinnedConn { return body(conn) }
-        return sql.poolWithConnection(
-            self.pool,
-            waitingAtMost: self.waitLimit,
-            purpose: purpose,
-            open: { PostgresConn.connect(self.config) },
-            // An open transaction is left over from a borrower that was cancelled.
-            isUsable: { c in !c.inTransaction() && c.isQuiet() },
-            discard: { c in c.close() },
-            body: { conn in
-                let result = body(conn)
-                if !conn.inTransaction() { return result }
-                conn.close()
-                return sql.transactionLeftOpen(result)
-            }
-        )
+    func skip(_ connection: PostgresConn, from stream: connections.WireStream) -> Result<Void, sql.SqlError> {
+        connection.wire.copy(stream: stream).readQueryCycle().map { _ in () }
     }
 }
 
@@ -90,26 +88,25 @@ impl sql.SqlExecutor for PostgresPool {
     }
 
     func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
-        self.lend(for: sqlText) { conn in conn.execute(sqlText, params: params) }
+        self.pool.withConnection(for: sqlText) { conn in conn.execute(sqlText, params: params) }
     }
 
     func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        self.lend(for: sqlText) { conn in conn.query(sqlText, params: params) }
+        self.pool.withConnection(for: sqlText) { conn in conn.query(sqlText, params: params) }
     }
 
     func beginTransaction() -> Result<Void, sql.SqlError> {
-        self.lend(for: "BEGIN") { conn in conn.beginTransaction() }
+        self.pool.withConnection(for: "BEGIN") { conn in conn.beginTransaction() }
     }
 
     func commitTransaction() -> Result<Void, sql.SqlError> {
-        self.lend(for: "COMMIT") { conn in conn.commitTransaction() }
+        self.pool.withConnection(for: "COMMIT") { conn in conn.commitTransaction() }
     }
 
     func pinned<T>(_ body: (PostgresPool) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        if self.pinnedConn.isSome { return body(self) }
-        return self.lend(for: "a transaction") { conn in conn.pinned { conn in
-            let leased = self.copy(pinnedConn: .some(conn))
-            return body(leased)
+        if self.pool.isLending() { return body(self) }
+        return self.pool.withConnection(for: "a transaction") { conn in conn.pinned { conn in
+            body(self.copy(pool: self.pool.lending(conn)))
         } }
     }
 }

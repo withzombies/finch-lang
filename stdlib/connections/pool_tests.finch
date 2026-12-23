@@ -1,0 +1,264 @@
+// Lend connections to many tasks, some of which are late, cancelled or in error.
+
+class FakeConn {
+    let id: Int
+    let closed: Atomic<Int> = Atomic(0)
+    // 1 while something is open on the server.
+    let dirty: Atomic<Int> = Atomic(0)
+}
+
+class FakeCounts {
+    let opened: Atomic<Int> = Atomic(0)
+    let closed: Atomic<Int> = Atomic(0)
+    let pings: Atomic<Int> = Atomic(0)
+    let resets: Atomic<Int> = Atomic(0)
+    // 1 while the server answers no ping.
+    let isSilent: Atomic<Int> = Atomic(0)
+}
+
+struct FakeServer { let counts: FakeCounts }
+
+impl Driver for FakeServer {
+    func open() -> Result<FakeConn, TestError> { .ok(FakeConn(id: self.counts.opened.add(1))) }
+    func close(_ connection: FakeConn) {
+        if connection.closed.fetchAdd(1) == 0 { _ = self.counts.closed.add(1) }
+    }
+    func readiness(_ connection: FakeConn) -> Readiness {
+        if connection.dirty.read() > 0 { return .leftOpen("a transaction") }
+        return if connection.closed.read() > 0 { .unusable } else { .ready }
+    }
+    func ping(_ connection: FakeConn) -> Result<Void, TestError>? {
+        _ = self.counts.pings.add(1)
+        return .some(if self.counts.isSilent.read() > 0 { .err(.problem(.closed)) } else { .ok(()) })
+    }
+    func reset(_ connection: FakeConn) -> Result<Void, TestError>? {
+        _ = self.counts.resets.add(1)
+        return .some(.ok(()))
+    }
+}
+
+func fakePool(_ limit: Int) -> Pool<FakeServer> { Pool.of(FakeServer(counts: FakeCounts()), limit: limit) }
+
+func idOf(_ pool: Pool<FakeServer>) -> Result<Int, TestError> { pool.withConnection { c in .ok(c.id) } }
+
+func borrowed<T>(
+    _ pool: Pool<FakeServer>, within limit: Int, for purpose: String, _ body: (FakeConn) -> Result<T, TestError>
+) -> Result<T, TestError> {
+    pool.waitingAtMost(milliseconds: limit).withConnection(for: purpose, body)
+}
+
+@Test
+func poolBoundsConcurrentLoans() {
+    let pool = fakePool(4)
+    let successes = Atomic(0)
+    withScope { scope in
+        for _ in 0..<16 {
+            scope.spawn {
+                let answer = pool.withConnection { c in
+                    tasks.yieldNow()
+                    return .ok(c.id)
+                }
+                if answer.isOk { _ = successes.add(1) }
+            }
+        }
+    }
+    #expect(successes.read() == 16 && pool.evictedCount() == 0)
+    #expect(pool.openedCount() <= 4 && pool.peakInUse() <= 4 && pool.peakInUse() >= 1)
+    #expect(pool.idleCount() == pool.openedCount())
+}
+
+@Test
+func poolReplacesClosedConnectionsWhateverTheBlockReturned() {
+    let pool = fakePool(2)
+    #expect(idOf(pool) == .ok(1))
+    let broken: Result<Int, TestError> = pool.withConnection { c in
+        _ = c.closed.add(1)
+        return .err(.server("no"))
+    }
+    #expect(broken == .err(.server("no")) && pool.evictedCount() == 1 && pool.idleCount() == 0)
+    // An error of the block says nothing about the connection.
+    let failed: Result<Int, TestError> = pool.withConnection { _ in .err(.problem(.closed)) }
+    #expect(failed.isErr && pool.idleCount() == 1 && idOf(pool) == .ok(2))
+    pool.close()
+    #expect(pool.driver().counts.closed.read() == 1 && idOf(pool) == .err(.problem(.closed)))
+}
+
+@Test
+func poolReportsWhatABorrowerLeftOpen() {
+    let pool = fakePool(1)
+    let left = pool.withConnection { c in .ok(c.dirty.add(1)) }
+    #expect(left == .err(.problem(.leftOpen("a transaction"))) && pool.idleCount() == 0)
+    let failed: Result<Int, TestError> = pool.withConnection { c in
+        _ = c.dirty.add(1)
+        return .err(.server("no"))
+    }
+    #expect(failed == .err(.server("no")) && idOf(pool) == .ok(3))
+}
+
+@Test
+func poolCloseRefusesWaitersAndClosesLoansWhenTheyEnd() {
+    let pool = fakePool(1)
+    let waiting = Atomic(0)
+    let inside = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            while inside.read() == 0 { tasks.yieldNow() }
+            _ = waiting.add(1)
+            #expect(idOf(pool) == .err(.problem(.closed)))
+        }
+        let first = pool.withConnection { c in
+            _ = inside.add(1)
+            while waiting.read() == 0 { tasks.yieldNow() }
+            tasks.sleep(milliseconds: 10)
+            // A call from here, or from a task started here, could wait forever.
+            par let child = idOf(pool)
+            #expect(isRefused(child) && isRefused(idOf(pool)))
+            #expect(pool.lending(c).withConnection { same in .ok(same.id) } == .ok(c.id))
+            pool.close()
+            return .ok(c.id)
+        }
+        #expect(first == .ok(1))
+    }
+    #expect(pool.driver().counts.closed.read() == 1 && pool.openedCount() == 1 && pool.idleCount() == 0)
+}
+
+@Test
+func poolChecksRunOnlyWhenAskedFor() {
+    let plain = fakePool(1)
+    #expect(idOf(plain) == .ok(1) && idOf(plain) == .ok(1))
+    #expect(plain.driver().counts.pings.read() == 0 && plain.driver().counts.resets.read() == 0)
+
+    let counts = FakeCounts()
+    let pinging = Pool.of(FakeServer(counts: counts), limit: 1, pingAfterIdle: .some(30))
+    #expect(idOf(pinging) == .ok(1) && idOf(pinging) == .ok(1) && counts.pings.read() == 0)
+    tasks.sleep(milliseconds: 40)
+    #expect(idOf(pinging) == .ok(1) && counts.pings.read() == 1)
+    _ = counts.isSilent.add(1)
+    tasks.sleep(milliseconds: 40)
+    #expect(idOf(pinging) == .ok(2) && counts.pings.read() == 2 && counts.closed.read() == 1)
+
+    let aging = Pool.of(FakeServer(counts: FakeCounts()), limit: 1, maximumAge: .some(30))
+    #expect(idOf(aging) == .ok(1))
+    tasks.sleep(milliseconds: 40)
+    #expect(idOf(aging) == .ok(2))
+
+    let resetting = Pool.of(FakeServer(counts: FakeCounts()), limit: 1, resetsBetween: true)
+    #expect(idOf(resetting) == .ok(1) && idOf(resetting) == .ok(1))
+    #expect(resetting.driver().counts.resets.read() == 1)
+}
+
+// A driver with neither a ping nor a reset.
+struct PlainServer {}
+impl Driver for PlainServer {
+    func open() -> Result<Int, TestError> { .ok(1) }
+    func close(_ connection: Int) {}
+    func readiness(_ connection: Int) -> Readiness { .ready }
+}
+
+@Test
+func poolRefusesACheckThatTheDriverDoesNotHave() {
+    let pool = Pool.of(PlainServer(), limit: 1, resetsBetween: true)
+    #expect(pool.withConnection { n in .ok(n) } == .ok(1))
+    #expect(isRefused(pool.withConnection { n in .ok(n) }))
+}
+
+@Test
+func poolSaysWhoHasTheConnectionsWhenTheWaitEnds() {
+    let pool = fakePool(2)
+    let inside = Atomic(0)
+    let finish = Atomic(0)
+    withScope { scope in
+        for purpose in ["SELECT slow", "a transaction"] {
+            scope.spawn {
+                let answer = borrowed(pool, within: 5000, for: purpose) { c in
+                    _ = inside.add(1)
+                    while finish.read() == 0 { tasks.sleep(milliseconds: 1) }
+                    return .ok(c.id)
+                }
+                #expect(answer.isOk)
+            }
+        }
+        while inside.read() < 2 { tasks.sleep(milliseconds: 1) }
+        let late = borrowed(pool, within: 20, for: "SELECT 1") { c in .ok(c.id) }
+        match late {
+            case let .err(.problem(.busy(text))) => {
+                #expect(text.hasPrefix("waited 20 ms for one of 2 connections; in use by "))
+                #expect(text.contains("SELECT slow for ") && text.contains("a transaction for "))
+            }
+            case _ => #expect(false)
+        }
+        _ = finish.add(1)
+    }
+    // Giving up took nothing from the pool.
+    #expect(borrowed(pool, within: 0, for: "SELECT 1") { c in .ok(c.id) }.isOk)
+    #expect(pool.openedCount() == 2 && pool.idleCount() == 2)
+}
+
+@Test
+func poolReplacesAConnectionThatDiedWhileIdle() {
+    let pool = fakePool(1)
+    let kept: Mutex<FakeConn?> = Mutex(nil)
+    let first = borrowed(pool, within: 100, for: "SELECT 1") { c in
+        _ = kept.update { _ in .some(c) }
+        return .ok(c.id)
+    }
+    #expect(first == .ok(1) && pool.idleCount() == 1)
+    if let conn = kept.read() { _ = conn.closed.add(1) }
+    #expect(borrowed(pool, within: 100, for: "SELECT 1") { c in .ok(c.id) } == .ok(2))
+    #expect(pool.evictedCount() == 1 && pool.idleCount() == 1)
+}
+
+@Test
+func poolGetsAConnectionBackFromACancelledTask() {
+    let pool = fakePool(1)
+    let late = tasks.withTimeout(milliseconds: 20) {
+        borrowed(pool, within: 1000, for: "SELECT slow") { c in
+            tasks.sleep(milliseconds: 60_000)
+            return .ok(c.id)
+        }
+    }
+    #expect(late.isErr)
+    #expect(pool.idleCount() == 1)
+    #expect(borrowed(pool, within: 1000, for: "SELECT 1") { c in .ok(c.id) } == .ok(1))
+    #expect(pool.openedCount() == 1 && pool.idleCount() == 1)
+}
+
+@Test
+func poolKeepsEveryConnectionWhileTasksGiveUpOrAreCancelled() {
+    let pool = fakePool(3)
+    let together = Atomic(0)
+    let most = Atomic(0)
+    withScope { scope in
+        for worker in 0..<32 {
+            scope.spawn {
+                for turn in 0..<25 {
+                    _ = tasks.withTimeout(milliseconds: 1 + (worker + turn) % 4) {
+                        borrowed(pool, within: worker % 3, for: "SELECT 1") { c in
+                            let now = together.add(1)
+                            if now > 3 { _ = most.add(1) }
+                            scoped { tasks.sleep(milliseconds: turn % 3) } onExit: { _ = together.add(-1) }
+                            return .ok(c.id)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #expect(most.read() == 0 && together.read() == 0)
+    #expect(pool.openedCount() <= 3 && pool.evictedCount() == 0)
+    #expect(pool.idleCount() == pool.openedCount())
+}
+
+@Test
+func aSlowOpeningDoesNotTakeTheNumberOfALaterLoan() {
+    let empty = Shelf<Int>.empty()
+    let first = Borrower(purpose: "first", since: 0)
+    let second = Borrower(purpose: "second", since: 0)
+    let (one, (slow, _)) = empty.lend(to: first)
+    let (two, (quick, _)) = one.lend(to: second)
+    // The first connection arrives after the second loan has begun.
+    let three = two.recording(slow, .some(Parked<Int>(connection: 7, opened: 0, used: 0)), first)
+    let (four, (later, _)) = three.lend(to: Borrower(purpose: "third", since: 0))
+    #expect(later != slow && later != quick)
+    #expect(four.lent.count == 3 && four.uses().count == 3)
+}

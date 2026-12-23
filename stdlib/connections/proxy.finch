@@ -1,10 +1,10 @@
 // Relay a negotiated SOCKS5 or HTTP CONNECT session between two streams.
 // ```finch
-// import sql
-// let (client, proxyInput) = sql.WireStream.memoryPair()
-// let (proxyOutput, server) = sql.WireStream.memoryPair()
+// import connections
+// let (client, proxyInput) = connections.WireStream.memoryPair()
+// let (proxyOutput, server) = connections.WireStream.memoryPair()
 // client.use { writer in precondition(writer.writeText("hello\n").isOk) }
-// sql.pumpWire(from: proxyInput, to: proxyOutput)
+// connections.pumpWire(from: proxyInput, to: proxyOutput)
 // precondition(server.readLine() == .ok("hello"))
 // ```
 
@@ -69,7 +69,7 @@ pub func serveSocks5Client(_ client: WireStream, upstream: WireDialer, username:
         let user = client.readExact(Int(ver[1]))?
         let plen = client.readByte()?
         let pass = client.readExact(Int(plen))?
-        if decodeUtf8Lossy(user) != username || decodeUtf8Lossy(pass) != password {
+        if String.fromUtf8Lossy(user) != username || String.fromUtf8Lossy(pass) != password {
             client.writeAll([1, 1])?
             client.close()
             return .err(.other("SOCKS5 authentication failed"))
@@ -96,7 +96,7 @@ pub func serveSocks5Client(_ client: WireStream, upstream: WireDialer, username:
     } else if atyp == 3 {
         let len = client.readByte()?
         let name = client.readExact(Int(len))?
-        host = decodeUtf8Lossy(name)
+        host = String.fromUtf8Lossy(name)
         if host.contains("%") || host.contains(":") {
             client.close()
             return .err(.other("SOCKS5 invalid domain"))

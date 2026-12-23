@@ -1,0 +1,64 @@
+// Tell a `Pool` how to open, check and close the connections of one kind of server.
+//
+// ```finch
+// import connections
+// enum CounterError: Equatable, Debug { case problem(connections.Problem) }
+// impl connections.ConnectionError for CounterError {
+//     static func from(_ problem: connections.Problem) -> CounterError { .problem(problem) }
+// }
+// class Counter { let used: Atomic<Int> = Atomic(0) }
+// struct Counters {}
+// impl connections.Driver for Counters {
+//     func open() -> Result<Counter, CounterError> { .ok(Counter()) }
+//     func close(_ connection: Counter) {}
+//     func readiness(_ connection: Counter) -> connections.Readiness { .ready }
+// }
+// let pool = connections.Pool.of(Counters(), limit: 2)
+// precondition(pool.withConnection { counter in .ok(counter.used.add(1)) } == .ok(1))
+// // The same connection again.
+// precondition(pool.withConnection { counter in .ok(counter.used.add(1)) } == .ok(2))
+// ```
+
+/// Whether a connection can go to the next borrower.
+pub enum Readiness: Equatable, Debug {
+    /// It is open at both ends, nothing waits to be read, and no borrower left a trace.
+    case ready
+    /// A borrower left something open, such as a transaction. The text names it. The pool
+    /// closes the connection, and the call that left it returns `.leftOpen`.
+    case leftOpen(String)
+    /// It is closed or changed. The pool replaces it, and no call fails for this.
+    case unusable
+}
+
+/// What a `Pool` needs to know about one kind of server. Tasks call these at the same time,
+/// for different connections.
+pub trait Driver {
+    /// Tasks can share it, and it keeps working when they move to another thread.
+    associatedtype Connection: Send
+    /// The error of every call. It has a place for the problems of the pool.
+    associatedtype Failure: ConnectionError & Send
+
+    /// Connects, logs in and makes the settings that every borrower wants.
+    func open() -> Result<Self.Connection, Self.Failure>
+
+    /// Closes a connection. The pool can call this twice for the same one.
+    func close(_ connection: Self.Connection)
+
+    /// Looks at a connection without waiting for the server. The pool asks before it lends
+    /// one and again when it comes back.
+    func readiness(_ connection: Self.Connection) -> Readiness
+
+    /// Reads one whole reply from `stream` and drops it. The pool does not call this yet. It
+    /// is for several requests at once on one connection, where a cancelled request must
+    /// drop its own reply. Without it, a cancelled request closes the connection.
+    func skip(_ connection: Self.Connection, from stream: WireStream) -> Result<Void, Self.Failure> {
+        .err(failure(.misuse("this driver cannot skip a reply")))
+    }
+
+    /// Asks the server for a sign of life, for `pingAfterIdle`. Nil if there is no such request.
+    func ping(_ connection: Self.Connection) -> Result<Void, Self.Failure>? { nil }
+
+    /// Removes the settings that a borrower made, for `resetsBetween`. Nil if the server
+    /// cannot do that.
+    func reset(_ connection: Self.Connection) -> Result<Void, Self.Failure>? { nil }
+}

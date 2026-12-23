@@ -39,12 +39,12 @@ func pgSqlStateErrorClassification() {
 
 @Test
 func pgTrustAuthConnectAndServerParameters() {
-    let net = sql.MemoryNetwork.create()
-    let listener: sql.WireListener = .memory(net.listen("pg:5432"))
+    let net = connections.MemoryNetwork.create()
+    let listener: connections.WireListener = .memory(net.listen("pg:5432"))
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "ok", password: "", allowSsl: false, sslKey: 0)
     let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "finch", password: "", database: "app")
-        .withDialer(sql.WireDialer.memory(net))
+        .withDialer(connections.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
@@ -65,14 +65,14 @@ func pgTrustAuthConnectAndServerParameters() {
 
 @Test
 func pgCleartextAuthSuccessAndFailure() {
-    let net = sql.MemoryNetwork.create()
-    let listener: sql.WireListener = .memory(net.listen("pg:5432"))
+    let net = connections.MemoryNetwork.create()
+    let listener: connections.WireListener = .memory(net.listen("pg:5432"))
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "cleartext", password: "topsecret", allowSsl: false, sslKey: 0)
     let goodCfg = PostgresConfig.connect(host: "pg", port: 5432, user: "finch", password: "topsecret", database: "app")
-        .withDialer(sql.WireDialer.memory(net))
+        .withDialer(connections.WireDialer.memory(net))
     let badCfg = PostgresConfig.connect(host: "pg", port: 5432, user: "finch", password: "wrong", database: "app")
-        .withDialer(sql.WireDialer.memory(net))
+        .withDialer(connections.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 2)
@@ -93,12 +93,12 @@ func pgCleartextAuthSuccessAndFailure() {
 
 @Test
 func pgScramSha256AuthSuccess() {
-    let net = sql.MemoryNetwork.create()
-    let listener: sql.WireListener = .memory(net.listen("pg:5432"))
+    let net = connections.MemoryNetwork.create()
+    let listener: connections.WireListener = .memory(net.listen("pg:5432"))
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "scram", password: "scram-password-42", allowSsl: false, sslKey: 0)
     let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "alice", password: "scram-password-42", database: "prod")
-        .withDialer(sql.WireDialer.memory(net))
+        .withDialer(connections.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
@@ -131,12 +131,12 @@ func pgScramSha256AuthSuccess() {
 
 @Test
 func pgScramSha256RejectsWrongPassword() {
-    let net = sql.MemoryNetwork.create()
-    let listener: sql.WireListener = .memory(net.listen("pg:5432"))
+    let net = connections.MemoryNetwork.create()
+    let listener: connections.WireListener = .memory(net.listen("pg:5432"))
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "scram", password: "correct", allowSsl: false, sslKey: 0)
     let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "alice", password: "incorrect", database: "prod")
-        .withDialer(sql.WireDialer.memory(net))
+        .withDialer(connections.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
@@ -152,12 +152,12 @@ func pgScramSha256RejectsWrongPassword() {
 
 @Test
 func pgScramSha256RejectsTamperedServerSignature() {
-    let net = sql.MemoryNetwork.create()
-    let listener: sql.WireListener = .memory(net.listen("pg:5432"))
+    let net = connections.MemoryNetwork.create()
+    let listener: connections.WireListener = .memory(net.listen("pg:5432"))
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "scram_bad_sig", password: "secret", allowSsl: false, sslKey: 0)
     let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "alice", password: "secret", database: "prod")
-        .withDialer(sql.WireDialer.memory(net))
+        .withDialer(connections.WireDialer.memory(net))
     withScope { scope in
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
@@ -173,14 +173,14 @@ func pgScramSha256RejectsTamperedServerSignature() {
 
 @Test
 func pgStartTlsSslRequestAcceptsAndUpgradesStream() {
-    let net = sql.MemoryNetwork.create()
-    let listener: sql.WireListener = .memory(net.listen("pg-tls:5432"))
+    let net = connections.MemoryNetwork.create()
+    let listener: connections.WireListener = .memory(net.listen("pg-tls:5432"))
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "scram", password: "tls-secret", allowSsl: true, sslKey: 0x6B)
-    let upgrader: any sql.WireUpgrader & Send = sql.XorWireUpgrader(key: 0x6B)
+    let upgrader: any connections.WireUpgrader & Send = connections.XorWireUpgrader(key: 0x6B)
     let cfg = PostgresConfig.connect(host: "pg-tls", port: 5432, user: "tlsuser", password: "tls-secret", database: "secure")
-        .withDialer(sql.WireDialer.memory(net))
-        .withTls(sql.WireTlsPolicy.require(upgrader, serverName: "pg-tls"))
+        .withDialer(connections.WireDialer.memory(net))
+        .withTls(connections.WireTlsPolicy.require(upgrader, serverName: "pg-tls"))
     withScope { scope in
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
@@ -199,17 +199,17 @@ func pgStartTlsSslRequestAcceptsAndUpgradesStream() {
 
 @Test
 func pgStartTlsRequireRejectsNAndPreferFallsBack() {
-    let net = sql.MemoryNetwork.create()
-    let listener: sql.WireListener = .memory(net.listen("pg-notls:5432"))
+    let net = connections.MemoryNetwork.create()
+    let listener: connections.WireListener = .memory(net.listen("pg-notls:5432"))
     let state = makePgMockState()
     let opts = PgServerOptions(authMode: "ok", password: "", allowSsl: false, sslKey: 0)
-    let upgrader: any sql.WireUpgrader & Send = sql.XorWireUpgrader(key: 0x42)
+    let upgrader: any connections.WireUpgrader & Send = connections.XorWireUpgrader(key: 0x42)
     let reqCfg = PostgresConfig.connect(host: "pg-notls", port: 5432, user: "u", password: "", database: "db")
-        .withDialer(sql.WireDialer.memory(net))
-        .withTls(sql.WireTlsPolicy.require(upgrader, serverName: "pg-notls"))
+        .withDialer(connections.WireDialer.memory(net))
+        .withTls(connections.WireTlsPolicy.require(upgrader, serverName: "pg-notls"))
     let prefCfg = PostgresConfig.connect(host: "pg-notls", port: 5432, user: "u", password: "", database: "db")
-        .withDialer(sql.WireDialer.memory(net))
-        .withTls(sql.WireTlsPolicy.prefer(upgrader, serverName: "pg-notls"))
+        .withDialer(connections.WireDialer.memory(net))
+        .withTls(connections.WireTlsPolicy.prefer(upgrader, serverName: "pg-notls"))
     withScope { scope in
         scope.spawn {
             runMockPgServer(listener, opts: opts, state: state, maxConns: 2)

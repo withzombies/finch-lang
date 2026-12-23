@@ -2,12 +2,9 @@
 // https://github.com/jackc/pgx/blob/e2af963a22aee973e9c4c407c2037c0fb78b65b3/pgproto3/bind_test.go#L11
 @Test
 func bindPreservesNullAndEmptyTextOnTheWire() {
-    let (front, peer) = sql.WireStream.memoryPair()
+    let (front, peer) = connections.WireStream.memoryPair()
     let settings: [String: String] = [:]
-    let client = PostgresConn(
-        stream: front, state: PostgresState(serverParams: Mutex(settings), txStatus: Atomic(73)),
-        session: sql.SqlSession.create()
-    )
+    let client = PostgresConn.over(front, PostgresState(serverParams: Mutex(settings), txStatus: Atomic(73)))
     pgSendCmdComplete(peer, "SELECT 0")
     pgSendReady(peer, status: 73)
     #expect(client.runExtended("SELECT ?, ?, ?", params: [.nullValue, .text(""), .text("é")]).isOk)
@@ -35,12 +32,9 @@ func bindPreservesNullAndEmptyTextOnTheWire() {
 // https://github.com/brianc/node-postgres/blob/2a5850fb0db18f5e40a642bbb4a4743de412ab54/packages/pg/test/integration/client/no-row-result-tests.js#L8
 @Test
 func noRowsStillCarriesTheColumnDescriptions() {
-    let (front, peer) = sql.WireStream.memoryPair()
+    let (front, peer) = connections.WireStream.memoryPair()
     let settings: [String: String] = [:]
-    let client = PostgresConn(
-        stream: front, state: PostgresState(serverParams: Mutex(settings), txStatus: Atomic(73)),
-        session: sql.SqlSession.create()
-    )
+    let client = PostgresConn.over(front, PostgresState(serverParams: Mutex(settings), txStatus: Atomic(73)))
     pgSendRowDesc(peer, cols: [("name", PG_OID_TEXT), ("n", PG_OID_INT8)])
     pgSendCmdComplete(peer, "SELECT 0")
     pgSendReady(peer, status: 73)

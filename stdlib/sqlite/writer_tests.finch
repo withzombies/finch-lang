@@ -262,7 +262,7 @@ func sqliteTransactionAsTextIsUndone() -> Result<Void, sql.SqlError> {
     let db = inMemory()?
     _ = db.execBatch("CREATE TABLE t (n INTEGER)")?
     #expect(isRefused(db.execBatch("BEGIN; INSERT INTO t VALUES (1)")))
-    #expect(isRefused(sql.exec(db, "SAVEPOINT s")) && !db.inTransaction())
+    #expect(isRefused(sql.exec(db, "SAVEPOINT s")) && !db.handle.inTransaction())
     // A batch that ends its own transaction is fine, and so is a block.
     _ = db.execBatch("BEGIN; INSERT INTO t VALUES (2); COMMIT")?
     _ = db.pinned { own in

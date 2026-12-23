@@ -22,9 +22,9 @@ pub struct MySqlConfig {
     /// Initial database. An empty string leaves the database unselected.
     pub let database: String
     /// Opens the stream to `endpoint()`. `connect` defaults to direct TCP.
-    pub let dialer: sql.WireDialer
+    pub let dialer: connections.WireDialer
     /// Controls the MySQL `CLIENT_SSL` upgrade. `connect` disables it by default.
-    pub let tls: sql.WireTlsPolicy
+    pub let tls: connections.WireTlsPolicy
 }
 
 impl Debug for MySqlConfig {
@@ -50,18 +50,18 @@ impl MySqlConfig {
             user: user,
             password: password,
             database: database,
-            dialer: sql.WireDialer.tcp(),
-            tls: sql.WireTlsPolicy.disabled()
+            dialer: connections.WireDialer.tcp(),
+            tls: connections.WireTlsPolicy.disabled()
         )
     }
 
     /// Returns a copy dialed through `dialer` (e.g. SOCKS5, HTTP CONNECT, or memory).
-    pub func withDialer(_ dialer: sql.WireDialer) -> MySqlConfig {
+    pub func withDialer(_ dialer: connections.WireDialer) -> MySqlConfig {
         self.copy(dialer: dialer)
     }
 
     /// Returns a copy using `tls` for mid-connection `CLIENT_SSL` STARTTLS negotiation.
-    pub func withTls(_ tls: sql.WireTlsPolicy) -> MySqlConfig {
+    pub func withTls(_ tls: connections.WireTlsPolicy) -> MySqlConfig {
         self.copy(tls: tls)
     }
 

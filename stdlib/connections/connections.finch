@@ -1,0 +1,87 @@
+// Write a client for a server without solving again how tasks share its connections.
+// `Link` is one connection that tasks use in turns. `Pool` lends several.
+//
+// ```finch
+// import connections
+//
+// enum NoteError: Equatable, Debug {
+//     case server(String)
+//     case connection(connections.Problem)
+// }
+// impl connections.ConnectionError for NoteError {
+//     static func from(_ problem: connections.Problem) -> NoteError { .connection(problem) }
+// }
+//
+// // The server answers `GET name` with one line.
+// func get(_ link: connections.Link<NoteError>, _ name: String) -> Result<String, NoteError> {
+//     link.request(f"GET {name}\n".utf8.toArray()) { stream in
+//         let line = stream.readLine().mapError { e in NoteError.connection(.io(e)) }?
+//         if line.hasPrefix("ERR ") { return .ok(.refused(.server(line))) }
+//         return .ok(.answer(line))
+//     }
+// }
+//
+// let (client, server) = connections.WireStream.memoryPair()
+// let link = connections.Link<NoteError>.over(client)
+// precondition(server.writeText("OK Ada\nERR no such note\n").isOk)
+// precondition(get(link, "first") == .ok("OK Ada"))
+// precondition(get(link, "second") == .err(.server("ERR no such note")))
+// ```
+
+import tasks
+
+/// A reply that was read to its last byte. Return it only then, because the connection
+/// stays open and the next bytes answer another request.
+pub enum Reply<T, E> {
+    /// What the request asked for.
+    case answer(T)
+    /// The server read the request and said no.
+    case refused(E)
+}
+
+impl<T: Debug, E: Debug> Debug for Reply<T, E> {
+    func debugDescription() -> String {
+        match self {
+            case let .answer(value) => f".answer({value!r})"
+            case let .refused(error) => f".refused({error!r})"
+        }
+    }
+}
+
+/// What this module itself reports, in place of an error of the server.
+pub enum Problem: Equatable, Debug {
+    /// Sending or reading failed. The connection is closed.
+    case io(IOError)
+    /// The connection or the pool was closed before.
+    case closed
+    /// Every connection of the pool stayed in use for the whole wait. The text says what
+    /// each of them is used for. Nothing was sent.
+    case busy(String)
+    /// The program used a connection in a place where it cannot work. The text says what
+    /// to do. Nothing was sent.
+    case misuse(String)
+    /// A request or block ended with something open, such as a transaction, and its work
+    /// was undone. The text names what was open.
+    case leftOpen(String)
+}
+
+/// The error type of a driver. It has a place for the problems of this module.
+pub trait ConnectionError {
+    /// Turns a problem of the connection or the pool into an error of the driver.
+    static func from(_ problem: Problem) -> Self
+}
+
+impl Display for Problem {
+    func description() -> String {
+        match self {
+            case let .io(error) => error.description()
+            case .closed => "the connection is closed"
+            case let .busy(text) => text
+            case let .misuse(text) => text
+            case let .leftOpen(what) => f"{what} was still open, so its work was undone"
+        }
+    }
+}
+
+// `D.Failure.from` cannot be written for an associated type.
+func failure<E: ConnectionError>(_ problem: Problem) -> E { E.from(problem) }

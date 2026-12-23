@@ -379,7 +379,7 @@ func pgNulStatement(_ s: Settings) -> Result<Void, String> {
     return alive(db, "a NUL in a statement")
 }
 
-func pgLogin(_ s: Settings, _ user: String, _ password: String, tls: sql.WireTlsPolicy? = nil) -> Result<Void, String> {
+func pgLogin(_ s: Settings, _ user: String, _ password: String, tls: connections.WireTlsPolicy? = nil) -> Result<Void, String> {
     let plain = pgConfig(s, user: .some(user), password: .some(password))
     let config = if let policy = tls { plain.withTls(policy) } else { plain }
     let db = done(postgres.PostgresConn.connect(config), user)?
@@ -444,7 +444,7 @@ func trusting(_ s: Settings, _ file: String = "ca.crt") -> Result<tls.TlsClientC
 func pgTls(_ s: Settings) -> Result<Void, String> {
     let trust = trusting(s)?
     for name in ["localhost", "127.0.0.1"] {
-        let policy = sql.WireTlsPolicy.verified(serverName: name, config: .some(trust))
+        let policy = connections.WireTlsPolicy.verified(serverName: name, config: .some(trust))
         pgLogin(s, "tls_user", s.password, tls: .some(policy))?
         let db = done(postgres.PostgresConn.connect(pgConfig(s).withTls(policy)), name)?
         same(one(db, "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()")?, .bool(true), "ssl")?
@@ -452,17 +452,17 @@ func pgTls(_ s: Settings) -> Result<Void, String> {
         let text = "x".repeating(3_000_000)
         that(one(db, "SELECT $1 AS t", [.text(text)])? == .text(text), "3 MB over TLS")?
     }
-    let prefer = sql.WireTlsPolicy.prefer(sql.TlsWireUpgrader(config: trust), serverName: "localhost")
+    let prefer = connections.WireTlsPolicy.prefer(connections.TlsWireUpgrader(config: trust), serverName: "localhost")
     pgLogin(s, "tls_user", s.password, tls: .some(prefer))?
     _ = fails(postgres.PostgresConn.connect(pgConfig(s, user: .some("tls_user"))), "auth", "tls_user without TLS")?
-    let other = sql.WireTlsPolicy.verified(serverName: "db.invalid", config: .some(trust))
+    let other = connections.WireTlsPolicy.verified(serverName: "db.invalid", config: .some(trust))
     _ = fails(postgres.PostgresConn.connect(pgConfig(s).withTls(other)), "connection", "another server name")?
-    let stranger = sql.WireTlsPolicy.verified(serverName: "localhost", config: .some(trusting(s, "other-ca.crt")?))
+    let stranger = connections.WireTlsPolicy.verified(serverName: "localhost", config: .some(trusting(s, "other-ca.crt")?))
     _ = fails(postgres.PostgresConn.connect(pgConfig(s).withTls(stranger)), "connection", "an unknown authority")?
-    _ = fails(postgres.PostgresConn.connect(pgConfig(s).withTls(sql.WireTlsPolicy.verified(serverName: "localhost"))), "connection", "public authorities only")?
+    _ = fails(postgres.PostgresConn.connect(pgConfig(s).withTls(connections.WireTlsPolicy.verified(serverName: "localhost"))), "connection", "public authorities only")?
     let identity = trust.withClientIdentity(certPem: s.certificate("client.crt")?, keyPem: s.certificate("client.key")?)
-    pgLogin(s, "cert_user", "", tls: .some(sql.WireTlsPolicy.verified(serverName: "localhost", config: .some(identity))))?
-    let anonymous = pgConfig(s, user: .some("cert_user")).withTls(sql.WireTlsPolicy.verified(serverName: "localhost", config: .some(trust)))
+    pgLogin(s, "cert_user", "", tls: .some(connections.WireTlsPolicy.verified(serverName: "localhost", config: .some(identity))))?
+    let anonymous = pgConfig(s, user: .some("cert_user")).withTls(connections.WireTlsPolicy.verified(serverName: "localhost", config: .some(trust)))
     that(postgres.PostgresConn.connect(anonymous).isErr, "cert_user without a certificate")?
     let pool = postgres.PostgresPool.create(pgConfig(s).withTls(prefer), maxConnections: 3)
     let answers = upTo(60).parMapOrdered(limit: 12) { n in echo(pool, n) }
@@ -481,8 +481,8 @@ func pgWithoutTls(_ s: Settings) -> Result<Void, String> {
     }
     change("off")?
     let trust = trusting(s)?
-    let must = postgres.PostgresConn.connect(pgConfig(s).withTls(sql.WireTlsPolicy.verified(serverName: "localhost", config: .some(trust))))
-    let may = postgres.PostgresConn.connect(pgConfig(s).withTls(sql.WireTlsPolicy.prefer(sql.TlsWireUpgrader(config: trust), serverName: "localhost")))
+    let must = postgres.PostgresConn.connect(pgConfig(s).withTls(connections.WireTlsPolicy.verified(serverName: "localhost", config: .some(trust))))
+    let may = postgres.PostgresConn.connect(pgConfig(s).withTls(connections.WireTlsPolicy.prefer(connections.TlsWireUpgrader(config: trust), serverName: "localhost")))
     change("on")?
     _ = fails(must, "connection", "TLS required")?
     return alive(done(may, "TLS preferred")?, "a plain login")

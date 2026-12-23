@@ -31,7 +31,7 @@ Finch provides one **database-agnostic `SqlExecutor` trait** (`sql`) implemented
 | `sql.exec`, `sql.execBatch`, `sql.execBatchTransactional` | Single and batched statement execution on any `DB: sql.SqlExecutor`. `execBatch` and `execBatchTransactional` return `Result<Int, SqlError>` (total `rowsAffected`; `.ok(0)` without contacting `db` for an empty batch). |
 | `sql.queryAll`, `sql.queryOne`, `sql.queryOptional`, `sql.withTransaction` | Generic helpers that work unchanged on any `DB: sql.SqlExecutor` (automatically pinning a single pool connection across transactions). |
 | `sql.decodeRow`, `SqlRow.decode()`, `sql.queryOneDecoded`, `sql.queryAllDecoded` | Synthesized `Decode` row mapping: matches exact column names first, then `camelCase` → `snake_case` (plus case-insensitive fallback), and accepts both SQL `Bool` and integer `0`/`1` (non-zero = `true`) for `Bool` fields, mapping `NULL` to `nil` for optionals and honoring declared field defaults. |
-| `WireStream`, `WireDialer`, `WireTlsPolicy`, `SqlPool<C>` | Shared `Send` transport/proxy/STARTTLS/pooling substrate (`tcp`, `memory`, `socks5`, `httpConnect`, `withTlsUpgrade`). |
+| `connections.WireStream`, `WireDialer`, `WireTlsPolicy`, `Pool<D>` | Shared `Send` transport/proxy/STARTTLS/pooling substrate (`tcp`, `memory`, `socks5`, `httpConnect`, `withTlsUpgrade`). |
 
 ```finch
 import sql
@@ -173,15 +173,15 @@ Connections are plaintext unless you ask for TLS. Across a network, use
 from an unknown authority or names another server.
 
 ```finch
+import connections
 import postgres
-import sql
 import tls
 
 func settings(password: String, companyCa: String) -> postgres.PostgresConfig {
     let trust = tls.TlsClientConfig.defaultWebpki().withRootCaPem(companyCa)
     return postgres.PostgresConfig.connect(
         host: "db.example.com", port: 5432, user: "app", password: password, database: "birds"
-    ).withTls(sql.WireTlsPolicy.verified(serverName: "db.example.com", config: .some(trust)))
+    ).withTls(connections.WireTlsPolicy.verified(serverName: "db.example.com", config: .some(trust)))
 }
 ```
 
@@ -510,7 +510,7 @@ for everyone. It drains idle connections and prevents new checkouts.
 
 ### Writing a protocol test
 
-`sql.WireStream`, `sql.WireListener` and `sql.MemoryListener` have
+`connections.WireStream`, `connections.WireListener` and `connections.MemoryListener` have
 `.use` blocks, as do `redis.RedisStream` and `redis.MemoryHub`. Dropping
 the last writer of a built-in memory pair also signals end of stream
 after the peer drains the queued bytes. A custom transport's `close`

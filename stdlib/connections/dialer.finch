@@ -1,12 +1,12 @@
 // Compose a connector with proxy hops and an optional wire upgrade. Drivers use the
 // same interface for local and TCP connections.
 // ```finch
-// import sql
+// import connections
 // import io
 // func main() -> Result<Void, io.IOError> {
-//     let network = sql.MemoryNetwork.create()
+//     let network = connections.MemoryNetwork.create()
 //     return network.listen("local").use { listener in
-//         let client = sql.WireDialer.memory(network).dial("local")?
+//         let client = connections.WireDialer.memory(network).dial("local")?
 //         let server = listener.accept()?
 //         server.writeText("ready\n")?
 //         precondition(client.readLine() == .ok("ready"))
@@ -235,7 +235,7 @@ impl WireConnector for MemoryWireConnector {
 
 impl WireConnector for Socks5WireConnector {
     func connect(_ endpoint: String) -> Result<WireStream, IOError> {
-        let target = splitHostPort(endpoint)?
+        let target = io.splitHostPort(endpoint)?
         let req = io.socks5ConnectRequest(host: target.0, port: target.1)?
         let stream = self.inner.dial(self.proxyAddr)?
         return closingOnError(stream, self.handshake(stream, req))
@@ -289,7 +289,7 @@ impl Socks5WireConnector {
 
 impl WireConnector for HttpConnectWireConnector {
     func connect(_ endpoint: String) -> Result<WireStream, IOError> {
-        let _ = splitHostPort(endpoint)?
+        let _ = io.splitHostPort(endpoint)?
         let stream = self.inner.dial(self.proxyAddr)?
         var req = f"CONNECT {endpoint} HTTP/1.1\r\nHost: {endpoint}\r\n"
         if !self.proxyAuthorization.isEmpty {

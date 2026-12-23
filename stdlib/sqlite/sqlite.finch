@@ -12,6 +12,7 @@
 // }
 // ```
 
+import connections
 import sql
 import tasks
 
@@ -34,7 +35,7 @@ pub func openPool(_ path: String, maxConnections: Int) -> Result<SqlitePool, sql
 /// implementing `sql.SqlExecutor`).
 pub class SqliteDb {
     let handle: SqliteHandle
-    let session: sql.SqlSession
+    let turns: connections.Turns<sql.SqlError>
 }
 
 // Shared by a connection and those that its blocks receive. The last one closes it.
@@ -49,9 +50,22 @@ impl Drop for SqliteHandle {
     }
 }
 
+impl SqliteHandle {
+    // An unknown handle is closed, which ends its transaction.
+    func inTransaction() -> Bool { rt_sqlite_in_transaction(self.dbId) == 1 }
+
+    // Rolls back a transaction that nothing would end. The caller has the turn.
+    func undo() -> String? {
+        if !self.inTransaction() { return nil }
+        _ = rt_sqlite_query(self.dbId, "ROLLBACK", [])
+        return .some("a transaction")
+    }
+}
+
 impl SqliteDb {
     static func over(_ id: Int) -> SqliteDb {
-        SqliteDb(handle: SqliteHandle(dbId: id), session: sql.SqlSession.create())
+        let handle = SqliteHandle(dbId: id)
+        return SqliteDb(handle: handle, turns: connections.Turns<sql.SqlError>.create { .ok(handle.undo()) })
     }
 
     /// Opens a fresh private in-memory SQLite3 database.
@@ -101,20 +115,10 @@ impl SqliteDb {
 
     // Gives a block its own connection, which stops working when the block ends.
     func block<T>(_ body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        self.session.hold(undo: { self.undo() }) { held in
-            SqliteDb(handle: self.handle, session: held).withLifetime(closeOnReturn: false, body)
+        self.turns.hold { held in
+            SqliteDb(handle: self.handle, turns: held).withLifetime(closeOnReturn: false, body)
         }
     }
-
-    // Rolls back a transaction that nothing would end. The caller has the turn.
-    func undo() -> Bool {
-        if !self.inTransaction() { return false }
-        _ = rt_sqlite_query(self.handle.dbId, "ROLLBACK", [])
-        return true
-    }
-
-    // An unknown handle is closed, which ends its transaction.
-    func inTransaction() -> Bool { rt_sqlite_in_transaction(self.handle.dbId) == 1 }
 
     /// Closes this SQLite3 connection idempotently.
     pub func close() {
@@ -141,7 +145,7 @@ impl SqliteDb {
     // Like `runQuery`, but returns nil instead of waiting for a locked file.
     func runUnlessLocked(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult?, sql.SqlError> {
         let bound = self.bind(sqlText, params)?
-        return self.session.run(undo: { self.undo() }) {
+        return self.turns.run {
             let wire = self.answer(bound.0, bound.1)?
             if lockLimit(wire).isSome { return .ok(nil) }
             return decodeQueryResultWire(wire).map { result in .some(result) }
@@ -163,7 +167,7 @@ impl SqliteDb {
     // The task sleeps while another connection has the lock. A wait inside SQLite
     // would block a thread, which the owner of the lock may need to finish.
     func send(_ sqlText: String, params: [UInt8]) -> Result<sql.QueryResult, sql.SqlError> {
-        self.session.run(undo: { self.undo() }) {
+        self.turns.run {
             let start = rt_monotonic_micros()
             var pause = 1
             while true {

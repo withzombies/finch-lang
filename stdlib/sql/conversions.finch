@@ -8,6 +8,7 @@
 // ```
 
 import encoding
+import io
 import strings
 
 /// Reads the text of `column` from the wire. A database can hold text in another

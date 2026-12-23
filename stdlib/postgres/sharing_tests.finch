@@ -2,16 +2,12 @@
 
 @Test import tasks
 
-func sharedPgConn(_ stream: sql.WireStream) -> PostgresConn {
-    PostgresConn(
-        stream: stream,
-        state: PostgresState(serverParams: Mutex([:]), txStatus: Atomic(73)),
-        session: sql.SqlSession.create()
-    )
+func sharedPgConn(_ stream: connections.WireStream) -> PostgresConn {
+    PostgresConn.over(stream, PostgresState(serverParams: Mutex([:]), txStatus: Atomic(73)))
 }
 
 // Answer every query with its own text. Stop in the middle to let other tasks run.
-func echoPgQueries(_ server: sql.WireStream, pause: () -> Void) {
+func echoPgQueries(_ server: connections.WireStream, pause: () -> Void) {
     while case let .ok((tag, body)) = readBackendMessage(server) {
         if tag != 81 { return }
         pgSendRowDesc(server, cols: [("v", PG_OID_TEXT)])
@@ -28,7 +24,7 @@ func pgEcho(_ db: PostgresConn, _ text: String) -> Result<String, sql.SqlError> 
 
 @Test
 func pgTasksSharingAConnectionGetTheirOwnAnswers() {
-    let (client, server) = sql.WireStream.memoryPair()
+    let (client, server) = connections.WireStream.memoryPair()
     let db = sharedPgConn(client)
     let names = ["a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg", "hhhhhhhh"]
     withScope { scope in
@@ -43,7 +39,7 @@ func pgTasksSharingAConnectionGetTheirOwnAnswers() {
 
 @Test
 func pgCancelledQueryClosesTheConnectionAndAWaiterDoesNot() {
-    let (client, server) = sql.WireStream.memoryPair()
+    let (client, server) = connections.WireStream.memoryPair()
     let db = sharedPgConn(client)
     withScope { scope in
         scope.spawn { echoPgQueries(server, pause: { tasks.sleep(milliseconds: 200) }) }

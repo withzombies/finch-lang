@@ -1,8 +1,8 @@
 // Wrap a TCP or memory transport in a `WireStream` to buffer partial protocol reads
 // and writes.
 // ```finch
-// import sql
-// let (server, client) = sql.WireStream.memoryPair()
+// import connections
+// let (server, client) = connections.WireStream.memoryPair()
 // precondition(server.writeText("READY\r\nbody").isOk)
 // precondition(client.readLine() == .ok("READY"))
 // precondition(client.readExact(4) == .ok("body".utf8.toArray()))
@@ -50,6 +50,8 @@ pub struct WireStream {
     let backend: WireBackend
     let xorKey: UInt8
     let pending: WireReadBuffer
+    // Set for the view that reads the reply of a `Link.request`.
+    let isReadOnly: Bool = false
 }
 
 impl WireStream {
@@ -133,7 +135,7 @@ impl WireStream {
         }
         let newline = line.count - 1
         let end = if newline > 0 && line[newline - 1] == (UInt8(13) ^ self.xorKey) { newline - 1 } else { newline }
-        return .ok(decodeUtf8Lossy(self.decodeBytes(line.prefix(end))))
+        return .ok(String.fromUtf8Lossy(self.decodeBytes(line.prefix(end))))
     }
 
     /// Writes every byte.
@@ -169,33 +171,8 @@ impl WireStream {
         }
     }
 
-    /// Send one request and read its whole reply. Tasks that share the stream
-    /// take turns, so each gets the answer to its own request. Waiting for a
-    /// turn can be cancelled and leaves the stream alone.
-    ///
-    /// `body` returns `.ok` only after the last byte of the reply. The result
-    /// inside can still be an error, such as a statement that the server
-    /// refused. If `body` returns `.err` or is cancelled, the rest of the reply
-    /// could answer a later request, so this closes the stream.
-    pub func request<T>(_ body: (WireStream) -> Result<Result<T, SqlError>, SqlError>) -> Result<T, SqlError> {
-        self.pending.turn.withPermit {
-            if self.isClosed() { return .err(.closed) }
-            match self.exchange(body) {
-                case let .ok(answer) => { return answer }
-                case let .err(error) => {
-                    self.close()
-                    return .err(error)
-                }
-            }
-        }
-    }
-
-    /// Close the stream after a last message that has no reply. If another task
-    /// is using the stream, close it without the message.
-    pub func close(sending farewell: [UInt8]) {
-        _ = self.pending.turn.tryWithPermit { self.writeAll(farewell) }
-        self.close()
-    }
+    // The same stream, for a block that must not send.
+    func readingOnly() -> WireStream { self.copy(isReadOnly: true) }
 
     // Cleanup cannot call a custom transport, so that one stays open until the
     // next `close` or its last reference goes away.
@@ -293,6 +270,7 @@ impl WireStream {
 
     func rawWriteAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
         if self.isClosed() { return .err(.closed) }
+        if self.isReadOnly { return .err(.other("this block only reads the reply; use withTurn to send more")) }
         if bytes.isEmpty {
             return .ok(())
         }
@@ -409,7 +387,6 @@ class WireReadBuffer {
     let closed: Atomic<Int> = Atomic(0)
     // A cancelled exchange can close the stream and leave this to `close`.
     let released: Atomic<Int> = Atomic(0)
-    let turn: Semaphore = Semaphore(1)
     let endpoint: MemoryWireTransport? = nil
 }
 

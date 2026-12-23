@@ -209,10 +209,9 @@ func mysqlParameterBitmapCrossesTheByteBoundary() {
 
 @Test
 func mysqlMalformedRowDoesNotLeakIntoNextQuery() {
-    let pair = sql.WireStream.memoryPair()
-    let client = MySqlConn(
-        stream: pair.0, serverVersion: "test", connectionId: 1, deprecateEof: true,
-        state: MySqlState(), session: sql.SqlSession.create()
+    let pair = connections.WireStream.memoryPair()
+    let client = MySqlConn.over(
+        MySqlWire(stream: pair.0, deprecateEof: true, state: MySqlState()), serverVersion: "test", connectionId: 1
     )
     let column = myBuildColDef("name", colType: MYSQL_TYPE_VAR_STRING)
     #expect(writePacket(pair.1, seq: 1, payload: [1]).isOk)

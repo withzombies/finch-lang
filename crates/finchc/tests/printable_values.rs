@@ -291,6 +291,7 @@ fn configured_secrets_stay_out_of_debug() {
     check(
         "hidden_secrets",
         r#"
+import connections
 import mysql
 import postgres
 import redis
@@ -318,7 +319,7 @@ func main() {
     hidden(f"{websocket.Options(tlsConfig: .some(client))!r}")
     precondition(f"{tls.TlsClientConfig.defaultWebpki()!r}".contains("clientKeyPem: \"\""))
 
-    let policy = sql.WireTlsPolicy.verified(serverName: "db", config: .some(client))
+    let policy = connections.WireTlsPolicy.verified(serverName: "db", config: .some(client))
     let my = mysql.MySqlConfig.connect(host: "db", port: 3306, user: "app", password: "hunter2", database: "birds")
     let pg = postgres.PostgresConfig.connect(host: "db", port: 5432, user: "app", password: "hunter2", database: "birds")
     hidden(f"{my!r}")

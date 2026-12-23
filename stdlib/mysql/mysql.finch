@@ -1,32 +1,38 @@
 // Use `MySqlConn` to run SQL on a single connection. See config.finch for connection
 // parameters and pool.finch for concurrent checkouts.
 // ```finch
+// import connections
 // import mysql
-// import sql
-// let network = sql.MemoryNetwork.create()
+// let network = connections.MemoryNetwork.create()
 // let config = mysql.MySqlConfig.connect(
 //     host: "local", port: 3306, user: "reader", password: "", database: "birds"
 // )
 // // No server is listening on this private network.
-// let connection = mysql.MySqlConn.connect(config.withDialer(sql.WireDialer.memory(network)))
+// let connection = mysql.MySqlConn.connect(config.withDialer(connections.WireDialer.memory(network)))
 // precondition(connection.isErr)
 // ```
 
 import bytes
+import connections
 import sql
 
 /// A MySQL 4.1+/8.0 connection (`Send`, implementing `sql.SqlExecutor`). Tasks can
 /// share it and take turns. A query that is cancelled halfway closes it, because the
 /// rest of the answer could reach the next caller.
 pub class MySqlConn {
-    let stream: sql.WireStream
     /// Version string advertised in the server's initial handshake.
     pub let serverVersion: String
     /// Server-assigned ID for this session, useful when matching server logs.
     pub let connectionId: Int
+    let wire: MySqlWire
+    let link: connections.Link<sql.SqlError>
+}
+
+// The packets of one connection. Whoever has the turn uses them.
+struct MySqlWire {
+    let stream: connections.WireStream
     let deprecateEof: Bool
     let state: MySqlState
-    let session: sql.SqlSession
 }
 
 // Shared by a connection and those that its blocks receive.
@@ -47,26 +53,28 @@ impl MySqlConn {
         let accepted = login.authenticate(config)
         if accepted.isErr { login.stream.close() }
         let flags = accepted?
-        return .ok(MySqlConn(
-            stream: login.stream,
-            serverVersion: login.server.serverVersion,
-            connectionId: login.server.connectionId,
-            deprecateEof: (login.capabilities & CLIENT_DEPRECATE_EOF) != 0,
-            state: MySqlState(status: Atomic(flags)),
-            session: sql.SqlSession.create()
-        ))
+        let skipsEof = (login.capabilities & CLIENT_DEPRECATE_EOF) != 0
+        let wire = MySqlWire(stream: login.stream, deprecateEof: skipsEof, state: MySqlState(status: Atomic(flags)))
+        return .ok(MySqlConn.over(wire, serverVersion: login.server.serverVersion, connectionId: login.server.connectionId))
+    }
+
+    static func over(_ wire: MySqlWire, serverVersion: String, connectionId: Int) -> MySqlConn {
+        MySqlConn(
+            serverVersion: serverVersion, connectionId: connectionId, wire: wire,
+            link: connections.Link<sql.SqlError>.over(wire.stream, undo: { _ in wire.undo() })
+        )
     }
 
     /// Returns `true` after `close()` has been called.
     pub func isClosed() -> Bool {
-        self.state.closedFlag.read() > 0 || self.stream.isClosed()
+        self.wire.state.closedFlag.read() > 0 || self.link.isClosed()
     }
 
     /// Use this connection for one block. On return, including an error,
     /// send the protocol's quit message. On cancellation close the wire
     /// without waiting for the server.
     pub func use<T>(_ body: (MySqlConn) -> T) -> T {
-        self.stream.use { _ in
+        self.link.use { _ in
             let result = body(self)
             self.close()
             return result
@@ -75,23 +83,25 @@ impl MySqlConn {
 
     /// Sends `COM_PING (0x0E)` and checks for `OK_Packet`.
     pub func ping() -> Result<Void, sql.SqlError> {
-        self.inTurn { stream in
+        self.link.withTurn { stream in
             writePacket(stream, seq: 0, payload: [COM_PING])?
-            let reply = self.readReply()?
-            return .ok(reply.map { _ in () })
+            return .ok(match self.wire.readReply()? {
+                case .ok(_) => .answer(())
+                case let .err(refused) => .refused(refused)
+            })
         }
     }
 
     /// Sends `COM_QUIT (0x01)` and closes the stream idempotently.
     pub func close() {
-        if self.state.closedFlag.fetchAdd(1) == 0 {
-            self.stream.close(sending: [1, 0, 0, 0, COM_QUIT])
+        if self.wire.state.closedFlag.fetchAdd(1) == 0 {
+            self.link.close(sending: [1, 0, 0, 0, COM_QUIT])
         }
     }
 
     /// Runs a statement via the MySQL text protocol (`COM_QUERY 0x03`).
     pub func textQuery(_ sqlText: String) -> Result<sql.QueryResult, sql.SqlError> {
-        self.inTurn { _ in self.exchangeText(sqlText) }
+        self.link.withTurn { _ in self.wire.exchangeText(sqlText) }
     }
 
     /// Runs a parameterized statement via `COM_STMT_PREPARE` / `COM_STMT_EXECUTE` /
@@ -99,18 +109,24 @@ impl MySqlConn {
     pub func executePrepared(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
         // One turn covers all three steps, and the text is read by the rules
         // that the session has in this turn.
-        self.inTurn { _ in
-            let escapes = (self.state.status.read() & SERVER_STATUS_NO_BACKSLASH_ESCAPES) == 0
+        self.link.withTurn { _ in
+            let escapes = (self.wire.state.status.read() & SERVER_STATUS_NO_BACKSLASH_ESCAPES) == 0
             return match sql.bindPlaceholders(sqlText, params: params, for: .mysql, backslashEscapes: .some(escapes)) {
-                case let .ok((nativeSql, boundParams)) => self.prepareAndRun(nativeSql, boundParams)
-                case let .err(refused) => .ok(.err(refused))
+                case let .ok((nativeSql, boundParams)) => self.wire.prepareAndRun(nativeSql, boundParams)
+                case let .err(refused) => .ok(.refused(refused))
             }
         }
     }
 
+    // Closed by neither side, with no message waiting. Servers send an error before
+    // they hang up on an idle connection.
+    func isQuiet() -> Bool { self.wire.state.closedFlag.read() == 0 && self.link.isQuiet() }
+}
+
+impl MySqlWire {
     func prepareAndRun(
         _ nativeSql: String, _ boundParams: [sql.SqlValue]
-    ) -> Result<Result<sql.QueryResult, sql.SqlError>, sql.SqlError> {
+    ) -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
         // 1. COM_STMT_PREPARE
         let prepW = bytes.ByteWriter.empty()
         prepW.writeU8(COM_STMT_PREPARE)
@@ -119,7 +135,7 @@ impl MySqlConn {
 
         let prepared = match self.readReply()? {
             case let .ok(body) => body
-            case let .err(refused) => { return .ok(.err(refused)) }
+            case let .err(refused) => { return .ok(.refused(refused)) }
         }
         if prepared[0] != 0 || prepared.count < 12 {
             return .err(.protocolError("invalid COM_STMT_PREPARE_OK packet"))
@@ -142,11 +158,11 @@ impl MySqlConn {
         }
 
         // 2. COM_STMT_EXECUTE. The server would read a wrong count of values as garbage.
-        let result: Result<sql.QueryResult, sql.SqlError> = if numParams == boundParams.count {
+        let result: connections.Reply<sql.QueryResult, sql.SqlError> = if numParams == boundParams.count {
             writePacket(self.stream, seq: 0, payload: buildStmtExecutePayload(stmtId, boundParams))?
             self.readQueryResult(.binary)?
         } else {
-            .err(.syntax(f"mysql expects {numParams} parameters, not {boundParams.count}"))
+            .refused(.syntax(f"mysql expects {numParams} parameters, not {boundParams.count}"))
         }
 
         // 3. COM_STMT_CLOSE (no response expected)
@@ -161,15 +177,15 @@ impl MySqlConn {
     // only in how the values inside each row are encoded.
     func readQueryResult(
         _ format: MySqlRowFormat
-    ) -> Result<Result<sql.QueryResult, sql.SqlError>, sql.SqlError> {
+    ) -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
         let body = match self.readReply()? {
             case let .ok(body) => body
-            case let .err(refused) => { return .ok(.err(refused)) }
+            case let .err(refused) => { return .ok(.refused(refused)) }
         }
         if body[0] == 0 {
             let outcome = parseOkPacket(body)?
             self.remember(statusFlags(body, okLayout: true)?)
-            return .ok(.ok(sql.QueryResult(
+            return .ok(.answer(sql.QueryResult(
                 columns: [], rows: [], rowsAffected: outcome.rowsAffected, lastInsertId: outcome.lastInsertId
             )))
         }
@@ -201,7 +217,7 @@ impl MySqlConn {
             let packet = match checkReply(body)? {
                 case let .ok(body) => body
                 // The server can also give up between two rows.
-                case let .err(refused) => { return .ok(.err(refused)) }
+                case let .err(refused) => { return .ok(.refused(refused)) }
             }
             if isEofPacket(packet, okLayout: self.deprecateEof) {
                 self.remember(statusFlags(packet, okLayout: self.deprecateEof)?)
@@ -221,39 +237,27 @@ impl MySqlConn {
                 case let .err(error) => { rowError = .some(error) }
             }
         }
-        if let error = rowError { return .ok(.err(error)) }
-        return .ok(.ok(sql.QueryResult(columns: columns, rows: rows, rowsAffected: 0, lastInsertId: nil)))
+        if let error = rowError { return .ok(.refused(error)) }
+        return .ok(.answer(sql.QueryResult(columns: columns, rows: rows, rowsAffected: 0, lastInsertId: nil)))
     }
 
-    // Rolls back a transaction that nothing would end. The caller has the turn. With
-    // autocommit off, every statement leaves one open, and the program ends it.
-    func undo() -> Bool {
-        if !self.inTransaction() || !self.autocommits() || self.isClosed() { return false }
-        _ = self.stream.request { _ in self.exchangeText("ROLLBACK") }
-        return true
+    // Rolls back a transaction that nothing would end. With autocommit off, every statement
+    // leaves one open, and the program ends it.
+    func undo() -> Result<String?, sql.SqlError> {
+        if !self.inTransaction() || !self.autocommits() { return .ok(nil) }
+        _ = self.exchangeText("ROLLBACK")?
+        return .ok(.some("a transaction"))
     }
 
-    func exchangeText(_ sqlText: String) -> Result<Result<sql.QueryResult, sql.SqlError>, sql.SqlError> {
+    func exchangeText(_ sqlText: String) -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
         writePacket(self.stream, seq: 0, payload: [COM_QUERY].appending(contentsOf: sqlText.utf8.toArray()))?
         return self.readQueryResult(.text)
-    }
-
-    // Every statement goes through here, so that a transaction of another task
-    // is over before it starts.
-    func inTurn<T>(
-        _ exchange: (sql.WireStream) -> Result<Result<T, sql.SqlError>, sql.SqlError>
-    ) -> Result<T, sql.SqlError> {
-        self.session.run(undo: { self.undo() }) { self.stream.request(exchange) }
     }
 
     // Only the task whose turn it is writes the flags.
     func remember(_ flags: Int) { _ = self.state.status.add(flags - self.state.status.read()) }
 
     func autocommits() -> Bool { (self.state.status.read() & SERVER_STATUS_AUTOCOMMIT) != 0 }
-
-    // Closed by neither side, with no message waiting. Servers send an error before
-    // they hang up on an idle connection.
-    func isQuiet() -> Bool { self.state.closedFlag.read() == 0 && self.stream.isQuiet() }
 
     func inTransaction() -> Bool { (self.state.status.read() & SERVER_STATUS_IN_TRANS) != 0 }
 
@@ -286,12 +290,8 @@ enum MySqlRowFormat {
 
 impl sql.SqlExecutor for MySqlConn {
     func pinned<T>(_ body: (MySqlConn) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        self.session.hold(undo: { self.undo() }) { held in
-            let connection = MySqlConn(
-                stream: self.stream, serverVersion: self.serverVersion, connectionId: self.connectionId,
-                deprecateEof: self.deprecateEof, state: self.state, session: held
-            )
-            return self.stream.exchange { _ in body(connection) }
+        self.link.hold { held in
+            body(MySqlConn(serverVersion: self.serverVersion, connectionId: self.connectionId, wire: self.wire, link: held))
         }
     }
 
@@ -315,11 +315,14 @@ impl sql.SqlExecutor for MySqlConn {
     // START TRANSACTION would silently commit an open transaction. Check and
     // send in one turn, so that no other task can begin one in between.
     func beginTransaction() -> Result<Void, sql.SqlError> {
-        self.inTurn { _ in
-            if self.inTransaction() {
-                return .ok(.err(.transaction("a transaction is already open on this connection")))
+        self.link.withTurn { _ in
+            if self.wire.inTransaction() {
+                return .ok(.refused(.transaction("a transaction is already open on this connection")))
             }
-            return .ok((self.exchangeText(self.dialect().beginStatement())?).map { _ in () })
+            return .ok(match self.wire.exchangeText(self.dialect().beginStatement())? {
+                case .answer(_) => .answer(())
+                case let .refused(error) => .refused(error)
+            })
         }
     }
 }

@@ -1,19 +1,20 @@
 // Encode and decode PostgreSQL messages. Column type identifiers determine how the
 // driver converts row values.
 // ```finch
+// import connections
 // import postgres
 // import sql
 // import io
-// struct Startup { let stream: sql.WireStream }
-// impl sql.WireConnector for Startup {
-//     func connect(_ endpoint: String) -> Result<sql.WireStream, io.IOError> { .ok(self.stream) }
+// struct Startup { let stream: connections.WireStream }
+// impl connections.WireConnector for Startup {
+//     func connect(_ endpoint: String) -> Result<connections.WireStream, io.IOError> { .ok(self.stream) }
 // }
 // func main() -> Result<Void, sql.SqlError> {
-//     let (client, server) = sql.WireStream.memoryPair()
+//     let (client, server) = connections.WireStream.memoryPair()
 //     // A mock server sends AuthenticationOk and ReadyForQuery with idle status.
 //     let ready = "R\0\0\0\u{08}\0\0\0\0Z\0\0\0\u{05}I".utf8.toArray()
 //     precondition(server.writeAll(ready).isOk)
-//     let dialer = sql.WireDialer.custom(Startup(stream: client))
+//     let dialer = connections.WireDialer.custom(Startup(stream: client))
 //     let db = postgres.PostgresConfig.connect(
 //         host: "local", port: 5432, user: "reader", password: "", database: "birds"
 //     )
@@ -47,7 +48,7 @@ func writeFramed(_ tag: UInt8, _ payload: [UInt8]) -> [UInt8] {
     return w.toBytes()
 }
 
-func readBackendMessage(_ stream: sql.WireStream) -> Result<(UInt8, [UInt8]), sql.SqlError> {
+func readBackendMessage(_ stream: connections.WireStream) -> Result<(UInt8, [UInt8]), sql.SqlError> {
     let header = stream.readExact(5).mapError { e in sql.sqlErrorFromIO(e) }?
     let tag = header[0]
     let r = bytes.ByteReader.fromBytes(header.slice(1..<5))
@@ -62,7 +63,7 @@ func readBackendMessage(_ stream: sql.WireStream) -> Result<(UInt8, [UInt8]), sq
 
 // Every whole message that has arrived, up to the end of the reply, or the next
 // one after a wait. A late message after the end stays for the next reply.
-func readBackendMessages(_ stream: sql.WireStream) -> Result<[(UInt8, [UInt8])], sql.SqlError> {
+func readBackendMessages(_ stream: connections.WireStream) -> Result<[(UInt8, [UInt8])], sql.SqlError> {
     let arrived = stream.consume { data, start in
         var messages: [(UInt8, [UInt8])] = []
         var at = start
@@ -295,7 +296,7 @@ func pgEncodeParamText(_ val: sql.SqlValue) -> [UInt8]? {
 }
 
 // Ask for TLS as `policy` says. Without it, go on with the stream as it is.
-func pgSecure(_ stream: sql.WireStream, _ policy: sql.WireTlsPolicy) -> Result<sql.WireStream, sql.SqlError> {
+func pgSecure(_ stream: connections.WireStream, _ policy: connections.WireTlsPolicy) -> Result<connections.WireStream, sql.SqlError> {
     if policy.mode == .disable { return .ok(stream) }
     // 8-byte PostgreSQL SSLRequest: 00 00 00 08 04 d2 16 2f
     stream.writeAll([0, 0, 0, 8, 4, 210, 22, 47]).mapError { e in sql.sqlErrorFromIO(e) }?
@@ -314,14 +315,14 @@ func authCode(_ payload: [UInt8]) -> Int? {
 }
 
 // The kind and text of the next SASL message.
-func readSasl(_ stream: sql.WireStream, _ expected: String) -> Result<(Int, String), sql.SqlError> {
+func readSasl(_ stream: connections.WireStream, _ expected: String) -> Result<(Int, String), sql.SqlError> {
     let (tag, payload) = readBackendMessage(stream)?
     if tag == 69 { return .err(parseErrorResponse(payload)) }
     guard tag == 82, let code = authCode(payload) else { return .err(.protocolError(f"expected {expected}")) }
     return .ok((code, String.fromUtf8Lossy(payload.slice(4..<payload.count))))
 }
 
-func performSaslScram(_ stream: sql.WireStream, _ config: PostgresConfig, _ mechBody: [UInt8]) -> Result<Void, sql.SqlError> {
+func performSaslScram(_ stream: connections.WireStream, _ config: PostgresConfig, _ mechBody: [UInt8]) -> Result<Void, sql.SqlError> {
     var hasScram = false
     var pos = 0
     while pos < mechBody.count && mechBody[pos] != 0 {

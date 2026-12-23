@@ -42,7 +42,7 @@ struct MyServerOptions {
     let requireFullAuth: Bool
 }
 
-func serveMyStartupRes(_ rawStream: sql.WireStream, _ opts: MyServerOptions, _ state: MyMockState) -> Result<sql.WireStream, sql.SqlError> {
+func serveMyStartupRes(_ rawStream: connections.WireStream, _ opts: MyServerOptions, _ state: MyMockState) -> Result<connections.WireStream, sql.SqlError> {
     var stream = rawStream
     let nonce: [UInt8] = [11, 22, 33, 44, 55, 66, 77, 88, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110]
     var caps = CLIENT_LONG_PASSWORD | CLIENT_FOUND_ROWS | CLIENT_LONG_FLAG | CLIENT_CONNECT_WITH_DB | CLIENT_PROTOCOL_41 | CLIENT_TRANSACTIONS | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH | CLIENT_DEPRECATE_EOF
@@ -78,7 +78,7 @@ func serveMyStartupRes(_ rawStream: sql.WireStream, _ opts: MyServerOptions, _ s
         let r = bytes.ByteReader.fromBytes(pkt.1)
         let clientCaps = Int(r.readU32LE().mapError { _ in sql.SqlError.protocolError("caps") }?)
         if (clientCaps & CLIENT_SSL) != 0 && opts.allowSsl {
-            stream = sql.XorWireUpgrader(key: opts.sslKey)
+            stream = connections.XorWireUpgrader(key: opts.sslKey)
                 .upgradeStream(stream, serverName: "mysql").mapError { e in sql.sqlErrorFromIO(e) }?
             _ = state.sslUpgrades.add(1)
             pkt = readPacket(stream)?
@@ -159,7 +159,7 @@ func myParamText(_ p: sql.SqlValue) -> String {
     }
 }
 
-func myHandleTextQuery(_ stream: sql.WireStream, _ q: String, _ state: MyMockState) {
+func myHandleTextQuery(_ stream: connections.WireStream, _ q: String, _ state: MyMockState) {
     _ = state.queriesServed.add(1)
     let upper = q.uppercased()
     if upper == "START TRANSACTION" || upper == "BEGIN" {
@@ -198,7 +198,7 @@ func myHandleTextQuery(_ stream: sql.WireStream, _ q: String, _ state: MyMockSta
     let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 1, lastId: 0))
 }
 
-func myHandleStmtExecute(_ stream: sql.WireStream, _ q: String, _ params: [sql.SqlValue], _ state: MyMockState) {
+func myHandleStmtExecute(_ stream: connections.WireStream, _ q: String, _ params: [sql.SqlValue], _ state: MyMockState) {
     _ = state.queriesServed.add(1)
     let upper = q.uppercased()
     if upper.contains("FORCE_DUP") {
@@ -317,8 +317,8 @@ func myHandleStmtExecute(_ stream: sql.WireStream, _ q: String, _ params: [sql.S
     let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0))
 }
 
-func serveMyConnection(_ rawStream: sql.WireStream, _ opts: MyServerOptions, _ state: MyMockState) {
-    var streamOpt: sql.WireStream? = nil
+func serveMyConnection(_ rawStream: connections.WireStream, _ opts: MyServerOptions, _ state: MyMockState) {
+    var streamOpt: connections.WireStream? = nil
     match serveMyStartupRes(rawStream, opts, state) {
         case let .ok(s) => { streamOpt = .some(s) }
         case .err(_) => {}
@@ -398,7 +398,7 @@ func serveMyConnection(_ rawStream: sql.WireStream, _ opts: MyServerOptions, _ s
     stream.close()
 }
 
-func runMockMyServer(_ listener: sql.WireListener, opts: MyServerOptions, state: MyMockState, maxConns: Int) {
+func runMockMyServer(_ listener: connections.WireListener, opts: MyServerOptions, state: MyMockState, maxConns: Int) {
     withScope { scope in
         var accepted = 0
         while accepted < maxConns {

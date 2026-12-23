@@ -1,7 +1,24 @@
-// Try to break the rule of `SqlSession`: a statement runs in the block it belongs
-// to, and in no other. The log shows the order in which statements ran.
+// Try to break the rule of `Turns`: work runs in the block it belongs
+// to, and in no other. The log shows the order in which it ran.
 
 import tasks
+
+// The error of the drivers in these tests.
+enum TestError: Equatable, Debug {
+    case problem(Problem)
+    case server(String)
+    case protocolError(String)
+}
+
+impl Display for TestError {
+    func description() -> String { f"{self!r}" }
+}
+
+impl ConnectionError for TestError {
+    static func from(_ problem: Problem) -> TestError { .problem(problem) }
+}
+
+func newTurns() -> Turns<TestError> { Turns<TestError>.create { .ok(nil) } }
 
 class Gate { let isOpen: Atomic<Int> = Atomic(0) }
 
@@ -16,26 +33,26 @@ class Lines { let all: Mutex<[String]> = Mutex([]) }
 
 struct SessionLog {
     let lines: Lines
-    let session: SqlSession
+    let session: Turns<TestError>
 }
 
-func newLog() -> SessionLog { SessionLog(lines: Lines(), session: SqlSession.create()) }
+func newLog() -> SessionLog { SessionLog(lines: Lines(), session: newTurns()) }
 
 impl SessionLog {
     func say(_ line: String) { self.lines.all.withLock { old in (old.appending(line), ()) } }
 
     func read() -> [String] { self.lines.all.read() }
 
-    func run(_ line: String) -> Result<String, SqlError> {
-        self.session.run(undo: { false }) {
+    func run(_ line: String) -> Result<String, TestError> {
+        self.session.run {
             self.say(line)
             return .ok(line)
         }
     }
 
     // `body` receives the log of the block.
-    func block(_ name: String, _ body: (SessionLog) -> Void) -> Result<Void, SqlError> {
-        self.session.hold(undo: { false }) { held in
+    func block(_ name: String, _ body: (SessionLog) -> Void) -> Result<Void, TestError> {
+        self.session.hold { held in
             self.say("begin " + name)
             body(SessionLog(lines: self.lines, session: held))
             self.say("end " + name)
@@ -44,12 +61,12 @@ impl SessionLog {
     }
 }
 
-func isRefused<T>(_ result: Result<T, SqlError>) -> Bool {
-    match result { case .err(.transaction(_)) => true case _ => false }
+func isRefused<T>(_ result: Result<T, TestError>) -> Bool {
+    match result { case .err(.problem(.misuse(_))) => true case _ => false }
 }
 
 @Test
-func sessionBlockKeepsOtherTasksOut() {
+func turnsBlockKeepsOtherTasksOut() {
     let log = newLog()
     let begun = Gate()
     withScope { scope in
@@ -83,7 +100,7 @@ func sessionBlockKeepsOtherTasksOut() {
 }
 
 @Test
-func sessionChildrenOfABlockBelongToIt() {
+func turnsChildrenOfABlockBelongToIt() {
     let log = newLog()
     _ = log.block("outer") { log in
         par let left = log.run("child")
@@ -96,7 +113,7 @@ func sessionChildrenOfABlockBelongToIt() {
 }
 
 @Test
-func sessionGoingAroundTheBlockIsRefused() {
+func turnsGoingAroundTheBlockIsRefused() {
     let log = newLog()
     _ = log.block("first") { held in
         #expect(isRefused(log.run("around")) && isRefused(log.block("around") { _ in }))
@@ -108,7 +125,7 @@ func sessionGoingAroundTheBlockIsRefused() {
 }
 
 @Test
-func sessionOfAnEndedBlockIsRefused() {
+func turnsOfAnEndedBlockIsRefused() {
     let log = newLog()
     let kept: Mutex<SessionLog?> = Mutex(nil)
     _ = log.block("first") { held in _ = kept.update { _ in .some(held) } }
@@ -126,7 +143,7 @@ func sessionOfAnEndedBlockIsRefused() {
 }
 
 @Test
-func sessionChildThatOutlivesItsBlock() {
+func turnsChildThatOutlivesItsBlock() {
     let log = newLog()
     let ended = Gate()
     let second = Gate()
@@ -151,28 +168,54 @@ func sessionChildThatOutlivesItsBlock() {
 }
 
 @Test
-func sessionUndoesWhatAStatementLeavesOpen() {
-    let session = SqlSession.create()
+func turnsUndoWhatIsLeftOpen() {
     let server = OpenFlag()
-    let undo = { () -> Bool in
-        if server.isOpen.read() == 0 { return false }
+    let turns = Turns<TestError>.create {
+        if server.isOpen.read() == 0 { return .ok(nil) }
         _ = server.isOpen.add(-1)
-        return true
+        return .ok(.some("a transaction"))
     }
-    let begin = { () -> Result<Int, SqlError> in .ok(server.isOpen.add(1)) }
-    #expect(isRefused(session.run(undo: undo, begin)) && server.isOpen.read() == 0)
-    // A block can leave it open between its statements, but not at the end.
-    let ended = session.hold(undo: undo) { held in
-        #expect(held.run(undo: undo, begin) == .ok(1) && server.isOpen.read() == 1)
+    let begin = { () -> Result<Int, TestError> in .ok(server.isOpen.add(1)) }
+    let left = Result<Int, TestError>.err(.problem(.leftOpen("a transaction")))
+    #expect(turns.run(begin) == left && server.isOpen.read() == 0)
+    // A block can leave it open between its turns, but not at the end.
+    let ended = turns.hold { held in
+        #expect(held.run(begin) == .ok(1) && server.isOpen.read() == 1)
         _ = server.isOpen.add(-1)
         return .ok(())
     }
     #expect(ended.isOk)
-    #expect(isRefused(session.hold(undo: undo) { held in held.run(undo: undo, begin) }) && server.isOpen.read() == 0)
+    #expect(turns.hold { held in held.run(begin) } == left && server.isOpen.read() == 0)
+    // The error of the work itself says more.
+    let failed: Result<Int, TestError> = turns.run {
+        _ = begin()
+        return .err(.server("no"))
+    }
+    #expect(failed == .err(.server("no")) && server.isOpen.read() == 0)
 }
 
 @Test
-func sessionCancellationFreesTheTurn() {
+func turnsNeverWaitForThemselves() {
+    let turns = newTurns()
+    let answer: Result<Int, TestError> = turns.run {
+        par let child = turns.run { () -> Result<Int, TestError> in .ok(1) }
+        #expect(isRefused(turns.run { () -> Result<Int, TestError> in .ok(1) }))
+        #expect(isRefused(turns.hold { _ in .ok(1) }) && isRefused(child))
+        return .ok(2)
+    }
+    #expect(answer == .ok(2))
+    let inside: Result<Int, TestError> = turns.hold { held in
+        held.run {
+            #expect(isRefused(held.run { () -> Result<Int, TestError> in .ok(1) }))
+            #expect(isRefused(held.hold { _ in .ok(1) }))
+            return .ok(3)
+        }
+    }
+    #expect(inside == .ok(3))
+}
+
+@Test
+func turnsCancellationFreesTheTurn() {
     let log = newLog()
     withScope { scope in
         let begun = Gate()
@@ -185,12 +228,12 @@ func sessionCancellationFreesTheTurn() {
         begun.wait { tasks.sleep(milliseconds: 1) }
         let single = tasks.withTimeout(milliseconds: 5) { log.run("cancelled") }
         #expect(single.isErr)
-        let block = tasks.withTimeout(milliseconds: 5) { () -> Result<Void, SqlError> in
+        let block = tasks.withTimeout(milliseconds: 5) { () -> Result<Void, TestError> in
             log.block("cancelled") { _ in }
         }
         #expect(block.isErr)
     }
-    let inside = tasks.withTimeout(milliseconds: 5) { () -> Result<Void, SqlError> in
+    let inside = tasks.withTimeout(milliseconds: 5) { () -> Result<Void, TestError> in
         log.block("interrupted") { _ in tasks.sleep(milliseconds: 5000) }
     }
     #expect(inside.isErr)
@@ -214,18 +257,18 @@ func sessionsOfTwoConnectionsAreIndependent() {
 }
 
 @Test
-func sessionManyTasksNeverMix() {
+func turnsManyTasksNeverMix() {
     let log = newLog()
     let owner = Atomic(0)
     let mixed = Atomic(0)
-    _ = sessionNumbers().parMap(limit: 32) { n in
+    _ = upTo(200).parMap(limit: 32) { n in
         if n % 3 == 0 {
-            let seen = log.session.run(undo: { false }) { () -> Result<Int, SqlError> in .ok(owner.read()) }
+            let seen = log.session.run { () -> Result<Int, TestError> in .ok(owner.read()) }
             if seen != .ok(0) { _ = mixed.add(1) }
         } else {
-            _ = log.session.hold(undo: { false }) { held in
+            _ = log.session.hold { held in
                 _ = owner.add(n)
-                let seen = [1, 2].parMap(limit: 2) { _ in held.run(undo: { false }) { () -> Result<Int, SqlError> in .ok(owner.read()) } }
+                let seen = [1, 2].parMap(limit: 2) { _ in held.run { () -> Result<Int, TestError> in .ok(owner.read()) } }
                 if seen != [.ok(n), .ok(n)] { _ = mixed.add(1) }
                 _ = owner.add(-n)
                 return .ok(())
@@ -234,10 +277,4 @@ func sessionManyTasksNeverMix() {
         return n
     }
     #expect(mixed.read() == 0)
-}
-
-func sessionNumbers() -> [Int] {
-    var out: [Int] = []
-    for n in 0..<200 { out = out.appending(n) }
-    return out
 }

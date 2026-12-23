@@ -76,6 +76,7 @@ walk through complete tasks and explain how to choose between modules.
 
 ## Databases
 
+- [`connections`](connections.md) — Share connections between tasks and lend them from a pool.
 - [`sql`](sql.md) — Bind parameters, decode rows and test queries with a mock executor.
 - [`sqlite`](sqlite.md) — Use a local database, transactions and prepared statements.
 - [`postgres`](postgres.md) — Connect to PostgreSQL and run queries through a connection pool.
