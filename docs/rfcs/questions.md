@@ -8,9 +8,10 @@ its RFC. The numbers do not change when others are removed.
 
 [RFC](open/streaming-queries.md#unresolved-questions).
 
-7. **May a task from an outer scope get `.busy`, although it only had to wait?** This was
-   written before each transaction got its own connection, which may make it unnecessary.
-   *Recommended: do not answer yet. I will check it against the new rules first.*
+7. **May a task that was started inside a transaction, but belongs to a scope around it, be refused
+   when it uses the same pool?** Checked on 23 December: this still happens, and at once, with an
+   error that says what to do. Waiting instead could hang, because the transaction may be waiting
+   for that task. *Recommended: yes, keep refusing.*
 
 ## Tasks that move between threads
 
@@ -26,13 +27,3 @@ without these answers. They matter before moving becomes the default.
 17. **May a future that is `Send` move during a call?**
 18. **May `finch-rt` use loom for tests?**
 19. **Which computers may run the 72 hour tests?**
-
-## A cache that loads each value once
-
-[RFC](open/sync-cache.md#unresolved-questions). Asked for by Wisps. *Recommended: yes* to all.
-
-48. **Is a bound by number enough for now?** Weights could follow.
-49. **Does the time of a value start when its load starts?** Wisps proposed the end of the load.
-50. **If loading anew fails while an old value is still served, does that caller get the error?**
-51. **Shall the program stop if a load asks for its own key?** Otherwise it would wait forever.
-52. **May a test pass its own clock,** with a new `time.elapsed`?

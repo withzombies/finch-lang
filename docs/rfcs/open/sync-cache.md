@@ -1,9 +1,8 @@
 # RFC — A cache that loads each value once
 
 **Status** — Accepted on 23 December 2026, being built. `getOrInsert` is repaired first on
-`wip/callbacks-under-locks`, and the cache follows on `wip/sync-cache`. The build uses the
-recommended answers to [five questions](#unresolved-questions), which Ryan can still change. *Today* describes the compiler and library at `86aa7140`
-(December 2026). Examples marked `ignore` show the proposed API and do not compile. The rules ran
+`wip/callbacks-under-locks`, and the cache follows on `wip/sync-cache`. No question
+is open. *Today* describes the compiler and library at `86aa7140` (December 2026). Examples marked `ignore` show the proposed API and do not compile. The rules ran
 in a prototype that is written in Finch. [What was checked](#what-was-checked) separates what we
 ran, read and guess. No speed was measured for this RFC.
 
@@ -507,20 +506,16 @@ program of Wisps, before and after the divided counter.
 
 ## Unresolved questions
 
-46. **Does the cache belong in the standard library?** *Recommended: yes, with these four settings
-    and no more.*
-47. **Shall `getOrInsert` be repaired first, on its own?** `make` would still run once, and only
-    callers of the same key would wait. *Recommended: yes.*
-48. **Is a bound by number enough for now?** It must always be given. Values of very different sizes
-    would need a weight, which can be added later. *Recommended: yes.*
-49. **Does the time of a value start when its load starts?** The request says when it ends.
-    *Recommended: at the start, because then the promise is simple.*
-50. **Shall a caller in the `staleFor` period get the error if its load fails?** The alternative is
-    the old value without a word. *Recommended: yes, the error.*
-51. **Shall the program stop if a load asks for its own key?** It is a mistake in the program, and a
-    mutex does the same. *Recommended: yes.*
-52. **May the clock be a public parameter, with a new `time.elapsed`?** Otherwise users cannot test
-    their own code without waiting. *Recommended: yes.*
+None. Ryan answered them on 23 December 2026, as recommended:
+
+- **46.** The cache belongs in the standard library, with these four settings and no more.
+- **47.** `getOrInsert` is repaired first, on its own.
+- **48.** A bound by number is enough for now. Weights could follow.
+- **49.** The time of a value starts when its load starts.
+- **50.** If loading anew fails while an old value is still served, the caller that loaded gets the
+  error. The others keep getting the old value until its period is over.
+- **51.** The program stops if a load asks for its own key.
+- **52.** A test may pass its own clock, with the new `time.elapsed`.
 
 ## Future possibilities
 
