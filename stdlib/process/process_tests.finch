@@ -540,3 +540,20 @@ func processFinishingAChildEndsAnotherTasksRead() {
     #expect(used.isOk)
     #expect(line == .err(.closed))
 }
+
+@Test
+func noWriteContinuesInTheMiddleOfACancelledOne() {
+    // The child reads nothing at first, so a long line fills the pipe. Later there is room.
+    let cmd = Command.new("/bin/sh").arg("-c").arg("sleep 0.3; cat > /dev/null").stdinPiped().timeoutMs(10_000)
+    var later: Result<Void, ProcessError> = .ok(())
+    // The timeout can also end the child, which is a known bug. See "A timeout can end a
+    // child process" in docs/callbacks-under-locks.md. So this ignores how the child ended.
+    let _: Result<Void, ProcessError> = withChild(cmd) { child in
+        #expect(child.writeStdinLine("whole").isOk)
+        let cut = tasks.withTimeout(milliseconds: 100) { child.writeStdinLine("a".repeating(1_000_000)) }
+        #expect(cut == .err(.expired))
+        later = child.writeStdinLine("next")
+        return .ok(())
+    }
+    #expect(later == .err(.closed))
+}

@@ -74,6 +74,8 @@ pub class Child {
     let osPid: Int
     let closed: Atomic<Int> = Atomic(0)
     let writing: Semaphore = Semaphore(1)
+    // Above 0 once a write stopped before its end.
+    let torn: Atomic<Int> = Atomic(0)
 }
 
 impl Child {
@@ -82,10 +84,22 @@ impl Child {
         self.osPid
     }
 
-    /// Writes raw `data` bytes into the child's stdin and flushes.
+    /// Writes raw `data` bytes into the child's stdin and flushes. If a write is
+    /// cancelled before its end, the child may have a part of it. Later writes would
+    /// continue in the middle, so they return `.closed`. `closeStdin` still works.
     pub func writeStdin(_ data: [UInt8]) -> Result<Void, ProcessError> {
         if self.closed.read() > 0 { return .err(.closed) }
-        return decodeDone(self.writing.withPermit { rt_process_write_stdin(self.handleId, data) })
+        return self.writing.withPermit {
+            if self.torn.read() > 0 { return .err(.closed) }
+            var isWhole = false
+            return scoped {
+                let written = decodeDone(rt_process_write_stdin(self.handleId, data))
+                isWhole = written.isOk
+                return written
+            } onExit: {
+                if !isWhole { _ = self.torn.add(1) }
+            }
+        }
     }
 
     /// Writes UTF-8 `text` into the child's stdin and flushes.
