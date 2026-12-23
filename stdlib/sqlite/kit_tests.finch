@@ -14,14 +14,27 @@ impl connections.TestedDriver for SqliteFile {
         _ connection: SqliteDb, _ body: (SqliteDb) -> Result<T, sql.SqlError>
     ) -> Result<T, sql.SqlError>? { .some(connection.pinned(body)) }
     func leaveOpen(_ connection: SqliteDb) -> Result<Void, sql.SqlError>? {
-        .some(connection.execBatch("BEGIN").map { _ in () })
+        // This also takes the write lock of a file. Nobody else could write if it stayed.
+        .some(connection.execBatch("BEGIN IMMEDIATE").map { _ in () })
     }
+}
+
+func passesTheKit(_ driver: SqliteFile) -> Bool {
+    connections.checkDriver(driver) == connections.KitReport(
+        failures: [], skipped: ["a skipped reply", "a server that hangs up", "replies that stop in the middle"]
+    )
 }
 
 @Test
 func sqliteDriverPassesTheKit() {
-    let driver = SqliteFile(path: ":memory:", openFlags: SQLITE_OPEN_MEMORY_MODE)
-    #expect(connections.checkDriver(driver) == connections.KitReport(
-        failures: [], skipped: ["a skipped reply", "a server that hangs up", "replies that stop in the middle"]
-    ))
+    #expect(passesTheKit(SqliteFile(path: ":memory:", openFlags: SQLITE_OPEN_MEMORY_MODE)))
+}
+
+@Test
+func sqliteDriverPassesTheKitWithAFile() {
+    let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        #expect(passesTheKit(SqliteFile(path: folder.path() + "/kit.db", openFlags: SQLITE_OPEN_RW_CREATE)))
+        return .ok(())
+    }
+    #expect(done.isOk)
 }

@@ -184,6 +184,50 @@ func sqliteCancelledWriterGivesItsTurnBack() {
     #expect(done.isOk)
 }
 
+// Deadlines end some transactions while they wait for their turn and some between their two
+// statements. Those must leave no row, no lock and no lost connection.
+@Test
+func sqliteCancelledTransactionsOfAPoolLeaveNothing() {
+    let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        #expect(cancelledTransactions(folder.path() + "/cancelled.db") == .ok(()))
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+func cancelledTransactions(_ path: String) -> Result<Void, sql.SqlError> {
+    let pool = (openPool(path, maxConnections: 4)?).waitingAtMost(milliseconds: 10_000)
+    _ = pool.execBatch("CREATE TABLE a (n INTEGER); CREATE TABLE b (n INTEGER)")?
+    let stored = Atomic(0)
+    let halfway = Atomic(0)
+    withScope { scope in
+        for n in 0..<400 {
+            scope.spawn {
+                let answer = tasks.withTimeout(milliseconds: 1 + n % 40) {
+                    sql.withTransaction(pool) { tx in
+                        _ = sql.exec(tx, "INSERT INTO a VALUES (?)", params: [.int(n)])?
+                        _ = halfway.add(1)
+                        tasks.sleep(milliseconds: 1)
+                        return sql.exec(tx, "INSERT INTO b VALUES (?)", params: [.int(n)])
+                    }
+                }
+                if answer.isOk { _ = stored.add(1) }
+            }
+        }
+    }
+    let odd = "SELECT count(*) AS n FROM (SELECT n FROM a EXCEPT SELECT n FROM b)"
+    #expect(sql.queryOne(pool, odd) { row in row.int("n") }? == 0)
+    let rows = sql.queryOne(pool, "SELECT count(*) AS n FROM b") { row in row.int("n") }?
+    // A deadline can also end the call just after its COMMIT.
+    #expect(rows >= stored.read() && rows <= halfway.read())
+    // Without a transaction cut in its middle, this test shows nothing.
+    #expect(rows < halfway.read())
+    _ = sql.exec(pool, "DELETE FROM a")?
+    #expect(pool.idleCount() >= 1 && pool.pool.peakInUse() <= 4)
+    pool.close()
+    return .ok(())
+}
+
 @Test
 func sqliteLockedFileStillReportsAfterTheBusyTimeout() {
     let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
