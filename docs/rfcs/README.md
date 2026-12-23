@@ -27,7 +27,7 @@ written here, and neither is accepted. The designs are in `crates/wisp/rfcs/` th
 | --- | --- | --- |
 | Read a request body in pieces, with a limit for each route, and `http.MultipartReader` | `0002-uploads.md` | Try what browsers show if the answer comes before the body has arrived. Then one RFC, together with sending large replies in pieces. |
 | `sync.Cache`: bounded, values end after a time, one load for each key | `0004-cache.md` | Measure `ConcurrentMap` again with the divided counter, then an RFC |
-| Send a value to a PostgreSQL `uuid` column without a cast. Today every text parameter is declared as `text`. | A message, with four statements and their errors | After the row streaming, which changes the same driver. Compare declaring no type, so that the server infers it, with a type for each value. |
+| Send a value to a PostgreSQL `uuid` column without a cast. Today every text parameter is declared as `text`. | [Text parameters](../postgres-text-parameters.md) | After the row streaming, which changes the same driver. Test sending text without a type, and numbers with one. |
 | A JSON error that says where the value was, such as `["address", "zip"]` | `0003-validation.md`, and issue 14 | Being built |
 | The bounds of a `ClosedRange` | `0003-validation.md` | Being built, no RFC needed |
 
