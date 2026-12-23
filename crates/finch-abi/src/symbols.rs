@@ -119,6 +119,8 @@ runtime_symbols! {
     /// rejects stale objects after a change to the runtime ABI.
     RT_RUNTIME_MAIN(I32, Ptr, Ptr) -> I32 = crate::runtime_abi!(entry);
     RT_STACK_REMAINING() -> Ptr = "rt_stack_remaining";
+    /// Must a function that can call itself report a cancellation?
+    RT_STACK_STOPS() -> I8 = "rt_stack_stops";
     RT_STACK_CALL(Ptr, Ptr, Ptr) = "rt_stack_call", parks;
     RT_POLL_CHECK(Ptr) -> I8 = "rt_poll_check", parks;
     RT_YIELD_NOW(Ptr) -> I8 = "rt_yield_now", parks;
@@ -496,6 +498,7 @@ mod tests {
             RT_WEAK_CLEAR,
             RT_RUNTIME_MAIN,
             RT_STACK_REMAINING,
+            RT_STACK_STOPS,
             RT_STACK_CALL,
             RT_POLL_CHECK,
             RT_SCOPE_BEGIN,

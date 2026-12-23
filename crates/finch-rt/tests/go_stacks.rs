@@ -44,8 +44,8 @@ unsafe extern "C" fn edit(raw: *mut c_void) -> i32 {
     for byte in bytes {
         *byte ^= 0x55;
     }
-    // A worker's native stack must not count as available task space.
-    if rt_stack_remaining() == usize::MAX {
+    // A worker's native stack has no floor, unlike any segment of the task.
+    if rt_stack_remaining() > 1024 * LARGE {
         23
     } else {
         -1

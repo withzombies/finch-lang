@@ -654,8 +654,10 @@
     "segment-grow-ordinary",
     "segment-ignore-limit",
     "segment-keep-child-bounds",
+    "segment-lose-mark",
     "segment-refuse-at-limit",
-    "segment-reject-limit"
+    "segment-reject-limit",
+    "segment-stop-once"
   ],
   "kani_proofs::sched::proof_guarded_segment_pool_lifetime": [
     "segment-evict-first-spare",

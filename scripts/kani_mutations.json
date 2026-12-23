@@ -862,6 +862,22 @@
     "expect": "restore the caller before releasing the segment"
   },
   {
+    "id": "segment-lose-mark",
+    "path": "crates/finch-rt/src/sched/segments.rs",
+    "before": "if old != Self::STOP {",
+    "after": "if old != 1 {",
+    "harness": "kani_proofs::sched::proof_guarded_segment_handoff",
+    "expect": "a segment change must keep a mark"
+  },
+  {
+    "id": "segment-stop-once",
+    "path": "crates/finch-rt/src/sched/segments.rs",
+    "before": "    if stop {\n        floor.mark();\n    }",
+    "after": "",
+    "harness": "kani_proofs::sched::proof_guarded_segment_handoff",
+    "expect": "the next entry must stop too"
+  },
+  {
     "id": "segment-ignore-limit",
     "path": "crates/finch-rt/src/sched/segments.rs",
     "before": "*total <= TASK_LIMIT",

@@ -1123,7 +1123,8 @@ pub(super) fn proof_worker_context_switch_and_stack_reclaim_state() {
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_guarded_segment_handoff() {
     use crate::sched::segments::{
-        Bounds, RESERVE, SEGMENT_BYTES, TASK_LIMIT, extend, install, segment_size, with_bounds,
+        Bounds, Floor, RESERVE, SEGMENT_BYTES, TASK_LIMIT, extend, has_no_floor, install, resume,
+        segment_size, settle, start, suspend, with_bounds,
     };
 
     let request: usize = kani::any();
@@ -1183,20 +1184,60 @@ pub(super) fn proof_guarded_segment_handoff() {
             "refuse only growth past the limit"
         ),
     }
-    let old = install(outer);
+    // A cancellation can mark the floor before the task starts, while it is
+    // suspended or never. Growth and the return from it keep the mark.
+    let host = suspend();
+    let floor = Floor::new();
+    let early: bool = kani::any();
+    let parked: bool = kani::any();
+    if early {
+        floor.mark();
+    }
+    start(&floor, outer);
     let reply: i32 = kani::any();
     let status = with_bounds(inner, || {
-        let saved = install(Bounds::default());
-        assert_eq!(saved, inner, "suspension must save the active segment");
-        assert_eq!(install(saved), Bounds::default());
+        let saved = suspend();
+        assert_eq!(
+            saved.bounds, inner,
+            "suspension must save the active segment"
+        );
+        assert!(has_no_floor(), "the scheduler has no floor");
+        if parked {
+            floor.mark();
+        }
+        resume(saved);
+        assert_eq!(install(inner), inner, "resume the same segment");
         reply
     });
     assert_eq!(status, reply, "preserve the adapter's status");
     assert_eq!(
-        install(old),
+        install(outer),
         outer,
         "restore the caller before releasing the segment"
     );
+    let marked = early || parked;
+    assert_eq!(
+        floor.is_marked(),
+        marked,
+        "a segment change must keep a mark"
+    );
+    let at: usize = kani::any();
+    let active: bool = kani::any();
+    assert_eq!(
+        settle(&floor, outer.floor(), || active),
+        marked && active,
+        "stop only for a mark with an active cancellation"
+    );
+    if marked && active {
+        assert_eq!(floor.room(at), 0, "the next entry must stop too");
+    } else {
+        assert_eq!(
+            floor.room(at),
+            at.saturating_sub(outer.lo + RESERVE),
+            "a settled mark must restore the segment's floor"
+        );
+    }
+    resume(host);
 
     let sp: usize = kani::any();
     let free = outer.remaining(sp);
@@ -1234,6 +1275,8 @@ pub(super) fn proof_guarded_segment_handoff() {
             request == limit + 1 && capacity.is_none(),
             "first oversized segment"
         );
+        kani::cover!(parked && !early && active, "cancel a suspended task");
+        kani::cover!(marked && !active, "a mark without a reason");
         kani::cover!(
             sp == outer.lo + RESERVE && free == 0,
             "exactly the reserve remains"

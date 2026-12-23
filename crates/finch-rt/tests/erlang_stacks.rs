@@ -11,7 +11,7 @@ use finch_abi::{CallStatus, tbb::with_cancellation_status};
 use finch_rt::arc::rt_rc_dec;
 use finch_rt::sched::{
     ParkState, Runtime, RuntimeConfig, TaskTerminal, live_stack_count, rt_stack_call,
-    rt_stack_remaining, sleep_current_task,
+    rt_stack_remaining, rt_stack_stops, sleep_current_task,
 };
 use finch_rt::scope::cancellation::{
     rt_cancellation_is_cancelled, rt_cancellation_new, rt_signal_register,
@@ -36,7 +36,10 @@ unsafe extern "C" fn linked(raw: *mut c_void) -> i32 {
     let bytes = black_box([packet.stamp; 1024]);
     let before = rt_stack_remaining();
     let ok = (packet.run)();
+    // The interrupted wait can leave a mark behind, whose scope has ended.
+    let stops = rt_stack_stops();
     packet.intact = ok
+        && stops == 0
         && before != usize::MAX
         && before == rt_stack_remaining()
         && black_box(&bytes).iter().all(|&byte| byte == packet.stamp);

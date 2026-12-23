@@ -5,9 +5,16 @@
 //! native frame links and any signed return addresses therefore remain
 //! valid. Each new segment belongs to this task even while it sleeps.
 //! Only a completely empty segment may go into the worker's spare pool.
+//!
+//! The same check stops a recursion. A cancellation raises the floor of the
+//! task above every address, so the next checked entry finds no room and takes
+//! the slow path. That path looks at the segment itself and at the task's
+//! cancellation, and either stops, runs the call where it is or grows.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use finch_abi::status::{DEFAULT_TASK_STACK_BYTES, STACK_ENTRY_RESERVE};
 
@@ -55,6 +62,11 @@ impl Bounds {
         }
     }
 
+    /// The lowest address that a checked frame may reach.
+    pub(crate) fn floor(self) -> usize {
+        if self.lo == 0 { 0 } else { self.lo + RESERVE }
+    }
+
     /// An adapter can be running on the separate native stack on a
     /// worker with an active task. A standalone host call has no task.
     pub(crate) fn remaining(self, sp: usize) -> usize {
@@ -65,8 +77,70 @@ impl Bounds {
     }
 }
 
+/// The floor of the segment a task runs on, or [`Floor::STOP`] while the task
+/// may have to stop. Its task alone writes real floors. Any thread may write
+/// the mark, so the task never replaces a mark that it has not looked at.
+///
+/// The writer of the mark publishes the cancellation first. Reading the mark
+/// with [`Floor::clear`] therefore also shows the cancellation, and a mark
+/// that arrives later stays for the next check. Go can lose such a mark when
+/// it moves a stack, because it asks again. A cancellation is sent only once.
+#[derive(Debug, Default)]
+pub(crate) struct Floor(AtomicUsize);
+
+impl Floor {
+    /// Above every stack address, so that nothing fits.
+    const STOP: usize = usize::MAX;
+
+    /// Zero lets every frame pass. A task without a stack and a thread
+    /// without a task have this floor.
+    pub(crate) const fn new() -> Self {
+        Self(AtomicUsize::new(0))
+    }
+
+    /// Send the next check into the slow path. Call this after the reason
+    /// to stop is visible.
+    pub(crate) fn mark(&self) {
+        self.0.store(Self::STOP, Ordering::Release);
+    }
+
+    pub(crate) fn is_marked(&self) -> bool {
+        self.0.load(Ordering::Relaxed) == Self::STOP
+    }
+
+    /// The task runs on another segment. A mark stays. The exchange can only
+    /// fail because a mark arrived, since nobody else writes a real floor.
+    pub(crate) fn move_to(&self, floor: usize) {
+        let old = self.0.load(Ordering::Relaxed);
+        if old != Self::STOP {
+            let _ = self
+                .0
+                .compare_exchange(old, floor, Ordering::Relaxed, Ordering::Relaxed);
+        }
+    }
+
+    /// Take the mark away before looking for its reason.
+    pub(crate) fn clear(&self, floor: usize) {
+        self.0.swap(floor, Ordering::AcqRel);
+    }
+
+    /// A relaxed read. The slow path does the synchronization.
+    pub(crate) fn room(&self, sp: usize) -> usize {
+        sp.saturating_sub(self.0.load(Ordering::Relaxed))
+    }
+}
+
+static HOST: Floor = Floor::new();
+
+/// What a suspended task takes along: its segment and its floor.
+pub(crate) struct Suspended {
+    pub(crate) bounds: Bounds,
+    floor: *const Floor,
+}
+
 thread_local! {
     static ACTIVE: Cell<Bounds> = const { Cell::new(Bounds { lo: 0, hi: 0, used: 0 }) };
+    static FLOOR: Cell<*const Floor> = const { Cell::new(&raw const HOST) };
     static SPARES: RefCell<SparePool<GuardedStack>> = const { RefCell::new(SparePool::new()) };
     #[cfg(test)]
     static MAPPINGS: Cell<usize> = const { Cell::new(0) };
@@ -96,20 +170,103 @@ impl<T> SparePool<T> {
     }
 }
 
+/// Lend the floor of this thread's task to `read`, or the floor of a thread
+/// without a task.
+fn with_floor<R>(read: impl FnOnce(&Floor) -> R) -> R {
+    // SAFETY: The pointer is `HOST` or the floor of the task that runs here.
+    // `start` and `resume` install it, `suspend` removes it before the switch,
+    // and the worker holds the task's Arc in between. `read` keeps no borrow.
+    // KANI: proof_guarded_segment_handoff
+    read(unsafe { &*FLOOR.get() })
+}
+
 /// Use only copied integer bounds. No borrow of worker TLS can span a park.
 pub(crate) fn install(bounds: Bounds) -> Bounds {
+    with_floor(|floor| {
+        // All threads without a task share this one.
+        if !ptr::eq(floor, &raw const HOST) {
+            floor.move_to(bounds.floor());
+        }
+    });
     ACTIVE.replace(bounds)
+}
+
+/// The first entry of a task on its root stack. A cancellation may already
+/// have marked the floor.
+pub(crate) fn start(floor: &Floor, bounds: Bounds) {
+    FLOOR.set(ptr::from_ref(floor));
+    install(bounds);
+}
+
+/// Leave the task's floor in the task, where a cancellation can reach it.
+pub(crate) fn suspend() -> Suspended {
+    Suspended {
+        bounds: ACTIVE.replace(Bounds::default()),
+        floor: FLOOR.replace(&raw const HOST),
+    }
+}
+
+pub(crate) fn resume(task: Suspended) {
+    ACTIVE.set(task.bounds);
+    FLOOR.set(task.floor);
+}
+
+/// Is every frame allowed here, as on a thread without a task?
+#[cfg(any(test, kani, feature = "kani-check"))]
+pub(crate) fn has_no_floor() -> bool {
+    ptr::eq(FLOOR.get(), &raw const HOST) && HOST.room(usize::MAX - 1) == usize::MAX - 1
+}
+
+/// Finch code that native code calls back on the worker's native stack cannot
+/// grow or stop at its start. Its address says nothing about the segment of
+/// the task, so take the floor away. A mark stays in the task until then.
+pub(crate) fn without_floor<R>(call: impl FnOnce() -> R) -> R {
+    let task = FLOOR.replace(&raw const HOST);
+    let result = call();
+    FLOOR.set(task);
+    result
 }
 
 /// Called by a small entry before entering the larger native frame.
 /// A local in this routine lies at or below the caller's stack pointer
 /// on all supported downward-growing ABIs, giving a conservative count.
+///
+/// Zero sends the caller to [`rt_stack_call`], which decides on the real
+/// bounds. A worker's native stack has no floor.
 #[unsafe(no_mangle)]
 // A sanitizer fake stack would put the marker outside the physical segment.
 #[cfg_attr(finch_sanitize = "address", sanitize(address = "off"))]
 pub extern "C" fn rt_stack_remaining() -> usize {
     let marker = 0_u8;
-    ACTIVE.get().remaining((&raw const marker).addr())
+    let sp = (&raw const marker).addr();
+    with_floor(|floor| floor.room(sp))
+}
+
+/// Settle a mark. While the cancellation is active the mark stays, so that
+/// the next recursive entry stops too. A mark from a finished scope, or one
+/// that arrives during cleanup, goes away. The end of the cleanup puts it back.
+pub(crate) fn settle(floor: &Floor, real: usize, cancelled: impl FnOnce() -> bool) -> bool {
+    if !floor.is_marked() {
+        return false;
+    }
+    floor.clear(real);
+    let stop = cancelled();
+    if stop {
+        floor.mark();
+    }
+    stop
+}
+
+fn must_stop() -> bool {
+    let cancelled = super::worker::current_task_cancelled;
+    with_floor(|floor| settle(floor, ACTIVE.get().floor(), cancelled))
+}
+
+/// Asked by a function that can call itself, after its stack check failed.
+/// Returns 1 if the call must report a cancellation instead of starting.
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_stack_stops() -> u8 {
+    u8::from(must_stop())
 }
 
 #[cfg_attr(kani, kani::ensures(|out: &Option<usize>| match *out {
@@ -168,6 +325,34 @@ pub(crate) fn with_bounds(next: Bounds, call: impl FnOnce() -> i32) -> i32 {
     status
 }
 
+/// The slow path of a check that only met a mark still has room.
+#[cfg_attr(finch_sanitize = "address", sanitize(address = "off"))]
+fn has_room(needed: usize) -> bool {
+    let marker = 0_u8;
+    ACTIVE.get().remaining((&raw const marker).addr()) >= needed
+}
+
+/// Run a call whose entry check failed. Usually the segment is full and the
+/// call needs a new one. After a mark it can run where it is.
+///
+/// # Safety
+/// The contract of [`grow`] applies.
+// KANI: proof_guarded_segment_handoff
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_stack_call(needed: usize, thunk: NativeThunkFn, packet: *mut c_void) {
+    must_stop();
+    if has_room(needed) {
+        // SAFETY: The caller keeps the contract, which does not depend on
+        // the segment, and the adapter and its body fit below this frame.
+        // KANI: proof_guarded_segment_handoff
+        finish(unsafe { thunk(packet) });
+    } else {
+        // SAFETY: This passes on the caller's contract.
+        // KANI: proof_guarded_segment_handoff
+        unsafe { grow(needed, thunk, packet) };
+    }
+}
+
 /// Enter a fresh guarded segment and deliver the reply in the original
 /// packet before resuming the caller. Cancellation is a normal Finch
 /// status in the packet and follows the same return path.
@@ -178,8 +363,7 @@ pub(crate) fn with_bounds(next: Bounds, call: impl FnOnce() -> i32) -> i32 {
 /// retain the packet after returning. `needed` covers both adapter and
 /// body, including all their stack arguments and native linkage.
 // KANI: proof_guarded_segment_handoff
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_stack_call(needed: usize, thunk: NativeThunkFn, packet: *mut c_void) {
+unsafe fn grow(needed: usize, thunk: NativeThunkFn, packet: *mut c_void) {
     let size = segment_size(needed).unwrap_or(usize::MAX);
     let Some(used) = extend(ACTIVE.get().used, size) else {
         crate::trap::stack_overflow();
@@ -196,13 +380,17 @@ pub unsafe extern "C" fn rt_stack_call(needed: usize, thunk: NativeThunkFn, pack
         // KANI: proof_guarded_segment_handoff
         unsafe { call_on_native_stack(&stack, thunk, packet) }
     });
+    finish(status);
+    drop(with_spares(stack.usable_size(), || {
+        SPARES.with_borrow_mut(|pool| pool.put(stack))
+    }));
+}
+
+fn finish(status: i32) {
     if status != 0 {
         eprintln!("Finch runtime error: invalid stack adapter return");
         std::process::abort();
     }
-    drop(with_spares(stack.usable_size(), || {
-        SPARES.with_borrow_mut(|pool| pool.put(stack))
-    }));
 }
 
 #[cfg(test)]
@@ -257,7 +445,71 @@ mod tests {
             Some(SEGMENT_BYTES + 1)
         );
         assert_eq!(segment_size(usize::MAX), None);
-        assert_eq!(rt_stack_remaining(), usize::MAX);
+        assert!(has_no_floor(), "a host thread has no floor");
+    }
+
+    #[test]
+    fn a_mark_survives_growth_and_a_race_with_its_own_removal() {
+        use std::sync::atomic::AtomicBool;
+        let real = 4096;
+        let floor = Floor::new();
+        assert_eq!(floor.room(usize::MAX - 1), usize::MAX - 1);
+        floor.mark();
+        floor.move_to(real);
+        assert_eq!(floor.room(usize::MAX - 1), 0);
+        // Masked or left over from a scope that has ended.
+        assert!(!settle(&floor, real, || false));
+        assert_eq!(floor.room(real + 7), 7);
+        assert!(!settle(&floor, real, || panic!("no mark, no question")));
+        floor.mark();
+        assert!(settle(&floor, real, || true));
+        assert!(floor.is_marked(), "the next entry stops as well");
+
+        for _ in 0..if cfg!(miri) { 8 } else { 2_000 } {
+            let floor = Floor::new();
+            let cancelled = AtomicBool::new(false);
+            // An old mark makes the task clear it while the new one arrives.
+            floor.mark();
+            std::thread::scope(|threads| {
+                threads.spawn(|| {
+                    cancelled.store(true, Ordering::Release);
+                    floor.mark();
+                });
+                let mut other = real;
+                while !settle(&floor, other, || cancelled.load(Ordering::Acquire)) {
+                    other ^= 64;
+                    floor.move_to(other);
+                    std::thread::yield_now();
+                }
+            });
+            assert!(floor.is_marked());
+        }
+    }
+
+    #[test]
+    fn a_suspended_task_takes_its_floor_along() {
+        let bounds = |lo| Bounds {
+            lo,
+            hi: lo + SEGMENT_BYTES,
+            used: 0,
+        };
+        let (first, second) = (Floor::new(), Floor::new());
+        let host = suspend();
+        start(&first, bounds(64));
+        let task = suspend();
+        assert!(has_no_floor());
+        start(&second, bounds(1 << 20));
+        first.mark();
+        assert!(with_floor(|floor| !floor.is_marked()));
+        suspend();
+        resume(task);
+        assert!(with_floor(Floor::is_marked));
+        assert_eq!(rt_stack_remaining(), 0);
+        assert!(without_floor(has_no_floor));
+        assert_eq!(rt_stack_remaining(), 0, "the native call keeps the mark");
+        assert_eq!(rt_stack_stops(), 0, "no task has a cancellation here");
+        assert_eq!(first.0.load(Ordering::Relaxed), 64 + RESERVE);
+        resume(host);
     }
 
     #[test]
@@ -279,8 +531,8 @@ mod tests {
         };
         let old = install(root);
         let status = with_bounds(child, || {
-            let saved = install(Bounds::default());
-            assert_eq!(saved, child);
+            let saved = suspend();
+            assert_eq!(saved.bounds, child);
             assert_eq!(
                 with_bounds(other, || {
                     assert_eq!(ACTIVE.get(), other);
@@ -288,7 +540,8 @@ mod tests {
                 }),
                 1
             );
-            assert_eq!(install(saved), Bounds::default());
+            resume(saved);
+            assert_eq!(ACTIVE.get(), child);
             2
         });
         assert_eq!(status, 2);
@@ -308,7 +561,7 @@ mod tests {
         crate::sched::native::dispatch(call, |thunk, packet| {
             // SAFETY: The dispatcher supplies the matched live record
             // and non-unwinding thunk for this synchronous invocation.
-            unsafe { rt_stack_call(bytes, thunk, packet) };
+            unsafe { grow(bytes, thunk, packet) };
             0
         })
     }

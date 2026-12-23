@@ -434,7 +434,7 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
     }
 
     fn set_cancel_masked(&self, masked: bool) -> bool {
-        read_current_task(|task| task.park.set_cancel_masked(masked))
+        read_current_task(|task| task.set_cancel_masked(masked))
             .unwrap_or_else(|| default_scheduler_hooks().set_cancel_masked(masked))
     }
 

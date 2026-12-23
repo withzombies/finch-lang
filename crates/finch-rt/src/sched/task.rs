@@ -16,8 +16,10 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use crate::sched::context::{CpuContext, TaskEntryFn};
-use crate::sched::park::ParkStateMachine;
+use crate::sched::park::{ParkStateMachine, WakeDecision};
+use crate::sched::segments::Floor;
 use crate::sched::stack::GuardedStack;
+use crate::scope::deadline::Deadline;
 use crate::sync::ids::{Block, Ids};
 
 /// Sentinel worker index meaning the task has never started and may be stolen by any worker.
@@ -66,6 +68,10 @@ pub struct Task {
     pub id: TaskId,
     /// Generation-counted parking and cancellation state machine.
     pub park: ParkStateMachine,
+    /// Compared with the stack pointer by every checked function entry.
+    /// Lives here and not in the worker, so a cancellation needs no search
+    /// for the worker and cannot reach a thread that has gone.
+    pub(super) floor: Floor,
     /// The active task can look up its own cancellation state without
     /// searching the scheduler-wide table on every call.
     pub(crate) sync_registration: crate::sched_bridge::TaskRegistration,
@@ -170,6 +176,7 @@ impl Task {
         Arc::new(Self {
             id,
             park: ParkStateMachine::new_runnable(),
+            floor: Floor::new(),
             sync_registration: Default::default(),
             bindings: Mutex::new(crate::scope::context::Snapshot::capture()),
             nesting: AtomicU32::new(crate::scope::nesting::below_current()),
@@ -226,6 +233,37 @@ impl Task {
     /// Empty bounds before the first dispatch.
     pub(super) fn root_bounds(&self) -> super::segments::Bounds {
         self.root_bounds.get().copied().unwrap_or_default()
+    }
+
+    /// Record a cancellation, then make the next recursive call look for it.
+    /// The caller enqueues the task if the decision says so.
+    pub(crate) fn request_cancel(&self, scope_id: u64) -> WakeDecision {
+        let decision = self.park.request_cancel(scope_id);
+        self.floor.mark();
+        decision
+    }
+
+    /// Only the running task changes its own mask. A check during the cleanup
+    /// may have removed the mark of a cancellation that counts again now.
+    pub(crate) fn set_cancel_masked(&self, masked: bool) -> bool {
+        let previous = self.park.set_cancel_masked(masked);
+        if !masked {
+            self.mark_if_cancelled();
+        }
+        previous
+    }
+
+    /// As the end of a mask, for a key callback.
+    pub(super) fn end_callback(&self) -> Option<Deadline> {
+        let limit = self.park.end_callback();
+        self.mark_if_cancelled();
+        limit
+    }
+
+    fn mark_if_cancelled(&self) {
+        if self.park.is_cancel_active() {
+            self.floor.mark();
+        }
     }
 
     /// Returns `Some(worker_idx)` if this task's stack is already active and pinned,

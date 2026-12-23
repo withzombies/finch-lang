@@ -51,8 +51,8 @@ use finch_rt::io::{
 };
 use finch_rt::sched::{
     Runtime, RuntimeConfig, TaskTerminal, rt_cancel_is_requested, rt_poll_check, rt_runtime_main,
-    rt_scoped_mask_set, rt_sleep_ms, rt_stack_call, rt_stack_remaining, rt_yield_now,
-    sleep_current_task, yield_current_task,
+    rt_scoped_mask_set, rt_sleep_ms, rt_stack_call, rt_stack_remaining, rt_stack_stops,
+    rt_yield_now, sleep_current_task, yield_current_task,
 };
 use finch_rt::scope::{
     BodyOutcome, Scope, ScopeExitOutcome, TimeoutError, WithTimeoutOutcome, rt_scope_begin,
@@ -188,7 +188,7 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
             symbols::RT_OUTCOME_FREE,
             rt_outcome_free as *const () as usize,
         ),
-        // Scheduler (14)
+        // Scheduler (15)
         (
             symbols::RT_RUNTIME_MAIN,
             rt_runtime_main as *const () as usize,
@@ -196,6 +196,10 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
         (
             symbols::RT_STACK_REMAINING,
             rt_stack_remaining as *const () as usize,
+        ),
+        (
+            symbols::RT_STACK_STOPS,
+            rt_stack_stops as *const () as usize,
         ),
         (symbols::RT_STACK_CALL, rt_stack_call as *const () as usize),
         (symbols::RT_POLL_CHECK, rt_poll_check as *const () as usize),

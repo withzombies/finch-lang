@@ -856,7 +856,7 @@ impl RuntimeInner {
     }
 
     pub(crate) fn cancel_task(self: &Arc<Self>, task: &Arc<Task>, scope_id: u64) {
-        let decision = task.park.request_cancel(scope_id);
+        let decision = task.request_cancel(scope_id);
         if decision == WakeDecision::EnqueueOnce {
             self.enqueue_task(Arc::clone(task));
         }
@@ -1061,7 +1061,7 @@ unsafe extern "C" fn finch_task_entry_trampoline(arg: *mut c_void) -> ! {
     // until after this trampoline switches back to the scheduler.
     // KANI: proof_worker_context_switch_and_stack_reclaim_state
     let task: &Task = unsafe { &*task_ptr };
-    super::segments::install(task.root_bounds());
+    super::segments::start(&task.floor, task.root_bounds());
 
     // SAFETY: This is the task's first and only launch; take the entry closure once.
     // KANI: proof_task_take_once_slot_and_context_ptr
@@ -1138,7 +1138,7 @@ fn switch_to_scheduler(action: TaskExitAction) {
 
     // Carry the current segment through this task's suspended frame. The
     // worker may run many other tasks before this invocation resumes.
-    let active = super::segments::install(super::segments::Bounds::default());
+    let active = super::segments::suspend();
     #[cfg(finch_sanitize = "address")]
     let saved = super::asan::to_worker(action == TaskExitAction::Complete);
     // SAFETY: `task_ctx` is owned exclusively by this worker (`executing_workers == 1`),
@@ -1147,7 +1147,7 @@ fn switch_to_scheduler(action: TaskExitAction) {
     unsafe { context_switch(task_ctx, sched_ctx) };
     #[cfg(finch_sanitize = "address")]
     saved.resume();
-    super::segments::install(active);
+    super::segments::resume(active);
 }
 
 /// Cooperatively yields the currently executing green thread back to its worker's run queue.
@@ -1381,7 +1381,7 @@ pub(crate) fn with_worker_native_stack<R>(f: impl FnOnce(Option<&GuardedStack>) 
             // is exclusively owned by this OS worker thread for the lifetime of the lease.
             // KANI: proof_worker_tls_null_and_field_access_safety
             let stack_ref = unsafe { &(*ptr).native_call_stack };
-            f(Some(stack_ref))
+            super::segments::without_floor(|| f(Some(stack_ref)))
         })
     })
 }
@@ -1842,7 +1842,7 @@ pub(crate) fn mask_cancellation(masked: bool) -> bool {
     let Some(task) = current_task() else {
         return false;
     };
-    let previous = task.park.set_cancel_masked(masked);
+    let previous = task.set_cancel_masked(masked);
     if !masked {
         crate::batteries_sys::dispose::flush(false);
     }
@@ -1861,7 +1861,7 @@ pub extern "C" fn rt_key_callback_set(begins: u8) {
         let limit = crate::scope::deadline::exchange(&task, None);
         task.park.begin_callback(crate::scope::scope::mark(), limit);
     } else {
-        let limit = task.park.end_callback();
+        let limit = task.end_callback();
         crate::scope::deadline::exchange(&task, limit);
     }
 }

@@ -282,7 +282,7 @@ REQUIRED = {
         "kani_proofs::ring_queue::proof_uring_submission_blocked": 1,
         "kani_proofs::ring_queue::proof_uring_submission_order": 1,
         "kani_proofs::uring::proof_file_worker_completion": 10,
-        "kani_proofs::sched::proof_guarded_segment_handoff": 8,
+        "kani_proofs::sched::proof_guarded_segment_handoff": 10,
         "kani_proofs::sched::proof_guarded_segment_pool_lifetime": 2,
         "kani_proofs::sched::proof_native_stack_borrowed_call": 3,
         "kani_proofs::uring::proof_uring_inflight_buffer_ownership_lifecycle": 6,
