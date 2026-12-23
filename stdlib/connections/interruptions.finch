@@ -1,0 +1,97 @@
+// A transport for tests that delivers a reply in small pieces, or stops in the middle.
+//
+// ```finch
+// import connections
+// let network = connections.MemoryNetwork.create()
+// network.listen("server").use { listener in
+//     let fault = connections.Interruption.create()
+//     let dialer = fault.around(connections.WireDialer.memory(network))
+//     guard case let .ok(client) = dialer.dial("server"), case let .ok(server) = listener.accept() else { return }
+//     fault.set(.hangUp(after: 3))
+//     precondition(server.writeText("hello\n").isOk)
+//     precondition(client.readExact(3) == .ok("hel".utf8.toArray()))
+//     precondition(client.readExact(1).isErr)
+// }
+// ```
+
+/// What happens to the bytes that a server sends.
+pub enum Fault: Equatable, Debug {
+    /// They arrive as they are.
+    case none
+    /// One byte arrives at a time.
+    case pieces
+    /// So many more bytes arrive. Then the connection closes.
+    case hangUp(after: Int)
+    /// So many more bytes arrive. Then the server is silent, and the connection stays open.
+    case silence(after: Int)
+}
+
+/// Changes what a client receives while it runs. All connections of one `Interruption`
+/// share its fault, so test one connection at a time.
+pub class Interruption {
+    let fault: Mutex<Fault> = Mutex(.none)
+}
+
+struct InterruptedConnector {
+    let inner: WireDialer
+    let interruption: Interruption
+}
+
+struct InterruptedTransport {
+    let inner: WireStream
+    let interruption: Interruption
+}
+
+impl Interruption {
+    /// Starts without a fault.
+    pub static func create() -> Interruption { Interruption() }
+
+    /// A dialer whose connections have the fault. Give it to the driver under test.
+    pub func around(_ dialer: WireDialer) -> WireDialer {
+        WireDialer.custom(InterruptedConnector(inner: dialer, interruption: self))
+    }
+
+    /// Applies from the next read on.
+    pub func set(_ fault: Fault) { _ = self.fault.update { _ in fault } }
+
+    // Records that bytes arrived.
+    func received(_ count: Int) {
+        _ = self.fault.update { fault in
+            match fault {
+                case .none | .pieces => fault
+                case let .hangUp(left) => .hangUp(after: left - count)
+                case let .silence(left) => .silence(after: left - count)
+            }
+        }
+    }
+}
+
+impl WireConnector for InterruptedConnector {
+    func connect(_ endpoint: String) -> Result<WireStream, IOError> {
+        let stream = self.inner.dial(endpoint)?
+        return .ok(WireStream.wrap(InterruptedTransport(inner: stream, interruption: self.interruption)))
+    }
+}
+
+impl WireTransport for InterruptedTransport {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        // Only a cancellation or another fault ends a silence.
+        while case let .silence(left) = self.interruption.fault.read(), left <= 0 { tasks.sleep(milliseconds: 1) }
+        let most = match self.interruption.fault.read() {
+            case .none => maxBytes
+            case .pieces => 1
+            case let .hangUp(left) | .silence(left) => left
+        }
+        if most <= 0 {
+            self.inner.close()
+            return .ok([])
+        }
+        let bytes = self.inner.readBytes(maxBytes: if most < maxBytes { most } else { maxBytes })?
+        self.interruption.received(bytes.count)
+        return .ok(bytes)
+    }
+
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> { self.inner.writeAll(bytes) }
+
+    func close() { self.inner.close() }
+}

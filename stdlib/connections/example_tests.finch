@@ -1,0 +1,156 @@
+// The client from the RFC, for an invented server, and the kit that tries it. The server
+// answers `GET text` with `OK text`, and anything it does not know with `ERR why`.
+
+import strings
+
+enum NoteError: Equatable, Debug {
+    case server(String)
+    case notAReply(String)
+    case connection(Problem)
+}
+
+impl Display for NoteError {
+    func description() -> String {
+        match self {
+            case let .server(why) => why
+            case let .notAReply(text) => f"not a reply: {text}"
+            case let .connection(problem) => f"{problem}"
+        }
+    }
+}
+
+impl ConnectionError for NoteError {
+    static func from(_ problem: Problem) -> NoteError { .connection(problem) }
+}
+
+class Notes { let link: Link<NoteError> }
+
+func noteReply(_ stream: WireStream) -> Result<Reply<String, NoteError>, NoteError> {
+    let reply = stream.readLine().mapError { e in NoteError.connection(.io(e)) }?
+    if reply.hasPrefix("OK ") { return .ok(.answer(reply.dropFirst(3))) }
+    if reply.hasPrefix("ERR ") { return .ok(.refused(.server(reply.dropFirst(4)))) }
+    return .err(.notAReply(reply))
+}
+
+impl Notes {
+    func send(_ text: String) -> Result<String, NoteError> {
+        self.link.request((text + "\n").utf8.toArray()) { stream in noteReply(stream) }
+    }
+
+    func get(_ name: String) -> Result<String, NoteError> { self.send(f"GET {name}") }
+
+    func hold<T>(_ body: (Notes) -> Result<T, NoteError>) -> Result<T, NoteError> {
+        self.link.hold { held in body(Notes(link: held)) }
+    }
+}
+
+struct NoteServer { let dialer: WireDialer }
+
+impl Driver for NoteServer {
+    func open() -> Result<Notes, NoteError> {
+        let stream = self.dialer.dial("notes").mapError { e in NoteError.connection(.io(e)) }?
+        return .ok(Notes(link: Link<NoteError>.over(stream)))
+    }
+    func close(_ connection: Notes) { connection.link.close() }
+    func readiness(_ connection: Notes) -> Readiness { if connection.link.isQuiet() { .ready } else { .unusable } }
+    func skip(_ connection: Notes, from stream: WireStream) -> Result<Void, NoteError> { noteReply(stream).map { _ in () } }
+}
+
+impl TestedDriver for NoteServer {
+    func number(_ connection: Notes, _ n: Int) -> Result<Int, NoteError> { noteNumber(connection.get(f"{n}")) }
+    func slowNumber(_ connection: Notes, _ n: Int) -> Result<Int, NoteError> { noteNumber(connection.send(f"SLOW {n}")) }
+    func refused(_ connection: Notes) -> Result<Int, NoteError> { noteNumber(connection.send("WHAT")) }
+    func block<T>(_ connection: Notes, _ body: (Notes) -> Result<T, NoteError>) -> Result<T, NoteError> { connection.hold(body) }
+    // The server answers and then hangs up.
+    func hangUp(_ connection: Notes) -> Result<Void, NoteError>? { .some(connection.send("QUIT").map { _ in () }) }
+    func skipOne(_ connection: Notes) -> Result<Void, NoteError>? {
+        .some(connection.link.withTurn { stream in
+            _ = stream.writeText("GET one\n")
+            self.skip(connection, from: stream)?
+            return .ok(.answer(()))
+        })
+    }
+    func dialing(_ change: (WireDialer) -> WireDialer) -> NoteServer? { .some(NoteServer(dialer: change(self.dialer))) }
+}
+
+func noteNumber(_ text: Result<String, NoteError>) -> Result<Int, NoteError> {
+    text.andThen { text in strings.parseInt(text).mapError { _ in NoteError.notAReply(text) } }
+}
+
+func serveNotes(_ stream: WireStream) {
+    while case let .ok(line) = stream.readLine() {
+        if line.hasPrefix("SLOW ") { tasks.sleep(milliseconds: 2) }
+        let isKnown = line.hasPrefix("GET ") || line.hasPrefix("SLOW ")
+        let answer = if isKnown { "OK " + (line.split(separator: " ").last ?? "") } else if line == "QUIT" { "OK bye" } else { "ERR no such request" }
+        // In two parts, so that a reader can see half a line.
+        _ = stream.writeText(answer.prefix(3))
+        tasks.yieldNow()
+        _ = stream.writeText(answer.dropFirst(3) + "\n")
+        if line == "QUIT" { break }
+    }
+    stream.close()
+}
+
+func withNoteServer(_ body: (NoteServer) -> Void) {
+    let network = MemoryNetwork.create()
+    let listener = network.listen("notes")
+    withScope { scope in
+        scope.spawn {
+            withScope { clients in
+                while case let .ok(stream) = listener.accept() { clients.spawn { serveNotes(stream) } }
+            }
+        }
+        body(NoteServer(dialer: WireDialer.memory(network)))
+        listener.close()
+    }
+}
+
+@Test
+func exampleClientPassesTheKit() {
+    withNoteServer { server in
+        #expect(checkDriver(server) == KitReport(failures: [], skipped: ["something left open"]))
+    }
+}
+
+// The kit must find the mistakes it looks for. This driver never closes a connection.
+struct CarelessServer { let inner: NoteServer }
+
+class CarelessNotes { let stream: WireStream }
+
+impl CarelessNotes {
+    func send(_ text: String) -> Result<Int, NoteError> {
+        _ = self.stream.writeText(text + "\n")
+        return match noteReply(self.stream)? {
+            case let .answer(text) => noteNumber(.ok(text))
+            case let .refused(error) => .err(error)
+        }
+    }
+}
+
+impl Driver for CarelessServer {
+    func open() -> Result<CarelessNotes, NoteError> {
+        self.inner.dialer.dial("notes").map { s in CarelessNotes(stream: s) }.mapError { e in NoteError.connection(.io(e)) }
+    }
+    func close(_ connection: CarelessNotes) { connection.stream.close() }
+    func readiness(_ connection: CarelessNotes) -> Readiness { .ready }
+}
+
+impl TestedDriver for CarelessServer {
+    func number(_ connection: CarelessNotes, _ n: Int) -> Result<Int, NoteError> { connection.send(f"GET {n}") }
+    func slowNumber(_ connection: CarelessNotes, _ n: Int) -> Result<Int, NoteError> { connection.send(f"SLOW {n}") }
+    func refused(_ connection: CarelessNotes) -> Result<Int, NoteError> { connection.send("WHAT") }
+    func block<T>(_ connection: CarelessNotes, _ body: (CarelessNotes) -> Result<T, NoteError>) -> Result<T, NoteError> { body(connection) }
+}
+
+@Test
+func kitFindsTheMistakesOfACarelessDriver() {
+    // Two readers of one line can also leave a task without a reply, so some checks never end.
+    withNoteServer { server in
+        let failures = checkDriver(CarelessServer(inner: server), cancelled: 500, withinSeconds: 3).failures
+        for expected in [
+            "the outer connection worked inside its block",
+            "a kept connection worked after its block",
+            "a cancelled request changed the answer of another one",
+        ] { #expect(failures.contains(expected)) }
+    }
+}

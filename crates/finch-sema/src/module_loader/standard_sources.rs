@@ -247,6 +247,7 @@ standard_modules! {
         "sqlite/sqlite_tests",
         "sqlite/transaction_tests",
         "sqlite/writer_tests",
+        "sqlite/kit_tests",
     ],
     "http" => STD_HTTP [
         "http/http",
@@ -313,6 +314,7 @@ standard_modules! {
         "postgres/reference_tests",
         "postgres/sharing_tests",
         "postgres/transaction_tests",
+        "postgres/kit_tests",
     ],
     "connections" => STD_CONNECTIONS [
         "connections/connections",
@@ -325,6 +327,9 @@ standard_modules! {
         "connections/network",
         "connections/dialer",
         "connections/proxy",
+        "connections/kit",
+        "connections/interruptions",
+        "connections/example_tests",
         "connections/turns_tests",
         "connections/link_tests",
         "connections/pool_tests",
@@ -359,6 +364,7 @@ standard_modules! {
         "mysql/key_exchange_tests",
         "mysql/sharing_tests",
         "mysql/transaction_tests",
+        "mysql/kit_tests",
     ],
     "tls" => STD_TLS [
         "tls/tls",

@@ -1,0 +1,77 @@
+// The checks that every driver runs, against a scripted server. It knows `SELECT n`,
+// `SLOW n`, `BEGIN`, `ROLLBACK` and `BYE`.
+
+import strings
+
+impl connections.TestedDriver for PostgresServer {
+    func number(_ connection: PostgresConn, _ n: Int) -> Result<Int, sql.SqlError> { pgKitNumber(connection, f"SELECT {n}") }
+    func slowNumber(_ connection: PostgresConn, _ n: Int) -> Result<Int, sql.SqlError> { pgKitNumber(connection, f"SLOW {n}") }
+    func refused(_ connection: PostgresConn) -> Result<Int, sql.SqlError> { pgKitNumber(connection, "NO SUCH STATEMENT") }
+    func block<T>(
+        _ connection: PostgresConn, _ body: (PostgresConn) -> Result<T, sql.SqlError>
+    ) -> Result<T, sql.SqlError> { connection.pinned(body) }
+    func leaveOpen(_ connection: PostgresConn) -> Result<Void, sql.SqlError>? {
+        .some(connection.simpleQuery("BEGIN").map { _ in () })
+    }
+    // The server answers and then hangs up.
+    func hangUp(_ connection: PostgresConn) -> Result<Void, sql.SqlError>? {
+        .some(connection.simpleQuery("BYE").map { _ in () })
+    }
+    func skipOne(_ connection: PostgresConn) -> Result<Void, sql.SqlError>? {
+        .some(connection.link.withTurn { stream in
+            _ = stream.writeAll(writeFramed(81, "SELECT 1\0".utf8.toArray()))
+            self.skip(connection, from: stream)?
+            return .ok(.answer(()))
+        })
+    }
+    func dialing(_ change: (connections.WireDialer) -> connections.WireDialer) -> PostgresServer? {
+        .some(PostgresServer(config: self.config.withDialer(change(self.config.dialer))))
+    }
+}
+
+func pgKitNumber(_ connection: PostgresConn, _ text: String) -> Result<Int, sql.SqlError> {
+    let reply = connection.simpleQuery(text)?
+    guard let row = reply.rows.first else { return .err(.decode("no row")) }
+    return row.intAt(0)
+}
+
+func pgKitServe(_ raw: connections.WireStream, pause: () -> Void) {
+    let options = PgServerOptions(authMode: "ok", password: "", allowSsl: false, sslKey: 0)
+    guard let stream = servePgStartup(raw, options, makePgMockState()) else { return }
+    var status: UInt8 = 73
+    while case let .ok((tag, body)) = readBackendMessage(stream), tag == 81 {
+        let words = String.fromUtf8Lossy(body.prefix(body.count - 1)).split(separator: " ")
+        let first = words.first ?? ""
+        if first == "SLOW" { pause() }
+        if first == "SELECT" || first == "SLOW" {
+            pgSendRowDesc(stream, cols: [("n", PG_OID_INT4)])
+            pgSendDataRow(stream, cells: [words.last])
+            pgSendCmdComplete(stream, "SELECT 1")
+        } else if first == "BEGIN" || first == "ROLLBACK" || first == "BYE" {
+            status = if first == "BEGIN" { 84 } else { 73 }
+            pgSendCmdComplete(stream, first)
+        } else {
+            pgSendError(stream, code: "42601", msg: "syntax error")
+        }
+        pgSendReady(stream, status: status)
+        if first == "BYE" { break }
+    }
+    stream.close()
+}
+
+@Test
+func postgresDriverPassesTheKit() {
+    let network = connections.MemoryNetwork.create()
+    let listener = network.listen("pg:5432")
+    let config = PostgresConfig.connect(host: "pg", port: 5432, user: "u", password: "", database: "db")
+        .withDialer(connections.WireDialer.memory(network))
+    withScope { scope in
+        scope.spawn {
+            withScope { clients in
+                while case let .ok(raw) = listener.accept() { clients.spawn { pgKitServe(raw) { tasks.sleep(milliseconds: 2) } } }
+            }
+        }
+        #expect(connections.checkDriver(PostgresServer(config: config)) == connections.KitReport(failures: [], skipped: []))
+        listener.close()
+    }
+}

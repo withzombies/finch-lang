@@ -1,0 +1,68 @@
+// The checks that every driver runs, against a scripted server. It knows `SELECT n`,
+// `SLOW n`, `BEGIN`, `ROLLBACK` and `BYE`.
+
+impl connections.TestedDriver for MySqlServer {
+    func number(_ connection: MySqlConn, _ n: Int) -> Result<Int, sql.SqlError> { myKitNumber(connection, f"SELECT {n}") }
+    func slowNumber(_ connection: MySqlConn, _ n: Int) -> Result<Int, sql.SqlError> { myKitNumber(connection, f"SLOW {n}") }
+    func refused(_ connection: MySqlConn) -> Result<Int, sql.SqlError> { myKitNumber(connection, "NO SUCH STATEMENT") }
+    func block<T>(
+        _ connection: MySqlConn, _ body: (MySqlConn) -> Result<T, sql.SqlError>
+    ) -> Result<T, sql.SqlError> { connection.pinned(body) }
+    func leaveOpen(_ connection: MySqlConn) -> Result<Void, sql.SqlError>? {
+        .some(connection.textQuery("BEGIN").map { _ in () })
+    }
+    // The server answers and then hangs up.
+    func hangUp(_ connection: MySqlConn) -> Result<Void, sql.SqlError>? {
+        .some(connection.textQuery("BYE").map { _ in () })
+    }
+    func dialing(_ change: (connections.WireDialer) -> connections.WireDialer) -> MySqlServer? {
+        .some(MySqlServer(config: self.config.withDialer(change(self.config.dialer))))
+    }
+}
+
+func myKitNumber(_ connection: MySqlConn, _ text: String) -> Result<Int, sql.SqlError> {
+    let reply = connection.textQuery(text)?
+    guard let row = reply.rows.first else { return .err(.decode("no row")) }
+    return row.intAt(0)
+}
+
+func myKitServe(_ raw: connections.WireStream, pause: () -> Void) {
+    let options = MyServerOptions(authPlugin: "mysql_native_password", password: "", allowSsl: false, sslKey: 0, requireFullAuth: false)
+    guard case let .ok(stream) = serveMyStartupRes(raw, options, makeMyMockState()) else { return }
+    while case let .ok((_, body)) = readPacket(stream), body.first == .some(COM_QUERY) {
+        let words = String.fromUtf8Lossy(body.dropFirst(1)).split(separator: " ")
+        let first = words.first ?? ""
+        if first == "SLOW" { pause() }
+        if first == "SELECT" || first == "SLOW" {
+            _ = writePacket(stream, seq: 1, payload: [1])
+            _ = writePacket(stream, seq: 2, payload: myBuildColDef("n", colType: MYSQL_TYPE_LONGLONG))
+            let row = bytes.ByteWriter.empty()
+            writeLenEncBytes(row, (words.last ?? "").utf8.toArray())
+            _ = writePacket(stream, seq: 3, payload: row.toBytes())
+            _ = writePacket(stream, seq: 4, payload: myBuildEofPacket())
+        } else if first == "BEGIN" || first == "ROLLBACK" || first == "BYE" {
+            _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0, status: if first == "BEGIN" { 3 } else { 2 }))
+        } else {
+            _ = writePacket(stream, seq: 1, payload: myBuildErrPacket(code: 1064, state: "42000", msg: "syntax error"))
+        }
+        if first == "BYE" { break }
+    }
+    stream.close()
+}
+
+@Test
+func mysqlDriverPassesTheKit() {
+    let network = connections.MemoryNetwork.create()
+    let listener = network.listen("my:3306")
+    let config = MySqlConfig.connect(host: "my", port: 3306, user: "u", password: "", database: "db")
+        .withDialer(connections.WireDialer.memory(network))
+    withScope { scope in
+        scope.spawn {
+            withScope { clients in
+                while case let .ok(raw) = listener.accept() { clients.spawn { myKitServe(raw) { tasks.sleep(milliseconds: 2) } } }
+            }
+        }
+        #expect(connections.checkDriver(MySqlServer(config: config)) == connections.KitReport(failures: [], skipped: ["a skipped reply"]))
+        listener.close()
+    }
+}
