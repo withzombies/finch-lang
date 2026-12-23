@@ -608,8 +608,11 @@ again, about six new ones and a dozen mutations.
 
 ## Unresolved questions
 
-Decided on 23 December 2026: divide the counter, as [described
-above](#the-proposal-divide-the-counter).
+Decided on 23 December 2026:
+
+- Divide the counter, as [described above](#the-proposal-divide-the-counter).
+- A dead group in a very large program may stay for up to twice as long in exchange for short
+  pauses. With a million objects that is 29 seconds and not 15.
 
 34. **Which objects should a search check?** *Recommended: keep today's paced search* over
     everything that idle actors can reach. Suspects would cost something on every release and
@@ -617,9 +620,6 @@ above](#the-proposal-divide-the-counter).
 35. **Should the small checker join the repository** and run with the other checks?
     *Recommended: yes, with step 1b.* It takes half a minute, or three seconds without its
     largest case. This also bears on [question 18](../questions.md).
-36. **May a dead group in a very large program stay for up to twice as long** in exchange for
-    short pauses? With a million objects that is 29 seconds and not 15. *Recommended: yes.* Small
-    programs are not affected.
 
 ## What was checked
 
