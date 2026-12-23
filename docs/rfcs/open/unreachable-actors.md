@@ -1,29 +1,34 @@
 # RFC — Finding unreachable actors without slowing every task
 
-**Status** — Accepted in part. The counter is divided into two parts for each core, right after
-the shared connections (steps 1a to 1c of the [plan](#plan)). Not implemented yet. The choice
-of what to check is open. *Today* describes the source at `6193d425` (December 2026).
+**Status** — Accepted in part. Two changes come right after the shared connections, in this
+order and in separate commits. First the counter is divided into two parts for each core (steps
+1a to 1c of the [plan](#plan)). Then the search stops holding others up (steps 2a to 2e). The
+design of the second is proposed here and waits for a review. Nothing is implemented. *Today*
+describes the source at `9f482c16` (December 2026).
 
 ## Summary
 
 Actors that refer to each other in a circle are never freed by counting. Finch searches for
-such groups. The search has two problems, and they have different answers:
+such groups. The search has two problems. Both are repaired, one after the other:
 
 1. **Comparing counts safely.** The search must not free a group while a task is taking a
-   reference to it. Today every task changes one global counter for this, each time it takes
-   a reference. This is [the bug](../../global-retain-counter.md) that keeps servers from
-   using more cores.
-   **Proposal:** divide the counter into parts, two for each core. A task uses one part. The
-   search closes all of them, each with the operation that it uses today. In a copy of the two loops, 8
-   tasks went from 304 to 7 ns.
-2. **Choosing what to check.** Today a search reads everything that idle actors can reach.
-   Since `e9a8a04f` it may use a hundredth of the time.
-   **Proposal:** keep that. A list of suspects would cost something on every release and
-   would not repair the first problem.
+   reference to it. Today every task changes one global counter for this, each time it takes a
+   reference. This is [the bug](../../global-retain-counter.md) that keeps servers from using
+   more cores. **Proposal:** divide the counter into parts, two for each core. A task uses one
+   part. The search closes all of them, each with the operation that it uses today. In a copy
+   of the two loops, 8 tasks went from 304 to 7 ns.
+2. **Reading a large graph.** Today no actor call can start while a search reads. With 100,000
+   objects behind one idle actor, a call to an *unrelated* actor waited 14 ms.
+   **Proposal:** the search only *marks* the idle actors that it reads. A call takes the mark
+   away and goes on. It loses nothing by that, because a call proves that the actor is
+   still in use. The last comparison no longer closes the gate for everybody either.
 
-The first change stands alone, stays in one file of the runtime and can be built now. We
-found one more problem with the second: a long search delays calls to *unrelated* actors. It
-needs its own small design and must not hold up the repair.
+In copies of both searches with a million objects, the longest call to an unrelated actor fell
+from 34–47 ms to 6–30 µs. That is what it is without any search. No release of a reference costs
+more, and no call takes a new global lock on its usual path.
+
+*What* a search checks stays as it is: everything that idle actors can reach, in at most a
+hundredth of the time.
 
 ## Background
 
@@ -90,11 +95,17 @@ Programs do not change. The [guide](../../../guide/src/actors-locks-and-cleanup.
 promise: Finch frees unreachable groups of actors, at a time that is not fixed. After the
 repair, this becomes true as well:
 
-> Tasks that use different objects do not wait for each other.
+> Tasks that use different objects do not wait for each other. A search for unreachable actors
+> does not hold up a program, however much data it has.
 
 For somebody who works on the runtime, the picture is a building with many doors. Today
 everybody goes through one door, and the search locks it for a moment. In the proposal each
 worker has a door of its own. The search is rare, so it can walk around and lock them all.
+
+The second change is about the rooms. Today the search closes the whole building while it
+looks. In the proposal it hangs a note on each empty room that it looks into. Whoever wants to
+use a room takes the note down and walks in. The search sees that the room is in use, and that
+is all it wanted to know.
 
 ## Problem 1: comparing counts safely
 
@@ -121,11 +132,11 @@ loops and memory orders are those of today. Only the address differs.
 again, at most 200 times, and then gives up. It reads the counts only when *all* parts are
 closed at once. Dropping `Validation` opens the closed ones, also after giving up.
 
-**Which part.** Each thread takes the next number, modulo the parts in use, when it first needs one, and
-keeps it in a thread-local `Cell<usize>`. This covers workers, threads of Rust libraries and
-blocked calls. Two threads may share a part. That costs time, not safety. `RetainGuard`
-remembers its part, and a task cannot wait while it holds one. So this stays right if
-[tasks move between workers](task-migration.md).
+**Which part.** Each thread takes the next number, modulo the parts in use, when it first needs
+one, and keeps it in a thread-local `Cell<usize>`. This covers workers, threads of Rust
+libraries and blocked calls. Two threads may share a part. That costs time, not safety.
+`RetainGuard` remembers its part, and a task cannot wait while it holds one. So this stays
+right if [tasks move between workers](task-migration.md).
 
 **Why it is right.** When all parts are closed, no task is between entering and leaving, and
 none can enter. That is the state that the single counter creates today. A reference taken
@@ -231,19 +242,15 @@ is 248 to 100 ns. Much of that may come from one simpler change, a single atomic
 place of the loop in `rt_rc_inc`. That can be tried without versions. Come back to versions if
 a profile still shows the gate after the repair.
 
-## Problem 2: choosing what to check
-
-This does not block the repair. No list makes the comparison safe, and the divided gate works
-with any choice.
+## Problem 2: reading a large graph
 
 ### What today's search costs
 
 - **Time.** At most a hundredth, since `e9a8a04f`. The first 10 ms are free. One search over a
   million objects took 148 ms, so in such a program the next comes about 15 seconds later.
-- **Each actor call.** `rt_actor_enter` notes the actor in a table with 64 locks, if its type
-  can be in a circle. We did not measure this.
-- **Pauses.** No actor call can start while a search reads. We measured the longest call to an
-  actor that has nothing to do with the large one:
+- **The first pause.** `with_idle_actors` locks all 64 owner tables until the search is
+  complete. No actor call can start. The free mutexes that it found stay locked too. We
+  measured the longest call to an actor that has nothing to do with the large one:
 
 | Objects behind another, idle actor | Longest call in one second |
 | --- | --- |
@@ -251,52 +258,198 @@ with any choice.
 | 10,000 | 0.76 ms |
 | 100,000 | **14 ms** |
 
-The limit makes such pauses rare. It does not make them shorter. This is the real weakness.
+- **The second pause.** When a group looks dead, the gate closes. The search compares every
+  count again and then retires every object: it changes the count and removes the weak
+  references. Meanwhile no task in the process can take a reference. In a copy of these loops:
 
-### The options
+| Dead objects | Gate closed, today | Compare | Retire |
+| --- | --- | --- | --- |
+| 1,000 | 0.01 ms | 0.00 | 0.01 |
+| 100,000 | 1.2 ms | 0.3 | 0.9 |
+| 1,000,000 | **37 ms** | 5 | 31 |
 
-**Keep the paced search.** It finds every dead group in the end, because it does not depend on
-noticing the right moment. It costs nothing on a release. Memory can stay in use longer in a
-program with much data.
+The limit on time makes such pauses rare. It does not make them shorter.
 
-**Suspects.** The collector for objects of a single task starts from objects whose count was
-lowered and did not reach zero. Shared objects could do the same. A search would then read only
-what changed. In detail it is harder than it looks:
+### What to check
+
+**Keep the paced search over everything.** It finds every dead group in the end, because it does
+not depend on noticing the right moment. It costs nothing on a release.
+
+The other choice is a list of **suspects**. The collector for objects of a single task starts
+from objects whose count was lowered and did not reach zero. Shared objects could do the same.
+A search would then read only what changed. In detail it is harder than it looks:
 
 - *Any* shared object of the circle can lose the last outside reference, also a closure or an
-  array. So every release of such an object has to check a mark and perhaps make an entry.
-- The mark must be in the same word as the count. If it is separate, a dead group can be lost:
-  a task sees "already listed", the search clears the mark and reads the old count, and then
-  the task lowers it. Nobody looks at this group again. The model finds this case.
-- An object can be freed while it is listed. A table of entries by address, divided like the
-  weak table, solves this. The last release removes the entry. A `weak` claim for each entry
-  costs an allocation, and handing the reference to the list would delay `Drop`.
-- If a search gives up, it has to list its suspects again.
+  array. So every release of such an object has to check a mark and perhaps make an entry. In
+  our copy of the loops the mark alone raised a retain and a release from 3.3 to 4.4 ns.
+- The mark must be in the same word as the count. Otherwise a dead group can be lost: a task
+  sees "already listed", the search clears the mark and reads the old count, and then the task
+  lowers it. Nobody looks at this group again. The model finds this case.
+- An object can be freed while it is listed, so the last release has to remove its entry.
 - A popular object that is alive, such as a router, becomes a suspect after every search. Its
-  graph is often the largest in the program. Then the search is as long as today, and so is
-  the pause.
+  graph is often the largest in the program. Suspects would not shorten the pause then.
 
-In our copy of the loops the mark alone raised a retain and a release from 3.3 to 4.4 ns with 8
-threads. The locks for making entries come on top. In return, a program with many *quiet*
-actors would have short searches. We know no Finch program that needs this today.
+They are not worth their cost on every release. Look at them again if a program with very many
+quiet actors spends its hundredth without freeing what it should.
 
-**Pause less.** A search could start from one actor, stop only the actors that it reaches, and
-let them go before it starts from the next. A dead circle is always reached from each of its
-members. Unrelated actors would never wait. This attacks the 14 ms directly and leaves releases
-alone. It needs a rule for groups that overlap, so that shared data is not read many times,
-and a way to stop one actor, as a mutex can be paused now. We have not designed it.
+### How to read it without holding others up
 
-| | A release costs | Finds every group | Long pause for unrelated actors |
+**The idea.** Why may no call start today? Because it could change fields that the search has
+read. But whoever calls an actor has a reference to it from outside the group. So the actor is
+*alive*, and so is everything that it leads to. The search does not have to prevent the call. It
+only has to hear about it, and stop reading there.
+
+**Marks.** The search marks an idle actor as *being read* before it reads the fields. It does not
+wait and it holds no lock afterwards. Three things take the mark away:
+
+1. A call to the actor.
+2. The end of the actor, when its last reference goes away in the ordinary way.
+3. For a mutex, which gets the same kind of mark: a task that locks it.
+
+Each of them *reports* the object. The search treats a reported object, and everything that it
+found through it, as alive. It never looks at those objects again in this search, because
+from now on they may change or be freed.
+
+**The desk.** Reports go to one small list behind a lock, the *desk*. The search holds this
+lock while it reads, but only for one *chunk*: 64 objects or 1,024 elements of an array. So a
+task that has reported knows that the search is not reading its fields right now, and that it
+will see the report before it reads on.
+
+```text
+a call to actor A                         the search, for each chunk
+-----------------                         --------------------------
+lock A's owner table (as today)           let waiting reports go first
+begin the turn (as today)                 lock the desk
+is A marked? clear the mark               reports? unlock, set those parts aside, start again
+unlock the owner table                    read up to 64 objects that are not set aside
+only if it was marked:                    unlock the desk
+    lock the desk, report A, unlock       add what it read to its own records
+run the method
+```
+
+Without a mark a call costs what it costs today, plus one look at a word in the header of
+the actor that it uses anyway. It meets the desk once for each actor and search.
+
+#### What keeps the objects alive while the search reads
+
+This is the dangerous part. The search uses no pins. Each object is safe for one of these
+reasons:
+
+| Object | Safe because |
+| --- | --- |
+| An actor from the table of all actors | The search marks it while it holds the lock of that table. A dying actor leaves the table first and then looks for a mark. |
+| Anything found through a marked actor | The actor's fields refer to it, and they cannot change before a report |
+| Anything found through a shared object without a turn, such as a class with `let` fields | Those fields never change, and the object itself is safe |
+| Something found through a *reported* object | **Not safe.** The search sets it aside, with all that its records lead to, before it reads on. For this it needs only its own records. |
+
+If an object is found through two actors and one is reported, it is set aside too. That is
+careful and not wrong.
+
+No pins has a second advantage. Today an actor can lose its last reference during a search. Its
+`Drop` work then waits for the search. In the proposal it runs at once.
+
+A mark can stay on an actor after its search. That is harmless. The next call clears it. If no
+search is running, the report is thrown away. If one is running, that actor counts as
+alive until the next search.
+
+#### The last comparison, without closing the gate
+
+After reading, the search knows for each object how many references it found inside. Objects
+whose count is higher are alive, with everything they lead to. The rest are *candidates*. Now
+it must be certain that no task took a reference to one meanwhile. It asks the tasks to say so:
+
+1. **Announce.** Set a bit, `CHECKING`, in each part of the divided counter, one part after the
+   other. For each, close the part, wait until no task is inside, set the bit and open it. From
+   now on, a task that takes a reference sees the bit in the word that it changes anyway. If
+   the object is a candidate, it reports it at the desk.
+2. **Compare.** Read each count once, in chunks, with `Acquire`.
+3. **Decide.** Lock the desk. Without reports, and if all counts match, the group is
+   dead. Note this at the desk. With reports, set those objects and all that they lead to aside,
+   and decide again about the rest.
+4. **Retire** the objects in chunks, with the parts open. Then take the bit away in the same
+   way as it was set.
+
+**Why it is right.** Suppose a task has a reference to a candidate at the moment of the
+decision. Either it took it before the announcement. Then it still had it when the count was
+read, and the count was too high. Or it took it afterwards. Then it reported it. The report
+comes before the task can do anything else, such as release the reference that it came from. In
+both cases the search does not decide that the group is dead. And if nobody has a reference at
+that moment, nobody can get one, except through `weak`.
+
+**`weak` references.** Loading one is taking a reference, so it reports too. It also has to ask:
+while the bit is set it looks at the desk. If the target is already declared dead, it gives
+`nil`, even if the search has not removed the weak reference yet.
+
+**What it costs.** Taking a reference to *any* object needs a lookup while the bit is set. This
+is only the case when a group looks dead, and lasts through comparison and retirement: about 37
+ms for a million dead objects in our copy, when nothing interrupts it. We did not measure how
+much slower a reference is then. So that it stays short, these slices do not wait for the limit
+on time.
+
+#### Slices
+
+A search runs on a worker, in place of a task. Others can take the waiting tasks of this
+worker, but a program with one worker would stand still. So a search stops after about 1 ms and
+goes on at a later safe point, within its hundredth. Between slices nothing is locked. The
+marks stay, and a report then does not wait at all.
+
+### The bounds
+
+| Who waits | For what | Bound | In our copies |
 | --- | --- | --- | --- |
-| Paced search, today | nothing extra | yes | yes, rarely |
-| Suspects | a mark, sometimes a lock | only if no case is missed | yes, when a large live graph is listed |
-| Paced, one actor at a time | nothing extra | yes | no |
+| A call to an unrelated actor | One entry in its owner table, or copying the addresses from one of 64 tables of actors | Does not depend on objects. 1/64 of the number of actors. | 6–30 µs, as without a search. 58 µs to copy with a million actors. |
+| A call to an actor that is being read | One chunk, and other reports | 64 objects or 1,024 elements | 99.9% under 0.11 ms, longest 0.18 ms |
+| A task that locks a mutex that is being read | The same | The same | Not measured |
+| A task that takes a reference | The tasks in the same part, once at each announcement | One retain | At most 0.25 µs |
+| Tasks behind the search on a single worker | One slice | About 1 ms | Not built |
 
-### Recommendation
+The bounds count work and not time. If the system stops the thread of the search in the
+middle of a chunk, a reporting task waits until it runs again. Every lock of the runtime has
+this weakness. Freeing a dead group runs its destructors, on the thread of the search, as when
+an ordinary large object is freed. It holds no lock.
 
-Keep the paced search. **Suspect lists are not worth their cost on every release now.** If the
-pauses matter in a real program, design the third option first. Look at suspects again if a
-program with very many quiet actors spends its hundredth without freeing what it should.
+### The difficult cases
+
+- **One actor with a huge array.** The visitor of an array reads all elements at once today. It
+  needs a start and an end, so that a chunk can stop inside. The same holds for tables behind
+  dictionaries and sets. Both belong to the runtime. Classes and structs have few fields.
+- **A live router that leads to everything.** It is read once in small chunks, or not at all if
+  somebody calls it. Nobody waits for it.
+- **An actor that is always busy.** It has a turn, so it is alive. The search stops there, as
+  today.
+- **Free mutexes.** Today the search keeps the lock of their queue. It sets a mark under
+  this lock instead and lets go. Every way to lock a mutex takes that lock and sees the mark.
+- **Overlapping groups.** There is one graph for the whole search. Each object is read once,
+  however many actors lead to it.
+- **Private objects of an actor** have ordinary counts, not atomic ones. The search reads them
+  only under the actor's mark. The two locks, of the owner table and of the desk, order this
+  with the turns before and after.
+- **Two searches.** There is only one. A second thread finds it taken and goes on, as today.
+- **Deadlocks.** The search never waits for a task, a turn or an owned mutex. Under the desk it
+  only *tries* the locks of owner tables and mutex queues, and comes back later if one is
+  taken. A task that reports a call holds none of these locks. A task that reports a reference
+  may be inside a part, and the search never waits for a part while it holds the desk. The
+  deadlock detector knows nothing of this wait and does not need to, because no task has to act
+  to end it. `TURNS` is not involved. The branch `wip/faster-locks-and-deadlock-check` changes
+  the owner tables and the mutex. Build this on top of it.
+- **Does it end?** Yes. The search takes the list of actors once. Each object is read once at
+  most. Each repeated decision has fewer candidates.
+- **Is every dead group found?** Yes, by the first search that begins after its death. Nobody
+  can call its members, so nobody reports them. A group that dies during a search may have to
+  wait for the next. The exceptions of today remain, for example an object on the list of the
+  local collector. One is new: an old mark or a reused address can make a search pass over a
+  group. The next search finds it.
+
+### Alternatives
+
+| Idea | For | Against | Verdict |
+| --- | --- | --- | --- |
+| **Marks, reports and chunks** | All pauses small and bounded. No pins. Nothing on a release. | A new protocol between calls and the search | **Proposed** |
+| **Start from one actor and stop only what it reaches** | Small change. Unrelated actors never wait. | A router reaches almost everything, so its users still wait for the whole graph. Shared data is read again for each start. | No. It misses the goal in the common case. |
+| **Copy the references of one actor at a time**, then check turn numbers | No protocol while reading | A copied reference can point to a freed object as soon as the actor runs. Pins prevent that: two atomic operations for each reference, and `Drop` waits for the search. A turn number costs something on *every* call. | No. The marks give the same answer for less. |
+| **Slices alone** | Short pauses for the worker | Something must keep the graph fixed or notice changes between slices | Part of the proposal |
+| **Compare inside the gate, retire outside** | Small. Saves about six sevenths of the second pause. | 5 ms for a million objects remain, for *all* tasks. It also needs the list of the dead for `weak`. | No, but see step 2b |
+| **A version next to each count** | No gate and no announcement | [As above](#versions-and-why-not-first), a new layout for each count | Not needed |
 
 ## Drawbacks
 
@@ -304,13 +457,22 @@ program with very many quiet actors spends its hundredth without freeing what it
   but they are not free.
 - **Threads can still share a part**, if a program has many threads outside the workers or more
   than 256 cores. A few tasks then meet again, not all.
-- **Closing takes longer.** If the system interrupts the search between closing and opening, all
-  tasks that take references wait. This can happen today too. In the copies the longest
-  time was 11 µs with 64 parts and 18 µs with one, so interruptions matter more than the number
-  of parts.
-- **The strongest argument against this proposal:** the word of the count has to change anyway
-  if versions come later. Then the divided gate was work that is thrown away. We accept that,
-  because it is little work, and most of its tests also serve the other design.
+- **Until step 2, closing takes longer.** If the system interrupts the search between closing
+  and opening, all tasks that take references wait. This can happen today too. In the copies
+  the longest time was 11 µs with 64 parts and 18 µs with one, so interruptions matter more
+  than the number of parts.
+- **The first search of a large program takes longer to finish.** With a million objects, 148 ms
+  of work in slices are spread over 14 seconds. A group can die just after the search has read
+  its place. It is then freed after up to 29 seconds, where today it is 15.
+- **Memory.** The records of a search live as long as the search. In our copy they took 47 MB for
+  a million objects.
+- **The strongest argument against step 2:** today's search is simple, because the world stands
+  still. The new one runs next to the program, and its safety depends on every place where a
+  field of an idle actor can change or its objects can be freed. A new kind of object, or a new
+  way to enter an actor, that forgets to report is a use after free. Pony took a similar step,
+  and it [cost them race conditions](#how-others-do-it). The answer is one function for marks
+  and reports that all of these places call, with a mutation for each. If that does not
+  convince in the review, *starting from one actor* is the safe, partial repair.
 
 ## How others do it
 
@@ -319,6 +481,7 @@ program with very many quiet actors spends its hundredth without freeing what it
 | **Linux** | The [big reader lock](https://lwn.net/Articles/378911/) has one lock for each processor. A reader takes its own, a writer takes all of them. The article says that it fits "only in cases where read-only use predominates by a large margin". | The proposal is this lock. References are the readers, the search is the writer. |
 | **Bacon and Rajan**, a collector for Java | Counts are changed in epochs, and decrements are applied one epoch later. Before freeing a circle, two tests check whether another task interfered: Σ and Δ. We read [their patent](https://patents.google.com/patent/US7216136B2/en). We could not open the paper of 2001. | Finding candidates and proving them dead are separate steps. As we understand it, versions would play the part of the Δ-test. The delay does not fit `Drop`. |
 | **Pony** | One [cycle detector](https://github.com/ponylang/ponyc/blob/main/src/libponyrt/gc/cycle.c) for all actors. First every actor reported to it, which made it a bottleneck. Now only blocked actors do, and it runs at intervals. Its authors write that changes for speed "introduced race conditions" and warn: "Tread carefully." | Pacing worked. Reducing the candidates paid off there, and it cost correctness for a while. |
+| **Go** and other concurrent collectors | The program tells the collector about changes while it marks, with a [write barrier](https://go.dev/blog/ismmkeynote). | A report is such a barrier. It is needed only at the start of a call and not at every write, because only the owner of a turn can write. |
 | **Python** without the global lock | [Pauses all threads](https://github.com/python/cpython/blob/main/InternalDocs/garbage_collector.md) and "always scans all container objects" | A complete scan is acceptable to a large project. The pause is its price. |
 | **Nim** | [ORC](https://github.com/nim-lang/Nim/blob/devel/lib/system/orc.nim) keeps suspects for each thread. If a search frees less than half of what it touched, the next one waits longer. | A list needs pacing as well |
 | **Swift** | Counts only. Circles leak unless a reference is `weak`. *(From memory.)* The word of an object has [30 bits for the strong count](https://github.com/swiftlang/swift/blob/main/stdlib/public/SwiftShims/swift/shims/RefCount.h) and moves to a side table if needed. | A smaller count is workable |
@@ -330,15 +493,20 @@ program with very many quiet actors spends its hundredth without freeing what it
 
 The checker tries **every** execution of a few small threads, including the stale values that
 arm64 may return for relaxed reads. It covers relaxed, acquire and release operations. It is
-kept outside the repository for now. Fifteen correct models passed:
+kept outside the repository for now. Twenty correct models passed:
 
 - the gate of today and the gate in two parts, each with one task and with two,
 - versions with two objects and up to five moves, with three objects, with two tasks, with a
-  reference handed to another task, with a `weak` load and with an actor call that empties a field,
-- suspects with a mark in the word of the count.
+  reference handed to another task, with a `weak` load and with an actor call that empties a
+  field,
+- suspects with a mark in the word of the count,
+- reading in chunks, while a task calls the actor, changes its field, leaves and drops the actor,
+- the comparison with announcement and reports: one task that moves three times, two tasks that
+  move once and twice, and a `weak` load.
 
-In each of them the search also freed the group in some executions. A model that never frees
-anything would prove nothing. Twelve models that we broke on purpose all failed:
+In each of them, except the one for reading, the search also freed the group in some
+executions. A model that never frees anything would prove nothing. Twenty-four models that we
+broke on purpose all failed. Twelve belong to the gate, versions and suspects:
 
 | Broken on purpose | What happens |
 | --- | --- |
@@ -350,13 +518,30 @@ anything would prove nothing. Twelve models that we broke on purpose all failed:
 | Actor calls admitted after the fields were read | An object is freed in use |
 | The mark for suspects outside the word of the count | A dead group is on no list |
 
-**What it does not show.** It checks the design and not the code of the runtime. It knows two
-parts and not more. It leaves out sequential consistency and one effect of arm64, a relaxed read
-that sees a write which depends on it. The checker itself is new and has no proof. We first used
-loom 0.7.3. It did not try all orders when a loop with compare and swap was involved: in a tiny
-program it found one of three possible results. Do not use its silence as evidence here.
+The other twelve belong to step 2. Each of them uses an object after it was freed, or frees it
+while another task still uses it:
 
-### What the change needs
+| Reading | Comparing |
+| --- | --- |
+| A call does not report | A part gets the bit while a task is still inside |
+| A dying actor does not report | A task does not report its reference |
+| The search looks for reports only once | The search ignores the reports |
+| It sets aside the called actor, but not what it leads to | Counts are read before the announcement |
+| It reads an actor that has a turn | Counts are not compared, or are read without `Acquire` |
+| | A `weak` load does not ask whether the target is dead |
+
+Reading without `Acquire` was our own mistake. The first version of the design did it, and the
+checker refused it.
+
+**What it does not show.** It checks the design and not the code of the runtime. It knows two
+parts and not more, and groups of two and three objects. It does not cover deciding again after
+a report, slices, arrays that are read in parts, or marks on mutexes. We argued these above. It
+leaves out sequential consistency and one effect of arm64, a relaxed read that sees a write
+which depends on it. The checker itself is new and has no proof. We first used loom 0.7.3. It
+did not try all orders when a loop with compare and swap was involved: in a tiny program it
+found one of three possible results. Do not use its silence as evidence here.
+
+### What step 1 needs
 
 - **Kani.** Give the functions a slice of parts, so that the harnesses can use two. Extend
   `proof_actor_edges_recheck`, `proof_actor_edges_identify` and `proof_actor_edges_singleton`
@@ -371,27 +556,70 @@ program it found one of three possible results. Do not use its silence as eviden
   take references during the searches, under the sanitizers, on arm64 and x64.
 - `./scripts/verify-unsafe.sh`, complete, as for every change to ARC.
 
+### What step 2 needs
+
+- **Kani.** The harnesses `proof_actor_edges_recheck`, `_identify`, `_singleton`,
+  `_pin_return`, `proof_mutex_pause` and `proof_weak_actor_pins` describe pins and a closed
+  gate. They have to be written again for marks and reports. New ones: a call, a death and a
+  lock each clear the mark and report. A reported object and all it leads to are set aside. A
+  chunk of an array covers each element once. A `weak` load of a dead target gives `nil`.
+- **The graph test** in `arc/actors/graph.rs` compares all graphs of three objects with plain
+  reachability. Add a report after every possible step of the search. The answer must never
+  contain an object that is reachable, and without reports it must contain every dead one.
+- **Mutations.** Each broken version in the table above, in the real source.
+- **Miri**, with many seeds: calls, deaths, locks and weak loads against a search that reads one
+  object for each chunk.
+- **Stress.** The programs of step 1 with a graph that changes all the time, on arm64 and x64
+  under the sanitizers, for hours.
+
 ## Plan
 
-**Step 1 is the repair. It needs none of the later steps.**
+Step 1 and step 2 are one piece of work in separate commits. Step 1 can land without step 2.
 
 | Step | Work | Go on if |
 | --- | --- | --- |
 | 1a | Add two workloads to `stress/parallel_scaling.finch`: each task uses its own shared object with a `String`, and its own shared closure. | Both fail the limit of 4 between one task and eight. Otherwise find out why first. |
-| 1b | Divide the counter in `arc/actors.rs`. `header.rs` and `weak.rs` keep calling `retain_guard()`. Add the proofs and mutations above. | Both workloads stay under 4. One task is at most 2% slower. All checks pass. Then land it and close the bug. |
-| 1c | Repeat the Wisp test with 1, 8 and 16 tasks | This decides about the next steps in [the RFC on shared objects](shared-object-calls.md#plan), not about 1b |
-| 2 | *Only if a profile still shows the gate:* first a single atomic addition in `rt_rc_inc`, then the filter by type, then versions | At least 5% more requests in Wisp with 8 tasks for each |
-| 3 | *Only if pauses matter in a program:* a design for searching one actor at a time | A call to an unrelated actor stays under 1 ms with 100,000 objects elsewhere |
+| 1b | Divide the counter in `arc/actors.rs`. `header.rs` and `weak.rs` keep calling `retain_guard()`. Add the proofs and mutations for step 1. | Both workloads stay under 4. One task is at most 2% slower. All checks pass. Then land it and close the bug. |
+| 1c | Repeat the Wisp test with 1, 8 and 16 tasks | This decides about the next steps in [the RFC on shared objects](shared-object-calls.md#plan), not about step 2 |
+| 2a | Add a test that measures the longest call during a search, with 100,000 and 1,000,000 objects elsewhere and in the called actor. Merge `wip/faster-locks-and-deadlock-check` first. | It fails today |
+| 2b | The announcement, reports of references, and retirement with open parts. Actor calls still stop as today. | With a million dead objects, no task waits longer than 0.1 ms to take a reference |
+| 2c | Marks and the desk for actors, mutexes and dying actors. Reading in chunks, also inside arrays and tables. No pins. | The limits below |
+| 2d | Slices of 1 ms that go on at later safe points | With one worker, other tasks wait at most 5 ms for a search |
+| 2e | The complete checks for step 2, on all three platforms | All pass, and every mutation fails where it should |
+
+**Limits for step 2**, on a computer that is not overloaded:
+
+| | Limit |
+| --- | --- |
+| Call to an unrelated actor, with 100,000 and with 1,000,000 objects elsewhere | Under 1 ms, and not above twice the longest call without a search |
+| Call to the actor that is being read | Under 1 ms |
+| A call without a search, and a retain and release | At most 2% slower than after step 1 |
+| Processor time of one search over a million objects | At most 1.5 times today's |
+| A dead group without other load | Freed as soon as today in a small program |
+
+**Not planned.** If a profile still shows the gate after step 1: a single atomic addition in
+`rt_rc_inc`, then the filter by type, each only for at least 5% more requests in Wisp with 8
+tasks.
+
+**Size.** Step 1 is one source file and three proofs. Step 2 is an estimate: about ten source
+files, mostly in `arc/`, with small changes in `sync/actor.rs`, its registry, the mutex and the
+array and table visitors. Perhaps 1,000 lines, and as many again for tests. Six proofs to write
+again, about six new ones and a dozen mutations.
 
 ## Unresolved questions
 
-Decided on 23 December 2026: divide the counter, as [described above](#the-proposal-divide-the-counter).
+Decided on 23 December 2026: divide the counter, as [described
+above](#the-proposal-divide-the-counter).
 
-34. **Which objects should a search check?** *Recommended: keep today's paced search.* Work on
-    its pauses if a program shows that they matter, before any list of suspects.
-35. **Should the small checker join the repository** and run with the other checks? *Recommended:
-    yes, with step 1b.* It takes two seconds. This also bears on
-    [question 18](../questions.md).
+34. **Which objects should a search check?** *Recommended: keep today's paced search* over
+    everything that idle actors can reach. Suspects would cost something on every release and
+    would not shorten the pauses.
+35. **Should the small checker join the repository** and run with the other checks?
+    *Recommended: yes, with step 1b.* It takes half a minute, or three seconds without its
+    largest case. This also bears on [question 18](../questions.md).
+36. **May a dead group in a very large program stay for up to twice as long** in exchange for
+    short pauses? With a million objects that is 29 seconds and not 15. *Recommended: yes.* Small
+    programs are not affected.
 
 ## What was checked
 
@@ -403,13 +631,19 @@ and 4.
 - The checker, with the results above.
 - The copies of the loops. They are not the runtime: there is no scheduler, no destructor and
   no other work. The real gain has to come from step 1b.
+- Copies of both searches, with calls from another thread. Their objects are simpler than those
+  of the runtime, which takes about five times as long for each. So a chunk takes longer there
+  too.
+- Copies of the comparison and the retirement, one thread, one run.
 - The two Finch programs, for freed actors and for pauses, with the compiler installed on 22
   December. That one does not have the limit of `e9a8a04f`, so its searches are more frequent.
-  The length of a pause does not depend on the limit. Freeing actors was run once and pauses twice.
+  The length of a pause does not depend on the limit. Freeing actors was run once and pauses
+  twice.
 
 **Read, not run**
 
-- The collector, the headers, weak references, actor turns and the existing proofs.
+- The collector, the headers, weak references, actor turns and the existing proofs, and the
+  owner tables and the mutex on `wip/faster-locks-and-deadlock-check`.
 - The sources linked above.
 
 **Taken from elsewhere**
@@ -419,6 +653,7 @@ and 4.
 **Guessed**
 
 - That x64 and Linux show the same gain. The bug itself was measured on Linux arm64.
+- The size of step 2, and that a chunk of 64 objects stays far below 1 ms in the runtime.
 - That 200 tries is a good number, and that two parts for each core are enough for the extra
   threads of a real program.
 - That a program with much data and constant load could free actors late because its rare

@@ -84,9 +84,12 @@ use objects that were once shared, wait for each other. Numbers 22 to 27 are tak
 ## Unreachable actors
 
 [RFC](open/unreachable-actors.md#unresolved-questions). The counter that all shared objects meet
-at is divided right after the shared connections. These two do not hold that up.
+at is divided right after the shared connections. Then the search stops holding up actor calls.
+None of these questions holds up the first change.
 
 34. **Which objects should that search check?** *Recommended: keep today's search,* which reads
-    everything and uses a hundredth of the time. Work on its pauses if a program needs it.
+    everything that idle actors can reach and uses a hundredth of the time.
 35. **Should the small checker for memory order join the repository?** *Recommended: yes,* with
-    the repair. It takes two seconds.
+    the first change. It takes half a minute, or three seconds without its largest case.
+36. **May a dead group in a very large program stay for up to twice as long** in exchange for
+    short pauses? With a million objects that is 29 seconds and not 15. *Recommended: yes.*
