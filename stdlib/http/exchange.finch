@@ -73,7 +73,7 @@ func http1ReadRequestHead(_ reader: HttpBufReader, from link: tls.SocketLink? = 
     let peer = if let known = link { known.peerAddress().ok() } else { nil }
     let request = Request(
         method: method, url: parts[1], headers: headers, body: [], version: .http1_1,
-        timeoutMs: 0, followRedirects: false, peer: peer, bodyUnread: hasBody
+        timeout: nil, followRedirects: false, peer: peer, bodyUnread: hasBody
     )
     return .ok(RequestHead(request: request, chunked: chunked, length: length, oddExpectation: expectation == .unknown))
 }
@@ -178,12 +178,12 @@ struct Exchange<H: HttpHandler> {
     let clock: RequestClock
     let handler: H
     let stopping: tasks.Cancellation
-    let refusedMs: Int = httpRefusedTimeoutMs
-    let silenceMs: Int = httpSilenceMs
+    let refusedLimit: time.Duration = httpRefusedLimit
+    let silence: time.Duration = httpSilence
 }
 
 // Anybody can cause a refusal, so a handler must not take long to shape one.
-let httpRefusedTimeoutMs = 5_000
+let httpRefusedLimit = time.Duration.seconds(5)
 
 impl<H: HttpHandler> Exchange<H> {
     // The answer and everything that a wrapper keeps in it are gone when this
@@ -232,9 +232,7 @@ impl<H: HttpHandler> Exchange<H> {
                 }
             }
             case let .receive(atMost, within, run) => {
-                // More than 30 years is no limit.
-                let ms = within.asMilliseconds()
-                self.clock.startBody(until: if ms < 1_000_000_000_000 { begun + ms } else { Int.max })
+                self.clock.startBody(until: httpDeadline(within, from: begun))
                 let body = head.bodyIfAny(self.reader, atMost: atMost)
                 let incoming = IncomingBody(state: body, reader: self.reader, clock: self.clock)
                 let source = BodyReader(pull: { n in incoming.pull(n) }, incoming: .some(incoming))
@@ -270,7 +268,7 @@ impl<H: HttpHandler> Exchange<H> {
         self.reader.asks = false
         let text = f"{status} {httpReasonPhrase(status)}"
         let refusal = Refusal(status: status, text: text, request: request)
-        let made: Result<Answer, TimeoutError<Never>> = tasks.withTimeout(milliseconds: self.refusedMs) {
+        let made: Result<Answer, TimeoutError<Never>> = tasks.withTimeout(self.refusedLimit) {
             .ok(self.handler.refused(refusal))
         }
         let method = request.map { r in r.method } ?? .get
@@ -297,7 +295,7 @@ impl<H: HttpHandler> Exchange<H> {
             }
             case let .pieces(length, run) => {
                 return httpSendPieces(self.reply, answer, length: length, http1_0: self.reader.http1_0,
-                    isHead: method == .head, silenceMs: self.silenceMs, stopping: self.stopping, run)
+                    isHead: method == .head, silence: self.silence, stopping: self.stopping, run)
             }
         }
     }

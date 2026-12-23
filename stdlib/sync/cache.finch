@@ -47,13 +47,13 @@ impl<K: Hashable & Send, V: Send, E: Send> Cache<K, V, E> {
     /// them, and so does a full cache. It holds at most `atMost` values, and loads that
     /// are running count too. Fewer than 2 stops the program.
     pub static func new(atMost: Int) -> Cache<K, V, E> {
-        Cache<K, V, E>.build(atMost: atMost, ending: nil, staleFor: time.Duration.zero(), readBy: nil)
+        Cache<K, V, E>.build(atMost: atMost, ending: nil, staleFor: time.Duration.zero, readBy: nil)
     }
 
     /// Create an empty cache whose values end `lasting` after their load began. With
     /// zero nothing is kept, but callers at the same moment still share one load.
     pub static func new(atMost: Int, lasting: time.Duration) -> Cache<K, V, E> {
-        Cache<K, V, E>.new(atMost: atMost, lasting: lasting, staleFor: time.Duration.zero())
+        Cache<K, V, E>.new(atMost: atMost, lasting: lasting, staleFor: time.Duration.zero)
     }
 
     /// Show an old value for another `staleFor` while one caller loads a new one.
@@ -69,7 +69,7 @@ impl<K: Hashable & Send, V: Send, E: Send> Cache<K, V, E> {
         atMost: Int, lasting: time.Duration, clock: (() -> time.Duration) & Send
     ) -> Cache<K, V, E> {
         Cache<K, V, E>.new(
-            atMost: atMost, lasting: lasting, staleFor: time.Duration.zero(), clock: clock)
+            atMost: atMost, lasting: lasting, staleFor: time.Duration.zero, clock: clock)
     }
 
     /// Set the bound, both periods and the clock.

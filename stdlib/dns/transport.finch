@@ -20,6 +20,7 @@ import http
 import io
 import ip
 import tasks
+import time
 import tls
 
 impl DnsClient {
@@ -54,16 +55,16 @@ enum DnsRoute {
 }
 
 impl DnsRoute {
-    func query(_ name: String, _ kind: RecordType, _ timeout: Int) -> Result<DnsAnswer, ResolveError> {
-        if timeout <= 0 { return .err(.timedOut) }
+    func query(_ name: String, _ kind: RecordType, _ timeout: time.Duration) -> Result<DnsAnswer, ResolveError> {
+        if timeout.isZero() { return .err(.timedOut) }
         // One budget covers question construction, connection, authentication,
         // any TCP fallback, and parsing. Outer task cancellation still unwinds.
         let route = self
-        return tasks.withTimeout(milliseconds: timeout) { route.exchange(name, kind, timeout) }
+        return tasks.withTimeout(timeout) { route.exchange(name, kind, timeout) }
             .mapError { e in e.flattened(expired: .timedOut) }
     }
 
-    func exchange(_ name: String, _ kind: RecordType, _ timeout: Int) -> Result<DnsAnswer, ResolveError> {
+    func exchange(_ name: String, _ kind: RecordType, _ timeout: time.Duration) -> Result<DnsAnswer, ResolveError> {
         match self {
             case let .udp(server) => (socketQuestion(name, kind)?).viaDatagram(server, timeout)
             case let .tcp(server) => (socketQuestion(name, kind)?).viaTcp(server)

@@ -23,31 +23,31 @@ pub class Server {
     let maxInFlight: Int
     let maxHeaderBytes: Int
     let maxBodyBytes: Int
-    let graceMs: Int
-    let readTimeoutMs: Int
-    let bodyTimeoutMs: Int
-    let writeTimeoutMs: Int
-    let dropWithinMs: Int
+    let grace: time.Duration
+    let readTimeout: time.Duration?
+    let bodyTimeout: time.Duration?
+    let writeTimeout: time.Duration?
+    let dropWithin: time.Duration
     let maxDropping: Int
     // The longest silence of a refused client. Tests shorten it.
-    let dropIdleMs: Int = 5000
+    let dropIdle: time.Duration = time.Duration.seconds(5)
     // The time a handler has to shape a refusal. Tests shorten it.
-    let refusedMs: Int = httpRefusedTimeoutMs
+    let refusedLimit: time.Duration = httpRefusedLimit
     // The silence of an event stream before a comment. Tests shorten it.
-    let silenceMs: Int = httpSilenceMs
+    let silence: time.Duration = httpSilence
     let identity: tls.TlsServerConfig?
     let started: Atomic<Int> = Atomic(0)
 }
 
 impl Server {
     /// Open a listening socket with a bounded number of active handlers. Header and
-    /// body limits are in bytes. Set `graceMs` to zero to skip the shutdown grace
-    /// period. A client has `readTimeoutMs` to send its headers, `bodyTimeoutMs`
-    /// for each 16 KiB of its body, and `writeTimeoutMs` to take each 16 KiB of
+    /// body limits are in bytes. Set `grace` to zero to skip the shutdown grace
+    /// period. A client has `readTimeout` to send its headers, `bodyTimeout`
+    /// for each 16 KiB of its body, and `writeTimeout` to take each 16 KiB of
     /// the reply. The last two count only while the server waits for the client.
-    /// Zero waits without a limit. A client refused before it
-    /// finished sending may go on for `dropWithinMs`, so that it sees the answer.
-    /// Any other client has two seconds to close after its answer.
+    /// `nil` waits without a limit, and zero is an error for these three. A client
+    /// refused before it finished sending may go on for `dropWithin`, so that it
+    /// sees the answer. Any other client has two seconds to close after its answer.
     /// Up to `maxDropping` clients do so at once, outside `maxInFlight`. When these
     /// places are full, or with zero, the server closes at once. With `tls`, every
     /// connection must use TLS and present this certificate.
@@ -56,16 +56,16 @@ impl Server {
         maxInFlight: Int,
         maxHeaderBytes: Int = 65536,
         maxBodyBytes: Int = 16777216,
-        graceMs: Int = 5000,
-        readTimeoutMs: Int = 30_000,
-        bodyTimeoutMs: Int = httpPieceTimeoutMs,
-        writeTimeoutMs: Int = httpPieceTimeoutMs,
-        dropWithinMs: Int = 30_000,
+        grace: time.Duration = time.Duration.seconds(5),
+        readTimeout: time.Duration? = .some(time.Duration.seconds(30)),
+        bodyTimeout: time.Duration? = .some(httpPieceLimit),
+        writeTimeout: time.Duration? = .some(httpPieceLimit),
+        dropWithin: time.Duration = time.Duration.seconds(30),
         maxDropping: Int = 64,
         tls identity: tls.TlsServerConfig? = nil
     ) -> Result<Server, HttpError> {
-        if maxInFlight <= 0 || maxHeaderBytes <= 0 || maxBodyBytes < 0 || graceMs < 0 ||
-            readTimeoutMs < 0 || bodyTimeoutMs < 0 || writeTimeoutMs < 0 || dropWithinMs < 0 || maxDropping < 0 {
+        if maxInFlight <= 0 || maxHeaderBytes <= 0 || maxBodyBytes < 0 || maxDropping < 0 ||
+            [readTimeout, bodyTimeout, writeTimeout].contains(.some(time.Duration.zero)) {
             return .err(.protocolError("invalid server limits"))
         }
         // Report a bad certificate or key now instead of on every connection.
@@ -75,9 +75,9 @@ impl Server {
         }
         let listener = Listener.bind(address).mapError(httpLinkError)?
         return .ok(Server(listener: listener, maxInFlight: maxInFlight,
-            maxHeaderBytes: maxHeaderBytes, maxBodyBytes: maxBodyBytes, graceMs: graceMs, readTimeoutMs: readTimeoutMs,
-            bodyTimeoutMs: bodyTimeoutMs, writeTimeoutMs: writeTimeoutMs, dropWithinMs: dropWithinMs,
-            maxDropping: if dropWithinMs == 0 { 0 } else { maxDropping },
+            maxHeaderBytes: maxHeaderBytes, maxBodyBytes: maxBodyBytes, grace: grace, readTimeout: readTimeout,
+            bodyTimeout: bodyTimeout, writeTimeout: writeTimeout, dropWithin: dropWithin,
+            maxDropping: if dropWithin.isZero() { 0 } else { maxDropping },
             identity: identity.map { config in config.withAlpn(["http/1.1"]) }))
     }
 
@@ -114,8 +114,8 @@ impl Server {
                 }
                 run.stopping.cancel()
                 listener.close()
-                if self.graceMs > 0 && !run.drained.isCancelled() {
-                    let _: Result<Void, TimeoutError<Never>> = tasks.withTimeout(milliseconds: self.graceMs) {
+                if !self.grace.isZero() && !run.drained.isCancelled() {
+                    let _: Result<Void, TimeoutError<Never>> = tasks.withTimeout(self.grace) {
                         httpWaitForSignal(run.drained)
                         return .ok(())
                     }
@@ -222,7 +222,7 @@ impl Server {
                 if answered.isDone {
                     answered.finish()
                 } else {
-                    answered.drop(withinMs: self.dropWithinMs, idleMs: self.dropIdleMs)
+                    answered.drop(within: self.dropWithin, idle: self.dropIdle)
                 }
                 return .ok(())
             }
@@ -235,23 +235,23 @@ impl Server {
         _ connection: Socket, _ handler: H, _ stopping: tasks.Cancellation
     ) -> RefusedClient? {
         // A TLS handshake uses up part of the time to send a request.
-        let clock = RequestClock.start(headersMs: self.readTimeoutMs, bodyMs: self.bodyTimeoutMs)
+        let clock = RequestClock.start(headers: self.readTimeout, body: self.bodyTimeout)
         guard let link = self.secured(connection) else { return nil }
-        let reply = ReplyLink(link: link, limitMs: self.writeTimeoutMs)
+        let reply = ReplyLink(link: link, limit: self.writeTimeout)
         let reader = HttpBufReader.create({ n in clock.read(link, n) })
         reader.headerBytesLeft = self.maxHeaderBytes
         reader.maxBodyBytes = self.maxBodyBytes
         reader.reply = .some(reply)
         let ended = Exchange(reply: reply, reader: reader, clock: clock, handler: handler, stopping: stopping,
-            refusedMs: self.refusedMs, silenceMs: self.silenceMs).run()
+            refusedLimit: self.refusedLimit, silence: self.silence).run()
         if ended.rest.isNone { reply.close() }
         return ended.rest
     }
 
     func secured(_ socket: Socket) -> tls.SocketLink? {
         guard let config = self.identity else { return .some(tls.SocketLink.plain(socket)) }
-        if self.readTimeoutMs == 0 { return tls.SocketLink.server(socket, config: config).ok() }
-        return tasks.withTimeout(milliseconds: self.readTimeoutMs) {
+        guard let limit = self.readTimeout else { return tls.SocketLink.server(socket, config: config).ok() }
+        return tasks.withTimeout(limit) {
             tls.SocketLink.server(socket, config: config)
         }.ok()
     }
@@ -436,7 +436,7 @@ impl ServerRun {
 /// so idle servers do no periodic polling for changes in the listener.
 func httpWaitForSignal(_ token: tasks.Cancellation) {
     let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(token) {
-        while !token.isCancelled() { tasks.sleep(milliseconds: 3600000) }
+        while !token.isCancelled() { tasks.sleep(time.Duration.hours(1)) }
         return .ok(())
     }
 }

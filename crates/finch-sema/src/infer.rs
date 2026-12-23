@@ -4223,8 +4223,10 @@ impl<'a> FnChecker<'a> {
             targs.clone_from(args);
         }
 
-        // Built-in opaque runtime handle constructors.
-        if let Some(wk) = WellKnown::from_def_id(tdef) {
+        // Built-in opaque runtime handle constructors. `Duration` is an ordinary struct.
+        if let Some(wk) = WellKnown::from_def_id(tdef)
+            && wk != WellKnown::Duration
+        {
             return self.check_builtin_opaque_ctor(wk, &targs, args, span);
         }
 
@@ -6448,6 +6450,7 @@ impl<'a> FnChecker<'a> {
         let error = Diagnostic::error(format!("type mismatch in {context}: {detail}"))
             .with_code("E0371")
             .with_primary_label(span, detail);
+        let error = error.with_hint(hints::duration(expected, actual));
         self.bag
             .emit(wrapping::explain(error, &ne, payload, optional, edits));
     }

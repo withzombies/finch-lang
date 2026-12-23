@@ -269,7 +269,7 @@ func cacheWithoutAnEndAndWithoutKeeping() {
     let hand = Hand()
     let clock: (() -> time.Duration) & Send = { ms(hand.at.read()) }
     let forever = Tested.build(
-        atMost: 4, ending: nil, staleFor: time.Duration.zero(), readBy: .some(clock))
+        atMost: 4, ending: nil, staleFor: time.Duration.zero, readBy: .some(clock))
     _ = forever.get("k") { .ok(1) }
     hand.move(Int.max)
     #expect(forever.get("k") { .ok(2) } == .ok(1))
@@ -279,7 +279,7 @@ func cacheWithoutAnEndAndWithoutKeeping() {
     _ = unlimited.get("k") { .ok(1) }
     #expect(unlimited.get("k") { .ok(2) } == .ok(1))
 
-    let never = Tested.new(atMost: 4, lasting: time.Duration.zero())
+    let never = Tested.new(atMost: 4, lasting: time.Duration.zero)
     let slow = SlowLoad()
     let sum = Atomic(0)
     withScope { scope in

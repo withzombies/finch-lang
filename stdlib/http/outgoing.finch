@@ -149,7 +149,7 @@ func httpBadHeader(_ error: HttpError) -> Sent {
 
 func httpSendPieces(
     _ reply: ReplyLink, _ answer: Answer, length: Int?, http1_0: Bool, isHead: Bool,
-    silenceMs: Int, stopping: tasks.Cancellation,
+    silence: time.Duration, stopping: tasks.Cancellation,
     _ run: (BodyWriter) -> Result<Void, IOError>
 ) -> Sent {
     if answer.status < 200 || answer.status == 204 || answer.status == 304 {
@@ -173,7 +173,7 @@ func httpSendPieces(
     var beat: Heartbeat? = nil
     if answer.isWatched {
         let text = if headers.contains("content-encoding") || length.isSome { "" } else if framing == .chunks { "3\r\n:\n\n\r\n" } else { ":\n\n" }
-        beat = .some(Heartbeat(silenceMs: silenceMs, comment: text.utf8.toArray()))
+        beat = .some(Heartbeat(silence: silence, comment: text.utf8.toArray()))
     }
     let body = OutgoingBody(reply: reply, framing: framing, left: length ?? 0, head: head, beat: beat)
     let out = BodyWriter(send: { data in body.write(data) }, push: { body.flush() })

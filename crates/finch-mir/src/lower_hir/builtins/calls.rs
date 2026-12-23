@@ -9,7 +9,7 @@ use finch_diagnostics::Span;
 use finch_sema::{HirExpr, Ty, WellKnown};
 
 use super::super::fn_lower::FnLowerer;
-use crate::ir::{MirCallee, Operand};
+use crate::ir::{MirCallee, Operand, Place};
 
 /// The runtime function behind a method or function that needs nothing else.
 pub(super) fn plain(wk: WellKnown) -> Option<&'static str> {
@@ -122,6 +122,15 @@ pub(super) fn plain(wk: WellKnown) -> Option<&'static str> {
     })
 }
 
+/// Native calls with a `time.Duration` among their parameters.
+fn takes_duration(wk: WellKnown) -> bool {
+    use WellKnown::*;
+    matches!(
+        wk,
+        TasksSleep | TasksWithTimeout | StreamBatchedTimedMethod | SocketConnectHostMethod
+    )
+}
+
 /// The checker omits the default arguments of built-in functions. Return the
 /// number of parameters, how many callbacks follow the last default and its
 /// value.
@@ -129,7 +138,8 @@ fn defaults(wk: WellKnown) -> Option<(usize, usize, i64)> {
     use WellKnown::*;
     Some(match wk {
         StringDropFirstMethod | StringDropLastMethod => (1, 0, 1),
-        StreamBatchedMethod => (2, 0, 0),
+        // The runtime reads a negative time as no limit.
+        StreamBatchedMethod => (2, 0, -1),
         ArrayParMapMethod | ArrayParMapOrderedMethod => (2, 1, 0),
         ArrayParEachMethod | StreamParEachMethod => (2, 1, 0),
         ArrayParReduceMethod | StreamParReduceMethod => (4, 3, 0),
@@ -169,7 +179,13 @@ impl FnLowerer<'_, '_> {
         receiver: Vec<Operand>,
         args: &[HirExpr],
     ) -> Option<Vec<Operand>> {
+        let receivers = receiver.len();
         let mut operands = self.eval_all(receiver, args)?;
+        if takes_duration(wk) {
+            for (operand, arg) in operands[receivers..].iter_mut().zip(args) {
+                *operand = self.milliseconds(operand.clone(), arg);
+            }
+        }
         if let Some((parameters, callbacks, value)) = defaults(wk) {
             let missing = parameters.saturating_sub(args.len());
             let at = operands.len().saturating_sub(callbacks);
@@ -177,6 +193,18 @@ impl FnLowerer<'_, '_> {
             operands.splice(at..at, value);
         }
         Some(operands)
+    }
+
+    /// The runtime counts time in milliseconds, the only field of a `Duration`.
+    /// Other values stay as they are.
+    pub(super) fn milliseconds(&mut self, value: Operand, arg: &HirExpr) -> Operand {
+        let ty = self.resolve_ty(&arg.ty);
+        if ty.nominal_def() != Some(WellKnown::Duration.def_id()) {
+            return value;
+        }
+        let ty = self.lower_ty(&ty);
+        let duration = self.b.save(value, ty, arg.span);
+        Operand::Copy(Place::local(duration).field(0))
     }
 
     /// Call a runtime function and return its result.

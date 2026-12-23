@@ -9,6 +9,7 @@
 // ```
 
 import connections
+import time
 
 /// One Redis connection. Tasks can share it and take turns, so each gets its own reply. A
 /// command that is cancelled or fails halfway closes it, because the late reply could

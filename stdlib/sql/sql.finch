@@ -11,6 +11,7 @@
 // ```
 
 import connections
+import time
 
 /// Anything that can run SQL: a single connection, a pool, or a mock.
 pub trait SqlExecutor {

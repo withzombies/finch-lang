@@ -83,11 +83,11 @@ pub struct KitReport: Equatable, Debug {
 
 /// Runs every check, with pools of `limit` connections and `cancelled` requests that end at
 /// some point before their reply. The driver needs `limit` + 1 connections at one time. A
-/// check that takes longer than `withinMilliseconds` counts as a failure.
+/// check that takes longer than `within` counts as a failure.
 pub func checkDriver<D: TestedDriver & Send>(
-    _ driver: D, limit: Int = 4, cancelled: Int = 3000, withinMilliseconds: Int = 60_000
+    _ driver: D, limit: Int = 4, cancelled: Int = 3000, within longest: time.Duration = time.Duration.minutes(1)
 ) -> KitReport where D.Failure: Debug {
-    let kit = Kit(driver: driver, limit: limit, millis: withinMilliseconds, findings: Findings())
+    let kit = Kit(driver: driver, limit: limit, longest: longest, findings: Findings())
     kit.onOneConnection("own answers") { c in kit.answers(c) }
     kit.onOneConnection("a closed connection") { c in kit.closed(c) }
     kit.onOneConnection("a refused request") { c in kit.refusal(c) }
@@ -111,7 +111,7 @@ class Findings {
 struct Kit<D: TestedDriver & Send> {
     let driver: D
     let limit: Int
-    let millis: Int
+    let longest: time.Duration
     let findings: Findings
 }
 
@@ -132,11 +132,11 @@ impl<D: TestedDriver & Send> Kit<D> where D.Failure: Debug {
 
     // A driver that waits forever must not stop the kit.
     func limited(_ name: String, _ check: () -> Void) {
-        let ended = tasks.withTimeout(milliseconds: self.millis) { () -> Result<Void, Never> in
+        let ended = tasks.withTimeout(self.longest) { () -> Result<Void, Never> in
             check()
             return .ok(())
         }
-        self.expect(ended.isOk, f"{name}: did not end within {self.millis} ms")
+        self.expect(ended.isOk, f"{name}: did not end within {self.longest.asMilliseconds()} ms")
     }
 
     // Asks for a number. Without such a request, this only finds out whether any request works.

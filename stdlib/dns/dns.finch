@@ -15,16 +15,16 @@ import tls
 
 /// Resolve through the OS, preserving its order without duplicates.
 /// Numeric literals need neither a worker nor a network packet.
-pub func lookup(_ host: String, timeoutMs: Int) -> Result<[IpAddress], ResolveError> {
-    systemLookup(host, timeoutMs)
+pub func lookup(_ host: String, timeout: time.Duration) -> Result<[IpAddress], ResolveError> {
+    systemLookup(host, timeout)
 }
 
 /// A source of host addresses that can be supplied by the caller, including a test
 /// resolver.
 pub trait HostResolver {
-    /// Look up a host with the supplied timeout in milliseconds. Preserve the
+    /// Look up a host within the supplied time. Preserve the
     /// resolver’s address preference.
-    func lookup(_ host: String, timeoutMs: Int) -> Result<[IpAddress], ResolveError>
+    func lookup(_ host: String, timeout: time.Duration) -> Result<[IpAddress], ResolveError>
 }
 
 /// A resolver backed by the operating system’s name service.
@@ -56,8 +56,8 @@ impl DnsClient {
 
     /// Ask this resolver for records and applicable CNAMEs. The timeout
     /// covers the complete exchange. An empty answer differs from NXDOMAIN.
-    pub func query(_ name: String, type kind: RecordType, timeoutMs: Int) -> Result<DnsAnswer, ResolveError> {
-        self.route.query(name, kind, timeoutMs)
+    pub func query(_ name: String, type kind: RecordType, timeout: time.Duration) -> Result<DnsAnswer, ResolveError> {
+        self.route.query(name, kind, timeout)
     }
 }
 
@@ -190,8 +190,8 @@ impl Display for ResolveError {
 }
 
 impl HostResolver for Resolver {
-    func lookup(_ host: String, timeoutMs: Int) -> Result<[IpAddress], ResolveError> {
-        systemLookup(host, timeoutMs)
+    func lookup(_ host: String, timeout: time.Duration) -> Result<[IpAddress], ResolveError> {
+        systemLookup(host, timeout)
     }
 }
 
@@ -223,8 +223,8 @@ func failure(_ host: String, _ status: Int, _ detail: Int) -> ResolveError {
     return .protocolError
 }
 
-func systemLookup(_ host: String, _ timeout: Int) -> Result<[IpAddress], ResolveError> {
-    let (status, detail, bytes) = rt_dns_lookup(host, timeout)
+func systemLookup(_ host: String, _ timeout: time.Duration) -> Result<[IpAddress], ResolveError> {
+    let (status, detail, bytes) = rt_dns_lookup(host, timeout.asMilliseconds())
     if status != 0 { return .err(failure(host, status, detail)) }
     var result: [IpAddress] = []
     var i = 0

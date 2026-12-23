@@ -82,13 +82,13 @@ class Migration(unittest.TestCase):
     def test_the_limits_of_a_server(self):
         new, notes = migrate("a.finch", "func f() {\n    http.Server.bind(a, maxInFlight: 4, graceMs: 0, readTimeoutMs: 0,\n"
                              "        bodyTimeoutMs: 10_000, writeTimeoutMs: slow, dropWithinMs: 0)\n}\n")
-        self.assertIn("grace: time.Duration.zero(), readTimeout: nil,\n        bodyTimeout: .some(time.Duration.seconds(10)), "
-                      "writeTimeout: .some(time.Duration.milliseconds(slow)), dropWithin: time.Duration.zero())", new)
+        self.assertIn("grace: time.Duration.zero, readTimeout: nil,\n        bodyTimeout: .some(time.Duration.seconds(10)), "
+                      "writeTimeout: .some(time.Duration.milliseconds(slow)), dropWithin: time.Duration.zero)", new)
         self.assertEqual(notes.count("0 meant no limit"), 1)
 
     def test_markdown_and_rust(self):
         new, _ = migrate("a.md", "```finch\nimport tasks\nfunc main() { tasks.sleep(milliseconds: 0) }\n```\n")
-        self.assertIn("import time\nfunc main() { tasks.sleep(time.Duration.zero()) }", new)
+        self.assertIn("import time\nfunc main() { tasks.sleep(time.Duration.zero) }", new)
         new, _ = migrate("a.rs", 'const A: &str = r#"\nimport tasks\nfunc main() { tasks.sleep(milliseconds: 2000) }\n"#;\nfn sleep(milliseconds: u64) {}\n')
         self.assertIn("import time\nfunc main() { tasks.sleep(time.Duration.seconds(2)) }", new)
         self.assertIn("fn sleep(milliseconds: u64) {}", new)

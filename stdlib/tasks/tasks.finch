@@ -15,13 +15,14 @@
 // ```
 
 import tasks
+import time
 
-/// Remaining request time, rounded up to the next millisecond. An absent
-/// budget returns nil. An expired budget returns zero.
-pub func remainingMilliseconds() -> Int? {
+/// The time left until the deadline of the running task, rounded up to the next
+/// millisecond. Zero means that no time is left and `nil` that there is no deadline.
+pub func remainingTime() -> time.Duration? {
     let remaining = rt_task_remaining_ms()
     if remaining < 0 { return nil }
-    return .some(remaining)
+    return .some(time.Duration.milliseconds(remaining))
 }
 
 // Declared by the compiler. This module adds the method.
@@ -66,32 +67,32 @@ impl<T: Send> Scoped<T> {
 pub struct RetryPolicy: Equatable, Debug, Encode, Decode {
     /// Maximum total attempts to execute (values `<= 1` execute once with no retries).
     pub let maxAttempts: Int
-    /// Milliseconds to wait between consecutive attempts (`<= 0` retries immediately).
-    pub let delayMs: Int
+    /// The pause between two attempts. Zero retries immediately.
+    pub let delay: time.Duration
 }
 
 impl RetryPolicy {
     /// Creates a policy that retries immediately without sleeping between attempts.
     pub static func immediate(attempts: Int) -> RetryPolicy {
-        RetryPolicy(maxAttempts: attempts, delayMs: 0)
+        RetryPolicy(maxAttempts: attempts, delay: time.Duration.zero)
     }
 
-    /// Creates a policy with a fixed millisecond delay between failed attempts.
-    pub static func fixed(attempts: Int, delayMs: Int) -> RetryPolicy {
-        RetryPolicy(maxAttempts: attempts, delayMs: delayMs)
+    /// Creates a policy with the same pause after each failed attempt.
+    pub static func fixed(attempts: Int, delay: time.Duration) -> RetryPolicy {
+        RetryPolicy(maxAttempts: attempts, delay: delay)
     }
 
-    /// Returns `true` when `maxAttempts >= 1` and `delayMs >= 0`.
+    /// Returns `true` when `maxAttempts >= 1`.
     pub func isValid() -> Bool {
-        self.maxAttempts >= 1 && self.delayMs >= 0
+        self.maxAttempts >= 1
     }
 }
 
-/// Runs `operation` up to `attempts` times, sleeping `delayMs` between failures,
+/// Runs `operation` up to `attempts` times, sleeping `delay` between failures,
 /// returning the first `.ok` value or the final `.err` error.
 pub func retry<T, E>(
     attempts: Int,
-    delayMs: Int,
+    delay: time.Duration,
     operation: () -> Result<T, E>
 ) -> Result<T, E> {
     let limit = if attempts < 1 { 1 } else { attempts }
@@ -100,11 +101,11 @@ pub func retry<T, E>(
         match operation() {
             case let .ok(value) => { return .ok(value) }
             case let .err(error) => {
-                if remainingMilliseconds() == .some(0) { return .err(error) }
-                if delayMs > 0 {
-                    tasks.sleep(milliseconds: delayMs)
+                if remainingTime() == .some(time.Duration.zero) { return .err(error) }
+                if !delay.isZero() {
+                    tasks.sleep(delay)
                 }
-                if remainingMilliseconds() == .some(0) { return .err(error) }
+                if remainingTime() == .some(time.Duration.zero) { return .err(error) }
             }
         }
         attempt += 1
@@ -117,7 +118,7 @@ pub func retryWithPolicy<T, E>(
     _ policy: RetryPolicy,
     operation: () -> Result<T, E>
 ) -> Result<T, E> {
-    retry(attempts: policy.maxAttempts, delayMs: policy.delayMs, operation: operation)
+    retry(attempts: policy.maxAttempts, delay: policy.delay, operation: operation)
 }
 
 /// Run every transform and wait for all results, even after an error.

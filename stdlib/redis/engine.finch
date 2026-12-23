@@ -13,6 +13,7 @@
 /// shared by `InMemoryKvStore` and `serveRedisSession`.
 pub class KvEngine {
     let data: Mutex<[String: KvEntry]>
+    // Logical milliseconds.
     let clock: Atomic<Int>
 }
 
@@ -23,9 +24,9 @@ impl KvEngine {
         return KvEngine(data: Mutex(empty), clock: Atomic(0))
     }
 
-    /// Advances the logical clock used by `SETEX` / `SET .. EX`.
-    pub func advanceClock(seconds: Int) {
-        _ = self.clock.add(seconds)
+    /// Advances the logical clock used by `SETEX`, `PSETEX` and `SET .. EX`.
+    pub func advanceClock(by step: time.Duration) {
+        _ = self.clock.add(step.asMilliseconds())
     }
 
     /// Executes one command for `database` and returns the reply shaped for
@@ -65,6 +66,9 @@ enum KvChange {
     case stored(String, KvEntry)
     case removed([String])
 }
+
+// About 100,000 years. Sums of the clock and a lifetime then stay in range.
+let longestLifetimeSeconds: Int = 3_153_600_000_000
 
 func wrongTypeMessage() -> String {
     "WRONGTYPE Operation against a key holding the wrong kind of value"
@@ -163,10 +167,10 @@ func applyKv(
                 guard let secs = parseDecimal(args[i + 1]) else {
                     return (.unchanged, .serverError(notIntegerMessage()))
                 }
-                if secs <= 0 {
+                if secs <= 0 || secs > longestLifetimeSeconds {
                     return (.unchanged, .serverError("ERR invalid expire time in 'set' command"))
                 }
-                expiresAt = now + secs
+                expiresAt = now + secs * 1000
                 i += 2
             } else {
                 return (.unchanged, .serverError("ERR syntax error"))
@@ -180,17 +184,18 @@ func applyKv(
         }
         return (.stored(key, .text(args[2], expiresAt)), .simpleString("OK"))
     }
-    if name == "setex" {
+    if name == "setex" || name == "psetex" {
         if argc != 4 {
             return (.unchanged, wrongArgs(name))
         }
-        guard let secs = parseDecimal(args[2]) else {
+        guard let count = parseDecimal(args[2]) else {
             return (.unchanged, .serverError(notIntegerMessage()))
         }
-        if secs <= 0 {
-            return (.unchanged, .serverError("ERR invalid expire time in 'setex' command"))
+        let unit = if name == "setex" { 1000 } else { 1 }
+        if count <= 0 || count > longestLifetimeSeconds * 1000 / unit {
+            return (.unchanged, .serverError(f"ERR invalid expire time in '{name}' command"))
         }
-        return (.stored(prefix + args[1], .text(args[3], now + secs)), .simpleString("OK"))
+        return (.stored(prefix + args[1], .text(args[3], now + count * unit)), .simpleString("OK"))
     }
     if name == "setnx" {
         if argc != 3 {

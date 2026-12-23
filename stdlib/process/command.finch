@@ -35,7 +35,7 @@ pub struct Command: Equatable, Debug {
     let stdinMode: StdinMode
     let stdoutMode: StdoutMode
     let stderrMode: StderrMode
-    let timeoutMillis: Int
+    let limit: time.Duration? = nil
 }
 
 impl Command {
@@ -51,8 +51,7 @@ impl Command {
             envRemovals: [],
             stdinMode: .automatic,
             stdoutMode: .automatic,
-            stderrMode: .piped,
-            timeoutMillis: 0
+            stderrMode: .piped
         )
     }
 
@@ -204,10 +203,10 @@ impl Command {
         self.copy(stdoutMode: .piped, stderrMode: .mergeToStdout)
     }
 
-    /// Set a deadline in milliseconds. Exceeding it stops the job and returns
-    /// `.err(.timedOut(ms))`. Zero leaves the command without its own deadline.
-    pub func timeoutMs(_ ms: Int) -> Command {
-        self.copy(timeoutMillis: ms)
+    /// Stop the job after this time and return `.err(.timedOut(limit))`. With zero the
+    /// command does not start. Without this call it has no time limit of its own.
+    pub func timeout(_ limit: time.Duration) -> Command {
+        self.copy(limit: .some(limit))
     }
 }
 
@@ -296,7 +295,6 @@ func validateStages(_ stages: [Command], interactive: Bool = false) -> Result<Vo
         if cmd.program.isEmpty || cmd.program.contains("\u{0}") {
             return .err(.invalidInput("expected a nonempty program without NUL"))
         }
-        if cmd.timeoutMillis < 0 { return .err(.invalidInput("negative command timeout")) }
         let limit = 4_096
         if cmd.argList.count > limit || cmd.envOverrides.count > limit || cmd.envRemovals.count > limit {
             return .err(.invalidInput("too many arguments or environment entries"))
@@ -348,23 +346,24 @@ func validateStages(_ stages: [Command], interactive: Bool = false) -> Result<Vo
 }
 
 func encodePipelineSpecWire(
-    _ stages: [Command], interactive: Bool, timeoutMs: Int, maxOutputBytes: Int
+    _ stages: [Command], interactive: Bool, timeout: time.Duration?, maxOutputBytes: Int
 ) -> Result<[UInt8], ProcessError> {
-    if timeoutMs < 0 || maxOutputBytes < 0 { return .err(.invalidInput("negative time or output limit")) }
+    if maxOutputBytes < 0 { return .err(.invalidInput("negative output limit")) }
     validateStages(stages, interactive: interactive)?
     let first = stages[0]
     let last = stages[stages.count - 1]
-    var deadline = timeoutMs
+    var shortest = timeout
     for stage in stages {
-        if stage.timeoutMillis > 0 && (deadline == 0 || stage.timeoutMillis < deadline) {
-            deadline = stage.timeoutMillis
-        }
+        guard let limit = stage.limit else { continue }
+        if (shortest ?? limit).compare(to: limit) != .less { shortest = .some(limit) }
     }
+    if let limit = shortest, limit.isZero() { return .err(.timedOut(limit)) }
     let (inputMode, payload) = first.stdinMode.wire(interactive: interactive)
     let w = bytes.ByteWriter.empty()
     w.writeU8(UInt8(1))
     w.writeU32BE(UInt32(stages.count))
-    w.writeI64BE(Int64(deadline))
+    // The runtime reads 0 as no limit.
+    w.writeI64BE(Int64(shortest.map { limit in limit.asMilliseconds() } ?? 0))
     w.writeI64BE(Int64(maxOutputBytes))
     w.writeU8(inputMode)
     w.writeLengthPrefixedU32BE(payload)

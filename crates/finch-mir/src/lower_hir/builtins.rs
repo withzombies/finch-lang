@@ -272,7 +272,7 @@ impl FnLowerer<'_, '_> {
                 self.lower_with_locks(args, ret_ty, span)
             }
             TasksSleep | TasksYieldNow => {
-                let operands = self.eval_all(vec![Operand::NULL], args)?;
+                let operands = self.eval_call(wk, vec![Operand::NULL], args)?;
                 let symbol = if wk == TasksSleep {
                     RT_SLEEP_MS
                 } else {

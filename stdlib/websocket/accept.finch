@@ -31,8 +31,8 @@ pub struct AcceptOptions: Debug {
     /// Maximum bytes in one incoming or outgoing message, including all fragments.
     pub let maxMessageBytes: Int = 8_388_608
     /// Time between pings. End the connection if a pending receive hears nothing
-    /// for a whole interval after a ping. Zero turns pings off.
-    pub let pingIntervalMs: Int = 30_000
+    /// for a whole interval after a ping. `nil` turns pings off.
+    pub let pingInterval: time.Duration? = .some(time.Duration.seconds(30))
 }
 
 /// Answer a WebSocket opening request. Return the result from an upgrade
@@ -74,12 +74,12 @@ func converse(
         line: .some(line), fromClient: true)
     let peer = Connection(input: input, line: line, selected: selected)
     let stopping = upgraded.stopping
-    let interval = options.pingIntervalMs
+    let interval = options.pingInterval
     withScope { scope in
         let done = tasks.Cancellation()
         scope.spawn {
             let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(done) {
-                tendConnection(line, stopping, everyMs: interval)
+                tendConnection(line, stopping, every: interval)
                 return .ok(())
             }
         }
@@ -110,7 +110,7 @@ func validProtocols(_ names: [String]) -> Bool {
 
 // RFC 6455 section 4.2.1. Err carries the response that declines the upgrade.
 func checkOpening(_ request: http.Request, _ options: AcceptOptions) -> Result<Opening, http.Response> {
-    if options.maxMessageBytes < 0 || options.pingIntervalMs < 0 || !validProtocols(options.protocols) {
+    if options.maxMessageBytes < 0 || options.pingInterval == .some(time.Duration.zero) || !validProtocols(options.protocols) {
         return .err(refuse(500, "invalid WebSocket options"))
     }
     let headers = request.headers

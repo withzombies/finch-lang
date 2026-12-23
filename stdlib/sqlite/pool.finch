@@ -15,9 +15,10 @@
 // ```
 
 import tasks
+import time
 
 /// How long a file connection waits for a lock before it reports an error.
-let lockWaitMillis = 5000
+let lockWait = time.Duration.seconds(5)
 
 /// Concurrent green-thread SQLite3 connection pool (`Send`, implementing
 /// `sql.SqlExecutor` and pinning one connection across `sql.withTransaction`).
@@ -70,8 +71,8 @@ impl SqlitePool {
     /// The same pool with another limit for the wait for a connection, and for a writer's
     /// turn. Without this, a call returns `.busy` after 30 seconds. The limit does not apply
     /// to the statement.
-    pub func waitingAtMost(milliseconds: Int) -> SqlitePool {
-        self.copy(pool: self.pool.waitingAtMost(milliseconds: milliseconds))
+    pub func waitingAtMost(_ limit: time.Duration) -> SqlitePool {
+        self.copy(pool: self.pool.waitingAtMost(limit))
     }
 
     /// Runs `ddl` on a checked-out connection.
@@ -96,7 +97,7 @@ impl SqlitePool {
 
     // Connections of a memory pool share no file, and a read-only one never writes.
     // `body` receives what is left of the time limit for a connection.
-    func writing<T>(_ purpose: String, _ body: (Int) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+    func writing<T>(_ purpose: String, _ body: (time.Duration) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
         let limit = self.pool.waitLimit
         if self.pool.isLending() || self.openFlags != SQLITE_OPEN_RW_CREATE { return body(limit) }
         // A writer inside another one would wait for itself.
@@ -104,17 +105,17 @@ impl SqlitePool {
         let start = rt_monotonic_micros()
         let answer = self.writers.turn.withPermit(waitingAtMost: limit) {
             _ = self.writers.now.update { _ in (connections.beginning(purpose), rt_monotonic_micros()) }
-            let waited = (rt_monotonic_micros() - start) / 1000
-            return body(if waited < limit { limit - waited } else { 0 })
+            let waited = time.Duration.milliseconds((rt_monotonic_micros() - start) / 1000)
+            return body(limit.subtractingClamped(waited))
         }
         if let answer = answer { return answer }
         let (writer, since) = self.writers.now.read()
-        let elapsed = (rt_monotonic_micros() - since) / 1000
+        let elapsed = time.Duration.milliseconds((rt_monotonic_micros() - since) / 1000)
         return .err(sql.SqlError.from(connections.stillBusy(waiting: limit, for: "the turn to write", behind: [(writer, elapsed)])))
     }
 
-    func lend<T>(for purpose: String, _ limit: Int, _ body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        self.pool.waitingAtMost(milliseconds: limit).withConnection(for: purpose, body)
+    func lend<T>(for purpose: String, _ limit: time.Duration, _ body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+        self.pool.waitingAtMost(limit).withConnection(for: purpose, body)
     }
 }
 
@@ -151,7 +152,7 @@ impl SqliteFile {
         while true {
             guard let error = db.execBatch("PRAGMA journal_mode=WAL").err() else { return .ok(()) }
             let waited = (rt_monotonic_micros() - start) / 1000
-            if error != .server("database is locked (SQLite error 5)") || waited >= lockWaitMillis {
+            if error != .server("database is locked (SQLite error 5)") || waited >= lockWait.asMilliseconds() {
                 return .err(error)
             }
             tasks.sleep(milliseconds: 5)

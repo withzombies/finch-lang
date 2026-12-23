@@ -47,25 +47,25 @@ impl RedisPool {
     /// The same pool with another limit for the wait until a connection is free. Without
     /// this, a call returns `.busy` after 30 seconds. The limit does not apply to opening a
     /// connection or to the command.
-    pub func waitingAtMost(milliseconds: Int) -> RedisPool {
-        RedisPool(pool: self.pool.waitingAtMost(milliseconds: milliseconds))
+    pub func waitingAtMost(_ limit: time.Duration) -> RedisPool {
+        RedisPool(pool: self.pool.waitingAtMost(limit))
     }
 
     /// The same pool with another limit for opening a connection, which includes the login.
     /// Without this, a call returns `.connection` after 30 seconds.
-    pub func openingAtMost(milliseconds: Int) -> RedisPool {
-        RedisPool(pool: self.pool.openingAtMost(milliseconds: milliseconds))
+    pub func openingAtMost(_ limit: time.Duration) -> RedisPool {
+        RedisPool(pool: self.pool.openingAtMost(limit))
     }
 
     /// The same pool, but its calls replace a connection that was opened longer ago.
-    pub func replacingAfter(milliseconds: Int) -> RedisPool {
-        RedisPool(pool: self.pool.replacingAfter(milliseconds: milliseconds))
+    pub func replacingAfter(_ age: time.Duration) -> RedisPool {
+        RedisPool(pool: self.pool.replacingAfter(age))
     }
 
     /// The same pool, but its calls first send `PING` if nobody used the connection for this
     /// long. This finds a server that vanished without a word.
-    pub func pingingAfterIdle(milliseconds: Int) -> RedisPool {
-        RedisPool(pool: self.pool.pingingAfterIdle(milliseconds: milliseconds))
+    pub func pingingAfterIdle(_ idle: time.Duration) -> RedisPool {
+        RedisPool(pool: self.pool.pingingAfterIdle(idle))
     }
 
     /// Lends a connection to `body` alone, for `WATCH` and its transaction for example.

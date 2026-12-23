@@ -18,7 +18,7 @@ func clampingAtTheTwoEndsOfTheMillisecondRange() {
     #expect(almost.subtractingClamped(longest).isZero())
     #expect(longest.subtractingClamped(longest).isZero())
     #expect(longest.subtractingClamped(almost).asMilliseconds() == 1)
-    #expect(longest.subtractingClamped(time.Duration.zero()) == longest)
+    #expect(longest.subtractingClamped(time.Duration.zero) == longest)
 }
 
 // https://github.com/dotnet/runtime/blob/4a7150fa426e7839b4441e1890ad4bd9ec826718/src/libraries/System.Runtime/tests/System.Runtime.Tests/System/TimeSpanTests.cs#L587

@@ -242,8 +242,8 @@ func httpFieldValue(_ text: String) -> Bool {
 // Built-in transports encode a known byte count. Never advertise a
 // different framing, even when a caller supplies a default header.
 func validateBufferedRequest(_ request: Request) -> Result<Void, HttpError> {
-    if request.timeoutMs < 0 { return .err(.timeout) }
     if (request.maxResponseBytes ?? 0) < 0 { return .err(.protocolError("negative response limit")) }
+    if request.timeout == .some(time.Duration.zero) { return .err(.timeout) }
     request.headers.validate()?
     let (chunked, length) = http1Framing(request.headers)?
     if chunked || request.headers.contains("trailer") {

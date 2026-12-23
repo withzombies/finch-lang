@@ -3,7 +3,7 @@
 use finch_abi::CODEC_MAX_DEPTH;
 
 use super::{
-    ConstValue, HirGenericParam, ModuleId, Owner, SemaContext, Ty, WellKnown, arg, declare, func,
+    ConstValue, HirGenericParam, ModuleId, Owner, SemaContext, Ty, WellKnown, arg, declare, duration, func,
     handle, named, plain_enum, projection, signature, stream,
 };
 
@@ -37,7 +37,7 @@ impl SemaContext {
         let pool = "`tasks.withPool` configures a concurrent worker pool scope";
         declare! { self, Owner::Free(ModuleId::STD_TASKS);
             TasksWithTimeout "withTimeout"(
-                named("milliseconds", Ty::int()),
+                arg("limit", duration()),
                 arg("work", func([], Ty::result(timed.ty(), timed_error.ty()))).at_most_once(),
             ) -> wraps(&timed, WellKnown::TimeoutError, &timed_error),
                 stays([timed.ty(), timed_error.ty()], "the work runs on the calling task"),
@@ -53,7 +53,7 @@ impl SemaContext {
                 generic([raced]),
                 spawns("tasks.parRace", "`tasks.parRace` spawns competing child tasks"),
                 also_parks();
-            TasksSleep "sleep"(named("milliseconds", Ty::int())) -> Ty::Void,
+            TasksSleep "sleep"(arg("pause", duration())) -> Ty::Void,
                 parks("tasks.sleep", "`tasks.sleep` suspends the task");
             TasksYieldNow "yieldNow"() -> Ty::Void,
                 parks("tasks.yieldNow", "`tasks.yieldNow` yields the current task");

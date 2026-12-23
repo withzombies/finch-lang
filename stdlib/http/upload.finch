@@ -130,7 +130,7 @@ impl<T: UploadTransport> Client<T> {
     pub func upload(
         _ plan: UploadRequest, progress: (UploadProgress) -> Void
     ) -> Result<Response, HttpError> {
-        httpWithDeadline(plan.request.timeoutMs) { self.performUpload(plan, progress) }
+        httpWithDeadline(plan.request.timeout) { self.performUpload(plan, progress) }
     }
 
     func performUpload(

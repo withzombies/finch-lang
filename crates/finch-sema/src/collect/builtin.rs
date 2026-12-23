@@ -273,6 +273,14 @@ pub(super) fn scope() -> Ty {
     handle(WellKnown::Scope, [])
 }
 
+/// `time.Duration`. Native calls receive its milliseconds.
+pub(super) fn duration() -> Ty {
+    Ty::Struct {
+        def: WellKnown::Duration.def_id(),
+        args: Vec::new(),
+    }
+}
+
 /// A standard enum without generic arguments, usually an error type.
 pub(super) fn plain_enum(id: WellKnown) -> Ty {
     Ty::well_known_enum(id, Vec::new())

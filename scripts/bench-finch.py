@@ -82,8 +82,8 @@ def fixtures():
         helpers = "".join(
             f"func f{i}() -> Int {{ f{i + 1}() }}\n" for i in range(length)
         )
-        source = "import tasks\n" if parks else ""
-        leaf = "tasks.sleep(milliseconds: 1)\n    return 42" if parks else "42"
+        source = "import tasks\nimport time\n" if parks else ""
+        leaf = "tasks.sleep(time.Duration.milliseconds(1))\n    return 42" if parks else "42"
         source += "func main() { print(f0()) }\n" + helpers
         source += f"func f{length}() -> Int {{ {leaf} }}\n"
         yield ("parking chain" if parks else "pure chain"), source

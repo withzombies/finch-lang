@@ -442,7 +442,11 @@ impl FnLowerer<'_, '_> {
         let permits = self.b.save(value, ty, span);
         let (work, limit) = args.split_last()?;
         let limit = match limit.first() {
-            Some(limit) => Some(self.save_expr(limit)?),
+            Some(limit) => {
+                let duration = self.eval(limit)?;
+                let millis = self.milliseconds(duration, limit);
+                Some(self.b.save(millis, MirType::i64(), limit.span))
+            }
             None => None,
         };
         let work = self.save_expr(work)?;

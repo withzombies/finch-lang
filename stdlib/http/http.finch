@@ -14,6 +14,7 @@
 // ```
 
 import tasks
+import time
 
 /// Sends a one-off `Request` using the default native transport.
 pub func send(_ request: Request) -> Result<Response, HttpError> {
@@ -84,10 +85,10 @@ pub func resilientClient(userAgent: String) -> ResilientClient {
 }
 
 /// Creates a `ResilientClient` with a custom `User-Agent` and retry configuration.
-pub func resilientClient(userAgent: String, maxAttempts: Int, delayMs: Int) -> ResilientClient {
+pub func resilientClient(userAgent: String, maxAttempts: Int, delay: time.Duration) -> ResilientClient {
     clientWithTransport(NativeHttpTransport(userAgent: userAgent))
         .withUserAgent(userAgent)
-        .withRetries(maxAttempts: maxAttempts, delayMs: delayMs)
+        .withRetries(maxAttempts: maxAttempts, delay: delay)
 }
 
 /// Creates an `AuthenticatedClient` sending `Authorization: Bearer <token>` over a default `ResilientClient`.
@@ -131,8 +132,8 @@ impl<T: StreamingTransport> Client<T> {
         _ request: Request, consume: (ResponseHead, BodyReader) -> Result<V, E>
     ) -> Result<V, BodyError<E>> {
         let next = request.copy(url: httpJoinBaseUrl(self.baseUrl, request.url))
-        if next.timeoutMs == 0 { return self.consumeResponse(next, consume) }
-        return tasks.withTimeout(milliseconds: next.timeoutMs) { self.consumeResponse(next, consume) }
+        guard let limit = next.timeout else { return self.consumeResponse(next, consume) }
+        return tasks.withTimeout(limit) { self.consumeResponse(next, consume) }
             .mapError { e in e.flattened(expired: .request(.timeout)) }
     }
 
@@ -183,9 +184,9 @@ impl<T: HttpTransport> Client<T> {
 
     /// Set a total attempt count and a delay. POST, PATCH and streaming
     /// uploads are never retried. Streaming replies retry only before the consumer runs.
-    pub func withRetries(maxAttempts: Int, delayMs: Int) -> Client<RetryingTransport<T>> {
+    pub func withRetries(maxAttempts: Int, delay: time.Duration) -> Client<RetryingTransport<T>> {
         Client(
-            transport: RetryingTransport(inner: self.transport, maxAttempts: maxAttempts, delayMs: delayMs),
+            transport: RetryingTransport(inner: self.transport, maxAttempts: maxAttempts, delay: delay),
             baseUrl: self.baseUrl
         )
     }
@@ -194,7 +195,7 @@ impl<T: HttpTransport> Client<T> {
     pub func send(_ request: Request) -> Result<Response, HttpError> {
         let next = request.copy(url: httpJoinBaseUrl(self.baseUrl, request.url))
         validateBufferedRequest(next)?
-        return httpWithDeadline(next.timeoutMs) {
+        return httpWithDeadline(next.timeout) {
             let response = self.transport.send(next)?
             if let cap = next.maxResponseBytes, response.body.count > cap {
                 return .err(.protocolError("response body limit exceeded"))
@@ -302,9 +303,9 @@ func httpJoinBaseUrl(_ baseUrl: String, _ target: String) -> String {
 
 // One clock covers redirects and retry delays as well as each wire operation.
 func httpWithDeadline(
-    _ timeout: Int, _ body: () -> Result<Response, HttpError>
+    _ timeout: time.Duration?, _ body: () -> Result<Response, HttpError>
 ) -> Result<Response, HttpError> {
-    if timeout == 0 { return body() }
-    return tasks.withTimeout(milliseconds: timeout, body)
+    guard let limit = timeout else { return body() }
+    return tasks.withTimeout(limit, body)
         .mapError { e in e.flattened(expired: .timeout) }
 }

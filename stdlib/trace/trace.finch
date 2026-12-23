@@ -17,6 +17,7 @@
 
 import sync
 import tasks
+import time
 
 /// Creates a `MemoryTracer` and its backing `InMemoryExporter`.
 pub func inMemoryTracer(serviceName: String) -> (MemoryTracer, InMemoryExporter) {

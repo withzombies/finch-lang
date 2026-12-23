@@ -36,8 +36,8 @@ pub struct Options: Debug {
     pub let headers: http.Headers? = nil
     /// Override the default trusted roots for wss connections.
     pub let tlsConfig: tls.TlsClientConfig? = nil
-    /// Total time for TCP, TLS and the HTTP upgrade. Must be positive.
-    pub let timeoutMs: Int = 30_000
+    /// Total time for TCP, TLS and the HTTP upgrade. Must not be zero.
+    pub let timeout: time.Duration = time.Duration.seconds(30)
     /// Maximum bytes in one incoming or outgoing message, including all fragments.
     pub let maxMessageBytes: Int = 8_388_608
 }

@@ -14,6 +14,7 @@
 import bignum
 import strings
 import term
+import time
 
 /// Horizontal text alignment inside a fixed-width cell.
 pub enum Alignment: Equatable, Debug {
@@ -103,8 +104,9 @@ pub func bytes(_ n: Int) -> String {
     return f"{ratio(n, divisor, decimals: 1)} {chosenUnit}"
 }
 
-/// Formats a millisecond duration (`"0ms"`, `"42ms"`, `"1.85s"`, `"2m 04s"`).
-pub func durationMs(_ ms: Int) -> String {
+/// Formats a duration for people (`"0ms"`, `"42ms"`, `"1.85s"`, `"2m 04s"`).
+pub func duration(_ value: time.Duration) -> String {
+    let ms = value.asMilliseconds()
     if ms < 1000 {
         return f"{ms}ms"
     }

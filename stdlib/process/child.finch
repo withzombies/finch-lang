@@ -18,7 +18,7 @@ import bytes
 
 /// Open an interactive child. The limit applies to unread output.
 pub func spawn(_ cmd: Command, maxOutputBytes: Int = defaultMaxOutputBytes) -> Result<Child, ProcessError> {
-    let wire = encodePipelineSpecWire([cmd], interactive: true, timeoutMs: 0, maxOutputBytes: maxOutputBytes)?
+    let wire = encodePipelineSpecWire([cmd], interactive: true, timeout: nil, maxOutputBytes: maxOutputBytes)?
     return decodeHandle(rt_process_spawn(wire))
 }
 
@@ -45,7 +45,7 @@ pub enum OutputChunk: Equatable, Debug {
 pub func stream(
     _ cmd: Command, _ body: (OutputChunk) -> Result<Void, ProcessError>
 ) -> Result<ExitStatus, ProcessError> {
-    let spec = encodePipelineSpecWire([cmd], interactive: false, timeoutMs: 0, maxOutputBytes: 0)?
+    let spec = encodePipelineSpecWire([cmd], interactive: false, timeout: nil, maxOutputBytes: 0)?
     let child = decodeHandle(rt_process_stream(spec))?
     return child.use { handle in
         while true {
@@ -159,11 +159,10 @@ impl Child {
     }
 
     /// A wait timeout leaves the child running. Zero polls once.
-    pub func waitWithTimeout(timeoutMs: Int) -> Result<ExitStatus, ProcessError> {
+    pub func waitWithTimeout(_ limit: time.Duration) -> Result<ExitStatus, ProcessError> {
         if self.closed.read() > 0 { return .err(.closed) }
-        if timeoutMs < 0 { return .err(.invalidInput("negative wait timeout")) }
-        let result = decodeWait(rt_process_wait_timeout(self.handleId, timeoutMs), polling: false)?
-        guard let status = result else { return .err(.timedOut(timeoutMs)) }
+        let result = decodeWait(rt_process_wait_timeout(self.handleId, limit.asMilliseconds()), polling: false)?
+        guard let status = result else { return .err(.timedOut(limit)) }
         return .ok(status)
     }
 

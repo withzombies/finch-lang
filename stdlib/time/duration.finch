@@ -22,10 +22,8 @@ pub struct Duration: Equatable, Hashable, Debug, Encode {
 }
 
 impl Duration {
-    /// Returns a zero-length duration (`0ms`).
-    pub static func zero() -> Duration {
-        Duration(millis: 0)
-    }
+    /// No time at all (`0ms`).
+    pub static let zero = Duration(millis: 0)
 
     /// Constructs a duration from `ms` milliseconds (clamping negative inputs to `0`).
     pub static func milliseconds(_ ms: Int) -> Duration {
@@ -79,10 +77,10 @@ impl Duration {
         Duration(millis: self.millis + other.millis)
     }
 
-    /// Subtracts `other` from `self`, saturating at `Duration.zero()` if `other` is longer.
+    /// Subtracts `other` from `self`, saturating at `Duration.zero` if `other` is longer.
     pub func subtractingClamped(_ other: Duration) -> Duration {
         if other.millis >= self.millis {
-            return Duration.zero()
+            return Duration.zero
         }
         return Duration(millis: self.millis - other.millis)
     }
@@ -90,7 +88,7 @@ impl Duration {
     /// Multiplies this duration by a non-negative integer `factor` (clamping negative factors to `0`).
     pub func scaled(by factor: Int) -> Duration {
         if factor <= 0 {
-            return Duration.zero()
+            return Duration.zero
         }
         return Duration(millis: self.millis * factor)
     }
@@ -135,7 +133,7 @@ impl Comparable for Duration {
 
 @Test
 func durationZeroAndDefault() {
-    let z = Duration.zero()
+    let z = Duration.zero
     let d = Duration.defaultValue()
     #expect(z.isZero())
     #expect(z.asMilliseconds() == 0)
@@ -263,7 +261,7 @@ func durationDecodeRejectsInvalidStoredValues() {
         #expect(decoded.isErr)
     }
     let zero: Result<Duration, JsonError> = json.decode("{\"millis\":0}")
-    #expect(zero == .ok(Duration.zero()))
+    #expect(zero == .ok(Duration.zero))
     let longest = Duration.milliseconds(Int.max)
     let back: Result<Duration, JsonError> = json.decode(json.encode(longest).unwrapOr(""))
     #expect(back == .ok(longest))

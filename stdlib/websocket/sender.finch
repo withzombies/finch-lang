@@ -178,17 +178,18 @@ impl Sender {
 
 /// Ping at each interval and end a connection whose peer has gone. A handler
 /// that is busy and not receiving cannot see pongs, so it is never blamed.
-func watchPeer(_ line: Sender, everyMs: Int) {
-    if everyMs == 0 {
+func watchPeer(_ line: Sender, every: time.Duration?) {
+    guard let interval = every else {
         while !line.isClosed() { tasks.sleep(milliseconds: 3_600_000) }
         return
     }
     // Longer than a system waits before it confirms.
-    let moment = if everyMs < 4_000 { everyMs / 4 } else { 1_000 }
+    let quarter = interval.asMilliseconds() / 4
+    let moment = time.Duration.milliseconds(if quarter < 1_000 { quarter } else { 1_000 })
     while !line.isClosed() {
-        tasks.sleep(milliseconds: everyMs)
+        tasks.sleep(interval)
         let before = line.peerState()
-        let ping = tasks.withTimeout(milliseconds: everyMs) { line.transmit(.ping, []) }
+        let ping = tasks.withTimeout(interval) { line.transmit(.ping, []) }
         if ping == .err(.expired) {
             // The ping did not go out, because another write has the turn. The system
             // reports a write only in large steps, so also ask what the peer took.
@@ -200,9 +201,9 @@ func watchPeer(_ line: Sender, everyMs: Int) {
         // Each interval in which the peer catches up gives it another one.
         var last = line.peerState()
         while true {
-            tasks.sleep(milliseconds: everyMs - moment)
+            tasks.sleep(interval.subtractingClamped(moment))
             let queued = line.peerState().wrote
-            tasks.sleep(milliseconds: moment)
+            tasks.sleep(moment)
             if line.isClosed() || line.waiting.read() == 0 || line.heard.read() != before.heard { break }
             if !line.isCatchingUp(since: last, queued: queued) {
                 line.abort()
@@ -215,9 +216,9 @@ func watchPeer(_ line: Sender, everyMs: Int) {
 
 /// Look after one server connection until its handler finishes. Tell the peer
 /// that the server is going away as soon as shutdown begins.
-func tendConnection(_ line: Sender, _ stopping: tasks.Cancellation, everyMs: Int) {
+func tendConnection(_ line: Sender, _ stopping: tasks.Cancellation, every: time.Duration?) {
     let watched: Result<Void, CancellationError<Never>> = tasks.withCancellation(stopping) {
-        watchPeer(line, everyMs: everyMs)
+        watchPeer(line, every: every)
         return .ok(())
     }
     if watched.isErr { _ = line.requestClose(code: 1001, reason: "server stopping") }

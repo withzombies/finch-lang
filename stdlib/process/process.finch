@@ -80,18 +80,19 @@ pub func shellChecked(
     return out.checkOk()
 }
 
-/// Connect adjacent commands directly. The earliest positive timeout covers the whole job.
+/// Connect adjacent commands directly. The shortest limit covers the whole job, and
+/// `nil` adds none to those of the commands.
 pub func pipeline(
-    _ stages: [Command], timeoutMs: Int = 0, maxOutputBytes: Int = defaultMaxOutputBytes
+    _ stages: [Command], timeout: time.Duration? = nil, maxOutputBytes: Int = defaultMaxOutputBytes
 ) -> Result<PipelineOutput, ProcessError> {
-    runStagesOnOs(stages, timeoutMs: timeoutMs, maxOutputBytes: maxOutputBytes)
+    runStagesOnOs(stages, timeout: timeout, maxOutputBytes: maxOutputBytes)
 }
 
 /// Collect stdout and stderr, counting captured bytes before text conversion.
 pub func runCommand(
     _ cmd: Command, maxOutputBytes: Int = defaultMaxOutputBytes
 ) -> Result<ProcessOutput, ProcessError> {
-    let spec = encodePipelineSpecWire([cmd], interactive: false, timeoutMs: 0, maxOutputBytes: maxOutputBytes)?
+    let spec = encodePipelineSpecWire([cmd], interactive: false, timeout: nil, maxOutputBytes: maxOutputBytes)?
     let out = decodePipeline(rt_process_run(spec), count: 1, pipeline: false)?
     let stage = out.stages[0]
     return .ok(ProcessOutput(status: stage.status, stdout: out.stdout, stderr: stage.stderr))
@@ -115,8 +116,8 @@ pub enum ProcessError: Equatable, Debug {
     case notFound(String)
     /// Permission denied executing binary or accessing working directory.
     case permissionDenied(String)
-    /// Process exceeded its configured timeout in milliseconds.
-    case timedOut(Int)
+    /// The process exceeded this time limit.
+    case timedOut(time.Duration)
     /// Process completed with a non-zero exit status (carries status and stderr preview).
     case nonZeroExit(ExitStatus, String)
     /// Captured stdout or stderr was not valid UTF-8.
@@ -154,7 +155,7 @@ impl Display for ProcessError {
             case .incompleteOutput => "a pipe remained open after the child exited"
             case let .notFound(msg) => f"process not found: {msg}"
             case let .permissionDenied(msg) => f"permission denied: {msg}"
-            case let .timedOut(ms) => f"process timed out after {ms}ms"
+            case let .timedOut(limit) => f"process timed out after {limit}"
             case let .nonZeroExit(st, detail) => f"process failed ({st.description()}): {detail}"
             case .invalidUtf8 => "process output is not valid UTF-8"
             case let .io(msg) => f"process I/O error: {msg}"
@@ -168,8 +169,8 @@ impl Display for ProcessError {
 let defaultMaxOutputBytes: Int = 8 * 1024 * 1024
 let maxPipelineStages: Int = 64
 
-func runStagesOnOs(_ stages: [Command], timeoutMs: Int, maxOutputBytes: Int) -> Result<PipelineOutput, ProcessError> {
-    let spec = encodePipelineSpecWire(stages, interactive: false, timeoutMs: timeoutMs, maxOutputBytes: maxOutputBytes)?
+func runStagesOnOs(_ stages: [Command], timeout: time.Duration?, maxOutputBytes: Int) -> Result<PipelineOutput, ProcessError> {
+    let spec = encodePipelineSpecWire(stages, interactive: false, timeout: timeout, maxOutputBytes: maxOutputBytes)?
     return decodePipeline(rt_process_run(spec), count: stages.count, pipeline: true)
 }
 

@@ -296,7 +296,7 @@ pub unsafe extern "C" fn rt_stream_latest(
 }
 
 // ---------------------------------------------------------------------------
-// timed batched(size:flushAfterMs:)
+// timed batched(size:flushAfter:)
 // ---------------------------------------------------------------------------
 
 pub(super) struct TimedBatchSource {

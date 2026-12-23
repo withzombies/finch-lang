@@ -6,6 +6,7 @@
 
 use finch_diagnostics::Diagnostic;
 
+use crate::ids::WellKnown;
 use crate::ty::Ty;
 
 pub(crate) trait WithHint {
@@ -142,6 +143,16 @@ pub(crate) fn property(receiver: &Ty, name: &str) -> Option<&'static str> {
 }
 
 pub(crate) const WRAP: &str = "Finch does not wrap values for you. Write `.some(value)`";
+
+/// A plain number does not say its unit.
+pub(crate) fn duration(expected: &Ty, found: &Ty) -> Option<&'static str> {
+    let expected = match expected {
+        Ty::Optional(inner) => inner,
+        other => other,
+    };
+    (matches!(found, Ty::Int(_)) && expected.nominal_def() == Some(WellKnown::Duration.def_id()))
+        .then_some("say the unit, for example `time.Duration.milliseconds(value)`")
+}
 
 /// `payload` is true when the value could fill the expected optional, and
 /// `optional` when the found optional holds the expected type. In a `nested`

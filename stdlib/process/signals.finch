@@ -17,6 +17,7 @@
 // ```
 
 import tasks
+import time
 
 /// Signal registration failed, or the body reported its own error.
 pub enum SignalError<E> {

@@ -31,7 +31,7 @@ impl DnsClient {
 
 func queryHttps(
     _ endpoint: String, _ transport: any http.HttpTransport & Send,
-    _ query: Question, _ timeout: Int
+    _ query: Question, _ timeout: time.Duration
 ) -> Result<DnsAnswer, ResolveError> {
     let request = http.Request.post(endpoint)
         .withBytes(query.bytes)
@@ -39,7 +39,7 @@ func queryHttps(
         .withHeader("Accept", "application/dns-message")
         .withHeader("Accept-Encoding", "identity")
         .followingRedirects(false)
-        .withTimeoutMs(timeout)
+        .withTimeout(timeout)
         .withResponseLimit(65_535)
     let reply = transport.send(request).mapError { err in httpsFailure(err) }?
     if reply.status < 200 || reply.status >= 300 { return .err(.httpStatus(reply.status)) }

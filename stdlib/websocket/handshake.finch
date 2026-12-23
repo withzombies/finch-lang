@@ -12,6 +12,7 @@ import crypto
 import encoding
 import hash
 import tasks
+import time
 
 /// Establish TCP, authenticate TLS for wss and verify the HTTP upgrade.
 /// Never redirect an opening request or fall back from TLS to plaintext.
@@ -20,7 +21,7 @@ import tasks
 pub func connect(_ address: String, options: Options = Options()) -> Result<Connection, WebSocketError> {
     let url = endpoint(address)?
     let request = offer(url, options)?
-    return tasks.withTimeout(milliseconds: options.timeoutMs) { () -> Result<Connection, WebSocketError> in
+    return tasks.withTimeout(options.timeout) { () -> Result<Connection, WebSocketError> in
         let socket = io.Socket.connect(url.authority()).mapError(connectionFailure)?
         let opening = negotiate(socket, url, request, options)
         if opening.isErr { socket.close() }
@@ -55,7 +56,7 @@ func acceptKey(_ key: String) -> String {
 }
 
 func offer(_ url: http.Url, _ options: Options) -> Result<Offer, WebSocketError> {
-    if options.timeoutMs <= 0 || options.maxMessageBytes < 0 {
+    if options.timeout.isZero() || options.maxMessageBytes < 0 {
         return .err(.invalidRequest("expected a positive opening timeout and nonnegative message limit"))
     }
     if !url.isTls() && options.tlsConfig.isSome {

@@ -281,6 +281,9 @@ impl Evaluator<'_> {
                 {
                     return self.saturating(op, receiver, args, level, span);
                 }
+                if let ([count], Some(unit)) = (args, self.duration_unit(*def_id)) {
+                    return self.duration(count, unit, level, span);
+                }
                 self.function(*def_id, call)
             }
             CallTarget::TraitConformance { method_def, .. }
@@ -295,6 +298,35 @@ impl Evaluator<'_> {
                 "runtime function calls are not allowed in compile-time constant expressions",
             ),
         }
+    }
+
+    /// The milliseconds of `time.Duration.seconds` and its other units.
+    fn duration_unit(&self, function: DefId) -> Option<i128> {
+        let duration = WellKnown::Duration.def_id();
+        let own = self.ctx.inherent_methods.get(&duration)?;
+        match self.ctx.funcs.get(&function)?.name.as_str() {
+            _ if !own.contains(&function) => None,
+            "milliseconds" => Some(1),
+            "seconds" => Some(1_000),
+            "minutes" => Some(60_000),
+            "hours" => Some(3_600_000),
+            _ => None,
+        }
+    }
+
+    /// The same value that the Finch code of the unit computes.
+    fn duration(&mut self, count: &HirExpr, unit: i128, level: usize, span: Span) -> Evaluated {
+        let ConstValue::Int { value, kind } = self.value(count, level)? else {
+            return refuse(count.span, "expected an integer constant");
+        };
+        let millis = value.max(0).checked_mul(unit);
+        let Some(value) = millis.filter(|millis| kind.fits_i128(*millis)) else {
+            return refuse(span, "the duration does not fit in milliseconds");
+        };
+        Ok(ConstValue::Struct {
+            struct_def: WellKnown::Duration.def_id(),
+            parts: parts(&[], vec![(Ty::int(), ConstValue::Int { kind, value })]),
+        })
     }
 
     /// Say which code the call would run.

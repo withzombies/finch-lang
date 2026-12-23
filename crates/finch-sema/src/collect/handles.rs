@@ -1,8 +1,8 @@
 //! Methods looked up by the declaration ID of an opaque standard library type.
 
 use super::{
-    IntKind, Owner, SemaContext, Ty, WellKnown, arg, declare, func, handle, io_result, named,
-    plain_enum, signature, stream,
+    IntKind, Owner, SemaContext, Ty, WellKnown, arg, declare, duration, func, handle, io_result,
+    named, plain_enum, signature, stream,
 };
 
 impl SemaContext {
@@ -87,7 +87,7 @@ impl SemaContext {
                 generic([work]),
                 parks("Semaphore.withPermit", "`Semaphore.withPermit` can park acquiring a permit");
             SemaphoreWithPermitWithinMethod "withPermit"(
-                named("waitingAtMost", Ty::int()),
+                named("waitingAtMost", duration()),
                 arg("work", func([], timed.ty())).at_most_once(),
             ) -> Ty::optional(timed.ty()),
                 generic([timed]),
@@ -255,7 +255,7 @@ impl SemaContext {
             // A producer task fills these, so that a timer can end the wait.
             StreamBatchedTimedMethod "batched"(
                 named("size", Ty::int()),
-                named("flushAfterMs", Ty::int()),
+                named("flushAfter", duration()),
             ) -> stream(Ty::array(item.ty())),
                 bound(item.ty(), Send), spawns("Stream", stage), also_parks();
             StreamStreamMethod "stream"() -> stream(item.ty()), exit_safe();
@@ -285,7 +285,7 @@ impl SemaContext {
             SocketConnectHostMethod "connect"(
                 named("host", Ty::String),
                 named("port", Ty::int()),
-                named("timeoutMs", Ty::int()),
+                named("timeout", duration()),
             ) -> io_result(socket()), parks("Socket.io", waits);
         }
         declare! { self, Owner::Method(WellKnown::Socket);

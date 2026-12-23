@@ -22,35 +22,35 @@
 // ```
 
 /// How long a call waits for a connection of a pool unless the program says otherwise.
-pub let defaultWaitMillis = 30_000
+pub let defaultWaitLimit = time.Duration.seconds(30)
 
 /// How long the server has to finish opening a connection unless the program says otherwise.
-pub let defaultOpenMillis = 30_000
+pub let defaultOpenLimit = time.Duration.seconds(30)
 
 // A server that does not answer a ping or a reset in this time is gone.
-let checkMillis = 5_000
+let checkLimit = time.Duration.seconds(5)
 
 /// Lends at most `limit` connections at a time. Tasks can share it, and they get
 /// connections in the order in which they asked. Copies are the same pool.
 pub struct Pool<D: Driver & Send> {
     let core: PoolCore<D>
-    /// How long a call waits until a connection is free, in milliseconds.
-    pub let waitLimit: Int
+    /// How long a call waits until a connection is free.
+    pub let waitLimit: time.Duration
     let checks: Checks<D.Connection, D.Failure>
     // Set for the block of a transaction, which has its connection already.
     let held: D.Connection?
 }
 
-// What a call does before it uses a connection. Times are in milliseconds.
+// What a call does before it uses a connection.
 struct Checks<C: Send, E: Send> {
-    let openLimit: Int
-    let maximumAge: Int? = nil
+    let openLimit: time.Duration
+    let maximumAge: time.Duration? = nil
     let ping: Ping<C, E>? = nil
     let reset: (((C) -> Result<Void, E>) & Send)? = nil
 }
 
 struct Ping<C: Send, E: Send> {
-    let afterIdle: Int
+    let afterIdle: time.Duration
     let ask: ((C) -> Result<Void, E>) & Send
 }
 
@@ -80,26 +80,26 @@ impl<D: Driver & Send> Pool<D> {
             driver: driver, limit: size, gate: Semaphore(size), rows: places, slots: slots,
             borrower: tasks.Scoped<Borrower?>(default: nil)
         )
-        return Pool(core: core, waitLimit: defaultWaitMillis, checks: Checks(openLimit: defaultOpenMillis), held: nil)
+        return Pool(core: core, waitLimit: defaultWaitLimit, checks: Checks(openLimit: defaultOpenLimit), held: nil)
     }
 
     /// The same pool with another limit for the wait until a connection is free. Without
-    /// this, a call returns `.busy` after 30 seconds. With 0 it does not wait. The limit
+    /// this, a call returns `.busy` after 30 seconds. With zero it does not wait. The limit
     /// does not apply to opening a connection or to the work itself.
-    pub func waitingAtMost(milliseconds: Int) -> Pool<D> { self.copy(waitLimit: milliseconds) }
+    pub func waitingAtMost(_ limit: time.Duration) -> Pool<D> { self.copy(waitLimit: limit) }
 
     /// The same pool with another limit for opening a connection, which includes the login.
     /// Without this, a call returns `.io` after 30 seconds.
-    pub func openingAtMost(milliseconds: Int) -> Pool<D> {
-        precondition(milliseconds > 0)
-        return self.copy(checks: self.checks.copy(openLimit: milliseconds))
+    pub func openingAtMost(_ limit: time.Duration) -> Pool<D> {
+        precondition(!limit.isZero())
+        return self.copy(checks: self.checks.copy(openLimit: limit))
     }
 
     /// The same pool, but its calls replace a connection that was opened longer ago. The
     /// pool looks when it lends a connection, never in the background.
-    pub func replacingAfter(milliseconds: Int) -> Pool<D> {
-        precondition(milliseconds > 0)
-        return self.copy(checks: self.checks.copy(maximumAge: .some(milliseconds)))
+    pub func replacingAfter(_ age: time.Duration) -> Pool<D> {
+        precondition(!age.isZero())
+        return self.copy(checks: self.checks.copy(maximumAge: .some(age)))
     }
 
     /// The same pool for the block of a transaction. Every call uses `connection`, which
@@ -137,7 +137,7 @@ impl<D: Driver & Send> Pool<D> {
         if self.core.isClosed() { return .err(failure(.closed)) }
         let now = rt_monotonic_micros()
         let uses = self.core.slots.filter { slot in !slot.isFree() }.map { slot in slot.content.read() }.map { c in
-            (c.purpose, (now - c.since) / 1000)
+            (c.purpose, between(c.since, now))
         }
         return .err(failure(stillBusy(waiting: self.waitLimit, for: f"one of {self.core.limit} connections", behind: uses)))
     }
@@ -272,11 +272,11 @@ impl<D: Driver & Send> PoolCore<D> {
         return .err(failure(.closed))
     }
 
-    func open(within limit: Int) -> Result<D.Connection, D.Failure> {
-        match tasks.withTimeout(milliseconds: limit, { self.driver.open() }) {
+    func open(within limit: time.Duration) -> Result<D.Connection, D.Failure> {
+        match tasks.withTimeout(limit, { self.driver.open() }) {
             case let .ok(connection) => .ok(connection)
             case let .err(.operation(error)) => .err(error)
-            case .err(.expired) => .err(failure(.io(.other(f"the server did not finish opening a connection within {limit} ms"))))
+            case .err(.expired) => .err(failure(.io(.other(f"the server did not finish opening a connection within {limit.asMilliseconds()} ms"))))
         }
     }
 
@@ -293,10 +293,10 @@ impl<D: Driver & Send> PoolCore<D> {
         let connection = parked.connection
         if self.driver.readiness(connection) != .ready { return false }
         let now = rt_monotonic_micros()
-        if let age = checks.maximumAge, (now - parked.opened) / 1000 >= age { return false }
+        if let age = checks.maximumAge, between(parked.opened, now).compare(to: age) != .less { return false }
         // A reset is a sign of life too.
         if let reset = checks.reset { return answers { reset(connection) } }
-        if let ping = checks.ping, (now - used) / 1000 >= ping.afterIdle { return answers { ping.ask(connection) } }
+        if let ping = checks.ping, between(used, now).compare(to: ping.afterIdle) != .less { return answers { ping.ask(connection) } }
         return true
     }
 }
@@ -305,10 +305,10 @@ impl<D: PingingDriver & Send> Pool<D> {
     /// The same pool, but its calls first ask the server for a sign of life if nobody used
     /// the connection for this long. This finds a server that vanished without a word. One
     /// that hung up is always found. The question costs a round trip.
-    pub func pingingAfterIdle(milliseconds: Int) -> Pool<D> {
-        precondition(milliseconds > 0)
+    pub func pingingAfterIdle(_ idle: time.Duration) -> Pool<D> {
+        precondition(!idle.isZero())
         let driver = self.driver()
-        let ping = Ping<D.Connection, D.Failure>(afterIdle: milliseconds, ask: { c in driver.ping(c) })
+        let ping = Ping<D.Connection, D.Failure>(afterIdle: idle, ask: { c in driver.ping(c) })
         return self.copy(checks: self.checks.copy(ping: .some(ping)))
     }
 }
@@ -323,17 +323,22 @@ impl<D: ResettingDriver & Send> Pool<D> {
 }
 
 func answers<E: Send>(_ ask: () -> Result<Void, E>) -> Bool {
-    tasks.withTimeout(milliseconds: checkMillis, ask).isOk
+    tasks.withTimeout(checkLimit, ask).isOk
 }
 
+// The time between two readings of the monotonic clock, in whole milliseconds.
+func between(_ start: Int, _ end: Int) -> time.Duration { time.Duration.milliseconds((end - start) / 1000) }
+
 /// The problem of a task that waited in vain. `behind` has what each holder does and for
-/// how many milliseconds. The pool uses this, and a driver with a queue of its own can too.
-pub func stillBusy(waiting limit: Int, for what: String, behind holders: [(String, Int)]) -> Problem {
-    let uses = holders.sorted(by: { a, b in a.1 > b.1 }).map { holder in
+/// how long. The pool uses this, and a driver with a queue of its own can too.
+pub func stillBusy(
+    waiting limit: time.Duration, for what: String, behind holders: [(String, time.Duration)]
+) -> Problem {
+    let uses = holders.sorted(by: { a, b in a.1.asMilliseconds() > b.1.asMilliseconds() }).map { holder in
         let (purpose, elapsed) = holder
-        return f"{shortened(purpose)} for {elapsed} ms"
+        return f"{shortened(purpose)} for {elapsed.asMilliseconds()} ms"
     }
-    return .busy(f"waited {limit} ms for {what}; in use by {uses.join(", ")}")
+    return .busy(f"waited {limit.asMilliseconds()} ms for {what}; in use by {uses.join(", ")}")
 }
 
 /// At most the first 400 bytes of `text`, for a program that remembers what a connection

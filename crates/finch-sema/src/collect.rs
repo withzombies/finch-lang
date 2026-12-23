@@ -32,8 +32,8 @@ mod standard;
 mod values;
 
 use builtin::{
-    Owner, arg, declare, func, handle, io_result, labeled, named, placeholder, plain_enum,
-    projection, scope, signature, stream,
+    Owner, arg, declare, duration, func, handle, io_result, labeled, named, placeholder,
+    plain_enum, projection, scope, signature, stream,
 };
 
 /// Classification of a collected declaration.
@@ -728,6 +728,8 @@ impl SemaContext {
         self.defs
             .get(&id)
             .map(|d| d.name.clone())
+            // A program can meet a native signature without importing `time`.
+            .or_else(|| (id == WellKnown::Duration.def_id()).then(|| "time.Duration".to_owned()))
             .unwrap_or_else(|| format!("{id}"))
     }
 
@@ -1222,6 +1224,9 @@ pub fn collect_package<'src>(
         let Some(lm) = loaded.modules.get(&mid) else {
             continue;
         };
+        // The module `time`, also when its own files are being tested.
+        let declares_time =
+            mid == ModuleId::STD_TIME || lm.trusted_toolchain.contains(&ModuleId::STD_TIME);
         for file in &lm.files {
             for decl in &file.decls {
                 let (name, vis, kind, params) = match &decl.kind {
@@ -1241,6 +1246,7 @@ pub fn collect_package<'src>(
                     kind,
                     params,
                     decl.span,
+                    declares_time,
                     bag,
                 );
             }
@@ -1392,6 +1398,7 @@ fn register_type_stub(
     kind: DefKind,
     params: &[ast::GenericParam],
     span: Span,
+    declares_time: bool,
     bag: &mut DiagnosticBag,
 ) {
     if let Some(&prev_id) = ctx.modules.get(&mid).and_then(|m| m.types.get(&ident.name)) {
@@ -1407,7 +1414,13 @@ fn register_type_stub(
         );
         return;
     }
-    let id = ctx.def_gen.next_id();
+    // Native calls such as `tasks.sleep` name this type in their signatures.
+    let duration = WellKnown::Duration.def_id();
+    let id = if ident.name == "Duration" && declares_time && !ctx.defs.contains_key(&duration) {
+        duration
+    } else {
+        ctx.def_gen.next_id()
+    };
     let params = params.iter().map(|p| p.name.name.clone()).collect();
     ctx.type_params.insert(id, params);
     ctx.register_def(id, mid, pkg_id, &ident.name, vis, kind, span);

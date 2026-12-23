@@ -80,7 +80,7 @@ def written(value, unit=1):
     """The factory call for a literal number of milliseconds, in its largest whole unit."""
     n = int(value.replace("_", "")) * unit
     if n <= 0:
-        return "zero()"
+        return "zero"
     for size, name in ((3_600_000, "hours"), (60_000, "minutes"), (1000, "seconds"), (1, "milliseconds")):
         if n % size == 0:
             return f"{name}({grouped(n // size)})"
@@ -244,7 +244,7 @@ class Source:
             return self.note(at, f"the program declares `{name}` itself")
         if value.startswith("-"):
             return self.note(at, "a `Duration` cannot be negative")
-        if NUMBER.match(value) and written(value) == "zero()":
+        if NUMBER.match(value) and written(value) == "zero":
             if name == "withTimeoutMs":
                 self.edit(at, close + 1, "withoutTimeout()")
                 self.changed[at] = 0
@@ -262,7 +262,7 @@ class Source:
         zero = re.compile(r"\s*[!=]=\s*(\.some\(0\)|0\b)").match(self.text, close + 1)
         if zero:
             self.touch(at)
-            self.edit(zero.start(1), zero.end(1), f".some({self.type_at(at)}.zero())")
+            self.edit(zero.start(1), zero.end(1), f".some({self.type_at(at)}.zero)")
         else:
             self.changed[at] = 0
             whole = re.compile(r"\s*(\.is(Some|None)\b|[!=]=\s*nil\b)").match(self.text, close + 1)
@@ -311,7 +311,7 @@ class Source:
         literal = NUMBER.match(value)
         if literal and zero and value.startswith("-"):
             return self.note(at, "a `Duration` cannot be negative")
-        if literal and written(value) == "zero()" and zero:
+        if literal and written(value) == "zero" and zero:
             if kind == OPTIONAL:
                 self.edit(label[0], end, f"{new}: nil")
                 self.changed[at] = 0

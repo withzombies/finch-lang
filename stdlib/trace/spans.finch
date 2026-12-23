@@ -171,9 +171,9 @@ pub struct CompletedSpan: Equatable, Debug {
 }
 
 impl CompletedSpan {
-    /// Returns the span's elapsed duration in whole milliseconds.
-    pub func durationMillis() -> Int {
-        self.durationMicros / 1000
+    /// Returns how long the span took, in whole milliseconds.
+    pub func duration() -> time.Duration {
+        time.Duration.milliseconds(self.durationMicros / 1000)
     }
 }
 
@@ -206,9 +206,9 @@ impl Instant {
         return self.micros - origin.micros
     }
 
-    /// Returns elapsed whole milliseconds since `origin`.
-    pub func elapsedMillis(since origin: Instant) -> Int {
-        self.elapsedMicros(since: origin) / 1000
+    /// Returns the time since `origin` in whole milliseconds, or zero before it.
+    pub func elapsed(since origin: Instant) -> time.Duration {
+        time.Duration.milliseconds(self.elapsedMicros(since: origin) / 1000)
     }
 }
 

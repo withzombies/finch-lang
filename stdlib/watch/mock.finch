@@ -40,15 +40,15 @@ impl MockWatcher {
         self.batches.read().count
     }
 
-    /// Returns the total number of times `poll(timeoutMs:)` has been called.
+    /// Returns the total number of times `poll(timeout:)` has been called.
     pub func polls() -> Int {
         self.pollCounter.read()
     }
 }
 
 impl FileWatcher for MockWatcher {
-    func poll(timeoutMs: Int) -> Result<[WatchEvent], fs.FsError> {
-        let _ = timeoutMs
+    func poll(timeout: time.Duration) -> Result<[WatchEvent], fs.FsError> {
+        let _ = timeout
         _ = self.pollCounter.add(1)
         let batch: [WatchEvent] = self.batches.withLock { queue in
             if queue.isEmpty {

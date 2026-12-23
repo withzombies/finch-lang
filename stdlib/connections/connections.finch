@@ -30,6 +30,7 @@
 // ```
 
 import tasks
+import time
 
 /// A reply that was read to its last byte. Return it only then, because the connection
 /// stays open and the next bytes answer another request.

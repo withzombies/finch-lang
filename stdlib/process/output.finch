@@ -242,7 +242,7 @@ func decodeWireError(_ wire: [UInt8], pipeline: Bool = false) -> ProcessError {
         if wire.count != 10 { return malformed }
         let limit = Int(r.readI64BE().unwrapOr(Int64(-1)))
         if limit < 0 { return malformed }
-        if code == 7 { return .timedOut(limit) }
+        if code == 7 { return .timedOut(time.Duration.milliseconds(limit)) }
         return .outputLimitExceeded(limit)
     }
     if code == 9 { return .incompleteOutput }

@@ -60,8 +60,8 @@ let delay = Duration(millis: -1)
 | `asMilliseconds` | `pub func asMilliseconds() -> Int` | Total duration in whole milliseconds (ready to pass to [`tasks.sleep(milliseconds:)`](tasks.md#taskssleep) or [`tasks.withTimeout(milliseconds:_:)`](tasks.md#taskswithtimeout)). |
 | `asSeconds` | `pub func asSeconds() -> Int` | Whole seconds component (truncated toward zero). |
 | `adding` | `pub func adding(_ other: Duration) -> Duration` | Sum of two durations. |
-| `subtractingClamped` | `pub func subtractingClamped(_ other: Duration) -> Duration` | Difference clamped at `Duration.zero()` (never negative). |
-| `scaled` | `pub func scaled(by factor: Int) -> Duration` | Multiplies the duration by a non-negative integer factor (`Duration.zero()` if `factor <= 0`). |
+| `subtractingClamped` | `pub func subtractingClamped(_ other: Duration) -> Duration` | Difference clamped at `Duration.zero` (never negative). |
+| `scaled` | `pub func scaled(by factor: Int) -> Duration` | Multiplies the duration by a non-negative integer factor (`Duration.zero` if `factor <= 0`). |
 | `compare` | `func compare(to other: Duration) -> Ordering` | `Comparable` conformance ordering shorter durations before longer ones. |
 
 ### Measuring elapsed time

@@ -3,10 +3,12 @@
 
 // ```finch
 // import http
+// import time
 // func main() -> Result<Void, http.HttpError> {
 //     // A client that stops sending or reading gives up its place after ten seconds.
+//     let patience: time.Duration? = .some(time.Duration.seconds(10))
 //     let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4,
-//         readTimeoutMs: 10_000, bodyTimeoutMs: 10_000, writeTimeoutMs: 10_000)?
+//         readTimeout: patience, bodyTimeout: patience, writeTimeout: patience)?
 //     server.close()
 //     return .ok(())
 // }
@@ -22,7 +24,7 @@
 // The system tells the server about a reply only in large steps: a client that
 // read 5,000 bytes a second once let a write wait for 44 seconds. So a short
 // time cuts off clients that are alive.
-let httpPieceTimeoutMs = 60_000
+let httpPieceLimit = time.Duration.minutes(1)
 let httpPieceBytes = 16_384
 
 // The time a client has to send its request. The headers have one limit for all
@@ -30,9 +32,9 @@ let httpPieceBytes = 16_384
 class RequestClock {
     // When everything that is awaited has to be here.
     var deadline: Int = Int.max
-    // Zero waits for ever.
-    var pieceMs: Int = 0
-    let bodyMs: Int = 0
+    // Nil waits for ever.
+    var pieceLimit: time.Duration? = nil
+    let bodyLimit: time.Duration? = nil
     // Of the current piece.
     var waitedMicros: Int = 0
     var piece: Int = 0
@@ -41,33 +43,33 @@ class RequestClock {
 }
 
 impl RequestClock {
-    static func start(headersMs: Int, bodyMs: Int) -> RequestClock {
-        let end = if headersMs == 0 { Int.max } else { httpNowMs() + headersMs }
-        return RequestClock(deadline: end, bodyMs: bodyMs)
+    static func start(headers: time.Duration?, body: time.Duration?) -> RequestClock {
+        let end = headers.map { limit in httpDeadline(limit, from: httpNowMs()) } ?? Int.max
+        return RequestClock(deadline: end, bodyLimit: body)
     }
 
     // `until` limits the whole body. By itself, only each piece has a limit.
     func startBody(until deadline: Int = Int.max) {
         self.deadline = deadline
-        self.pieceMs = self.bodyMs
+        self.pieceLimit = self.bodyLimit
     }
 
     // From now on another rule applies.
     func stop() {
         self.deadline = Int.max
-        self.pieceMs = 0
+        self.pieceLimit = nil
     }
 
     func read(_ socket: tls.SocketLink, _ maxBytes: Int) -> Result<[UInt8], IOError> {
-        if self.deadline == Int.max && self.pieceMs == 0 { return socket.read(maxBytes: maxBytes) }
+        if self.deadline == Int.max && self.pieceLimit.isNone { return socket.read(maxBytes: maxBytes) }
         let begun = rt_monotonic_micros()
         var left = self.deadline - begun / 1000
-        if self.pieceMs > 0 {
-            let patience = self.pieceMs - self.waitedMicros / 1000
+        if let limit = self.pieceLimit {
+            let patience = limit.asMilliseconds() - self.waitedMicros / 1000
             if patience < left { left = patience }
         }
         if left > 0 {
-            let read: Result<[UInt8], TimeoutError<IOError>> = tasks.withTimeout(milliseconds: left) {
+            let read: Result<[UInt8], TimeoutError<IOError>> = tasks.withTimeout(time.Duration.milliseconds(left)) {
                 socket.read(maxBytes: maxBytes)
             }
             match read {
@@ -96,13 +98,19 @@ impl RequestClock {
 
 func httpNowMs() -> Int { rt_monotonic_micros() / 1000 }
 
+// The end of a limit that began at `begun`. More than 30 years is no limit.
+func httpDeadline(_ limit: time.Duration, from begun: Int) -> Int {
+    let ms = limit.asMilliseconds()
+    return if ms < 1_000_000_000_000 { begun + ms } else { Int.max }
+}
+
 func http1GoAhead() -> [UInt8] { "HTTP/1.1 100 Continue\r\n\r\n".utf8.toArray() }
 
-// The sending side of a connection. The client has `limitMs` to take each piece.
+// The sending side of a connection. The client has `limit` to take each piece.
 struct ReplyLink {
     let link: tls.SocketLink
-    // Zero waits for ever.
-    let limitMs: Int = 0
+    // Nil waits for ever.
+    let limit: time.Duration? = nil
 }
 
 impl ReplyLink {
@@ -115,7 +123,7 @@ impl ReplyLink {
 
     // A client that is too slow loses the connection at once.
     func send(_ wire: [UInt8], endsByClosing: Bool = false) -> Result<Void, HttpError> {
-        if self.limitMs == 0 { return self.link.writeBytes(wire).mapError(httpLinkError) }
+        if self.limit.isNone { return self.link.writeBytes(wire).mapError(httpLinkError) }
         var sent = 0
         while sent < wire.count {
             let left = wire.count - sent
@@ -133,7 +141,7 @@ impl ReplyLink {
 
     // Closing a TLS connection sends an alert, which can wait like any write.
     func close() {
-        if self.limitMs > 0 && self.link.isSecure() {
+        if self.limit.isSome && self.link.isSecure() {
             let told = self.inTime { () -> Result<Void, IOError> in
                 self.link.close()
                 return .ok(())
@@ -146,7 +154,8 @@ impl ReplyLink {
     }
 
     func inTime(_ write: () -> Result<Void, IOError>) -> Result<Void, IOError> {
-        let done: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: self.limitMs) { write() }
+        guard let limit = self.limit else { return write() }
+        let done: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(limit) { write() }
         match done {
             case .ok(_) => { return .ok(()) }
             case let .err(.operation(error)) => { return .err(error) }
@@ -214,13 +223,13 @@ impl RefusedClient {
 
     // Read and forget, one piece at a time, until the body ends, the client
     // leaves or a limit is reached.
-    func drop(withinMs total: Int, idleMs: Int) {
-        let end = httpNowMs() + total
+    func drop(within total: time.Duration, idle: time.Duration) {
+        let end = httpDeadline(total, from: httpNowMs())
         while true {
-            let left = end - httpNowMs()
-            if left <= 0 { return }
+            let left = time.Duration.milliseconds(end - httpNowMs())
+            if left.isZero() { return }
             let data: Result<[UInt8], TimeoutError<IOError>> = tasks.withTimeout(
-                milliseconds: if left < idleMs { left } else { idleMs }
+                if left.compare(to: idle) == .less { left } else { idle }
             ) { self.next() }
             guard case let .ok(bytes) = data, !bytes.isEmpty else { return }
         }

@@ -14,6 +14,7 @@
 
 import sync
 import tasks
+import time
 
 /// Creates a `TextLogger` writing to stdout with default `minLevel: .info`.
 pub func consoleLogger(target: String) -> TextLogger {

@@ -108,7 +108,7 @@ impl ProcessRunner for OsProcessRunner {
     }
 
     func pipeline(_ stages: [Command]) -> Result<PipelineOutput, ProcessError> {
-        runStagesOnOs(stages, timeoutMs: 0, maxOutputBytes: defaultMaxOutputBytes)
+        runStagesOnOs(stages, timeout: nil, maxOutputBytes: defaultMaxOutputBytes)
     }
 }
 

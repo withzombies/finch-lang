@@ -27,9 +27,9 @@ pub struct LogRecord: Equatable, Debug {
 }
 
 impl LogRecord {
-    /// Returns the elapsed time since logger origin in whole milliseconds.
-    pub func elapsedMillis() -> Int {
-        self.elapsedMicros / 1000
+    /// Returns the time since the logger was created, in whole milliseconds.
+    pub func elapsed() -> time.Duration {
+        time.Duration.milliseconds(self.elapsedMicros / 1000)
     }
 }
 
@@ -126,9 +126,9 @@ impl Instant {
         return self.micros - origin.micros
     }
 
-    /// Returns elapsed whole milliseconds since `origin`.
-    pub func elapsedMillis(since origin: Instant) -> Int {
-        self.elapsedMicros(since: origin) / 1000
+    /// Returns the time since `origin` in whole milliseconds, or zero before it.
+    pub func elapsed(since origin: Instant) -> time.Duration {
+        time.Duration.milliseconds(self.elapsedMicros(since: origin) / 1000)
     }
 }
 

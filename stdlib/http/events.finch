@@ -99,12 +99,12 @@ func httpEventLine(_ wire: [UInt8], _ field: String, _ value: [UInt8]) -> [UInt8
     wire.appending(contentsOf: field.utf8.toArray()).appending(contentsOf: value).appending(10)
 }
 
-let httpSilenceMs = 15_000
+let httpSilence = time.Duration.seconds(15)
 
 // The comments of a silent stream. Another task sends them, so a comment may go
 // out only between two events and never inside one.
 class Heartbeat {
-    let silenceMs: Int
+    let silence: time.Duration
     // Empty if the body is compressed. Then a comment would damage it.
     let comment: [UInt8]
     let turn: Semaphore = Semaphore(1)
@@ -121,16 +121,16 @@ impl Heartbeat {
     func setQuiet(_ since: Int?) { self.quietSince.withLock { _ in (since, ()) } }
 
     // Nil when a comment is due.
-    func waitMs() -> Int? {
-        guard let since = self.quietSince.read() else { return .some(self.silenceMs) }
-        let left = since + self.silenceMs - httpNowMs()
-        return if left > 0 { .some(left) } else { nil }
+    func timeLeft() -> time.Duration? {
+        guard let since = self.quietSince.read() else { return .some(self.silence) }
+        let left = since + self.silence.asMilliseconds() - httpNowMs()
+        return if left > 0 { .some(time.Duration.milliseconds(left)) } else { nil }
     }
 
     func send(_ reply: ReplyLink) -> Result<Void, HttpError> {
         self.turn.withPermit {
             // An event may have started since.
-            if self.waitMs().isSome { return .ok(()) }
+            if self.timeLeft().isSome { return .ok(()) }
             let sent: Result<Void, HttpError> = if self.comment.isEmpty { .ok(()) } else { reply.send(self.comment) }
             if sent.isOk { self.eventEnded() }
             return sent
@@ -178,11 +178,11 @@ func httpWatch(
 // Returns when the client is gone. What it still sends is dropped.
 func httpAwaitEnd(_ reply: ReplyLink, _ beat: Heartbeat) {
     while true {
-        guard let left = beat.waitMs() else {
+        guard let left = beat.timeLeft() else {
             if beat.send(reply).isErr { return }
             continue
         }
-        let read: Result<[UInt8], TimeoutError<IOError>> = tasks.withTimeout(milliseconds: left) {
+        let read: Result<[UInt8], TimeoutError<IOError>> = tasks.withTimeout(left) {
             reply.link.read(maxBytes: 4096)
         }
         match read {

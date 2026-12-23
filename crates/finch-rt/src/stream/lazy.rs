@@ -422,8 +422,8 @@ impl BatchLayout {
     }
 }
 
-/// `stream.batched(size:flushAfterMs:)`: yields `+1` owned `Array<T>` chunks
-/// of `1..=max_size` elements. With `flush_after_ms > 0` a producer task
+/// `stream.batched(size:flushAfter:)`: yields `+1` owned `Array<T>` chunks
+/// of `1..=max_size` elements. With `flush_after_ms >= 0` a producer task
 /// pulls upstream concurrently and a partial chunk is flushed once
 /// `flush_after_ms` elapses after its first element.
 ///
@@ -443,10 +443,9 @@ pub unsafe extern "C" fn rt_stream_batched(
     let (ops, up) = unsafe { (read_ops(elem_ops, "rt_stream_batched"), source_of(upstream)) };
     let max = usize::try_from(max_size.max(1)).unwrap_or(usize::MAX);
     let layout = BatchLayout(ops);
-    if flush_after_ms > 0 {
-        let flush_ns = u64::try_from(flush_after_ms)
-            .unwrap_or(u64::MAX)
-            .saturating_mul(1_000_000);
+    // A negative time means that only the size ends a batch.
+    if let Ok(flush_after_ms) = u64::try_from(flush_after_ms) {
+        let flush_ns = flush_after_ms.saturating_mul(1_000_000);
         new_stream(Arc::new(crate::stream::par_stage::TimedBatchSource {
             up,
             max,

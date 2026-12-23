@@ -34,10 +34,11 @@ pub trait KvStore {
         return expectOkReply(reply, "SET")
     }
 
-    /// `SETEX key seconds value`.
-    func setEx(_ key: String, value: String, seconds: Int) -> Result<Void, RedisError> {
-        let reply = self.command(["SETEX", key, f"{seconds}", value])?
-        return expectOkReply(reply, "SETEX")
+    /// Sets `key` to a value that the server removes after `expiringAfter`, with
+    /// `PSETEX key milliseconds value`. The server refuses zero.
+    func setEx(_ key: String, value: String, expiringAfter lifetime: time.Duration) -> Result<Void, RedisError> {
+        let reply = self.command(["PSETEX", key, f"{lifetime.asMilliseconds()}", value])?
+        return expectOkReply(reply, "PSETEX")
     }
 
     /// `SETNX key value` → `true` when the key was set.
@@ -145,8 +146,8 @@ impl InMemoryKvStore {
     }
 
     /// Advances the logical expiry clock.
-    pub func advanceClock(seconds: Int) {
-        self.engine.advanceClock(seconds: seconds)
+    pub func advanceClock(by step: time.Duration) {
+        self.engine.advanceClock(by: step)
     }
 }
 

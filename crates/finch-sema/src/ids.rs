@@ -277,6 +277,8 @@ well_known! {
     IOError = 65,
     JsonError = 66,
     PermitAttempt = 67,
+    // `time.Duration`, which Finch code declares and native calls accept.
+    Duration = 68,
 
     // ---- Well-known stdlib free functions ----
     TasksWithTimeout = 80,

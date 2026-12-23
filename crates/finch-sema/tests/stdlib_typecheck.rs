@@ -828,7 +828,7 @@ func main() {
     let taken = streams.takeStream(streams.chain([1, 2], [3, 4]), count: 3)
     assert(taken.count == 3)
     let rt = codec.roundTripJson(d1)
-    assert(rt.unwrapOr(Duration.zero()).millis == 5000)
+    assert(rt.unwrapOr(Duration.zero).millis == 5000)
 
     // Embedded stdlib types derive `Send` and transfer across `par let`
     par let a = d1.millis + 1

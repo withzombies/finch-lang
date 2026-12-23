@@ -141,7 +141,7 @@ impl Instant {
                 return .err(.outOfRange("durationSince requires self >= earlier"))
             }
             case .equal => {
-                return .ok(Duration.zero())
+                return .ok(Duration.zero)
             }
             case .greater => {}
         }

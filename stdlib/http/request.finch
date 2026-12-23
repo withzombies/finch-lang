@@ -30,8 +30,8 @@ pub struct Request: Equatable, Debug {
     pub let body: [UInt8]
     /// Preferred HTTP version for native transport negotiation.
     pub let version: HttpVersion
-    /// Timeout in milliseconds. `0` disables it. Below zero no time is left.
-    pub let timeoutMs: Int
+    /// The time for the whole request. `nil` means no limit, and zero that no time is left.
+    pub let timeout: time.Duration?
     /// Whether transports should automatically follow 3xx redirects.
     pub let followRedirects: Bool
     /// Optional response body limit in bytes. Transports can impose tighter limits.
@@ -60,7 +60,7 @@ pub enum SecretHeaderPolicy: Equatable, Hashable, Debug {
 }
 
 impl Request {
-    /// Creates a new `Request` with default settings (`version: .auto`, `timeoutMs: 30000`, `followRedirects: true`).
+    /// Creates a new `Request` with default settings (`version: .auto`, a timeout of 30 seconds, `followRedirects: true`).
     pub static func new(_ method: Method, _ url: String) -> Request {
         Request(
             method: method,
@@ -68,7 +68,7 @@ impl Request {
             headers: Headers.empty(),
             body: [],
             version: .auto,
-            timeoutMs: 30_000,
+            timeout: .some(time.Duration.seconds(30)),
             followRedirects: true
         )
     }
@@ -189,11 +189,14 @@ impl Request {
         self.copy(version: v)
     }
 
-    /// Returns a copy with request timeout `ms` milliseconds. `0` disables the
-    /// timeout. A negative number means that no time is left, so the request
-    /// fails with `.timeout` and nothing is sent.
-    pub func withTimeoutMs(_ ms: Int) -> Request {
-        self.copy(timeoutMs: ms)
+    /// Returns a copy that has this time for the whole request.
+    pub func withTimeout(_ limit: time.Duration) -> Request {
+        self.copy(timeout: .some(limit))
+    }
+
+    /// Returns a copy without a time limit of its own.
+    pub func withoutTimeout() -> Request {
+        self.copy(timeout: nil)
     }
 
     /// Returns a copy controlling whether 3xx redirects are followed automatically.
@@ -225,12 +228,14 @@ impl Request {
     /// Encodes this request into the binary `req_wire` layout expected by `rt_http_exchange`.
     /// It never asks libcurl to follow redirects, because libcurl does not know
     /// which headers are secret. The transport follows them itself.
+    /// The layout has no form for a request without time left, so do not send one.
     pub func encodeNativeWire() -> [UInt8] {
         let w = bytes.ByteWriter.empty()
         w.writeU8(UInt8(self.version.wireCode()))
         let limitFlag = if self.maxResponseBytes.isSome { 2 } else { 0 }
         w.writeU8(UInt8(limitFlag))
-        w.writeI64BE(Int64(self.timeoutMs))
+        // The runtime reads 0 as no limit.
+        w.writeI64BE(Int64(self.timeout.map { limit in limit.asMilliseconds() } ?? 0))
         if let limit = self.maxResponseBytes { w.writeI64BE(Int64(limit)) }
         w.writeU32BE(UInt32(self.headers.entries.count))
         for field in self.headers.entries {

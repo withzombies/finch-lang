@@ -587,7 +587,7 @@ fn collect_batches(stream: *mut ObjHeader) -> Vec<Vec<i64>> {
 fn batched_by_size_and_by_timeout_flush() {
     leak_checked(|| {
         let src = rt_stream_from_range(0, 10, false, 64, true);
-        let sized = unsafe { rt_stream_batched(src, 3, 0, &I64_OPS, false) };
+        let sized = unsafe { rt_stream_batched(src, 3, -1, &I64_OPS, false) };
         assert_eq!(
             collect_batches(sized),
             vec![vec![0, 1, 2], vec![3, 4, 5], vec![6, 7, 8], vec![9]]
