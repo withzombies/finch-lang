@@ -18,6 +18,18 @@ right where an old RFC differs.
 
 [All open questions on one page](questions.md), with a recommendation for each.
 
+## Requested, without an RFC here yet
+
+These came from `finch-wisps` on 23 December 2026. None is
+accepted. The designs are in `crates/wisp/rfcs/` there.
+
+| Request | Written down in | First step |
+| --- | --- | --- |
+| Read a request body in pieces, with a limit for each route, and `http.MultipartReader` | `0002-uploads.md` | Try what browsers show if the answer comes before the body has arrived. Then one RFC, together with sending large replies in pieces. |
+| `sync.Cache`: bounded, values end after a time, one load for each key | `0004-cache.md` | Measure `ConcurrentMap` again with the divided counter, then an RFC |
+| A JSON error that says where the value was, such as `["address", "zip"]` | `0003-validation.md`, and issue 14 | Choose how `JsonError` carries the path |
+| The bounds of a `ClosedRange` | `0003-validation.md` | A small addition with tests, no RFC |
+
 ## Closed
 
 All of these are implemented, except the ones under *Turned down*.
