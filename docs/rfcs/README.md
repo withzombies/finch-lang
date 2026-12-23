@@ -27,8 +27,6 @@ These came from `finch-wisps` on 23 December 2026. The designs are in `crates/wi
 | Request | Written down in | First step |
 | --- | --- | --- |
 | Send a value to a PostgreSQL `uuid` column without a cast. Today every text parameter is declared as `text`. | [Text parameters](../postgres-text-parameters.md) | After the row streaming, which changes the same driver. Test sending text without a type, and numbers with one. |
-| A JSON error that says where the value was, such as `["address", "zip"]` | `0003-validation.md`, and issue 14 | Being built |
-| The bounds of a `ClosedRange` | `0003-validation.md` | Being built, no RFC needed |
 
 ## Closed
 
