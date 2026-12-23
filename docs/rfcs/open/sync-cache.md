@@ -1,11 +1,11 @@
 # RFC — A cache that loads each value once
 
-**Status** — Accepted on 23 December 2026 and built on `wip/sync-cache`. It is not on `main` yet.
-`getOrInsert` is repaired on `wip/callbacks-under-locks`, which contains the flights that the cache
-uses. The build follows the recommended answers to [five questions](#unresolved-questions), which
-Ryan can still change. *Today* describes the compiler and library at `86aa7140` (December 2026).
-Examples marked `ignore` need the new library. [What was checked](#what-was-checked) separates what
-we ran, read and guess. No speed was measured yet.
+**Status** — Accepted on 23 December 2026 and built on `wip/sync-cache`. It is not on `main` yet. It
+follows the repair of `getOrInsert` on `wip/callbacks-under-locks`, which contains the flights that
+the cache uses. The build follows the recommended answers to [five
+questions](#unresolved-questions), which Ryan can still change. *Today* describes the compiler and
+library at `86aa7140` (December 2026). Examples marked `ignore` need the new library. [What was
+checked](#what-was-checked) separates what we ran, read and guess. No speed was measured yet.
 
 ## Summary
 
@@ -272,9 +272,9 @@ cancelled task leaves the queue. A mutex that is granted to a cancelled task is 
 runtime notices a task that locks it twice. The last one answers a question in the request: today
 the same key in its own load waits forever there, and with a mutex it stops the program.
 
-The message names the line of the user. The runtime walks up the stack to the first call outside
-the directory `stdlib/sync`, and the compiler records the lines that this needs. That is new `unsafe`
-code in the runtime. The first version of this RFC expected none.
+The message names the line of the user. The runtime walks up the stack to the first call outside the
+directory `stdlib/sync`, and the compiler records the lines that this needs. A callback of
+`ConcurrentMap` that needs its own key gets the same message. The walk is new `unsafe` code.
 
 Two loads can also wait for each other: *a* needs *b*, and *b* needs *a*. Today two mutexes in that
 position hang without a word. We ran it. The branch `wip/faster-locks-and-deadlock-check` reports
@@ -539,26 +539,28 @@ program of Wisps, before and after the divided counter.
 
 ## What was checked
 
-**Run with the finished library** on macOS arm64 and Linux arm64, in release and debug builds: the 63
-tests of `stdlib/sync`. They cover each row of the table of events, each rule for `staleFor`, both
-borders of a slow load, `lasting: nil`, and random operations against a simple model. 16 tasks with
-random cancellations leave no flight in the table and take no place for good. A trap in a load, a load that asks
-for its own key, one that does so through another key, and `atMost: 1` each stop the program, and
-the message names the line of the user.
+**Run with the finished library** on macOS arm64 and Linux arm64, in release and debug builds: the
+73 tests of `stdlib/sync`. Those of the cache cover each row of the table of events, each rule for
+`staleFor`, both borders of a slow load, `lasting: nil`, and random operations against a simple
+model. 16 tasks with random cancellations leave no flight in the table and take no place for good. A
+trap in a load, a load that asks for its own key, one that does so through another key, and `atMost:
+1` each stop the program, and the message names the line of the user.
 
-**Run on macOS arm64 only:** the examples in the guide, the API pages and the skill, the three adapted
-groups of cases, the two Kani proofs of the walk to that line with its mutation, and Miri for the
-trap table with both borrow models. **Run on Linux arm64 only:** the twelve mutations of the cache.
-MUTRESULT
+**Run on macOS arm64 only:** the examples in the guide, the API pages and the skill, the three
+adapted groups of cases, the two Kani proofs of the walk to that line with its mutation, and Miri
+for the trap table with both borrow models. **Run on Linux arm64 only:** the twelve mutations of the
+cache. A test failed for eight of them. For the other four a test never ended, and we stopped it
+after five minutes.
 
 **Counted with the finished library.** Allocations and turns on Linux arm64, for `Int` keys and
-values. Each number is the difference between two runs of different length, divided by the calls.
+values. Each number is the difference between two runs of different length, divided by the calls. A
+turn that calls another method of the same part counts once.
 
 | One call | Allocations | Turns of the table part |
 | --- | --- | --- |
 | `get` that finds a value | 3 (`ConcurrentMap.get`: 1) | 1 |
 | `get` that loads | 25 | 2 |
-| `get` that waits for a load | about 15, without its task | 1 |
+| `get` that waits for a load | 10 to 15, without its task | 1, and the mutex of the flight |
 
 Machine instructions on macOS arm64, one run each, with the text of the key included:
 
