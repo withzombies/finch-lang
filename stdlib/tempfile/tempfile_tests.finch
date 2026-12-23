@@ -427,3 +427,27 @@ func tasksShareOneTemporaryDirectoryAndFile() {
     }
     #expect(result.isOk && !fs.exists(result.unwrapOr("/")))
 }
+
+@Test
+func aWriteNeverBringsBackATemporaryFile() {
+    let result: Result<Void, fs.FsError> = withTempDir { dir in
+        for round in 0..<100 {
+            let file = TempFile.create(inDir: dir.path())?
+            let old = file.path()
+            let target = dir.childPath(f"kept-{round}")
+            withScope { scope in
+                scope.spawn { for n in 0..<20 { #expect(file.writeString(f"{n}").isOk) } }
+                scope.spawn { #expect(file.persist(to: target).isOk) }
+            }
+            #expect(!fs.exists(old))
+            #expect(fs.readString(target)? == "19")
+        }
+        let gone = TempFile.create(inDir: dir.path())?
+        gone.cleanup()?
+        #expect(gone.writeString("late") == .err(.notFound(gone.path())))
+        #expect(gone.writeBytes([1]) == .err(.notFound(gone.path())))
+        #expect(!fs.exists(gone.path()))
+        return .ok(())
+    }
+    #expect(result.isOk)
+}

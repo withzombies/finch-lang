@@ -99,7 +99,9 @@ pub func withTempDir<T>(
 /// Owned temporary file created with mode `0o600` that deletes itself automatically
 /// when `cleanup()` runs, when exiting `withTempFile`, or on final `Drop` unless
 /// disarmed with `persist(to:)`. Several tasks can share it. Their reads and
-/// writes overlap, as with any other path, and the file is removed once.
+/// writes overlap, as with any other path, and the file is removed once. A write
+/// during `persist(to:)` reaches the file in its new place. After `cleanup()` a
+/// write returns `.notFound`.
 pub class TempFile {
     let created: String
     let persisted: Mutex<String?> = Mutex(nil)
@@ -164,12 +166,12 @@ impl TempFile {
 
     /// Overwrites the temporary file with raw `data` bytes.
     pub func writeBytes(_ data: [UInt8]) -> Result<Void, fs.FsError> {
-        fs.writeBytes(self.path(), data)
+        self.writing { path in fs.writeBytes(path, data) }
     }
 
     /// Overwrites the temporary file with UTF-8 `text`.
     pub func writeString(_ text: String) -> Result<Void, fs.FsError> {
-        fs.writeString(self.path(), text)
+        self.writing { path in fs.writeString(path, text) }
     }
 
     /// Reads the entire temporary file as raw bytes.
@@ -185,13 +187,15 @@ impl TempFile {
     /// Atomically renames this temporary file to `target`, disarming auto-delete on success
     /// and returning `target`. If the rename fails, auto-delete remains armed.
     pub func persist(to target: String) -> Result<String, fs.FsError> {
-        if !self.isArmed() {
-            return .err(.invalidInput("temporary file has already been persisted or cleaned up"))
+        // `path` waits meanwhile, so that no task looks for the file in its old place.
+        self.persisted.withLock { place in
+            if !self.isArmed() {
+                return (place, .err(.invalidInput("temporary file has already been persisted or cleaned up")))
+            }
+            if let error = fs.rename(from: self.created, to: target).err() { return (place, .err(error)) }
+            let _ = self.released.add(1)
+            return (.some(target), .ok(target))
         }
-        fs.rename(from: self.created, to: target)?
-        let _ = self.released.add(1)
-        let _ = self.persisted.update { _ in .some(target) }
-        return .ok(target)
     }
 
     /// Immediately deletes the temporary file (if still armed) and disarms auto-delete.
@@ -199,6 +203,29 @@ impl TempFile {
     pub func cleanup() -> Result<Void, fs.FsError> {
         if self.released.fetchAdd(1) != 0 { return .ok(()) }
         return ignoringMissing(fs.removeFile(self.created))
+    }
+
+    // A write creates the file if it is missing. Under the old name of a file that has
+    // moved or gone, nobody would remove that one.
+    func writing(_ write: (String) -> Result<Void, fs.FsError>) -> Result<Void, fs.FsError> {
+        if let place = self.persisted.read() { return write(place) }
+        if !self.isArmed() { return .err(.notFound(self.created)) }
+        var ended = false
+        return scoped {
+            let written = write(self.created)
+            // This waits for a move that is under way.
+            let _ = self.persisted.read()
+            if self.isArmed() {
+                ended = true
+                return written
+            }
+            let _ = fs.removeFile(self.created)
+            ended = true
+            guard let place = self.persisted.read() else { return .err(.notFound(self.created)) }
+            return write(place)
+        } onExit: {
+            if !ended && !self.isArmed() { let _ = rt_fs_dispose_file(self.created) }
+        }
     }
 
     func dropQuietly() {
