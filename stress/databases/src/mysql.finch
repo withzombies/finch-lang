@@ -54,6 +54,7 @@ func checkMySql(_ report: Report, _ s: Settings) {
     report.check("shared connection, another task's transaction") {
         outsider(done(kit.connect(), "connect")?, table: "outsider")
     }
+    report.check("driver kit") { kitPassed(connections.checkDriver(MyTested(server: mysql.MySqlServer.create(myConfig(s))))) }
     report.check("types") { myTypes(s) }
     report.check("time values") { myTimes(s) }
     report.check("comments and quotes") { myQuotes(s) }

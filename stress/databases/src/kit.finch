@@ -1,0 +1,69 @@
+// The checks of `connections.checkDriver` against real servers. The two structs only add
+// the questions that the kit asks. Everything else is the driver of the library.
+
+import connections
+import mysql
+import postgres
+
+struct PgTested { let server: postgres.PostgresServer }
+
+struct MyTested { let server: mysql.MySqlServer }
+
+func kitNumber<C: sql.SqlExecutor>(_ db: C, _ text: String) -> Result<Int, sql.SqlError> {
+    sql.queryOne(db, text) { row in row.intAt(0) }
+}
+
+impl connections.Driver for PgTested {
+    func open() -> Result<postgres.PostgresConn, sql.SqlError> { self.server.open() }
+    func close(_ connection: postgres.PostgresConn) { self.server.close(connection) }
+    func readiness(_ connection: postgres.PostgresConn) -> connections.Readiness { self.server.readiness(connection) }
+}
+
+impl connections.TestedDriver for PgTested {
+    func number(_ connection: postgres.PostgresConn, _ n: Int) -> Result<Int, sql.SqlError> { echo(connection, n) }
+    func slowNumber(_ connection: postgres.PostgresConn, _ n: Int) -> Result<Int, sql.SqlError> {
+        kitNumber(connection, f"SELECT {n} FROM pg_sleep(0.002)")
+    }
+    func refused(_ connection: postgres.PostgresConn) -> Result<Int, sql.SqlError> { kitNumber(connection, "SELECT n FROM no_such_table") }
+    func block<T>(
+        _ connection: postgres.PostgresConn, _ body: (postgres.PostgresConn) -> Result<T, sql.SqlError>
+    ) -> Result<T, sql.SqlError> { connection.pinned(body) }
+    func leaveOpen(_ connection: postgres.PostgresConn) -> Result<Void, sql.SqlError>? { .some(sql.exec(connection, "BEGIN").map { _ in () }) }
+    func hangUp(_ connection: postgres.PostgresConn) -> Result<Void, sql.SqlError>? {
+        .some(sql.exec(connection, "SET idle_session_timeout = 50").map { _ in () })
+    }
+    func dialing(_ change: (connections.WireDialer) -> connections.WireDialer) -> PgTested? {
+        let config = self.server.config
+        return .some(PgTested(server: postgres.PostgresServer.create(config.withDialer(change(config.dialer)))))
+    }
+}
+
+impl connections.Driver for MyTested {
+    func open() -> Result<mysql.MySqlConn, sql.SqlError> { self.server.open() }
+    func close(_ connection: mysql.MySqlConn) { self.server.close(connection) }
+    func readiness(_ connection: mysql.MySqlConn) -> connections.Readiness { self.server.readiness(connection) }
+}
+
+impl connections.TestedDriver for MyTested {
+    func number(_ connection: mysql.MySqlConn, _ n: Int) -> Result<Int, sql.SqlError> { echo(connection, n) }
+    func slowNumber(_ connection: mysql.MySqlConn, _ n: Int) -> Result<Int, sql.SqlError> {
+        kitNumber(connection, f"SELECT {n} + SLEEP(0.002)")
+    }
+    func refused(_ connection: mysql.MySqlConn) -> Result<Int, sql.SqlError> { kitNumber(connection, "SELECT n FROM no_such_table") }
+    func block<T>(
+        _ connection: mysql.MySqlConn, _ body: (mysql.MySqlConn) -> Result<T, sql.SqlError>
+    ) -> Result<T, sql.SqlError> { connection.pinned(body) }
+    func leaveOpen(_ connection: mysql.MySqlConn) -> Result<Void, sql.SqlError>? { .some(sql.exec(connection, "START TRANSACTION").map { _ in () }) }
+    func hangUp(_ connection: mysql.MySqlConn) -> Result<Void, sql.SqlError>? {
+        _ = sql.exec(connection, "KILL CONNECTION_ID()")
+        return .some(.ok(()))
+    }
+    func dialing(_ change: (connections.WireDialer) -> connections.WireDialer) -> MyTested? {
+        let config = self.server.config
+        return .some(MyTested(server: mysql.MySqlServer.create(config.withDialer(change(config.dialer)))))
+    }
+}
+
+func kitPassed(_ report: connections.KitReport) -> Result<Void, String> {
+    same(report, connections.KitReport(failures: [], skipped: ["a skipped reply"]), "the report")
+}
