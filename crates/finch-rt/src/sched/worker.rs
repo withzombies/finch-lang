@@ -1018,7 +1018,7 @@ unsafe extern "C" fn finch_task_entry_trampoline(arg: *mut c_void) -> ! {
     crate::scope::context::clear(task);
     // An ordinary Finch safe point. Reclaim unreachable actors even when
     // the program never explicitly requests a cycle-collection pass.
-    crate::arc::actors::collect();
+    crate::arc::actors::collect_sometimes();
     crate::arc::cycles::finish_task();
     crate::batteries_sys::dispose::flush(true);
     task.publish_terminal(terminal);
@@ -1705,7 +1705,7 @@ pub(crate) fn interrupted_at_poll() -> bool {
 #[cold]
 #[inline(never)]
 fn yield_and_check() -> bool {
-    crate::arc::actors::collect();
+    crate::arc::actors::collect_sometimes();
     yield_current_task();
     // Another task may have cancelled us during the yield.
     current_task_cancelled()

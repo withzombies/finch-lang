@@ -2480,7 +2480,7 @@
   {
     "id": "cycle-drop-actor-total",
     "path": "crates/finch-rt/src/arc/cycles.rs",
-    "before": "(unsafe { flush_suspects_current() }) + super::actors::collect()",
+    "before": "(unsafe { flush_suspects_current() }) + super::actors::collect_sometimes()",
     "after": "unsafe { flush_suspects_current() }",
     "harness": "kani_proofs::cycles::proof_cycle_dispatch",
     "expect": "include the actor pass and the requested task operation"

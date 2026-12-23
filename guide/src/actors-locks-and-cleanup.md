@@ -280,7 +280,9 @@ before dispatch makes no changes. Cancellation during a turn runs the
 usual cleanup. Earlier writes remain visible to the next turn.
 
 Actor references can form cycles. Finch reclaims unreachable groups
-after their last client and outstanding requests are gone. Use a resource’s
+after their last client and outstanding requests are gone. The search for
+them uses about one percent of the running time, so a program with many
+objects may keep an unreachable group for a while. Use a resource’s
 `.use` block when it must close at a particular point. An exit action cannot call an actor
 because it might have to wait.
 

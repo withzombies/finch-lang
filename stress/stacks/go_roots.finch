@@ -38,11 +38,13 @@ func cycle(_ id: Int, counter: Counter) -> Node {
 }
 
 func checkRelease(_ counter: Counter) {
-    // Collection is opportunistic. Give it repeated safe points, then
-    // fail on a leak instead of waiting indefinitely.
-    for _ in 0..<1024 {
-        if counter.releases.read() > 0 { break }
+    // Collection is opportunistic and uses a small share of the time. Give
+    // it repeated safe points for a while, then fail on a leak instead of
+    // waiting indefinitely.
+    for _ in 0..<10_000 {
         tasks.yieldNow()
+        if counter.releases.read() > 0 { break }
+        tasks.sleep(milliseconds: 1)
     }
     precondition(counter.releases.read() == 1)
 }

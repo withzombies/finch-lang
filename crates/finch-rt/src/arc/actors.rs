@@ -18,8 +18,9 @@
 pub(crate) mod graph;
 
 use std::cell::RefCell;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 use finch_abi::{MAX_STRONG_COUNT, ObjHeader};
 
@@ -236,7 +237,54 @@ fn try_observe<T>(inspect: impl FnOnce() -> T) -> Option<T> {
     Some(inspect())
 }
 
-/// Opportunistic safe point. Concurrent collectors never wait for one another.
+/// The automatic searches may use one hundredth of the running time.
+const SHARE: u64 = 100;
+
+/// Up to ten milliseconds of searching may run ahead of that share. A small
+/// program then frees its actors as soon as it loses them, even if the system
+/// pauses the thread during a search.
+const AHEAD_NS: u64 = 10_000_000 * SHARE;
+
+/// When the searches so far are paid for, in nanoseconds since [`now_ns`]
+/// first ran.
+static PAID_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Whether an automatic search may start.
+pub(crate) fn may_search(paid_at: u64, now: u64) -> bool {
+    paid_at <= now.saturating_add(AHEAD_NS)
+}
+
+/// When a search that ended at `now` and took `cost` is paid for.
+pub(crate) fn paid_after(paid_at: u64, now: u64, cost: u64) -> u64 {
+    paid_at.max(now).saturating_add(cost.saturating_mul(SHARE))
+}
+
+fn now_ns() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    u64::try_from(START.get_or_init(Instant::now).elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// The search at an ordinary safe point, such as a yield, the end of a task or
+/// the transfer of a value to another one. It reads everything that idle actors can reach and pauses their free
+/// mutexes meanwhile. Programs reach such points all the time, so its cost
+/// must not depend on how often they do.
+pub(crate) fn collect_sometimes() -> usize {
+    if !has_actor_observations() {
+        return 0;
+    }
+    let start = now_ns();
+    if !may_search(PAID_AT.load(Ordering::Relaxed), start) {
+        return 0;
+    }
+    let reclaimed = collect();
+    let now = now_ns();
+    let _ = PAID_AT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |paid_at| {
+        Some(paid_after(paid_at, now, now.saturating_sub(start)))
+    });
+    reclaimed
+}
+
+/// Search now. Concurrent collectors never wait for one another.
 pub(crate) fn collect() -> usize {
     let Some((pins, retired)) = try_observe(|| {
         let mut pins = pin_observed_actors();
@@ -281,6 +329,33 @@ mod tests {
     // The prompt-release test excludes collectors, while the cycle test
     // needs its collection attempts to make progress.
     static ACTOR_TESTS: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn automatic_searches_use_a_small_share_of_the_time() {
+        for cost in [500, 20_000, 3_000_000, 150_000_000] {
+            // A program that reaches a safe point every microsecond.
+            let (mut now, mut paid_at, mut spent) = (0, 0, 0);
+            while now < 60_000_000_000 {
+                if may_search(paid_at, now) {
+                    now += cost;
+                    spent += cost;
+                    paid_at = paid_after(paid_at, now, cost);
+                }
+                now += if may_search(paid_at, now) {
+                    1_000
+                } else {
+                    100_000
+                };
+            }
+            let allowed = now / SHARE + AHEAD_NS / SHARE + cost;
+            assert!(spent <= allowed, "{cost} ns each: {spent} of {allowed}");
+            assert!(spent >= allowed / 3, "{cost} ns each: {spent} of {allowed}");
+        }
+        // The first searches of a program do not wait.
+        assert!(may_search(paid_after(0, 5_000, 10_000_000), 5_000));
+        assert!(!may_search(paid_after(0, 5_000, 10_000_001), 5_000));
+        assert_eq!(paid_after(u64::MAX, 1, u64::MAX), u64::MAX);
+    }
 
     static ACTOR: TypeDesc = TypeDesc {
         type_id: 0xAC10_0010,
@@ -492,6 +567,43 @@ mod tests {
             });
             rt_rc_dec(actor);
         }
+    }
+
+    #[test]
+    fn an_ordinary_safe_point_waits_until_earlier_searches_are_paid_for() {
+        let _test = ACTOR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let drops = Arc::new(AtomicUsize::new(0));
+        PAID_AT.store(u64::MAX, Ordering::SeqCst);
+        // SAFETY: The actor owns one claim on itself and one initialized
+        // resource. Its last client claim is released once.
+        unsafe {
+            let actor = rt_alloc_obj(&ACTOR);
+            let resource = rt_alloc_obj(&PROBE);
+            let payload = |ptr: Object| ptr.cast::<u8>().add(OBJ_HEADER_SIZE);
+            payload(resource)
+                .cast::<Arc<AtomicUsize>>()
+                .write(Arc::clone(&drops));
+            rt_rc_inc(actor);
+            payload(actor)
+                .cast::<[Object; 2]>()
+                .write([actor, resource]);
+            rt_make_shared(actor);
+            open(actor);
+            rt_actor_exit(actor);
+            rt_rc_dec(actor);
+        }
+        for _ in 0..100 {
+            assert_eq!(collect_sometimes(), 0);
+        }
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        PAID_AT.store(0, Ordering::SeqCst);
+        // Another thread's retain can put a search off.
+        let end = Instant::now() + std::time::Duration::from_secs(10);
+        while drops.load(Ordering::SeqCst) == 0 && Instant::now() < end {
+            collect_sometimes();
+            std::thread::yield_now();
+        }
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 
     #[test]

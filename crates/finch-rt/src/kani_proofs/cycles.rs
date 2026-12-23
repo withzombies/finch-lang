@@ -317,6 +317,7 @@ fn actors() -> usize {
     kani::stub(crate::arc::cycles::flush_suspects_current, task_drain)
 )]
 #[cfg_attr(kani, kani::stub(crate::arc::actors::collect, actors))]
+#[cfg_attr(kani, kani::stub(crate::arc::actors::collect_sometimes, actors))]
 #[cfg_attr(
     kani,
     kani::stub(

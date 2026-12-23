@@ -404,7 +404,7 @@ pub unsafe extern "C" fn rt_flush_suspects(suspects: *mut TaskSuspectList) -> us
     if suspects.is_null() {
         // SAFETY: Current thread has exclusive access to its task-local suspects.
         // KANI: proof_cycle_dispatch
-        (unsafe { flush_suspects_current() }) + super::actors::collect()
+        (unsafe { flush_suspects_current() }) + super::actors::collect_sometimes()
     } else {
         // SAFETY: Caller guarantees exclusive access to `*suspects`.
         // KANI: proof_cycle_dispatch
