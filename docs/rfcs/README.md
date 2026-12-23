@@ -15,18 +15,18 @@ right where an old RFC differs.
 | [Letting a waiting task resume on another worker](open/task-migration.md) | Partly accepted | A test mode is being built, off by default. [Whether it becomes the default](open/task-migration.md#unresolved-questions) is open. |
 | [Finding unreachable actors without slowing every task](open/unreachable-actors.md) | Being built | Step 1, the divided counter, lands next. Step 2, a search that holds up no calls, has started. |
 | [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Accepted in part | The repair lands next, then a prototype of borrowing. It stays if Wisp gains at least 10% on a quiet machine. |
+| [A cache that loads each value once](open/sync-cache.md) | Proposed | [Seven questions](open/sync-cache.md#unresolved-questions). The repair of `getOrInsert` can go first. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 
 ## Requested, without an RFC here yet
 
-These came from `finch-wisps` on 23 December 2026. RFCs for the first two are being
-written here, and neither is accepted. The designs are in `crates/wisp/rfcs/` there.
+These came from `finch-wisps` on 23 December 2026. An RFC for the first is being
+written here, and is not accepted. The designs are in `crates/wisp/rfcs/` there.
 
 | Request | Written down in | First step |
 | --- | --- | --- |
 | Read a request body in pieces, with a limit for each route, and `http.MultipartReader` | `0002-uploads.md` | Try what browsers show if the answer comes before the body has arrived. Then one RFC, together with sending large replies in pieces. |
-| `sync.Cache`: bounded, values end after a time, one load for each key | `0004-cache.md` | Measure `ConcurrentMap` again with the divided counter, then an RFC |
 | Send a value to a PostgreSQL `uuid` column without a cast. Today every text parameter is declared as `text`. | [Text parameters](../postgres-text-parameters.md) | After the row streaming, which changes the same driver. Test sending text without a type, and numbers with one. |
 | A JSON error that says where the value was, such as `["address", "zip"]` | `0003-validation.md`, and issue 14 | Being built |
 | The bounds of a `ClosedRange` | `0003-validation.md` | Being built, no RFC needed |
