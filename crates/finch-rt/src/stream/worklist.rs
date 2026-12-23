@@ -12,7 +12,8 @@
 //!
 //! With `dedupBy:` every seed and every pushed item is keyed by `key_fn` and
 //! admitted only if its key was never seen, using a 32-shard hash-striped set
-//! (`SetOps` hashing/equality on the key type).
+//! (`SetOps` hashing/equality on the key type). The caller's hash and equality
+//! run without a lock, because they can wait.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -46,6 +47,25 @@ pub(crate) const fn worklist_finished(queued: usize, active: usize) -> bool {
     queued == 0 && active == 0
 }
 
+/// One look at the keys with the same hash, under the lock of their shard.
+/// Adds `key` if the caller has compared it with every one of them. Otherwise
+/// returns it with copies of those that the caller has not compared yet.
+///
+/// Keys are only ever added at the end, so `compared` counts from the start.
+pub(crate) fn admit_or_compare<K>(
+    seen: &mut Vec<K>,
+    compared: usize,
+    key: K,
+    copy: impl Fn(&K) -> K,
+) -> Result<(), (K, Vec<K>)> {
+    if seen.len() == compared {
+        seen.push(key);
+        return Ok(());
+    }
+    let unseen = seen.iter().skip(compared).map(copy).collect();
+    Err((key, unseen))
+}
+
 /// 32-shard hash-striped set of owned keys.
 struct DedupSet {
     key_fn: Arc<Closure>,
@@ -64,20 +84,39 @@ impl DedupSet {
         // KANI: proof_worklist_dedup_and_termination
         let h =
             unsafe { (self.set_ops.hash)(key.as_ptr(), DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1) };
-        let mut shard = self.shards[shard_of(h)]
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let bucket = shard.entry(h).or_default();
-        for existing in bucket.iter() {
-            // SAFETY: Both keys are live values of the same key type.
-            // KANI: proof_worklist_dedup_and_termination
-            if unsafe { (self.set_ops.eq)(existing.as_ptr(), key.as_ptr()) } {
-                return Ok(false);
-            }
-        }
+        // Another task may add the key and compare it right afterwards.
         key.promote();
-        bucket.push(key);
-        Ok(true)
+        let mut compared = 0;
+        loop {
+            // The guard must go before the comparisons. They are the caller's
+            // code. It can wait and go on in another OS thread, or push again.
+            let step = {
+                let mut shard = self.shards[shard_of(h)]
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let seen = shard.entry(h).or_default();
+                admit_or_compare(seen, compared, key, ElemBox::clone_value)
+            };
+            let unseen = match step {
+                Ok(()) => return Ok(true),
+                Err((mine, unseen)) => {
+                    key = mine;
+                    unseen
+                }
+            };
+            for other in &unseen {
+                // SAFETY: Both keys are live values of the same key type.
+                // KANI: proof_worklist_dedup_and_termination
+                if unsafe { (self.set_ops.eq)(other.as_ptr(), key.as_ptr()) } {
+                    return Ok(false);
+                }
+                // The comparison itself holds back a cancellation. End here.
+                if crate::sched::worker::interrupted_at_poll() {
+                    return Err(());
+                }
+            }
+            compared += unseen.len();
+        }
     }
 }
 
@@ -551,7 +590,67 @@ pub unsafe extern "C" fn rt_feeder_close(feeder: *mut ObjHeader) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
+
+    /// How many comparisons have started.
+    static COMPARING: AtomicUsize = AtomicUsize::new(0);
+
+    /// Equality of `Int` keys. The first comparison waits for a second one.
+    extern "C" fn eq_with_company(a: *const u8, b: *const u8) -> bool {
+        COMPARING.fetch_add(1, Ordering::Relaxed);
+        while COMPARING.load(Ordering::Relaxed) < 2 {
+            std::thread::yield_now();
+        }
+        // SAFETY: Both slots hold an Int, as the ops below say.
+        // KANI: proof_worklist_dedup_and_termination
+        unsafe { a.cast::<i64>().read() == b.cast::<i64>().read() }
+    }
+
+    extern "C" fn same_hash(_key: *const u8, _seed0: u64, _seed1: u64) -> u64 {
+        7
+    }
+
+    /// The key of an Int is the Int itself.
+    unsafe extern "C" fn identity(outcome: *mut u8, _env: *mut u8, arg: *mut u8) -> u8 {
+        // SAFETY: The caller passes one Int and room for one result.
+        // KANI: proof_worklist_dedup_and_termination
+        unsafe {
+            let out = outcome.add(finch_abi::OUTCOME_HEADER_SIZE);
+            out.cast::<i64>().write(arg.cast::<i64>().read());
+        }
+        finch_abi::CallStatus::Ok.as_u8()
+    }
+
+    #[test]
+    fn comparisons_of_keys_in_one_shard_overlap() {
+        // SAFETY: The thunk has the type of a key function and no environment.
+        // KANI: proof_worklist_dedup_and_termination
+        let key_fn = unsafe { Closure::capture(identity as *const (), core::ptr::null_mut()) };
+        let set = DedupSet {
+            key_fn: Arc::new(key_fn.unwrap()),
+            set_ops: SetOps {
+                key: crate::stream::elem_box::I64_OPS,
+                hash: same_hash,
+                eq: eq_with_company,
+            },
+            shards: (0..DEDUP_SHARDS)
+                .map(|_| Mutex::new(HashMap::new()))
+                .collect(),
+        };
+        assert_eq!(set.admit(&ElemBox::scalar(1_i64)), Ok(true));
+        // Both threads compare 2 with 1, and with a lock around that the first
+        // comparison never ends. The slower thread then finds the other 2.
+        let admitted = std::thread::scope(|scope| {
+            let admit = || set.admit(&ElemBox::scalar(2_i64));
+            let first = scope.spawn(admit);
+            let second = scope.spawn(admit);
+            [first.join().unwrap(), second.join().unwrap()]
+        });
+        assert!(admitted == [Ok(true), Ok(false)] || admitted == [Ok(false), Ok(true)]);
+        assert_eq!(set.shards[7].lock().unwrap()[&7].len(), 2);
+    }
 
     #[test]
     fn shard_and_termination_kernels() {

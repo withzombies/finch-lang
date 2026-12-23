@@ -961,6 +961,9 @@
   "kani_proofs::tbb_engine::proof_stream_pull_factory": [
     "stream-tag-demands-exact-size"
   ],
+  "kani_proofs::tbb_engine::proof_worklist_keys_admitted_once": [
+    "worklist-admit-uncompared-key"
+  ],
   "kani_proofs::text::proof_byte_search": [
     "byte-search-forgets-overlap",
     "byte-search-offset-in-the-tail"

@@ -363,7 +363,7 @@ pub func worklist<T: Send, K: Hashable & Send, U: Send>(
 ) -> Stream<U>
 ```
 
-- **Deduplication (`dedupBy:`)**: When provided, `seeds` and every item pushed through `feeder` are deduplicated by `dedupBy(item)` before scheduling; duplicates are skipped automatically.
+- **Deduplication (`dedupBy:`)**: When provided, `seeds` and every item pushed through `feeder` are deduplicated by `dedupBy(item)` before scheduling; duplicates are skipped automatically. The `==` and `hash` of the key run without a lock. They can wait, and only the push of that one item waits with them.
 - **Pool integration**: Honors `limit:`, `maxInFlight:`, and any enclosing `tasks.withPool(limit:)` quota (with downstream-first priority).
 - **`onExit` safety**: **Not allowed** (spawns worker tasks).
 

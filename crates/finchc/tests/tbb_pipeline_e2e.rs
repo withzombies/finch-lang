@@ -414,6 +414,48 @@ func main() {
     );
 }
 
+/// Keys whose comparison waits. All of them have the same hash.
+#[test]
+fn a_worklist_key_can_wait_in_its_comparison() {
+    let src = r#"import streams
+import tasks
+
+struct SlowKey { let n: Int }
+
+impl Equatable for SlowKey {
+    func equals(_ other: SlowKey) -> Bool {
+        tasks.sleep(milliseconds: 1)
+        return self.n == other.n
+    }
+}
+
+impl Hashable for SlowKey {
+    func hash(into hasher: Hasher) { hasher.combine(1) }
+}
+
+func main() {
+    let all = streams.worklist(seeds: [0, 1, 2, 3], dedupBy: { (n: Int) in SlowKey(n: n % 30) }, limit: 16) { n, feeder in
+        feeder.pushAll([n + 7, n + 11])
+        return n % 30
+    }.toArray()
+    var expected: [Int] = []
+    for n in 0..<30 { expected = expected.appending(n) }
+    print(all.sorted() == expected)
+
+    // Without the limit this one never ends.
+    let cut = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, String> in
+        .ok(streams.worklist(seeds: [0], dedupBy: { (n: Int) in SlowKey(n: n) }, limit: 8) { n, feeder in
+            feeder.pushAll([n + 1, n + 2])
+            return n
+        }.toArray().count)
+    }
+    print(cut == .err(.expired))
+}
+"#;
+    let (lines, _) = run_finch("slow_worklist_key", src);
+    assert_eq!(lines, ["true", "true"]);
+}
+
 /// The comparison of a key cannot be interrupted. The time limit used to stop
 /// the whole program there with an illegal instruction.
 #[test]

@@ -50,8 +50,8 @@ use crate::stream::par_stage::{finish_reduce, stage_sizing};
 use crate::stream::pipe::{ArrayBuilder, Pull, initial_batch_capacity};
 use crate::stream::thunk::Closure;
 use crate::stream::worklist::{
-    DEDUP_SHARDS, rt_feeder_close, rt_feeder_push, rt_feeder_push_all, rt_stream_worklist,
-    shard_of, worklist_finished,
+    DEDUP_SHARDS, admit_or_compare, rt_feeder_close, rt_feeder_push, rt_feeder_push_all,
+    rt_stream_worklist, shard_of, worklist_finished,
 };
 use crate::stream::{
     Cursor, OpenCtx, Source, new_stream, open_cursor_handle, rt_stream_cursor_close,
@@ -1644,6 +1644,51 @@ pub(super) fn proof_worklist_dedup_and_termination() {
     assert_eq!((queued, active), (0, 0));
 }
 
+/// Proves that a task never adds a key that another task added while it
+/// compared without the lock. Of two tasks, one adds its key first. It has
+/// compared that key with the whole shard. This follows the other task.
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_worklist_keys_admitted_once() {
+    let [first, faster, mine]: [u8; 3] = kani::any();
+    let mut seen = Vec::with_capacity(3);
+    seen.push(first);
+    let mut compared = 0;
+    let mut answer = None;
+    for look in 0..3 {
+        // Between two looks, the faster task may add its key.
+        if look == 1 && faster != first && kani::any() {
+            seen.push(faster);
+        }
+        match admit_or_compare(&mut seen, compared, mine, |key| *key) {
+            Ok(()) => answer = Some(true),
+            Err((key, unseen)) => {
+                assert!(key == mine, "a refused key comes back");
+                assert!(unseen.len() == 1, "only the new key is left to compare");
+                if unseen[0] == mine {
+                    answer = Some(false);
+                }
+                compared += unseen.len();
+            }
+        }
+        if answer.is_some() {
+            break;
+        }
+    }
+    let copies = seen.iter().filter(|key| **key == mine).count();
+    assert!(copies == 1, "each distinct key is admitted exactly once");
+    assert!(answer.is_some(), "three looks are enough");
+    #[cfg(kani)]
+    {
+        kani::cover!(
+            seen.len() == 2 && faster == mine && first != mine,
+            "both had the same new key"
+        );
+        kani::cover!(seen.len() == 3, "both keys were new");
+        kani::cover!(answer == Some(false) && first == mine, "an old key");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // collections/array_par.rs
 // ---------------------------------------------------------------------------
@@ -2236,6 +2281,7 @@ pub(super) fn run_smoke_proofs() {
     proof_stream_par_stage_sizing();
     proof_stream_merge_rotation();
     proof_worklist_dedup_and_termination();
+    proof_worklist_keys_admitted_once();
     proof_array_par_grain_and_cursor();
     proof_tasks_par_race_winner();
     proof_cancellation_c_abi_shims();

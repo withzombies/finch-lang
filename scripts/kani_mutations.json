@@ -2590,6 +2590,14 @@
     "expect": "a filter must preserve true, false and cancellation"
   },
   {
+    "id": "worklist-admit-uncompared-key",
+    "path": "crates/finch-rt/src/stream/worklist.rs",
+    "before": "if seen.len() == compared {",
+    "after": "if seen.len() >= compared {",
+    "harness": "kani_proofs::tbb_engine::proof_worklist_keys_admitted_once",
+    "expect": "each distinct key is admitted exactly once"
+  },
+  {
     "id": "stream-tag-demands-exact-size",
     "path": "crates/finch-rt/src/stream/elem_box.rs",
     "before": "if !self.live || self.ops.elem_size < core::mem::size_of::<T>() {",
