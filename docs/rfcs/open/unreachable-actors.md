@@ -14,8 +14,8 @@ such groups. The search has two problems, and they have different answers:
    reference to it. Today every task changes one global counter for this, each time it takes
    a reference. This is [the bug](../../global-retain-counter.md) that keeps servers from
    using more cores.
-   **Proposal:** divide the counter into 64 parts. A task uses one part. The search closes
-   all of them, each with the operation that it uses today. In a copy of the two loops, 8
+   **Proposal:** divide the counter into parts, two for each core. A task uses one part. The
+   search closes all of them, each with the operation that it uses today. In a copy of the two loops, 8
    tasks went from 304 to 7 ns.
 2. **Choosing what to check.** Today a search reads everything that idle actors can reach.
    Since `e9a8a04f` it may use a hundredth of the time.
@@ -103,12 +103,12 @@ worker has a door of its own. The search is rare, so it can walk around and lock
 
 ```rust,ignore
 // crates/finch-rt/src/arc/actors.rs
-const PARTS: usize = 64;
+const MAX_PARTS: usize = 512;     // room for the largest machine we expect
 
 #[repr(align(128))]               // no two parts share a cache line
 struct Part(AtomicUsize);
 
-struct Collector { scan: Mutex<()>, parts: [Part; PARTS] }
+struct Collector { scan: Mutex<()>, parts: [Part; MAX_PARTS] }
 
 pub(crate) struct RetainGuard(&'static Part);     // remembers which part to leave
 pub(crate) struct Validation { closed: usize }    // the parts from 0 to `closed` are closed
@@ -122,7 +122,7 @@ loops and memory orders are those of today. Only the address differs.
 again, at most 200 times, and then gives up. It reads the counts only when *all* parts are
 closed at once. Dropping `Validation` opens the closed ones, also after giving up.
 
-**Which part.** Each thread takes the next number, modulo 64, when it first needs one, and
+**Which part.** Each thread takes the next number, modulo the parts in use, when it first needs one, and
 keeps it in a thread-local `Cell<usize>`. This covers workers, threads of Rust libraries and
 blocked calls. Two threads may share a part. That costs time, not safety. `RetainGuard`
 remembers its part, and a task cannot wait while it holds one. So this stays right if
@@ -138,13 +138,43 @@ An earlier draft said that a divided gate needs sequentially consistent operatio
 for a design with a separate `closed` flag. Here the flag and the number are one word, as they
 are today, so `Acquire` and `Release` are enough.
 
-**What it costs.** 8 KiB of memory. The search closes 64 parts instead of one, only after it
-has found a group that looks dead. Tasks that take a reference in that moment spin, as today.
+**How many parts.** Twice the number of cores, rounded up to a power of two and at most 512.
+The runtime decides once, before the first task starts. The rule matters more than the number.
+As long as each busy thread has a part of its own, more parts gain nothing. With too few, the
+old problem comes back. Nanoseconds for one retain and one release:
+
+| Parts | 8 threads | 18 threads | To close and open all parts, if none is in use |
+| --- | --- | --- | --- |
+| 1, as today | 285 | 631 | 4 |
+| 8 | 6.4 | **124** | 7 |
+| 16 | 6.4 | **82** | 14 |
+| 18 | 6.0 | 6.0 | 16 |
+| 32 | 6.2 | 6.1 | 28 |
+| 64 | 7.4 | 6.3 | 57 |
+| 128 | 6.5 | 6.1 | 113 |
+
+A first draft had 64 parts on every machine. By this table, a server with 96 or 128 cores
+would meet the old problem again. The
+factor of two leaves room for threads besides the workers, such as those of blocked calls.
+
+Others choose in the same way:
+
+| System | Number of parts |
+| --- | --- |
+| Linux, [big reader lock of 2.4](https://github.com/mpe/linux-fullhistory/blob/v2.4.0/include/linux/brlock.h) and [`percpu_rwsem`](https://github.com/torvalds/linux/blob/master/kernel/locking/percpu-rwsem.c) | One for each processor |
+| Folly, [`SharedMutex`](https://github.com/facebook/folly/blob/main/folly/SharedMutex.h) | Cores rounded up to a power of two, times two. Storage for 512. |
+| Java, [`Striped64`](https://github.com/openjdk/jdk/blob/master/src/java.base/share/classes/java/util/concurrent/atomic/Striped64.java) under `LongAdder` | Grows when threads collide, up to the number of cores |
+| Rust, [`dashmap`](https://github.com/xacrimon/dashmap/blob/master/src/lib.rs) | Four times the cores, rounded up to a power of two |
+| Rust, [`ShardedLock`](https://github.com/crossbeam-rs/crossbeam/blob/master/crossbeam-utils/src/sync/sharded_lock.rs) of crossbeam | Always 8 |
+
+**What it costs.** Up to 64 KiB of address space. Only the parts in use take memory, 128 bytes
+each. The search closes all parts in use instead of one, only after it has found a group that
+looks dead. Tasks that take a reference in that moment spin, as today.
 
 ### What we measured
 
 A small Rust program has copies of the loops in `rt_rc_inc` and `rt_rc_dec`. Each number is
-nanoseconds for one retain and one release, the median of seven runs:
+nanoseconds for one retain and one release, the median of seven runs. *Divided* has 64 parts:
 
 | | 1 thread | 8 threads, own objects | 18 threads, own objects | 8 threads, one object |
 | --- | --- | --- | --- | --- |
@@ -273,8 +303,8 @@ program with very many quiet actors spends its hundredth without freeing what it
 
 - **A reference to a shared object still needs three atomic operations.** They no longer meet,
   but they are not free.
-- **64 is a guess.** More than 64 threads share parts. Tasks on them can meet again, a few at a
-  time and not all.
+- **Threads can still share a part**, if a program has many threads outside the workers or more
+  than 256 cores. A few tasks then meet again, not all.
 - **Closing takes longer.** If the system interrupts the search between closing and opening, all
   tasks that take references wait. This can happen today too. In the copies the longest
   time was 11 µs with 64 parts and 18 µs with one, so interruptions matter more than the number
@@ -322,7 +352,7 @@ anything would prove nothing. Twelve models that we broke on purpose all failed:
 | The mark for suspects outside the word of the count | A dead group is on no list |
 
 **What it does not show.** It checks the design and not the code of the runtime. It knows two
-parts and not 64. It leaves out sequential consistency and one effect of arm64, a relaxed read
+parts and not more. It leaves out sequential consistency and one effect of arm64, a relaxed read
 that sees a write which depends on it. The checker itself is new and has no proof. We first used
 loom 0.7.3. It did not try all orders when a loop with compare and swap was involved: in a tiny
 program it found one of three possible results. Do not use its silence as evidence here.
@@ -357,7 +387,7 @@ program it found one of three possible results. Do not use its silence as eviden
 ## Unresolved questions
 
 33. **How should the counter leave the path of ordinary references?** *Recommended: divide it
-    into 64 parts and let the search close all of them.* A version next to each count is
+    into two parts for each core and let the search close all of them.* A version next to each count is
     faster by a few nanoseconds and changes much more.
 34. **Which objects should a search check?** *Recommended: keep today's paced search.* Work on
     its pauses if a program shows that they matter, before any list of suspects.
@@ -391,6 +421,7 @@ and 4.
 **Guessed**
 
 - That x64 and Linux show the same gain. The bug itself was measured on Linux arm64.
-- That 200 tries and 64 parts are good numbers.
+- That 200 tries is a good number, and that two parts for each core are enough for the extra
+  threads of a real program.
 - That a program with much data and constant load could free actors late because its rare
   searches give up. We did not see it.

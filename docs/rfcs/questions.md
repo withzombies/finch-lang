@@ -87,7 +87,7 @@ use objects that were once shared, wait for each other. Numbers 22 to 27 are tak
 at is repaired right after the shared connections. Number 33 decides how.
 
 33. **How should the counter leave the path of ordinary references?** *Recommended: divide it
-    into 64 parts and let the search for unreachable actors close all of them.*
+    into two parts for each core and let the search for unreachable actors close all of them.*
 34. **Which objects should that search check?** *Recommended: keep today's search,* which reads
     everything and uses a hundredth of the time. Work on its pauses if a program needs it.
 35. **Should the small checker for memory order join the repository?** *Recommended: yes,* with

@@ -148,7 +148,7 @@ separate, smaller cost, which appears only if several tasks use the *same* objec
 ## The repair
 
 1. Add this program to the scaling test, so that the problem cannot return.
-2. Split the counter into 64 parts. A task uses one of them. The search closes all parts
+2. Split the counter into two parts for each core. A task uses one of them. The search closes all parts
    before it compares the counts. This covers every type, also closures and routes.
 
 This is what we recommend. Only the runtime changes. A mistake here could free an object that
