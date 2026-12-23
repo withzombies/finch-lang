@@ -85,17 +85,40 @@ func classifyServerError(_ text: String) -> RedisError {
 }
 
 func readReply(_ stream: connections.WireStream) -> Result<RespValue, RedisError> {
+    let one = readReplies(stream, 1)?
+    return .ok(one[0])
+}
+
+// Reads this many replies and drops push messages. It takes all that have arrived at once,
+// because each use of the stream has a price, and a pipeline has many short replies.
+func readReplies(_ stream: connections.WireStream, _ count: Int) -> Result<[RespValue], RedisError> {
+    var replies: [RespValue] = []
     while true {
-        let value = readValue(from: stream)?
-        let isPush = match value {
-            case .push(_) => true
-            case _ => false
-        }
-        if !isPush {
-            return .ok(value)
-        }
+        let (found, invalid) = stream.consume { bytes, start in arrivedReplies(bytes, start, count - replies.count) }
+        replies = replies.appending(contentsOf: found)
+        if let text = invalid { return .err(.protocolError(text)) }
+        if replies.count == count { return .ok(replies) }
+        stream.waitForMore().mapError(ioToRedis)?
     }
     return .err(.closed)
+}
+
+// Returns how many bytes were used, the replies in them, and what is wrong with the next one.
+func arrivedReplies(_ bytes: [UInt8], _ start: Int, _ limit: Int) -> (Int, ([RespValue], String?)) {
+    var replies: [RespValue] = []
+    var next = start
+    while replies.count < limit {
+        match parseFrame(bytes, from: next, depthLimit: .some(RESP_STREAM_MAX_DEPTH)) {
+            case let .complete(value, end) => {
+                next = end
+                if case .push(_) = value { continue }
+                replies = replies.appending(value)
+            }
+            case .incomplete => { return (next - start, (replies, nil)) }
+            case let .invalid(text) => { return (next - start, (replies, .some(text))) }
+        }
+    }
+    return (next - start, (replies, nil))
 }
 
 func roundTrip(_ stream: connections.WireStream, _ args: [String]) -> Result<RespValue, RedisError> {

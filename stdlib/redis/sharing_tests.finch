@@ -345,3 +345,32 @@ func redisExtraReplyClosesTheConnectionAndAPushDoesNot() {
         #expect(db.ping() == (if stays { .ok("PONG") } else { .err(.closed) }))
     }
 }
+
+// A pipeline takes all replies that have arrived, wherever the network cuts them.
+@Test
+func redisRepliesArriveInPiecesOfAnySize() {
+    let wire = "+OK\r\n>2\r\n$4\r\nnews\r\n:1\r\n$5\r\nhe\r\nl\r\n:7\r\n>1\r\n:9\r\n_\r\n+NEXT\r\n".utf8.toArray()
+    let expected: [RespValue] = [.simpleString("OK"), .bulkString("he\r\nl"), .integer(7), .nullValue]
+    for cut in 0..<wire.count {
+        let (client, server) = connections.WireStream.memoryPair()
+        withScope { scope in
+            scope.spawn {
+                _ = server.writeAll(wire.slice(0..<cut))
+                tasks.yieldNow()
+                _ = server.writeAll(wire.slice(cut..<wire.count))
+            }
+            #expect(readReplies(client, 4) == .ok(expected))
+            // The next reply is still there, for whoever asked for it.
+            #expect(readReply(client) == .ok(.simpleString("NEXT")))
+        }
+    }
+    let (client, server) = connections.WireStream.memoryPair()
+    #expect(readReplies(client, 0) == .ok([]))
+    #expect(server.writeText(":1\r\n?\r\n").isOk && readReplies(client, 2).isErr)
+    #expect(server.writeText("+x\r\n").isOk)
+    server.close()
+    let (short, end) = connections.WireStream.memoryPair()
+    #expect(end.writeText(":1\r\n:2\r").isOk)
+    end.close()
+    #expect(readReplies(short, 2) == .err(.closed))
+}

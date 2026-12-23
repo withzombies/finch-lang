@@ -70,8 +70,7 @@ impl RedisConn {
         if !self.isHeld { checkShared(effects)? }
         return self.link.request(message) { stream in
             self.left.record(effects)
-            var replies: [RespValue] = []
-            for _ in commands { replies = replies.appending(readReply(stream)?) }
+            let replies = readReplies(stream, commands.count)?
             closeUnlessDone(stream)
             return .ok(.answer(replies))
         }
