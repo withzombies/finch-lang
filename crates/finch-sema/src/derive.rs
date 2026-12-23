@@ -36,7 +36,7 @@ pub fn expand_synthesized_traits(
     let mut pending = Vec::new();
 
     // 1. Structs
-    let struct_ids: Vec<DefId> = ctx.structs.keys().copied().collect();
+    let struct_ids = declared(&ctx.structs);
     for sid in struct_ids {
         let s = ctx.structs[&sid].clone();
         if s.synthesized_trait_paths.is_empty() {
@@ -77,7 +77,7 @@ pub fn expand_synthesized_traits(
     }
 
     // 2. Enums
-    let enum_ids: Vec<DefId> = ctx.enums.keys().copied().collect();
+    let enum_ids = declared(&ctx.enums);
     for eid in enum_ids {
         let mut e = ctx.enums[&eid].clone();
         if e.synthesized_trait_paths.is_empty() {
@@ -116,7 +116,7 @@ pub fn expand_synthesized_traits(
     }
 
     // 3. Classes: reject synthesis requests on classes (`guide/src/json-and-rust-interop.md#synthesizing-encode-decode-and-debug`).
-    let class_ids: Vec<DefId> = ctx.classes.keys().copied().collect();
+    let class_ids = declared(&ctx.classes);
     for cid in class_ids {
         let c = ctx.classes[&cid].clone();
         for path in &c.synthesized_trait_paths {
@@ -132,6 +132,14 @@ pub fn expand_synthesized_traits(
     }
 
     pending
+}
+
+/// Derived declarations take the next free IDs, so visit the owners in a fixed
+/// order. The editor and the compiler then agree on every ID.
+fn declared<T>(owners: &HashMap<DefId, T>) -> Vec<DefId> {
+    let mut ids: Vec<DefId> = owners.keys().copied().collect();
+    ids.sort_unstable();
+    ids
 }
 
 /// A trait in the header of `owner` that the compiler can implement.
