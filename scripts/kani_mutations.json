@@ -1933,8 +1933,8 @@
   {
     "id": "array-skip-child-release",
     "path": "crates/finch-rt/src/collections/array.rs",
-    "before": "release(elem);",
-    "after": "let _=(release,elem);",
+    "before": "release(array_elem_ptr(buf, meta, i));",
+    "after": "let _=(release,array_elem_ptr(buf, meta, i));",
     "harness": "kani_proofs::array::proof_array_visit_and_destroy",
     "expect": "destruction leaked a child"
   },
@@ -4193,5 +4193,29 @@
     "after": "frame: (site.reason == CALL).then_some(frame)",
     "harness": "kani_proofs::scope_and_sync::proof_trap_caller_outside_the_library",
     "expect": "the walk names the first caller outside the library"
+  },
+  {
+    "id": "secret-bytes-mark-shared",
+    "path": "crates/finch-rt/src/batteries/mem_rt.rs",
+    "before": "if (*array).is_uniquely_owned() {",
+    "after": "if !array.is_null() {",
+    "harness": "kani_proofs::batteries_crypto_regex::proof_batteries_mem_secret_bytes_copy",
+    "expect": "a shared array is copied"
+  },
+  {
+    "id": "secret-bytes-not-wiped",
+    "path": "crates/finch-rt/src/batteries/mem_rt.rs",
+    "before": "volatile_zero_bytes(slot, 1)",
+    "after": "volatile_zero_bytes(slot, 0)",
+    "harness": "kani_proofs::batteries_crypto_regex::proof_batteries_mem_secret_bytes",
+    "expect": "the last release overwrites every byte"
+  },
+  {
+    "id": "secret-bytes-left-in-cycle",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "if meta.ops.visit_strong.is_none() {",
+    "after": "if meta.ops.visit_strong.is_some() {",
+    "harness": "kani_proofs::array::proof_array_release_unvisited",
+    "expect": "the collector left a secret byte"
   }
 ]

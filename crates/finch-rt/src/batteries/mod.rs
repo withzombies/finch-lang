@@ -43,7 +43,7 @@ pub use crypto::{
 };
 pub use format_rt::{rt_format_float, rt_format_int, rt_format_text};
 pub use math_rt::*;
-pub use mem_rt::{rt_mem_ct_eq, rt_mem_wipe_handle};
+pub use mem_rt::{rt_mem_ct_eq, rt_mem_secret_bytes, rt_mem_wipe_handle};
 #[cfg(feature = "batteries")]
 pub use regex_rt::{
     rt_regex_captures, rt_regex_find_all, rt_regex_is_match, rt_regex_replace, rt_regex_split,

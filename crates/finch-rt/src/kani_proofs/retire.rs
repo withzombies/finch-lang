@@ -298,6 +298,11 @@ pub(super) unsafe fn unexpected_final(_: Object) {
     panic!("a field release must not outlive its teardown pin");
 }
 
+/// The probes are not arrays, so the real function returns at once.
+/// `proof_array_release_unvisited` checks it.
+#[cfg(kani)]
+pub(super) unsafe fn no_array(_: Object) {}
+
 /// SAFETY: Keep the provided probe alive and at a stable address until the
 /// group is gone. All incoming counts and fields are installed before use.
 pub(super) unsafe fn allocate(probe: *mut Probe, variable: bool) -> Object {
@@ -460,6 +465,10 @@ fn one_member(variable: bool, pinned: bool) {
 )]
 #[cfg_attr(
     kani,
+    kani::stub(crate::collections::array::release_unvisited, no_array)
+)]
+#[cfg_attr(
+    kani,
     kani::stub(
         crate::arc::cycles::record_suspect_current,
         crate::kani_proofs::leaf::reject_suspect
@@ -484,6 +493,10 @@ pub(super) fn proof_retire_group_fields() {
 #[cfg_attr(
     kani,
     kani::stub(crate::arc::worklist::destroy_object_iterative, unexpected_final)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::release_unvisited, no_array)
 )]
 #[cfg_attr(
     kani,

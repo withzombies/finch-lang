@@ -5,6 +5,8 @@
 //! See `fixtures::specialize` for the checked metadata projection on erased callbacks.
 pub(super) mod edit;
 mod fixtures;
+#[cfg(all(feature = "kani-check", not(kani)))]
+use super::kani;
 use crate::arc::header::rt_rc_dec;
 use crate::collections::array::{
     rt_array_data_ptr, rt_array_len, rt_array_new, rt_array_pop, rt_array_push, rt_array_set,
@@ -25,6 +27,7 @@ pub(super) fn reject_bounds(_: core::fmt::Arguments<'_>) -> ! {
 pub(super) fn run_smoke_proofs() {
     proof_array_owned_edges();
     proof_array_visit_and_destroy();
+    proof_array_release_unvisited();
     proof_array_push_first();
     proof_array_set_snapshot();
     proof_array_pop_transfer();
@@ -223,6 +226,33 @@ fn check_walk(present: bool) {
         kani::cover!(present, "live element visited and retired");
         kani::cover!(!present, "null element omitted");
     }
+}
+
+/// The collector releases the bytes of a secret array, whose callback
+/// overwrites them, and leaves an ordinary array alone.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::read_array_meta, fixtures::secret_meta)
+)]
+pub(super) fn proof_array_release_unvisited() {
+    let bytes: [u8; 2] = [kani::any(), kani::any()];
+    // SAFETY: The array has room for both bytes and one owner, who frees it.
+    unsafe {
+        let array = rt_array_new(2, &fixtures::SECRET_OPS);
+        let data = rt_array_data_ptr(array).cast_mut();
+        data.cast::<[u8; 2]>().write(bytes);
+        (*array).len = 2;
+        crate::collections::array::release_unvisited(array.cast());
+        assert!(
+            data.cast::<[u8; 2]>().read() == [0, 0],
+            "the collector left a secret byte"
+        );
+        crate::collections::array::array_free_storage_only(array.cast());
+    }
+    #[cfg(kani)]
+    kani::cover!(bytes[0] != 0 && bytes[1] != 0, "both bytes held a value");
 }
 
 /// The empty handle grows into an owned buffer with one initialized slot.

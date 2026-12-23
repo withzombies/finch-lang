@@ -264,29 +264,61 @@ pub(crate) unsafe fn array_free_storage_only(buf: *mut ObjHeader) {
     }
 }
 
+/// Releases every element. The slots own nothing afterwards.
+///
+/// # Safety
+/// `buf` must be a live array with matching `meta` that only the caller can
+/// reach, and whose elements still own their claims.
+// KANI: proof_array_visit_and_destroy
+unsafe fn release_elements(buf: *mut BufferHeader, meta: &ArrayMeta) {
+    if let Some(release) = meta.ops.release {
+        // SAFETY: The caller owns `len` initialized elements.
+        // KANI: proof_array_visit_and_destroy
+        unsafe {
+            for i in 0..(*buf).len {
+                release(array_elem_ptr(buf, meta, i));
+            }
+        }
+    }
+}
+
+/// Releases the elements of an array in a dead cycle if the collector cannot
+/// see what they own. It has released the elements with strong references.
+/// The bytes of a secret array have none, but must be overwritten. Any other
+/// object stays as it is.
+///
+/// # Safety
+/// `obj` must be a live object that only the collector can reach.
+// KANI: proof_array_release_unvisited
+pub(crate) unsafe fn release_unvisited(obj: *mut ObjHeader) {
+    let buf = obj.cast::<BufferHeader>();
+    // SAFETY: Only an array has metadata. Without a visitor, none of its
+    // elements was given to the collector.
+    // KANI: proof_array_release_unvisited
+    unsafe {
+        if !matches!(
+            (*obj).desc().type_id,
+            ARRAY_ACYCLIC_TYPE_ID | ARRAY_CYCLIC_TYPE_ID
+        ) {
+            return;
+        }
+        let meta = read_array_meta(buf);
+        if meta.ops.visit_strong.is_none() {
+            release_elements(buf, &meta);
+        }
+    }
+}
+
 extern "C" fn array_destroy_and_dealloc(payload: *mut u8) {
     if payload.is_null() {
         return;
     }
     let bh = payload.cast::<BufferHeader>();
     // SAFETY: `payload_offset == 0`, so `bh` is the valid `BufferHeader` base.
-    // KANI: proof_array_visit_and_destroy
-    let (len, meta) = unsafe { ((*bh).len, read_array_meta(bh)) };
-    if let Some(release) = meta.ops.release {
-        for i in 0..len {
-            // SAFETY: `0..len` are initialized elements inside `bh`.
-            // KANI: proof_array_visit_and_destroy
-            let elem = unsafe { array_elem_ptr(bh, &meta, i) };
-            // SAFETY: Element `i` is initialized and owned by `bh`.
-            // KANI: proof_array_visit_and_destroy
-            unsafe {
-                release(elem);
-            }
-        }
-    }
-    // SAFETY: All initialized elements have been released; free raw storage.
+    // Free the raw storage after all initialized elements are released.
     // KANI: proof_array_visit_and_destroy
     unsafe {
+        release_elements(bh, &read_array_meta(bh));
         array_free_storage_only(payload.cast::<ObjHeader>());
     }
 }

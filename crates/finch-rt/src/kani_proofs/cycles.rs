@@ -281,6 +281,13 @@ pub(super) fn proof_cycle_root_survives() {
         crate::kani_proofs::leaf::reject_suspect
     )
 )]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::collections::array::release_unvisited,
+        crate::kani_proofs::retire::no_array
+    )
+)]
 pub(super) fn proof_cycle_last_owner() {
     graph::last_owner();
     #[cfg(not(kani))]

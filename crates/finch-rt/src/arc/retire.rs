@@ -11,6 +11,7 @@ use std::sync::atomic::Ordering;
 
 use super::header::{dealloc_raw_storage_only, rt_rc_dec};
 use super::weak::invalidate_weak_for;
+use crate::collections::array::release_unvisited;
 
 type Object = *mut ObjHeader;
 
@@ -95,6 +96,9 @@ pub(crate) unsafe fn release_fields(node: &Retired) {
             // KANI: proof_retire_variable_fields
             unsafe { rt_rc_dec(child) };
         }
+        // SAFETY: Only the collector can reach this live object.
+        // KANI: proof_array_release_unvisited
+        unsafe { release_unvisited(node.obj) };
     }
 }
 

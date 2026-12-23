@@ -55,6 +55,26 @@ func constantTimeSelectBytesAndInts() {
     #expect(constantTimeEq(pickedFalse, right))
 }
 
+// The runtime test secret_storage.rs checks that the freed storage is overwritten.
+@Test
+func anExposedSecretOutlivesItsOwner() {
+    let given: [UInt8] = [7, 21, 9]
+    var exposed = SecretBytes.fromBytes(given).expose()
+    let part = exposed.slice(1..<3)
+    exposed = exposed.appending(UInt8(4))
+    exposed[0] = UInt8(8)
+    #expect(exposed == [8, 21, 9, 4])
+    #expect(part == [21, 9])
+    #expect(given == [7, 21, 9])
+
+    // The object ends in the child task. The array it gave away does not.
+    let sent = SecretBytes.fromBytes(given)
+    par let kept = exposeAndDrop(move sent)
+    #expect(kept == [7, 21, 9])
+}
+
+func exposeAndDrop(_ secret: SecretBytes) -> [UInt8] { secret.expose() }
+
 @Test
 func secretBytesRedactsDisplayAndDebugOutput() {
     let secret = SecretBytes.fromString("my-super-secret-api-key")

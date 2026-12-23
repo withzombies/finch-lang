@@ -1044,12 +1044,13 @@ As Finch expanded from 11 to 35 standard library modules (crypto, TLS, bignum, c
 - **Scoped listener cleanup in transport tests (`stdlib/io/transport.finch`, `457ce99`):** Replaced `io.withListener` calls with `tpWithListener` wrapping `scoped { ... } onExit: { listener.close() }`.
 
 #### 23. Wave 1 & Wave 2 Runtime Kani Proof Coverage (`9d22657`, `633a764`, `9907215`, `c7a0921`, `457ce99`)
-- **`kani_proofs/batteries_crypto_regex.rs` (8 CBMC harnesses):**
+- **`kani_proofs/batteries_crypto_regex.rs` (10 CBMC harnesses):**
   - `proof_batteries_wire_read_and_alloc_u8_array` & `proof_batteries_wire_ok_and_err_encoding`: null-handle, live `Array<UInt8>` / `String` / non-`u8` array reads, strict provenance, and `[1, ..payload]` / `[0, code, ..msg]` framing.
   - `proof_batteries_crypto_param_and_bounds_guards`: CSPRNG (`MAX_RANDOM_BYTES`), HKDF-SHA256 (`MAX_HKDF_SHA256_LEN`), AEAD key/nonce lengths, X25519 all-zero check (`is_all_zero_32`), and Argon2 (`MIN_ARGON2_SALT_LEN`, `m`, `t`, `p`) across all `i64` inputs.
   - `proof_batteries_compress_param_and_limit_guards`: algorithm, level (`0..=9`), and decompression `max_out` zip-bomb cap arithmetic (`take_limit == max_out + 1`, overflow-free up to `MAX_DECOMPRESS_LIMIT`).
   - `proof_batteries_regex_flags_and_wire_payloads`: flag decoding, limit validation, and big-endian wire encoders.
   - `proof_batteries_mem_ct_eq_and_volatile_wipe`: constant-time `ct_eq_slices` / `rt_batt_mem_ct_eq` (branchless XOR + `core::hint::black_box`) and `volatile_zero_bytes` / `wipe_u8_array_in_place_if_unique` (`core::ptr::write_volatile` + `SeqCst` `compiler_fence`), proving in-place scrubbing occurs **only** when `strong == 1` so shared CoW aliases are never mutated.
+  - `proof_batteries_mem_secret_bytes` & `proof_batteries_mem_secret_bytes_copy`: `rt_mem_secret_bytes` marks an array with one owner in place and copies any other. The callback it installs overwrites every byte on the last release, and another owner keeps its bytes. `proof_array_release_unvisited` covers a secret array that the cycle collector frees.
   - `proof_batteries_tls_wire_parsing_and_encoding`: `rustls` sans-IO client config/ALPN parsing and IO-step/session-info wire encoders.
   - `proof_batteries_bignum_validation_and_encoding`: radix/shift/exponent bounds guards and signed pair/triple wire encoders.
   - *(Note: `Float64.toBits()` / `Float64.fromBits(_:)` and IEEE-754 predicates are lowered via zero-cost bitcast and integer masks in `crates/finch-mir/src/lower_hir/builtins.rs`, while `crates/finch-rt/src/batteries/math_rt.rs` contains zero `unsafe` blocks.)*

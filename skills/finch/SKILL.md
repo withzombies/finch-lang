@@ -435,6 +435,10 @@ func main() {
   them in the message text.
 - Wrap a credential in `mem.Secret` where it enters the program. Printing,
   encoding or comparing it does not compile. `expose()` returns the value.
+- Debug output of a request hides `Authorization` and cookies and prints every
+  other header. Mark one with `.withHeader("X-API-Key", mem.Secret(key))`.
+- `mem.SecretBytes` overwrites its bytes on the last release. The `String` or
+  array it was made from is not wiped.
 
 ## Test
 

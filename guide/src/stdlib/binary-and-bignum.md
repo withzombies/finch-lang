@@ -132,12 +132,12 @@ func main() {
 
 ## Secure Memory, Constant-Time Compare & Pooling (`import mem`)
 
-`mem` provides constant-time equality backed by `finch-rt`'s branchless XOR kernel, volatile zeroization (`write_volatile` + memory fence), `SecretBytes` (redacted `Display`/`Debug` + `wipe()`), `Secret<T>`, `RingBuffer<T>`, `BytePool`, generational `Slab<T>`, and `ByteSize`.
+`mem` provides constant-time equality backed by `finch-rt`'s branchless XOR kernel, volatile zeroization (`write_volatile` + memory fence), `SecretBytes` (redacted `Display`/`Debug`, wiped on release), `Secret<T>`, `RingBuffer<T>`, `BytePool`, generational `Slab<T>`, and `ByteSize`.
 
 | API | Description |
 | :--- | :--- |
 | `mem.constantTimeEq(_:_:) -> Bool` | Branchless constant-time byte-slice comparison (prevents timing leaks on MACs and tokens). |
-| `SecretBytes` | Wrapper for sensitive key material that redacts output (`[REDACTED]`). Call `.wipe()` to zero it. The final release frees the storage without zeroing it. |
+| `SecretBytes` | Wrapper for sensitive key material that redacts output (`[REDACTED]`). The last release overwrites it. See [below](#wipe-a-secret-from-memory). |
 | `Secret<T>` | Holds a password or token that must not be printed. See [Keep a value secret](observability.md#keep-a-value-secret). |
 | `RingBuffer<T>`, `BytePool`, `Slab<T>`, `ByteSize` | Bounded FIFO ring buffer, scrubbed reusable byte-buffer pool, ABA-safe generational arena, and human-readable byte sizes. |
 
@@ -148,6 +148,42 @@ func verifyTag(_ actual: [UInt8], _ expected: [UInt8]) -> Bool {
     return mem.constantTimeEq(actual, expected)
 }
 ```
+
+### Wipe a secret from memory
+
+`SecretBytes` overwrites its buffer with zeros when the last reference to it
+goes away, also when a task is cancelled. If its owner is part of a reference
+cycle, that happens when the cycle is collected. Call `wipe()` to do it earlier.
+
+```finch
+import mem
+
+func main() {
+    let secret = mem.SecretBytes.fromBytes([7, 21, 9])
+    let exposed = secret.expose()
+    secret.wipe()
+    precondition(secret.expose() == [0, 0, 0])
+    precondition(exposed == [7, 21, 9])
+}
+```
+
+An array from `expose()` stays intact for as long as you hold it. Its last
+reference wipes it. So does the last reference to a slice or an edited copy
+of it.
+
+Only these buffers are wiped. Other copies stay until something else reuses
+their memory:
+
+- The `String` you passed to `fromString`, and the array you passed to
+  `fromBytes` if you still hold it. `fromBytes(readKey())` takes over the array
+  instead of copying it.
+- Copies made while the bytes were read or built, for example in a file
+  buffer or an array that grew.
+- What you make from `expose()`, such as a `String`, an array with more bytes
+  appended or a request.
+- Registers, task stacks, swap space and core dumps.
+
+Nothing is wiped if the program exits or traps while the secret is alive.
 
 ---
 

@@ -166,7 +166,7 @@ whole list.
 then rejects printing it, writing it to JSON or comparing it in variable
 time. Use `mem.constantTimeEq` on the exposed bytes. A `Secret` can cross
 tasks when `T` is `Send`. `mem.SecretBytes` remains the type for bytes that
-should be wiped with `wipe()`.
+should be wiped.
 
 ### How the marks combine
 
@@ -376,7 +376,7 @@ passwords among the data to remove, mask, hash or encrypt [16].
    never supports `Encode`.
 4. An explicit error status on a span wins over the error's text.
 
-Decided on 23 December 2026:
+Decided on 23 December 2026 and built the same day:
 
 5. A caller can mark one HTTP header as secret. The library does not guess from a
    name such as `X-API-Key`. The debug form goes on hiding `Authorization`, `Cookie`,
@@ -386,8 +386,14 @@ Decided on 23 December 2026:
    `redactHeader` marks a name in the logger, which other output does not see.
    As in Rust, two headers that differ only in the mark are equal, and HPACK
    and QPACK send a marked header as never indexed.
-6. `mem.SecretBytes` may overwrite its memory when it is released. Today only `wipe()`
-   does, because the time depends on the length and `Drop` has to be bounded.
+6. `mem.SecretBytes` may overwrite its memory when it is released. Before this, only
+   `wipe()` did, because the time depends on the length and `Drop` has to be bounded.
+   *Done.* The buffer carries the rule, not a `Drop` hook. An array already releases
+   each of its elements before its storage is freed, and for a secret array releasing
+   a byte overwrites it. So no hook does unbounded work, an array from `expose()`
+   stays intact until its own last release, and other arrays pay nothing. The cycle
+   collector frees arrays without that step, so it now takes it for arrays whose
+   elements hold no strong reference.
 
 ## Future possibilities
 

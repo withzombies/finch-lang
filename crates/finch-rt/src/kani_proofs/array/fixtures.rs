@@ -121,6 +121,19 @@ pub(super) unsafe fn byte_meta(buf: *mut BufferHeader) -> crate::collections::ar
     unsafe { specialize(buf, BYTE_OPS) }
 }
 
+/// The operations of an array of secret bytes.
+pub(super) const SECRET_OPS: ElemOps = ElemOps {
+    release: Some(crate::batteries::mem_rt::wipe_byte),
+    ..crate::collections::array::array_elem_ops_copy::<u8>()
+};
+
+#[cfg(kani)]
+// SAFETY: This specialized reader has the same contract as `read_array_meta`.
+pub(super) unsafe fn secret_meta(buf: *mut BufferHeader) -> crate::collections::array::ArrayMeta {
+    // SAFETY: The proof makes one array, with these operations.
+    unsafe { specialize(buf, SECRET_OPS) }
+}
+
 #[cfg(kani)]
 // SAFETY: This specialized reader has the same contract as `read_array_meta`.
 pub(super) unsafe fn child_meta(buf: *mut BufferHeader) -> crate::collections::array::ArrayMeta {

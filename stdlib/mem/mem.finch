@@ -1,4 +1,5 @@
-// Wrap bytes in `SecretBytes` for redacted display and call `wipe()` to zero them.
+// Wrap bytes in `SecretBytes` for redacted display. Its memory is overwritten when
+// the last reference goes away, or earlier if you call `wipe()`.
 // See secret.finch for a password or token held as text, pool.finch for reusable
 // buffers and ring.finch and slab.finch for storage with stable capacity or keys.
 //
@@ -15,9 +16,13 @@
 // ```
 
 /// Reference-counted secret byte buffer that redacts itself in `Display`/`Debug`
-/// and supports constant-time equality. Call `wipe()` to zero the bytes when you
-/// are done. The final release frees the buffer without zeroing it, because the
-/// time to wipe depends on the length and a `Drop` hook must be bounded.
+/// and supports constant-time equality. The buffer is overwritten with zeros when
+/// its last reference goes away. Call `wipe()` to do it earlier.
+///
+/// Only this buffer is wiped. The `String` or array you made it from, text made
+/// from `expose()`, and registers, swap space or a core dump can hold other
+/// copies. Nothing is wiped if the program exits or traps first.
+///
 /// Task-local, because `wipe()` must not overlap a read and `clearForDrop()` cannot
 /// wait for one. Use `Secret` for a value that several tasks read.
 pub class SecretBytes {
@@ -26,14 +31,15 @@ pub class SecretBytes {
 }
 
 impl SecretBytes {
-    /// Wraps a byte array as a redacted `SecretBytes` instance.
+    /// Takes over `bytes` if this is the only reference to it, as in
+    /// `fromBytes(readKey())`. Copies it otherwise, and does not wipe your array.
     pub static func fromBytes(_ bytes: [UInt8]) -> SecretBytes {
-        SecretBytes(raw: bytes, wiped: false)
+        SecretBytes(raw: rt_mem_secret_bytes(bytes), wiped: false)
     }
 
-    /// Wraps the UTF-8 bytes of `text` as a redacted `SecretBytes` instance.
+    /// Copies the UTF-8 bytes of `text`. The text itself is not wiped.
     pub static func fromString(_ text: String) -> SecretBytes {
-        SecretBytes(raw: text.utf8.toArray(), wiped: false)
+        SecretBytes.fromBytes(text.utf8.toArray())
     }
 
     /// Allocates a zero-initialized `SecretBytes` buffer of `count` bytes.
@@ -62,7 +68,9 @@ impl SecretBytes {
         self.wiped
     }
 
-    /// Explicitly exposes the underlying secret bytes (callers must handle carefully).
+    /// Returns the secret bytes. The array stays intact for as long as you hold it,
+    /// even after this object is gone. The last reference to it wipes the buffer,
+    /// also after an edit or a slice. Appending can leave a copy that is not wiped.
     pub func expose() -> [UInt8] {
         self.raw
     }
@@ -85,8 +93,8 @@ impl SecretBytes {
         self.wiped = true
     }
 
-    /// Releases the buffer without zeroing it. Unlike `wipe()`, this is allowed in
-    /// `onExit` and `Drop.drop()`.
+    /// Releases the buffer, which is wiped unless `expose()` gave it to somebody who
+    /// still holds it. Unlike `wipe()`, this is allowed in `onExit` and `Drop.drop()`.
     pub func clearForDrop() {
         self.raw = []
         self.wiped = true
@@ -141,14 +149,6 @@ pub func constantTimeSelectBytes(_ condition: Bool, _ whenTrue: [UInt8], _ whenF
 impl Zeroize for SecretBytes {
     func zeroize() {
         self.wipe()
-    }
-}
-
-impl Drop for SecretBytes {
-    func drop() {
-        // `rt_mem_wipe_handle` scales with the length, so the `Drop` rules reject it here.
-        self.raw = []
-        self.wiped = true
     }
 }
 

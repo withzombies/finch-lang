@@ -121,6 +121,9 @@
   "kani_proofs::array::proof_array_push_first": [
     "array-lose-first-length"
   ],
+  "kani_proofs::array::proof_array_release_unvisited": [
+    "secret-bytes-left-in-cycle"
+  ],
   "kani_proofs::array::proof_array_set_snapshot": [
     "array-skip-set-replacement-retain"
   ],
@@ -156,6 +159,12 @@
   "kani_proofs::array_output::proof_array_output_contract": [
     "array-builder-accept-cancellation",
     "array-builder-skip-cancellation-write"
+  ],
+  "kani_proofs::batteries_crypto_regex::proof_batteries_mem_secret_bytes": [
+    "secret-bytes-not-wiped"
+  ],
+  "kani_proofs::batteries_crypto_regex::proof_batteries_mem_secret_bytes_copy": [
+    "secret-bytes-mark-shared"
   ],
   "kani_proofs::batteries_crypto_regex::proof_endian_word_offset": [
     "wire-read-swap",

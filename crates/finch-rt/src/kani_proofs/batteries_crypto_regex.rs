@@ -13,7 +13,7 @@
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
 
 use crate::batteries::input::Input;
-use crate::batteries::mem_rt::{rt_mem_ct_eq, rt_mem_wipe_handle};
+use crate::batteries::mem_rt::{rt_mem_ct_eq, rt_mem_secret_bytes, rt_mem_wipe_handle, wipe_byte};
 use crate::batteries::wire::{
     MAX_BIGNUM_POW_EXP, MAX_BIGNUM_SHIFT, MAX_DECOMPRESS_LIMIT, MAX_HKDF_SHA256_LEN,
     MAX_RANDOM_BYTES, MIN_ARGON2_SALT_LEN, alloc_u8_array_from_parts, ct_eq_slices,
@@ -27,7 +27,8 @@ use crate::batteries::wire::{
     volatile_zero_bytes, wipe_u8_array_in_place_if_unique, wire_err, wire_ok,
 };
 use crate::collections::array::{
-    alloc_array_buffer, array_elem_ops_copy, array_free_storage_only, rt_array_len,
+    ElemReleaseFn, alloc_array_buffer, array_elem_ops_copy, array_elem_ptr,
+    array_free_storage_only, read_array_meta, rt_array_len,
 };
 use crate::collections::string::{string_free_storage_only, string_from_str};
 
@@ -666,6 +667,95 @@ pub(super) fn proof_batteries_mem_ct_eq_and_volatile_wipe() {
     }
 }
 
+/// Proves that `rt_mem_secret_bytes` marks an array with one owner in place, and
+/// that the callback it installs overwrites every byte.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+pub(super) fn proof_batteries_mem_secret_bytes() {
+    let bytes: [u8; 2] = [kani::any(), kani::any()];
+    // SAFETY: The handles are null or a live array that is freed once.
+    unsafe {
+        assert!(rt_mem_secret_bytes(EMPTY_BUFFER_HANDLE.cast()).is_null());
+        let given = alloc_u8_array_from_parts(&[], &bytes);
+        let secret = rt_mem_secret_bytes(given);
+        assert_eq!(secret, given, "an array with one owner is not copied");
+        let claims = (*given).count.load(core::sync::atomic::Ordering::Acquire);
+        assert_eq!(claims, 2, "the result owns its own claim");
+        assert_wiped_by_release(secret, &bytes);
+        #[cfg(kani)]
+        kani::cover!(bytes[0] != 0 && bytes[1] != 0, "both bytes held a value");
+        array_free_storage_only(given);
+    }
+}
+
+/// Proves that `rt_mem_secret_bytes` copies an array with another owner, who
+/// keeps its bytes and its own callback.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+pub(super) fn proof_batteries_mem_secret_bytes_copy() {
+    let bytes: [u8; 2] = [kani::any(), kani::any()];
+    // SAFETY: Both arrays are live until each is freed once. The count says
+    // that the first has two owners.
+    unsafe {
+        let given = alloc_u8_array_from_parts(&[], &bytes);
+        (*given)
+            .count
+            .store(2, core::sync::atomic::Ordering::Release);
+        let secret = rt_mem_secret_bytes(given);
+        assert_ne!(secret, given, "a shared array is copied");
+        assert_wiped_by_release(secret, &bytes);
+        assert!(
+            read_array_meta(given.cast()).ops.release.is_none(),
+            "another owner keeps an ordinary array"
+        );
+        assert_eq!(
+            Input::from_slot(&given.cast_const()).bytes(),
+            &bytes,
+            "another owner keeps its bytes"
+        );
+        #[cfg(kani)]
+        kani::cover!(bytes[0] != 0 && bytes[1] != 0, "both bytes held a value");
+        array_free_storage_only(secret);
+        array_free_storage_only(given);
+    }
+}
+
+/// Checks the bytes and the callback of a secret array, then runs that
+/// callback for each element. The direct call keeps the solver from trying
+/// every callback with the same signature.
+///
+/// # Safety
+/// `secret` must be a live byte array that nobody else reads.
+// KANI: proof_batteries_mem_secret_bytes
+unsafe fn assert_wiped_by_release(secret: *mut ObjHeader, bytes: &[u8; 2]) {
+    let slot = secret.cast_const();
+    // SAFETY: The caller keeps the array live and exclusive. Both indexes are
+    // within its two elements.
+    // KANI: proof_batteries_mem_secret_bytes
+    unsafe {
+        assert_eq!(
+            Input::from_slot(&slot).bytes(),
+            bytes,
+            "marking keeps the bytes"
+        );
+        let array = secret.cast::<BufferHeader>();
+        let meta = read_array_meta(array);
+        let wipes = meta
+            .ops
+            .release
+            .is_some_and(|release| core::ptr::fn_addr_eq(release, wipe_byte as ElemReleaseFn));
+        assert!(wipes, "the secret array is marked");
+        for index in 0..bytes.len() {
+            wipe_byte(array_elem_ptr(array, &meta, index));
+        }
+        assert_eq!(
+            Input::from_slot(&slot).bytes(),
+            &[0u8, 0u8],
+            "the last release overwrites every byte"
+        );
+    }
+}
+
 /// Proves TLS wire parsing (`parse_tls_client_config_wire`, `parse_tls_alpn_wire`)
 /// and response encoders (`encode_tls_io_step_payload`, `encode_tls_session_info_payload`,
 /// `encode_len_prefixed_pair`) are panic-free, bounds-checked, and exact.
@@ -790,6 +880,8 @@ pub(super) fn run_smoke_proofs() {
     proof_batteries_compress_param_and_limit_guards();
     proof_batteries_regex_flags_and_wire_payloads();
     proof_batteries_mem_ct_eq_and_volatile_wipe();
+    proof_batteries_mem_secret_bytes();
+    proof_batteries_mem_secret_bytes_copy();
     proof_batteries_tls_wire_parsing_and_encoding();
     proof_batteries_bignum_validation_and_encoding();
 }
