@@ -117,16 +117,26 @@ pub(crate) unsafe fn find(rows: &[Row], pc: usize, call: bool) -> Option<(Site, 
 #[cfg(not(any(miri, kani)))]
 pub(crate) use os::{AltStack, caller, install, outside};
 
+/// The two words that generated code saves when it enters a function.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct Frame {
+    /// The record of the calling function.
+    pub(crate) above: *const Frame,
+    /// The return address in the calling function.
+    pub(crate) back: usize,
+}
+
 /// The Finch call that led to the current runtime function.
 pub(crate) struct Caller<'a> {
     pub(crate) site: Site,
     path: &'a [u8],
     /// The frame record of the calling function if that belongs to the library.
-    frame: Option<*const [usize; 2]>,
+    frame: Option<*const Frame>,
 }
 
 impl<'a> Caller<'a> {
-    pub(crate) fn new(site: Site, path: &'a [u8], frame: *const [usize; 2]) -> Self {
+    pub(crate) fn new(site: Site, path: &'a [u8], frame: *const Frame) -> Self {
         Self {
             site,
             path,
@@ -166,8 +176,7 @@ impl<'a> Caller<'a> {
             // The caller of this function keeps both live.
             // KANI: proof_trap_caller_outside_the_library
             let next = unsafe {
-                let [above, back] = frame.read();
-                let above = std::ptr::with_exposed_provenance::<[usize; 2]>(above);
+                let Frame { above, back } = frame.read();
                 find(rows, back, true).map(|(site, path)| Self::new(site, path, above))
             };
             let Some(next) = next else { break };
@@ -189,7 +198,7 @@ pub(crate) fn outside(caller: Caller<'static>) -> Caller<'static> {
 
 #[cfg(not(any(miri, kani)))]
 mod os {
-    use super::{Caller, Row, describe, find};
+    use super::{Caller, Frame, Row, describe, find};
     use nix::sys::signal::{self, SaFlags, SigAction, SigHandler, SigSet, Signal};
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -281,7 +290,7 @@ mod os {
                 let walk = &mut *data.cast::<Walk>();
                 let record = |context| {
                     let register = _Unwind_GetGR(context, FRAME_POINTER);
-                    std::ptr::with_exposed_provenance::<[usize; 2]>(register)
+                    std::ptr::with_exposed_provenance::<Frame>(register)
                 };
                 let found = find(rows(), _Unwind_GetIP(context), true)
                     .map(|(site, path)| Caller::new(site, path, record(context)));
@@ -289,8 +298,7 @@ mod os {
                 // Its ABI keeps the caller's x29 and return address at x29.
                 #[cfg(target_os = "macos")]
                 let found = found.or_else(|| {
-                    let &[above, back] = record(context).as_ref()?;
-                    let above = std::ptr::with_exposed_provenance::<[usize; 2]>(above);
+                    let &Frame { above, back } = record(context).as_ref()?;
                     let (site, path) = find(rows(), back, true)?;
                     Some(Caller::new(site, path, above))
                 });

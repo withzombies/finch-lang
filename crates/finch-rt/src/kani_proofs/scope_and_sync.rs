@@ -1353,7 +1353,7 @@ pub(super) fn proof_signal_subscription() {
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(12))]
 pub(super) fn proof_trap_caller_outside_the_library() {
-    use crate::sched::traps::Caller;
+    use crate::sched::traps::{Caller, Frame};
     use finch_abi::traps::{CALL, LIBRARY_CALL, Row, Site};
     let code = [0_u8; 16];
     let start = code.as_ptr().addr();
@@ -1370,9 +1370,19 @@ pub(super) fn proof_trap_caller_outside_the_library() {
     let known: bool = kani::any();
     let last = start + if known { 8 } else { 12 };
     let back = |depth: usize| if depth < inner { start + 4 } else { last };
-    let top = Box::new([usize::MAX - 7, back(2)]);
-    let middle = Box::new([top.as_ptr().expose_provenance(), back(1)]);
-    let bottom = Box::new([middle.as_ptr().expose_provenance(), back(0)]);
+    let end = std::ptr::without_provenance(usize::MAX - 7);
+    let top = Box::new(Frame {
+        above: end,
+        back: back(2),
+    });
+    let middle = Box::new(Frame {
+        above: &raw const *top,
+        back: back(1),
+    });
+    let bottom = Box::new(Frame {
+        above: &raw const *middle,
+        back: back(0),
+    });
     let site = Site {
         offset: 4,
         line: 5,
