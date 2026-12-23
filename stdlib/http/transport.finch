@@ -177,9 +177,10 @@ impl HttpTransport for NativeHttpTransport {
         var redirects = 0
         while true {
             let source = Url.parse(current.url)?
-            // One native exchange per hop. Finch applies the same policy
-            // as the streaming client before it constructs the next request.
-            let wire = current.followingRedirects(false).encodeNativeWire()
+            // One native exchange per hop. libcurl never follows a redirect.
+            // Finch applies the same policy as the streaming client before it
+            // constructs the next request.
+            let wire = current.encodeNativeWire()
             let response = httpDecodeNativeResponseWire(rt_http_exchange(
                 current.method.asString(), current.url, wire
             ))?
@@ -219,7 +220,8 @@ func httpRedirectLocation(_ status: Int, _ headers: Headers) -> String? {
 
 impl Request {
     // Preserve the redirect response when following it would downgrade TLS
-    // or silently deliver an existing body to a different origin.
+    // or silently deliver an existing body to a different origin. A secret
+    // header that may not leave the origin fails first, in `redirected`.
     func nextRedirect(
         from source: Url, status: Int, headers: Headers, remaining: Int
     ) -> Result<Request?, HttpError> {
@@ -239,11 +241,37 @@ impl Request {
         let destination = Url.parse(target)?
         let useGet = (status == 303 && self.method != .head) ||
             ((status == 301 || status == 302) && self.method == .post)
-        let headers = self.headers.forRedirect(sameOrigin: sameOrigin(source, destination), dropBody: useGet)
+        let stays = sameOrigin(source, destination)
+        let kept = self.headers.forRedirect(sameOrigin: stays, dropBody: useGet)
+        let headers = if stays { kept } else { self.secretHeaderPolicy.apply(to: kept, leavingFor: destination)? }
         if useGet {
             return .ok(self.copy(method: .get, url: target, headers: headers, body: []))
         }
         return .ok(self.copy(url: target, headers: headers))
+    }
+}
+
+impl SecretHeaderPolicy {
+    // `headers` no longer has the credentials that never leave their origin.
+    // The caller sends the result on, so a header left out here stays out on
+    // later hops, also when one returns to the first origin.
+    func apply(to headers: Headers, leavingFor target: Url) -> Result<Headers, HttpError> {
+        match self {
+            case .refuse => {
+                for field in headers.entries {
+                    if field.isSecret {
+                        return .err(.secretHeaderRedirect(header: field.name, origin: target.origin()))
+                    }
+                }
+                return .ok(headers)
+            }
+            case .leaveOut => {
+                return .ok(Headers(entries: headers.entries.filter { field in !field.isSecret }))
+            }
+            case .sendAlong => {
+                return .ok(headers)
+            }
+        }
     }
 }
 

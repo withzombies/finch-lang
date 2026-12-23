@@ -16,8 +16,8 @@ func responseUseClosesTheReaderEvenOnAnEarlyReturn() {
 @Test
 func responseLimitChecksNativeFlagsCustomTransportsAndExactFits() {
     let req = Request.get("https://bird.test/p").withResponseLimit(3)
-    #expect(req.encodeNativeWire()[1] == UInt8(3))
-    #expect(req.followingRedirects(false).encodeNativeWire()[1] == UInt8(2))
+    // Flag 1 would let libcurl follow redirects, with every header.
+    #expect(req.followRedirects && req.encodeNativeWire()[1] == UInt8(2))
     let mock = MockHttpTransport.create()
     mock.onGet("/p", respond: Response.ok("abc"))
     let client = clientWithTransport(mock)

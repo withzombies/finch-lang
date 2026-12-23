@@ -269,8 +269,9 @@ returns a plain `String`, which prints like any other.
 - `hpackEncode` and `qpackEncode` send a marked field with the bit that forbids
   indexing it, and the decoders mark a field that arrives with it. The default
   client lets libcurl compress HTTP/2 headers, and libcurl has no such setting.
-- A mark does not stop a redirect to another origin from sending the header.
-  See [How redirects change a request](#how-redirects-change-a-request).
+- A redirect to another origin does not receive a marked header. The request
+  fails unless you decide otherwise. See
+  [Secret headers and redirects](#secret-headers-and-redirects).
 
 ### Limit the response before reading it
 
@@ -461,7 +462,59 @@ Changing the scheme, host or effective port changes the origin. Finch
 removes authorization and cookie headers on an origin change. It returns
 the redirect response if following it would forward a nonempty body to
 a different origin or switch from HTTPS to plain HTTP. Streaming uploads
-always return the redirect to the caller.
+always return the redirect to the caller. Other headers go along, except
+those that you [marked as secret](#secret-headers-and-redirects).
+
+### Secret headers and redirects
+
+A header set with a `mem.Secret` stays on its origin. If a redirect leads to
+another one, the request fails with `HttpError.secretHeaderRedirect`, and Finch
+sends nothing there. The error has the name of the header and the scheme, host
+and port of the other origin. It never has the value, or the rest of the address.
+
+```text
+http redirect not followed: it leads to https://files.example, and the header X-API-Key is marked as secret. Nothing was sent there. Use followingRedirects(secretHeaders: .leaveOut) to go on without the header, or .sendAlong to send it to other origins
+```
+
+If you expect such a redirect, say in the request what happens to its secret
+headers. An API that needs the key may redirect to a file store that does not:
+
+```finch
+import http
+import mem
+
+func fetchPhoto(_ url: String, key: mem.Secret<String>) -> Result<http.Response, http.HttpError> {
+    let request = http.Request.get(url)
+        .withHeader("X-API-Key", key)
+        .followingRedirects(secretHeaders: .leaveOut)
+    return http.send(request)
+}
+
+func explain(_ error: http.HttpError) -> String {
+    match error {
+        case let .secretHeaderRedirect(header, origin) => f"{header} was not sent to {origin}"
+        case _ => error.description()
+    }
+}
+```
+
+| `secretHeaders:` | A redirect to another origin |
+| --- | --- |
+| `.refuse`, the default | Fails with `.secretHeaderRedirect`. |
+| `.leaveOut` | Is followed without the secret headers. |
+| `.sendAlong` | Is followed with them. Every origin on the way receives them. |
+
+- The choice covers the whole request, including headers that a client adds
+  with `withDefaultHeader`. To choose for each header, use
+  `followingRedirects(false)` and build the next request yourself.
+- A header that was left out stays out, also when a later redirect returns to
+  the first origin.
+- `Authorization`, `Proxy-Authorization` and `Cookie` never go to another
+  origin, whatever you choose. Dropping them is not an error, marked or not.
+- The error comes before the other rules. A `POST` with a secret header and a
+  307 to another origin fails. With `.leaveOut` or `.sendAlong` you get the
+  redirect response, because its body does not go along either.
+- Retry middleware does not repeat a refused redirect.
 
 ### Routing without opening a socket
 

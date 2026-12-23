@@ -40,6 +40,20 @@ pub struct Request: Equatable, Debug {
     /// built. Behind a proxy this is the proxy. Trust `X-Forwarded-For` only
     /// when this address is one of your own proxies.
     pub let peer: ip.SocketAddress? = nil
+    /// What a redirect to another origin does with headers marked as secret.
+    pub let secretHeaderPolicy: SecretHeaderPolicy = .refuse
+}
+
+/// What happens to headers set with a `mem.Secret` when a redirect leads to
+/// another origin. `Authorization`, `Proxy-Authorization` and `Cookie` never go
+/// to another origin, and an unmarked header always does.
+pub enum SecretHeaderPolicy: Equatable, Hashable, Debug {
+    /// Do not follow the redirect. Fail with `HttpError.secretHeaderRedirect`.
+    case refuse
+    /// Follow it without the secret headers. They stay out for all later hops.
+    case leaveOut
+    /// Follow it and send the secret headers to every origin it leads to.
+    case sendAlong
 }
 
 impl Request {
@@ -184,6 +198,13 @@ impl Request {
         self.copy(followRedirects: follow)
     }
 
+    /// Returns a copy that follows redirects and applies `policy` to all headers
+    /// marked as secret when one leads to another origin. Without this call such
+    /// a redirect fails with `HttpError.secretHeaderRedirect`.
+    pub func followingRedirects(secretHeaders policy: SecretHeaderPolicy) -> Request {
+        self.copy(followRedirects: true, secretHeaderPolicy: policy)
+    }
+
     /// Limit a buffered response or the number of bytes a streaming consumer
     /// can read. Zero permits only an empty body. Negative limits are rejected.
     pub func withResponseLimit(_ maxBytes: Int) -> Request {
@@ -199,12 +220,13 @@ impl Request {
     }
 
     /// Encodes this request into the binary `req_wire` layout expected by `rt_http_exchange`.
+    /// It never asks libcurl to follow redirects, because libcurl does not know
+    /// which headers are secret. The transport follows them itself.
     pub func encodeNativeWire() -> [UInt8] {
         let w = bytes.ByteWriter.empty()
         w.writeU8(UInt8(self.version.wireCode()))
-        let redirects = if self.followRedirects { 1 } else { 0 }
         let limitFlag = if self.maxResponseBytes.isSome { 2 } else { 0 }
-        w.writeU8(UInt8(redirects + limitFlag))
+        w.writeU8(UInt8(limitFlag))
         w.writeI64BE(Int64(self.timeoutMs))
         if let limit = self.maxResponseBytes { w.writeI64BE(Int64(limit)) }
         w.writeU32BE(UInt32(self.headers.entries.count))

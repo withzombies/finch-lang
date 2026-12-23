@@ -141,6 +141,11 @@ impl Url {
         return f"{self.scheme}://{hostPart}{portPart}{self.requestTarget()}"
     }
 
+    // Only the scheme, host and explicit port. A path or query can hold a secret.
+    func origin() -> String {
+        self.copy(path: "", query: nil).toString()
+    }
+
     // The IPv6 zone belongs to the local socket, never the TLS identity
     // or the Host header sent to another machine.
     func serverIdentity() -> String {
@@ -194,7 +199,7 @@ func httpSplitUrlAuthority(_ authority: String) -> Result<(String, Int?), HttpEr
 func httpResolveRedirect(_ base: Url, _ location: String) -> String {
     // An absolute path changes no authority component, including an IPv6 zone.
     if location.hasPrefix("/") && !location.hasPrefix("//") {
-        let origin = base.copy(path: "", query: nil).toString()
+        let origin = base.origin()
         guard let ref = uri.parseReference(location).ok() else { return "" }
         let path = uri.normalizePath(ref.path)
         if let query = ref.query { return f"{origin}{path}?{query}" }

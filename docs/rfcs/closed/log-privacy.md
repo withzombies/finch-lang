@@ -394,6 +394,18 @@ Decided on 23 December 2026 and built the same day:
    stays intact until its own last release, and other arrays pay nothing. The cycle
    collector frees arrays without that step, so it now takes it for arrays whose
    elements hold no strong reference.
+7. A redirect to another origin does not receive a header marked as secret. The
+   request fails with `HttpError.secretHeaderRedirect`, which names the header and
+   the origin but not the value, path or query. Before this, only `Authorization`,
+   `Proxy-Authorization` and `Cookie` stayed behind, and a marked `X-API-Key` went
+   along. follow-redirects for Node had the same gap (CVE-2026-40895). Dropping the
+   header without a word was rejected, because it breaks a program that needs it and
+   does not say why.
+   *Done.* `followingRedirects(secretHeaders: .leaveOut)` or `.sendAlong` decides in
+   advance. The choice belongs to the request and not to each header. It is about
+   where the redirect may lead, it also covers headers that a client adds, and the
+   mark keeps one meaning. A header left out does not return at a later hop, which
+   was CVE-2024-45336 in Go.
 
 ## Future possibilities
 

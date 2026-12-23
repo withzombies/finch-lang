@@ -260,6 +260,10 @@ pub enum HttpError: Equatable, Debug {
     case statusError(Int, String)
     /// JSON, UTF-8, or compression codec failure.
     case codec(String)
+    /// A redirect led to another origin and the request carries `header`, marked
+    /// as secret. Nothing was sent to `origin`, which is its scheme, host and
+    /// port. `Request.followingRedirects(secretHeaders:)` decides this in advance.
+    case secretHeaderRedirect(header: String, origin: String)
 }
 
 impl Display for HttpError {
@@ -272,6 +276,11 @@ impl Display for HttpError {
             case let .protocolError(msg) => f"http protocol error: {msg}"
             case let .statusError(code, msg) => f"http status {code}: {msg}"
             case let .codec(msg) => f"http codec error: {msg}"
+            case let .secretHeaderRedirect(header, origin) => {
+                f"http redirect not followed: it leads to {origin}, and the header {header} is marked as secret. " +
+                    "Nothing was sent there. Use followingRedirects(secretHeaders: .leaveOut) to go on without " +
+                    "the header, or .sendAlong to send it to other origins"
+            }
         }
     }
 }

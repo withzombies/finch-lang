@@ -285,6 +285,7 @@ standard_modules! {
         "http/limits_tests",
         "http/cancel_tests",
         "http/redirect_tests",
+        "http/secret_redirect_tests",
         "http/upload_tests",
         "http/server_tests",
         "http/server_limits_tests",
