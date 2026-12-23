@@ -366,3 +366,52 @@ fn a_library_stream_keeps_the_limits_of_its_source() {
         }
     }
 }
+
+/// The body of a generic function cannot see that its source belongs to one
+/// task. Two tasks once advanced such a cursor at the same time.
+#[test]
+fn a_generic_function_refuses_a_private_source_at_the_call() {
+    let bodies = [
+        "func run<S: Iterable>(_ s: S) where S.Item: Send { STAGE }",
+        "struct Held<S: Iterable> { let s: S }\n\
+         func run<S: Iterable>(_ h: Held<S>) where S.Item: Send { let s = h.s; STAGE }",
+        "func inner<S: Iterable>(_ s: S) where S.Item: Send { STAGE }\n\
+         func run<S: Iterable>(_ s: S) where S.Item: Send { inner(s) }",
+        "struct Held<S: Iterable> { let s: S }\n\
+         impl<S: Iterable> Held<S> where S.Item: Send { func run() { let s = self.s; STAGE } }",
+    ];
+    let stages = [
+        "_ = iter.asStream(s).parMap { n in n }",
+        "_ = streams.chain(s, s).parMap { n in n }",
+        "_ = streams.zip(s, [1]).buffer(capacity: 1)",
+    ];
+    for body in bodies {
+        for stage in stages {
+            let run = |source: &str| {
+                let call = if body.contains("self.s") {
+                    format!("Held(s: {source}).run()")
+                } else if body.contains("Held") {
+                    format!("run(Held(s: {source}))")
+                } else {
+                    format!("run({source})")
+                };
+                let body = body.replace("STAGE", stage);
+                format!("import iter\n{body}\nfunc main() {{ {call} }}\n")
+            };
+            for shared in ["[1, 2]", "\"ab\"", "1...2", "[1: 2]"] {
+                accepts(&run(shared));
+            }
+            for private in ["[1, 2].iter()", "iter.pull { () -> Int? in nil }"] {
+                let (found, rendered) = errors(&run(private));
+                let codes: Vec<_> = found.iter().map(|(code, ..)| code.as_str()).collect();
+                assert_eq!(codes, ["E0445"], "{body} {stage}\n{rendered}");
+            }
+        }
+    }
+    // Reading in the task of the caller stays free.
+    let local = "_ = streams.chain(s, s).toArray()";
+    accepts(&format!(
+        "{}\nfunc main() {{ run([1, 2].iter()) }}\n",
+        bodies[0].replace("STAGE", local)
+    ));
+}

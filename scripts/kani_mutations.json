@@ -4238,6 +4238,14 @@
     "expect": "one entry for each socket that curl waits for"
   },
   {
+    "id": "stream-accepts-another-kind",
+    "path": "crates/finch-rt/src/stream/mod.rs",
+    "before": "if found.is_none() && !obj.is_null() {",
+    "after": "if false {",
+    "harness": "kani_proofs::tbb_engine::proof_stream_wrong_handle_traps",
+    "expect": "an object of another kind passed for a stream"
+  },
+  {
     "id": "trap-caller-stops-in-library",
     "path": "crates/finch-rt/src/sched/traps.rs",
     "before": "frame: (site.reason == LIBRARY_CALL).then_some(frame)",

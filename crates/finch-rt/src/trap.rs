@@ -45,6 +45,15 @@ pub(crate) fn stack_overflow() -> ! {
     ))
 }
 
+/// The compiler passed an object of another kind to a runtime call.
+#[cold]
+#[inline(never)]
+pub(crate) fn wrong_handle(expected: &str) -> ! {
+    at_caller(format_args!(
+        "expected a {expected} but received another kind of object. This is a fault in the compiler"
+    ))
+}
+
 /// A semaphore cannot start empty and act as a signal between tasks.
 #[cold]
 #[inline(never)]

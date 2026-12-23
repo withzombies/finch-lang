@@ -867,6 +867,35 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A generic function can make a stream from its argument, or from a field
+    /// of it, and run that on another task. Its body cannot tell whether the
+    /// source allows that, so check the actual source at the call.
+    fn check_generic_source(&mut self, declared: Option<&Ty>, actual: &Ty, span: Span) {
+        let Some(chosen) =
+            declared.and_then(|ty| crate::traits::match_conformance_head(ty, actual))
+        else {
+            return;
+        };
+        let iterable = WellKnown::Iterable.def_id();
+        if chosen.values().any(|ty| {
+            crate::traits::satisfies_trait(self.ctx, ty, iterable, self.env)
+                && self.concrete_private(ty)
+        }) {
+            self.emit(
+                span,
+                "E0445",
+                Diagnostic::error(
+                    "a source that belongs to one task cannot be read on another task",
+                )
+                .with_primary_label(
+                    span,
+                    "the called function reads this source on another task",
+                )
+                .with_help("pass a source whose type is `Send`, such as an array of the items"),
+            );
+        }
+    }
+
     fn concrete_private(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Param { .. } | Ty::SelfTy | Ty::Fn { .. } => false,
@@ -2111,6 +2140,12 @@ impl<'a> Checker<'a> {
         if concurrent || summary.is_some_and(|s| s.receiver_crosses_task) {
             self.check_task_boundary(&rec, expr.span);
         }
+        if let Some(receiver) = receiver
+            && summary.is_some_and(|s| s.receiver_crosses_task)
+        {
+            let owner = sig.and_then(|s| s.owner_ty.as_ref());
+            self.check_generic_source(owner, &receiver.ty, receiver.span);
+        }
         let missing_witness = summary.is_none()
             && wk.is_none()
             && matches!(
@@ -2339,6 +2374,9 @@ impl<'a> Checker<'a> {
                 || cb.is_some_and(|s| s.requires_shared_value())
             {
                 self.check_task_boundary(&roots, arg.span);
+            }
+            if effect.is_some_and(|e| e.crosses_task && e.required.is_none()) {
+                self.check_generic_source(param.map(|p| &p.ty), &arg.ty, arg.span);
             }
             if stream_result {
                 private_source |= self.concrete_private(&arg.ty)

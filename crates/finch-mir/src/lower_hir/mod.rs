@@ -116,6 +116,8 @@ pub(crate) struct LowerCtx<'pkg> {
     pub range_cursor_class: HashMap<(bool, MirType), ClassId>,
     pub array_cursor_class: HashMap<MirType, ClassId>,
     pub snapshot_cursor_class: HashMap<Ty, ClassId>,
+    /// For each source of a stream, the functions that open a cursor and step it.
+    pub stream_positions: HashMap<Ty, (FuncId, FuncId)>,
     pub mutable_box_class: HashMap<MirType, ClassId>,
     optional_mir: HashMap<MirType, EnumId>,
     pub mutex_box_class: HashMap<MirType, ClassId>,
@@ -221,6 +223,7 @@ impl<'pkg> LowerCtx<'pkg> {
             range_cursor_class: HashMap::new(),
             array_cursor_class: HashMap::new(),
             snapshot_cursor_class: HashMap::new(),
+            stream_positions: HashMap::new(),
             mutable_box_class: HashMap::new(),
             optional_mir: HashMap::new(),
             mutex_box_class: HashMap::new(),

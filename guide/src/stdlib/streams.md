@@ -417,6 +417,43 @@ func bad() {
 }
 ```
 
+### What `chain`, `zip` and `merge` accept
+
+They accept everything that a `for` loop accepts: collections, strings and
+their views, ranges, cursors, streams and your own `Iterable` types. A
+cursor keeps its position, so the joined stream continues where the cursor is.
+`merge` reads its sources in other tasks. They must be `Send`, and a cursor is not.
+
+```finch
+import streams
+
+func main() {
+    let letters = "ab".iter()
+    _ = letters.next()
+    precondition(streams.chain(letters, ["c"]).toArray() == ["b", "c"])
+    let pairs = streams.zip("ab", 1...2).map { pair in f"{pair.0}{pair.1}" }
+    precondition(pairs.toArray() == ["a1", "b2"])
+    precondition(streams.merge("ab", "cd").toArray().count == 4)
+}
+```
+
+**Reject** a cursor in a function that reads its argument in another task,
+even if the function is generic. The error names the argument of the call:
+
+```finch,compile_fail
+import streams
+
+func total<S: Iterable>(_ source: S) -> Int where S.Item == Int {
+    streams.chain(source, [3]).parMap { n in n * 2 }.toArray().count
+}
+
+func main() {
+    print(total([1, 2]))
+    // E0445: a source that belongs to one task cannot be read on another task
+    print(total([1, 2].iter()))
+}
+```
+
 ### `streams.chain`
 
 ```finch,ignore

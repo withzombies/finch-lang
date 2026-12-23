@@ -135,15 +135,41 @@ pub(crate) fn new_stream(src: Arc<dyn Source>) -> *mut ObjHeader {
     new_handle(&STREAM_DESC, StreamData::new(src))
 }
 
-/// Retain an edge. A null or foreign handle resolves to an empty source.
+/// Borrow what a handle holds. Null stands for an empty stream or cursor. Stop
+/// on an object of another kind: taking it for empty would lose its items.
 ///
 /// # Safety
-/// `stream` is null or a live shared handle borrowed through this call.
+/// `obj` is null or a live object that outlives the returned borrow.
+// KANI: proof_stream_wrong_handle_traps
+unsafe fn borrow_handle<'a, T>(
+    obj: *const ObjHeader,
+    desc: &'static HandleDesc<T>,
+    expected: &str,
+) -> Option<&'a T> {
+    // SAFETY: The caller lends a live object or null.
+    // KANI: proof_stream_wrong_handle_traps
+    let found = unsafe { handle_ref(obj, desc) };
+    if found.is_none() && !obj.is_null() {
+        crate::trap::wrong_handle(expected);
+    }
+    found
+}
+
+/// Retain an edge. Null resolves to an empty source.
+///
+/// # Safety
+/// `stream` is null or a live object borrowed through this call. A stream
+/// handle is always shared.
 // KANI: proof_stream_cursor_lifecycle
 pub(crate) unsafe fn source_of(stream: *const ObjHeader) -> SourceRef {
     // SAFETY: The caller's claim keeps the handle live while we retain it.
+    // Check the kind first. Another object may belong to one task, whose
+    // reference count a producer task must not change.
     // KANI: proof_stream_cursor_lifecycle
-    SourceRef(unsafe { OwnedHandle::retain(stream.cast_mut()) })
+    unsafe {
+        borrow_handle(stream, &STREAM_DESC, "stream");
+        SourceRef(OwnedHandle::retain(stream.cast_mut()))
+    }
 }
 
 /// A traversal has one owner. During a pull, the caller holds that owner
@@ -300,7 +326,7 @@ pub unsafe extern "C" fn rt_stream_cursor_next(
 ) -> u8 {
     // SAFETY: The caller holds a claim on a live handle or passes null.
     // KANI: proof_stream_cursor_lifecycle
-    let pulled = unsafe { handle_ref::<CursorData>(cursor, &CURSOR_DESC) }
+    let pulled = unsafe { borrow_handle(cursor, &CURSOR_DESC, "stream cursor") }
         .map_or(Pull::Eof, CursorData::pull);
     let set_has = |v: u8| {
         if !out_has_item.is_null() {
@@ -343,7 +369,7 @@ pub unsafe extern "C" fn rt_stream_cursor_next(
 pub unsafe extern "C" fn rt_stream_cursor_close(cursor: *mut ObjHeader) {
     // SAFETY: Caller passes null or a live cursor handle.
     // KANI: proof_stream_cursor_lifecycle
-    if let Some(data) = unsafe { handle_ref::<CursorData>(cursor, &CURSOR_DESC) } {
+    if let Some(data) = unsafe { borrow_handle(cursor, &CURSOR_DESC, "stream cursor") } {
         data.close();
     }
 }
@@ -422,6 +448,55 @@ mod tests {
             let owner = self.owner.upgrade().unwrap();
             assert!(owner.state.try_lock().is_ok());
             self.closes.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A string or a cursor once passed for an empty stream. Its items were
+    /// lost, and a producer task could change a count that is not atomic.
+    #[test]
+    #[cfg_attr(miri, ignore = "starts a process")]
+    fn an_object_of_another_kind_stops_the_program() {
+        const CASE: &str = "FINCH_WRONG_STREAM_TEST";
+        static OTHER: HandleDesc<u64> = HandleDesc::new(0x7E57_0003);
+        if let Ok(case) = std::env::var(CASE) {
+            let other = new_handle(&OTHER, 7);
+            // SAFETY: `other` is a live object. Null stands for an empty stream.
+            unsafe {
+                match case.as_str() {
+                    "open" => {
+                        rt_stream_open_cursor(other, std::ptr::null_mut());
+                    }
+                    "merge" => {
+                        merge_buf::rt_stream_merge_two(
+                            std::ptr::null_mut(),
+                            other,
+                            &elem_box::I64_OPS,
+                        );
+                    }
+                    "next" => {
+                        rt_stream_cursor_next(other, std::ptr::null_mut(), std::ptr::null_mut());
+                    }
+                    _ => rt_stream_cursor_close(other),
+                }
+            }
+            return;
+        }
+        for (case, kind) in [
+            ("open", "stream"),
+            ("merge", "stream"),
+            ("next", "stream cursor"),
+            ("close", "stream cursor"),
+        ] {
+            let name = "stream::tests::an_object_of_another_kind_stops_the_program";
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .env(CASE, case)
+                .args(["--exact", name, "--nocapture"])
+                .output()
+                .unwrap();
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{case}: {error}");
+            let expected = format!("finch runtime trap: expected a {kind} but received another");
+            assert!(error.contains(&expected), "{case}: {error}");
         }
     }
 

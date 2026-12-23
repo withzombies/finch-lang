@@ -111,6 +111,9 @@ impl FnLowerer<'_, '_> {
         Some(self.call_runtime(RT_STREAM_MERGE_ARRAY, vec![streams], ret_ty, span))
     }
 
+    /// Make a stream from any source that `for` accepts. This is the only
+    /// place in the compiler that converts one. The runtime reads arrays, sets and ranges
+    /// itself. Every other source supplies a cursor.
     pub(super) fn open_stream(&mut self, value: Operand, ty: &Ty, span: Span) -> Operand {
         let ty = self.resolve_ty(ty);
         let (symbol, element, operands) = match &ty {
@@ -134,7 +137,7 @@ impl FnLowerer<'_, '_> {
                 ];
                 (RT_STREAM_FROM_RANGE, element, bounds)
             }
-            _ => return value,
+            _ => return self.stream_positions(value, &ty, span),
         };
         let stream = MirType::stream(self.ctx.lower_ty(element));
         Operand::move_local(self.b.runtime_value(symbol, operands, stream, span))

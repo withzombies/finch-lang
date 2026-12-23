@@ -1102,7 +1102,7 @@ pub(super) fn proof_cursor_cancel_during_pull() {
     assert!(slot.take().is_none());
 }
 
-/// Null and foreign handles act like exhausted cursors and must never
+/// A null handle acts like an exhausted cursor and must never
 /// dispatch to a live cursor. Miri exercises real opened cursors, including
 /// item delivery, cancellation and close, in `lifecycle_stream_cursor`.
 #[cfg_attr(kani, kani::stub(crate::stream::CursorData::pull, reject_cursor_pull))]
@@ -1128,7 +1128,7 @@ pub(super) fn proof_cursor_cancel_during_pull() {
 #[cfg_attr(kani, kani::unwind(2))]
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_stream_cursor_lifecycle() {
-    // Null and foreign handles behave as exhausted cursors.
+    // A null handle behaves as an exhausted cursor.
     let mut has: u8 = 9;
     let mut out: i64 = 42;
     let out_ptr = (&raw mut out).cast::<u8>();
@@ -1151,24 +1151,48 @@ pub(super) fn proof_stream_cursor_lifecycle() {
         );
     }
 
+    // SAFETY: Null stands for an empty source.
+    unsafe { drop(source_of(core::ptr::null())) };
+}
+
+#[cfg(kani)]
+static WRONG_HANDLE: core::sync::atomic::AtomicPtr<ObjHeader> =
+    core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+#[cfg(kani)]
+fn wrong_handle_reached(_: &str) -> ! {
+    let foreign = WRONG_HANDLE.load(Ordering::Relaxed);
+    // SAFETY: The harness keeps this object live and never releases it.
+    let count = unsafe { (*foreign).strong_count(Ordering::Relaxed) };
+    assert_eq!(count, 1, "retained an object of another kind");
+    kani::cover!(true, "an object of another kind stops the program");
+    kani::assume(false);
+    loop {}
+}
+
+/// An object of another kind never acts as an empty stream or cursor. Every
+/// entry stops before it touches the count or the payload. A child process
+/// checks the message in `stream::tests`.
+#[cfg(kani)]
+#[kani::stub(crate::stream::CursorData::pull, reject_cursor_pull)]
+#[kani::stub(crate::stream::CursorData::close, reject_cursor_close)]
+#[kani::stub(crate::trap::wrong_handle, wrong_handle_reached)]
+#[kani::unwind(2)]
+#[kani::proof]
+pub(super) fn proof_stream_wrong_handle_traps() {
     let foreign = new_handle(&TBB_OTHER_DESC, kani::any::<u64>());
-    has = 9;
+    WRONG_HANDLE.store(foreign, Ordering::Relaxed);
     // SAFETY: `foreign` is a live shared handle of a different type.
     unsafe {
-        drop(source_of(core::ptr::null()));
-        let edge = source_of(foreign);
-        assert_eq!((*foreign).strong_count(Ordering::Acquire), 2);
-        drop(edge);
-        assert_eq!((*foreign).strong_count(Ordering::Acquire), 1);
-        assert_eq!(
-            rt_stream_cursor_next(foreign, &raw mut has, out_ptr),
-            CallStatus::Ok.as_u8()
-        );
-        assert_eq!(has, 0);
-        assert_eq!(out, 42);
-        rt_stream_cursor_close(foreign);
-        rt_rc_dec(foreign);
+        match kani::any::<u8>() {
+            0 => core::mem::forget(source_of(foreign)),
+            1 => {
+                rt_stream_cursor_next(foreign, core::ptr::null_mut(), core::ptr::null_mut());
+            }
+            _ => rt_stream_cursor_close(foreign),
+        }
     }
+    assert!(false, "an object of another kind passed for a stream");
 }
 
 // ---------------------------------------------------------------------------

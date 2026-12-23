@@ -12,9 +12,10 @@ use finch_sema::{
 use super::LowerCtx;
 use super::fn_lower::{CleanupFrame, FnLowerer, LoopFrame};
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, int_const, int_kind_to_mir};
+use crate::builder::MirBuilder;
 use crate::ir::{
-    AggregateKind, BinaryOp, BlockId, ClassKind, FieldDef, LocalId, MirCallee, MirType, Operand,
-    Place, Rvalue,
+    AggregateKind, BinaryOp, BlockId, ClassKind, FieldDef, FuncId, LocalId, MirCallee, MirType,
+    Operand, Place, Rvalue,
 };
 
 pub(super) fn iter_of(ty: &Ty) -> Ty {
@@ -274,6 +275,86 @@ impl FnLowerer<'_, '_> {
             fields.push(Operand::Move(values));
         }
         fields
+    }
+
+    /// A stream over a source that supplies a cursor. Each traversal opens its
+    /// own cursor in the scope of the traversal. A source that is a cursor
+    /// already keeps its position.
+    pub(super) fn stream_positions(&mut self, source: Operand, ty: &Ty, span: Span) -> Operand {
+        if is_stream(ty) {
+            return source;
+        }
+        let cursor = self.resolve_ty(&iter_of(ty));
+        let item = self.resolve_ty(&Ty::AssocProj {
+            base: Box::new(cursor.clone()),
+            trait_def: WellKnown::Cursor.def_id(),
+            assoc_name: "Item".into(),
+        });
+        let scope = Ty::well_known_opaque(WellKnown::Scope, vec![]);
+        let next = Ty::Optional(Box::new(item.clone()));
+        let cached = self.ctx.stream_positions.get(ty).copied();
+        let (open, step) = cached.unwrap_or_else(|| {
+            let held = self.ctx.lower_ty(ty);
+            let env = MirType::Class(
+                self.ctx
+                    .ensure_closure_env_class(std::slice::from_ref(&held)),
+            );
+            let open = self.synthesize("open", env, &scope, &cursor, span, |f, scope| {
+                let source = Operand::Copy(Place::local(LocalId::new(1)).class_field(0));
+                let source = f.b.save(source, held, span);
+                let scope = Some(Operand::copy_local(scope));
+                f.open_position(Operand::move_local(source), ty, scope, span)
+            });
+            let step = self.synthesize("step", MirType::RawPtr, &cursor, &next, span, |f, cur| {
+                f.pull_position(cur, &cursor, &item, span)
+            });
+            self.ctx.stream_positions.insert(ty.clone(), (open, step));
+            (open, step)
+        });
+        let mut closure = |func, input: &Ty, output: &Ty, captures| {
+            let ty = Ty::func(vec![input.clone()], output.clone());
+            let ty = self.ctx.lower_ty(&ty);
+            let value = Rvalue::AllocClosure { func, captures };
+            Operand::move_local(self.b.compute(ty, value, span))
+        };
+        let open = closure(open, &scope, &cursor, vec![source]);
+        let step = closure(step, &cursor, &next, Vec::new());
+        let stream = MirType::stream(self.ctx.lower_ty(&item));
+        let stream =
+            self.b
+                .runtime_value(symbols::RT_STREAM_FROM_PULL, vec![open, step], stream, span);
+        Operand::move_local(stream)
+    }
+
+    /// Write the body of a closure with one parameter.
+    fn synthesize(
+        &mut self,
+        name: &str,
+        env: MirType,
+        input: &Ty,
+        output: &Ty,
+        span: Span,
+        body: impl FnOnce(&mut FnLowerer<'_, '_>, LocalId) -> LocalId,
+    ) -> FuncId {
+        let params = vec![
+            (Some("_env".into()), env, span),
+            (Some("input".into()), self.ctx.lower_ty(input), span),
+        ];
+        let ret = self.ctx.lower_ty(output);
+        let symbol = format!("$stream_{name}_{}", self.ctx.fresh_synthetic_id());
+        let func = self.ctx.reserve_func(symbol, params, ret, span);
+        let b = MirBuilder::new(self.ctx.module.functions[func.index()].clone());
+        let subst = self.subst.clone();
+        let mut f = FnLowerer::new(self.ctx, b, subst, None, output.clone(), false);
+        f.b.func_mut().is_cancellable = true;
+        f.enters_body = true;
+        let result = body(&mut f, LocalId::new(2));
+        if f.is_live() {
+            f.emit_return(Some(Operand::move_local(result)), span);
+        }
+        let finished = f.finish();
+        self.ctx.module.functions[func.index()] = finished;
+        func
     }
 
     /// Pull exactly once. The outer optional is the end marker even when
