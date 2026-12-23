@@ -16,6 +16,7 @@ import compress
 import encoding
 import ip
 import json
+import mem
 
 /// Immutable HTTP request specification with fluent value builders.
 pub struct Request: Equatable, Debug {
@@ -96,24 +97,25 @@ impl Request {
     }
 
     /// Returns a copy with header `name` set to `value` (replacing any prior value).
-    pub func withHeader(_ name: String, _ value: String) -> Request {
+    /// Give an API key as a `mem.Secret` to keep it out of debug output.
+    pub func withHeader<V: HeaderValue>(_ name: String, _ value: V) -> Request {
         self.copy(headers: self.headers.set(name, value))
     }
 
     /// Returns a copy with header `name: value` appended.
-    pub func addingHeader(_ name: String, _ value: String) -> Request {
+    pub func addingHeader<V: HeaderValue>(_ name: String, _ value: V) -> Request {
         self.copy(headers: self.headers.append(name, value))
     }
 
     /// Returns a copy with `Authorization: Bearer <token>`.
     pub func withBearerToken(_ token: String) -> Request {
-        self.withHeader("Authorization", f"Bearer {token}")
+        self.withHeader("Authorization", mem.Secret(f"Bearer {token}"))
     }
 
     /// Returns a copy with RFC 7617 HTTP Basic authentication.
     pub func withBasicAuth(username: String, password: String) -> Request {
         let encoded = encoding.encodeBase64(f"{username}:{password}".utf8.toArray())
-        return self.withHeader("Authorization", f"Basic {encoded}")
+        return self.withHeader("Authorization", mem.Secret(f"Basic {encoded}"))
     }
 
     /// Returns a copy with a percent-encoded query parameter appended to `url`.

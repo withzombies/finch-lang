@@ -12,25 +12,28 @@
 // ```
 
 /// Encodes header fields into a QPACK field section using the static table only (RIC=0, Base=0).
+/// A field marked as secret is sent as a literal that no proxy may index (RFC 9204 §7.1.3).
 pub func qpackEncode(_ fields: [HeaderField]) -> [UInt8] {
     var out: [UInt8] = [UInt8(0), UInt8(0)]
     for field in fields {
         let name = field.name.lowercased()
         let value = field.value
         match findStaticHeader(name, value, indices: 0..<99, entryAt: qpStaticEntry) {
-            case let .exact(idx) => {
+            case let .exact(idx) if !field.isSecret => {
                 // Indexed Field Line (static): 1 1 Index(6+)
                 out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 6, flags: 192))
             }
-            case let .nameOnly(idx) => {
-                // Literal Field Line with Name Reference (static, N=0): 0 1 0 1 NameIdx(4+)
-                out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 4, flags: 80))
+            case let .exact(idx) | .nameOnly(idx) => {
+                // Literal Field Line with Name Reference (static): 0 1 N 1 NameIdx(4+)
+                let flags = if field.isSecret { 112 } else { 80 }
+                out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 4, flags: flags))
                 out = out.appending(contentsOf: hpEncodeString(value))
             }
             case .missing => {
-                // Literal Field Line with Literal Name (N=0, H=0): 0 0 1 0 0 NameLen(3+)
+                // Literal Field Line with Literal Name (H=0): 0 0 1 N 0 NameLen(3+)
+                let flags = if field.isSecret { 48 } else { 32 }
                 let nameBytes = name.utf8.toArray()
-                out = out.appending(contentsOf: hpackEncodeInt(nameBytes.count, prefixBits: 3, flags: 32))
+                out = out.appending(contentsOf: hpackEncodeInt(nameBytes.count, prefixBits: 3, flags: flags))
                 out = out.appending(contentsOf: nameBytes)
                 out = out.appending(contentsOf: hpEncodeString(value))
             }
@@ -81,7 +84,7 @@ pub func qpackDecode(_ block: [UInt8]) -> Result<[HeaderField], HttpError> {
                 return .err(.protocolError("QPACK static name index out of bounds"))
             }
             let (value, p3) = hpDecodeString(block, offset: p2)?
-            out = out.appending(HeaderField(name: entry.name, value: value))
+            out = out.appending(HeaderField(name: entry.name, value: value, isSecret: (b & 32) != 0))
             pos = p3
         } else if (b & 224) == 32 {
             // Literal Field Line with Literal Name: 0 0 1 N H NameLen(3+)
@@ -92,7 +95,7 @@ pub func qpackDecode(_ block: [UInt8]) -> Result<[HeaderField], HttpError> {
             }
             let name = hpText(block.slice(p2..<(p2 + nameLen)), isHuffman: isHuffman)?
             let (value, p3) = hpDecodeString(block, offset: p2 + nameLen)?
-            out = out.appending(HeaderField(name: name, value: value))
+            out = out.appending(HeaderField(name: name, value: value, isSecret: (b & 16) != 0))
             pos = p3
         } else if (b & 240) == 16 {
             return .err(.protocolError("QPACK post-base indexed references are not supported"))

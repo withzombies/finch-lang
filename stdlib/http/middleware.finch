@@ -142,7 +142,7 @@ impl Request {
         var headers = self.headers
         for field in defaults.entries {
             if !headers.contains(field.name) {
-                headers = headers.append(field.name, field.value)
+                headers = Headers(entries: headers.entries.appending(field))
             }
         }
         return self.copy(headers: headers)

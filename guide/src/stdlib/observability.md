@@ -137,6 +137,7 @@ requires `Display`*.
 - `log.makeRedactingSink(sink, keys: ["ssn"])` hides attributes written by code
   you cannot change. It matches whole names, ignoring case, and has no
   built-in list.
+- An HTTP header given as a `mem.Secret` is [hidden in debug output](tls-and-http.md#hide-a-header-from-debug-output).
 - `Secret` does not wipe memory. `mem.SecretBytes` can.
 - To match lines about one hidden value, log a keyed hash from `hash.hmacSha256Hex`.
   An unkeyed hash of a guessable value can be reversed by trying them all.

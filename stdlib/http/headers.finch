@@ -11,26 +11,55 @@
 // }
 // ```
 
+import mem
+
 /// A single HTTP header name/value pair.
-pub struct HeaderField: Equatable {
+pub struct HeaderField {
     /// Header field name.
     pub let name: String
     /// Header field value.
     pub let value: String
+    /// Whether the value was given as a `mem.Secret`, or arrived in HTTP/2 or
+    /// HTTP/3 with the mark that forbids indexing it. Debug output hides it.
+    pub let isSecret: Bool = false
+}
+
+impl Equatable for HeaderField {
+    /// Compares the name and the value. The mark does not change the header.
+    func equals(_ other: HeaderField) -> Bool {
+        self.name == other.name && self.value == other.value
+    }
 }
 
 impl Debug for HeaderField {
-    /// Hides the value of `Authorization`, `Cookie`, `Proxy-Authorization`
-    /// and `Set-Cookie`. Every other header prints its value.
+    /// Hides a value marked as secret, and that of `Authorization`, `Cookie`,
+    /// `Proxy-Authorization` and `Set-Cookie`. Every other header prints its value.
     func debugDescription() -> String {
-        let value = match self.name.lowercased() {
-            case "authorization" => "[REDACTED]"
-            case "cookie" => "[REDACTED]"
-            case "proxy-authorization" => "[REDACTED]"
-            case "set-cookie" => "[REDACTED]"
-            case _ => f"{self.value!r}"
+        let hidden = self.isSecret || match self.name.lowercased() {
+            case "authorization" | "cookie" | "proxy-authorization" | "set-cookie" => true
+            case _ => false
         }
+        let value = if hidden { mem.redactedText } else { f"{self.value!r}" }
         return f"HeaderField(name: {self.name!r}, value: {value})"
+    }
+}
+
+/// What a header can be set to: a `String`, or a `mem.Secret<String>` to keep the
+/// value out of debug output. Both send the same bytes.
+pub trait HeaderValue {
+    /// Returns the header `name` with this value.
+    func headerField(_ name: String) -> HeaderField
+}
+
+impl HeaderValue for String {
+    func headerField(_ name: String) -> HeaderField {
+        HeaderField(name: name, value: self)
+    }
+}
+
+impl HeaderValue for mem.Secret<String> {
+    func headerField(_ name: String) -> HeaderField {
+        HeaderField(name: name, value: self.expose(), isSecret: true)
     }
 }
 
@@ -101,14 +130,18 @@ impl Headers {
     }
 
     /// Returns a copy with all existing entries matching `name` replaced by a single `name: value`.
-    pub func set(_ name: String, _ value: String) -> Headers {
-        let needle = name.lowercased()
+    pub func set<V: HeaderValue>(_ name: String, _ value: V) -> Headers {
+        self.setting(value.headerField(name))
+    }
+
+    func setting(_ new: HeaderField) -> Headers {
+        let needle = new.name.lowercased()
         var out: [HeaderField] = []
         var inserted = false
         for field in self.entries {
             if field.name.lowercased() == needle {
                 if !inserted {
-                    out = out.appending(HeaderField(name: name, value: value))
+                    out = out.appending(new)
                     inserted = true
                 }
             } else {
@@ -116,14 +149,14 @@ impl Headers {
             }
         }
         if !inserted {
-            out = out.appending(HeaderField(name: name, value: value))
+            out = out.appending(new)
         }
         return Headers(entries: out)
     }
 
     /// Returns a copy with `name: value` appended (preserving any existing headers with the same name).
-    pub func append(_ name: String, _ value: String) -> Headers {
-        Headers(entries: self.entries.appending(HeaderField(name: name, value: value)))
+    pub func append<V: HeaderValue>(_ name: String, _ value: V) -> Headers {
+        Headers(entries: self.entries.appending(value.headerField(name)))
     }
 
     /// Returns a copy with all entries matching `name` (case-insensitive) removed.

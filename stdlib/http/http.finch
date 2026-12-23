@@ -161,8 +161,8 @@ impl<T: HttpTransport> Client<T> {
     }
 
     /// Wraps this client's transport with a single default header `name: value`.
-    pub func withDefaultHeader(_ name: String, _ value: String) -> Client<DefaultHeadersTransport<T>> {
-        self.withDefaultHeaders(Headers.fromPairs([(name, value)]))
+    pub func withDefaultHeader<V: HeaderValue>(_ name: String, _ value: V) -> Client<DefaultHeadersTransport<T>> {
+        self.withDefaultHeaders(Headers.empty().set(name, value))
     }
 
     /// Wraps this client's transport with a default `User-Agent` header.

@@ -60,7 +60,7 @@ impl Response {
     }
 
     /// Returns a copy with header `name` set to `value`.
-    pub func withHeader(_ name: String, _ value: String) -> Response {
+    pub func withHeader<V: HeaderValue>(_ name: String, _ value: V) -> Response {
         self.copy(headers: self.headers.set(name, value))
     }
 

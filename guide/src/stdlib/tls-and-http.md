@@ -236,6 +236,42 @@ func buildClients(token: String) -> Clients {
 }
 ```
 
+### Hide a header from debug output
+
+Printing a request or a response shows its headers, except the values of
+`Authorization`, `Cookie`, `Proxy-Authorization` and `Set-Cookie`. No other
+name is special. Mark the value of any other secret header with `mem.Secret`:
+
+```finch
+import http
+import mem
+
+func main() {
+    let key = mem.Secret("k-52")
+    let request = http.Request.get("https://api.example.com/birds").withHeader("X-API-Key", key)
+    let field = request.headers.entries[0]
+    precondition(f"{field!r}" == "HeaderField(name: \"X-API-Key\", value: [REDACTED])")
+    precondition(request.headers.get("X-API-Key") == .some("k-52"))
+}
+```
+
+`Headers.set` and `append`, `Request.withHeader` and `addingHeader`,
+`Response.withHeader` and `Client.withDefaultHeader` all take a `String` or a
+`mem.Secret<String>`. The server receives the same value. The mark stays with
+the header when you copy the request, add other headers or follow a redirect.
+Setting the header again with a plain `String` removes it. `headers.get`
+returns a plain `String`, which prints like any other.
+
+- To mark a header you received, set it again:
+  `response.withHeader("X-Session", mem.Secret(value))`.
+- Two headers with the same name and value are equal, marked or not. Read
+  `field.isSecret` to see the mark.
+- `hpackEncode` and `qpackEncode` send a marked field with the bit that forbids
+  indexing it, and the decoders mark a field that arrives with it. The default
+  client lets libcurl compress HTTP/2 headers, and libcurl has no such setting.
+- A mark does not stop a redirect to another origin from sending the header.
+  See [How redirects change a request](#how-redirects-change-a-request).
+
 ### Limit the response before reading it
 
 Use `withTimeoutMs` to bound the wait and `withResponseLimit` to bound

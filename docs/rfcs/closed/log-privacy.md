@@ -376,11 +376,16 @@ passwords among the data to remove, mask, hash or encrypt [16].
    never supports `Encode`.
 4. An explicit error status on a span wins over the error's text.
 
-Decided on 23 December 2026, **not built yet**:
+Decided on 23 December 2026:
 
 5. A caller can mark one HTTP header as secret. The library does not guess from a
    name such as `X-API-Key`. The debug form goes on hiding `Authorization`, `Cookie`,
    `Proxy-Authorization` and `Set-Cookie`, whose meaning HTTP fixes.
+   *Done.* The mark is the value's type: `withHeader("X-API-Key", mem.Secret(key))`.
+   Rust's `HeaderValue::set_sensitive` also marks the value, and OkHttp's
+   `redactHeader` marks a name in the logger, which other output does not see.
+   As in Rust, two headers that differ only in the mark are equal, and HPACK
+   and QPACK send a marked header as never indexed.
 6. `mem.SecretBytes` may overwrite its memory when it is released. Today only `wipe()`
    does, because the time depends on the length and `Drop` has to be bounded.
 

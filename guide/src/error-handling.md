@@ -156,8 +156,9 @@ Finch prints everything unless a value is explicitly secret. Passwords in
 database and Redis settings, TLS private keys and the key types in `crypto`
 print as `[REDACTED]`. So do the values of four HTTP headers in their debug
 form: `Authorization`, `Cookie`, `Proxy-Authorization` and `Set-Cookie`.
-A token in a URL or in any other header is printed, and an error repeats
-the text it was given. If your own type holds a secret, write its `Debug`
+Any other header is printed unless you [give its value as a
+`mem.Secret`](stdlib/tls-and-http.md#hide-a-header-from-debug-output). A token
+in a URL is printed, and an error repeats the text it was given. If your own type holds a secret, write its `Debug`
 by hand and leave that field out.
 
 ```finch

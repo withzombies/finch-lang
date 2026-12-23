@@ -372,6 +372,26 @@ func hpackDynamicTableEvictionAndSizeUpdates() {
 }
 
 @Test
+func secretHeadersAreNeverIndexed() {
+    let key = Headers.empty()
+        .append("x-key", mem.Secret("a"))
+        .append(":authority", mem.Secret("a"))
+        .append(":authority", mem.Secret(""))
+        .entries
+    // RFC 7541 section 6.2.3 and the N bit of RFC 9204 section 4.5.
+    #expect(hpackEncode(key) == h2FromHex("1005782d6b65790161" + "110161" + "1100"))
+    #expect(qpackEncode(key) == h2FromHex("0000" + "35782d6b65790161" + "700161" + "7000"))
+    for decoded in [hpackDecode(hpackEncode(key)), qpackDecode(qpackEncode(key))] {
+        #expect(decoded == .ok(key))
+        #expect(decoded.map { fields in fields.filter { field in field.isSecret }.count } == .ok(3))
+    }
+    // Encoding a received field again keeps the mark, as a proxy must.
+    #expect(hpackDecode(hpackEncode(key)).map { fields in hpackEncode(fields) } == .ok(hpackEncode(key)))
+    let bearer = Request.get("https://birds.example/").withBearerToken("t").headers.entries
+    #expect(hpackEncode(bearer)[0] == UInt8(0x1F))
+}
+
+@Test
 func hpackEncodeStaticAndRoundTrip() {
     let fields = [
         HeaderField(name: ":method", value: "GET"),

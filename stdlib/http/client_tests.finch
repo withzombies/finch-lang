@@ -119,6 +119,38 @@ func httpDebugHidesExactlyFourHeaders() {
 }
 
 @Test
+func httpDebugHidesHeadersMarkedSecret() {
+    let key = mem.Secret("swordfish")
+    let request = Request.get("https://birds.example/").withHeader("X-Api-Key", key).addingHeader("X-Tag", "shown")
+    #expect(request.headers.get("x-api-key") == .some("swordfish"))
+    #expect(request.headers.entries[0].isSecret && !request.headers.entries[1].isSecret)
+    #expect(f"{request.headers.entries[0]!r}" == "HeaderField(name: \"X-Api-Key\", value: [REDACTED])")
+    #expect(request.headers == Headers.of([("X-Api-Key", "swordfish"), ("X-Tag", "shown")]))
+
+    // Every way to derive a request keeps the mark, and so does a client default.
+    let defaults = Headers.empty().append("X-Api-Key", key)
+    let derived = [
+        request.withText("song").withTimeoutMs(5).withHeader("Accept", "*/*"),
+        request.copy(headers: request.headers.forRedirect(sameOrigin: true, dropBody: true)),
+        request.copy(headers: request.headers.forRedirect(sameOrigin: false, dropBody: false)),
+        Request.get("https://birds.example/").withDefaultHeaders(defaults),
+    ]
+    for next in derived {
+        #expect(next.headers.get("X-Api-Key") == .some("swordfish"))
+        #expect(!f"{next!r}".contains("swordfish"))
+    }
+    let sent = Url.parse(request.url).map { url in String.fromUtf8(http1SerializeRequest(request, url)) ?? "" }
+    #expect(sent.unwrapOr("").contains("X-Api-Key: swordfish\r\n"))
+
+    // A later plain value replaces the mark, and a received header can get one.
+    #expect(f"{request.withHeader("X-Api-Key", "public")!r}".contains("public"))
+    let reply = Response.ok("").withHeader("X-Session", "sparrow")
+    #expect(f"{reply!r}".contains("sparrow"))
+    let marked = reply.withHeader("X-Session", mem.Secret(reply.headers.get("X-Session") ?? ""))
+    #expect(!f"{marked!r}".contains("sparrow") && marked.headers.get("X-Session") == .some("sparrow"))
+}
+
+@Test
 func httpHeadersCaseInsensitiveOperations() {
     let h = Headers.empty()
         .set("Content-Type", "application/json")

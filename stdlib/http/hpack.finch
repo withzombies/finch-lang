@@ -14,21 +14,23 @@
 import strings
 
 /// Encodes header fields using the HPACK static table (no dynamic indexing, no Huffman).
+/// A field marked as secret is sent as a literal that no proxy may index (RFC 7541 §7.1.3).
 pub func hpackEncode(_ fields: [HeaderField]) -> [UInt8] {
     var out: [UInt8] = []
     for field in fields {
         let name = field.name.lowercased()
         let value = field.value
+        let literal = if field.isSecret { 16 } else { 0 }
         match findStaticHeader(name, value, indices: 1..<62, entryAt: hpStaticEntry) {
-            case let .exact(idx) => {
+            case let .exact(idx) if !field.isSecret => {
                 out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 7, flags: 128))
             }
-            case let .nameOnly(idx) => {
-                out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 4, flags: 0))
+            case let .exact(idx) | .nameOnly(idx) => {
+                out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 4, flags: literal))
                 out = out.appending(contentsOf: hpEncodeString(value))
             }
             case .missing => {
-                out = out.appending(UInt8(0))
+                out = out.appending(UInt8(literal))
                 out = out.appending(contentsOf: hpEncodeString(name))
                 out = out.appending(contentsOf: hpEncodeString(value))
             }
@@ -124,7 +126,7 @@ impl HpackDecoder {
                     ((self.lookupIndex(idx)?).name, p1)
                 }
                 let (value, p3) = hpDecodeString(block, offset: p2)?
-                let field = HeaderField(name: name, value: value)
+                let field = HeaderField(name: name, value: value, isSecret: (b & 240) == 16)
                 if indexed { self.insertDynamic(field) }
                 out = out.appending(field)
                 pos = p3
