@@ -110,6 +110,7 @@ pub(crate) fn charge(used: usize, count: usize, limit: usize) -> Option<usize> {
 /// expected by append. append may access the C string only during the call.
 // SAFETY: Only the launch binding and the bounded harness supply this operation.
 // KANI: proof_spawn_directory_action
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) unsafe fn directory_action(
     actions: *mut libc::posix_spawn_file_actions_t,
     path: &std::ffi::CStr,
@@ -401,6 +402,12 @@ mod launch;
 mod os_impl;
 #[cfg(not(any(miri, kani)))]
 mod owner;
+#[cfg(all(target_os = "linux", not(any(miri, kani))))]
+#[path = "process_rt/start_linux.rs"]
+mod start;
+#[cfg(all(target_os = "macos", not(any(miri, kani))))]
+#[path = "process_rt/start_macos.rs"]
+mod start;
 #[cfg(all(test, not(any(miri, kani))))]
 mod tests;
 #[cfg(not(any(miri, kani)))]

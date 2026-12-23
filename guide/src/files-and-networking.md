@@ -67,7 +67,8 @@ bodies and databases, see [Who closes the resource?](stdlib/resource-lifetimes.m
 closes the underlying file when its last owner goes away. This works
 on an early return through `?` too. An alias, a stored closure that
 captures the file, or a reader can keep it open longer. Keeping many
-such references alive can exhaust the process's file descriptors.
+such references alive can exhaust the process's
+[file descriptors](#how-many-files-a-program-can-have-open).
 
 If the file should close **when a block finishes**, use `io.withFile`.
 The library handles cleanup on success, error and cancellation. For
@@ -268,6 +269,36 @@ func serveBounded(_ listener: Listener) {
     }
 }
 ```
+
+## How many files a program can have open
+
+Every open file and connection takes one of the descriptors that the system
+allows a process. Many systems set two limits. The soft limit counts, and a
+process may raise its own up to the hard limit. Shells often start programs
+with a soft limit of 256 on macOS or 1024 on Linux, because of old programs that
+use the system call `select`.
+
+A Finch program raises its soft limit once, when it starts. The new value is one
+below the lowest of these:
+
+- the hard limit
+- on macOS, the system's limit for one process, `kern.maxfilesperproc`
+- 1,048,576, because some libraries try every number up to the limit
+
+If the soft limit is already that high, or the system refuses, it stays as it is.
+To keep a program below a certain number, set the hard limit. In a shell,
+`ulimit -n 256` sets both limits and `ulimit -Sn 256` only the soft one.
+
+Programs that you start with `process` [get the old soft limit back](stdlib/process.md#open-files-in-a-child).
+
+**Libraries that use `select`.** That call works only with descriptors below 1024.
+Finch itself doesn't use it. On macOS, the system's libcurl does, and with it the
+standard HTTP client. It can't connect while the first 1024 descriptors are
+taken, and the request fails with a message such as `Couldn't connect to server`.
+A program that keeps that many files or connections open can send its requests with
+[`http.GreenHttp1Transport`](stdlib/tls-and-http.md) instead. The libcurl and SQLite
+of current Linux systems, SQLite on macOS and Finch's own TLS don't have this
+problem. Check any [C library that you add](rust-ffi.md#before-wrapping-a-larger-library).
 
 ## Connecting a client and full-duplex `Socket` sharing
 

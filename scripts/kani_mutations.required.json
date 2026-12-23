@@ -192,11 +192,11 @@
     "print-no-file-msg",
     "print-same-length"
   ],
-  "kani_proofs::codec_handles::outputs::proof_codec_boolean_output": [
-    "codec-boolean-inverted"
-  ],
   "kani_proofs::codec_handles::error_place::proof_codec_error_place": [
     "codec-error-wrong-place"
+  ],
+  "kani_proofs::codec_handles::outputs::proof_codec_boolean_output": [
+    "codec-boolean-inverted"
   ],
   "kani_proofs::codec_handles::outputs::proof_codec_field_visit": [
     "codec-forgot-field-visit"
@@ -458,6 +458,12 @@
   ],
   "kani_proofs::mega_utf8_codec::proof_utf8_real_string_from_utf8_roundtrip_zero_leak": [
     "utf8-accepts-surrogate"
+  ],
+  "kani_proofs::open_files::proof_open_files_for_child": [
+    "open-files-child-keeps-change"
+  ],
+  "kani_proofs::open_files::proof_open_files_soft_limit": [
+    "open-files-reaches-hard-limit"
   ],
   "kani_proofs::proof_align_up_invariants_and_overflow_behavior": [
     "alignment-allows-three",

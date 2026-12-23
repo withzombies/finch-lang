@@ -41,6 +41,7 @@ pub mod mega_sched_arm64;
 pub mod mega_sync_protocols;
 pub mod mega_utf8_codec;
 pub mod network;
+pub mod open_files;
 pub mod publication;
 pub mod retire;
 pub mod ring_queue;
@@ -83,6 +84,7 @@ pub fn run_all_kani_smoke_proofs() {
     formatting::run_smoke_proofs();
     io_calls::smoke();
     network::run_smoke_proofs();
+    open_files::smoke();
     publication::smoke();
     text::run_smoke_proofs();
     retire::run_smoke_proofs();

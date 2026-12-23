@@ -9,7 +9,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+/// Set by the test that runs all others again in a process with a raised limit.
+const RAISED: &str = "FINCH_TEST_RAISED_OPEN_FILES";
+
 fn stage(program: &str, args: &[&str]) -> ParsedStageSpec {
+    if std::env::var_os(RAISED).is_some() {
+        crate::sched::open_files::raise_limit();
+    }
     ParsedStageSpec {
         stderr_mode: STDERR_MODE_PIPED,
         program: program.to_owned(),
@@ -57,6 +63,46 @@ fn reaped(pid: u32) {
         matches!(status, Err(rustix::io::Errno::CHILD)),
         "{status:?}"
     );
+}
+
+/// A child that gets another limit starts in another way on macOS. All rules for
+/// children hold there too, so run the other tests of this file once more.
+#[test]
+fn children_get_the_old_limit_and_every_other_rule_still_holds() {
+    use rustix::process::{Resource, getrlimit};
+    if std::env::var_os(RAISED).is_none() {
+        let status = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "ulimit -Sn 250 && exec \"$0\" batteries_sys::process_rt::tests",
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .env(RAISED, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let wire = os_impl::run_spec(spec(script("ulimit -Sn"))).unwrap();
+    assert_eq!(single(&wire).0, b"250\n");
+    assert!(getrlimit(Resource::Nofile).current > Some(250));
+}
+
+#[test]
+fn a_child_starts_without_blocked_or_ignored_signals() {
+    use nix::sys::signal::SigSet;
+    let before = SigSet::thread_get_mask().unwrap();
+    for signal in ["PIPE", "INT", "TERM", "USR1"] {
+        let kill = format!("kill -{signal} $$; echo survived");
+        let wire = os_impl::run_spec(spec(script(&kill))).unwrap();
+        assert!(
+            !String::from_utf8_lossy(&wire).contains("survived"),
+            "{signal}"
+        );
+    }
+    // A failed start restores the signals of this thread as well.
+    assert!(os_impl::run_spec(spec(stage("/dev/null", &[]))).is_err());
+    assert_eq!(SigSet::thread_get_mask().unwrap(), before);
 }
 
 #[test]

@@ -287,6 +287,15 @@ mod os_impl {
     /// How long a session with an open connection waits for the next request.
     const KEEP_IDLE: Duration = Duration::from_secs(90);
     const MOST_IDLE: usize = 1024;
+    /// How many descriptors the requests may use together, if the process may open
+    /// that many. The libcurl of macOS uses `select` and can't connect with a
+    /// descriptor above 1023. Linux has no such limit, but only about 28,000 local
+    /// ports for one server, so 8192 requests with two connections each still fit.
+    const MOST_FILES: usize = if cfg!(target_os = "macos") {
+        1024
+    } else {
+        65_536
+    };
     /// A session serves one origin and perhaps the target of a redirect.
     const OPEN_CONNECTIONS: c_long = 2;
 
@@ -512,11 +521,12 @@ mod os_impl {
     }
 
     /// How many requests run at once, and how many idle sessions stay: with up to
-    /// four descriptors each, together no more than the process may open.
+    /// four descriptors each, together no more than the process may open
+    /// and curl can use.
     fn session_limit() -> usize {
         let files = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
         let files = files.map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
-        (files / 8).max(8)
+        (files.min(MOST_FILES) / 8).max(8)
     }
 
     /// A request beyond the limit waits for its turn here and does not fail for lack

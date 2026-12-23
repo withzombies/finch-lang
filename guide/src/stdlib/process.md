@@ -291,6 +291,27 @@ task is cancelled during a wait, Finch cleans up and leaves that task's
 body before the next statement. The process helpers arrange to reap the
 child even on that path.
 
+## Open files in a child
+
+A Finch program [raises its limit for open files](../files-and-networking.md#how-many-files-a-program-can-have-open)
+when it starts. Every program that you start with `process` gets the soft limit back that
+your program was started with, because it can be an old one that can't handle more.
+The hard limit is the same for both, so a child can raise its own.
+
+```finch
+import process
+
+func main() -> Result<Void, process.ProcessError> {
+    // The limit of the shell that started this program, such as 256.
+    let limit = process.shellChecked("ulimit -Sn")?
+    print(limit.stdoutTrimmed()?)
+    return .ok(())
+}
+```
+
+If a Rust or C library in your program changes the limit later, Finch leaves that
+choice alone, and children inherit it.
+
 ## Interactive children
 
 `withChild` opens a writable input pipe by default. `closeStdin` tells

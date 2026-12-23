@@ -178,6 +178,13 @@ zero bytes without copying the data into a terminated string.
   with owned inputs. If the library supplies an event or a waker, consider
   a [Rust future](rust-futures.md).
   Putting a blocking C call inside `async fn` still blocks the polling worker.
+- **Does it call `select`?** A Finch program [can have more than 1024 files
+  open](files-and-networking.md#how-many-files-a-program-can-have-open). `select`
+  can't handle a descriptor above 1023, and a careless library then writes outside
+  its own memory. Prefer one that uses `poll`, `epoll` or `kqueue`. Otherwise refuse
+  larger descriptors in Rust.
+- **Does it start programs?** They inherit the raised limit for open files. Start
+  them with Finch's `process` if they need the old one.
 - **What happens on failure?** Check status codes and null results in Rust.
   Return an `Option` or `Result` to Finch. Keep Rust panics and C++ exceptions
   from unwinding through the boundary.

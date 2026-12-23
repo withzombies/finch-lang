@@ -1614,6 +1614,10 @@ pub unsafe extern "C" fn rt_runtime_main(
         return 0;
     };
 
+    // Before any thread starts, and before anything reads the limit.
+    #[cfg(not(any(miri, kani)))]
+    super::open_files::raise_limit();
+
     #[cfg(not(any(miri, kani)))]
     let _streams = match crate::core_io::reserve_standard_streams() {
         Ok(streams) => streams,

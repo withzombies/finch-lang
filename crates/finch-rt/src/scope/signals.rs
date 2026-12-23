@@ -164,7 +164,7 @@ mod os {
 /// Generated C main bypasses Rust's standard startup code. A child closing
 /// stdin must produce EPIPE for the writer even if SIGPIPE was inherited with
 /// its default action. Scope the override to a standalone Finch invocation.
-/// Explicit listeners can still override it, and posix_spawn resets it for
+/// Explicit listeners can still override it, and `process` resets it for
 /// children so ordinary shell pipelines keep their usual behavior.
 #[cfg(not(any(miri, kani)))]
 pub(crate) fn ignore_broken_pipe() -> Result<impl Drop, i32> {

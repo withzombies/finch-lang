@@ -286,9 +286,11 @@ server it occupies no thread, so other tasks go on.
 Requests reuse connections. Any task can use one that an earlier request to
 the same host and port left open. A connection that nothing uses closes after
 about 90 seconds, at most 102. A process runs at most one request at a time for every eight files
-that it may open: 32 with the usual limit of 256 on macOS, and 128 with 1024.
-Further requests wait for their turn, and that wait counts towards their time
-limit. Raise the limit with `ulimit -n` if a program needs more at once.
+that it may open, and never more than 8192 on Linux or 128 on macOS, where the system's
+libcurl [can use only the first 1024 descriptors](../files-and-networking.md#how-many-files-a-program-can-have-open).
+A program raises its limit for open files when it starts, so these are the usual numbers.
+A hard limit of 256 allows 32 requests at once, and one of 1024 allows 128.
+Further requests wait for their turn, and that wait counts towards their time limit.
 Check the status before decoding the payload.
 
 ```finch

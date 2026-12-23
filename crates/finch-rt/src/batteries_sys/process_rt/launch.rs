@@ -1,18 +1,18 @@
-//! Prepare file actions in the parent. posix_spawn takes the selected path
-//! literally, so ENOEXEC cannot trigger an execvp-style shell fallback.
+//! Prepare everything that a child needs in the parent. The system takes the
+//! selected path literally, so ENOEXEC cannot trigger an execvp-style shell fallback.
 
 use std::collections::BTreeMap;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use nix::spawn::{PosixSpawnAttr, PosixSpawnFileActions, PosixSpawnFlags, posix_spawn};
-use nix::sys::signal::{SigSet, Signal};
+use nix::sys::signal::{SigSet, SigmaskHow, Signal};
 use nix::unistd::Pid;
 use rustix::fs::{Access, OFlags, access, fcntl_getfl, fcntl_setfl};
+use rustix::process::{Resource, Rlimit, setrlimit};
 
 use super::owner::{Job, Pipe, Target};
 use super::*;
@@ -64,7 +64,7 @@ pub(super) fn which(name: &str) -> Option<String> {
     let cwd = std::env::current_dir().ok()?;
     let found = resolve(name, &cwd, std::env::var_os("PATH").as_deref()).ok()?;
     // PATH matches have already been checked. Explicit paths pass through
-    // resolve unchanged so posix_spawn can report the actual launch error.
+    // resolve unchanged so the launch itself can report the actual error.
     if name.contains('/') {
         executable(&found).ok()?;
     }
@@ -90,7 +90,24 @@ fn environment(stage: &ParsedStageSpec) -> BTreeMap<OsString, OsString> {
     env
 }
 
-fn start(stage: &ParsedStageSpec, actions: &mut PosixSpawnFileActions) -> io::Result<Pid> {
+/// A child process, ready to start. After a fork, the child must not allocate.
+pub(super) struct Plan {
+    pub(super) path: CString,
+    pub(super) args: Vec<CString>,
+    pub(super) env: Vec<CString>,
+    /// `None` keeps the directory of the parent.
+    pub(super) cwd: Option<CString>,
+    /// The sources of the standard streams, copied in this order. Each is above 2,
+    /// or 1 if the errors go where the output goes. `None` changes nothing.
+    pub(super) streams: [Option<RawFd>; 3],
+    /// The limit for open files that this program had before it raised its own.
+    pub(super) open_files: Option<Rlimit>,
+}
+
+/// The signals that the runtime handles or ignores, but a child must not.
+pub(super) const DEFAULT_SIGNALS: [Signal; 3] = [Signal::SIGPIPE, Signal::SIGINT, Signal::SIGTERM];
+
+fn plan(stage: &ParsedStageSpec, streams: [Option<RawFd>; 3]) -> io::Result<Plan> {
     let cwd = std::env::current_dir()?;
     let cwd = stage.cwd.as_ref().map_or(cwd.clone(), |dir| cwd.join(dir));
     let env = environment(stage);
@@ -103,7 +120,7 @@ fn start(stage: &ParsedStageSpec, actions: &mut PosixSpawnFileActions) -> io::Re
         .chain(stage.args.iter())
         .map(|s| cstring(s.as_bytes()))
         .collect::<io::Result<Vec<_>>>()?;
-    let envp = env
+    let env = env
         .into_iter()
         .map(|(mut key, value)| {
             key.push("=");
@@ -111,36 +128,77 @@ fn start(stage: &ParsedStageSpec, actions: &mut PosixSpawnFileActions) -> io::Re
             cstring(key.as_bytes())
         })
         .collect::<io::Result<Vec<_>>>()?;
-    let mut attr = PosixSpawnAttr::init()?;
-    let mut defaults = SigSet::empty();
-    for signal in [Signal::SIGPIPE, Signal::SIGINT, Signal::SIGTERM] {
-        defaults.add(signal);
+    let cwd = stage
+        .cwd
+        .as_ref()
+        .map(|_| cstring(cwd.as_os_str().as_bytes()));
+    Ok(Plan {
+        path: cstring(path.as_os_str().as_bytes())?,
+        args,
+        env,
+        cwd: cwd.transpose()?,
+        streams,
+        open_files: crate::sched::open_files::limit_for_child(),
+    })
+}
+
+/// Give the child its limit, streams and directory. Only system calls, no memory
+/// allocation and no lock: another thread of the parent can hold any lock.
+///
+/// # Safety
+/// Call this only in a new child process, because it replaces the standard streams.
+// SAFETY: Both callers have just started such a child.
+// KANI: proof_open_files_for_child
+pub(super) unsafe fn arrange_child(plan: &Plan) -> io::Result<()> {
+    if let Some(limit) = plan.open_files {
+        // Going down to a limit that this program had before can't fail.
+        let _ = setrlimit(Resource::Nofile, limit);
     }
-    attr.set_sigdefault(&defaults)?;
-    attr.set_sigmask(&SigSet::empty())?;
-    let flags = PosixSpawnFlags::POSIX_SPAWN_SETSIGDEF | PosixSpawnFlags::POSIX_SPAWN_SETSIGMASK;
-    // On Darwin, pipe creation and setting FD_CLOEXEC are separate calls.
-    // A concurrent launch must inherit only the file actions below. A
-    // stray writer would keep another child's output open past its exit.
-    #[cfg(target_os = "macos")]
-    let flags = flags | PosixSpawnFlags::from_bits_retain(libc::POSIX_SPAWN_CLOEXEC_DEFAULT);
-    attr.set_flags(flags)?;
-    let cwd_c = cstring(cwd.as_os_str().as_bytes())?;
-    if stage.cwd.is_some() {
-        // SAFETY: nix::PosixSpawnFileActions is repr(transparent) around a
-        // live posix_spawn_file_actions_t. The borrow is exclusive, the
-        // path is NUL-terminated and both live through posix_spawn.
-        // KANI: proof_spawn_directory_action
-        unsafe {
-            directory_action(
-                std::ptr::from_mut(actions).cast(),
-                &cwd_c,
-                libc::posix_spawn_file_actions_addchdir_np,
-            )
-            .map_err(io::Error::from_raw_os_error)?;
+    for (target, source) in (0..).zip(plan.streams) {
+        // SAFETY: `dup2` takes any numbers, and the caller allows new streams.
+        // KANI: proof_open_files_for_child
+        if source.is_some_and(|source| unsafe { libc::dup2(source, target) } < 0) {
+            return Err(io::Error::last_os_error());
         }
     }
-    Ok(posix_spawn(path.as_path(), actions, &attr, &args, &envp)?)
+    match &plan.cwd {
+        Some(directory) => Ok(rustix::process::chdir(directory.as_c_str())?),
+        None => Ok(()),
+    }
+}
+
+/// The array of pointers that `execve` expects. It is valid as long as `strings`.
+pub(super) fn pointers(strings: &[CString]) -> Vec<*mut libc::c_char> {
+    let each = strings.iter().map(|s| s.as_ptr().cast_mut());
+    each.chain([std::ptr::null_mut()]).collect()
+}
+
+/// Until the child has a new program, a signal must not run a handler of this one
+/// there. The child inherits the blocked signals of the thread that starts it.
+pub(super) struct SignalsBlocked(SigSet);
+
+impl SignalsBlocked {
+    pub(super) fn new() -> io::Result<Self> {
+        let before = SigSet::all().thread_swap_mask(SigmaskHow::SIG_SETMASK)?;
+        Ok(Self(before))
+    }
+}
+
+impl Drop for SignalsBlocked {
+    fn drop(&mut self) {
+        // This can fail only for an invalid argument.
+        let _ = self.0.thread_set_mask();
+    }
+}
+
+/// Collect a child that could not run its program.
+pub(super) fn reap(pid: Pid) {
+    use rustix::process::{WaitOptions, waitpid};
+    let pid = rustix::process::Pid::from_raw(pid.as_raw());
+    while matches!(
+        waitpid(pid, WaitOptions::empty()),
+        Err(rustix::io::Errno::INTR)
+    ) {}
 }
 
 fn nonblocking(file: &File) -> io::Result<()> {
@@ -149,14 +207,14 @@ fn nonblocking(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-fn pipe() -> io::Result<(File, File)> {
+pub(super) fn pipe() -> io::Result<(File, File)> {
     let (r, w) = io::pipe()?;
     Ok((File::from(OwnedFd::from(r)), File::from(OwnedFd::from(w))))
 }
 
 /// Keep child source descriptors above 2, including when the parent closed
 /// a standard stream. A dup onto itself would leave FD_CLOEXEC in force.
-fn above_stdio(file: File) -> io::Result<File> {
+pub(super) fn above_stdio(file: File) -> io::Result<File> {
     if file.as_raw_fd() > 2 {
         return Ok(file);
     }
@@ -164,7 +222,7 @@ fn above_stdio(file: File) -> io::Result<File> {
 }
 
 /// Darwin's close-by-default spawn needs an explicit source even when
-/// a standard stream is inherited. Keep the copy alive until posix_spawn,
+/// a standard stream is inherited. Keep the copy alive until the child runs,
 /// just like a piped stream. A closed descriptor stays closed, including
 /// when a temporary file in this pipeline has reused its number.
 #[cfg(target_os = "macos")]
@@ -218,11 +276,7 @@ pub(super) fn pipeline(job: &mut Job, spec: &ParsedProcessSpec) -> Result<(), Fa
     for (index, stage) in spec.stages.iter().enumerate() {
         job.check()?;
         let mut launch = || -> io::Result<Pid> {
-            let mut actions = PosixSpawnFileActions::init()?;
             let input = next_input.take();
-            if let Some(input) = &input {
-                actions.add_dup2(input.as_raw_fd(), 0)?;
-            }
             let out = if index + 1 == spec.stages.len() {
                 output(job, spec.stdout_mode, Target::Stdout)?
             } else {
@@ -230,20 +284,15 @@ pub(super) fn pipeline(job: &mut Job, spec: &ParsedProcessSpec) -> Result<(), Fa
                 next_input = Some(above_stdio(reader)?);
                 Some(above_stdio(writer)?)
             };
-            if let Some(out) = &out {
-                actions.add_dup2(out.as_raw_fd(), 1)?;
-            }
-            let _err = if stage.stderr_mode == STDERR_MODE_MERGE_TO_STDOUT {
-                actions.add_dup2(1, 2)?;
+            let merge = stage.stderr_mode == STDERR_MODE_MERGE_TO_STDOUT;
+            let err = if merge {
                 None
             } else {
-                let err = output(job, stage.stderr_mode, Target::Stderr(index))?;
-                if let Some(err) = &err {
-                    actions.add_dup2(err.as_raw_fd(), 2)?;
-                }
-                err
+                output(job, stage.stderr_mode, Target::Stderr(index))?
             };
-            start(stage, &mut actions)
+            let number = |file: &Option<File>| file.as_ref().map(AsRawFd::as_raw_fd);
+            let errors = if merge { Some(1) } else { number(&err) };
+            super::start::start(&plan(stage, [number(&input), number(&out), errors])?)
         };
         let pid = launch().map_err(|e| Fault::launch(index, e))?;
         // No intervening fallible operation can leave this child unowned.

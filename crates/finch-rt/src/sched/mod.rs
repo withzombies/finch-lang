@@ -15,6 +15,7 @@ pub mod context_arm64;
 #[cfg(any(target_arch = "x86_64", test, kani, feature = "kani-check"))]
 pub mod context_x64;
 pub(crate) mod native;
+pub(crate) mod open_files;
 #[cfg(target_arch = "aarch64")]
 pub use context_arm64 as context;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]

@@ -4241,5 +4241,21 @@
     "after": "if meta.ops.visit_strong.is_some() {",
     "harness": "kani_proofs::array::proof_array_release_unvisited",
     "expect": "the collector left a secret byte"
+  },
+  {
+    "id": "open-files-reaches-hard-limit",
+    "path": "crates/finch-rt/src/sched/open_files.rs",
+    "before": "let target = ceiling.checked_sub(1)?;",
+    "after": "let target = ceiling;",
+    "harness": "kani_proofs::open_files::proof_open_files_soft_limit",
+    "expect": "the limit must respect each ceiling"
+  },
+  {
+    "id": "open-files-child-keeps-change",
+    "path": "crates/finch-rt/src/sched/open_files.rs",
+    "before": "(now == self.after).then_some(Rlimit {",
+    "after": "(now.maximum == self.after.maximum).then_some(Rlimit {",
+    "harness": "kani_proofs::open_files::proof_open_files_for_child",
+    "expect": "only our own change is undone"
   }
 ]
