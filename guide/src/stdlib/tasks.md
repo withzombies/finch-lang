@@ -363,6 +363,42 @@ func main() {
 `withTimeout` can suspend, so you cannot use it in `onExit` or `Drop.drop()`.
 Its time starts when you call it.
 
+A slow `==` or `hash` delays a time limit. A dictionary, a set, a
+`ConcurrentMap` or a worklist cannot stop in the middle of a comparison, so a
+timeout or a cancellation waits until the comparison returns. A scope or a time
+limit that starts inside of the `==` works as usual. An `==` that waits for the
+network should therefore set a limit of its own:
+
+```finch
+import tasks
+
+struct Page { let address: String }
+
+// Two addresses can lead to the same page.
+impl Equatable for Page {
+    func equals(_ other: Page) -> Bool {
+        let same = tasks.withTimeout(milliseconds: 50) { () -> Result<Bool, Never> in
+            .ok(resolve(self.address) == resolve(other.address))
+        }
+        return same.unwrapOr(false)
+    }
+}
+
+impl Hashable for Page {
+    func hash(into hasher: Hasher) { hasher.combine(1) }
+}
+
+func resolve(_ address: String) -> String {
+    tasks.sleep(milliseconds: 5)
+    return address.lowercased()
+}
+
+func main() {
+    let pages = Set<Page>().inserting(Page(address: "/a")).inserting(Page(address: "/A"))
+    precondition(pages.count == 1)
+}
+```
+
 Handle the three outcomes with a `match`:
 
 ```finch,no_run
@@ -424,6 +460,7 @@ expiry, or the remaining duration rounded up to the next millisecond.
 Finch checks the budget after evaluating the arguments to a blocking
 standard library operation. If computing the text passed to `fs.write`
 uses up the last millisecond, the write never starts.
+In the `==` or `hash` of a key it returns `nil` unless a deadline started there.
 
 ```finch
 import tasks

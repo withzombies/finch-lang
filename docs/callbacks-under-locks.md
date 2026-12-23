@@ -2,8 +2,8 @@
 
 **Status** — A review at `1ef212d0`, 2026-12-23, of every place in `stdlib` that runs a
 caller's code or waits for I/O while it holds a mutex, an actor turn, a permit or a place in
-a pool. The branch was later rebased, and the bugs that it found are repaired. Two points are
-[still open](#open-points).
+a pool. The branch was later rebased, and the bugs that it found are repaired. One point is
+[still open](#services-that-call-each-other-hang).
 
 "Run" in the last column means that a program showed the result on Linux arm64. "Read" means
 that it comes from the source only.
@@ -29,7 +29,7 @@ These run a callback under a lock by design.
 | `sync.withLocks` | 2–10 mutexes | traps | users of them | no, fixed order | no | no | — | Intended. Read |
 | `Semaphore.withPermit`, `tryWithPermit` | permit | needs a second permit, hangs without one | if no permit is free | hangs | no, permit returns | no | — | Intended. The guide says so now. Run |
 | Actor methods | turn | allowed | callers of the actor | traps, names the cycle | no | no | — | Intended. Run |
-| `Service.call` | owner task | own call gives `.unavailable`, A to B to A hangs | callers of the service | hangs | no | no | — | Intended, but see [the cycle](#open-points). Run |
+| `Service.call` | owner task | own call gives `.unavailable`, A to B to A hangs | callers of the service | hangs | no | no | — | Intended, but see [the cycle](#services-that-call-each-other-hang). Run |
 | `tasks.withPool` with nested `parMap` | place | runs inline, finishes at `limit: 1` | shares the limit | no | no | — | — | Good. Run |
 | `OnceFlag.callOnce` | nothing, a claim | gives `false` | no | — | claim stays | no | — | Intended. Documentation added. Run |
 | `TokenBucket`, `BoundedQueue`, `ActorCell` | mutex or service | no callback | no | — | no | no | — | Good. Read |
@@ -132,8 +132,10 @@ does not let a hook wait, start work or call unknown code.
   and looks again before it adds its own.
 - **A time limit during `==` or `hash`.** These run to the end, because the collection needs
   an answer. `tasks.sleep` ignored that when a time limit passed, and the program died with
-  an illegal instruction. This was so for a plain `Set` too. The block ends afterwards now. A `==` that opens a
-  scope [still has the problem](#a-time-limit-during-a--that-opens-a-scope).
+  an illegal instruction. This was so for a plain `Set` too. The same happened when `==` used
+  `withScope`, `par let`, `withTimeout` or `http.Client.send`. Key callbacks have a mark of
+  their own now. What comes from outside waits for the end of the callback. A limit or a
+  failure inside of it works as usual. The block ends right after the callback.
 - **A started child and a timeout.** A `withTimeout` that expired in the task that started a
   child could end the child, in about 15 of 100 rounds of a test program. Only `run` and the
   other calls that wait for the whole job watch the calling task now. The
@@ -148,7 +150,7 @@ Writes to a child after a cut-off write, and to a temporary file after `cleanup(
 error where the call used to succeed. No documentation promised the old behavior, but a
 program can notice.
 
-## Open points
+## Open point
 
 ### Services that call each other hang
 
@@ -176,41 +178,3 @@ follow a service. This program hangs there too. **Suggested fix:** record `Servi
 wait for the task that owns the service. The runtime knows that task. A call that waits for a
 place in a full queue needs the same record. A later `close` can still end such a wait, so a
 cycle through a service should be a warning unless nobody else can close it.
-
-### A time limit during a `==` that opens a scope
-
-The compiler holds back a cancellation while the `==` or `hash` of a key runs, because the
-collection needs an answer. A scope inside of it does not follow that. `withScope`, `par let`,
-`withTimeout` and so also `http.Client.send` report the cancellation when they end, and the
-program dies with an illegal instruction and no message.
-
-```finch,no_run
-import tasks
-
-struct Key { let n: Int }
-
-impl Equatable for Key {
-    func equals(_ other: Key) -> Bool {
-        withScope { scope in scope.spawn { tasks.sleep(milliseconds: 3) } }
-        return self.n == other.n
-    }
-}
-
-impl Hashable for Key {
-    func hash(into hasher: Hasher) { hasher.combine(1) }
-}
-
-func main() {
-    let cut = tasks.withTimeout(milliseconds: 40) { () -> Result<Int, String> in
-        var seen: Set<Key> = Set()
-        for n in 0..<200 { seen = seen.inserting(Key(n: n)) }
-        return .ok(seen.count)
-    }
-    print(cut == .err(.expired))
-}
-```
-
-Every scope also holds back cancellation while it ends, so the runtime cannot tell the two
-apart. **Suggested fix:** give key callbacks a mark of their own. While it is set, a scope
-neither passes the cancellation to its children nor reports it, and children get no deadline.
-A smaller step is to refuse an `==` or `hash` that starts tasks when the program is compiled.

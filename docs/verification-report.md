@@ -587,6 +587,13 @@ task cancellation and retirement. The [native stack test](../stress/recursive_st
 checks the generated cleanup code with one token shared by all the
 nested boundaries.
 
+The `==` or `hash` of a key holds back only what comes from outside of it. One
+function, [`acts`](../crates/finch-rt/src/sync/hold.rs), decides that for every
+wait and poll. Its contract covers all signals, policies and marks, and
+`proof_key_callbacks_restore_the_outer_mark` checks two nested callbacks. The
+proofs do not cover the deadline, which a callback takes off the task and puts
+back. A runtime test and [this program](../stress/key_callbacks.finch) do.
+
 ### A cancelled retry ran all 1,000 attempts
 
 [The retry test](../stdlib/tasks/tasks_tests.finch) counts calls as well

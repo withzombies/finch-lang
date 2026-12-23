@@ -378,7 +378,8 @@ dictionary in one `Mutex`.
 
 The `==` and `hash` of an element or a key run during the turn of a shard.
 They must not use the same collection. An insert from there can be lost
-although it returned `true`. A slow `==` holds up the shard.
+although it returned `true`. A slow `==` holds up the shard, and it also
+[delays a time limit](tasks.md#taskswithtimeout) of its caller.
 
 ### `ConcurrentSet<T: Hashable & Send>`
 
