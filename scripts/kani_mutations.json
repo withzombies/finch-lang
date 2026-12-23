@@ -4185,5 +4185,13 @@
     "after": "",
     "harness": "kani_proofs::batteries_sys::proof_batt_sys_http_wire_and_headers",
     "expect": "one entry for each socket that curl waits for"
+  },
+  {
+    "id": "trap-caller-stops-in-library",
+    "path": "crates/finch-rt/src/sched/traps.rs",
+    "before": "frame: (site.reason == LIBRARY_CALL).then_some(frame)",
+    "after": "frame: (site.reason == CALL).then_some(frame)",
+    "harness": "kani_proofs::scope_and_sync::proof_trap_caller_outside_the_library",
+    "expect": "the walk names the first caller outside the library"
   }
 ]

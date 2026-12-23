@@ -6,7 +6,9 @@
 //!
 //! A function that uses one of [`CALLS`] also lists its return addresses. Those
 //! runtime functions detect a mistake themselves, such as an array index out
-//! of bounds, and look up their caller to name its line.
+//! of bounds, and look up their caller to name its line. A function that calls
+//! [`FLIGHTS_DIR`] lists them too, because a load that waits for itself should
+//! name the line of the program and not one in the library.
 //!
 //! Each function with traps adds one [`Row`]. It points at `u32` words in
 //! native byte order: the number of sites, the path length in bytes, four
@@ -54,6 +56,16 @@ pub const UNREACHABLE: u32 = 9;
 pub const CALL_STATUS: u32 = 10;
 /// A return address. It explains no signal by itself.
 pub const CALL: u32 = 11;
+/// A return address inside the standard library.
+pub const LIBRARY_CALL: u32 = 12;
+
+/// Where the standard library lives in the names of its source files.
+pub const LIBRARY_DIR: &str = "stdlib/";
+/// The library directory whose callers list their return addresses.
+pub const FLIGHTS_DIR: &str = "stdlib/sync/";
+/// Tasks wait here for a key. A mutex in this file is locked twice only by a
+/// closure that needs the key it is working on.
+pub const FLIGHTS_FILE: &str = "stdlib/sync/flights.finch";
 
 /// Runtime functions that name their caller's line in a message. The last
 /// three can warn about endlessly nested tasks. The others stop the program.

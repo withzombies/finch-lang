@@ -1171,6 +1171,7 @@ unsafe fn unexpected_service_destruction(_: *mut ObjHeader) {
 pub(super) fn run_smoke_proofs() {
     proof_signal_subscription();
     proof_trap_site_lookup();
+    proof_trap_caller_outside_the_library();
     proof_scope_child_entry_and_publication();
     proof_child_has_one_runner();
     proof_claimed_call_frame();
@@ -1347,13 +1348,63 @@ pub(super) fn proof_signal_subscription() {
     }
 }
 
+/// The walk to the program's line reads one frame record for each library frame
+/// and none above the first caller outside, or above a frame without a row.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(12))]
+pub(super) fn proof_trap_caller_outside_the_library() {
+    use crate::sched::traps::Caller;
+    use finch_abi::traps::{CALL, LIBRARY_CALL, Row, Site};
+    let code = [0_u8; 16];
+    let start = code.as_ptr().addr();
+    let path = u32::from_ne_bytes(*b"m.fi");
+    let words = [2, 4, 4, 7, 1, LIBRARY_CALL, 8, 9, 1, CALL, path];
+    let rows = [Row {
+        function: code.as_ptr(),
+        sites: words.as_ptr(),
+    }];
+    // The program calls the library, which calls itself `inner` times. The last
+    // record has no readable neighbour, so one step too many is out of bounds.
+    let inner: usize = kani::any();
+    kani::assume(inner <= 2);
+    let known: bool = kani::any();
+    let last = start + if known { 8 } else { 12 };
+    let back = |depth: usize| if depth < inner { start + 4 } else { last };
+    let top = Box::new([usize::MAX - 7, back(2)]);
+    let middle = Box::new([top.as_ptr().expose_provenance(), back(1)]);
+    let bottom = Box::new([middle.as_ptr().expose_provenance(), back(0)]);
+    let site = Site {
+        offset: 4,
+        line: 5,
+        column: 1,
+        reason: LIBRARY_CALL,
+    };
+    let caller = Caller::new(site, b"m.fi", &raw const *bottom);
+    // SAFETY: The table and the three linked records are live.
+    // KANI: proof_trap_caller_outside_the_library
+    let found = unsafe { caller.outside(&rows) };
+    let line = match (known, inner) {
+        (true, _) => 9,
+        (false, 0) => 5,
+        (false, _) => 7,
+    };
+    assert!(
+        found.site.line == line,
+        "the walk names the first caller outside the library"
+    );
+    #[cfg(kani)]
+    kani::cover!(known && inner == 2, "found above two library frames");
+    #[cfg(kani)]
+    kani::cover!(!known, "stopped at a frame without a row");
+}
+
 /// A trap lookup reads only the counted record and returns the one site
 /// whose instruction stopped, for any program counter.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(6))]
 pub(super) fn proof_trap_site_lookup() {
     use crate::sched::traps::find;
-    use finch_abi::traps::{CALL, Row};
+    use finch_abi::traps::{CALL, LIBRARY_CALL, Row};
     let code = [0_u8; 16];
     let a: u32 = kani::any();
     let b: u32 = kani::any();
@@ -1361,7 +1412,12 @@ pub(super) fn proof_trap_site_lookup() {
     let path = u32::from_ne_bytes(*b"m.fi");
     // Two sites and a path that ends exactly at the end of the record.
     let call: bool = kani::any();
-    let reason = if call { CALL } else { 1 };
+    let library: bool = kani::any();
+    let reason = match (call, library) {
+        (true, true) => LIBRARY_CALL,
+        (true, false) => CALL,
+        (false, _) => 1,
+    };
     let words = [2, 4, a, 11, 1, reason, b, 12, 2, reason, path];
     let rows = [Row {
         function: code.as_ptr(),

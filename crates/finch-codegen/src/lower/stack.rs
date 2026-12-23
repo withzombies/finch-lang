@@ -78,13 +78,14 @@ pub(super) fn callee_first(mir: &MirModule) -> Vec<usize> {
 #[derive(Default)]
 pub(super) struct FrameCosts {
     bounds: HashMap<FuncId, usize>,
-    /// Where each checked entry resumes after its stack has grown.
-    growth: HashMap<FuncId, u32>,
+    /// The return addresses in each checked entry. The last one is where it
+    /// resumes after its stack has grown.
+    entries: HashMap<FuncId, Vec<u32>>,
 }
 
 impl FrameCosts {
-    pub(super) fn growth(&self, entry: FuncId) -> Option<u32> {
-        self.growth.get(&entry).copied()
+    pub(super) fn entry_calls(&self, entry: FuncId) -> &[u32] {
+        self.entries.get(&entry).map_or(&[], Vec::as_slice)
     }
 
     /// Account for every machine call, including ones introduced by the
@@ -165,8 +166,8 @@ pub(super) fn define(
         .define_function_bytes(body, u64::from(buffer.alignment), buffer.data(), &relocs)
         .map_err(error)?;
     if body != entry {
-        let resume = checked_entry(module, entry, body, &ctx.func.signature, bytes)?;
-        costs.growth.extend(resume.map(|offset| (entry, offset)));
+        let calls = checked_entry(module, entry, body, &ctx.func.signature, bytes)?;
+        costs.entries.insert(entry, calls);
     }
     Ok(body)
 }
@@ -204,7 +205,7 @@ fn checked_entry(
     body: FuncId,
     sig: &Signature,
     bytes: usize,
-) -> Result<Option<u32>, CodegenError> {
+) -> Result<Vec<u32>, CodegenError> {
     let words = sig.params.len().max(1);
     if words > STACK_ENTRY_RESERVE / 8
         || sig.returns.len() > 1
@@ -275,9 +276,11 @@ fn checked_entry(
         ));
     }
     // The cold block with the growth call comes last in the machine code.
-    Ok(ctx
-        .compiled_code()
-        .and_then(|code| code.buffer.call_sites().map(|call| call.ret_addr).max()))
+    let mut calls: Vec<_> = ctx.compiled_code().map_or_else(Vec::new, |code| {
+        code.buffer.call_sites().map(|call| call.ret_addr).collect()
+    });
+    calls.sort_unstable();
+    Ok(calls)
 }
 
 fn resume_adapter(

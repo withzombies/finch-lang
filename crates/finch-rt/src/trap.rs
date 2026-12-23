@@ -20,8 +20,8 @@ pub(crate) fn at_caller(message: std::fmt::Arguments<'_>) -> ! {
     use std::io::Write;
     let mut error = std::io::stderr().lock();
     let _ = write!(error, "finch runtime trap: {message}");
-    if let Some(line) = crate::sched::traps::caller() {
-        let _ = error.write_all(line.text());
+    if let Some(caller) = crate::sched::traps::caller() {
+        let _ = error.write_all(caller.line().text());
     }
     let _ = error.write_all(b"\n");
     std::process::abort();
@@ -59,6 +59,12 @@ pub(crate) fn semaphore_without_permits() -> ! {
 #[inline(never)]
 pub(crate) fn mutex(error: &crate::sync::MutexError) -> ! {
     use crate::sync::MutexError;
+    if matches!(error, MutexError::RecursiveAcquisition { .. })
+        && let Some(caller) = crate::sched::traps::caller()
+        && caller.is_flight()
+    {
+        own_key(caller)
+    }
     at_caller(match error {
         MutexError::RecursiveAcquisition { .. } => {
             format_args!("this task already holds the mutex it is locking")
@@ -70,6 +76,19 @@ pub(crate) fn mutex(error: &crate::sync::MutexError) -> ! {
             format_args!("invalid mutex request")
         }
     })
+}
+
+/// The mutex belongs to the library, so name the line of the program.
+fn own_key(caller: crate::sched::traps::Caller<'static>) -> ! {
+    use std::io::Write;
+    let mut error = std::io::stderr().lock();
+    let _ = write!(
+        error,
+        "finch runtime trap: this closure needs the key that it is working on"
+    );
+    let _ = error.write_all(crate::sched::traps::outside(caller).line().text());
+    let _ = error.write_all(b"\n");
+    std::process::abort();
 }
 
 /// Generated code has no unwind tables, so its overflow ends the process.

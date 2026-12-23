@@ -281,6 +281,7 @@ REQUIRED = {
         "kani_proofs::scope_and_sync::proof_scope_child_entry_and_publication": 5,
         "kani_proofs::scope_and_sync::proof_semaphore_c_abi_lifecycle_and_permit_conservation": 3,
         "kani_proofs::scope_and_sync::proof_trap_site_lookup": 3,
+        "kani_proofs::scope_and_sync::proof_trap_caller_outside_the_library": 2,
         "kani_proofs::sched::proof_task_exclusive_ownership_and_send_sync": 2,
         "kani_proofs::sched::proof_worker_tls_null_and_field_access_safety": 4,
         "kani_proofs::sched::proof_sleep_millis_conversion": 2,

@@ -9,7 +9,7 @@
 //! The handler may interrupt any code. It reads immutable tables, formats
 //! into a fixed buffer and calls `write` once. It never allocates or locks.
 
-use finch_abi::traps::{CALL, HEADER_WORDS, Row, SITE_WORDS, Site, message};
+use finch_abi::traps::{CALL, HEADER_WORDS, LIBRARY_CALL, Row, SITE_WORDS, Site, message};
 
 const LIMIT: usize = 1024;
 
@@ -105,10 +105,9 @@ pub(crate) unsafe fn find(rows: &[Row], pc: usize, call: bool) -> Option<(Site, 
                 std::slice::from_raw_parts(path, bytes),
             )
         };
-        if let Some(site) = sites
-            .iter()
-            .find(|site| site.offset as usize == offset && (site.reason == CALL) == call)
-        {
+        if let Some(site) = sites.iter().find(|site| {
+            site.offset as usize == offset && matches!(site.reason, CALL | LIBRARY_CALL) == call
+        }) {
             return Some((*site, path));
         }
     }
@@ -116,17 +115,79 @@ pub(crate) unsafe fn find(rows: &[Row], pc: usize, call: bool) -> Option<(Site, 
 }
 
 #[cfg(not(any(miri, kani)))]
-pub(crate) use os::{AltStack, caller, install};
+pub(crate) use os::{AltStack, caller, install, outside};
+
+/// The Finch call that led to the current runtime function.
+pub(crate) struct Caller<'a> {
+    pub(crate) site: Site,
+    path: &'a [u8],
+    /// The frame record of the calling function if that belongs to the library.
+    frame: Option<*const [usize; 2]>,
+}
+
+impl<'a> Caller<'a> {
+    pub(crate) fn new(site: Site, path: &'a [u8], frame: *const [usize; 2]) -> Self {
+        Self {
+            site,
+            path,
+            frame: (site.reason == LIBRARY_CALL).then_some(frame),
+        }
+    }
+
+    pub(crate) fn line(&self) -> Line {
+        let mut line = Line::new();
+        line.place(self.site, self.path);
+        line
+    }
+
+    /// Return whether it waits for a key. A second lock is then a closure that
+    /// waits for itself.
+    pub(crate) fn is_flight(&self) -> bool {
+        self.path == finch_abi::traps::FLIGHTS_FILE.as_bytes()
+    }
+
+    /// Go up to the first caller outside the library. Every function in between
+    /// has rows, so all frames that this reads belong to generated code, which
+    /// keeps frame pointers. Stop at the last known caller otherwise.
+    ///
+    /// # Safety
+    /// `rows` describes the running program. The frame record of this caller and
+    /// those of the generated functions above it are live.
+    // KANI: proof_trap_caller_outside_the_library
+    #[cfg_attr(any(miri, kani), allow(dead_code))]
+    pub(crate) unsafe fn outside(mut self, rows: &'a [Row]) -> Self {
+        const DEPTH: usize = 32;
+        for _ in 0..DEPTH {
+            let Some(frame) = self.frame else { break };
+            // SAFETY: A row named the function of this frame, so it is generated
+            // code. Its record holds the caller's record and the return address.
+            // The caller of this function keeps both live.
+            // KANI: proof_trap_caller_outside_the_library
+            let next = unsafe {
+                let [above, back] = frame.read();
+                let above = std::ptr::with_exposed_provenance::<[usize; 2]>(above);
+                find(rows, back, true).map(|(site, path)| Self::new(site, path, above))
+            };
+            let Some(next) = next else { break };
+            self = next;
+        }
+        self
+    }
+}
 
 /// The model checkers have no native frames to read.
 #[cfg(any(miri, kani))]
-pub(crate) fn caller() -> Option<Line> {
+pub(crate) fn caller() -> Option<Caller<'static>> {
     None
+}
+#[cfg(any(miri, kani))]
+pub(crate) fn outside(caller: Caller<'static>) -> Caller<'static> {
+    caller
 }
 
 #[cfg(not(any(miri, kani)))]
 mod os {
-    use super::{Line, Row, describe, find};
+    use super::{Caller, Row, describe, find};
     use nix::sys::signal::{self, SaFlags, SigAction, SigHandler, SigSet, Signal};
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -190,11 +251,13 @@ mod os {
     /// Name the Finch line that called the current runtime function. Generated
     /// code has no unwind records, but only its first return address is
     /// needed, and the frames above that belong to this Rust library.
-    pub(crate) fn caller() -> Option<Line> {
+    pub(crate) fn caller() -> Option<Caller<'static>> {
         const DEPTH: usize = 24;
+        /// The number of x29 or rbp in the platform's unwind tables.
+        const FRAME_POINTER: i32 = if cfg!(target_arch = "aarch64") { 29 } else { 6 };
         struct Walk {
             left: usize,
-            found: Option<Line>,
+            found: Option<Caller<'static>>,
         }
         // SAFETY: These declarations match the Itanium unwinder that std links.
         // KANI: proof_trap_site_lookup
@@ -204,7 +267,6 @@ mod os {
                 data: *mut libc::c_void,
             ) -> i32;
             fn _Unwind_GetIP(context: *mut libc::c_void) -> usize;
-            #[cfg(target_os = "macos")]
             fn _Unwind_GetGR(context: *mut libc::c_void, register: i32) -> usize;
         }
         extern "C" fn step(context: *mut libc::c_void, data: *mut libc::c_void) -> i32 {
@@ -215,20 +277,22 @@ mod os {
             // KANI: proof_trap_site_lookup
             unsafe {
                 let walk = &mut *data.cast::<Walk>();
-                let found = find(rows(), _Unwind_GetIP(context), true);
+                let record = |context| {
+                    let register = _Unwind_GetGR(context, FRAME_POINTER);
+                    std::ptr::with_exposed_provenance::<[usize; 2]>(register)
+                };
+                let found = find(rows(), _Unwind_GetIP(context), true)
+                    .map(|(site, path)| Caller::new(site, path, record(context)));
                 // The macOS unwinder stops before a frame without records.
                 // Its ABI keeps the caller's x29 and return address at x29.
                 #[cfg(target_os = "macos")]
                 let found = found.or_else(|| {
-                    let frame =
-                        std::ptr::with_exposed_provenance::<[usize; 2]>(_Unwind_GetGR(context, 29));
-                    find(rows(), frame.as_ref()?[1], true)
+                    let &[above, back] = record(context).as_ref()?;
+                    let above = std::ptr::with_exposed_provenance::<[usize; 2]>(above);
+                    let (site, path) = find(rows(), back, true)?;
+                    Some(Caller::new(site, path, above))
                 });
-                if let Some((site, path)) = found {
-                    let mut line = Line::new();
-                    line.place(site, path);
-                    walk.found = Some(line);
-                }
+                walk.found = found;
                 walk.left -= 1;
                 if walk.left == 0 || walk.found.is_some() {
                     STOP
@@ -245,6 +309,16 @@ mod os {
         // KANI: proof_trap_site_lookup
         unsafe { _Unwind_Backtrace(step, (&raw mut walk).cast()) };
         walk.found
+    }
+
+    /// Name the first caller outside the standard library. The frames must still
+    /// be those that [`caller`] saw.
+    pub(crate) fn outside(caller: Caller<'static>) -> Caller<'static> {
+        // SAFETY: The program is stopping in a runtime call of this task, so the
+        // generated functions that led here cannot return. The compiler's table
+        // is immutable.
+        // KANI: proof_trap_caller_outside_the_library
+        unsafe { caller.outside(rows()) }
     }
 
     #[cfg(target_os = "macos")]

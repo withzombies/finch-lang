@@ -21,6 +21,14 @@ use super::debug::Locations;
 use super::term;
 use crate::CodegenError;
 
+/// Which calls of a function get a row.
+pub(super) struct NamedCalls<'a> {
+    /// Runtime functions that name their caller's line.
+    pub checked: &'a [FuncId],
+    /// The function belongs to the library directory with the flights, or calls it.
+    pub all: bool,
+}
+
 #[derive(Default)]
 pub(super) struct TrapTable {
     /// Each function and the byte offset of its record in `data`.
@@ -28,7 +36,7 @@ pub(super) struct TrapTable {
     data: Vec<u8>,
 }
 
-fn reason(code: TrapCode) -> Option<u32> {
+fn trap_reason(code: TrapCode) -> Option<u32> {
     Some(match code {
         TrapCode::INTEGER_OVERFLOW => traps::OVERFLOW,
         TrapCode::INTEGER_DIVISION_BY_ZERO => traps::DIVISION_BY_ZERO,
@@ -44,6 +52,14 @@ fn reason(code: TrapCode) -> Option<u32> {
     })
 }
 
+fn call_reason(path: &str) -> u32 {
+    if path.starts_with(traps::LIBRARY_DIR) {
+        traps::LIBRARY_CALL
+    } else {
+        traps::CALL
+    }
+}
+
 impl TrapTable {
     pub(super) fn record(
         &mut self,
@@ -52,7 +68,7 @@ impl TrapTable {
         id: FuncId,
         ctx: &Context,
         locations: &Locations,
-        checked: &[FuncId],
+        named: &NamedCalls<'_>,
     ) {
         let Some(code) = ctx.compiled_code() else {
             return;
@@ -62,16 +78,19 @@ impl TrapTable {
         };
         let regions = code.buffer.get_srclocs_sorted();
         let traps = code.buffer.traps().iter();
-        let traps = traps.filter_map(|trap| Some((trap.offset, trap.offset, reason(trap.code)?)));
+        let traps =
+            traps.filter_map(|trap| Some((trap.offset, trap.offset, trap_reason(trap.code)?)));
         // Imports are often called through a register, which hides the target
         // of each call. Keep every call in a function that names one of them.
-        let stops = code.buffer.relocs().iter().any(|reloc| {
-            let target = ModuleReloc::from_mach_reloc(reloc, &ctx.func, id).name;
-            matches!(target, ModuleRelocTarget::User { namespace: 0, index }
-                if checked.contains(&FuncId::from_u32(index)))
-        });
+        let stops = named.all
+            || code.buffer.relocs().iter().any(|reloc| {
+                let target = ModuleReloc::from_mach_reloc(reloc, &ctx.func, id).name;
+                matches!(target, ModuleRelocTarget::User { namespace: 0, index }
+                if named.checked.contains(&FuncId::from_u32(index)))
+            });
         let calls = code.buffer.call_sites().filter(|_| stops);
-        let calls = calls.map(|call| (call.ret_addr - 1, call.ret_addr, traps::CALL));
+        let reason = call_reason(source.name());
+        let calls = calls.map(|call| (call.ret_addr - 1, call.ret_addr, reason));
         let mut sites = Vec::new();
         for (instruction, offset, reason) in traps.chain(calls) {
             let next = regions.partition_point(|region| region.start <= instruction);
@@ -91,17 +110,24 @@ impl TrapTable {
         self.push(id, source.name(), &sites);
     }
 
-    /// Name the function whose entry asks for more stack.
-    pub(super) fn record_growth(
+    /// Name the function for calls in its entry, which checks the stack.
+    pub(super) fn record_entry(
         &mut self,
         sources: &SourceMap,
         function: &MirFunction,
         entry: FuncId,
-        offset: u32,
+        calls: &[u32],
     ) {
+        if calls.is_empty() {
+            return;
+        }
         if let Some((source, at)) = sources.lookup_span_start(function.span) {
-            let site = [offset, at.line as u32, at.col as u32, traps::CALL];
-            self.push(entry, source.name(), &[site]);
+            let reason = call_reason(source.name());
+            let sites: Vec<_> = calls
+                .iter()
+                .map(|&offset| [offset, at.line as u32, at.col as u32, reason])
+                .collect();
+            self.push(entry, source.name(), &sites);
         }
     }
 
