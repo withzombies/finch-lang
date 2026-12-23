@@ -506,7 +506,7 @@ reason. A type that contains one of them stays on one task too.
 | Types | Why they stay on one task | For parallel work |
 | --- | --- | --- |
 | `File`, `Reader`, `bytes.ByteReader`, `io.LimitedReader`, `compress.GzipReader`, `tar.TarReader`, `zip.ZipReader`, `http.MultipartReader`, `http.Part` | Every read moves one position. | Open a reader in each task, or read in one task and hand on what it returns. |
-| `iter.PullSource`, `collections.QueueCursor`, `collections.StackCursor`, `mem.RingBufferCursor`, `fs.WalkCursor`, `watch.BatchCursor`, `watch.WatchStreamCursor` | Every step moves one position. | Open a cursor in each task, or collect the items and use `parMap`. |
+| `iter.PullSource`, `collections.QueueCursor`, `collections.StackCursor`, `mem.RingBufferCursor`, `fs.WalkCursor`, `watch.BatchCursor`, `watch.WatchStreamCursor`, `sql.SqlRowCursor` | Every step moves one position. | Open a cursor in each task, or collect the items and use `parMap`. |
 | `bytes.ByteWriter`, `io.FileWriter`, `fs.PendingFile`, `http.BodyWriter`, `compress.GzipWriter`, `tar.TarWriter`, `zip.ZipWriter`, `asn1.Asn1Encoder`, `toml.TomlEncoder`, `term.LineBuilder` | The output depends on the order of the writes. | Prepare the parts in several tasks and write them in one. |
 | `Hasher`, `hash.Sha256Writer`, `encoding.CsvParser`, `strings.TextDecoder`, `http.HpackDecoder`, `asn1.Asn1Decoder`, `asn1.Asn1RecordDecoder`, `toml.TomlDecoder`, `toml.TomlRecordDecoder`, `archive.Index` | Each call depends on the input before it. | Use one for each input. |
 | `random.Xoshiro256PlusPlus`, `random.SplitMix64` | Every draw changes the state. | Seed one generator in each task. |

@@ -64,6 +64,7 @@ const NOT_DATA: &[(&str, &[&str])] = &[
             "http.Router",
             "http.RouterBuilder",
             "http.UpgradeReply",
+            "sql.RowBlock",
         ],
     ),
     (

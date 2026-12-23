@@ -30,6 +30,8 @@ pub class SqlRows<T, E> {
 }
 
 /// The position of one `for` in `SqlRows`. All of them take from the same rows.
+///
+/// It is task-local, because every step moves it. Start a `for` over `SqlRows` in each task.
 pub class SqlRowCursor<T, E> {
     let rows: SqlRows<T, E>
     var block: [SqlRow] = []
@@ -145,7 +147,7 @@ pub struct RowBlock {
 }
 
 /// The rows of one block.
-pub struct DecodedRows {
+pub struct DecodedRows: Debug {
     let rows: [SqlRow]
     let problem: SqlError?
 }
