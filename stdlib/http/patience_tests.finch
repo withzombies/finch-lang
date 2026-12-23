@@ -1,0 +1,376 @@
+// Clients that ask first, send too much, or do not take their reply. They are
+// raw sockets, so each test controls what is on the wire and when.
+
+struct Limits {
+    let places: Int = 1
+    let graceMs: Int = 200
+    let writeMs: Int = 20_000
+    let dropMs: Int = 20_000
+    let idleMs: Int = 20_000
+    let dropping: Int = 4
+    let secure: Bool = false
+}
+
+struct Site {
+    let address: String
+    let trust: tls.TlsClientConfig?
+    let stop: tasks.Cancellation
+}
+
+impl Site {
+    func open(_ first: String) -> Result<tls.SocketLink, IOError> {
+        let socket = Socket.connect(self.address)?
+        var link = tls.SocketLink.plain(socket)
+        if let trust = self.trust {
+            link = tls.SocketLink.client(socket, serverName: "127.0.0.1", config: trust)
+                .mapError { e in IOError.other(e.description()) }?
+        }
+        link.writeBytes(first.utf8.toArray())?
+        return .ok(link)
+    }
+
+    // Another client is answered, so nobody holds the only place.
+    func serves() -> Bool {
+        guard let link = self.open("GET /quick HTTP/1.1\r\nHost: b\r\n\r\n").ok() else { return false }
+        return restOf(link).hasSuffix("\r\n\r\nquick")
+    }
+}
+
+let bigBytes = 40_000_000
+
+func patientRouter() -> Result<Router, HttpError> {
+    let big = "b".repeating(bigBytes).utf8.toArray()
+    return Router.builder()
+        .get("/quick") { _ in Response.ok("quick") }
+        .get("/big") { _ in Response.bytes(200, big, contentType: "text/plain") }
+        .get("/later") { _ in
+            tasks.sleep(milliseconds: 900)
+            return Response.ok("later")
+        }
+        .post("/size") { route in Response.ok(f"{route.request.body.count}") }
+        .upgrade("/flood") { _ in
+            .switching(Headers.empty().set("Upgrade", "flood"), { peer in _ = peer.socket.writeBytes(big) })
+        }
+        .build()
+}
+
+// Bodies are limited to 1000 bytes.
+func withPatientServer(_ limits: Limits, _ body: (Site) -> Result<Bool, IOError>) -> Bool {
+    var trust: tls.TlsClientConfig? = nil
+    var identity: tls.TlsServerConfig? = nil
+    if limits.secure {
+        guard let made = tls.SelfSignedIdentity.generate(["127.0.0.1"]).ok() else { return false }
+        trust = .some(tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(made.certPem))
+        identity = .some(tls.TlsServerConfig.fromIdentity(made))
+    }
+    guard let router = patientRouter().ok(), let listener = Listener.bind("127.0.0.1:0").ok() else { return false }
+    let server = Server(listener: listener, maxInFlight: limits.places, maxHeaderBytes: 65536, maxBodyBytes: 1000,
+        graceMs: limits.graceMs, readTimeoutMs: 20_000, writeTimeoutMs: limits.writeMs, dropWithinMs: limits.dropMs,
+        maxDropping: limits.dropping, dropIdleMs: limits.idleMs, identity: identity)
+    let stop = tasks.Cancellation()
+    let site = Site(address: f"127.0.0.1:{listener.localPort()}", trust: trust, stop: stop)
+    par let serving = server.serve(router, until: stop)
+    let passed = tasks.withTimeout(milliseconds: 15_000) { body(site) }
+    stop.cancel()
+    return serving.isOk && passed == .ok(true)
+}
+
+func textFrom(_ link: tls.SocketLink) -> Result<String, IOError> {
+    .ok(String.fromUtf8(link.read(maxBytes: 4096)?) ?? "")
+}
+
+// Everything until the server closes, or until the connection breaks.
+func restOf(_ link: tls.SocketLink) -> String {
+    link.use { open in
+        var text = ""
+        while let part = textFrom(open).ok(), !part.isEmpty { text = text + part }
+        return text
+    }
+}
+
+func postHead(_ headers: String, version: String = "1.1") -> String {
+    f"POST /size HTTP/{version}\r\nHost: b\r\n{headers}\r\n\r\n"
+}
+
+let refusal = "HTTP/1.1 413 Content Too Large\r\n"
+let filler = "GET /quick HTTP/1.1\r\nHost: b\r\n\r\n"
+
+// Send in small pieces. False when the server no longer takes them.
+func sendAll(_ link: tls.SocketLink, _ count: Int) -> Bool {
+    let piece = filler.repeating(300).utf8.toArray().slice(0..<8000)
+    for _ in 0..<(count / 8000) {
+        if link.writeBytes(piece).isErr { return false }
+    }
+    return true
+}
+
+@Test
+func aClientThatAsksFirstIsToldToSend() {
+    let passed = withPatientServer(Limits()) { site in
+        for (headers, body) in [
+            ("Content-Length: 5\r\nExpect: 100-continue", "hello"),
+            ("Transfer-Encoding: chunked\r\nExpect: 100-Continue", "5\r\nhello\r\n0\r\n\r\n")
+        ] {
+            let link = site.open(postHead(headers))?
+            #expect(textFrom(link)? == "HTTP/1.1 100 Continue\r\n\r\n")
+            link.writeBytes(body.utf8.toArray())?
+            let reply = restOf(link)
+            #expect(reply.hasPrefix("HTTP/1.1 200 OK\r\n") && reply.hasSuffix("\r\n\r\n5"))
+        }
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+@Test
+func onlyAClientThatMaySendIsToldTo() {
+    let passed = withPatientServer(Limits(dropMs: 0)) { site in
+        // Refused from the headers. The only answer is the final one.
+        let large = restOf(site.open(postHead("Content-Length: 1001\r\nExpect: 100-continue"))?)
+        #expect(large.hasPrefix(refusal) && !large.contains(" 100 "))
+        let odd = restOf(site.open(postHead("Content-Length: 5\r\nExpect: 100-continue, tea"))?)
+        #expect(odd.hasPrefix("HTTP/1.1 417 Expectation Failed\r\n") && !odd.contains(" 100 "))
+        // Nothing to wait for.
+        let empty = restOf(site.open(postHead("Content-Length: 0\r\nExpect: 100-continue"))?)
+        #expect(empty.hasPrefix("HTTP/1.1 200 ") && !empty.contains(" 100 "))
+        let old = site.open(postHead("Content-Length: 5\r\nExpect: 100-continue", version: "1.0"))?
+        let early = tasks.withTimeout(milliseconds: 100) { old.read(maxBytes: 1) }
+        #expect(early == .err(.expired))
+        old.writeBytes("hello".utf8.toArray())?
+        #expect(restOf(old).hasPrefix("HTTP/1.1 200 "))
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+@Test
+func theFixedCountHelpersAnswerAClientThatAsksFirst() {
+    let reply: Result<String, IOError> = io.withListener("127.0.0.1:0") { listener in
+        par let served = serveOnce(listener) { request in Response.ok(f"{request.body.count}") }
+        let link = tls.SocketLink.plain(Socket.connect(f"127.0.0.1:{listener.localPort()}")?)
+        link.writeBytes(postHead("Content-Length: 5\r\nExpect: 100-continue").utf8.toArray())?
+        #expect((textFrom(link)?).hasPrefix("HTTP/1.1 100 "))
+        link.writeBytes("hello".utf8.toArray())?
+        let text = restOf(link)
+        #expect(served.isOk)
+        return .ok(text)
+    }
+    #expect(reply.unwrapOr("").hasSuffix("\r\n\r\n5"))
+}
+
+// Each client reads its answer first and sends its whole body afterwards. The
+// connection then closes at once, although silence would be allowed for long.
+func refusedClientsMayFinish(_ limits: Limits) -> Bool {
+    withPatientServer(limits) { site in
+        let known = site.open(postHead("Content-Length: 4000000"))?
+        #expect((textFrom(known)?).hasPrefix(refusal))
+        // The body is full of requests, and none of them is answered.
+        #expect(sendAll(known, 4_000_000) && restOf(known).isEmpty)
+        let chunked = site.open(postHead("Transfer-Encoding: chunked") + "3\r\nabc\r\n3d0900\r\n")?
+        #expect((textFrom(chunked)?).hasPrefix(refusal))
+        #expect(sendAll(chunked, 4_000_000))
+        chunked.writeBytes("\r\n2\r\nhi\r\n0\r\n\r\n".utf8.toArray())?
+        #expect(restOf(chunked).isEmpty)
+        #expect(site.serves())
+        return .ok(true)
+    }
+}
+
+@Test
+func aRefusedClientMayFinishSending() { #expect(refusedClientsMayFinish(Limits())) }
+
+@Test
+func aRefusedClientMayFinishSendingOverTls() { #expect(refusedClientsMayFinish(Limits(secure: true))) }
+
+@Test
+func aBrokenRequestIsDroppedUntilTheClientStops() {
+    let passed = withPatientServer(Limits(idleMs: 300)) { site in
+        let broken = site.open("nonsense\r\n")?
+        #expect((textFrom(broken)?).hasPrefix("HTTP/1.1 400 "))
+        // Its end is unknown, so the server waits for silence.
+        #expect(sendAll(broken, 4_000_000) && restOf(broken).isEmpty)
+        let chunks = site.open(postHead("Transfer-Encoding: chunked") + "zz\r\n")?
+        #expect((textFrom(chunks)?).hasPrefix("HTTP/1.1 400 "))
+        #expect(sendAll(chunks, 4_000_000) && restOf(chunks).isEmpty)
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+@Test
+func droppingEndsAfterItsWholeTime() {
+    let passed = withPatientServer(Limits(dropMs: 400)) { site in
+        let link = site.open(postHead("Content-Length: 900000000"))?
+        #expect((textFrom(link)?).hasPrefix(refusal))
+        // A few bytes at a time, for ever.
+        var pieces = 0
+        while pieces < 400 && link.writeBytes([120]).isOk {
+            tasks.sleep(milliseconds: 20)
+            pieces += 1
+        }
+        #expect(pieces > 5 && pieces < 400)
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+@Test
+func refusedClientsHoldPlacesOfTheirOwn() {
+    let passed = withPatientServer(Limits(dropping: 2)) { site in
+        for _ in 0..<3 {
+            let one = site.open(postHead("Content-Length: 4000000"))?
+            #expect((textFrom(one)?).hasPrefix(refusal))
+            let two = site.open(postHead("Content-Length: 4000000"))?
+            #expect((textFrom(two)?).hasPrefix(refusal))
+            // Both places are taken, and the server still serves.
+            #expect(site.serves())
+            // A third one gets its answer, and its connection closes at once.
+            #expect(restOf(site.open(postHead("Content-Length: 4000000"))?).hasPrefix(refusal))
+            #expect(site.serves())
+            // The first two were not disturbed, and give their places back.
+            #expect(sendAll(one, 4_000_000) && restOf(one).isEmpty)
+            #expect(sendAll(two, 4_000_000) && restOf(two).isEmpty)
+        }
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+@Test
+func droppingCanBeTurnedOff() {
+    for limits in [Limits(dropMs: 0), Limits(dropping: 0)] {
+        let passed = withPatientServer(limits) { site in
+            #expect(restOf(site.open(postHead("Content-Length: 4000000"))?).hasPrefix(refusal))
+            return .ok(site.serves())
+        }
+        #expect(passed)
+    }
+}
+
+// Read `count` bytes as fast as they come.
+func take(_ link: tls.SocketLink, _ count: Int) -> Result<Int, IOError> {
+    var taken = 0
+    while taken < count {
+        let part = link.read(maxBytes: 65536)?
+        if part.isEmpty { break }
+        taken += part.count
+    }
+    return .ok(taken)
+}
+
+func slowReadersLoseTheirPlace(_ limits: Limits) -> Bool {
+    withPatientServer(limits) { site in
+        // One never reads. The other takes most of its reply quickly, which
+        // buys no time, and then stops. Both stay connected.
+        let silent = site.open("GET /big HTTP/1.1\r\nHost: b\r\n\r\n")?
+        #expect(site.serves())
+        let stopped = site.open("GET /big HTTP/1.1\r\nHost: b\r\n\r\n")?
+        #expect(take(stopped, 20_000_000)? >= 20_000_000)
+        #expect(site.serves())
+        // Neither can get the whole reply any more.
+        #expect(take(silent, bigBytes).unwrapOr(0) < bigBytes)
+        #expect(take(stopped, 20_000_000).unwrapOr(0) < 20_000_000)
+        silent.abort()
+        stopped.abort()
+        return .ok(true)
+    }
+}
+
+@Test
+func aClientThatDoesNotReadLosesItsPlace() { #expect(slowReadersLoseTheirPlace(Limits(writeMs: 300))) }
+
+@Test
+func aClientThatDoesNotReadLosesItsPlaceOverTls() {
+    #expect(slowReadersLoseTheirPlace(Limits(writeMs: 300, secure: true)))
+}
+
+@Test
+func theClosingAlertOfTlsHasALimitToo() {
+    guard let made = tls.SelfSignedIdentity.generate(["127.0.0.1"]).ok() else {
+        #expect(false)
+        return
+    }
+    let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(made.certPem)
+    let closed: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 10_000) {
+        io.withListener("127.0.0.1:0") { listener in
+            let client = Socket.connect(f"127.0.0.1:{listener.localPort()}")?
+            let raw = listener.accept()?
+            par let opened = tls.SocketLink.client(client, serverName: "127.0.0.1", config: trust)
+            let config = tls.TlsServerConfig.fromIdentity(made)
+            let link = tls.SocketLink.server(raw, config: config).mapError { e in IOError.other(e.description()) }?
+            #expect(opened.isOk)
+            // Fill every buffer on the way, down to the last byte.
+            for size in [65536, 1] {
+                let piece = "x".repeating(size).utf8.toArray()
+                while tasks.withTimeout(milliseconds: 100, { raw.writeBytes(piece) }).isOk {}
+            }
+            ReplyLink(link: link, limitMs: 100).close()
+            #expect(raw.peerAddress() == .err(.closed))
+            client.close()
+            return .ok(())
+        }
+    }
+    #expect(closed.isOk)
+}
+
+@Test
+func onlyAWaitingWriteUsesTheTimeOfAReader() {
+    let passed = withPatientServer(Limits(writeMs: 600)) { site in
+        // The handler is silent for longer than the limit.
+        #expect(restOf(site.open("GET /later HTTP/1.1\r\nHost: b\r\n\r\n")?).hasSuffix("later"))
+        // The whole reply takes longer than the limit, and no piece does.
+        let steady = site.open("GET /big HTTP/1.1\r\nHost: b\r\n\r\n")?
+        for _ in 0..<20 {
+            #expect(take(steady, 1_500_000)? >= 1_500_000)
+            tasks.sleep(milliseconds: 60)
+        }
+        #expect(restOf(steady).hasSuffix("bbbb"))
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+@Test
+func theTimeOfAReaderEndsWithAnUpgrade() {
+    let passed = withPatientServer(Limits(writeMs: 200)) { site in
+        let link = site.open("GET /flood HTTP/1.1\r\nHost: b\r\nConnection: Upgrade\r\nUpgrade: flood\r\n\r\n")?
+        tasks.sleep(milliseconds: 800)
+        #expect(take(link, bigBytes)? >= bigBytes)
+        link.close()
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+@Test
+func stoppingDoesNotWaitForSlowClients() {
+    for secure in [false, true] {
+        // Every limit is far longer than the grace period.
+        let passed = withPatientServer(Limits(places: 2, secure: secure)) { site in
+            let refused = site.open(postHead("Content-Length: 4000000"))?
+            #expect((textFrom(refused)?).hasPrefix(refusal))
+            let silent = site.open("GET /big HTTP/1.1\r\nHost: b\r\n\r\n")?
+            #expect(!(silent.read(maxBytes: 1)?).isEmpty)
+            site.stop.cancel()
+            // Within the grace period both go on. Then both connections end.
+            #expect(sendAll(refused, 80_000))
+            #expect(restOf(refused).isEmpty)
+            #expect(take(silent, bigBytes).unwrapOr(0) < bigBytes)
+            return .ok(true)
+        }
+        #expect(passed)
+    }
+}
+
+@Test
+func aSecondRequestOnTheConnectionIsNotAnswered() {
+    let passed = withPatientServer(Limits()) { site in
+        let twice = restOf(site.open(filler + filler)?)
+        #expect(twice.contains("Connection: close\r\n") && twice.hasSuffix("\r\n\r\nquick"))
+        #expect(twice.split(separator: "HTTP/1.1 ").count == 2)
+        let after = restOf(site.open(postHead("Content-Length: 5") + "hello" + filler)?)
+        #expect(after.hasSuffix("\r\n\r\n5"))
+        return .ok(site.serves())
+    }
+    #expect(passed)
+}

@@ -576,10 +576,45 @@ can finish. A client that runs out of time gets `408` and gives up its
 worker. The limit ends when the handler starts and never applies to an
 upgraded connection. Pass zero to wait without a limit.
 
+#### Clients that read slowly
+
+**This can cut off clients that worked before.** The server sends a reply
+in pieces of 16 KiB. A client has `writeTimeoutMs`, by default 60 seconds,
+to take each piece. If it takes longer, the server closes the connection
+in the middle of the reply and serves somebody else. Before, a client that
+never read its reply kept its worker for ever.
+
+The time counts only while the server waits to send. It does not matter how
+long your handler takes, or how long the whole reply takes. The operating
+system reports progress in large steps, so a client that reads fewer than
+about 3,000 bytes a second can be cut off as well. Raise the limit if you
+serve large files over very slow links, or pass zero to wait without one.
+After an upgrade, for example to a WebSocket, the limit no longer applies.
+
+#### Clients that are refused while they send
+
+The server answers a body that is too large, or a request that it cannot
+read, before everything has arrived. It then reads the rest and throws it
+away, up to `dropWithinMs`, by default 30 seconds, and never longer than 5
+seconds without data. Only then does it close. If it closed at once,
+Firefox would show its own error page instead of the `413`, and some
+browsers would send the request again.
+
+These clients do not count toward `maxInFlight`. They have `maxDropping`
+places of their own, 64 by default. When all are taken, the server closes
+the connection right after the answer. Each place costs a task, a descriptor
+and one small buffer. If you pass zero for `maxDropping` or `dropWithinMs`,
+the server always closes at once.
+
+Some clients ask before they send a body, with `Expect: 100-continue`.
+`curl` does so for larger uploads. The server replies `100 Continue` when it
+is ready to read. If it refuses the request from its headers, the client gets
+the final answer and can keep its body. Any other expectation gets `417`.
+
 If the process runs out of file descriptors, the server waits and tries
 to accept again. It retries at least once a second and keeps serving the
-connections it has. Keep `maxInFlight` below the descriptor limit so that
-clients queue instead.
+connections it has. Keep `maxInFlight` and `maxDropping` together below the
+descriptor limit so that clients queue instead.
 
 `request.peer` is the address that connected. Use it for rate limits and
 access logs. Behind a proxy it is the proxy's address, so read

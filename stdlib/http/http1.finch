@@ -27,6 +27,10 @@ class HttpBufReader {
     var maxBodyBytes: Int = 16777216
     // Set by the request parser. HTTP/1.0 cannot switch protocols.
     var http1_0: Bool = false
+    // Tells a client that asked first to send its body.
+    var goAhead: (() -> Result<Void, HttpError>)? = nil
+    // Set when a body is refused because of its size.
+    var rest: RestOfBody = .unknown
 }
 
 impl HttpBufReader {
@@ -200,7 +204,10 @@ impl HttpBodyState {
             _ = http1ReadHeaders(self.reader)?
             self.done = true
         } else {
-            if count > self.limit { return .err(.protocolError("body limit exceeded")) }
+            if count > self.limit {
+                self.reader.rest = .chunks(count)
+                return .err(.protocolError("body limit exceeded"))
+            }
             self.remaining = count
         }
         return .ok(())
@@ -396,11 +403,19 @@ func http1ReadRequestFromReader(_ reader: HttpBufReader) -> Result<Request, Http
     let headers = http1ReadHeaders(reader)?
     var body: [UInt8] = []
     let (chunked, length) = http1Framing(headers)?
+    let asks = http1AsksFirst(headers)?
+    if let size = length, size > reader.maxBodyBytes {
+        reader.rest = .bytes(size)
+        return .err(.protocolError("body limit exceeded"))
+    }
+    // HTTP/1.0 has no interim responses.
+    if asks && !reader.http1_0 && (chunked || (length ?? 0) > 0), let goAhead = reader.goAhead {
+        goAhead()?
+    }
     if chunked {
         let source = HttpBodyState(reader: reader, chunked: true, remaining: 0, limit: reader.maxBodyBytes)
         body = source.collectBytes()?
     } else if let cl = length {
-        if cl > reader.maxBodyBytes { return .err(.protocolError("body limit exceeded")) }
         body = reader.readExact(cl)?
     }
     return .ok(
@@ -482,8 +497,10 @@ func httpReasonPhrase(_ status: Int) -> String {
         case 403 => "Forbidden"
         case 404 => "Not Found"
         case 405 => "Method Not Allowed"
+        case 408 => "Request Timeout"
         case 409 => "Conflict"
         case 413 => "Content Too Large"
+        case 417 => "Expectation Failed"
         case 426 => "Upgrade Required"
         case 429 => "Too Many Requests"
         case 431 => "Request Header Fields Too Large"

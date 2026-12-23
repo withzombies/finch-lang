@@ -1,0 +1,178 @@
+// How long a server waits for a client, for its request and for its reply.
+// A client that has been refused may finish sending, and nothing is kept.
+
+// ```finch
+// import http
+// func main() -> Result<Void, http.HttpError> {
+//     // A client that stops sending or reading gives up its place after ten seconds.
+//     let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4,
+//         readTimeoutMs: 10_000, writeTimeoutMs: 10_000)?
+//     server.close()
+//     return .ok(())
+// }
+// ```
+
+// Private helpers
+
+// Bound the time a client can hold a worker before its request is complete.
+// Progress earns time, so a large upload is not cut off at a fixed limit and
+// one byte every few seconds is not enough to stay.
+class RequestClock {
+    let startedAt: Int
+    // Zero waits for ever.
+    var limitMs: Int
+    var received: Int = 0
+    var expired: Bool = false
+}
+
+impl RequestClock {
+    func read(_ socket: tls.SocketLink, _ maxBytes: Int) -> Result<[UInt8], IOError> {
+        if self.limitMs == 0 { return socket.read(maxBytes: maxBytes) }
+        let left = self.limitMs + self.received * 2 - (rt_monotonic_micros() / 1000 - self.startedAt)
+        if left > 0 {
+            let read: Result<[UInt8], TimeoutError<IOError>> = tasks.withTimeout(milliseconds: left) {
+                socket.read(maxBytes: maxBytes)
+            }
+            match read {
+                case let .ok(bytes) => {
+                    self.received += bytes.count
+                    return .ok(bytes)
+                }
+                case let .err(.operation(error)) => { return .err(error) }
+                case .err(.expired) => {}
+            }
+        }
+        self.expired = true
+        return .err(.other("request timed out"))
+    }
+}
+
+// Whether the client waits for `100 Continue` before it sends its body. No
+// other expectation is defined, so any other one is refused.
+func http1AsksFirst(_ headers: Headers) -> Result<Bool, HttpError> {
+    var asks = false
+    for field in headers.getAll("expect") {
+        for part in field.split(separator: ",") {
+            let name = part.trimmed().lowercased()
+            if name == "100-continue" {
+                asks = true
+            } else if !name.isEmpty {
+                return .err(.protocolError("unknown expectation"))
+            }
+        }
+    }
+    return .ok(asks)
+}
+
+func http1GoAhead() -> [UInt8] { "HTTP/1.1 100 Continue\r\n\r\n".utf8.toArray() }
+
+// The time a client has to take one piece of its reply. The system tells the
+// server about progress only in large steps: a client that read 5,000 bytes a
+// second once let a write wait for 44 seconds. So a short time cuts off clients
+// that are alive.
+let httpWriteTimeoutMs = 60_000
+let httpWritePieceBytes = 16_384
+
+// The sending side of a connection. The time runs only while a write waits, so
+// a slow handler is not the client's fault. Each piece has its own time.
+// Otherwise a client that took a lot quickly could stop for hours.
+struct ReplyLink {
+    let link: tls.SocketLink
+    // Zero waits for ever.
+    let limitMs: Int = 0
+}
+
+impl ReplyLink {
+    // A client that is too slow loses the connection at once.
+    func send(_ wire: [UInt8]) -> Result<Void, HttpError> {
+        if self.limitMs == 0 { return self.link.writeBytes(wire).mapError(httpLinkError) }
+        var sent = 0
+        while sent < wire.count {
+            let left = wire.count - sent
+            let end = if left > httpWritePieceBytes { sent + httpWritePieceBytes } else { wire.count }
+            let piece = wire.slice(sent..<end)
+            self.inTime { self.link.writeBytes(piece) }.mapError(httpLinkError)?
+            sent = end
+        }
+        return .ok(())
+    }
+
+    // Closing a TLS connection sends an alert, which can wait like any write.
+    func close() {
+        if self.limitMs > 0 && self.link.isSecure() {
+            _ = self.inTime { () -> Result<Void, IOError> in
+                self.link.close()
+                return .ok(())
+            }
+        } else {
+            self.link.close()
+        }
+    }
+
+    func inTime(_ write: () -> Result<Void, IOError>) -> Result<Void, IOError> {
+        let done: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: self.limitMs) { write() }
+        match done {
+            case .ok(_) => { return .ok(()) }
+            case let .err(.operation(error)) => { return .err(error) }
+            case .err(.expired) => {
+                self.link.abort()
+                return .err(.other("the client did not take its reply in time"))
+            }
+        }
+    }
+}
+
+// What is left of a request body after a refusal. The rest of a message with
+// broken framing has no known end.
+enum RestOfBody {
+    case unknown
+    case bytes(Int)
+    case chunks(Int)
+}
+
+// A client that got its final answer before it finished sending. Closing now
+// resets the connection. Some browsers then show their own error page instead
+// of the answer, or send the request again.
+class RefusedClient {
+    let reader: HttpBufReader
+    let reply: ReplyLink
+    var body: HttpBodyState?
+}
+
+impl RefusedClient {
+    static func after(_ reply: ReplyLink, _ reader: HttpBufReader) -> RefusedClient {
+        let body = match reader.rest {
+            case .unknown => noBodyState()
+            case let .bytes(count) => .some(HttpBodyState(reader: reader, chunked: false, remaining: count, limit: Int.max))
+            case let .chunks(count) => .some(HttpBodyState(reader: reader, chunked: true, remaining: count, limit: Int.max))
+        }
+        return RefusedClient(reader: reader, reply: reply, body: body)
+    }
+
+    func next() -> Result<[UInt8], IOError> {
+        if let body = self.body {
+            let data = body.read(16384)
+            if data.isOk { return data }
+            // Without framing, only the client knows where its body ends.
+            self.body = nil
+            self.reader.buf = []
+        }
+        return self.reply.link.read(maxBytes: 16384)
+    }
+
+    // Read and forget, one piece at a time, until the body ends, the client
+    // leaves or a limit is reached.
+    func drop(withinMs total: Int, idleMs: Int) {
+        let end = rt_monotonic_micros() / 1000 + total
+        while true {
+            let left = end - rt_monotonic_micros() / 1000
+            if left <= 0 { return }
+            let data: Result<[UInt8], TimeoutError<IOError>> = tasks.withTimeout(
+                milliseconds: if left < idleMs { left } else { idleMs }
+            ) { self.next() }
+            guard case let .ok(bytes) = data, !bytes.isEmpty else { return }
+        }
+    }
+}
+
+func noBodyState() -> HttpBodyState? { nil }
