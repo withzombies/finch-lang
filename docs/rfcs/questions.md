@@ -12,20 +12,6 @@ its RFC. The numbers do not change when others are removed.
    written before each transaction got its own connection, which may make it unnecessary.
    *Recommended: do not answer yet. I will check it against the new rules first.*
 
-## Timeouts
-
-[RFC](open/timeouts.md#unresolved-questions), with what other languages and drivers do.
-
-9. **Should recursion without a loop stop at a deadline?** *Recommended: yes, if a prototype
-   costs at most 2% in the benchmarks.* It would use the stack check that recursive functions
-   have anyway. A plain check in each call makes `fib` 2.2 times slower.
-10. **Should limits be a `Duration` before 1.0?** *Recommended: yes,* written
-    `Duration.seconds(5)`. `waitingAtMost:` on a permit and on a pool would take one too.
-11. **Should a late error be kept inside `.expired`?** *Recommended: no.* It is usually a
-    consequence of the deadline, and Finch cannot tell.
-12. **Should a cancelled query be stopped on the server?** *Recommended: PostgreSQL yes, by
-    default. MySQL no,* because its command can hit the wrong query behind a load balancer.
-
 ## Tasks that move between threads
 
 [RFC](open/task-migration.md#unresolved-questions). The test mode can be built and run

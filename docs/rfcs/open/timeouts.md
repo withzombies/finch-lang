@@ -1,8 +1,7 @@
 # RFC — What a timeout promises
 
-**Status** — Proposed, not implemented. Today's rules stay in force until a
-decision is made. Four [questions](#unresolved-questions) wait for an answer, each
-with a recommendation. *Today* describes the compiler at `cc1fe49` (December
+**Status** — Accepted on 23 December 2026, not implemented. The [plan](#plan) has the
+steps. Today's rules stay in force until each step lands. *Today* describes the compiler at `cc1fe49` (December
 2026). *Proposed* describes a possible change. The rules in force are in
 [the tasks chapter](../../../guide/src/stdlib/tasks.md#taskswithtimeout).
 
@@ -498,26 +497,23 @@ Each step can land alone.
 | 1 | Write the contract, add the missing tests, treat a negative limit as 0 | The tests pass on both systems |
 | 2 | `flattened`, used in the nine calls that need it | |
 | 3 | SQLite and HTTP notice a cancelled token | A server stops while a handler is in a query |
-| 4 | `Duration` for every limit, with `nil` for *no limit* | Question 10 is answered |
+| 4 | `Duration` for every limit, with `nil` for *no limit* | No call reads 0 as *no limit* any more |
 | 5 | PostgreSQL: keep the secret and send the request | A test sees the query disappear on a real server, and 1,000 cancelled queries at once stay within the limit |
 | 6 | The prototype for recursion | It stays within the limits in [section 8](#8-a-recursion-without-a-loop) |
 
 ## Unresolved questions
 
-The numbers are those of [the list of questions](../questions.md).
+None. Decided on 23 December 2026:
 
-9. **Should recursion without a loop stop at a deadline?** *Recommended: yes, if the
-   [prototype](#8-a-recursion-without-a-loop) with the stack check costs at most 2% in the
-   benchmarks and 10% in `fib`.* A plain check in each call costs 115%.
-10. **Should limits be a `Duration` before 1.0?** *Recommended: yes,* written out as
-    `Duration.seconds(5)`. It [need not wait](#4-units) for `.seconds(5)`.
-11. **Should a late error be kept inside `.expired`?** *Recommended: no.* It is
-    [usually a consequence](#9-an-error-that-arrives-late) of the deadline.
-12. **Should a cancelled query be stopped on the server?** *Recommended:
-    [PostgreSQL yes, by default. MySQL no](#10-telling-the-database-server),* with the
-    server's own limit in the guide.
+- Recursion without a loop stops at a deadline if the [prototype](#8-a-recursion-without-a-loop)
+  with the stack check costs at most 2% in the benchmarks and 10% in `fib`. Otherwise the
+  contract keeps naming the exception (question 9).
+- Limits become a `Duration` before 1.0, [written out](#4-units) as `Duration.seconds(5)` (10).
+- A late error is [not kept](#9-an-error-that-arrives-late) inside `.expired` (11).
+- A cancelled query is [stopped on the server](#10-telling-the-database-server) for PostgreSQL,
+  by default. For MySQL the guide shows the server's own limit (12).
 
-Answered: a large file read on Linux is as late as on macOS.
+Also answered: a large file read on Linux is as late as on macOS.
 
 ## Future possibilities
 
