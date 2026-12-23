@@ -12,62 +12,22 @@
 // precondition(sql.exec(pool, "SELECT 1") == .err(.closed))
 // ```
 
-/// Concurrent green-thread MySQL connection pool (`Send`, implementing
-/// `sql.SqlExecutor` and pinning one connection across `sql.withTransaction`).
-pub struct MySqlPool {
-    /// Settings used whenever the pool needs to open a fresh MySQL connection.
-    pub let config: MySqlConfig
-    let pool: connections.Pool<MySqlServer>
-}
+/// Lends MySQL connections to many tasks. Pass it to `sql.exec`, `sql.queryAll` or
+/// `sql.withTransaction` in place of a connection. `sql.SqlPool` has its options.
+pub typealias MySqlPool = sql.SqlPool<MySqlServer>
 
 /// Opens and checks MySQL connections. With it, `connections.Pool.of` makes a pool that
-/// lends the connections themselves and has more options, such as a maximum age.
+/// lends the connections themselves.
 pub struct MySqlServer: Debug {
     /// The settings of every connection.
     pub let config: MySqlConfig
 }
 
-impl MySqlServer {
+impl sql.SqlDriver for MySqlServer {
     /// Connects with these settings.
-    pub static func create(_ config: MySqlConfig) -> MySqlServer { MySqlServer(config: config) }
-}
+    static func create(_ config: MySqlConfig) -> MySqlServer { MySqlServer(config: config) }
 
-impl MySqlPool {
-    /// Creates a lazy pool bounded to at most `maxConnections` concurrent MySQL sessions.
-    pub static func create(_ config: MySqlConfig, maxConnections: Int) -> MySqlPool {
-        MySqlPool(config: config, pool: connections.Pool.of(MySqlServer(config: config), limit: maxConnections))
-    }
-
-    /// The same pool with another limit for the wait for a connection. Without this, a
-    /// call returns `.busy` after 30 seconds. The limit does not apply to the statement.
-    pub func waitingAtMost(milliseconds: Int) -> MySqlPool {
-        self.copy(pool: self.pool.waitingAtMost(milliseconds: milliseconds))
-    }
-
-    /// Number of currently idle connections in the pool.
-    pub func idleCount() -> Int {
-        self.pool.idleCount()
-    }
-
-    /// Total connections opened by this pool so far.
-    pub func openedCount() -> Int {
-        self.pool.openedCount()
-    }
-
-    /// Total broken connections evicted by this pool.
-    pub func evictedCount() -> Int {
-        self.pool.evictedCount()
-    }
-
-    /// Highest number of simultaneous active checkouts observed.
-    pub func peakInUse() -> Int {
-        self.pool.peakInUse()
-    }
-
-    /// Closes idle connections and rejects future checkouts with `.closed`.
-    pub func close() {
-        self.pool.close()
-    }
+    func dialect() -> sql.SqlDialect { .mysql }
 }
 
 impl connections.Driver for MySqlServer {
@@ -82,34 +42,13 @@ impl connections.Driver for MySqlServer {
         return if connection.isQuiet() { .ready } else { .unusable }
     }
 
-    func ping(_ connection: MySqlConn) -> Result<Void, sql.SqlError>? { .some(connection.ping()) }
+    func lend<T>(
+        _ connection: MySqlConn, _ body: (MySqlConn) -> Result<T, sql.SqlError>
+    ) -> Result<T, sql.SqlError> {
+        connection.link.lend { link in body(connection.over(link)) }
+    }
 }
 
-impl sql.SqlExecutor for MySqlPool {
-    func dialect() -> sql.SqlDialect {
-        .mysql
-    }
-
-    func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
-        self.pool.withConnection(for: sqlText) { conn in conn.execute(sqlText, params: params) }
-    }
-
-    func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        self.pool.withConnection(for: sqlText) { conn in conn.query(sqlText, params: params) }
-    }
-
-    func beginTransaction() -> Result<Void, sql.SqlError> {
-        self.pool.withConnection(for: "BEGIN") { conn in conn.beginTransaction() }
-    }
-
-    func commitTransaction() -> Result<Void, sql.SqlError> {
-        self.pool.withConnection(for: "COMMIT") { conn in conn.commitTransaction() }
-    }
-
-    func pinned<T>(_ body: (MySqlPool) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        if self.pool.isLending() { return body(self) }
-        return self.pool.withConnection(for: "a transaction") { conn in conn.pinned { conn in
-            body(self.copy(pool: self.pool.lending(conn)))
-        } }
-    }
+impl connections.PingingDriver for MySqlServer {
+    func ping(_ connection: MySqlConn) -> Result<Void, sql.SqlError> { connection.ping() }
 }

@@ -50,8 +50,15 @@ pub struct WireStream {
     let backend: WireBackend
     let xorKey: UInt8
     let pending: WireReadBuffer
-    // Set for the view that reads the reply of a `Link.request`.
-    let isReadOnly: Bool = false
+    // Set for the view that a request of a `Link` receives.
+    let turn: TurnView? = nil
+}
+
+// A view of a stream works during one turn only.
+struct TurnView {
+    let clock: TurnClock
+    let number: Int
+    let canSend: Bool
 }
 
 impl WireStream {
@@ -93,13 +100,13 @@ impl WireStream {
 
     /// Read up to a positive limit, preferring buffered data. An empty read signals EOF.
     pub func readBytes(maxBytes: Int) -> Result<[UInt8], IOError> {
-        if self.isClosed() { return .err(.closed) }
+        if let error = self.refusal() { return .err(error) }
         return .ok(self.decodeBytes(self.pending.bytes.read(maxBytes, from: { n in self.rawReadSome(n) })?))
     }
 
     /// Reads exactly `count` bytes or fails with `.closed` at end of stream.
     pub func readExact(_ count: Int) -> Result<[UInt8], IOError> {
-        if self.isClosed() { return .err(.closed) }
+        if let error = self.refusal() { return .err(error) }
         return .ok(self.decodeBytes(self.pending.bytes.readExact(count, chunk: 16384, from: { n in self.rawReadSome(n) })?))
     }
 
@@ -108,7 +115,7 @@ impl WireStream {
     /// its other result. A driver can take many small messages this way without
     /// waiting for the buffer once for each. The array is empty on a closed stream.
     pub func consume<T: Send>(_ parse: ([UInt8], Int) -> (Int, T)) -> T {
-        if self.isClosed() { return parse([], 0).1 }
+        if self.refusal().isSome { return parse([], 0).1 }
         if self.xorKey == 0 { return self.pending.bytes.consume(parse) }
         return self.pending.bytes.consume { raw, start in
             parse(self.decodeBytes(raw.slice(start..<raw.count)), 0)
@@ -123,7 +130,7 @@ impl WireStream {
 
     /// Reads a line as lossy UTF-8 and strips CRLF or LF. At most 64 KiB may precede LF.
     pub func readLine() -> Result<String, IOError> {
-        if self.isClosed() { return .err(.closed) }
+        if let error = self.refusal() { return .err(error) }
         let limit = 65536
         let held = self.pending.bytes
         // Stop at the encoded LF or the first excess byte. The next view
@@ -171,8 +178,17 @@ impl WireStream {
         }
     }
 
-    // The same stream, for a block that must not send.
-    func readingOnly() -> WireStream { self.copy(isReadOnly: true) }
+    // The same stream for the turn that runs now.
+    func during(_ clock: TurnClock, canSend: Bool) -> WireStream {
+        self.copy(turn: .some(TurnView(clock: clock, number: clock.running.read(), canSend: canSend)))
+    }
+
+    // Why nothing can be read or sent.
+    func refusal() -> IOError? {
+        if self.isClosed() { return .some(.closed) }
+        guard let turn = self.turn, turn.clock.running.read() != turn.number else { return nil }
+        return .some(.other("the request that this stream was made for has ended"))
+    }
 
     // Cleanup cannot call a custom transport, so that one stays open until the
     // next `close` or its last reference goes away.
@@ -269,8 +285,8 @@ impl WireStream {
     }
 
     func rawWriteAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        if self.isClosed() { return .err(.closed) }
-        if self.isReadOnly { return .err(.other("this block only reads the reply; use withTurn to send more")) }
+        if let error = self.refusal() { return .err(error) }
+        if let turn = self.turn, !turn.canSend { return .err(.other("this block only reads the reply; use withTurn to send more")) }
         if bytes.isEmpty {
             return .ok(())
         }

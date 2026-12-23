@@ -37,6 +37,8 @@ struct Content<C: Send> {
     // The last borrower, for the error of a task that waited in vain.
     let purpose: String
     let since: Int
+    // Whether a borrower took the connection. After a cancelled loan this stays true.
+    let isLent: Bool
     let opened: Int
     let evicted: Int
 }
@@ -56,7 +58,7 @@ impl Borrower {
 
 impl<C: Send> Slot<C> {
     static func empty() -> Slot<C> {
-        Slot(content: Mutex(Content(parked: nil, purpose: "", since: 0, opened: 0, evicted: 0)))
+        Slot(content: Mutex(Content(parked: nil, purpose: "", since: 0, isLent: false, opened: 0, evicted: 0)))
     }
 
     func isFree() -> Bool { self.claims.read() == 0 }
@@ -74,6 +76,26 @@ impl<C: Send> Slot<C> {
 
     func change(_ change: (Content<C>) -> Content<C>) { _ = self.content.update(change) }
 
+    // Removes the connection of a closed pool. The caller must close the one it gets. A
+    // borrower closes its own connection when it ends, or drops the last reference if it is
+    // cancelled.
+    func takeWhenClosed() -> C? {
+        while true {
+            if self.claim() { return scoped { self.take { _ in true } } onExit: { self.release() } }
+            _ = self.take { content in content.isLent }
+            if self.content.read().parked.isNone { return nil }
+            // Somebody has the place for a moment. A borrower that starts finds the pool closed.
+            tasks.yieldNow()
+        }
+    }
+
+    func take(_ isMine: (Content<C>) -> Bool) -> C? {
+        self.content.withLock { content in
+            if !isMine(content) { return (content, nil) }
+            return (content.copy(parked: nil), content.parked.map { parked in parked.connection })
+        }
+    }
+
     // The connection, if nobody uses it now.
     func unused() -> C? {
         guard self.isFree(), let parked = self.content.read().parked else { return nil }
@@ -84,12 +106,14 @@ impl<C: Send> Slot<C> {
 // Claims the first free place that has a connection, or else the first free one. So the same
 // few connections do the work when little is going on. Looking for the one that came back
 // last would do that too, but every task would have to visit every place. The caller has a
-// permit, so a place is free or about to be.
-func claimAny<C: Send>(_ slots: [Slot<C>]) -> Slot<C> {
-    while true {
-        for slot in slots { if slot.used.read() > 0 && slot.claim() { return slot } }
-        for slot in slots { if slot.claim() { return slot } }
+// permit, so a place is free or about to be. Nil if the pool was closed, because closing
+// also claims places and can take long.
+func claimAny<C: Send>(_ slots: [Slot<C>], unless closed: Atomic<Int>) -> Slot<C>? {
+    while closed.read() == 0 {
+        for slot in slots { if slot.used.read() > 0 && slot.claim() { return .some(slot) } }
+        for slot in slots { if slot.claim() { return .some(slot) } }
         // Other tasks were faster.
         tasks.yieldNow()
     }
+    return nil
 }

@@ -26,6 +26,7 @@ Finch provides one **database-agnostic `SqlExecutor` trait** (`sql`) implemented
 | API | Description |
 | :--- | :--- |
 | `SqlExecutor` | Core trait implemented by `SqliteDb`, `SqlitePool`, `PostgresConn`, `PostgresPool`, `MySqlConn`, `MySqlPool`, and `MockSqlDb`. |
+| `SqlPool<D>`, `SqlDriver` | The pool behind `PostgresPool` and `MySqlPool`, and what a driver tells it. |
 | `SqlValue`, `ToSqlValue`, `SqlRow`, `QueryResult`, `ExecOutcome`, `SqlError` | Typed SQL values, named/indexed row getters (`row.int("id")`, `row.text("name")`), and normalized errors (`.constraint`, `.syntax`, `.transaction`, `.server`, `.connection`). |
 | `SqlDialect` & `rewritePlaceholders` | Quote- and comment-aware placeholder rewriting between `$1, $2` and `?` across PostgreSQL, MySQL, and SQLite. |
 | `sql.exec`, `sql.execBatch`, `sql.execBatchTransactional` | Single and batched statement execution on any `DB: sql.SqlExecutor`. `execBatch` and `execBatchTransactional` return `Result<Int, SqlError>` (total `rowsAffected`; `.ok(0)` without contacting `db` for an empty batch). |
@@ -313,8 +314,9 @@ for 31544 ms, a transaction for 30012 ms
 
 This usually means that a block does slow work while it has a connection, or that
 the pool is too small. `waitingAtMost` gives the same pool another limit. The limit
-covers only the wait for a connection. Use `tasks.withTimeout` to limit the
-statement too:
+covers only the wait until a connection is free. Opening one, with its login, has a
+limit of its own, also 30 seconds, which `openingAtMost` changes. Use
+`tasks.withTimeout` to limit the statement too:
 
 ```finch
 import postgres
@@ -330,6 +332,22 @@ Servers close connections that are idle for long, and all of them when they rest
 The pool looks at a connection before it lends it, without waiting, and opens another
 one if the server has closed it. A connection can still fail during a statement. You
 then get the error, because the pool cannot know whether the server ran the statement.
+
+Two more checks are off by default, because they cost a round trip or a new connection.
+`pingingAfterIdle` asks the server for a sign of life before it lends a connection that
+nobody used for a while. This finds a server that vanished without a word, for example
+behind a firewall. `replacingAfter` replaces old connections, for example so that they
+move to a new server behind the same name:
+
+```finch
+import postgres
+
+func birds(_ config: postgres.PostgresConfig) -> postgres.PostgresPool {
+    postgres.PostgresPool.create(config, maxConnections: 8)
+        .pingingAfterIdle(milliseconds: 60_000)
+        .replacingAfter(milliseconds: 1_800_000)
+}
+```
 
 ### Transactions do not nest
 
@@ -510,6 +528,9 @@ Calling `pool.close()` shuts the pool down
 for everyone. It drains idle connections and prevents new checkouts.
 
 ### Writing a protocol test
+
+Let the scripted server send each reply after it has read the request. A client on
+`connections.Link` closes a connection when more than one reply has arrived.
 
 `connections.WireStream`, `connections.WireListener` and `connections.MemoryListener` have
 `.use` blocks, as do `redis.RedisStream` and `redis.MemoryHub`. Dropping

@@ -17,17 +17,23 @@ impl connections.Driver for PgTested {
     func open() -> Result<postgres.PostgresConn, sql.SqlError> { self.server.open() }
     func close(_ connection: postgres.PostgresConn) { self.server.close(connection) }
     func readiness(_ connection: postgres.PostgresConn) -> connections.Readiness { self.server.readiness(connection) }
+    func lend<T>(
+        _ connection: postgres.PostgresConn, _ body: (postgres.PostgresConn) -> Result<T, sql.SqlError>
+    ) -> Result<T, sql.SqlError> { self.server.lend(connection, body) }
 }
 
 impl connections.TestedDriver for PgTested {
-    func number(_ connection: postgres.PostgresConn, _ n: Int) -> Result<Int, sql.SqlError> { echo(connection, n) }
-    func slowNumber(_ connection: postgres.PostgresConn, _ n: Int) -> Result<Int, sql.SqlError> {
-        kitNumber(connection, f"SELECT {n} FROM pg_sleep(0.002)")
+    func accepted(_ connection: postgres.PostgresConn) -> Result<Void, sql.SqlError> { echo(connection, 1).map { _ in () } }
+    func refused(_ connection: postgres.PostgresConn) -> Result<Void, sql.SqlError> {
+        kitNumber(connection, "SELECT n FROM no_such_table").map { _ in () }
     }
-    func refused(_ connection: postgres.PostgresConn) -> Result<Int, sql.SqlError> { kitNumber(connection, "SELECT n FROM no_such_table") }
+    func number(_ connection: postgres.PostgresConn, _ n: Int) -> Result<Int, sql.SqlError>? { .some(echo(connection, n)) }
+    func slowNumber(_ connection: postgres.PostgresConn, _ n: Int) -> Result<Int, sql.SqlError>? {
+        .some(kitNumber(connection, f"SELECT {n} FROM pg_sleep(0.002)"))
+    }
     func block<T>(
         _ connection: postgres.PostgresConn, _ body: (postgres.PostgresConn) -> Result<T, sql.SqlError>
-    ) -> Result<T, sql.SqlError> { connection.pinned(body) }
+    ) -> Result<T, sql.SqlError>? { .some(connection.pinned(body)) }
     func leaveOpen(_ connection: postgres.PostgresConn) -> Result<Void, sql.SqlError>? { .some(sql.exec(connection, "BEGIN").map { _ in () }) }
     func hangUp(_ connection: postgres.PostgresConn) -> Result<Void, sql.SqlError>? {
         .some(sql.exec(connection, "SET idle_session_timeout = 50").map { _ in () })
@@ -42,17 +48,23 @@ impl connections.Driver for MyTested {
     func open() -> Result<mysql.MySqlConn, sql.SqlError> { self.server.open() }
     func close(_ connection: mysql.MySqlConn) { self.server.close(connection) }
     func readiness(_ connection: mysql.MySqlConn) -> connections.Readiness { self.server.readiness(connection) }
+    func lend<T>(
+        _ connection: mysql.MySqlConn, _ body: (mysql.MySqlConn) -> Result<T, sql.SqlError>
+    ) -> Result<T, sql.SqlError> { self.server.lend(connection, body) }
 }
 
 impl connections.TestedDriver for MyTested {
-    func number(_ connection: mysql.MySqlConn, _ n: Int) -> Result<Int, sql.SqlError> { echo(connection, n) }
-    func slowNumber(_ connection: mysql.MySqlConn, _ n: Int) -> Result<Int, sql.SqlError> {
-        kitNumber(connection, f"SELECT {n} + SLEEP(0.002)")
+    func accepted(_ connection: mysql.MySqlConn) -> Result<Void, sql.SqlError> { echo(connection, 1).map { _ in () } }
+    func refused(_ connection: mysql.MySqlConn) -> Result<Void, sql.SqlError> {
+        kitNumber(connection, "SELECT n FROM no_such_table").map { _ in () }
     }
-    func refused(_ connection: mysql.MySqlConn) -> Result<Int, sql.SqlError> { kitNumber(connection, "SELECT n FROM no_such_table") }
+    func number(_ connection: mysql.MySqlConn, _ n: Int) -> Result<Int, sql.SqlError>? { .some(echo(connection, n)) }
+    func slowNumber(_ connection: mysql.MySqlConn, _ n: Int) -> Result<Int, sql.SqlError>? {
+        .some(kitNumber(connection, f"SELECT {n} + SLEEP(0.002)"))
+    }
     func block<T>(
         _ connection: mysql.MySqlConn, _ body: (mysql.MySqlConn) -> Result<T, sql.SqlError>
-    ) -> Result<T, sql.SqlError> { connection.pinned(body) }
+    ) -> Result<T, sql.SqlError>? { .some(connection.pinned(body)) }
     func leaveOpen(_ connection: mysql.MySqlConn) -> Result<Void, sql.SqlError>? { .some(sql.exec(connection, "START TRANSACTION").map { _ in () }) }
     func hangUp(_ connection: mysql.MySqlConn) -> Result<Void, sql.SqlError>? {
         _ = sql.exec(connection, "KILL CONNECTION_ID()")

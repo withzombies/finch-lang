@@ -1,0 +1,115 @@
+// Run SQL from many tasks through a few connections. The drivers for database servers make
+// their pools from `SqlPool`, for example `postgres.PostgresPool`.
+// ```finch
+// import postgres
+// import sql
+// let config = postgres.PostgresConfig.connect(
+//     host: "localhost", port: 5432, user: "reader", password: "", database: "birds"
+// )
+// let pool = postgres.PostgresPool.create(config, maxConnections: 8)
+//     .waitingAtMost(milliseconds: 5_000)
+//     .replacingAfter(milliseconds: 1_800_000)
+// pool.close()
+// precondition(sql.exec(pool, "SELECT 1") == .err(.closed))
+// ```
+
+/// What a `SqlPool` needs to know about one kind of server, besides how to connect.
+pub trait SqlDriver: connections.Driver {
+    /// The settings of every connection.
+    associatedtype Config: Send
+
+    /// Connects with these settings.
+    static func create(_ config: Self.Config) -> Self
+
+    /// The SQL that the server understands.
+    func dialect() -> SqlDialect
+}
+
+/// Lends connections to statements and transactions. Tasks can share it. Pass it to
+/// `sql.exec`, `sql.queryAll` or `sql.withTransaction` in place of a connection.
+pub struct SqlPool<D: SqlDriver & Send> where D.Connection: SqlExecutor, D.Failure == SqlError {
+    /// The settings of every connection.
+    pub let config: D.Config
+    let pool: connections.Pool<D>
+}
+
+impl<D: SqlDriver & Send> SqlPool<D> where D.Connection: SqlExecutor, D.Failure == SqlError {
+    /// Creates an empty pool of at most `maxConnections` connections. It opens them when
+    /// they are needed.
+    pub static func create(_ config: D.Config, maxConnections: Int) -> SqlPool<D> {
+        SqlPool(config: config, pool: connections.Pool.of(D.create(config), limit: maxConnections))
+    }
+
+    /// The same pool with another limit for the wait until a connection is free. Without
+    /// this, a call returns `.busy` after 30 seconds. The limit does not apply to opening a
+    /// connection or to the statement.
+    pub func waitingAtMost(milliseconds: Int) -> SqlPool<D> {
+        self.copy(pool: self.pool.waitingAtMost(milliseconds: milliseconds))
+    }
+
+    /// The same pool with another limit for opening a connection, which includes the login.
+    /// Without this, a call returns `.connection` after 30 seconds.
+    pub func openingAtMost(milliseconds: Int) -> SqlPool<D> {
+        self.copy(pool: self.pool.openingAtMost(milliseconds: milliseconds))
+    }
+
+    /// The same pool, but its calls replace a connection that was opened longer ago.
+    pub func replacingAfter(milliseconds: Int) -> SqlPool<D> {
+        self.copy(pool: self.pool.replacingAfter(milliseconds: milliseconds))
+    }
+
+    /// Connections that nobody uses now.
+    pub func idleCount() -> Int { self.pool.idleCount() }
+
+    /// Connections opened so far.
+    pub func openedCount() -> Int { self.pool.openedCount() }
+
+    /// Connections closed so far because of a check.
+    pub func evictedCount() -> Int { self.pool.evictedCount() }
+
+    /// The most connections in use at one time.
+    pub func peakInUse() -> Int { self.pool.peakInUse() }
+
+    /// Closes the free connections and refuses new calls with `.closed`. A connection in use
+    /// closes when its statement or transaction ends.
+    pub func close() { self.pool.close() }
+}
+
+impl<D: SqlDriver & connections.PingingDriver & Send> SqlPool<D> where D.Connection: SqlExecutor, D.Failure == SqlError {
+    /// The same pool, but its calls first ask the server for a sign of life if nobody used
+    /// the connection for this long. This finds a server that vanished without a word.
+    pub func pingingAfterIdle(milliseconds: Int) -> SqlPool<D> {
+        self.copy(pool: self.pool.pingingAfterIdle(milliseconds: milliseconds))
+    }
+}
+
+impl<D: SqlDriver & connections.ResettingDriver & Send> SqlPool<D> where D.Connection: SqlExecutor, D.Failure == SqlError {
+    /// The same pool, but its calls first remove the settings of the last borrower.
+    pub func resettingBetweenLoans() -> SqlPool<D> { self.copy(pool: self.pool.resettingBetweenLoans()) }
+}
+
+impl<D: SqlDriver & Send> SqlExecutor for SqlPool<D> where D.Connection: SqlExecutor, D.Failure == SqlError {
+    func dialect() -> SqlDialect { self.pool.driver().dialect() }
+
+    func execute(_ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError> {
+        self.pool.withConnection(for: sqlText) { conn in conn.execute(sqlText, params: params) }
+    }
+
+    func query(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError> {
+        self.pool.withConnection(for: sqlText) { conn in conn.query(sqlText, params: params) }
+    }
+
+    func beginTransaction() -> Result<Void, SqlError> {
+        self.pool.withConnection(for: "BEGIN") { conn in conn.beginTransaction() }
+    }
+
+    func commitTransaction() -> Result<Void, SqlError> {
+        self.pool.withConnection(for: "COMMIT") { conn in conn.commitTransaction() }
+    }
+
+    func pinned<T>(_ body: (SqlPool<D>) -> Result<T, SqlError>) -> Result<T, SqlError> {
+        self.pool.withConnection(for: "a transaction") { conn in conn.pinned { conn in
+            body(self.copy(pool: self.pool.lending(conn)))
+        } }
+    }
+}

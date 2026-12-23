@@ -16,12 +16,20 @@
 // ```
 
 /// The turns of one connection. A block passed to `hold` keeps the connection until it
-/// ends, and receives turns with the number of the block. Work done through those belongs
-/// to the block, whichever task does it.
+/// ends, and receives turns of its own. Work done through those belongs to the block,
+/// whichever task does it.
 pub struct Turns<E: ConnectionError & Send> {
     let line: Line<E>
-    // The block that these turns were made for, or 0 outside a block.
-    let block: Int
+    // The loan or block that these turns were made for. Nil for the connection itself.
+    let part: Part?
+    // Whether that is a block, which has the connection to itself.
+    let isBlock: Bool
+}
+
+// A loan or a block. Everything made for it stops working when it ends.
+class Part {
+    let ended: Atomic<Int> = Atomic(0)
+    let around: Part?
 }
 
 // What everybody who uses one connection shares.
@@ -30,23 +38,36 @@ class Line<E: ConnectionError & Send> {
     let session: Semaphore = Semaphore(1)
     // Held for one turn.
     let turn: Semaphore = Semaphore(1)
-    // The block and the turn that have the connection, or 0. Numbers are never used again.
-    let holder: Atomic<Int> = Atomic(0)
-    let running: Atomic<Int> = Atomic(0)
-    let numbers: Atomic<Int> = Atomic(0)
+    let clock: TurnClock
+    // 1 while work outside a block, or a block, is not undone yet. It stays 1 if the task
+    // is cancelled. The next one then undoes what is left before its own work.
+    let unsettled: Atomic<Int> = Atomic(0)
     // The block and the turn that the running task is in. They only find a call that could
-    // wait for itself. A task can outlive both, so compare them with the two above.
-    let inBlock: tasks.Scoped<Int>
+    // wait for itself. A task can outlive both, so check that they still run.
+    let inBlock: tasks.Scoped<Part?>
     let inTurn: tasks.Scoped<Int>
     let undo: (() -> Result<String?, E>) & Send
 }
 
-impl<E: ConnectionError & Send> Line<E> {
-    init(undo: (() -> Result<String?, E>) & Send) {
-        self.inBlock = tasks.Scoped<Int>(default: 0)
-        self.inTurn = tasks.Scoped<Int>(default: 0)
-        self.undo = undo
+// Says which turn is running. Numbers are never used again.
+class TurnClock {
+    // 0 between two turns.
+    let running: Atomic<Int> = Atomic(0)
+    let numbers: Atomic<Int> = Atomic(0)
+}
+
+impl Part {
+    func isOver() -> Bool { self.ended.read() > 0 || (self.around?.isOver() ?? false) }
+    func end() { _ = self.ended.add(1) }
+}
+
+impl TurnClock {
+    func start() -> Int {
+        let number = self.numbers.add(1)
+        _ = self.running.add(number)
+        return number
     }
+    func stop(_ number: Int) { _ = self.running.add(-number) }
 }
 
 impl<E: ConnectionError & Send> Turns<E> {
@@ -55,42 +76,78 @@ impl<E: ConnectionError & Send> Turns<E> {
     /// `undo` runs after each turn outside a block, and at the end of each block, before
     /// anybody else gets the connection. If something is still open there, such as a
     /// transaction, it ends that and returns its name. The call then returns `.leftOpen`,
-    /// because the work of other tasks would have become part of it.
+    /// because the work of other tasks would have become part of it. After a cancelled
+    /// block it runs when the next task gets the connection, before the work of that task.
+    /// Until then the server keeps what is open, so a driver may prefer to close.
     pub static func create(undo: (() -> Result<String?, E>) & Send) -> Turns<E> {
-        Turns(line: Line(undo: undo), block: 0)
+        Turns<E>.with(TurnClock(), undo: undo)
+    }
+
+    static func with(_ clock: TurnClock, undo: (() -> Result<String?, E>) & Send) -> Turns<E> {
+        let line = Line<E>(
+            clock: clock, inBlock: tasks.Scoped<Part?>(default: nil), inTurn: tasks.Scoped<Int>(default: 0), undo: undo
+        )
+        return Turns(line: line, part: nil, isBlock: false)
     }
 
     /// Does `work` when it is this task's turn. The wait can be cancelled.
     pub func run<T>(_ work: () -> Result<T, E>) -> Result<T, E> {
         if let problem = self.refusal() { return .err(E.from(problem)) }
-        if self.block != 0 {
+        if self.isBlock {
             return self.takeTurn { () -> Result<T, E> in
                 // Look during the turn. The block can end while this waits.
-                if self.line.holder.read() != self.block { return .err(E.from(blockEnded())) }
+                if self.isOver() { return .err(E.from(partEnded())) }
                 return work()
             }
         }
         return self.line.session.withPermit {
-            self.takeTurn { self.undoing(work()) }
+            self.takeTurn { () -> Result<T, E> in
+                if self.isOver() { return .err(E.from(partEnded())) }
+                self.line.settle()?
+                _ = self.line.unsettled.add(1)
+                return self.undoing(work())
+            }
         }
     }
 
-    /// Runs `body` with turns that have the connection to themselves. Calling this on those
-    /// again does not wait.
+    /// Runs `body` with turns that have the connection to themselves. They return an error
+    /// once `body` has returned, also to a request that was already waiting for its turn.
+    ///
+    /// Inside a block this makes a smaller one without a wait. The turns of the outer block
+    /// keep working. So a driver can end a transaction after everything in it has ended.
     pub func hold<T>(_ body: (Turns<E>) -> Result<T, E>) -> Result<T, E> {
         if let problem = self.refusal() { return .err(E.from(problem)) }
-        if self.block != 0 { return body(self) }
-        return self.line.session.withPermit {
-            // Clear the holder before the permit goes to the next task.
-            scoped(acquire: { self.line.enter(self.line.holder) }) { number in
-                self.line.inBlock.withValue(number) {
-                    let result = body(Turns(line: self.line, block: number))
+        let block = Part(around: self.part)
+        let held = Turns(line: self.line, part: .some(block), isBlock: true)
+        if self.isBlock { return scoped { body(held) } onExit: { block.end() } }
+        return self.line.session.withPermit { () -> Result<T, E> in
+            if self.isOver() { return .err(E.from(partEnded())) }
+            if self.line.unsettled.read() > 0 { self.takeTurn { self.line.settle() }? }
+            _ = self.line.unsettled.add(1)
+            return scoped {
+                self.line.inBlock.withValue(.some(block)) {
+                    let result = body(held)
+                    // First end the block, then take its last turn. A request that still
+                    // waits for a turn finds that the block is over.
+                    block.end()
                     return self.takeTurn { self.undoing(result) }
                 }
-            } onExit: { number in
-                _ = self.line.holder.add(-number)
+            } onExit: {
+                block.end()
             }
         }
+    }
+
+    /// Runs `body` with turns that work like these until `body` returns. A pool uses this
+    /// for each loan, so that a task that kept its connection gets an error.
+    pub func lend<T>(_ body: (Turns<E>) -> T) -> T {
+        let loan = Part(around: self.part)
+        return scoped { body(Turns(line: self.line, part: .some(loan), isBlock: self.isBlock)) } onExit: { loan.end() }
+    }
+
+    /// Whether no task has a turn or a block now. This never waits.
+    pub func isIdle() -> Bool {
+        self.line.session.tryWithPermit { self.line.turn.tryWithPermit { true } ?? false } ?? false
     }
 
     // Does `work` only if nobody has the turn.
@@ -98,43 +155,49 @@ impl<E: ConnectionError & Send> Turns<E> {
 
     func takeTurn<T>(_ work: () -> T) -> T {
         self.line.turn.withPermit {
-            scoped(acquire: { self.line.enter(self.line.running) }) { number in
+            scoped(acquire: { self.line.clock.start() }) { number in
                 self.line.inTurn.withValue(number, work)
             } onExit: { number in
-                _ = self.line.running.add(-number)
+                self.line.clock.stop(number)
             }
         }
     }
 
     func undoing<T>(_ result: Result<T, E>) -> Result<T, E> {
-        let undone = self.line.undo()
+        let undone = self.line.undoNow()
         if result.isErr { return result }
         guard let what = undone? else { return result }
         return .err(E.from(.leftOpen(what)))
     }
 
-    // A call that would wait for itself, or that belongs to a block that is over.
+    func isOver() -> Bool { self.part?.isOver() ?? false }
+
+    // A call that would wait for itself, or that belongs to a loan or block that is over.
     func refusal() -> Problem? {
         let turn = self.line.inTurn.value()
-        if turn != 0 && self.line.running.read() == turn {
+        if turn != 0 && self.line.clock.running.read() == turn {
             return .some(.misuse("the connection is in the middle of the request around this call; finish that one first"))
         }
-        let holder = self.line.holder.read()
-        if self.block != 0 { return if holder == self.block { nil } else { .some(blockEnded()) } }
-        let current = self.line.inBlock.value()
-        return if current != 0 && holder == current { .some(aroundTheBlock("connection")) } else { nil }
+        if self.isOver() { return .some(partEnded()) }
+        if self.isBlock { return nil }
+        guard let block = self.line.inBlock.value(), !block.isOver() else { return nil }
+        return .some(aroundTheBlock("connection"))
     }
 }
 
 impl<E: ConnectionError & Send> Line<E> {
-    func enter(_ place: Atomic<Int>) -> Int {
-        let number = self.numbers.add(1)
-        _ = place.add(number)
-        return number
+    // The caller has the turn in both of these.
+    func settle() -> Result<Void, E> { if self.unsettled.read() > 0 { self.undoNow().map { _ in () } } else { .ok(()) } }
+
+    func undoNow() -> Result<String?, E> {
+        let undone = self.undo()
+        // If that failed, the next task tries again.
+        if undone.isOk { _ = self.unsettled.add(-self.unsettled.read()) }
+        return undone
     }
 }
 
-func blockEnded() -> Problem { .misuse("the block that this connection was made for has ended") }
+func partEnded() -> Problem { .misuse("the block that this connection was made for has ended") }
 
 func aroundTheBlock(_ what: String) -> Problem {
     .misuse(f"this {what} is in use by the block around this call; use the one that the block receives")

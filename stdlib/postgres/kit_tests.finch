@@ -10,18 +10,22 @@ impl connections.Driver for PgTested {
     func open() -> Result<PostgresConn, sql.SqlError> { self.server.open() }
     func close(_ connection: PostgresConn) { self.server.close(connection) }
     func readiness(_ connection: PostgresConn) -> connections.Readiness { self.server.readiness(connection) }
+    func lend<T>(
+        _ connection: PostgresConn, _ body: (PostgresConn) -> Result<T, sql.SqlError>
+    ) -> Result<T, sql.SqlError> { self.server.lend(connection, body) }
     func skip(_ connection: PostgresConn, from stream: connections.WireStream) -> Result<Void, sql.SqlError> {
         self.server.skip(connection, from: stream)
     }
 }
 
 impl connections.TestedDriver for PgTested {
-    func number(_ connection: PostgresConn, _ n: Int) -> Result<Int, sql.SqlError> { pgKitNumber(connection, f"SELECT {n}") }
-    func slowNumber(_ connection: PostgresConn, _ n: Int) -> Result<Int, sql.SqlError> { pgKitNumber(connection, f"SLOW {n}") }
-    func refused(_ connection: PostgresConn) -> Result<Int, sql.SqlError> { pgKitNumber(connection, "NO SUCH STATEMENT") }
+    func accepted(_ connection: PostgresConn) -> Result<Void, sql.SqlError> { pgKitNumber(connection, "SELECT 1").map { _ in () } }
+    func refused(_ connection: PostgresConn) -> Result<Void, sql.SqlError> { pgKitNumber(connection, "NO SUCH STATEMENT").map { _ in () } }
+    func number(_ connection: PostgresConn, _ n: Int) -> Result<Int, sql.SqlError>? { .some(pgKitNumber(connection, f"SELECT {n}")) }
+    func slowNumber(_ connection: PostgresConn, _ n: Int) -> Result<Int, sql.SqlError>? { .some(pgKitNumber(connection, f"SLOW {n}")) }
     func block<T>(
         _ connection: PostgresConn, _ body: (PostgresConn) -> Result<T, sql.SqlError>
-    ) -> Result<T, sql.SqlError> { connection.pinned(body) }
+    ) -> Result<T, sql.SqlError>? { .some(connection.pinned(body)) }
     func leaveOpen(_ connection: PostgresConn) -> Result<Void, sql.SqlError>? {
         .some(connection.simpleQuery("BEGIN").map { _ in () })
     }

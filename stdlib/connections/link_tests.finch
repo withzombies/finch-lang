@@ -136,3 +136,37 @@ func linkUndoesWhatARequestLeavesOpenOrCloses() {
     #expect(server.writeText("what?\n").isOk)
     #expect(begin() == .err(.protocolError("what?")) && link.isClosed())
 }
+
+@Test
+func linkClosesWhenAReplyWasNotReadToItsEnd() {
+    let forgetful = { (link: Link<TestError>) -> Result<String, TestError> in askLine(link, "get") }
+    let (link, server) = linked()
+    #expect(server.writeText("VALUE ada\nEND\n").isOk)
+    // The answer is right, but the next request would get "END".
+    #expect(forgetful(link) == .ok("VALUE ada") && link.isClosed())
+    #expect(forgetful(link) == .err(.problem(.closed)))
+    let (client, noisy) = WireStream.memoryPair()
+    let patient = Link<TestError>.over(client, serverSendsNotices: true)
+    #expect(noisy.writeText("one\nnotice\n").isOk)
+    #expect(forgetful(patient) == .ok("one") && !patient.isClosed())
+    #expect(!patient.isQuiet() && patient.readiness() == .unusable)
+}
+
+@Test
+func linkStreamStopsWorkingAfterItsRequest() {
+    let (link, server) = linked()
+    let kept: Mutex<WireStream?> = Mutex(nil)
+    #expect(server.writeText("one\n").isOk)
+    let first: Result<String, TestError> = link.withTurn { stream in
+        _ = kept.update { _ in .some(stream) }
+        return .ok(.answer(line(stream)?))
+    }
+    #expect(first == .ok("one") && server.writeText("two\n").isOk)
+    guard let old = kept.read() else {
+        #expect(false)
+        return
+    }
+    #expect(old.readLine().isErr && old.readExact(1).isErr && old.readBytes(maxBytes: 9).isErr && old.writeText("x").isErr)
+    #expect(old.consume { bytes, _ in (bytes.count, bytes.count) } == 0)
+    #expect(askLine(link, "second") == .ok("two"))
+}

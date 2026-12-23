@@ -306,3 +306,43 @@ func sqliteWriterGivesUpAndSaysWhoHasTheTurn() {
     }
     #expect(done.isOk)
 }
+
+// Tasks of an outer scope send statements while their transaction ends. One that ran after
+// the ROLLBACK would stay in the table.
+@Test
+func sqliteLateStatementsDoNotOutliveTheirTransaction() {
+    let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let ended = lateStatements(folder.path() + "/late.db")
+        #expect(ended == .ok(()))
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+func lateStatements(_ path: String) -> Result<Void, sql.SqlError> {
+    let pool = openPool(path, maxConnections: 2)?
+    _ = pool.execBatch("CREATE TABLE t (n INTEGER)")?
+    let refused = Atomic(0)
+    for _ in 0..<50 {
+        withScope { scope in
+            let begun = Atomic(0)
+            let undone: Result<Int, sql.SqlError> = sql.withTransaction(pool) { tx in
+                for _ in 0..<4 {
+                    scope.spawn {
+                        for n in 0..<20 {
+                            if sql.exec(tx, "INSERT INTO t VALUES (?)", params: [.int(n)]).isErr { _ = refused.add(1) }
+                            _ = begun.add(1)
+                        }
+                    }
+                }
+                while begun.read() < 4 { tasks.yieldNow() }
+                return .err(.decode("undo"))
+            }
+            #expect(undone == .err(.decode("undo")))
+        }
+        #expect(sql.queryOne(pool, "SELECT count(*) AS n FROM t") { row in row.int("n") }? == 0)
+    }
+    #expect(refused.read() > 0)
+    pool.close()
+    return .ok(())
+}

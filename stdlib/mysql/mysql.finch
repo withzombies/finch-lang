@@ -61,7 +61,7 @@ impl MySqlConn {
     static func over(_ wire: MySqlWire, serverVersion: String, connectionId: Int) -> MySqlConn {
         MySqlConn(
             serverVersion: serverVersion, connectionId: connectionId, wire: wire,
-            link: connections.Link<sql.SqlError>.over(wire.stream, undo: { _ in wire.undo() })
+            link: connections.Link<sql.SqlError>.over(wire.stream, undo: { stream in wire.copy(stream: stream).undo() })
         )
     }
 
@@ -85,7 +85,7 @@ impl MySqlConn {
     pub func ping() -> Result<Void, sql.SqlError> {
         self.link.withTurn { stream in
             writePacket(stream, seq: 0, payload: [COM_PING])?
-            return .ok(match self.wire.readReply()? {
+            return .ok(match self.wire.copy(stream: stream).readReply()? {
                 case .ok(_) => .answer(())
                 case let .err(refused) => .refused(refused)
             })
@@ -101,7 +101,7 @@ impl MySqlConn {
 
     /// Runs a statement via the MySQL text protocol (`COM_QUERY 0x03`).
     pub func textQuery(_ sqlText: String) -> Result<sql.QueryResult, sql.SqlError> {
-        self.link.withTurn { _ in self.wire.exchangeText(sqlText) }
+        self.link.withTurn { stream in self.wire.copy(stream: stream).exchangeText(sqlText) }
     }
 
     /// Runs a parameterized statement via `COM_STMT_PREPARE` / `COM_STMT_EXECUTE` /
@@ -109,13 +109,18 @@ impl MySqlConn {
     pub func executePrepared(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
         // One turn covers all three steps, and the text is read by the rules
         // that the session has in this turn.
-        self.link.withTurn { _ in
+        self.link.withTurn { stream in
             let escapes = (self.wire.state.status.read() & SERVER_STATUS_NO_BACKSLASH_ESCAPES) == 0
             return match sql.bindPlaceholders(sqlText, params: params, for: .mysql, backslashEscapes: .some(escapes)) {
-                case let .ok((nativeSql, boundParams)) => self.wire.prepareAndRun(nativeSql, boundParams)
+                case let .ok((nativeSql, boundParams)) => self.wire.copy(stream: stream).prepareAndRun(nativeSql, boundParams)
                 case let .err(refused) => .ok(.refused(refused))
             }
         }
+    }
+
+    // The same connection for a loan or a block.
+    func over(_ link: connections.Link<sql.SqlError>) -> MySqlConn {
+        MySqlConn(serverVersion: self.serverVersion, connectionId: self.connectionId, wire: self.wire, link: link)
     }
 
     // Closed by neither side, with no message waiting. Servers send an error before
@@ -290,9 +295,7 @@ enum MySqlRowFormat {
 
 impl sql.SqlExecutor for MySqlConn {
     func pinned<T>(_ body: (MySqlConn) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        self.link.hold { held in
-            body(MySqlConn(serverVersion: self.serverVersion, connectionId: self.connectionId, wire: self.wire, link: held))
-        }
+        self.link.hold { held in body(self.over(held)) }
     }
 
     func dialect() -> sql.SqlDialect {
@@ -315,11 +318,11 @@ impl sql.SqlExecutor for MySqlConn {
     // START TRANSACTION would silently commit an open transaction. Check and
     // send in one turn, so that no other task can begin one in between.
     func beginTransaction() -> Result<Void, sql.SqlError> {
-        self.link.withTurn { _ in
+        self.link.withTurn { stream in
             if self.wire.inTransaction() {
                 return .ok(.refused(.transaction("a transaction is already open on this connection")))
             }
-            return .ok(match self.wire.exchangeText(self.dialect().beginStatement())? {
+            return .ok(match self.wire.copy(stream: stream).exchangeText(self.dialect().beginStatement())? {
                 case .answer(_) => .answer(())
                 case let .refused(error) => .refused(error)
             })

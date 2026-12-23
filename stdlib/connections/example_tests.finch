@@ -52,15 +52,19 @@ impl Driver for NoteServer {
         return .ok(Notes(link: Link<NoteError>.over(stream)))
     }
     func close(_ connection: Notes) { connection.link.close() }
-    func readiness(_ connection: Notes) -> Readiness { if connection.link.isQuiet() { .ready } else { .unusable } }
+    func readiness(_ connection: Notes) -> Readiness { connection.link.readiness() }
+    func lend<T>(_ connection: Notes, _ body: (Notes) -> Result<T, NoteError>) -> Result<T, NoteError> {
+        connection.link.lend { link in body(Notes(link: link)) }
+    }
     func skip(_ connection: Notes, from stream: WireStream) -> Result<Void, NoteError> { noteReply(stream).map { _ in () } }
 }
 
 impl TestedDriver for NoteServer {
-    func number(_ connection: Notes, _ n: Int) -> Result<Int, NoteError> { noteNumber(connection.get(f"{n}")) }
-    func slowNumber(_ connection: Notes, _ n: Int) -> Result<Int, NoteError> { noteNumber(connection.send(f"SLOW {n}")) }
-    func refused(_ connection: Notes) -> Result<Int, NoteError> { noteNumber(connection.send("WHAT")) }
-    func block<T>(_ connection: Notes, _ body: (Notes) -> Result<T, NoteError>) -> Result<T, NoteError> { connection.hold(body) }
+    func accepted(_ connection: Notes) -> Result<Void, NoteError> { connection.get("today").map { _ in () } }
+    func refused(_ connection: Notes) -> Result<Void, NoteError> { connection.send("WHAT").map { _ in () } }
+    func number(_ connection: Notes, _ n: Int) -> Result<Int, NoteError>? { .some(noteNumber(connection.get(f"{n}"))) }
+    func slowNumber(_ connection: Notes, _ n: Int) -> Result<Int, NoteError>? { .some(noteNumber(connection.send(f"SLOW {n}"))) }
+    func block<T>(_ connection: Notes, _ body: (Notes) -> Result<T, NoteError>) -> Result<T, NoteError>? { .some(connection.hold(body)) }
     // The server answers and then hangs up.
     func hangUp(_ connection: Notes) -> Result<Void, NoteError>? { .some(connection.send("QUIT").map { _ in () }) }
     func skipOne(_ connection: Notes) -> Result<Void, NoteError>? {
@@ -136,21 +140,49 @@ impl Driver for CarelessServer {
 }
 
 impl TestedDriver for CarelessServer {
-    func number(_ connection: CarelessNotes, _ n: Int) -> Result<Int, NoteError> { connection.send(f"GET {n}") }
-    func slowNumber(_ connection: CarelessNotes, _ n: Int) -> Result<Int, NoteError> { connection.send(f"SLOW {n}") }
-    func refused(_ connection: CarelessNotes) -> Result<Int, NoteError> { connection.send("WHAT") }
-    func block<T>(_ connection: CarelessNotes, _ body: (CarelessNotes) -> Result<T, NoteError>) -> Result<T, NoteError> { body(connection) }
+    func accepted(_ connection: CarelessNotes) -> Result<Void, NoteError> { connection.send("GET 1").map { _ in () } }
+    func refused(_ connection: CarelessNotes) -> Result<Void, NoteError> { connection.send("WHAT").map { _ in () } }
+    func number(_ connection: CarelessNotes, _ n: Int) -> Result<Int, NoteError>? { .some(connection.send(f"GET {n}")) }
+    func slowNumber(_ connection: CarelessNotes, _ n: Int) -> Result<Int, NoteError>? { .some(connection.send(f"SLOW {n}")) }
+    func block<T>(_ connection: CarelessNotes, _ body: (CarelessNotes) -> Result<T, NoteError>) -> Result<T, NoteError>? { .some(body(connection)) }
 }
 
 @Test
 func kitFindsTheMistakesOfACarelessDriver() {
     // Two readers of one line can also leave a task without a reply, so some checks never end.
     withNoteServer { server in
-        let failures = checkDriver(CarelessServer(inner: server), cancelled: 500, withinSeconds: 3).failures
+        let failures = checkDriver(CarelessServer(inner: server), cancelled: 500, withinMilliseconds: 3000).failures
         for expected in [
             "the outer connection worked inside its block",
             "a kept connection worked after its block",
+            "a kept connection worked after its loan",
+            "readiness called a closed connection ready",
             "a cancelled request changed the answer of another one",
         ] { #expect(failures.contains(expected)) }
+    }
+}
+
+// A server without an echo, a slow request or blocks. The report must say what that leaves out.
+struct MuteServer { let inner: NoteServer }
+
+impl Driver for MuteServer {
+    func open() -> Result<Notes, NoteError> { self.inner.open() }
+    func close(_ connection: Notes) { self.inner.close(connection) }
+    func readiness(_ connection: Notes) -> Readiness { self.inner.readiness(connection) }
+    func lend<T>(_ connection: Notes, _ body: (Notes) -> Result<T, NoteError>) -> Result<T, NoteError> { self.inner.lend(connection, body) }
+}
+
+impl TestedDriver for MuteServer {
+    func accepted(_ connection: Notes) -> Result<Void, NoteError> { self.inner.accepted(connection) }
+    func refused(_ connection: Notes) -> Result<Void, NoteError> { self.inner.refused(connection) }
+}
+
+@Test
+func kitNamesWhatItCouldNotCheck() {
+    withNoteServer { server in
+        #expect(checkDriver(MuteServer(inner: server), cancelled: 300) == KitReport(failures: [], skipped: [
+            "own answers", "a slow request", "a block", "something left open", "a skipped reply",
+            "a server that hangs up", "replies that stop in the middle",
+        ]))
     }
 }

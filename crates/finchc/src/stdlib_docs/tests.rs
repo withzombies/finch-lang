@@ -91,8 +91,8 @@ fn public_resource_owners_have_a_managed_path_in_the_guide() {
                 "Server" => "serve",
                 "Semaphore" => "withPermit",
                 "Pool" | "RedisPool" => "withConnection",
-                "SqlitePool" | "MySqlPool" | "PostgresPool" | "Feeder" | "Hasher"
-                | "TextDecoder" | "CsvParser" | "Sha256Writer" => continue,
+                "SqlitePool" | "SqlPool" | "Feeder" | "Hasher" | "TextDecoder" | "CsvParser"
+                | "Sha256Writer" => continue,
                 _ => "use",
             };
             if !methods.contains(managed_by) {

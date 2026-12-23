@@ -235,14 +235,26 @@ result of the block says whether the whole reply was read:
 | `.ok(.refused(error))` | The reply was read to its end, and it is an error | Stays open |
 | `.err(error)`, `?` or cancellation | Part of the reply may still arrive | Closes |
 
-The easy mistake is the safe one: an early return closes the connection.
+The easy mistake is the safe one: an early return closes the connection. So does a block
+that forgets the end of the reply, if that has arrived already. A driver whose server also
+sends messages that nobody asked for turns this off with `serverSendsNotices: true`.
 
-`hold` is what a transaction uses. It gives the connection to one block, and `held`
-carries the number of that block, as `tx` does.
+`hold` is what a transaction uses. It gives the connection to one block, and `held` stops
+working when that block ends. A transaction holds a second block inside the first and sends
+`COMMIT` or `ROLLBACK` after it. A statement that still waited for its turn then gets an
+error. Without this it ran after the transaction and stayed.
 
-A driver also says how to open a connection, how to close it, whether it is clean, and
-how to read one whole reply and drop it. The last is for later, as described
-[below](#several-requests-at-once). `Pool.of(server, limit: 8)` is then a complete pool.
+A driver also says how to open a connection, how to close it, whether it is clean and how to
+make a connection for one loan. It can say how to read one whole reply and drop it, which is
+for later, as described [below](#several-requests-at-once). `Pool.of(server, limit: 8)` is
+then a complete pool, and a connection that a task keeps after its loan returns an error.
+
+The options of the pool are methods that return the same pool: `waitingAtMost`,
+`openingAtMost` and `replacingAfter`. `pingingAfterIdle` and `resettingBetweenLoans` exist
+only if the driver has such a request. Otherwise the program does not compile.
+
+The database servers share one more type, `sql.SqlPool`, which runs statements and
+transactions on such a pool. `PostgresPool` and `MySqlPool` are names for it.
 
 | Client | Uses |
 | --- | --- |
@@ -253,8 +265,9 @@ how to read one whole reply and drop it. The last is for later, as described
 
 ### Tests that every driver can run
 
-The module has a test kit. A driver tells it how to connect, ask for a number, make a
-slow request and leave a transaction open. The kit then tries each mistake in this
+The module has a test kit. A driver tells it how to connect and make a request, and, if the
+server can, how to ask for a number, make a slow request and leave a transaction open. The
+report names what was not checked. The kit tries each mistake in this
 document, cancels thousands of requests at every step, cuts a reply at every byte and
 counts whether each connection came back. It works with a scripted server or a real one.
 

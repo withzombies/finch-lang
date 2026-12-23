@@ -54,6 +54,13 @@ func checkSqlite(_ report: Report, _ s: Settings) {
         let result = sqlite.open(path).andThen { db in db.query("SELECT * FROM sqlite_master", params: none) }
         return that(result.isErr, "a text file was opened")
     }
+    report.check("pool ends a transaction for late tasks") {
+        let pool = done(sqlite.openPool(s.folder + "/late.db", maxConnections: 2), "pool")?
+        _ = run(pool, "CREATE TABLE IF NOT EXISTS late_rows (n INT)")?
+        lateStatements(pool)?
+        pool.close()
+        return .ok(())
+    }
     report.check("pool used inside its own transaction") {
         let pool = done(sqlite.openPool(":memory:", maxConnections: 1), "pool")?
         return refusedInside(pool)

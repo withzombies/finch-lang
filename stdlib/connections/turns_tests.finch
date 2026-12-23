@@ -237,7 +237,7 @@ func turnsCancellationFreesTheTurn() {
         log.block("interrupted") { _ in tasks.sleep(milliseconds: 5000) }
     }
     #expect(inside.isErr)
-    #expect(log.session.line.holder.read() == 0)
+    #expect(log.session.isIdle())
     _ = log.block("next") { log in _ = log.run("works") }
     #expect(log.read() == ["begin long", "end long", "begin interrupted", "begin next", "works", "end next"])
 }
@@ -253,7 +253,7 @@ func sessionsOfTwoConnectionsAreIndependent() {
         }
         #expect(a.run("a after b").isOk)
     }
-    #expect(a.session.line.holder.read() == 0 && b.session.line.holder.read() == 0)
+    #expect(a.session.isIdle() && b.session.isIdle())
 }
 
 @Test
@@ -277,4 +277,130 @@ func turnsManyTasksNeverMix() {
         return n
     }
     #expect(mixed.read() == 0)
+}
+
+// A driver sends COMMIT after the inner block. Tasks of an outer scope try to get in later.
+@Test
+func turnsNothingFollowsTheEndOfAnInnerBlock() {
+    let late = Atomic(0)
+    let refused = Atomic(0)
+    for _ in 0..<300 {
+        let ended = OpenFlag()
+        let turns = newTurns()
+        withScope { scope in
+            let begun = Atomic(0)
+            _ = turns.hold { outer in
+                let inner: Result<Int, TestError> = outer.hold { held in
+                    for _ in 0..<4 {
+                        scope.spawn {
+                            for _ in 0..<50 {
+                                let answer = held.run { () -> Result<Int, TestError> in
+                                    if ended.isOpen.read() > 0 { _ = late.add(1) }
+                                    tasks.yieldNow()
+                                    return .ok(1)
+                                }
+                                if answer.isErr { _ = refused.add(1) }
+                                _ = begun.add(1)
+                            }
+                        }
+                    }
+                    while begun.read() < 2 { tasks.yieldNow() }
+                    return .ok(1)
+                }
+                #expect(inner == .ok(1))
+                // The turns of the outer block still work. This is the COMMIT.
+                return outer.run { () -> Result<Int, TestError> in .ok(ended.isOpen.add(1)) }
+            }
+        }
+    }
+    #expect(late.read() == 0 && refused.read() > 0)
+}
+
+@Test
+func turnsUndoACancelledBlockBeforeTheNextWork() {
+    let server = OpenFlag()
+    let turns = Turns<TestError>.create {
+        if server.isOpen.read() == 0 { return .ok(nil) }
+        _ = server.isOpen.add(-1)
+        return .ok(.some("a transaction"))
+    }
+    let look = { () -> Result<Int, TestError> in .ok(server.isOpen.read()) }
+    let cutBlock = {
+        let cut = tasks.withTimeout(milliseconds: 5) {
+            turns.hold { held in
+                _ = held.run { () -> Result<Int, TestError> in .ok(server.isOpen.add(1)) }
+                tasks.sleep(milliseconds: 60_000)
+                return Result<Int, TestError>.ok(1)
+            }
+        }
+        #expect(cut.isErr && server.isOpen.read() == 1)
+    }
+    cutBlock()
+    #expect(turns.run(look) == .ok(0))
+    cutBlock()
+    #expect(turns.hold { held in held.run(look) } == .ok(0))
+    // The same for a single request.
+    let cut = tasks.withTimeout(milliseconds: 5) {
+        turns.run { () -> Result<Int, TestError> in
+            _ = server.isOpen.add(1)
+            tasks.sleep(milliseconds: 60_000)
+            return .ok(1)
+        }
+    }
+    #expect(cut.isErr && turns.run(look) == .ok(0))
+}
+
+@Test
+func turnsTryAgainToUndoWhatFailed() {
+    let broken = OpenFlag()
+    _ = broken.isOpen.add(1)
+    let turns = Turns<TestError>.create {
+        if broken.isOpen.read() == 0 { return .ok(nil) }
+        _ = broken.isOpen.add(-1)
+        return .err(.server("cannot undo"))
+    }
+    let one = { () -> Result<Int, TestError> in .ok(1) }
+    #expect(turns.run(one) == .err(.server("cannot undo")))
+    #expect(turns.run(one) == .ok(1))
+}
+
+@Test
+func turnsOfALoanEndWithIt() {
+    let turns = newTurns()
+    let one = { () -> Result<Int, TestError> in .ok(1) }
+    let kept: Mutex<Turns<TestError>?> = Mutex(nil)
+    turns.lend { lent in
+        _ = kept.update { _ in .some(lent) }
+        #expect(lent.run(one) == .ok(1))
+        let block = lent.hold { held in
+            // Like the connection itself, a loan is refused inside its block.
+            #expect(isRefused(lent.run(one)) && isRefused(turns.run(one)))
+            return held.run(one)
+        }
+        #expect(block == .ok(1))
+    }
+    guard let old = kept.read() else {
+        #expect(false)
+        return
+    }
+    #expect(isRefused(old.run(one)) && isRefused(old.hold { held in held.run(one) }))
+    #expect(turns.run(one) == .ok(1))
+    // A request that waited while its loan ended.
+    withScope { scope in
+        let begun = Gate()
+        turns.lend { lent in
+            scope.spawn {
+                _ = turns.run { () -> Result<Int, TestError> in
+                    begun.open()
+                    tasks.sleep(milliseconds: 30)
+                    return .ok(1)
+                }
+            }
+            begun.wait { tasks.sleep(milliseconds: 1) }
+            #expect(!turns.isIdle())
+            scope.spawn { #expect(isRefused(lent.run(one))) }
+            tasks.sleep(milliseconds: 5)
+        }
+    }
+    #expect(turns.isIdle())
 }

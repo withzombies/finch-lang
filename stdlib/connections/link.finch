@@ -23,33 +23,45 @@
 pub struct Link<E: ConnectionError & Send> {
     let stream: WireStream
     let turns: Turns<E>
+    let serverSendsNotices: Bool
 }
 
 impl<E: ConnectionError & Send> Link<E> {
     /// Shares `stream`, which is connected and logged in. Use it only through the link
     /// from now on. The server keeps nothing open between two requests.
-    pub static func over(_ stream: WireStream) -> Link<E> {
-        Link(stream: stream, turns: Turns<E>.create { .ok(nil) })
+    ///
+    /// If more has arrived than one reply, the link closes the connection, because the rest
+    /// would answer the next request. Set `serverSendsNotices` for a server that also sends
+    /// messages that nobody asked for. The driver must then tell them from replies.
+    pub static func over(_ stream: WireStream, serverSendsNotices: Bool = false) -> Link<E> {
+        Link(stream: stream, turns: Turns<E>.create { .ok(nil) }, serverSendsNotices: serverSendsNotices)
     }
 
     /// Shares `stream` with a server that can keep something open, such as a transaction.
     /// `undo` runs before the connection goes to somebody else. It ends what is open and
     /// returns its name, or returns nil. After an error the link closes the connection.
-    pub static func over(_ stream: WireStream, undo: ((WireStream) -> Result<String?, E>) & Send) -> Link<E> {
-        Link(stream: stream, turns: Turns<E>.create {
+    pub static func over(
+        _ stream: WireStream, serverSendsNotices: Bool = false, undo: ((WireStream) -> Result<String?, E>) & Send
+    ) -> Link<E> {
+        let clock = TurnClock()
+        let turns = Turns<E>.with(clock) {
             // Closing ends everything on the server too.
             if stream.isClosed() { return .ok(nil) }
-            let undone = stream.exchange(undo)
+            let undone = stream.during(clock, canSend: true).exchange(undo)
             if undone.isErr { stream.close() }
             return undone
-        })
+        }
+        return Link(stream: stream, turns: turns, serverSendsNotices: serverSendsNotices)
     }
 
     /// Sends `message` when it is this task's turn and reads the reply with `read`.
     ///
     /// `read` returns `.ok(.answer(value))` or `.ok(.refused(error))` after the last byte
     /// of the reply. The connection closes if it returns `.err` or is cancelled, because
-    /// the rest of the reply could answer a later request. `read` cannot send.
+    /// the rest of the reply could answer a later request. It also closes if `read` left
+    /// bytes that have arrived. Bytes that arrive later go unnoticed, so read to the end.
+    ///
+    /// `read` cannot send, and its stream stops working when `read` returns.
     pub func request<T>(
         _ message: [UInt8], _ read: (WireStream) -> Result<Reply<T, E>, E>
     ) -> Result<T, E> {
@@ -64,17 +76,24 @@ impl<E: ConnectionError & Send> Link<E> {
     /// Like `request`, for one that sends again after it has read something, or that needs
     /// the state of the connection to write its message. `body` sends and reads.
     pub func withTurn<T>(_ body: (WireStream) -> Result<Reply<T, E>, E>) -> Result<T, E> {
-        self.turns.run { self.complete { body(self.stream) } }
+        self.turns.run { self.complete { body(self.now(canSend: true)) } }
     }
 
     /// Gives the connection to `body` until it ends, for a transaction for example. Child
     /// tasks can use the link that `body` receives. It returns an error after the block, and
     /// so does this link inside the block. If `body` is cancelled, the connection closes.
+    ///
+    /// The link of a block can hold a smaller block. Send the last request of a transaction
+    /// after that, and no late request of the inner block can follow it.
     pub func hold<T>(_ body: (Link<E>) -> Result<T, E>) -> Result<T, E> {
         self.turns.hold { turns in
-            self.stream.exchange { _ in body(Link(stream: self.stream, turns: turns)) }
+            self.stream.exchange { _ in body(self.copy(turns: turns)) }
         }
     }
+
+    /// Runs `body` with a link that works like this one until `body` returns. Implement
+    /// `Driver.lend` with it.
+    pub func lend<T>(_ body: (Link<E>) -> T) -> T { self.turns.lend { turns in body(self.copy(turns: turns)) } }
 
     /// Uses the connection for one block and closes it on every exit.
     pub func use<T>(_ body: (Link<E>) -> T) -> T { self.stream.use { _ in body(self) } }
@@ -92,8 +111,13 @@ impl<E: ConnectionError & Send> Link<E> {
     /// Whether this end was closed, by the program or after a failed request.
     pub func isClosed() -> Bool { self.stream.isClosed() }
 
-    /// Whether both ends are open and nothing waits to be read. This never waits.
-    pub func isQuiet() -> Bool { self.stream.isQuiet() }
+    /// Whether both ends are open, no task uses the connection and nothing waits to be read.
+    /// This never waits. During a request it is false.
+    pub func isQuiet() -> Bool { self.turns.isIdle() && self.stream.isQuiet() }
+
+    /// What `Driver.readiness` returns for a server that keeps nothing open: `.ready` if the
+    /// link is quiet, and otherwise `.unusable`.
+    pub func readiness() -> Readiness { if self.isQuiet() { .ready } else { .unusable } }
 
     // Sending and receiving are two steps and only `complete` joins them, so that several
     // requests can be on their way at once later.
@@ -102,19 +126,19 @@ impl<E: ConnectionError & Send> Link<E> {
     }
 
     func receive<T>(_ read: (WireStream) -> Result<Reply<T, E>, E>) -> Result<Reply<T, E>, E> {
-        read(self.stream.readingOnly())
+        read(self.now(canSend: false))
     }
 
-    // Closes the connection unless a whole reply was read.
+    func now(canSend: Bool) -> WireStream { self.stream.during(self.turns.line.clock, canSend: canSend) }
+
+    // Closes the connection unless a whole reply was read, and nothing else.
     func complete<T>(_ exchange: () -> Result<Reply<T, E>, E>) -> Result<T, E> {
         if self.stream.isClosed() { return .err(E.from(.closed)) }
-        match self.stream.exchange({ _ in exchange() }) {
-            case let .ok(.answer(value)) => { return .ok(value) }
-            case let .ok(.refused(error)) => { return .err(error) }
-            case let .err(error) => {
-                self.stream.close()
-                return .err(error)
-            }
+        let reply = self.stream.exchange { _ in exchange() }
+        if reply.isErr || (!self.serverSendsNotices && self.stream.bufferedCount() > 0) { self.stream.close() }
+        return match reply? {
+            case let .answer(value) => .ok(value)
+            case let .refused(error) => .err(error)
         }
     }
 }

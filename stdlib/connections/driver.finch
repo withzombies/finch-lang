@@ -1,22 +1,48 @@
-// Tell a `Pool` how to open, check and close the connections of one kind of server.
+// Tell a `Pool` how to open, check and close the connections of one kind of server. This
+// is a whole client with a pool, for a server that answers `GET name` with one line.
 //
 // ```finch
 // import connections
-// enum CounterError: Equatable, Debug { case problem(connections.Problem) }
-// impl connections.ConnectionError for CounterError {
-//     static func from(_ problem: connections.Problem) -> CounterError { .problem(problem) }
+// enum NoteError: Equatable, Debug { case problem(connections.Problem) }
+// impl connections.ConnectionError for NoteError {
+//     static func from(_ problem: connections.Problem) -> NoteError { .problem(problem) }
 // }
-// class Counter { let used: Atomic<Int> = Atomic(0) }
-// struct Counters {}
-// impl connections.Driver for Counters {
-//     func open() -> Result<Counter, CounterError> { .ok(Counter()) }
-//     func close(_ connection: Counter) {}
-//     func readiness(_ connection: Counter) -> connections.Readiness { .ready }
+//
+// struct Notes { let link: connections.Link<NoteError> }
+// impl Notes {
+//     func get(_ name: String) -> Result<String, NoteError> {
+//         self.link.request(f"GET {name}\n".utf8.toArray()) { stream in
+//             .ok(.answer(stream.readLine().mapError { e in NoteError.problem(.io(e)) }?))
+//         }
+//     }
 // }
-// let pool = connections.Pool.of(Counters(), limit: 2)
-// precondition(pool.withConnection { counter in .ok(counter.used.add(1)) } == .ok(1))
-// // The same connection again.
-// precondition(pool.withConnection { counter in .ok(counter.used.add(1)) } == .ok(2))
+//
+// struct NoteServer { let dialer: connections.WireDialer }
+// impl connections.Driver for NoteServer {
+//     func open() -> Result<Notes, NoteError> {
+//         let stream = self.dialer.dial("notes").mapError { e in NoteError.problem(.io(e)) }?
+//         return .ok(Notes(link: connections.Link<NoteError>.over(stream)))
+//     }
+//     func close(_ connection: Notes) { connection.link.close() }
+//     func readiness(_ connection: Notes) -> connections.Readiness { connection.link.readiness() }
+//     func lend<T>(_ connection: Notes, _ body: (Notes) -> Result<T, NoteError>) -> Result<T, NoteError> {
+//         connection.link.lend { link in body(Notes(link: link)) }
+//     }
+// }
+//
+// // A server in memory, with one note for one client.
+// let network = connections.MemoryNetwork.create()
+// network.listen("notes").use { listener in
+//     let pool = connections.Pool.of(NoteServer(dialer: connections.WireDialer.memory(network)), limit: 8)
+//     withScope { scope in
+//         scope.spawn {
+//             guard case let .ok(client) = listener.accept(), client.readLine().isOk else { return }
+//             _ = client.writeText("Buy seeds\n")
+//         }
+//         precondition(pool.withConnection { notes in notes.get("today") } == .ok("Buy seeds"))
+//     }
+//     pool.close()
+// }
 // ```
 
 /// Whether a connection can go to the next borrower.
@@ -31,34 +57,47 @@ pub enum Readiness: Equatable, Debug {
 }
 
 /// What a `Pool` needs to know about one kind of server. Tasks call these at the same time,
-/// for different connections.
+/// for different connections. `checkDriver` tries them.
 pub trait Driver {
     /// Tasks can share it, and it keeps working when they move to another thread.
     associatedtype Connection: Send
     /// The error of every call. It has a place for the problems of the pool.
     associatedtype Failure: ConnectionError & Send
 
-    /// Connects, logs in and makes the settings that every borrower wants.
+    /// Connects, logs in and makes the settings that every borrower wants. The pool cancels
+    /// this when it takes too long.
     func open() -> Result<Self.Connection, Self.Failure>
 
     /// Closes a connection. The pool can call this twice for the same one.
     func close(_ connection: Self.Connection)
 
     /// Looks at a connection without waiting for the server. The pool asks before it lends
-    /// one and again when it comes back.
+    /// one and again when it comes back. `Link.readiness` answers this for a server that
+    /// keeps nothing open. Always returning `.ready` keeps dead connections in the pool.
     func readiness(_ connection: Self.Connection) -> Readiness
 
-    /// Reads one whole reply from `stream` and drops it. The pool does not call this yet. It
-    /// is for several requests at once on one connection, where a cancelled request must
-    /// drop its own reply. Without it, a cancelled request closes the connection.
+    /// Runs `body` with a connection for one loan, which must refuse to work afterwards. Use
+    /// `Link.lend` or `Turns.lend`. Without this, a task that keeps the connection can use it
+    /// together with the next borrower.
+    func lend<T>(
+        _ connection: Self.Connection, _ body: (Self.Connection) -> Result<T, Self.Failure>
+    ) -> Result<T, Self.Failure> { body(connection) }
+
+    /// You can ignore this one. Nothing calls it yet. It reads one whole reply from `stream`
+    /// and drops it, for a later version that sends several requests at once.
     func skip(_ connection: Self.Connection, from stream: WireStream) -> Result<Void, Self.Failure> {
         .err(failure(.misuse("this driver cannot skip a reply")))
     }
+}
 
-    /// Asks the server for a sign of life, for `pingAfterIdle`. Nil if there is no such request.
-    func ping(_ connection: Self.Connection) -> Result<Void, Self.Failure>? { nil }
+/// A driver that can ask for a sign of life. It allows `Pool.pingingAfterIdle`.
+pub trait PingingDriver: Driver {
+    /// Sends the cheapest request that the server answers.
+    func ping(_ connection: Self.Connection) -> Result<Void, Self.Failure>
+}
 
-    /// Removes the settings that a borrower made, for `resetsBetween`. Nil if the server
-    /// cannot do that.
-    func reset(_ connection: Self.Connection) -> Result<Void, Self.Failure>? { nil }
+/// A driver that can restore a new connection's settings. It allows `Pool.resettingBetweenLoans`.
+pub trait ResettingDriver: Driver {
+    /// Removes the settings that a borrower made.
+    func reset(_ connection: Self.Connection) -> Result<Void, Self.Failure>
 }

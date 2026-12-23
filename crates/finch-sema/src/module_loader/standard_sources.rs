@@ -339,6 +339,7 @@ standard_modules! {
     ],
     "sql" => STD_SQL [
         "sql/sql",
+        "sql/pool",
         "sql/values",
         "sql/rows",
         "sql/placeholders",

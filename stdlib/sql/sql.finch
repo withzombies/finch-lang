@@ -156,7 +156,9 @@ pub func withTransaction<DB: SqlExecutor, T>(_ db: DB, body: (DB) -> Result<T, S
             case .ok(_) => {}
             case let .err(e) => { return .err(.transaction(f"BEGIN failed: {e}")) }
         }
-        let result = body(conn)
+        // The argument of `body` ends here, before COMMIT. A statement of a late task that
+        // still waits for its turn would otherwise run after the transaction.
+        let result = conn.pinned(body)
         match result {
             case let .ok(value) => {
                 match conn.commitTransaction() {

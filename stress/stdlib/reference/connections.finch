@@ -33,7 +33,7 @@ impl connections.Driver for RefServer {
 @Test
 func onlyTheConnectionPastItsMaximumAgeIsReplaced() {
     let server = RefServer()
-    let pool = connections.Pool.of(server, limit: 2, maximumAge: .some(600))
+    let pool = connections.Pool.of(server, limit: 2).replacingAfter(milliseconds: 600)
     let both = { () -> [Int] in
         let inside = Atomic(0)
         return [1, 2].parMapOrdered(limit: 2) { _ in

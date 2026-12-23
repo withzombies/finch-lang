@@ -360,10 +360,8 @@ func pgPoolReplacesAConnectionThatTheServerClosedWhileItWasIdle() {
             }
             if case let .ok(raw) = listener.accept() { servePgConnection(raw, opts, state) }
         }
-        // `pinned` sends nothing itself, so the one message is this query.
-        #expect(pool.pinned { db in
-            db.pool.withConnection { conn in conn.simpleQuery("SELECT 1") }
-        }.isOk)
+        // Without parameters this is a single message.
+        #expect(sql.exec(pool, "SELECT 1").isOk)
         _ = restart.add(1)
         while restart.read() < 2 { tasks.sleep(milliseconds: 1) }
         let name = sql.queryOne(pool, "SELECT * FROM users WHERE id = $1", params: [.int(1)], decodeRow: { r in r.text("name") })

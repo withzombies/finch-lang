@@ -220,9 +220,9 @@ func mysqlMalformedRowDoesNotLeakIntoNextQuery() {
     #expect(writePacket(pair.1, seq: 3, payload: [1]).isOk)
     #expect(writePacket(pair.1, seq: 4, payload: [1, 65]).isOk)
     #expect(writePacket(pair.1, seq: 5, payload: myBuildEofPacket()).isOk)
-    #expect(writePacket(pair.1, seq: 1, payload: myBuildOkPacket(affected: 3, lastId: 0)).isOk)
 
     #expect(client.textQuery("SELECT name FROM birds").isErr)
+    #expect(writePacket(pair.1, seq: 1, payload: myBuildOkPacket(affected: 3, lastId: 0)).isOk)
     let next = client.textQuery("UPDATE birds SET seen = 1").ok()
     #expect(next?.rowsAffected == .some(3))
     client.close()

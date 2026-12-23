@@ -108,7 +108,9 @@ impl SqlitePool {
             return body(if waited < limit { limit - waited } else { 0 })
         }
         if let answer = answer { return answer }
-        return .err(sql.SqlError.from(connections.stillBusy(waiting: limit, for: "the turn to write", behind: [self.writers.now.read()])))
+        let (writer, since) = self.writers.now.read()
+        let elapsed = (rt_monotonic_micros() - since) / 1000
+        return .err(sql.SqlError.from(connections.stillBusy(waiting: limit, for: "the turn to write", behind: [(writer, elapsed)])))
     }
 
     func lend<T>(for purpose: String, _ limit: Int, _ body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
@@ -131,7 +133,13 @@ impl connections.Driver for SqliteFile {
 
     func readiness(_ connection: SqliteDb) -> connections.Readiness {
         if connection.handle.inTransaction() { return .leftOpen("a transaction") }
-        return if connection.isClosed() { .unusable } else { .ready }
+        return if connection.isClosed() || !connection.turns.isIdle() { .unusable } else { .ready }
+    }
+
+    func lend<T>(
+        _ connection: SqliteDb, _ body: (SqliteDb) -> Result<T, sql.SqlError>
+    ) -> Result<T, sql.SqlError> {
+        connection.turns.lend { turns in body(SqliteDb(handle: connection.handle, turns: turns)) }
     }
 }
 
@@ -193,8 +201,7 @@ impl sql.SqlExecutor for SqlitePool {
     }
 
     func pinned<T>(_ body: (SqlitePool) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        if self.pool.isLending() { return body(self) }
-        return self.writing("a transaction") { limit in
+        self.writing("a transaction") { limit in
             self.lend(for: "a transaction", limit) { conn in conn.pinned { conn in
                 body(self.copy(pool: self.pool.lending(conn)))
             } }

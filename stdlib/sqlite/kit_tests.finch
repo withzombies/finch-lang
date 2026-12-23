@@ -1,19 +1,18 @@
 // The checks that every driver runs. SQLite has no stream, so there is no reply to cut.
 
 impl connections.TestedDriver for SqliteFile {
-    func number(_ connection: SqliteDb, _ n: Int) -> Result<Int, sql.SqlError> {
-        sql.queryOne(connection, "SELECT $1 AS n", params: [.int(n)]) { row in row.int("n") }
+    func accepted(_ connection: SqliteDb) -> Result<Void, sql.SqlError> { connection.execBatch("SELECT 1").map { _ in () } }
+    func refused(_ connection: SqliteDb) -> Result<Void, sql.SqlError> { connection.execBatch("SELECT n FROM missing").map { _ in () } }
+    func number(_ connection: SqliteDb, _ n: Int) -> Result<Int, sql.SqlError>? {
+        .some(sql.queryOne(connection, "SELECT $1 AS n", params: [.int(n)]) { row in row.int("n") })
     }
-    func slowNumber(_ connection: SqliteDb, _ n: Int) -> Result<Int, sql.SqlError> {
+    func slowNumber(_ connection: SqliteDb, _ n: Int) -> Result<Int, sql.SqlError>? {
         let text = "WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 20000) SELECT max(i) * 0 + $1 AS n FROM c"
-        return sql.queryOne(connection, text, params: [.int(n)]) { row in row.int("n") }
-    }
-    func refused(_ connection: SqliteDb) -> Result<Int, sql.SqlError> {
-        sql.queryOne(connection, "SELECT n FROM missing") { row in row.int("n") }
+        return .some(sql.queryOne(connection, text, params: [.int(n)]) { row in row.int("n") })
     }
     func block<T>(
         _ connection: SqliteDb, _ body: (SqliteDb) -> Result<T, sql.SqlError>
-    ) -> Result<T, sql.SqlError> { connection.pinned(body) }
+    ) -> Result<T, sql.SqlError>? { .some(connection.pinned(body)) }
     func leaveOpen(_ connection: SqliteDb) -> Result<Void, sql.SqlError>? {
         .some(connection.execBatch("BEGIN").map { _ in () })
     }

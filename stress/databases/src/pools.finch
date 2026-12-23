@@ -46,6 +46,14 @@ func pools<K: PoolKit>(_ report: Report, _ kit: K) {
     report.check("pool session ends before commit") { endsBeforeCommit(kit) }
     report.check("pool session ends during a query") { endsDuringQuery(kit) }
     report.check("pool refuses work after close") { closedPool(kit) }
+    report.check("pool ends a transaction for late tasks") {
+        let pool = kit.make(2)
+        _ = done(sql.exec(pool, "DROP TABLE IF EXISTS late_rows"), "drop")?
+        _ = done(sql.exec(pool, "CREATE TABLE late_rows (n INT)"), "create")?
+        lateStatements(pool)?
+        kit.close(pool)
+        return .ok(())
+    }
     report.check("pool used inside its own transaction") {
         let pool = kit.make(1)
         refusedInside(pool)?
@@ -53,6 +61,33 @@ func pools<K: PoolKit>(_ report: Report, _ kit: K) {
         kit.close(pool)
         return .ok(())
     }
+}
+
+/// Tasks of an outer scope still send statements when their transaction ends. None of them
+/// may run after the ROLLBACK, because it would then stay.
+func lateStatements<C: sql.SqlExecutor & Send>(_ pool: C) -> Result<Void, String> {
+    for _ in 0..<30 {
+        let refused = Atomic(0)
+        withScope { scope in
+            let begun = Atomic(0)
+            let undone: Result<Int, sql.SqlError> = sql.withTransaction(pool) { tx in
+                for _ in 0..<4 {
+                    scope.spawn {
+                        for n in 0..<20 {
+                            if sql.exec(tx, "INSERT INTO late_rows VALUES ($1)", params: [.int(n)]).isErr { _ = refused.add(1) }
+                            _ = begun.add(1)
+                        }
+                    }
+                }
+                while begun.read() < 4 { tasks.yieldNow() }
+                return .err(.decode("undo"))
+            }
+            precondition(undone == .err(.decode("undo")))
+        }
+        same(one(pool, "SELECT COUNT(*) FROM late_rows")?, .int(0), "rows after a rollback")?
+        that(refused.read() > 0, "every task ended in time, so nothing was tested")?
+    }
+    return .ok(())
 }
 
 /// A transaction holds the only connection. Its own block must not wait for it.

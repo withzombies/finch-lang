@@ -23,8 +23,9 @@
 //
 // let (client, server) = connections.WireStream.memoryPair()
 // let link = connections.Link<NoteError>.over(client)
-// precondition(server.writeText("OK Ada\nERR no such note\n").isOk)
+// precondition(server.writeText("OK Ada\n").isOk)
 // precondition(get(link, "first") == .ok("OK Ada"))
+// precondition(server.writeText("ERR no such note\n").isOk)
 // precondition(get(link, "second") == .err(.server("ERR no such note")))
 // ```
 
@@ -75,7 +76,7 @@ impl Display for Problem {
     func description() -> String {
         match self {
             case let .io(error) => error.description()
-            case .closed => "the connection is closed"
+            case .closed => "the connection or its pool was closed"
             case let .busy(text) => text
             case let .misuse(text) => text
             case let .leftOpen(what) => f"{what} was still open, so its work was undone"

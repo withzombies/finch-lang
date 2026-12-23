@@ -24,6 +24,9 @@
 /// How long a call waits for a connection of a pool unless the program says otherwise.
 pub let defaultWaitMillis = 30_000
 
+/// How long the server has to finish opening a connection unless the program says otherwise.
+pub let defaultOpenMillis = 30_000
+
 // A server that does not answer a ping or a reset in this time is gone.
 let checkMillis = 5_000
 
@@ -31,18 +34,29 @@ let checkMillis = 5_000
 /// connections in the order in which they asked. Copies are the same pool.
 pub struct Pool<D: Driver & Send> {
     let core: PoolCore<D>
-    /// How long a call waits for a connection, in milliseconds.
+    /// How long a call waits until a connection is free, in milliseconds.
     pub let waitLimit: Int
+    let checks: Checks<D.Connection, D.Failure>
     // Set for the block of a transaction, which has its connection already.
     let held: D.Connection?
+}
+
+// What a call does before it uses a connection. Times are in milliseconds.
+struct Checks<C: Send, E: Send> {
+    let openLimit: Int
+    let maximumAge: Int? = nil
+    let ping: Ping<C, E>? = nil
+    let reset: (((C) -> Result<Void, E>) & Send)? = nil
+}
+
+struct Ping<C: Send, E: Send> {
+    let afterIdle: Int
+    let ask: ((C) -> Result<Void, E>) & Send
 }
 
 class PoolCore<D: Driver & Send> {
     let driver: D
     let limit: Int
-    let pingAfterIdle: Int?
-    let maximumAge: Int?
-    let resetsBetween: Bool
     let gate: Semaphore
     let slots: [Slot<D.Connection>]
     let closed: Atomic<Int> = Atomic(0)
@@ -56,32 +70,34 @@ class PoolCore<D: Driver & Send> {
 
 impl<D: Driver & Send> Pool<D> {
     /// Creates an empty pool of at most `limit` connections, and at least one.
-    ///
-    /// The three checks are off by default, because each costs a round trip or a new
-    /// connection. The pool makes them when it lends a connection, never in the background.
-    /// Times are in milliseconds.
-    ///
-    /// - `pingAfterIdle` asks the server for a sign of life after an idle time. It finds a
-    ///   server that vanished without a word. One that hung up is always found.
-    /// - `maximumAge` replaces a connection that was opened longer ago.
-    /// - `resetsBetween` removes the settings of the last borrower.
-    pub static func of(
-        _ driver: D, limit: Int, pingAfterIdle: Int? = nil, maximumAge: Int? = nil, resetsBetween: Bool = false
-    ) -> Pool<D> {
+    pub static func of(_ driver: D, limit: Int) -> Pool<D> {
         let size = if limit < 1 { 1 } else { limit }
         var slots: [Slot<D.Connection>] = []
         for _ in 0..<size { slots = slots.appending(Slot<D.Connection>.empty()) }
         let core = PoolCore(
-            driver: driver, limit: size, pingAfterIdle: pingAfterIdle, maximumAge: maximumAge,
-            resetsBetween: resetsBetween, gate: Semaphore(size), slots: slots,
-            borrower: tasks.Scoped<Borrower?>(default: nil)
+            driver: driver, limit: size, gate: Semaphore(size), slots: slots, borrower: tasks.Scoped<Borrower?>(default: nil)
         )
-        return Pool(core: core, waitLimit: defaultWaitMillis, held: nil)
+        return Pool(core: core, waitLimit: defaultWaitMillis, checks: Checks(openLimit: defaultOpenMillis), held: nil)
     }
 
-    /// The same pool with another limit for the wait for a connection. Without this, a call
-    /// returns `.busy` after 30 seconds. The limit does not apply to the work itself.
+    /// The same pool with another limit for the wait until a connection is free. Without
+    /// this, a call returns `.busy` after 30 seconds. With 0 it does not wait. The limit
+    /// does not apply to opening a connection or to the work itself.
     pub func waitingAtMost(milliseconds: Int) -> Pool<D> { self.copy(waitLimit: milliseconds) }
+
+    /// The same pool with another limit for opening a connection, which includes the login.
+    /// Without this, a call returns `.io` after 30 seconds.
+    pub func openingAtMost(milliseconds: Int) -> Pool<D> {
+        precondition(milliseconds > 0)
+        return self.copy(checks: self.checks.copy(openLimit: milliseconds))
+    }
+
+    /// The same pool, but its calls replace a connection that was opened longer ago. The
+    /// pool looks when it lends a connection, never in the background.
+    pub func replacingAfter(milliseconds: Int) -> Pool<D> {
+        precondition(milliseconds > 0)
+        return self.copy(checks: self.checks.copy(maximumAge: .some(milliseconds)))
+    }
 
     /// The same pool for the block of a transaction. Every call uses `connection`, which
     /// must refuse to work once the block has ended, as the one from `Link.hold` does.
@@ -97,7 +113,8 @@ impl<D: Driver & Send> Pool<D> {
     /// a cancellation. `purpose` appears in the `.busy` error of others.
     ///
     /// Inside `body` use the connection. A call on the pool returns `.misuse` there, because
-    /// it could wait forever and would not be part of the same transaction.
+    /// it could wait forever and would not be part of the same transaction. After `body` the
+    /// connection returns an error, so do not keep it.
     pub func withConnection<T>(
         for purpose: String = "other work", _ body: (D.Connection) -> Result<T, D.Failure>
     ) -> Result<T, D.Failure> {
@@ -107,14 +124,17 @@ impl<D: Driver & Send> Pool<D> {
         let answer = self.core.gate.withPermit(waitingAtMost: self.waitLimit) { () -> Result<T, D.Failure> in
             let borrower = Borrower()
             return scoped {
-                self.core.borrower.withValue(.some(borrower)) { self.core.lend(for: purpose, body) }
+                self.core.borrower.withValue(.some(borrower)) { self.core.lend(for: purpose, self.checks, body) }
             } onExit: {
                 _ = borrower.done.add(1)
             }
         }
         if let answer = answer { return answer }
         if self.core.isClosed() { return .err(failure(.closed)) }
-        let uses = self.core.slots.filter { slot in !slot.isFree() }.map { slot in slot.content.read() }.map { c in (c.purpose, c.since) }
+        let now = rt_monotonic_micros()
+        let uses = self.core.slots.filter { slot in !slot.isFree() }.map { slot in slot.content.read() }.map { c in
+            (c.purpose, (now - c.since) / 1000)
+        }
         return .err(failure(stillBusy(waiting: self.waitLimit, for: f"one of {self.core.limit} connections", behind: uses)))
     }
 
@@ -126,10 +146,15 @@ impl<D: Driver & Send> Pool<D> {
     }
 
     /// Closes the free connections and refuses new calls with `.closed`. A connection that is
-    /// on loan closes when it comes back.
+    /// on loan closes when it comes back, or when its borrower is cancelled.
     pub func close() {
         _ = self.core.closed.add(1)
-        for slot in self.core.slots { self.core.sweep(slot) }
+        // Take all of them first. If this is cancelled, the rest close without a farewell.
+        var free: [D.Connection] = []
+        for slot in self.core.slots {
+            if let connection = slot.takeWhenClosed() { free = free.appending(connection) }
+        }
+        for connection in free { self.core.driver.close(connection) }
     }
 
     /// Connections that nobody uses now.
@@ -154,17 +179,27 @@ impl<D: Driver & Send> PoolCore<D> {
         return sum
     }
 
-    func lend<T>(for purpose: String, _ body: (D.Connection) -> Result<T, D.Failure>) -> Result<T, D.Failure> {
-        let slot = claimAny(self.slots)
-        let result = scoped {
+    func lend<T>(
+        for purpose: String, _ checks: Checks<D.Connection, D.Failure>, _ body: (D.Connection) -> Result<T, D.Failure>
+    ) -> Result<T, D.Failure> {
+        guard let slot = claimAny(self.slots, unless: self.closed) else { return .err(failure(.closed)) }
+        var used: D.Connection? = nil
+        let result = scoped { () -> Result<T, D.Failure> in
             self.count(self.inUse.add(1))
-            return self.use(slot, purpose, body)
+            let connection = self.connection(slot, purpose, checks)?
+            used = .some(connection)
+            return self.use(slot, connection, body)
         } onExit: {
             // A cancelled task leaves its connection in the slot. The next one looks at it.
+            // If the pool closes, `takeWhenClosed` removes it, and this task has the last
+            // reference.
             _ = self.inUse.add(-1)
             slot.release()
         }
-        if self.isClosed() { self.sweep(slot) }
+        if self.isClosed() {
+            if let connection = used { self.driver.close(connection) }
+            if let connection = slot.takeWhenClosed() { self.driver.close(connection) }
+        }
         return result
     }
 
@@ -177,13 +212,14 @@ impl<D: Driver & Send> PoolCore<D> {
         }
     }
 
-    func use<T>(_ slot: Slot<D.Connection>, _ purpose: String, _ body: (D.Connection) -> Result<T, D.Failure>) -> Result<T, D.Failure> {
-        slot.change { content in content.copy(purpose: purpose, since: rt_monotonic_micros()) }
-        let connection = self.connection(slot)?
-        let result = body(connection)
+    func use<T>(
+        _ slot: Slot<D.Connection>, _ connection: D.Connection, _ body: (D.Connection) -> Result<T, D.Failure>
+    ) -> Result<T, D.Failure> {
+        let result = self.driver.lend(connection, body)
         return match self.driver.readiness(connection) {
             case .ready => {
                 slot.setUsed(rt_monotonic_micros())
+                slot.change { content in content.copy(isLent: false) }
                 result
             }
             case .unusable => {
@@ -197,18 +233,40 @@ impl<D: Driver & Send> PoolCore<D> {
         }
     }
 
-    func connection(_ slot: Slot<D.Connection>) -> Result<D.Connection, D.Failure> {
-        // A waiter may have queued before the pool was closed.
-        if self.isClosed() { return .err(failure(.closed)) }
-        if let parked = slot.content.read().parked {
-            if self.passes(parked, slot.used.read())? { return .ok(parked.connection) }
+    func connection(
+        _ slot: Slot<D.Connection>, _ purpose: String, _ checks: Checks<D.Connection, D.Failure>
+    ) -> Result<D.Connection, D.Failure> {
+        // A waiter may have queued before the pool was closed. `takeWhenClosed` changes the
+        // content too, so one of the two always sees the other.
+        let found = slot.content.withLock { content in
+            if self.isClosed() { return (content, Result<Parked<D.Connection>?, D.Failure>.err(failure(.closed))) }
+            return (content.copy(purpose: purpose, since: rt_monotonic_micros(), isLent: true), .ok(content.parked))
+        }
+        if let parked = found? {
+            if self.passes(parked, slot.used.read(), checks) { return .ok(parked.connection) }
             self.evict(slot, parked.connection)
         }
-        let connection = self.driver.open()?
-        slot.change { content in
-            content.copy(parked: .some(Parked<D.Connection>(connection: connection, opened: rt_monotonic_micros())), opened: content.opened + 1)
+        slot.change { content in content.copy(purpose: "opening a connection", since: rt_monotonic_micros()) }
+        let connection = self.open(within: checks.openLimit)?
+        let opened = Parked<D.Connection>(connection: connection, opened: rt_monotonic_micros())
+        let isParked = slot.content.withLock { content in
+            if self.isClosed() { return (content, false) }
+            let next = content.copy(
+                parked: .some(opened), purpose: purpose, since: opened.opened, isLent: true, opened: content.opened + 1
+            )
+            return (next, true)
         }
-        return .ok(connection)
+        if isParked { return .ok(connection) }
+        self.driver.close(connection)
+        return .err(failure(.closed))
+    }
+
+    func open(within limit: Int) -> Result<D.Connection, D.Failure> {
+        match tasks.withTimeout(milliseconds: limit, { self.driver.open() }) {
+            case let .ok(connection) => .ok(connection)
+            case let .err(.operation(error)) => .err(error)
+            case .err(.expired) => .err(failure(.io(.other(f"the server did not finish opening a connection within {limit} ms"))))
+        }
     }
 
     // If closing is cancelled, the connection is still in the slot and the next borrower
@@ -219,53 +277,50 @@ impl<D: Driver & Send> PoolCore<D> {
         slot.change { content in content.copy(parked: nil, evicted: content.evicted + 1) }
     }
 
-    // Closes the connection of a closed pool, unless a borrower has it. That one calls this
-    // after it gave the slot back, so one of the two always finds it free.
-    func sweep(_ slot: Slot<D.Connection>) {
-        while slot.isFree() {
-            if !slot.claim() { continue }
-            if let parked = slot.content.read().parked {
-                self.driver.close(parked.connection)
-                slot.change { content in content.copy(parked: nil) }
-            }
-            slot.release()
-            return
-        }
-    }
-
-    // Look first, because that costs nothing. An error is one of the program, which asked
-    // for a check that its driver does not have.
-    func passes(_ parked: Parked<D.Connection>, _ used: Int) -> Result<Bool, D.Failure> {
+    // Look first, because that costs nothing.
+    func passes(_ parked: Parked<D.Connection>, _ used: Int, _ checks: Checks<D.Connection, D.Failure>) -> Bool {
         let connection = parked.connection
-        if self.driver.readiness(connection) != .ready { return .ok(false) }
-        if self.maximumAge.isNone && self.pingAfterIdle.isNone && !self.resetsBetween { return .ok(true) }
+        if self.driver.readiness(connection) != .ready { return false }
         let now = rt_monotonic_micros()
-        if let age = self.maximumAge, (now - parked.opened) / 1000 >= age { return .ok(false) }
+        if let age = checks.maximumAge, (now - parked.opened) / 1000 >= age { return false }
         // A reset is a sign of life too.
-        if self.resetsBetween { return self.answers("reset") { self.driver.reset(connection) } }
-        if let idle = self.pingAfterIdle, (now - used) / 1000 >= idle {
-            return self.answers("ping") { self.driver.ping(connection) }
-        }
-        return .ok(true)
-    }
-
-    func answers(_ name: String, _ ask: () -> Result<Void, D.Failure>?) -> Result<Bool, D.Failure> {
-        let answer = tasks.withTimeout(milliseconds: checkMillis) { () -> Result<Result<Void, D.Failure>?, Never> in .ok(ask()) }
-        guard case let .ok(asked) = answer else { return .ok(false) }
-        guard let result = asked else {
-            return .err(failure(.misuse(f"the pool is set to use {name}, but its driver has none")))
-        }
-        return .ok(result.isOk)
+        if let reset = checks.reset { return answers { reset(connection) } }
+        if let ping = checks.ping, (now - used) / 1000 >= ping.afterIdle { return answers { ping.ask(connection) } }
+        return true
     }
 }
 
-/// The problem of a task that waited in vain. `behind` has what each holder does and since
-/// when, in microseconds of the monotonic clock.
+impl<D: PingingDriver & Send> Pool<D> {
+    /// The same pool, but its calls first ask the server for a sign of life if nobody used
+    /// the connection for this long. This finds a server that vanished without a word. One
+    /// that hung up is always found. The question costs a round trip.
+    pub func pingingAfterIdle(milliseconds: Int) -> Pool<D> {
+        precondition(milliseconds > 0)
+        let driver = self.driver()
+        let ping = Ping<D.Connection, D.Failure>(afterIdle: milliseconds, ask: { c in driver.ping(c) })
+        return self.copy(checks: self.checks.copy(ping: .some(ping)))
+    }
+}
+
+impl<D: ResettingDriver & Send> Pool<D> {
+    /// The same pool, but its calls first remove the settings of the last borrower. This
+    /// costs a round trip for each loan of a connection that was used before.
+    pub func resettingBetweenLoans() -> Pool<D> {
+        let driver = self.driver()
+        return self.copy(checks: self.checks.copy(reset: .some({ c in driver.reset(c) })))
+    }
+}
+
+func answers<E: Send>(_ ask: () -> Result<Void, E>) -> Bool {
+    tasks.withTimeout(milliseconds: checkMillis, ask).isOk
+}
+
+/// The problem of a task that waited in vain. `behind` has what each holder does and for
+/// how many milliseconds. The pool uses this, and a driver with a queue of its own can too.
 pub func stillBusy(waiting limit: Int, for what: String, behind holders: [(String, Int)]) -> Problem {
-    let now = rt_monotonic_micros()
-    let uses = holders.sorted(by: { a, b in a.1 < b.1 }).map { holder in
-        let (purpose, since) = holder
-        return f"{shortened(purpose)} for {(now - since) / 1000} ms"
+    let uses = holders.sorted(by: { a, b in a.1 > b.1 }).map { holder in
+        let (purpose, elapsed) = holder
+        return f"{shortened(purpose)} for {elapsed} ms"
     }
     return .busy(f"waited {limit} ms for {what}; in use by {uses.join(", ")}")
 }

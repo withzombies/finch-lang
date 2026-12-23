@@ -14,62 +14,22 @@
 // precondition(sql.exec(pool, "SELECT 1") == .err(.closed))
 // ```
 
-/// Concurrent green-thread PostgreSQL connection pool (`Send`, implementing
-/// `sql.SqlExecutor` and pinning one connection across `sql.withTransaction`).
-pub struct PostgresPool {
-    /// Settings used whenever the pool needs to open a fresh PostgreSQL connection.
-    pub let config: PostgresConfig
-    let pool: connections.Pool<PostgresServer>
-}
+/// Lends PostgreSQL connections to many tasks. Pass it to `sql.exec`, `sql.queryAll` or
+/// `sql.withTransaction` in place of a connection. `sql.SqlPool` has its options.
+pub typealias PostgresPool = sql.SqlPool<PostgresServer>
 
 /// Opens and checks PostgreSQL connections. With it, `connections.Pool.of` makes a pool that
-/// lends the connections themselves and has more options, such as a maximum age.
+/// lends the connections themselves.
 pub struct PostgresServer: Debug {
     /// The settings of every connection.
     pub let config: PostgresConfig
 }
 
-impl PostgresServer {
+impl sql.SqlDriver for PostgresServer {
     /// Connects with these settings.
-    pub static func create(_ config: PostgresConfig) -> PostgresServer { PostgresServer(config: config) }
-}
+    static func create(_ config: PostgresConfig) -> PostgresServer { PostgresServer(config: config) }
 
-impl PostgresPool {
-    /// Creates a lazy pool bounded to at most `maxConnections` concurrent PostgreSQL sessions.
-    pub static func create(_ config: PostgresConfig, maxConnections: Int) -> PostgresPool {
-        PostgresPool(config: config, pool: connections.Pool.of(PostgresServer(config: config), limit: maxConnections))
-    }
-
-    /// The same pool with another limit for the wait for a connection. Without this, a
-    /// call returns `.busy` after 30 seconds. The limit does not apply to the statement.
-    pub func waitingAtMost(milliseconds: Int) -> PostgresPool {
-        self.copy(pool: self.pool.waitingAtMost(milliseconds: milliseconds))
-    }
-
-    /// Number of currently idle connections in the pool.
-    pub func idleCount() -> Int {
-        self.pool.idleCount()
-    }
-
-    /// Total connections opened by this pool so far.
-    pub func openedCount() -> Int {
-        self.pool.openedCount()
-    }
-
-    /// Total broken connections evicted by this pool.
-    pub func evictedCount() -> Int {
-        self.pool.evictedCount()
-    }
-
-    /// Highest number of simultaneous active checkouts observed.
-    pub func peakInUse() -> Int {
-        self.pool.peakInUse()
-    }
-
-    /// Closes idle connections and rejects future checkouts with `.closed`.
-    pub func close() {
-        self.pool.close()
-    }
+    func dialect() -> sql.SqlDialect { .postgres }
 }
 
 impl connections.Driver for PostgresServer {
@@ -78,10 +38,14 @@ impl connections.Driver for PostgresServer {
     func close(_ connection: PostgresConn) { connection.close() }
 
     func readiness(_ connection: PostgresConn) -> connections.Readiness {
-        if connection.wire.inTransaction() {
-            return .leftOpen("a transaction")
-        }
+        if connection.wire.inTransaction() { return .leftOpen("a transaction") }
         return if connection.isQuiet() { .ready } else { .unusable }
+    }
+
+    func lend<T>(
+        _ connection: PostgresConn, _ body: (PostgresConn) -> Result<T, sql.SqlError>
+    ) -> Result<T, sql.SqlError> {
+        connection.link.lend { link in body(PostgresConn(wire: connection.wire, link: link)) }
     }
 
     func skip(_ connection: PostgresConn, from stream: connections.WireStream) -> Result<Void, sql.SqlError> {
@@ -89,31 +53,6 @@ impl connections.Driver for PostgresServer {
     }
 }
 
-impl sql.SqlExecutor for PostgresPool {
-    func dialect() -> sql.SqlDialect {
-        .postgres
-    }
-
-    func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
-        self.pool.withConnection(for: sqlText) { conn in conn.execute(sqlText, params: params) }
-    }
-
-    func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        self.pool.withConnection(for: sqlText) { conn in conn.query(sqlText, params: params) }
-    }
-
-    func beginTransaction() -> Result<Void, sql.SqlError> {
-        self.pool.withConnection(for: "BEGIN") { conn in conn.beginTransaction() }
-    }
-
-    func commitTransaction() -> Result<Void, sql.SqlError> {
-        self.pool.withConnection(for: "COMMIT") { conn in conn.commitTransaction() }
-    }
-
-    func pinned<T>(_ body: (PostgresPool) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        if self.pool.isLending() { return body(self) }
-        return self.pool.withConnection(for: "a transaction") { conn in conn.pinned { conn in
-            body(self.copy(pool: self.pool.lending(conn)))
-        } }
-    }
+impl connections.PingingDriver for PostgresServer {
+    func ping(_ connection: PostgresConn) -> Result<Void, sql.SqlError> { connection.simpleQuery("").map { _ in () } }
 }

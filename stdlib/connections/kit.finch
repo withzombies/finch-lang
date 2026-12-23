@@ -11,50 +11,53 @@
 //     static func from(_ problem: connections.Problem) -> MathError { .problem(problem) }
 // }
 // // A driver without a network. Its connections only take turns.
+// typealias Desk = connections.Turns<MathError>
 // struct Math {}
 // impl connections.Driver for Math {
-//     func open() -> Result<connections.Turns<MathError>, MathError> {
-//         .ok(connections.Turns<MathError>.create { .ok(nil) })
+//     func open() -> Result<Desk, MathError> { .ok(Desk.create { .ok(nil) }) }
+//     func close(_ connection: Desk) {}
+//     func readiness(_ connection: Desk) -> connections.Readiness {
+//         if connection.isIdle() { .ready } else { .unusable }
 //     }
-//     func close(_ connection: connections.Turns<MathError>) {}
-//     func readiness(_ connection: connections.Turns<MathError>) -> connections.Readiness { .ready }
+//     func lend<T>(_ connection: Desk, _ body: (Desk) -> Result<T, MathError>) -> Result<T, MathError> {
+//         connection.lend(body)
+//     }
 // }
 // impl connections.TestedDriver for Math {
-//     func number(_ connection: connections.Turns<MathError>, _ n: Int) -> Result<Int, MathError> {
-//         connection.run { .ok(n) }
+//     func accepted(_ connection: Desk) -> Result<Void, MathError> { connection.run { .ok(()) } }
+//     func refused(_ connection: Desk) -> Result<Void, MathError> { connection.run { .err(.refused) } }
+//     func number(_ connection: Desk, _ n: Int) -> Result<Int, MathError>? { .some(connection.run { .ok(n) }) }
+//     func block<T>(_ connection: Desk, _ body: (Desk) -> Result<T, MathError>) -> Result<T, MathError>? {
+//         .some(connection.hold(body))
 //     }
-//     func slowNumber(_ connection: connections.Turns<MathError>, _ n: Int) -> Result<Int, MathError> {
-//         connection.run { .ok(n) }
-//     }
-//     func refused(_ connection: connections.Turns<MathError>) -> Result<Int, MathError> {
-//         connection.run { .err(.refused) }
-//     }
-//     func block<T>(
-//         _ connection: connections.Turns<MathError>, _ body: (connections.Turns<MathError>) -> Result<T, MathError>
-//     ) -> Result<T, MathError> { connection.hold(body) }
 // }
 // let report = connections.checkDriver(Math(), cancelled: 100)
 // precondition(report.failures == [])
-// // A driver without a stream has no reply to interrupt.
+// // It cannot close a connection or interrupt a reply, and says so.
 // precondition(report.skipped.contains("replies that stop in the middle"))
 // ```
 
-/// What the kit needs from a driver. The first four are requests on one connection. The
+/// What the kit needs from a driver. The first two are requests on one connection. The
 /// others return nil if the server has no such thing, and the report then names the check.
+/// Do not invent an answer, because the kit would then check nothing and not say so.
 pub trait TestedDriver: Driver {
-    /// Asks the server for the number `n` and returns its answer.
-    func number(_ connection: Self.Connection, _ n: Int) -> Result<Int, Self.Failure>
-
-    /// The same, but the server takes a few milliseconds.
-    func slowNumber(_ connection: Self.Connection, _ n: Int) -> Result<Int, Self.Failure>
+    /// Sends a request that the server accepts.
+    func accepted(_ connection: Self.Connection) -> Result<Void, Self.Failure>
 
     /// Sends a request that the server refuses, and returns its error.
-    func refused(_ connection: Self.Connection) -> Result<Int, Self.Failure>
+    func refused(_ connection: Self.Connection) -> Result<Void, Self.Failure>
+
+    /// Asks the server for the number `n` and returns the number in its answer. Only this
+    /// shows that each task gets its own answer.
+    func number(_ connection: Self.Connection, _ n: Int) -> Result<Int, Self.Failure>? { nil }
+
+    /// The same, but the server takes a few milliseconds.
+    func slowNumber(_ connection: Self.Connection, _ n: Int) -> Result<Int, Self.Failure>? { nil }
 
     /// Gives the connection to one block, as a transaction does.
     func block<T>(
         _ connection: Self.Connection, _ body: (Self.Connection) -> Result<T, Self.Failure>
-    ) -> Result<T, Self.Failure>
+    ) -> Result<T, Self.Failure>? { nil }
 
     /// Leaves something open on the server with an ordinary request, such as `BEGIN`.
     func leaveOpen(_ connection: Self.Connection) -> Result<Void, Self.Failure>? { nil }
@@ -62,11 +65,12 @@ pub trait TestedDriver: Driver {
     /// Makes the server hang up on a connection that is idle.
     func hangUp(_ connection: Self.Connection) -> Result<Void, Self.Failure>? { nil }
 
-    /// Sends a request and drops the reply with `skip`, in one turn.
-    func skipOne(_ connection: Self.Connection) -> Result<Void, Self.Failure>? { nil }
-
     /// The same driver with the dialer that `change` makes from its own.
     func dialing(_ change: (WireDialer) -> WireDialer) -> Self? { nil }
+
+    /// You can ignore this one, like `skip`. It sends a request and drops the reply with
+    /// `skip`, in one turn.
+    func skipOne(_ connection: Self.Connection) -> Result<Void, Self.Failure>? { nil }
 }
 
 /// What `checkDriver` found.
@@ -79,17 +83,19 @@ pub struct KitReport: Equatable, Debug {
 
 /// Runs every check, with pools of `limit` connections and `cancelled` requests that end at
 /// some point before their reply. The driver needs `limit` + 1 connections at one time. A
-/// check that takes longer than `withinSeconds` counts as a failure.
+/// check that takes longer than `withinMilliseconds` counts as a failure.
 pub func checkDriver<D: TestedDriver & Send>(
-    _ driver: D, limit: Int = 4, cancelled: Int = 3000, withinSeconds: Int = 60
+    _ driver: D, limit: Int = 4, cancelled: Int = 3000, withinMilliseconds: Int = 60_000
 ) -> KitReport where D.Failure: Debug {
-    let kit = Kit(driver: driver, limit: limit, seconds: withinSeconds, findings: Findings())
+    let kit = Kit(driver: driver, limit: limit, millis: withinMilliseconds, findings: Findings())
     kit.onOneConnection("own answers") { c in kit.answers(c) }
+    kit.onOneConnection("a closed connection") { c in kit.closed(c) }
     kit.onOneConnection("a refused request") { c in kit.refusal(c) }
     kit.onOneConnection("a block") { c in kit.blocks(c) }
     kit.onOneConnection("a cancelled block") { c in kit.cancelledBlock(c) }
     kit.onOneConnection("something left open") { c in kit.leftOpen(c) }
     kit.onOneConnection("a skipped reply") { c in kit.skipping(c) }
+    kit.limited("a connection kept after its loan") { kit.keptLoan() }
     kit.limited("a call inside a block of the pool") { kit.insideThePool() }
     kit.limited("a server that hangs up") { kit.idleHangUp() }
     kit.limited("cancelled requests") { kit.cancelling(cancelled) }
@@ -105,7 +111,7 @@ class Findings {
 struct Kit<D: TestedDriver & Send> {
     let driver: D
     let limit: Int
-    let seconds: Int
+    let millis: Int
     let findings: Findings
 }
 
@@ -126,23 +132,31 @@ impl<D: TestedDriver & Send> Kit<D> where D.Failure: Debug {
 
     // A driver that waits forever must not stop the kit.
     func limited(_ name: String, _ check: () -> Void) {
-        let ended = tasks.withTimeout(milliseconds: self.seconds * 1000) { () -> Result<Void, Never> in
+        let ended = tasks.withTimeout(milliseconds: self.millis) { () -> Result<Void, Never> in
             check()
             return .ok(())
         }
-        self.expect(ended.isOk, f"{name}: did not end within {self.seconds} s")
+        self.expect(ended.isOk, f"{name}: did not end within {self.millis} ms")
     }
 
-    func gives(_ connection: D.Connection, _ n: Int) -> Bool { self.driver.number(connection, n).ok() == .some(n) }
+    // Asks for a number. Without such a request, this only finds out whether any request works.
+    func ask(_ connection: D.Connection, _ n: Int) -> Result<Int, D.Failure> {
+        self.driver.number(connection, n) ?? self.driver.accepted(connection).map { _ in n }
+    }
+
+    func gives(_ connection: D.Connection, _ n: Int) -> Bool { self.ask(connection, n).ok() == .some(n) }
 
     func pool() -> Pool<D> { Pool.of(self.driver, limit: self.limit) }
 
     func answers(_ connection: D.Connection) {
+        self.expect(self.driver.accepted(connection).isOk, "a request that should succeed returned an error")
+        if self.driver.number(connection, 1).isNone { self.skip("own answers") }
+        if self.driver.slowNumber(connection, 1).isNone { self.skip("a slow request") }
         let wrong = upTo(320).parMap(limit: 32) { n in !self.gives(connection, n) }.filter { w in w }.count
         self.expect(wrong == 0, "tasks that share a connection got a wrong answer")
         let pool = self.pool()
         let mixed = upTo(320).parMap(limit: 32) { n in
-            pool.withConnection { c in self.driver.number(c, n) }.ok() != .some(n)
+            pool.withConnection { c in self.ask(c, n) }.ok() != .some(n)
         }.filter { w in w }.count
         self.expect(mixed == 0, "tasks that share a pool got a wrong answer")
         self.expect(pool.openedCount() <= self.limit, "the pool opened more connections than its limit")
@@ -155,41 +169,80 @@ impl<D: TestedDriver & Send> Kit<D> where D.Failure: Debug {
         self.expect(self.gives(connection, 7), "a refused request changed the next answer")
     }
 
-    func blocks(_ connection: D.Connection) {
+    func closed(_ connection: D.Connection) {
+        self.driver.close(connection)
+        if self.ask(connection, 1).isOk {
+            // Nothing to close, such as the connection of a driver that only computes.
+            self.skip("a closed connection")
+            return
+        }
+        self.expect(self.driver.readiness(connection) != .ready, "readiness called a closed connection ready")
+    }
+
+    func keptLoan() {
+        let pool = Pool.of(self.driver, limit: 1)
         let kept: Mutex<D.Connection?> = Mutex(nil)
-        let first = self.driver.block(connection) { held in
+        let first = pool.withConnection { c in
+            _ = kept.update { _ in .some(c) }
+            return self.ask(c, 1)
+        }
+        self.expect(first.ok() == .some(1), "a request inside a loan failed")
+        guard let old = kept.read() else { return }
+        self.expect(self.ask(old, 2).isErr, "a kept connection worked after its loan")
+        let next = pool.withConnection { c in
+            self.expect(self.ask(old, 3).isErr, "a kept connection worked during the next loan")
+            return self.ask(c, 4)
+        }
+        self.expect(next.ok() == .some(4) && pool.openedCount() == 1, "the next loan failed after a kept connection")
+        pool.close()
+    }
+
+    func blocks(_ connection: D.Connection) {
+        if self.driver.block(connection, { held in self.ask(held, 0) }).isNone {
+            self.skip("a block")
+            return
+        }
+        let kept: Mutex<D.Connection?> = Mutex(nil)
+        let first = self.inBlock(connection) { held in
             _ = kept.update { _ in .some(held) }
             self.expect(self.gives(held, 1), "a request inside a block failed")
             par let child = self.gives(held, 2)
             self.expect(child, "a child task could not use the connection of its block")
-            self.expect(self.driver.number(connection, 3).isErr, "the outer connection worked inside its block")
-            return self.driver.number(held, 4)
+            self.expect(self.ask(connection, 3).isErr, "the outer connection worked inside its block")
+            return self.ask(held, 4)
         }
         self.expect(first.ok() == .some(4), "a block returned a wrong answer")
         guard let old = kept.read() else { return }
-        self.expect(self.driver.number(old, 5).isErr, "a kept connection worked after its block")
-        _ = self.driver.block(connection) { held in
-            par let child = self.driver.number(old, 6)
-            self.expect(self.driver.number(old, 6).isErr && child.isErr, "a kept connection worked inside a later block")
-            return self.driver.number(held, 7)
+        self.expect(self.ask(old, 5).isErr, "a kept connection worked after its block")
+        _ = self.inBlock(connection) { held in
+            par let child = self.ask(old, 6)
+            self.expect(self.ask(old, 6).isErr && child.isErr, "a kept connection worked inside a later block")
+            return self.ask(held, 7)
         }
         self.expect(self.gives(connection, 8), "a connection failed after its blocks")
     }
 
     func cancelledBlock(_ connection: D.Connection) {
+        // `blocks` reports a driver without blocks.
+        if self.driver.block(connection, { held in self.ask(held, 0) }).isNone { return }
         let cut = tasks.withTimeout(milliseconds: 50) {
-            self.driver.block(connection) { held in
-                _ = self.driver.number(held, 1)
+            self.inBlock(connection) { held in
+                _ = self.ask(held, 1)
                 _ = self.driver.leaveOpen(held)
                 tasks.sleep(milliseconds: 60_000)
-                return self.driver.number(held, 2)
+                return self.ask(held, 2)
             }
         }
         self.expect(cut.isErr, "a cancelled block returned a value")
         // The connection may have closed. If not, nothing of the block may be left.
-        let after = self.driver.number(connection, 3)
+        let after = self.ask(connection, 3)
         self.expect(after.isErr || after.ok() == .some(3), "a cancelled block changed the next answer")
         self.expect(after.isErr || self.driver.readiness(connection) == .ready, "a request became part of a cancelled block")
+    }
+
+    // Without blocks, the connection itself.
+    func inBlock<T>(_ connection: D.Connection, _ body: (D.Connection) -> Result<T, D.Failure>) -> Result<T, D.Failure> {
+        self.driver.block(connection, body) ?? body(connection)
     }
 
     func leftOpen(_ connection: D.Connection) {
@@ -201,10 +254,10 @@ impl<D: TestedDriver & Send> Kit<D> where D.Failure: Debug {
         self.expect(self.gives(connection, 9), "a shared connection failed after something was left open")
         let pool = self.pool()
         let inPool = pool.withConnection { c in
-            self.driver.block(c) { held in self.driver.leaveOpen(held) ?? .ok(()) }
+            self.inBlock(c) { held in self.driver.leaveOpen(held) ?? .ok(()) }
         }
         self.expect(inPool.isErr, "a block in the pool could leave something open")
-        self.expect(pool.withConnection { c in self.driver.number(c, 10) }.ok() == .some(10), "the next borrower failed after something was left open")
+        self.expect(pool.withConnection { c in self.ask(c, 10) }.ok() == .some(10), "the next borrower failed after something was left open")
         pool.close()
     }
 
@@ -220,9 +273,9 @@ impl<D: TestedDriver & Send> Kit<D> where D.Failure: Debug {
         let pool = Pool.of(self.driver, limit: 1).waitingAtMost(milliseconds: 5000)
         let start = rt_monotonic_micros()
         let outer = pool.withConnection { c in
-            let inner = pool.withConnection { other in self.driver.number(other, 1) }
+            let inner = pool.withConnection { other in self.ask(other, 1) }
             self.expect(inner.isErr, "the pool worked inside its own block")
-            return self.driver.number(c, 2)
+            return self.ask(c, 2)
         }
         self.expect(outer.ok() == .some(2), "a call inside a block of the pool broke the connection")
         self.expect(rt_monotonic_micros() - start < 4_000_000, "a call inside a block of the pool waited")
@@ -237,7 +290,7 @@ impl<D: TestedDriver & Send> Kit<D> where D.Failure: Debug {
         } else {
             // The news needs a moment to arrive.
             tasks.sleep(milliseconds: 200)
-            let next = pool.withConnection { c in self.driver.number(c, 12) }
+            let next = pool.withConnection { c in self.ask(c, 12) }
             self.expect(next.ok() == .some(12), "the pool lent a connection that the server had closed")
         }
         pool.close()
@@ -250,7 +303,7 @@ impl<D: TestedDriver & Send> Kit<D> where D.Failure: Debug {
         let cut = upTo(calls).parMap(limit: 64) { n in
             let answer = tasks.withTimeout(milliseconds: n % 6) {
                 pool.withConnection { c in
-                    if n % 2 == 0 { self.driver.number(c, n) } else { self.driver.slowNumber(c, n) }
+                    if n % 2 == 0 { self.ask(c, n) } else { self.driver.slowNumber(c, n) ?? self.ask(c, n) }
                 }
             }
             if case let .ok(value) = answer { self.expect(value == n, "a cancelled request changed the answer of another one") }
@@ -274,7 +327,7 @@ impl<D: TestedDriver & Send> Kit<D> where D.Failure: Debug {
                     looks += 1
                 }
                 self.expect(inside.read() == self.limit, "a connection did not come back after cancelled requests")
-                return self.driver.number(c, n)
+                return self.ask(c, n)
             }
             if let error = answer.err() { self.expect(false, f"a connection was unusable after cancelled requests: {error!r}") }
             return answer.ok() == .some(n)
@@ -319,13 +372,13 @@ impl<D: TestedDriver & Send> Kit<D> where D.Failure: Debug {
             interruption.set(.none)
             guard let connection = self.open() else { return }
             interruption.set(fault(bytes))
-            let answer = tasks.withTimeout(milliseconds: 50) { self.driver.number(connection, 1234) }
+            let answer = tasks.withTimeout(milliseconds: 50) { self.ask(connection, 1234) }
             interruption.set(.none)
             let isWhole = answer.ok() == .some(1234)
             if !isWhole {
                 self.expect(answer.isErr, f"a wrong answer from a server that {what} in the middle")
                 self.expect(self.driver.readiness(connection) != .ready, f"a connection stayed usable after the server {what} in the middle")
-                self.expect(self.driver.number(connection, 1).isErr, f"a request got the rest of a reply that {what}")
+                self.expect(self.ask(connection, 1).isErr, f"a request got the rest of a reply that {what}")
             }
             self.driver.close(connection)
             if isWhole {

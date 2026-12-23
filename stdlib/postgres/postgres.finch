@@ -180,7 +180,7 @@ impl PostgresConn {
 
     static func over(_ stream: connections.WireStream, _ state: PostgresState) -> PostgresConn {
         let wire = PostgresWire(stream: stream, state: state)
-        return PostgresConn(wire: wire, link: connections.Link<sql.SqlError>.over(stream, undo: { _ in wire.undo() }))
+        return PostgresConn(wire: wire, link: connections.Link<sql.SqlError>.over(stream, serverSendsNotices: true, undo: { stream in wire.copy(stream: stream).undo() }))
     }
 
     /// Returns a server `ParameterStatus` value reported at startup (e.g. `"server_version"`).
@@ -246,7 +246,7 @@ impl PostgresConn {
                 case let .err(refused) => { return .ok(.refused(refused)) }
             }
             stream.writeAll(messages).mapError { e in sql.sqlErrorFromIO(e) }?
-            return self.wire.readQueryCycle()
+            return self.wire.copy(stream: stream).readQueryCycle()
         }
     }
 
@@ -323,9 +323,9 @@ impl PostgresConn {
     // Check the state and send the statement in one turn, so that no other
     // task can change the state in between.
     func control(_ sqlText: String, refuse: (Int) -> String?) -> Result<Void, sql.SqlError> {
-        self.link.withTurn { _ in
+        self.link.withTurn { stream in
             if let why = refuse(self.wire.state.txStatus.read()) { return .ok(.refused(.transaction(why))) }
-            return .ok(match self.wire.exchangeText(sqlText)? {
+            return .ok(match self.wire.copy(stream: stream).exchangeText(sqlText)? {
                 case .answer(_) => .answer(())
                 case let .refused(error) => .refused(error)
             })
