@@ -349,7 +349,12 @@ Open, with the recommendation first:
 6. **How a driver reports a reply.** *Named cases*, `.answer` and `.refused`. A nested
    `Result` needs no new type, but `.ok(.err(e))` is hard to read.
 
-The default for the time limit also has to be chosen. Other libraries use about 30 seconds.
+7. **The default time limit of decision 3.** *30 seconds*, adjustable for each pool. Other
+   libraries use about the same.
+8. **A timed wait for a permit.** *`gate.withPermit(waitingAtMost: ...) { ... }`*. Today
+   `tasks.withTimeout { gate.acquire() }` can lose the permit for good, if the time runs out
+   just as the task gets it. The limit covers the wait and not the work inside, and the
+   permit always comes back. The pool needs this for decision 3.
 
 ## Plan
 
