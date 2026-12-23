@@ -1,0 +1,175 @@
+// The entries of a `Cache`. The table knows which values may still be shown and which
+// load has a place. It never runs a closure of the caller.
+//
+// ```finch
+// import sync
+// import time
+// func main() {
+//     let squares = sync.Cache<Int, Int, Never>.new(atMost: 4, lasting: nil)
+//     for n in 0..<100 { precondition(squares.get(n) { .ok(n * n) } == .ok(n * n)) }
+//     precondition(squares.count() <= 4)
+// }
+// ```
+
+import time
+
+// How long a value is shown, and how long it may be shown while a new one loads.
+struct CacheAges {
+    let lasting: time.Duration?
+    let staleFor: time.Duration
+}
+
+enum CacheAge: Equatable { case fresh case old case ended }
+
+impl CacheAges {
+    // Zero is over at once. `nil` is never over.
+    func age(of since: time.Duration, at now: time.Duration) -> CacheAge {
+        guard let lasting = self.lasting else { return .fresh }
+        let age = now.subtractingClamped(since)
+        if age.millis < lasting.millis { return .fresh }
+        // Subtracting keeps two very long periods in range.
+        if age.millis - lasting.millis < self.staleFor.millis { return .old }
+        return .ended
+    }
+}
+
+struct CacheValue<V: Send> {
+    let value: V
+    let since: time.Duration
+}
+
+// One load that several callers share. `F` is what they wait for.
+class CacheLoad<F: Send> {
+    let flight: F
+    // Whoever loads or is about to load. An old value is only shown while this is not
+    // zero. The caller counts itself before the load takes its place in the table.
+    let loaders: Atomic<Int> = Atomic(0)
+    let begun: Atomic<Int> = Atomic(0)
+}
+
+// The number tells a load from a later one for the same key.
+struct PlacedLoad<F: Send> {
+    let load: CacheLoad<F>
+    let number: Int
+}
+
+struct CacheEntry<V: Send, F: Send> {
+    let kept: CacheValue<V>?
+    let placed: PlacedLoad<F>?
+}
+
+enum CacheHit<V: Send> {
+    case none
+    case newer(V)
+    // The caller asks for `refresh` to keep the key in the table.
+    case older(V)
+}
+
+enum CachePlace<V: Send, F: Send> {
+    case value(V)
+    case join(PlacedLoad<F>)
+    case mine(PlacedLoad<F>)
+}
+
+// Holds at most two halves. New entries go into `newer`. When it is full it becomes
+// `older`, and what was there leaves. What leaves is returned, so that the caller
+// releases it after its turn.
+actor CachePart<K: Hashable & Send, V: Send, F: Send> {
+    let half: Int
+    let ages: CacheAges
+    var newer: [K: CacheEntry<V, F>] = [:]
+    var older: [K: CacheEntry<V, F>] = [:]
+    var loads: Int = 0
+}
+
+impl<K: Hashable & Send, V: Send, F: Send> CachePart<K, V, F> {
+    func hit(_ key: K, at now: time.Duration) -> CacheHit<V> {
+        if let entry = self.newer[key] {
+            guard let value = self.shown(entry, .fresh, now) else { return .none }
+            return .newer(value)
+        }
+        guard let entry = self.older[key], let value = self.shown(entry, .fresh, now) else { return .none }
+        return .older(value)
+    }
+
+    func refresh(_ key: K) -> [K: CacheEntry<V, F>] {
+        guard let entry = self.older[key] else { return [:] }
+        return self.put(key, entry)
+    }
+
+    // The answer for a caller that found no fresh value. `load` takes the place unless
+    // there is something better to do.
+    func place(
+        _ key: K, _ load: CacheLoad<F>, at now: time.Duration
+    ) -> (CachePlace<V, F>, [K: CacheEntry<V, F>]) {
+        let entry = self.entry(key) ?? CacheEntry(kept: nil, placed: nil)
+        if let value = self.shown(entry, .fresh, now) { return (.value(value), [:]) }
+        let old = self.shown(entry, .old, now)
+        if let placed = entry.placed {
+            guard let value = old else { return (.join(placed), [:]) }
+            if placed.load.loaders.read() > 0 { return (.value(value), [:]) }
+            // That loader was cancelled. Taking its place, instead of joining, lets the
+            // next caller see at once that somebody loads.
+        }
+        let mine = PlacedLoad(load: load, number: self.loads)
+        self.loads += 1
+        let kept = if old.isSome { entry.kept } else { nil }
+        return (.mine(mine), self.put(key, CacheEntry(kept: kept, placed: .some(mine))))
+    }
+
+    func holds(_ key: K, _ placed: PlacedLoad<F>) -> Bool {
+        guard let entry = self.entry(key), let current = entry.placed else { return false }
+        return current.number == placed.number
+    }
+
+    // The rule of the whole cache: a loaded value is kept only if its load still has its
+    // place. `nil` is a load that failed. An old value then stays until its own end.
+    func land(
+        _ key: K, _ placed: PlacedLoad<F>, _ made: CacheValue<V>?, at now: time.Duration
+    ) -> [K: CacheEntry<V, F>] {
+        guard self.holds(key, placed), let entry = self.entry(key) else { return [:] }
+        let next = if made.isSome { made } else { entry.kept }
+        guard let kept = next, self.ages.age(of: kept.since, at: now) != .ended else {
+            return self.remove(key)
+        }
+        return self.put(key, CacheEntry(kept: .some(kept), placed: nil))
+    }
+
+    func remove(_ key: K) -> [K: CacheEntry<V, F>] {
+        guard let entry = self.entry(key) else { return [:] }
+        self.newer = self.newer.removing(key)
+        self.older = self.older.removing(key)
+        return [key: entry]
+    }
+
+    func removeAll() -> [[K: CacheEntry<V, F>]] {
+        let all = [self.newer, self.older]
+        self.newer = [:]
+        self.older = [:]
+        return all
+    }
+
+    func count() -> Int { self.newer.count + self.older.count }
+
+    func entry(_ key: K) -> CacheEntry<V, F>? {
+        if let entry = self.newer[key] { return .some(entry) }
+        return self.older[key]
+    }
+
+    func shown(_ entry: CacheEntry<V, F>, _ age: CacheAge, _ now: time.Duration) -> V? {
+        guard let kept = entry.kept, self.ages.age(of: kept.since, at: now) == age else { return nil }
+        return .some(kept.value)
+    }
+
+    func put(_ key: K, _ entry: CacheEntry<V, F>) -> [K: CacheEntry<V, F>] {
+        if self.older.containsKey(key) { self.older = self.older.removing(key) }
+        if self.newer.containsKey(key) || self.newer.count < self.half {
+            self.newer = self.newer.inserting(entry, forKey: key)
+            return [:]
+        }
+        let leaving = self.older
+        self.older = self.newer
+        self.newer = [key: entry]
+        return leaving
+    }
+}

@@ -1,0 +1,131 @@
+// The table alone, without tasks. A load is only a number here.
+
+func aged(_ lasting: time.Duration?, _ stale: Int) -> CacheAges {
+    CacheAges(lasting: lasting, staleFor: time.Duration.milliseconds(stale))
+}
+
+func ms(_ n: Int) -> time.Duration { time.Duration.milliseconds(n) }
+
+func partOf(_ half: Int, _ ages: CacheAges) -> CachePart<Int, String, Int> {
+    CachePart<Int, String, Int>(half: half, ages: ages)
+}
+
+func placing(_ part: CachePart<Int, String, Int>, _ key: Int, at now: Int, loading: Int = 1) -> CachePlace<String, Int> {
+    let load = CacheLoad<Int>(flight: key)
+    _ = load.loaders.add(loading)
+    let answer = part.place(key, load, at: ms(now))
+    return answer.0
+}
+
+func putting(_ part: CachePart<Int, String, Int>, _ key: Int, _ value: String, at now: Int) {
+    guard case let .mine(placed) = placing(part, key, at: now) else { #expect(false); return }
+    _ = part.land(key, placed, .some(CacheValue(value: value, since: ms(now))), at: ms(now))
+}
+
+func shownNow(_ part: CachePart<Int, String, Int>, _ key: Int, at now: Int) -> String? {
+    match part.hit(key, at: ms(now)) {
+        case .none => nil
+        case let .newer(value) => .some(value)
+        case let .older(value) => { _ = part.refresh(key); return .some(value) }
+    }
+}
+
+@Test
+func cacheAgesHaveExactEdges() {
+    let ages = aged(.some(ms(10)), 5)
+    #expect(ages.age(of: ms(100), at: ms(109)) == .fresh)
+    #expect(ages.age(of: ms(100), at: ms(110)) == .old)
+    #expect(ages.age(of: ms(100), at: ms(114)) == .old)
+    #expect(ages.age(of: ms(100), at: ms(115)) == .ended)
+    // A clock that goes back makes nothing older.
+    #expect(ages.age(of: ms(100), at: ms(50)) == .fresh)
+    #expect(aged(nil, 0).age(of: ms(0), at: ms(Int.max)) == .fresh)
+    #expect(aged(.some(ms(0)), 0).age(of: ms(7), at: ms(7)) == .ended)
+    #expect(aged(.some(ms(0)), 1).age(of: ms(7), at: ms(7)) == .old)
+    let longest = aged(.some(ms(Int.max)), Int.max)
+    #expect(longest.age(of: ms(0), at: ms(Int.max)) == .old)
+}
+
+@Test
+func cacheHalvesKeepUsedKeysWithinTheBound() {
+    let part = partOf(4, aged(nil, 0))
+    putting(part, -1, "hot", at: 0)
+    for n in 0..<1_000 {
+        putting(part, n, f"v{n}", at: 0)
+        #expect(part.count() <= 8)
+        #expect(shownNow(part, -1, at: 0) == .some("hot"))
+    }
+    // The four keys that were used last are always there.
+    for n in 997..<1_000 { #expect(shownNow(part, n, at: 0) == .some(f"v{n}")) }
+    #expect(shownNow(part, 0, at: 0).isNone)
+}
+
+@Test
+func cacheKeepsAValueOnlyIfItsLoadHasItsPlace() {
+    let part = partOf(2, aged(nil, 0))
+    guard case let .mine(first) = placing(part, 1, at: 0) else { #expect(false); return }
+    guard case let .join(same) = placing(part, 1, at: 0) else { #expect(false); return }
+    #expect(same.number == first.number && part.holds(1, first))
+    _ = part.remove(1)
+    #expect(!part.holds(1, first))
+    guard case let .mine(second) = placing(part, 1, at: 0) else { #expect(false); return }
+    _ = part.land(1, first, .some(CacheValue(value: "forgotten", since: ms(0))), at: ms(0))
+    #expect(shownNow(part, 1, at: 0).isNone && part.holds(1, second))
+    _ = part.land(1, second, .some(CacheValue(value: "new", since: ms(0))), at: ms(0))
+    #expect(shownNow(part, 1, at: 0) == .some("new") && !part.holds(1, second))
+}
+
+@Test
+func cacheFullTableDropsARunningLoad() {
+    let part = partOf(1, aged(nil, 0))
+    guard case let .mine(slow) = placing(part, 1, at: 0) else { #expect(false); return }
+    putting(part, 2, "b", at: 0)
+    #expect(part.holds(1, slow))
+    putting(part, 3, "c", at: 0)
+    #expect(!part.holds(1, slow) && part.count() == 2)
+    _ = part.land(1, slow, .some(CacheValue(value: "a", since: ms(0))), at: ms(0))
+    #expect(shownNow(part, 1, at: 0).isNone && part.count() == 2)
+}
+
+@Test
+func cacheRefreshKeepsTheLoadOfItsKey() {
+    // A caller with an older clock reading may move a value that already loads again.
+    let part = partOf(1, aged(.some(ms(10)), 10))
+    putting(part, 1, "a", at: 0)
+    guard case let .mine(again) = placing(part, 1, at: 10) else { #expect(false); return }
+    putting(part, 2, "b", at: 10)
+    #expect(shownNow(part, 1, at: 9) == .some("a"))
+    #expect(part.holds(1, again))
+}
+
+@Test
+func cacheShowsAnOldValueOnlyWhileSomebodyLoads() {
+    let part = partOf(4, aged(.some(ms(10)), 10))
+    putting(part, 1, "a", at: 0)
+    #expect(shownNow(part, 1, at: 9) == .some("a") && shownNow(part, 1, at: 10).isNone)
+    guard case let .mine(first) = placing(part, 1, at: 10) else { #expect(false); return }
+    // The load has not begun, but it has its place.
+    guard case let .value(old) = placing(part, 1, at: 10) else { #expect(false); return }
+    #expect(old == "a")
+    // It is cancelled. The next caller loads, and the one after it gets the old value.
+    _ = first.load.loaders.add(-1)
+    guard case let .mine(second) = placing(part, 1, at: 11) else { #expect(false); return }
+    #expect(second.number != first.number && !part.holds(1, first))
+    guard case .value(_) = placing(part, 1, at: 11) else { #expect(false); return }
+    // It fails. The old value stays with its old end.
+    _ = part.land(1, second, nil, at: ms(12))
+    #expect(part.count() == 1)
+    guard case let .mine(third) = placing(part, 1, at: 19) else { #expect(false); return }
+    guard case .value(_) = placing(part, 1, at: 19) else { #expect(false); return }
+    guard case .join(_) = placing(part, 1, at: 20) else { #expect(false); return }
+    _ = part.land(1, third, nil, at: ms(20))
+    #expect(part.count() == 0)
+}
+
+@Test
+func cacheDoesNotKeepWhatEndedDuringItsLoad() {
+    let part = partOf(4, aged(.some(ms(10)), 0))
+    guard case let .mine(slow) = placing(part, 1, at: 0) else { #expect(false); return }
+    _ = part.land(1, slow, .some(CacheValue(value: "a", since: ms(0))), at: ms(10))
+    #expect(part.count() == 0)
+}
