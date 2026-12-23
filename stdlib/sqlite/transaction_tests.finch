@@ -162,7 +162,15 @@ func sqliteUpdateAndDeleteReportRowsAffected() {
 
 @Test
 func sqliteFileOpenPersistenceAndReadOnlyMode() {
-    let path = "/tmp/finch_sqlite_ro_test_1.db"
+    let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let path = folder.path() + "/test.db"
+        persistenceAndReadOnlyMode(path)
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+func persistenceAndReadOnlyMode(_ path: String) {
     match SqliteDb.open(path) {
         case let .ok(db) => {
             #expect(db.execBatch("DROP TABLE IF EXISTS cfg; CREATE TABLE cfg (k TEXT PRIMARY KEY, v TEXT); INSERT INTO cfg VALUES ('env', 'prod');").isOk)
@@ -216,7 +224,15 @@ func sqlitePortableRepositoryRunsAgainstSqliteDb() {
 
 @Test
 func sqlitePoolConcurrentGreenThreadQueriesAndTransactions() {
-    let path = "/tmp/finch_sqlite_pool_test_1.db"
+    let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let path = folder.path() + "/test.db"
+        concurrentQueriesAndTransactions(path)
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+func concurrentQueriesAndTransactions(_ path: String) {
     match SqlitePool.open(path: path, maxConnections: 4) {
         case let .ok(pool) => {
             #expect(pool.execBatch("DROP TABLE IF EXISTS events; CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, worker INT, val INT);").isOk)
@@ -273,7 +289,15 @@ func sqlitePoolConcurrentGreenThreadQueriesAndTransactions() {
 
 @Test
 func sqlitePoolPortableRepositoryAndRollback() {
-    let path = "/tmp/finch_sqlite_pool_repo_1.db"
+    let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let path = folder.path() + "/test.db"
+        repositoryAndRollback(path)
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+func repositoryAndRollback(_ path: String) {
     match SqlitePool.open(path: path, maxConnections: 2) {
         case let .ok(pool) => {
             #expect(pool.execBatch("DROP TABLE IF EXISTS counters; CREATE TABLE counters (k TEXT PRIMARY KEY, val INT); INSERT INTO counters VALUES ('jobs', 1);").isOk)
@@ -294,6 +318,15 @@ func sqlitePoolPortableRepositoryAndRollback() {
 
 @Test
 func sqliteTopLevelConvenienceOpenHelpers() {
+    let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        let path = folder.path() + "/test.db"
+        openHelpers(path)
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+func openHelpers(_ path: String) {
     match inMemory() {
         case let .ok(db) => {
             let one = sql.queryOne(db, "SELECT 7 AS n", decodeRow: { r in r.int("n") })
@@ -303,7 +336,6 @@ func sqliteTopLevelConvenienceOpenHelpers() {
         case .err(_) => #expect(false)
     }
 
-    let path = "/tmp/finch_sqlite_ergonomic_test_1.db"
     match open(path) {
         case let .ok(db) => {
             #expect(db.execBatch("DROP TABLE IF EXISTS t; CREATE TABLE t (v INT); INSERT INTO t VALUES (99);").isOk)
