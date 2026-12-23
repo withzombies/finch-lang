@@ -3,6 +3,8 @@
 
 use super::{IoError, PollDirection, SocketInner, acquire_direction_turn};
 use crate::io::{deadline::Deadline, dial};
+use rustix::buffer::spare_capacity;
+use rustix::net::{RecvFlags, recvfrom};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket as Native};
 use std::sync::Arc;
 
@@ -125,16 +127,23 @@ impl UdpSocket {
     ) -> Result<(Vec<u8>, SocketAddr), IoError> {
         let cb = self.inner.poller.as_ref().map(|(_, _, cb)| cb);
         let _turn = acquire_direction_turn(&self.inner.read_dir, cb)?;
-        let mut bytes = vec![0; receive_capacity(limit)];
-        let (n, source) =
-            self.inner
-                .wait_for_readiness(PollDirection::Read, deadline, |socket| {
-                    retry(|| socket.recv_from(&mut bytes))
-                })?;
-        if n > limit {
+        // The usual limit is 64 KiB and most packets are small. Leave the rest
+        // of the room untouched instead of clearing it for every packet.
+        let mut bytes = Vec::with_capacity(receive_capacity(limit));
+        let source = self
+            .inner
+            .wait_for_readiness(PollDirection::Read, deadline, |socket| {
+                retry(|| {
+                    bytes.clear();
+                    let (_, _, source) =
+                        recvfrom(socket, spare_capacity(&mut bytes), RecvFlags::empty())?;
+                    let source = source.ok_or(rustix::io::Errno::IO)?;
+                    Ok(SocketAddr::try_from(source)?)
+                })
+            })?;
+        if bytes.len() > limit {
             return Err(IoError::Os(libc::EMSGSIZE));
         }
-        bytes.truncate(n);
         Ok((bytes, source))
     }
 
