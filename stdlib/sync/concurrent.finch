@@ -266,13 +266,14 @@ struct Shards<P> {
 }
 
 impl<P> Shards<P> {
-    static func of(_ make: () -> P) -> Shards<P> {
+    // The number of parts is a power of two.
+    static func of(count: Int = 32, _ make: () -> P) -> Shards<P> {
         var all: [P] = []
-        for _ in 0..<32 { all = all.appending(make()) }
+        for _ in 0..<count { all = all.appending(make()) }
         return Shards(all: all)
     }
 
-    func holding<K: Hashable>(_ key: K) -> P { self.all[shardIndexFor(key)] }
+    func holding<K: Hashable>(_ key: K) -> P { self.all[shardIndexFor(key, among: self.all.count)] }
 
     func total(_ size: (P) -> Int) -> Int {
         var sum = 0
@@ -428,9 +429,9 @@ impl<K: Hashable & Send, V: Send> Table<K, V> {
     }
 }
 
-// Any hash, including the minimum `Int`, selects one of the 32 parts.
-func shardMask(_ raw: Int) -> Int { raw & 31 }
+// Any hash, including the minimum `Int`, selects one of the parts.
+func shardMask(_ raw: Int, among parts: Int = 32) -> Int { raw & (parts - 1) }
 
-func shardIndexFor<K: Hashable>(_ key: K) -> Int {
-    shardMask(hashOf(key))
+func shardIndexFor<K: Hashable>(_ key: K, among parts: Int = 32) -> Int {
+    shardMask(hashOf(key), among: parts)
 }

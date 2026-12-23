@@ -28,7 +28,7 @@ walk through complete tasks and explain how to choose between modules.
 ## Concurrency and observability
 
 - [`tasks`](tasks.md) — Run work with cancellation, time limits and worker quotas.
-- [`sync`](sync.md) — Coordinate shared state, lock multiple values and manage queues.
+- [`sync`](sync.md) — Coordinate shared state, lock multiple values, cache slow answers and manage queues.
 - [`streams`](streams.md) — Combine sources and feed a bounded worklist.
 - [`log`](log.md) — Emit structured events with levels, attributes and custom sinks.
 - [`trace`](trace.md) — Track an operation across tasks and propagate its span context.

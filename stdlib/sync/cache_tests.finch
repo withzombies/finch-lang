@@ -1,0 +1,353 @@
+// Every row of the table of events in the guide, and the rules for old values. The
+// tests move the clock themselves and count, so a busy machine changes no result.
+
+@Test import tasks
+
+class Hand { let at: Atomic<Int> = Atomic(0) }
+
+impl Hand {
+    func move(_ milliseconds: Int) { _ = self.at.add(milliseconds) }
+}
+
+typealias Tested = Cache<String, Int, String>
+
+// Values last 1,000 ms on a clock that only the test moves.
+func cacheAt(_ hand: Hand, atMost: Int = 64, staleFor: Int = 0) -> Tested {
+    Tested.new(
+        atMost: atMost, lasting: .some(ms(1_000)), staleFor: ms(staleFor),
+        clock: { ms(hand.at.read()) })
+}
+
+// A load that begins, and ends when the test says so.
+class SlowLoad {
+    let started: Gate = Gate.new()
+    let ended: Gate = Gate.new()
+}
+
+impl SlowLoad {
+    func run(_ answer: Result<Int, String>) -> Result<Int, String> {
+        self.started.open()
+        self.ended.pass()
+        return answer
+    }
+    func waitForStart() { self.started.pass() }
+    func end() { self.ended.open() }
+}
+
+// Run `body` on a child that will wait for a load, and give it time to get there.
+func waiting(_ scope: Scope, _ body: () -> Void) {
+    let started = Gate.new()
+    scope.spawn { started.open(); body() }
+    started.pass()
+    let never = Semaphore(1)
+    never.acquire()
+    #expect(never.withPermit(waitingAtMost: 20) {}.isNone)
+}
+
+@Test
+func cacheLoadsOnceForAHundredCallers() {
+    let cache = cacheAt(Hand())
+    let loads = Atomic(0)
+    let sum = Atomic(0)
+    let errors = Atomic(0)
+    for answer in [Result<Int, String>.ok(1), .err("down")] {
+        let slow = SlowLoad()
+        withScope { scope in
+            for _ in 0..<100 {
+                scope.spawn {
+                    let shared = cache.get(f"{answer.isOk}") { _ = loads.add(1); return slow.run(answer) }
+                    match shared {
+                        case let .ok(n) => { _ = sum.add(n) }
+                        case let .err(e) => { if e == "down" { _ = errors.add(1) } }
+                    }
+                }
+            }
+            slow.waitForStart()
+            tasks.sleep(milliseconds: 50)
+            slow.end()
+        }
+    }
+    #expect(loads.read() == 2 && sum.read() == 100 && errors.read() == 100)
+    // The value is kept. The error is not.
+    #expect(cache.count() == 1)
+    #expect(cache.get("true") { .ok(2) } == .ok(1))
+    #expect(cache.get("false") { .ok(2) } == .ok(2))
+}
+
+// Those who waited before get the value. Later callers load again.
+func checkForgetDuringALoad(_ forget: (Tested) -> Void) {
+    let cache = cacheAt(Hand())
+    let slow = SlowLoad()
+    let old = Atomic(0)
+    withScope { scope in
+        scope.spawn { _ = old.add(cache.get("k") { slow.run(.ok(1)) }.unwrapOr(100)) }
+        slow.waitForStart()
+        waiting(scope) { _ = old.add(cache.get("k") { .ok(100) }.unwrapOr(100)) }
+        forget(cache)
+        #expect(cache.count() == 0)
+        // This load overlaps the old one and is kept.
+        #expect(cache.get("k") { .ok(10) } == .ok(10))
+        slow.end()
+    }
+    #expect(old.read() == 2)
+    #expect(cache.get("k") { .ok(100) } == .ok(10))
+}
+
+@Test
+func cacheForgetDuringALoad() { checkForgetDuringALoad { cache in cache.forget("k") } }
+
+@Test
+func cacheForgetAllDuringALoad() { checkForgetDuringALoad { cache in cache.forgetAll() } }
+
+@Test
+func cacheNextCallerLoadsAfterACancelledOne() {
+    let cache = cacheAt(Hand())
+    let slow = SlowLoad()
+    withScope { scope in
+        let stop = tasks.Cancellation()
+        scope.spawn {
+            let cut = tasks.withCancellation(stop) { cache.get("k") { slow.run(.ok(1)) } }
+            #expect(cut.isErr)
+        }
+        slow.waitForStart()
+        waiting(scope) { #expect(cache.get("k") { .ok(2) } == .ok(2)) }
+        stop.cancel()
+    }
+    #expect(cache.get("k") { .ok(3) } == .ok(2))
+}
+
+@Test
+func cacheACancelledLoadThatNobodyWaitsForIsOneEntry() {
+    let cache = cacheAt(Hand())
+    let stuck = SlowLoad()
+    #expect(tasks.withTimeout(milliseconds: 5) { cache.get("k") { stuck.run(.ok(-1)) } }.isErr)
+    #expect(cache.count() == 1)
+    #expect(cache.get("k") { .ok(3) } == .ok(3) && cache.count() == 1)
+}
+
+@Test
+func cacheWaiterOfAForgottenAndCancelledLoadJoinsTheNewOne() {
+    let cache = cacheAt(Hand())
+    let first = SlowLoad()
+    let second = SlowLoad()
+    let loads = Atomic(0)
+    withScope { scope in
+        let stop = tasks.Cancellation()
+        scope.spawn { _ = tasks.withCancellation(stop) { cache.get("k") { first.run(.ok(1)) } } }
+        first.waitForStart()
+        waiting(scope) { #expect(cache.get("k") { _ = loads.add(1); return .ok(2) } == .ok(3)) }
+        cache.forget("k")
+        scope.spawn { #expect(cache.get("k") { second.run(.ok(3)) } == .ok(3)) }
+        second.waitForStart()
+        stop.cancel()
+        tasks.sleep(milliseconds: 20)
+        second.end()
+    }
+    #expect(loads.read() == 0)
+}
+
+@Test
+func cacheACancelledWaiterLeavesTheLoadAlone() {
+    let cache = cacheAt(Hand())
+    let slow = SlowLoad()
+    withScope { scope in
+        scope.spawn { #expect(cache.get("k") { slow.run(.ok(1)) } == .ok(1)) }
+        slow.waitForStart()
+        #expect(tasks.withTimeout(milliseconds: 10) { cache.get("k") { .ok(2) } }.isErr)
+        slow.end()
+    }
+    #expect(cache.get("k") { .ok(3) } == .ok(1))
+}
+
+@Test
+func cacheAFullTableDropsARunningLoad() {
+    let cache = cacheAt(Hand(), atMost: 2)
+    let slow = SlowLoad()
+    let old = Atomic(0)
+    withScope { scope in
+        scope.spawn { _ = old.add(cache.get("slow") { slow.run(.ok(1)) }.unwrapOr(100)) }
+        slow.waitForStart()
+        waiting(scope) { _ = old.add(cache.get("slow") { .ok(100) }.unwrapOr(100)) }
+        for key in ["a", "b"] { #expect(cache.get(key) { .ok(0) } == .ok(0)) }
+        // It lost its place, so a later caller starts a second load.
+        #expect(cache.get("slow") { .ok(10) } == .ok(10))
+        slow.end()
+    }
+    #expect(old.read() == 2 && cache.count() == 2)
+    #expect(cache.get("slow") { .ok(100) } == .ok(10))
+}
+
+@Test
+func cacheOtherKeysDoNotWaitForALoad() {
+    // One part holds all keys of so small a cache.
+    let cache = cacheAt(Hand(), atMost: 100)
+    #expect(cache.parts.all.count == 1)
+    _ = cache.get("kept") { .ok(5) }
+    let slow = SlowLoad()
+    withScope { scope in
+        scope.spawn { _ = cache.get("slow") { slow.run(.ok(1)) } }
+        slow.waitForStart()
+        #expect(cache.get("kept") { .ok(0) } == .ok(5))
+        for n in 0..<20 { #expect(cache.get(f"k{n}") { .ok(n) } == .ok(n)) }
+        cache.forget("kept")
+        #expect(cache.count() == 21)
+        slow.end()
+    }
+}
+
+@Test
+func cacheALoadCanAskForOtherKeys() {
+    let cache = cacheAt(Hand(), atMost: 100)
+    let sum = cache.get("total") {
+        var sum = 0
+        for n in 0..<40 { sum += cache.get(f"part{n}") { .ok(n) }? }
+        return .ok(sum)
+    }
+    #expect(sum == .ok(780) && cache.count() == 41)
+}
+
+@Test
+func cacheTimeStartsWithTheLoad() {
+    let hand = Hand()
+    let cache = cacheAt(hand)
+    #expect(cache.get("k") { hand.move(400); return .ok(1) } == .ok(1))
+    hand.move(599)
+    #expect(cache.get("k") { .ok(2) } == .ok(1))
+    hand.move(1)
+    #expect(cache.get("k") { .ok(2) } == .ok(2))
+}
+
+@Test
+func cacheKeepsASlowLoadAsLongAsItsPeriods() {
+    // A load of 1,000 ms or more has a value that has already ended.
+    for (takes, staleFor, expected) in [
+        (999, 0, "new"), (1_000, 0, "gone"), (999, 500, "new"), (1_000, 500, "old"),
+        (1_499, 500, "old"), (1_500, 500, "gone"), (2_000, 60_000, "old"),
+    ] {
+        let hand = Hand()
+        let cache = cacheAt(hand, staleFor: staleFor)
+        #expect(cache.get("k") { hand.move(takes); return .ok(1) } == .ok(1))
+        #expect(cache.count() == if expected == "gone" { 0 } else { 1 })
+        let slow = SlowLoad()
+        withScope { scope in
+            if expected == "new" {
+                #expect(cache.get("k") { .ok(2) } == .ok(1))
+            } else {
+                scope.spawn { #expect(cache.get("k") { slow.run(.ok(2)) } == .ok(2)) }
+                slow.waitForStart()
+                if expected == "old" { #expect(cache.get("k") { .ok(100) } == .ok(1)) }
+                slow.end()
+            }
+        }
+    }
+}
+
+@Test
+func cacheWithoutAnEndAndWithoutKeeping() {
+    let hand = Hand()
+    let clock: (() -> time.Duration) & Send = { ms(hand.at.read()) }
+    let forever = Tested.new(atMost: 4, lasting: nil, clock: clock)
+    _ = forever.get("k") { .ok(1) }
+    hand.move(Int.max)
+    #expect(forever.get("k") { .ok(2) } == .ok(1))
+    forever.forget("k")
+    #expect(forever.get("k") { .ok(2) } == .ok(2))
+
+    let never = Tested.new(atMost: 4, lasting: .some(time.Duration.zero()))
+    let slow = SlowLoad()
+    let sum = Atomic(0)
+    withScope { scope in
+        scope.spawn { _ = sum.add(never.get("k") { slow.run(.ok(1)) }.unwrapOr(0)) }
+        slow.waitForStart()
+        waiting(scope) { _ = sum.add(never.get("k") { .ok(100) }.unwrapOr(0)) }
+        slow.end()
+    }
+    #expect(sum.read() == 2 && never.count() == 0)
+    #expect(never.get("k") { .ok(3) } == .ok(3))
+}
+
+@Test
+func cacheShowsTheOldValueWhileOneCallerLoads() {
+    let hand = Hand()
+    let cache = cacheAt(hand, staleFor: 500)
+    _ = cache.get("k") { .ok(1) }
+    hand.move(1_000)
+    let slow = SlowLoad()
+    withScope { scope in
+        scope.spawn { #expect(cache.get("k") { slow.run(.ok(2)) } == .ok(2)) }
+        slow.waitForStart()
+        for _ in 0..<10 { #expect(cache.get("k") { .ok(100) } == .ok(1)) }
+        // Forgotten means gone, also as an old value.
+        cache.forget("k")
+        #expect(cache.get("k") { .ok(3) } == .ok(3))
+        slow.end()
+    }
+    #expect(cache.get("k") { .ok(100) } == .ok(3))
+}
+
+@Test
+func cacheAFailedLoadShowsItsErrorAndLeavesTheOldValue() {
+    let hand = Hand()
+    let cache = cacheAt(hand, staleFor: 500)
+    _ = cache.get("k") { .ok(1) }
+    hand.move(1_000)
+    // This caller loads and gets the error.
+    #expect(cache.get("k") { .err("down") } == .err("down"))
+    let slow = SlowLoad()
+    withScope { scope in
+        // The next one loads, and the others still get the old value.
+        scope.spawn { #expect(cache.get("k") { slow.run(.err("down")) } == .err("down")) }
+        slow.waitForStart()
+        #expect(cache.get("k") { .ok(100) } == .ok(1))
+        // The failure did not give it a new end.
+        hand.move(500)
+        waiting(scope) { #expect(cache.get("k") { .ok(100) } == .err("down")) }
+        slow.end()
+    }
+    #expect(cache.count() == 0)
+}
+
+@Test
+func cacheLoadsAgainWhenTheLoaderOfAnOldValueWasCancelled() {
+    let hand = Hand()
+    let cache = cacheAt(hand, staleFor: 500)
+    _ = cache.get("k") { .ok(1) }
+    hand.move(1_000)
+    let stuck = SlowLoad()
+    #expect(tasks.withTimeout(milliseconds: 5) { cache.get("k") { stuck.run(.ok(-1)) } }.isErr)
+    #expect(cache.get("k") { .ok(2) } == .ok(2))
+}
+
+@Test
+func cacheOnlyOneOfManyCallersWaitsForAnOldValue() {
+    // The others must not wait even if the first one has a place and has not begun.
+    let hand = Hand()
+    let cache = cacheAt(hand, staleFor: 500)
+    _ = cache.get("k") { .ok(0) }
+    for round in 1..<200 {
+        hand.move(1_000)
+        let loads = Atomic(0)
+        let others = Atomic(0)
+        withScope { scope in
+            for _ in 0..<16 {
+                scope.spawn {
+                    var isLoader = false
+                    let answer = cache.get("k") {
+                        isLoader = true
+                        _ = loads.add(1)
+                        // Everybody else has to answer before this load ends.
+                        var left = 10_000
+                        while others.read() < 15 && left > 0 {
+                            tasks.sleep(milliseconds: 1)
+                            left -= 1
+                        }
+                        return .ok(round)
+                    }
+                    #expect(answer == .ok(if isLoader { round } else { round - 1 }))
+                    if !isLoader { _ = others.add(1) }
+                }
+            }
+        }
+        #expect(loads.read() == 1)
+    }
+}

@@ -285,6 +285,7 @@ resource, use `Semaphore.withPermit`.
 | One value with a short update | `Mutex<T>` and `withLock`, owned by a class |
 | A decision and its update together | `actor` |
 | A shared client made of fixed, shareable fields | `class` with `let` fields |
+| The answers of slow work, for a while | `sync.Cache` |
 | Private mutable state in one task | `class` with `var` fields |
 
 ```finch
@@ -348,6 +349,26 @@ func main() {
     print(first + second)
 }
 ```
+
+Do not write a cache from a `ConcurrentMap`. It loads a value once for each caller
+and grows without a bound. `sync.Cache` loads each key once and shares the result:
+
+```finch
+import sync
+import time
+
+func main() {
+    let sizes = sync.Cache<String, Int, String>.new(
+        atMost: 1_000, lasting: .some(time.Duration.minutes(5)))
+    precondition(sizes.get("a") { .ok(3) } == .ok(3))
+    precondition(sizes.get("a") { .ok(4) } == .ok(3))
+    sizes.forget("a")
+    precondition(sizes.get("a") { .err("offline") } == .err("offline"))
+}
+```
+
+Put everything that the answer depends on into the key. Call `forget` after a
+change is saved. A load must not ask for its own key.
 
 ## Let the library close resources
 

@@ -13,7 +13,7 @@ func main() {
 }
 ```
 
-The `sync` module provides `Atomic<Int>`, `Mutex<T>`, deadlock-free multi-lock acquisition via `sync.withLocks`, `Semaphore`, `Service<State>`, 32-shard `ConcurrentSet<T>` and `ConcurrentMap<K, V>`, and higher-level concurrency utilities including `OnceFlag`, `TokenBucket`, `BoundedQueue`, and `ActorCell`.
+The `sync` module provides `Atomic<Int>`, `Mutex<T>`, deadlock-free multi-lock acquisition via `sync.withLocks`, `Semaphore`, `Service<State>`, 32-shard `ConcurrentSet<T>` and `ConcurrentMap<K, V>`, the bounded `Cache<K, V, E>`, and higher-level concurrency utilities including `OnceFlag`, `TokenBucket`, `BoundedQueue`, and `ActorCell`.
 
 > **Guide:** See [Scoped cleanup, actors, mutexes, and streams](../actors-locks-and-cleanup.md) and [Task isolation and `move`](../isolation-and-sending.md) for patterns and examples.
 
@@ -483,7 +483,218 @@ while the other computes `b` and asks for `a`. Neither would ever finish. Let
 keys depend on each other in one direction only.
 
 If two keys must change together, use a single `Mutex` around the dictionary
-and update both entries in one `withLock` call.
+and update both entries in one `withLock` call. For slow work whose result may be used
+for a while, use a [`Cache`](#cachek-v-e).
+
+---
+
+## `Cache<K, V, E>`
+
+A `Cache` keeps the answers of slow work for a while. However many tasks ask for one
+key at once, one of them loads it and the others wait for the same answer. Loading one
+key never holds up another.
+
+```finch
+import sync
+import tasks
+import time
+
+struct Weather { let degrees: Int }
+enum WeatherError { case offline }
+
+func fetchWeather(_ city: String, _ calls: Atomic<Int>) -> Result<Weather, WeatherError> {
+    _ = calls.add(1)
+    tasks.sleep(milliseconds: 20)   // a slow service
+    return .ok(Weather(degrees: city.utf8.count))
+}
+
+func main() {
+    let weather = sync.Cache<String, Weather, WeatherError>.new(
+        atMost: 10_000, lasting: .some(time.Duration.minutes(5)))
+    let calls = Atomic(0)
+    withScope { scope in
+        for _ in 0..<100 {
+            scope.spawn {
+                let today = weather.get("oslo") { fetchWeather("oslo", calls) }
+                precondition(today.map { w in w.degrees }.unwrapOr(0) == 4)
+            }
+        }
+    }
+    precondition(calls.read() == 1)
+}
+```
+
+The first caller runs its closure on its own task. The closure can use everything around
+it, also what cannot be sent to another task. An error goes to everyone who is waiting
+and is not kept, so the next caller tries again.
+
+| Member | Signature | Description |
+| :--- | :--- | :--- |
+| `new` | `static func new(atMost: Int, lasting: time.Duration?) -> Cache<K, V, E>` | Creates an empty cache. |
+| | `staleFor: time.Duration` | May follow. Shows an old value for this long while a new one loads. |
+| | `clock: (() -> time.Duration) & Send` | May come last. Replaces [`time.elapsed`](time.md#measuring-elapsed-time) in a test. |
+| `get` | `func get(_ key: K, _ load: () -> Result<V, E>) -> Result<V, E>` | Returns the value, or loads it. |
+| `forget` | `func forget(_ key: K)` | Forgets one value, also one that is loading. |
+| `forgetAll` | `func forgetAll()` | The same for all keys, one part of the cache after the other. |
+| `count` | `func count() -> Int` | Counts the entries, with running loads and with ended values that nobody asked for since. |
+
+- **`Send`**: Always `Send` (requires `K: Hashable & Send`, `V: Send` and `E: Send`).
+- **`onExit` safety**: All methods can wait and are **not allowed** inside `onExit` or `Drop.drop()`.
+- **`atMost`** is a strict bound and counts running loads. It must be at least 2, or the
+  program stops. Recently used keys are preferred. A full cache holds between half of
+  `atMost` and all of it. The *size* of a value is not bounded.
+- **`lasting: nil`** keeps a value until it is forgotten or pushed out. Zero keeps
+  nothing, but callers at the same moment still share one load.
+- **`E`** is part of the type because those who wait get the same error. Use `Never` for
+  a load that cannot fail.
+
+Create a cache in `main` and pass it on. A module cannot hold one, as it cannot hold a mutex.
+
+### Changing a value that is cached
+
+Save the change first and then call `forget`. In the other order another task could load
+the old row again in between. There is no `set`: two tasks that save and then set could do
+so in different orders, and the cache would keep the older value.
+
+```finch
+import sync
+import time
+
+typealias Names = sync.Cache<Int, String, Never>
+
+// One row of a table. A real program would ask its database.
+class Row { let name: Mutex<String> }
+
+func rename(_ names: Names, _ row: Row, _ id: Int, _ name: String) {
+    _ = row.name.update { _ in name }
+    names.forget(id)
+}
+
+func main() {
+    let names = Names.new(atMost: 1_000, lasting: .some(time.Duration.minutes(1)))
+    let row = Row(name: Mutex("wren"))
+    precondition(names.get(7) { .ok(row.name.read()) } == .ok("wren"))
+    rename(names, row, 7, "owl")
+    precondition(names.get(7) { .ok(row.name.read()) } == .ok("owl"))
+}
+```
+
+### Four things to know
+
+**The key must contain everything that the answer depends on.** If two people see
+different documents, the person is part of the key. Otherwise one of them sees what was
+meant for the other. Any `Hashable` struct can be a key, such as
+`struct Seen: Hashable, Equatable { let person: Int; let document: String }`.
+
+**Do not load inside a transaction that has changed something.** The closure would see
+your unsaved rows, and the cache would show them to everyone, even after a rollback.
+
+**Each server has its own cache.** `forget` reaches one of them. The others keep the old
+value until its time is over, so choose a time that you can live with.
+
+**A cache is for work that takes long.** A call to another service or a sum over many
+rows is worth keeping. A row that is read by its key usually is not. The cache does not
+bound the number of *different* loads. A `Semaphore` in the closure does.
+
+### An old value while a new one loads
+
+With `staleFor`, one caller loads a new value after the old one has ended, and everybody
+else gets the old one at once. Nobody else waits for the slow service.
+
+```finch
+import sync
+import time
+
+class Hand { let at: Atomic<Int> = Atomic(0) }
+
+func main() {
+    let hand = Hand()
+    let prices = sync.Cache<String, Int, String>.new(
+        atMost: 100, lasting: .some(time.Duration.minutes(5)), staleFor: time.Duration.minutes(1),
+        clock: { time.Duration.milliseconds(hand.at.read()) })
+    precondition(prices.get("tea") { .ok(3) } == .ok(3))
+    _ = hand.at.add(300_000)
+
+    // The caller that loads gets the error. The old value stays for the others.
+    precondition(prices.get("tea") { .err("offline") } == .err("offline"))
+    let next = prices.get("tea") {
+        par let other = prices.get("tea") { .ok(100) }
+        precondition(other == .ok(3))
+        return .ok(4)
+    }
+    precondition(next == .ok(4))
+}
+```
+
+The time of a value starts when its load *starts*. So `get` never returns data that was
+read longer ago than `lasting` plus `staleFor`. The one exception is a caller who waited
+for the load itself.
+
+| The load took | What the cache keeps |
+| --- | --- |
+| Less than `lasting` | A fresh value |
+| `lasting` or more, but less than `lasting` plus `staleFor` | A value that has already ended. The next caller loads, and the others get this one meanwhile. |
+| `lasting` plus `staleFor`, or more | Nothing. Those who waited get the value. |
+
+### What happens when something goes wrong
+
+A loaded value is kept only if its load still has its place in the cache.
+
+| Event | What happens |
+| --- | --- |
+| The load fails | Those who wait get the error. An old value that may still be shown stays, with its old end. |
+| `forget` or `forgetAll` during a load | Those who already wait get the value, but it is not kept. Whoever asks after `forget` returned starts a new load. |
+| The loader is cancelled | The next one who waits runs *its own* closure. If the key was forgotten meanwhile, it joins the newer load. |
+| The loader is cancelled and nobody waits | The next caller loads. |
+| A waiting task is cancelled | It leaves. The load goes on. |
+| The closure traps | The program ends, as with every trap. |
+| New keys push out a running load | Those who wait get the value, but it is not kept. |
+
+Someone who waits for a loader with a limit of 50 ms may have to start again after 50 ms.
+Finch cannot pass the work on, because the closure may use values of the cancelled task.
+
+**A load must not ask for its own key.** It would wait for itself. The program stops and
+names your line, also if other keys lie in between:
+
+```text
+finch runtime trap: this closure needs the key that it is working on at report.finch:4:21
+```
+
+Asking for a different key is fine. Let keys depend on each other in one direction only,
+because two loads that ask for each other's keys can never finish.
+
+### A test that does not wait
+
+Pass a clock that the test moves, and no test has to sleep for five minutes.
+
+```finch
+import sync
+import time
+
+class Hand { let at: Atomic<Int> = Atomic(0) }
+
+func main() {
+    let hand = Hand()
+    let cache = sync.Cache<String, Int, Never>.new(
+        atMost: 10, lasting: .some(time.Duration.minutes(5)),
+        clock: { time.Duration.milliseconds(hand.at.read()) })
+    precondition(cache.get("oslo") { .ok(1) } == .ok(1))
+    _ = hand.at.add(299_999)
+    precondition(cache.get("oslo") { .ok(2) } == .ok(1))
+    _ = hand.at.add(1)
+    precondition(cache.get("oslo") { .ok(2) } == .ok(2))
+}
+```
+
+**Reject** a period without `.some`. `lasting` is optional, and Finch does not wrap
+values for you (`E0371`).
+
+```finch,compile_fail
+import sync
+import time
+
+let cache = sync.Cache<String, Int, Never>.new(atMost: 10, lasting: time.Duration.minutes(5))
+```
 
 ---
 

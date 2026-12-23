@@ -1,0 +1,163 @@
+// Keep the answers of slow work for a while. However many tasks ask for one key at
+// once, one of them loads it and the others wait for the same answer.
+//
+// ```finch
+// import sync
+// import time
+// func main() {
+//     let sizes = sync.Cache<String, Int, String>.new(
+//         atMost: 1_000, lasting: .some(time.Duration.minutes(5)))
+//     let loads = Atomic(0)
+//     withScope { scope in
+//         for _ in 0..<100 {
+//             scope.spawn {
+//                 let size = sizes.get("logo.png") { _ = loads.add(1); return .ok(48_120) }
+//                 precondition(size == .ok(48_120))
+//             }
+//         }
+//     }
+//     precondition(loads.read() == 1)
+// }
+// ```
+
+import time
+
+/// A bounded cache that loads each missing key once. All tasks can share it, and
+/// different keys load at the same time.
+///
+/// `E` is the error of a load, because everyone who waits for it gets the same one.
+/// Use `Never` for a load that cannot fail. A cache is for work that takes long, such
+/// as a request to another service.
+///
+/// All operations can wait, so none is allowed in `onExit` or `drop`.
+pub class Cache<K: Hashable & Send, V: Send, E: Send> {
+    let parts: Shards<CachePart<K, V, E>>
+    // `nil` is `time.elapsed`. A stored closure can be part of a reference cycle, and so
+    // can this object. Each use that counts a reference to one of them makes the runtime
+    // look for a cycle. A hit therefore reads the fields once and calls no method here.
+    let clock: CacheClock?
+}
+
+typealias CacheClock = (() -> time.Duration) & Send
+
+impl<K: Hashable & Send, V: Send, E: Send> Cache<K, V, E> {
+    /// Create an empty cache for at most `atMost` values. Loads that are running count
+    /// too. Fewer than 2 stops the program. A value counts as old `lasting` after its
+    /// load began. With `nil` it has no end. With zero nothing is kept, but callers at
+    /// the same moment still share one load.
+    pub static func new(atMost: Int, lasting: time.Duration?) -> Cache<K, V, E> {
+        Cache<K, V, E>.new(atMost: atMost, lasting: lasting, staleFor: time.Duration.zero())
+    }
+
+    /// Show an old value for another `staleFor` while one caller loads a new one.
+    /// Nobody else waits. The caller that loads gets the error if its load fails.
+    pub static func new(
+        atMost: Int, lasting: time.Duration?, staleFor: time.Duration
+    ) -> Cache<K, V, E> {
+        Cache<K, V, E>.new(atMost: atMost, lasting: lasting, staleFor: staleFor, readBy: nil)
+    }
+
+    /// Take the time from `clock`, so that a test can move it. It must never go back.
+    pub static func new(
+        atMost: Int, lasting: time.Duration?, clock: (() -> time.Duration) & Send
+    ) -> Cache<K, V, E> {
+        Cache<K, V, E>.new(
+            atMost: atMost, lasting: lasting, staleFor: time.Duration.zero(), readBy: .some(clock))
+    }
+
+    /// Set the bound, both periods and the clock.
+    pub static func new(
+        atMost: Int, lasting: time.Duration?, staleFor: time.Duration, clock: (() -> time.Duration) & Send
+    ) -> Cache<K, V, E> {
+        Cache<K, V, E>.new(atMost: atMost, lasting: lasting, staleFor: staleFor, readBy: .some(clock))
+    }
+
+    /// Return the value for `key`, or call `load` on this task to get it. Whoever asks
+    /// for the key meanwhile waits and gets the same value or error. An error is not
+    /// kept. If the task that loads is cancelled, the next one that waits calls its own
+    /// `load`. The key must contain everything that the answer depends on.
+    ///
+    /// `load` may ask for other keys. Asking for `key` again stops the program.
+    pub func get(_ key: K, _ load: () -> Result<V, E>) -> Result<V, E> {
+        let part = self.parts.holding(key)
+        while true {
+            match lookIn(part, key, self.clock) {
+                case let .value(value) => { return .ok(value) }
+                case let .flight(flight) => {
+                    // `nil` means that the flight was forgotten before this task could
+                    // load. Look again, and join the newer load if there is one.
+                    if let answer = loadInto(part, flight, self.clock, load) { return answer }
+                }
+            }
+        }
+    }
+
+    /// Forget the value for `key`. Call it after a change is saved. A load that is
+    /// running is not kept either, and whoever asks from now on starts a new one.
+    pub func forget(_ key: K) {
+        _ = self.parts.holding(key).remove(key)
+    }
+
+    /// Forget every value, one part of the cache after the other.
+    pub func forgetAll() {
+        for part in self.parts.all { _ = part.removeAll() }
+    }
+
+    /// Count the entries, including loads that are running and values that have ended
+    /// but were not asked for since.
+    pub func count() -> Int {
+        self.parts.total { part in part.count() }
+    }
+}
+
+// Private helpers
+
+// No part has fewer than 64 places, unless the cache itself is smaller. The work for one
+// change then does not depend on the size of the cache.
+func cachePartCount(_ atMost: Int) -> Int {
+    var count = 1
+    while atMost / count >= 128 { count *= 2 }
+    return count
+}
+
+impl<K: Hashable & Send, V: Send, E: Send> Cache<K, V, E> {
+    static func new(
+        atMost: Int, lasting: time.Duration?, staleFor: time.Duration,
+        readBy clock: CacheClock?
+    ) -> Cache<K, V, E> {
+        precondition(atMost >= 2)
+        let ages = CacheAges(lasting: lasting, staleFor: staleFor)
+        let count = cachePartCount(atMost)
+        let half = atMost / count / 2
+        return Cache<K, V, E>(
+            parts: Shards.of(count: count) { CachePart(half: half, ages: ages, flights: Flights()) },
+            clock: clock)
+    }
+}
+
+func timeOf(_ clock: CacheClock?) -> time.Duration {
+    guard let read = clock else { return time.elapsed() }
+    return read()
+}
+
+// What leaves the table is released here, before any load begins.
+func lookIn<K: Hashable & Send, V: Send, E: Send>(
+    _ part: CachePart<K, V, E>, _ key: K, _ clock: CacheClock?
+) -> CacheFound<K, V, E> {
+    part.find(key, at: timeOf(clock)).0
+}
+
+func loadInto<K: Hashable & Send, V: Send, E: Send>(
+    _ part: CachePart<K, V, E>, _ flight: Flight<K, Result<V, E>>, _ clock: CacheClock?,
+    _ load: () -> Result<V, E>
+) -> Result<V, E>? {
+    flight.share {
+        // The time of a value starts with its load, so `get` never returns what was read
+        // longer ago than `lasting`.
+        let since = timeOf(clock)
+        let made = load()
+        let value = made.ok().map { value in CacheValue(value: value, since: since) }
+        _ = part.land(flight, value, at: timeOf(clock))
+        return .some(made)
+    }
+}

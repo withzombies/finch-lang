@@ -1,0 +1,172 @@
+// Long random runs. One task is compared with a simple model, step by step. Several
+// tasks are checked against what `get` promises.
+
+@Test import random
+@Test import tasks
+
+// What a cache without a bound would hold.
+struct Known { let value: Int  let since: Int }
+
+@Test
+func cacheAgreesWithASimpleModel() {
+    for (seed, atMost, staleFor) in [(1, 8, 0), (2, 8, 300), (3, 500, 0), (4, 500, 300), (5, 2, 300)] {
+        let rng = random.SmallRng.seeded(UInt64(seed))
+        let below = { (end: Int) -> Int in rng.int(in: 0..<end).unwrapOr(0) }
+        let hand = Hand()
+        let cache = cacheAt(hand, atMost: atMost, staleFor: staleFor)
+        let keys = if atMost > 100 { 40 } else { 12 }
+        var model: [String: Known] = [:]
+        var recent: [String] = []
+        for step in 0..<20_000 {
+            let key = f"k{below(keys)}"
+            let now = hand.at.read()
+            let choice = below(100)
+            if choice < 80 {
+                var loaded = false
+                let fails = choice < 8
+                // Some loads take longer than their value lasts, or than it may be shown.
+                let takes = if choice < 40 { 0 } else if choice < 70 { below(40) } else { below(1_600) }
+                let old = model[key].andThen { k in if now - k.since >= 1_000 { .some(k) } else { nil } }
+                let shown = old.andThen { k in if now - k.since < 1_000 + staleFor { .some(k.value) } else { nil } }
+                let answer = cache.get(key) {
+                    loaded = true
+                    // With room for all keys the cache holds just what the model says.
+                    let entry = cache.parts.holding(key).entry(key)
+                    let kept = entry.andThen { e in e.kept }.map { k in k.value }
+                    if atMost > 100 { #expect(kept == shown) }
+                    if atMost > 100 && shown.isSome {
+                        withScope { scope in
+                            scope.spawn { #expect(cache.get(key) { .ok(-1) } == .ok(shown ?? -2)) }
+                        }
+                    }
+                    hand.move(takes)
+                    return if fails { .err("down") } else { .ok(step) }
+                }
+                let isFresh = model[key].map { k in now - k.since < 1_000 } ?? false
+                if loaded {
+                    #expect(answer == if fails { .err("down") } else { .ok(step) })
+                    // Only the bound allows a load of a fresh value, and never for one
+                    // of the keys that were used last.
+                    if isFresh { #expect(atMost < 100 && !recent.contains(key)) }
+                    if !fails { model[key] = Known(value: step, since: now) }
+                } else {
+                    // Alone, a task never sees an old value, because nobody else loads.
+                    #expect(isFresh && answer == .ok(model[key].map { k in k.value } ?? -1))
+                }
+                recent = recent.filter { other in other != key }
+                if !loaded || !fails { recent = [key].appending(contentsOf: recent) }
+                recent = recent.prefix(atMost / 2)
+            } else if choice < 90 {
+                cache.forget(key)
+                model = model.removing(key)
+                recent = recent.filter { other in other != key }
+            } else if choice < 91 {
+                cache.forgetAll()
+                model = [:]
+                recent = []
+                #expect(cache.count() == 0)
+            } else {
+                hand.move(below(400))
+            }
+            #expect(cache.count() <= atMost)
+        }
+    }
+}
+
+class Source {
+    // What the database holds. A writer changes it and then calls `forget`.
+    let stored: Atomic<Int> = Atomic(0)
+    // The newest change whose `forget` has returned.
+    let forgotten: Mutex<Int> = Mutex(0)
+}
+
+@Test
+func cacheNeverShowsWhatWasForgottenBeforeTheQuestion() {
+    for (atMost, staleFor) in [(4, 0), (4, 2_000), (1_000, 0), (1_000, 2_000)] {
+        let hand = Hand()
+        let cache = Cache<Int, Int, String>.new(
+            atMost: atMost, lasting: .some(ms(1_000)), staleFor: ms(staleFor),
+            clock: { ms(hand.at.read()) })
+        var sources: [Source] = []
+        for _ in 0..<8 { sources = sources.appending(Source()) }
+        let all = sources
+        let wrong = Atomic(0)
+        withScope { scope in
+            for t in 0..<16 {
+                scope.spawn {
+                    let rng = random.SmallRng.seeded(UInt64(100 + t))
+                    let below = { (end: Int) -> Int in rng.int(in: 0..<end).unwrapOr(0) }
+                    for _ in 0..<1_000 {
+                        let key = below(8)
+                        let source = all[key]
+                        let choice = below(100)
+                        if choice < 10 {
+                            let change = source.stored.add(1)
+                            cache.forget(key)
+                            _ = source.forgotten.update { old in if old > change { old } else { change } }
+                        } else if choice < 15 {
+                            hand.move(200)
+                        } else {
+                            let floor = source.forgotten.read()
+                            let limit = if choice < 25 { 1 } else { 60_000 }
+                            let answer = tasks.withTimeout(milliseconds: limit) {
+                                cache.get(key) {
+                                    let read = source.stored.read()
+                                    if choice < 40 { tasks.sleep(milliseconds: 1) }
+                                    return if choice > 95 { .err("down") } else { .ok(read) }
+                                }
+                            }
+                            if let value = answer.ok(), value < floor { _ = wrong.add(1) }
+                        }
+                        if cache.count() > atMost { _ = wrong.add(1) }
+                    }
+                }
+            }
+        }
+        #expect(wrong.read() == 0)
+        checkNothingIsLeft(cache)
+    }
+}
+
+// Nobody loads any more, so no task holds a flight, and every key loads at once.
+func checkNothingIsLeft(_ cache: Cache<Int, Int, String>) {
+    for part in cache.parts.all { #expect(part.inFlight() == 0) }
+    for key in 0..<100 {
+        let loads = Atomic(0)
+        let value = cache.get(key) { _ = loads.add(1); return .ok(key) }
+        #expect(value.isOk && loads.read() <= 1)
+    }
+    cache.forgetAll()
+    #expect(cache.count() == 0)
+    for part in cache.parts.all { #expect(part.inFlight() == 0) }
+}
+
+@Test
+func cacheCancelledLoadsLeaveNoRecordAndNoPermit() {
+    let cache = Cache<Int, Int, String>.new(atMost: 8, lasting: .some(ms(60_000)), staleFor: ms(60_000))
+    let permits = Semaphore(4)
+    let begun = Atomic(0)
+    withScope { scope in
+        for t in 0..<50 {
+            scope.spawn {
+                for n in 0..<20 {
+                    // Many of these also cancel tasks that wait for the same key.
+                    let cut = tasks.withTimeout(milliseconds: 1 + n % 3) {
+                        cache.get((t * n) % 100) {
+                            permits.withPermit {
+                                _ = begun.add(1)
+                                tasks.sleep(milliseconds: 5_000)
+                                return .ok(1)
+                            }
+                        }
+                    }
+                    #expect(cut.isErr && cache.count() <= 8)
+                }
+            }
+        }
+    }
+    #expect(begun.read() > 0 && cache.count() <= 8)
+    // All four permits are free again.
+    for _ in 0..<4 { #expect(permits.tryAcquire() == .granted) }
+    checkNothingIsLeft(cache)
+}

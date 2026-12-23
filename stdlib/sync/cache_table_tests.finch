@@ -1,4 +1,4 @@
-// The table alone, without tasks. A load is only a number here.
+// The table alone, without tasks. The test holds the flights itself.
 
 func aged(_ lasting: time.Duration?, _ stale: Int) -> CacheAges {
     CacheAges(lasting: lasting, staleFor: time.Duration.milliseconds(stale))
@@ -6,28 +6,36 @@ func aged(_ lasting: time.Duration?, _ stale: Int) -> CacheAges {
 
 func ms(_ n: Int) -> time.Duration { time.Duration.milliseconds(n) }
 
-func partOf(_ half: Int, _ ages: CacheAges) -> CachePart<Int, String, Int> {
-    CachePart<Int, String, Int>(half: half, ages: ages)
+typealias TestPart = CachePart<Int, String, String>
+typealias TestFlight = Flight<Int, Result<String, String>>
+
+func partOf(_ half: Int, _ ages: CacheAges) -> TestPart {
+    TestPart(half: half, ages: ages, flights: Flights())
 }
 
-func placing(_ part: CachePart<Int, String, Int>, _ key: Int, at now: Int, loading: Int = 1) -> CachePlace<String, Int> {
-    let load = CacheLoad<Int>(flight: key)
-    _ = load.loaders.add(loading)
-    let answer = part.place(key, load, at: ms(now))
-    return answer.0
-}
-
-func putting(_ part: CachePart<Int, String, Int>, _ key: Int, _ value: String, at now: Int) {
-    guard case let .mine(placed) = placing(part, key, at: now) else { #expect(false); return }
-    _ = part.land(key, placed, .some(CacheValue(value: value, since: ms(now))), at: ms(now))
-}
-
-func shownNow(_ part: CachePart<Int, String, Int>, _ key: Int, at now: Int) -> String? {
-    match part.hit(key, at: ms(now)) {
-        case .none => nil
-        case let .newer(value) => .some(value)
-        case let .older(value) => { _ = part.refresh(key); return .some(value) }
+func valueIn(_ part: TestPart, _ key: Int, at now: Int) -> String? {
+    match part.find(key, at: ms(now)).0 {
+        case let .value(value) => .some(value)
+        case .flight(_) => nil
     }
+}
+
+// Whoever holds the flight counts as loading.
+func flightIn(_ part: TestPart, _ key: Int, at now: Int) -> TestFlight? {
+    match part.find(key, at: ms(now)).0 {
+        case .value(_) => nil
+        case let .flight(flight) => .some(flight)
+    }
+}
+
+func landing(_ part: TestPart, _ flight: TestFlight, _ value: String?, since: Int, at now: Int) {
+    let made = value.map { text in CacheValue(value: text, since: ms(since)) }
+    _ = part.land(flight, made, at: ms(now))
+}
+
+func putting(_ part: TestPart, _ key: Int, _ value: String, at now: Int) {
+    guard let flight = flightIn(part, key, at: now) else { #expect(false); return }
+    landing(part, flight, .some(value), since: now, at: now)
 }
 
 @Test
@@ -53,79 +61,85 @@ func cacheHalvesKeepUsedKeysWithinTheBound() {
     for n in 0..<1_000 {
         putting(part, n, f"v{n}", at: 0)
         #expect(part.count() <= 8)
-        #expect(shownNow(part, -1, at: 0) == .some("hot"))
+        #expect(valueIn(part, -1, at: 0) == .some("hot"))
     }
     // The four keys that were used last are always there.
-    for n in 997..<1_000 { #expect(shownNow(part, n, at: 0) == .some(f"v{n}")) }
-    #expect(shownNow(part, 0, at: 0).isNone)
+    for n in 997..<1_000 { #expect(valueIn(part, n, at: 0) == .some(f"v{n}")) }
+    #expect(part.entry(0).isNone)
 }
 
 @Test
-func cacheKeepsAValueOnlyIfItsLoadHasItsPlace() {
+func cacheKeepsAValueOnlyIfItsFlightHasItsPlace() {
     let part = partOf(2, aged(nil, 0))
-    guard case let .mine(first) = placing(part, 1, at: 0) else { #expect(false); return }
-    guard case let .join(same) = placing(part, 1, at: 0) else { #expect(false); return }
-    #expect(same.number == first.number && part.holds(1, first))
+    guard let first = flightIn(part, 1, at: 0) else { #expect(false); return }
+    guard let same = flightIn(part, 1, at: 0) else { #expect(false); return }
+    #expect(same.isCurrent() && part.inFlight() == 1 && part.count() == 1)
     _ = part.remove(1)
-    #expect(!part.holds(1, first))
-    guard case let .mine(second) = placing(part, 1, at: 0) else { #expect(false); return }
-    _ = part.land(1, first, .some(CacheValue(value: "forgotten", since: ms(0))), at: ms(0))
-    #expect(shownNow(part, 1, at: 0).isNone && part.holds(1, second))
-    _ = part.land(1, second, .some(CacheValue(value: "new", since: ms(0))), at: ms(0))
-    #expect(shownNow(part, 1, at: 0) == .some("new") && !part.holds(1, second))
+    #expect(!first.isCurrent() && !same.isCurrent())
+    guard let second = flightIn(part, 1, at: 0) else { #expect(false); return }
+    landing(part, first, .some("forgotten"), since: 0, at: 0)
+    #expect(second.isCurrent() && part.entry(1).map { e in e.isLoading } == .some(true))
+    landing(part, second, .some("new"), since: 0, at: 0)
+    #expect(valueIn(part, 1, at: 0) == .some("new") && part.inFlight() == 0)
 }
 
 @Test
 func cacheFullTableDropsARunningLoad() {
     let part = partOf(1, aged(nil, 0))
-    guard case let .mine(slow) = placing(part, 1, at: 0) else { #expect(false); return }
+    guard let slow = flightIn(part, 1, at: 0) else { #expect(false); return }
     putting(part, 2, "b", at: 0)
-    #expect(part.holds(1, slow))
+    #expect(slow.isCurrent())
     putting(part, 3, "c", at: 0)
-    #expect(!part.holds(1, slow) && part.count() == 2)
-    _ = part.land(1, slow, .some(CacheValue(value: "a", since: ms(0))), at: ms(0))
-    #expect(shownNow(part, 1, at: 0).isNone && part.count() == 2)
+    #expect(!slow.isCurrent() && part.count() == 2)
+    landing(part, slow, .some("a"), since: 0, at: 0)
+    #expect(part.entry(1).isNone && part.count() == 2)
 }
 
 @Test
-func cacheRefreshKeepsTheLoadOfItsKey() {
+func cacheMovingAKeyKeepsItsFlight() {
     // A caller with an older clock reading may move a value that already loads again.
     let part = partOf(1, aged(.some(ms(10)), 10))
     putting(part, 1, "a", at: 0)
-    guard case let .mine(again) = placing(part, 1, at: 10) else { #expect(false); return }
+    guard let again = flightIn(part, 1, at: 10) else { #expect(false); return }
     putting(part, 2, "b", at: 10)
-    #expect(shownNow(part, 1, at: 9) == .some("a"))
-    #expect(part.holds(1, again))
+    #expect(valueIn(part, 1, at: 9) == .some("a"))
+    // Now 2 is the older one. Two more keys push out both, and the flight with them.
+    #expect(again.isCurrent() && part.entry(1).map { e in e.isLoading } == .some(true))
+    putting(part, 3, "c", at: 10)
+    putting(part, 4, "d", at: 10)
+    #expect(!again.isCurrent())
+}
+
+// Join a load and leave, as a task does that is cancelled before it begins.
+func leaving(_ part: TestPart, _ key: Int, at now: Int) {
+    guard let flight = flightIn(part, key, at: now) else { #expect(false); return }
+    // The load has not begun, but the next caller already gets the old value.
+    #expect(valueIn(part, key, at: now) == .some("a") && flight.isCurrent())
 }
 
 @Test
 func cacheShowsAnOldValueOnlyWhileSomebodyLoads() {
     let part = partOf(4, aged(.some(ms(10)), 10))
     putting(part, 1, "a", at: 0)
-    #expect(shownNow(part, 1, at: 9) == .some("a") && shownNow(part, 1, at: 10).isNone)
-    guard case let .mine(first) = placing(part, 1, at: 10) else { #expect(false); return }
-    // The load has not begun, but it has its place.
-    guard case let .value(old) = placing(part, 1, at: 10) else { #expect(false); return }
-    #expect(old == "a")
-    // It is cancelled. The next caller loads, and the one after it gets the old value.
-    _ = first.load.loaders.add(-1)
-    guard case let .mine(second) = placing(part, 1, at: 11) else { #expect(false); return }
-    #expect(second.number != first.number && !part.holds(1, first))
-    guard case .value(_) = placing(part, 1, at: 11) else { #expect(false); return }
+    #expect(valueIn(part, 1, at: 9) == .some("a"))
+    leaving(part, 1, at: 10)
+    #expect(part.inFlight() == 0)
+    guard let second = flightIn(part, 1, at: 11) else { #expect(false); return }
+    #expect(valueIn(part, 1, at: 11) == .some("a"))
     // It fails. The old value stays with its old end.
-    _ = part.land(1, second, nil, at: ms(12))
+    landing(part, second, nil, since: 11, at: 12)
     #expect(part.count() == 1)
-    guard case let .mine(third) = placing(part, 1, at: 19) else { #expect(false); return }
-    guard case .value(_) = placing(part, 1, at: 19) else { #expect(false); return }
-    guard case .join(_) = placing(part, 1, at: 20) else { #expect(false); return }
-    _ = part.land(1, third, nil, at: ms(20))
+    guard let third = flightIn(part, 1, at: 19) else { #expect(false); return }
+    #expect(valueIn(part, 1, at: 19) == .some("a"))
+    #expect(flightIn(part, 1, at: 20).isSome)
+    landing(part, third, nil, since: 19, at: 20)
     #expect(part.count() == 0)
 }
 
 @Test
 func cacheDoesNotKeepWhatEndedDuringItsLoad() {
     let part = partOf(4, aged(.some(ms(10)), 0))
-    guard case let .mine(slow) = placing(part, 1, at: 0) else { #expect(false); return }
-    _ = part.land(1, slow, .some(CacheValue(value: "a", since: ms(0))), at: ms(10))
+    guard let slow = flightIn(part, 1, at: 0) else { #expect(false); return }
+    landing(part, slow, .some("a"), since: 0, at: 10)
     #expect(part.count() == 0)
 }
