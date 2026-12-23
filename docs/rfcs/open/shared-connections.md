@@ -1,56 +1,210 @@
-# RFC — One shared connection and one pool for every driver
+# RFC — Sharing database connections between tasks
 
-**Status** — Proposed, not implemented. *Today* describes the library with the
-driver fixes of December 2026. *Prototype* describes about 200 lines of plain
-Finch that were run and measured, but are not in the library. No driver uses it.
-Revised on 22 December 2026 after a [study of the alternatives](#what-the-study-of-alternatives-found).
-The parts marked *new* come from it and have not been built.
+**Status** — Accepted in part, not implemented. Four [decisions](#decisions) were taken
+on 22 December 2026 and two are open. Examples marked `ignore` show the proposed API and
+do not compile yet.
 
 ## Summary
 
-Add a module with two types that any network client can build on.
+A database connection answers one request at a time. A Finch program has thousands of
+tasks. This RFC says how the tasks share the connections, so that
 
-- **`Link`** lets many tasks share one connection. Each request gets its own
-  reply. A reply that was not read to its end closes the connection.
-- **`Pool`** lends connections of any kind, and takes back only clean ones.
-- *New:* the connection that a transaction block receives **carries the number of its
-  block**. Child tasks can use it. After the block it returns an error.
+- each task gets its own answer,
+- the statements of a transaction stay together, and nobody else's get in,
+- a mistake gives an error and not a program that hangs, and
+- the author of a new driver does not have to solve any of this again.
 
-The author of a driver writes the protocol: how to connect, what to send and when
-a reply is complete. The rules about tasks, turns, cancellation and reuse are in
-one place. A contract test kit checks each driver against them.
+It has two parts. The first makes transactions and pools safe in the drivers we have.
+The second moves the shared rules into one module that every driver uses.
 
-PostgreSQL, MySQL, SQLite and Redis move onto these types, and their own pool code
-goes away. [Row streaming](streaming-queries.md) builds on them.
+## Background
 
-## Motivation
+### A connection is one conversation
 
-The first tests against real servers found the same few mistakes in several drivers:
+A program talks to PostgreSQL over a connection. It sends a query and reads the answer.
+The answer has no label that says whose it is. It is simply the next thing to arrive:
 
-| Mistake | Effect |
+```text
+task A  →  SELECT name FROM users WHERE id = 1
+task B  →  SELECT price FROM items WHERE id = 9
+        ←  "Ada"
+        ←  "12.50"
+```
+
+If both tasks read at once, B can receive "Ada". So tasks have to take turns: send,
+read the whole answer, then let the next one go. MySQL and Redis work the same way.
+SQLite has no network, but it too runs one statement at a time on each connection.
+
+### The server remembers things about a connection
+
+A transaction is a group of statements that all count or all do not. It belongs to
+the connection:
+
+```sql
+BEGIN;
+UPDATE items SET stock = stock - 1 WHERE id = 9;
+INSERT INTO sales (item) VALUES (9);
+COMMIT;
+```
+
+Whatever is sent on this connection between `BEGIN` and `COMMIT` is part of the
+transaction, no matter which task sent it. If the transaction is undone, all of it is.
+Turns alone are therefore not enough. For a transaction, one group of tasks needs the
+connection to itself from beginning to end. Settings made with `SET` and temporary
+tables belong to a connection in the same way.
+
+### A pool provides the parallel work
+
+One connection does one thing at a time, so a program opens several. A *pool* keeps
+them and lends one to each task that asks. If all are lent, the next task waits. The
+number has a limit because the server has one. PostgreSQL accepts 100 connections by
+default.
+
+### Three separate questions
+
+Discussions about this mix up three things:
+
+| Question | In Finch today |
 | --- | --- |
-| Tasks shared a Redis connection without turns | 400 of 400 answers went to the wrong task |
-| The same with PostgreSQL and MySQL | The program hung |
-| A late reply stayed on the connection | The next command read it as its own |
-| A pool took back a connection with an open transaction | The next caller's writes were rolled back |
-| One task's statement ran inside another task's transaction | It was rolled back with it |
+| **Moving.** Can a connection be used from any OS thread? | Yes. No connection is tied to a thread. |
+| **Sharing.** Can several tasks use one connection, and does each get its own answer? | Yes. They take turns. |
+| **Sessions.** Do the statements of a transaction stay together, without others? | Mostly. This is where the problems are. |
 
-These are fixed. The study found more, and they are still there:
+## What goes wrong today
 
-| Mistake | Effect |
-| --- | --- |
-| A connection is kept after its transaction | It can write into a later transaction of the same task, or of a child of that later block |
-| `BEGIN` is sent as text on a shared connection | Other tasks' statements join the transaction |
-| The pool is used inside its own transaction | With every connection taken this way, all the tasks wait forever |
-| The server closed an idle connection | The next borrower gets the error |
+`sql.withTransaction` borrows a connection, sends `BEGIN`, runs a block and sends
+`COMMIT`. It passes the connection to the block, here as `tx`:
 
-None of these is about SQL or Redis. Each fix was written more than once, and a new
-driver could repeat every mistake. An application that speaks SMTP has the same
-problem and no library to help.
+```finch,ignore
+sql.withTransaction(pool) { tx in
+    _ = sql.exec(tx, "UPDATE items SET stock = stock - 1 WHERE id = 9")?
+    return sql.exec(tx, "INSERT INTO sales (item) VALUES (9)")
+}
+```
 
-## Guide-level explanation
+Used like this, it works. Four mistakes are easy to make, and Finch does not report
+any of them clearly.
 
-This is a driver for a server that answers `GET name` with `OK text` or `ERR why`.
+**1. Using the pool inside the block.** Someone writes `pool` where `tx` was meant:
+
+```finch,ignore
+sql.withTransaction(pool) { tx in
+    _ = sql.exec(tx, "UPDATE items SET stock = stock - 1 WHERE id = 9")?
+    return sql.exec(pool, "INSERT INTO sales (item) VALUES (9)")   // not in the transaction
+}
+```
+
+The pool lends a second connection, so the sale is stored even if the transaction is
+undone. It gets worse under load. With a pool of 8 and 8 tasks in this block, every
+connection is lent and every task waits for one more. They wait forever. With 4 tasks
+it worked, so a test may not find it.
+
+**2. Keeping `tx` after the block.** A program saves `tx` and uses it later. Meanwhile
+the same task may have started another transaction on that connection. The late statement
+then runs inside it. It reports success, and it disappears if that transaction is undone.
+
+**3. Sending `BEGIN` as text.** After `sql.exec(db, "BEGIN")` on a connection that tasks
+share, Finch does not know that a transaction is open. The statements of other tasks
+join it.
+
+**4. Borrowing a dead connection.** The server closes connections that were idle for
+long. The pool does not notice, and the next borrower gets the error.
+
+Behind these is a fifth problem. Each driver has its own pool code, and Redis has its
+own turns as well. When tests against real servers found earlier mistakes, each had to be
+fixed several times. A new driver could make them all again.
+
+## Part 1: safe transactions and pools
+
+This part changes the drivers we have. Programs that use `tx` inside the block do not
+change.
+
+### The connection knows its transaction
+
+Every transaction gets a number. Finch does this already. New is that `tx` carries the
+number. The real connection knows the number of the transaction that has it now. Before
+each statement Finch compares the two:
+
+```finch,ignore
+var saved: sqlite.SqlitePool? = nil
+
+sql.withTransaction(pool) { tx in          // transaction 7, and tx carries 7
+    saved = .some(tx)
+    return sql.exec(tx, "...")             // 7 has the connection: it runs
+}
+
+sql.withTransaction(pool) { tx in          // transaction 8
+    guard let old = saved else { return .ok(()) }
+    return sql.exec(old, "...")            // old carries 7, but 8 has it: an error
+}
+```
+
+The error says that the transaction has ended. The number stays inside the program. The
+server never sees it, so this works with every server.
+
+**Child tasks can use `tx`.** It carries the same number wherever it goes, so their
+statements belong to the transaction. A child that still runs after the block gets the
+error at its next statement.
+
+Finch now looks at the transaction that the *task* is in. In the example, the task really
+is in transaction 8, which is why the old connection gets through today.
+
+`tx` keeps the type of the pool or connection. Helper functions that take a
+`SqlitePool` still accept it.
+
+### Going around `tx` is an error
+
+Inside the block, the pool and the original connection refuse to work:
+
+```finch,ignore
+sql.withTransaction(pool) { tx in
+    sql.exec(pool, "...")   // error: use the connection that the block receives
+}
+```
+
+This replaces the wait that never ends. It also applies when the block began on a single
+connection `db` and uses `db` in place of `tx`. That works today, and the rule breaks
+such code. In return, there is one rule for pools and connections. Work that must stay
+even if the transaction is undone, such as an audit record, needs a second pool.
+
+### `BEGIN` as text is refused on a shared connection
+
+The error says to use `sql.withTransaction`. The driver does not guess from the text. It
+reads the transaction state that the server reports, and for SQLite asks the library.
+Someone who needs a special `BEGIN` first takes the connection for a block of their own.
+
+### What the pool does
+
+- **It waits for a limited time.** A task that finds every connection lent gets an error
+  after a default limit. The error lists who has them. A caller can choose another limit.
+- **It looks before it lends.** A connection that the server closed is replaced.
+- **It takes back only clean connections.** One with an open transaction is closed, as
+  today, and the call that left it open returns an error.
+- **It never loses one.** A connection goes back even if its task is cancelled.
+- **It is fair.** Tasks get connections in the order in which they asked.
+
+Settings belong in a setup step that runs when a connection opens. A ping after a long
+idle time, a maximum age and a reset between borrowers are options. They are off by
+default because each costs a round trip or a new connection.
+
+### Cancelled requests
+
+A task can be cancelled after it sent a request and before it read the whole answer. The
+rest of the answer would then reach the next task. The driver therefore closes the
+connection. In a pool this affects only the task that was cancelled. On one connection
+that many tasks share directly, all of them lose it. That is one more reason to use a
+pool.
+
+## Part 2: one implementation for every driver
+
+The rules above are not about SQL. An SMTP or a Redis client needs most of them. A new
+module, `connections`, has them once:
+
+- **`Link`** is one connection with its turns and its blocks.
+- **`Pool`** lends connections of any kind.
+
+The author of a driver writes only the protocol. This is a client for an invented server
+that answers `GET name` with `OK text` or `ERR why`:
 
 ```finch,ignore
 pub class Notes { let link: Link<NoteError> }
@@ -64,281 +218,171 @@ impl Notes {
             return .err(.notAReply(reply))
         }
     }
-}
-```
 
-The block says one of three things:
-
-| Result | Meaning | The connection |
-| --- | --- | --- |
-| `.ok(.answer(value))` | The whole reply was read | Stays open |
-| `.ok(.refused(error))` | The whole reply was read, and it is an error | Stays open |
-| `.err(error)`, `?` or cancellation | The end of the reply was not reached | May close, and does today |
-
-The mistake that is easy to make is the safe one. An early return closes the
-connection and never leaves bytes for the next caller.
-
-The rest of the driver says how to open, close and report errors:
-
-```finch,ignore
-impl LinkError for NoteError {
-    static func refused(_ why: Refusal) -> NoteError { .refused(why) }
-    static func failed(_ error: IOError) -> NoteError { .network(error) }
-}
-impl Connection for Notes {
-    func isClosed() -> Bool { self.link.isClosed() }
-    func close() { self.link.close(sending: "QUIT\n".utf8.toArray()) }
-}
-impl Endpoint for NoteServer {
-    func open() -> Result<Notes, NoteError> {
-        let stream = connections.Dialer.tcp().dial(self.address).mapError { e in NoteError.network(e) }?
-        return .ok(Notes(link: Link.over(stream)))
-    }
-}
-```
-
-`Pool.of(NoteServer(address: "..."), limit: 8)` is then a pool. A caller who needs
-several requests in a row without others in between uses `hold`. *New:* the block
-receives the connection to use, and the driver passes it on:
-
-```finch,ignore
-impl Notes {
     pub func hold<T>(_ body: (Notes) -> T) -> T {
         self.link.hold { held in body(Notes(link: held)) }
     }
 }
-
-notes.hold { held in
-    let before = held.get("a")?
-    return held.get("b")
-}
 ```
 
-## Reference-level explanation
+`request` waits for a turn, sends the bytes and lets the block read the reply. The
+result of the block says whether the whole reply was read:
 
-### Turns
+| Result | Meaning | The connection |
+| --- | --- | --- |
+| `.ok(.answer(value))` | The reply was read to its end | Stays open |
+| `.ok(.refused(error))` | The reply was read to its end, and it is an error | Stays open |
+| `.err(error)`, `?` or cancellation | Part of the reply may still arrive | Closes |
 
-- `request` waits for its turn. The wait can be cancelled and leaves the
-  connection alone.
-- `hold` keeps the connection for a block and for the tasks that the block
-  starts. Other tasks wait until it ends. A transaction is a `hold`.
-- *New:* the value that the block receives carries the number of the block. A request
-  runs if the block that holds the connection *now* has that number, whichever task
-  sends it. The check and the request are one turn. Otherwise the caller gets an error
-  that names the ended block. A task that outlives its block fails instead of waiting,
-  and never joins the next transaction.
-- *New:* `tasks.Scoped` finds a call that goes around that value, from inside the block.
-  It is used only to refuse such a call, as [decisions 1 and 2](#decisions) say.
-- A request from inside the block that is reading a reply gets `.busy` at once,
-  because it could only wait for itself.
+The easy mistake is the safe one: an early return closes the connection.
 
-`sql.SqlSession` has the turns and `hold` today, and would move here. It was tested on
-PostgreSQL 15 and 19, MySQL 8.4, MariaDB 11.8 and SQLite. It asks which block the
-*task* belongs to, not which block the connection came from. That is why a kept
-connection can join a later transaction.
+`hold` is what a transaction uses. It gives the connection to one block, and `held`
+carries the number of that block, as `tx` does.
 
-The value keeps the type of the pool or connection. A type of its own would also work,
-but it adds nothing at run time and breaks every function that names the pool's type.
-
-### The pool
-
-`withConnection` waits for a permit, takes an idle connection or opens one, and runs
-the block. Afterwards it asks the connection two things. A closed one is dropped. One
-that is not *clean*, such as one with an open transaction, is closed, and a call
-that seemed to succeed returns an error, because its work was rolled back.
-
-`Connection.isClean()` reads what the server last reported. It costs no round trip.
-`Connection.reset()` is optional and does nothing by default. A driver can use it to
-clear session settings when its user asks for that. Repeated failures to open wait
-longer each time, up to a limit.
-
-*New:*
-
-- The permit is fair and comes first. What is behind it, one list or a flag for each
-  connection, waits for a measurement with the new mutexes.
-- A connection goes back in the cleanup of `scoped`. A test that used ordinary code for
-  this lost all 8 connections when its tasks were cancelled.
-- Before it lends a connection, the pool looks whether the server closed it. Finch needs
-  a way to look at a socket without waiting. A ping after a long idle time, a maximum
-  age and a reset are options.
-- Settings such as `SET` belong in a setup step when a connection opens.
-
-`close` refuses new calls, closes idle connections at once and the others when they
-come back.
-
-### Many requests at the same time
-
-What is sent and how the reply is read are separate, so `Link` can later send the
-next request before the last reply has arrived. Callers would not change. This helps
-when the network is slow. It does nothing when the server is busy, where only more
-connections help. Redis comes first.
-
-*New:* each driver also writes `skip`, which reads one whole reply and drops it. With
-it, a cancelled request could leave the connection open later. That is not safe yet: a
-cancelled read on the library's stream can lose bytes, and this has to be fixed first.
-A driver's reading block must not write, and `hold` waits for all earlier replies.
-HTTP/2 mixes replies and needs a second implementation behind the same `request`.
-
-### What fits
+A driver also says how to open a connection, how to close it, whether it is clean, and
+how to read one whole reply and drop it. The last is for later, as described
+[below](#several-requests-at-once). `Pool.of(server, limit: 8)` is then a complete pool.
 
 | Client | Uses |
 | --- | --- |
 | PostgreSQL, MySQL, Redis | `Link` and `Pool` |
-| SQLite | `Pool`, the rules for `hold`, and a turn for writers in the driver. It has no stream. |
-| SMTP | `Link`, with `hold` for one mail. Expected, not tried. |
-| HTTP/1 with connection reuse | Both, if the Finch client gets it |
-| libcurl, WebSocket and TLS senders | Neither. libcurl has its own pool, and messages of the others have no reply. |
+| SQLite | `Pool` and the rules for blocks. It has no stream. |
+| SMTP, or HTTP/1 that keeps connections | Both. Expected, not tried. |
+| `http` on libcurl, WebSocket | Neither. libcurl has its own pool, and WebSocket messages have no reply. |
 
-### The contract kit
+### Tests that every driver can run
 
-A driver gives the kit a few functions: connect, ask for a number and get it back,
-make a slow request, leave a transaction open, and cut the connection. The kit then
-checks sharing, cancellation at each step, a dead connection, an open transaction, a
-full pool and shutdown. It can use a scripted server or a real one. For a scripted
-server it also cuts one recorded reply at every byte, and adds stray bytes after it.
+The module has a test kit. A driver tells it how to connect, ask for a number, make a
+slow request and leave a transaction open. The kit then tries each mistake in this
+document, cancels thousands of requests at every step, cuts a reply at every byte and
+counts whether each connection came back. It works with a scripted server or a real one.
 
-*New:* it also checks a connection kept after its block, in the same task, a child and
-another task. It checks a call that goes around the block, `BEGIN` as text and a dead idle
-connection. It cancels thousands of loans and counts the connections that still work.
+### Several requests at once
 
-## What the prototype showed
+A client can send the next request before the last answer has arrived. If the network is
+slow, one connection then does far more. If the server is busy, nothing improves, and
+only more connections help. This fits Redis best.
 
-- **Cancellation.** 64 tasks made 12,800 calls through a pool of 8, with deadlines of
-  1 to 6 ms and a server that pauses inside replies. In six runs there were no wrong
-  answers. Every permit came back, and no connection stayed open.
-- **Speed.** Borrowing and returning a connection was not slower than today's pool.
-  Both stop at about 100,000 borrows per second with 10 or 100 tasks. The lock around
-  the idle list explains most of it. These numbers are from one run on a busy machine,
-  before the locks in the runtime got faster. Do not use them until they are repeated.
-- **One slot per connection in place of a list** was faster for 8 connections and half
-  as fast for 100. It loses connections on cancellation only if they are not returned in
-  the cleanup of `scoped`. It is open again.
+`Link` keeps sending and reading apart, so this can come later without a change for
+callers. It is not part of this proposal. Two things are missing: a cancelled request
+must drop its own answer and not close the connection for all the others, and a cancelled
+read on the library's stream can lose bytes today.
 
-Not tested: TLS, a real server, and a driver that was moved over.
+## Why not something else
 
-**One compiler gap is in the way.** `Pool<NoteServer>` cannot be shared between tasks,
-because the compiler ignores the `Send` bound of an associated type. The prototype
-writes `Pool<NoteServer, Notes>`. The cause is known and should be fixed first.
+Four investigators compared the alternatives, built small versions and tried to refute
+each other.
 
-## What the study of alternatives found
+**A connection for each thread.** Many tasks run on one thread and wait in the middle of
+their queries, so they still need turns. A child task on another thread would use another
+connection and miss its parent's transaction. Tasks will also be able to
+[move between threads](task-migration.md). The useful part of the idea, more connections
+when there is more work, is what a pool does.
 
-Four investigators worked apart and then tried to refute each other. They used the
-compiler from before the new mutexes, no real server and no TLS. Three questions have
-to be kept apart: may a connection **move** to another thread, may tasks **share** it,
-and which requests belong to one **session**, such as a transaction. Finch already
-solves the first two. The gaps are in sessions and in the pool.
+**A thread id or task id.** A thread id can change while a task waits. A task id differs
+between a parent and its children, who share the transaction. The number of the
+transaction is the id that fits.
 
-| Idea | Verdict |
-| --- | --- |
-| A connection for each thread or worker | No. Many tasks run on one thread, so it still needs turns. A child on another thread misses its parent's transaction. |
-| A thread or task id | No. A thread id can change during a wait, and children have other task ids. |
-| A Finch `actor` for each connection | No. Its turns are the same. A child that joins the transaction stops the program, and the block cannot change the caller's variables. |
-| A task that owns each connection | Later, inside `Link`, for many requests at once. |
-| Turns and pool in Rust, or a Rust driver | No. The bugs were missing rules. The pool of sqlx also blocked when it was used inside its own transaction, until its time limit. |
-| A language feature | Not needed for this. A *lent* type, which may not leave its block, would turn use after the block into a compile error. It deserves its own RFC. |
+**A connection as an actor.** An actor takes one call at a time, which gives the same
+turns. A transaction is several calls with the caller's own code in between. As an actor
+method, that block could not change the caller's variables, and a child task that joined
+would stop the program as a deadlock.
 
-SQLite had a fault of its own. A writer waited for the lock of the file inside SQLite
-and kept its thread, which the owner of the lock could need. Programs stood still for
-up to 26 seconds. A separate change fixes it: writers of a pool wait in order
-without a thread, and a pool transaction takes the write lock at its start.
+**A task that owns the connection**, and receives requests as messages. The Rust driver
+tokio-postgres does this. It is good for several requests at once and makes transactions
+harder. `Link` can use it inside, later.
 
-## Prior art
+**Rust.** The mistakes were missing rules. Rust code needs the same rules. The pool of
+the Rust library sqlx also waited for itself when it was used inside its own transaction,
+until its time limit ended the wait. A wrapped Rust driver would also bring a second
+scheduler and could not run a Finch block inside its transaction.
 
-| Library | What a driver writes | Who keeps replies apart |
+**A language feature.** The compiler could refuse to let `tx` leave its block, as it does
+for a borrowed cursor. This would find a kept connection before the program runs. The
+number finds it only when the line runs. It needs a new kind of type and its own RFC, and
+nothing here has to wait for it.
+
+**Only a pool, and no `Link`.** Each driver would still keep replies apart by itself, and
+that is where the first mistakes were.
+
+### Other libraries
+
+| Library | Who keeps replies apart | What we take |
 | --- | --- | --- |
-| Rust [bb8](https://docs.rs/bb8/latest/bb8/trait.ManageConnection.html) | `connect`, `is_valid`, `has_broken` | The driver |
-| Rust [deadpool](https://docs.rs/deadpool/latest/deadpool/managed/trait.Manager.html) | `create`, `recycle` | The driver |
-| Java [Commons Pool](https://commons.apache.org/proper/commons-pool/apidocs/org/apache/commons/pool2/PooledObjectFactory.html) | make, activate, validate, passivate, destroy | The driver |
-| Go [database/sql](https://pkg.go.dev/database/sql/driver) | A few interfaces, with optional `ResetSession` and `IsValid` | Nobody shares: a `Conn` "is not used concurrently by multiple goroutines" |
-| Elixir [DBConnection](https://db-connection.hexdocs.pm/DBConnection.html) | 14 callbacks | The library. A client that fails or times out during a request disconnects it |
-| Rust [tokio-postgres](https://docs.rs/tokio-postgres/latest/tokio_postgres/) | A task owns the connection, and clients send it messages | That task |
-| Rust [redis](https://docs.rs/redis/latest/redis/aio/struct.MultiplexedConnection.html) | One connection that can be cloned and carries many requests | The library. Blocking commands need their own connection |
+| Go [database/sql](https://pkg.go.dev/database/sql/driver) | Nobody. A driver's connection is not shared. | A check and an optional reset between borrowers |
+| Rust [bb8](https://docs.rs/bb8/latest/bb8/trait.ManageConnection.html), [deadpool](https://docs.rs/deadpool/latest/deadpool/managed/trait.Manager.html) | The driver | A small interface for drivers |
+| Java [Commons Pool](https://commons.apache.org/proper/commons-pool/apidocs/org/apache/commons/pool2/PooledObjectFactory.html) | The driver | |
+| Elixir [DBConnection](https://db-connection.hexdocs.pm/DBConnection.html) | The library | A request that was cut short closes the connection |
+| Rust [tokio-postgres](https://docs.rs/tokio-postgres/latest/tokio_postgres/), [redis](https://docs.rs/redis/latest/redis/aio/struct.MultiplexedConnection.html) | One task or the library | Several requests at once, later |
+| Rust sqlx | The driver | A limit on the wait for a connection |
 
-This design takes from each:
+Go lets a program use the pool inside a transaction, and
+[its guide warns](https://go.dev/doc/database/execute-transactions) of deadlocks and
+inconsistent reads.
 
-- **Elixir**: a request that was cut short closes the connection. Its callbacks for
-  prepare, begin and cursors are about databases, so they stay in `sql` here.
-- **Go and bb8**: an optional reset, and a cheap check when a connection comes back.
-- **tokio-postgres and redis**: many requests at once, as a later step.
-- **sqlx**: a limit on the wait for a connection.
+## What it costs
 
-## Alternatives
-
-1. **Only a pool.** The least code. Each driver would still have to keep replies
-   apart, and that is where the bugs were.
-2. **A framework for databases**, as in Elixir. It does more for SQL and nothing for
-   mail or Redis.
-3. **Forbid sharing a connection**, as Go does. A second task would get an error where
-   it could simply wait. Finch prefers handles that several tasks can use.
-4. **A task that owns each connection.** Good for many requests at once. It adds a
-   handoff to every call, and lending rows to a block becomes harder. It saves
-   connections more than time. `Link` can change to this inside, without a change for
-   callers.
-5. **Put it into the Rust runtime.** The prototype needed nothing from there, and
-   Rust would need the same rules.
-
-## Drawbacks
-
-- New public names that drivers outside the library will depend on.
-- `sql.WireStream`, its dialers and the TLS policy move, which breaks code that names
-  them.
-- A program can still block itself: two tasks that each hold one connection and want
-  the other's, or a block that waits for a task that needs the same connection. The
-  deadlock report does not see a wait for a pool, because it does not follow permits.
-- On a connection that many tasks share directly, one time limit in the middle of a
-  request closes it for all of them. A pool limits this to one caller.
-- A connection used after its block is found when that line runs, not by the compiler.
-- A cancelled request cannot close a custom transport at once, because cleanup may not
-  call unknown code. In a pool it goes away when the call ends. Held directly, it
-  stays open until `close` or its last reference.
+- Code that uses the pool or the original connection inside its block stops working, and
+  so does code that sends `BEGIN` on a shared connection. finch-wisps has neither in its
+  application and library code.
+- A slow but healthy queue for a pool ends in an error at the time limit.
+- A kept connection is found when the line runs, not by the compiler.
+- Two tasks that each hold a connection and want the other's still block each other. In
+  a pool, the time limit ends this.
+- Drivers outside the library will depend on the new public names.
+- `sql.WireStream`, its dialers and the TLS settings move to the new module, which breaks
+  code that names them.
 
 ## Decisions
 
-Decisions 1 to 4 were taken on 22 December 2026, each for the option listed first.
-Decisions 5 and 6 are open, with the recommendation first.
+Taken on 22 December 2026:
 
-1. **A call on the pool inside its own transaction.**
-   - *Refuse it*, with a message that says to use the connection passed to the block,
-     or a second pool for work that must not be rolled back.
-   - *Run it inside the transaction.* Short to write, but an audit record that was
-     meant to stay would be rolled back too.
-   - *Run it outside*, as today. Go does this, and [its guide warns](https://go.dev/doc/database/execute-transactions)
-     of inconsistent views and deadlocks. With a full pool it waits forever.
-2. **The same on a single connection**, where the block uses the outer variable.
-   - *Refuse it too*, so that the rule is the same everywhere. This breaks code that
-     works today, and the test `pgOtherTasksWaitForATransactionToEnd`.
-   - *Run it inside the transaction*, as today. There is only one session, so the meaning
-     is clear. One of the four investigators prefers this.
-3. **A limit on the wait for a connection of the pool.**
-   - *A default limit*, with an error that lists who holds the connections. A slow but
-     healthy queue then fails too. The runtime needs a safe wait first, because
-     `tasks.withTimeout { gate.acquire() }` can lose the permit.
-   - *No limit*, as today. A caller can set a deadline.
-4. **`BEGIN`, `MULTI` or `SELECT` as text on a shared connection.**
-   - *Refuse it* outside a `hold`, and say to use `withTransaction`. This breaks programs
-     that send `BEGIN` themselves.
-   - *Allow it*, as today. Other tasks' statements can end up in the transaction.
-5. **The name of the module.** *`connections`*, as in `connections.Pool`. A local variable
-   hides a module of the same name, and drivers call their variables `conn`, `link`
-   and `wire` all the time. That speaks against these short names.
-6. **The reply.** *Named cases*, `.answer` and `.refused`. A nested `Result` needs no new
-   type, but `.ok(.ok(x))` and `.ok(.err(e))` are hard to read.
+1. The pool is refused inside its own transaction.
+2. The original connection is refused there too.
+3. The wait for a pool connection has a default limit.
+4. `BEGIN` and similar commands as text are refused on a shared connection.
+
+Open, with the recommendation first:
+
+5. **The name of the module.** *`connections`*. Short names such as `link` clash with the
+   variables that drivers use.
+6. **How a driver reports a reply.** *Named cases*, `.answer` and `.refused`. A nested
+   `Result` needs no new type, but `.ok(.err(e))` is hard to read.
+
+The default for the time limit also has to be chosen. Other libraries use about 30 seconds.
 
 ## Plan
 
-Faults to fix first, each on its own:
+**Part 1**, in this order:
 
-1. The `Send` bound of associated types in the compiler.
-2. The bytes that a cancelled read on the library's stream loses.
-3. A wait for a permit with a limit that cannot lose it, for decision 3.
+1. The number in `tx`, and decisions 1, 2 and 4. All the SQL drivers use one class for
+   this, `sql.SqlSession`, so most of the work is in one place.
+2. A wait for a permit with a time limit. Today `tasks.withTimeout { gate.acquire() }` can
+   lose the permit for good. Then decision 3.
+3. A way to look at a socket without waiting, and the check for dead connections.
 
-Then:
+**Part 2:**
 
-4. Put the block's number into the connection in `SqlSession` and the three SQL pools, and
-   apply decisions 1, 2 and 4. This needs none of the above.
-5. Measure the pool with the new mutexes, with 1 task, one per core and 100. Choose the
-   list or the flags.
-6. Add the module, the contract kit and the guide chapter "Writing a driver".
-7. Move Redis first, because it has the most connection state. Then MySQL,
-   PostgreSQL and SQLite, one commit each, with the real-server tests after each.
-8. Delete the old pools. Build row streaming on top.
+4. Fix a gap in the compiler: it ignores the `Send` requirement of an associated type, so
+   tasks could not share a `Pool<NoteServer>`.
+5. Measure the pool with the new, faster mutexes. Choose between one list of free
+   connections and a flag for each connection.
+6. Add the module, the test kit and a guide chapter, "Writing a driver".
+7. Move Redis, MySQL, PostgreSQL and SQLite, one at a time, with the tests on real servers
+   after each. Delete the old pools.
+8. Build [row streaming](streaming-queries.md) on top.
+
+## What has been tested
+
+A prototype of `Link` and `Pool`, about 200 lines of plain Finch, served 64 tasks with
+12,800 calls through 8 connections, while deadlines cancelled many of them. There were no
+wrong answers in six runs, and every connection came back. A separate small program
+showed that a number in the connection refuses late use and still lets children work.
+
+Not tested: `Link` and `Pool` with a real server or TLS, the cost of comparing the number,
+and the speed of any pool with the new mutexes. Earlier speed numbers were withdrawn,
+because the comparisons were not fair.
+
+SQLite had one more problem, which a separate change fixes. A task that waited for the
+write lock of the file blocked an OS thread, and the owner of the lock could need that
+thread. Writers of a pool now wait in order, without a thread.

@@ -265,6 +265,10 @@ method on an erased value (`E0277`). `withTransaction` has the same limit.
 
 ### Two tasks, one connection
 
+*The shared connection RFC has changed since this was written: a transaction's
+connection now carries the id, and the pool refuses a call from inside its own
+transaction. This section still describes the id of the task and has to follow.*
+
 This RFC builds on the driver fixes and on the [shared connection and
 pool](shared-connections.md), which land first:
 
