@@ -47,6 +47,9 @@ impl<K: Hashable & Send, R: Send> Flight<K, R> {
     }
 }
 
+// One place for a flight. A list of slots holds the keys with one hash. Linking the
+// slots to each other instead would make the owner a possible reference cycle, and
+// every call of the owner would then record it for the cycle collector.
 class FlightSlot<K: Hashable & Send, R: Send> {
     weak var flight: Flight<K, R>?
 }
@@ -54,8 +57,9 @@ class FlightSlot<K: Hashable & Send, R: Send> {
 // The flights of one table. An actor owns this together with its values. It can then
 // look for a value and join a flight in one turn. No method waits.
 //
-// A released flight leaves an empty slot without its key or result. Half of the slots
-// can be empty before `join` removes them, or `spareSlots` if that is more.
+// A flight that is over leaves an empty slot without its key or result. The next one
+// with that hash uses the slot again. When the slots double in number, or pass
+// `spareSlots` if that is more, `join` removes the empty ones.
 class Flights<K: Hashable & Send, R: Send> {
     var slots: [Int: [FlightSlot<K, R>]] = [:]
     var sweepAt: Int = spareSlots
@@ -66,22 +70,29 @@ let spareSlots: Int = 8
 impl<K: Hashable & Send, R: Send> Flights<K, R> {
     // Return the flight of `key`, or start one.
     func join(_ key: K) -> Flight<K, R> {
-        if let known = self.find(key) { return known }
-        if self.slots.count >= self.sweepAt { self.sweep() }
-        let flight = Flight<K, R>(key: key, result: Mutex(nil), detached: Atomic(0))
         let hash = hashOf(key)
-        let others = (self.slots[hash] ?? []).filter { slot in slot.flight.isSome }
+        var empty: FlightSlot<K, R>? = nil
+        for slot in self.slots[hash] ?? [] {
+            if let flight = slot.flight {
+                if flight.key == key { return flight }
+            } else {
+                empty = .some(slot)
+            }
+        }
+        let flight = Flight<K, R>(key: key, result: Mutex(nil), detached: Atomic(0))
+        if let slot = empty {
+            slot.flight = .some(flight)
+            return flight
+        }
+        if self.slots.count >= self.sweepAt { self.sweep() }
+        let others = self.slots[hash] ?? []
         self.slots = self.slots.inserting(others.appending(FlightSlot(flight: .some(flight))), forKey: hash)
         return flight
     }
 
     // Return the flight of `key` while a task still holds it.
     func find(_ key: K) -> Flight<K, R>? {
-        if self.slots.isEmpty { return nil }
-        for slot in self.slots[hashOf(key)] ?? [] {
-            if let flight = slot.flight { if flight.key == key { return .some(flight) } }
-        }
-        return nil
+        self.slot(of: key).andThen { slot in slot.flight }
     }
 
     // End a flight. Return whether it was current, so its value may be kept. Tasks that
@@ -94,28 +105,12 @@ impl<K: Hashable & Send, R: Send> Flights<K, R> {
 
     // Detach the flight of `key`. Its result will not be kept.
     func forget(_ key: K) {
-        guard let flight = self.find(key) else { return }
-        _ = flight.detached.add(1)
-        let hash = hashOf(key)
-        let others = (self.slots[hash] ?? []).filter { slot in
-            if let other = slot.flight {
-                other.isCurrent()
-            } else {
-                false
-            }
-        }
-        self.slots = if others.isEmpty {
-            self.slots.removing(hash)
-        } else {
-            self.slots.inserting(others, forKey: hash)
-        }
+        if let slot = self.slot(of: key) { slot.detach() }
     }
 
     // Detach every flight.
     func forgetAll() {
-        for same in self.slots.values() {
-            for slot in same { if let flight = slot.flight { _ = flight.detached.add(1) } }
-        }
+        self.eachSlot { slot in slot.detach() }
         self.slots = [:]
         self.sweepAt = spareSlots
     }
@@ -123,13 +118,25 @@ impl<K: Hashable & Send, R: Send> Flights<K, R> {
     // How many flights a task still holds.
     func count() -> Int {
         var held = 0
-        for same in self.slots.values() {
-            for slot in same { if slot.flight.isSome { held += 1 } }
-        }
+        self.eachSlot { slot in if slot.flight.isSome { held += 1 } }
         return held
     }
 
-    // Each sweep has at least as many new slots before it as it keeps, so a join does
+    func slot(of key: K) -> FlightSlot<K, R>? {
+        if self.slots.isEmpty { return nil }
+        for slot in self.slots[hashOf(key)] ?? [] {
+            if let flight = slot.flight { if flight.key == key { return .some(slot) } }
+        }
+        return nil
+    }
+
+    func eachSlot(_ visit: (FlightSlot<K, R>) -> Void) {
+        for same in self.slots.values() {
+            for slot in same { visit(slot) }
+        }
+    }
+
+    // At least as many slots were added since the last sweep as it kept, so a join does
     // the same work on average however many flights there are.
     func sweep() {
         var kept: [Int: [FlightSlot<K, R>]] = [:]
@@ -139,6 +146,13 @@ impl<K: Hashable & Send, R: Send> Flights<K, R> {
         }
         self.slots = kept
         self.sweepAt = if kept.count > spareSlots / 2 { kept.count * 2 } else { spareSlots }
+    }
+}
+
+impl<K: Hashable & Send, R: Send> FlightSlot<K, R> {
+    func detach() {
+        if let flight = self.flight { _ = flight.detached.add(1) }
+        self.flight = nil
     }
 }
 
