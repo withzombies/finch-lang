@@ -156,6 +156,7 @@ func kind(_ error: sql.SqlError) -> String {
         case .server(_) => "server"
         case .protocolError(_) => "protocolError"
         case .decode(_) => "decode"
+        case .busy(_) => "busy"
         case .closed => "closed"
     }
 }
