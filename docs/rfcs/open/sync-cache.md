@@ -1,8 +1,8 @@
 # RFC — A cache that loads each value once
 
-**Status** — Accepted in part on 23 December 2026. The cache belongs in the standard library, and
-`getOrInsert` is being repaired first on `wip/callbacks-under-locks`. The cache itself is not built,
-and [five questions](#unresolved-questions) are open. *Today* describes the compiler and library at `86aa7140`
+**Status** — Accepted on 23 December 2026, being built. `getOrInsert` is repaired first on
+`wip/callbacks-under-locks`, and the cache follows on `wip/sync-cache`. The build uses the
+recommended answers to [five questions](#unresolved-questions), which Ryan can still change. *Today* describes the compiler and library at `86aa7140`
 (December 2026). Examples marked `ignore` show the proposed API and do not compile. The rules ran
 in a prototype that is written in Finch. [What was checked](#what-was-checked) separates what we
 ran, read and guess. No speed was measured for this RFC.
