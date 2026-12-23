@@ -1,7 +1,7 @@
 # Finch RFCs
 
 An RFC proposes a change and explains the choices. **Open** RFCs wait for a
-decision or are being built. **Closed** RFCs are decided and implemented. The
+decision or are being built. **Closed** RFCs are decided. The
 [guide](../../guide/src/intro.md) describes how Finch behaves today, and it is
 right where an old RFC differs.
 
@@ -13,13 +13,12 @@ right where an old RFC differs.
 | [Read SQL rows one at a time](open/streaming-queries.md) | Proposed | [Four decisions](open/streaming-queries.md#unresolved-questions). It builds on the shared connection. |
 | [What a timeout promises](open/timeouts.md) | Proposed | [Five questions](open/timeouts.md#unresolved-questions) |
 | [Letting a waiting task resume on another worker](open/task-migration.md) | Partly accepted | A test mode is being built, off by default. [Whether it becomes the default](open/task-migration.md#unresolved-questions) is open. |
-| [Values that a block must give back](open/lent-values.md) | Proposed | [Six questions](open/lent-values.md#unresolved-questions). The first is whether to build a prototype. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 
 ## Closed
 
-All of these are implemented.
+All of these are implemented, except the ones under *Turned down*.
 
 ### Language
 
@@ -54,3 +53,7 @@ Write a new RFC in `open/` and add a row above. Start it with `# RFC — Title`
 and a **Status** line. When the change is implemented, or the proposal is
 turned down, update the status, move the file to `closed/` and correct the
 links to it.
+
+### Turned down
+
+- [Values that a block must give back](closed/lent-values.md)

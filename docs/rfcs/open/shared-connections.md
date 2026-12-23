@@ -299,8 +299,8 @@ scheduler and could not run a Finch block inside its transaction.
 
 **A language feature.** The compiler could refuse to let `tx` leave its block, as it does
 for a borrowed cursor. This would find a kept connection before the program runs. The
-number finds it only when the line runs. It needs a new kind of type and [its own RFC](lent-values.md), and
-nothing here has to wait for it.
+number finds it only when the line runs. [That proposal](../closed/lent-values.md)
+was turned down.
 
 **Only a pool, and no `Link`.** Each driver would still keep replies apart by itself, and
 that is where the first mistakes were.

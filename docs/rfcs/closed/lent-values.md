@@ -1,6 +1,7 @@
 # RFC — Values that a block must give back
 
-**Status** — Proposed, not implemented. *Today* describes the compiler and library at
+**Status** — Turned down on 23 December 2026, not implemented. The number in `tx` already
+makes the mistake safe, and the rule would refuse too much correct code. *Today* describes the compiler and library at
 `e9a8a04f` (December 2026). Examples marked `ignore` show the proposed syntax and do not
 compile. [What was checked](#what-was-checked) separates what we ran from what we read.
 
@@ -50,7 +51,7 @@ After the block the connection belongs to someone else. Memory is not the proble
 because Finch keeps an object alive while anything refers to it. The object is there, but
 it no longer means what the program thinks.
 
-The [shared connections RFC](shared-connections.md) handles this while the program runs.
+The [shared connections RFC](../open/shared-connections.md) handles this while the program runs.
 Each transaction has a number and `tx` carries it. A late statement returns an error. That
 is safe, but the mistake shows only when the line runs. A rare path may first run in
 production.
@@ -184,7 +185,7 @@ The word is needed where no body is visible:
 - in the type of a stored closure, and
 - in the function where the loan starts.
 
-[Sendable closures](../closed/sendable-closures.md#results) ended with the same division.
+[Sendable closures](sendable-closures.md#results) ended with the same division.
 
 A function that accepts less freedom fits where more is offered. A `(lent A) -> B` can be
 used as an `(A) -> B`. The other way needs a check: a block written on the spot is
@@ -306,7 +307,7 @@ Not all should get the word.
 | Group | Use `lent`? |
 | --- | --- |
 | `sql.withTransaction`, `pinned`, `withSavepoint`, `redis.RedisPool.withConnection`, `sql.poolWithConnection` | **Yes.** The connection goes to someone else afterwards. |
-| `withRows` from the [streaming RFC](streaming-queries.md), and `hold` and the reader in `request` from the shared connections RFC | **Yes**, from the start |
+| `withRows` from the [streaming RFC](../open/streaming-queries.md), and `hold` and the reader in `request` from the shared connections RFC | **Yes**, from the start |
 | `http` response bodies, `withCursor` | **Yes**, in place of the special cases |
 | `io.withFile`, `withReader`, `withConnection`, `withTempFile`, `withChild` | **Later.** A kept file is closed and says so. Finding it earlier is useful and less urgent. |
 | `file.use`, `conn.use` and similar | **No.** The caller already has the object under another name. |
@@ -328,42 +329,16 @@ dangerous, because the program goes on with wrong data and without an error.
 | `mem.withPooledBuffer` | Its own correct copy. The value cannot be damaged. |
 
 So outside transactions, `lent` finds a dangerous mistake only for connections that go back
-to a pool. The [shared module](shared-connections.md) will give those a number too. For the
+to a pool. The [shared module](../open/shared-connections.md) will give those a number too. For the
 rest it reports earlier what is already an error. It also helps applications that write
 such a block for their own resource and have no check at all.
 
 ## Would it make programs faster?
 
-**Hardly by itself.** We looked for speed because a value that nobody keeps needs less
-bookkeeping. There is a large cost of this kind, but the word is not what removes it.
-
-Before a call, Finch adds one to the reference count of each object that it passes, and
-the called function subtracts one at its end. With one task this costs little. When several
-cores do it to the *same* object, they wait for each other. This program calls a small
-function 1,000,000 times in each task, on a Mac with 6 fast cores out of 18:
-
-| One shared object, only read | 1 task | 8 tasks |
-| --- | --- | --- |
-| Its field is read without passing the object | 9 ns | 10 to 14 ns |
-| Its method is called | 15 ns | **1,420 ns** |
-| It is a parameter | 18 ns | **1,430 ns** |
-| A struct with the object is a parameter | 19 ns | **1,400 to 1,420 ns** |
-| An array is a parameter | 19 ns | **1,370 to 1,430 ns** |
-| It is a parameter of a trait method | 20 ns | **1,360 to 1,460 ns** |
-
-Eight tasks together then finish fewer calls than one task alone. In a separate run, tasks
-that each had their own object stayed at 12 to 19 ns.
-
-The remedy is to let the caller keep the object alive during the call and to count only
-when the called function stores it. Swift passes most parameters this way. It needs no word
-in the source. If it is the rule for every call, it also covers traits and closures, where
-the compiler cannot see the called function. The compiler has a `borrowed_params` set for
-this, used today only for mutexes and atomics. **This should be its own piece of work, and
-it does not depend on `lent`.**
-
-What the word could add is small: a closure with captured variables could stay on the stack
-when it goes to a trait method. That call took 31 ns, compared with 25 ns for a known
-function and 14 ns for a closure without captures.
+**Hardly.** A closure with captured variables could stay on the stack when it goes to a
+trait method. That call took 31 ns, compared with 25 ns for a known function and 14 ns for
+a closure without captures. While measuring this we found a much larger cost, which the
+word does not remove: [calls that pass a shared object](../../shared-object-calls.md).
 
 ## What the number must still do
 
@@ -454,7 +429,7 @@ three libraries, only sqlx has the compiler refuse it.
 5. **`withCursor`**, then files and the rest, if the first uses went well.
 
 Stopping after step 2 still leaves the compiler simpler. Nothing in the
-[shared connections plan](shared-connections.md#plan) waits for any step.
+[shared connections plan](../open/shared-connections.md#plan) waits for any step.
 
 ## Unresolved questions
 
@@ -488,9 +463,8 @@ number in `tx` landed. The small programs are not part of the repository.
 - A kept `tx`, a returned `tx`, and a task on an outer scope all ran their statement on a
   SQLite pool and got `.ok`. With the number they should get an error.
 - The table of false refusals and the small copy of the pattern.
-- The tables of kept values and of call times, with the same compiler, in release mode and
-  on one Mac. The call times are from two runs that agreed. The generated code shows the
-  count going up before the call and down in the called function.
+- The table of kept values and the times of closure calls, with the same compiler, on one
+  Mac. The closure times are from one run.
 
 **Read only:** the ownership pass, the number in `stdlib/sql/session.finch`, the drivers and
 `finch-wisps`. For other languages we read the linked pages and ran nothing.
