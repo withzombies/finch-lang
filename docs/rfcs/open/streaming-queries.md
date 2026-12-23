@@ -1,7 +1,8 @@
 # RFC — Read SQL rows one at a time
 
-**Status** — Accepted on 23 December 2026, being built on
-`wip/row-streaming`. No question is open. *Today* describes the compiler and
+**Status** — Accepted on 23 December 2026. All steps are built on
+`wip/row-streaming`. Times still have to be measured on a quiet host. No question is open.
+The [guide](../../../guide/src/stdlib/sql-and-redis.md#read-rows-one-at-a-time) has the rules. *Today* describes the compiler and
 library at `c3924a82` (December 2026). *Proposed* describes a possible design.
 The proposed API ran against a stand-in library with a fake driver. Driver
 behavior and timings come from throwaway changes to a copy of the drivers.
@@ -172,7 +173,8 @@ With one pool, end the block before the next statement. Read each group with
 The connection itself is reading until the block ends. If the block, or a task
 it started, runs `sql.exec(db, ...)` on it, every database returns
 `.busy("this task is still reading rows from this connection. Read a group and
-end the block first")`.
+end the block first")`. A pool always refuses such a call, also if another connection
+is free. Otherwise the same code would work in a test and stop under load.
 
 The guide should add two warnings:
 
@@ -214,6 +216,7 @@ pub trait SqlExecutor {
         self.withRows(sqlText, params: params, mapError: { e in e }, body)
     }
 
+    /// Uses one connection for `body`.
     func pinned<T, E>(mapError: ((SqlError) -> E) & Send, _ body: (Self) -> Result<T, E>) -> Result<T, E>
 
     func pinned<T>(_ body: (Self) -> Result<T, SqlError>) -> Result<T, SqlError> {
@@ -244,8 +247,11 @@ other stream methods. The names `tryParMap` and `tryParMapOrdered` are those of
 
 An implementation writes the two methods with `mapError:`. The short forms only
 forward to them. `withTransaction` gets the same pair. There is no default that
-calls `query`: it would hide the memory cost. An old implementation stops with
-`E0274: missing required method`.
+calls `query`: it would hide the memory cost. An old implementation compiles, and its
+`withRows` and `pinned` return an error that names the missing method. The first version of
+this RFC wanted a compile error (`E0274`). But the compiler must assume that a trait method
+without a default body keeps its closure. A block could then no longer use the `Scope` of a
+`withScope` around it (`E0420`), which programs do in `withTransaction` today.
 
 Neither method works through `any SqlExecutor`. Finch rejects a generic
 method on an erased value (`E0277`). `withTransaction` has the same limit.
@@ -266,42 +272,25 @@ method on an erased value (`E0277`). `withTransaction` has the same limit.
 
 ### Two tasks, one connection
 
-*The shared connection RFC has changed since this was written: a transaction's
-connection now carries the id, and the pool refuses a call from inside its own
-transaction. This section still describes the id of the task and has to follow.*
+This builds on the [shared connection and pool](shared-connections.md). A connection has
+turns, and each turn has a number. A block of `withRows` is **one turn of the connection**,
+in which the reply is read in parts:
 
-This RFC builds on the driver fixes and on the [shared connection and
-pool](shared-connections.md), which land first:
+- Another task waits for its turn, and a cancelled wait leaves the connection alone.
+- The number of the running turn is kept in a `tasks.Scoped`, which child tasks inherit. A
+  call from inside the block finds it and gets `.busy` at once. This holds for the block
+  itself, for a `par let` in it and for the workers of a stream.
+- A turn takes the error that such calls get. So `connections` has no rule about rows:
+  `Link.withTurn(refusing:)` and `Pool.withConnection(refusing:)`.
+- Inside `withTransaction` the outer pool or connection still returns `.transaction`, as for
+  every other statement.
 
-- `WireStream.request` gives one exchange per turn on a shared connection. A
-  reply that is not read to its last byte closes it.
-- A pool asks the connection whether it is closed or has an open transaction. It
-  no longer judges by the error.
-- A caller can hold a connection for several exchanges, as a transaction does.
-  The hold has an id, kept in a `tasks.Scoped`. Child tasks inherit it.
-
-`withRows` is then: *hold the connection for a block, and read the reply in parts*.
-Another task **waits for its turn**, and a cancelled wait leaves the connection
-alone. A call whose inherited id is the one now reading gets `.busy` at once. So
-no builtin that names the running task is needed. The id also catches what a check
-of the task alone misses. In a test, `.busy` came back for the block itself, for a
-`par let` in it and for three workers of a stream. All would have waited forever.
-An unrelated task waited and succeeded, and an old id did no harm.
-
-A pool uses the same idea with the ids of its loans. If the caller's own loans fill
-the pool, it returns `.busy("this block holds every connection of the pool. Read a
-group and end the block first")`. This part was not tested.
-
-One case is wrong. A block may start a task in a scope that was opened *outside*
-it. That task could wait for the block to end, but it inherits the id. In the test
-it got `.busy` when it asked during the block and `.ok` when it asked later. See
-the unresolved questions.
+One case is refused although it only had to wait: a block starts a task in a scope that was
+opened *outside* it. See question 7 below.
 
 Some waits are still not found and last until a deadline: several tasks that each
 hold a connection and wait for another, and a wait for something else, such as a
 lock, held by a task that needs this connection.
-
-`SqlError.busy(String)` is a new case and does not mark a connection as broken.
 
 ### What a driver writes
 
@@ -314,6 +303,10 @@ A driver has four parts and no rules about tasks, turns or pools:
 | **Decode** | turns a block into rows and never touches the connection | on any task |
 | **Stop** | discards what is left, up to a number of bytes | once, at the end |
 
+In the library these are the `ask:` closure of `sql.readRows`, `RowReply.next`, the closure in
+`RowBlock` and `RowReply.finish`. [Writing a driver](../../../guide/src/stdlib/writing-a-driver.md#rows-in-parts)
+has an example.
+
 A block has whole rows, at most 64 KiB, or one larger row. It holds what has
 already arrived and never waits to fill up. A plain `for` decodes one block at a
 time. `tryParMap` decodes blocks on every core and then hands out **single rows**.
@@ -325,8 +318,10 @@ The shared connection and its pool must offer:
 
 1. A hold for one block with an id, and `.busy` for a call that inherited it.
 2. A turn for **next**, so that several tasks can read the same reply. Decoding
-   happens outside the turn. A task cancelled inside **next** closes the
-   connection.
+   happens outside the turn. A task that is cancelled inside **next** loses nothing: a
+   driver takes a message only when all of it has arrived. A parallel stage cancels its
+   workers whenever the loop stops early, and that must not close the connection. Only a
+   cancelled block does.
 3. A reply in parts. It is complete only when **next** or **stop** says so.
 4. **Stop** on every ordinary exit, also when the block returns an error. On
    cancellation, close without waiting. If **stop** does not reach the end, close.
@@ -334,6 +329,10 @@ The shared connection and its pool must offer:
    between reading only and writing, and how far **stop** reads.
 6. Rows that report `.closed` after the block.
 7. Any error type, through `mapError:`.
+
+If the statement fails before its first row, the block does not run. If the block returned
+`.ok` without reading to the end, an error in the rest is returned where the connection lives
+on, because it can undo a transaction. On a pool nothing was written, so it is ignored.
 
 ### One rule for stopping
 
@@ -384,19 +383,19 @@ the block, or raise the variable. The driver does not change it.
 new builtins open it and read a block, read the next block, and finalize it. Each
 takes the connection's mutex for one block only. The caller's code runs with the
 mutex free and no blocking thread in use. The first two are `Blocking`, the last is
-`Release`. Each call carries the slot's generation number, so a late finalize
+`Cleanup`. Each call carries the slot's generation number, so a late finalize
 cannot hit a newer statement. One connection steps on one thread at a time. The
 decoding is parallel, and a file database can have several readers in a pool.
 
-`StatementBudget` covers one block at a time and should also check cancellation.
-Time in the caller's code counts toward the task's deadline only. An open statement
+`StatementBudget` covers one block at a time and also checks cancellation. A statement that
+writes is the exception after its first block. SQLite has made all its changes by then, and an
+interrupt would undo the whole transaction. Time in the caller's code counts toward the task's deadline only. An open statement
 keeps its snapshot: a WAL checkpoint moved nothing while a block was open.
 
 The new unsafe code finalizes the statement and copies column values. The proofs
 must show that a filled slot is finalized exactly once and before `sqlite3_close`,
-and that column data is copied before the next step. These are new harnesses beside
-`proof_batt_sys_sqlite_tlv_and_flags` and `proof_sqlite_wait_budget`, with one
-mutation case each. Run `./scripts/verify-unsafe.sh`.
+and that column data is copied before the next step. These are `proof_sqlite_open_statement`
+and `proof_sqlite_block_copies`, with one mutation case each. Run `./scripts/verify-unsafe.sh`.
 
 ### Check against "Design for the whole machine"
 
@@ -435,10 +434,10 @@ The five needs from the ORM:
    them too. A row that fails to decode is an error item, never the end.
 3. **Wrappers forward** in one line and never build rows:
    `self.db.withRows(sqlText, params: params, mapError: mapError, body)`.
-4. **Other error types** use `mapError:`. `pinned`, `poolWithConnection` and
-   `withTransaction` get it in the same release, so that outside implementations
-   change once. The new `pinned` has no default either: an old wrapper would
-   otherwise compile and quietly stop pinning.
+4. **Other error types** use `mapError:`. `pinned` and `withTransaction` get it in the
+   same release, so that outside implementations change once. An old wrapper that does not
+   forward the new `pinned` gets an error from `withTransaction`. It never quietly stops
+   pinning.
 5. **A value** from the block is the value of the call.
 
 `bird.delete(db)` in the loop is a second statement, with the rules above.
@@ -463,7 +462,8 @@ Nothing new. The design uses two rules that landed in December 2026:
 
 ## Drawbacks
 
-- Every outside `SqlExecutor` must change, and `SqlError` gains a case.
+- Every outside `SqlExecutor` must implement `withRows` and `pinned` with `mapError:`, and
+  every `SqlDriver` its `withRows(on:)`. Without them, transactions and rows return an error.
 - A connection is busy for as long as the block runs. That can exhaust a pool
   or keep a WAL file large. A mistake can still hang until a deadline.
 - An early stop outside a pool or in a transaction reads the whole result. Use
@@ -564,6 +564,10 @@ virtual machine, minimum and median of five runs:
 | MySQL `query` | 3.51 / 3.52 s | 383 MB |
 | MySQL, packets | 3.24 / 3.31 s | 9.8 MB |
 
+The finished version read 1,000,000 SQLite rows on Linux arm64 with a peak of 38 MB in a loop
+and 41 MB with `tryParMapOrdered`, against 498 MB for `query`. While it read 100,000 rows of
+1,000 bytes from PostgreSQL, MySQL and MariaDB, the program grew by less than 100 KB.
+
 With 200 rows of 1 MiB, PostgreSQL used 282 MB for `query`, 16 MB for the loop and
 26 MB for eight workers. Stopping after 8 of a million rows took 42 ms on a pool and
 1.9 s on a pinned connection.
@@ -621,17 +625,17 @@ more than it gains. Two things in the runtime, not in SQL, held back the rest:
 
 1. *Done.* Land the shared connection and pool.
 2. *Done.* Let a parallel stream stage use every core. See [Measurements](#measurements).
-3. Give `pinned`, `poolWithConnection` and `withTransaction` `mapError:`.
-4. Add `SqlRows` and `withRows` to `sql`, with `MockSqlDb`. The mock can place an
+3. *Done.* Give `pinned` and `withTransaction` `mapError:`.
+4. *Done.* Add `SqlRows` and `withRows` to `sql`, with `MockSqlDb`. The mock can place an
    error after a given number of rows.
-5. Add the SQLite statement slot, its proofs and the driver.
-6. Add PostgreSQL and MySQL, each with replies checked byte for byte in
+5. *Done.* Add the SQLite statement slot, its proofs and the driver.
+6. *Done.* Add PostgreSQL and MySQL, each with replies checked byte for byte in
    `server_tests.finch`.
-7. Update `sql-and-redis.md`, `resource-lifetimes.md`, the API catalog,
-   the native declarations and the Finch skill.
+7. *Done.* Update `sql-and-redis.md`, `writing-a-driver.md`, `resource-lifetimes.md` and the
+   Finch skill. The API pages come from the declarations.
 
-A trait requirement cannot land before every driver has it, so steps 4 to 6
-form one change with separate commits.
+The checks for every driver run with `python3 -I scripts/test-databases.py --filter rows`,
+against the real servers. What is left is to repeat the time measurements on a quiet host.
 
 Tests for every driver:
 
@@ -664,7 +668,8 @@ network round trip of 20 ms, and TLS.
 
 None. Question 7 is answered:
 
-7. **A task from an outer scope is refused, although it only had to wait.** Checked on 23
+7. **A task from an outer scope is refused, although it only had to wait.** Answered by Ryan
+   on 23 December 2026: yes, keep refusing. Checked on 23
    December 2026 against the numbered transactions. It still happens, and it is the rule that
    [decisions 1 and 2](shared-connections.md#decisions) chose. The error is now `.transaction`
    and says what to do. This task is started in `around`, a scope that was open before the

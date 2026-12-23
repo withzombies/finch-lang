@@ -31,6 +31,7 @@ Finch provides one **database-agnostic `SqlExecutor` trait** (`sql`) implemented
 | `SqlDialect` & `rewritePlaceholders` | Quote- and comment-aware placeholder rewriting between `$1, $2` and `?` across PostgreSQL, MySQL, and SQLite. |
 | `sql.exec`, `sql.execBatch`, `sql.execBatchTransactional` | Single and batched statement execution on any `DB: sql.SqlExecutor`. `execBatch` and `execBatchTransactional` return `Result<Int, SqlError>` (total `rowsAffected`; `.ok(0)` without contacting `db` for an empty batch). |
 | `sql.queryAll`, `sql.queryOne`, `sql.queryOptional`, `sql.withTransaction` | Generic helpers that work unchanged on any `DB: sql.SqlExecutor` (automatically pinning a single pool connection across transactions). |
+| `withRows`, `sql.SqlRows` | Reads the rows while the database sends them. See [Read rows one at a time](#read-rows-one-at-a-time). |
 | `sql.decodeRow`, `SqlRow.decode()`, `sql.queryOneDecoded`, `sql.queryAllDecoded` | Synthesized `Decode` row mapping: matches exact column names first, then `camelCase` → `snake_case` (plus case-insensitive fallback), and accepts both SQL `Bool` and integer `0`/`1` (non-zero = `true`) for `Bool` fields, mapping `NULL` to `nil` for optionals and honoring declared field defaults. |
 | `connections.WireDialer`, `WireTlsPolicy` | How a driver reaches its server: `tcp`, `memory`, `socks5`, `httpConnect`, `withTls`. |
 
@@ -139,6 +140,138 @@ func main() {
     }
 }
 ```
+
+### Read rows one at a time
+
+`query` and its helpers build the whole result before you see the first row. For a large
+export, or a search that stops early, use `withRows`. It lends the rows to a block while
+the database sends them, so memory does not grow with their number:
+
+```finch
+import sql
+import sqlite
+
+func main() -> Result<Void, sql.SqlError> {
+    let db = sqlite.inMemory()?
+    _ = db.execBatch("""
+        CREATE TABLE birds (name TEXT, weight INTEGER);
+        INSERT INTO birds VALUES ('wren', 9), ('robin', 18), ('crow', 510);
+        """)?
+    let firstHeavy = db.withRows("SELECT name, weight FROM birds", params: []) { rows in
+        for row in rows {
+            let row = row?
+            if (row.int("weight")?) > 10 { return .ok(row.text("name")?) }
+        }
+        return .ok("none")
+    }
+    precondition(firstHeavy == .ok("robin"))
+    return .ok(())
+}
+```
+
+The value of the block is the value of the call. When the block ends, the statement ends
+too. Rows that you keep stay valid, but `rows` itself gives `.err(.closed)` then.
+
+**Each row is a `Result`.** A database can send 900 rows and then fail, for example on a
+division by zero. That error is the last item, and `row?` returns it. Work that you did for
+the earlier rows has already happened, so write to something that you can abandon. If the
+statement fails before its first row, the block does not run at all.
+
+`tryMap` changes each row, and `tryParMapOrdered` does so on every core. The results come in
+the order of the rows. `tryParMap` gives them as they finish:
+
+```finch
+import sql
+import sqlite
+
+func label(_ row: sql.SqlRow) -> Result<String, sql.SqlError> {
+    .ok(f"{row.text("name")?}: {row.int("weight")?} g")
+}
+
+func labels<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String], sql.SqlError> {
+    db.withRows("SELECT name, weight FROM birds ORDER BY weight", params: []) { rows in
+        var all: [String] = []
+        for text in rows.tryParMapOrdered(label) { all = all.appending(text?) }
+        return .ok(all)
+    }
+}
+
+func main() -> Result<Void, sql.SqlError> {
+    let db = sqlite.inMemory()?
+    _ = db.execBatch("CREATE TABLE birds (name TEXT, weight INTEGER); INSERT INTO birds VALUES ('robin', 18), ('wren', 9)")?
+    precondition(labels(db) == .ok(["wren: 9 g", "robin: 18 g"]))
+    return .ok(())
+}
+```
+
+If your loop is slow, the calls wait, then the reading, then the server. Use `limit:` for an
+outside limit, such as eight downloads at a time. A plain loop is faster if a row needs
+almost no work.
+
+If the block can fail in another way, pass `mapError:` to turn a SQL error into your own
+error type. `sql.withTransaction` and `pinned` take it too:
+
+```finch
+import sql
+
+enum ExportError: Equatable, Debug {
+    case database(sql.SqlError)
+    case tooHeavy(String)
+}
+
+func check<DB: sql.SqlExecutor>(_ db: DB) -> Result<Int, ExportError> {
+    db.withRows("SELECT name, weight FROM birds", params: [], mapError: { e in ExportError.database(e) }) { rows in
+        var count = 0
+        for bird in rows.tryMap({ row in .ok((row.text("name")?, row.int("weight")?)) }) {
+            let (name, weight) = bird?
+            if weight > 500 { return .err(.tooHeavy(name)) }
+            count += 1
+        }
+        return .ok(count)
+    }
+}
+
+func main() {
+    let db = sql.MockSqlDb.create()
+    db.expectQuery("SELECT name", columns: ["name", "weight"], rows: [[.text("wren"), .int(9)], [.text("crow"), .int(510)]])
+    precondition(check(db) == .err(.tooHeavy("crow")))
+}
+```
+
+#### The connection belongs to the block
+
+Nothing else can use the connection until the block ends. Other tasks wait for it. A second
+statement from the block itself, or from a task that it started, would wait forever, so it
+returns `.err(.busy(...))` at once. On a pool this is so even if another connection is free,
+because four such blocks on a pool of four could otherwise all wait for a fifth one. You can:
+
+- read a group with `query`, and then load what belongs to it,
+- or give the second statement **another pool**, which only lends connections for one
+  statement at a time.
+
+**Do not wait for a lock inside the block.** Two readers that each hold a connection and
+wait for the same lock can stop each other. An in-memory SQLite pool has a database for each
+connection, so a second pool sees nothing there. Use a file for that.
+
+#### Statements that write
+
+On a pool `withRows` only reads. A statement that writes, such as `INSERT ... RETURNING`,
+changes nothing and returns `.err(.transaction(...))`. Use `sql.withTransaction` and call
+`withRows` on its argument. All changes are then made, even if the block stops early. A
+connection of your own allows writes too.
+
+#### If the block stops early
+
+A pool reads up to 1 MiB of the rest and otherwise closes the connection, which costs the
+next caller a new one. In a transaction, in `pinned` and on a connection of your own, the
+driver reads the rest to the end, because closing would lose the transaction and the
+session. That can take long, so write a `LIMIT` there. SQLite simply ends the statement.
+
+A slow block costs the server something. PostgreSQL and MySQL keep a snapshot, and a lock on
+each table. PostgreSQL also keeps its parallel workers, and `statement_timeout` includes the
+time of your block. MySQL closes the connection if it cannot send for `net_write_timeout`,
+which is 60 seconds by default. Then the next item is an error. SQLite keeps a snapshot, and
+its WAL file grows as long as others write.
 
 ---
 
@@ -276,6 +409,9 @@ transaction, from the block and from the tasks that it starts. Inside the block
 `db` itself returns an error. Do not wait there for a task from outside that needs
 the same connection, because it is waiting for you.
 
+A block of [`withRows`](#read-rows-one-at-a-time) also holds the connection. A call on it
+from inside that block returns `.err(.busy(...))`.
+
 If a task is cancelled while its statement runs, the rest of the answer
 could reach the next caller. `PostgresConn` and `MySqlConn` close for
 that reason, and later calls return `.err(.closed)`. A pool opens a new
@@ -292,6 +428,44 @@ the same kind of error, so late work cannot end up in someone else's transaction
 Its `close()` does nothing then. The argument that a pool gives to a transaction
 stands for the pool, which is not the block's to close, so there `close()` never
 does anything.
+
+This also refuses a task that the block starts in a scope from outside, although that task
+could wait until the block has ended. Finch cannot know whether the block waits for the task,
+and then neither would ever go on:
+
+```finch
+import sql
+import sqlite
+import tasks
+
+func main() -> Result<Void, sql.SqlError> {
+    let pool = sqlite.openPool(":memory:", maxConnections: 2)?
+    let count = { () -> Result<Int, sql.SqlError> in
+        sql.queryOne(pool, "SELECT 42 AS n") { row in row.int("n") }
+    }
+    let during = Mutex<Result<Int, sql.SqlError>>(.err(.closed))
+    withScope { around in
+        let done = sql.withTransaction(pool) { _ in
+            let asked = Atomic(0)
+            around.spawn {
+                let answer = count()
+                _ = during.update { _ in answer }
+                _ = asked.add(1)
+            }
+            while asked.read() == 0 { tasks.yieldNow() }
+            return .ok(())
+        }
+        precondition(done == .ok(()))
+        // The block has ended. A task that starts here can use the pool.
+        around.spawn { precondition(count() == .ok(42)) }
+    }
+    guard case .err(.transaction(_)) = during.read() else { return .err(.closed) }
+    return .ok(())
+}
+```
+
+Start such a task before or after the block, or give it a second pool. If its statement
+belongs to the transaction, use the argument of the block.
 
 `BEGIN` as text works only on a connection that a block keeps for you, such as the
 argument of `pinned`, and the block must also end it. Anywhere else other tasks
@@ -312,7 +486,7 @@ the order in which they asked. If the time runs out, nothing was sent and the er
 says what the connections are used for:
 
 ```text
-pool is busy: waited 30000 ms for one of 8 connections; in use by SELECT * FROM birds
+connection is busy: waited 30000 ms for one of 8 connections; in use by SELECT * FROM birds
 for 31544 ms, a transaction for 30012 ms
 ```
 

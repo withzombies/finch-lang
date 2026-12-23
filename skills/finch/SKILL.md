@@ -380,6 +380,10 @@ change is saved. A load must not ask for its own key.
 - When the end point matters, use a block such as `io.withReader` or
   `socket.use`. It closes the handle on return, error and cancellation. A
   reference kept after the block returns `.err(.closed)`.
+- `db.withRows(text, params: []) { rows in ... }` reads a large result one row at a
+  time. Each item is a `Result`, so write `let row = row?`. `rows.tryParMapOrdered`
+  uses every core. The block holds the connection: a second statement on it, or on
+  its pool, returns `.busy`. On a pool it only reads, so write in `withTransaction`.
 - `sql.withTransaction` commits when its block returns `.ok` and rolls back
   after an error.
 - Write `scoped { ... } onExit: { ... }` only for cleanup that no library

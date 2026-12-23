@@ -490,3 +490,85 @@ pub typealias PostgresPool = sql.SqlPool<PostgresServer>
 
 [stdlib/postgres/pool.finch](https://github.com/withzombies/finch-lang/blob/main/stdlib/postgres/pool.finch)
 is the rest of that file. Use `sql.SqlError` as the error type.
+
+### Rows in parts
+
+`withRows` reads one reply in parts. Everything about tasks, turns, blocks and errors is in
+`sql`, so your driver writes only these parts:
+
+| Part | What it does |
+| --- | --- |
+| **Ask** | Sends the statement and reads up to the names of the columns. Returns `.refused` if the server says no. |
+| `next()` | Returns a block of whole rows that have arrived, at most 64 KiB or one larger row, or `nil` after the last byte of the reply. |
+| **Decode** | Turns a block into rows. It runs on any task and never touches the connection. |
+| `finish()` | Runs once at the end, on every exit except cancellation. `sql.skipRows` reads what is left. |
+
+`next` and `finish` are the methods of `sql.RowReply`. Pass the reply to `sql.readRows`:
+
+```finch
+import connections
+import sql
+import strings
+
+// This server answers with one number on each line, and an empty line at the end.
+class Numbers {
+    let stream: connections.WireStream
+    // 1 after the empty line. Later calls must not wait for another one.
+    let isOver: Atomic<Int> = Atomic(0)
+}
+
+impl sql.RowReply for Numbers {
+    func next() -> Result<sql.RowBlock?, sql.SqlError> {
+        if self.isOver.read() > 0 { return .ok(nil) }
+        let line = self.stream.readLine().mapError { e in sql.sqlErrorFromIO(e) }?
+        if line.isEmpty {
+            _ = self.isOver.add(1)
+            return .ok(nil)
+        }
+        return .ok(.some(sql.RowBlock.of(size: line.utf8.count) {
+            match strings.parseInt(line) {
+                case let .ok(n) => sql.DecodedRows.of(columns: ["n"], values: [[.int(n)]], problem: nil)
+                case .err(_) => sql.DecodedRows.of(columns: ["n"], values: [], problem: .some(.decode(f"no number: {line}")))
+            }
+        }))
+    }
+    func finish() -> Result<Void, sql.SqlError> { sql.skipRows(self, for: .kept).map { _ in () } }
+}
+
+func numbers<T, E>(
+    _ link: connections.Link<sql.SqlError>, mapError: ((sql.SqlError) -> E) & Send,
+    _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>
+) -> Result<T, E> {
+    sql.readRows(over: link, for: .kept, mapError: mapError, ask: { stream -> Result<connections.Reply<Numbers, sql.SqlError>, sql.SqlError> in
+        stream.writeText("NUMBERS\n").mapError { e in sql.sqlErrorFromIO(e) }?
+        return .ok(.answer(Numbers(stream: stream)))
+    }, body)
+}
+
+func main() {
+    let (client, server) = connections.WireStream.memoryPair()
+    let link = connections.Link<sql.SqlError>.over(client)
+    precondition(server.writeText("20\n22\n\n").isOk)
+    let sum = numbers(link, mapError: { e in e }) { rows in
+        var sum = 0
+        for row in rows { sum += (row?).int("n")? }
+        return .ok(sum)
+    }
+    precondition(sum == .ok(42))
+}
+```
+
+Any task may call `next`, one at a time, and it can be cancelled while it waits. The next
+call must then find the same message again. So take a message only when it has arrived whole,
+with `stream.waitForMore(until:)` and `stream.consume`, and send nothing in `next`.
+`finish` runs in the task of the block, and may send.
+
+`sql.RowSession` says how long the connection lives. It is `.kept` for `SqlExecutor.withRows`
+on a connection. A pool calls `SqlDriver.withRows(on:)`, which passes `.once`. Run the statement
+there in a transaction that only reads, and return `sql.writesNeedTransaction()` if the server
+refuses a write. `skipRows` then stops after 1 MiB. If it returns `false`, close the connection.
+
+An executor must implement `withRows` and `pinned` with `mapError:`. The short forms forward to
+them. Without your implementation both return an error, because reading everything first or
+changing the connection in a transaction would surprise the caller. In `pinned`,
+`sql.blockResult` carries an error of the block's own type past `Link.hold`.
