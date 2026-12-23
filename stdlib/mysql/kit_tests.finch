@@ -1,7 +1,16 @@
 // The checks that every driver runs, against a scripted server. It knows `SELECT n`,
 // `SLOW n`, `BEGIN`, `ROLLBACK` and `BYE`.
 
-impl connections.TestedDriver for MySqlServer {
+// A type of its own, so that these questions do not become part of the public driver.
+struct MyTested { let server: MySqlServer }
+
+impl connections.Driver for MyTested {
+    func open() -> Result<MySqlConn, sql.SqlError> { self.server.open() }
+    func close(_ connection: MySqlConn) { self.server.close(connection) }
+    func readiness(_ connection: MySqlConn) -> connections.Readiness { self.server.readiness(connection) }
+}
+
+impl connections.TestedDriver for MyTested {
     func number(_ connection: MySqlConn, _ n: Int) -> Result<Int, sql.SqlError> { myKitNumber(connection, f"SELECT {n}") }
     func slowNumber(_ connection: MySqlConn, _ n: Int) -> Result<Int, sql.SqlError> { myKitNumber(connection, f"SLOW {n}") }
     func refused(_ connection: MySqlConn) -> Result<Int, sql.SqlError> { myKitNumber(connection, "NO SUCH STATEMENT") }
@@ -15,8 +24,9 @@ impl connections.TestedDriver for MySqlServer {
     func hangUp(_ connection: MySqlConn) -> Result<Void, sql.SqlError>? {
         .some(connection.textQuery("BYE").map { _ in () })
     }
-    func dialing(_ change: (connections.WireDialer) -> connections.WireDialer) -> MySqlServer? {
-        .some(MySqlServer(config: self.config.withDialer(change(self.config.dialer))))
+    func dialing(_ change: (connections.WireDialer) -> connections.WireDialer) -> MyTested? {
+        let config = self.server.config
+        return .some(MyTested(server: MySqlServer(config: config.withDialer(change(config.dialer)))))
     }
 }
 
@@ -62,7 +72,7 @@ func mysqlDriverPassesTheKit() {
                 while case let .ok(raw) = listener.accept() { clients.spawn { myKitServe(raw) { tasks.sleep(milliseconds: 2) } } }
             }
         }
-        #expect(connections.checkDriver(MySqlServer(config: config)) == connections.KitReport(failures: [], skipped: ["a skipped reply"]))
+        #expect(connections.checkDriver(MyTested(server: MySqlServer(config: config))) == connections.KitReport(failures: [], skipped: ["a skipped reply"]))
         listener.close()
     }
 }

@@ -22,7 +22,7 @@ pub struct MySqlPool {
 
 /// Opens and checks MySQL connections. With it, `connections.Pool.of` makes a pool that
 /// lends the connections themselves and has more options, such as a maximum age.
-pub struct MySqlServer {
+pub struct MySqlServer: Debug {
     /// The settings of every connection.
     pub let config: MySqlConfig
 }

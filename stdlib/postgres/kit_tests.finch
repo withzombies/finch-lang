@@ -3,7 +3,19 @@
 
 import strings
 
-impl connections.TestedDriver for PostgresServer {
+// A type of its own, so that these questions do not become part of the public driver.
+struct PgTested { let server: PostgresServer }
+
+impl connections.Driver for PgTested {
+    func open() -> Result<PostgresConn, sql.SqlError> { self.server.open() }
+    func close(_ connection: PostgresConn) { self.server.close(connection) }
+    func readiness(_ connection: PostgresConn) -> connections.Readiness { self.server.readiness(connection) }
+    func skip(_ connection: PostgresConn, from stream: connections.WireStream) -> Result<Void, sql.SqlError> {
+        self.server.skip(connection, from: stream)
+    }
+}
+
+impl connections.TestedDriver for PgTested {
     func number(_ connection: PostgresConn, _ n: Int) -> Result<Int, sql.SqlError> { pgKitNumber(connection, f"SELECT {n}") }
     func slowNumber(_ connection: PostgresConn, _ n: Int) -> Result<Int, sql.SqlError> { pgKitNumber(connection, f"SLOW {n}") }
     func refused(_ connection: PostgresConn) -> Result<Int, sql.SqlError> { pgKitNumber(connection, "NO SUCH STATEMENT") }
@@ -24,8 +36,9 @@ impl connections.TestedDriver for PostgresServer {
             return .ok(.answer(()))
         })
     }
-    func dialing(_ change: (connections.WireDialer) -> connections.WireDialer) -> PostgresServer? {
-        .some(PostgresServer(config: self.config.withDialer(change(self.config.dialer))))
+    func dialing(_ change: (connections.WireDialer) -> connections.WireDialer) -> PgTested? {
+        let config = self.server.config
+        return .some(PgTested(server: PostgresServer(config: config.withDialer(change(config.dialer)))))
     }
 }
 
@@ -71,7 +84,7 @@ func postgresDriverPassesTheKit() {
                 while case let .ok(raw) = listener.accept() { clients.spawn { pgKitServe(raw) { tasks.sleep(milliseconds: 2) } } }
             }
         }
-        #expect(connections.checkDriver(PostgresServer(config: config)) == connections.KitReport(failures: [], skipped: []))
+        #expect(connections.checkDriver(PgTested(server: PostgresServer(config: config))) == connections.KitReport(failures: [], skipped: []))
         listener.close()
     }
 }
