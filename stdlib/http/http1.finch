@@ -29,6 +29,7 @@ class HttpBufReader {
     var http1_0: Bool = false
     // Tells a client that asked first to send its body.
     var goAhead: (() -> Result<Void, HttpError>)? = nil
+    var clock: RequestClock? = nil
     // Set when a body is refused because of its size.
     var rest: RestOfBody = .unknown
 }
@@ -408,6 +409,7 @@ func http1ReadRequestFromReader(_ reader: HttpBufReader) -> Result<Request, Http
         reader.rest = .bytes(size)
         return .err(.protocolError("body limit exceeded"))
     }
+    if let clock = reader.clock { clock.startBody() }
     // HTTP/1.0 has no interim responses.
     if asks && !reader.http1_0 && (chunked || (length ?? 0) > 0), let goAhead = reader.goAhead {
         goAhead()?

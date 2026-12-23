@@ -24,6 +24,7 @@ pub class Server {
     let maxBodyBytes: Int
     let graceMs: Int
     let readTimeoutMs: Int
+    let bodyTimeoutMs: Int
     let writeTimeoutMs: Int
     let dropWithinMs: Int
     let maxDropping: Int
@@ -36,9 +37,10 @@ pub class Server {
 impl Server {
     /// Open a listening socket with a bounded number of active handlers. Header and
     /// body limits are in bytes. Set `graceMs` to zero to skip the shutdown grace
-    /// period. A client has `readTimeoutMs` to send its request, extended while
-    /// it sends at least 500 bytes a second. It has `writeTimeoutMs` to take each
-    /// 16 KiB of its reply. Zero waits without a limit. A client refused before it
+    /// period. A client has `readTimeoutMs` to send its headers, `bodyTimeoutMs`
+    /// for each 16 KiB of its body, and `writeTimeoutMs` to take each 16 KiB of
+    /// the reply. The last two count only while the server waits for the client.
+    /// Zero waits without a limit. A client refused before it
     /// finished sending may go on for `dropWithinMs`, so that it sees the answer.
     /// Up to `maxDropping` clients do so at once, outside `maxInFlight`. When these
     /// places are full, or with zero, the server closes at once. With `tls`, every
@@ -50,13 +52,14 @@ impl Server {
         maxBodyBytes: Int = 16777216,
         graceMs: Int = 5000,
         readTimeoutMs: Int = 30_000,
-        writeTimeoutMs: Int = httpWriteTimeoutMs,
+        bodyTimeoutMs: Int = httpPieceTimeoutMs,
+        writeTimeoutMs: Int = httpPieceTimeoutMs,
         dropWithinMs: Int = 30_000,
         maxDropping: Int = 64,
         tls identity: tls.TlsServerConfig? = nil
     ) -> Result<Server, HttpError> {
         if maxInFlight <= 0 || maxHeaderBytes <= 0 || maxBodyBytes < 0 || graceMs < 0 ||
-            readTimeoutMs < 0 || writeTimeoutMs < 0 || dropWithinMs < 0 || maxDropping < 0 {
+            readTimeoutMs < 0 || bodyTimeoutMs < 0 || writeTimeoutMs < 0 || dropWithinMs < 0 || maxDropping < 0 {
             return .err(.protocolError("invalid server limits"))
         }
         // Report a bad certificate or key now instead of on every connection.
@@ -67,7 +70,7 @@ impl Server {
         let listener = Listener.bind(address).mapError(httpLinkError)?
         return .ok(Server(listener: listener, maxInFlight: maxInFlight,
             maxHeaderBytes: maxHeaderBytes, maxBodyBytes: maxBodyBytes, graceMs: graceMs, readTimeoutMs: readTimeoutMs,
-            writeTimeoutMs: writeTimeoutMs, dropWithinMs: dropWithinMs,
+            bodyTimeoutMs: bodyTimeoutMs, writeTimeoutMs: writeTimeoutMs, dropWithinMs: dropWithinMs,
             maxDropping: if dropWithinMs == 0 { 0 } else { maxDropping },
             identity: identity.map { config in config.withAlpn(["http/1.1"]) }))
     }
@@ -177,12 +180,13 @@ impl Server {
         _ connection: Socket, _ handler: H, _ stopping: tasks.Cancellation
     ) -> RefusedClient? {
         // A TLS handshake uses up part of the time to send a request.
-        let clock = RequestClock(startedAt: rt_monotonic_micros() / 1000, limitMs: self.readTimeoutMs)
+        let clock = RequestClock.start(headersMs: self.readTimeoutMs, bodyMs: self.bodyTimeoutMs)
         guard let link = self.secured(connection) else { return nil }
         let reply = ReplyLink(link: link, limitMs: self.writeTimeoutMs)
         let reader = HttpBufReader.create({ n in clock.read(link, n) })
         reader.headerBytesLeft = self.maxHeaderBytes
         reader.maxBodyBytes = self.maxBodyBytes
+        reader.clock = .some(clock)
         reader.goAhead = .some({ reply.send(http1GoAhead()) })
         match http1ReadRequestFromReader(reader) {
             case let .ok(req) => {
@@ -194,7 +198,7 @@ impl Server {
                 let response = Response.text(status, f"{status} {httpReasonPhrase(status)}")
                 let told = http1WriteReply(reply, method: .get, response: response)
                 if told.isOk && !reader.eof {
-                    clock.limitMs = 0
+                    clock.stop()
                     return .some(RefusedClient.after(reply, reader))
                 }
             }

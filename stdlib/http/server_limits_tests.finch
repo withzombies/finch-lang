@@ -46,18 +46,3 @@ func aSilentClientGivesUpItsWorker() {
     }
     #expect(replies == .ok((true, true)))
 }
-
-@Test
-func aSlowUploadKeepsItsWorkerWhileItMakesProgress() {
-    // 20 parts arrive over about 400 ms, twice the initial allowance.
-    let reply = withLimitedServer(readTimeoutMs: 200) { address in
-        let socket = Socket.connect(address)?
-        socket.writeAll("POST /size HTTP/1.1\r\nHost: test\r\nContent-Length: 20000\r\n\r\n")?
-        for _ in 0..<20 {
-            tasks.sleep(milliseconds: 20)
-            socket.writeAll("x".repeating(1000))?
-        }
-        return readUntilClosed(socket)
-    }
-    #expect(reply.unwrapOr("").hasSuffix("20000"))
-}

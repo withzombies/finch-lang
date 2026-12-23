@@ -4,6 +4,9 @@
 struct Limits {
     let places: Int = 1
     let graceMs: Int = 200
+    let readMs: Int = 20_000
+    let bodyMs: Int = 20_000
+    let bodyBytes: Int = 1_000
     let writeMs: Int = 20_000
     let dropMs: Int = 20_000
     let idleMs: Int = 20_000
@@ -54,7 +57,6 @@ func patientRouter() -> Result<Router, HttpError> {
         .build()
 }
 
-// Bodies are limited to 1000 bytes.
 func withPatientServer(_ limits: Limits, _ body: (Site) -> Result<Bool, IOError>) -> Bool {
     var trust: tls.TlsClientConfig? = nil
     var identity: tls.TlsServerConfig? = nil
@@ -64,9 +66,9 @@ func withPatientServer(_ limits: Limits, _ body: (Site) -> Result<Bool, IOError>
         identity = .some(tls.TlsServerConfig.fromIdentity(made))
     }
     guard let router = patientRouter().ok(), let listener = Listener.bind("127.0.0.1:0").ok() else { return false }
-    let server = Server(listener: listener, maxInFlight: limits.places, maxHeaderBytes: 65536, maxBodyBytes: 1000,
-        graceMs: limits.graceMs, readTimeoutMs: 20_000, writeTimeoutMs: limits.writeMs, dropWithinMs: limits.dropMs,
-        maxDropping: limits.dropping, dropIdleMs: limits.idleMs, identity: identity)
+    let server = Server(listener: listener, maxInFlight: limits.places, maxHeaderBytes: 65536, maxBodyBytes: limits.bodyBytes,
+        graceMs: limits.graceMs, readTimeoutMs: limits.readMs, bodyTimeoutMs: limits.bodyMs, writeTimeoutMs: limits.writeMs,
+        dropWithinMs: limits.dropMs, maxDropping: limits.dropping, dropIdleMs: limits.idleMs, identity: identity)
     let stop = tasks.Cancellation()
     let site = Site(address: f"127.0.0.1:{listener.localPort()}", trust: trust, stop: stop)
     par let serving = server.serve(router, until: stop)
@@ -344,6 +346,69 @@ func onlyAWaitingWriteUsesTheTimeOfAReader() {
             tasks.sleep(milliseconds: 60)
         }
         #expect(restOf(steady).hasSuffix("bbbb"))
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+let late = "HTTP/1.1 408 "
+
+@Test
+func bytesThatCameEarlierBuyNoTime() {
+    for secure in [false, true] {
+        let passed = withPatientServer(Limits(bodyMs: 500, bodyBytes: 16_777_216, secure: secure)) { site in
+            let quick = site.open(postHead("Content-Length: 16777216"))?
+            quick.writeBytes("x".repeating(16_777_215).utf8.toArray())?
+            // Now it is silent, and its one place is free for somebody else.
+            #expect((textFrom(quick)?).hasPrefix(late) && site.serves())
+            quick.close()
+            return .ok(true)
+        }
+        #expect(passed)
+    }
+}
+
+@Test
+func eachPieceOfABodyHasItsOwnTime() {
+    // No header limit, so it cannot be the one that ends a body.
+    let passed = withPatientServer(Limits(readMs: 0, bodyMs: 500, bodyBytes: 1_000_000)) { site in
+        // The whole body takes longer than the limit, and no piece does.
+        let steady = site.open(postHead("Content-Length: 245760"))?
+        let piece = "x".repeating(16_384).utf8.toArray()
+        for _ in 0..<15 {
+            tasks.sleep(milliseconds: 60)
+            steady.writeBytes(piece)?
+        }
+        #expect(restOf(steady).hasSuffix("\r\n\r\n245760"))
+        // A byte now and then is progress, but never a piece in time.
+        let drip = site.open(postHead("Content-Length: 1000"))?
+        var sent = 0
+        while sent < 100, drip.writeBytes([120]).isOk {
+            sent += 1
+            let told = tasks.withTimeout(milliseconds: 40) { drip.read(maxBytes: 4096) }
+            if case let .ok(data) = told {
+                #expect((String.fromUtf8(data) ?? "").hasPrefix(late))
+                break
+            }
+        }
+        #expect(sent < 100)
+        drip.close()
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+@Test
+func headersHaveOneLimitForAllOfThem() {
+    let passed = withPatientServer(Limits(readMs: 500)) { site in
+        let quick = site.open("GET /quick HTTP/1.1\r\nHost: b\r\nA: " + "a".repeating(40_000))?
+        #expect((textFrom(quick)?).hasPrefix(late) && site.serves())
+        quick.close()
+        // The limit ends with the headers.
+        let slow = site.open(postHead("Content-Length: 5"))?
+        tasks.sleep(milliseconds: 900)
+        slow.writeBytes("hello".utf8.toArray())?
+        #expect(restOf(slow).hasSuffix("\r\n\r\n5"))
         return .ok(true)
     }
     #expect(passed)

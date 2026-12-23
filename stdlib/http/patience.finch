@@ -14,28 +14,64 @@
 
 // Private helpers
 
-// Bound the time a client can hold a worker before its request is complete.
-// Progress earns time, so a large upload is not cut off at a fixed limit and
-// one byte every few seconds is not enough to stay.
+// The time a client has for one piece of a body, in either direction. The time
+// runs only while the server waits, so slow work in a handler is not the
+// client's fault. Each piece has its own time. If bytes that moved earlier
+// bought more, a client that was quick at first could stop for hours.
+//
+// The system tells the server about a reply only in large steps: a client that
+// read 5,000 bytes a second once let a write wait for 44 seconds. So a short
+// time cuts off clients that are alive.
+let httpPieceTimeoutMs = 60_000
+let httpPieceBytes = 16_384
+
+// The time a client has to send its request. The headers have one limit for all
+// of them. After `startBody` each piece of the body has its own.
 class RequestClock {
-    let startedAt: Int
+    // When everything that is awaited has to be here.
+    var deadline: Int = Int.max
     // Zero waits for ever.
-    var limitMs: Int
+    var pieceMs: Int = 0
+    let bodyMs: Int = 0
+    // Of the current piece.
+    var waitedMicros: Int = 0
+    var piece: Int = 0
     var received: Int = 0
     var expired: Bool = false
 }
 
 impl RequestClock {
+    static func start(headersMs: Int, bodyMs: Int) -> RequestClock {
+        let end = if headersMs == 0 { Int.max } else { httpNowMs() + headersMs }
+        return RequestClock(deadline: end, bodyMs: bodyMs)
+    }
+
+    func startBody() {
+        self.deadline = Int.max
+        self.pieceMs = self.bodyMs
+    }
+
+    // From now on another rule applies.
+    func stop() {
+        self.deadline = Int.max
+        self.pieceMs = 0
+    }
+
     func read(_ socket: tls.SocketLink, _ maxBytes: Int) -> Result<[UInt8], IOError> {
-        if self.limitMs == 0 { return socket.read(maxBytes: maxBytes) }
-        let left = self.limitMs + self.received * 2 - (rt_monotonic_micros() / 1000 - self.startedAt)
+        if self.deadline == Int.max && self.pieceMs == 0 { return socket.read(maxBytes: maxBytes) }
+        let begun = rt_monotonic_micros()
+        var left = self.deadline - begun / 1000
+        if self.pieceMs > 0 {
+            let patience = self.pieceMs - self.waitedMicros / 1000
+            if patience < left { left = patience }
+        }
         if left > 0 {
             let read: Result<[UInt8], TimeoutError<IOError>> = tasks.withTimeout(milliseconds: left) {
                 socket.read(maxBytes: maxBytes)
             }
             match read {
                 case let .ok(bytes) => {
-                    self.received += bytes.count
+                    self.count(bytes.count, waited: rt_monotonic_micros() - begun)
                     return .ok(bytes)
                 }
                 case let .err(.operation(error)) => { return .err(error) }
@@ -45,7 +81,19 @@ impl RequestClock {
         self.expired = true
         return .err(.other("request timed out"))
     }
+
+    func count(_ bytes: Int, waited: Int) {
+        self.received += bytes
+        self.waitedMicros += waited
+        self.piece += bytes
+        if self.piece >= httpPieceBytes {
+            self.piece = 0
+            self.waitedMicros = 0
+        }
+    }
 }
+
+func httpNowMs() -> Int { rt_monotonic_micros() / 1000 }
 
 // Whether the client waits for `100 Continue` before it sends its body. No
 // other expectation is defined, so any other one is refused.
@@ -66,16 +114,7 @@ func http1AsksFirst(_ headers: Headers) -> Result<Bool, HttpError> {
 
 func http1GoAhead() -> [UInt8] { "HTTP/1.1 100 Continue\r\n\r\n".utf8.toArray() }
 
-// The time a client has to take one piece of its reply. The system tells the
-// server about progress only in large steps: a client that read 5,000 bytes a
-// second once let a write wait for 44 seconds. So a short time cuts off clients
-// that are alive.
-let httpWriteTimeoutMs = 60_000
-let httpWritePieceBytes = 16_384
-
-// The sending side of a connection. The time runs only while a write waits, so
-// a slow handler is not the client's fault. Each piece has its own time.
-// Otherwise a client that took a lot quickly could stop for hours.
+// The sending side of a connection. The client has `limitMs` to take each piece.
 struct ReplyLink {
     let link: tls.SocketLink
     // Zero waits for ever.
@@ -89,7 +128,7 @@ impl ReplyLink {
         var sent = 0
         while sent < wire.count {
             let left = wire.count - sent
-            let end = if left > httpWritePieceBytes { sent + httpWritePieceBytes } else { wire.count }
+            let end = if left > httpPieceBytes { sent + httpPieceBytes } else { wire.count }
             let piece = wire.slice(sent..<end)
             self.inTime { self.link.writeBytes(piece) }.mapError(httpLinkError)?
             sent = end
@@ -165,9 +204,9 @@ impl RefusedClient {
     // Read and forget, one piece at a time, until the body ends, the client
     // leaves or a limit is reached.
     func drop(withinMs total: Int, idleMs: Int) {
-        let end = rt_monotonic_micros() / 1000 + total
+        let end = httpNowMs() + total
         while true {
-            let left = end - rt_monotonic_micros() / 1000
+            let left = end - httpNowMs()
             if left <= 0 { return }
             let data: Result<[UInt8], TimeoutError<IOError>> = tasks.withTimeout(
                 milliseconds: if left < idleMs { left } else { idleMs }

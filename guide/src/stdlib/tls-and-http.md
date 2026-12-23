@@ -725,11 +725,22 @@ remaining work and drains its workers. A handler that waits for a request
 of its own stops too. An unexpected listener failure
 reaches the caller after cleanup. A server can start only once.
 
-A client has `readTimeoutMs` to send its request, by default 30 seconds.
-Sending at least 500 bytes a second extends that time, so a large upload
-can finish. A client that runs out of time gets `408` and gives up its
-worker. The limit ends when the handler starts and never applies to an
-upgraded connection. Pass zero to wait without a limit.
+A client has `readTimeoutMs` to send its headers, by default 30 seconds. With
+HTTPS, the handshake has to fit in as well. This limit does not apply to the
+body. A client that runs out of time gets `408` and gives up its worker.
+
+#### Clients that send slowly
+
+A client has `bodyTimeoutMs`, by default 60 seconds, to send each 16 KiB of its
+body. The time counts only while the server waits for data. **A client that
+sent a lot quickly gets no extra time for it.** If it goes silent, it gets
+`408` after 60 seconds. A steady upload may take as long as it needs, so the
+slowest possible one sends 16 KiB a minute. The limit ends with the body and
+never applies to an upgraded connection. Pass zero to wait without a limit.
+
+Older versions had one limit for the whole request, `readTimeoutMs`, and each
+500 bytes bought another second. If you set `readTimeoutMs` to give uploads
+more time, set `bodyTimeoutMs` now.
 
 #### Clients that read slowly
 
