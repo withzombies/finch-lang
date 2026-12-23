@@ -170,8 +170,8 @@ pub(super) fn proof_actor_edges_alias_accounting() {
 
 // Return admission and immediate retry separately. A refused scan
 // cannot retain the validation gate after it exits.
-fn validate_pair(retained: bool, ongoing: bool) -> (bool, bool) {
-    use crate::arc::actors::{retain_guard, validate_candidates};
+fn validate_pair(retained: bool, ongoing: Option<usize>) -> (bool, bool) {
+    use crate::arc::actors::{parts, validate_candidates};
     let mut first = Slot::new(true);
     let mut second = Slot::new(true);
     let a = first.pin(false, false);
@@ -183,7 +183,7 @@ fn validate_pair(retained: bool, ongoing: bool) -> (bool, bool) {
             (*b).count.fetch_sub(1, Ordering::AcqRel);
         }
     }
-    let guard = ongoing.then(retain_guard);
+    let guard = ongoing.map(|part| parts()[part].enter());
     // SAFETY: Both self groups are retained by private stack fixtures.
     // Every field and the root pins remain live throughout validation.
     let valid = unsafe { validate_candidates([(a, 1, true), (b, 2, true)]) };
@@ -201,24 +201,36 @@ fn validate_pair(retained: bool, ongoing: bool) -> (bool, bool) {
 pub(super) fn proof_actor_edges_recheck() {
     #[cfg(kani)]
     {
+        use crate::arc::actors::parts;
         let retained = kani::any::<bool>();
-        let ongoing = kani::any::<bool>();
+        let ongoing = kani::any::<Option<usize>>();
+        kani::assume(ongoing.is_none_or(|part| part < parts().len()));
         let (accepted, retry) = validate_pair(retained, ongoing);
         assert!(
-            accepted == (!retained && !ongoing),
+            accepted == (!retained && ongoing.is_none()),
             "recheck all candidates under the retain gate"
         );
         assert!(retry, "release validation gate on every return");
-        kani::cover!(!retained && !ongoing, "stable paired candidates");
-        kani::cover!(retained && !ongoing, "second candidate gained a client");
-        kani::cover!(ongoing, "retain in progress defers collection");
+        kani::cover!(!retained && ongoing.is_none(), "stable paired candidates");
+        kani::cover!(
+            retained && ongoing.is_none(),
+            "second candidate gained a client"
+        );
+        kani::cover!(
+            ongoing == Some(0),
+            "retain in the first part defers collection"
+        );
+        kani::cover!(
+            ongoing == Some(1),
+            "retain in the last part defers collection"
+        );
     }
     #[cfg(not(kani))]
     {
         // A simultaneous retain in another test may defer a valid retry,
         // but can never make either of these invalid scans succeed.
-        assert!(!validate_pair(true, false).0);
-        assert!(!validate_pair(false, true).0);
+        assert!(!validate_pair(true, None).0);
+        assert!(!validate_pair(false, Some(0)).0);
     }
 }
 
@@ -279,7 +291,7 @@ unsafe fn unobserved(obj: Object) {
 /// The last client can leave after the collector takes a pin. Only an idle
 /// actor with no remaining client and no retain in progress can retire.
 #[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(2))]
+#[cfg_attr(kani, kani::unwind(3))]
 #[cfg_attr(kani, kani::stub(crate::arc::weak::invalidate_weak_for, unobserved))]
 #[cfg_attr(
     kani,

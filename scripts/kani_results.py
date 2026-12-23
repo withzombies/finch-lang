@@ -170,7 +170,7 @@ REQUIRED = {
         "kani_proofs::cycles::proof_cycle_suspect_membership": 2,
         "kani_proofs::actor_edges::proof_actor_edges_pin_return": 2,
         "kani_proofs::worklist::proof_worklist_queue_drain": 2,
-        "kani_proofs::actor_edges::proof_actor_edges_recheck": 3,
+        "kani_proofs::actor_edges::proof_actor_edges_recheck": 4,
         "kani_proofs::actor_edges::proof_actor_edges_count_contract": 3,
         "kani_proofs::actor_edges::proof_actor_edges_alias_accounting": 4,
         "kani_proofs::worklist::proof_worklist_leaf_drop": 2,

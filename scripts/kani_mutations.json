@@ -2454,6 +2454,22 @@
     "expect": "recheck all candidates under the retain gate"
   },
   {
+    "id": "actor-close-first-part-only",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "for part in parts() {\n            if !part.close() {",
+    "after": "for part in parts().iter().take(1) {\n            if !part.close() {",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_recheck",
+    "expect": "recheck all candidates under the retain gate"
+  },
+  {
+    "id": "actor-leave-parts-closed",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "gate.closed += 1;",
+    "after": "gate.closed = 1;",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_recheck",
+    "expect": "release validation gate on every return"
+  },
+  {
     "id": "actor-leak-validation",
     "path": "crates/finch-rt/src/arc/actors.rs",
     "before": "if !exclusively_internal(count, incoming, pinned) {",

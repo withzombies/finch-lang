@@ -17,7 +17,7 @@
 
 pub(crate) mod graph;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
@@ -30,64 +30,158 @@ use super::retire::{Retired, release_group, retire};
 use super::weak::{has_actor_observations, pin_observed_actors};
 use crate::sync::mutex::{self, Pause};
 
+/// One part of the gate that a retain passes. It holds the number of retains
+/// inside, or `VALIDATING` while a search compares counts.
+///
+/// Tasks on different cores use different parts. One number for all of them
+/// made every retain of a shared object wait for the other cores.
+#[repr(align(128))]
+pub(crate) struct Part(AtomicUsize);
+
+/// Room for the largest machine we expect. Unused parts take no memory.
+const MAX_PARTS: usize = if cfg!(kani) { 2 } else { 512 };
+
 // Keep the two admission gates in one collector. Besides making their
 // different roles explicit, this keeps the retain word in its own
 // allocation in Kani 0.68. On macOS an isolated zero-valued atomic was
 // reused as RawVec's immutable zero-capacity constant in the CBMC model.
 struct Collector {
     scan: Mutex<()>,
-    retains: AtomicUsize,
+    // The number of threads that have a part.
+    entrants: AtomicUsize,
+    parts: [Part; MAX_PARTS],
 }
 
 static COLLECTOR: Collector = Collector {
     scan: Mutex::new(()),
-    retains: AtomicUsize::new(0),
+    entrants: AtomicUsize::new(0),
+    parts: [const { Part(AtomicUsize::new(0)) }; MAX_PARTS],
 };
 
-// A collector never waits for a concurrent retain. It defers the scan if
-// there is any such operation in flight. Only the final count recheck and
-// retirement take the exclusive state, never graph tracing or field teardown.
-// Dropping a handle never acquires this gate.
-const VALIDATING: usize = usize::MAX;
+/// Two parts for each core, rounded up to a power of two. The second leaves
+/// room for threads besides the workers.
+pub(crate) fn parts_for(cores: usize) -> usize {
+    cores
+        .saturating_mul(2)
+        .checked_next_power_of_two()
+        .map_or(MAX_PARTS, |parts| parts.clamp(1, MAX_PARTS))
+}
 
-pub(crate) struct RetainGuard;
+/// The parts in use. Their number is decided once, so a search closes every
+/// part that a retain can enter.
+pub(crate) fn parts() -> &'static [Part] {
+    static COUNT: OnceLock<usize> = OnceLock::new();
+    let count = if cfg!(kani) {
+        MAX_PARTS
+    } else {
+        *COUNT.get_or_init(|| {
+            parts_for(std::thread::available_parallelism().map_or(1, std::num::NonZero::get))
+        })
+    };
+    COLLECTOR.parts.get(..count).unwrap_or(&COLLECTOR.parts)
+}
+
+/// The part of this thread. Two threads may have the same one, which costs
+/// time and not safety.
+fn own_part() -> &'static Part {
+    // The number of the part, or one that does not exist before the first
+    // retain. Kani would take a zero here for RawVec's constant as well.
+    thread_local! {
+        static OWN: Cell<usize> = const { Cell::new(usize::MAX) };
+    }
+    OWN.with(|own| {
+        COLLECTOR.parts.get(own.get()).unwrap_or_else(|| {
+            let entrant = COLLECTOR.entrants.fetch_add(1, Ordering::Relaxed);
+            own.set(entrant % parts().len());
+            &COLLECTOR.parts[own.get()]
+        })
+    })
+}
+
+// A search closes all parts before it compares counts. If a retain is inside
+// one, it tries that part again a few times and then defers the scan. Only the
+// final count recheck and retirement take the exclusive state, never graph
+// tracing or field teardown. Dropping a handle never acquires this gate.
+const VALIDATING: usize = usize::MAX;
+const TRIES: usize = if cfg!(kani) { 1 } else { 200 };
+
+/// A retain that is going on. It leaves the part that it entered, also if the
+/// thread has another one by then.
+pub(crate) struct RetainGuard(&'static Part);
 
 pub(crate) fn retain_guard() -> RetainGuard {
-    loop {
-        let readers = COLLECTOR.retains.load(Ordering::Relaxed);
-        if readers < VALIDATING - 1
-            && COLLECTOR
-                .retains
-                .compare_exchange_weak(readers, readers + 1, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
-        {
-            return RetainGuard;
+    own_part().enter()
+}
+
+impl Part {
+    pub(crate) fn enter(&'static self) -> RetainGuard {
+        loop {
+            let retains = self.0.load(Ordering::Relaxed);
+            if retains < VALIDATING - 1
+                && self
+                    .0
+                    .compare_exchange_weak(
+                        retains,
+                        retains + 1,
+                        Ordering::Acquire,
+                        Ordering::Relaxed,
+                    )
+                    .is_ok()
+            {
+                return RetainGuard(self);
+            }
+            core::hint::spin_loop();
         }
-        core::hint::spin_loop();
+    }
+
+    fn close(&self) -> bool {
+        for _ in 0..TRIES {
+            if self
+                .0
+                .compare_exchange(0, VALIDATING, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
+                return true;
+            }
+            // Kani has no model of the pause, and tries only once.
+            if !cfg!(kani) {
+                core::hint::spin_loop();
+            }
+        }
+        false
     }
 }
 
 impl Drop for RetainGuard {
     fn drop(&mut self) {
-        COLLECTOR.retains.fetch_sub(1, Ordering::Release);
+        self.0.0.fetch_sub(1, Ordering::Release);
     }
 }
 
-pub(crate) struct Validation(());
+/// While this exists and `begin` has returned it, no retain is going on.
+pub(crate) struct Validation {
+    closed: usize,
+}
 
 impl Validation {
     fn begin() -> Option<Self> {
-        COLLECTOR
-            .retains
-            .compare_exchange(0, VALIDATING, Ordering::Acquire, Ordering::Relaxed)
-            .ok()
-            .map(|_| Self(()))
+        // Dropping this opens the closed parts again, also after giving up.
+        let mut gate = Self { closed: 0 };
+        for part in parts() {
+            if !part.close() {
+                return None;
+            }
+            gate.closed += 1;
+        }
+        Some(gate)
     }
 }
 
 impl Drop for Validation {
     fn drop(&mut self) {
-        COLLECTOR.retains.store(0, Ordering::Release);
+        for part in parts().iter().take(self.closed) {
+            part.0.store(0, Ordering::Release);
+        }
     }
 }
 
@@ -567,6 +661,87 @@ mod tests {
             });
             rt_rc_dec(actor);
         }
+    }
+
+    #[test]
+    fn the_gate_has_two_parts_for_each_core() {
+        for (cores, parts) in [
+            (0, 1),
+            (1, 2),
+            (3, 8),
+            (10, 32),
+            (18, 64),
+            (128, 256),
+            (300, 512),
+            (usize::MAX, 512),
+        ] {
+            assert_eq!(parts_for(cores), parts, "{cores} cores");
+        }
+    }
+
+    #[test]
+    fn a_retain_in_any_part_defers_the_comparison() {
+        // Another test may be retaining something, so opening can take a while.
+        let closes = || {
+            let end = Instant::now() + std::time::Duration::from_secs(10);
+            while Instant::now() < end {
+                if Validation::begin().is_some() {
+                    return true;
+                }
+                std::thread::yield_now();
+            }
+            false
+        };
+        for part in parts() {
+            let retain = part.enter();
+            assert!(Validation::begin().is_none());
+            drop(retain);
+        }
+        assert!(closes());
+        // All parts are open again, for every thread.
+        for part in parts() {
+            drop(part.enter());
+        }
+    }
+
+    #[test]
+    fn no_retain_overlaps_a_comparison() {
+        // Each thread changes its own number only inside the gate. During a
+        // comparison all numbers must stand still and be even.
+        let rounds = if cfg!(miri) { 20 } else { 20_000 };
+        let numbers: [AtomicUsize; 4] = std::array::from_fn(|_| AtomicUsize::new(0));
+        let mut compared = 0;
+        std::thread::scope(|scope| {
+            let running: Vec<_> = numbers
+                .iter()
+                .map(|number| {
+                    scope.spawn(move || {
+                        for _ in 0..rounds {
+                            let _retain = retain_guard();
+                            number.fetch_add(1, Ordering::Relaxed);
+                            number.fetch_add(1, Ordering::Relaxed);
+                        }
+                    })
+                })
+                .collect();
+            while running.iter().any(|thread| !thread.is_finished()) {
+                if let Some(_gate) = Validation::begin() {
+                    let read = || numbers.each_ref().map(|n| n.load(Ordering::Relaxed));
+                    let first = read();
+                    assert!(first.iter().all(|n| n % 2 == 0));
+                    std::hint::spin_loop();
+                    assert_eq!(first, read());
+                    compared += 1;
+                }
+                std::thread::yield_now();
+            }
+        });
+        assert!(
+            numbers
+                .iter()
+                .all(|n| n.load(Ordering::Relaxed) == 2 * rounds)
+        );
+        eprintln!("{compared} comparisons");
     }
 
     #[test]

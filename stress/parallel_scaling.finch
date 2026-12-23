@@ -12,6 +12,7 @@ import sync
 
 struct Point: Encode, Decode, Equatable { let x: Int; let name: String }
 class Box { let n: Int }
+class Named { let name: String }
 class Counter { let total: sync.Mutex<Int> }
 enum WorkError: Debug { case odd(String) }
 
@@ -97,6 +98,28 @@ func children() -> Int {
     return n
 }
 
+// Each task has a shared object of its own. Only its own calls use it.
+func sharedObjects() -> Int {
+    let named = Named(name: "tree")
+    par let count = letters(named)
+    var n = count
+    for _ in 0..<200_000 { n += letters(named) & 1 }
+    return n
+}
+
+func letters(_ named: Named) -> Int { named.name.utf8.count }
+
+func sharedClosures() -> Int {
+    let name = "tree".repeating(2)
+    let look: ((Int) -> Int) & Send = { x in x + name.utf8.count }
+    par let first = look(1)
+    var n = first
+    for i in 0..<200_000 { n += apply(look, i) & 1 }
+    return n
+}
+
+func apply(_ look: ((Int) -> Int) & Send, _ x: Int) -> Int { look(x) }
+
 func run(_ work: () -> Int, tasks: Int) -> Int {
     let began = log.Instant.now()
     withScope { scope in
@@ -123,6 +146,8 @@ func main() {
     report("closures", tasks: tasks, closures)
     report("mutexes", tasks: tasks, mutexes)
     report("codecs", tasks: tasks, codecs)
+    report("sharedobjects", tasks: tasks, sharedObjects)
+    report("sharedclosures", tasks: tasks, sharedClosures)
     report("children", tasks: tasks, children)
     print(f"ok parallel_scaling tasks={tasks}")
 }
