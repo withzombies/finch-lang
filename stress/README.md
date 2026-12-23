@@ -42,6 +42,7 @@ python3 -I scripts/test-stdlib.py
 python3 -I scripts/test-stdlib.py --suite steps --seed second --samples 4096
 python3 -I scripts/test-timezones.py
 python3 -I scripts/test-archives.py
+python3 -I scripts/test-forms.py
 python3 -I scripts/test-conformance.py
 ```
 
@@ -145,6 +146,16 @@ hold the checks that every SQL driver must pass. A file for each driver covers
 its types, logins, TLS and errors, and compares values with `psql`, `mysql` or
 `redis-cli` in the container. After fixing a driver, also add a fast test with
 the captured bytes to the module's own `*_tests.finch`.
+
+### Forms with files
+
+The [form check](../scripts/test-forms.py) writes random `multipart/form-data`
+bodies and compares what [Finch](stdlib/forms.finch) and Python's `email` package
+read from them. The data is full of pieces of the boundary, and it arrives in
+pieces of 1 byte to 16 KiB. Every fourth form breaks off before its last boundary,
+and Finch must refuse it. The check then sends a file of 1 GiB through the reader
+and fails if the memory grows. Use `--speed` on a quiet machine to compare the
+worst input with zeros.
 
 ### Archive interoperability
 

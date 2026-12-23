@@ -211,6 +211,7 @@ codecs are separate from connection negotiation.
 | Server | `Router`, `HttpHandler`, `UpgradeReply`, `Server.bind(_:maxInFlight:)`, `serve(_:until:)` and the fixed-count helpers `serveOnce`, `serveN` and `serveConcurrent`. |
 | Streaming | `StreamingTransport`, `Client.withResponseBody`, `BodyReader` and `writeHttp1Body`. |
 | Files | `uploadFile`, `MultipartForm`, `UploadRequest`, `UploadProgress`, `UploadTransport` and `download`. |
+| Forms | [`MultipartReader`, `Part`](#reading-a-form-with-files) and `BodyReader.over` for a body in memory. |
 | HTTP/2 & HTTP/3 Codecs | `H2Frame`, `h2DecodeFrame`, `hpackEncode`, `HpackDecoder`, `quicVarintEncode`/`Decode`, `H3Frame`, `qpackEncode`/`Decode`. |
 
 ```finch
@@ -425,6 +426,105 @@ func saveReport(_ url: String, to path: String) -> Result<Int, http.HttpError> {
     let request = http.Request.get(url).withResponseLimit(8 * 1024 * 1024)
     let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
     return client.download(request, to: path)
+}
+```
+
+### Reading a form with files
+
+A browser sends a form with files as `multipart/form-data`. `MultipartReader`
+reads it one part after the other. `next` gives a `Part`, or `nil` after the
+last one. A part is a [byte source](io.md#copying-bytes-with-a-limit), so a
+large file never has to fit in memory. The reader itself keeps one piece of
+16 KiB, one boundary and the headers of one part.
+
+This handler saves each photo and prints its title. It also shows how to test
+a handler without a socket.
+
+```finch
+import crypto
+import fs
+import http
+import io
+import tempfile
+
+func savePhotos(_ request: http.Request, in directory: String) -> Result<Int, IOError> {
+    let body = http.BodyReader.over(request.body)
+    let form = http.MultipartReader.over(body, for: request)?
+    var saved = 0
+    while let part = form.next()? {
+        if part.name == "title" { print(part.text(atMost: 1_000)?) }
+        guard part.name == "photo" else { continue }
+        let name = crypto.randomHex(16).mapError { e in IOError.other(e.description()) }?
+        let count = io.withWriter(f"{directory}/{name}", mode: .atomicReplace) { file in
+            io.pumpBytes(from: part, to: file)
+        }?
+        print(f"{part.givenName ?? "no name"}: {count} bytes")
+        saved += 1
+    }
+    return .ok(saved)
+}
+
+func main() -> Result<Void, IOError> {
+    let text = [
+        "--wing", "Content-Disposition: form-data; name=\"title\"", "", "Chaffinch",
+        "--wing", "Content-Disposition: form-data; name=\"photo\"; filename=\"../nest.jpg\"",
+        "Content-Type: image/jpeg", "", "not really a photo", "--wing--", ""
+    ].join("\r\n")
+    let request = http.Request.post("/photos").withText(text)
+        .withHeader("Content-Type", "multipart/form-data; boundary=wing")
+    let saved: Result<Int, fs.FsError> = tempfile.withTempDir { directory in
+        savePhotos(request, in: directory.path()).mapError { e in fs.FsError.io(e.description()) }
+    }
+    precondition(saved == .ok(1))
+    return .ok(())
+}
+```
+
+It prints `Chaffinch` and `../nest.jpg: 18 bytes`.
+
+**Never use `givenName` as a path.** It comes from the client, exactly as it was
+sent. A name such as `../nest.jpg` would leave the directory, and two visitors
+can send the same name. Choose your own name, as above, and keep the given one
+only as text to show. `givenType` is a claim too. It is `nil` if the client sent
+none, and `givenName` is `nil` for a plain field. If nobody chose a file, the
+browser sends an empty part with an empty `givenName`.
+
+Each part ends when you call `next` again. Bytes that you did not read are
+skipped, and the old part returns `.err(.closed)`. It never reads from the next
+part. `next` returns `nil` only after it has read the body to its end. **Do not act
+on a form before that**, because a client that leaves halfway is an error of a
+later call.
+
+| Limit | What happens above it |
+| :--- | :--- |
+| `over(maxParts: 100)` | The form fails |
+| `over(maxHeaderBytes: 8_192)`, for the headers of each part and for text before the first boundary | The form fails |
+| `part.text(atMost:)` and `part.bytes(atMost:)`, without a default | The form fails with `.limitExceeded` |
+| The size of the whole form | The limit of the body: `maxBodyBytes` of the server |
+
+A form that fails stays failed. Every later `next` and `read`, also of the body,
+gives the same error. These are errors too: a missing last boundary, a line that
+ends without CR, a header line that continues the one before, a part without a
+name, two `Content-Disposition` headers, a transfer encoding such as `base64`, a
+name or text field that is not UTF-8, and a line in the data that begins with the
+whole boundary. A quote in a file name arrives as `%22`, as browsers write it.
+
+Today `Server` reads the whole request before it calls the handler. So the form
+in `request.body` is in memory already, and `maxBodyBytes` limits it.
+
+**Reject** reading one form from two tasks. The body has one position. To use more
+cores, read pieces in one task and give *them* to others.
+
+```finch,compile_fail
+import http
+
+func invalid(_ request: http.Request) -> Result<Void, IOError> {
+    let form = http.MultipartReader.over(http.BodyReader.over(request.body), for: request)?
+    withScope { scope in
+        scope.spawn { _ = form.next() }
+        scope.spawn { _ = form.next() }
+    }
+    return .ok(())
 }
 ```
 

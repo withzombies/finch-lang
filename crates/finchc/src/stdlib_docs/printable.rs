@@ -65,6 +65,7 @@ const NOT_DATA: &[(&str, &[&str])] = &[
         "reads its items on demand",
         &[
             "fs.Walk",
+            "http.Part",
             "iter.PullIterable",
             "ranges.ReversibleView",
             "ranges.View",

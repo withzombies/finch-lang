@@ -1,0 +1,304 @@
+@Test import bytes
+@Test import tasks
+
+// What a form says, as text: one line for each part, then "end" or the error.
+func readForm(_ body: BodyReader, _ mark: String, pieces: Int = 16_384) -> String {
+    let request = Request.post("/")
+        .withHeader("Content-Type", f"multipart/form-data; boundary=\"{mark}\"")
+    guard let form = MultipartReader.over(body, for: request).ok() else { return "refused" }
+    var out = ""
+    while true {
+        match form.next() {
+            case let .err(error) => { return out + error.description() }
+            case .ok(nil) => { return out + "end" }
+            case let .ok(.some(part)) => {
+                var data: [UInt8] = []
+                while true {
+                    match part.read(pieces) {
+                        case let .err(error) => { return out + f"{part.name}: " + error.description() }
+                        case let .ok(piece) => {
+                            if piece.isEmpty { break }
+                            #expect(piece.count <= pieces)
+                            data = data.appending(contentsOf: piece)
+                        }
+                    }
+                }
+                out += f"{part.name}|{part.givenName ?? "-"}|{part.givenType ?? "-"}|{String.fromUtf8(data) ?? "?"!r}\n"
+            }
+        }
+    }
+    return out
+}
+
+func readText(_ text: String, mark: String = "b") -> String {
+    readForm(BodyReader.over(text.utf8.toArray()), mark)
+}
+
+// A body that arrives in the given pieces and then ends or fails.
+class Slices {
+    var rest: [[UInt8]]
+    let last: Result<[UInt8], IOError>
+}
+
+impl Slices {
+    static func body(_ parts: [[UInt8]], failing error: IOError? = nil) -> BodyReader {
+        let last: Result<[UInt8], IOError> = if let failed = error { .err(failed) } else { .ok([]) }
+        let source = Slices(rest: parts, last: last)
+        return BodyReader(pull: { size in source.take(size) })
+    }
+
+    func take(_ size: Int) -> Result<[UInt8], IOError> {
+        while let first = self.rest.first {
+            if first.count > size {
+                self.rest = self.rest.replacing(at: 0, with: first.slice(size..<first.count))
+                return .ok(first.slice(0..<size))
+            }
+            self.rest = self.rest.removing(at: 0)
+            if !first.isEmpty { return .ok(first) }
+        }
+        return self.last
+    }
+}
+
+func field(_ name: String, _ value: String) -> String {
+    f"--b\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+}
+
+let invalid: String = "invalid multipart form: "
+
+@Test
+func everyCutGivesTheSameForm() {
+    let form = "before\r\n" + field("title", "Pinzón\r\n--\r\n-- b\r\n--c\r--b\n--b") +
+        "--b\r\ncontent-type:  image/png \r\nContent-Disposition: form-data; filename=\"a;=\\\"; name=photo\r\n\r\n" +
+        "\r\r\n\r\n--\r\n\r\n" + field("", "") + "--b--\r\nafter\r\n--b\r\n"
+    let whole = readText(form)
+    let expected = "title|-|-|\"Pinzón\\r\\n--\\r\\n-- b\\r\\n--c\\r--b\\n--b\"\n" +
+        "photo|a;=\\|image/png|\"\\r\\r\\n\\r\\n--\\r\\n\"\n|-|-|\"\"\nend"
+    #expect(whole == expected)
+    let raw = form.utf8.toArray()
+    for cut in 0...raw.count {
+        let body = Slices.body([raw.slice(0..<cut), raw.slice(cut..<raw.count)])
+        #expect(readForm(body, "b") == expected)
+        // A form that breaks off is never complete before its last boundary.
+        let short = readForm(Slices.body([raw.slice(0..<cut)]), "b")
+        #expect(short.hasSuffix("end") == (cut >= raw.count - 14 && cut != raw.count - 13))
+    }
+    var single: [[UInt8]] = []
+    for c in raw { single = single.appending([c]) }
+    #expect(readForm(Slices.body(single), "b", pieces: 1) == expected)
+}
+
+@Test
+func dataThatBeginsLikeTheBoundaryStaysData() {
+    let mark = "aabaab"
+    let head = f"--{mark}\r\nContent-Disposition: form-data; name=x\r\n\r\n"
+    for data in ["\r\n--aabaa", "\r\n--aabaaaabaab", "\r\n-\r\n--aab\r\n--aaba", "\r\r\n\r\n--", "--aabaab", "\n--aabaab"] {
+        #expect(readText(head + data + f"\r\n--{mark}--", mark: mark) == f"x|-|-|{data!r}\nend")
+    }
+    for text in ["\r".repeating(40_000), "\r\n".repeating(20_000), "\r\n--aabaa".repeating(5_000), "\0".repeating(40_000)] {
+        #expect(readText(head + text + f"\r\n--{mark}--\r\n", mark: mark) == f"x|-|-|{text!r}\nend")
+    }
+}
+
+@Test
+func brokenFormsAreErrorsAndStayErrors() {
+    let head = "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n"
+    for (form, reason) in [
+        ("", "it ends without its last boundary"),
+        ("no boundary", "it ends without its last boundary"),
+        ("--b", "it ends inside a boundary"),
+        ("--b\r\nContent-Disp", "it ends inside the headers of a part"),
+        ("--b\nContent-Disposition: form-data; name=a\n\nv\n--b--\n", "a boundary is not alone on its line"),
+        ("--b \r\n", "a boundary is not alone on its line"),
+        ("--bird\r\n", "a boundary is not alone on its line"),
+        ("--b--x", "a boundary is not alone on its line"),
+        ("--b--\n", "a boundary is not alone on its line"),
+        ("--b\r\n\r\nv\r\n--b--", "a part needs one Content-Disposition"),
+        (head + "Content-Disposition: form-data; name=c\r\n\r\n", "a part needs one Content-Disposition"),
+        (head + "Content-Type: a/b\r\ncontent-type: a/b\r\n\r\n", "a part has two content types"),
+        (head + "X-Long: one\r\n two\r\n\r\n", "a part has an invalid header line"),
+        (head + "X-Bad: one\nX-Two: two\r\n\r\n", "a part has an invalid header line"),
+        (head + "X-Bad: one\rtwo\r\n\r\n", "a part has an invalid header line"),
+        (head + "no colon\r\n\r\n", "a part has an invalid header line"),
+        (head + "X Bad: one\r\n\r\n", "a part has an invalid header line"),
+        (head + "Content-Transfer-Encoding: base64\r\n\r\nYQ==\r\n--b--", "a part uses a transfer encoding"),
+        ("--b\r\nContent-Disposition: form-data\r\n\r\n", "a part has no name"),
+        ("--b\r\nContent-Disposition: form-data; filename=\"a\"\r\n\r\n", "a part has no name"),
+        ("--b\r\nContent-Disposition: attachment; name=\"a\"\r\n\r\n", "a part is not form-data"),
+        ("--b\r\nContent-Disposition: form-data; name=\"a\"; name=\"c\"\r\n\r\n", "a header has invalid parameters"),
+        ("--b\r\nContent-Disposition: form-data; name=\"a\"; NAME=c\r\n\r\n", "a header has invalid parameters"),
+        ("--b\r\nContent-Disposition: form-data; name=\"a\r\n\r\n", "a header has invalid parameters"),
+        ("--b\r\nContent-Disposition: form-data; name=\"a\" x\r\n\r\n", "a header has invalid parameters"),
+        ("--b\r\nContent-Disposition: form-data; name=a b\r\n\r\n", "a header has invalid parameters"),
+        ("--b\r\nContent-Disposition: form-data; name\r\n\r\n", "a header has invalid parameters")
+    ] {
+        #expect(readText(form) == invalid + reason)
+    }
+    let body = BodyReader.over("--b\nrest".utf8.toArray())
+    let form = open(body)
+    let first = form.next().map { _ in 0 }
+    #expect(first.isErr && first == form.next().map { _ in 0 })
+    #expect(body.read(1).map { _ in 0 } == first)
+    let lent = BodyReader.over((field("a", "first") + "--b--").utf8.toArray())
+    let late = open(lent)
+    let part = late.next().ok() ?? nil
+    lent.open = false
+    #expect(part.map { p in p.read(1) } == .some(.err(.closed)) && late.next().isErr)
+    let latin = "--b\r\nContent-Disposition: form-data; name=\"".utf8.toArray().appending(233)
+        .appending(contentsOf: "\"\r\n\r\n".utf8.toArray())
+    #expect(readForm(BodyReader.over(latin), "b") == invalid + "the headers of a part are not UTF-8")
+}
+
+func open(_ body: BodyReader, parts: Int = 100, headers: Int = 8_192) -> MultipartReader {
+    let request = Request.post("/").withHeader("Content-Type", "multipart/form-data; boundary=b")
+    let form = MultipartReader.over(body, for: request, maxParts: parts, maxHeaderBytes: headers)
+        .ok()
+    precondition(form.isSome)
+    return form ?? open(body)
+}
+
+@Test
+func contentTypeNamesOneValidBoundary() {
+    let long = "x".repeating(70)
+    for media in [
+        "multipart/form-data; boundary=b", "Multipart/Form-Data;BOUNDARY=\"b\"", "multipart/form-data; charset=utf-8; boundary=b;",
+        "multipart/form-data; boundary=----=_Part_1_2.3", "multipart/form-data; boundary=\"a b:c\"", "multipart/form-data; boundary=" + long
+    ] {
+        #expect(MultipartReader.over(BodyReader.over([]), for: Request.post("/").withHeader("Content-Type", media)).isOk)
+    }
+    for media in [
+        "multipart/form-data", "multipart/mixed; boundary=b", "text/plain", "multipart/form-data; boundary=",
+        "multipart/form-data; boundary=\"\"", "multipart/form-data; boundary=\"b \"", "multipart/form-data; boundary=\"b",
+        "multipart/form-data; boundary=a; boundary=b", "multipart/form-data; boundary=a\\b", "multipart/form-data; boundary=é",
+        "multipart/form-data; boundary=x" + long
+    ] {
+        let body = BodyReader.over([1])
+        #expect(MultipartReader.over(body, for: Request.post("/").withHeader("Content-Type", media)).isErr)
+        #expect(body.read(1).isErr)
+    }
+    #expect(MultipartReader.over(BodyReader.over([]), for: Request.post("/")).isErr)
+    let twice = Request.post("/").withHeader("Content-Type", "multipart/form-data; boundary=a")
+        .addingHeader("content-type", "multipart/form-data; boundary=b")
+    #expect(MultipartReader.over(BodyReader.over([]), for: twice).isErr)
+}
+
+@Test
+func eachLimitAllowsExactlyItsSize() {
+    let hundred = field("a", "").repeating(100)
+    #expect(readText(hundred + "--b--").hasSuffix("\nend"))
+    #expect(readText(hundred + field("a", "") + "--b--").hasSuffix(invalid + "more than 100 parts"))
+    let two = open(BodyReader.over((field("a", "") + field("c", "") + "--b--").utf8.toArray()), parts: 1)
+    #expect(two.next().isOk && two.next().isErr)
+
+    // The limit counts each header line with its line end.
+    let line = "Content-Disposition: form-data; name=\"a\"\r\n"
+    for (extra, fits) in [(0, true), (1, false)] {
+        let raw = ("--b\r\n" + line + "X: " + "y".repeating(95 - line.utf8.count + extra) + "\r\n\r\nv\r\n--b--").utf8.toArray()
+        let early = ("x".repeating(98 + extra) + "\r\n--b--").utf8.toArray()
+        for cut in 0...raw.count {
+            let body = Slices.body([raw.slice(0..<cut), raw.slice(cut..<raw.count)])
+            #expect(open(body, headers: 100).next().isOk == fits)
+        }
+        for cut in 0...early.count {
+            let body = Slices.body([early.slice(0..<cut), early.slice(cut..<early.count)])
+            #expect(open(body, headers: 100).next().isOk == fits)
+        }
+    }
+
+    let text = (field("a", "Finch") + field("c", "") + "--b--").utf8.toArray()
+    for (limit, fits) in [(5, true), (4, false), (0, false), (-1, false)] {
+        let form = open(BodyReader.over(text))
+        guard let part = form.next().ok() ?? nil else {
+            #expect(false)
+            return
+        }
+        let expected: Result<String, IOError> = if fits {
+            .ok("Finch")
+        } else if limit < 0 {
+            .err(.other("negative byte limit"))
+        } else {
+            .err(.limitExceeded)
+        }
+        #expect(part.text(atMost: limit) == expected)
+        #expect(form.next().isOk == (fits || limit < 0))
+    }
+    let broken = "--b\r\nContent-Disposition: form-data; name=a\r\n\r\n".utf8.toArray()
+        .appending(contentsOf: [255, 13, 10, 45, 45, 98, 45, 45])
+    let form = open(BodyReader.over(broken))
+    if let part = form.next().ok() ?? nil {
+        #expect(part.text(atMost: 9) == .err(.other(invalid + "a text field is not UTF-8")))
+    }
+    #expect(form.next().isErr)
+    let request = Request.post("/").withHeader("Content-Type", "multipart/form-data; boundary=b")
+    #expect(MultipartReader.over(BodyReader.over(text), for: request, maxParts: 0).isErr)
+    #expect(MultipartReader.over(BodyReader.over(text), for: request, maxHeaderBytes: 0).isErr)
+}
+
+@Test
+func anOldPartNeverReadsFromTheNext() -> Result<Void, IOError> {
+    let form = open(BodyReader.over((field("a", "first") + field("c", "second") + "--b--").utf8.toArray()))
+    guard let first = form.next()? else { return .err(.closed) }
+    #expect(first.read(0).isErr)
+    #expect(first.read(2)? == "fi".utf8.toArray())
+    guard let second = form.next()? else { return .err(.closed) }
+    #expect(first.read(9) == .err(.closed) && first.text(atMost: 9) == .err(.closed))
+    #expect(second.text(atMost: 9)? == "second")
+    #expect((second.read(9)?).isEmpty)
+    #expect((form.next()?).isNone && (form.next()?).isNone)
+    #expect(second.read(9) == .err(.closed))
+    return .ok(())
+}
+
+@Test
+func aClientThatLeavesIsAnErrorAtEveryPlace() {
+    let raw = (field("a", "first") + "--b--\r\nafter").utf8.toArray()
+    for cut in 0...raw.count {
+        let gone = Slices.body([raw.slice(0..<cut)], failing: .some(.other("connection reset")))
+        #expect(readForm(gone, "b").hasSuffix("connection reset"))
+        // The limit of the body counts all of it, also the text after the form.
+        let long = Slices.body([raw.slice(0..<cut)], failing: .some(.limitExceeded))
+        #expect(readForm(long, "b").hasSuffix("byte limit exceeded"))
+    }
+}
+
+class ReadCount { var count: Int }
+
+@Test
+func aCancelledReadLosesNothing() -> Result<Void, IOError> {
+    let source = Slices(rest: [field("a", "first").utf8.toArray(), "--b--".utf8.toArray()], last: .ok([]))
+    let reads = ReadCount(count: 0)
+    let body = BodyReader(pull: { size in
+        reads.count += 1
+        if reads.count == 2 { tasks.sleep(milliseconds: 60_000) }
+        return source.take(size)
+    })
+    let form = open(body)
+    guard let part = form.next()? else { return .err(.closed) }
+    #expect(part.read(3)? == "fir".utf8.toArray())
+    let waiting: Result<[UInt8], TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 20) { part.read(9) }
+    #expect(waiting == .err(.expired))
+    #expect(part.read(9)? == "st".utf8.toArray())
+    #expect((part.read(9)?).isEmpty)
+    #expect((form.next()?).isNone)
+    return .ok(())
+}
+
+@Test
+func formsThatFinchWritesComeBack() -> Result<Void, HttpError> {
+    let names = ["title", "名前", "a;b=c", "%22"]
+    var form = MultipartForm.empty()
+    var expected = ""
+    for name in names {
+        form = form.field(name, "\r\n--finch")
+            .bytes(name, "x\0".utf8.toArray(), filename: name, contentType: "image/png")
+        expected += f"{name}|-|-|\"\\r\\n--finch\"\n{name}|{name}|image/png|{"x\0"!r}\n"
+    }
+    let (request, upload) = Request.post("/")
+        .withMultipart(form)
+        .prepare("https://birds.example/")?
+    let sink = bytes.ByteWriter.empty()
+    upload.write(to: sink) { _ in }.mapError { e in HttpError.transport(e.description()) }?
+    let mark = (request.headers.contentType() ?? "").split(separator: "=").last ?? ""
+    #expect(readForm(BodyReader.over(sink.toBytes()), mark) == expected + "end")
+    return .ok(())
+}

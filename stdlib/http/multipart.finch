@@ -1,0 +1,327 @@
+// Read a form with files, one part after the other. The memory stays the same
+// for a form of any size, because a part is a reader and not an array.
+// ```finch
+// import http
+// func main() -> Result<Void, IOError> {
+//     let text = "--b\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nChaffinch\r\n--b--\r\n"
+//     let request = http.Request.post("/photos").withText(text)
+//         .withHeader("Content-Type", "multipart/form-data; boundary=b")
+//     let form = http.MultipartReader.over(http.BodyReader.over(request.body), for: request)?
+//     while let part = form.next()? {
+//         if part.name == "title" { print(part.text(atMost: 1_000)?) }
+//     }
+//     return .ok(())
+// }
+// ```
+
+/// Reads the parts of a `multipart/form-data` body in order. It keeps one piece
+/// of 16 KiB, one boundary and the headers of one part in memory.
+///
+/// A broken form is an error, and so is each later read of the same body. Do not
+/// act on a part before you have read its end. Task-local, because the body has
+/// one position.
+pub class MultipartReader {
+    let source: BodyReader
+    // The line end before a boundary belongs to the boundary: CR LF - - boundary.
+    let mark: [UInt8]
+    let maxParts: Int
+    let maxHeaderBytes: Int
+    // The first boundary may be the first line, so begin with its line end.
+    var held: [UInt8] = "\r\n".utf8.toArray()
+    // Bytes of `held` before `start` are used. Those before `known` are data.
+    var start: Int = 0
+    var known: Int = 0
+    // Whether a boundary begins at `known`.
+    var marked: Bool = false
+    // The part that may still read. Zero is the text before the first boundary.
+    var number: Int = 0
+    var ended: Bool = false
+}
+
+/// One field or file of a form. Read it like any other `io.ByteReader`. It ends
+/// when `MultipartReader.next` is called, and then returns `.err(.closed)`.
+/// Task-local, because it reads from the form.
+pub struct Part {
+    /// The name of the form field.
+    pub let name: String
+    /// The file name, exactly as the client sent it, or nil if this is not a file.
+    /// It is empty if nobody chose a file. Never use it as a path.
+    pub let givenName: String?
+    /// The content type that the client claims, or nil if it sent none.
+    pub let givenType: String?
+    /// All headers of the part.
+    pub let headers: Headers
+    let form: MultipartReader
+    let number: Int
+}
+
+impl MultipartReader {
+    /// Read the form in `body`. The boundary comes from the `Content-Type` of
+    /// `request`. `maxHeaderBytes` limits the headers of each part, and also the
+    /// text before the first boundary. The limit for the whole form is the limit
+    /// of the body.
+    pub static func over(
+        _ body: BodyReader, for request: Request, maxParts: Int = 100, maxHeaderBytes: Int = 8_192
+    ) -> Result<MultipartReader, IOError> {
+        guard maxParts > 0 && maxHeaderBytes > 0 else { return .err(.other("form limits must be positive")) }
+        let boundary = formBoundary(request.headers).mapError { text in body.refuse(formError(text)) }?
+        return .ok(MultipartReader(
+            source: body, mark: ("\r\n--" + boundary).utf8.toArray(),
+            maxParts: maxParts, maxHeaderBytes: maxHeaderBytes
+        ))
+    }
+
+    /// The next part, or nil after the last boundary. Skips what is left of the
+    /// part before. Before it returns nil, it reads the body to its end.
+    pub func next() -> Result<Part?, IOError> {
+        if self.ended { return .ok(nil) }
+        let before = self.number
+        self.number += 1
+        var skipped = 0
+        while true {
+            let ready = self.ready()?
+            if ready == 0 { break }
+            self.start += ready
+            skipped += ready
+            if before == 0 && skipped > self.maxHeaderBytes {
+                return .err(self.bad("too much text before the first boundary"))
+            }
+        }
+        self.start += self.mark.count
+        self.known = self.start
+        self.marked = false
+        while self.held.count - self.start < 2 {
+            if !self.fill()? { return .err(self.bad("it ends inside a boundary")) }
+        }
+        let after = (self.held[self.start], self.held[self.start + 1])
+        if after == (45, 45) {
+            self.start += 2
+            self.finish()?
+            return .ok(nil)
+        }
+        if after != (13, 10) { return .err(self.bad("a boundary is not alone on its line")) }
+        if self.number > self.maxParts { return .err(self.bad(f"more than {self.maxParts} parts")) }
+        let headers = self.headers()?
+        return .ok(.some(self.part(headers).mapError { text in self.bad(text) }?))
+    }
+
+    // How many bytes of data begin at `start`. Zero means that a boundary does.
+    // Each byte is searched once, except for the last bytes of a piece, which
+    // could begin a boundary. There are fewer of them than the mark is long.
+    func ready() -> Result<Int, IOError> {
+        guard self.source.open else { return .err(.closed) }
+        if let error = self.source.failure { return .err(error) }
+        while self.known == self.start && !self.marked {
+            let found = rt_bytes_find(self.held, self.mark, self.start)
+            if found >= 0 {
+                self.known = found
+                self.marked = true
+            } else {
+                self.known = (self.held.count - self.mark.count + 1).max(self.start)
+                if self.known == self.start && !self.fill()? {
+                    return .err(self.bad("it ends without its last boundary"))
+                }
+            }
+        }
+        return .ok(self.known - self.start)
+    }
+
+    // Add one piece of the body. False means that the body has ended. Nothing
+    // changes before the piece is here, so a cancelled read loses nothing.
+    func fill() -> Result<Bool, IOError> {
+        let piece = self.source.read(16_384).mapError { error in self.source.refuse(error) }?
+        if piece.isEmpty { return .ok(false) }
+        if self.start == self.held.count {
+            self.held = piece
+        } else {
+            if self.start > 0 { self.held = self.held.slice(self.start..<self.held.count) }
+            self.held = self.held.appending(contentsOf: piece)
+        }
+        self.known -= self.start
+        self.start = 0
+        return .ok(true)
+    }
+
+    // The lines between a boundary and the data. `start` is at the line end of
+    // the boundary, so a part without any headers is found as well.
+    func headers() -> Result<[UInt8], IOError> {
+        let blank = "\r\n\r\n".utf8.toArray()
+        var searched = 0
+        while true {
+            let found = rt_bytes_find(self.held, blank, self.start + searched)
+            searched = if found >= 0 {
+                found - self.start
+            } else {
+                (self.held.count - self.start - 3).max(0)
+            }
+            if searched > self.maxHeaderBytes { return .err(self.bad("the headers of a part are too long")) }
+            if found >= 0 { break }
+            if !self.fill()? { return .err(self.bad("it ends inside the headers of a part")) }
+        }
+        let end = self.start + searched
+        let lines: [UInt8] = if searched == 0 { [] } else { self.held.slice(self.start + 2..<end) }
+        self.start = end + 4
+        self.known = self.start
+        return .ok(lines)
+    }
+
+    // After the last boundary, only a line end or nothing may follow. The rest
+    // of the body has no meaning. Read it, so that its limits and a client that
+    // leaves are noticed before the program trusts the form.
+    func finish() -> Result<Void, IOError> {
+        while self.held.count - self.start < 2 {
+            if !self.fill()? { break }
+        }
+        let rest = self.held.slice(self.start..<(self.start + 2).min(self.held.count))
+        if !rest.isEmpty && rest != [13, 10] { return .err(self.bad("a boundary is not alone on its line")) }
+        self.start = self.held.count
+        while self.fill()? { self.start = self.held.count }
+        self.held = []
+        self.start = 0
+        self.ended = true
+        return .ok(())
+    }
+
+    func part(_ raw: [UInt8]) -> Result<Part, String> {
+        let headers = partHeaders(raw)?
+        let dispositions = headers.getAll("content-disposition")
+        let types = headers.getAll("content-type")
+        if dispositions.count != 1 { return .err("a part needs one Content-Disposition") }
+        if types.count > 1 { return .err("a part has two content types") }
+        let (kind, values) = formParameters(dispositions[0])?
+        if kind != "form-data" { return .err("a part is not form-data") }
+        guard let name = values["name"] else { return .err("a part has no name") }
+        for encoding in headers.getAll("content-transfer-encoding") {
+            if !["7bit", "8bit", "binary"].contains(encoding.lowercased()) {
+                return .err("a part uses a transfer encoding")
+            }
+        }
+        return .ok(Part(
+            name: name, givenName: values["filename"], givenType: types.first,
+            headers: headers, form: self, number: self.number
+        ))
+    }
+
+    func bad(_ text: String) -> IOError { self.source.refuse(formError(text)) }
+}
+
+impl io.ByteReader for Part {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        guard self.number == self.form.number else { return .err(.closed) }
+        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+        let form = self.form
+        let count = (form.ready()?).min(maxBytes)
+        let from = form.start
+        form.start += count
+        return .ok(form.held.slice(from..<from + count))
+    }
+}
+
+impl Part {
+    /// The rest of the part. If it has more than `atMost` bytes, the form fails
+    /// with `.limitExceeded`.
+    pub func bytes(atMost: Int) -> Result<[UInt8], IOError> {
+        guard atMost >= 0 else { return .err(.other("negative byte limit")) }
+        var all: [UInt8] = []
+        while true {
+            let piece = self.read(16_384)?
+            if piece.isEmpty { return .ok(all) }
+            if piece.count > atMost - all.count { return .err(self.form.source.refuse(.limitExceeded)) }
+            all = all.appending(contentsOf: piece)
+        }
+    }
+
+    /// The rest of the part as text. Fails like `bytes`, and also if the bytes
+    /// are not UTF-8.
+    pub func text(atMost: Int) -> Result<String, IOError> {
+        let raw = self.bytes(atMost: atMost)?
+        guard let text = String.fromUtf8(raw) else { return .err(self.form.bad("a text field is not UTF-8")) }
+        return .ok(text)
+    }
+}
+
+func formError(_ text: String) -> IOError { .other(f"invalid multipart form: {text}") }
+
+func formBoundary(_ headers: Headers) -> Result<String, String> {
+    let types = headers.getAll("content-type")
+    if types.count != 1 { return .err("the request needs one Content-Type") }
+    let (kind, values) = formParameters(types[0])?
+    if kind != "multipart/form-data" { return .err("the content type is not multipart/form-data") }
+    guard let boundary = values["boundary"] else { return .err("the content type has no boundary") }
+    let raw = boundary.utf8.toArray()
+    if raw.isEmpty || raw.count > 70 || raw[raw.count - 1] == 32 {
+        return .err("a boundary has 1 to 70 characters and does not end with a space")
+    }
+    let marks = "'()+_,-./:=? ".utf8.toArray()
+    for c in raw {
+        let plain = c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122
+        if !plain && !marks.contains(c) { return .err("a boundary has a character that is not allowed") }
+    }
+    return .ok(boundary)
+}
+
+func partHeaders(_ raw: [UInt8]) -> Result<Headers, String> {
+    guard let text = String.fromUtf8(raw) else { return .err("the headers of a part are not UTF-8") }
+    var fields: [HeaderField] = []
+    if text.isEmpty { return .ok(Headers(entries: fields)) }
+    for line in text.split(separator: "\r\n") {
+        // A line that begins with a space continues the one before. HTTP gave that
+        // up, because two programs can read it differently.
+        guard let colon = line.byteOffset(of: ":"), let name = line.slice(utf8: 0..<colon), isToken(name) else {
+            return .err("a part has an invalid header line")
+        }
+        let value = (line.slice(utf8: (colon + 1)..<line.utf8.count) ?? "").trimmed()
+        // This also refuses a CR or LF that stands alone.
+        if !httpFieldValue(value) { return .err("a part has an invalid header line") }
+        fields = fields.appending(HeaderField(name: name, value: value))
+    }
+    return .ok(Headers(entries: fields))
+}
+
+// `form-data; name="a"; filename="b"`. The first word is in lower case, and so are
+// the names. A quoted value ends at the next quote and a backslash is an ordinary
+// character, as browsers write it. They send a quote as %22.
+func formParameters(_ text: String) -> Result<(String, [String: String]), String> {
+    let raw = text.utf8.toArray()
+    let end = raw.count
+    let invalid = "a header has invalid parameters"
+    var values: [String: String] = [:]
+    var at = endOfField(raw, 0)
+    let kind = (text.slice(utf8: 0..<at) ?? "").trimmed().lowercased()
+    while at < end {
+        at = skipBlanks(raw, at + 1)
+        if at == end { break }
+        var stop = at
+        while stop < end && raw[stop] != 61 { stop += 1 }
+        let name = (text.slice(utf8: at..<stop) ?? "").lowercased()
+        if stop == end || !isToken(name) || values.containsKey(name) { return .err(invalid) }
+        at = stop + 1
+        if at < end && raw[at] == 34 {
+            stop = at + 1
+            while stop < end && raw[stop] != 34 { stop += 1 }
+            if stop == end { return .err(invalid) }
+            values = values.inserting(text.slice(utf8: (at + 1)..<stop) ?? "", forKey: name)
+            at = skipBlanks(raw, stop + 1)
+            if at < end && raw[at] != 59 { return .err(invalid) }
+        } else {
+            stop = endOfField(raw, at)
+            let value = (text.slice(utf8: at..<stop) ?? "").trimmed()
+            if value.isEmpty || value.contains(" ") || value.contains("\"") { return .err(invalid) }
+            values = values.inserting(value, forKey: name)
+            at = stop
+        }
+    }
+    return .ok((kind, values))
+}
+
+func endOfField(_ raw: [UInt8], _ from: Int) -> Int {
+    var at = from
+    while at < raw.count && raw[at] != 59 { at += 1 }
+    return at
+}
+
+func skipBlanks(_ raw: [UInt8], _ from: Int) -> Int {
+    var at = from
+    while at < raw.count && (raw[at] == 32 || raw[at] == 9) { at += 1 }
+    return at
+}

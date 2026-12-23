@@ -1,0 +1,140 @@
+// Read forms with http.MultipartReader. scripts/test-forms.py writes the forms,
+// runs this program and compares the result with another parser.
+//
+//   forms check DIRECTORY COUNT   one line for each part of each file
+//   forms stream KIND MEBIBYTES   one large file in a form, which is not kept
+
+import encoding
+import fs
+import hash
+import http
+import io
+import process
+import strings
+
+// Hands out `block` again and again, between a beginning and an end.
+class Repeated {
+    var first: [UInt8]
+    let block: [UInt8]
+    var times: Int
+    var last: [UInt8]
+}
+
+impl io.ByteReader for Repeated {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        precondition(maxBytes >= self.block.count)
+        if !self.first.isEmpty {
+            let start = self.first
+            self.first = []
+            return .ok(start)
+        }
+        if self.times > 0 {
+            self.times -= 1
+            return .ok(self.block)
+        }
+        let end = self.last
+        self.last = []
+        return .ok(end)
+    }
+}
+
+// Hands out a body in pieces of a fixed size.
+class Pieces {
+    let data: [UInt8]
+    let size: Int
+    var at: Int = 0
+}
+
+impl io.ByteReader for Pieces {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        let end = (self.at + self.size.min(maxBytes)).min(self.data.count)
+        let piece = self.data.slice(self.at..<end)
+        self.at = end
+        return .ok(piece)
+    }
+}
+
+func streamHead() -> http.ResponseHead { http.ResponseHead(status: 200, headers: http.Headers.empty()) }
+
+func open(_ body: http.BodyReader, _ boundary: String) -> Result<http.MultipartReader, IOError> {
+    let media = f"multipart/form-data; boundary=\"{boundary}\""
+    return http.MultipartReader.over(body, for: http.Request.post("/").withHeader("Content-Type", media))
+}
+
+// One word for each part.
+func describe(_ form: http.MultipartReader) -> Result<String, IOError> {
+    var out = ""
+    while let part = form.next()? {
+        let data = part.bytes(atMost: 1 << 24)?
+        out += f" {hex(.some(part.name))},{hex(part.givenName)},{hex(part.givenType)},{hash.sha256Hex(data)}"
+    }
+    return .ok(out)
+}
+
+func size(_ form: http.MultipartReader) -> Result<Int, IOError> {
+    var total = 0
+    while let part = form.next()? {
+        while true {
+            let piece = part.read(16_384)?
+            if piece.isEmpty { break }
+            total += piece.count
+        }
+    }
+    return .ok(total)
+}
+
+func hex(_ text: String?) -> String {
+    guard let value = text else { return "-" }
+    return "x" + encoding.encodeHex(value.utf8.toArray())
+}
+
+func check(_ directory: String, _ count: Int) -> Result<Void, IOError> {
+    for number in 0..<count {
+        let raw = fs.readBytes(f"{directory}/{number}").mapError { e in IOError.other(e.description()) }?
+        let line = raw.firstIndex(where: { c in c == 10 }) ?? 0
+        let boundary = String.fromUtf8(raw.slice(0..<line)) ?? ""
+        let sizes = [1, 2, 7, 64, 1_000, 16_384]
+        let source = Pieces(data: raw.slice((line + 1)..<raw.count), size: sizes[number % sizes.count])
+        let answer = http.ResponseStream.from(streamHead(), reader: source).use { _, body in
+            match open(body, boundary) {
+                case let .ok(form) => describe(form)
+                case let .err(error) => .err(error)
+            }
+        }
+        print(match answer {
+            case let .ok(words) => f"{number}{words} end"
+            case .err(_) => f"{number} error"
+        })
+    }
+    return .ok(())
+}
+
+func stream(_ kind: String, _ mebibytes: Int) -> Result<Void, IOError> {
+    let boundary = "x".repeating(70)
+    let unit = match kind {
+        case "zeros" => "\0"
+        case "returns" => "\r"
+        case "lines" => "\r\n"
+        case "nearly" => "\r\n--" + "x".repeating(69)
+        case _ => "Finch "
+    }
+    let block = unit.repeating(16_384 / unit.utf8.count).utf8.toArray()
+    let times = mebibytes * 1_048_576 / block.count
+    let head = f"--{boundary}\r\nContent-Disposition: form-data; name=file; filename=big\r\n\r\n"
+    let source = Repeated(first: head.utf8.toArray(), block: block, times: times, last: f"\r\n--{boundary}--\r\n".utf8.toArray())
+    let count = http.ResponseStream.from(streamHead(), reader: source).use { _, body in
+        match open(body, boundary) {
+            case let .ok(form) => size(form)
+            case let .err(error) => .err(error)
+        }
+    }?
+    precondition(count == times * block.count)
+    print(f"{kind}: {count} bytes")
+    return .ok(())
+}
+
+func main() -> Result<Void, IOError> {
+    let args = process.args()
+    let number = strings.parseInt(args[3]).unwrapOr(0)
+    return if args[1] == "check" { check(args[2], number) } else { stream(args[2], number) }
+}

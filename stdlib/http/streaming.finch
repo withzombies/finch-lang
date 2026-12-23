@@ -64,6 +64,23 @@ pub class BodyReader {
     let pull: (Int) -> Result<[UInt8], IOError>
     var open: Bool = true
     var remaining: Int = Int.max
+    // The first failure that a reader on top of this one found, such as a form
+    // that is not valid. Every later read fails with it.
+    var failure: IOError? = nil
+}
+
+impl BodyReader {
+    /// A body that is already in memory, such as `request.body`.
+    pub static func over(_ data: [UInt8]) -> BodyReader {
+        let source = bytes.ByteReader.fromBytes(data)
+        return BodyReader(pull: { size in source.read(size) })
+    }
+
+    // Returns the error, so that the caller can pass it on.
+    func refuse(_ error: IOError) -> IOError {
+        if self.failure.isNone { self.failure = .some(error) }
+        return error
+    }
 }
 
 /// A transport returns the response without draining it. Use `use` to
@@ -115,6 +132,7 @@ impl io.ByteReader for BodyReader {
     func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         guard self.open else { return .err(.closed) }
         guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+        if let error = self.failure { return .err(error) }
         guard self.remaining >= 0 else { return .err(.limitExceeded) }
         let pull = self.pull
         // Probe at most one byte beyond the limit so exact fits still

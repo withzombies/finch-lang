@@ -1,9 +1,9 @@
 # Standard library tests from other projects
 
 The 52 importable modules and the prelude each have three test groups
-inspired by three different projects, and `sync` has three more for its
-cache. The 162 groups draw on 66 upstream
-repositories. The tables follow the [API index](../../../guide/src/api/index.md).
+inspired by three different projects. `sync` has three more for its cache,
+and `http` has four more for forms with files. The 166 groups draw on 68
+upstream repositories. The tables follow the [API index](../../../guide/src/api/index.md).
 Open a module to see its Finch assertions and the exact upstream test
 file, revision and line above each `@Test`. The projects in a row appear
 in test order.
@@ -113,6 +113,7 @@ also compare generated inputs against independent implementations.
 | [`uri`](uri.finch) | CPython, Go, rust-url | Blank query fields, encoded slashes, query inheritance |
 | [`tls`](../../../stdlib/tls/reference_tests.finch) | CPython, rustls, Go | Protocol preference, split records, final data before shutdown |
 | [`http`](http.finch) | Go, HTTPX, OkHttp | Header replacement, separate cookies, empty field values |
+| [`http`](http.finch), forms | Go, Werkzeug, python-multipart | Forms that break off, line ends at the edges of a value, boundaries inside a line, a line feed alone in a header |
 | [`websocket`](../../../stdlib/websocket/reference_tests.finch) | websockets, ws, OkHttp | Split UTF-8, frame size budgets, interleaved control frames |
 
 ## Data formats and memory

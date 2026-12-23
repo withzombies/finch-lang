@@ -1,4 +1,5 @@
-@Test import http
+import http
+import io
 
 // https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/net/http/header_test.go#L197
 @Test
@@ -32,4 +33,84 @@ func emptyFieldValueDiffersFromNoField() {
     #expect(fields.get("X-Hint") == .some(""))
     #expect(fields.removing("X-Hint").get("X-Hint").isNone)
     #expect(fields.set("", "present").validate().isErr)
+}
+
+// A body that arrives in two pieces.
+class TwoPieces {
+    var rest: [[UInt8]]
+}
+
+impl io.ByteReader for TwoPieces {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        guard let first = self.rest.first else { return .ok([]) }
+        self.rest = self.rest.removing(at: 0)
+        if first.isEmpty { return self.read(maxBytes) }
+        precondition(first.count <= maxBytes)
+        return .ok(first)
+    }
+}
+
+// The fields of a form that is cut at one place, as "name=value;", or the error.
+func formFields(_ form: String, boundary: String, cut: Int) -> String {
+    let raw = form.utf8.toArray()
+    let source = TwoPieces(rest: [raw.slice(0..<cut), raw.slice(cut..<raw.count)])
+    let request = http.Request.post("/")
+        .withHeader("Content-Type", "multipart/form-data; boundary=" + boundary)
+    let head = http.ResponseHead(status: 200, headers: http.Headers.empty())
+    return http.ResponseStream.from(head, reader: source).use { _, body in
+        let read: () -> Result<String, IOError> = {
+            let parts = http.MultipartReader.over(body, for: request)?
+            var out = ""
+            while let part = parts.next()? { out += f"{part.name}={part.text(atMost: 1_000)?};" }
+            return .ok(out)
+        }
+        return match read() {
+            case let .ok(text) => text
+            case let .err(error) => error.description()
+        }
+    }
+}
+
+// https://github.com/golang/go/blob/f0d804f47dbe874c44d632f658fdafca705be0e6/src/mime/multipart/multipart_test.go#L302
+@Test
+func aFormThatBreaksOffIsNeverComplete() {
+    let start = "A line that nobody reads.\r\n--Aviary\r\nContent-Disposition: form-data; name=note\r\n\r\nNest"
+    for form in [start + "\r\n", start + "\r\n--Aviary", start + "\r\n--Aviary-", start] {
+        for cut in 0...form.utf8.count {
+            #expect(formFields(form, boundary: "Aviary", cut: cut).hasPrefix("invalid multipart form: it ends"))
+        }
+    }
+}
+
+// https://github.com/pallets/werkzeug/blob/48d43973bb934b4dd918a071f88c59deea84fdf0/tests/sansio/test_multipart.py#L72
+@Test
+func lineEndsAtTheEdgesOfAValueBelongToTheValue() {
+    for start in ["A", "\n", "\r", "\r\n", "\n\r", "A\n", "A\r", "A\r\n", "A\n\r"] {
+        for value in [start + "\r\nwing", "wing" + start, start] {
+            let form = "\r\n--nest\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\n" + value + "\r\n--nest--"
+            for cut in 0...form.utf8.count {
+                #expect(formFields(form, boundary: "nest", cut: cut) == f"x={value};")
+            }
+        }
+    }
+}
+
+// https://github.com/Kludex/python-multipart/blob/ccae070e8b9cf2aeaa19c2c5f7b8ff1c8ffe3d66/tests/test_multipart.py#L1784
+@Test
+func boundariesInsideALineOfThePreambleAreNotBoundaries() {
+    let field = "\r\nContent-Disposition: form-data; name="
+    let form = "\r\nNote: 1\r\nx--b" + field + "evil\r\n\r\nno\r\nx--b--\r\n--b" + field + "safe\r\n\r\nyes\r\n--b--\r\n"
+    for cut in 0...form.utf8.count {
+        #expect(formFields(form, boundary: "b", cut: cut) == "safe=yes;")
+    }
+}
+
+// https://github.com/Kludex/python-multipart/blob/ccae070e8b9cf2aeaa19c2c5f7b8ff1c8ffe3d66/tests/test_multipart.py#L1828
+@Test
+func aLineFeedAloneCannotHideASecondHeader() {
+    let first = "--b\r\nContent-Disposition: form-data; name=\"safe\"\n"
+    let form = first + "Content-Disposition: form-data; name=\"role\"\r\n\r\nadmin\r\n--b--\r\n"
+    for cut in 0...form.utf8.count {
+        #expect(formFields(form, boundary: "b", cut: cut).hasPrefix("invalid multipart form"))
+    }
 }
