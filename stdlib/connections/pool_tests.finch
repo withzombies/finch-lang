@@ -418,7 +418,9 @@ func poolCountsOnlyTheConnectionsThatItReceived() {
     let pool = fakePool(1)
     let counts = pool.driver().counts
     _ = counts.opensSlowly.add(1)
-    for _ in 0..<3 {
+    // On a busy computer the time can pass before `open` starts. Count the ones that started.
+    for _ in 0..<1000 {
+        if counts.opened.read() == 3 { break }
         let late: Result<Int, tasks.TimeoutError<TestError>> = tasks.withTimeout(milliseconds: 2) { idOf(pool) }
         #expect(late.isErr)
     }
