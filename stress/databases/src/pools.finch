@@ -84,9 +84,15 @@ func lateStatements<C: sql.SqlExecutor & Send>(_ pool: C) -> Result<Void, String
             let undone: Result<Int, sql.SqlError> = sql.withTransaction(pool) { tx in
                 for _ in 0..<4 {
                     scope.spawn {
-                        for n in 0..<20 {
-                            if sql.exec(tx, "INSERT INTO late_rows VALUES ($1)", params: [.int(n)]).isErr { _ = refused.add(1) }
+                        // Go on until the transaction has ended, however fast the machine is. The
+                        // limit is for a driver that never refuses.
+                        for n in 0..<100_000 {
+                            let isRefused = sql.exec(tx, "INSERT INTO late_rows VALUES ($1)", params: [.int(n)]).isErr
                             _ = begun.add(1)
+                            if isRefused {
+                                _ = refused.add(1)
+                                break
+                            }
                         }
                     }
                 }
@@ -96,7 +102,7 @@ func lateStatements<C: sql.SqlExecutor & Send>(_ pool: C) -> Result<Void, String
             precondition(undone == .err(.decode("undo")))
         }
         same(one(pool, "SELECT COUNT(*) FROM late_rows")?, .int(0), "rows after a rollback")?
-        that(refused.read() > 0, "every task ended in time, so nothing was tested")?
+        same(refused.read(), 4, "tasks that were refused after the transaction")?
     }
     return .ok(())
 }
