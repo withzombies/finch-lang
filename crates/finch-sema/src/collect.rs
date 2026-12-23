@@ -675,6 +675,9 @@ impl SemaContext {
             if lm.trusted_toolchain.as_slice() == [ModuleId::STD_IO] {
                 ctx.seed_udp_operations(mid);
             }
+            if lm.trusted_toolchain.contains(&ModuleId::STD_JSON) {
+                ctx.seed_json_error_place(mid);
+            }
             if lm.trusted_toolchain.contains(&ModuleId::STD_PROCESS) {
                 ctx.seed_signal_registration(mid);
             }
@@ -2880,6 +2883,18 @@ fn collect_module_let(
     );
 }
 
+/// These types are seeded in the prelude for name lookup. Only their
+/// standard library module owns inherent APIs.
+fn library_owner(def: DefId) -> Option<ModuleId> {
+    match WellKnown::from_def_id(def)? {
+        WellKnown::Socket | WellKnown::Listener | WellKnown::File | WellKnown::Reader => {
+            Some(ModuleId::STD_IO)
+        }
+        WellKnown::JsonError => Some(ModuleId::STD_JSON),
+        _ => None,
+    }
+}
+
 fn collect_impl<'src>(
     ctx: &mut SemaContext,
     mid: ModuleId,
@@ -2917,11 +2932,9 @@ fn collect_impl<'src>(
         && let Some(nom_def) = target_nominal
         && let Some(owner_mod) = ctx.def_module(nom_def)
         && owner_mod != mid
-        // The I/O handles are seeded in the prelude for name lookup.
-        // Only their canonical standard-library source owns inherent APIs.
-        && !(matches!(WellKnown::from_def_id(nom_def), Some(
-                WellKnown::Socket | WellKnown::Listener | WellKnown::File | WellKnown::Reader))
-            && ctx.modules.get(&mid).is_some_and(|m| m.trusted_toolchain.as_slice() == [ModuleId::STD_IO]))
+        && !ctx.modules.get(&mid).is_some_and(|m| {
+            library_owner(nom_def).is_some_and(|home| m.trusted_toolchain.as_slice() == [home])
+        })
     {
         bag.emit(
             Diagnostic::error(format!(

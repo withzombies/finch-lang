@@ -1,0 +1,45 @@
+//! An error on its way out of a decoder keeps the place where it began.
+use crate::codec::{CodecNode, RtCodecHandle, place};
+use core::ptr::null_mut;
+use finch_abi::EMPTY_BUFFER_HANDLE;
+
+/// An error keeps the place that it already has. The outermost value has no
+/// path, so no text is made for it. Native tests check longer paths.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::string::string_from_str, super::no_string)
+)]
+pub(super) fn proof_codec_error_place() {
+    #[cfg(kani)]
+    let known: u32 = kani::any();
+    #[cfg(not(kani))]
+    let known = 0;
+    let nodes = vec![CodecNode::Null, CodecNode::Array(vec![0])];
+    assert!(
+        matches!(place::steps(&nodes, 0)[..], [place::Step::Position(0)]),
+        "an element is found at its position"
+    );
+    let mut owner = RtCodecHandle::root(nodes, 1);
+    let root = &raw mut owner;
+    // SAFETY: The live root and the empty string are only read.
+    unsafe {
+        let placed = place::rt_codec_dec_place(root, known);
+        assert!(
+            placed == if known == 0 { 2 } else { known },
+            "only an error without a place gets the one of this value"
+        );
+        assert!(place::rt_codec_dec_place(null_mut(), known) == known);
+        assert!(place::rt_codec_dec_path(root, 2) == EMPTY_BUFFER_HANDLE);
+        assert!(place::rt_codec_dec_path(null_mut(), known) == EMPTY_BUFFER_HANDLE);
+        assert!(place::rt_codec_dec_unknown_path(root) == EMPTY_BUFFER_HANDLE);
+        let path = place::rt_codec_json_duplicate_path(EMPTY_BUFFER_HANDLE);
+        assert!(path == EMPTY_BUFFER_HANDLE);
+        #[cfg(kani)]
+        {
+            kani::cover!(placed == 2 && known == 0, "a new error gets a place");
+            kani::cover!(placed == 7, "an error from further inside keeps its own");
+        }
+    }
+}

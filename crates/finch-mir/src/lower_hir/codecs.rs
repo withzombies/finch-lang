@@ -5,7 +5,7 @@ use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::{HirExpr, Ty, WellKnown};
 
-use crate::ir::{BlockId, EnumId, LocalId, MirType, Operand, Place, TerminatorKind};
+use crate::ir::{BlockId, EnumId, LocalId, MirType, Operand, Place, Rvalue, TerminatorKind};
 
 use super::fn_lower::{CleanupFrame, FnLowerer};
 use super::types::{RES_ERR_TAG, RES_OK_TAG};
@@ -105,7 +105,8 @@ impl FnLowerer<'_, '_> {
         let (ok, failed) = self.branch_on_result(step, span);
         self.b.switch_to_block(failed);
         self.free_codec_handle(FREE_ENCODER, handle, span);
-        self.map_codec_error(out, step, WellKnown::EncodeError, span);
+        let error = self.map_codec_error(step, WellKnown::EncodeError, None, span);
+        self.finish_json(out, RES_ERR_TAG, error, span);
 
         // Finishing consumes the handle even for an empty string.
         self.b.switch_to_block(ok);
@@ -144,19 +145,16 @@ impl FnLowerer<'_, '_> {
         }
         // Evaluate both arguments, in order, before parsing or acquiring a
         // decoder handle. A policy expression may itself return or suspend.
-        let (text, ignore_unknown) = if let [option] = policy {
-            let saved = self.b.save(text, MirType::String, span);
+        let text = self.b.save(text, MirType::String, span);
+        let ignore_unknown = if let [option] = policy {
             let flag = self.lower_expr(option);
             if !self.is_live() {
                 return Operand::const_void();
             }
             let saved_flag = self.b.save(flag, MirType::Bool, span);
-            (
-                Operand::move_local(saved),
-                Some(Operand::move_local(saved_flag)),
-            )
+            Some(Operand::move_local(saved_flag))
         } else {
-            (text, None)
+            None
         };
         let reader = Ty::well_known_opaque(WellKnown::Decoder, vec![]);
         let Some(decode) = self.ctx.resolve_trait_method_func(
@@ -179,11 +177,15 @@ impl FnLowerer<'_, '_> {
             .new_temp(MirType::Enum(parsed_ty), Some("parse_res".into()), span);
         self.emit_runtime_call(
             symbols::RT_CODEC_PARSE_JSON,
-            vec![text],
+            vec![Operand::copy_local(text)],
             Some(Place::local(parsed)),
             span,
         );
-        self.check_json_step(out, parsed, span);
+        let (ready, failed) = self.branch_on_result(parsed, span);
+        self.b.switch_to_block(failed);
+        let duplicate = (symbols::RT_CODEC_JSON_DUPLICATE_PATH, text);
+        self.finish_with_path(out, parsed, "duplicateKey", duplicate, span);
+        self.b.switch_to_block(ready);
 
         let handle_ty = self.ctx.lower_ty(&reader);
         let handle = self
@@ -207,8 +209,9 @@ impl FnLowerer<'_, '_> {
 
         let (ok, failed) = self.branch_on_result(decoded, span);
         self.b.switch_to_block(failed);
+        let error = self.map_codec_error(decoded, WellKnown::DecodeError, Some(handle), span);
         self.free_codec_handle(FREE_DECODER, handle, span);
-        self.map_codec_error(out, decoded, WellKnown::DecodeError, span);
+        self.finish_json(out, RES_ERR_TAG, error, span);
 
         // Parsing already checked syntax and duplicates. Only after a
         // successful Decode can a caller skip the unused-field check.
@@ -229,8 +232,22 @@ impl FnLowerer<'_, '_> {
             MirType::Enum(check_ty),
             span,
         );
+        let (known, failed) = self.branch_on_result(checked, span);
+        self.b.switch_to_block(failed);
+        let error = self.b.new_temp(MirType::Enum(out.ty), None, span);
+        let step = JsonResult {
+            slot: error,
+            ty: out.ty,
+            join: self.b.new_block(),
+        };
+        let unknown = (symbols::RT_CODEC_DEC_UNKNOWN_PATH, handle);
+        self.finish_with_path(step, checked, "unknownKey", unknown, span);
+        self.b.switch_to_block(step.join);
         self.free_codec_handle(FREE_DECODER, handle, span);
-        self.check_json_step(out, checked, span);
+        self.b.set(out.slot, Operand::move_local(error), span);
+        self.b.goto(out.join, span);
+        self.b.switch_to_block(known);
+        self.free_codec_handle(FREE_DECODER, handle, span);
         self.finish_json(out, RES_OK_TAG, payload(decoded, RES_OK_TAG), span);
         self.b.switch_to_block(out.join);
         Operand::move_local(out.slot)
@@ -261,23 +278,50 @@ impl FnLowerer<'_, '_> {
         self.b.goto(out.join, span);
     }
 
-    /// Parsing and the final unknown-key check already return JsonError.
-    fn check_json_step(&mut self, out: JsonResult, result: LocalId, span: Span) {
-        let (ok, err) = self.branch_on_result(result, span);
-        self.b.switch_to_block(err);
-        self.finish_json(out, RES_ERR_TAG, payload(result, RES_ERR_TAG), span);
-        self.b.switch_to_block(ok);
+    /// Parsing and the final unknown-key check already return JsonError. The
+    /// runtime knows the path of an error in one case, and only looks for it
+    /// now. Other errors stay as they are.
+    fn finish_with_path(
+        &mut self,
+        out: JsonResult,
+        result: LocalId,
+        case: &str,
+        (path, source): (&str, LocalId),
+        span: Span,
+    ) {
+        let id = self.ctx.ensure_enum(WellKnown::JsonError.def_id(), &[]);
+        let Some(tag) = self.ctx.required_tag(id, case, span) else {
+            return;
+        };
+        let error = payload(result, RES_ERR_TAG);
+        let error = self.b.save(error, MirType::Enum(id), span);
+        let (found, other) = self.b.branch_on_tag(error, tag, span);
+        self.b.switch_to_block(found);
+        let source = vec![Operand::copy_local(source)];
+        let path = self.b.runtime_value(path, source, MirType::String, span);
+        let operands = vec![Operand::payload(error, tag), Operand::move_local(path)];
+        let placed = Rvalue::variant(id, tag, operands);
+        let placed = self.b.compute(MirType::Enum(id), placed, span);
+        self.finish_json(out, RES_ERR_TAG, Operand::move_local(placed), span);
+        self.b.switch_to_block(other);
+        self.finish_json(out, RES_ERR_TAG, Operand::move_local(error), span);
     }
 
     /// Map by declared variant and payload type. A changed tag order is
     /// harmless. A new error without a matching representation is diagnosed.
-    fn map_codec_error(&mut self, out: JsonResult, result: LocalId, source: WellKnown, span: Span) {
+    /// With a decoder, turn the place of the error into a path.
+    fn map_codec_error(
+        &mut self,
+        result: LocalId,
+        source: WellKnown,
+        decoder: Option<LocalId>,
+        span: Span,
+    ) -> Operand {
         let src_id = self.ctx.ensure_enum(source.def_id(), &[]);
         let dst_id = self.ctx.ensure_enum(WellKnown::JsonError.def_id(), &[]);
         let Some(cases) = self.codec_error_cases(src_id, dst_id) else {
             self.emit_internal_error("incompatible JSON error variants", span);
-            self.b.terminate(TerminatorKind::Unreachable, span);
-            return;
+            return Operand::const_void();
         };
         let error = self
             .b
@@ -292,9 +336,14 @@ impl FnLowerer<'_, '_> {
             let branch = self.b.new_block();
             targets.push((i128::from(src_tag), branch));
             self.b.switch_to_block(branch);
-            let operands = (0..arity)
-                .map(|i| Operand::Copy(Place::local(error).variant_payload(src_tag, i)))
-                .collect();
+            let field = |i| Operand::Copy(Place::local(error).variant_payload(src_tag, i));
+            let mut operands: Vec<_> = (0..arity).map(field).collect();
+            if let Some(decoder) = decoder {
+                let args = vec![Operand::copy_local(decoder), field(arity)];
+                let symbol = symbols::RT_CODEC_DEC_PATH;
+                let path = self.b.runtime_value(symbol, args, MirType::String, span);
+                operands.push(Operand::move_local(path));
+            }
             self.b.set_variant(mapped, dst_id, tag, operands, span);
             self.b.goto(done, span);
         }
@@ -304,9 +353,10 @@ impl FnLowerer<'_, '_> {
         self.b.switch_to_block(invalid);
         self.b.terminate(TerminatorKind::Unreachable, span);
         self.b.switch_to_block(done);
-        self.finish_json(out, RES_ERR_TAG, Operand::move_local(mapped), span);
+        Operand::move_local(mapped)
     }
 
+    /// Match the declared payloads, of which a case has at most one.
     fn codec_error_cases(&self, src: EnumId, dst: EnumId) -> Option<Vec<(u32, u32, usize)>> {
         let src = self.ctx.module.enum_def(src)?;
         let dst = self.ctx.module.enum_def(dst)?;
@@ -320,8 +370,8 @@ impl FnLowerer<'_, '_> {
                 let target = dst
                     .variants
                     .iter()
-                    .find(|v| v.name == name && v.fields == case.fields)?;
-                Some((case.tag, target.tag, case.fields.len()))
+                    .find(|v| v.name == name && v.fields.first() == case.fields.first())?;
+                Some((case.tag, target.tag, case.fields.len().min(1)))
             })
             .collect()
     }

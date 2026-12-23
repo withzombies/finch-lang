@@ -1,26 +1,138 @@
-// Text for JSON errors. The compiler supplies `json.encode`, `json.decode`
-// and the `JsonError` cases. This file gives every case a readable message.
+// Text for JSON errors, and where in the input they are. The compiler supplies
+// `json.encode`, `json.decode` and the `JsonError` cases.
 
 // ```finch
 // import json
+// struct Bird: Decode { let name: String }
 // func main() {
-//     let port: Result<Int, JsonError> = json.decode("\"http\"")
-//     if let error = port.err() {
-//         precondition(f"{error}" == "invalid JSON value: Int")
+//     let birds: Result<[Bird], JsonError> = json.decode(#"[{"name":"wren"},{"name":7}]"#)
+//     if let error = birds.err() {
+//         precondition(f"{error}" == "invalid JSON value at [1].name: String")
+//         precondition(error.path().steps == [.position(1), .key("name")])
 //     }
 // }
 // ```
 
+/// One step from a JSON value to a value inside it. Encoded as JSON, a key is a
+/// string and a position is a number.
+pub enum PathStep: Equatable, Hashable, Debug {
+    /// The value of this key in an object.
+    case key(String)
+    /// The value at this position in an array. The first is 0.
+    case position(Int)
+}
+
+/// The way from the outermost value of a JSON text to one inside it. As text it
+/// looks like `birds[3].name`. A key that is not a plain name stands in brackets
+/// and quotes, as in `prices["EUR/USD"]`. The path to the outermost value is empty.
+pub struct Path: Equatable, Hashable, Debug {
+    /// The keys and positions, from the outside in.
+    pub let steps: [PathStep]
+}
+
+impl JsonError {
+    /// The place in the input that this error is about. For a missing, unknown or
+    /// repeated key the path ends with that key. It is empty for the outermost value,
+    /// a syntax error and an encoding error. An error that a program made itself
+    /// knows no place, only the key it was given. Two errors that differ only in
+    /// their paths are equal.
+    pub func path() -> Path {
+        let outer = readSteps(errorPlace(self))
+        let steps = match self {
+            case let .missingKey(key) => outer.appending(.key(key))
+            case let .unknownKey(key) => outer.appending(.key(key))
+            case let .duplicateKey(key) => outer.appending(.key(key))
+            case _ => outer
+        }
+        return Path(steps: steps)
+    }
+}
+
 impl Display for JsonError {
-    /// Describes the failure for a person, naming the key or position at fault.
+    /// Describes the failure for a person, naming its place and never the value there.
     func description() -> String {
         match self {
             case let .invalidSyntax(detail) => f"invalid JSON: {detail}"
-            case let .missingKey(key) => f"missing JSON key {key!r}"
-            case let .unknownKey(key) => f"unknown JSON key {key!r}"
-            case let .duplicateKey(key) => f"duplicate JSON key {key!r}"
-            case let .invalidValue(detail) => f"invalid JSON value: {detail}"
+            case let .missingKey(key) => f"missing JSON key {key!r}{nested(self)}"
+            case let .unknownKey(key) => f"unknown JSON key {key!r}{nested(self)}"
+            case let .duplicateKey(key) => f"duplicate JSON key {key!r}{nested(self)}"
+            case let .invalidValue(detail) => f"invalid JSON value{at(self.path())}: {detail}"
             case .ambiguousNull => "nested optional has no unambiguous JSON form"
         }
     }
+}
+
+impl Debug for JsonError {
+    /// The case as a program writes it, then the path unless it is empty.
+    func debugDescription() -> String {
+        match self {
+            case let .invalidSyntax(detail) => f"JsonError.invalidSyntax({detail!r})"
+            case let .missingKey(key) => f"JsonError.missingKey({key!r}){nested(self)}"
+            case let .unknownKey(key) => f"JsonError.unknownKey({key!r}){nested(self)}"
+            case let .duplicateKey(key) => f"JsonError.duplicateKey({key!r}){nested(self)}"
+            case let .invalidValue(detail) => f"JsonError.invalidValue({detail!r}){at(self.path())}"
+            case .ambiguousNull => "JsonError.ambiguousNull"
+        }
+    }
+}
+
+impl Display for Path {
+    func description() -> String {
+        let parts = self.steps.map { step in
+            match step {
+                case let .position(position) => f"[{position}]"
+                case let .key(key) => if isPlain(key) { "." + key } else { f"[{key!r}]" }
+            }
+        }
+        let text = parts.join("")
+        return if text.hasPrefix(".") { text.dropFirst() } else { text }
+    }
+}
+
+impl Encode for PathStep {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        match self {
+            case let .key(key) => encoder.string(key)
+            case let .position(position) => encoder.integer(position)
+        }
+    }
+}
+
+impl Decode for PathStep {
+    static func decode<D: Decoder>(from decoder: D) -> Result<PathStep, DecodeError> {
+        if let position = decoder.integer().ok() { return .ok(.position(position)) }
+        return .ok(.key(decoder.string()?))
+    }
+}
+
+// Private helpers
+
+/// The runtime writes the path as a JSON array, and only after a failure.
+func readSteps(_ text: String) -> [PathStep] {
+    if text.isEmpty { return [] }
+    let steps: Result<[PathStep], JsonError> = decode(text)
+    return steps.unwrapOr([])
+}
+
+func at(_ path: Path) -> String {
+    if path.steps.isEmpty { "" } else { f" at {path}" }
+}
+
+/// The message already names the key. Add the path if there is more to it.
+func nested(_ error: JsonError) -> String {
+    let path = error.path()
+    return if path.steps.count > 1 { at(path) } else { "" }
+}
+
+/// Letters, digits, `_` and `-`, not starting with a digit. Dots and brackets
+/// in a key would otherwise look like steps.
+func isPlain(_ key: String) -> Bool {
+    var first = true
+    for byte in key.utf8 {
+        let letter = (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || byte == 95
+        let later = (byte >= 48 && byte <= 57) || byte == 45
+        if !letter && (first || !later) { return false }
+        first = false
+    }
+    return !first
 }

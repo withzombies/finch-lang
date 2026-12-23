@@ -275,6 +275,10 @@ impl FnLowerer<'_, '_> {
                 Some(self.lower_json_decode(args, type_args, ret_ty, span))
             }
             JsonDecodeInt => Some(self.lower_json_decode(args, &[Ty::int()], ret_ty, span)),
+            JsonErrorPlace => {
+                let error = self.eval(args.first()?)?;
+                Some(self.lower_json_error_place(error, span))
+            }
             JsonQuote => Some(self.lower_json_quote(args, span)),
             Service => {
                 let mailbox = vec![Operand::const_i64(64)];

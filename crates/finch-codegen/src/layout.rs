@@ -403,10 +403,9 @@ impl LayoutCache {
     /// Computes and caches the layout of `EnumId`.
     pub fn enum_layout(&mut self, module: &MirModule, id: EnumId) -> &EnumLayout {
         if !self.enums.contains_key(&id) {
-            let variants_def = module
-                .enum_def(id)
-                .map(|d| d.variants.clone())
-                .unwrap_or_default();
+            let def = module.enum_def(id);
+            let beside_tag = def.and_then(|d| d.beside_tag);
+            let variants_def = def.map(|d| d.variants.clone()).unwrap_or_default();
 
             if variants_def.is_empty() {
                 // Empty enum (`Never`): zero-sized, no discriminant tag.
@@ -442,9 +441,12 @@ impl LayoutCache {
                 for (tag, v_fields) in variant_field_layouts {
                     let mut packing = Packing::at(union.payload_offset);
                     let mut fields = Vec::with_capacity(v_fields.len());
-                    for (fty, fsize, falign) in v_fields {
+                    for (index, (fty, fsize, falign)) in v_fields.into_iter().enumerate() {
+                        let beside_tag = (beside_tag == Some(index))
+                            .then(|| union.room_beside_tag(fsize, falign))
+                            .flatten();
                         fields.push(FieldLayout {
-                            offset: packing.place(fsize, falign),
+                            offset: beside_tag.unwrap_or_else(|| packing.place(fsize, falign)),
                             ty: fty,
                             size: fsize,
                             align: falign,
@@ -707,6 +709,31 @@ mod tests {
                 assert!(w[0].offset + w[0].size <= w[1].offset);
             }
         }
+
+        // A small field beside the tag leaves the size and the payload as they were.
+        let plain = module.add_enum(
+            "Failure",
+            vec![EnumVariantDef::new(0, "missing", vec![MirType::String])],
+            true,
+            false,
+            false,
+            Span::DUMMY,
+        );
+        let placed = vec![MirType::String, MirType::u32()];
+        let placed = module.add_enum(
+            "PlacedFailure",
+            vec![EnumVariantDef::new(0, "missing", placed)],
+            true,
+            false,
+            false,
+            Span::DUMMY,
+        );
+        module.enums[placed.index()].beside_tag = Some(1);
+        let plain = cache.enum_layout(&module, plain).clone();
+        let placed = cache.enum_layout(&module, placed).clone();
+        assert_eq!((placed.size, placed.align), (plain.size, plain.align));
+        let offsets: Vec<_> = placed.variants[0].fields.iter().map(|f| f.offset).collect();
+        assert_eq!(offsets, [plain.payload_offset, 4]);
 
         // Empty enum `Never` is zero-sized without tag.
         let nl = cache.enum_layout(&module, never_id).clone();

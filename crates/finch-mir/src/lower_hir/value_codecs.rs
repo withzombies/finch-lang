@@ -288,8 +288,7 @@ impl LowerCtx<'_> {
             args.push(Operand::move_local(key));
         }
         let child = b.runtime_value(child, position, self.lower_ty(decoder_ty), span);
-        let child = Operand::move_local(child);
-        let value = self.decode_part(b, child, element, decoder_ty, result, span);
+        let value = self.decode_child(b, child, element, result, span);
         let value = b.save(value, self.lower_ty(element), span);
         args.extend([Operand::move_local(value), Operand::NULL]);
         let next = b.runtime_value(insert, args, out_ty, span);
@@ -394,12 +393,13 @@ impl LowerCtx<'_> {
             span,
         );
         let (absent, present) = b.fork(absent, span);
-        let child = Operand::copy_local(child);
         if required {
             b.switch_to_block(absent);
             self.codec_error(b, WellKnown::DecodeError, "missingKey", name, span);
             b.switch_to_block(present);
-            self.forward(b, DECODE, ty, &[decoder_ty], vec![child], span);
+            let result = self.ensure_result_enum(ty, &error_ty(WellKnown::DecodeError));
+            let value = self.decode_child(b, child, ty, result, span);
+            b.return_variant(result, RES_OK_TAG, vec![value], span);
             return;
         }
         let field_ty = Ty::well_known_enum(WellKnown::Field, vec![ty.clone()]);
@@ -415,7 +415,7 @@ impl LowerCtx<'_> {
         b.switch_to_block(absent);
         b.return_nested(ok, (field, missing_tag), Vec::new(), span);
         b.switch_to_block(present);
-        let value = self.decode_part(b, child, ty, &decoder_ty, result, span);
+        let value = self.decode_child(b, child, ty, result, span);
         b.return_nested(ok, (field, present_tag), vec![value], span);
     }
 }

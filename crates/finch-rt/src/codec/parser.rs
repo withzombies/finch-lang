@@ -2,7 +2,9 @@
 //! holds only completed child indices. Nesting never grows the native call
 //! stack, even when dropping a partial document after a syntax error.
 
-use super::{CodecNode, FieldMap, ParseErr};
+use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE};
+
+use super::{CodecNode, FieldMap, ParseErr, place};
 
 pub(crate) mod string;
 
@@ -43,6 +45,24 @@ enum Step {
 
 pub(super) fn json(input: &str) -> Result<(Vec<CodecNode>, usize), ParseErr> {
     Parser::new(input, Format::Json).parse_root()
+}
+
+/// See [`super::place::rt_codec_json_duplicate_path`].
+pub(super) fn duplicate_path(input: &str) -> *mut BufferHeader {
+    let mut open = Vec::new();
+    let parsed = Parser::new(input, Format::Json).parse_document(&mut open);
+    // The object itself is closed by the error. The rest are around it.
+    let (Err(ParseErr::DuplicateKey(_)), false) = (parsed, open.is_empty()) else {
+        return EMPTY_BUFFER_HANDLE;
+    };
+    let steps: Vec<_> = open
+        .iter()
+        .map(|parent| match parent {
+            Parent::Array(items) => place::Step::Position(items.len()),
+            Parent::Field(_, key) => place::Step::Key(key),
+        })
+        .collect();
+    place::text(&steps)
 }
 
 pub(super) fn tiny(input: &str) -> Result<(Vec<CodecNode>, usize), ParseErr> {
@@ -91,6 +111,12 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_root(mut self) -> Result<(Vec<CodecNode>, usize), ParseErr> {
+        let root = self.parse_document(&mut Vec::new())?;
+        Ok((self.nodes, root))
+    }
+
+    /// `parents` holds the open containers, also after an error.
+    fn parse_document(&mut self, parents: &mut Vec<Parent>) -> Result<usize, ParseErr> {
         self.skip_ws();
         if self.peek().is_none() {
             let msg = match self.format {
@@ -99,7 +125,6 @@ impl<'a> Parser<'a> {
             };
             return Err(ParseErr::Syntax(msg.to_owned()));
         }
-        let mut parents = Vec::new();
         let mut step = self.parse_value()?;
         let root = loop {
             step = match step {
@@ -123,7 +148,7 @@ impl<'a> Parser<'a> {
             };
             return Err(ParseErr::Syntax(msg));
         }
-        Ok((self.nodes, root))
+        Ok(root)
     }
 
     fn parse_value(&mut self) -> Result<Step, ParseErr> {
@@ -381,7 +406,7 @@ impl<'a> Parser<'a> {
             .parse::<f64>()
             .ok()
             .filter(|f| f.is_finite())
-            .ok_or_else(|| ParseErr::Syntax(format!("number out of range: {text}")))?;
+            .ok_or_else(|| ParseErr::Syntax(format!("number out of range at offset {start}")))?;
         Ok(self.push_node(CodecNode::Float(f)))
     }
 }

@@ -47,6 +47,15 @@ impl SemaContext {
         }
     }
 
+    /// The path in an error as text. `json.finch` offers it as
+    /// `JsonError.path()`.
+    pub(super) fn seed_json_error_place(&mut self, module: ModuleId) {
+        let error = Ty::well_known_enum(WellKnown::JsonError, vec![]);
+        declare! { self, Owner::Private(module);
+            JsonErrorPlace "errorPlace"(arg("error", error)) -> Ty::String;
+        }
+    }
+
     /// A scoped task key has exactly one payload type. The trusted tasks
     /// implementation never exposes these key-based operations to callers.
     pub(super) fn seed_scoped_slots(&mut self, module: ModuleId) {

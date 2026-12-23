@@ -3504,6 +3504,14 @@
     "expect": "a field lookup records its node in the visit set"
   },
   {
+    "id": "codec-error-wrong-place",
+    "path": "crates/finch-rt/src/codec/place.rs",
+    "before": "ok()?.checked_add(1)",
+    "after": "ok()?.checked_add(2)",
+    "harness": "kani_proofs::codec_handles::error_place::proof_codec_error_place",
+    "expect": "only an error without a place gets the one of this value"
+  },
+  {
     "id": "codec-list-leading-comma",
     "path": "crates/finch-rt/src/codec.rs",
     "before": "if let Some(first) = e.list_stack.last_mut() {\n        if !*first {",

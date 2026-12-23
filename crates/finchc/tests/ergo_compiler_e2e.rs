@@ -1876,6 +1876,49 @@ func main() {
 }
 
 #[test]
+fn a_json_error_names_the_path_and_old_matches_still_compile() {
+    let lines = run_finch(
+        "json_error_path",
+        r##"
+import json
+struct Address: Decode { let city: String  let zip: Int }
+struct Person: Decode { let name: String  let homes: [Address] }
+func kind(_ error: JsonError) -> String {
+    match error {
+        case let .invalidSyntax(detail) => detail
+        case let .missingKey(key) => "missing " + key
+        case let .unknownKey(key) => "unknown " + key
+        case let .duplicateKey(key) => "repeated " + key
+        case let .invalidValue(type) => "wants " + type
+        case .ambiguousNull => "null"
+    }
+}
+func main() {
+    for home in [#"{"city":"Bath","zip":"x"}"#, #"{"zip":1}"#, #"{"city":"","zip":1,"a b":2}"#, #"{"city":"","city":"","zip":1}"#] {
+        let text = #"{"name":"Ada","homes":[{"city":"Rome","zip":1},"# + home + "]}"
+        let read: Result<Person, JsonError> = json.decode(text)
+        if let error = read.err() { print(f"{kind(error)}: {error.path()}: {error.path().steps.count}") }
+    }
+}
+"##,
+    );
+    assert_eq!(
+        lines,
+        [
+            "wants Int: homes[1].zip: 3",
+            "missing city: homes[1].city: 3",
+            r#"unknown a b: homes[1]["a b"]: 3"#,
+            "repeated city: homes[1].city: 3",
+        ]
+    );
+    let error = check_finch_fails(
+        "json_error_extension",
+        "import json\nimpl JsonError { func mine() -> Int { 1 } }\nfunc main() {}",
+    );
+    assert!(error.contains("E0225"), "{error}");
+}
+
+#[test]
 fn ranges_lazy_views_resume_the_original_cursor_after_the_final_match() {
     let lines = run_finch(
         "range_cards",

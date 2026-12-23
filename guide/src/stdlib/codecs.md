@@ -226,7 +226,22 @@ pub enum JsonError {
 
 All three error enums are derived `Send`. `JsonError` also has `Display`
 and `Debug`, so an error can go straight into a message or a derived
-`Debug` type.
+`Debug` type. `JsonError.path()` says [where in the input](../json-and-rust-interop.md#finding-the-value-that-failed)
+the error is. It returns a `json.Path`:
+
+```finch,ignore
+pub struct Path {
+    pub let steps: [PathStep]
+}
+
+pub enum PathStep {
+    case key(String)
+    case position(Int)
+}
+```
+
+Both forms of text show the path. `==` compares only the case and its
+payload. The other codecs have no paths yet.
 
 ```finch
 import json
@@ -236,6 +251,11 @@ func main() {
     if let error = port.err() {
         precondition(f"could not read the port: {error}" == "could not read the port: invalid JSON value: Int")
         precondition(f"{error!r}" == #"JsonError.invalidValue("Int")"#)
+        precondition(error.path().steps.isEmpty)
+    }
+    let ports: Result<[String: Int], JsonError> = json.decode(#"{"web":"http"}"#)
+    if let error = ports.err() {
+        precondition(f"{error!r}" == #"JsonError.invalidValue("Int") at web"#)
     }
 }
 ```

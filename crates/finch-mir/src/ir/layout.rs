@@ -145,6 +145,9 @@ pub struct EnumDef {
     pub can_cycle: bool,
     /// `true` if any variant payload can transitively reach a cyclic class.
     pub reaches_cycle: bool,
+    /// A small payload field that uses the room between the tag and the other
+    /// fields, so that it does not make the enum larger.
+    pub beside_tag: Option<usize>,
     /// Always `false` for Finch enums (kept for uniform ABI metadata).
     pub has_drop: bool,
     /// Declaration source span.

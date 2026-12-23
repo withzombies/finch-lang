@@ -180,6 +180,9 @@
   "kani_proofs::codec_handles::outputs::proof_codec_boolean_output": [
     "codec-boolean-inverted"
   ],
+  "kani_proofs::codec_handles::error_place::proof_codec_error_place": [
+    "codec-error-wrong-place"
+  ],
   "kani_proofs::codec_handles::outputs::proof_codec_field_visit": [
     "codec-forgot-field-visit"
   ],

@@ -8,6 +8,7 @@ mod actors;
 mod assignment;
 pub(crate) mod builtins;
 pub(crate) mod closures;
+mod codec_errors;
 mod codec_methods;
 pub(crate) mod codecs;
 mod cycles;
@@ -334,6 +335,8 @@ pub fn lower_typed_package(
         ctx.lower_key_callbacks(mir_ty, &ty);
         ctx.drain_worklist();
     }
+
+    ctx.fill_places();
 
     if ctx.diagnostics.has_errors() {
         return Err(ctx.diagnostics);

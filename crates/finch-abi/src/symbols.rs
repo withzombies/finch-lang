@@ -376,6 +376,10 @@ runtime_symbols! {
     RT_CODEC_ENC_FREE(Ptr) = "rt_codec_enc_free";
     RT_CODEC_DEC_FREE(Ptr) = "rt_codec_dec_free";
     RT_CODEC_DEC_IS_NULL(Ptr) -> I8 = "rt_codec_dec_is_null";
+    RT_CODEC_DEC_PLACE(Ptr, I32) -> I32 = "rt_codec_dec_place";
+    RT_CODEC_DEC_PATH(Ptr, I32) -> Ptr = "rt_codec_dec_path";
+    RT_CODEC_DEC_UNKNOWN_PATH(Ptr) -> Ptr = "rt_codec_dec_unknown_path";
+    RT_CODEC_JSON_DUPLICATE_PATH(Ptr) -> Ptr = "rt_codec_json_duplicate_path";
     RT_CODEC_REC_FIELD_DECODER(Ptr, Ptr) -> Ptr = "rt_codec_rec_field_decoder";
     RT_CODEC_DEC_LIST_ELEM(Ptr, I64) -> Ptr = "rt_codec_dec_list_elem";
     RT_CODEC_DEC_MAP_KEY(Ptr, I64) -> Ptr = "rt_codec_dec_map_key";

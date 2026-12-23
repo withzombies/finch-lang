@@ -12,6 +12,7 @@ use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE};
 use std::sync::Arc;
 
 mod encoding;
+mod error_place;
 mod outputs;
 
 // A universally quantified byte offset checks every position without
@@ -309,6 +310,7 @@ pub(super) fn smoke() {
     proof_codec_null_outputs();
     proof_codec_empty_input();
     outputs::smoke();
+    error_place::proof_codec_error_place();
     encoding::smoke();
 }
 

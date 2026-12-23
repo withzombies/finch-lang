@@ -384,7 +384,9 @@ func main() {
 
 Unknown and duplicate keys are errors. For another service's responses, pass
 `ignoringUnknownKeys: true`. A field may be missing only if it has a default,
-and that includes optionals. `f"{error}"` describes a `JsonError`.
+and that includes optionals. `f"{error}"` describes a `JsonError` with its
+place, as in `invalid JSON value at birds[3].name: String`. `error.path()` gives
+only the place, as text or as `steps` of `.key(String)` and `.position(Int)`.
 
 Name the result type before chaining. `json.decode(text).mapError { ... }`
 cannot infer it, so bind `let read: Result<Profile, JsonError>` first.

@@ -11,7 +11,7 @@ use crate::ir::{
     StructId, TraitId,
 };
 
-use super::LowerCtx;
+use super::{LowerCtx, codec_errors};
 
 /// Canonical discriminant tags for built-in enums.
 pub const OPT_NONE_TAG: u32 = 0;
@@ -688,6 +688,7 @@ impl<'pkg> LowerCtx<'pkg> {
                     .payload
                     .iter()
                     .map(|field| self.lower_field_ty(field, &ty, &subst, case.span))
+                    .chain(codec_errors::place(def, &case.name))
                     .collect();
                 EnumVariantDef {
                     tag: case.tag,
@@ -704,6 +705,9 @@ impl<'pkg> LowerCtx<'pkg> {
         layout.is_send &= send;
         layout.reaches_cycle |= cyclic;
         layout.variants = variants;
+        if def == WellKnown::DecodeError.def_id() {
+            layout.beside_tag = Some(codec_errors::PLACE);
+        }
         eid
     }
 

@@ -49,6 +49,12 @@ impl TaggedUnion {
         }
     }
 
+    /// The offset between the tag and the payload for a field that fits there.
+    pub(crate) fn room_beside_tag(&self, size: usize, align: usize) -> Option<usize> {
+        let start = align_up(Self::TAG_SIZE, align);
+        (start + size <= self.payload_offset).then_some(start)
+    }
+
     pub(crate) fn add_variant(&mut self, fields: Option<Packing>) -> usize {
         let end = fields.map_or(Self::TAG_SIZE, |fields| fields.end);
         self.end = self.end.max(end);

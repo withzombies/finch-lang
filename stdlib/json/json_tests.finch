@@ -24,7 +24,7 @@ func decodeErrorsDescribeTheKeyOrPosition() {
     #expect(jsonErrorTexts("{}") == ("missing JSON key \"port\"", "JsonError.missingKey(\"port\")"))
     #expect(jsonErrorTexts("{\"port\":1,\"x\":2}") == ("unknown JSON key \"x\"", "JsonError.unknownKey(\"x\")"))
     #expect(jsonErrorTexts("{\"port\":1,\"port\":2}") == ("duplicate JSON key \"port\"", "JsonError.duplicateKey(\"port\")"))
-    #expect(jsonErrorTexts("{\"port\":\"a\"}") == ("invalid JSON value: Int", "JsonError.invalidValue(\"Int\")"))
+    #expect(jsonErrorTexts("{\"port\":\"a\"}") == ("invalid JSON value at port: Int", "JsonError.invalidValue(\"Int\") at port"))
     #expect(jsonErrorTexts("{\"port\":1}") == ("decoded", "decoded"))
 }
 
@@ -50,4 +50,183 @@ func containersAndWrappersOfJsonErrorCanBePrinted() {
     #expect(f"{failed!r}".contains("JsonError.missingKey(\"port\")"))
     let wrapped = JsonErrorWrapper.json(.unknownKey("x"))
     #expect(f"{wrapped!r}" == "JsonErrorWrapper.json(JsonError.unknownKey(\"x\"))")
+}
+
+struct JsonPathAddress: Decode {
+    let city: String
+    let zip: UInt16
+}
+
+enum JsonPathState: Decode {
+    case idle
+    case seen(times: Int, note: String?)
+}
+
+struct JsonPathBird: Decode {
+    let name: String
+    let address: JsonPathAddress? = nil
+    let state: JsonPathState = .idle
+    let counts: [String: [Int]] = [:]
+}
+
+struct JsonPathFlock: Decode {
+    let birds: [JsonPathBird]
+}
+
+/// Text or a number. The first attempt fails for every number.
+enum JsonPathLoose {
+    case text(String)
+    case number(Int)
+}
+
+impl Decode for JsonPathLoose {
+    static func decode<D: Decoder>(from decoder: D) -> Result<JsonPathLoose, DecodeError> {
+        if let text = decoder.string().ok() { return .ok(.text(text)) }
+        return .ok(.number(decoder.integer()?))
+    }
+}
+
+/// Handwritten throughout. It knows nothing about paths.
+struct JsonPathEven {
+    let value: Int
+}
+
+impl Decode for JsonPathEven {
+    static func decode<D: Decoder>(from decoder: D) -> Result<JsonPathEven, DecodeError> {
+        let value = decoder.integer()?
+        return if value % 2 == 0 { .ok(JsonPathEven(value: value)) } else { .err(.invalidValue("an even number")) }
+    }
+}
+
+struct JsonPathPair {
+    let left: JsonPathEven
+    let right: JsonPathEven
+}
+
+impl Decode for JsonPathPair {
+    static func decode<D: Decoder>(from decoder: D) -> Result<JsonPathPair, DecodeError> {
+        let record = decoder.record("Pair")?
+        let left: JsonPathEven = record.required("left")?
+        let other: Result<Field<JsonPathEven>, DecodeError> = record.field("right")
+        let right = match other {
+            case let .ok(.present(even)) => even
+            case .ok(.missing) => { return .err(.missingKey("right")) }
+            // A new error is about this record, and not about the value of `right`.
+            case .err(_) => { return .err(.invalidValue("a pair")) }
+        }
+        return .ok(JsonPathPair(left: left, right: right))
+    }
+}
+
+/// The path as text and the whole message.
+func jsonPathOf<T>(_ result: Result<T, JsonError>) -> (String, String) {
+    guard let error = result.err() else { return ("decoded", "decoded") }
+    return (f"{error.path()}", f"{error}")
+}
+
+func jsonFlock(_ birds: String, lenient: Bool = false) -> (String, String) {
+    let flock: Result<JsonPathFlock, JsonError> = json.decode("{\"birds\":[" + birds + "]}", ignoringUnknownKeys: lenient)
+    return jsonPathOf(flock)
+}
+
+@Test
+func eachKindOfErrorNamesItsWholePath() {
+    let wren = #"{"name":"wren"},"#
+    #expect(jsonFlock(wren + #"{"name":7}"#) == ("birds[1].name", "invalid JSON value at birds[1].name: String"))
+    #expect(jsonFlock(wren + "{}") == ("birds[1].name", #"missing JSON key "name" at birds[1].name"#))
+    #expect(jsonFlock(wren + #"{"name":"a","size":1}"#) == ("birds[1].size", #"unknown JSON key "size" at birds[1].size"#))
+    #expect(jsonFlock(wren + #"{"name":"a","n\u0061me":"b"}"#) == ("birds[1].name", #"duplicate JSON key "name" at birds[1].name"#))
+    #expect(jsonFlock(wren + "7").0 == "birds[1]")
+    #expect(jsonFlock(#"{"name":"a","address":{"city":"Bath","zip":70000}}"#).0 == "birds[0].address.zip")
+    #expect(jsonFlock(#"{"name":"a","address":{"zip":1}}"#).0 == "birds[0].address.city")
+    #expect(jsonFlock(#"{"name":"a","counts":{"may":[1,2],"june":[3,null]}}"#).0 == "birds[0].counts.june[1]")
+    #expect(jsonFlock(#"{"name":"a","state":{"case":"seen","data":{"times":"x","note":null}}}"#).0 == "birds[0].state.data.times")
+    #expect(jsonFlock(#"{"name":"a","state":{"case":"lost"}}"#).0 == "birds[0].state")
+}
+
+@Test
+func unusedValuesAreOnlySearchedForRepeatedKeys() {
+    let extra = #"{"name":"wren","extra":[{"a":1,"a":2}]}"#
+    #expect(jsonFlock(extra, lenient: true).0 == "birds[0].extra[0].a")
+    #expect(jsonFlock(#"{"name":"wren","extra":[{"a":1}]}"#, lenient: true).0 == "decoded")
+    #expect(jsonFlock(#"{"name":"wren","extra":[{"a":1}]},{}"#, lenient: true).0 == "birds[1].name")
+}
+
+@Test
+func theOutermostValueHasAnEmptyPath() {
+    let number: Result<Int, JsonError> = json.decode("\"7\"")
+    #expect(jsonPathOf(number) == ("", "invalid JSON value: Int"))
+    let items: Result<[Int], JsonError> = json.decode("[1,2,true]")
+    #expect(jsonPathOf(items) == ("[2]", "invalid JSON value at [2]: Int"))
+    let broken: Result<[Int], JsonError> = json.decode("[1,{\"a\"}]")
+    #expect(jsonPathOf(broken).0 == "")
+    let tooLarge: Result<Float64, JsonError> = json.decode("1e999")
+    #expect(jsonPathOf(tooLarge).1 == "invalid JSON: number out of range at offset 0")
+}
+
+@Test
+func handwrittenDecodersGetThePathAroundThem() {
+    let read: (String) -> (String, String) = { text in
+        let pairs: Result<[String: [JsonPathPair]], JsonError> = json.decode(text)
+        return jsonPathOf(pairs)
+    }
+    #expect(read(#"{"a":[{"left":2,"right":4}]}"#).0 == "decoded")
+    #expect(read(#"{"a":[{"left":2,"right":4},{"left":3,"right":4}]}"#) == ("a[1].left", "invalid JSON value at a[1].left: an even number"))
+    #expect(read(#"{"a":[{"left":"x","right":4}]}"#).0 == "a[0].left")
+    #expect(read(#"{"a":[{"right":4}]}"#).0 == "a[0].left")
+    #expect(read(#"{"a":[{"left":2}]}"#).0 == "a[0].right")
+    #expect(read(#"{"a":[{"left":2,"right":3}]}"#).0 == "a[0]")
+}
+
+@Test
+func anErrorThatADecoderHandledLeavesNoTrace() {
+    let mixed: Result<[JsonPathLoose], JsonError> = json.decode(#"["a",1,"b",2]"#)
+    #expect(mixed.isOk)
+    let failed: Result<[JsonPathLoose], JsonError> = json.decode(#"["a",1,"b",true]"#)
+    #expect(jsonPathOf(failed) == ("[3]", "invalid JSON value at [3]: Int"))
+}
+
+@Test
+func aPathCanBeReadAsData() {
+    let read: Result<JsonPathFlock, JsonError> = json.decode(#"{"birds":[{"name":"a","counts":{"3":["x"]}}]}"#)
+    let path = read.err().map { error in error.path() }
+    let steps: [PathStep] = [.key("birds"), .position(0), .key("counts"), .key("3"), .position(0)]
+    #expect(path == .some(Path(steps: steps)))
+    // The key "3" does not look like the position 3.
+    #expect(path.map { p in f"{p}" } == .some(#"birds[0].counts["3"][0]"#))
+    let wire = #"["birds",0,"counts","3",0]"#
+    #expect(json.encode(steps) == .ok(wire))
+    let back: Result<[PathStep], JsonError> = json.decode(wire)
+    #expect(back == .ok(steps))
+}
+
+@Test
+func unusualKeysCannotBeMistakenForSteps() {
+    let show: (PathStep) -> String = { step in f"{Path(steps: [.key("a"), step])}" }
+    #expect(show(.key("b-2_c")) == "a.b-2_c")
+    #expect(show(.key("b.c")) == #"a["b.c"]"#)
+    #expect(show(.key("[0]")) == #"a["[0]"]"#)
+    #expect(show(.key("")) == #"a[""]"#)
+    #expect(show(.key("x\ny")) == #"a["x\ny"]"#)
+    #expect(show(.key("-x")) == #"a["-x"]"#)
+    #expect(show(.position(12)) == "a[12]")
+}
+
+@Test
+func errorsMadeByAProgramCompareWithoutAPath() {
+    let noPort: JsonError = .missingKey("port")
+    #expect(f"{noPort!r} {noPort.path()}" == #"JsonError.missingKey("port") port"#)
+    let nested: Result<[JsonErrorPort], JsonError> = json.decode("[{}]")
+    #expect(nested == .err(noPort))
+    #expect(nested.err().map { e in f"{e.path()}" } == .some("[0].port"))
+    let own: JsonError = .invalidValue("Port")
+    #expect(own.path().steps.isEmpty && f"{own}" == "invalid JSON value: Port")
+}
+
+@Test
+func anErrorNeverRepeatsTheValue() {
+    for text in [#"{"port":"hunter2"}"#, #"{"port":["hunter2"]}"#, #"{"port":1,"x":"hunter2"}"#, #"{"port":1,"port":"hunter2"}"#] {
+        let (shown, debug) = jsonErrorTexts(text)
+        #expect(shown != "decoded" && !shown.contains("hunter2") && !debug.contains("hunter2"))
+    }
 }

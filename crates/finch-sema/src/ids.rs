@@ -598,6 +598,7 @@ well_known! {
     DecoderFloatMethod = 489,
     SemaphoreWithPermitWithinMethod = 490,
     SocketIsQuietMethod = 491,
+    JsonErrorPlace = 492,
 }
 
 impl WellKnown {

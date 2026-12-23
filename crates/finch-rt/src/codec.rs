@@ -643,7 +643,8 @@ impl CodecDoc {
 
     // Keys belong to the immutable document. Only the visit sets need
     // the lock, so copy the diagnostic into Finch storage after release.
-    fn unknown_key(&self) -> Option<&str> {
+    // Return the node of the record too, for the path to it.
+    fn unknown_key(&self) -> Option<(usize, &str)> {
         self.with_arena(|arena| {
             for opened in &arena.opened_records {
                 let Some(CodecNode::Object { keys, entries, .. }) = self.nodes.get(opened.node_idx)
@@ -658,7 +659,7 @@ impl CodecDoc {
                         .get(key)
                         .is_some_and(|id| opened.visited.contains(id))
                     {
-                        return Some(key.as_str());
+                        return Some((opened.node_idx, key.as_str()));
                     }
                 }
             }
@@ -712,6 +713,7 @@ enum ParseErr {
 }
 
 pub(crate) mod parser;
+pub(crate) mod place;
 
 type Parsed = Result<(Vec<CodecNode>, usize), ParseErr>;
 
@@ -1248,7 +1250,10 @@ pub unsafe extern "C" fn rt_codec_dec_check_unknown(
     // SAFETY: The caller keeps the root live until the key is copied.
     // KANI: proof_codec_null_outputs
     let handle = unsafe { decoder(&root_dec) };
-    let unknown = handle.as_ref().and_then(|(doc, _)| doc.unknown_key());
+    let unknown = handle
+        .as_ref()
+        .and_then(|(doc, _)| doc.unknown_key())
+        .map(|(_, key)| key);
     // SAFETY: A supplied diagnostic slot accepts one owned string.
     // KANI: proof_codec_null_outputs
     let error = unsafe { output_slot(&mut out_err_msg) };

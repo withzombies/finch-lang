@@ -238,6 +238,78 @@ func main() {
 }
 ```
 
+## Finding the value that failed
+
+An error names its place in the input. `path()` gives the keys and array
+positions from the outermost value to the one at fault. For a missing,
+unknown or repeated key the path ends with that key.
+
+```finch
+import json
+
+struct Address: Decode { let city: String  let zip: Int }
+struct Bird: Decode { let name: String  let nest: Address }
+
+func main() {
+    let text = #"[{"name":"wren","nest":{"city":"Bath","zip":"BA1"}}]"#
+    let birds: Result<[Bird], JsonError> = json.decode(text)
+    if let error = birds.err() {
+        precondition(f"{error}" == "invalid JSON value at [0].nest.zip: Int")
+        precondition(f"{error.path()}" == "[0].nest.zip")
+        precondition(error.path().steps == [.position(0), .key("nest"), .key("zip")])
+        precondition(json.encode(error.path().steps) == .ok(#"[0,"nest","zip"]"#))
+    }
+
+    let short: Result<Bird, JsonError> = json.decode(#"{"name":"wren","nest":{"zip":1}}"#)
+    if let error = short.err() {
+        precondition(f"{error}" == #"missing JSON key "city" at nest.city"#)
+    }
+    // The path is no part of the comparison.
+    precondition(short.err() == .some(.missingKey("city")))
+}
+```
+
+A program that answers a request can match on the case, pass `path()` on as
+text or as data, and word the message itself. The error holds the names of
+keys, positions and the expected type. It never holds the value, which may be
+a password.
+
+As text, a key that is not a plain name stands in brackets and quotes, as in
+`prices["EUR/USD"]`. A key `"3"` is written `["3"]` and a position `[3]`.
+
+The path is empty if the outermost value has the wrong type. A syntax error
+has no path either. Its message gives the byte offset. A wrong case name of an
+enum is reported at the enum and not at its `case` key.
+
+A handwritten `Decode` needs nothing for this. Its error gets the path of the
+value it was called for. An error of one of its fields already has a longer
+path and keeps it. If the decoder handles an error and returns a new one, the
+new one belongs to the value that the decoder reads.
+
+```finch
+import json
+
+struct Even { let value: Int }
+
+impl Decode for Even {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Even, DecodeError> {
+        let value = decoder.integer()?
+        if value % 2 != 0 { return .err(.invalidValue("an even number")) }
+        return .ok(Even(value: value))
+    }
+}
+
+struct Pairs: Decode { let sizes: [Even] }
+
+func main() {
+    let read: Result<Pairs, JsonError> = json.decode(#"{"sizes":[2,4,5]}"#)
+    precondition(read.err().map { e in f"{e}" } == .some("invalid JSON value at sizes[2]: an even number"))
+}
+```
+
+Input that decodes does no work for paths. Finch looks for the path once,
+when `json.decode` returns an error.
+
 ## Validated wrappers
 
 To guarantee that decoded values always satisfy your domain invariants, omit `Decode` from the struct header and delegate to your validating factory in a handwritten `impl Decode`:

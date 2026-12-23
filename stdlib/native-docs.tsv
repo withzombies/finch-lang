@@ -157,7 +157,7 @@ Iterable	A source a `for` loop can traverse, including streams that need a scope
 Iterable.Iter	The cursor type used inside a traversal scope.
 Iterable.cursor	Opens a cursor in the supplied scope. Any producers belong to that scope.
 Iterable.withCursor	Opens a cursor for the body and drains its producers before returning the body's result.
-JsonError	Reports invalid syntax, field or value errors, or a null that would lose information.
+JsonError	Reports invalid syntax, field or value errors, or a null that would lose information. `path()` says where.
 JsonError.case.ambiguousNull	Nested optionals would lose information when represented as JSON null.
 JsonError.case.duplicateKey	The JSON object contains this key more than once.
 JsonError.case.invalidSyntax	The input is malformed JSON.

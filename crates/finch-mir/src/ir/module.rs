@@ -105,6 +105,7 @@ impl MirModule {
             is_send,
             can_cycle,
             reaches_cycle,
+            beside_tag: None,
             has_drop: false,
             span,
         });
