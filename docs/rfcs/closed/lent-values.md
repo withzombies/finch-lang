@@ -338,7 +338,7 @@ such a block for their own resource and have no check at all.
 **Hardly.** A closure with captured variables could stay on the stack when it goes to a
 trait method. That call took 31 ns, compared with 25 ns for a known function and 14 ns for
 a closure without captures. While measuring this we found a much larger cost, which the
-word does not remove: [calls that pass a shared object](../../shared-object-calls.md).
+word does not remove: [calls that pass a shared object](../open/shared-object-calls.md).
 
 ## What the number must still do
 

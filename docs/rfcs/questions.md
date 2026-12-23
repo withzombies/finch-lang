@@ -65,3 +65,20 @@ without these answers. They matter before moving becomes the default.
     hides are hidden today. *Recommended: no guessing, and a way for a program to mark its
     own headers.*
 21. **Should `SecretBytes` overwrite its memory when it is released?**
+
+## Passing shared objects
+
+[RFC](open/shared-object-calls.md#unresolved-questions). Tasks that share an object, or only
+use objects that were once shared, wait for each other. Numbers 22 to 27 are taken elsewhere.
+
+28. **May the gate that all shared objects use be repaired first, on its own?**
+    *Recommended: yes.* It was most of the loss in a Wisp test, and only the runtime changes.
+29. **What decides whether calls borrow their arguments?** *Recommended: at least 10% more
+    requests in Wisp with 8 tasks,* measured after the gate is repaired.
+30. **At a call through a closure or a trait, may the type decide?** Objects are borrowed, and
+    arrays, strings and values that hold them are handed over. *Recommended: yes.* Otherwise
+    a closure that builds an array would copy it each time.
+31. **May a temporary value live until the call returns?** Today a function can free it
+    earlier. *Recommended: yes,* with a limit of 5% on peak memory.
+32. **Should a program be able to mark an object as never freed?** *Recommended: no.* Look
+    again if one shared object is still slow after that.
