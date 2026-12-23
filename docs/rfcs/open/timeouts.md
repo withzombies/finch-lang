@@ -497,7 +497,7 @@ Each step can land alone.
 | 1 | Write the contract, add the missing tests, treat a negative limit as 0 | The tests pass on both systems |
 | 2 | `flattened`, used in the nine calls that need it | |
 | 3 | SQLite and HTTP notice a cancelled token | A server stops while a handler is in a query |
-| 4 | `Duration` for every limit, with `nil` for *no limit* | No call reads 0 as *no limit* any more |
+| 4 | `Duration` for every limit, wait, pause and delay, with `nil` for *no limit*. The new form is added beside the old one, each module moves over, and the old one is removed last. | No call takes a plain number of milliseconds, and none reads 0 as *no limit* |
 | 5 | PostgreSQL: keep the secret and send the request | A test sees the query disappear on a real server, and 1,000 cancelled queries at once stay within the limit |
 | 6 | The prototype for recursion | It stays within the limits in [section 8](#8-a-recursion-without-a-loop) |
 
