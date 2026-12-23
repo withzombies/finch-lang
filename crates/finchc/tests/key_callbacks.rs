@@ -13,7 +13,11 @@ fn finishes(release: bool) {
     let out = common::run_bounded(&mut Command::new(&program), Duration::from_secs(60));
     let printed = String::from_utf8_lossy(&out.stdout);
     let errors = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(printed, "finished\n", "{}: {errors}", out.status);
+    assert_eq!(
+        printed, "ok key_callbacks every key was stored and every limit arrived\n",
+        "{}: {errors}",
+        out.status
+    );
     assert!(out.status.success(), "{}: {errors}", out.status);
 }
 

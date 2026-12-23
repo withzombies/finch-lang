@@ -247,5 +247,5 @@ func main() {
     finishesInAChildTask()
     worksWithoutALimit()
     aCacheStopsInTheComparison()
-    print("finished")
+    print("ok key_callbacks every key was stored and every limit arrived")
 }
