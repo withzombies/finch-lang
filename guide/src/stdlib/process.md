@@ -323,6 +323,14 @@ room in a full input pipe. A sibling on the same worker can still cancel
 that wait. A `waitWithTimeout` that runs out of time leaves both pipes and
 the child available for your next call.
 
+**When a child ends.** `withChild` and `child.use` end it when their block
+ends, also on an error or a cancellation. After a bare `spawn`, the final
+release of the `Child` does that. The limit from `.timeoutMs(n)` ends it too,
+and so does a [deadline](tasks.md) that was already around the call that
+started it. A `withTimeout` around other work in the same task does not
+touch the child. `run`, `runCommand` and `pipeline` wait for their children,
+so there a cancellation of the waiting task ends them.
+
 If the child stops reading, a write can wait indefinitely. Set a deadline
 on the command. When you know the whole input in advance, prefer
 `process.runCommand(cmd.stdinText(text))`. It drains the output while

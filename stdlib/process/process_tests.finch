@@ -16,7 +16,9 @@ func runCountPipelineVia<R: ProcessRunner>(_ runner: R, text: String) -> Result<
     return okOut.stdoutTrimmed()
 }
 
+@Test import fs
 @Test import tasks
+@Test import tempfile
 
 @Test
 func useExistingChildOnErrorAndCancellation() {
@@ -546,14 +548,67 @@ func noWriteContinuesInTheMiddleOfACancelledOne() {
     // The child reads nothing at first, so a long line fills the pipe. Later there is room.
     let cmd = Command.new("/bin/sh").arg("-c").arg("sleep 0.3; cat > /dev/null").stdinPiped().timeoutMs(10_000)
     var later: Result<Void, ProcessError> = .ok(())
-    // The timeout can also end the child, which is a known bug. See "A timeout can end a
-    // child process" in docs/callbacks-under-locks.md. So this ignores how the child ended.
-    let _: Result<Void, ProcessError> = withChild(cmd) { child in
+    let result: Result<Void, ProcessError> = withChild(cmd) { child in
         #expect(child.writeStdinLine("whole").isOk)
         let cut = tasks.withTimeout(milliseconds: 100) { child.writeStdinLine("a".repeating(1_000_000)) }
         #expect(cut == .err(.expired))
         later = child.writeStdinLine("next")
         return .ok(())
     }
-    #expect(later == .err(.closed))
+    #expect(result == .ok(()) && later == .err(.closed))
+}
+
+// Whether a process with this number ends soon. Cleanup can outlast the call that started it.
+func endsSoon(_ pid: String) -> Bool {
+    let wait = "for i in $(seq 200); do kill -0 \"$0\" 2>/dev/null || exit 0; sleep 0.05; done; exit 1"
+    return runCommand(Command.new("/bin/sh").arg("-c").arg(wait).arg(pid)).map { out in out.success() }.unwrapOr(false)
+}
+
+@Test
+func aCaptureCallEndsItsChildWhenTimeRunsOut() {
+    let result: Result<Void, fs.FsError> = tempfile.withTempFile { file in
+        let cmd = Command.new("/bin/sh").arg("-c").arg("echo $$ > \"$0\"; exec sleep 30").arg(file.path())
+        #expect(tasks.withTimeout(milliseconds: 300) { runCommand(cmd) }.isErr)
+        let pid = (file.readString()?).trimmed()
+        #expect(!pid.isEmpty && endsSoon(pid))
+        return .ok(())
+    }
+    #expect(result.isOk)
+}
+
+@Test
+func aTimeLimitAroundOtherWorkLeavesAStartedChildAlone() {
+    let cat = Command.new("cat").stdinPiped().timeoutMs(20_000)
+    let result: Result<Void, ProcessError> = withChild(cat) { child in
+        for n in 0..<50 {
+            let other = tasks.withTimeout(milliseconds: 2) { () -> Result<Void, ProcessError> in
+                tasks.sleep(milliseconds: 5000)
+                return .ok(())
+            }
+            #expect(other == .err(.expired))
+            child.writeStdinLine(f"{n}")?
+            #expect(child.readStdoutLine()? == .some(f"{n}"))
+        }
+        return .ok(())
+    }
+    #expect(result == .ok(()))
+}
+
+@Test
+func aChildEndsWithItsBlockAlsoWhenThatIsCancelled() {
+    let cmd = Command.new("sleep").arg("30").stdinPiped()
+    var pids: [String] = []
+    let failed: Result<Void, ProcessError> = withChild(cmd) { child in
+        pids = pids.appending(f"{child.pid()}")
+        return .err(.closed)
+    }
+    #expect(failed == .err(.closed))
+    let cut = tasks.withTimeout(milliseconds: 50) {
+        withChild(cmd) { child in
+            pids = pids.appending(f"{child.pid()}")
+            return child.wait()
+        }
+    }
+    #expect(cut.isErr && pids.count == 2)
+    #expect(pids.allSatisfy(endsSoon))
 }

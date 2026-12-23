@@ -111,6 +111,9 @@ pub(super) struct Job {
     pub(super) shared: Arc<Shared>,
     deadline: Option<Instant>,
     timeout_ms: i64,
+    /// The task that waits for the whole job. Its cancellation ends the job.
+    /// Nobody waits for a started child like that, and a `withTimeout` around
+    /// other work in the starting task must not end it.
     caller: Option<Weak<Task>>,
 }
 
@@ -159,7 +162,10 @@ impl Job {
             shared: Arc::default(),
             deadline,
             timeout_ms,
-            caller: current_task().as_ref().map(Arc::downgrade),
+            caller: current_task()
+                .filter(|_| mode == Mode::Capture)
+                .as_ref()
+                .map(Arc::downgrade),
         };
         {
             let mut state = job.shared.lock();

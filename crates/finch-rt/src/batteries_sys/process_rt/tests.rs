@@ -419,7 +419,7 @@ fn timeout_stops_upstream_after_fast_last_stage_and_collects_once() {
 }
 
 #[test]
-fn one_permit_full_streams_cancel_and_reap_without_blocking_other_tasks() {
+fn one_permit_full_streams_stop_and_reap_without_blocking_other_tasks() {
     use crate::sched::sysmon::RuntimeConfig;
     use crate::sched::task::TaskTerminal;
     use crate::sched::worker::{Runtime, WorkerForeignGuard};
@@ -431,39 +431,88 @@ fn one_permit_full_streams_cancel_and_reap_without_blocking_other_tasks() {
     })
     .unwrap();
     let (tx, rx) = mpsc::channel();
-    let reader = runtime.spawn(move || {
-        let _guard = WorkerForeignGuard::enter();
-        let data = "x".repeat(2048);
-        let job = Job::begin(spec(script(&format!(
-            "trap '' TERM\nwhile :; do printf %s {data}; printf %s {data} >&2; done"
-        ))),Mode::Stream).unwrap();
-        let shared = job.shared.clone();
-        let pid = job.pid();
-        let monitor = std::thread::spawn(move || job.monitor());
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(5) {
-            if shared.lock().queued == [4,4] { break; }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert_eq!(shared.lock().queued,[4,4]);
-        tx.send(pid).unwrap();
-        monitor.join().unwrap();
-        let state = shared.lock();
-        assert!(matches!(&state.done, Some(Err(Fault::System(_, message))) if message == "task cancelled"));
-        assert_eq!(state.events.len(),8);
-        assert!(state.events.iter().all(|(_,chunk)| chunk.len() <= owner::CHUNK));
-    }).unwrap();
-    let pid = rx.recv_timeout(Duration::from_secs(6)).unwrap();
+    let reader = runtime
+        .spawn(move || {
+            let _guard = WorkerForeignGuard::enter();
+            let data = "x".repeat(2048);
+            let job = Job::begin(
+                spec(script(&format!(
+                    "trap '' TERM\nwhile :; do printf %s {data}; printf %s {data} >&2; done"
+                ))),
+                Mode::Stream,
+            )
+            .unwrap();
+            let shared = job.shared.clone();
+            let pid = job.pid();
+            let monitor = std::thread::spawn(move || job.monitor());
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(5) {
+                if shared.lock().queued == [4, 4] {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(shared.lock().queued, [4, 4]);
+            tx.send((pid, shared.clone())).unwrap();
+            monitor.join().unwrap();
+            let state = shared.lock();
+            assert!(
+                matches!(&state.done, Some(Err(Fault::System(code, _))) if *code == PROC_ERR_CLOSED)
+            );
+            assert_eq!(state.events.len(), 8);
+            assert!(
+                state
+                    .events
+                    .iter()
+                    .all(|(_, chunk)| chunk.len() <= owner::CHUNK)
+            );
+        })
+        .unwrap();
+    let (pid, shared) = rx.recv_timeout(Duration::from_secs(6)).unwrap();
     let (progress, ack) = mpsc::channel();
     let peer = runtime.spawn(move || progress.send(()).unwrap()).unwrap();
     let advanced = ack.recv_timeout(Duration::from_secs(3));
-    runtime.cancel(&reader, 0);
+    shared.lock().stop = true;
+    shared.changed.notify_all();
     assert_eq!(reader.join_blocking(), TaskTerminal::Completed);
     assert_eq!(peer.join_blocking(), TaskTerminal::Completed);
     reaped(pid);
     assert!(advanced.is_ok());
     runtime.shutdown();
 }
+/// A `withTimeout` in the starting task raises the same signal for a moment.
+#[test]
+fn a_started_child_outlives_a_cancellation_of_the_starting_task() {
+    use crate::sched::{Runtime, RuntimeConfig, TaskTerminal};
+
+    let rt = Runtime::with_config(RuntimeConfig::default()).unwrap();
+    for mode in [Mode::Interactive, Mode::Stream] {
+        let (tx, rx) = mpsc::channel();
+        let (finish, finished) = mpsc::channel::<()>();
+        let starter = rt
+            .spawn(move || {
+                let job = Job::begin(spec(stage("sleep", &["15"])), mode).unwrap();
+                tx.send(job).unwrap();
+                // Stay alive and cancelled while the monitor looks.
+                finished.recv().unwrap();
+            })
+            .unwrap();
+        let job = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (pid, shared) = (job.pid(), job.shared.clone());
+        rt.cancel(&starter, 0);
+        let monitor = std::thread::spawn(move || job.monitor());
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(shared.lock().done.is_none(), "the child still runs");
+        shared.lock().stop = true;
+        shared.changed.notify_all();
+        monitor.join().unwrap();
+        reaped(pid);
+        finish.send(()).unwrap();
+        assert_eq!(starter.join_blocking(), TaskTerminal::Completed);
+    }
+    rt.shutdown();
+}
+
 #[test]
 fn process_waits_leave_the_only_worker_free_for_the_cancelling_peer() {
     use crate::sched::park::ParkState;
