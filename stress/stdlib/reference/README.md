@@ -1,7 +1,8 @@
 # Standard library tests from other projects
 
 The 52 importable modules and the prelude each have three test groups
-inspired by three different projects. The 159 groups draw on 63 upstream
+inspired by three different projects, and `sync` has three more for its
+cache. The 162 groups draw on 66 upstream
 repositories. The tables follow the [API index](../../../guide/src/api/index.md).
 Open a module to see its Finch assertions and the exact upstream test
 file, revision and line above each `@Test`. The projects in a row appear
@@ -84,7 +85,7 @@ also compare generated inputs against independent implementations.
 | Finch tests | Upstream projects | What the tests cover |
 | --- | --- | --- |
 | [`tasks`](tasks.finch) | CPython, Tokio, Kotlin coroutines | Nested failures, task context, retry limits |
-| [`sync`](sync.finch) | Go, CPython, Tokio | Snapshot isolation, full queues, reentrant one-time calls |
+| [`sync`](sync.finch) | Go, CPython, Tokio, Caffeine, moka, quick_cache | Snapshot isolation, full queues, reentrant one-time calls, cached values during a reload and after a cancelled or failed load |
 | [`streams`](streams.finch) | Tokio, Kotlin coroutines, RxJava | Empty inputs, unequal zip lengths, early termination |
 | [`log`](log.finch) | Go, CPython, zap | Sibling attributes, log levels, independent sinks |
 | [`trace`](trace.finch) | OpenTelemetry Go, OpenTelemetry Python, tracing | Flags and IDs, event snapshots, restoring parent spans |

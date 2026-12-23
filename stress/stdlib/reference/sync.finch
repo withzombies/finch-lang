@@ -1,4 +1,6 @@
 @Test import sync
+@Test import tasks
+@Test import time
 
 // https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/sync/map_test.go#L241
 @Test
@@ -44,4 +46,61 @@ func aClaimIsVisibleEvenWhileItsBodyIsRunning() {
         #expect(!inner)
     }
     #expect(outer && total == 1 && !flag.tryClaim())
+}
+
+// A clock that the test moves.
+class Hand { let at: Atomic<Int> = Atomic(0) }
+
+// Caffeine reloads in the background and gives even the first caller the old value. In
+// Finch the first caller loads on its own task, and the others get the old value.
+// https://github.com/ben-manes/caffeine/blob/b56fc9b48e177b94862737306105cbd6ede18cc0/caffeine/src/test/java/com/github/benmanes/caffeine/cache/RefreshAfterWriteTest.java#L104
+@Test
+func anOldValueIsReadWithoutWaitingForItsReload() {
+    let hand = Hand()
+    let cache = sync.Cache<Int, Int, Never>.new(
+        atMost: 16, lasting: .some(time.Duration.minutes(1)), staleFor: time.Duration.minutes(1),
+        clock: { time.Duration.milliseconds(hand.at.read()) })
+    #expect(cache.get(1) { .ok(10) } == .ok(10))
+    _ = hand.at.add(60_000)
+    let reloaded = cache.get(1) {
+        // This load is still running, so a second one would be a mistake.
+        par let other = cache.get(1) { .ok(-1) }
+        #expect(other == .ok(10))
+        return .ok(20)
+    }
+    #expect(reloaded == .ok(20) && cache.get(1) { .ok(-1) } == .ok(20))
+}
+
+// https://github.com/moka-rs/moka/blob/661777ee0d7aeffc8b05c019fa1c558457f01ef6/src/future/cache.rs#L4894
+@Test
+func anAbortedLoadLeavesItsKeyToTheNextCaller() {
+    let cache = sync.Cache<Int, Int, String>.new(atMost: 16, lasting: nil)
+    let stop = tasks.Cancellation()
+    let begun = Semaphore(1)
+    begun.acquire()
+    withScope { scope in
+        scope.spawn {
+            let cut = tasks.withCancellation(stop) {
+                cache.get(1) {
+                    begun.release()
+                    tasks.sleep(milliseconds: 60_000)
+                    return .err("not reached")
+                }
+            }
+            #expect(cut.isErr)
+        }
+        begun.acquire()
+        stop.cancel()
+        #expect(cache.get(1) { .ok(5) } == .ok(5))
+    }
+    #expect(cache.count() == 1 && cache.get(1) { .ok(6) } == .ok(5))
+}
+
+// https://github.com/arthurprs/quick-cache/blob/c83355980eac6efeaf4fcee3dccd16285990e6f0/tests/loader_cleanup.rs#L8
+@Test
+func aFailedLoadReleasesItsKey() {
+    let cache = sync.Cache<String, Int, String>.new(atMost: 100, lasting: nil)
+    #expect(cache.get("failed-load") { .err("failed") } == .err("failed"))
+    #expect(cache.count() == 0)
+    #expect(cache.get("failed-load") { .ok(42) } == .ok(42))
 }
