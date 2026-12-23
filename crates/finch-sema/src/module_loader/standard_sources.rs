@@ -43,8 +43,10 @@ standard_modules! {
     "sync" => STD_SYNC [
         "sync/sync",
         "sync/concurrent",
+        "sync/flights",
         "sync/sync_tests",
         "sync/concurrent_tests",
+        "sync/flights_tests",
     ],
     "streams" => STD_STREAMS ["streams/streams"],
     "json" => STD_JSON ["json/json", "json/json_tests"],

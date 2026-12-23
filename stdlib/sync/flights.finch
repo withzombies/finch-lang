@@ -1,0 +1,149 @@
+// Let one task work on a key while others wait for that key only. This file is
+// internal to `sync`. `ConcurrentMap` uses it to run its callbacks.
+//
+// ```finch
+// import sync
+// func main() {
+//     let sizes = sync.ConcurrentMap<String, Int>.new()
+//     let total = sizes.getOrInsert("total") { 1 + sizes.getOrInsert("part") { 2 } }
+//     precondition(total == 3 && sizes.get("part") == .some(2))
+// }
+// ```
+
+// Private helpers
+
+// The work on one key. Every task that asks for the key holds a reference, and its
+// owner's `Flights` only a weak one. The last task that leaves releases the flight,
+// also when it is cancelled, so no cleanup has to run and no key stays behind.
+class Flight<K: Hashable & Send, R: Send> {
+    let key: K
+    let result: Mutex<R?>
+    let detached: Atomic<Int>
+}
+
+impl<K: Hashable & Send, R: Send> Flight<K, R> {
+    // Whether the table still knows this flight. Only the owner of the table changes
+    // that, so the answer stays true for the rest of the owner's turn.
+    func isCurrent() -> Bool { self.detached.read() == 0 }
+
+    // Run `work` as the only task of this flight. A task that is cancelled inside
+    // `work` leaves, and the next one runs its own. A task that already works on this
+    // flight stops the program here, because it would wait for itself.
+    func alone<T>(_ work: () -> T) -> T {
+        self.result.withLock { known in (known, work()) }
+    }
+
+    // Return the shared result, or run `load` and share what it returns. An error can
+    // be a result too. If `load` returns `nil`, nothing is shared and the next task
+    // runs its own. Return `nil` when the flight was forgotten before it started, so
+    // that the caller looks at the table again.
+    func share(_ load: () -> R?) -> R? {
+        self.result.withLock { known in
+            if known.isSome { return (known, known) }
+            if !self.isCurrent() { return (known, nil) }
+            let loaded = load()
+            return (loaded, loaded)
+        }
+    }
+}
+
+class FlightSlot<K: Hashable & Send, R: Send> {
+    weak var flight: Flight<K, R>?
+}
+
+// The flights of one table. An actor owns this together with its values. It can then
+// look for a value and join a flight in one turn. No method waits.
+//
+// A released flight leaves an empty slot without its key or result. Half of the slots
+// can be empty before `join` removes them, or `spareSlots` if that is more.
+class Flights<K: Hashable & Send, R: Send> {
+    var slots: [Int: [FlightSlot<K, R>]] = [:]
+    var sweepAt: Int = spareSlots
+}
+
+let spareSlots: Int = 8
+
+impl<K: Hashable & Send, R: Send> Flights<K, R> {
+    // Return the flight of `key`, or start one.
+    func join(_ key: K) -> Flight<K, R> {
+        if let known = self.find(key) { return known }
+        if self.slots.count >= self.sweepAt { self.sweep() }
+        let flight = Flight<K, R>(key: key, result: Mutex(nil), detached: Atomic(0))
+        let hash = hashOf(key)
+        let others = (self.slots[hash] ?? []).filter { slot in slot.flight.isSome }
+        self.slots = self.slots.inserting(others.appending(FlightSlot(flight: .some(flight))), forKey: hash)
+        return flight
+    }
+
+    // Return the flight of `key` while a task still holds it.
+    func find(_ key: K) -> Flight<K, R>? {
+        if self.slots.isEmpty { return nil }
+        for slot in self.slots[hashOf(key)] ?? [] {
+            if let flight = slot.flight { if flight.key == key { return .some(flight) } }
+        }
+        return nil
+    }
+
+    // End a flight. Return whether it was current, so its value may be kept. Tasks that
+    // already joined still get its result, and whoever asks later starts a new one.
+    func land(_ flight: Flight<K, R>) -> Bool {
+        if !flight.isCurrent() { return false }
+        self.forget(flight.key)
+        return true
+    }
+
+    // Detach the flight of `key`. Its result will not be kept.
+    func forget(_ key: K) {
+        guard let flight = self.find(key) else { return }
+        _ = flight.detached.add(1)
+        let hash = hashOf(key)
+        let others = (self.slots[hash] ?? []).filter { slot in
+            if let other = slot.flight {
+                other.isCurrent()
+            } else {
+                false
+            }
+        }
+        self.slots = if others.isEmpty {
+            self.slots.removing(hash)
+        } else {
+            self.slots.inserting(others, forKey: hash)
+        }
+    }
+
+    // Detach every flight.
+    func forgetAll() {
+        for same in self.slots.values() {
+            for slot in same { if let flight = slot.flight { _ = flight.detached.add(1) } }
+        }
+        self.slots = [:]
+        self.sweepAt = spareSlots
+    }
+
+    // How many flights a task still holds.
+    func count() -> Int {
+        var held = 0
+        for same in self.slots.values() {
+            for slot in same { if slot.flight.isSome { held += 1 } }
+        }
+        return held
+    }
+
+    // Each sweep has at least as many new slots before it as it keeps, so a join does
+    // the same work on average however many flights there are.
+    func sweep() {
+        var kept: [Int: [FlightSlot<K, R>]] = [:]
+        for (hash, same) in self.slots {
+            let held = same.filter { slot in slot.flight.isSome }
+            if !held.isEmpty { kept = kept.inserting(held, forKey: hash) }
+        }
+        self.slots = kept
+        self.sweepAt = if kept.count > spareSlots / 2 { kept.count * 2 } else { spareSlots }
+    }
+}
+
+func hashOf<K: Hashable>(_ key: K) -> Int {
+    let hasher = Hasher()
+    key.hash(into: hasher)
+    return hasher.finish()
+}

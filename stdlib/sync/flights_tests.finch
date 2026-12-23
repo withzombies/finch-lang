@@ -1,0 +1,248 @@
+// One task works on a key. The others wait, take over or share the result.
+
+@Test import tasks
+
+typealias Loaded = Result<Int, String>
+
+// A small cache without a bound, as `sync.Cache` could use the helper.
+actor LoadTable {
+    var kept: [String: Int] = [:]
+    let flights: Flights<String, Loaded>
+}
+
+enum Found {
+    case value(Int)
+    case flight(Flight<String, Loaded>)
+}
+
+impl LoadTable {
+    func find(_ key: String) -> Found {
+        if let value = self.kept[key] { return .value(value) }
+        return .flight(self.flights.join(key))
+    }
+
+    func land(_ flight: Flight<String, Loaded>, _ loaded: Loaded) {
+        if !self.flights.land(flight) { return }
+        if case let .ok(value) = loaded { self.kept = self.kept.inserting(value, forKey: flight.key) }
+    }
+
+    func forget(_ key: String) {
+        self.flights.forget(key)
+        self.kept = self.kept.removing(key)
+    }
+
+    func forgetAll() {
+        self.flights.forgetAll()
+        self.kept = [:]
+    }
+
+    func inFlight() -> Int { self.flights.count() }
+    func slots() -> Int { self.flights.slots.count }
+}
+
+func loadTable() -> LoadTable { LoadTable(flights: Flights()) }
+
+func load(_ table: LoadTable, _ key: String, _ make: () -> Loaded) -> Loaded {
+    while true {
+        match table.find(key) {
+            case let .value(value) => { return .ok(value) }
+            case let .flight(flight) => {
+                let answer = flight.share {
+                    let loaded = make()
+                    table.land(flight, loaded)
+                    return .some(loaded)
+                }
+                if let loaded = answer { return loaded }
+            }
+        }
+    }
+}
+
+// Tasks wait here until another one opens it, so the tests need no fixed times.
+class Gate { let closed: Semaphore }
+
+impl Gate {
+    static func new() -> Gate {
+        let closed = Semaphore(1)
+        closed.acquire()
+        return Gate(closed: closed)
+    }
+
+    func open() { self.closed.release() }
+    func pass() { self.closed.withPermit {} }
+}
+
+@Test
+func syncFlightLoadsOnceForAllWhoWait() {
+    let table = loadTable()
+    let loads = Atomic(0)
+    withScope { scope in
+        for _ in 0..<100 {
+            scope.spawn {
+                let loaded = load(table, "oslo") {
+                    _ = loads.add(1)
+                    tasks.sleep(milliseconds: 20)
+                    return .ok(7)
+                }
+                #expect(loaded == .ok(7))
+            }
+        }
+    }
+    #expect(loads.read() == 1)
+    #expect(table.inFlight() == 0)
+}
+
+@Test
+func syncFlightGivesAnErrorToAllWhoWaitAndKeepsNone() {
+    let table = loadTable()
+    let loads = Atomic(0)
+    let joined = Atomic(0)
+    let all = Gate.new()
+    withScope { scope in
+        for _ in 0..<10 {
+            scope.spawn {
+                guard case let .flight(flight) = table.find("oslo") else { return }
+                if joined.add(1) == 10 { all.open() }
+                let answer = flight.share {
+                    _ = loads.add(1)
+                    all.pass()
+                    table.land(flight, .err("offline"))
+                    return .some(.err("offline"))
+                }
+                #expect(answer == .some(.err("offline")))
+            }
+        }
+    }
+    #expect(loads.read() == 1)
+    #expect(load(table, "oslo") { .ok(1) } == .ok(1))
+}
+
+@Test
+func syncFlightPassesToTheNextWaiterWhenItsLoaderIsCancelled() {
+    let table = loadTable()
+    let started = Gate.new()
+    withScope { scope in
+        scope.spawn {
+            let cut = tasks.withTimeout(milliseconds: 100) { () -> Loaded in
+                load(table, "oslo") {
+                    started.open()
+                    tasks.sleep(milliseconds: 60_000)
+                    return .ok(1)
+                }
+            }
+            #expect(cut.isErr)
+        }
+        started.pass()
+        for _ in 0..<3 { scope.spawn { #expect(load(table, "oslo") { .ok(2) } == .ok(2)) } }
+    }
+    #expect(table.inFlight() == 0)
+}
+
+@Test
+func syncFlightLetsAWaiterLeave() {
+    let table = loadTable()
+    let started = Gate.new()
+    let left = Gate.new()
+    withScope { scope in
+        scope.spawn {
+            let loaded = load(table, "oslo") {
+                started.open()
+                left.pass()
+                return .ok(1)
+            }
+            #expect(loaded == .ok(1))
+        }
+        started.pass()
+        let cut = tasks.withTimeout(milliseconds: 5) { () -> Loaded in load(table, "oslo") { .ok(2) } }
+        #expect(cut.isErr)
+        left.open()
+    }
+    #expect(load(table, "oslo") { .ok(3) } == .ok(1))
+}
+
+@Test
+func syncFlightLeavesNoRecordOfCancelledLoads() {
+    let table = loadTable()
+    for n in 0..<200 {
+        let cut = tasks.withTimeout(milliseconds: 1) { () -> Loaded in
+            load(table, f"key {n}") {
+                tasks.sleep(milliseconds: 60_000)
+                return .ok(n)
+            }
+        }
+        #expect(cut.isErr)
+    }
+    #expect(table.inFlight() == 0)
+    #expect(table.slots() <= spareSlots)
+}
+
+@Test
+func syncFlightThatIsForgottenIsSharedButNotKept() {
+    let table = loadTable()
+    for all in [false, true] {
+        let started = Gate.new()
+        let newer = Gate.new()
+        withScope { scope in
+            scope.spawn {
+                let old = load(table, "oslo") {
+                    started.open()
+                    newer.pass()
+                    return .ok(1)
+                }
+                #expect(old == .ok(1))
+            }
+            started.pass()
+            if all {
+                table.forgetAll()
+            } else {
+                table.forget("oslo")
+            }
+            // The old load still runs and does not hold up the new one.
+            #expect(load(table, "oslo") { .ok(2) } == .ok(2))
+            newer.open()
+        }
+        #expect(load(table, "oslo") { .ok(3) } == .ok(2))
+        table.forget("oslo")
+    }
+}
+
+@Test
+func syncFlightThatWasForgottenBeforeItStartedAsksAgain() {
+    let flights = Flights<String, Int>()
+    let flight = flights.join("oslo")
+    flights.forget("oslo")
+    #expect(flight.share { .some(1) } == nil)
+    #expect(!flights.land(flight))
+    #expect(flights.find("oslo").isNone)
+}
+
+struct SameHash: Hashable, Equatable {
+    let id: Int
+}
+
+impl SameHash {
+    func hash(into hasher: Hasher) { hasher.combine(1) }
+}
+
+@Test
+func syncFlightsKeepKeysWithTheSameHashApart() {
+    let flights = Flights<SameHash, Int>()
+    let one = flights.join(SameHash(id: 1))
+    let two = flights.join(SameHash(id: 2))
+    #expect(flights.count() == 2)
+    #expect(flights.land(one))
+    #expect(flights.count() == 1 && two.isCurrent() && !one.isCurrent())
+    #expect(flights.find(SameHash(id: 1)).isNone && flights.find(SameHash(id: 2)).isSome)
+}
+
+@Test
+func syncFlightsSurviveASweep() {
+    let flights = Flights<Int, Int>()
+    var held: [Flight<Int, Int>] = []
+    for n in 0..<100 {
+        held = held.appending(flights.join(n))
+        _ = flights.join(1000 + n)
+    }
+    #expect(flights.count() == 100)
+    for flight in held { #expect(flight.isCurrent() && flights.find(flight.key).isSome) }
+}
