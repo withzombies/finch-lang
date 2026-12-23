@@ -17,6 +17,9 @@ import datetime
 import encoding
 import endian
 
+@Test import json
+@Test import sql
+
 /// A fresh UUIDv4 with 122 random bits.
 pub func v4() -> Result<Uuid, UuidError> {
     assemble(crypto.randomBytes(16), millis: nil)
@@ -67,6 +70,20 @@ impl Uuid {
 
     /// Read the four version bits from the identifier.
     pub func version() -> Int { Int((self.high >> 12) & 15) }
+}
+
+/// Written as lower-case text with hyphens, such as in JSON.
+impl Encode for Uuid {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        self.description().encode(to: encoder)
+    }
+}
+
+/// Read from text in either case. Anything else is an invalid value.
+impl Decode for Uuid {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Uuid, DecodeError> {
+        Uuid.parse(decoder.string()?).mapError { _ in DecodeError.invalidValue("Uuid") }
+    }
 }
 
 /// An invalid text or byte representation, a timestamp outside the v7 range, or a
@@ -172,4 +189,42 @@ func generatedVersionAndVariantBits() {
     }
     #expect(v4().map { id in id.version() } == .ok(4))
     #expect(v7().map { id in id.version() } == .ok(7))
+}
+
+struct UuidRecord: Encode, Decode, Equatable, Debug {
+    let id: Uuid
+    let parent: Uuid?
+}
+
+@Test
+func codecUsesLowerCaseText() {
+    guard case let .ok(id) = Uuid.parse("017F22E2-79B0-7CC3-98C4-DC0C0C07398F") else {
+        #expect(false)
+        return
+    }
+    let record = UuidRecord(id: id, parent: nil)
+    let text = "{\"id\":\"017f22e2-79b0-7cc3-98c4-dc0c0c07398f\",\"parent\":null}"
+    #expect(json.encode(record) == .ok(text))
+    let same: Result<UuidRecord, JsonError> = json.decode(text)
+    #expect(same == .ok(record))
+    let upper: Result<Uuid, JsonError> = json.decode("\"017F22E2-79B0-7CC3-98C4-DC0C0C07398F\"")
+    #expect(upper == .ok(id))
+}
+
+@Test(arguments: ["\"\"", "\"bad-id\"", "\"017f22e279b07cc398c4dc0c0c07398f\"", "7", "null"])
+func codecRefusesWhatIsNotAUuid(_ text: String) {
+    let read: Result<Uuid, JsonError> = json.decode(text)
+    #expect(read.isErr)
+    if text.hasPrefix("\"") { #expect(read == .err(.invalidValue("Uuid"))) }
+}
+
+@Test
+func codecReadsAnSqlRow() {
+    guard case let .ok(id) = v7() else {
+        #expect(false)
+        return
+    }
+    let row = sql.SqlRow(columns: ["id", "parent"], values: [.text(id.description()), .nullValue])
+    let read: Result<UuidRecord, SqlError> = sql.decodeRow(row)
+    #expect(read == .ok(UuidRecord(id: id, parent: nil)))
 }

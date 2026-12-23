@@ -113,6 +113,24 @@ func main() -> Result<Void, UuidError> {
 }
 ```
 
+A `Uuid` can be a field of a type with derived codecs. It is written as
+lower-case text and read in either case. The same type reads a UUID column of
+an SQL row. Text that is not a UUID gives `.invalidValue("Uuid")`.
+
+```finch
+import json
+import uuid
+
+struct Bird: Encode, Decode, Equatable { let id: Uuid }
+
+func main() {
+    let text = "{\"id\":\"017f22e2-79b0-7cc3-98c4-dc0c0c07398f\"}"
+    let bird: Result<Bird, JsonError> = json.decode(text)
+    precondition(bird.isOk)
+    precondition(bird.map({ b in json.encode(b) }) == .ok(.ok(text)))
+}
+```
+
 `uuid.v4()` draws all variable bits from the OS. `uuid.v7()` puts 48
 bits of Unix milliseconds first and draws the other 74 variable bits
 from the OS. Both return `Result<Uuid, UuidError>` and report entropy
