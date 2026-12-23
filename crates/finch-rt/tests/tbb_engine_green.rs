@@ -404,7 +404,7 @@ fn long_calls_of_a_stage_spread_over_every_core() {
             // SAFETY: The stage receives valid element operations, a null
             // environment and a thunk of the declared type.
             .spawn(move || unsafe {
-                let source = rt_stream_from_range(0, 400, false);
+                let source = rt_stream_from_range(0, 400, false, 64, true);
                 let calls = rt_stream_par_map(
                     source,
                     CORES as i64,
