@@ -290,11 +290,8 @@ func rdKilled(_ s: Settings, _ version: Int) -> Result<Void, String> {
     let id = (done(pool.command(["CLIENT", "ID"]), "CLIENT ID")?).asInt() ?? 0
     _ = done(admin.command(["CLIENT", "KILL", "ID", f"{id}"]), "CLIENT KILL")?
     tasks.sleep(milliseconds: 100)
-    match pool.ping() {
-        case .err(.connection(_)) | .err(.closed) => {}
-        case let other => { return .err(f"the first command: {other!r}") }
-    }
-    same(pool.ping(), .ok("PONG"), "the second command")?
+    // The pool looks at the connection before it lends it, so no caller notices.
+    same(pool.ping(), .ok("PONG"), "the first command")?
     same(pool.evictedCount(), 1, "evicted connections")?
     pool.close()
     return .ok(())

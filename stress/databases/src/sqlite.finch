@@ -54,10 +54,9 @@ func checkSqlite(_ report: Report, _ s: Settings) {
         let result = sqlite.open(path).andThen { db in db.query("SELECT * FROM sqlite_master", params: none) }
         return that(result.isErr, "a text file was opened")
     }
-    report.gap("pool used inside its own transaction", because: "waits forever, see SqlError.busy in the RFC on reading rows") {
+    report.check("pool used inside its own transaction") {
         let pool = done(sqlite.openPool(":memory:", maxConnections: 1), "pool")?
-        let nested = tasks.withTimeout(milliseconds: 1500) { sql.withTransaction(pool) { _ in echo(pool, 1) } }
-        return that(match nested { case .err(.expired) => false case _ => true }, "it waited")
+        return refusedInside(pool)
     }
 }
 
@@ -191,8 +190,7 @@ func liteCounts() -> Result<Void, String> {
     same(three.lastInsertId, .some(3), "lastInsertId")?
     same((run(db, "CREATE TABLE u (n INT)")?).rowsAffected, 0, "CREATE TABLE")?
     same((run(db, "DROP TABLE u")?).rowsAffected, 0, "DROP TABLE")?
-    same((run(db, "BEGIN")?).rowsAffected, 0, "BEGIN")?
-    same((run(db, "ROLLBACK")?).rowsAffected, 0, "ROLLBACK")?
+    _ = fails(sql.exec(db, "BEGIN"), "transaction", "BEGIN as text")?
     same((run(db, "INSERT INTO t (n) VALUES (4), (5) RETURNING id")?).rowsAffected, 2, "INSERT RETURNING")?
     return same((run(db, "UPDATE t SET n = n")?).rowsAffected, 5, "UPDATE")
 }

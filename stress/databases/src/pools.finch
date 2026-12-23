@@ -46,13 +46,24 @@ func pools<K: PoolKit>(_ report: Report, _ kit: K) {
     report.check("pool session ends before commit") { endsBeforeCommit(kit) }
     report.check("pool session ends during a query") { endsDuringQuery(kit) }
     report.check("pool refuses work after close") { closedPool(kit) }
-    report.gap("pool used inside its own transaction", because: "waits forever, see SqlError.busy in the RFC on reading rows") {
+    report.check("pool used inside its own transaction") {
         let pool = kit.make(1)
-        let nested = tasks.withTimeout(milliseconds: 1500) {
-            sql.withTransaction(pool) { _ in echo(pool, 1) }
-        }
+        refusedInside(pool)?
+        same(echo(pool, 2), .ok(2), "the next query")?
         kit.close(pool)
-        return that(match nested { case .err(.expired) => false case _ => true }, "it waited")
+        return .ok(())
+    }
+}
+
+/// A transaction holds the only connection. Its own block must not wait for it.
+func refusedInside<C: sql.SqlExecutor & Send>(_ pool: C) -> Result<Void, String> {
+    let nested = tasks.withTimeout(milliseconds: 1500) {
+        sql.withTransaction(pool) { _ in echo(pool, 1) }
+    }
+    return match nested {
+        case .err(.expired) => .err("it waited")
+        case .err(.operation(.transaction(_))) => .ok(())
+        case let other => .err(f"got {other!r}")
     }
 }
 
@@ -143,9 +154,8 @@ func killedSession<K: PoolKit>(_ kit: K) -> Result<Void, String> {
     guard case let .int(id) = one(pool, kit.session())? else { return .err("no session number") }
     _ = done(sql.exec(admin, kit.end(id)), "end the session")?
     tasks.sleep(milliseconds: 300)
-    // The pool can only find out by asking. It must do so once.
-    _ = fails(echo(pool, 1), "connection", "the first query")?
-    same(echo(pool, 2), .ok(2), "the second query")?
+    // The pool looks at the connection before it lends it, so no caller notices.
+    same(echo(pool, 1), .ok(1), "the first query")?
     same(kit.evicted(pool), 1, "evicted connections")?
     kit.close(pool)
     kit.close(admin)
@@ -315,8 +325,11 @@ func outsider<C: sql.SqlExecutor & Send>(_ db: C, table: String) -> Result<Void,
 func undone<C: sql.SqlExecutor & Send>(_ db: C, _ table: String) -> Result<Int, sql.SqlError> {
     sql.withTransaction(db) { tx in
         _ = sql.exec(tx, f"INSERT INTO {table} VALUES (1)")?
-        _ = sql.exec(db, f"INSERT INTO {table} VALUES (10)")?
-        par let child = sql.exec(db, f"INSERT INTO {table} VALUES (20)")
+        // The owner of the block is refused. This must not end the transaction.
+        guard case .err(.transaction(_)) = sql.exec(db, f"INSERT INTO {table} VALUES (10)") else {
+            return .err(.decode("the block used its connection from outside"))
+        }
+        par let child = sql.exec(tx, f"INSERT INTO {table} VALUES (20)")
         _ = child?
         tasks.sleep(milliseconds: 500)
         return .err(.decode("undo"))
