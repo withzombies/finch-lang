@@ -103,7 +103,7 @@ impl SqlitePool {
         if let error = self.pool.refusal() { return .err(error) }
         let start = rt_monotonic_micros()
         let answer = self.writers.turn.withPermit(waitingAtMost: limit) {
-            _ = self.writers.now.update { _ in (purpose, rt_monotonic_micros()) }
+            _ = self.writers.now.update { _ in (connections.beginning(purpose), rt_monotonic_micros()) }
             let waited = (rt_monotonic_micros() - start) / 1000
             return body(if waited < limit { limit - waited } else { 0 })
         }

@@ -191,9 +191,10 @@ impl<D: TestedDriver & Send> Kit<D> where D.Failure: Debug {
         self.expect(self.ask(old, 2).isErr, "a kept connection worked after its loan")
         let next = pool.withConnection { c in
             self.expect(self.ask(old, 3).isErr, "a kept connection worked during the next loan")
+            self.driver.close(old)
             return self.ask(c, 4)
         }
-        self.expect(next.ok() == .some(4) && pool.openedCount() == 1, "the next loan failed after a kept connection")
+        self.expect(next.ok() == .some(4) && pool.openedCount() == 1, "a kept connection disturbed the next loan")
         pool.close()
     }
 

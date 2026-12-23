@@ -170,3 +170,32 @@ func linkStreamStopsWorkingAfterItsRequest() {
     #expect(old.consume { bytes, _ in (bytes.count, bytes.count) } == 0)
     #expect(askLine(link, "second") == .ok("two"))
 }
+
+@Test
+func linkOfAFinishedLoanDoesNotCloseTheConnection() {
+    let (link, server) = linked()
+    withScope { scope in
+        scope.spawn { echoLines(server) }
+        let old = link.lend { lent in lent }
+        old.close()
+        old.close(sending: [7])
+        #expect(old.use { l in askLine(l, "late").isErr })
+        let during = link.lend { lent in
+            // The loan of `old` is over, but this one is not.
+            old.close()
+            return askLine(lent, "next")
+        }
+        #expect(during == .ok("next") && !link.isClosed())
+        // A cancelled block of the old loan closes nothing either.
+        let late: Result<Int, tasks.TimeoutError<TestError>> = tasks.withTimeout(milliseconds: 5) {
+            old.use { _ in
+                tasks.sleep(milliseconds: 60_000)
+                return .ok(1)
+            }
+        }
+        #expect(late.isErr && askLine(link, "last") == .ok("last"))
+        // A loan can close its connection while it lasts.
+        link.lend { lent in lent.close() }
+        #expect(link.isClosed())
+    }
+}

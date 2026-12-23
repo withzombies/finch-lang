@@ -287,8 +287,11 @@ the permit for you. Use the argument passed to the transaction block for
 **all** its statements, also in child tasks. Inside the block, a call on the pool
 or the connection around it returns `.err(.transaction(...))`. It would not be part
 of the transaction and could wait forever for the connection you already have.
-If you keep the argument after the block has ended, every call on it returns the
-same kind of error, so late work cannot end up in someone else's transaction.
+If you keep the argument after the block has ended, every statement on it returns
+the same kind of error, so late work cannot end up in someone else's transaction.
+Its `close()` does nothing then. The argument that a pool gives to a transaction
+stands for the pool, which is not the block's to close, so there `close()` never
+does anything.
 
 `BEGIN` as text works only on a connection that a block keeps for you, such as the
 argument of `pinned`, and the block must also end it. Anywhere else other tasks

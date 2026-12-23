@@ -96,14 +96,26 @@ impl<E: ConnectionError & Send> Link<E> {
     pub func lend<T>(_ body: (Link<E>) -> T) -> T { self.turns.lend { turns in body(self.copy(turns: turns)) } }
 
     /// Uses the connection for one block and closes it on every exit.
-    pub func use<T>(_ body: (Link<E>) -> T) -> T { self.stream.use { _ in body(self) } }
+    pub func use<T>(_ body: (Link<E>) -> T) -> T {
+        var returned = false
+        return scoped {
+            let value = body(self)
+            self.close()
+            returned = true
+            return value
+        } onExit: {
+            if !returned && !self.turns.hasEnded() { self.stream.discard() }
+        }
+    }
 
-    /// Closes the connection for everybody who shares it.
-    pub func close() { self.stream.close() }
+    /// Closes the connection for everybody who shares it. If this link was made for a loan
+    /// or a block that is over, it does nothing, because others use the connection now.
+    pub func close() { if !self.turns.hasEnded() { self.stream.close() } }
 
     /// Closes the connection after a last message that has no reply. If a request is on
     /// its way, this closes the connection without the message.
     pub func close(sending farewell: [UInt8]) {
+        if self.turns.hasEnded() { return }
         self.turns.tryRun { _ = self.stream.writeAll(farewell) }
         self.stream.close()
     }

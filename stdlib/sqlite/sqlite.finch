@@ -107,7 +107,7 @@ impl SqliteDb {
             returned = true
             return value
         } onExit: {
-            if (closeOnReturn || !returned) && self.handle.closedFlag.fetchAdd(1) == 0 {
+            if (closeOnReturn || !returned) && !self.turns.hasEnded() && self.handle.closedFlag.fetchAdd(1) == 0 {
                 let _ = rt_sqlite_dispose(self.handle.dbId)
             }
         }
@@ -120,8 +120,10 @@ impl SqliteDb {
         }
     }
 
-    /// Closes this SQLite3 connection idempotently.
+    /// Closes this SQLite3 connection idempotently. One that was made for a block does
+    /// nothing after that block, because others use the connection now.
     pub func close() {
+        if self.turns.hasEnded() { return }
         if self.handle.closedFlag.fetchAdd(1) == 0 {
             closeRawSqlite(self.handle.dbId)
         }

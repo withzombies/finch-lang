@@ -19,6 +19,8 @@ class FakeCounts {
     let resets: Atomic<Int> = Atomic(0)
     // 1 while closing a connection takes long.
     let closesSlowly: Atomic<Int> = Atomic(0)
+    // 1 while opening a connection works for long without a wait.
+    let opensSlowly: Atomic<Int> = Atomic(0)
     // 1 while the server accepts connections and then says nothing.
     let hangs: Atomic<Int> = Atomic(0)
     // 1 while the server answers no ping.
@@ -30,7 +32,10 @@ struct FakeServer { let counts: FakeCounts }
 impl Driver for FakeServer {
     func open() -> Result<FakeConn, TestError> {
         if self.counts.hangs.read() > 0 { tasks.sleep(milliseconds: 60_000) }
-        return .ok(FakeConn(id: self.counts.opened.add(1), counts: self.counts))
+        let start = rt_monotonic_micros()
+        let connection = FakeConn(id: self.counts.opened.add(1), counts: self.counts)
+        if self.counts.opensSlowly.read() > 0 { busyUntil(start + 20_000, 24) }
+        return .ok(connection)
     }
     func close(_ connection: FakeConn) {
         if self.counts.closesSlowly.read() > 0 { tasks.sleep(milliseconds: 100) }
@@ -404,4 +409,54 @@ func poolReplacesAConnectionThatItsLastBorrowerStillUses() {
         }
         pool.close()
     }
+}
+
+// The time limit passes while `open` works without a wait, so the task ends before the
+// pool has its connection.
+@Test
+func poolCountsOnlyTheConnectionsThatItReceived() {
+    let pool = fakePool(1)
+    let counts = pool.driver().counts
+    _ = counts.opensSlowly.add(1)
+    for _ in 0..<3 {
+        let late: Result<Int, tasks.TimeoutError<TestError>> = tasks.withTimeout(milliseconds: 2) { idOf(pool) }
+        #expect(late.isErr)
+    }
+    #expect(counts.opened.read() == 3 && pool.openedCount() == 0 && pool.idleCount() == 0)
+    _ = counts.opensSlowly.add(-1)
+    #expect(idOf(pool) == .ok(4) && pool.openedCount() == 1 && pool.idleCount() == 1)
+}
+
+// Calls instead of a loop, because a loop ends at once when its task is cancelled.
+func busyUntil(_ end: Int, _ depth: Int) {
+    if depth == 0 || rt_monotonic_micros() > end { return }
+    busyUntil(end, depth - 1)
+    busyUntil(end, depth - 1)
+    _ = rt_monotonic_micros()
+}
+
+@Test
+func poolRemembersOnlyTheBeginningOfAPurpose() {
+    let long = "é".repeating(100_000)
+    #expect(beginning("SELECT 1") == "SELECT 1" && beginning("x" + long).utf8.count == 399)
+    let pool = fakePool(1)
+    let kept = { () -> Int in pool.core.slots.map { slot in slot.content.read().purpose.utf8.count }.reduce(0) { a, b in a + b } }
+    #expect(borrowed(pool, within: 0, for: long) { c in .ok(c.id) } == .ok(1) && kept() == 400)
+    #expect(borrowed(pool, within: 0, for: long) { c in .ok(c.id) } == .ok(1) && kept() == 400)
+}
+
+@Test
+func poolOfABlockDoesNotCloseThePool() {
+    let pool = fakePool(1)
+    let kept: Mutex<Pool<FakeServer>?> = Mutex(nil)
+    let first = pool.withConnection { c in
+        let lent = pool.lending(c)
+        _ = kept.update { _ in .some(lent) }
+        lent.close()
+        return .ok(c.id)
+    }
+    if let old = kept.read() { old.close() } else { #expect(false) }
+    #expect(first == .ok(1) && idOf(pool) == .ok(1))
+    pool.close()
+    #expect(idOf(pool) == .err(.problem(.closed)))
 }

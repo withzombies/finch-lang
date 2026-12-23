@@ -150,6 +150,15 @@ impl<E: ConnectionError & Send> Turns<E> {
         self.line.session.tryWithPermit { self.line.turn.tryWithPermit { true } ?? false } ?? false
     }
 
+    /// Whether the loan or the block that these turns were made for has ended. Then others
+    /// use the connection, so `close` of a driver must do nothing. Cleanup can call this.
+    pub func hasEnded() -> Bool {
+        // A part around this one cannot end first, except for a task that is late. The pool
+        // then replaces the connection anyway.
+        guard let part = self.part else { return false }
+        return part.ended.read() > 0
+    }
+
     // Does `work` only if nobody has the turn.
     func tryRun(_ work: () -> Void) { _ = self.line.turn.tryWithPermit(work) }
 

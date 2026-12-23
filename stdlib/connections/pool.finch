@@ -147,7 +147,10 @@ impl<D: Driver & Send> Pool<D> {
 
     /// Closes the free connections and refuses new calls with `.closed`. A connection that is
     /// on loan closes when it comes back, or when its borrower is cancelled.
+    ///
+    /// The pool that a block received does nothing here, because it is not the block's to close.
     pub func close() {
+        if self.held.isSome { return }
         _ = self.core.closed.add(1)
         // Take all of them first. If this is cancelled, the rest close without a farewell.
         var free: [D.Connection] = []
@@ -240,7 +243,7 @@ impl<D: Driver & Send> PoolCore<D> {
         // content too, so one of the two always sees the other.
         let found = slot.content.withLock { content in
             if self.isClosed() { return (content, Result<Parked<D.Connection>?, D.Failure>.err(failure(.closed))) }
-            return (content.copy(purpose: purpose, since: rt_monotonic_micros(), isLent: true), .ok(content.parked))
+            return (content.copy(purpose: beginning(purpose), since: rt_monotonic_micros(), isLent: true), .ok(content.parked))
         }
         if let parked = found? {
             if self.passes(parked, slot.used.read(), checks) { return .ok(parked.connection) }
@@ -252,7 +255,7 @@ impl<D: Driver & Send> PoolCore<D> {
         let isParked = slot.content.withLock { content in
             if self.isClosed() { return (content, false) }
             let next = content.copy(
-                parked: .some(opened), purpose: purpose, since: opened.opened, isLent: true, opened: content.opened + 1
+                parked: .some(opened), purpose: beginning(purpose), since: opened.opened, isLent: true, opened: content.opened + 1
             )
             return (next, true)
         }
@@ -323,6 +326,17 @@ pub func stillBusy(waiting limit: Int, for what: String, behind holders: [(Strin
         return f"{shortened(purpose)} for {elapsed} ms"
     }
     return .busy(f"waited {limit} ms for {what}; in use by {uses.join(", ")}")
+}
+
+/// At most the first 400 bytes of `text`, for a program that remembers what a connection
+/// does. A statement can be very long, and an idle pool must not keep it in memory.
+pub func beginning(_ text: String) -> String {
+    if text.utf8.count <= 400 { return text }
+    // One of these is not in the middle of a character.
+    for end in [400, 399, 398, 397] {
+        if let start = text.slice(utf8: 0..<end) { return start }
+    }
+    return ""
 }
 
 func shortened(_ text: String) -> String {
