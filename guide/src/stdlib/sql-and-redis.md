@@ -376,7 +376,8 @@ all of them. An HTTP request made with `http` has the same effect while it
 waits for the server. PostgreSQL, MySQL and Redis do not, because their
 connections wait without a thread. Until this changes, keep SQLite queries
 short in a program that must answer quickly: use an index or read a large
-table in pages.
+table in pages. To stop a query that may take too long, use `tasks.withTimeout`. Another
+task that should cancel it could be one of those that cannot wake up.
 
 ### One SQLite statement or a batch
 
