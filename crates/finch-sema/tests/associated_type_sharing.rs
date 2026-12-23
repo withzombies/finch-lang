@@ -55,17 +55,32 @@ func use(_ owner: Owner) -> Bool { shared(owner) }",
 }
 
 #[test]
-fn without_a_declared_bound_the_owner_stays_on_its_task() {
+fn without_a_declared_bound_a_generic_owner_stays_on_its_task() {
     let output = check(
         "",
-        &format!("{NOTES}\nfunc use(_ pool: Pool<Notes>) -> Bool {{ shared(pool) }}"),
+        "func use<E: Endpoint & Send>(_ pool: Pool<E>) -> Bool { shared(pool) }",
     );
     assert!(!output.is_ok());
     let text = errors(&output);
     assert!(
-        text.contains("associated type `Conn` is not declared `Send`"),
+        text.contains("type `Pool<E>` does not satisfy required bound `Send`"),
         "{text}"
     );
+}
+
+#[test]
+fn without_a_declared_bound_a_known_implementation_decides() {
+    let uses = "func use(_ pool: Pool<Notes>) -> Bool { shared(pool) }
+func slot(_ slot: Slot<Notes>) -> Bool { shared(slot) }";
+    let link = check("", &format!("{NOTES}\n{uses}"));
+    assert!(link.is_ok(), "`Link` is `Send`: {}", errors(&link));
+
+    let counter = "impl Endpoint for Notes { func open() -> Counter { Counter(n: 0) } }";
+    for one in uses.lines() {
+        let output = check("", &format!("{counter}\n{one}"));
+        assert!(!output.is_ok(), "`Counter` has mutable state: {one}");
+        assert!(errors(&output).contains("Send"), "{}", errors(&output));
+    }
 }
 
 #[test]

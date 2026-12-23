@@ -525,7 +525,8 @@ if no permit was free in time. Work that has started can take longer:
 # func loadReport() -> Int { 42 }
 # func main() {
 let gate = Semaphore(4)
-match gate.withPermit(waitingAtMost: 500) { loadReport() } {
+let answer = gate.withPermit(waitingAtMost: 500) { loadReport() }
+match answer {
     case let .some(report) => print(report)
     case .none => print("busy, try again later")
 }

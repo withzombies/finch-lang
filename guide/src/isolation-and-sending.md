@@ -129,14 +129,35 @@ impl Endpoint for Echo { func open() -> Int { self.port } }
 
 func main() {
     let pool = Pool(endpoint: Echo(port: 7), idle: Mutex([]))
-    par let first = pool.idle.update { items in items.appending(pool.endpoint.open()) }
-    precondition(first == [7])
+    par let opened = pool.endpoint.open()
+    _ = pool.idle.update { items in items.appending(opened) }
+    precondition(pool.idle.read() == [7])
 }
 ```
 
-**Reject:** without `: Send` after `Conn`, the compiler reports the capture of `pool`
-in the `par let`, because some endpoint could use a type that must stay on one task.
-With it, an `impl` that chooses such a type is an error.
+With `: Send` after `Conn`, an `impl` that chooses a type with ordinary mutable state is
+an error. Without it, only an owner whose endpoint is known, such as `Pool<Echo>`, can be
+shared, and only if the type that this endpoint chose is `Send`.
+
+**Reject:** a generic function does not know the endpoint. This one could be called with
+one whose connection must stay on its task, so the compiler reports the capture of `pool`:
+
+```finch,compile_fail
+trait Endpoint {
+    associatedtype Conn
+    func open() -> Self.Conn
+}
+
+class Pool<E: Endpoint & Send> {
+    let endpoint: E
+    let idle: Mutex<[E.Conn]>
+}
+
+func countIdle<E: Endpoint & Send>(_ pool: Pool<E>) -> Int {
+    par let count = pool.idle.read().count
+    return count
+}
+```
 
 ### Sharing a stored closure
 
