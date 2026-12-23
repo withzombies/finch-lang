@@ -1,10 +1,11 @@
 # RFC — Passing shared objects without waiting for other cores
 
-**Status** — Accepted in part, not implemented. The gate is repaired first, right after the
-shared connections. [How](unreachable-actors.md) is proposed separately. Borrowing (step 3)
-waits for a decision. *Today* describes the source at `f7fac2d7` (December 2026). Measurements used the compiler installed on 22 December, which is a few
-commits older. [What was checked](#what-was-checked) separates what we ran, what we read
-and what we guess.
+**Status** — Accepted in part. Step 2, [the divided counter](unreachable-actors.md), is finished on
+the branch `wip/divided-retain-counter` and lands after the shared connections. A new Wisp
+measurement then decides whether borrowing (step 3) is worth building. That step is not
+accepted. *Today* describes the source at `f7fac2d7` (December 2026), before the repair.
+Measurements used the compiler installed on 22 December, which is a few commits older.
+[What was checked](#what-was-checked) separates what we ran, what we read and what we guess.
 
 ## Summary
 

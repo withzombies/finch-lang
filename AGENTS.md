@@ -13,7 +13,8 @@ the cost of parallel work visible. Prefer one spelling per operation.
    Programming Language** in `guide/src/` is the authoritative guide.
    Check it against the compiler and tests. Reconcile discrepancies in the
    same change. Keep proposals distinct from implemented behavior.
-   Put a new RFC in [docs/rfcs/open](docs/rfcs/README.md) and move it to
+   Follow [the RFC instructions](docs/rfcs/AGENTS.md) for a proposal. Put a
+   new RFC in [docs/rfcs/open](docs/rfcs/README.md) and move it to
    `closed` when it is implemented or turned down.
 2. Treat `book/` as a historical design archive. Preserve `book/gemini.md`
    and `archive/gemini.txt` unchanged. Keep [README.md](README.md) focused

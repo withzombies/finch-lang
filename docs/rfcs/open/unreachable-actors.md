@@ -1,10 +1,10 @@
 # RFC — Finding unreachable actors without slowing every task
 
-**Status** — Accepted in part. Two changes come right after the shared connections, in this
-order and in separate commits. First the counter is divided into two parts for each core (steps
-1a to 1c of the [plan](#plan)). Then the search stops holding others up (steps 2a to 2e). The
-design of the second is proposed here and waits for a review. Nothing is implemented. *Today*
-describes the source at `9f482c16` (December 2026).
+**Status** — Accepted in part, being built. **Step 1**, the divided counter, was accepted on
+23 December 2026. It is finished on the branch `wip/divided-retain-counter`, and lands on `main`
+after the shared connections and the full checks. **Step 2**, a search that does not hold others
+up, is proposed here and waits for a review. *Today* describes the source at `9f482c16`
+(December 2026), before both.
 
 ## Summary
 
@@ -578,14 +578,25 @@ Step 1 and step 2 are one piece of work in separate commits. Step 1 can land wit
 
 | Step | Work | Go on if |
 | --- | --- | --- |
-| 1a | Add two workloads to `stress/parallel_scaling.finch`: each task uses its own shared object with a `String`, and its own shared closure. | Both fail the limit of 4 between one task and eight. Otherwise find out why first. |
-| 1b | Divide the counter in `arc/actors.rs`. `header.rs` and `weak.rs` keep calling `retain_guard()`. Add the proofs and mutations for step 1. | Both workloads stay under 4. One task is at most 2% slower. All checks pass. Then land it and close the bug. |
+| 1a | *Done.* Add two workloads to `stress/parallel_scaling.finch`: each task uses its own shared object with a `String`, and its own shared closure. | Both fail the limit of 4 between one task and eight. Otherwise find out why first. |
+| 1b | *Done, not on `main` yet.* Divide the counter in `arc/actors.rs`. `header.rs` and `weak.rs` keep calling `retain_guard()`. Add the proofs and mutations for step 1. | Both workloads stay under 4. One task is at most 2% slower. All checks pass. Then land it and close the bug. |
 | 1c | Repeat the Wisp test with 1, 8 and 16 tasks | This decides about the next steps in [the RFC on shared objects](shared-object-calls.md#plan), not about step 2 |
 | 2a | Add a test that measures the longest call during a search, with 100,000 and 1,000,000 objects elsewhere and in the called actor. Merge `wip/faster-locks-and-deadlock-check` first. | It fails today |
 | 2b | The announcement, reports of references, and retirement with open parts. Actor calls still stop as today. | With a million dead objects, no task waits longer than 0.1 ms to take a reference |
 | 2c | Marks and the desk for actors, mutexes and dying actors. Reading in chunks, also inside arrays and tables. No pins. | The limits below |
 | 2d | Slices of 1 ms that go on at later safe points | With one worker, other tasks wait at most 5 ms for a search |
 | 2e | The complete checks for step 2, on all three platforms | All pass, and every mutation fails where it should |
+
+**Result of step 1.** Eight tasks, each with an object or a closure of its own, compared with one
+task. 1 would be perfect, and 4 is the limit. Two runs on Linux arm64 with 10 cores, while a test
+suite was finishing:
+
+| Workload | Before | After |
+| --- | --- | --- |
+| Shared object with a `String` | 73 and 84 times as long | 2.3 and 2.2 |
+| Shared closure | 125 and 124 | 1.4 and 1.4 |
+
+One task took as long as before. The Wisp test of step 1c is still to come.
 
 **Limits for step 2**, on a computer that is not overloaded:
 

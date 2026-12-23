@@ -1,7 +1,8 @@
 # Bug — All tasks meet at one counter
 
-**Status** — Open. The repair is decided and comes right after the shared connections:
-[divide the counter](rfcs/open/unreachable-actors.md#the-proposal-divide-the-counter).
+**Status** — Open on `main`. The repair is finished on the branch `wip/divided-retain-counter` and
+lands after the shared connections: [divide the
+counter](rfcs/open/unreachable-actors.md#the-proposal-divide-the-counter).
 
 **Severity** — High for servers. Programs stay correct, but more cores do not make them
 faster.
