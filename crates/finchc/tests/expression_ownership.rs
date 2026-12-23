@@ -781,7 +781,8 @@ impl Bag {
 }
 
 // Stop in the middle of large appends. The field must keep its first three
-// numbers and only whole copies of the added array.
+// numbers and only whole copies of the added array. A timeout may also fire
+// before the loop starts, so count only damaged fields.
 func cancelled() -> Int {
     let more = (0..<300_000).stream().map { _ in 1 }.toArray()
     var stopped = 0
@@ -791,7 +792,7 @@ func cancelled() -> Int {
             scoped {
                 for _ in 0..<200 { bag.items = bag.items.appending(contentsOf: more) }
                 return .ok(bag.items.count)
-            } onExit: { _ = partial.add(bag.items.count % 300_000) }
+            } onExit: { if bag.items.count % 300_000 != 3 { _ = partial.add(1) } }
         }
         if result.isErr { stopped += 1 }
     }
@@ -816,7 +817,7 @@ func main() {
     print(f"{stopped > 0} {partial.read()}")
 }
 "#;
-    check_both("field_updates", source, "true 18\n");
+    check_both("field_updates", source, "true 0\n");
 }
 
 /// The same updates with values that run user code when they are dropped,
@@ -1107,7 +1108,7 @@ func cancelled() -> Int {
             scoped {
                 for _ in 0..<200 { shop.order = shop.order.copy(items: shop.order.items.appending(contentsOf: more)) }
                 return .ok(shop.order.items.count)
-            } onExit: { _ = partial.add(shop.order.items.count % 300_000) }
+            } onExit: { if shop.order.items.count % 300_000 != 1 { _ = partial.add(1) } }
         }
         if result.isErr { stopped += 1 }
     }
@@ -1175,8 +1176,9 @@ func main() {
     print(f"{cancelled() > 0} {partial.read()}")
 }
 "##;
-    // Six stopped loops each keep one element beyond whole appends.
-    check_both("struct_updates", source, "true 6\n");
+    // A stopped loop keeps one element beyond whole appends. A timeout may
+    // also fire before its loop starts, so count only damaged fields.
+    check_both("struct_updates", source, "true 0\n");
 }
 
 /// Array elements give up and take back whole values.

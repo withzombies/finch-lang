@@ -530,10 +530,11 @@ mod tests {
         }
 
         // The server asks for new keys while another client task is writing.
-        with_session(server, |session| {
+        let refreshed = with_session(server, |session| {
             assert!(session.conn.refresh_traffic_keys().is_ok());
             Ok(wire_ok(&[]))
         });
+        assert!(payload(refreshed).is_empty());
         let update = payload(write_plaintext(server, b""));
         let earlier = payload(write_plaintext(client, b"before "));
         let (reply, _) = step(client, &update, 1);
