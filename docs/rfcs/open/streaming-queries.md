@@ -656,10 +656,47 @@ network round trip of 20 ms, and TLS.
 
 ## Unresolved questions
 
-7. **A task from an outer scope is refused, although it only had to wait.** *Answered on 23 December
-   2026: yes, keep refusing.* It happens to a task that is started inside a transaction, belongs to
-   a scope around it and uses the same pool while the transaction is open. Waiting could hang,
-   because the transaction may be waiting for that task. The error says what to do instead.
+None. Question 7 is answered:
+
+7. **A task from an outer scope is refused, although it only had to wait.** Checked on 23
+   December 2026 against the numbered transactions. It still happens, and it is the rule that
+   [decisions 1 and 2](shared-connections.md#decisions) chose. The error is now `.transaction`
+   and says what to do. This task is started in `around`, a scope that was open before the
+   transaction:
+
+   ```finch
+   import sql
+   import sqlite
+   import tasks
+
+   func answer(after wait: Int) -> Result<Int, sql.SqlError> {
+       let pool = sqlite.openPool(":memory:", maxConnections: 2)?
+       let said = Mutex<Result<Int, sql.SqlError>>(.err(.closed))
+       withScope { around in
+           _ = sql.withTransaction(pool) { tx in
+               around.spawn {
+                   tasks.sleep(milliseconds: wait)
+                   let n = sql.queryOne(pool, "SELECT 42 AS n") { row in row.int("n") }
+                   _ = said.update { _ in n }
+               }
+               tasks.sleep(milliseconds: 50)
+               return .ok(())
+           }
+       }
+       return said.read()
+   }
+
+   func main() {
+       print(f"{answer(after: 0)!r}")
+       print(f"{answer(after: 200)!r}")
+   }
+   // prints err(SqlError.transaction("this pool is in use by the block around this call; use the one that the block receives"))
+   // prints ok(42)
+   ```
+
+   Finch cannot let the first task wait instead. The block may be waiting for that task, and
+   then neither would ever go on. A run where the block did wait got the same error at once and
+   did not hang. Start such a task before or after the block, or give it a second pool.
 
 Decided on 23 December 2026:
 
