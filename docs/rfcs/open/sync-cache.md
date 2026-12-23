@@ -1,10 +1,11 @@
 # RFC — A cache that loads each value once
 
-**Status** — Accepted on 23 December 2026, being built. `getOrInsert` is repaired first on
-`wip/callbacks-under-locks`, and the cache follows on `wip/sync-cache`. No question
-is open. *Today* describes the compiler and library at `86aa7140` (December 2026). Examples marked `ignore` show the proposed API and do not compile. The rules ran
-in a prototype that is written in Finch. [What was checked](#what-was-checked) separates what we
-ran, read and guess. No speed was measured for this RFC.
+**Status** — Accepted on 23 December 2026 and built on `wip/sync-cache`. It is not on `main` yet.
+`getOrInsert` is repaired on `wip/callbacks-under-locks`, which contains the flights that the cache
+uses. The build follows the recommended answers to [five questions](#unresolved-questions), which
+Ryan can still change. *Today* describes the compiler and library at `86aa7140` (December 2026).
+Examples marked `ignore` need the new library. [What was checked](#what-was-checked) separates what
+we ran, read and guess. No speed was measured yet.
 
 ## Summary
 
@@ -13,7 +14,7 @@ lets a hundred callers do the same work, and never forgets. This RFC proposes `s
 
 ```finch,ignore
 let weather = sync.Cache<String, Weather, WeatherError>.new(
-    atMost: 10_000, lasting: time.Duration.minutes(5))
+    atMost: 10_000, lasting: .some(time.Duration.minutes(5)))
 
 let today = weather.get(city) { fetchWeather(city) }?
 ```
@@ -116,7 +117,7 @@ func rename(_ birds: Birds, _ id: Int, _ name: String) -> Result<Void, SqlError>
 }
 
 func main() {
-    let birds = Birds.new(atMost: 1_000, lasting: time.Duration.minutes(1))
+    let birds = Birds.new(atMost: 1_000, lasting: .some(time.Duration.minutes(1)))
     // Give `birds` to every handler.
 }
 ```
@@ -158,7 +159,7 @@ The inner call would wait for the outer one, which waits for the inner one. The 
 names the line, as it does for a mutex that is locked twice:
 
 ```text
-finch runtime trap: this load asks the cache for the key that it is loading, at report.finch:4:21
+finch runtime trap: this closure needs the key that it is working on at report.finch:4:21
 ```
 
 Asking for a *different* key is fine.
@@ -167,7 +168,7 @@ Asking for a *different* key is fine.
 
 ```finch,ignore
 sync.Cache<String, Weather, WeatherError>.new(
-    atMost: 1_000, lasting: time.Duration.minutes(5), staleFor: time.Duration.minutes(1))
+    atMost: 1_000, lasting: .some(time.Duration.minutes(5)), staleFor: time.Duration.minutes(1))
 ```
 
 For one minute after a value ends, the first caller loads a new one and everybody else gets the old
@@ -182,7 +183,7 @@ class Hand { let at: Atomic<Int> = Atomic(0) }
 func weatherEndsAfterFiveMinutes() {
     let hand = Hand()
     let cache = sync.Cache<String, Int, Never>.new(
-        atMost: 10, lasting: time.Duration.minutes(5),
+        atMost: 10, lasting: .some(time.Duration.minutes(5)),
         clock: { time.Duration.milliseconds(hand.at.read()) })
     _ = cache.get("oslo") { .ok(1) }
     _ = hand.at.add(300_000)
@@ -198,12 +199,9 @@ func weatherEndsAfterFiveMinutes() {
 pub class Cache<K: Hashable & Send, V: Send, E: Send> { … }
 
 impl<K: Hashable & Send, V: Send, E: Send> Cache<K, V, E> {
-    pub static func new(
-        atMost: Int,
-        lasting: time.Duration?,
-        staleFor: time.Duration = time.Duration.zero(),
-        clock: (() -> time.Duration) & Send = time.elapsed
-    ) -> Cache<K, V, E>
+    pub static func new(atMost: Int, lasting: time.Duration?) -> Cache<K, V, E>
+    // The same, followed by `staleFor: time.Duration`,
+    // by `clock: (() -> time.Duration) & Send`, or by both in this order.
 
     pub func get(_ key: K, _ load: () -> Result<V, E>) -> Result<V, E>
     pub func forget(_ key: K)
@@ -213,6 +211,10 @@ impl<K: Hashable & Send, V: Send, E: Send> Cache<K, V, E> {
 ```
 
 - `atMost` has no default. It must be at least 2, or the call stops the program.
+- `staleFor` is zero and `clock` is `time.elapsed` if they are left out. Finch allows only
+  constants as default arguments, so these are four functions with different labels.
+- `lasting` is optional, and Finch does not wrap a value on its own. The usual call therefore says
+  `lasting: .some(time.Duration.minutes(5))`.
 - `lasting: nil` means that a value has no end. Zero means that nothing is kept, but callers at the
   same moment still share one load. This follows [the RFC about timeouts](timeouts.md#4-units).
 - `E` is part of the type because those who wait get the same error. For a load that cannot fail,
@@ -260,15 +262,19 @@ the cancelled task.
 
 ### No lock is held while loading
 
-There are two kinds of locks. The lock of a table part is held for a lookup or a change, and never
-while a closure runs. The mutex of a flight is held during the load, and only those who want this key
-wait for it.
+Two things can make a caller wait. Each table part is an actor, like a shard of `ConcurrentMap`. Its
+turn covers a lookup or a change, and never a closure of the caller. The mutex of a flight is held
+during the load, and only those who want this key wait for it. Looking for a value and joining its
+flight is one turn.
 
 Because the flight uses an ordinary mutex and not a semaphore, three things need no new code. A
 cancelled task leaves the queue. A mutex that is granted to a cancelled task is passed on. And the
 runtime notices a task that locks it twice. The last one answers a question in the request: today
-the same key in its own load waits forever there, and with a mutex it stops the program. Only the
-text of the message has to be added.
+the same key in its own load waits forever there, and with a mutex it stops the program.
+
+The message names the line of the user. The runtime walks up the stack to the first call outside
+the directory `stdlib/sync`, and the compiler records the lines that this needs. That is new `unsafe`
+code in the runtime. The first version of this RFC expected none.
 
 Two loads can also wait for each other: *a* needs *b*, and *b* needs *a*. Today two mutexes in that
 position hang without a word. We ran it. The branch `wip/faster-locks-and-deadlock-check` reports
@@ -278,7 +284,7 @@ Nothing here depends on an OS thread. The load runs on the caller's task.
 
 ### How values leave
 
-The table is divided into parts, each with its own lock. The number of parts is the largest power
+The table is divided into parts, each with its own turn. The number of parts is the largest power
 of two that leaves at least 64 places in each. A cache for 10,000 values has 128 parts.
 
 Each part keeps two halves. New entries go into the *newer* half. When it is full, it becomes the
@@ -289,7 +295,7 @@ two rounds.
 - **The bound is strict.** Loads that are running count too. In exchange a full cache holds between
   half of `atMost` and all of it. The prototype held about 7,500 of 10,000.
 - **No operation walks everything.** One drop releases at most 63 entries, whatever the size of the
-  cache. It happens after the lock is released. Only `count` and `forgetAll` visit all parts.
+  cache. It happens after the turn. Only `count` and `forgetAll` visit all parts.
 - **A value that has ended stays in memory** until its key is asked for or its half is dropped. If it
   must go, call `forget`.
 - Only the bound is promised, and that recently used keys are preferred. The method can change.
@@ -333,7 +339,7 @@ documented promise and contains the code that the cache needs. `upsert` keeps it
 
 ### What one operation costs
 
-**A hit** locks its part, takes a copy of the reference and unlocks. It meets other tasks at the same
+**A hit** takes one turn of its part and copies the reference. It meets other tasks at the same
 places as `ConcurrentMap.get`. Wisps measured that on an Apple M5 Max, before
 [the divided counter](unreachable-actors.md), in one run:
 
@@ -480,12 +486,12 @@ The tests count and use the `clock` parameter, so that a busy machine does not c
 - `scripts/test-scaling.py` gets reads of one map by eight tasks, reported and not enforced until
   shared objects are borrowed.
 
-**Mutations.** We removed three rules from the prototype, one at a time, and each changed the result
-of its check: keeping a value although its flight is gone, loading for a forgotten flight, and
-showing an old value although nobody loads any more.
+**Mutations.** We changed twelve rules of the finished library, one at a time. A test must fail for
+each. Examples are keeping a value although its flight is gone, showing an old value although nobody
+loads any more, and a full table that leaves a running load.
 
-There is no new `unsafe` code. A test needs to adapt cases from three maintained projects, as for
-each new module. Caffeine, moka and `quick_cache` fit.
+The walk to the line of the user has two Kani proofs and a mutation of its own. Three groups of
+cases are adapted from Caffeine, moka and `quick_cache`.
 
 **What would stop it:** a rule in the table that cannot be kept under random operations, or a hit
 that is more than twice as slow as `ConcurrentMap.get` with one task.
@@ -506,16 +512,20 @@ program of Wisps, before and after the divided counter.
 
 ## Unresolved questions
 
-None. Ryan answered them on 23 December 2026, as recommended:
-
-- **46.** The cache belongs in the standard library, with these four settings and no more.
-- **47.** `getOrInsert` is repaired first, on its own.
-- **48.** A bound by number is enough for now. Weights could follow.
-- **49.** The time of a value starts when its load starts.
-- **50.** If loading anew fails while an old value is still served, the caller that loaded gets the
-  error. The others keep getting the old value until its period is over.
-- **51.** The program stops if a load asks for its own key.
-- **52.** A test may pass its own clock, with the new `time.elapsed`.
+46. **Does the cache belong in the standard library?** *Recommended: yes, with these four settings
+    and no more.*
+47. **Shall `getOrInsert` be repaired first, on its own?** `make` would still run once, and only
+    callers of the same key would wait. *Recommended: yes.*
+48. **Is a bound by number enough for now?** It must always be given. Values of very different sizes
+    would need a weight, which can be added later. *Recommended: yes.*
+49. **Does the time of a value start when its load starts?** The request says when it ends.
+    *Recommended: at the start, because then the promise is simple.*
+50. **Shall a caller in the `staleFor` period get the error if its load fails?** The alternative is
+    the old value without a word. *Recommended: yes, the error.*
+51. **Shall the program stop if a load asks for its own key?** It is a mistake in the program, and a
+    mutex does the same. *Recommended: yes.*
+52. **May the clock be a public parameter, with a new `time.elapsed`?** Otherwise users cannot test
+    their own code without waiting. *Recommended: yes.*
 
 ## Future possibilities
 
@@ -529,34 +539,50 @@ None. Ryan answered them on 23 December 2026, as recommended:
 
 ## What was checked
 
-**Run on Linux arm64**, with the compiler of `86aa7140`: both programs under *Motivation*, the 22 of
-1,000 keys, the 64 names, two mutexes that wait for each other (stopped after 10 s), the 999 records
-in the prototype of Wisps, our prototype, the three mutations, and `getOrInsert` with flights. Our
-prototype also ran on macOS arm64. It covers the table of events except three cases: a trap, a full
-table that drops a flight, and `forgetAll` during a load. It does not check that others still get
-the old value after a load in the `staleFor` period has failed.
+**Run with the finished library** on macOS arm64 and Linux arm64, in release and debug builds: the 63
+tests of `stdlib/sync`. They cover each row of the table of events, each rule for `staleFor`, both
+borders of a slow load, `lasting: nil`, and random operations against a simple model. 16 tasks with
+random cancellations leave no flight in the table and take no place for good. A trap in a load, a load that asks
+for its own key, one that does so through another key, and `atMost: 1` each stop the program, and
+the message names the line of the user.
 
-**Counted on macOS arm64** with `/usr/bin/time -l`, one run each, at `8927bfe3`. Its runtime has the
-divided counter too. The instructions include making the text of the key. The servers were busy, which
-hardly changes such a count.
+**Run on macOS arm64 only:** the examples in the guide, the API pages and the skill, the three adapted
+groups of cases, the two Kani proofs of the walk to that line with its mutation, and Miri for the
+trap table with both borrow models. **Run on Linux arm64 only:** the twelve mutations of the cache.
+MUTRESULT
 
-**Read:** `stdlib/sync`, the mutex and semaphore of the runtime, the compiler's output for one `get`,
-the commit messages of the two branches, and the linked pages.
+**Counted with the finished library.** Allocations and turns on Linux arm64, for `Int` keys and
+values. Each number is the difference between two runs of different length, divided by the calls.
+
+| One call | Allocations | Turns of the table part |
+| --- | --- | --- |
+| `get` that finds a value | 3 (`ConcurrentMap.get`: 1) | 1 |
+| `get` that loads | 25 | 2 |
+| `get` that waits for a load | about 15, without its task | 1 |
+
+Machine instructions on macOS arm64, one run each, with the text of the key included:
+
+| `atMost` | 100 | 1,000 | 10,000 | 100,000 |
+| --- | --- | --- | --- | --- |
+| A load that adds a key to a full cache | 61,000 | 60,000 | 60,000 | 60,000 |
+| A hit | 12,700 | 12,800 | 11,900 | 12,700 |
+
+So one load costs the same in a large cache.
+
+**Run with the prototype**, before the library was built: both programs under *Motivation*, the 22 of
+1,000 keys, the 64 names, the 999 records in the prototype of Wisps, and `getOrInsert` with flights.
+The instruction counts under *What one operation costs* also come from it, at `8927bfe3`.
+
+**Two loads that need each other's key** still wait forever. We ran it and stopped it after 10 s.
+
+**Read:** the mutex and semaphore of the runtime, the compiler's output for one `get`, the commit
+messages of the two branches, and the linked pages.
 
 **Quoted from Wisps:** 63 ms for 20 keys, and all times of `ConcurrentMap.get`.
 
-**Not measured, and needed:** whether `ConcurrentMap.get` scales after the divided counter. The
-programs and commands are ready. How much each of the two causes matters is a guess until then. We
-also did not measure the time of a hit in the prototype.
-
-**Known gap in the prototype:** a caller who comes in the `staleFor` period just before the first
-one has begun its load waits for the new value and does not get the old one. The library has to mark
-the load when it takes the place in the table.
-
-**Not built:** the message with the line of the user, `lasting: nil`, `time.elapsed` and the
-comparison with a model. x64 was not tested. A load whose *child task* asks for the same key stopped
-the program in the one form we tried (`par let`). Other forms may wait until a deadlock check sees
-them.
+**Not measured, and needed:** the time of a hit, and whether `ConcurrentMap.get` and `Cache.get`
+scale after the divided counter. The programs are ready. How much each of the two causes matters is a
+guess until then. x64 was not tested. The whole `verify-unsafe.sh` was not run.
 
 ## References
 
