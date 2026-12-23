@@ -573,6 +573,45 @@ pub fn encode_sql_result_wire(
     Ok(w.into_vec())
 }
 
+/// The start of the first block of an open statement: the status, the number
+/// of the statement and the names of its columns.
+pub fn encode_sql_columns(number: i64, columns: &[String]) -> Result<Vec<u8>, &'static str> {
+    let count = u32::try_from(columns.len()).map_err(|_| "sql column count exceeds u32")?;
+    let mut w = WireWriter::with_capacity(32);
+    w.push_u8(WIRE_OK);
+    w.push_i64_be(number);
+    w.push_u32_be(count);
+    for name in columns {
+        w.push_len_prefixed_str(name)?;
+    }
+    Ok(w.into_vec())
+}
+
+/// Appends a block to `head`: whether more rows follow, the rows, and the code
+/// and text of the error that comes after them, or code 0.
+pub fn encode_sql_block(
+    head: Vec<u8>,
+    rows: &[Vec<SqlValue>],
+    more: bool,
+    failure: Option<&(u8, String)>,
+) -> Result<Vec<u8>, &'static str> {
+    let count = u32::try_from(rows.len()).map_err(|_| "sql row count exceeds u32")?;
+    let mut w = WireWriter { buf: head };
+    w.push_u8(u8::from(more));
+    w.push_u32_be(count);
+    for cell in rows.iter().flatten() {
+        encode_sql_value(&mut w, cell)?;
+    }
+    match failure {
+        None => w.push_u8(0),
+        Some((code, text)) => {
+            w.push_u8(*code);
+            w.push_bytes(text.as_bytes());
+        }
+    }
+    Ok(w.into_vec())
+}
+
 // ---------------------------------------------------------------------------
 // Pure HTTP Wire & Header Validation Helpers
 // ---------------------------------------------------------------------------

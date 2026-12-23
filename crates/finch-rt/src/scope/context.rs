@@ -88,6 +88,14 @@ pub(crate) fn clear(task: &Task) {
     drop(old);
 }
 
+/// How many tasks can compute at the same moment.
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_task_cores() -> i64 {
+    crate::sched::worker::with_current_worker(|runtime, _| runtime.config.worker_permits)
+        .and_then(|cores| i64::try_from(cores).ok())
+        .unwrap_or(1)
+}
+
 /// Keys never recycle. A binding can outlive the source wrapper in a child.
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_task_key() -> i64 {

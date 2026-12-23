@@ -4308,5 +4308,21 @@
     "after": "(now.maximum == self.after.maximum).then_some(Rlimit {",
     "harness": "kani_proofs::open_files::proof_open_files_for_child",
     "expect": "only our own change is undone"
+  },
+  {
+    "id": "sqlite-late-call-ends-new-statement",
+    "path": "crates/finch-rt/src/batteries_sys/sqlite_rows.rs",
+    "before": "if number == self.number {",
+    "after": "if number <= self.number {",
+    "harness": "kani_proofs::sqlite_rows::proof_sqlite_open_statement",
+    "expect": "an old number reaches no statement"
+  },
+  {
+    "id": "sqlite-error-drops-rows",
+    "path": "crates/finch-rt/src/batteries_sys/sqlite_rows.rs",
+    "before": "            break End::Stopped(rc);",
+    "after": "            rows.clear();\n            break End::Stopped(rc);",
+    "harness": "kani_proofs::sqlite_rows::proof_sqlite_block_copies",
+    "expect": "the rows before an error are kept"
   }
 ]

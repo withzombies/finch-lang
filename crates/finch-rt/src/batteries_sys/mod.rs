@@ -35,6 +35,7 @@ pub mod http_rt;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux"), not(miri)))]
 mod http_tests;
 pub mod process_rt;
+pub(crate) mod sqlite_rows;
 pub mod sqlite_rt;
 pub mod watch_rt;
 pub mod wire_sys;
@@ -47,5 +48,6 @@ pub use http_rt::rt_http_exchange;
 pub use process_rt::*;
 pub use sqlite_rt::{
     rt_sqlite_close, rt_sqlite_dispose, rt_sqlite_in_transaction, rt_sqlite_open, rt_sqlite_query,
+    rt_sqlite_rows_end, rt_sqlite_rows_next, rt_sqlite_rows_open,
 };
 pub use watch_rt::{rt_watch_close, rt_watch_open, rt_watch_poll, rt_watch_read};

@@ -802,6 +802,12 @@
     "ffi-leading-nul-truncates-text",
     "ffi-short-byte-span"
   ],
+  "kani_proofs::sqlite_rows::proof_sqlite_block_copies": [
+    "sqlite-error-drops-rows"
+  ],
+  "kani_proofs::sqlite_rows::proof_sqlite_open_statement": [
+    "sqlite-late-call-ends-new-statement"
+  ],
   "kani_proofs::storage::proof_buffer_storage_contract": [
     "arc-variable-free-by-flags",
     "storage-guess-unknown-layout",

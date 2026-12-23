@@ -258,6 +258,8 @@ REQUIRED = {
         "kani_proofs::batteries_sys::proof_sqlite_wait_budget": 2,
         "kani_proofs::open_files::proof_open_files_soft_limit": 3,
         "kani_proofs::open_files::proof_open_files_for_child": 2,
+        "kani_proofs::sqlite_rows::proof_sqlite_open_statement": 2,
+        "kani_proofs::sqlite_rows::proof_sqlite_block_copies": 2,
         "kani_proofs::arc::proof_arc_cycle_collector_transitions_and_traversability": 3,
         "kani_proofs::arc::proof_actor_graph_lifetime": 8,
         "kani_proofs::collections::proof_collection_ownership_descriptors": 4,

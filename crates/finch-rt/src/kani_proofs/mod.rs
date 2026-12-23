@@ -51,6 +51,7 @@ pub mod scope_and_sync;
 #[cfg(kani)]
 pub(crate) mod serial;
 pub mod set;
+pub mod sqlite_rows;
 pub mod storage;
 pub mod string;
 pub mod table;

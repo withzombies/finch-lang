@@ -397,14 +397,14 @@ pub(super) fn proof_batt_sys_sqlite_tlv_and_flags() {
     let rc: i32 = kani::any();
     let primary = rc as u8;
     let encoded = sqlite_rc_to_u8(rc);
-    assert!(encoded > 0 && encoded < 0xfb);
-    if primary > 0 && primary < 0xfb {
+    assert!(encoded > 0 && encoded < 0xfa);
+    if primary > 0 && primary < 0xfa {
         assert_eq!(encoded, primary);
     }
     #[cfg(kani)]
     {
         kani::cover!(rc > 0xff && encoded == 5, "extended SQLITE_BUSY");
-        kani::cover!(primary >= 0xfb, "SQLite code in the reserved range");
+        kani::cover!(primary >= 0xfa, "SQLite code in the reserved range");
     }
 
     assert_eq!(resolve_sqlite_open_path("", 2), Ok(":memory:"));

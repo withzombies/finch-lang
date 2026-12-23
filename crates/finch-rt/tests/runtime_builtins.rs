@@ -53,7 +53,7 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
     use finch_rt::io::resolver::*;
     use finch_rt::scope::signals::rt_signal_unregister;
     use finch_rt::scope::{
-        context::{rt_task_key, rt_task_nested_update, rt_task_pop},
+        context::{rt_task_cores, rt_task_key, rt_task_nested_update, rt_task_pop},
         deadline::rt_task_remaining_ms,
     };
     let mut checked = HashSet::new();
@@ -95,7 +95,7 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
     verify!((Borrow, i64) -> Owned; rt_text_previous_cluster);
     verify!((Borrow) -> u8; rt_text_valid_utf8);
     verify!((Borrow, FloatOut) -> u8; rt_text_parse_float64);
-    verify!(() -> i64; rt_task_key, rt_task_nested_update, rt_task_remaining_ms);
+    verify!(() -> i64; rt_task_cores, rt_task_key, rt_task_nested_update, rt_task_remaining_ms);
     verify!((i64) -> u8; rt_signal_unregister, rt_task_pop, rt_text_valid_scalar);
     verify!((Borrow, i64, u8, u8, BufferOut, IntOut, IntOut, IntOut) -> Void; rt_text_decode);
     verify!((Borrow, BufferOut, IntOut, IntOut, IntOut) -> Void; rt_text_decode_utf16, rt_text_decode_utf32);
@@ -223,6 +223,9 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
     verify!((Borrow, Borrow, i64, i64, i64) -> Owned; rt_crypto_argon2id_hash);
     verify!((Borrow, Borrow) -> i64; rt_crypto_argon2id_verify, rt_mem_ct_eq, rt_bignum_cmp);
     verify!((i64, Borrow, Borrow) -> Owned; rt_hash_hmac, rt_sqlite_query);
+    verify!((i64, Borrow, Borrow, u8) -> Owned; rt_sqlite_rows_open);
+    verify!((i64, i64, u8) -> Owned; rt_sqlite_rows_next);
+    verify!((i64, i64) -> i64; rt_sqlite_rows_end);
     verify!((i64, i64, Borrow) -> Owned; rt_compress, rt_decompress);
     verify!((Borrow, i64, Borrow) -> i64; rt_regex_is_match);
     verify!((Borrow, i64, Borrow, i64) -> Owned; rt_regex_find_all, rt_regex_split);

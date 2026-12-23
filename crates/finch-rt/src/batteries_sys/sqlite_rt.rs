@@ -13,16 +13,20 @@
 use crate::batteries::input::{Input, buffer_export};
 use finch_abi::ObjHeader;
 
-#[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
-use crate::batteries_sys::wire_sys::encode_sql_result_wire;
 use crate::batteries_sys::wire_sys::{
     SqlValue, alloc_err_wire, alloc_ok_wire, alloc_u8_array_handle, parse_sql_params_wire,
     validate_no_nul,
+};
+#[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
+use crate::batteries_sys::wire_sys::{
+    encode_sql_block, encode_sql_columns, encode_sql_result_wire,
 };
 
 // Keep bridge failures separate from SQLite primary result codes. In
 // particular the filesystem's 5 and 6 mean SQLITE_BUSY and SQLITE_LOCKED
 // here. Mirror these private wire tags in stdlib/sqlite/wire.finch.
+/// The statement writes, and the caller allows only reading.
+pub const SQL_BRIDGE_WRITES: u8 = 0xfa;
 /// Another connection has the lock. The text is the time to wait in milliseconds.
 pub const SQL_BRIDGE_LOCKED: u8 = 0xfb;
 pub const SQL_BRIDGE_TEXT: u8 = 0xfc;
@@ -55,7 +59,7 @@ pub(crate) const fn map_sqlite_open_flags(flags: i64) -> Result<i32, &'static st
 /// or reserved wire tag falls back to SQLITE_ERROR.
 pub(crate) const fn sqlite_rc_to_u8(rc: i32) -> u8 {
     let primary = (rc & 0xFF) as u8;
-    if primary == 0 || primary >= SQL_BRIDGE_LOCKED {
+    if primary == 0 || primary >= SQL_BRIDGE_WRITES {
         1
     } else {
         primary
@@ -148,9 +152,13 @@ pub(crate) fn sqlite_busy_cap(local: i32, left_ms: Option<i64>, task_waits: bool
 mod os_impl {
     use std::cell::Cell;
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
     use crate::batteries::registry::Registry;
+    use crate::batteries_sys::sqlite_rows::{
+        Api, Connection, End, OpenRows, OwnedStmt, SQLITE_DONE, SQLITE_OK, SQLITE_ROW, read_block,
+        read_row,
+    };
 
     use super::*;
 
@@ -164,15 +172,7 @@ mod os_impl {
         _private: [u8; 0],
     }
 
-    const SQLITE_OK: c_int = 0;
     const SQLITE_BUSY: c_int = 5;
-    const SQLITE_ROW: c_int = 100;
-    const SQLITE_DONE: c_int = 101;
-    const SQLITE_INTEGER: c_int = 1;
-    const SQLITE_FLOAT: c_int = 2;
-    const SQLITE_TEXT: c_int = 3;
-    const SQLITE_BLOB: c_int = 4;
-    const SQLITE_NULL: c_int = 5;
     const SQLITE_TRANSIENT: isize = -1;
 
     #[link(name = "sqlite3")]
@@ -230,51 +230,101 @@ mod os_impl {
         fn sqlite3_column_text(stmt: *mut Sqlite3Stmt, col: c_int) -> *const u8;
         fn sqlite3_column_blob(stmt: *mut Sqlite3Stmt, col: c_int) -> *const c_void;
         fn sqlite3_column_bytes(stmt: *mut Sqlite3Stmt, col: c_int) -> c_int;
+        fn sqlite3_stmt_readonly(stmt: *mut Sqlite3Stmt) -> c_int;
         fn sqlite3_get_autocommit(db: *mut Sqlite3Db) -> c_int;
         fn sqlite3_changes(db: *mut Sqlite3Db) -> c_int;
         fn sqlite3_total_changes(db: *mut Sqlite3Db) -> c_int;
         fn sqlite3_last_insert_rowid(db: *mut Sqlite3Db) -> i64;
     }
 
+    /// The real SQLite.
+    struct System;
+
+    // SAFETY: Each function is the SQLite call of the same name. Its column
+    // pointers live until the next step.
+    // KANI: proof_sqlite_open_statement
+    unsafe impl Api for System {
+        type Db = *mut Sqlite3Db;
+        type Stmt = *mut Sqlite3Stmt;
+
+        // SAFETY: `stmt` is live, and nobody uses it afterwards.
+        // KANI: proof_sqlite_open_statement
+        unsafe fn finalize(stmt: Self::Stmt) -> c_int {
+            // SAFETY: As in `Api`.
+            // KANI: proof_sqlite_open_statement
+            unsafe { sqlite3_finalize(stmt) }
+        }
+        // SAFETY: `db` is live without statements, and nobody uses it afterwards.
+        // KANI: proof_sqlite_open_statement
+        unsafe fn close(db: Self::Db) {
+            // SAFETY: As in `Api`.
+            // KANI: proof_sqlite_open_statement
+            let _ = unsafe { sqlite3_close_v2(db) };
+        }
+        // SAFETY: `stmt` is live, and no other thread uses its connection.
+        // KANI: proof_sqlite_block_copies
+        unsafe fn step(stmt: Self::Stmt) -> c_int {
+            // SAFETY: As in `Api`.
+            // KANI: proof_sqlite_block_copies
+            unsafe { sqlite3_step(stmt) }
+        }
+        // SAFETY: `stmt` is on a row that has the column `col`.
+        // KANI: proof_sqlite_block_copies
+        unsafe fn column_type(stmt: Self::Stmt, col: c_int) -> c_int {
+            // SAFETY: As in `Api`.
+            // KANI: proof_sqlite_block_copies
+            unsafe { sqlite3_column_type(stmt, col) }
+        }
+        // SAFETY: `stmt` is on a row that has the column `col`.
+        // KANI: proof_sqlite_block_copies
+        unsafe fn column_int64(stmt: Self::Stmt, col: c_int) -> i64 {
+            // SAFETY: As in `Api`.
+            // KANI: proof_sqlite_block_copies
+            unsafe { sqlite3_column_int64(stmt, col) }
+        }
+        // SAFETY: `stmt` is on a row that has the column `col`.
+        // KANI: proof_sqlite_block_copies
+        unsafe fn column_double(stmt: Self::Stmt, col: c_int) -> f64 {
+            // SAFETY: As in `Api`.
+            // KANI: proof_sqlite_block_copies
+            unsafe { sqlite3_column_double(stmt, col) }
+        }
+        // SAFETY: `stmt` is on a row that has the column `col`.
+        // KANI: proof_sqlite_block_copies
+        unsafe fn column_text(stmt: Self::Stmt, col: c_int) -> *const u8 {
+            // SAFETY: As in `Api`.
+            // KANI: proof_sqlite_block_copies
+            unsafe { sqlite3_column_text(stmt, col) }
+        }
+        // SAFETY: `stmt` is on a row that has the column `col`.
+        // KANI: proof_sqlite_block_copies
+        unsafe fn column_blob(stmt: Self::Stmt, col: c_int) -> *const c_void {
+            // SAFETY: As in `Api`.
+            // KANI: proof_sqlite_block_copies
+            unsafe { sqlite3_column_blob(stmt, col) }
+        }
+        // SAFETY: `stmt` is on a row that has the column `col`.
+        // KANI: proof_sqlite_block_copies
+        unsafe fn column_bytes(stmt: Self::Stmt, col: c_int) -> c_int {
+            // SAFETY: As in `Api`.
+            // KANI: proof_sqlite_block_copies
+            unsafe { sqlite3_column_bytes(stmt, col) }
+        }
+    }
+
     struct SqliteConn {
-        raw: *mut Sqlite3Db,
+        // Closes the statement that a reader left open, and then the database.
+        conn: Connection<System>,
         // The connection's own busy timeout. None until it is read, and again
         // after a statement that can change it.
         busy_ms: Cell<Option<c_int>>,
     }
 
     // SAFETY: Every `SqliteConn` is opened with `SQLITE_OPEN_FULLMUTEX` and
-    // additionally serialized behind a Rust `Mutex<SqliteConn>`.
+    // additionally serialized behind a Rust `Mutex<SqliteConn>`. This includes
+    // its open statement, which only the holder of the mutex steps or finalizes.
     // KANI: proof_batt_sys_sqlite_tlv_and_flags
     unsafe impl Send for SqliteConn {}
-
-    impl Drop for SqliteConn {
-        fn drop(&mut self) {
-            if !self.raw.is_null() {
-                // SAFETY: `self.raw` is a live `sqlite3*` exclusively owned by this guard.
-                // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                unsafe {
-                    let _ = sqlite3_close_v2(self.raw);
-                }
-                self.raw = core::ptr::null_mut();
-            }
-        }
-    }
-
-    struct OwnedStmt(*mut Sqlite3Stmt);
-
-    impl Drop for OwnedStmt {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                // SAFETY: `self.0` is a live prepared `sqlite3_stmt*` owned by this guard.
-                // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                unsafe {
-                    let _ = sqlite3_finalize(self.0);
-                }
-                self.0 = core::ptr::null_mut();
-            }
-        }
-    }
 
     fn expired() -> (u8, String) {
         (
@@ -293,8 +343,8 @@ mod os_impl {
 
     /// A statement can wait in preparation or execution. Scope every
     /// temporary busy cap and VM progress hook to the connection mutex.
-    struct StatementBudget<'a> {
-        conn: &'a SqliteConn,
+    struct StatementBudget {
+        db: *mut Sqlite3Db,
         original: c_int,
         installed: c_int,
         // A wait in SQLite blocks an OS thread, which the owner of the lock may
@@ -303,38 +353,44 @@ mod os_impl {
         task_waits: bool,
     }
 
-    impl<'a> StatementBudget<'a> {
-        fn install(conn: &'a SqliteConn, sql: &[u8], alone: bool) -> Result<Self, (u8, String)> {
+    impl StatementBudget {
+        /// # Safety
+        /// `db` is live, and the caller holds the mutex of its connection for
+        /// as long as this value exists.
+        // KANI: proof_sqlite_wait_budget
+        unsafe fn install(
+            db: *mut Sqlite3Db,
+            busy_ms: &Cell<Option<c_int>>,
+            sql: &[u8],
+            alone: bool,
+        ) -> Result<Self, (u8, String)> {
             if crate::scope::deadline::remaining().is_some_and(|left| left.is_zero()) {
                 return Err(expired());
             }
             // Preserve explicitly requested changes to the connection's busy policy.
             let original = if names_busy_timeout(sql) {
-                conn.busy_ms.set(None);
+                busy_ms.set(None);
                 0
-            } else if let Some(known) = conn.busy_ms.get() {
+            } else if let Some(known) = busy_ms.get() {
                 known
             } else {
-                let read = Self::busy_timeout(conn)?;
-                conn.busy_ms.set(Some(read));
+                // SAFETY: The caller holds the mutex of this live connection.
+                // KANI: proof_sqlite_wait_budget
+                let read = unsafe { Self::busy_timeout(db) }?;
+                busy_ms.set(Some(read));
                 read
             };
-            // SAFETY: conn's mutex is held and its handle is live.
+            // SAFETY: the connection's mutex is held and its handle is live.
             // KANI: proof_sqlite_wait_budget
-            let autocommit = unsafe { sqlite3_get_autocommit(conn.raw) } != 0;
-            // SAFETY: conn's mutex is held. The static callback takes no
+            let autocommit = unsafe { sqlite3_get_autocommit(db) } != 0;
+            // SAFETY: the connection's mutex is held. The static callback takes no
             // borrowed state, and Drop removes it before releasing the lock.
             // KANI: proof_sqlite_wait_budget
             unsafe {
-                sqlite3_progress_handler(
-                    conn.raw,
-                    1024,
-                    Some(check_progress),
-                    core::ptr::null_mut(),
-                )
+                sqlite3_progress_handler(db, 1024, Some(check_progress), core::ptr::null_mut())
             };
             let mut guard = Self {
-                conn,
+                db,
                 original,
                 installed: original,
                 task_waits: alone && autocommit && original > 0,
@@ -343,35 +399,40 @@ mod os_impl {
             Ok(guard)
         }
 
-        fn busy_timeout(conn: &SqliteConn) -> Result<c_int, (u8, String)> {
+        /// # Safety
+        /// As for `install`.
+        // KANI: proof_sqlite_wait_budget
+        unsafe fn busy_timeout(db: *mut Sqlite3Db) -> Result<c_int, (u8, String)> {
             let mut raw_stmt = core::ptr::null_mut();
             // SAFETY: The connection is locked, the SQL literal is terminated,
             // and raw_stmt is live writable storage. SQLite permits a null tail.
             // KANI: proof_sqlite_wait_budget
             let rc = unsafe {
                 sqlite3_prepare_v2(
-                    conn.raw,
+                    db,
                     c"PRAGMA busy_timeout".as_ptr(),
                     -1,
                     &mut raw_stmt,
                     core::ptr::null_mut(),
                 )
             };
-            let statement = OwnedStmt(raw_stmt);
             if rc != SQLITE_OK || raw_stmt.is_null() {
                 return Err((
                     SQL_BRIDGE_FAILURE,
                     "cannot read SQLite busy policy".to_owned(),
                 ));
             }
+            // SAFETY: SQLite just made this statement, and nobody else has it.
+            // KANI: proof_sqlite_open_statement
+            let _statement = unsafe { OwnedStmt::<System>::new(raw_stmt) };
             // SAFETY: The statement is live and fully owned by this guard.
             // KANI: proof_sqlite_wait_budget
-            if unsafe { sqlite3_step(statement.0) } != SQLITE_ROW {
+            if unsafe { sqlite3_step(raw_stmt) } != SQLITE_ROW {
                 return Err((SQL_BRIDGE_FAILURE, "missing SQLite busy policy".to_owned()));
             }
             // SAFETY: PRAGMA busy_timeout produced one row with one integer column.
             // KANI: proof_sqlite_wait_budget
-            let millis = unsafe { sqlite3_column_int64(statement.0, 0) };
+            let millis = unsafe { sqlite3_column_int64(raw_stmt, 0) };
             Ok(millis.clamp(0, i64::from(c_int::MAX)) as c_int)
         }
 
@@ -381,7 +442,7 @@ mod os_impl {
             if cap != self.installed {
                 // SAFETY: The same locked live connection remains owned by the guard.
                 // KANI: proof_sqlite_wait_budget
-                let rc = unsafe { sqlite3_busy_timeout(self.conn.raw, cap) };
+                let rc = unsafe { sqlite3_busy_timeout(self.db, cap) };
                 if rc != SQLITE_OK {
                     return Err((SQL_BRIDGE_FAILURE, "cannot limit SQLite wait".to_owned()));
                 }
@@ -390,28 +451,34 @@ mod os_impl {
             Ok(())
         }
 
+        /// Turns a result code into its error while SQLite still has the text.
+        fn explain(&self, end: End) -> End {
+            match end {
+                End::Stopped(rc) => End::Failed(self.failure(rc)),
+                end => end,
+            }
+        }
+
         /// The error for a statement that stopped with `rc`.
         fn failure(&self, rc: c_int) -> (u8, String) {
             if self.task_waits && rc & 0xFF == SQLITE_BUSY {
                 return (SQL_BRIDGE_LOCKED, self.original.to_string());
             }
-            // SAFETY: conn's mutex is held and its handle is live.
+            // SAFETY: the connection's mutex is held and its handle is live.
             // KANI: proof_batt_sys_sqlite_tlv_and_flags
-            (sqlite_rc_to_u8(rc), unsafe {
-                read_db_errmsg(self.conn.raw, rc)
-            })
+            (sqlite_rc_to_u8(rc), unsafe { read_db_errmsg(self.db, rc) })
         }
     }
 
-    impl Drop for StatementBudget<'_> {
+    impl Drop for StatementBudget {
         fn drop(&mut self) {
             // SAFETY: The connection is exclusively locked until after this
             // guard is dropped. No callback outlives the request.
             // KANI: proof_sqlite_wait_budget
             unsafe {
-                sqlite3_progress_handler(self.conn.raw, 0, None, core::ptr::null_mut());
+                sqlite3_progress_handler(self.db, 0, None, core::ptr::null_mut());
                 if self.installed != self.original {
-                    let _ = sqlite3_busy_timeout(self.conn.raw, self.original);
+                    let _ = sqlite3_busy_timeout(self.db, self.original);
                 }
             }
         }
@@ -468,7 +535,9 @@ mod os_impl {
 
         CONNECTIONS
             .open(Arc::new(Mutex::new(SqliteConn {
-                raw,
+                // SAFETY: The database is open, and only this value closes it.
+                // KANI: proof_sqlite_open_statement
+                conn: unsafe { Connection::new(raw) },
                 busy_ms: Cell::new(None),
             })))
             .map_err(|_| (SQL_BRIDGE_FAILURE, "sqlite handle limit".to_owned()))
@@ -563,12 +632,9 @@ mod os_impl {
     pub(super) fn in_transaction(db_id: i64) -> Option<bool> {
         let conn_arc = CONNECTIONS.get(db_id)?;
         let conn = conn_arc.lock().ok()?;
-        if conn.raw.is_null() {
-            return None;
-        }
         // SAFETY: The registry entry keeps the handle open and its mutex is held.
         // KANI: proof_batt_sys_sqlite_tlv_and_flags
-        Some(unsafe { sqlite3_get_autocommit(conn.raw) } == 0)
+        Some(unsafe { sqlite3_get_autocommit(conn.conn.db()) } == 0)
     }
 
     fn extra_statement() -> (u8, String) {
@@ -680,44 +746,119 @@ mod os_impl {
             .collect()
     }
 
+    /// Waits for the connection, at most until the task's deadline. Nobody
+    /// reads a statement that is still open here, because the task whose turn
+    /// it is has the connection to itself.
+    fn lock(shared: &Mutex<SqliteConn>) -> Result<MutexGuard<'_, SqliteConn>, (u8, String)> {
+        let poisoned = || {
+            (
+                SQL_BRIDGE_FAILURE,
+                "sqlite connection lock poisoned".to_owned(),
+            )
+        };
+        let Some(deadline) = crate::scope::deadline::current() else {
+            return shared.lock().map_err(|_| poisoned());
+        };
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(expired());
+            }
+            match shared.try_lock() {
+                Ok(conn) => return Ok(conn),
+                Err(TryLockError::Poisoned(_)) => return Err(poisoned()),
+                Err(TryLockError::WouldBlock) => {
+                    std::thread::sleep(left.min(std::time::Duration::from_millis(1)));
+                }
+            }
+        }
+    }
+
+    /// Prepares the statement at `offset` and binds `params`. Returns it, or
+    /// None for a comment or an empty statement, and the offset of the next.
+    ///
+    /// # Safety
+    /// `db` is live, and the caller holds the mutex of its connection for as
+    /// long as the statement exists.
+    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+    unsafe fn prepare(
+        db: *mut Sqlite3Db,
+        budget: &StatementBudget,
+        sql: &[u8],
+        offset: usize,
+        params: Option<&[SqlValue]>,
+    ) -> Result<(Option<Prepared>, usize), (u8, String)> {
+        let rem = sql.get(offset..).unwrap_or_default();
+        let n_byte = c_int::try_from(rem.len())
+            .map_err(|_| (SQL_BRIDGE_INPUT, "SQL text exceeds c_int length".to_owned()))?;
+        let mut raw_stmt: *mut Sqlite3Stmt = core::ptr::null_mut();
+        let mut tail_ptr: *const c_char = core::ptr::null();
+        // SAFETY: `db` is live; `rem.as_ptr()` is valid for `n_byte` bytes; out pointers are valid.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        let rc = unsafe {
+            sqlite3_prepare_v2(
+                db,
+                rem.as_ptr().cast::<c_char>(),
+                n_byte,
+                &mut raw_stmt,
+                &mut tail_ptr,
+            )
+        };
+        if rc != SQLITE_OK {
+            return Err(budget.failure(rc));
+        }
+        let next = sqlite_next_stmt_offset(sql.len(), offset, rem, tail_ptr);
+        if raw_stmt.is_null() {
+            return Ok((None, next));
+        }
+        let prepared = Prepared {
+            // SAFETY: SQLite just made this statement, and nobody else has it.
+            // KANI: proof_sqlite_open_statement
+            _owner: unsafe { OwnedStmt::new(raw_stmt) },
+            stmt: raw_stmt,
+        };
+        // SQLite reads a parameter without a value as NULL, such as `:id`,
+        // which Finch has no way to bind.
+        // SAFETY: `raw_stmt` is a live prepared statement.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        let wanted = unsafe { sqlite3_bind_parameter_count(raw_stmt) };
+        let given = params.map_or(0, <[SqlValue]>::len);
+        if usize::try_from(wanted).unwrap_or(0) > given {
+            return Err((
+                SQL_BRIDGE_STATEMENT,
+                format!(
+                    "the statement has {wanted} parameters and {given} values were given; write parameters as $1 or ?"
+                ),
+            ));
+        }
+        if let Some(bindings) = params {
+            // SQLite finds the boundary even for triggers with semicolons
+            // inside their body. Reject another statement before stepping.
+            if sql_tokens(sql.get(next..).unwrap_or_default()).any(|t| t != b";") {
+                return Err(extra_statement());
+            }
+            // SAFETY: `db` and `raw_stmt` are live.
+            // KANI: proof_batt_sys_sqlite_tlv_and_flags
+            unsafe { bind_params(db, raw_stmt, bindings)? };
+        }
+        Ok((Some(prepared), next))
+    }
+
+    struct Prepared {
+        _owner: OwnedStmt<System>,
+        stmt: *mut Sqlite3Stmt,
+    }
+
     pub(super) fn query_db(
         db_id: i64,
         sql: &str,
         params: Option<&[SqlValue]>,
     ) -> Result<Vec<u8>, (u8, String)> {
-        let conn_arc = CONNECTIONS.get(db_id).ok_or_else(|| unknown(db_id))?;
-
-        let conn = if let Some(deadline) = crate::scope::deadline::current() {
-            loop {
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
-                if left.is_zero() {
-                    return Err(expired());
-                }
-                match conn_arc.try_lock() {
-                    Ok(conn) => break conn,
-                    Err(std::sync::TryLockError::Poisoned(_)) => {
-                        return Err((
-                            SQL_BRIDGE_FAILURE,
-                            "sqlite connection lock poisoned".to_owned(),
-                        ));
-                    }
-                    Err(std::sync::TryLockError::WouldBlock) => {
-                        std::thread::sleep(left.min(std::time::Duration::from_millis(1)));
-                    }
-                }
-            }
-        } else {
-            conn_arc.lock().map_err(|_| {
-                (
-                    SQL_BRIDGE_FAILURE,
-                    "sqlite connection lock poisoned".to_owned(),
-                )
-            })?
-        };
-        let db = conn.raw;
-        if db.is_null() {
-            return Err((SQL_BRIDGE_INPUT, "sqlite connection is closed".to_owned()));
-        }
+        let shared = CONNECTIONS.get(db_id).ok_or_else(|| unknown(db_id))?;
+        let mut guard = lock(&shared)?;
+        let SqliteConn { conn, busy_ms } = &mut *guard;
+        conn.clear();
+        let db = conn.db();
 
         let sql_bytes = sql.as_bytes();
         if params.is_some() && pragma_has_tail(sql_bytes) {
@@ -729,71 +870,26 @@ mod os_impl {
         let mut final_cols: Vec<String> = Vec::new();
         let mut final_rows: Vec<Vec<SqlValue>> = Vec::new();
 
-        while offset < sql_bytes.len() {
-            let rem = match sql_bytes.get(offset..) {
-                Some(r) => r,
-                None => break,
-            };
+        while let Some(rem) = sql_bytes.get(offset..) {
             if rem.iter().all(|b| b.is_ascii_whitespace()) {
                 break;
             }
-            let mut budget = StatementBudget::install(&conn, rem, params.is_some())?;
-            let n_byte = c_int::try_from(rem.len())
-                .map_err(|_| (SQL_BRIDGE_INPUT, "SQL text exceeds c_int length".to_owned()))?;
-            let mut raw_stmt: *mut Sqlite3Stmt = core::ptr::null_mut();
-            let mut tail_ptr: *const c_char = core::ptr::null();
-
-            // SAFETY: `db` is live; `rem.as_ptr()` is valid for `n_byte` bytes; out pointers are valid.
+            // SAFETY: `db` is live, and `guard` holds its mutex until the end.
+            // KANI: proof_sqlite_wait_budget
+            let mut budget =
+                unsafe { StatementBudget::install(db, busy_ms, rem, params.is_some()) }?;
+            // SAFETY: As above.
             // KANI: proof_batt_sys_sqlite_tlv_and_flags
-            let prep_rc = unsafe {
-                sqlite3_prepare_v2(
-                    db,
-                    rem.as_ptr().cast::<c_char>(),
-                    n_byte,
-                    &mut raw_stmt,
-                    &mut tail_ptr,
-                )
-            };
-            if prep_rc != SQLITE_OK {
-                return Err(budget.failure(prep_rc));
-            }
-
-            // Compute next offset from `tail_ptr` safely within `rem`.
-            let next_offset = sqlite_next_stmt_offset(sql_bytes.len(), offset, rem, tail_ptr);
-
-            if raw_stmt.is_null() {
+            let (prepared, next_offset) =
+                unsafe { prepare(db, &budget, sql_bytes, offset, params) }?;
+            let Some(prepared) = prepared else {
                 if next_offset <= offset {
                     break;
                 }
                 offset = next_offset;
                 continue;
-            }
-
-            let stmt_guard = OwnedStmt(raw_stmt);
-            // SQLite reads a parameter without a value as NULL, such as `:id`,
-            // which Finch has no way to bind.
-            // SAFETY: `stmt_guard.0` is a live prepared statement.
-            // KANI: proof_batt_sys_sqlite_tlv_and_flags
-            let wanted = unsafe { sqlite3_bind_parameter_count(stmt_guard.0) };
-            let given = params.map_or(0, <[SqlValue]>::len);
-            if usize::try_from(wanted).unwrap_or(0) > given {
-                return Err((
-                    SQL_BRIDGE_STATEMENT,
-                    format!(
-                        "the statement has {wanted} parameters and {given} values were given; write parameters as $1 or ?"
-                    ),
-                ));
-            }
-            if let Some(bindings) = params {
-                // SQLite finds the boundary even for triggers with semicolons
-                // inside their body. Reject another statement before stepping.
-                if sql_tokens(&sql_bytes[next_offset..]).any(|t| t != b";") {
-                    return Err(extra_statement());
-                }
-                // SAFETY: `db` and `stmt_guard.0` are live.
-                // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                unsafe { bind_params(db, stmt_guard.0, bindings)? };
-            }
+            };
+            let stmt = prepared.stmt;
 
             // SAFETY: `db` is live.
             // KANI: proof_batt_sys_sqlite_tlv_and_flags
@@ -802,81 +898,28 @@ mod os_impl {
             let mut rows: Vec<Vec<SqlValue>> = Vec::new();
             loop {
                 budget.refresh()?;
-                // SAFETY: `stmt_guard.0` is live.
+                // SAFETY: `stmt` is live.
                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                let step_rc = unsafe { sqlite3_step(stmt_guard.0) };
+                let step_rc = unsafe { sqlite3_step(stmt) };
                 if step_rc != SQLITE_ROW && step_rc != SQLITE_DONE {
                     return Err(budget.failure(step_rc));
                 }
                 // The first step prepares the statement again if another
                 // connection has changed the table. Only then the columns are
                 // those of the rows.
-                // SAFETY: `stmt_guard.0` is live.
+                // SAFETY: `stmt` is live.
                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                let cols = cols.get_or_insert_with(|| unsafe { column_names(stmt_guard.0) });
-                if step_rc == SQLITE_ROW {
-                    let mut row = Vec::with_capacity(cols.len());
-                    for (c, name) in cols.iter().enumerate() {
-                        let c_idx = c_int::try_from(c).unwrap_or(0);
-                        // SAFETY: `c_idx < col_count` on stepped row.
-                        // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                        let ctype = unsafe { sqlite3_column_type(stmt_guard.0, c_idx) };
-                        let cell = match ctype {
-                            SQLITE_NULL => SqlValue::Null,
-                            SQLITE_INTEGER => {
-                                // SAFETY: `stmt_guard.0` is on a valid row.
-                                // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                                SqlValue::Int(unsafe { sqlite3_column_int64(stmt_guard.0, c_idx) })
-                            }
-                            SQLITE_FLOAT => {
-                                // SAFETY: `stmt_guard.0` is on a valid row.
-                                // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                                SqlValue::Float(unsafe {
-                                    sqlite3_column_double(stmt_guard.0, c_idx)
-                                })
-                            }
-                            SQLITE_TEXT => {
-                                // SAFETY: `stmt_guard.0` is on a valid row; call text before bytes per SQLite docs.
-                                // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                                let ptr = unsafe { sqlite3_column_text(stmt_guard.0, c_idx) };
-                                // SAFETY: `stmt_guard.0` is on a valid row.
-                                // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                                let n = unsafe { sqlite3_column_bytes(stmt_guard.0, c_idx) };
-                                // SAFETY: `ptr` points to `n` valid bytes owned by `stmt` when non-null and `n > 0`.
-                                // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                                match unsafe { sqlite_text_from_raw(ptr, n) } {
-                                    Some(text) => text,
-                                    None => {
-                                        return Err((
-                                            SQL_BRIDGE_TEXT,
-                                            format!("column '{name}' holds text that is not UTF-8"),
-                                        ));
-                                    }
-                                }
-                            }
-                            SQLITE_BLOB => {
-                                // SAFETY: `stmt_guard.0` is on a valid row; call blob before bytes.
-                                // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                                let ptr = unsafe { sqlite3_column_blob(stmt_guard.0, c_idx) };
-                                // SAFETY: `stmt_guard.0` is on a valid row.
-                                // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                                let n = unsafe { sqlite3_column_bytes(stmt_guard.0, c_idx) };
-                                // SAFETY: `ptr` points to `n` valid bytes owned by `stmt` when non-null and `n > 0`.
-                                // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                                unsafe { sqlite_blob_from_raw(ptr, n) }
-                            }
-                            _ => SqlValue::Null,
-                        };
-                        row.push(cell);
-                    }
-                    rows.push(row);
-                } else {
+                let cols = cols.get_or_insert_with(|| unsafe { column_names(stmt) });
+                if step_rc == SQLITE_DONE {
                     break;
                 }
+                // SAFETY: The step returned a row, and these are its columns.
+                // KANI: proof_sqlite_block_copies
+                rows.push(unsafe { read_row::<System>(stmt, cols) }?);
             }
 
             // Finalize statement before reading `changes` / `last_insert_rowid` or preparing next.
-            drop(stmt_guard);
+            drop(prepared);
 
             // `changes` keeps the count of an earlier INSERT, UPDATE or DELETE
             // after any other statement. The total tells whether this one counts.
@@ -903,6 +946,173 @@ mod os_impl {
         }
 
         encode_sql_result_wire(total_changes, last_rowid, &final_cols, &final_rows)
+            .map_err(|m| (SQL_BRIDGE_FAILURE, m.to_owned()))
+    }
+
+    /// Starts one statement and reads its first rows. A lock that another
+    /// connection holds shows only here, so the caller can simply try again.
+    pub(super) fn rows_open(
+        db_id: i64,
+        sql: &str,
+        params: &[SqlValue],
+        may_write: bool,
+    ) -> Result<Vec<u8>, (u8, String)> {
+        let shared = CONNECTIONS.get(db_id).ok_or_else(|| unknown(db_id))?;
+        let mut guard = lock(&shared)?;
+        let SqliteConn { conn, busy_ms } = &mut *guard;
+        conn.clear();
+        let db = conn.db();
+        let text = sql.as_bytes();
+        if pragma_has_tail(text) {
+            return Err(extra_statement());
+        }
+        // SAFETY: `db` is live, and `guard` holds its mutex until the end.
+        // KANI: proof_sqlite_wait_budget
+        let mut budget = unsafe { StatementBudget::install(db, busy_ms, text, true) }?;
+        let mut offset = 0;
+        let prepared = loop {
+            // SAFETY: As above.
+            // KANI: proof_batt_sys_sqlite_tlv_and_flags
+            let (found, next) = unsafe { prepare(db, &budget, text, offset, Some(params)) }?;
+            if found.is_some() || next <= offset || next >= text.len() {
+                break found;
+            }
+            offset = next;
+        };
+        let Some(Prepared {
+            _owner: owner,
+            stmt,
+        }) = prepared
+        else {
+            return encoded(encode_sql_columns(0, &[]), &[], &End::Done);
+        };
+        // SAFETY: `stmt` is live.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        let writes = unsafe { sqlite3_stmt_readonly(stmt) } == 0;
+        if writes && !may_write {
+            return Err((SQL_BRIDGE_WRITES, String::new()));
+        }
+        let mut columns = None;
+        // SAFETY: `stmt` is live, and `guard` holds the mutex of its connection.
+        // KANI: proof_sqlite_block_copies
+        let block = unsafe {
+            read_block::<System>(
+                stmt,
+                &mut columns,
+                || column_names(stmt),
+                || budget.refresh(),
+            )
+        };
+        let end = match block.end {
+            End::Stopped(rc) if block.rows.is_empty() => return Err(budget.failure(rc)),
+            End::Failed(failure) if block.rows.is_empty() && columns.is_none() => {
+                return Err(failure);
+            }
+            end => budget.explain(end),
+        };
+        let columns = columns.unwrap_or_default();
+        let number = if end == End::Full {
+            conn.keep(OpenRows {
+                stmt: owner,
+                columns: columns.clone(),
+                writes,
+            })
+        } else {
+            0
+        };
+        encoded(encode_sql_columns(number, &columns), &block.rows, &end)
+    }
+
+    /// Reads the next rows, or ends the statement without reading them.
+    pub(super) fn rows_next(db_id: i64, number: i64, stop: bool) -> Result<Vec<u8>, (u8, String)> {
+        let shared = CONNECTIONS.get(db_id).ok_or_else(|| unknown(db_id))?;
+        let mut guard = lock(&shared)?;
+        let SqliteConn { conn, busy_ms } = &mut *guard;
+        let gone = || {
+            (
+                SQL_BRIDGE_INPUT,
+                "this SQLite statement has ended".to_owned(),
+            )
+        };
+        let Some(rows) = conn.take(number) else {
+            // A cancelled reader of the same rows can have ended it.
+            return if stop {
+                encoded(Ok(vec![1]), &[], &End::Done)
+            } else {
+                Err(gone())
+            };
+        };
+        let db = conn.db();
+        if stop {
+            // This commits the changes of a statement outside a transaction.
+            let rc = rows.stmt.finish();
+            if rc != SQLITE_OK {
+                // SAFETY: `db` is live, and `guard` holds its mutex.
+                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                return Err((sqlite_rc_to_u8(rc), unsafe { read_db_errmsg(db, rc) }));
+            }
+            return encoded(Ok(vec![1]), &[], &End::Done);
+        }
+        let stmt = rows.stmt.get().ok_or_else(gone)?;
+        // To interrupt a statement that has written undoes a whole
+        // transaction. A parallel stage cancels its tasks also when the block
+        // simply stops early. Such a statement only copies its rows here.
+        let mut budget = if rows.writes {
+            None
+        } else {
+            // SAFETY: `db` is live, and `guard` holds its mutex until the end.
+            // KANI: proof_sqlite_wait_budget
+            Some(unsafe { StatementBudget::install(db, busy_ms, b"", false) }?)
+        };
+        let mut columns = Some(rows.columns);
+        // SAFETY: `stmt` is live, and `guard` holds the mutex of its connection.
+        // KANI: proof_sqlite_block_copies
+        let block = unsafe {
+            read_block::<System>(
+                stmt,
+                &mut columns,
+                || column_names(stmt),
+                || budget.as_mut().map_or(Ok(()), |budget| budget.refresh()),
+            )
+        };
+        let end = match (block.end, &budget) {
+            (End::Stopped(rc), None) => {
+                // SAFETY: `db` is live, and `guard` holds its mutex.
+                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                End::Failed((sqlite_rc_to_u8(rc), unsafe { read_db_errmsg(db, rc) }))
+            }
+            (end, Some(budget)) => budget.explain(end),
+            (end, None) => end,
+        };
+        if end == End::Full {
+            conn.put_back(OpenRows {
+                stmt: rows.stmt,
+                columns: columns.unwrap_or_default(),
+                writes: rows.writes,
+            });
+        }
+        encoded(Ok(vec![1]), &block.rows, &end)
+    }
+
+    /// Ends the statement of a cancelled reader, unless another one is open now.
+    pub(super) fn rows_end(db_id: i64, number: i64) {
+        if let Some(shared) = CONNECTIONS.get(db_id)
+            && let Ok(mut conn) = shared.lock()
+        {
+            drop(conn.conn.take(number));
+        }
+    }
+
+    fn encoded(
+        head: Result<Vec<u8>, &'static str>,
+        rows: &[Vec<SqlValue>],
+        end: &End,
+    ) -> Result<Vec<u8>, (u8, String)> {
+        let failure = match end {
+            End::Failed(failure) => Some(failure),
+            _ => None,
+        };
+        head.and_then(|head| encode_sql_block(head, rows, *end == End::Full, failure))
             .map_err(|m| (SQL_BRIDGE_FAILURE, m.to_owned()))
     }
 }
@@ -932,6 +1142,25 @@ mod os_impl {
     pub(super) fn in_transaction(_db_id: i64) -> Option<bool> {
         None
     }
+
+    pub(super) fn rows_open(
+        db_id: i64,
+        _sql: &str,
+        _params: &[SqlValue],
+        _may_write: bool,
+    ) -> Result<Vec<u8>, (u8, String)> {
+        query_db(db_id, "", None)
+    }
+
+    pub(super) fn rows_next(
+        db_id: i64,
+        _number: i64,
+        _stop: bool,
+    ) -> Result<Vec<u8>, (u8, String)> {
+        query_db(db_id, "", None)
+    }
+
+    pub(super) fn rows_end(_db_id: i64, _number: i64) {}
 
     pub(super) fn query_db(
         db_id: i64,
@@ -1019,29 +1248,79 @@ buffer_export! {
 }
 
 fn sqlite_query(db_id: i64, sql: Input<'_>, params_wire: Input<'_>) -> *mut ObjHeader {
+    wire_of(|| {
+        let (sql, params) = statement(sql, params_wire)?;
+        crate::sched::native::foreign(|| os_impl::query_db(db_id, &sql, params.as_deref()))
+    })
+}
+
+/// The checked text and the bindings, or None for a batch.
+type Statement = (String, Option<Vec<SqlValue>>);
+
+fn statement(sql: Input<'_>, params_wire: Input<'_>) -> Result<Statement, (u8, String)> {
+    let input = |message: &str| (SQL_BRIDGE_INPUT, message.to_owned());
+    let sql = sql.owned_text().map_err(input)?;
+    validate_no_nul(&sql).map_err(|message| (SQL_BRIDGE_STATEMENT, message.to_owned()))?;
+    let params = match params_wire.bytes() {
+        [] => None,
+        bytes => Some(parse_sql_params_wire(bytes).map_err(input)?),
+    };
+    Ok((sql, params))
+}
+
+fn wire_of(answer: impl FnOnce() -> Result<Vec<u8>, (u8, String)>) -> *mut ObjHeader {
     if crate::scope::deadline::expired() {
         return alloc_err_wire(SQL_BRIDGE_FAILURE, "SQLite request deadline expired");
     }
-    let sql_s = match sql.owned_text() {
-        Ok(s) => s,
-        Err(msg) => return alloc_err_wire(SQL_BRIDGE_INPUT, msg),
-    };
-    if let Err(msg) = validate_no_nul(&sql_s) {
-        return alloc_err_wire(SQL_BRIDGE_STATEMENT, msg);
-    }
-    let params = match params_wire.bytes() {
-        [] => None,
-        bytes => match parse_sql_params_wire(bytes) {
-            Ok(p) => Some(p),
-            Err(msg) => return alloc_err_wire(SQL_BRIDGE_INPUT, msg),
-        },
-    };
-    let result =
-        crate::sched::native::foreign(|| os_impl::query_db(db_id, &sql_s, params.as_deref()));
-    match result {
+    match answer() {
         Ok(wire) => alloc_u8_array_handle(&wire),
-        Err((code, msg)) => alloc_err_wire(code, &msg),
+        Err((code, message)) => alloc_err_wire(code, &message),
     }
+}
+
+buffer_export! {
+    /// Starts one statement and returns its columns and first rows. If more
+    /// rows follow, it stays open. Its number is then not zero.
+    fn rt_sqlite_rows_open(
+        db_id: i64,
+        sql: input,
+        params_wire: input,
+        may_write: u8,
+    ) -> *mut ObjHeader => sqlite_rows_open;
+}
+
+fn sqlite_rows_open(
+    db_id: i64,
+    sql: Input<'_>,
+    params_wire: Input<'_>,
+    may_write: u8,
+) -> *mut ObjHeader {
+    wire_of(|| {
+        let (sql, params) = statement(sql, params_wire)?;
+        let params = params.unwrap_or_default();
+        crate::sched::native::foreign(|| os_impl::rows_open(db_id, &sql, &params, may_write != 0))
+    })
+}
+
+buffer_export! {
+    /// Returns the next rows of an open statement. With `stop` it ends the
+    /// statement instead and reports whether that failed.
+    fn rt_sqlite_rows_next(db_id: i64, number: i64, stop: u8) -> *mut ObjHeader => sqlite_rows_next;
+}
+
+fn sqlite_rows_next(db_id: i64, number: i64, stop: u8) -> *mut ObjHeader {
+    wire_of(|| crate::sched::native::foreign(|| os_impl::rows_next(db_id, number, stop != 0)))
+}
+
+buffer_export! {
+    /// Ends an open statement after leaving the cleanup mask. It does nothing
+    /// if that statement has ended already.
+    fn rt_sqlite_rows_end(db_id: i64, number: i64) -> i64 => sqlite_rows_end;
+}
+
+fn sqlite_rows_end(db_id: i64, number: i64) -> i64 {
+    super::dispose::defer(move || os_impl::rows_end(db_id, number));
+    0
 }
 
 buffer_export! {

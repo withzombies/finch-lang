@@ -379,6 +379,7 @@ registry! {
     rt_watch_poll ["watch"] (Bytes, Int) -> Bytes, Wait;
     rt_task_key ["tasks"] () -> Int, Pure;
     rt_task_remaining_ms ["tasks"] () -> Int, Pure;
+    rt_task_cores ["sql"] () -> Int, Pure;
     rt_task_pop ["tasks"] (Int) -> Bool, Cleanup;
     rt_task_nested_update ["tasks"] () -> Int, Cleanup;
     rt_signal_unregister ["process"] (Int) -> Bool, Cleanup;
@@ -390,6 +391,9 @@ registry! {
     rt_sqlite_in_transaction ["sqlite"] (Int) -> Int, Blocking;
     rt_sqlite_query ["sqlite"] (Int, Text, Bytes) -> Bytes, Blocking;
     rt_bytes_find ["http"] (Bytes, Bytes, Int) -> Int, Allocate;
+    rt_sqlite_rows_open ["sqlite"] (Int, Text, Bytes, Bool) -> Bytes, Blocking;
+    rt_sqlite_rows_next ["sqlite"] (Int, Int, Bool) -> Bytes, Blocking;
+    rt_sqlite_rows_end ["sqlite"] (Int, Int) -> Int, Cleanup;
     rt_http_exchange ["http"] (Text, Text, Bytes) -> Bytes, Wait;
     rt_mem_ct_eq ["mem"] (Bytes, Bytes) -> Int, Allocate;
     rt_mem_secret_bytes ["mem"] (ExclusiveBytes) -> Bytes, Allocate;
