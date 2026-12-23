@@ -29,7 +29,6 @@ enum NoteError: Equatable, Debug {
 impl connections.ConnectionError for NoteError {
     static func from(_ problem: connections.Problem) -> NoteError { .connection(problem) }
 }
-#
 # func main() {
 #     precondition(NoteError.from(.closed) == .connection(.closed))
 # }
@@ -42,7 +41,6 @@ the task, sends the bytes and calls your block to read the reply:
 
 ```finch
 import connections
-#
 # enum NoteError: Equatable, Debug {
 #     case server(String)
 #     case notAReply(String)
@@ -136,7 +134,6 @@ and returns its name, or returns `nil`. Here the server collects changes after `
 
 ```finch
 import connections
-#
 # enum NoteError: Equatable, Debug {
 #     case server(String)
 #     case connection(connections.Problem)
@@ -234,7 +231,6 @@ loan. That is the trait `Driver`:
 
 ```finch
 import connections
-#
 # enum NoteError: Equatable, Debug {
 #     case server(String)
 #     case connection(connections.Problem)
@@ -242,7 +238,6 @@ import connections
 # impl connections.ConnectionError for NoteError {
 #     static func from(_ problem: connections.Problem) -> NoteError { .connection(problem) }
 # }
-#
 # struct Notes { let link: connections.Link<NoteError> }
 # impl Notes {
 #     func get(_ name: String) -> Result<String, NoteError> {
@@ -385,7 +380,6 @@ tell it how to make a request that works and one that the server refuses:
 
 ```finch
 import connections
-#
 # enum NoteError: Equatable, Debug {
 #     case server(String)
 #     case connection(connections.Problem)
@@ -393,7 +387,6 @@ import connections
 # impl connections.ConnectionError for NoteError {
 #     static func from(_ problem: connections.Problem) -> NoteError { .connection(problem) }
 # }
-#
 # struct Notes { let link: connections.Link<NoteError> }
 # impl Notes {
 #     func send(_ text: String) -> Result<String, NoteError> {
@@ -403,7 +396,6 @@ import connections
 #         }
 #     }
 # }
-#
 # struct NoteServer { let dialer: connections.WireDialer }
 # impl connections.Driver for NoteServer {
 #     func open() -> Result<Notes, NoteError> {
@@ -424,14 +416,12 @@ impl connections.TestedDriver for NoteServer {
         .some(NoteServer(dialer: change(self.dialer)))
     }
 }
-#
 # func serve(_ stream: connections.WireStream) {
 #     while case let .ok(line) = stream.readLine() {
 #         _ = stream.writeText(if line.hasPrefix("GET ") { "OK Buy seeds\n" } else { "ERR no such request\n" })
 #     }
 #     stream.close()
 # }
-#
 # func serveAll(_ listener: connections.MemoryListener) {
 #     withScope { clients in
 #         while case let .ok(client) = listener.accept() { clients.spawn { serve(client) } }

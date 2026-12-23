@@ -21,6 +21,9 @@ edit-url-template = "https://github.com/withzombies/finch-lang/edit/main/{path}"
 additional-css = ["assets/finch/palette/finch.css", "theme/finch.css", "theme/api.css"]
 additional-js = ["theme/finch-highlight.js", "theme/api.js"]
 
+[output.html.code.hidelines]
+finch = "# "
+
 [output.html.fold]
 enable = true
 level = 0
