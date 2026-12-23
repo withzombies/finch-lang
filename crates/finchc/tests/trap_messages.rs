@@ -208,3 +208,59 @@ fn a_map_callback_that_asks_for_its_own_key_stops_the_program() {
         assert_eq!(out.stdout, b"200\n", "release={release}");
     }
 }
+
+const NESTED_UPDATE: &str = r#"import process
+import tasks
+
+func main() {
+    let sum = tasks.Combinable<Int>.of(0)
+    let args = process.args()
+    if args.contains("same") {
+        sum.recordAt(1) { n in
+            sum.recordAt(1) { m in m + 1 }
+            return n
+        }
+    }
+    if args.contains("next") {
+        sum.record { n in
+            sum.record { m in m + 1 }
+            return n
+        }
+    }
+    if args.contains("child") {
+        sum.recordAt(1) { n in
+            withScope { scope in
+                scope.spawn { sum.recordAt(1) { m in m + 1 } }
+            }
+            return n
+        }
+    }
+    if args.contains("values") {
+        sum.recordAt(1) { n in n + sum.values().count }
+    }
+    print("finished")
+}
+"#;
+
+/// Without the check, some of these hang and some work until two tasks meet.
+#[test]
+fn a_nested_update_of_a_combinable_always_says_what_is_wrong() {
+    let cause = "finch runtime trap: a tasks.Combinable was used inside its own update. Use the value that the update receives at";
+    for release in [false, true] {
+        let (dir, bin) = common::build_finch_profile("nested_update", NESTED_UPDATE, release);
+        for (flag, line) in [("same", 9), ("next", 15), ("child", 22), ("values", 28)] {
+            let out = common::run_bounded(
+                Command::new(&bin).arg(flag).current_dir(dir.path()),
+                Duration::from_secs(10),
+            );
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                error.starts_with(cause)
+                    && error.contains(&format!(".finch:{line}:"))
+                    && !error.contains("stdlib/"),
+                "{flag} release={release}: {error}"
+            );
+            assert!(!out.status.success() && out.stdout.is_empty(), "{flag}");
+        }
+    }
+}

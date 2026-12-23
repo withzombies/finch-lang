@@ -159,10 +159,16 @@ pub func parFilter<T: Send>(
 ///
 /// Each slot is lazily initialized from `initial` on first write so untouched stripes are
 /// skipped during `combine` (falling back to `initial` when no stripe was touched).
+///
+/// An update runs under the lock of its stripe. It must not use the same accumulator,
+/// also not through a child task. That stops the program with a message.
 pub class Combinable<T: Send> {
     let slots: [AccumulatorSlot<T>]
     let initial: T
     let cursor: Atomic<Int>
+    // Set in a task that runs an update, and in its children. They could wait for the
+    // stripe that the update holds.
+    let updating: Scoped<Bool>
 }
 
 /// Creates a 32-slot `Combinable<T>` whose stripes lazily start from `initial`.
@@ -172,7 +178,7 @@ pub func makeCombinable<T: Send>(_ initial: T) -> Combinable<T> {
         let empty: T? = nil
         slots = slots.appending(AccumulatorSlot(value: Mutex(empty)))
     }
-    return Combinable(slots: slots, initial: initial, cursor: Atomic(0))
+    return Combinable(slots: slots, initial: initial, cursor: Atomic(0), updating: Scoped<Bool>(default: false))
 }
 
 impl<T: Send> Combinable<T> {
@@ -181,8 +187,7 @@ impl<T: Send> Combinable<T> {
         makeCombinable(initial)
     }
 
-    /// Select the next stripe in round-robin order. The transform runs under
-    /// its lock, so avoid calling the accumulator from inside the transform.
+    /// Select the next stripe in round-robin order and update it under its lock.
     pub func record(_ transform: (T) -> T) {
         self.recordAt(self.cursor.fetchAdd(1), transform)
     }
@@ -190,18 +195,21 @@ impl<T: Send> Combinable<T> {
     /// Update stripe `stripe & 31` under its lock without advancing the cursor.
     /// The first update starts with `initial`.
     pub func recordAt(_ stripe: Int, _ transform: (T) -> T) {
-        let idx = stripe & 31
-        let fallback = self.initial
-        _ = self.slots[idx].value.update { current in
-            if let existing = current {
-                return .some(transform(existing))
-            }
-            return .some(transform(fallback))
+        self.refuseNesting()
+        self.updating.withValue(true) {
+            _ = self.slots[stripe & 31].value.update { current in .some(transform(current ?? self.initial)) }
         }
     }
 
-    /// Read each initialized stripe in ascending index order.
+    // A nested call would wait for a lock that its own update holds, or for the lock of
+    // another task that waits for this one. Refuse it each time and not only then.
+    func refuseNesting() {
+        if self.updating.value() { _ = rt_task_nested_update() }
+    }
+
+    /// Read each initialized stripe in ascending index order, one after the other.
     pub func values() -> [T] {
+        self.refuseNesting()
         var out: [T] = []
         for slot in self.slots {
             if let value = slot.value.read() {
@@ -212,7 +220,10 @@ impl<T: Send> Combinable<T> {
     }
 
     /// Fold initialized stripes in ascending index order. Return `initial` if all are empty.
+    /// This reads one stripe at a time, so finish the updates first for an exact total.
+    /// No lock is held while `merge` runs.
     pub func combine(_ merge: (T, T) -> T) -> T {
+        self.refuseNesting()
         var acc: T? = nil
         for slot in self.slots {
             guard let value = slot.value.read() else { continue }
@@ -225,8 +236,9 @@ impl<T: Send> Combinable<T> {
         return acc.unwrapOr(self.initial)
     }
 
-    /// Clears all stripes back to the uninitialized (`nil`) state.
+    /// Clears all stripes back to the uninitialized (`nil`) state, one after the other.
     pub func reset() {
+        self.refuseNesting()
         let empty: T? = nil
         for slot in self.slots {
             _ = slot.value.update { _ in empty }

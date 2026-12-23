@@ -25,7 +25,7 @@ use crate::CodegenError;
 pub(super) struct NamedCalls<'a> {
     /// Runtime functions that name their caller's line.
     pub checked: &'a [FuncId],
-    /// The function belongs to the library directory with the flights, or calls it.
+    /// The function belongs to one of [`traps::NAMES_PROGRAM`], or calls one.
     pub all: bool,
 }
 

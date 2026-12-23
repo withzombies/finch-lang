@@ -616,8 +616,14 @@ the answer unchanged. `combine` skips untouched stripes and returns
 `initial` if all are empty.
 
 `record` and `recordAt` run the update under the selected stripe's lock.
-Use the partial value passed to the callback. Calling `values()` on the
-same accumulator inside the callback would try to lock that stripe again.
+Use the partial value passed to the callback. The callback must not use the
+same accumulator, and neither may a child task that it starts. Such a call
+could wait for its own update, so it stops the program:
+
+```text
+a tasks.Combinable was used inside its own update. Use the value that the update receives
+```
+
 Finish the writers before reading a final total, since `combine` reads
 one stripe at a time.
 

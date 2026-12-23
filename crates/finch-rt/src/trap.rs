@@ -63,7 +63,10 @@ pub(crate) fn mutex(error: &crate::sync::MutexError) -> ! {
         && let Some(caller) = crate::sched::traps::caller()
         && caller.waits_for_key()
     {
-        own_key(caller)
+        in_program(
+            "this closure needs the key that it is working on",
+            Some(caller),
+        )
     }
     at_caller(match error {
         MutexError::RecursiveAcquisition { .. } => {
@@ -78,17 +81,27 @@ pub(crate) fn mutex(error: &crate::sync::MutexError) -> ! {
     })
 }
 
-/// The mutex belongs to the library, so name the line of the program.
-fn own_key(caller: crate::sched::traps::Caller<'static>) -> ! {
+/// The mistake shows inside the library, so name the line of the program.
+fn in_program(message: &str, caller: Option<crate::sched::traps::Caller<'static>>) -> ! {
     use std::io::Write;
     let mut error = std::io::stderr().lock();
-    let _ = write!(
-        error,
-        "finch runtime trap: this closure needs the key that it is working on"
-    );
-    let _ = error.write_all(crate::sched::traps::outside(caller).line().text());
+    let _ = write!(error, "finch runtime trap: {message}");
+    if let Some(caller) = caller {
+        let _ = error.write_all(crate::sched::traps::outside(caller).line().text());
+    }
     let _ = error.write_all(b"\n");
     std::process::abort();
+}
+
+/// The call would wait for a lock that its own update holds, or work until
+/// two tasks do the same in opposite order.
+#[cold]
+#[inline(never)]
+pub(crate) fn nested_update() -> ! {
+    in_program(
+        "a tasks.Combinable was used inside its own update. Use the value that the update receives",
+        crate::sched::traps::caller(),
+    )
 }
 
 /// Generated code has no unwind tables, so its overflow ends the process.

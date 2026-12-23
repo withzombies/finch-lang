@@ -301,12 +301,13 @@ pub(super) fn emit_function(
             .iter()
             .filter_map(|name| cg.extern_funcs.get(*name).copied())
             .collect();
-        let in_flights = |function: &finch_mir::MirFunction| {
-            sources
-                .get(function.span.file)
-                .is_some_and(|source| source.name().starts_with(finch_abi::traps::FLIGHTS_DIR))
+        let is_named = |function: &finch_mir::MirFunction| {
+            sources.get(function.span.file).is_some_and(|source| {
+                let files = finch_abi::traps::NAMES_PROGRAM;
+                files.iter().any(|file| source.name().starts_with(file))
+            })
         };
-        let calls_flights = mir_fn.blocks.iter().any(|block| {
+        let calls_named = mir_fn.blocks.iter().any(|block| {
             let Some(finch_mir::TerminatorKind::Call {
                 callee: finch_mir::MirCallee::Direct(callee),
                 ..
@@ -314,16 +315,16 @@ pub(super) fn emit_function(
             else {
                 return false;
             };
-            cg.mir.functions.get(callee.index()).is_some_and(in_flights)
+            cg.mir.functions.get(callee.index()).is_some_and(is_named)
         });
         let named = super::traps::NamedCalls {
             checked: &checked,
-            all: calls_flights || in_flights(mir_fn),
+            all: calls_named || is_named(mir_fn),
         };
         cg.traps
             .record(sources, mir_fn, body, &ctx, &locations, &named);
         if body != clif_id {
-            // A walk from a flight to the program also passes these entries.
+            // A walk from the library to the program also passes these entries.
             let calls = cg.frame_costs.entry_calls(clif_id);
             let growth = calls.len().saturating_sub(1);
             let calls = if named.all { calls } else { &calls[growth..] };

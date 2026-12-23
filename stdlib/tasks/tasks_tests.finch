@@ -414,3 +414,25 @@ func deadlineUsesEarliestTimeAndSkipsExpiredWork() {
     #expect(result == .ok(1))
     #expect(remainingMilliseconds() == nil)
 }
+
+@Test
+func anUpdateCanUseAnotherCombinableAndLeavesNoMark() {
+    let sum = Combinable<Int>.of(0)
+    let calls = Combinable<Int>.of(0)
+    sum.record { n in
+        calls.record { m in m + 1 }
+        return n + 5
+    }
+    let cut = tasks.withTimeout(milliseconds: 5) { () -> Result<Void, String> in
+        sum.recordAt(3) { n in
+            tasks.sleep(milliseconds: 5000)
+            return n + 100
+        }
+        return .ok(())
+    }
+    #expect(cut == .err(.expired))
+    sum.recordAt(3) { n in n + 1 }
+    #expect(sum.combine { a, b in a + b } == 6)
+    // `merge` holds no lock, so it can use the accumulator.
+    #expect(calls.combine { a, b in a + b + sum.values().count } == 1)
+}

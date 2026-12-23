@@ -99,6 +99,13 @@ pub extern "C" fn rt_task_key() -> i64 {
         })
 }
 
+/// Stop a program that uses a `tasks.Combinable` inside its own update.
+/// Finch declares a result, but this never returns.
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_task_nested_update() -> i64 {
+    crate::trap::nested_update()
+}
+
 /// Copy the value while its lexical owner still holds a claim. Promotion
 /// must happen before another task can acquire the new snapshot.
 ///

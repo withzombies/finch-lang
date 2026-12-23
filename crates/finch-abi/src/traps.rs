@@ -7,8 +7,8 @@
 //! A function that uses one of [`CALLS`] also lists its return addresses. Those
 //! runtime functions detect a mistake themselves, such as an array index out
 //! of bounds, and look up their caller to name its line. A function that calls
-//! [`FLIGHTS_DIR`] lists them too, because a load that waits for itself should
-//! name the line of the program and not one in the library.
+//! one of [`NAMES_PROGRAM`] lists them too, because a closure that waits for
+//! itself should name the line of the program and not one in the library.
 //!
 //! Each function with traps adds one [`Row`]. It points at `u32` words in
 //! native byte order: the number of sites, the path length in bytes, four
@@ -61,8 +61,9 @@ pub const LIBRARY_CALL: u32 = 12;
 
 /// Where the standard library lives in the names of its source files.
 pub const LIBRARY_DIR: &str = "stdlib/";
-/// The library directory whose callers list their return addresses.
-pub const FLIGHTS_DIR: &str = "stdlib/sync/";
+/// Library files whose callers list their return addresses: the flights of a
+/// key, and `Combinable`.
+pub const NAMES_PROGRAM: [&str; 2] = ["stdlib/sync/", "stdlib/tasks/tasks.finch"];
 /// Tasks wait here for a key, of a `Cache` and of a `ConcurrentMap`. A mutex in
 /// these files is locked twice only by a closure that needs the key it is
 /// working on.
@@ -70,7 +71,7 @@ pub const KEY_FILES: [&str; 2] = ["stdlib/sync/flights.finch", "stdlib/sync/conc
 
 /// Runtime functions that name their caller's line in a message. The last
 /// three can warn about endlessly nested tasks. The others stop the program.
-pub const CALLS: [&str; 11] = [
+pub const CALLS: [&str; 12] = [
     crate::symbols::RT_ARRAY_GET,
     crate::symbols::RT_ARRAY_SET,
     crate::symbols::RT_SEMAPHORE_NEW,
@@ -79,6 +80,7 @@ pub const CALLS: [&str; 11] = [
     crate::symbols::RT_ATOMIC_ADD,
     crate::symbols::RT_ATOMIC_FETCH_ADD,
     "rt_string_byte_at",
+    "rt_task_nested_update",
     "rt_scope_spawn_closure_void",
     "rt_scope_claim_next",
     "rt_par_spawn_owned",

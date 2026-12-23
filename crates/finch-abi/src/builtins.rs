@@ -380,6 +380,7 @@ registry! {
     rt_task_key ["tasks"] () -> Int, Pure;
     rt_task_remaining_ms ["tasks"] () -> Int, Pure;
     rt_task_pop ["tasks"] (Int) -> Bool, Cleanup;
+    rt_task_nested_update ["tasks"] () -> Int, Cleanup;
     rt_signal_unregister ["process"] (Int) -> Bool, Cleanup;
     rt_monotonic_micros ["connections", "http", "log", "sqlite", "time", "trace"] () -> Int, Cleanup;
     rt_datetime_now_utc ["datetime"] () -> Bytes, Allocate;
