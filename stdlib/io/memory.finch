@@ -23,6 +23,8 @@ pub class MemoryDuplexTransport {
     let inbox: MemoryPipe
     let outbox: MemoryPipe
     let pending: ReadAhead = ReadAhead()
+    // One read at a time. Two at once would mix up the order of the bytes.
+    let reading: Semaphore = Semaphore(1)
     let closed: Atomic<Int> = Atomic(0)
     let bytesSent: Atomic<Int> = Atomic(0)
 }
@@ -221,7 +223,7 @@ impl<Inner: ByteTransport> RecordingTransport<Inner> {
 
 impl ByteReader for MemoryDuplexTransport {
     func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        self.pending.read(maxBytes, from: { n in self.rawRead(n) })
+        self.reading.withPermit { self.pending.read(maxBytes, from: { n in self.rawRead(n) }) }
     }
 }
 
@@ -235,11 +237,11 @@ impl ByteWriter for MemoryDuplexTransport {
 
 impl ByteTransport for MemoryDuplexTransport {
     func readExact(_ count: Int) -> Result<[UInt8], IOError> {
-        self.pending.readExact(count, from: { n in self.rawRead(n) })
+        self.reading.withPermit { self.pending.readExact(count, from: { n in self.rawRead(n) }) }
     }
 
     func readLine() -> Result<String, IOError> {
-        self.pending.readLine(from: { n in self.rawRead(n) })
+        self.reading.withPermit { self.pending.readLine(from: { n in self.rawRead(n) }) }
     }
 
     func flush() -> Result<Void, IOError> {

@@ -524,3 +524,19 @@ func everyWaitingReaderGetsAnItemOrTheEnd() {
     }
     #expect(sum.read() == 80200 && ended.read() == 8)
 }
+
+@Test
+func tasksThatReadOneMemoryEndTakeTurns() {
+    let (peer, end) = MemoryDuplexTransport.pair()
+    let lines = tasks.withTimeout(milliseconds: 5000) { () -> Result<[Result<String, IOError>], IOError> in
+        peer.writeAll(tpBytes("abc"))?
+        par let first = end.readLine()
+        tasks.sleep(milliseconds: 20)
+        // The first task waits in the middle of its line now.
+        par let second = end.readLine()
+        tasks.sleep(milliseconds: 20)
+        peer.writeAll(tpBytes("def\nx\n"))?
+        return .ok([first, second])
+    }
+    #expect(lines.unwrapOr([]) == [.ok("abcdef"), .ok("x")])
+}
