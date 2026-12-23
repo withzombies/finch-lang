@@ -30,9 +30,11 @@ there is another square leaves card 4 untouched.
 `upperBound` of type `T`. Ranges of integers also have `isEmpty`. The
 endpoints retain the order you wrote.
 The half-open interval `a..<b` is empty when `a >= b`. The closed
-interval `a...b` is empty when `a > b`. Membership and `exactCount()`
-take constant time. An empty range has count `.some(0)`. A count too
-large for `Int` gives `nil`.
+interval `a...b` is empty when `a > b`. `contains(_:)` takes a value of
+type `T` and works for every `Comparable` type. It compares the value with
+both bounds, so a NaN is in no range, and a range with a NaN bound contains
+nothing. `exactCount()` needs integers and takes constant time. An empty
+range has count `.some(0)`. A count too large for `Int` gives `nil`.
 
 ```finch
 import ranges
@@ -47,6 +49,65 @@ func main() {
     precondition((9..<3).isEmpty)
     precondition((2..<10).view().stepBy(3).toArray() == [2, 5, 8])
     precondition((2..<10).reversed().stepBy(3).toArray() == [9, 6, 3])
+}
+```
+
+You can walk a range of any integer type, signed or unsigned. `for`,
+`iter()`, `stream()` and the views all stop at the upper bound, even when it
+is the largest value of the type.
+
+```finch
+import ranges
+
+func main() {
+    let low: UInt8 = 253
+    var bytes: [UInt8] = []
+    for byte in low...UInt8.max { bytes = bytes.appending(byte) }
+    precondition(bytes == [253, 254, 255])
+    precondition((low...UInt8.max).reversed().toArray() == [255, 254, 253])
+    precondition(("a"..."f").contains("c") && !(0.25..<0.75).contains(0.75))
+}
+```
+
+**Reject** walking a range of any other type. A `String` or a `Float64` has
+no single next value. The error is at the range.
+
+```finch,compile_fail
+for name in "a"..."c" { print(name) }
+```
+
+```finch,compile_fail
+let steps = (0.0...1.0).stream()
+```
+
+Use a `while` loop, or compute each value from an integer.
+
+```finch
+let steps = (0...4).stream().map { n in Float64(n) * 0.25 }.toArray()
+assert(steps == [0.0, 0.25, 0.5, 0.75, 1.0])
+```
+
+**Reject** walking a range of an unknown type `T`, because `T` can be a
+`String`.
+
+```finch,compile_fail
+func show<T: Display>(low: T, high: T) {
+    for value in low...high { print(value) }
+}
+```
+
+Take the values as a `Sequence` instead. The caller can then pass a range of
+any integer type, an array or a view.
+
+```finch
+func show<S: Sequence>(_ values: S) where S.Item: Display {
+    for value in values { print(value) }
+}
+
+func main() {
+    let low: UInt8 = 1
+    show(low...3)
+    show(["a", "b"])
 }
 ```
 

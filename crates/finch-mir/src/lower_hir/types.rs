@@ -331,8 +331,9 @@ impl<'pkg> LowerCtx<'pkg> {
 
     /// Ensures the compiler-known `RangeCursor` class (`ClassKind::RangeCursor`) so
     /// `run_cursor_sroa` can scalar-replace direct range loops with zero heap allocation.
-    pub fn ensure_range_cursor_class(&mut self, inclusive: bool) -> ClassId {
-        if let Some(&cid) = self.range_cursor_class.get(&inclusive) {
+    pub fn ensure_range_cursor_class(&mut self, inclusive: bool, element: MirType) -> ClassId {
+        let key = (inclusive, element.clone());
+        if let Some(&cid) = self.range_cursor_class.get(&key) {
             return cid;
         }
         let name = if inclusive {
@@ -343,15 +344,15 @@ impl<'pkg> LowerCtx<'pkg> {
         let cid = self.add_own_class(
             name,
             vec![
-                FieldDef::mutable("index", MirType::i64()),
-                FieldDef::immutable("bound", MirType::i64()),
+                FieldDef::mutable("index", element.clone()),
+                FieldDef::immutable("bound", element),
                 FieldDef::mutable("available", MirType::Bool),
             ],
             false,
             false,
             ClassKind::RangeCursor { inclusive },
         );
-        self.range_cursor_class.insert(inclusive, cid);
+        self.range_cursor_class.insert(key, cid);
         cid
     }
 

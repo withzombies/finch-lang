@@ -2,10 +2,11 @@
 
 use finch_abi::symbols::*;
 use finch_diagnostics::Span;
-use finch_sema::{HirExpr, Ty, WellKnown};
+use finch_sema::{HirExpr, IntKind, Ty, WellKnown};
 
 use super::super::fn_lower::FnLowerer;
-use super::super::types::{RES_ERR_TAG, RES_OK_TAG};
+use super::super::iteration::walked_range;
+use super::super::types::{RES_ERR_TAG, RES_OK_TAG, int_const};
 use crate::builder::MirBuilder;
 use crate::ir::{LocalId, MirCallee, MirType, Operand, Place, Rvalue};
 
@@ -112,24 +113,26 @@ impl FnLowerer<'_, '_> {
 
     pub(super) fn open_stream(&mut self, value: Operand, ty: &Ty, span: Span) -> Operand {
         let ty = self.resolve_ty(ty);
-        let is_range = |def| {
-            [WellKnown::Range, WellKnown::ClosedRange]
-                .iter()
-                .any(|range| range.def_id() == def)
-        };
         let (symbol, element, operands) = match &ty {
             Ty::Array(element) => (RT_STREAM_FROM_ARRAY, element.as_ref(), vec![value]),
             Ty::Set(element) => (RT_STREAM_FROM_SET, element.as_ref(), vec![value]),
-            Ty::Opaque { def, .. } if is_range(*def) => {
+            _ if let Some((closed, kind)) = walked_range(&ty)
+                && let Some(element) = ty.range_element() =>
+            {
                 let range = self.ctx.lower_ty(&ty);
                 let range = self.b.save(value, range, span);
-                let closed = *def == WellKnown::ClosedRange.def_id();
+                let [low, high] = [0, 1].map(|end| {
+                    let position = self.range_position(Operand::field(range, end), kind, span);
+                    Operand::move_local(position)
+                });
                 let bounds = vec![
-                    Operand::field(range, 0),
-                    Operand::field(range, 1),
+                    low,
+                    high,
                     Operand::const_bool(closed),
+                    int_const(IntKind::UInt8, i128::from(kind.bits())),
+                    Operand::const_bool(kind.is_signed()),
                 ];
-                (RT_STREAM_FROM_RANGE, &Ty::int(), bounds)
+                (RT_STREAM_FROM_RANGE, element, bounds)
             }
             _ => return value,
         };

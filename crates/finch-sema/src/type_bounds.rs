@@ -46,6 +46,9 @@ impl SemaContext {
             }
             for &req_trait in &gp.bounds {
                 if !satisfies_trait(self, ty, req_trait, env) {
+                    if crate::ranges::report_walk(self, ty, req_trait, span, bag) {
+                        continue;
+                    }
                     let mut diag = Diagnostic::error(format!(
                         "type `{}` does not satisfy required bound `{}` for parameter `{}` of `{owner_name}`",
                         self.display_ty(ty),

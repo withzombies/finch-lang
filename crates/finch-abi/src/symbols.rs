@@ -261,7 +261,7 @@ runtime_symbols! {
     RT_STREAM_EMPTY() -> Ptr = "rt_stream_empty";
     RT_STREAM_FROM_ARRAY(Ptr, Ptr) -> Ptr = "rt_stream_from_array";
     RT_STREAM_FROM_SET(Ptr, Ptr, Ptr) -> Ptr = "rt_stream_from_set";
-    RT_STREAM_FROM_RANGE(I64, I64, I8) -> Ptr = "rt_stream_from_range";
+    RT_STREAM_FROM_RANGE(I64, I64, I8, I8, I8) -> Ptr = "rt_stream_from_range";
     RT_STREAM_FROM_PULL(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_from_pull";
     RT_STREAM_MAP(Ptr, Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_map";
     RT_STREAM_FILTER(Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_filter";

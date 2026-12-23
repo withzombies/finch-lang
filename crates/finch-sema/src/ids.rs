@@ -603,6 +603,8 @@ well_known! {
     UdpSetBuffer = 494,
     UdpBuffer = 495,
     UdpDropped = 496,
+    RangePosition = 497,
+    RangeValue = 498,
 }
 
 impl WellKnown {

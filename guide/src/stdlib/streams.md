@@ -166,7 +166,7 @@ Keep these operations out of `onExit` and `Drop.drop()`.
 
 ### Creating Streams with `.stream()`
 
-`Array<T>`, `Set<T>`, `Range<T>`, `ClosedRange<T>`, and `Stream<T>` itself expose an **exit-safe** `.stream()` method that lazily bridges into a `Stream<T>` without spawning a task or allocating a buffer:
+`Array<T>`, `Set<T>`, ranges of integers, and `Stream<T>` itself expose an **exit-safe** `.stream()` method that lazily bridges into a `Stream<T>` without spawning a task or allocating a buffer:
 
 ```finch
 func main() {

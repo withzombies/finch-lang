@@ -599,7 +599,7 @@ pub(crate) fn is_iter_projection(ty: &Ty) -> bool {
             && assoc_name == "Iter")
 }
 
-/// Returns the item type yielded by a built-in iterable (`Array<T>`, `String`, `Range<Int>`, `Dict`, `Set`, views).
+/// Returns the item type yielded by a built-in iterable (`Array<T>`, `String`, `Range<UInt8>`, `Dict`, `Set`, views).
 pub fn builtin_iterable_item(ty: &Ty) -> Option<Ty> {
     match ty {
         Ty::Array(elem) => Some((**elem).clone()),
@@ -615,10 +615,9 @@ pub fn builtin_iterable_item(ty: &Ty) -> Option<Ty> {
                 ty: (**v).clone(),
             },
         ])),
+        _ if ty.is_range() => ty.walked_range_element().cloned(),
         Ty::Opaque { def, args } => {
-            if *def == WellKnown::Range.def_id() || *def == WellKnown::ClosedRange.def_id() {
-                Some(args.first().cloned().unwrap_or(Ty::int()))
-            } else if *def == WellKnown::Utf8View.def_id() {
+            if *def == WellKnown::Utf8View.def_id() {
                 Some(Ty::u8())
             } else if *def == WellKnown::Utf16View.def_id() {
                 Some(Ty::Int(crate::ty::IntKind::UInt16))

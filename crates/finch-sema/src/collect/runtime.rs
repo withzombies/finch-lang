@@ -63,6 +63,19 @@ impl SemaContext {
         }
     }
 
+    /// `ranges` walks every integer type through `Int` positions in the
+    /// same order. The callers require a range that is a `Sequence`.
+    pub(super) fn seed_range_positions(&mut self, module: ModuleId) {
+        let from = self.type_parameter("T", &[]);
+        let to = self.type_parameter("T", &[]);
+        declare! { self, Owner::Private(module);
+            RangePosition "position"(arg("value", from.ty())) -> Ty::int(),
+                generic([from]), exit_safe();
+            RangeValue "valueAt"(arg("position", Ty::int())) -> to.ty(),
+                generic([to]), exit_safe();
+        }
+    }
+
     /// A scoped task key has exactly one payload type. The trusted tasks
     /// implementation never exposes these key-based operations to callers.
     pub(super) fn seed_scoped_slots(&mut self, module: ModuleId) {

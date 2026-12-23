@@ -143,21 +143,29 @@ impl SemaContext {
             FeederCloseMethod "close"() -> Ty::Void, exit_safe();
         }
 
-        // Numeric range queries never enumerate or compute a successor endpoint.
+        // The counts never enumerate or compute a successor endpoint.
+        use WellKnown::{Comparable, Send, Sequence};
         let item = self.opaque_parameter(WellKnown::Range, "T");
+        let range = || handle(WellKnown::Range, [item.ty()]);
         declare! { self, Owner::Method(WellKnown::Range);
-            RangeContainsMethod "contains"(arg("value", Ty::int())) -> Ty::Bool, exit_safe();
-            RangeExactCountMethod "exactCount"() -> Ty::optional(Ty::int()), exit_safe();
-            RangeStreamMethod "stream"() -> stream(item.ty()), exit_safe();
+            RangeContainsMethod "contains"(arg("value", item.ty())) -> Ty::Bool,
+                bound(item.ty(), Comparable), exit_safe();
+            RangeExactCountMethod "exactCount"() -> Ty::optional(Ty::int()),
+                bound(range(), Sequence), exit_safe();
+            RangeStreamMethod "stream"() -> stream(item.ty()),
+                bound(range(), Sequence), exit_safe();
         }
         let item = self.opaque_parameter(WellKnown::ClosedRange, "T");
+        let range = || handle(WellKnown::ClosedRange, [item.ty()]);
         declare! { self, Owner::Method(WellKnown::ClosedRange);
-            ClosedRangeContainsMethod "contains"(arg("value", Ty::int())) -> Ty::Bool, exit_safe();
-            ClosedRangeExactCountMethod "exactCount"() -> Ty::optional(Ty::int()), exit_safe();
-            ClosedRangeStreamMethod "stream"() -> stream(item.ty()), exit_safe();
+            ClosedRangeContainsMethod "contains"(arg("value", item.ty())) -> Ty::Bool,
+                bound(item.ty(), Comparable), exit_safe();
+            ClosedRangeExactCountMethod "exactCount"() -> Ty::optional(Ty::int()),
+                bound(range(), Sequence), exit_safe();
+            ClosedRangeStreamMethod "stream"() -> stream(item.ty()),
+                bound(range(), Sequence), exit_safe();
         }
 
-        use WellKnown::Send;
         let item = self.opaque_parameter(WellKnown::Stream, "T");
         let mapped = self.type_parameter("U", &[]);
         let par_mapped = self.type_parameter("U", &[Send]);

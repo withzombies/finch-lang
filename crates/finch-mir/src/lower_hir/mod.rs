@@ -113,7 +113,7 @@ pub(crate) struct LowerCtx<'pkg> {
     pub opaque_cache: HashMap<(DefId, Vec<Ty>), OpaqueId>,
     pub range_struct_cache: HashMap<(bool, MirType), StructId>,
     pub string_view_struct: Option<StructId>,
-    pub range_cursor_class: HashMap<bool, ClassId>,
+    pub range_cursor_class: HashMap<(bool, MirType), ClassId>,
     pub array_cursor_class: HashMap<MirType, ClassId>,
     pub snapshot_cursor_class: HashMap<Ty, ClassId>,
     pub mutable_box_class: HashMap<MirType, ClassId>,

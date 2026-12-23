@@ -1311,6 +1311,9 @@ impl<'a> FnChecker<'a> {
             return (id, cursor, item);
         }
 
+        if crate::ranges::report_walk(self.ctx, &norm, iterable_def, span, self.bag) {
+            return (None, Ty::Error, Ty::Error);
+        }
         self.bag.emit(
             Diagnostic::error(format!(
                 "type `{}` does not conform to `Iterable` and cannot be used in a `for` loop",
@@ -5135,6 +5138,19 @@ impl<'a> FnChecker<'a> {
             }
         }
 
+        if matches!(
+            method.name.as_str(),
+            "iter" | "cursor" | "withCursor" | "view" | "reversed"
+        ) && crate::ranges::report_walk(
+            self.ctx,
+            &rec_ty,
+            WellKnown::Iterable.def_id(),
+            hrec.span,
+            self.bag,
+        ) {
+            return HirExpr::error(span);
+        }
+
         // 9. Check if receiver has a trait method with wrong labels
         self.bag.emit(
             Diagnostic::error(format!(
@@ -5966,6 +5982,10 @@ impl<'a> FnChecker<'a> {
                         && !nr.contains_infer()
                         && !self.where_env.are_equal(self.ctx, &nl, &nr)
                     {
+                        let walked = WellKnown::Iterable.def_id();
+                        if crate::ranges::report_walk(self.ctx, &nl, walked, span, self.bag) {
+                            continue;
+                        }
                         self.bag.emit(
                             Diagnostic::error(format!(
                                 "`where` equality constraint not satisfied in call to `{}`: `{}` = `{}` does not equal `{}` = `{}`",
@@ -5995,6 +6015,9 @@ impl<'a> FnChecker<'a> {
                         && !nt.contains_infer()
                         && !satisfies_trait(self.ctx, &nt, *trait_def, &self.where_env)
                     {
+                        if crate::ranges::report_walk(self.ctx, &nt, *trait_def, span, self.bag) {
+                            continue;
+                        }
                         let mut diag = Diagnostic::error(format!(
                                 "`where` bound not satisfied in call to `{}`: `{}` (`{}`) does not conform to `{}`",
                                 sig.callable_key,

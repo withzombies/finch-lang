@@ -181,7 +181,7 @@ fn green_threads_run_pool_bounded_pipelines_ordered_maps_and_races() {
             unsafe { rt_pool_pop_ambient(prev) };
 
             // Ordered parMap without a pool.
-            let src = rt_stream_from_range(0, 40, false);
+            let src = rt_stream_from_range(0, 40, false, 64, true);
             let ordered = unsafe {
                 rt_stream_par_map(
                     src,
@@ -297,7 +297,7 @@ fn one_worker_can_consume_a_wide_window_and_expand_a_single_seed() {
     let task = rt
         .spawn(|| {
             let base = live_allocations();
-            let source = rt_stream_from_range(0, 4096, false);
+            let source = rt_stream_from_range(0, 4096, false, 64, true);
             let seed = 0_i64;
             // SAFETY: Each stage receives valid element operations, null environments,
             // and thunks of the declared types. Each owned handle is released once.

@@ -459,7 +459,7 @@ fn pool_eight_three_stage_pipeline_stays_within_quota() {
 #[test]
 fn par_map_ordered_preserves_exact_input_order_under_out_of_order_completion() {
     leak_checked(|| {
-        let src = rt_stream_from_range(0, 50, false);
+        let src = rt_stream_from_range(0, 50, false, 64, true);
         let s = unsafe {
             rt_stream_par_map(
                 src,
@@ -483,7 +483,7 @@ fn par_map_ordered_preserves_exact_input_order_under_out_of_order_completion() {
 #[test]
 fn par_map_unordered_emits_every_element_once() {
     leak_checked(|| {
-        let src = rt_stream_from_range(0, 200, false);
+        let src = rt_stream_from_range(0, 200, false, 64, true);
         let s = unsafe {
             rt_stream_par_map(
                 src,
@@ -510,8 +510,8 @@ fn par_map_unordered_emits_every_element_once() {
 #[test]
 fn lazy_map_filter_chain_zip_compose() {
     leak_checked(|| {
-        let a = rt_stream_from_range(0, 5, false);
-        let b = rt_stream_from_range(10, 12, true);
+        let a = rt_stream_from_range(0, 5, false, 64, true);
+        let b = rt_stream_from_range(10, 12, true, 64, true);
         let chained = unsafe { rt_stream_chain(a, b, &I64_OPS) };
         let evens = unsafe {
             rt_stream_filter(
@@ -534,7 +534,7 @@ fn lazy_map_filter_chain_zip_compose() {
 
         let arr = i64_array([7, 8, 9]);
         let left = unsafe { rt_stream_from_array(arr, &I64_OPS) };
-        let right = rt_stream_from_range(100, i64::MAX, true);
+        let right = rt_stream_from_range(100, i64::MAX, true, 64, true);
         let zipped = unsafe { rt_stream_zip(left, right, &I64_OPS, &I64_OPS, &PAIR_OPS, 8) };
         let mut out: *mut BufferHeader = core::ptr::null_mut();
         assert_eq!(
@@ -586,7 +586,7 @@ fn collect_batches(stream: *mut ObjHeader) -> Vec<Vec<i64>> {
 #[test]
 fn batched_by_size_and_by_timeout_flush() {
     leak_checked(|| {
-        let src = rt_stream_from_range(0, 10, false);
+        let src = rt_stream_from_range(0, 10, false, 64, true);
         let sized = unsafe { rt_stream_batched(src, 3, 0, &I64_OPS, false) };
         assert_eq!(
             collect_batches(sized),
@@ -595,7 +595,7 @@ fn batched_by_size_and_by_timeout_flush() {
 
         // Slow upstream (40 ms per element) with a 60 ms flush: partial chunks.
         SLEEP_US.store(40_000, Ordering::SeqCst);
-        let slow_src = rt_stream_from_range(0, 6, false);
+        let slow_src = rt_stream_from_range(0, 6, false, 64, true);
         let slow = unsafe {
             rt_stream_map(
                 slow_src,
@@ -626,7 +626,7 @@ fn batched_by_size_and_by_timeout_flush() {
 #[test]
 fn buffer_applies_backpressure_and_close_stops_producer() {
     leak_checked(|| {
-        let src = rt_stream_from_range(0, 1_000, false);
+        let src = rt_stream_from_range(0, 1_000, false, 64, true);
         let counted = unsafe {
             rt_stream_map(
                 src,
@@ -662,7 +662,7 @@ fn buffer_applies_backpressure_and_close_stops_producer() {
 #[test]
 fn latest_coalesces_unread_snapshots_without_leaking() {
     leak_checked(|| {
-        let src = rt_stream_from_range(0, 2_000, false);
+        let src = rt_stream_from_range(0, 2_000, false, 64, true);
         let strings = unsafe {
             rt_stream_map(
                 src,
@@ -706,7 +706,7 @@ fn latest_coalesces_unread_snapshots_without_leaking() {
 fn merge_is_fair_without_head_of_line_blocking() {
     leak_checked(|| {
         SLEEP_US.store(300_000, Ordering::SeqCst);
-        let slow_src = rt_stream_from_range(1_000, 1_003, false);
+        let slow_src = rt_stream_from_range(1_000, 1_003, false, 64, true);
         let slow = unsafe {
             rt_stream_map(
                 slow_src,
@@ -716,7 +716,7 @@ fn merge_is_fair_without_head_of_line_blocking() {
                 &I64_OPS,
             )
         };
-        let fast = rt_stream_from_range(0, 20, false);
+        let fast = rt_stream_from_range(0, 20, false, 64, true);
         let merged = unsafe { rt_stream_merge_two(slow, fast, &I64_OPS) };
         let (scope, cur) = open(merged);
         let t0 = Instant::now();
@@ -864,7 +864,7 @@ fn par_each_visits_every_element_within_limit() {
         assert!(PEAK.load(Ordering::SeqCst) <= 4);
 
         CALLS.store(0, Ordering::SeqCst);
-        let s = rt_stream_from_range(0, 300, false);
+        let s = rt_stream_from_range(0, 300, false, 64, true);
         let st2 = unsafe {
             rt_stream_par_each(
                 s,

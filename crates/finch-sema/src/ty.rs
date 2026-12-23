@@ -373,6 +373,22 @@ impl Ty {
             if *def == WellKnown::Range.def_id() || *def == WellKnown::ClosedRange.def_id())
     }
 
+    /// The type of both bounds, whether or not the range can be walked.
+    pub fn range_element(&self) -> Option<&Self> {
+        match self {
+            Self::Opaque { args, .. } if self.is_range() => args.first(),
+            _ => None,
+        }
+    }
+
+    /// The one rule for walking a range. Only an integer has a next value.
+    /// `Iterable` and `Sequence` follow from it, and with them loops,
+    /// cursors, views, streams and `exactCount()`.
+    pub fn walked_range_element(&self) -> Option<&Self> {
+        self.range_element()
+            .filter(|element| matches!(element, Self::Int(_) | Self::Error))
+    }
+
     /// Returns `true` if this type is `Ty::Never`.
     pub const fn is_never(&self) -> bool {
         matches!(self, Self::Never)

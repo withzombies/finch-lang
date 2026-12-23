@@ -15,7 +15,7 @@ use core::mem::{align_of, offset_of, size_of};
 #[macro_export]
 macro_rules! runtime_abi {
     (version) => {
-        2
+        3
     };
     (entry) => {
         concat!("rt_runtime_main_abi_", $crate::runtime_abi!(version))

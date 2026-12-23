@@ -190,16 +190,40 @@ pub(crate) const fn range_step(
     Some((cur, following))
 }
 
+/// The integer type of a range. The bounds arrive as `i64` positions in
+/// the same order, so 64-bit unsigned values have their top bit inverted.
+#[derive(Clone, Copy)]
+struct RangeElement {
+    bits: u8,
+    signed: bool,
+}
+
+impl RangeElement {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn item(self, position: i64) -> ElemBox {
+        // A narrower type keeps the low bits of its position.
+        match self.bits {
+            8 => ElemBox::scalar(position as u8),
+            16 => ElemBox::scalar(position as u16),
+            32 => ElemBox::scalar(position as u32),
+            _ if self.signed => ElemBox::scalar(position),
+            _ => ElemBox::scalar(position ^ i64::MIN),
+        }
+    }
+}
+
 struct RangeSource {
     start: i64,
     end: i64,
     inclusive: bool,
+    element: RangeElement,
 }
 
 struct RangeCursor {
     next: Option<i64>,
     end: i64,
     inclusive: bool,
+    element: RangeElement,
 }
 
 impl Cursor for RangeCursor {
@@ -207,7 +231,7 @@ impl Cursor for RangeCursor {
         match range_step(self.next, self.end, self.inclusive) {
             Some((v, following)) => {
                 self.next = following;
-                Pull::Item(ElemBox::scalar(v))
+                Pull::Item(self.element.item(v))
             }
             None => {
                 self.next = None;
@@ -223,17 +247,25 @@ impl Source for RangeSource {
             next: Some(self.start),
             end: self.end,
             inclusive: self.inclusive,
+            element: self.element,
         })
     }
 }
 
-/// `(start..<end).stream()` / `(start...end).stream()` over `Int`.
+/// `(start..<end).stream()` / `(start...end).stream()` over an integer type.
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_stream_from_range(start: i64, end: i64, inclusive: bool) -> *mut ObjHeader {
+pub extern "C" fn rt_stream_from_range(
+    start: i64,
+    end: i64,
+    inclusive: bool,
+    bits: u8,
+    signed: bool,
+) -> *mut ObjHeader {
     new_stream(Arc::new(RangeSource {
         start,
         end,
         inclusive,
+        element: RangeElement { bits, signed },
     }))
 }
 
@@ -521,5 +553,24 @@ mod tests {
         assert!(range_step(Some(3), 3, false).is_none());
         assert_eq!(range_step(Some(3), 3, true), Some((3, None)));
         assert!(range_step(Some(5), 3, true).is_none());
+    }
+
+    #[test]
+    fn a_range_item_has_the_layout_of_its_integer_type() {
+        let item = |bits, signed, position| RangeElement { bits, signed }.item(position);
+        // SAFETY: Each box holds one initialized integer of the type it is read as.
+        unsafe {
+            assert_eq!(item(8, false, 255).read_prefix::<u8>(), Some(u8::MAX));
+            assert_eq!(item(8, true, -128).read_prefix::<i8>(), Some(i8::MIN));
+            assert_eq!(item(16, true, -2).read_prefix::<i16>(), Some(-2));
+            assert_eq!(item(32, false, 1 << 31).read_prefix::<u32>(), Some(1 << 31));
+            assert_eq!(item(64, true, -1).read_prefix::<i64>(), Some(-1));
+            assert_eq!(item(64, false, i64::MIN).read_prefix::<u64>(), Some(0));
+            assert_eq!(
+                item(64, false, i64::MAX).read_prefix::<u64>(),
+                Some(u64::MAX)
+            );
+            assert_eq!(item(8, false, 7).read_prefix::<u16>(), None);
+        }
     }
 }

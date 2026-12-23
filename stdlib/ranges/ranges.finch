@@ -31,29 +31,30 @@ pub func arrayView<T>(_ source: [T]) -> ReversibleView<T> {
     return ReversibleView(open: make)
 }
 
-/// Keep constant-time stepping available on a half-open interval.
-pub func halfOpenView(_ source: Range<Int>) -> ReversibleView<Int> {
-    let make: (Bool, Int) -> iter.PullSource<Int> = { backward, stride in
+// Only a range of integers has items, so `Range<T>.Item == T` rejects any other.
+/// Keep constant-time stepping available on a half-open interval of any integer type.
+pub func halfOpenView<T>(_ source: Range<T>) -> ReversibleView<T> where Range<T>.Item == T {
+    let make: (Bool, Int) -> iter.PullSource<T> = { backward, stride in
         integers(source.lowerBound, source.upperBound, false, backward, stride)
     }
     return ReversibleView(open: make)
 }
 
-/// A closed interval may end at the largest representable integer.
-pub func closedView(_ source: ClosedRange<Int>) -> ReversibleView<Int> {
-    let make: (Bool, Int) -> iter.PullSource<Int> = { backward, stride in
+/// A closed interval may end at the largest value of its integer type.
+pub func closedView<T>(_ source: ClosedRange<T>) -> ReversibleView<T> where ClosedRange<T>.Item == T {
+    let make: (Bool, Int) -> iter.PullSource<T> = { backward, stride in
         integers(source.lowerBound, source.upperBound, true, backward, stride)
     }
     return ReversibleView(open: make)
 }
 
 /// Visit a half-open integer range backward, starting just below its upper bound.
-pub func reverseHalfOpen(_ source: Range<Int>) -> ReversibleView<Int> {
+pub func reverseHalfOpen<T>(_ source: Range<T>) -> ReversibleView<T> where Range<T>.Item == T {
     halfOpenView(source).reversed()
 }
 
 /// Visit a closed integer range backward, including both endpoints.
-pub func reverseClosed(_ source: ClosedRange<Int>) -> ReversibleView<Int> {
+pub func reverseClosed<T>(_ source: ClosedRange<T>) -> ReversibleView<T> where ClosedRange<T>.Item == T {
     closedView(source).reversed()
 }
 
@@ -311,13 +312,17 @@ impl<T> Sequence for ReversibleView<T> {
 
 // Private helpers
 
-func integers(_ lower: Int, _ upper: Int, _ closed: Bool, _ backward: Bool, _ stride: Int) -> iter.PullSource<Int> {
+/// `position` keeps the order and the distances of every integer type, so the
+/// strides are counted in `Int` alone.
+func integers<T>(_ low: T, _ high: T, _ closed: Bool, _ backward: Bool, _ stride: Int) -> iter.PullSource<T> {
+    let lower = position(low)
+    let upper = position(high)
     var done = stride <= 0 || lower > upper || (!closed && lower == upper)
     let last = if done || closed { upper } else { upper - 1 }
     var current = if backward { last } else { lower }
-    let next: () -> Int? = {
+    let next: () -> T? = {
         if done { return nil }
-        let result = current
+        let result: T = valueAt(current)
         // A negative wrapped distance exceeds Int.max, hence every positive stride fits.
         let remaining = if backward { current &- lower } else { last &- current }
         if remaining >= 0 && remaining < stride {
@@ -351,6 +356,19 @@ func stepResumesAfterAnEarlyBreakAtTheIntegerLimits() {
     let reverse = reverseClosed(Int.min...Int.max).stepBy(Int.max)
     #expect(toArray(reverse) == [Int.max, 0, -Int.max])
     #expect(toArray(reverseHalfOpen(Int.min..<Int.min).stepBy(Int.max)).isEmpty)
+}
+
+@Test
+func viewsStepThroughOtherIntegerTypesUpToTheirLimits() {
+    #expect(toArray(closedView(Int8.min...Int8.max).stepBy(100)) == [-128, -28, 72])
+    #expect(toArray(reverseClosed(Int8.min...Int8.max).stepBy(200)) == [127, -73])
+    #expect(toArray(take(reverseHalfOpen(UInt8.min..<UInt8.max), 2)) == [254, 253])
+    // The two halves of UInt64 are adjacent, although Int ends between them.
+    let middle: UInt64 = 9223372036854775807
+    let all = UInt64.min...UInt64.max
+    #expect(toArray(closedView(middle...middle + 1)) == [middle, middle + 1])
+    #expect(toArray(closedView(all).stepBy(Int.max)) == [0, middle, middle * 2])
+    #expect(toArray(take(reverseClosed(all), 1)) == [UInt64.max])
 }
 
 @Test

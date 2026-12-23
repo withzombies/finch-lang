@@ -688,6 +688,9 @@ impl SemaContext {
             if lm.trusted_toolchain.contains(&ModuleId::STD_TASKS) {
                 ctx.seed_scoped_slots(mid);
             }
+            if lm.trusted_toolchain.contains(&ModuleId::STD_RANGES) {
+                ctx.seed_range_positions(mid);
+            }
             if lm.trusted_toolchain.contains(&ModuleId::STD_ITER) {
                 ctx.seed_pull_stream_factory(mid);
             }
@@ -2016,7 +2019,7 @@ fn find_assoc_trait_for_base(
                     collect_traits_with_assoc(ctx, trait_def, assoc_name, &mut candidate_traits);
                 }
             }
-            if crate::traits::builtin_iterable_item(base).is_some() {
+            if crate::traits::builtin_iterable_item(base).is_some() || base.is_range() {
                 collect_traits_with_assoc(
                     ctx,
                     WellKnown::Iterable.def_id(),

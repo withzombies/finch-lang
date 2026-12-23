@@ -97,6 +97,235 @@ func classify{kind}(_ n: {kind} = {max}) -> Int {{
     }
 }
 
+/// Walk windows at both ends of each type, and across 2^63. Rust computes
+/// what every form of the walk must yield.
+#[test]
+fn ranges_of_every_integer_type_are_walked_up_to_their_limits() {
+    let list = |values: Vec<i128>| format!("{values:?}");
+    let mut source = String::from(
+        "import ranges\nimport streams\n\
+         func text<T: Display>(_ items: [T]) -> String { f\"[{items.map { n in f\"{n}\" }.join(\", \")}]\" }\n\
+         func collect<S: Sequence>(_ source: S) -> [S.Item] {\n    var items: [S.Item] = []\n    \
+         for item in source { items = items.appending(item) }\n    return items\n}\n",
+    );
+    let mut main = String::from("func main() {\n");
+    let mut expected = Vec::new();
+    for (kind, min, max) in kinds() {
+        for operator in ["...", "..<"] {
+            writeln!(
+                source,
+                r#"func walk{kind}{name}(_ low: {kind}, _ high: {kind}) {{
+    let range = low{operator}high
+    var seen: [{kind}] = []
+    for n in range {{ seen = seen.appending(n) }}
+    let cursor = range.iter()
+    var pulled: [{kind}] = []
+    while let n = cursor.next() {{ pulled = pulled.appending(n) }}
+    precondition(cursor.next().isNone && pulled == seen && collect(range) == seen)
+    precondition(range.view().toArray() == seen && range.stream().toArray() == seen)
+    precondition(range.reversed().reversed().toArray() == seen)
+    precondition(range.stream().parMapOrdered {{ n in n }}.toArray() == seen)
+    precondition(streams.chain(range, low..<low).toArray() == seen)
+    precondition(streams.merge([range]).toArray() == seen)
+    let edges = f"{{range.contains(low)}} {{range.contains(high)}} {{range.isEmpty}}"
+    print(f"{{text(seen)}} {{range.exactCount()!r}} {{edges}}")
+    print(f"{{text(range.reversed().toArray())}} {{text(range.view().stepBy(2).toArray())}}")
+}}"#,
+                name = if operator == "..." { "Closed" } else { "Open" },
+            )
+            .expect("generate walk");
+        }
+        let half = 1_i128 << 63;
+        let mut windows = vec![(min, min + 3), (max - 3, max), (max, max), (max, min)];
+        if max > half {
+            windows.push((half - 2, half + 1));
+        }
+        for (low, high) in windows {
+            for (name, end) in [("Closed", high + 1), ("Open", high)] {
+                writeln!(main, "    walk{kind}{name}({low}, {high})").expect("generate call");
+                let all: Vec<_> = (low..end).collect();
+                expected.push(format!(
+                    "{} some({}) {} {} {}",
+                    list(all.clone()),
+                    all.len(),
+                    all.contains(&low),
+                    all.contains(&high),
+                    all.is_empty()
+                ));
+                expected.push(format!(
+                    "{} {}",
+                    list(all.iter().rev().copied().collect()),
+                    list(all.iter().step_by(2).copied().collect())
+                ));
+            }
+        }
+        writeln!(
+            main,
+            "    print(f\"{{({kind}.min...{kind}.max).exactCount()!r}}\")"
+        )
+        .expect("generate count");
+        expected.push(match i64::try_from(max - min + 1) {
+            Ok(count) => format!("some({count})"),
+            Err(_) => "nil".to_owned(),
+        });
+    }
+    source.push_str(&main);
+    source.push_str("}\n");
+    for release in [false, true] {
+        let (dir, bin) = common::build_finch_profile("range_walks", &source, release);
+        let output = common::run_bounded(
+            Command::new(bin).current_dir(dir.path()),
+            Duration::from_secs(30),
+        );
+        assert!(output.status.success(), "release={release}, {output:?}");
+        let text = String::from_utf8(output.stdout).expect("UTF-8 output");
+        assert_eq!(
+            text.lines().collect::<Vec<_>>(),
+            expected,
+            "release={release}"
+        );
+    }
+}
+
+/// The `String` loop once compiled and released memory that it did not own.
+#[test]
+fn walking_a_range_without_a_next_value_is_rejected_at_the_range() {
+    const POINT: &str = "struct Point: Equatable, Debug { let x: Int }\n";
+    for (range, element) in [
+        (r#""a"..."c""#, "String"),
+        (r#""a"..<"c""#, "String"),
+        ("0.5...2.0", "Float64"),
+        ("false...true", "Bool"),
+        ("Point(x: 1)...Point(x: 3)", "Point"),
+        ("low...high", "T"),
+    ] {
+        for (body, marked) in [
+            (
+                format!("for n in {range} {{ let _ = n }}"),
+                range.to_owned(),
+            ),
+            (format!("let _ = ({range}).iter()"), range.to_owned()),
+            (format!("let _ = ({range}).view()"), range.to_owned()),
+            (format!("let _ = ({range}).reversed()"), range.to_owned()),
+            (
+                format!("({range}).withCursor {{ it in }}"),
+                range.to_owned(),
+            ),
+            (
+                format!("let _ = ({range}).stream()"),
+                format!("({range}).stream()"),
+            ),
+            (
+                format!("let _ = ({range}).exactCount()"),
+                format!("({range}).exactCount()"),
+            ),
+            (format!("walk({range})"), format!("walk({range})")),
+            (
+                format!("let _ = streams.merge({range}, {range})"),
+                format!("streams.merge({range}, {range})"),
+            ),
+            (
+                format!("let _ = ranges.take({range}, 1)"),
+                format!("ranges.take({range}, 1)"),
+            ),
+            (
+                format!(
+                    "let _ = ranges.{}({range})",
+                    if range.contains("..<") {
+                        "halfOpenView"
+                    } else {
+                        "closedView"
+                    }
+                ),
+                format!("({range})"),
+            ),
+        ] {
+            let source = format!(
+                "import ranges\nimport streams\n{POINT}func walk<S: Iterable>(_ source: S) {{}}\n\
+                 func test<T: Display & Send>(low: T, high: T) {{ {body} }}\n"
+            );
+            let result = finch_sema::check_source("range.finch", &source);
+            let errors: Vec<_> = result
+                .diagnostics
+                .diagnostics()
+                .iter()
+                .filter(|d| d.is_error())
+                .collect();
+            let [error] = errors.as_slice() else {
+                panic!("{source}\n{errors:?}");
+            };
+            assert_eq!(error.code.map(|c| c.as_str()), Some("E0334"), "{source}");
+            assert!(
+                error.message.contains("cannot be walked")
+                    && error.message.contains(&format!("Range<{element}>")),
+                "{source}\n{error:?}"
+            );
+            let at = error
+                .primary_span()
+                .and_then(|span| source.get(span.range()));
+            assert!(
+                at.is_some_and(|at| at.contains(&marked)),
+                "{source}\n{at:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn contains_takes_the_element_type_of_a_range() {
+    let source = r#"
+struct Version: Equatable, Debug { let major: Int }
+impl Comparable for Version {
+    func compare(to other: Version) -> Ordering { self.major.compare(to: other.major) }
+}
+func inside<T: Comparable>(_ range: ClosedRange<T>, _ value: T) -> Bool { range.contains(value) }
+func main() {
+    let names = "ab"..."cd"
+    print(f"{names.contains("ab")} {names.contains("cd")} {names.contains("ce")} {("a"..<"c").contains("c")}")
+    let shares = 0.25...0.75
+    let nan = 0.0 / 0.0
+    print(f"{shares.contains(0.25)} {shares.contains(0.75)} {(0.25..<0.75).contains(0.75)}")
+    print(f"{shares.contains(nan)} {(nan...1.0).contains(0.5)} {(0.0...nan).contains(0.5)}")
+    let versions = Version(major: 2)..<Version(major: 4)
+    print(f"{versions.contains(Version(major: 3))} {versions.contains(Version(major: 4))}")
+    print(f"{inside("a"..."c", "b")} {inside(1...3, 4)}")
+}
+"#;
+    let expected =
+        "true true false false\ntrue true false\nfalse false false\ntrue false\ntrue false\n";
+    for release in [false, true] {
+        let (dir, bin) = common::build_finch_profile("range_contains", source, release);
+        let output = common::run_bounded(
+            Command::new(bin).current_dir(dir.path()),
+            Duration::from_secs(15),
+        );
+        assert!(output.status.success(), "release={release}, {output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+    }
+    for (body, code, at) in [
+        (r#"("a"..."c").contains(2)"#, "E0371", "2"),
+        (
+            "(false...true).contains(true)",
+            "E0369",
+            "(false...true).contains(true)",
+        ),
+    ] {
+        let source = format!("func test() {{ let _ = {body} }}");
+        let result = finch_sema::check_source("contains.finch", &source);
+        let error = result
+            .diagnostics
+            .diagnostics()
+            .iter()
+            .find(|d| d.is_error())
+            .expect("an error");
+        assert_eq!(error.code.map(|c| c.as_str()), Some(code), "{error:?}");
+        let marked = error
+            .primary_span()
+            .and_then(|span| source.get(span.range()));
+        assert_eq!(marked, Some(at));
+    }
+}
+
 #[test]
 fn all_integer_pairs_agree_on_sign_width_and_boundaries() {
     let mut source = String::new();

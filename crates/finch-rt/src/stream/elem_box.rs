@@ -75,6 +75,8 @@ mod scalar {
     pub trait Value: Copy {}
     impl Value for () {}
     impl Value for u8 {}
+    impl Value for u16 {}
+    impl Value for u32 {}
     impl Value for i64 {}
     impl Value for u128 {}
     impl Value for *const crate::scope::scope::RtScope {}

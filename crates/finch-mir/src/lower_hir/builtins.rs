@@ -238,6 +238,21 @@ impl FnLowerer<'_, '_> {
             TasksWithPoolLimit | TasksWithPoolHandle => {
                 self.lower_with_pool(wk == TasksWithPoolLimit, args, ret_ty, span)
             }
+            RangePosition | RangeValue => {
+                let [arg] = args else { return None };
+                let walks = wk == RangePosition;
+                let element = self.resolve_ty(if walks { &arg.ty } else { ret_ty });
+                let Ty::Int(kind) = element else {
+                    self.emit_internal_error("only a range of integers has positions", span);
+                    return None;
+                };
+                let value = self.eval(arg)?;
+                Some(Operand::move_local(if walks {
+                    self.range_position(value, kind, span)
+                } else {
+                    self.range_value(value, kind, span)
+                }))
+            }
             StreamsChain => self.join_streams(RT_STREAM_CHAIN, args, ret_ty, span),
             StreamsMerge => self.join_streams(RT_STREAM_MERGE_TWO, args, ret_ty, span),
             StreamsZip => self.join_streams(RT_STREAM_ZIP, args, ret_ty, span),

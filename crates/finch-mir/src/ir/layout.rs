@@ -189,7 +189,7 @@ pub enum ClassKind {
     MutexStorage,
     /// A reference with isolated state accessible only inside a turn.
     Actor,
-    /// Direct `Range<Int>` cursor (`fields`: `[index: Int, bound: Int]`, or `[index, bound, inclusive]`).
+    /// Direct cursor over a range of integers (`fields`: `[index: T, bound: T, available: Bool]`).
     RangeCursor {
         /// `true` for `ClosedRange` (`...`), `false` for half-open `Range` (`..<`).
         inclusive: bool,

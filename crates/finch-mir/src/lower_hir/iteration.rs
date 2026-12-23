@@ -5,13 +5,13 @@
 use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::{
-    DefId, HirBlock, HirConformance, HirExpr, HirPattern, Ty, WellKnown,
+    DefId, HirBlock, HirConformance, HirExpr, HirPattern, IntKind, Ty, WellKnown,
     traits::builtin_iterable_item,
 };
 
 use super::LowerCtx;
 use super::fn_lower::{CleanupFrame, FnLowerer, LoopFrame};
-use super::types::{OPT_NONE_TAG, OPT_SOME_TAG};
+use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, int_const, int_kind_to_mir};
 use crate::ir::{
     AggregateKind, BinaryOp, BlockId, ClassKind, FieldDef, LocalId, MirCallee, MirType, Operand,
     Place, Rvalue,
@@ -50,16 +50,14 @@ fn is_utf8_view(ty: &Ty) -> bool {
     matches!(ty, Ty::Opaque { def, .. } if *def == WellKnown::Utf8View.def_id())
 }
 
-fn is_range(ty: &Ty) -> Option<bool> {
-    if let Ty::Opaque { def, .. } = ty {
-        if *def == WellKnown::Range.def_id() {
-            return Some(false);
-        }
-        if *def == WellKnown::ClosedRange.def_id() {
-            return Some(true);
-        }
-    }
-    None
+/// Whether a range that can be walked includes its upper bound, and its
+/// integer type. The checker refuses to walk any other range.
+pub(super) fn walked_range(ty: &Ty) -> Option<(bool, IntKind)> {
+    let Some(Ty::Int(kind)) = ty.walked_range_element() else {
+        return None;
+    };
+    let inclusive = ty.nominal_def() == Some(WellKnown::ClosedRange.def_id());
+    Some((inclusive, *kind))
 }
 
 impl LowerCtx<'_> {
@@ -71,8 +69,9 @@ impl LowerCtx<'_> {
     }
 
     pub(super) fn builtin_cursor_layout(&mut self, source: &Ty) -> MirType {
-        if let Some(inclusive) = is_range(source) {
-            return MirType::Class(self.ensure_range_cursor_class(inclusive));
+        if let Some((inclusive, kind)) = walked_range(source) {
+            let element = int_kind_to_mir(kind);
+            return MirType::Class(self.ensure_range_cursor_class(inclusive, element));
         }
         if is_stream(source) {
             return MirType::OpaqueHandle(self.ensure_stream_cursor_opaque());
@@ -213,7 +212,7 @@ impl FnLowerer<'_, '_> {
 
     fn snapshot_fields(&mut self, ty: &Ty, source: Operand, span: Span) -> Vec<Operand> {
         let src = self.cursor_temp(ty, source, span);
-        if let Some(inclusive) = is_range(ty) {
+        if let Some((inclusive, _)) = walked_range(ty) {
             let lo = Operand::field(src, 0);
             let hi = Operand::field(src, 1);
             let available = self.b.test(
@@ -322,7 +321,7 @@ impl FnLowerer<'_, '_> {
         let field = |n| Place::local(cur).class_field(n);
         let some = self.b.new_block();
         let none = self.b.new_block();
-        let range = is_range(source);
+        let range = walked_range(source);
         let available = if range.is_some() {
             Operand::Copy(field(2))
         } else {
@@ -338,18 +337,18 @@ impl FnLowerer<'_, '_> {
         self.b.switch_to_block(some);
         let item_mty = self.ctx.lower_ty(item);
         let value = self.b.new_temp(item_mty, Some("next_value".into()), span);
-        if let Some(inclusive) = range {
+        if let Some((inclusive, kind)) = range {
             self.b.set(value, Operand::Copy(field(0)), span);
             let next = self.b.compute(
-                MirType::i64(),
+                int_kind_to_mir(kind),
                 Rvalue::binary(
                     BinaryOp::WrapAdd,
                     Operand::copy_local(value),
-                    Operand::const_i64(1),
+                    int_const(kind, 1),
                 ),
                 span,
             );
-            // A closed range may end at Int.max. Use the value just yielded
+            // A closed range may end at the maximum of its type. Use the value just yielded
             // to decide if another element exists before using its successor.
             self.b.assign(
                 field(2),

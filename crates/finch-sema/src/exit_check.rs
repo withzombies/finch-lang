@@ -316,6 +316,9 @@ impl<'a> Effects<'a> {
             ) => {
                 self.lookup(key);
             }
+            (RangeContainsMethod | ClosedRangeContainsMethod, _, [value]) => {
+                self.witness(&value.ty, ComparableCompareMethod);
+            }
             (ArraySortedMethod, Some(Ty::Array(item)), _) => {
                 self.witness(item, ComparableCompareMethod)
             }

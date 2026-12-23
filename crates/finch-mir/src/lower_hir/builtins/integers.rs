@@ -5,8 +5,9 @@ use finch_diagnostics::Span;
 use finch_sema::{HirExpr, IntKind, Ty, WellKnown};
 
 use super::super::fn_lower::FnLowerer;
+use super::super::iteration::walked_range;
 use super::super::types::{OPT_NONE_TAG, OPT_SOME_TAG, int_const, int_kind_to_mir};
-use crate::ir::{BinaryOp, EnumId, LocalId, MirType, Operand, Rvalue, UnaryOp};
+use crate::ir::{BinaryOp, EnumId, LocalId, MirType, Operand, Place, Rvalue, UnaryOp};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Exact {
@@ -340,6 +341,30 @@ impl FnLowerer<'_, '_> {
         power
     }
 
+    /// The place of an integer among all `Int` values, keeping order and
+    /// distance. Only 64-bit unsigned values need more than a wider type.
+    pub(super) fn range_position(&mut self, value: Operand, kind: IntKind, span: Span) -> LocalId {
+        let wide = Rvalue::int_cast(64, true, value);
+        let wide = self.b.compute(MirType::i64(), wide, span);
+        self.shift_unsigned(wide, kind, span)
+    }
+
+    /// The integer at a position that `range_position` returned.
+    pub(super) fn range_value(&mut self, position: Operand, kind: IntKind, span: Span) -> LocalId {
+        let position = self.b.save(position, MirType::i64(), span);
+        let bits = self.shift_unsigned(position, kind, span);
+        let value = Rvalue::int_cast(kind.bits(), kind.is_signed(), Operand::move_local(bits));
+        self.b.compute(int_kind_to_mir(kind), value, span)
+    }
+
+    fn shift_unsigned(&mut self, bits: LocalId, kind: IntKind, span: Span) -> LocalId {
+        if kind.is_signed() || kind.bits() < 64 {
+            return bits;
+        }
+        let lowest = i128::from(i64::MIN);
+        self.with_literal(BinaryOp::BitXor, bits, IntKind::Int, lowest, span)
+    }
+
     /// Range queries use the stored endpoints. A closed count adds one to
     /// the checked distance, never to the possibly maximal upper endpoint.
     pub(super) fn lower_range_query(
@@ -350,22 +375,34 @@ impl FnLowerer<'_, '_> {
         ret_ty: &Ty,
         span: Span,
     ) -> Option<Operand> {
-        let kind = IntKind::Int;
-        let ty = self.lower_ty(&ty);
-        let range = self.b.save(range, ty, span);
-        let [low, high] = [0, 1].map(|end| {
-            self.b
-                .save(Operand::field(range, end), MirType::i64(), span)
-        });
+        let ty = self.resolve_ty(&ty);
+        let range_ty = self.lower_ty(&ty);
+        let range = self.b.save(range, range_ty, span);
         let below = if closed { BinaryOp::Le } else { BinaryOp::Lt };
         if let [item] = args {
+            let element = ty.range_element()?;
             let item = self.eval(item)?;
-            let item = self.b.save(item, MirType::i64(), span);
-            let [left, right] = [copies(BinaryOp::Le, low, item), copies(below, item, high)]
-                .map(|test| self.b.compute(MirType::Bool, test, span));
+            let item_ty = self.lower_ty(element);
+            let item = Place::local(self.b.save(item, item_ty, span));
+            let item = || Operand::Copy(item.clone());
+            let left = self.relation(
+                BinaryOp::Le,
+                element,
+                Operand::field(range, 0),
+                item(),
+                span,
+            );
+            let right = self.relation(below, element, item(), Operand::field(range, 1), span);
             let inside = self.combine(BinaryOp::BitAnd, left, right, span);
             return Some(Operand::move_local(inside));
         }
+        let Some((_, element)) = walked_range(&ty) else {
+            self.emit_internal_error("only a range of integers has a count", span);
+            return None;
+        };
+        let kind = IntKind::Int;
+        let [low, high] =
+            [0, 1].map(|end| self.range_position(Operand::field(range, end), element, span));
         let MirType::Enum(optional) = self.lower_ty(ret_ty) else {
             self.emit_internal_error("range count must be optional", span);
             return None;
