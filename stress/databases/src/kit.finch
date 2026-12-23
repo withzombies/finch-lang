@@ -1,9 +1,10 @@
-// The checks of `connections.checkDriver` against real servers. The two structs only add
+// The checks of `connections.checkDriver` against real servers. The structs only add
 // the questions that the kit asks. Everything else is the driver of the library.
 
 import connections
 import mysql
 import postgres
+import redis
 
 struct PgTested { let server: postgres.PostgresServer }
 
@@ -73,6 +74,46 @@ impl connections.TestedDriver for MyTested {
     func dialing(_ change: (connections.WireDialer) -> connections.WireDialer) -> MyTested? {
         let config = self.server.config
         return .some(MyTested(server: mysql.MySqlServer.create(config.withDialer(change(config.dialer)))))
+    }
+}
+
+struct RdTested { let server: redis.RedisServer }
+
+impl connections.Driver for RdTested {
+    func open() -> Result<redis.RedisConn, redis.RedisError> { self.server.open() }
+    func close(_ connection: redis.RedisConn) { self.server.close(connection) }
+    func readiness(_ connection: redis.RedisConn) -> connections.Readiness { self.server.readiness(connection) }
+    func lend<T>(
+        _ connection: redis.RedisConn, _ body: (redis.RedisConn) -> Result<T, redis.RedisError>
+    ) -> Result<T, redis.RedisError> { self.server.lend(connection, body) }
+}
+
+func rdNumber(_ reply: redis.RespValue) -> Result<Int, redis.RedisError> {
+    strings.parseInt(reply.asText() ?? "").mapError { _ in redis.RedisError.typeMismatch(f"no number: {reply}") }
+}
+
+impl connections.TestedDriver for RdTested {
+    func accepted(_ connection: redis.RedisConn) -> Result<Void, redis.RedisError> { connection.ping().map { _ in () } }
+    func refused(_ connection: redis.RedisConn) -> Result<Void, redis.RedisError> { connection.command(["NOSUCH"]).map { _ in () } }
+    func number(_ connection: redis.RedisConn, _ n: Int) -> Result<Int, redis.RedisError>? {
+        .some(connection.command(["ECHO", f"{n}"]).andThen(rdNumber))
+    }
+    // The server waits for the first command and then answers both.
+    func slowNumber(_ connection: redis.RedisConn, _ n: Int) -> Result<Int, redis.RedisError>? {
+        .some(connection.pipeline([["BLPOP", "finch:kit:nothing", "0.002"], ["ECHO", f"{n}"]]).andThen { replies in rdNumber(replies[1]) })
+    }
+    func block<T>(
+        _ connection: redis.RedisConn, _ body: (redis.RedisConn) -> Result<T, redis.RedisError>
+    ) -> Result<T, redis.RedisError>? { .some(connection.hold(body)) }
+    func leaveOpen(_ connection: redis.RedisConn) -> Result<Void, redis.RedisError>? { .some(connection.command(["MULTI"]).map { _ in () }) }
+    // The server answers and then closes this connection.
+    func hangUp(_ connection: redis.RedisConn) -> Result<Void, redis.RedisError>? {
+        .some(connection.command(["CLIENT", "ID"]).andThen { id in
+            connection.command(["CLIENT", "KILL", "ID", f"{id.asInt() ?? 0}", "SKIPME", "no"]).map { _ in () }
+        })
+    }
+    func dialing(_ change: (connections.WireDialer) -> connections.WireDialer) -> RdTested? {
+        .some(RdTested(server: self.server.copy(dialer: change(self.server.dialer))))
     }
 }
 

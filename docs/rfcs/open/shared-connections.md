@@ -1,7 +1,7 @@
 # RFC — Sharing database connections between tasks
 
-**Status** — Accepted. Part 1 is implemented. Of part 2 the module, its test kit and the SQL
-drivers are done. The guide chapter, Redis and row streaming are not. All
+**Status** — Accepted. Part 1 is implemented. Of part 2 the module, its test kit and all
+drivers are done. The guide chapter and row streaming are not. All
 [decisions](#decisions) are taken. Examples marked `ignore` show the proposed API and do
 not compile on their own.
 
@@ -256,6 +256,10 @@ only if the driver has such a request. Otherwise the program does not compile.
 The database servers share one more type, `sql.SqlPool`, which runs statements and
 transactions on such a pool. `PostgresPool` and `MySqlPool` are names for it.
 
+Redis knows from the name of a command what it does to the connection. `MULTI` and `WATCH`
+are therefore refused outside a block before anything is sent. A pool gives each
+`withConnection` block a connection of its own, as `hold` does.
+
 | Client | Uses |
 | --- | --- |
 | PostgreSQL, MySQL, Redis | `Link` and `Pool` |
@@ -390,8 +394,7 @@ recommendations:
    connections and a flag for each connection. It is a flag, for the reason
    [below](#one-list-or-a-flag-for-each-connection).
 6. Add the module and the test kit. *Done.* Then a guide chapter, "Writing a driver".
-7. Move the drivers and delete the old pools. *Done* for MySQL, PostgreSQL and SQLite.
-   Redis follows.
+7. Move the drivers and delete the old pools. *Done.*
 8. Build [row streaming](streaming-queries.md) on top.
 
 ### One list or a flag for each connection
@@ -430,7 +433,7 @@ wrong answers in six runs, and every connection came back. A separate small prog
 showed that a number in the connection refuses late use and still lets children work.
 
 The module itself runs the test kit against scripted servers and against real ones:
-PostgreSQL 15 and 19, MySQL 8.4 and MariaDB 11.8.
+PostgreSQL 15 and 19, MySQL 8.4, MariaDB 11.8, Redis 8.12 and Valkey 9.2.
 
 Not tested: the cost of comparing the number. Earlier speed numbers were withdrawn, because
 the comparisons were not fair.

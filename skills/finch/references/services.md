@@ -73,7 +73,7 @@ func countsVisits() {
   to `http.Server.bind`, or put a proxy in front.
 - Postgres and MySQL connect in plaintext by default. Across a network add
   `.withTls(connections.WireTlsPolicy.verified(serverName: host))`. For Redis use
-  `redis.RedisDialer.tcp().withTls(serverName: host)`.
+  `connections.WireDialer.tcp().withTls(serverName: host)`.
 
 ## Accept WebSockets
 

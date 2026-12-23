@@ -1,18 +1,18 @@
-// A pool that reaches a Redis server over TLS, directly and through a proxy.
+// Reach a Redis server over TLS and through proxies.
 
-func serveSecureRedis(_ hub: MemoryHub, _ id: tls.SelfSignedIdentity, _ engine: KvEngine) {
-    withScope { scope in
-        while case let .ok(raw) = hub.accept() {
-            scope.spawn {
-                let config = tls.TlsServerConfig.fromIdentity(id)
-                if let secure = tls.TlsConnection.server(over: RedisLink(raw: raw), config: config).ok() {
-                    let stream = RedisStream.wrap(SecureTransport(tls: secure, raw: raw))
-                    serveRedisSession(stream, engine: engine, password: .some("s3cret"))
-                }
-                raw.close()
-            }
-        }
-    }
+@Test import tls
+
+// The server's end of a TLS connection. Only tests can import `tls` here.
+struct SecureServer {
+    let read: ((Int) -> Result<[UInt8], IOError>) & Send
+    let write: (([UInt8]) -> Result<Void, IOError>) & Send
+    let end: (() -> Void) & Send
+}
+
+impl connections.WireTransport for SecureServer {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> { (self.read)(maxBytes) }
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> { (self.write)(bytes) }
+    func close() { (self.end)() }
 }
 
 @Test
@@ -22,23 +22,51 @@ func redisPoolRequiresAVerifiedServer() {
         return
     }
     let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
-    let hub = MemoryHub.create()
+    let net = connections.MemoryNetwork.create()
+    let address = "cache.example:6380"
+    let redis = net.listen(address)
+    let web = net.listen("proxy:3128")
+    let socks = net.listen("bastion:1080")
+    let plain = connections.WireDialer.memory(net)
     withScope { scope in
-        scope.spawn { serveSecureRedis(hub, id, KvEngine.create()) }
-        hub.use { network in
-            let options = RedisOptions().withPassword("s3cret")
-            let plain = RedisDialer.memory(network)
-            let dialer = plain.withTls(serverName: "cache.example", config: .some(trust))
-            let pool = RedisPool.create("cache.example:6380", options: options, dialer: dialer, maxConnections: 2)
-            #expect(pool.set("bird", value: "wren").isOk)
-            #expect(pool.get("bird") == .ok(.some("wren")))
-            pool.close()
-            let wrongName = plain.withTls(serverName: "other.example", config: .some(trust))
-            #expect(wrongName.dial("cache.example:6380").isErr)
-            #expect(plain.withTls(serverName: "cache.example").dial("cache.example:6380").isErr)
-            // Adding a proxy afterwards must not lose the TLS requirement.
-            let tunnel = RedisDialer.httpConnect(proxyAddr: "proxy:3128", inner: dialer)
-            #expect(tunnel.secure.isSome)
+        scope.spawn {
+            let config = tls.TlsServerConfig.fromIdentity(id)
+            let engine = KvEngine.create()
+            withScope { clients in
+                while case let .ok(raw) = redis.accept() {
+                    clients.spawn {
+                        if let secure = tls.TlsConnection.server(over: raw, config: config).ok() {
+                            let server = SecureServer(
+                                read: { n in secure.read(n) }, write: { bytes in secure.writeAll(bytes) }, end: { secure.close() }
+                            )
+                            serveRedisSession(connections.WireStream.wrap(server), engine: engine, password: .some("s3cret"))
+                        }
+                        raw.close()
+                    }
+                }
+            }
         }
+        scope.spawn { connections.runHttpConnectProxy(.memory(web), upstream: plain, count: 1) }
+        scope.spawn { connections.runSocks5Proxy(.memory(socks), upstream: plain, count: 1) }
+        redis.use { _ in
+            let options = RedisOptions().withPassword("s3cret")
+            let tunnel = connections.WireDialer.socks5(
+                proxyAddr: "bastion:1080", inner: connections.WireDialer.httpConnect(proxyAddr: "proxy:3128", inner: plain)
+            )
+            for way in [plain, tunnel] {
+                let dialer = way.withTls(serverName: "cache.example", config: .some(trust))
+                let pool = RedisPool.create(address, options: options, dialer: dialer, maxConnections: 2)
+                #expect(pool.set("bird", value: "wren").isOk)
+                #expect(pool.get("bird") == .ok(.some("wren")))
+                #expect(pool.openedCount() == 1)
+                pool.close()
+            }
+            for bad in [plain.withTls(serverName: "other.example", config: .some(trust)), plain.withTls(serverName: "cache.example")] {
+                let refused = RedisConn.connect(address, options: options, dialer: bad)
+                #expect(match refused { case let .err(.connection(why)) => why.contains(address) case _ => false })
+            }
+        }
+        web.close()
+        socks.close()
     }
 }

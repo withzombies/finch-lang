@@ -1,0 +1,135 @@
+// Run Redis commands from many tasks through a few connections. A command borrows a
+// connection for its own reply. `withConnection` keeps one for several commands.
+// ```finch
+// import connections
+// import redis
+// let network = connections.MemoryNetwork.create()
+// let pool = redis.RedisPool.create(
+//     "cache:6379", options: redis.RedisOptions.resp3(), dialer: connections.WireDialer.memory(network), maxConnections: 8
+// ).waitingAtMost(milliseconds: 5_000)
+// // No server listens on this private network.
+// precondition(pool.get("visits").isErr)
+// pool.close()
+// precondition(pool.get("visits") == .err(.closed))
+// ```
+
+/// Lends connections to commands. Tasks can share it, and copies are the same pool. It
+/// replaces a connection that the server closed or that a borrower changed.
+pub struct RedisPool {
+    let pool: connections.Pool<RedisServer>
+}
+
+/// Opens and checks Redis connections. With it, `connections.Pool.of` makes a pool that
+/// lends the connections themselves.
+pub struct RedisServer {
+    /// The host and port, for example `localhost:6379`.
+    pub let address: String
+    /// The settings of every connection.
+    pub let options: RedisOptions
+    /// How to reach the address.
+    pub let dialer: connections.WireDialer
+}
+
+impl Debug for RedisServer {
+    func debugDescription() -> String { f"RedisServer(address: {self.address!r}, options: {self.options!r})" }
+}
+
+impl RedisPool {
+    /// Creates an empty pool of at most `maxConnections` connections to `address`. It opens
+    /// them when they are needed.
+    pub static func create(
+        _ address: String, options: RedisOptions, dialer: connections.WireDialer, maxConnections: Int
+    ) -> RedisPool {
+        let server = RedisServer(address: address, options: options, dialer: dialer)
+        return RedisPool(pool: connections.Pool.of(server, limit: maxConnections))
+    }
+
+    /// The same pool with another limit for the wait until a connection is free. Without
+    /// this, a call returns `.busy` after 30 seconds. The limit does not apply to opening a
+    /// connection or to the command.
+    pub func waitingAtMost(milliseconds: Int) -> RedisPool {
+        RedisPool(pool: self.pool.waitingAtMost(milliseconds: milliseconds))
+    }
+
+    /// The same pool with another limit for opening a connection, which includes the login.
+    /// Without this, a call returns `.connection` after 30 seconds.
+    pub func openingAtMost(milliseconds: Int) -> RedisPool {
+        RedisPool(pool: self.pool.openingAtMost(milliseconds: milliseconds))
+    }
+
+    /// The same pool, but its calls replace a connection that was opened longer ago.
+    pub func replacingAfter(milliseconds: Int) -> RedisPool {
+        RedisPool(pool: self.pool.replacingAfter(milliseconds: milliseconds))
+    }
+
+    /// The same pool, but its calls first send `PING` if nobody used the connection for this
+    /// long. This finds a server that vanished without a word.
+    pub func pingingAfterIdle(milliseconds: Int) -> RedisPool {
+        RedisPool(pool: self.pool.pingingAfterIdle(milliseconds: milliseconds))
+    }
+
+    /// Lends a connection to `body` alone, for `WATCH` and its transaction for example.
+    /// `purpose` appears in the `.busy` error of others.
+    ///
+    /// Inside `body` use the connection, because the pool refuses to work there. After
+    /// `body` the connection returns an error. The pool keeps it only if it is as it was. It
+    /// closes one that is still in a transaction, watches a key or has another database, user
+    /// or setting. A transaction left open also makes the call return `.transaction`.
+    pub func withConnection<T>(
+        for purpose: String = "other work", _ body: (RedisConn) -> Result<T, RedisError>
+    ) -> Result<T, RedisError> {
+        self.pool.withConnection(for: purpose) { conn in conn.hold(body) }
+    }
+
+    /// Pipelines `commands` over one pooled connection. A whole transaction from
+    /// `MULTI` to `EXEC` fits in one pipeline.
+    pub func pipeline(_ commands: [[String]]) -> Result<[RespValue], RedisError> {
+        self.pool.withConnection(for: f"a pipeline of {commands.count} commands") { conn in conn.pipeline(commands) }
+    }
+
+    /// Connections that nobody uses now.
+    pub func idleCount() -> Int { self.pool.idleCount() }
+
+    /// Connections opened so far.
+    pub func openedCount() -> Int { self.pool.openedCount() }
+
+    /// Connections closed so far because of a check.
+    pub func evictedCount() -> Int { self.pool.evictedCount() }
+
+    /// The most connections in use at one time.
+    pub func peakInUse() -> Int { self.pool.peakInUse() }
+
+    /// Closes the free connections and refuses new calls with `.closed`. A connection in use
+    /// closes when its command or block ends.
+    pub func close() { self.pool.close() }
+}
+
+impl KvStore for RedisPool {
+    // The name of the command is enough for a `.busy` error. Its arguments can be large.
+    func command(_ args: [String]) -> Result<RespValue, RedisError> {
+        checkPooled(args)?
+        return self.pool.withConnection(for: args[0]) { conn in conn.ask(args) }
+    }
+}
+
+impl connections.Driver for RedisServer {
+    func open() -> Result<RedisConn, RedisError> {
+        RedisConn.connect(self.address, options: self.options, dialer: self.dialer)
+    }
+
+    func close(_ connection: RedisConn) { connection.close() }
+
+    func readiness(_ connection: RedisConn) -> connections.Readiness {
+        if connection.left.isClean() { connection.link.readiness() } else { .unusable }
+    }
+
+    func lend<T>(
+        _ connection: RedisConn, _ body: (RedisConn) -> Result<T, RedisError>
+    ) -> Result<T, RedisError> {
+        connection.link.lend { link in body(connection.over(link, isHeld: connection.isHeld)) }
+    }
+}
+
+impl connections.PingingDriver for RedisServer {
+    func ping(_ connection: RedisConn) -> Result<Void, RedisError> { connection.ping().map { _ in () } }
+}

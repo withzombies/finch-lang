@@ -1,14 +1,15 @@
 // Serve commands on one stream backed by a `KvEngine`. Several sessions can share the
 // same engine.
 // ```finch
+// import connections
 // import redis
-// let (client, server) = redis.memoryStreamPair()
+// let (client, server) = connections.WireStream.memoryPair()
 // let engine = redis.KvEngine.create()
 // withScope { scope in
 //     scope.spawn { redis.serveRedisSession(server, engine: engine, password: nil) }
 //     client.use { link in
 //         precondition(link.writeAll(redis.encodeCommand(["PING"])).isOk)
-//         precondition(link.readValue() == .ok(.simpleString("PONG")))
+//         precondition(redis.readValue(from: link) == .ok(.simpleString("PONG")))
 //     }
 // }
 // ```
@@ -16,13 +17,13 @@
 /// Serves one client connection with Redis semantics backed by `engine` until the
 /// peer disconnects: `HELLO`, `AUTH`, `SELECT`, `QUIT` plus every `KvEngine` command.
 /// `password: nil` disables authentication.
-pub func serveRedisSession(_ stream: RedisStream, engine: KvEngine, password: String?) {
+pub func serveRedisSession(_ stream: connections.WireStream, engine: KvEngine, password: String?) {
     var authed = password == nil
     var version = 2
     var database = 0
     var running = true
     while running {
-        match stream.readValue() {
+        match readValue(from: stream) {
             case let .ok(request) => {
                 var reply: RespValue = .serverError("ERR Protocol error: expected an array of bulk strings")
                 if let args = requestArgs(request) {

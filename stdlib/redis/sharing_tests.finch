@@ -4,8 +4,8 @@
 @Test import tasks
 
 // Answer every ECHO. Stop in the middle to let other tasks run.
-func echoCommands(_ server: RedisStream, pause: () -> Void) {
-    while case let .ok(.array(words)) = server.readValue() {
+func echoCommands(_ server: connections.WireStream, pause: () -> Void) {
+    while case let .ok(.array(words)) = readValue(from: server) {
         guard case let .bulkString(text) = words[words.count - 1] else { return }
         _ = server.writeAll(f"${text.utf8.count}\r\n".utf8.toArray())
         pause()
@@ -19,7 +19,7 @@ func echoed(_ db: RedisConn, _ text: String) -> Result<String?, RedisError> {
 
 @Test
 func redisTasksSharingAConnectionGetTheirOwnAnswers() {
-    let (client, server) = memoryStreamPair()
+    let (client, server) = connections.WireStream.memoryPair()
     guard case let .ok(db) = RedisConn.open(client, options: RedisOptions.resp2()) else { #expect(false); return }
     let names = ["a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg", "hhhhhhhh"]
     withScope { scope in
@@ -39,7 +39,7 @@ func redisTasksSharingAConnectionGetTheirOwnAnswers() {
 
 @Test
 func redisCancelledCommandClosesTheConnectionAndAWaiterDoesNot() {
-    let (client, server) = memoryStreamPair()
+    let (client, server) = connections.WireStream.memoryPair()
     guard case let .ok(db) = RedisConn.open(client, options: RedisOptions.resp2()) else { #expect(false); return }
     withScope { scope in
         scope.spawn { echoCommands(server, pause: { tasks.sleep(milliseconds: 200) }) }
@@ -57,7 +57,7 @@ func redisCancelledCommandClosesTheConnectionAndAWaiterDoesNot() {
 
 @Test
 func redisInvalidReplyClosesTheConnection() {
-    let (client, server) = memoryStreamPair()
+    let (client, server) = connections.WireStream.memoryPair()
     guard case let .ok(db) = RedisConn.open(client, options: RedisOptions.resp2()) else { #expect(false); return }
     #expect(server.writeAll("?\r\n+late\r\n".utf8.toArray()).isOk)
     #expect(match db.ping() { case .err(.protocolError(_)) => true case _ => false })
@@ -95,8 +95,9 @@ func isUnsupported<T>(_ result: Result<T, RedisError>) -> Bool {
 
 @Test
 func redisPoolRefusesCommandsThatChangeItsConnections() {
-    let hub = MemoryHub.create()
-    let pool = RedisPool.create("db", options: RedisOptions.resp2(), dialer: RedisDialer.memory(hub), maxConnections: 1)
+    let net = connections.MemoryNetwork.create()
+    let hub = net.listen("db")
+    let pool = RedisPool.create("db", options: RedisOptions.resp2(), dialer: connections.WireDialer.memory(net), maxConnections: 1)
     for command in [["MULTI"], ["EXEC"], ["WATCH", "k"], ["SELECT", "3"], ["AUTH", "x"], ["HELLO", "3"], ["SUBSCRIBE", "c"], ["CLIENT", "REPLY", "OFF"], []] {
         #expect(isUnsupported(pool.command(command)))
     }
@@ -110,11 +111,12 @@ func redisPoolRefusesCommandsThatChangeItsConnections() {
 
 @Test
 func redisPoolClosesAConnectionThatACallerChanged() {
-    let hub = MemoryHub.create()
+    let net = connections.MemoryNetwork.create()
+    let hub = net.listen("db")
     let engine = KvEngine.create()
     withScope { scope in
         scope.spawn { runHubRedisAcceptLoop(hub, engine, nil) }
-        let pool = RedisPool.create("db", options: RedisOptions.resp2(), dialer: RedisDialer.memory(hub), maxConnections: 1)
+        let pool = RedisPool.create("db", options: RedisOptions.resp2(), dialer: connections.WireDialer.memory(net), maxConnections: 1)
         let moved: Result<RespValue, RedisError> = pool.withConnection { db in
             _ = db.command(["SELECT", "3"])?
             return db.command(["SET", "k", "three"])
@@ -130,14 +132,15 @@ func redisPoolClosesAConnectionThatACallerChanged() {
 
 @Test
 func redisPoolReplacesAConnectionThatTheServerClosedWhileItWasIdle() {
-    let hub = MemoryHub.create()
+    let net = connections.MemoryNetwork.create()
+    let hub = net.listen("db")
     let restart = Atomic(0)
     withScope { scope in
         scope.spawn {
             // The first connection ends once `restart` is set, and then sets it to 2.
             var first = true
             while case let .ok(server) = hub.accept() {
-                while server.readValue().isOk {
+                while readValue(from: server).isOk {
                     _ = server.writeAll("+PONG\r\n".utf8.toArray())
                     if first {
                         while restart.read() == 0 { tasks.sleep(milliseconds: 1) }
@@ -148,7 +151,7 @@ func redisPoolReplacesAConnectionThatTheServerClosedWhileItWasIdle() {
                 first = false
             }
         }
-        let pool = RedisPool.create("mem", options: RedisOptions(), dialer: RedisDialer.memory(hub), maxConnections: 1)
+        let pool = RedisPool.create("db", options: RedisOptions(), dialer: connections.WireDialer.memory(net), maxConnections: 1)
         #expect(pool.ping() == .ok("PONG") && pool.idleCount() == 1)
         _ = restart.add(1)
         while restart.read() < 2 { tasks.sleep(milliseconds: 1) }
@@ -160,18 +163,185 @@ func redisPoolReplacesAConnectionThatTheServerClosedWhileItWasIdle() {
 }
 
 @Test
-func redisPoolReturnsAnErrorWhenNoConnectionComesFree() {
-    let hub = MemoryHub.create()
-    let pool = RedisPool.create(
-        "mem", options: RedisOptions(), dialer: RedisDialer.memory(hub), maxConnections: 1, waitingAtMost: 20
-    )
-    let outer = pool.withConnection { _ in
-        // This used to wait forever.
-        let inner = pool.ping()
-        #expect(inner == .err(.busy("waited 20 ms for one of 1 connections")))
-        return .ok(1)
+func redisBusyErrorNamesTheHolders() {
+    let net = connections.MemoryNetwork.create()
+    let hub = net.listen("db")
+    let pool = RedisPool.create("db", options: RedisOptions(), dialer: connections.WireDialer.memory(net), maxConnections: 2)
+        .waitingAtMost(milliseconds: 30)
+    withScope { scope in
+        // This server never answers.
+        scope.spawn {
+            withScope { clients in
+                while case let .ok(server) = hub.accept() { clients.spawn { while readValue(from: server).isOk {} } }
+            }
+        }
+        par let block = pool.withConnection(for: "counting visits") { _ in
+            tasks.sleep(milliseconds: 300)
+            return .ok(1)
+        }
+        par let waiting = tasks.withTimeout(milliseconds: 300) { pool.command(["BLPOP", "secret-job", "0"]) }
+        tasks.sleep(milliseconds: 100)
+        let refused = pool.ping()
+        #expect(match refused {
+            case let .err(.busy(why)) => why.contains("waited 30 ms for one of 2 connections") &&
+                why.contains("counting visits for ") && why.contains("BLPOP for ") && !why.contains("secret-job")
+            case _ => false
+        })
+        #expect(block == .ok(1) && waiting == .err(.expired))
+        pool.close()
+        hub.close()
     }
-    #expect(outer == .ok(1) && pool.idleCount() == 1)
-    pool.close()
-    hub.close()
+}
+
+@Test
+func redisPoolRefusesToWorkInsideItsOwnBlock() {
+    let net = connections.MemoryNetwork.create()
+    let hub = net.listen("db")
+    withScope { scope in
+        scope.spawn { runHubRedisAcceptLoop(hub, KvEngine.create(), nil) }
+        let pool = RedisPool.create("db", options: RedisOptions(), dialer: connections.WireDialer.memory(net), maxConnections: 1)
+        let outer = pool.withConnection { db in
+            // This used to wait for itself until the limit.
+            #expect(isUnsupported(pool.ping()))
+            #expect(isUnsupported(pool.pipeline([["PING"]])))
+            #expect(isUnsupported(pool.withConnection { other in other.ping() }))
+            par let child = pool.ping()
+            #expect(isUnsupported(child))
+            return db.ping()
+        }
+        #expect(outer == .ok("PONG") && pool.idleCount() == 1 && pool.openedCount() == 1)
+        pool.close()
+        hub.close()
+    }
+}
+
+// A server that knows only `ECHO` and transactions.
+func serveTransactions(_ server: connections.WireStream) {
+    var queued: [RespValue]? = nil
+    while case let .ok(.array(words)) = readValue(from: server) {
+        let args = words.map { word in word.asText() ?? "" }
+        var reply: RespValue = .simpleString("OK")
+        match args[0] {
+            case "MULTI" => { queued = .some([]) }
+            case "DISCARD" => { queued = nil }
+            case "EXEC" => {
+                reply = .array(queued ?? [])
+                queued = nil
+            }
+            case _ => {
+                reply = .bulkString(args[args.count - 1])
+                if let before = queued {
+                    queued = .some(before.appending(reply))
+                    reply = .simpleString("QUEUED")
+                }
+            }
+        }
+        guard case let .ok(bytes) = encodeResp(reply), server.writeAll(bytes).isOk else { return }
+    }
+}
+
+@Test
+func redisConnectionKeptAfterItsLoanCannotJoinTheTransactionOfAnother() {
+    let net = connections.MemoryNetwork.create()
+    let hub = net.listen("db")
+    withScope { scope in
+        scope.spawn {
+            withScope { clients in while case let .ok(server) = hub.accept() { clients.spawn { serveTransactions(server) } } }
+        }
+        let pool = RedisPool.create("db", options: RedisOptions(), dialer: connections.WireDialer.memory(net), maxConnections: 1)
+        let kept: Mutex<RedisConn?> = Mutex(nil)
+        let first = pool.withConnection { db in
+            _ = kept.update { _ in .some(db) }
+            return echoed(db, "mine")
+        }
+        #expect(first == .ok(.some("mine")))
+        let results = pool.withConnection { db in
+            _ = db.command(["MULTI"])?
+            if let old = kept.read() { #expect(echoed(old, "late").isErr) }
+            _ = echoed(db, "in time")?
+            return db.command(["EXEC"])
+        }
+        #expect(results == .ok(.array([.bulkString("in time")])))
+        if let old = kept.read() { #expect(old.pipeline([["ECHO", "later"]]).isErr) }
+        #expect(pool.openedCount() == 1 && pool.idleCount() == 1)
+        pool.close()
+        hub.close()
+    }
+}
+
+func withTransactionServer(_ body: (connections.MemoryNetwork) -> Void) {
+    let net = connections.MemoryNetwork.create()
+    let hub = net.listen("db")
+    withScope { scope in
+        scope.spawn {
+            withScope { clients in while case let .ok(server) = hub.accept() { clients.spawn { serveTransactions(server) } } }
+        }
+        body(net)
+        hub.close()
+    }
+}
+
+@Test
+func redisTransactionLeftOpenInAPoolIsAnErrorAndClosesTheConnection() {
+    withTransactionServer { net in
+        let pool = RedisPool.create("db", options: RedisOptions(), dialer: connections.WireDialer.memory(net), maxConnections: 1)
+        let left = pool.withConnection { db in db.command(["MULTI"]) }
+        #expect(match left { case .err(.transaction(_)) => true case _ => false })
+        #expect(pool.evictedCount() == 1)
+        // The error of the block itself matters more.
+        let failed: Result<Int, RedisError> = pool.withConnection { db in
+            _ = db.command(["MULTI"])?
+            return .err(.typeMismatch("mine"))
+        }
+        #expect(failed == .err(.typeMismatch("mine")) && pool.evictedCount() == 2)
+        // A watch is no mistake, but the next borrower must not inherit it.
+        #expect(pool.withConnection { db in db.command(["WATCH", "k"]) }.isOk && pool.evictedCount() == 3)
+        #expect(pool.command(["ECHO", "next"]) == .ok(.bulkString("next")))
+        pool.close()
+    }
+}
+
+@Test
+func redisSharedConnectionKeepsTransactionsWhole() {
+    withTransactionServer { net in
+        guard case let .ok(db) = RedisConn.connect("db", options: RedisOptions(), dialer: connections.WireDialer.memory(net)) else {
+            #expect(false)
+            return
+        }
+        // Other tasks would join these. Nothing is sent.
+        for command in [["MULTI"], ["WATCH", "k"]] { #expect(isUnsupported(db.command(command))) }
+        #expect(isUnsupported(db.pipeline([["MULTI"], ["ECHO", "a"]])))
+        #expect(db.pipeline([["MULTI"], ["ECHO", "a"], ["EXEC"]]).map { replies in replies[2] } == .ok(.array([.bulkString("a")])))
+        par let others = [1, 2, 3, 4, 5, 6, 7, 8].parMap(limit: 8) { n in echoed(db, f"{n}") == .ok(.some(f"{n}")) }
+        let results = db.hold { held in
+            _ = held.command(["WATCH", "k"])?
+            _ = held.command(["MULTI"])?
+            tasks.sleep(milliseconds: 20)
+            #expect(isUnsupported(db.command(["ECHO", "outside"])))
+            par let child = echoed(held, "b")
+            #expect(child == .ok(.some("QUEUED")))
+            return held.command(["EXEC"])
+        }
+        #expect(results == .ok(.array([.bulkString("b")])))
+        #expect(others.filter { right in !right }.isEmpty)
+        let left = db.hold { held in held.command(["MULTI"]) }
+        #expect(match left { case .err(.transaction(_)) => true case _ => false })
+        // The connection goes on without the transaction.
+        #expect(echoed(db, "after") == .ok(.some("after")))
+        db.close()
+    }
+}
+
+@Test
+func redisExtraReplyClosesTheConnectionAndAPushDoesNot() {
+    for (extra, stays) in [("+late\r\n", false), (">1\r\n+news\r\n", true), (">1\r\n+ne", true)] {
+        let (client, server) = connections.WireStream.memoryPair()
+        let db = RedisConn.over(client, options: RedisOptions.resp3())
+        #expect(server.writeText("+PONG\r\n" + extra).isOk)
+        #expect(db.ping() == .ok("PONG"))
+        #expect(client.isClosed() == !stays)
+        if extra.hasSuffix("ne") { _ = server.writeText("ws\r\n") }
+        _ = server.writeText("+PONG\r\n")
+        #expect(db.ping() == (if stays { .ok("PONG") } else { .err(.closed) }))
+    }
 }

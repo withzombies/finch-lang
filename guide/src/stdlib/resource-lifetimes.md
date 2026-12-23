@@ -126,14 +126,14 @@ file. Direct creation, truncation and append can leave partial output.
 | [`websocket.Connection`](websocket.md) | `connection.use` for a client, `websocket.accept` on a server | The block owns the conversation. Closing it ends the connection for all aliases and senders. Cancellation releases the socket. A `Sender` kept after the block returns `.err(.closed)`. |
 | [`sqlite.SqliteDb`, `mysql.MySqlConn` and `postgres.PostgresConn`](sql-and-redis.md) | `db.use` for an owned connection, `sql.withTransaction` for a transaction | A transaction attempts rollback on error. Tasks that share a connection take turns. Cancellation discards the interrupted connection. Closing a connection alone does not commit a transaction. |
 | `sqlite.SqlitePool`, `mysql.MySqlPool`, `postgres.PostgresPool`, `sql.SqlPool` and `connections.Pool` | Pass the driver pool to a query. Driver authors can use `pool.withConnection`. | A query borrows a connection and releases its permit. If none comes free within the limit, it returns `.busy`. Pool shutdown closes idle connections and refuses new work. |
-| `redis.RedisConn` and `redis.RedisPool` | `conn.use` for an owned connection. Call pool methods or `pool.withConnection` for a loan. | Leave borrowed connections open. The pool discards an interrupted exchange and a connection whose state a caller changed. `pool.close()` shuts down the whole pool. |
+| `redis.RedisConn` and `redis.RedisPool` | `conn.use` for an owned connection. Call pool methods or `pool.withConnection` for a loan. | Leave borrowed connections open. They return an error after the block. The pool discards an interrupted exchange and a connection whose state a caller changed. `pool.close()` shuts down the whole pool. |
 | `connections.Driver` | `Pool.of(driver, limit: 8)` | The pool calls `open`, `close` and the checks. `close` can run twice for one connection. |
 | `connections.Link` | `link.use`, or `link.close()` for one that a `Pool` or a long-lived client owns | `link.request` gives tasks turns and closes the connection unless the whole reply was read. `link.hold` gives it to one block, and `link.lend` to one loan of a pool. |
-| `connections.WireStream`, `connections.WireListener`, `connections.MemoryListener`, `redis.RedisStream` and `redis.MemoryHub` | `.use` | The block closes the owned endpoint. `wire.exchange` keeps a successful connection for reuse and discards it on cancellation. |
-| `io.MemoryPipe`, also available as `connections.MemoryPipe` and `redis.MemoryPipe`, and `io.MemoryQueue` | `pipe.use` or `queue.use` | A memory stream or listener handles this internally. When the producer stops, the reader can drain the last bytes before it sees end of stream. |
+| `connections.WireStream`, `connections.WireListener` and `connections.MemoryListener` | `.use` | The block closes the owned endpoint. `wire.exchange` keeps a successful connection for reuse and discards it on cancellation. |
+| `io.MemoryPipe`, also available as `connections.MemoryPipe`, and `io.MemoryQueue` | `pipe.use` or `queue.use` | A memory stream or listener handles this internally. When the producer stops, the reader can drain the last bytes before it sees end of stream. |
 
-**Custom transports.** `io.ByteTransport`, `connections.WireTransport` and
-`redis.RedisTransport` can wrap user code. A cancellation hook cannot
+**Custom transports.** `io.ByteTransport` and `connections.WireTransport`
+can wrap user code. A cancellation hook cannot
 safely run an arbitrary `close` callback. If the adapter wraps a socket
 that must close immediately, create the adapter inside `socket.use`.
 The socket owner then handles cancellation even if the callback cannot run.

@@ -1,5 +1,6 @@
 // Redis and Valkey: every public command and reply type, in RESP2 and RESP3.
 
+import connections
 import redis
 
 func rdOptions(_ s: Settings, _ version: Int) -> redis.RedisOptions {
@@ -8,11 +9,11 @@ func rdOptions(_ s: Settings, _ version: Int) -> redis.RedisOptions {
 }
 
 func rdConnect(_ s: Settings, _ version: Int) -> Result<redis.RedisConn, redis.RedisError> {
-    redis.RedisConn.connect(f"{s.host}:{s.port}", options: rdOptions(s, version), dialer: redis.RedisDialer.tcp())
+    redis.RedisConn.connect(f"{s.host}:{s.port}", options: rdOptions(s, version), dialer: connections.WireDialer.tcp())
 }
 
 func rdPool(_ s: Settings, _ version: Int, _ size: Int) -> redis.RedisPool {
-    redis.RedisPool.create(f"{s.host}:{s.port}", options: rdOptions(s, version), dialer: redis.RedisDialer.tcp(), maxConnections: size)
+    redis.RedisPool.create(f"{s.host}:{s.port}", options: rdOptions(s, version), dialer: connections.WireDialer.tcp(), maxConnections: size)
 }
 
 func checkRedis(_ report: Report, _ s: Settings) {
@@ -44,6 +45,18 @@ func checkRedis(_ report: Report, _ s: Settings) {
         report.check(label + " pool") { rdPoolLoad(s, version) }
         report.check(label + " killed session") { rdKilled(s, version) }
         report.check(label + " subscriptions") { rdSubscribe(s, version) }
+        report.check(label + " driver kit") {
+            let server = redis.RedisServer(address: f"{s.host}:{s.port}", options: rdOptions(s, version), dialer: connections.WireDialer.tcp())
+            return kitPassed(connections.checkDriver(RdTested(server: server)))
+        }
+        report.check(label + " ping while idle") {
+            let pool = rdPool(s, version, 1).pingingAfterIdle(milliseconds: 20)
+            for n in 0..<5 {
+                same(pool.command(["ECHO", f"{n}"]), .ok(.bulkString(f"{n}")), "an answer after a ping")?
+                tasks.sleep(milliseconds: 40)
+            }
+            return same(pool.openedCount(), 1, "opened connections")
+        }
         report.check(label + " state left on a pool") { rdPoolState(s, version) }
         report.gap(label + " values that are not UTF-8", because: "RespValue.bulkString holds a String, and there is no API for bytes") {
             let db = done(rdConnect(s, version), "connect")?
@@ -184,17 +197,57 @@ func rdTransactions(_ s: Settings, _ version: Int) -> Result<Void, String> {
     guard case let .array(results) = replies[4], results.count == 3 else { return .err(f"EXEC: {replies[4]!r}") }
     same([results[0], results[2]], [.integer(5), .bulkString("5")], "results")?
     guard case let .serverError(why) = results[1], why.contains("WRONGTYPE") else { return .err(f"LPUSH: {results[1]!r}") }
+    // Other tasks could follow these, so a connection refuses them outside a block.
+    for args in [["MULTI"], ["WATCH", key]] {
+        that(match db.command(args) { case .err(.unsupported(_)) => true case _ => false }, f"{args[0]} outside a block")?
+    }
     // A watched key that changed cancels the transaction.
-    _ = done(db.command(["WATCH", key]), "WATCH")?
-    _ = done(other.set(key, value: "9"), "SET")?
-    let lost = done(db.pipeline([["MULTI"], ["SET", key, "1"], ["EXEC"]]), "MULTI")?
+    let lost = done(db.hold { held in
+        _ = held.command(["WATCH", key])?
+        other.set(key, value: "9")?
+        return held.pipeline([["MULTI"], ["SET", key, "1"], ["EXEC"]])
+    }, "WATCH")?
     same(lost[2], .nullValue, "EXEC after a change")?
     same(db.get(key), .ok(.some("9")), "value")?
     let bad = done(db.pipeline([["MULTI"], ["NOSUCH"], ["EXEC"]]), "MULTI")?
     guard case let .serverError(abort) = bad[2], abort.contains("EXECABORT") else { return .err(f"EXEC: {bad[2]!r}") }
     _ = done(db.pipeline([["MULTI"], ["SET", key, "1"], ["DISCARD"]]), "DISCARD")?
     same(db.get(key), .ok(.some("9")), "value after DISCARD")?
+    // A block that forgets EXEC loses its commands and nothing else.
+    let left = db.hold { held in
+        _ = held.command(["MULTI"])?
+        return held.command(["SET", key, "lost"])
+    }
+    that(match left { case .err(.transaction(_)) => true case _ => false }, f"a transaction left open: {left!r}")?
+    // A watch that ends with its block cannot stop a later transaction.
+    _ = done(db.hold { held in held.command(["WATCH", key]) }, "WATCH")?
+    _ = done(other.set(key, value: "10"), "SET")?
+    let free = done(db.pipeline([["MULTI"], ["GET", key], ["EXEC"]]), "MULTI")?
+    same(free[2], .array([.bulkString("10")]), "EXEC after the block of a watch")?
+    rdKept(s, version, key)?
     _ = done(db.del([key]), "DEL")?
+    return .ok(())
+}
+
+/// A connection kept after its loan must not join the transaction of the next borrower.
+func rdKept(_ s: Settings, _ version: Int, _ key: String) -> Result<Void, String> {
+    let pool = rdPool(s, version, 1)
+    let kept: Mutex<redis.RedisConn?> = Mutex(nil)
+    _ = done(pool.withConnection { db in
+        _ = kept.update { _ in .some(db) }
+        return db.ping()
+    }, "PING")?
+    guard let old = kept.read() else { return .err("no connection") }
+    let results = done(pool.withConnection { db in
+        _ = db.command(["MULTI"])?
+        if old.set(key, value: "late").isOk { return .err(.server("the kept connection worked")) }
+        _ = db.command(["GET", key])?
+        return db.command(["EXEC"])
+    }, "MULTI")?
+    same(results, .array([.bulkString("10")]), "results")?
+    that(old.ping().isErr, "the kept connection worked after the transaction")?
+    same(pool.openedCount(), 1, "opened connections")?
+    pool.close()
     return .ok(())
 }
 
@@ -345,12 +398,12 @@ func rdPoolState(_ s: Settings, _ version: Int) -> Result<Void, String> {
 func rdDatabases(_ s: Settings) -> Result<Void, String> {
     let address = f"{s.host}:{s.port}"
     let options = rdOptions(s, 3)
-    let third = done(redis.RedisConn.connect(address, options: options.withDatabase(3), dialer: redis.RedisDialer.tcp()), "connect")?
-    let first = done(redis.RedisConn.connect(address, options: options, dialer: redis.RedisDialer.tcp()), "connect")?
+    let third = done(redis.RedisConn.connect(address, options: options.withDatabase(3), dialer: connections.WireDialer.tcp()), "connect")?
+    let first = done(redis.RedisConn.connect(address, options: options, dialer: connections.WireDialer.tcp()), "connect")?
     same(third.set("finch:where", value: "3"), .ok(()), "SET")?
     same(first.get("finch:where"), .ok(nil), "another database")?
     same(third.del(["finch:where"]), .ok(1), "DEL")?
-    let bad = redis.RedisConn.connect(address, options: options.withDatabase(99), dialer: redis.RedisDialer.tcp())
+    let bad = redis.RedisConn.connect(address, options: options.withDatabase(99), dialer: connections.WireDialer.tcp())
     return that(match bad { case .err(.server(_)) => true case _ => false }, f"database 99: {bad.err()!r}")
 }
 
@@ -369,7 +422,7 @@ func rdMatchesClient(_ s: Settings) -> Result<Void, String> {
 func rdLogins(_ s: Settings) -> Result<Void, String> {
     let address = f"{s.host}:{s.port}"
     let connect = { (options: redis.RedisOptions) -> Result<redis.RedisConn, redis.RedisError> in
-        redis.RedisConn.connect(address, options: options, dialer: redis.RedisDialer.tcp())
+        redis.RedisConn.connect(address, options: options, dialer: connections.WireDialer.tcp())
     }
     for version in [2, 3] {
         let plain = redis.RedisOptions.resp2().withProtocolVersion(version)
@@ -403,7 +456,7 @@ func rdTls(_ s: Settings) -> Result<Void, String> {
     let trust = trusting(s)?
     let address = f"{s.host}:{s.tlsPort}"
     for version in [2, 3] {
-        let dialer = redis.RedisDialer.tcp().withTls(serverName: "localhost", config: .some(trust))
+        let dialer = connections.WireDialer.tcp().withTls(serverName: "localhost", config: .some(trust))
         let pool = redis.RedisPool.create(address, options: rdOptions(s, version), dialer: dialer, maxConnections: 2)
         let text = "x".repeating(3_000_000)
         that(pool.command(["ECHO", text]) == .ok(.bulkString(text)), "3 MB over TLS")?
@@ -413,11 +466,11 @@ func rdTls(_ s: Settings) -> Result<Void, String> {
     }
     let wrong = [("db.invalid", trust), ("localhost", trusting(s, "other-ca.crt")?)]
     for (name, config) in wrong {
-        let result = redis.RedisConn.connect(address, options: rdOptions(s, 3), dialer: redis.RedisDialer.tcp().withTls(serverName: name, config: .some(config)))
+        let result = redis.RedisConn.connect(address, options: rdOptions(s, 3), dialer: connections.WireDialer.tcp().withTls(serverName: name, config: .some(config)))
         that(match result { case .err(.connection(_)) => true case _ => false }, f"a bad certificate: {result.err()!r}")?
     }
     let plain = tasks.withTimeout(milliseconds: 5000) {
-        redis.RedisConn.connect(address, options: rdOptions(s, 3), dialer: redis.RedisDialer.tcp())
+        redis.RedisConn.connect(address, options: rdOptions(s, 3), dialer: connections.WireDialer.tcp())
     }
     return that(plain.isErr, "plain text on the TLS port")
 }

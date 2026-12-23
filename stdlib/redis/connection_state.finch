@@ -1,8 +1,9 @@
 // Redis keeps some state for each connection. These lists name the commands that
 // change it, so that a pool never hands a changed connection to another caller.
 // ```finch
+// import connections
 // import redis
-// let dialer = redis.RedisDialer.memory(redis.MemoryHub.create())
+// let dialer = connections.WireDialer.memory(connections.MemoryNetwork.create())
 // let pool = redis.RedisPool.create("local", options: redis.RedisOptions.resp3(), dialer: dialer, maxConnections: 1)
 // // Another command could use another connection. The pool refuses without dialing.
 // let moved = pool.command(["SELECT", "2"])
@@ -72,22 +73,61 @@ impl ConnectionState {
     }
 }
 
+// What the users of one connection left on it. Only the task whose turn it is changes this.
+class LeftBehind {
+    let state: Mutex<ConnectionState> = Mutex(ConnectionState())
+}
+
+impl LeftBehind {
+    func isClean() -> Bool { self.state.read().isClean() }
+
+    func record(_ effects: [ConnectionEffect]) {
+        if effects.filter({ effect in effect != .nothing }).isEmpty { return }
+        _ = self.state.update { before in effects.reduce(before) { state, effect in state.after(effect) } }
+    }
+
+    // Ends an open transaction and returns its name. Also ends watches, which are no mistake,
+    // because a program can look at a key and then decide to do nothing.
+    func undo(_ stream: connections.WireStream) -> Result<String?, RedisError> {
+        let before = self.state.read()
+        if !before.inTransaction && !before.watching { return .ok(nil) }
+        // DISCARD ends watches too.
+        let reply = roundTrip(stream, [if before.inTransaction { "DISCARD" } else { "UNWATCH" }])?
+        closeUnlessDone(stream)
+        // A pool closes this connection. One that tasks share goes on.
+        _ = self.state.update { state in ConnectionState(changed: true) }
+        // The server refuses DISCARD if it had refused MULTI.
+        return .ok(if before.inTransaction && reply == .simpleString("OK") { .some("a transaction") } else { nil })
+    }
+}
+
 // A connection answers one request at a time.
-func checkReplies(_ args: [String]) -> Result<Void, RedisError> {
+func effectWithOneReply(_ args: [String]) -> Result<ConnectionEffect, RedisError> {
     guard let name = args.first else { return .err(.unsupported("empty command")) }
-    if effectOf(args) != .otherReplies { return .ok(()) }
-    return .err(.unsupported(f"{name} does not answer with one reply; use a RedisStream and read each message"))
+    let effect = effectOf(args)
+    if effect != .otherReplies { return .ok(effect) }
+    return .err(.unsupported(
+        f"{name} does not answer with one reply; open a WireStream, call redisHandshake and read each message with readValue"
+    ))
+}
+
+// Outside a block, the commands of other tasks can follow at once.
+func checkShared(_ effects: [ConnectionEffect]) -> Result<Void, RedisError> {
+    let after = effects.reduce(ConnectionState()) { state, effect in state.after(effect) }
+    if !after.inTransaction && !after.watching { return .ok(()) }
+    let what = if after.inTransaction { "a transaction" } else { "a watch" }
+    return .err(.unsupported(
+        f"{what} would stay open for the commands of other tasks; send it whole with pipeline, or use hold, or withConnection on a pool"
+    ))
 }
 
 // A pool can run each command on another connection.
 func checkPooled(_ args: [String]) -> Result<Void, RedisError> {
-    checkReplies(args)?
-    let name = (args.first ?? "").uppercased()
-    let advice = match effectOf(args) {
+    let advice = match effectWithOneReply(args)? {
         case .nothing | .otherReplies => { return .ok(()) }
         case .beginsTransaction | .endsTransaction => "send the whole transaction with pipeline, or use withConnection"
         case .watches | .unwatches => "use withConnection for WATCH and its transaction"
         case .changesSettings => "use withConnection, or set the user, database and protocol in RedisOptions"
     }
-    return .err(.unsupported(f"{name} changes one connection of the pool; {advice}"))
+    return .err(.unsupported(f"{args[0].uppercased()} changes one connection of the pool; {advice}"))
 }

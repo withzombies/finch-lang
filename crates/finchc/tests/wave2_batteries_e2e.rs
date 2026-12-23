@@ -543,12 +543,13 @@ func runCrossDbShowcase() -> String {
 }
 
 func runRedisShowcase() -> Int {
-    let hub = redis.MemoryHub.create()
+    let net = connections.MemoryNetwork.create()
+    let hub = net.listen("redis:6379")
     let engine = redis.KvEngine.create()
     let pool = redis.RedisPool.create(
         "redis:6379",
         options: redis.RedisOptions.resp3(),
-        dialer: redis.RedisDialer.memory(hub),
+        dialer: connections.WireDialer.memory(net),
         maxConnections: 4
     )
     return withScope { scope in

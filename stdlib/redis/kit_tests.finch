@@ -1,0 +1,67 @@
+// The checks that every driver runs, against a scripted server. It knows `ECHO n`,
+// `SLOW n`, `MULTI`, `DISCARD` and `BYE`.
+
+// A type of its own, so that these questions do not become part of the public driver.
+struct RedisTested { let server: RedisServer }
+
+impl connections.Driver for RedisTested {
+    func open() -> Result<RedisConn, RedisError> { self.server.open() }
+    func close(_ connection: RedisConn) { self.server.close(connection) }
+    func readiness(_ connection: RedisConn) -> connections.Readiness { self.server.readiness(connection) }
+    func lend<T>(
+        _ connection: RedisConn, _ body: (RedisConn) -> Result<T, RedisError>
+    ) -> Result<T, RedisError> { self.server.lend(connection, body) }
+}
+
+impl connections.TestedDriver for RedisTested {
+    func accepted(_ connection: RedisConn) -> Result<Void, RedisError> { redisKitNumber(connection, ["ECHO", "1"]).map { _ in () } }
+    func refused(_ connection: RedisConn) -> Result<Void, RedisError> { connection.command(["NOSUCH"]).map { _ in () } }
+    func number(_ connection: RedisConn, _ n: Int) -> Result<Int, RedisError>? { .some(redisKitNumber(connection, ["ECHO", f"{n}"])) }
+    func slowNumber(_ connection: RedisConn, _ n: Int) -> Result<Int, RedisError>? { .some(redisKitNumber(connection, ["SLOW", f"{n}"])) }
+    func block<T>(
+        _ connection: RedisConn, _ body: (RedisConn) -> Result<T, RedisError>
+    ) -> Result<T, RedisError>? { .some(connection.hold(body)) }
+    func leaveOpen(_ connection: RedisConn) -> Result<Void, RedisError>? { .some(connection.command(["MULTI"]).map { _ in () }) }
+    // The server answers and then hangs up.
+    func hangUp(_ connection: RedisConn) -> Result<Void, RedisError>? { .some(connection.command(["BYE"]).map { _ in () }) }
+    func dialing(_ change: (connections.WireDialer) -> connections.WireDialer) -> RedisTested? {
+        .some(RedisTested(server: self.server.copy(dialer: change(self.server.dialer))))
+    }
+}
+
+func redisKitNumber(_ connection: RedisConn, _ args: [String]) -> Result<Int, RedisError> {
+    let reply = connection.command(args)?
+    guard let n = parseDecimal(reply.asText() ?? "") else { return .err(.typeMismatch(f"no number: {reply}")) }
+    return .ok(n)
+}
+
+func redisKitServe(_ stream: connections.WireStream, pause: () -> Void) {
+    while case let .ok(request) = readValue(from: stream), let args = requestArgs(request) {
+        if args[0] == "SLOW" { pause() }
+        let reply: RespValue = match args[0] {
+            case "HELLO" => helloMap(3)
+            case "ECHO" | "SLOW" => .bulkString(args[1])
+            case "MULTI" | "DISCARD" | "BYE" => .simpleString("OK")
+            case _ => .serverError("ERR unknown command")
+        }
+        guard case let .ok(bytes) = encodeResp(reply), stream.writeAll(bytes).isOk else { break }
+        if args[0] == "BYE" { break }
+    }
+    stream.close()
+}
+
+@Test(arguments: [2, 3])
+func redisDriverPassesTheKit(_ version: Int) {
+    let network = connections.MemoryNetwork.create()
+    let listener = network.listen("db")
+    let server = RedisServer(
+        address: "db", options: RedisOptions().withProtocolVersion(version), dialer: connections.WireDialer.memory(network)
+    )
+    withScope { scope in
+        scope.spawn {
+            withScope { clients in while case let .ok(raw) = listener.accept() { clients.spawn { redisKitServe(raw) { tasks.sleep(milliseconds: 2) } } } }
+        }
+        #expect(connections.checkDriver(RedisTested(server: server)) == connections.KitReport(failures: [], skipped: ["a skipped reply"]))
+        listener.close()
+    }
+}

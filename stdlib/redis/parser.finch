@@ -21,7 +21,7 @@ pub enum RespParse: Equatable, Debug {
 /// Parse one RESP2/RESP3 value at the byte offset `start`. A negative offset is
 /// invalid. If the buffer ends before the value is complete, append more bytes
 /// and retry at the same offset. Unfinished aggregates use heap storage.
-/// `RedisStream.readValue` separately bounds frames received from a peer.
+/// `readValue(from:)` separately bounds frames received from a peer.
 pub func parseResp(_ buf: [UInt8], from start: Int) -> RespParse {
     parseFrame(buf, from: start, depthLimit: nil)
 }

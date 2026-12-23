@@ -1,15 +1,13 @@
 // Run common store checks against local and network-backed clients.
 
 class CountingTransport {
-    let inner: any RedisTransport & Send
+    let inner: connections.WireStream
     let writes: Atomic<Int>
     let bytesWritten: Atomic<Int>
 }
 
-impl RedisTransport for CountingTransport {
-    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        self.inner.readSome(maxBytes)
-    }
+impl connections.WireTransport for CountingTransport {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> { self.inner.readBytes(maxBytes: maxBytes) }
 
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
         _ = self.writes.add(1)
@@ -17,29 +15,22 @@ impl RedisTransport for CountingTransport {
         return self.inner.writeAll(bytes)
     }
 
-    func close() {
-        self.inner.close()
-    }
+    func close() { self.inner.close() }
 }
 
-struct ChunkedMemoryTransport {
-    let inner: MemoryTransport
+struct ChunkedTransport {
+    let inner: connections.WireStream
     let chunkSize: Int
 }
 
-impl RedisTransport for ChunkedMemoryTransport {
+impl connections.WireTransport for ChunkedTransport {
     func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        let cap = if maxBytes < self.chunkSize { maxBytes } else { self.chunkSize }
-        return self.inner.readSome(cap)
+        self.inner.readBytes(maxBytes: if maxBytes < self.chunkSize { maxBytes } else { self.chunkSize })
     }
 
-    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        self.inner.writeAll(bytes)
-    }
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> { self.inner.writeAll(bytes) }
 
-    func close() {
-        self.inner.close()
-    }
+    func close() { self.inner.close() }
 }
 
 func runTcpRedisAcceptLoop(_ listener: Listener, _ engine: KvEngine, _ password: String?) {
@@ -48,7 +39,7 @@ func runTcpRedisAcceptLoop(_ listener: Listener, _ engine: KvEngine, _ password:
             match listener.accept() {
                 case let .ok(sock) => {
                     connScope.spawn {
-                        serveRedisSession(RedisStream.overSocket(sock), engine: engine, password: password)
+                        serveRedisSession(connections.WireStream.tcp(sock), engine: engine, password: password)
                     }
                 }
                 case .err(_) => {
@@ -59,7 +50,7 @@ func runTcpRedisAcceptLoop(_ listener: Listener, _ engine: KvEngine, _ password:
     }
 }
 
-func runHubRedisAcceptLoop(_ hub: MemoryHub, _ engine: KvEngine, _ password: String?) {
+func runHubRedisAcceptLoop(_ hub: connections.MemoryListener, _ engine: KvEngine, _ password: String?) {
     withScope { connScope in
         while true {
             match hub.accept() {
@@ -74,34 +65,6 @@ func runHubRedisAcceptLoop(_ hub: MemoryHub, _ engine: KvEngine, _ password: Str
             }
         }
     }
-}
-
-func bindAsciiPortListener() -> Result<(Listener, Int), IOError> {
-    // Pick a port whose high and low bytes are both < 128 so SOCKS5 CONNECT bytes
-    // are valid UTF-8 until `Socket.writeBytes` lands.
-    var port = 15104
-    while port < 15232 {
-        match io.Listener.bind(f"127.0.0.1:{port}") {
-            case let .ok(listener) => {
-                return .ok((listener, port))
-            }
-            case .err(_) => {
-                port += 1
-            }
-        }
-    }
-    port = 10240
-    while port < 10368 {
-        match io.Listener.bind(f"127.0.0.1:{port}") {
-            case let .ok(listener) => {
-                return .ok((listener, port))
-            }
-            case .err(_) => {
-                port += 1
-            }
-        }
-    }
-    return .err(.other("no free ASCII-range loopback port"))
 }
 
 /// Generic `<K: KvStore>` test suite exercising all 18 `KvStore` operations.
@@ -171,43 +134,17 @@ func runKvStoreSuite<K: KvStore>(_ store: K, prefix: String) -> Result<Void, Red
 }
 
 @Test
-func testMemoryTransportDrainsFinalBytesBeforeClose() {
-    let drained = Atomic(0)
-    for _ in 0..<64 {
-        let (reader, writer) = memoryTransportPair()
-        withScope { scope in
-            scope.spawn {
-                if reader.readSome(2) == .ok([1, 2]) &&
-                    reader.readSome(4) == .ok([3, 4]) &&
-                    reader.readSome(1) == .err(.closed) {
-                        _ = drained.add(1)
-                    }
-            }
-            #expect(writer.writeAll([1, 2, 3, 4]).isOk)
-            writer.close()
-        }
-    }
-    #expect(drained.read() == 64)
-    let hub = MemoryHub.create()
-    #expect(hub.connect("first").isOk)
-    hub.close()
-    #expect(hub.accept().isOk)
-    #expect(hub.accept().isErr)
-    #expect(hub.connect("late").isErr)
-}
-
-@Test
-func testMemoryTransportPairAndPushSkipping() {
-    let (client, server) = memoryStreamPair()
+func testPushMessagesBeforeAReplyAreSkipped() {
+    let (client, server) = connections.WireStream.memoryPair()
     withScope { scope in
         scope.spawn {
-            let req = server.readValue()
+            let req = readValue(from: server)
             #expect(req.isOk)
             // Send an out-of-band push notification followed by the real reply.
             let pushWire = ">2\r\n$10\r\ninvalidate\r\n$2\r\nk1\r\n+PONG\r\n".utf8.toArray()
             _ = server.writeAll(pushWire)
         }
-        let conn = RedisConn(stream: client, options: RedisOptions.resp3())
+        let conn = RedisConn.over(client, options: RedisOptions.resp3())
         #expect(conn.ping() == .ok("PONG"))
         conn.close()
     }
@@ -258,14 +195,14 @@ func testGenericKvStoreSuiteOnLoopbackTcpResp2() {
             runTcpRedisAcceptLoop(listener, engine, nil)
         }
         scoped {
-            match RedisConn.connect(addr, options: RedisOptions(), dialer: RedisDialer.tcp()) {
+            match RedisConn.connect(addr, options: RedisOptions(), dialer: connections.WireDialer.tcp()) {
                 case let .ok(conn) => {
                     #expect(runKvStoreSuite(conn, prefix: "conn2").isOk)
                     conn.close()
                 }
                 case .err(_) => #expect(false)
             }
-            let pool = RedisPool.create(addr, options: RedisOptions(), dialer: RedisDialer.tcp(), maxConnections: 2)
+            let pool = RedisPool.create(addr, options: RedisOptions(), dialer: connections.WireDialer.tcp(), maxConnections: 2)
             #expect(runKvStoreSuite(pool, prefix: "pool2").isOk)
             #expect(pool.openedCount() == 1)
             #expect(pool.idleCount() == 1)
@@ -290,7 +227,7 @@ func testGenericKvStoreSuiteOnLoopbackTcpResp3() {
         }
         scoped {
             let opts = RedisOptions.resp3()
-            let pool = RedisPool.create(addr, options: opts, dialer: RedisDialer.tcp(), maxConnections: 2)
+            let pool = RedisPool.create(addr, options: opts, dialer: connections.WireDialer.tcp(), maxConnections: 2)
             #expect(runKvStoreSuite(pool, prefix: "pool3").isOk)
             // Verify HGETALL actually returns a native RESP3 map over the wire!
             let rawMap = pool.command(["HGETALL", "pool3:hash"])

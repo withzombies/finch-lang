@@ -2,8 +2,9 @@
 // application command. Pipelines send commands together and read their replies in
 // order.
 // ```finch
+// import connections
 // import redis
-// let (client, server) = redis.memoryStreamPair()
+// let (client, server) = connections.WireStream.memoryPair()
 // // Script the server's acknowledgement of SELECT 2.
 // precondition(server.writeAll("+OK\r\n".utf8.toArray()).isOk)
 // let options = redis.RedisOptions.resp2().withDatabase(2)
@@ -13,7 +14,7 @@
 // ```
 
 /// Runs the connection handshake (`HELLO 3`, `AUTH`, `SELECT`) on a fresh stream.
-pub func redisHandshake(_ stream: RedisStream, options: RedisOptions) -> Result<Void, RedisError> {
+pub func redisHandshake(_ stream: connections.WireStream, options: RedisOptions) -> Result<Void, RedisError> {
     let user = options.username ?? "default"
     if options.protocolVersion >= 3 {
         var hello = ["HELLO", "3"]
@@ -40,7 +41,40 @@ pub func redisHandshake(_ stream: RedisStream, options: RedisOptions) -> Result<
     return .ok(())
 }
 
+/// Reads one whole value that the server sends, such as the next message of a subscription.
+/// The bytes after it stay for the next call. A peer can leave at most 64 nested aggregate
+/// frames open. Close the stream after an error.
+///
+/// `RedisConn` and `RedisPool` read replies themselves. Use this for a server that sends
+/// messages of its own, after `redisHandshake` and a command like `SUBSCRIBE`.
+pub func readValue(from stream: connections.WireStream) -> Result<RespValue, RedisError> {
+    while true {
+        let frame = stream.consume { bytes, start in
+            let step = parseFrame(bytes, from: start, depthLimit: .some(RESP_STREAM_MAX_DEPTH))
+            return if case let .complete(_, end) = step { (end - start, step) } else { (0, step) }
+        }
+        match frame {
+            case let .complete(value, _) => { return .ok(value) }
+            case .incomplete => { stream.waitForMore().mapError(ioToRedis)? }
+            case let .invalid(m) => { return .err(.protocolError(m)) }
+        }
+    }
+    return .err(.closed)
+}
+
 // Private helpers
+
+// Bound partial replies from peers independently of the in-memory parser.
+let RESP_STREAM_MAX_DEPTH = 64
+
+// After the last reply only a push message can follow. Anything else would answer the next
+// request.
+func closeUnlessDone(_ stream: connections.WireStream) {
+    let isDone = stream.consume { bytes, start in (0, start == bytes.count || bytes[start] == PUSH_PREFIX) }
+    if !isDone { stream.close() }
+}
+
+let PUSH_PREFIX: UInt8 = 62
 
 func classifyServerError(_ text: String) -> RedisError {
     let message = strings.escapeControls(text)
@@ -50,9 +84,9 @@ func classifyServerError(_ text: String) -> RedisError {
     return .server(message)
 }
 
-func readReply(_ stream: RedisStream) -> Result<RespValue, RedisError> {
+func readReply(_ stream: connections.WireStream) -> Result<RespValue, RedisError> {
     while true {
-        let value = stream.readValue()?
+        let value = readValue(from: stream)?
         let isPush = match value {
             case .push(_) => true
             case _ => false
@@ -64,11 +98,8 @@ func readReply(_ stream: RedisStream) -> Result<RespValue, RedisError> {
     return .err(.closed)
 }
 
-func roundTrip(_ stream: RedisStream, _ args: [String]) -> Result<RespValue, RedisError> {
-    if args.isEmpty {
-        return .err(.protocolError("empty command"))
-    }
-    stream.writeAll(encodeCommand(args))?
+func roundTrip(_ stream: connections.WireStream, _ args: [String]) -> Result<RespValue, RedisError> {
+    stream.writeAll(encodeCommand(args)).mapError(ioToRedis)?
     return readReply(stream)
 }
 
@@ -79,7 +110,7 @@ func checkReply(_ value: RespValue) -> Result<RespValue, RedisError> {
     }
 }
 
-func runCommand(_ stream: RedisStream, _ args: [String]) -> Result<RespValue, RedisError> {
+func runCommand(_ stream: connections.WireStream, _ args: [String]) -> Result<RespValue, RedisError> {
     let reply = roundTrip(stream, args)?
     return checkReply(reply)
 }
@@ -93,26 +124,4 @@ func expectOkReply(_ value: RespValue, _ what: String) -> Result<Void, RedisErro
         }
         case _ => .err(.typeMismatch(what + " expected +OK, got " + value.description()))
     }
-}
-
-func pipelineOn(_ stream: RedisStream, _ commands: [[String]]) -> Result<[RespValue], RedisError> {
-    var replies: [RespValue] = []
-    if commands.isEmpty {
-        return .ok(replies)
-    }
-    var payload: [UInt8] = []
-    for command in commands {
-        if command.isEmpty {
-            return .err(.protocolError("empty command in pipeline"))
-        }
-        payload = payload.appending(contentsOf: encodeCommand(command))
-    }
-    stream.writeAll(payload)?
-    var i = 0
-    while i < commands.count {
-        let reply = readReply(stream)?
-        replies = replies.appending(reply)
-        i += 1
-    }
-    return .ok(replies)
 }

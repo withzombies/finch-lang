@@ -216,15 +216,12 @@ func testRespParserIncrementalByteByByte() {
     #expect(parseResp(wire, from: 0) == .complete(expected, wire.count))
 
     // Also stream two back-to-back values through a 1-byte-at-a-time transport.
-    let (sender, receiver) = memoryTransportPair()
-    let left: any RedisTransport & Send = sender
-    let rightChunked: any RedisTransport & Send = ChunkedMemoryTransport(inner: receiver, chunkSize: 1)
-    let writer = RedisStream.wrap(left)
-    let reader = RedisStream.wrap(rightChunked)
+    let (writer, receiver) = connections.WireStream.memoryPair()
+    let reader = connections.WireStream.wrap(ChunkedTransport(inner: receiver, chunkSize: 1))
     let payload = wire.appending(contentsOf: "+DONE\r\n".utf8.toArray())
     #expect(writer.writeAll(payload).isOk)
-    #expect(reader.readValue() == .ok(expected))
-    #expect(reader.readValue() == .ok(.simpleString("DONE")))
+    #expect(readValue(from: reader) == .ok(expected))
+    #expect(readValue(from: reader) == .ok(.simpleString("DONE")))
     writer.close()
     reader.close()
 }
@@ -260,9 +257,9 @@ func testRespParserInvalidInputRejection() {
 func boundedNetworkFramesAndLocalValues() {
     for depth in [64, 65] {
         let bytes = ("*1\r\n".repeating(depth) + ":7\r\n").utf8.toArray()
-        let (sender, receiver) = memoryStreamPair()
+        let (sender, receiver) = connections.WireStream.memoryPair()
         #expect(sender.writeAll(bytes).isOk)
-        let reply = receiver.readValue()
+        let reply = readValue(from: receiver)
         #expect(reply.isOk == (depth == 64))
         if depth == 65 {
             #expect(reply == .err(.protocolError("RESP nesting exceeds 64 levels")))

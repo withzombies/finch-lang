@@ -8,39 +8,95 @@
 // precondition(defaults.database == 0 && defaults.protocolVersion == 2)
 // ```
 
-/// A single Redis connection. Tasks can share it and take turns. A command that
-/// is cancelled or fails halfway closes it, because the late reply could answer
-/// another command. Transactions and `WATCH` belong to the connection, so give
-/// each task its own connection for those.
+import connections
+
+/// One Redis connection. Tasks can share it and take turns, so each gets its own reply. A
+/// command that is cancelled or fails halfway closes it, because the late reply could
+/// answer another command.
+///
+/// `SELECT` and other settings apply to every task that shares the connection. Send a
+/// transaction with one `pipeline`, or use `hold`.
 pub class RedisConn {
-    let stream: RedisStream
     let options: RedisOptions
+    let link: connections.Link<RedisError>
+    let left: LeftBehind
+    // Whether a block has the connection to itself.
+    let isHeld: Bool
 }
 
 impl RedisConn {
     /// Dials `address` with `dialer` and runs the handshake.
-    pub static func connect(_ address: String, options: RedisOptions, dialer: RedisDialer) -> Result<RedisConn, RedisError> {
-        let stream = dialer.dial(address)?
+    pub static func connect(
+        _ address: String, options: RedisOptions, dialer: connections.WireDialer
+    ) -> Result<RedisConn, RedisError> {
+        let stream = dialer.dial(address).mapError { e in RedisError.connection(f"connect {address}: {e}") }?
         return RedisConn.open(stream, options: options)
     }
 
-    /// Runs the handshake over an already-open stream (closing it on failure).
-    pub static func open(_ stream: RedisStream, options: RedisOptions) -> Result<RedisConn, RedisError> {
+    /// Runs the handshake over an already-open stream (closing it on failure). Use the
+    /// stream only through the connection from now on.
+    pub static func open(_ stream: connections.WireStream, options: RedisOptions) -> Result<RedisConn, RedisError> {
         match redisHandshake(stream, options: options) {
             case let .err(e) => {
                 stream.close()
                 return .err(e)
             }
-            case .ok(_) => {}
+            case .ok(_) => { return .ok(RedisConn.over(stream, options: options)) }
         }
-        return .ok(RedisConn(stream: stream, options: options))
+    }
+
+    // The stream is logged in.
+    static func over(_ stream: connections.WireStream, options: RedisOptions) -> RedisConn {
+        let left = LeftBehind()
+        // RESP3 allows a push message after a reply. `closeUnlessDone` looks for anything else.
+        let link = connections.Link<RedisError>.over(stream, serverSendsNotices: true, undo: { stream in left.undo(stream) })
+        return RedisConn(options: options, link: link, left: left, isHeld: false)
+    }
+
+    // The same connection for a loan or a block.
+    func over(_ link: connections.Link<RedisError>, isHeld: Bool) -> RedisConn {
+        RedisConn(options: self.options, link: link, left: self.left, isHeld: isHeld)
     }
 
     /// Sends every command in one write and reads one reply per command, in order.
     /// Error replies stay inline as `.serverError` so one failure does not hide others.
     pub func pipeline(_ commands: [[String]]) -> Result<[RespValue], RedisError> {
-        for command in commands { checkReplies(command)? }
-        return self.stream.request(commands) { pipelineOn(self.stream, commands) }
+        var effects: [ConnectionEffect] = []
+        var message: [UInt8] = []
+        for command in commands {
+            effects = effects.appending(effectWithOneReply(command)?)
+            message = message.appending(contentsOf: encodeCommand(command))
+        }
+        if !self.isHeld { checkShared(effects)? }
+        return self.link.request(message) { stream in
+            self.left.record(effects)
+            var replies: [RespValue] = []
+            for _ in commands { replies = replies.appending(readReply(stream)?) }
+            closeUnlessDone(stream)
+            return .ok(.answer(replies))
+        }
+    }
+
+    // A command that leaves nothing behind.
+    func ask(_ args: [String]) -> Result<RespValue, RedisError> {
+        self.link.request(encodeCommand(args)) { stream in
+            let reply = readReply(stream)?
+            closeUnlessDone(stream)
+            return .ok(match checkReply(reply) {
+                case let .ok(value) => .answer(value)
+                case let .err(refused) => .refused(refused)
+            })
+        }
+    }
+
+    /// Gives the connection to `body` until it ends, for `WATCH` and its transaction. Other
+    /// tasks wait. Use the connection that `body` receives, also in child tasks. It returns an
+    /// error after the block, and so does this connection inside the block.
+    ///
+    /// Watches end with the block. If it leaves a transaction open, its commands are dropped
+    /// and the call returns `.transaction`.
+    pub func hold<T>(_ body: (RedisConn) -> Result<T, RedisError>) -> Result<T, RedisError> {
+        self.link.hold { link in body(self.over(link, isHeld: true)) }
     }
 
     /// The negotiated options.
@@ -51,144 +107,12 @@ impl RedisConn {
     /// Close this owned connection after the block, including early errors
     /// and cancellation. Pool borrowers use `pool.withConnection` instead.
     pub func use<T>(_ body: (RedisConn) -> T) -> T {
-        self.stream.use { _ in body(self) }
+        self.link.use { _ in body(self) }
     }
 
-    /// Closes the connection.
+    /// Closes the connection for everybody who shares it.
     pub func close() {
-        self.stream.close()
-    }
-}
-
-/// How long a call waits for a connection of a pool unless the program says otherwise.
-pub let defaultPoolWaitMillis = 30_000
-
-/// A bounded, `Send` connection pool. A `Semaphore` caps concurrent checkouts,
-/// healthy links return to the idle list, and links that failed with connection or
-/// protocol errors are closed and evicted.
-pub class RedisPool {
-    let address: String
-    let options: RedisOptions
-    let dialer: RedisDialer
-    let size: Int
-    let permits: Semaphore
-    let idle: Mutex<[RedisStream]>
-    let opened: Atomic<Int>
-    let evicted: Atomic<Int>
-    let shutdown: Atomic<Int>
-    let waitLimit: Int
-}
-
-impl RedisPool {
-    /// Creates a pool of at most `maxConnections` links to `address`. A call waits up to
-    /// `waitingAtMost` milliseconds for one of them and then returns `.busy`.
-    pub static func create(
-        _ address: String,
-        options: RedisOptions,
-        dialer: RedisDialer,
-        maxConnections: Int,
-        waitingAtMost waitLimit: Int = defaultPoolWaitMillis
-    ) -> RedisPool {
-        let none: [RedisStream] = []
-        let size = if maxConnections < 1 { 1 } else { maxConnections }
-        return RedisPool(
-            address: address,
-            options: options,
-            dialer: dialer,
-            size: size,
-            permits: Semaphore(size),
-            idle: Mutex(none),
-            opened: Atomic(0),
-            evicted: Atomic(0),
-            shutdown: Atomic(0),
-            waitLimit: waitLimit
-        )
-    }
-
-    /// Check out a connection for `body`. Release the permit on every path.
-    /// Afterwards the pool keeps the connection only if it is open and as it was.
-    /// It closes one that is still in a transaction, watches a key or has another
-    /// database, user or setting.
-    pub func withConnection<T>(_ body: (RedisConn) -> Result<T, RedisError>) -> Result<T, RedisError> {
-        let answer = self.permits.withPermit(waitingAtMost: self.waitLimit) { () -> Result<T, RedisError> in
-            let link = self.checkout()?
-            let conn = RedisConn(stream: link, options: self.options)
-            let result = link.exchange { body(conn) }
-            self.checkin(link)
-            return result
-        }
-        return answer ?? .err(.busy(f"waited {self.waitLimit} ms for one of {self.size} connections"))
-    }
-
-    /// Pipelines `commands` over one pooled connection. A whole transaction from
-    /// `MULTI` to `EXEC` fits in one pipeline.
-    pub func pipeline(_ commands: [[String]]) -> Result<[RespValue], RedisError> {
-        let result: Result<[RespValue], RedisError> = self.withConnection { conn in conn.pipeline(commands) }
-        return result
-    }
-
-    /// Number of idle links.
-    pub func idleCount() -> Int {
-        self.idle.read().count
-    }
-
-    /// Number of links dialed so far.
-    pub func openedCount() -> Int {
-        self.opened.read()
-    }
-
-    /// Number of links closed because they failed, were changed by a caller or came back after `close`.
-    pub func evictedCount() -> Int {
-        self.evicted.read()
-    }
-
-    /// Closes idle links and refuses new checkouts.
-    pub func close() {
-        _ = self.shutdown.add(1)
-        let links: [RedisStream] = self.idle.withLock { items in
-            let none: [RedisStream] = []
-            return (none, items)
-        }
-        for link in links {
-            link.close()
-        }
-    }
-
-    func checkout() -> Result<RedisStream, RedisError> {
-        while let link = self.idle.withLock({ items in (items.removingLast(), items.last) }) {
-            if link.isQuiet() { return .ok(link) }
-            // The server closed it, for example after its idle limit or a restart.
-            self.evict(link)
-        }
-        if self.shutdown.read() > 0 {
-            return .err(.closed)
-        }
-        let link = self.dialer.dial(self.address)?
-        match redisHandshake(link, options: self.options) {
-            case let .err(e) => {
-                link.close()
-                return .err(e)
-            }
-            case .ok(_) => {}
-        }
-        _ = self.opened.add(1)
-        return .ok(link)
-    }
-
-    func checkin(_ link: RedisStream) {
-        if link.state.read().isClean() && link.isQuiet() {
-            let kept = self.idle.withLock { items in
-                if self.shutdown.read() > 0 { return (items, false) }
-                return (items.appending(link), true)
-            }
-            if kept { return }
-        }
-        self.evict(link)
-    }
-
-    func evict(_ link: RedisStream) {
-        link.close()
-        _ = self.evicted.add(1)
+        self.link.close()
     }
 }
 
@@ -276,12 +200,15 @@ pub enum RedisError: Equatable, Debug {
     case typeMismatch(String)
     /// The connection or pool is closed.
     case closed
-    /// Every connection of the pool stayed in use for the whole wait. Nothing was sent.
+    /// Every connection of the pool stayed in use for the whole wait. The text says what
+    /// each of them is used for. Nothing was sent.
     case busy(String)
     /// Authentication failed (`WRONGPASS`, `NOAUTH`).
     case auth(String)
-    /// This connection or pool cannot run the command. Nothing was sent.
+    /// This connection or pool cannot run the command here. Nothing was sent.
     case unsupported(String)
+    /// A block ended with an open transaction, so its commands were dropped.
+    case transaction(String)
 }
 
 /// Classifies errors after which a connection can no longer be trusted.
@@ -294,19 +221,22 @@ pub func isConnectionFatal(_ error: RedisError) -> Bool {
     }
 }
 
-impl KvStore for RedisConn {
-    func command(_ args: [String]) -> Result<RespValue, RedisError> {
-        checkReplies(args)?
-        let reply = self.stream.request([args]) { roundTrip(self.stream, args) }?
-        return checkReply(reply)
+impl connections.ConnectionError for RedisError {
+    static func from(_ problem: connections.Problem) -> RedisError {
+        match problem {
+            case let .io(error) => ioToRedis(error)
+            case .closed => .closed
+            case let .busy(text) => .busy(text)
+            case let .misuse(text) => .unsupported(text)
+            case let .leftOpen(what) => .transaction(f"{what} was still open, so its commands were dropped; end it with EXEC or DISCARD")
+        }
     }
 }
 
-impl KvStore for RedisPool {
+impl KvStore for RedisConn {
     func command(_ args: [String]) -> Result<RespValue, RedisError> {
-        checkPooled(args)?
-        let result: Result<RespValue, RedisError> = self.withConnection { conn in conn.command(args) }
-        return result
+        if effectWithOneReply(args)? == .nothing { return self.ask(args) }
+        return checkReply((self.pipeline([args])?)[0])
     }
 }
 
@@ -321,6 +251,7 @@ impl Display for RedisError {
             case let .busy(m) => "redis pool is busy: " + m
             case let .unsupported(m) => "redis command not supported here: " + m
             case let .auth(m) => "redis authentication failed: " + m
+            case let .transaction(m) => "redis transaction failed: " + m
         }
     }
 }
@@ -335,8 +266,4 @@ func ioToRedis(_ error: IOError) -> RedisError {
         case .unsupported => .connection("unsupported operation")
         case let .other(m) => .connection(m)
     }
-}
-
-func liftIO<T>(_ result: Result<T, IOError>) -> Result<T, RedisError> {
-    result.mapError(ioToRedis)
 }

@@ -28,8 +28,7 @@ const NOT_DATA: &[(&str, &[&str])] = &[
             "connections.WireStream",
             "connections.XorWireTransport",
             "http.UpgradedSocket",
-            "redis.MemoryTransport",
-            "redis.TcpTransport",
+            "redis.RedisPool",
             "sql.SqlPool",
             "sqlite.SqlitePool",
             "sync.ActorCell",
@@ -60,7 +59,6 @@ const NOT_DATA: &[(&str, &[&str])] = &[
             "io.HttpConnectConnector",
             "io.Socks5Connector",
             "io.TcpConnector",
-            "redis.RedisDialer",
         ],
     ),
     (

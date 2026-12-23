@@ -1,5 +1,6 @@
 // Check authentication, command pipelining and pool use on loopback connections.
 
+@Test import io
 @Test import tasks
 
 @Test
@@ -17,7 +18,7 @@ func testLoopbackAuthAndSelectIsolation() {
         scoped {
             // Wrong password in RESP2 fails with .auth
             let badOpts = RedisOptions.resp2().withPassword("wrong")
-            let badConn = RedisConn.connect(addr, options: badOpts, dialer: RedisDialer.tcp())
+            let badConn = RedisConn.connect(addr, options: badOpts, dialer: connections.WireDialer.tcp())
             let isAuthErr = match badConn {
                 case .err(.auth(_)) => true
                 case _ => false
@@ -25,7 +26,7 @@ func testLoopbackAuthAndSelectIsolation() {
             #expect(isAuthErr)
 
             // No password fails on first command with NOAUTH -> .auth
-            match RedisConn.connect(addr, options: RedisOptions.resp2(), dialer: RedisDialer.tcp()) {
+            match RedisConn.connect(addr, options: RedisOptions.resp2(), dialer: connections.WireDialer.tcp()) {
                 case let .ok(unauthed) => {
                     let denied = unauthed.ping()
                     let gotNoAuth = match denied {
@@ -46,7 +47,7 @@ func testLoopbackAuthAndSelectIsolation() {
             let db1Opts = RedisOptions.resp3()
                 .withPassword("s3cr3t")
                 .withDatabase(1)
-            match RedisConn.connect(addr, options: db0Opts, dialer: RedisDialer.tcp()) {
+            match RedisConn.connect(addr, options: db0Opts, dialer: connections.WireDialer.tcp()) {
                 case let .ok(c0) => {
                     #expect(c0.set("shared", value: "from-db0").isOk)
                     #expect(c0.get("shared") == .ok(.some("from-db0")))
@@ -54,7 +55,7 @@ func testLoopbackAuthAndSelectIsolation() {
                 }
                 case .err(_) => #expect(false)
             }
-            match RedisConn.connect(addr, options: db1Opts, dialer: RedisDialer.tcp()) {
+            match RedisConn.connect(addr, options: db1Opts, dialer: connections.WireDialer.tcp()) {
                 case let .ok(c1) => {
                     #expect(c1.get("shared") == .ok(nil))
                     #expect(c1.set("shared", value: "from-db1").isOk)
@@ -63,7 +64,7 @@ func testLoopbackAuthAndSelectIsolation() {
                 }
                 case .err(_) => #expect(false)
             }
-            match RedisConn.connect(addr, options: db0Opts, dialer: RedisDialer.tcp()) {
+            match RedisConn.connect(addr, options: db0Opts, dialer: connections.WireDialer.tcp()) {
                 case let .ok(c0Again) => {
                     #expect(c0Again.get("shared") == .ok(.some("from-db0")))
                     c0Again.close()
@@ -79,19 +80,15 @@ func testLoopbackAuthAndSelectIsolation() {
 @Test
 func testPipeline10CommandsSingleRoundTrip() {
     let engine = KvEngine.create()
-    let pair = memoryTransportPair()
-    let clientInner: any RedisTransport & Send = pair.0
-    let transport = CountingTransport(inner: clientInner, writes: Atomic(0), bytesWritten: Atomic(0))
-    let counted: any RedisTransport & Send = transport
-    let serverTransport: any RedisTransport & Send = pair.1
-    let clientStream = RedisStream.wrap(counted)
-    let serverStream = RedisStream.wrap(serverTransport)
+    let (client, serverStream) = connections.WireStream.memoryPair()
+    let transport = CountingTransport(inner: client, writes: Atomic(0), bytesWritten: Atomic(0))
+    let clientStream = connections.WireStream.wrap(transport)
 
     withScope { scope in
         scope.spawn {
             serveRedisSession(serverStream, engine: engine, password: nil)
         }
-        let conn = RedisConn(stream: clientStream, options: RedisOptions())
+        let conn = RedisConn.over(clientStream, options: RedisOptions())
         let batch: [[String]] = [
             ["PING"],
             ["SET", "p1", "one"],
@@ -142,7 +139,7 @@ func testPipeline10CommandsSingleRoundTrip() {
             runTcpRedisAcceptLoop(listener, tcpEngine, nil)
         }
         scoped {
-            let pool = RedisPool.create(addr, options: RedisOptions(), dialer: RedisDialer.tcp(), maxConnections: 2)
+            let pool = RedisPool.create(addr, options: RedisOptions(), dialer: connections.WireDialer.tcp(), maxConnections: 2)
             let batch: [[String]] = [
                 ["SET", "k0", "0"],
                 ["SET", "k1", "1"],
@@ -183,7 +180,7 @@ func testRedisPool12ConcurrentGreenThreadsLoopbackTcp() {
             runTcpRedisAcceptLoop(listener, engine, nil)
         }
         scoped {
-            let pool = RedisPool.create(addr, options: RedisOptions(), dialer: RedisDialer.tcp(), maxConnections: 4)
+            let pool = RedisPool.create(addr, options: RedisOptions(), dialer: connections.WireDialer.tcp(), maxConnections: 4)
             let completed = Atomic(0)
             withScope { workers in
                 var i = 0
@@ -225,7 +222,8 @@ func testRedisPool12ConcurrentGreenThreadsLoopbackTcp() {
 
 @Test
 func testRedisPoolEvictsBrokenLinksAndRecovers() {
-    let hub = MemoryHub.create()
+    let net = connections.MemoryNetwork.create()
+    let hub = net.listen("db")
     let engine = KvEngine.create()
     let accepted = Atomic(0)
     withScope { scope in
@@ -238,9 +236,9 @@ func testRedisPoolEvictsBrokenLinksAndRecovers() {
                             connScope.spawn {
                                 if n == 1 {
                                     // First connection: serve 1 valid reply, then send garbage bytes on the 2nd request.
-                                    _ = stream.readValue()
+                                    _ = readValue(from: stream)
                                     _ = stream.writeAll("+PONG\r\n".utf8.toArray())
-                                    _ = stream.readValue()
+                                    _ = readValue(from: stream)
                                     _ = stream.writeAll("?CORRUPT\r\n".utf8.toArray())
                                     stream.close()
                                 } else {
@@ -255,8 +253,8 @@ func testRedisPoolEvictsBrokenLinksAndRecovers() {
                 }
             }
         }
-        scoped {
-            let pool = RedisPool.create("mem:6379", options: RedisOptions(), dialer: RedisDialer.memory(hub), maxConnections: 2)
+        hub.use { _ in
+            let pool = RedisPool.create("db", options: RedisOptions(), dialer: connections.WireDialer.memory(net), maxConnections: 2)
             #expect(pool.ping() == .ok("PONG"))
             #expect(pool.openedCount() == 1)
             #expect(pool.idleCount() == 1)
@@ -277,29 +275,26 @@ func testRedisPoolEvictsBrokenLinksAndRecovers() {
             #expect(pool.openedCount() == 2)
             #expect(pool.idleCount() == 1)
             pool.close()
-        } onExit: {
-            hub.close()
         }
     }
 }
 
 @Test
 func testRedisPoolCloseRejectsCheckouts() {
-    let hub = MemoryHub.create()
+    let net = connections.MemoryNetwork.create()
+    let hub = net.listen("db")
     let engine = KvEngine.create()
     withScope { scope in
         scope.spawn {
             runHubRedisAcceptLoop(hub, engine, nil)
         }
-        scoped {
-            let pool = RedisPool.create("mem:6379", options: RedisOptions(), dialer: RedisDialer.memory(hub), maxConnections: 2)
+        hub.use { _ in
+            let pool = RedisPool.create("db", options: RedisOptions(), dialer: connections.WireDialer.memory(net), maxConnections: 2)
             #expect(pool.ping() == .ok("PONG"))
             #expect(pool.idleCount() == 1)
             pool.close()
             #expect(pool.idleCount() == 0)
             #expect(pool.ping() == .err(.closed))
-        } onExit: {
-            hub.close()
         }
     }
 }
@@ -307,7 +302,7 @@ func testRedisPoolCloseRejectsCheckouts() {
 @Test
 func redisOwnedConnectionClosesTheWireOnErrorOrCancellation() {
     for cancel in [false, true] {
-        let (client, server) = memoryStreamPair()
+        let (client, server) = connections.WireStream.memoryPair()
         guard case let .ok(conn) = RedisConn.open(client, options: RedisOptions.resp2()) else {
             #expect(false)
             return
@@ -328,8 +323,9 @@ func redisOwnedConnectionClosesTheWireOnErrorOrCancellation() {
 
 @Test
 func redisCancelledLeaseIsDiscardedAndItsPermitIsReused() {
-    let hub = MemoryHub.create()
-    let pool = RedisPool.create("db", options: RedisOptions.resp2(), dialer: RedisDialer.memory(hub), maxConnections: 1)
+    let net = connections.MemoryNetwork.create()
+    let hub = net.listen("db")
+    let pool = RedisPool.create("db", options: RedisOptions.resp2(), dialer: connections.WireDialer.memory(net), maxConnections: 1)
     let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, RedisError> in
         return pool.withConnection { _ in
             tasks.sleep(milliseconds: 5000)
@@ -337,11 +333,10 @@ func redisCancelledLeaseIsDiscardedAndItsPermitIsReused() {
         }
     }
     #expect(timed == .err(.expired))
-    #expect(pool.idleCount() == 0)
     #expect(pool.openedCount() == 1)
     let fresh: Result<Int, RedisError> = pool.withConnection { _ in .ok(2) }
     #expect(fresh == .ok(2))
-    #expect(pool.openedCount() == 2)
+    #expect(pool.openedCount() == 2 && pool.evictedCount() == 1)
     let last: Result<Int, RedisError> = pool.withConnection { _ in
         pool.close()
         return .ok(3)
@@ -349,18 +344,4 @@ func redisCancelledLeaseIsDiscardedAndItsPermitIsReused() {
     #expect(last == .ok(3))
     #expect(pool.idleCount() == 0)
     hub.close()
-}
-
-func redisReadingEnd() -> RedisStream {
-    let (sender, receiver) = memoryStreamPair()
-    precondition(sender.writeAll([7]).isOk)
-    return receiver
-}
-
-@Test
-func redisLastOwnerLeavesTheFinalBytesAndSignalsEof() {
-    let receiver = redisReadingEnd()
-    #expect(receiver.readExact(1) == .ok([7]))
-    #expect(receiver.readExact(1) == .err(.closed))
-    #expect(receiver.writeAll([9]) == .err(.closed))
 }

@@ -196,17 +196,18 @@ Redis has no upgrade step, so its dialer starts TLS as soon as it connects.
 Point it at the server's TLS port, as a `rediss://` address does.
 
 ```finch
+import connections
 import redis
 
 func cache(password: String) -> redis.RedisPool {
-    let dialer = redis.RedisDialer.tcp().withTls(serverName: "cache.example.com")
+    let dialer = connections.WireDialer.tcp().withTls(serverName: "cache.example.com")
     return redis.RedisPool.create("cache.example.com:6380",
         options: redis.RedisOptions().withPassword(password), dialer: dialer, maxConnections: 8)
 }
 ```
 
 With a proxy, TLS runs through it to the database, so the proxy cannot read
-the data.
+the data. For Redis, add the proxies to the dialer first and call `withTls` last.
 
 ### Reading binary columns
 
@@ -450,10 +451,9 @@ precondition(redis.parseResp(wire, from: 0) == .complete(value, wire.count))
 ```
 
 Parsing a supplied buffer, encoding, comparing and displaying values use
-heap storage for nested aggregates. A `RedisStream` reads from a peer
-and keeps the existing limit of 64 unfinished aggregates per reply.
-A reply that would open another frame returns a protocol error. The
-stream can assemble one reply across many reads.
+heap storage for nested aggregates. `redis.readValue(from:)` reads one value from a
+`connections.WireStream`, across many reads if necessary. A peer can leave at most 64
+aggregates unfinished. One more returns a protocol error.
 
 Use `KvStore` for the same operations against `InMemoryKvStore` and a
 real server. `RedisConn` supports authentication, database selection,
@@ -472,8 +472,10 @@ func bumpCounter<K: redis.KvStore>(_ store: K, key: String) -> Result<Int, redis
 For one owned connection, `conn.use { ... }` closes the connection on
 return, error or cancellation. With a `RedisPool`, call `pool.get`,
 `pool.set` or `pool.pipeline` directly. When several calls need the same
-connection, borrow it with `pool.withConnection`. Leave the borrowed
-connection open and return the result you need.
+connection, borrow it with `pool.withConnection`. Return the result you need and
+not the connection, which returns an error after the block. Inside the block the pool
+itself returns `.err(.unsupported(...))` at once, because it could wait for the
+connection that the block has.
 
 ```finch
 import redis
@@ -492,6 +494,28 @@ cannot receive a partial reply. The same is true for a `RedisConn` that
 several tasks share: they take turns, and a command that is cancelled
 halfway closes it.
 
+A `RedisConn` refuses `MULTI` and `WATCH` on their own, because the next command of
+another task would become part of the transaction. Send the whole transaction with one
+`pipeline`, or take the connection for a block with `hold`:
+
+```finch
+import redis
+
+/// Doubles a number. Returns false if somebody else changed it in the meantime.
+func double(_ db: redis.RedisConn, key: String) -> Result<Bool, redis.RedisError> {
+    db.hold { held in
+        _ = held.command(["WATCH", key])?
+        let before = redis.parseDecimal(held.get(key)? ?? "0") ?? 0
+        let replies = held.pipeline([["MULTI"], ["SET", key, f"{before * 2}"], ["EXEC"]])?
+        return .ok(!replies[2].isNull())
+    }
+}
+```
+
+`pool.withConnection` gives its block a connection that works like `held` here.
+`SELECT` and other settings are allowed on a `RedisConn`. They apply to every task that
+shares it.
+
 Some commands change the connection that sends them. A pool could run the
 next command on another one, so `pool.command` returns
 `.err(.unsupported(...))` for them and sends nothing:
@@ -505,12 +529,13 @@ next command on another one, so `pool.command` returns
 
 After `withConnection` the pool keeps the connection only if it is as it
 was before. It closes one with an open transaction, a watched key or a
-changed setting.
+changed setting. A transaction that the block left open is a mistake: its commands
+are dropped, and the call returns `.err(.transaction(...))`.
 
 `SUBSCRIBE` and its variants, `MONITOR`, `SYNC`, `PSYNC`, `REPLCONF` and
 `CLIENT REPLY` do not answer with one reply. `RedisConn` and `RedisPool` refuse
-them too. Open a `RedisStream`, call `redis.redisHandshake` and read each
-message with `readValue`.
+them too. Open a stream with a `connections.WireDialer`, call `redis.redisHandshake` and
+read each message with `redis.readValue(from:)`.
 
 ```finch
 import redis
@@ -520,9 +545,11 @@ func rename(_ pool: redis.RedisPool, from old: String, to new: String) -> Result
 }
 ```
 
-A call waits up to 30 seconds for a connection and then returns `.err(.busy(...))`.
-Pass `waitingAtMost:` to `RedisPool.create` for another limit. The pool replaces a
-connection that the server closed while it was idle.
+A call waits up to 30 seconds for a connection and then returns `.err(.busy(...))`. The
+text says what each connection is used for: the name of the command, or the text that you
+pass as `withConnection(for: "...")`. `waitingAtMost(milliseconds:)` returns the pool with
+another limit. The pool replaces a connection that the server closed while it was idle.
+`openingAtMost`, `pingingAfterIdle` and `replacingAfter` work as they do for a SQL pool.
 
 Calling `pool.close()` shuts the pool down
 for everyone. It drains idle connections and prevents new checkouts.
@@ -533,7 +560,7 @@ Let the scripted server send each reply after it has read the request. A client 
 `connections.Link` closes a connection when more than one reply has arrived.
 
 `connections.WireStream`, `connections.WireListener` and `connections.MemoryListener` have
-`.use` blocks, as do `redis.RedisStream` and `redis.MemoryHub`. Dropping
+`.use` blocks. Dropping
 the last writer of a built-in memory pair also signals end of stream
 after the peer drains the queued bytes. A custom transport's `close`
 callback can run on ordinary returns. Put an owned socket's `.use`
