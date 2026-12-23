@@ -146,8 +146,8 @@ func main() -> Result<Void, http.HttpError> {
   `websocket.AcceptOptions(allowedOrigins: [...])` for other sites. Check
   credentials too, since other programs can omit `Origin`. A proxy must
   keep the public `Host`, or the origin check answers 403.
-- An `HttpHandler` that wraps a router must forward `upgrade` as well as
-  `handle`.
+- An `HttpHandler` that wraps a router must forward `upgrade`, `begin` and
+  `refused` as well as `handle`. Without `begin`, `receive` routes answer 501.
 
 ## Push changes to viewers
 

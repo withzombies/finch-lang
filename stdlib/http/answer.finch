@@ -1,0 +1,153 @@
+// What a server does with a request and what it sends back. `begin` decides
+// after the headers. A handler that only implements `handle` never needs this.
+
+// ```finch
+// import http
+// import io
+// import time
+//
+// // Refuses strangers before their upload arrives.
+// struct Guarded { let inner: http.Router }
+//
+// impl http.HttpHandler for Guarded {
+//     func handle(_ request: http.Request) -> http.Response { self.inner.handle(request) }
+//     func refused(_ refusal: http.Refusal) -> http.Answer { self.inner.refused(refusal) }
+//     func begin(_ request: http.Request) -> http.Intake {
+//         if request.headers.contains("x-key") { return self.inner.begin(request) }
+//         return .answer(http.Answer.text(401, "sign in first"))
+//     }
+// }
+//
+// func main() -> Result<Void, http.HttpError> {
+//     let router = http.Router.builder().receive(
+//         .put, "/backup", atMost: 2_000_000_000, within: time.Duration.hours(1)
+//     ) { route, body in
+//         let size = io.withWriter("backup.bin", mode: .atomicReplace) { file in
+//             io.pumpBytes(from: body, to: file)
+//         }?
+//         return .ok(http.Answer.text(201, f"{size} bytes"))
+//     }.build()?
+//     let early = Guarded(inner: router).begin(http.Request.put("/backup"))
+//     guard case let .answer(answer) = early else { return .err(.protocolError("not refused")) }
+//     precondition(answer.status == 401)
+//     return .ok(())
+// }
+// ```
+
+import time
+
+/// How a server goes on once the headers of a request have arrived.
+/// Task-local, because its block may change captured variables. The server runs
+/// the block at most once, on the task of the connection.
+pub enum Intake {
+    /// Answer now. The body is not used.
+    case answer(Answer)
+    /// Read the whole body, then run the block with the complete request.
+    /// More than `atMost` bytes are refused with `413`. Nil means the limit of the server.
+    case collect(atMost: Int?, (Request) -> Answer)
+    /// Give the body to the block as it arrives. `atMost` limits its bytes, and
+    /// `within` the whole time from `begin` until its end. If the block fails
+    /// because the body did, the client gets `413`, `408` or `400`, and `500` otherwise.
+    case receive(atMost: Int, within: Duration, (BodyReader) -> Result<Answer, IOError>)
+}
+
+/// What a server sends for one request. Wrap a handler to change it, and make a
+/// new one with `copy`. Task-local, because its body may be a block that changes
+/// captured variables. `whole()` gives a `Response`, which tasks can share.
+pub struct Answer {
+    /// Numeric HTTP status code.
+    pub let status: Int
+    /// Response headers. The server adds the ones that describe the length.
+    pub let headers: Headers
+    /// The body, complete or in pieces.
+    pub let body: AnswerBody
+}
+
+/// The body of an `Answer`.
+/// Task-local, because the block of `.pieces` may change captured variables.
+pub enum AnswerBody {
+    /// All bytes.
+    case whole([UInt8])
+    /// A block that writes the body. **The server cannot send these yet and
+    /// answers `500`.** The case exists so that a wrapper can handle it now.
+    case pieces(length: Int?, (BodyWriter) -> Result<Void, IOError>)
+}
+
+/// Where the block of `AnswerBody.pieces` writes its body.
+/// Task-local, because the bytes of a body have one order.
+pub class BodyWriter {
+    let send: ([UInt8]) -> Result<Void, IOError>
+}
+
+impl BodyWriter {
+    /// Sends everything that was written so far.
+    pub func flush() -> Result<Void, IOError> { .ok(()) }
+}
+
+impl io.ByteWriter for BodyWriter {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
+        let send = self.send
+        return send(chunk)
+    }
+}
+
+/// A request that the server refuses by itself, such as a body that is too large.
+pub struct Refusal: Equatable, Debug {
+    /// The status that the server would send.
+    pub let status: Int
+    /// The text that the server would send.
+    pub let text: String
+    /// The request without its body. Nil if its headers were incomplete or invalid.
+    pub let request: Request?
+}
+
+/// Why a request body could not be read to its end.
+pub enum BodyFailure: Equatable, Hashable, Debug {
+    /// It has more bytes than allowed.
+    case tooLarge
+    /// The client was too slow, or the time for the body is over.
+    case tooSlow
+    /// Its framing or its content is not valid.
+    case malformed
+    /// The client closed the connection.
+    case clientLeft
+}
+
+impl Answer {
+    /// The same status, headers and body as `response`.
+    pub static func from(_ response: Response) -> Answer {
+        Answer(status: response.status, headers: response.headers, body: .whole(response.body))
+    }
+
+    /// A plain-text answer.
+    pub static func text(_ status: Int, _ text: String) -> Answer {
+        Answer.from(Response.text(status, text))
+    }
+
+    /// Returns a copy with header `name` set to `value`.
+    pub func withHeader(_ name: String, _ value: String) -> Answer {
+        self.copy(headers: self.headers.set(name, value))
+    }
+
+    /// The answer as a `Response`, or nil if its body comes in pieces. Use it to
+    /// store, compare or compress an answer.
+    pub func whole() -> Response? {
+        guard case let .whole(bytes) = self.body else { return nil }
+        return .some(Response(status: self.status, version: .http1_1, headers: self.headers, body: bytes))
+    }
+}
+
+impl Debug for Answer {
+    func debugDescription() -> String {
+        f"Answer(status: {self.status}, headers: {self.headers!r}, body: {self.body!r})"
+    }
+}
+
+impl Debug for AnswerBody {
+    func debugDescription() -> String {
+        match self {
+            case let .whole(bytes) => f"AnswerBody.whole({bytes.count} bytes)"
+            case let .pieces(length, _) => f"AnswerBody.pieces(length: {length!r})"
+        }
+    }
+}

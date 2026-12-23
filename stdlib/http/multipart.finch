@@ -110,7 +110,7 @@ impl MultipartReader {
     // could begin a boundary. There are fewer of them than the mark is long.
     func ready() -> Result<Int, IOError> {
         guard self.source.open else { return .err(.closed) }
-        if let error = self.source.failure { return .err(error) }
+        if let error = self.source.refusal { return .err(error) }
         while self.known == self.start && !self.marked {
             let found = rt_bytes_find(self.held, self.mark, self.start)
             if found >= 0 {

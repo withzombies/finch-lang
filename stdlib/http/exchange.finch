@@ -1,0 +1,274 @@
+// One request and its answer on an open connection. The headers come first, then
+// the handler decides about the body, and the answer goes out last.
+
+// ```finch
+// import http
+// import io
+// func main() -> Result<Void, IOError> {
+//     let router = http.Router.builder().post("/notes", atMost: 5) { route in
+//         http.Response.ok(f"{route.request.body.count} bytes")
+//     }.build().mapError { e in IOError.other(e.description()) }?
+//     return io.withListener("127.0.0.1:0") { listener in
+//         par let served = http.serveConcurrent(listener, maxRequests: 2, handler: router)
+//         let url = f"http://127.0.0.1:{listener.localPort()}/notes"
+//         let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
+//         let short = client.send(http.Request.post(url).withText("finch"))
+//         let long = client.send(http.Request.post(url).withText("finches"))
+//         _ = served
+//         precondition(short.ok()?.status == .some(200) && long.ok()?.status == .some(413))
+//         return .ok(())
+//     }
+// }
+// ```
+
+// Private helpers
+
+// A request whose body has not been read.
+struct RequestHead {
+    let request: Request
+    let chunked: Bool
+    // Zero when there is no body or its length is not known.
+    let length: Int
+    // `Expect` with something other than `100-continue`.
+    let oddExpectation: Bool
+}
+
+impl RequestHead {
+    func hasBody() -> Bool { self.chunked || self.length > 0 }
+
+    func body(_ reader: HttpBufReader, atMost: Int) -> HttpBodyState {
+        HttpBodyState(reader: reader, chunked: self.chunked, remaining: self.length, limit: atMost)
+    }
+
+    // Nil when there is no body.
+    func bodyIfAny(_ reader: HttpBufReader, atMost: Int) -> HttpBodyState? {
+        if !self.hasBody() { return nil }
+        return .some(self.body(reader, atMost: atMost))
+    }
+}
+
+func http1ReadRequestHead(_ reader: HttpBufReader, from link: tls.SocketLink? = nil) -> Result<RequestHead, HttpError> {
+    let line = reader.readHeaderLine()?
+    let parts = line.split(separator: " ")
+    if parts.count != 3 || (parts[2] != "HTTP/1.1" && parts[2] != "HTTP/1.0") || parts[1].isEmpty {
+        return .err(.protocolError(f"malformed HTTP/1.1 request line '{line}'"))
+    }
+    reader.http1_0 = parts[2] == "HTTP/1.0"
+    let method = Method.parse(parts[0])?
+    let headers = http1ReadHeaders(reader)?
+    let (chunked, given) = http1Framing(headers)?
+    let length = given ?? 0
+    let hasBody = chunked || length > 0
+    let expectation = http1Expectation(headers)
+    // HTTP/1.0 has no interim responses.
+    reader.asks = expectation == .goAhead && hasBody && !reader.http1_0
+    let peer = if let known = link { known.peerAddress().ok() } else { nil }
+    let request = Request(
+        method: method, url: parts[1], headers: headers, body: [], version: .http1_1,
+        timeoutMs: 0, followRedirects: false, peer: peer, bodyUnread: hasBody
+    )
+    return .ok(RequestHead(request: request, chunked: chunked, length: length, oddExpectation: expectation == .unknown))
+}
+
+// The whole request, for helpers without a handler.
+func http1ReadRequestFromReader(_ reader: HttpBufReader, from link: tls.SocketLink? = nil) -> Result<Request, HttpError> {
+    let head = http1ReadRequestHead(reader, from: link)?
+    if head.oddExpectation { return .err(.protocolError("unknown expectation")) }
+    if !head.hasBody() { return .ok(head.request) }
+    let body = head.body(reader, atMost: reader.maxBodyBytes).collectRequest()?
+    return .ok(head.request.copy(body: body, bodyUnread: false))
+}
+
+enum Expectation: Equatable {
+    case none
+    case goAhead
+    case unknown
+}
+
+func http1Expectation(_ headers: Headers) -> Expectation {
+    var found = Expectation.none
+    for field in headers.getAll("expect") {
+        for part in field.split(separator: ",") {
+            let name = part.trimmed().lowercased()
+            if name == "100-continue" {
+                found = .goAhead
+            } else if !name.isEmpty {
+                return .unknown
+            }
+        }
+    }
+    return found
+}
+
+func httpRefusalStatus(_ error: HttpError) -> Int {
+    guard case let .protocolError(message) = error else { return 400 }
+    return match message {
+        case "body limit exceeded" => 413
+        case "unknown expectation" => 417
+        case "header limit exceeded" => 431
+        case _ => 400
+    }
+}
+
+func httpBodyFailure(_ error: HttpError, _ reader: HttpBufReader, _ clock: RequestClock) -> BodyFailure {
+    if clock.expired { return .tooSlow }
+    guard !reader.eof, case let .protocolError(message) = error else { return .clientLeft }
+    return if message == "body limit exceeded" { .tooLarge } else { .malformed }
+}
+
+// The body of a request while a block reads it. A failure stays.
+class IncomingBody {
+    let state: HttpBodyState?
+    let reader: HttpBufReader
+    let clock: RequestClock
+    var failure: BodyFailure? = nil
+    var error: HttpError? = nil
+}
+
+impl IncomingBody {
+    func pull(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        if let why = self.failure { return .err(httpBodyError(why)) }
+        guard let state = self.state else { return .ok([]) }
+        match state.pull(maxBytes) {
+            case let .ok(data) => { return .ok(data) }
+            case let .err(error) => {
+                let why = httpBodyFailure(error, self.reader, self.clock)
+                self.failure = .some(why)
+                self.error = .some(error)
+                return .err(httpBodyError(why))
+            }
+        }
+    }
+}
+
+func httpBodyError(_ failure: BodyFailure) -> IOError {
+    match failure {
+        case .tooLarge => .limitExceeded
+        case .tooSlow => .other("the request body took too long")
+        case .malformed => .other("the request body is not valid")
+        case .clientLeft => .other("the client left before the end of its request body")
+    }
+}
+
+// How a connection ended, and a client that may still be sending.
+struct Ended {
+    let error: HttpError? = nil
+    let rest: RefusedClient? = nil
+}
+
+struct Exchange<H: HttpHandler> {
+    let reply: ReplyLink
+    let reader: HttpBufReader
+    let clock: RequestClock
+    let handler: H
+    let stopping: tasks.Cancellation
+    let refusedMs: Int = httpRefusedTimeoutMs
+}
+
+// Anybody can cause a refusal, so a handler must not take long to shape one.
+let httpRefusedTimeoutMs = 5_000
+
+impl<H: HttpHandler> Exchange<H> {
+    // The answer and everything that a wrapper keeps in it are gone when this
+    // returns. The rest of a body is dropped afterwards.
+    func run() -> Ended {
+        match http1ReadRequestHead(self.reader, from: .some(self.reply.link)) {
+            case let .ok(head) => { return self.answer(head) }
+            case let .err(error) => {
+                let why = httpBodyFailure(error, self.reader, self.clock)
+                // Nobody asked anything, or nobody waits for an answer.
+                if why == .clientLeft || (why == .tooSlow && self.clock.received == 0) { return Ended(error: .some(error)) }
+                let status = if why == .tooSlow { 408 } else { httpRefusalStatus(error) }
+                return self.finish(self.refusal(status, nil), nil, nil, unknownRest: true, error: .some(error))
+            }
+        }
+    }
+
+    func answer(_ head: RequestHead) -> Ended {
+        let request = head.request
+        if head.oddExpectation {
+            let rest = head.bodyIfAny(self.reader, atMost: 0)
+            return self.finish(self.refusal(417, .some(request)), .some(request), rest,
+                error: .some(.protocolError("unknown expectation")))
+        }
+        if asksToUpgrade(head, self.reader), let reply = self.handler.upgrade(request) {
+            return Ended(error: switchProtocol(self.reply, self.reader, request, reply, self.stopping).err())
+        }
+        let begun = httpNowMs()
+        match self.handler.begin(request) {
+            case let .answer(answer) => {
+                let rest = head.bodyIfAny(self.reader, atMost: 0)
+                return self.finish(answer, .some(request), rest)
+            }
+            case let .collect(atMost, run) => {
+                if !head.hasBody() { return self.finish(run(request), .some(request), nil) }
+                let body = head.body(self.reader, atMost: atMost ?? self.reader.maxBodyBytes)
+                self.clock.startBody()
+                match body.collectRequest() {
+                    case let .ok(bytes) => {
+                        let whole = request.copy(body: bytes, bodyUnread: false)
+                        return self.finish(run(whole), .some(request), .some(body))
+                    }
+                    case let .err(error) => {
+                        return self.refuse(httpBodyFailure(error, self.reader, self.clock), request, .some(body), error)
+                    }
+                }
+            }
+            case let .receive(atMost, within, run) => {
+                // More than 30 years is no limit.
+                let ms = within.asMilliseconds()
+                self.clock.startBody(until: if ms < 1_000_000_000_000 { begun + ms } else { Int.max })
+                let body = head.bodyIfAny(self.reader, atMost: atMost)
+                let incoming = IncomingBody(state: body, reader: self.reader, clock: self.clock)
+                let source = BodyReader(pull: { n in incoming.pull(n) }, incoming: .some(incoming))
+                let made = scoped { run(source) } onExit: { source.open = false }
+                match made {
+                    case let .ok(answer) => { return self.finish(answer, .some(request), body) }
+                    case let .err(error) => {
+                        let reason = incoming.error ?? httpLinkError(error)
+                        if let why = source.failure { return self.refuse(why, request, body, reason) }
+                        return self.finish(self.refusal(500, .some(request)), .some(request), body, error: .some(reason))
+                    }
+                }
+            }
+        }
+    }
+
+    func refuse(_ why: BodyFailure, _ request: Request, _ body: HttpBodyState?, _ error: HttpError) -> Ended {
+        let status = match why {
+            case .clientLeft => { return Ended(error: .some(error)) }
+            case .tooLarge => 413
+            case .tooSlow => 408
+            case .malformed => 400
+        }
+        return self.finish(self.refusal(status, .some(request)), .some(request), body, error: .some(error))
+    }
+
+    // What the handler makes of a refusal, or the short text if it fails.
+    func refusal(_ status: Int, _ request: Request?) -> Answer {
+        let text = f"{status} {httpReasonPhrase(status)}"
+        let refusal = Refusal(status: status, text: text, request: request)
+        let made: Result<Answer, TimeoutError<Never>> = tasks.withTimeout(milliseconds: self.refusedMs) {
+            .ok(self.handler.refused(refusal))
+        }
+        if case let .ok(answer) = made, case .whole(_) = answer.body { return answer }
+        return Answer.text(status, text)
+    }
+
+    func finish(
+        _ answer: Answer, _ request: Request?, _ body: HttpBodyState?, unknownRest: Bool = false, error: HttpError? = nil
+    ) -> Ended {
+        // Never `100 Continue` after a final answer.
+        self.reader.asks = false
+        guard let response = answer.whole() else {
+            return self.finish(self.refusal(500, request), request, body, error: .some(.protocolError("a body in pieces")))
+        }
+        let method = request.map { r in r.method } ?? .get
+        if case let .err(lost) = http1WriteReply(self.reply, method: method, response: response) {
+            return Ended(error: .some(error ?? lost))
+        }
+        let left = unknownRest || (body.map { state in !state.ended() } ?? false)
+        if !left || self.reader.eof { return Ended(error: error) }
+        return Ended(error: error, rest: .some(RefusedClient.after(self.reply, self.reader, self.clock, body)))
+    }
+}

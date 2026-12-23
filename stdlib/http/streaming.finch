@@ -57,16 +57,26 @@ impl<E: Display> Display for BodyError<E> {
     }
 }
 
-/// A task-local reader for one response block. Only a successful empty
-/// read indicates EOF. Leaving the block closes this reader.
+/// A task-local reader for one response or request block. Only a successful
+/// empty read indicates EOF. Leaving the block closes this reader.
 /// Other tasks can process the chunks, or send requests of their own.
 pub class BodyReader {
     let pull: (Int) -> Result<[UInt8], IOError>
     var open: Bool = true
     var remaining: Int = Int.max
+    // The request body behind this reader, on a server.
+    let incoming: IncomingBody? = nil
     // The first failure that a reader on top of this one found, such as a form
     // that is not valid. Every later read fails with it.
-    var failure: IOError? = nil
+    var refusal: IOError? = nil
+
+    /// Why a request body could not be read, or nil while nothing went wrong.
+    /// The body of a reply reports only the error of `read`.
+    pub var failure: BodyFailure? {
+        if let body = self.incoming, let why = body.failure { return .some(why) }
+        guard let error = self.refusal else { return nil }
+        return .some(if error == .limitExceeded { .tooLarge } else { .malformed })
+    }
 }
 
 impl BodyReader {
@@ -78,7 +88,7 @@ impl BodyReader {
 
     // Returns the error, so that the caller can pass it on.
     func refuse(_ error: IOError) -> IOError {
-        if self.failure.isNone { self.failure = .some(error) }
+        if self.refusal.isNone { self.refusal = .some(error) }
         return error
     }
 }
@@ -132,7 +142,7 @@ impl io.ByteReader for BodyReader {
     func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         guard self.open else { return .err(.closed) }
         guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
-        if let error = self.failure { return .err(error) }
+        if let error = self.refusal { return .err(error) }
         guard self.remaining >= 0 else { return .err(.limitExceeded) }
         let pull = self.pull
         // Probe at most one byte beyond the limit so exact fits still

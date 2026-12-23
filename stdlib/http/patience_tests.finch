@@ -12,6 +12,7 @@ struct Limits {
     let idleMs: Int = 20_000
     let dropping: Int = 4
     let secure: Bool = false
+    let refusedMs: Int = 5_000
 }
 
 struct Site {
@@ -58,6 +59,12 @@ func patientRouter() -> Result<Router, HttpError> {
 }
 
 func withPatientServer(_ limits: Limits, _ body: (Site) -> Result<Bool, IOError>) -> Bool {
+    guard let router = patientRouter().ok() else { return false }
+    return withSite(limits, router, body)
+}
+
+// Bodies are limited to 1000 bytes.
+func withSite<H: HttpHandler>(_ limits: Limits, _ handler: H, _ body: (Site) -> Result<Bool, IOError>) -> Bool {
     var trust: tls.TlsClientConfig? = nil
     var identity: tls.TlsServerConfig? = nil
     if limits.secure {
@@ -65,13 +72,14 @@ func withPatientServer(_ limits: Limits, _ body: (Site) -> Result<Bool, IOError>
         trust = .some(tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(made.certPem))
         identity = .some(tls.TlsServerConfig.fromIdentity(made))
     }
-    guard let router = patientRouter().ok(), let listener = Listener.bind("127.0.0.1:0").ok() else { return false }
+    guard let listener = Listener.bind("127.0.0.1:0").ok() else { return false }
     let server = Server(listener: listener, maxInFlight: limits.places, maxHeaderBytes: 65536, maxBodyBytes: limits.bodyBytes,
         graceMs: limits.graceMs, readTimeoutMs: limits.readMs, bodyTimeoutMs: limits.bodyMs, writeTimeoutMs: limits.writeMs,
-        dropWithinMs: limits.dropMs, maxDropping: limits.dropping, dropIdleMs: limits.idleMs, identity: identity)
+        dropWithinMs: limits.dropMs, maxDropping: limits.dropping, dropIdleMs: limits.idleMs,
+        refusedMs: limits.refusedMs, identity: identity)
     let stop = tasks.Cancellation()
     let site = Site(address: f"127.0.0.1:{listener.localPort()}", trust: trust, stop: stop)
-    par let serving = server.serve(router, until: stop)
+    par let serving = server.serve(handler, until: stop)
     let passed = tasks.withTimeout(milliseconds: 15_000) { body(site) }
     stop.cancel()
     return serving.isOk && passed == .ok(true)
@@ -207,11 +215,16 @@ func aDroppedUploadKeepsNothingOfItsBody() {
         let part = parts.read(n)?
         return if part.isEmpty { .err(.other("too slow")) } else { .ok(part) }
     })
-    #expect(http1ReadRequestFromReader(reader).isErr && reader.buf.count >= 1_000_000)
+    guard let body = http1ReadRequestHead(reader).ok()?.body(reader, atMost: 5_000_000) else {
+        #expect(false)
+        return
+    }
+    #expect(body.collectRequest().isErr && reader.buf.count >= 1_000_000)
     let done: Result<Void, IOError> = io.withListener("127.0.0.1:0") { listener in
         let socket = Socket.connect(f"127.0.0.1:{listener.localPort()}")?
-        let refused = RefusedClient.after(ReplyLink(link: tls.SocketLink.plain(socket)), reader)
-        #expect(refused.reader.buf.isEmpty)
+        let refused = RefusedClient.after(ReplyLink(link: tls.SocketLink.plain(socket)), reader,
+            RequestClock(), .some(body))
+        #expect(refused.reader.buf.isEmpty && body.remaining == 1_000_000)
         socket.close()
         return .ok(())
     }
@@ -430,16 +443,19 @@ func theTimeOfAReaderEndsWithAnUpgrade() {
 func stoppingDoesNotWaitForSlowClients() {
     for secure in [false, true] {
         // Every limit is far longer than the grace period.
-        let passed = withPatientServer(Limits(places: 2, secure: secure)) { site in
+        let passed = withPatientServer(Limits(places: 2, graceMs: 2_000, secure: secure)) { site in
             let refused = site.open(postHead("Content-Length: 4000000"))?
             #expect((textFrom(refused)?).hasPrefix(refusal))
             let silent = site.open("GET /big HTTP/1.1\r\nHost: b\r\n\r\n")?
             #expect(!(silent.read(maxBytes: 1)?).isEmpty)
             site.stop.cancel()
-            // Within the grace period both go on. Then both connections end.
-            #expect(sendAll(refused, 80_000))
+            // The refused client is closed, and the reply may use the grace period.
             #expect(restOf(refused).isEmpty)
-            #expect(take(silent, bigBytes).unwrapOr(0) < bigBytes)
+            // More than the system keeps, so the server is still writing.
+            let early = take(silent, 20_000_000)?
+            #expect(early >= 20_000_000)
+            tasks.sleep(milliseconds: 2_500)
+            #expect(take(silent, bigBytes).unwrapOr(0) < bigBytes - early)
             return .ok(true)
         }
         #expect(passed)

@@ -59,7 +59,12 @@ const NOT_DATA: &[(&str, &[&str])] = &[
     ),
     (
         "holds a callback or handlers",
-        &["http.Router", "http.RouterBuilder", "http.UpgradeReply"],
+        &[
+            "http.Intake",
+            "http.Router",
+            "http.RouterBuilder",
+            "http.UpgradeReply",
+        ],
     ),
     (
         "reads its items on demand",

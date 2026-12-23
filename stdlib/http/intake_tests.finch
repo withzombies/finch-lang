@@ -1,0 +1,456 @@
+// Decisions after the headers. The clients are raw sockets, so each test
+// controls what has been sent when the server decides.
+
+import time
+
+func post(_ path: String, _ headers: String, _ body: String = "") -> String {
+    f"POST {path} HTTP/1.1\r\nHost: b\r\n{headers}\r\n\r\n{body}"
+}
+
+func intakeRouter() -> Result<Router, HttpError> {
+    let hour = Duration.hours(1)
+    return Router.builder()
+        .post("/notes", atMost: 5) { route in Response.ok(f"{route.request.body.count} {route.request.bodyUnread}") }
+        .post("/film", atMost: 100_000) { route in Response.ok(f"{route.request.body.count}") }
+        .post("/plain") { route in Response.ok(f"{route.request.body.count}") }
+        .receive(.post, "/count", atMost: 200_000, within: hour) { route, body in
+            var count = 0
+            while true {
+                let part = body.read(16_384)?
+                if part.isEmpty { break }
+                count += part.count
+            }
+            return .ok(Answer.text(200, f"{count} of {route.request.url} {route.request.bodyUnread}"))
+        }
+        .receive(.post, "/guarded", atMost: 5, within: hour) { route, body in
+            guard route.request.headers.contains("x-key") else { return .ok(Answer.text(401, "who?")) }
+            return .ok(Answer.text(200, f"{(body.read(100)?).count}"))
+        }
+        .receive(.post, "/short", atMost: 100, within: Duration.milliseconds(300)) { _, body in
+            while !(body.read(10)?).isEmpty {}
+            return .ok(Answer.text(200, "all"))
+        }
+        .receive(.post, "/own", atMost: 100, within: hour) { _, _ in .err(.other("the secret path")) }
+        .receive(.post, "/decides", atMost: 5, within: hour) { _, body in
+            while case let .ok(part) = body.read(4), !part.isEmpty {}
+            // The failure stays, and so does its reason.
+            return .ok(Answer.text(200, f"{body.failure == .some(.tooLarge)} {body.failure == .some(.malformed)} {body.read(4).isErr}"))
+        }
+        .receive(.post, "/form", atMost: 200, within: Duration.milliseconds(Int.max)) { route, body in
+            let form = MultipartReader.over(body, for: route.request)?
+            var names: [String] = []
+            while let part = form.next()? { names = names.appending(f"{part.name}={part.text(atMost: 5)?}") }
+            return .ok(Answer.text(200, names.join(" ")))
+        }
+        .receive(.post, "/sleeps", atMost: 100, within: hour) { _, body in
+            tasks.sleep(milliseconds: 900)
+            return .ok(Answer.text(200, f"{(body.read(10)?).count}"))
+        }
+        .build()
+}
+
+func withIntake(_ limits: Limits, _ body: (Site) -> Result<Bool, IOError>) -> Bool {
+    guard let router = intakeRouter().ok() else { return false }
+    return withSite(limits, router, body)
+}
+
+impl Site {
+    // The whole reply to one request.
+    func ask(_ request: String) -> Result<String, IOError> { .ok(restOf(self.open(request)?)) }
+}
+
+func status(_ reply: String) -> String { reply.split(separator: " ").get(1) ?? "none" }
+
+@Test
+func aRouteHasItsOwnBodyLimit() {
+    let passed = withIntake(Limits()) { site in
+        #expect((site.ask(post("/notes", "Content-Length: 5", "hello"))?).hasSuffix("\r\n\r\n5 false"))
+        // Only the headers were sent, and nobody is told to send more.
+        for ask in ["", "\r\nExpect: 100-continue"] {
+            let link = site.open(post("/notes", "Content-Length: 6" + ask))?
+            #expect((textFrom(link)?).hasPrefix(refusal))
+            link.close()
+        }
+        let chunks = site.open(post("/notes", "Transfer-Encoding: chunked", "3\r\nabc\r\n3\r\n"))?
+        #expect((textFrom(chunks)?).hasPrefix(refusal))
+        chunks.close()
+        // More than the limit of the server, which holds for the other route.
+        let long = "x".repeating(100_000)
+        #expect((site.ask(post("/film", "Content-Length: 100000", long))?).hasSuffix("\r\n\r\n100000"))
+        #expect((site.ask(post("/plain", "Content-Length: 1001", "x".repeating(1001)))?).hasPrefix(refusal))
+        // Nobody needs this body.
+        let lost = site.open(post("/nowhere", "Content-Length: 50\r\nExpect: 100-continue"))?
+        #expect((textFrom(lost)?).hasPrefix("HTTP/1.1 404 "))
+        lost.close()
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+@Test
+func aRefusedClientIsNeverToldToSend() {
+    // Not even while the server waits for the rest of the body.
+    let passed = withIntake(Limits(idleMs: 50)) { site in
+        for (path, code) in [("/notes", "413"), ("/guarded", "401"), ("/nowhere", "404")] {
+            let reply = site.ask(post(path, "Content-Length: 6\r\nExpect: 100-continue"))?
+            #expect(status(reply) == code && !reply.contains("100 Continue"))
+        }
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+@Test
+func aBlockReadsTheBodyAsItArrives() {
+    for secure in [false, true] {
+        let passed = withIntake(Limits(secure: secure)) { site in
+            let long = "x".repeating(150_000)
+            let known = site.ask(post("/count", "Content-Length: 150000", long))?
+            #expect(known.hasSuffix("\r\n\r\n150000 of /count true"))
+            let chunks = "3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"
+            #expect((site.ask(post("/count", "Transfer-Encoding: chunked", chunks))?).hasSuffix("\r\n\r\n5 of /count true"))
+            #expect((site.ask(post("/count", "Host: c"))?).hasSuffix("\r\n\r\n0 of /count false"))
+            // The first read tells the client to send. An answer without a read does not.
+            let asks = site.open(post("/count", "Content-Length: 5\r\nExpect: 100-continue"))?
+            #expect(textFrom(asks)? == "HTTP/1.1 100 Continue\r\n\r\n")
+            asks.writeBytes("hello".utf8.toArray())?
+            #expect(restOf(asks).hasSuffix("5 of /count true"))
+            let refused = site.open(post("/guarded", "Content-Length: 5\r\nExpect: 100-continue"))?
+            #expect((textFrom(refused)?).hasPrefix("HTTP/1.1 401 "))
+            refused.close()
+            return .ok(true)
+        }
+        #expect(passed)
+    }
+}
+
+@Test
+func aGuardAnswersBeforeTheLimitDoes() {
+    let passed = withIntake(Limits()) { site in
+        for framing in ["Content-Length: 6", "Transfer-Encoding: chunked"] {
+            for (key, expected) in [("X-Other: 1", "401"), ("X-Key: 1", "413")] {
+                let body = if framing.hasPrefix("T") { "6\r\nabcdef\r\n0\r\n\r\n" } else { "abcdef" }
+                #expect(status(site.ask(post("/guarded", f"{framing}\r\n{key}", body))?) == expected)
+            }
+        }
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+@Test
+func eachFailureOfABodyHasItsAnswer() {
+    let passed = withIntake(Limits(bodyMs: 600, idleMs: 50)) { site in
+        let large = site.ask(post("/short", "Content-Length: 101", "x".repeating(101)))?
+        #expect(status(large) == "413")
+        let chunked = "65\r\n" + "x".repeating(101) + "\r\n0\r\n\r\n"
+        #expect(status(site.ask(post("/short", "Transfer-Encoding: chunked", chunked))?) == "413")
+        #expect(status(site.ask(post("/short", "Transfer-Encoding: chunked", "zz\r\n"))?) == "400")
+        #expect(status(site.ask(post("/short", "Content-Length: 5", "ab"))?) == "408")
+        #expect(status(site.ask(post("/count", "Content-Length: 5", "ab"))?) == "408")
+        let own = site.ask(post("/own", "Content-Length: 1", "x"))?
+        #expect(status(own) == "500" && !own.contains("secret"))
+        // The time of a block is not the client's.
+        let slow = site.open(post("/sleeps", "Content-Length: 5"))?
+        tasks.sleep(milliseconds: 1_000)
+        slow.writeBytes("hello".utf8.toArray())?
+        #expect(restOf(slow).hasSuffix("\r\n\r\n5"))
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+@Test
+func aFormIsReadFromTheConnection() {
+    let passed = withIntake(Limits(bodyMs: 600, idleMs: 50)) { site in
+        let field = { (name: String, value: String) in f"--b\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n" }
+        let ask = { (length: Int, body: String) -> Result<String, IOError> in
+            site.ask(post("/form", f"Content-Type: multipart/form-data; boundary=b\r\nContent-Length: {length}", body))
+        }
+        let good = field("a", "one") + field("b", "two") + "--b--\r\n"
+        #expect((ask(good.utf8.count, good)?).hasSuffix("\r\n\r\na=one b=two"))
+        let open = field("a", "one") + "--b"
+        for (length, body, code) in [
+            (open.utf8.count, open, "400"),
+            // A part and a whole body that are too large.
+            (good.utf8.count + 6, field("a", "sixsix") + field("b", "two") + "--b--\r\n\r\n\r\n", "413"),
+            (201, "x".repeating(201), "413"),
+            // The client stops in the middle of a part.
+            (good.utf8.count, open, "408")
+        ] {
+            #expect(status(ask(length, body)?) == code)
+        }
+        #expect(status(site.ask(post("/form", "Content-Type: text/plain\r\nContent-Length: 1", "x"))?) == "400")
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+@Test
+func aBlockThatAnswersDecidesForItself() {
+    let passed = withIntake(Limits(idleMs: 50)) { site in
+        let large = site.ask(post("/decides", "Content-Length: 6", "abcdef"))?
+        #expect(large.hasSuffix("\r\n\r\ntrue false true") && status(large) == "200")
+        let bad = site.ask(post("/decides", "Transfer-Encoding: chunked", "zz\r\n"))?
+        #expect(bad.hasSuffix("\r\n\r\nfalse true true"))
+        #expect((site.ask(post("/decides", "Content-Length: 5", "abcde"))?).hasSuffix("\r\n\r\nfalse false false"))
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+// Notes each refusal and shapes it.
+class Calls { let all: Mutex<[String]> = Mutex([]) }
+
+impl Calls {
+    func add(_ line: String) { self.all.withLock { old in (old.appending(line), ()) } }
+    func take() -> [String] { self.all.withLock { old in ([], old) } }
+}
+
+struct Noting { let inner: Router; let calls: Calls }
+
+impl HttpHandler for Noting {
+    func handle(_ request: Request) -> Response { self.inner.handle(request) }
+    func begin(_ request: Request) -> Intake {
+        if request.url == "/pieces" { return .answer(Answer(status: 200, headers: Headers.empty(), body: .pieces(length: nil, { _ in .ok(()) }))) }
+        return self.inner.begin(request)
+    }
+    func refused(_ refusal: Refusal) -> Answer {
+        let url = refusal.request.map { r in r.url } ?? "nobody"
+        self.calls.add(f"{refusal.status} {url}")
+        if url == "/own" { tasks.sleep(milliseconds: 10_000) }
+        if url == "/short" { return Answer(status: 200, headers: Headers.empty(), body: .pieces(length: nil, { _ in .ok(()) })) }
+        return Answer.text(refusal.status, f"shaped {refusal.text}").withHeader("X-Request-Id", "7")
+    }
+}
+
+@Test
+func aHandlerShapesEveryRefusal() {
+    guard let router = intakeRouter().ok() else {
+        #expect(false)
+        return
+    }
+    let calls = Calls()
+    let passed = withSite(Limits(readMs: 500, bodyMs: 500, refusedMs: 300), Noting(inner: router, calls: calls)) { site in
+        for (request, line) in [
+            (post("/notes", "Content-Length: 6"), "413 /notes"),
+            (post("/plain", "Content-Length: 1001"), "413 /plain"),
+            (post("/count", "Transfer-Encoding: chunked", "zz\r\n"), "400 /count"),
+            (post("/notes", "Expect: tea"), "417 /notes"),
+            (post("/notes", "Content-Length: 5", "ab"), "408 /notes"),
+            ("GET /pieces HTTP/1.1\r\n\r\n", "500 /pieces"),
+            ("GET / HTTP/9\r\n\r\n", "400 nobody"),
+            ("GET / HTTP/1.1\r\nA: " + "b".repeating(70_000) + "\r\n\r\n", "431 nobody"),
+            ("GET / HT", "408 nobody")
+        ] {
+            let link = site.open(request)?
+            let reply = textFrom(link)?
+            link.close()
+            #expect(reply.contains("X-Request-Id: 7\r\n") && reply.contains(f"\r\n\r\nshaped {status(reply)} "))
+            #expect(calls.take() == [line])
+        }
+        // Too slow, or an answer that cannot be sent. The client gets the short text.
+        for (path, code) in [("/own", "500"), ("/short", "413")] {
+            let reply = site.ask(post(path, "Content-Length: 101", "x".repeating(101)))?
+            #expect(status(reply) == code && !reply.contains("X-Request-Id") && reply.contains(f"\r\n\r\n{code} "))
+            #expect(calls.take() == [f"{code} {path}"])
+        }
+        // Nobody asked, or nobody listens.
+        #expect(site.ask("")? == "")
+        let left = site.open(post("/notes", "Content-Length: 5", "ab"))?
+        left.close()
+        let reading = site.open(post("/count", "Content-Length: 5", "ab"))?
+        reading.close()
+        // There is one place, so the server is done with both.
+        #expect((site.ask(post("/notes", "Host: c"))?).hasSuffix("0 false") && calls.take() == [])
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+// The wrappers that a framework writes: a number of requests in progress, a
+// time limit and a log.
+class Gate {
+    let permits: Semaphore
+    let held: Atomic<Int> = Atomic(0)
+    let lines: Calls = Calls()
+}
+
+class Held { let gate: Gate }
+
+impl Drop for Held {
+    func drop() {
+        _ = self.gate.held.add(-1)
+        self.gate.permits.release()
+    }
+}
+
+struct Guard { let inner: Router; let gate: Gate; let limitMs: Int }
+
+impl Guard {
+    func log(_ request: Request, _ answer: Answer) -> Answer {
+        self.gate.lines.add(f"{answer.status} {request.url}")
+        return answer
+    }
+}
+
+impl HttpHandler for Guard {
+    func handle(_ request: Request) -> Response { self.inner.handle(request) }
+    func upgrade(_ request: Request) -> UpgradeReply? { self.inner.upgrade(request) }
+    func refused(_ refusal: Refusal) -> Answer {
+        self.gate.lines.add(f"refused {refusal.status}")
+        return self.inner.refused(refusal)
+    }
+    func begin(_ request: Request) -> Intake {
+        if case .busy = self.gate.permits.tryAcquire() { return .answer(Answer.text(503, "busy")) }
+        _ = self.gate.held.add(1)
+        let held = Held(gate: self.gate)
+        let limitMs = self.limitMs
+        return match self.inner.begin(request) {
+            case let .answer(answer) => .answer(self.log(request, answer))
+            case let .collect(atMost, run) => .collect(atMost: atMost, { whole in
+                _ = held.gate
+                return self.log(request, run(whole))
+            })
+            case let .receive(atMost, within, run) => .receive(atMost: atMost, within: within, { body in
+                _ = held.gate
+                let made: Result<Answer, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: limitMs) { run(body) }
+                match made {
+                    case let .ok(answer) => { return .ok(self.log(request, answer)) }
+                    case .err(.expired) => { return .ok(self.log(request, Answer.text(503, "too long"))) }
+                    case let .err(.operation(error)) => { return .err(error) }
+                }
+            })
+        }
+    }
+}
+
+@Test
+func wrappersSeeTheWholeRequest() {
+    guard let router = intakeRouter().ok() else {
+        #expect(false)
+        return
+    }
+    for secure in [false, true] {
+        let gate = Gate(permits: Semaphore(1))
+        let free = { () -> Bool in
+            for _ in 0..<200 {
+                if gate.held.read() == 0 { return true }
+                tasks.sleep(milliseconds: 10)
+            }
+            return false
+        }
+        let site = Limits(places: 3, graceMs: 100, secure: secure)
+        let passed = withSite(site, Guard(inner: router, gate: gate, limitMs: 400)) { site in
+            for (request, code, lines) in [
+                (post("/count", "Content-Length: 2", "ab"), "200", ["200 /count"]),
+                (post("/notes", "Content-Length: 2", "ab"), "200", ["200 /notes"]),
+                (post("/nowhere", "Host: c"), "404", ["404 /nowhere"]),
+                (post("/own", "Host: c"), "500", ["refused 500"]),
+                // The time limit cancels a read that waits, and a block that sleeps.
+                (post("/count", "Content-Length: 5", "ab"), "503", ["503 /count"]),
+                (post("/sleeps", "Host: c"), "503", ["503 /sleeps"])
+            ] {
+                let link = site.open(request)?
+                #expect(status(textFrom(link)?) == code)
+                // Free although the client is still there, and may still send.
+                #expect(free() && gate.lines.take() == lines)
+                link.close()
+            }
+            let first = site.open(post("/count", "Content-Length: 6\r\nExpect: 100-continue"))?
+            #expect((textFrom(first)?).contains(" 100 ") && gate.held.read() == 1)
+            #expect(status(site.ask(post("/notes", "Host: c"))?) == "503")
+            // The client leaves in the middle.
+            first.close()
+            #expect(free() && gate.lines.take() == [])
+            let refused = site.open(post("/count", "Content-Length: 200001"))?
+            #expect(status(textFrom(refused)?) == "413" && free())
+            #expect(gate.lines.take() == ["refused 413"])
+            // The server stops while a block reads.
+            let last = site.open(post("/count", "Content-Length: 6\r\nExpect: 100-continue"))?
+            #expect((textFrom(last)?).contains(" 100 ") && gate.held.read() == 1)
+            site.stop.cancel()
+            #expect(!restOf(last).contains(" 200 ") && free())
+            refused.close()
+            return .ok(true)
+        }
+        #expect(passed && gate.held.read() == 0)
+    }
+}
+
+struct Forgetful { let inner: Router }
+
+impl HttpHandler for Forgetful {
+    func handle(_ request: Request) -> Response { self.inner.handle(request) }
+}
+
+@Test
+func aForgottenBeginIsVisible() {
+    guard let router = intakeRouter().ok() else {
+        #expect(false)
+        return
+    }
+    let passed = withSite(Limits(), Forgetful(inner: router)) { site in
+        #expect(status(site.ask(post("/count", "Content-Length: 2", "ab"))?) == "501")
+        #expect(status(site.ask(post("/plain", "Content-Length: 2", "ab"))?) == "200")
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+@Test
+func theFixedCountHelpersDecideAfterTheHeadersToo() {
+    let done: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 15_000) { helpersDecide() }
+    #expect(done.isOk)
+}
+
+func helpersDecide() -> Result<Void, IOError> {
+    io.withListener("127.0.0.1:0") { listener in
+        let router = intakeRouter().mapError { e in IOError.other(e.description()) }?
+        par let served = serveConcurrent(listener, maxRequests: 3, handler: router)
+        let site = Site(address: f"127.0.0.1:{listener.localPort()}", trust: nil, stop: tasks.Cancellation())
+        #expect(status(site.ask(post("/count", "Content-Length: 2", "ab"))?) == "200")
+        let late = site.open(post("/short", "Content-Length: 5", "ab"))?
+        #expect(status(textFrom(late)?) == "408")
+        late.close()
+        let large = site.open(post("/notes", "Content-Length: 6"))?
+        #expect(status(textFrom(large)?) == "413")
+        large.close()
+        #expect(served.isErr)
+        return .ok(())
+    }
+}
+
+@Test
+func anAnswerCanBeBuiltAndTakenApart() {
+    let response = Response.text(201, "made").withHeader("X-A", "1")
+    #expect(Answer.from(response).whole() == .some(response))
+    let answer = Answer.text(200, "abc").withHeader("X-B", "2")
+    guard case let .whole(data) = answer.body else {
+        #expect(false)
+        return
+    }
+    #expect(data.count == 3 && answer.headers.get("x-b") == .some("2"))
+    let pieces = answer.copy(body: .pieces(length: .some(3), { out in out.writeAll(data) }))
+    #expect(pieces.whole().isNone && f"{pieces!r}".contains("pieces"))
+    guard case let .collect(atMost, run) = Forgetful(inner: Router(routes: [])).begin(Request.get("/")) else {
+        #expect(false)
+        return
+    }
+    #expect(atMost.isNone && run(Request.get("/x")).status == 404)
+}
+
+@Test
+func aFormReaderCanRefuseABody() {
+    let body = BodyReader.over([1, 2, 3])
+    #expect(body.read(2) == .ok([1, 2]) && body.failure.isNone)
+    _ = body.refuse(.other("no last boundary"))
+    _ = body.refuse(.limitExceeded)
+    #expect(body.failure == .some(.malformed) && body.read(2) == .err(.other("no last boundary")))
+}
+
+@Test
+func negativeBodyLimitsAreRefused() {
+    #expect(Router.builder().post("/", atMost: -1) { _ in Response.ok("") }.build().isErr)
+    #expect(Router.builder().post("/", atMost: 0) { _ in Response.ok("") }.build().isOk)
+}

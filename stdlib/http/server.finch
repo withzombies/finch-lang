@@ -30,6 +30,8 @@ pub class Server {
     let maxDropping: Int
     // The longest silence of a refused client. Tests shorten it.
     let dropIdleMs: Int = 5000
+    // The time a handler has to shape a refusal. Tests shorten it.
+    let refusedMs: Int = httpRefusedTimeoutMs
     let identity: tls.TlsServerConfig?
     let started: Atomic<Int> = Atomic(0)
 }
@@ -136,7 +138,13 @@ impl Server {
 
     func finish(_ refused: RefusedClient, _ run: ServerRun) {
         if self.maxDropping > 0 {
-            _ = run.dropping.tryWithPermit { refused.drop(withinMs: self.dropWithinMs, idleMs: self.dropIdleMs) }
+            _ = run.dropping.tryWithPermit {
+                // Nobody waits for the end of a refused upload when the server stops.
+                let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(run.stopping) {
+                    refused.drop(withinMs: self.dropWithinMs, idleMs: self.dropIdleMs)
+                    return .ok(())
+                }
+            }
         }
         refused.reply.close()
     }
@@ -186,25 +194,11 @@ impl Server {
         let reader = HttpBufReader.create({ n in clock.read(link, n) })
         reader.headerBytesLeft = self.maxHeaderBytes
         reader.maxBodyBytes = self.maxBodyBytes
-        reader.clock = .some(clock)
-        reader.goAhead = .some({ reply.send(http1GoAhead()) })
-        match http1ReadRequestFromReader(reader) {
-            case let .ok(req) => {
-                _ = answerRequest(reply, reader, httpRequestFrom(link, req), handler, stopping)
-            }
-            case let .err(e) => {
-                let status = if clock.expired { 408 } else { httpRefusalStatus(e) }
-                // Browsers replace an answer without text by a page of their own.
-                let response = Response.text(status, f"{status} {httpReasonPhrase(status)}")
-                let told = http1WriteReply(reply, method: .get, response: response)
-                if told.isOk && !reader.eof {
-                    clock.stop()
-                    return .some(RefusedClient.after(reply, reader))
-                }
-            }
-        }
-        reply.close()
-        return nil
+        reader.reply = .some(reply)
+        let ended = Exchange(reply: reply, reader: reader, clock: clock, handler: handler, stopping: stopping,
+            refusedMs: self.refusedMs).run()
+        if ended.rest.isNone { reply.close() }
+        return ended.rest
     }
 
     func secured(_ socket: Socket) -> tls.SocketLink? {
@@ -219,8 +213,9 @@ impl Server {
 /// Reads and parses a single HTTP/1.1 request from `socket`. A client that asks
 /// first, with `Expect: 100-continue`, is told to send its body.
 pub func readHttp1Request(_ socket: Socket) -> Result<Request, HttpError> {
-    let reader = httpSocketReader(socket)
-    return .ok(httpRequestFrom(tls.SocketLink.plain(socket), http1ReadRequestFromReader(reader)?))
+    let link = tls.SocketLink.plain(socket)
+    let clock = RequestClock()
+    return http1ReadRequestFromReader(httpSocketReader(link, clock), from: .some(link))
 }
 
 /// Serializes and writes a single HTTP/1.1 response onto `socket` (using `Transfer-Encoding: chunked`
@@ -306,10 +301,6 @@ pub func serveConcurrent<H: HttpHandler>(
 
 // Private helpers
 
-func httpRequestFrom(_ socket: tls.SocketLink, _ request: Request) -> Request {
-    request.copy(peer: socket.peerAddress().ok())
-}
-
 // A listener that is closed or was never listening cannot recover. Other
 // errors describe one lost connection or a resource that can be freed.
 func httpListenerEnded(_ error: IOError) -> Bool {
@@ -327,20 +318,10 @@ func httpPause(_ milliseconds: Int, unless stopping: tasks.Cancellation) {
     }
 }
 
-func httpSocketReader(_ socket: Socket) -> HttpBufReader {
-    let reader = HttpBufReader.create({ n in socket.read(maxBytes: n) })
-    reader.goAhead = .some({ ReplyLink(link: tls.SocketLink.plain(socket)).send(http1GoAhead()) })
+func httpSocketReader(_ link: tls.SocketLink, _ clock: RequestClock) -> HttpBufReader {
+    let reader = HttpBufReader.create({ n in clock.read(link, n) })
+    reader.reply = .some(ReplyLink(link: link))
     return reader
-}
-
-func httpRefusalStatus(_ error: HttpError) -> Int {
-    guard case let .protocolError(message) = error else { return 400 }
-    return match message {
-        case "body limit exceeded" => 413
-        case "unknown expectation" => 417
-        case "header limit exceeded" => 431
-        case _ => 400
-    }
 }
 
 func serveAccepted(_ socket: Socket, _ handler: (Request) -> Response) -> Result<Void, HttpError> {
@@ -358,14 +339,11 @@ func serveAccepted(_ socket: Socket, _ handler: (Request) -> Response) -> Result
 
 func serveWorker<H: HttpHandler>(_ socket: Socket, _ handler: H, _ failure: Mutex<HttpError?>) {
     let result: Result<Void, HttpError> = socket.use { connection in
-        let reader = httpSocketReader(connection)
-        let request = http1ReadRequestFromReader(reader)
-        if case let .err(error) = request {
-            _ = writeHttp1Response(connection, Response.text(httpRefusalStatus(error), error.description()))
-        }
         let link = tls.SocketLink.plain(connection)
-        let parsed = httpRequestFrom(link, request?)
-        return answerRequest(ReplyLink(link: link), reader, parsed, handler, tasks.Cancellation())
+        let clock = RequestClock()
+        let ended = Exchange(reply: ReplyLink(link: link), reader: httpSocketReader(link, clock),
+            clock: clock, handler: handler, stopping: tasks.Cancellation()).run()
+        return if let error = ended.error { .err(error) } else { .ok(()) }
     }
     if case let .err(error) = result { recordServerError(failure, error) }
 }

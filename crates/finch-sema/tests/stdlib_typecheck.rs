@@ -1429,8 +1429,8 @@ func read(_ stream: ResponseStream) -> Result<{result}, IOError> {{
             "let alias = reader\n        return .ok([alias])",
         ),
     ] {
-        assert_reject(&program(output, body), "borrowed HTTP response body");
-        assert_reject(&stream(output, body), "borrowed HTTP response body");
+        assert_reject(&program(output, body), "borrowed HTTP body");
+        assert_reject(&stream(output, body), "borrowed HTTP body");
     }
     assert_ok(&stream("ResponseHead", "return .ok(response)"));
     assert_ok(&stream("[UInt8]", "return reader.read(1024)"));
@@ -1442,6 +1442,54 @@ func read(_ stream: ResponseStream) -> Result<{result}, IOError> {{
             "http.clientWithTransport(NativeHttpTransport())",
         ),
         "StreamingTransport",
+    );
+}
+
+#[test]
+fn a_request_body_stays_in_the_block_of_its_route() {
+    let program = |body: &str| {
+        format!(
+            r#"import http
+import io
+import time
+func size(_ route: RoutedRequest, _ body: BodyReader) -> Result<Answer, IOError> {{
+    .ok(Answer.text(200, f"{{(body.read(9)?).count}}"))
+}}
+func keep(_ route: RoutedRequest, _ body: BodyReader) -> Result<Answer, IOError> {{
+    .ok(Answer(status: 200, headers: Headers.empty(), body: .pieces(length: nil, {{ out in
+        out.writeAll(body.read(9)?)
+    }})))
+}}
+func main() {{
+    let _ = Router.builder().receive(.put, "/a", atMost: 9, within: Duration.seconds(1){body}
+}}"#
+        )
+    };
+    assert_ok(&program(", handler: size)"));
+    assert_ok(&program(") { route, body in size(route, body) }"));
+    assert_ok(&program(
+        ") { route, body in
+            let form = MultipartReader.over(body, for: route.request)?
+            while let part = form.next()? { _ = part.bytes(atMost: 9)? }
+            return .ok(Answer.text(200, \"\"))
+        }",
+    ));
+    for body in [
+        ", handler: keep)",
+        ") { route, body in keep(route, body) }",
+        ") { _, body in
+            .ok(Answer(status: 200, headers: Headers.empty(), body: .pieces(length: nil, { out in
+                out.writeAll(body.read(9)?)
+            })))
+        }",
+    ] {
+        assert_reject(&program(body), "borrowed HTTP body");
+    }
+    assert_reject(
+        &program(
+            ") { _, body in\n withScope { scope in scope.spawn { _ = body.read(9) } }\n return .ok(Answer.text(200, \"\")) }",
+        ),
+        "across tasks",
     );
 }
 

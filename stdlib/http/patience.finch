@@ -6,7 +6,7 @@
 // func main() -> Result<Void, http.HttpError> {
 //     // A client that stops sending or reading gives up its place after ten seconds.
 //     let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4,
-//         readTimeoutMs: 10_000, writeTimeoutMs: 10_000)?
+//         readTimeoutMs: 10_000, bodyTimeoutMs: 10_000, writeTimeoutMs: 10_000)?
 //     server.close()
 //     return .ok(())
 // }
@@ -46,8 +46,9 @@ impl RequestClock {
         return RequestClock(deadline: end, bodyMs: bodyMs)
     }
 
-    func startBody() {
-        self.deadline = Int.max
+    // `until` limits the whole body. By itself, only each piece has a limit.
+    func startBody(until deadline: Int = Int.max) {
+        self.deadline = deadline
         self.pieceMs = self.bodyMs
     }
 
@@ -94,23 +95,6 @@ impl RequestClock {
 }
 
 func httpNowMs() -> Int { rt_monotonic_micros() / 1000 }
-
-// Whether the client waits for `100 Continue` before it sends its body. No
-// other expectation is defined, so any other one is refused.
-func http1AsksFirst(_ headers: Headers) -> Result<Bool, HttpError> {
-    var asks = false
-    for field in headers.getAll("expect") {
-        for part in field.split(separator: ",") {
-            let name = part.trimmed().lowercased()
-            if name == "100-continue" {
-                asks = true
-            } else if !name.isEmpty {
-                return .err(.protocolError("unknown expectation"))
-            }
-        }
-    }
-    return .ok(asks)
-}
 
 func http1GoAhead() -> [UInt8] { "HTTP/1.1 100 Continue\r\n\r\n".utf8.toArray() }
 
@@ -161,14 +145,6 @@ impl ReplyLink {
     }
 }
 
-// What is left of a request body after a refusal. The rest of a message with
-// broken framing has no known end.
-enum RestOfBody {
-    case unknown
-    case bytes(Int)
-    case chunks(Int)
-}
-
 // A client that got its final answer before it finished sending. Closing now
 // resets the connection. Some browsers then show their own error page instead
 // of the answer, or send the request again.
@@ -179,21 +155,23 @@ class RefusedClient {
 }
 
 impl RefusedClient {
-    static func after(_ reply: ReplyLink, _ reader: HttpBufReader) -> RefusedClient {
+    // Without a body, the rest of the message has no known end.
+    static func after(
+        _ reply: ReplyLink, _ reader: HttpBufReader, _ clock: RequestClock, _ body: HttpBodyState?
+    ) -> RefusedClient {
+        clock.stop()
+        if let state = body { state.limit = Int.max }
+        if let state = body, state.chunked { return RefusedClient(reader: reader, reply: reply, body: body) }
         // A slow upload can have left most of its body here.
-        if case .unknown = reader.rest { reader.advance(to: reader.buf.count) }
-        let body = match reader.rest {
-            case .unknown => noBodyState()
-            case let .bytes(count) => .some(HttpBodyState(reader: reader, chunked: false, remaining: count, limit: Int.max))
-            case let .chunks(count) => .some(HttpBodyState(reader: reader, chunked: true, remaining: count, limit: Int.max))
-        }
+        let held = reader.unread()
+        reader.advance(to: reader.buf.count)
+        if let state = body { state.remaining = if held < state.remaining { state.remaining - held } else { 0 } }
         return RefusedClient(reader: reader, reply: reply, body: body)
     }
 
     func next() -> Result<[UInt8], IOError> {
         if let body = self.body {
-            let data = body.read(16384)
-            if data.isOk { return data }
+            if case let .ok(data) = body.pull(16384) { return .ok(data) }
             // Without framing, only the client knows where its body ends.
             self.body = nil
             self.reader.advance(to: self.reader.buf.count)
@@ -215,5 +193,3 @@ impl RefusedClient {
         }
     }
 }
-
-func noBodyState() -> HttpBodyState? { nil }

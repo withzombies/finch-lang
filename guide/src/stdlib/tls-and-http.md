@@ -208,7 +208,7 @@ codecs are separate from connection negotiation.
 | `HttpTransport: Send` | Pluggable transport trait implemented by `NativeHttpTransport` (`libcurl` HTTPS/H1.1/H2/H3), `GreenHttp1Transport` (pure-Finch H1.1 with chunked transfer, automatic `compress.gunzip`, redirects, SOCKS5 & HTTP `CONNECT` proxies), and `MockHttpTransport`. |
 | `Client<T>` & top-level helpers | `defaultClient()`, `resilientClient(...)`, `bearerClient(token:...)`, `mockClient(...)`, `clientWithTransport`, `clientWithBaseUrl`, `get`, `postText`, `postJson`, `getJson`, `send`. |
 | Client aliases & fluent builders | `NativeClient`, `ResilientClient`, `AuthenticatedClient`, `MockClient`, plus `.withBaseUrl`, `.withDefaultHeaders`, `.withDefaultHeader`, `.withUserAgent`, `.withBearerAuth`, `.withRetries`. |
-| Server | `Router`, `HttpHandler`, `UpgradeReply`, `Server.bind(_:maxInFlight:)`, `serve(_:until:)` and the fixed-count helpers `serveOnce`, `serveN` and `serveConcurrent`. |
+| Server | `Router`, `HttpHandler`, `Intake`, `Answer`, `Refusal`, `UpgradeReply`, `Server.bind(_:maxInFlight:)`, `serve(_:until:)` and the fixed-count helpers `serveOnce`, `serveN` and `serveConcurrent`. |
 | Streaming | `StreamingTransport`, `Client.withResponseBody`, `BodyReader` and `writeHttp1Body`. |
 | Files | `uploadFile`, `MultipartForm`, `UploadRequest`, `UploadProgress`, `UploadTransport` and `download`. |
 | Forms | [`MultipartReader`, `Part`](#reading-a-form-with-files) and `BodyReader.over` for a body in memory. |
@@ -502,7 +502,7 @@ later call.
 | `over(maxParts: 100)` | The form fails |
 | `over(maxHeaderBytes: 8_192)`, for the headers of each part and for text before the first boundary | The form fails |
 | `part.text(atMost:)` and `part.bytes(atMost:)`, without a default | The form fails with `.limitExceeded` |
-| The size of the whole form | The limit of the body: `maxBodyBytes` of the server |
+| The size of the whole form | The limit of the body: `atMost` of the route, or `maxBodyBytes` of the server |
 
 A form that fails stays failed. Every later `next` and `read`, also of the body,
 gives the same error. These are errors too: a missing last boundary, a line that
@@ -511,8 +511,10 @@ name, two `Content-Disposition` headers, a transfer encoding such as `base64`, a
 name or text field that is not UTF-8, and a line in the data that begins with the
 whole boundary. A quote in a file name arrives as `%22`, as browsers write it.
 
-Today `Server` reads the whole request before it calls the handler. So the form
-in `request.body` is in memory already, and `maxBodyBytes` limits it.
+The example takes a form from `request.body`, which is in memory already. For
+large files, use a [`receive` route](#reading-a-request-body-as-it-arrives). It
+lends you the `body` to pass to `over`, and memory stays small. If the form is
+broken or too large, pass the error on, and the client gets `400` or `413`.
 
 **Reject** reading one form from two tasks. The body has one position. To use more
 cores, read pieces in one task and give *them* to others.
@@ -673,6 +675,173 @@ func invalid(_ file: io.File) {
 }
 ```
 
+### A body limit for one route
+
+A handler gets the complete body. `atMost:` limits it for one route, in
+bytes. The limit can be lower or higher than the `maxBodyBytes` of the
+server, which applies to every other route. A larger body gets `413`, and
+the handler does not run. If the client announces the size, the server
+refuses before it reads any of the body.
+
+```finch
+import http
+
+func main() -> Result<Void, http.HttpError> {
+    let router = http.Router.builder()
+        .post("/notes", atMost: 65_536) { route in
+            http.Response.ok(f"{route.request.body.count} bytes")
+        }
+        .build()?
+    precondition(router.handle(http.Request.post("/notes").withText("wren")).text().ok() == .some("4 bytes"))
+    return .ok(())
+}
+```
+
+`router.handle` calls the route directly, so no limit applies there. The
+server checks it.
+
+### Reading a request body as it arrives
+
+A large upload should not have to fit in memory. `receive` runs your block
+when the headers have arrived, and lends it the body as a `BodyReader`.
+The client can send only as fast as you read, so the memory stays the same
+for every size.
+
+```finch
+import http
+import io
+import time
+
+func backups(_ isAdmin: ((http.Request) -> Bool) & Send) -> Result<http.Router, http.HttpError> {
+    http.Router.builder()
+        .receive(.put, "/backup", atMost: 2_000_000_000, within: time.Duration.hours(1)) { route, body in
+            guard isAdmin(route.request) else { return .ok(http.Answer.text(403, "not yours")) }
+            let size = io.withWriter("backup.bin", mode: .atomicReplace) { file in
+                io.pumpBytes(from: body, to: file)
+            }?
+            return .ok(http.Answer.text(201, f"{size} bytes"))
+        }
+        .build()
+}
+```
+
+You must give both limits. `atMost` counts the bytes of the body. `within`
+is the whole time from the headers to the end of the body.
+[`bodyTimeoutMs`](#clients-that-send-slowly) applies too, but only while a
+read waits. A slow database is not the client's fault.
+
+Your block runs even if the announced size is above `atMost`. So a stranger
+gets the `403`, and only an administrator learns about the limit. Do not
+do expensive work before the first read.
+
+If a read fails, pass the error on with `?`. The file above is then not
+replaced, and the server chooses the answer:
+
+| What happened to the body | `body.failure` | The client gets |
+| --- | --- | --- |
+| More than `atMost` bytes, with or without an announced size | `.tooLarge` | `413` |
+| `within` is over, or the client is too slow | `.tooSlow` | `408` |
+| The framing is broken, or a `MultipartReader` refused the form | `.malformed` | `400` |
+| The client closed the connection | `.clientLeft` | Nothing |
+| Nothing. The error came from your block | `nil` | `500` without details |
+
+If the block returns `.ok`, that answer is sent, whatever happened to the
+body. **Do not act on a body before you have read its end.** The first
+failure stays, so each later read fails as well.
+
+To read a form with files, give `body` and `route.request` to
+[`MultipartReader.over`](#reading-a-form-with-files).
+
+The body belongs to the block. **Reject** keeping the reader, or reading
+from another task. To use more cores, read pieces in the block and give
+those to other tasks.
+
+```finch,compile_fail
+import http
+import time
+
+func invalid() {
+    let _ = http.Router.builder()
+        .receive(.put, "/backup", atMost: 100, within: time.Duration.seconds(5)) { _, body in
+            withScope { scope in
+                scope.spawn { _ = body.read(16_384) }
+            }
+            return .ok(http.Answer.text(200, "done"))
+        }
+}
+```
+
+### Deciding before the body arrives
+
+A `Router` is an `HttpHandler`. The server calls `begin` on a handler when
+the headers have arrived. `request.body` is empty at this point, and
+`request.bodyUnread` is true if a body follows. `begin` returns an
+`Intake`, which says what to do with it:
+
+| `Intake` | What the server does |
+| --- | --- |
+| `.answer(answer)` | Sends the answer. Nobody reads the body. |
+| `.collect(atMost:, block)` | Reads the whole body, then calls the block with the complete request. `nil` means the limit of the server. |
+| `.receive(atMost:, within:, block)` | Calls the block at once with a `BodyReader`. |
+
+Each way ends in an `Answer`, which has a status, headers and a body. Make
+one with `Answer.text` or `Answer.from(response)`. `answer.whole()` gives
+the `Response` back, which you can keep or compare. The server cannot send
+an `AnswerBody.pieces` yet and answers `500` in its place.
+
+The default `begin` collects the body and calls `handle`, so a handler that
+only has `handle` works as before.
+
+The server calls `refused` when it refuses a request by itself, such as a
+body that is too large or headers that it cannot read. Use it to add a
+request id, to send your own error page or to write a line in a log.
+`refusal.request` is `nil` if the headers were incomplete or invalid. A
+client that left gets no answer, so there is no call either. `refused` has
+five seconds. After that, or without your own `refused`, the client gets a
+short text such as `413 Content Too Large`.
+
+#### Wrapping a handler
+
+A handler around another one must pass on all four methods. If it forgets
+`begin`, a `receive` route answers `501`. To do something with the answer,
+wrap the blocks too, because they run after `begin` has returned.
+
+```finch
+import http
+
+struct Tagged { let inner: http.Router }
+
+func tag(_ answer: http.Answer) -> http.Answer { answer.withHeader("X-Service", "birds") }
+
+impl http.HttpHandler for Tagged {
+    func handle(_ request: http.Request) -> http.Response { self.inner.handle(request) }
+    func upgrade(_ request: http.Request) -> http.UpgradeReply? { self.inner.upgrade(request) }
+    func refused(_ refusal: http.Refusal) -> http.Answer { tag(self.inner.refused(refusal)) }
+    func begin(_ request: http.Request) -> http.Intake {
+        match self.inner.begin(request) {
+            case let .answer(answer) => .answer(tag(answer))
+            case let .collect(atMost, run) => .collect(atMost: atMost, { whole in tag(run(whole)) })
+            case let .receive(atMost, within, run) => .receive(atMost: atMost, within: within, { body in
+                .ok(tag(run(body)?))
+            })
+        }
+    }
+}
+
+func main() -> Result<Void, http.HttpError> {
+    let router = http.Router.builder().get("/health") { _ in http.Response.ok("ready") }.build()?
+    let intake = Tagged(inner: router).begin(http.Request.get("/health"))
+    guard case let .collect(_, run) = intake else { return .err(.protocolError("expected collect")) }
+    precondition(run(http.Request.get("/health")).headers.get("x-service") == .some("birds"))
+    return .ok(())
+}
+```
+
+If a wrapper counts requests in progress, release the place in the `Drop` of
+an object that the blocks capture. A block may never run, for example when
+the body is too large. The server lets go of the blocks and the answer
+before it reads and drops what a refused client still sends.
+
 ### Serving a fixed number of requests
 
 For a loopback test, use `serveOnce` for one connection, `serveN` for a
@@ -682,8 +851,8 @@ accepts. A count of zero returns immediately.
 
 `serveConcurrent` stops accepting when it reaches the requested count or
 the listener fails. It waits for all accepted connections to finish
-before returning. A failed accept, incomplete request or failed response
-write returns an error. If several connections fail, you get the first
+before returning. A failed accept, refused or incomplete request, or failed
+response write returns an error. A refused client still gets its answer. If several connections fail, you get the first
 error the server recorded. For a long-running service, bound the number
 of active connections with `Server.bind` instead.
 
@@ -766,6 +935,9 @@ seconds without data. Only then does it close. If it closed at once,
 Firefox would show its own error page instead of the `413`, and some
 browsers would send the request again.
 
+This also applies when your handler answers before it has read the body.
+When the server stops, it closes these connections at once.
+
 These clients do not count toward `maxInFlight`. They have `maxDropping`
 places of their own, 64 by default. When all are taken, the server closes
 the connection right after the answer. Each place costs a task, a descriptor
@@ -816,20 +988,20 @@ Consume `pending` first. It holds any bytes that arrived with the request.
 The server closes the socket when the callback returns. `.refused` sends
 an ordinary response.
 
-If you wrap a router in your own `HttpHandler`, forward `upgrade` as well
-as `handle`. The default returns `nil`, which leaves the request to
-`handle`. An upgrade route reached that way has no connection to hand
-over and answers `501`.
+If you [wrap a router](#wrapping-a-handler) in your own `HttpHandler`,
+forward `upgrade` as well. The default returns `nil`, which leaves the
+request to `handle`. An upgrade route reached that way has no connection to
+hand over and answers `501`.
 
 ```finch
 import http
 
-struct Tagged { let inner: http.Router }
+struct Named { let inner: http.Router }
 
-impl http.HttpHandler for Tagged {
-    func handle(_ request: http.Request) -> http.Response {
-        self.inner.handle(request).withHeader("X-Service", "birds")
-    }
+impl http.HttpHandler for Named {
+    func handle(_ request: http.Request) -> http.Response { self.inner.handle(request) }
+    func begin(_ request: http.Request) -> http.Intake { self.inner.begin(request) }
+    func refused(_ refusal: http.Refusal) -> http.Answer { self.inner.refused(refusal) }
     func upgrade(_ request: http.Request) -> http.UpgradeReply? { self.inner.upgrade(request) }
 }
 
@@ -841,7 +1013,7 @@ func main() -> Result<Void, http.HttpError> {
         })
     }.build()?
     let request = http.Request.get("/shout").withHeader("Connection", "Upgrade").withHeader("Upgrade", "shout")
-    precondition(Tagged(inner: router).upgrade(request).isSome)
+    precondition(Named(inner: router).upgrade(request).isSome)
     return .ok(())
 }
 ```

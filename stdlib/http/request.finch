@@ -40,6 +40,9 @@ pub struct Request: Equatable, Debug {
     /// built. Behind a proxy this is the proxy. Trust `X-Forwarded-For` only
     /// when this address is one of your own proxies.
     pub let peer: ip.SocketAddress? = nil
+    /// True while the client has announced a body and nobody has collected it.
+    /// `body` is then empty, although the upload may not be.
+    pub let bodyUnread: Bool = false
     /// What a redirect to another origin does with headers marked as secret.
     pub let secretHeaderPolicy: SecretHeaderPolicy = .refuse
 }

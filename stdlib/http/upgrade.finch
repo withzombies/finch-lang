@@ -74,34 +74,29 @@ pub func upgrade<T: io.ByteTransport>(
 
 // RFC 9110 section 7.8 requires a server to ignore Upgrade in HTTP/1.0.
 // A request body would sit between the head and the next protocol's bytes.
-func asksToUpgrade(_ request: Request, _ reader: HttpBufReader) -> Bool {
-    !reader.http1_0 && request.method == .get && request.body.isEmpty && hasUpgrade(request.headers)
+func asksToUpgrade(_ head: RequestHead, _ reader: HttpBufReader) -> Bool {
+    !reader.http1_0 && head.request.method == .get && !head.hasBody() && hasUpgrade(head.request.headers)
 }
 
-/// Give one parsed request to its handler and finish the connection.
-func answerRequest<H: HttpHandler>(
-    _ link: ReplyLink, _ reader: HttpBufReader, _ request: Request, _ handler: H, _ stopping: tasks.Cancellation
+/// Carry out a handler's answer to an upgrade request.
+func switchProtocol(
+    _ link: ReplyLink, _ reader: HttpBufReader, _ request: Request, _ reply: UpgradeReply, _ stopping: tasks.Cancellation
 ) -> Result<Void, HttpError> {
-    if asksToUpgrade(request, reader), let reply = handler.upgrade(request) {
-        match reply {
-            case let .refused(response) => {
-                return http1WriteReply(link, method: request.method, response: response)
+    match reply {
+        case let .refused(response) => { return http1WriteReply(link, method: request.method, response: response) }
+        case let .switching(headers, run) => {
+            let head = headers.set("Connection", "Upgrade")
+            let valid = head.validate().isOk && hasUpgrade(head) &&
+                !head.contains("content-length") && !head.contains("transfer-encoding")
+            if !valid {
+                _ = http1WriteReply(link, method: request.method, response: Response.statusOnly(500))
+                return .err(.protocolError("invalid protocol switch headers"))
             }
-            case let .switching(headers, run) => {
-                let head = headers.set("Connection", "Upgrade")
-                let valid = head.validate().isOk && hasUpgrade(head) &&
-                    !head.contains("content-length") && !head.contains("transfer-encoding")
-                if !valid {
-                    _ = http1WriteReply(link, method: request.method, response: Response.statusOnly(500))
-                    return .err(.protocolError("invalid protocol switch headers"))
-                }
-                link.send(http1ResponseHeader(101, head))?
-                run(UpgradedSocket(socket: link.link, pending: reader.takePending(), stopping: stopping))
-                return .ok(())
-            }
+            link.send(http1ResponseHeader(101, head))?
+            run(UpgradedSocket(socket: link.link, pending: reader.takePending(), stopping: stopping))
+            return .ok(())
         }
     }
-    return http1WriteReply(link, method: request.method, response: handler.handle(request))
 }
 
 func hasUpgrade(_ headers: Headers) -> Bool {

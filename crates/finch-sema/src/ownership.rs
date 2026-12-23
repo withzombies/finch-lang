@@ -939,12 +939,10 @@ impl<'a> Checker<'a> {
             self.emit(
                 span,
                 "E0444",
-                Diagnostic::error("a borrowed HTTP response body cannot escape its callback")
-                    .with_primary_label(span, "the client closes the body when the callback ends")
-                    .with_secondary_label(origin, "response reader borrowed here")
-                    .with_help(
-                        "read inside the response block and return the bytes or a computed result",
-                    ),
+                Diagnostic::error("a borrowed HTTP body cannot escape its callback")
+                    .with_primary_label(span, "the body is closed when the callback ends")
+                    .with_secondary_label(origin, "body reader borrowed here")
+                    .with_help("read inside the block and return the bytes or a computed result"),
             );
             return;
         }
@@ -1575,13 +1573,11 @@ impl<'a> Checker<'a> {
                     self.emit(
                         expr.span,
                         "E0444",
-                        Diagnostic::error(
-                            "a method value cannot hide a borrowed HTTP response body",
-                        )
-                        .with_primary_label(
-                            expr.span,
-                            "call the response method directly so the callback can be checked",
-                        ),
+                        Diagnostic::error("a method value cannot hide a borrowed HTTP body")
+                            .with_primary_label(
+                                expr.span,
+                                "call the response method directly so the callback can be checked",
+                            ),
                     );
                 }
                 let summary = self.summary(*def_id);
@@ -2294,7 +2290,7 @@ impl<'a> Checker<'a> {
                     _ => false,
                 };
                 if !safe && with_body {
-                    self.emit(arg.span, "E0444", Diagnostic::error("cannot prove this callback keeps the borrowed HTTP response body inside the block")
+                    self.emit(arg.span, "E0444", Diagnostic::error("cannot prove this callback keeps the borrowed HTTP body inside the block")
                         .with_primary_label(arg.span, "the callback may return or retain its reader")
                         .with_help("use an inline callback that reads without saving the body"));
                 } else if !safe {
@@ -2578,14 +2574,16 @@ fn is_response_body(ctx: &SemaContext, ty: &Ty) -> bool {
     })
 }
 
-// Both public entry points lend the reader as the callback's second
+// Every public entry point lends the reader as the callback's second
 // argument. Client.withResponseBody takes a request before the callback,
-// while ResponseStream.use already has the response.
+// while ResponseStream.use already has the response. RouterBuilder.receive
+// takes the route and its limits first.
 fn response_body_callback(ctx: &SemaContext, def: DefId) -> Option<usize> {
     let sig = ctx.funcs.get(&def)?;
     let index = match sig.name.as_str() {
         "withResponseBody" => 1,
         "use" => 0,
+        "receive" => 4,
         _ => return None,
     };
     let module = ctx.modules.get(&sig.module_id)?;

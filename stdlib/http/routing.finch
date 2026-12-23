@@ -14,6 +14,8 @@
 // }
 // ```
 
+import time
+
 /// `Send`-safe request handler contract for concurrent green-thread HTTP/1.1 servers.
 pub trait HttpHandler: Send {
     /// Handles one parsed HTTP/1.1 `Request` and returns the `Response` to transmit.
@@ -23,6 +25,19 @@ pub trait HttpHandler: Send {
     /// handshake. Return `nil`, the default, to answer it with `handle`. A
     /// handler that wraps a `Router` should forward this call to it.
     func upgrade(_ request: Request) -> UpgradeReply? { nil }
+
+    /// Decide what to do with a request when its headers have arrived.
+    /// `request.body` is empty, and `request.bodyUnread` tells whether one
+    /// follows. The default collects the body and calls `handle`. A handler
+    /// that wraps a `Router` should forward this call to it.
+    func begin(_ request: Request) -> Intake {
+        .collect(atMost: nil, { whole in Answer.from(self.handle(whole)) })
+    }
+
+    /// Shape a refusal that the server makes by itself, such as `413` for a body
+    /// that is too large. The default sends the short text of the server. It
+    /// has five seconds, and then the client gets that text.
+    func refused(_ refusal: Refusal) -> Answer { Answer.text(refusal.status, refusal.text) }
 }
 
 /// The original request and the decoded parameters of one matched route.
@@ -58,19 +73,37 @@ pub struct RouterBuilder {
 
 impl RouterBuilder {
     /// Add a handler for this method and path pattern. Its captures must be safe to
-    /// share across requests.
+    /// share across requests. The limit of the server applies to the body.
     pub func route(_ method: Method, _ pattern: String, handler: (RoutedRequest) -> Response) -> RouterBuilder {
-        let answer = { (request: RoutedRequest) -> UpgradeReply in .refused(handler(request)) }
-        let entry = RouteSpec(method: method, pattern: pattern, switches: false, answer: answer)
-        return RouterBuilder(entries: self.entries.appending(entry))
+        self.adding(method, pattern, nil, .respond(handler))
+    }
+
+    /// The same with a limit for the body, which may be above the one of the
+    /// server. More than `atMost` bytes are refused with `413`, and the handler
+    /// does not run. Each method below has this form too.
+    pub func route(
+        _ method: Method, _ pattern: String, atMost: Int, handler: (RoutedRequest) -> Response
+    ) -> RouterBuilder {
+        self.adding(method, pattern, .some(atMost), .respond(handler))
     }
 
     /// Accept protocol switches on GET requests whose path matches `pattern`.
     /// Use `websocket.accept` in the handler for WebSockets. The handler also
     /// sees ordinary GET requests for this path and should refuse them.
     pub func upgrade(_ pattern: String, handler: (RoutedRequest) -> UpgradeReply) -> RouterBuilder {
-        let entry = RouteSpec(method: .get, pattern: pattern, switches: true, answer: handler)
-        return RouterBuilder(entries: self.entries.appending(entry))
+        self.adding(.get, pattern, nil, .switching(handler))
+    }
+
+    /// Give the body to the handler as it arrives, so that its size does not matter
+    /// for memory. The handler runs as soon as the headers are there and can answer
+    /// without reading. `atMost` limits the bytes, and `within` the whole time
+    /// until the body has ended. If a read fails, pass its error on with `?`, and
+    /// the client gets `413`, `408` or `400`.
+    pub func receive(
+        _ method: Method, _ pattern: String, atMost: Int, within: Duration,
+        handler: (RoutedRequest, BodyReader) -> Result<Answer, IOError>
+    ) -> RouterBuilder {
+        self.adding(method, pattern, .some(atMost), .receive(within, handler))
     }
 
     /// Handle GET requests whose path matches `pattern`.
@@ -78,9 +111,19 @@ impl RouterBuilder {
         self.route(.get, pattern, handler: handler)
     }
 
+    /// Handle GET requests with at most `atMost` bytes of body.
+    pub func get(_ pattern: String, atMost: Int, handler: (RoutedRequest) -> Response) -> RouterBuilder {
+        self.route(.get, pattern, atMost: atMost, handler: handler)
+    }
+
     /// Handle POST requests whose path matches `pattern`.
     pub func post(_ pattern: String, handler: (RoutedRequest) -> Response) -> RouterBuilder {
         self.route(.post, pattern, handler: handler)
+    }
+
+    /// Handle POST requests with at most `atMost` bytes of body.
+    pub func post(_ pattern: String, atMost: Int, handler: (RoutedRequest) -> Response) -> RouterBuilder {
+        self.route(.post, pattern, atMost: atMost, handler: handler)
     }
 
     /// Handle PUT requests whose path matches `pattern`.
@@ -88,14 +131,29 @@ impl RouterBuilder {
         self.route(.put, pattern, handler: handler)
     }
 
+    /// Handle PUT requests with at most `atMost` bytes of body.
+    pub func put(_ pattern: String, atMost: Int, handler: (RoutedRequest) -> Response) -> RouterBuilder {
+        self.route(.put, pattern, atMost: atMost, handler: handler)
+    }
+
     /// Handle PATCH requests whose path matches `pattern`.
     pub func patch(_ pattern: String, handler: (RoutedRequest) -> Response) -> RouterBuilder {
         self.route(.patch, pattern, handler: handler)
     }
 
+    /// Handle PATCH requests with at most `atMost` bytes of body.
+    pub func patch(_ pattern: String, atMost: Int, handler: (RoutedRequest) -> Response) -> RouterBuilder {
+        self.route(.patch, pattern, atMost: atMost, handler: handler)
+    }
+
     /// Handle DELETE requests whose path matches `pattern`.
     pub func delete(_ pattern: String, handler: (RoutedRequest) -> Response) -> RouterBuilder {
         self.route(.delete, pattern, handler: handler)
+    }
+
+    /// Handle DELETE requests with at most `atMost` bytes of body.
+    pub func delete(_ pattern: String, atMost: Int, handler: (RoutedRequest) -> Response) -> RouterBuilder {
+        self.route(.delete, pattern, atMost: atMost, handler: handler)
     }
 
     /// Handle HEAD requests for this pattern. The server writes only the response
@@ -104,9 +162,24 @@ impl RouterBuilder {
         self.route(.head, pattern, handler: handler)
     }
 
+    /// Handle HEAD requests with at most `atMost` bytes of body.
+    pub func head(_ pattern: String, atMost: Int, handler: (RoutedRequest) -> Response) -> RouterBuilder {
+        self.route(.head, pattern, atMost: atMost, handler: handler)
+    }
+
     /// Handle OPTIONS requests whose path matches `pattern`.
     pub func options(_ pattern: String, handler: (RoutedRequest) -> Response) -> RouterBuilder {
         self.route(.options, pattern, handler: handler)
+    }
+
+    /// Handle OPTIONS requests with at most `atMost` bytes of body.
+    pub func options(_ pattern: String, atMost: Int, handler: (RoutedRequest) -> Response) -> RouterBuilder {
+        self.route(.options, pattern, atMost: atMost, handler: handler)
+    }
+
+    func adding(_ method: Method, _ pattern: String, _ atMost: Int?, _ action: RouteAction) -> RouterBuilder {
+        let entry = RouteSpec(method: method, pattern: pattern, atMost: atMost, action: action)
+        return RouterBuilder(entries: self.entries.appending(entry))
     }
 
     /// Compile every pattern before a server binds. A malformed pattern
@@ -117,6 +190,7 @@ impl RouterBuilder {
             guard let segments = compilePattern(entry.pattern) else {
                 return .err(.invalidRoute(entry.pattern, entry.pattern))
             }
+            if (entry.atMost ?? 0) < 0 { return .err(.protocolError(f"negative body limit for {entry.pattern}")) }
             for old in routes {
                 if old.spec.method == entry.method && sameShape(old.segments, segments) {
                     return .err(.invalidRoute(old.spec.pattern, entry.pattern))
@@ -143,19 +217,26 @@ impl HttpHandler for Router {
     func handle(_ request: Request) -> Response {
         match self.find(request) {
             case let .failed(response) => { return response }
-            case let .matched(entry, route) => {
-                let run = entry.answer
-                if case let .refused(response) = run(route) { return response }
-                // This caller has no connection to hand over.
-                return Response.statusOnly(501)
-            }
+            case let .matched(entry, route) => { return entry.respond(route) }
         }
     }
 
     func upgrade(_ request: Request) -> UpgradeReply? {
-        guard case let .matched(entry, route) = self.find(request), entry.switches else { return nil }
-        let run = entry.answer
+        guard case let .matched(entry, route) = self.find(request), case let .switching(run) = entry.action else { return nil }
         return .some(run(route))
+    }
+
+    func begin(_ request: Request) -> Intake {
+        match self.find(request) {
+            // No route needs the body.
+            case let .failed(response) => { return .answer(Answer.from(response)) }
+            case let .matched(entry, route) => {
+                if case let .receive(within, run) = entry.action {
+                    return .receive(atMost: entry.atMost ?? 0, within: within, { body in run(route, body) })
+                }
+                return .collect(atMost: entry.atMost, { whole in Answer.from(entry.respond(route.copy(request: whole))) })
+            }
+        }
     }
 }
 
@@ -198,9 +279,28 @@ impl Router {
 struct RouteSpec {
     let method: Method
     let pattern: String
-    // Upgrade routes may switch protocols. Others always answer with a response.
-    let switches: Bool
-    let answer: ((RoutedRequest) -> UpgradeReply) & Send
+    let atMost: Int?
+    let action: RouteAction
+}
+
+enum RouteAction {
+    case respond(((RoutedRequest) -> Response) & Send)
+    case switching(((RoutedRequest) -> UpgradeReply) & Send)
+    case receive(Duration, ((RoutedRequest, BodyReader) -> Result<Answer, IOError>) & Send)
+}
+
+impl RouteSpec {
+    // Without a connection there is nothing to hand over or to read from.
+    func respond(_ route: RoutedRequest) -> Response {
+        match self.action {
+            case let .respond(run) => { return run(route) }
+            case let .switching(run) => {
+                if case let .refused(response) = run(route) { return response }
+            }
+            case .receive(_, _) => {}
+        }
+        return Response.statusOnly(501)
+    }
 }
 
 enum PathSegment {
