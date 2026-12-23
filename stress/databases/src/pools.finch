@@ -63,6 +63,17 @@ func pools<K: PoolKit>(_ report: Report, _ kit: K) {
     }
 }
 
+/// A ping between two queries must not change the session or the next answer.
+func pingsWhenIdle<C: sql.SqlExecutor & Send>(_ pool: C, session: String, opened: (C) -> Int) -> Result<Void, String> {
+    let before = one(pool, session)?
+    for n in 0..<5 {
+        tasks.sleep(milliseconds: 40)
+        same(echo(pool, n), .ok(n), "an answer after a ping")?
+    }
+    same(one(pool, session)?, before, "the session")?
+    return same(opened(pool), 1, "opened connections")
+}
+
 /// Tasks of an outer scope still send statements when their transaction ends. None of them
 /// may run after the ROLLBACK, because it would then stay.
 func lateStatements<C: sql.SqlExecutor & Send>(_ pool: C) -> Result<Void, String> {

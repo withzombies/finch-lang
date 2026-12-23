@@ -49,6 +49,9 @@ func checkPostgres(_ report: Report, _ s: Settings) {
     report.check("shared connection, another task's transaction") {
         outsider(done(kit.connect(), "connect")?, table: "outsider")
     }
+    report.check("pool pings a connection that was idle") {
+        pingsWhenIdle(kit.make(1).pingingAfterIdle(milliseconds: 20), session: kit.session()) { pool in kit.opened(pool) }
+    }
     report.check("driver kit") { kitPassed(connections.checkDriver(PgTested(server: postgres.PostgresServer.create(pgConfig(s))))) }
     report.check("types") { pgTypes(s) }
     report.check("type parameters") { pgTypeParameters(s) }
