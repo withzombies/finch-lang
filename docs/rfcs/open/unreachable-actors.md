@@ -1,10 +1,9 @@
 # RFC — Finding unreachable actors without slowing every task
 
-**Status** — Accepted in part, being built. **Step 1**, the divided counter, was accepted on
-23 December 2026. It is finished on the branch `wip/divided-retain-counter`, and lands on `main`
-after the shared connections and the full checks. **Step 2**, a search that does not hold others
-up, is proposed here. Its questions are answered, and the design waits for a review. *Today* describes the source at `9f482c16`
-(December 2026), before both.
+**Status** — Accepted on 23 December 2026, being built. **Step 1**, the divided counter, is
+finished on the branch `wip/divided-retain-counter` and lands on `main` after its full checks.
+**Step 2**, a search that does not hold others up, starts now on `wip/actor-search-pauses`. No
+question is open. *Today* describes the source at `9f482c16` (December 2026), before both.
 
 ## Summary
 

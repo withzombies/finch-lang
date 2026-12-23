@@ -2,8 +2,8 @@
 
 **Status** — Accepted in part. Step 2, [the divided counter](unreachable-actors.md), is finished on
 the branch `wip/divided-retain-counter` and lands after the shared connections. A new Wisp
-measurement then decides about borrowing (step 3). It is accepted if Wisp answers at least 10%
-more requests with 8 tasks. All questions are answered. *Today* describes the source at `f7fac2d7` (December 2026), before the repair.
+measurement follows. Ryan wants borrowing (step 3) as well. It starts with the prototype, and stays
+if Wisp answers at least 10% more requests with 8 tasks. All questions are answered. *Today* describes the source at `f7fac2d7` (December 2026), before the repair.
 Measurements used the compiler installed on 22 December, which is a few commits older.
 [What was checked](#what-was-checked) separates what we ran, what we read and what we guess.
 

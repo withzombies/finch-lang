@@ -1,7 +1,7 @@
 # RFC — Read SQL rows one at a time
 
-**Status** — Accepted on 23 December 2026, not implemented. It starts after the
-shared connections. [Question 7](#unresolved-questions) is open. *Today* describes the compiler and
+**Status** — Accepted on 23 December 2026, being built on
+`wip/row-streaming`. [Question 7](#unresolved-questions) is open. *Today* describes the compiler and
 library at `c3924a82` (December 2026). *Proposed* describes a possible design.
 The proposed API ran against a stand-in library with a fake driver. Driver
 behavior and timings come from throwaway changes to a copy of the drivers.

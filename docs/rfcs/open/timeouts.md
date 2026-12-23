@@ -1,8 +1,8 @@
 # RFC — What a timeout promises
 
-**Status** — Accepted on 23 December 2026, not implemented. The [plan](#plan) has the
-steps. Today's rules stay in force until each step lands. *Today* describes the compiler at `cc1fe49` (December
-2026). *Proposed* describes a possible change. The rules in force are in
+**Status** — Accepted on 23 December 2026, being built on `wip/timeout-contract`. The
+[plan](#plan) has the steps. Today's rules stay in force until each step lands. *Today*
+describes the compiler at `cc1fe49` (December 2026). *Proposed* describes a possible change. The rules in force are in
 [the tasks chapter](../../../guide/src/stdlib/tasks.md#taskswithtimeout).
 
 ## Summary

@@ -10,25 +10,25 @@ right where an old RFC differs.
 | RFC | State | What it needs |
 | --- | --- | --- |
 | [Sharing database connections between tasks](open/shared-connections.md) | Implemented, except row streaming | The RFC below. [Before and after](open/shared-connections.md#before-and-after-the-move) has the measurements. |
-| [Read SQL rows one at a time](open/streaming-queries.md) | Accepted | It starts after the shared connections. [One question](open/streaming-queries.md#unresolved-questions) has to be checked again. |
-| [What a timeout promises](open/timeouts.md) | Accepted | [Six steps](open/timeouts.md#plan). PostgreSQL follows the row streaming, which changes the same driver. |
+| [Read SQL rows one at a time](open/streaming-queries.md) | Being built | [One question](open/streaming-queries.md#unresolved-questions) is checked first. |
+| [What a timeout promises](open/timeouts.md) | Being built | [Steps 1 and 2](open/timeouts.md#plan) first. The driver changes follow the row streaming. |
 | [Letting a waiting task resume on another worker](open/task-migration.md) | Partly accepted | A test mode is being built, off by default. [Whether it becomes the default](open/task-migration.md#unresolved-questions) is open. |
-| [Finding unreachable actors without slowing every task](open/unreachable-actors.md) | Accepted in part | Step 1, the divided counter, is built and lands after the shared connections. Step 2, a search that holds up no calls, waits for a review. |
-| [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Accepted in part | The repair is built and lands next. Borrowing follows if Wisp gains at least 10%. |
+| [Finding unreachable actors without slowing every task](open/unreachable-actors.md) | Being built | Step 1, the divided counter, lands next. Step 2, a search that holds up no calls, has started. |
+| [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Accepted in part | The repair lands next. Then a Wisp measurement and a prototype of borrowing, which stays if Wisp gains at least 10%. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 
 ## Requested, without an RFC here yet
 
-These came from `finch-wisps` on 23 December 2026. None is
-accepted. The designs are in `crates/wisp/rfcs/` there.
+These came from `finch-wisps` on 23 December 2026. RFCs for the first two are being
+written here, and neither is accepted. The designs are in `crates/wisp/rfcs/` there.
 
 | Request | Written down in | First step |
 | --- | --- | --- |
 | Read a request body in pieces, with a limit for each route, and `http.MultipartReader` | `0002-uploads.md` | Try what browsers show if the answer comes before the body has arrived. Then one RFC, together with sending large replies in pieces. |
 | `sync.Cache`: bounded, values end after a time, one load for each key | `0004-cache.md` | Measure `ConcurrentMap` again with the divided counter, then an RFC |
-| A JSON error that says where the value was, such as `["address", "zip"]` | `0003-validation.md`, and issue 14 | Choose how `JsonError` carries the path |
-| The bounds of a `ClosedRange` | `0003-validation.md` | A small addition with tests, no RFC |
+| A JSON error that says where the value was, such as `["address", "zip"]` | `0003-validation.md`, and issue 14 | Being built |
+| The bounds of a `ClosedRange` | `0003-validation.md` | Being built, no RFC needed |
 
 ## Closed
 
