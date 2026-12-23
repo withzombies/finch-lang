@@ -42,8 +42,9 @@ closing result matters. It waits at most one second for a reply.
 
 Text must be valid UTF-8 across the whole message. Use `send(bytes:)`
 for binary data. `receive()` answers ping frames, skips pong frames and
-reassembles fragments. It acknowledges a peer close and delivers the
-close notice once. Later reads and writes return `.err(.closed)`.
+reassembles fragments. If another task is sending, the pong follows its
+message, and only the last ping gets one. `receive()` acknowledges a peer
+close and delivers the close notice once. Later reads and writes return `.err(.closed)`.
 
 ```finch
 import websocket

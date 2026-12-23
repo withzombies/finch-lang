@@ -294,7 +294,8 @@ release. Use `withTempFile` or `withTempDir` for a fixed lifetime. If you
 already have the object, call `file.use { … }` or `dir.use { … }`. Save
 a file with `persist(to:)` or keep the directory with `keep()`. Use
 `cleanup()` when you need to handle a removal error. Several tasks can use
-one file or directory. It is removed once.
+one file or directory. It is removed once. A write during `persist(to:)`
+reaches the new place, and a write after `cleanup()` returns `.notFound`.
 
 | API | Description |
 | :--- | :--- |

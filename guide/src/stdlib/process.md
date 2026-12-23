@@ -348,7 +348,8 @@ func main() -> Result<Void, process.ProcessError> {
 
 Some programs talk while you are still sending. Tasks can share the child,
 so one task can write while another reads. Each write stays whole, and each
-line goes to one reader.
+line goes to one reader. If a write is cancelled halfway, later writes
+return `.closed`, because they would continue the unfinished one.
 
 ```finch
 import process

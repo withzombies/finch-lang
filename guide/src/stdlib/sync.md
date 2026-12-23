@@ -271,6 +271,7 @@ func transfer(_ from: Mutex<Int>, _ to: Mutex<Int>, amount: Int) -> Transfer {
 ## `Semaphore` and `PermitAttempt`
 
 Counting semaphore for bounding concurrent access to pools, rate-limited backends, or external resources.
+A permit does not belong to a task. A block that asks the same semaphore again needs a second permit, and with none free it waits for itself.
 
 - **Construction**: `Semaphore(permits)` or `sync.Semaphore(permits)`, with at least one permit. A semaphore is not a signal. Zero permits, or releasing more than were acquired, traps. To wake another task, cancel a `tasks.Cancellation`.
 - **`Send`**: Always `Send`.
@@ -705,6 +706,7 @@ Alongside the low-level primitives above, `import sync` also provides reusable c
 
 - **`OnceFlag`**: Thread-safe (`Send`) one-shot latch backed by `Atomic<Int>`:
   - `OnceFlag.create() -> OnceFlag`, `isSet() -> Bool`, `tryClaim() -> Bool`, `callOnce(_ action: () -> Void) -> Bool`.
+  - `callOnce` does not make the other callers wait. The action may still run when they get `false`, and a cancelled action does not run again.
 - **`TokenBucket`**: Thread-safe (`Send`) token-bucket rate limiter backed by `Mutex`:
   - `TokenBucket.create(capacity: Int, initial: Int) -> TokenBucket`, `capacity() -> Int`, `available() -> Int`, `tryAcquire(_ count: Int) -> Bool`, `refill(_ count: Int) -> Int`.
 - **`BoundedQueue<T: Send>`**: Thread-safe (`Send`) bounded FIFO queue backed by `Mutex`:

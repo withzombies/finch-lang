@@ -52,6 +52,8 @@ impl OnceFlag {
     }
 
     /// Executes `action` if this call wins the one-shot claim, returning whether it ran.
+    /// The other callers do not wait, so `action` may still run when they get `false`.
+    /// The claim stays taken if `action` is cancelled.
     pub func callOnce(_ action: () -> Void) -> Bool {
         if self.tryClaim() {
             action()

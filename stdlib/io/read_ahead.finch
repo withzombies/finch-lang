@@ -82,7 +82,8 @@ impl ReadAhead {
     }
 
     /// Passes the waiting bytes to `parse` as an array and the offset of the first
-    /// one. Removes as many as `parse` reports and returns its other result.
+    /// one. Removes as many as `parse` reports and returns its other result. The
+    /// buffer is locked meanwhile, so a use of it from `parse` ends the program.
     pub func consume<T: Send>(_ parse: ([UInt8], Int) -> (Int, T)) -> T {
         self.held.withLock { held in
             held.consume(parse)

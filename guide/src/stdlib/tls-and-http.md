@@ -780,7 +780,8 @@ the final answer and can keep its body. Any other expectation gets `417`.
 If the process runs out of file descriptors, the server waits and tries
 to accept again. It retries at least once a second and keeps serving the
 connections it has. Keep `maxInFlight` and `maxDropping` together below the
-descriptor limit so that clients queue instead.
+descriptor limit so that clients queue instead. A handler that calls its own
+server needs a second worker. With none free, it waits for itself.
 
 `request.peer` is the address that connected. Use it for rate limits and
 access logs. Behind a proxy it is the proxy's address, so read
