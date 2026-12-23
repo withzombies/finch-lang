@@ -70,7 +70,7 @@ standard_modules! {
         "io/proxy_tests",
         "io/network",
     ],
-    "time" => STD_TIME ["time/duration"],
+    "time" => STD_TIME ["time/duration", "time/elapsed"],
     "math" => STD_MATH ["core/math", "core/modulus", "core/floating", "core/math_tests"],
     "strings" => STD_STRINGS [
         "core/strings",

@@ -1,0 +1,34 @@
+// Measure how long something takes. The clock never goes back, so a change of the
+// computer's time does not disturb it.
+//
+// ```finch
+// import time
+//
+// func main() {
+//     let start = time.elapsed()
+//     let took = time.elapsed().subtractingClamped(start)
+//     print(f"{took.asMilliseconds()} ms")
+// }
+// ```
+
+/// The time since the program first asked for it. It never goes back, also when
+/// somebody sets the clock of the computer. Only the difference between two calls
+/// has a meaning. Use `datetime` for the time of day.
+pub func elapsed() -> Duration {
+    Duration.milliseconds(rt_monotonic_micros() / 1000)
+}
+
+// Tests
+
+@Test
+func elapsedNeverGoesBackAndMovesWithTime() {
+    let first = elapsed()
+    var last = first
+    for _ in 0..<10_000 {
+        let now = elapsed()
+        #expect(now.millis >= last.millis)
+        last = now
+    }
+    while elapsed() == first {}
+    #expect(elapsed().subtractingClamped(first).millis >= 1)
+}

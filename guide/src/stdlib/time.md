@@ -64,6 +64,29 @@ let delay = Duration(millis: -1)
 | `scaled` | `pub func scaled(by factor: Int) -> Duration` | Multiplies the duration by a non-negative integer factor (`Duration.zero()` if `factor <= 0`). |
 | `compare` | `func compare(to other: Duration) -> Ordering` | `Comparable` conformance ordering shorter durations before longer ones. |
 
+### Measuring elapsed time
+
+`time.elapsed()` returns the time since the program first asked for it. It never
+goes back, not even when somebody sets the clock of the computer. A single result
+means nothing. The difference between two of them is the time in between.
+
+```finch
+import time
+
+func main() {
+    let start = time.elapsed()
+    var sum = 0
+    for n in 0..<1_000 { sum += n }
+    let took = time.elapsed().subtractingClamped(start)
+    precondition(sum == 499_500 && took.millis >= 0)
+}
+```
+
+A type that depends on time can take a clock as a parameter of the type
+`(() -> time.Duration) & Send`. A program passes `time.elapsed`. A test passes a
+closure and [moves the time itself](sync.md#a-test-that-does-not-wait).
+Use [`datetime`](#dates-times-and-time-zones-import-datetime) for the time of day.
+
 ---
 
 ## Usage with `tasks` and Codecs
