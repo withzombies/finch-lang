@@ -188,7 +188,7 @@ func main() {
 fn a_map_callback_that_asks_for_its_own_key_stops_the_program() {
     for release in [false, true] {
         let (dir, bin) = common::build_finch_profile("own_key", OWN_KEY, release);
-        for flag in ["same", "between", "change"] {
+        for (flag, line) in [("same", 8), ("between", 11), ("change", 14)] {
             let out = common::run_bounded(
                 Command::new(&bin).arg(flag).current_dir(dir.path()),
                 Duration::from_secs(10),
@@ -196,8 +196,9 @@ fn a_map_callback_that_asks_for_its_own_key_stops_the_program() {
             let error = String::from_utf8_lossy(&out.stderr);
             assert!(
                 error.starts_with(
-                    "finch runtime trap: this task already holds the mutex it is locking"
-                ) && error.contains("sync/concurrent.finch"),
+                    "finch runtime trap: this closure needs the key that it is working on at"
+                ) && error.contains(&format!(".finch:{line}:"))
+                    && !error.contains("stdlib/"),
                 "{flag} release={release}: {error}"
             );
             assert_eq!(out.status.signal(), Some(nix::libc::SIGABRT), "{flag}");

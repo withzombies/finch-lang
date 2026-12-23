@@ -63,9 +63,10 @@ pub const LIBRARY_CALL: u32 = 12;
 pub const LIBRARY_DIR: &str = "stdlib/";
 /// The library directory whose callers list their return addresses.
 pub const FLIGHTS_DIR: &str = "stdlib/sync/";
-/// Tasks wait here for a key. A mutex in this file is locked twice only by a
-/// closure that needs the key it is working on.
-pub const FLIGHTS_FILE: &str = "stdlib/sync/flights.finch";
+/// Tasks wait here for a key, of a `Cache` and of a `ConcurrentMap`. A mutex in
+/// these files is locked twice only by a closure that needs the key it is
+/// working on.
+pub const KEY_FILES: [&str; 2] = ["stdlib/sync/flights.finch", "stdlib/sync/concurrent.finch"];
 
 /// Runtime functions that name their caller's line in a message. The last
 /// three can warn about endlessly nested tasks. The others stop the program.

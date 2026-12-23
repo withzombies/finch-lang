@@ -61,7 +61,7 @@ pub(crate) fn mutex(error: &crate::sync::MutexError) -> ! {
     use crate::sync::MutexError;
     if matches!(error, MutexError::RecursiveAcquisition { .. })
         && let Some(caller) = crate::sched::traps::caller()
-        && caller.is_flight()
+        && caller.waits_for_key()
     {
         own_key(caller)
     }

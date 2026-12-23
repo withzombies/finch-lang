@@ -475,7 +475,7 @@ program stops, also when other keys lie between, as in `a` asks for `b` and `b`
 asks for `a`:
 
 ```text
-finch runtime trap: this task already holds the mutex it is locking at stdlib/sync/concurrent.finch:357:9
+finch runtime trap: this closure needs the key that it is working on at report.finch:4:44
 ```
 
 Two *tasks* can also wait for each other, if one computes `a` and asks for `b`

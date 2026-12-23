@@ -142,8 +142,10 @@ impl<'a> Caller<'a> {
 
     /// Return whether it waits for a key. A second lock is then a closure that
     /// waits for itself.
-    pub(crate) fn is_flight(&self) -> bool {
-        self.path == finch_abi::traps::FLIGHTS_FILE.as_bytes()
+    pub(crate) fn waits_for_key(&self) -> bool {
+        finch_abi::traps::KEY_FILES
+            .iter()
+            .any(|file| self.path == file.as_bytes())
     }
 
     /// Go up to the first caller outside the library. Every function in between
