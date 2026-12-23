@@ -10,7 +10,7 @@ right where an old RFC differs.
 | RFC | State | What it needs |
 | --- | --- | --- |
 | [Sharing database connections between tasks](open/shared-connections.md) | Implemented, except row streaming | The RFC below. [Before and after](open/shared-connections.md#before-and-after-the-move) has the measurements. |
-| [Read SQL rows one at a time](open/streaming-queries.md) | Being built | No question is open. |
+| [Read SQL rows one at a time](open/streaming-queries.md) | Built | Times on a quiet host. No question is open. |
 | [What a timeout promises](open/timeouts.md) | Being built | [Steps 1 and 2](open/timeouts.md#plan) and the HTTP half of step 3 are done. The driver changes follow the row streaming. |
 | [Letting a waiting task resume on another worker](open/task-migration.md) | Paused | Put aside by Ryan on 23 December 2026. The unfinished work is saved. |
 | [Finding unreachable actors without slowing every task](open/unreachable-actors.md) | Being built | Step 1, the divided counter, is on `main`. Step 2, a search that holds up no calls, has started. |

@@ -669,8 +669,7 @@ network round trip of 20 ms, and TLS.
 None. Question 7 is answered:
 
 7. **A task from an outer scope is refused, although it only had to wait.** Answered by Ryan
-   on 23 December 2026: yes, keep refusing. Checked on 23
-   December 2026 against the numbered transactions. It still happens, and it is the rule that
+   on 23 December 2026: yes, keep refusing. Checked against the numbered transactions, it still happens, and it is the rule that
    [decisions 1 and 2](shared-connections.md#decisions) chose. The error is now `.transaction`
    and says what to do. This task is started in `around`, a scope that was open before the
    transaction:
