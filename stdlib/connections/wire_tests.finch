@@ -295,3 +295,15 @@ func wireCustomTransportIsClosedAfterACancelledExchange() {
     stream.close()
     #expect(closes.count.read() == 1)
 }
+
+@Test
+func wireWaitsForTheRestOfAMessageWithoutTakingWhatArrived() {
+    let (client, server) = WireStream.memoryPair()
+    #expect(server.writeText("ab").isOk)
+    #expect(client.waitForMore().isOk && client.bufferedCount() == 2)
+    par let rest = server.writeText("c")
+    #expect(client.waitForMore().isOk)
+    #expect(rest.isOk && client.readExact(3) == .ok("abc".utf8.toArray()))
+    server.close()
+    #expect(client.waitForMore() == .err(.closed))
+}

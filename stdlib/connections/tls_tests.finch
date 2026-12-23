@@ -79,3 +79,29 @@ func cancellingASecureExchangeClosesTheConnectionUnderneath() {
     }
     #expect(run == .ok(true))
 }
+
+@Test
+func dialerStartsTlsAtOnceThroughAProxyAndClosesAStreamItCannotTrust() {
+    guard case let .some((id, trust)) = identityFor("db.example") else {
+        #expect(false)
+        return
+    }
+    for (name, isRight) in [("db.example", true), ("other.example", false)] {
+        let net = MemoryNetwork.create()
+        let server = net.listen("db:6380")
+        let proxy = net.listen("proxy:1080")
+        par let relayed = runSocks5Proxy(.memory(proxy), upstream: WireDialer.memory(net), count: 1)
+        par let served = server.accept().andThen { stream in
+            tls.TlsConnection.server(over: stream, config: tls.TlsServerConfig.fromIdentity(id))
+                .mapError { e in IOError.other(e.description()) }
+                .andThen { secure in secure.use { wire in wire.writeAll("hi\n".utf8.toArray()) } }
+        }
+        let route = WireDialer.socks5(proxyAddr: "proxy:1080", inner: WireDialer.memory(net))
+        let dialed = route.withTls(serverName: name, config: .some(trust)).dial("db:6380")
+        #expect(dialed.isOk == isRight)
+        if let stream = dialed.ok() { stream.use { wire in #expect(wire.readLine() == .ok("hi")) } }
+        // The relay ends only when the client has closed its stream.
+        #expect(served.isOk == isRight)
+        relayed
+    }
+}

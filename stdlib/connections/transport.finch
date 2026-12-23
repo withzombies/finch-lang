@@ -122,6 +122,13 @@ impl WireStream {
         }
     }
 
+    /// Waits until more bytes have arrived. A driver calls this when `consume` found only a
+    /// part of a message. At the end of the stream it fails with `.closed`.
+    pub func waitForMore() -> Result<Void, IOError> {
+        if let error = self.refusal() { return .err(error) }
+        return self.pending.bytes.fill(chunk: 65536, from: { n in self.rawReadSome(n) })
+    }
+
     /// Reads one byte.
     pub func readByte() -> Result<UInt8, IOError> {
         let one = self.readExact(1)?

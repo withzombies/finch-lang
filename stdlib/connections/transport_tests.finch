@@ -293,3 +293,13 @@ func dialersCloseTheStreamWhenTheProxyHangsUp() {
         listener.close()
     }
 }
+
+@Test
+func httpConnectAcceptsEverySuccessfulStatus() {
+    for (status, opens) in [("200 OK", true), ("204 No Content", true), ("2000 No", false), ("407 Login", false)] {
+        let (client, proxy) = WireStream.memoryPair()
+        #expect(proxy.writeText(f"HTTP/1.1 {status}\r\nVia: test\r\n\r\nhello\n").isOk)
+        let dialer = WireDialer.httpConnect(proxyAddr: "proxy:3128", inner: WireDialer.custom(OpenedStream(stream: client)))
+        #expect(dialer.dial("db:5432").andThen { stream in stream.readLine() }.ok() == (if opens { .some("hello") } else { nil }))
+    }
+}

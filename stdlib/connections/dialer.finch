@@ -126,6 +126,16 @@ impl WireDialer {
         return WireDialer(connector: c)
     }
 
+    /// Starts TLS as soon as this dialer has connected, for a server that expects it from the
+    /// first byte. The certificate must match `serverName`, a host name or an IP address.
+    /// Without `config`, only public certificate authorities are trusted.
+    ///
+    /// Add proxies first, and call this last. TLS then runs through them to the server.
+    pub func withTls(serverName: String, config: tls.TlsClientConfig? = nil) -> WireDialer {
+        let trust = config ?? tls.TlsClientConfig.defaultWebpki()
+        return WireDialer.withTlsUpgrade(TlsWireUpgrader(config: trust), serverName: serverName, inner: self)
+    }
+
     /// Opens a stream to `endpoint`.
     pub func dial(_ endpoint: String) -> Result<WireStream, IOError> {
         self.connector.connect(endpoint)
@@ -303,7 +313,9 @@ impl WireConnector for HttpConnectWireConnector {
 impl WireConnector for UpgradingWireConnector {
     func connect(_ endpoint: String) -> Result<WireStream, IOError> {
         let stream = self.inner.dial(endpoint)?
-        return stream.upgradeWith(self.upgrader, serverName: self.serverName)
+        let upgraded = stream.upgradeWith(self.upgrader, serverName: self.serverName)
+        if upgraded.isErr { stream.close() }
+        return upgraded
     }
 }
 
@@ -339,7 +351,8 @@ func httpConnectHandshake(_ stream: WireStream, _ request: String) -> Result<Voi
     if fields.count < 2 || !fields[0].hasPrefix("HTTP/1.") {
         return .err(.other(f"malformed HTTP CONNECT response: {status}"))
     }
-    if fields[1] != "200" {
+    // Every 2xx status opens the tunnel.
+    if fields[1].utf8.count != 3 || !fields[1].hasPrefix("2") {
         return .err(.other(f"HTTP CONNECT refused: {status}"))
     }
     while !(stream.readLine()?).isEmpty {}
