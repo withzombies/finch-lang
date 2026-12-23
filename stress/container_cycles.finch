@@ -1,0 +1,109 @@
+// A dead ring can hold containers whose elements own more than the edge that
+// closes the ring. Every reference in an element must end with the ring: the
+// strong edge, a weak observer behind an object, text, bytes and a lock.
+import process
+
+let released = Atomic(0)
+class Ticket {}
+impl Drop for Ticket {
+    func drop() { _ = released.add(1) }
+}
+
+class Observer {
+    weak var target: Node? = nil
+    let ticket: Ticket
+    let guarded: Mutex<[Int]>
+}
+
+struct Entry {
+    let edge: Node
+    let observer: Observer
+    let name: String
+    let bytes: [UInt8]
+}
+
+struct Key {
+    let edge: Node
+    let observer: Observer
+    let name: String
+}
+
+impl Equatable for Key {
+    func equals(_ other: Key) -> Bool { self.name == other.name }
+}
+
+impl Hashable for Key {
+    func hash(into h: Hasher) { h.combine(self.name) }
+}
+
+enum Link {
+    case none
+    case entry(Entry, String)
+    case observer(Observer)
+}
+
+class Node {
+    var entries: [Entry] = []
+    var names: [String: Entry] = [:]
+    var keys: [Key: String] = [:]
+    var members: Set<Key> = Set<Key>()
+    var links: [Link] = []
+    var maybe: [Entry?] = []
+    var calls: [() -> Int] = []
+    var nested: [[String: [Entry]]] = []
+}
+
+func watch(_ node: Node) -> Observer {
+    Observer(target: .some(node), ticket: Ticket(), guarded: Mutex([1, 2, 3]))
+}
+
+func entry(_ edge: Node, _ i: Int) -> Entry {
+    Entry(edge: edge, observer: watch(edge), name: f"entry {i}", bytes: f"bytes {i}".utf8.toArray())
+}
+
+func fill(_ node: Node, _ edge: Node, _ kind: Int) {
+    match kind {
+        case 0 => { node.entries = [entry(edge, 1), entry(node, 2)] }
+        case 1 => { node.names = ["one": entry(edge, 1), "two": entry(node, 2)] }
+        case 2 => {
+            node.keys = [Key(edge: edge, observer: watch(edge), name: "one"): f"value {kind}",
+                Key(edge: node, observer: watch(node), name: "two"): f"value {kind}"]
+        }
+        case 3 => {
+            node.members = Set.from([Key(edge: edge, observer: watch(edge), name: "one"),
+                Key(edge: node, observer: watch(node), name: "two")])
+        }
+        case 4 => { node.links = [.entry(entry(edge, 1), f"link {kind}"), .none, .observer(watch(node))] }
+        case 5 => { node.maybe = [.some(entry(edge, 1)), nil, .some(entry(node, 2))] }
+        case 6 => {
+            let first = entry(edge, 1)
+            let second = entry(node, 2)
+            node.calls = [{ first.bytes.count }, { second.name.count }]
+        }
+        case _ => { node.nested = [["one": [entry(edge, 1)]], ["two": [entry(node, 2)]]] }
+    }
+}
+
+// Each ring has two nodes, and each node two observers with a ticket.
+func ring(_ kind: Int) {
+    let a = Node()
+    let b = Node()
+    fill(a, b, kind)
+    fill(b, a, kind)
+}
+
+func rings(_ kind: Int, _ count: Int) -> Int {
+    for _ in 0..<count { ring(kind) }
+    return count
+}
+
+func main() {
+    let rounds = if process.args().contains("--heavy") { 2000 } else { 100 }
+    for kind in 0..<8 {
+        // The task collects its rings before it ends.
+        par let made = rings(kind, rounds)
+        precondition(made == rounds)
+        precondition(released.read() == (kind + 1) * rounds * 4)
+    }
+    print(f"ok container_cycles rounds={rounds} releases={released.read()}")
+}

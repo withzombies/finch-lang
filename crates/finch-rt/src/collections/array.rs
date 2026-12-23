@@ -285,7 +285,9 @@ unsafe fn release_elements(buf: *mut BufferHeader, meta: &ArrayMeta) {
 /// Releases the elements of an array in a dead cycle if the collector cannot
 /// see what they own. It has released the elements with strong references.
 /// The bytes of a secret array have none, but must be overwritten. Any other
-/// object stays as it is.
+/// object stays as it is. For a compiled type the visitor reaches every claim
+/// that the release callback gives up. A weak reference is a field of a class,
+/// whose own destructor ends it, and never part of an element.
 ///
 /// # Safety
 /// `obj` must be a live object that only the collector can reach.
