@@ -1222,6 +1222,19 @@ pub fn collect_package<'src>(
         }
     }
 
+    // A signature can name an associated type of a trait that is declared later, for
+    // example of a supertrait. So know the associated types of every trait first.
+    for &mid in &order {
+        let Some(lm) = loaded.modules.get(&mid) else {
+            continue;
+        };
+        for decl in lm.files.iter().flat_map(|f| &f.decls) {
+            if let DeclKind::Trait(t) = &decl.kind {
+                collect_trait_head(ctx, mid, lm.package_id, t, bag);
+            }
+        }
+    }
+
     // Pass 3: Collect struct/class/enum/trait members & signatures.
     for &mid in &order {
         let Some(lm) = loaded.modules.get(&mid) else {
@@ -1248,7 +1261,7 @@ pub fn collect_package<'src>(
                     ),
                     DeclKind::Enum(e) => collect_enum(ctx, mid, lm.package_id, e, bag),
                     DeclKind::Trait(t) => {
-                        collect_trait(ctx, mid, lm.package_id, t, &mut bodies, bag)
+                        collect_trait_methods(ctx, mid, lm.package_id, t, &mut bodies, bag)
                     }
                     _ => {}
                 }
@@ -2523,12 +2536,11 @@ fn collect_enum(
     );
 }
 
-fn collect_trait<'src>(
+fn collect_trait_head(
     ctx: &mut SemaContext,
     mid: ModuleId,
     pkg_id: PackageId,
-    t: &'src TraitDecl,
-    bodies: &mut FunctionBodies<'src>,
+    t: &TraitDecl,
     bag: &mut DiagnosticBag,
 ) {
     let Some(&def_id) = ctx
@@ -2584,7 +2596,6 @@ fn collect_trait<'src>(
         });
     }
 
-    // Insert trait shell first so method signatures can resolve `Self.Assoc` and bare `Assoc`.
     ctx.traits.insert(
         def_id,
         TraitInfo {
@@ -2593,14 +2604,32 @@ fn collect_trait<'src>(
             package_id: pkg_id,
             name: t.name.name.clone(),
             vis: to_vis(t.vis),
-            generics: generics.clone(),
-            supertraits: supertraits.clone(),
+            generics,
+            supertraits,
             assoc_types,
             methods: vec![],
             span: t.span,
         },
     );
+}
 
+fn collect_trait_methods<'src>(
+    ctx: &mut SemaContext,
+    mid: ModuleId,
+    pkg_id: PackageId,
+    t: &'src TraitDecl,
+    bodies: &mut FunctionBodies<'src>,
+    bag: &mut DiagnosticBag,
+) {
+    let Some((def_id, generics)) = ctx
+        .modules
+        .get(&mid)
+        .and_then(|m| m.types.get(&t.name.name))
+        .and_then(|id| ctx.traits.get(id))
+        .map(|info| (info.def_id, info.generics.clone()))
+    else {
+        return;
+    };
     let mut method_ids = Vec::new();
     for m in &t.methods {
         let mdef = collect_func_sig(

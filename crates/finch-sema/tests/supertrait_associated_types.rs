@@ -49,3 +49,13 @@ fn an_implementation_must_match_the_inherited_type() {
     assert!(text.contains("E0273"), "{text}");
     assert!(text.contains("expected `Result<Int, Failed>`"), "{text}");
 }
+
+#[test]
+fn the_supertrait_can_be_declared_later() {
+    let text = source("Int");
+    let start = text.find("trait Driver").expect("the supertrait");
+    let end = text.find("trait Tested").expect("the trait");
+    let moved = format!("{}{}{}", &text[..start], &text[end..], &text[start..end]);
+    let output = check_source("tested.finch", moved);
+    assert!(output.is_ok(), "{:#?}", output.diagnostics.diagnostics());
+}
