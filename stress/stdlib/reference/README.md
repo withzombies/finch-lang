@@ -142,6 +142,7 @@ also compare generated inputs against independent implementations.
 
 | Finch tests | Upstream projects | What the tests cover |
 | --- | --- | --- |
+| [`connections`](connections.finch) | Go, bb8, deadpool | Maximum age, broken connections, waiters of a closed pool |
 | [`sql`](sql.finch) | Go, CPython, rusqlite | Nullable blobs, repeated labels, wide rows |
 | [`sqlite`](sqlite.finch) | CPython, SQLx, better-sqlite3 | Rollback snapshots, empty blobs, partial rollback |
 | [`postgres`](../../../stdlib/postgres/reference_tests.finch) | pgx, node-postgres, Psycopg | Bind lengths, empty result metadata, both `bytea` formats |

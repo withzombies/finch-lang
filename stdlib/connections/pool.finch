@@ -113,6 +113,7 @@ impl<D: Driver & Send> Pool<D> {
             }
         }
         if let answer = answer { return answer }
+        if self.core.isClosed() { return .err(failure(.closed)) }
         let uses = self.core.slots.filter { slot in !slot.isFree() }.map { slot in slot.content.read() }.map { c in (c.purpose, c.since) }
         return .err(failure(stillBusy(waiting: self.waitLimit, for: f"one of {self.core.limit} connections", behind: uses)))
     }

@@ -1,0 +1,93 @@
+// How a pool treats old and broken connections and a close.
+
+import connections
+@Test import tasks
+
+enum RefError: Equatable, Debug { case problem(connections.Problem) }
+
+impl connections.ConnectionError for RefError {
+    static func from(_ problem: connections.Problem) -> RefError { .problem(problem) }
+}
+
+class RefServer {
+    let opened: Atomic<Int> = Atomic(0)
+    let closed: Atomic<Int> = Atomic(0)
+    // So many connections look broken when they come back.
+    let broken: Atomic<Int> = Atomic(0)
+}
+
+impl connections.Driver for RefServer {
+    func open() -> Result<Int, RefError> { .ok(self.opened.add(1)) }
+    func close(_ connection: Int) { _ = self.closed.add(1) }
+    func readiness(_ connection: Int) -> connections.Readiness {
+        if self.broken.read() > 0 {
+            _ = self.broken.add(-1)
+            return .unusable
+        }
+        return .ready
+    }
+}
+
+// Two loans at once open two connections. Only the older one passes the maximum age.
+// https://github.com/golang/go/blob/064367fc155b98a87caf3d7b2c421e8caf0519c2/src/database/sql/sql_test.go#L2970
+@Test
+func onlyTheConnectionPastItsMaximumAgeIsReplaced() {
+    let server = RefServer()
+    let pool = connections.Pool.of(server, limit: 2, maximumAge: .some(600))
+    let both = { () -> [Int] in
+        let inside = Atomic(0)
+        return [1, 2].parMapOrdered(limit: 2) { _ in
+            pool.withConnection { id in
+                _ = inside.add(1)
+                while inside.read() < 2 { tasks.sleep(milliseconds: 1) }
+                return .ok(id)
+            }.unwrapOr(-1)
+        }
+    }
+    let first = pool.withConnection { id in
+        tasks.sleep(milliseconds: 400)
+        return .ok(id)
+    }
+    #expect(first == .ok(1))
+    #expect(both().sorted(by: { a, b in a < b }) == [1, 2])
+    #expect(server.opened.read() == 2 && server.closed.read() == 0 && pool.idleCount() == 2)
+    tasks.sleep(milliseconds: 300)
+    #expect(both().sorted(by: { a, b in a < b }) == [2, 3])
+    #expect(server.opened.read() == 3 && server.closed.read() == 1)
+}
+
+// The place of a broken connection must be free for the next one.
+// https://github.com/djc/bb8/blob/8a9fa205b364a179c34b9fdc899e9375e014201e/bb8/tests/test.rs#L934
+@Test
+func brokenConnectionsDoNotUseUpThePool() {
+    let server = RefServer()
+    _ = server.broken.add(5)
+    let pool = connections.Pool.of(server, limit: 5)
+    let answers = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].parMap(limit: 10) { _ in
+        pool.waitingAtMost(milliseconds: 10_000).withConnection { id in .ok(id) }.isOk
+    }
+    #expect(!answers.contains(false) && server.closed.read() == 5)
+    #expect(pool.idleCount() == pool.openedCount() - 5)
+}
+
+// https://github.com/deadpool-rs/deadpool/blob/d136be10ac1b1b6f8ed7041497651f17b3ac5e9b/crates/deadpool/tests/managed.rs#L74
+@Test
+func closingRefusesTheWaiterAndEveryLaterCall() {
+    let server = RefServer()
+    let pool = connections.Pool.of(server, limit: 1)
+    let inside = Atomic(0)
+    par let holder = pool.withConnection { id in
+        _ = inside.add(1)
+        while inside.read() < 2 { tasks.sleep(milliseconds: 1) }
+        return .ok(id)
+    }
+    while inside.read() == 0 { tasks.sleep(milliseconds: 1) }
+    // This one is not told that the pool is busy, although its time runs out.
+    par let waiter = pool.waitingAtMost(milliseconds: 100).withConnection { id in .ok(id) }
+    tasks.sleep(milliseconds: 20)
+    pool.close()
+    #expect(waiter == .err(.problem(.closed)))
+    #expect(pool.waitingAtMost(milliseconds: 0).withConnection { id in .ok(id) } == .err(.problem(.closed)))
+    _ = inside.add(1)
+    #expect(holder == .ok(1) && pool.idleCount() == 0 && server.closed.read() == 1)
+}
