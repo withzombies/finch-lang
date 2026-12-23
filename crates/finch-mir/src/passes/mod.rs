@@ -1,6 +1,8 @@
 //! MIR optimization, ownership elaboration, and publication barrier passes.
 //!
 //! Check borrowed storage and publish actor fields before the ownership passes.
+//! First, [`tail_loop`] turns calls into loops and [`recursion`] prepares the
+//! functions that still call themselves to stop at their start.
 //! 1. [`cursor_sroa::run_cursor_sroa`] — scalar replacement of non-escaping
 //!    `Range` and `Array` cursors (before ARC expansion).
 //! 2. [`arc_elaborate::run_arc_elaboration`] — last-use `Copy -> Move`,
@@ -12,6 +14,7 @@ pub mod arc_elaborate;
 pub mod cursor_sroa;
 pub mod handoff;
 mod last_use;
+pub mod recursion;
 pub mod tail_loop;
 
 pub use arc_elaborate::{ArcElaborateStats, run_arc_elaboration};
@@ -65,6 +68,7 @@ pub fn run_function_pipeline(
 ) -> Result<PipelineStats, Vec<VerifyError>> {
     let calls = CallConventions::for_function(module, func);
     let errors = check_storage_borrows(module, func);
+    tail_loop::run_tail_loops(module, func);
     let stats = transform(module, func, &calls, true);
     finish(stats, errors, verify_function(module, func))
 }
@@ -82,10 +86,18 @@ pub(crate) fn run_module_passes(
     let mut errors = Vec::new();
     // Passes read layout definitions and callee conventions, never another
     // function body. Put every body back before the final verifier runs.
+    // The search for recursion between the two walks reads all of them.
     let calls = CallConventions::for_module(module);
     let mut functions = std::mem::take(&mut module.functions);
     for func in &mut functions {
         errors.extend(check_storage_borrows(module, func));
+        tail_loop::run_tail_loops(module, func);
+    }
+    module.functions = functions;
+    // Only calls that are still calls can make a function recursive.
+    recursion::run_recursion_stops(module);
+    let mut functions = std::mem::take(&mut module.functions);
+    for func in &mut functions {
         stats.add(transform(module, func, &calls, optimize));
     }
     module.functions = functions;
@@ -98,7 +110,6 @@ fn transform(
     calls: &CallConventions,
     optimize: bool,
 ) -> PipelineStats {
-    tail_loop::run_tail_loops(module, func);
     handoff::publish_initial_state(module, func);
     let cursor_sroa = if optimize {
         run_cursor_sroa(module, func)

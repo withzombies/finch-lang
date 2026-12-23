@@ -6,17 +6,17 @@ use std::hash::Hash;
 
 use crate::ids::DefId;
 
-pub(crate) struct Dependencies<N = DefId> {
+pub struct Dependencies<N = DefId> {
     users: HashMap<N, Vec<N>>,
     /// Strongly connected components with a cycle, including self-edges.
-    pub(crate) cycles: Vec<Vec<N>>,
+    pub cycles: Vec<Vec<N>>,
 }
 
 impl<N: Copy + Ord + Hash> Dependencies<N> {
     /// Kosaraju's two walks use explicit stacks so source-level nesting does
     /// not determine the depth of the compiler's native stack. A dependency
     /// outside the package (e.g. a prelude function) can be a leaf.
-    pub(crate) fn build<I: IntoIterator<Item = N>>(
+    pub fn build<I: IntoIterator<Item = N>>(
         roots: impl IntoIterator<Item = N>,
         dependencies: impl Fn(N) -> I,
     ) -> Self {

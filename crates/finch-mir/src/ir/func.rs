@@ -240,6 +240,10 @@ pub struct MirFunction {
     pub parent_waits: bool,
     /// `true` for `onExit` / `Drop.drop` functions that execute with cancellation masked.
     pub is_exit_action: bool,
+    /// Set on a function that can call itself. If its task has to stop when
+    /// it starts, this function runs instead. It takes the same arguments,
+    /// releases them and reports the cancellation.
+    pub stop: Option<FuncId>,
     /// Local slot declarations (`_0` return slot, `_1..` params, then user/temps).
     pub locals: Vec<LocalDecl>,
     /// Lexical and cleanup scopes (`scope#0` is root).
@@ -301,6 +305,7 @@ impl MirFunction {
             is_cancellable: true,
             parent_waits: false,
             is_exit_action: false,
+            stop: None,
             locals,
             scopes: vec![root_scope],
             exit_actions: Vec::new(),

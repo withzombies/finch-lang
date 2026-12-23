@@ -178,6 +178,9 @@ pub fn format_function(module: &MirModule, func: &MirFunction) -> String {
     if func.parent_waits {
         out.push_str(" [parent_waits]");
     }
+    if func.stop.is_some() {
+        out.push_str(" [stops_at_start]");
+    }
     out.push_str(" {\n");
 
     // Local declarations (non-parameter locals, including _0 return slot).

@@ -285,6 +285,10 @@ pub(super) fn emit_function(
         fb.finalize(target_cfg);
     }
 
+    if let Some(stop) = mir_fn.stop {
+        let stop = cg.func_ids[&stop];
+        cg.frame_costs.set_stop(clif_id, stop);
+    }
     let body = define_body(
         &mut cg.object_module,
         clif_id,
@@ -323,11 +327,15 @@ pub(super) fn emit_function(
         };
         cg.traps
             .record(sources, mir_fn, body, &ctx, &locations, &named);
-        if body != clif_id {
+        if body != clif_id
+            && let Some(calls) = cg.frame_costs.entry_calls(clif_id)
+        {
             // A walk from the library to the program also passes these entries.
-            let calls = cg.frame_costs.entry_calls(clif_id);
-            let growth = calls.len().saturating_sub(1);
-            let calls = if named.all { calls } else { &calls[growth..] };
+            let calls = if named.all {
+                &calls.all
+            } else {
+                calls.growth.as_slice()
+            };
             cg.traps.record_entry(sources, mir_fn, clif_id, calls);
         }
     }

@@ -11,7 +11,7 @@ pub mod exit_check;
 mod first_stores;
 mod formatting;
 mod generic_recursion;
-mod graph;
+pub mod graph;
 mod hints;
 pub mod hir;
 pub mod ids;

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use cranelift_codegen::binemit::Reloc;
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
-    AbiParam, InstBuilder, MemFlagsData, Signature, StackSlotData, StackSlotKind, types,
+    AbiParam, InstBuilder, MemFlagsData, Signature, SourceLoc, StackSlotData, StackSlotKind, types,
 };
 use cranelift_codegen::{Context, verify_function};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -22,6 +22,11 @@ use finch_mir::{MirCallee, MirModule, TerminatorKind};
 use crate::abi::known_runtime_signature;
 use crate::error::CodegenError;
 use crate::layout::PTR_CLIF_TYPE as PTR;
+
+/// Marks the call that grows the stack, whose address a trap report needs.
+fn growth_site() -> SourceLoc {
+    SourceLoc::new(1)
+}
 
 #[cfg(test)]
 mod tests;
@@ -75,17 +80,29 @@ pub(super) fn callee_first(mir: &MirModule) -> Vec<usize> {
     order
 }
 
+/// The return addresses in a checked entry.
+#[derive(Default)]
+pub(super) struct EntryCalls {
+    pub(super) all: Vec<u32>,
+    /// Where it resumes after its stack has grown.
+    pub(super) growth: Option<u32>,
+}
+
 #[derive(Default)]
 pub(super) struct FrameCosts {
     bounds: HashMap<FuncId, usize>,
-    /// The return addresses in each checked entry. The last one is where it
-    /// resumes after its stack has grown.
-    entries: HashMap<FuncId, Vec<u32>>,
+    entries: HashMap<FuncId, EntryCalls>,
+    /// What to run instead of a body whose task has to stop.
+    stops: HashMap<FuncId, FuncId>,
 }
 
 impl FrameCosts {
-    pub(super) fn entry_calls(&self, entry: FuncId) -> &[u32] {
-        self.entries.get(&entry).map_or(&[], Vec::as_slice)
+    pub(super) fn entry_calls(&self, entry: FuncId) -> Option<&EntryCalls> {
+        self.entries.get(&entry)
+    }
+
+    pub(super) fn set_stop(&mut self, entry: FuncId, stop: FuncId) {
+        self.stops.insert(entry, stop);
     }
 
     /// Account for every machine call, including ones introduced by the
@@ -166,7 +183,8 @@ pub(super) fn define(
         .define_function_bytes(body, u64::from(buffer.alignment), buffer.data(), &relocs)
         .map_err(error)?;
     if body != entry {
-        let calls = checked_entry(module, entry, body, &ctx.func.signature, bytes)?;
+        let stop = costs.stops.get(&entry).copied();
+        let calls = checked_entry(module, entry, body, stop, &ctx.func.signature, bytes)?;
         costs.entries.insert(entry, calls);
     }
     Ok(body)
@@ -203,9 +221,10 @@ fn checked_entry(
     module: &mut ObjectModule,
     entry: FuncId,
     body: FuncId,
+    stop: Option<FuncId>,
     sig: &Signature,
     bytes: usize,
-) -> Result<Vec<u32>, CodegenError> {
+) -> Result<EntryCalls, CodegenError> {
     let words = sig.params.len().max(1);
     if words > STACK_ENTRY_RESERVE / 8
         || sig.returns.len() > 1
@@ -247,6 +266,30 @@ fn checked_entry(
         fb.ins().return_(&values);
 
         fb.switch_to_block(extend);
+        if let Some(stop) = stop {
+            // No room can also mean that the task has to stop. Only a
+            // function that can call itself asks. It is on a cold path.
+            let asks = runtime_import(module, sig, symbols::RT_STACK_STOPS)?;
+            let asks = module.declare_func_in_func(asks, fb.func);
+            let call = fb.ins().call(asks, &[]);
+            let stops = fb.inst_results(call)[0];
+            let leave = fb.create_block();
+            let grow = fb.create_block();
+            fb.set_cold_block(leave);
+            fb.set_cold_block(grow);
+            fb.ins().brif(stops, leave, &[], grow, &[]);
+
+            fb.switch_to_block(leave);
+            let target = module.declare_func_in_func(stop, fb.func);
+            // An actor method's body also takes its call site.
+            let taken = fb.func.dfg.signatures[fb.func.dfg.ext_funcs[target].signature]
+                .params
+                .len();
+            let result = fb.ins().call(target, &args[..taken]);
+            let values = fb.inst_results(result).to_vec();
+            fb.ins().return_(&values);
+            fb.switch_to_block(grow);
+        }
         let packet = fb.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
             (words * 8) as u32,
@@ -260,7 +303,9 @@ fn checked_entry(
         let thunk = fb.ins().func_addr(PTR, resume);
         let size = fb.ins().iconst(PTR, (bytes + adapter_size) as i64);
         let grow_ref = module.declare_func_in_func(grow, fb.func);
+        fb.set_srcloc(growth_site());
         fb.ins().call(grow_ref, &[size, thunk, data]);
+        fb.set_srcloc(SourceLoc::default());
         if let Some(ret) = sig.returns.first() {
             let value = fb.ins().stack_load(PTR, ret.value_type, packet, 0);
             fb.ins().return_(&[value]);
@@ -275,12 +320,18 @@ fn checked_entry(
             "machine stack entry exceeds the caller's reserved space",
         ));
     }
-    // The cold block with the growth call comes last in the machine code.
-    let mut calls: Vec<_> = ctx.compiled_code().map_or_else(Vec::new, |code| {
-        code.buffer.call_sites().map(|call| call.ret_addr).collect()
-    });
-    calls.sort_unstable();
-    Ok(calls)
+    let Some(code) = ctx.compiled_code() else {
+        return Ok(EntryCalls::default());
+    };
+    let mut all: Vec<_> = code.buffer.call_sites().map(|c| c.ret_addr).collect();
+    all.sort_unstable();
+    let grows = code.buffer.get_srclocs_sorted().iter();
+    let grows: Vec<_> = grows.filter(|range| !range.loc.is_default()).collect();
+    let grows_at = |at: &u32| grows.iter().any(|r| r.start < *at && *at <= r.end);
+    Ok(EntryCalls {
+        growth: all.iter().copied().rfind(grows_at),
+        all,
+    })
 }
 
 fn resume_adapter(

@@ -115,3 +115,26 @@ fn recursive_unknown_indirect_and_oversized_calls_keep_a_checked_entry() {
         }
     }
 }
+
+/// A trap report looks up the address after the call that grows the stack.
+/// With a stop function the entry makes two more calls on its slow path.
+#[test]
+fn an_entry_that_can_stop_still_reports_the_call_that_grows() {
+    for target in targets() {
+        for level in [OptLevel::None, OptLevel::Speed] {
+            let m = &mut build_object_module("stops", target, level).unwrap();
+            let costs = &mut FrameCosts::default();
+            let plain = declare(m, "plain");
+            let this = declare(m, "recursive");
+            let stop = declare(m, "stop");
+            costs.set_stop(this, stop);
+            assert_ne!(define_calls(m, costs, plain, 0, &[plain]).0, plain);
+            assert_ne!(define_calls(m, costs, this, 0, &[this]).0, this);
+            let calls = |id| costs.entry_calls(id).expect("a checked entry");
+            let (before, after) = (calls(plain).growth, calls(this).growth);
+            assert_eq!(calls(this).all.len(), calls(plain).all.len() + 2);
+            assert!(before.is_some(), "{target:?} {level:?}");
+            assert!(after > before, "{target:?} {level:?}");
+        }
+    }
+}
