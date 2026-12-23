@@ -2,7 +2,7 @@
 """Check that independent tasks do not slow each other down.
 
 stress/parallel_scaling.finch repeats the same work in one task and in eight.
-Nothing is shared, so the time should stay close to that of one task while
+Except for the workloads in SHARED, nothing is shared, so the time should stay close to that of one task while
 there is a core for each. A much larger ratio means that the runtime or the
 library keeps state that all tasks touch. Each workload counts with its best
 round, so that other programs on the machine do not decide the result.
@@ -17,6 +17,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 TASKS = 8
+# All tasks read the same collection. Shown, but without a limit so far.
+SHARED = {"one-map", "one-cache"}
 
 
 def main():
@@ -58,7 +60,7 @@ def main():
     for name, (one, many) in best.items():
         ratio = many / max(one, 1)
         print(f"{name:14}{one:7} us{many:7} us{ratio:7.1f}x")
-        if ratio > args.limit:
+        if ratio > args.limit and name not in SHARED:
             slow.append(name)
     if slow:
         print(f"these tasks wait for each other: {', '.join(slow)}", file=sys.stderr)

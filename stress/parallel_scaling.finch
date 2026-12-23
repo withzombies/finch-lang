@@ -1,6 +1,7 @@
 // Independent work should take as long on several cores as on one.
 //
-// Every task repeats the same work and shares nothing with the others. A
+// Every task repeats the same work and shares nothing with the others, except in
+// the last two workloads. A
 // workload that slows down has found state that all tasks share, such as a
 // global counter or lock in the runtime. scripts/test-scaling.py checks the
 // ratios. It passes --times to get the microseconds of one task and of all.
@@ -120,6 +121,19 @@ func sharedClosures() -> Int {
 
 func apply(_ look: ((Int) -> Int) & Send, _ x: Int) -> Int { look(x) }
 
+// All tasks read one map or one cache here. These two are only reported.
+func reads(_ map: sync.ConcurrentMap<String, Int>) -> Int {
+    var n = 0
+    for i in 0..<20_000 { n += map.get(f"key {i & 31}") ?? 0 }
+    return n
+}
+
+func hits(_ cache: sync.Cache<String, Int, Never>) -> Int {
+    var n = 0
+    for i in 0..<20_000 { n += cache.get(f"key {i & 31}") { .ok(1) }.unwrapOr(0) }
+    return n
+}
+
 func run(_ work: () -> Int, tasks: Int) -> Int {
     let began = log.Instant.now()
     withScope { scope in
@@ -149,5 +163,10 @@ func main() {
     report("sharedobjects", tasks: tasks, sharedObjects)
     report("sharedclosures", tasks: tasks, sharedClosures)
     report("children", tasks: tasks, children)
+    let map = sync.ConcurrentMap<String, Int>.new()
+    for i in 0..<32 { _ = map.set(f"key {i}", 1) }
+    let cache = sync.Cache<String, Int, Never>.new(atMost: 1_000, lasting: nil)
+    report("one-map", tasks: tasks) { reads(map) }
+    report("one-cache", tasks: tasks) { hits(cache) }
     print(f"ok parallel_scaling tasks={tasks}")
 }

@@ -393,6 +393,8 @@ Tasks that share nothing should not slow each other down. The
 that repeats the same work in one task and in eight. It fails when a kind of
 work takes more than four times as long with eight. The usual cause is a
 counter or a lock that the whole process shares. It needs eight cores.
+Two more workloads read one `ConcurrentMap` and one `Cache` from all tasks.
+Their times are shown and have no limit yet.
 
 ```sh
 python3 -I scripts/test-scaling.py
