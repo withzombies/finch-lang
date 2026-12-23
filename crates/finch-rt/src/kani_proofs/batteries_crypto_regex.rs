@@ -740,13 +740,20 @@ unsafe fn assert_wiped_by_release(secret: *mut ObjHeader, bytes: &[u8; 2]) {
         );
         let array = secret.cast::<BufferHeader>();
         let meta = read_array_meta(array);
-        let wipes = meta
-            .ops
-            .release
-            .is_some_and(|release| core::ptr::fn_addr_eq(release, wipe_byte as ElemReleaseFn));
-        assert!(wipes, "the secret array is marked");
+        let Some(release) = meta.ops.release else {
+            panic!("the secret array is marked");
+        };
+        // Miri gives one function several addresses, so there the stored callback
+        // itself has to wipe the bytes.
+        #[cfg(not(miri))]
+        assert!(
+            core::ptr::fn_addr_eq(release, wipe_byte as ElemReleaseFn),
+            "the secret array is marked"
+        );
+        #[cfg(not(miri))]
+        let release: ElemReleaseFn = wipe_byte;
         for index in 0..bytes.len() {
-            wipe_byte(array_elem_ptr(array, &meta, index));
+            release(array_elem_ptr(array, &meta, index));
         }
         assert_eq!(
             Input::from_slot(&slot).bytes(),
