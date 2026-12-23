@@ -217,6 +217,9 @@ func sumIterable<C: Iterable>(_ items: C) -> Int where C.Item == Int {
 
 ### Conditional implementations
 
+A trait that requires another one can use its associated types, as in
+`trait Tested: Driver { func check(_ item: Self.Item) -> Bool }`.
+
 An `impl` can require a particular associated type. Here only sources
 that return an `Int` support `adjusted(by:)`. The method body can add
 an integer because the `where` clause guarantees the type of `fetch()`.
