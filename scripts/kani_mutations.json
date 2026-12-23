@@ -4315,7 +4315,10 @@
     "before": "if number == self.number {",
     "after": "if number <= self.number {",
     "harness": "kani_proofs::sqlite_rows::proof_sqlite_open_statement",
-    "expect": "an old number reaches no statement"
+    "expect": "an old number reaches no statement",
+    "related": [
+      "only its own number reaches a statement"
+    ]
   },
   {
     "id": "sqlite-error-drops-rows",
