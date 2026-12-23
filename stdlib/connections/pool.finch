@@ -58,6 +58,8 @@ class PoolCore<D: Driver & Send> {
     let driver: D
     let limit: Int
     let gate: Semaphore
+    let rows: [Row<D.Connection>]
+    // The places of all rows.
     let slots: [Slot<D.Connection>]
     let closed: Atomic<Int> = Atomic(0)
     let inUse: Atomic<Int> = Atomic(0)
@@ -72,10 +74,11 @@ impl<D: Driver & Send> Pool<D> {
     /// Creates an empty pool of at most `limit` connections, and at least one.
     pub static func of(_ driver: D, limit: Int) -> Pool<D> {
         let size = if limit < 1 { 1 } else { limit }
-        var slots: [Slot<D.Connection>] = []
-        for _ in 0..<size { slots = slots.appending(Slot<D.Connection>.empty()) }
+        let places: [Row<D.Connection>] = rows(size)
+        let slots = places.flatMap { row in row.slots }
         let core = PoolCore(
-            driver: driver, limit: size, gate: Semaphore(size), slots: slots, borrower: tasks.Scoped<Borrower?>(default: nil)
+            driver: driver, limit: size, gate: Semaphore(size), rows: places, slots: slots,
+            borrower: tasks.Scoped<Borrower?>(default: nil)
         )
         return Pool(core: core, waitLimit: defaultWaitMillis, checks: Checks(openLimit: defaultOpenMillis), held: nil)
     }
@@ -185,10 +188,14 @@ impl<D: Driver & Send> PoolCore<D> {
     func lend<T>(
         for purpose: String, _ checks: Checks<D.Connection, D.Failure>, _ body: (D.Connection) -> Result<T, D.Failure>
     ) -> Result<T, D.Failure> {
-        guard let slot = claimAny(self.slots, unless: self.closed) else { return .err(failure(.closed)) }
+        guard let slot = claimAny(self.rows, unless: self.closed) else { return .err(failure(.closed)) }
         var used: D.Connection? = nil
+        // A task that is cancelled now runs only the exit action.
+        var isCounted = false
         let result = scoped { () -> Result<T, D.Failure> in
-            self.count(self.inUse.add(1))
+            let now = self.inUse.add(1)
+            isCounted = true
+            self.count(now)
             let connection = self.connection(slot, purpose, checks)?
             used = .some(connection)
             return self.use(slot, connection, body)
@@ -196,7 +203,7 @@ impl<D: Driver & Send> PoolCore<D> {
             // A cancelled task leaves its connection in the slot. The next one looks at it.
             // If the pool closes, `takeWhenClosed` removes it, and this task has the last
             // reference.
-            _ = self.inUse.add(-1)
+            if isCounted { _ = self.inUse.add(-1) }
             slot.release()
         }
         if self.isClosed() {

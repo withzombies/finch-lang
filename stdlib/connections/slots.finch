@@ -22,7 +22,27 @@
 // precondition(inside == .ok(42) && pool.idleCount() == 1)
 // ```
 
+// Up to 62 neighbouring places. Looking at every place would make each call touch objects
+// that all cores share, so a call reads which ones are free from two numbers.
+struct Row<C: Send> {
+    let free: FreePlaces
+    let slots: [Slot<C>]
+}
+
+// One bit for each place. Only the task that has a place changes its bit: it clears the
+// bit after the claim, and sets it before it gives the place back. So adding is exact.
+class FreePlaces {
+    // Places that nobody has and that worked last time.
+    let ready: Atomic<Int> = Atomic(0)
+    // Those without a connection.
+    let empty: Atomic<Int> = Atomic(0)
+}
+
+let rowLength = 62
+
 class Slot<C: Send> {
+    let free: FreePlaces
+    let bit: Int
     // Above 0 while a task has the place or tries to get it. The one that raised it from 0
     // has it. Giving it back is one step, which also a cancelled task can still do.
     let claims: Atomic<Int> = Atomic(0)
@@ -57,20 +77,32 @@ impl Borrower {
 }
 
 impl<C: Send> Slot<C> {
-    static func empty() -> Slot<C> {
-        Slot(content: Mutex(Content(parked: nil, purpose: "", since: 0, isLent: false, opened: 0, evicted: 0)))
+    static func empty(_ free: FreePlaces, _ bit: Int) -> Slot<C> {
+        Slot(free: free, bit: bit, content: Mutex(Content(parked: nil, purpose: "", since: 0, isLent: false, opened: 0, evicted: 0)))
     }
 
     func isFree() -> Bool { self.claims.read() == 0 }
 
     func claim() -> Bool {
         if !self.isFree() { return false }
-        if self.claims.fetchAdd(1) == 0 { return true }
-        self.release()
+        if self.claims.fetchAdd(1) == 0 {
+            self.mark(-self.bit)
+            return true
+        }
+        _ = self.claims.add(-1)
         return false
     }
 
-    func release() { _ = self.claims.add(-1) }
+    // Only for the task that has the place.
+    func release() {
+        self.mark(self.bit)
+        _ = self.claims.add(-1)
+    }
+
+    // `used` is the same when the place is claimed as when it was given back.
+    func mark(_ change: Int) {
+        if self.used.read() > 0 { _ = self.free.ready.add(change) } else { _ = self.free.empty.add(change) }
+    }
 
     func setUsed(_ now: Int) { _ = self.used.add(now - self.used.read()) }
 
@@ -103,15 +135,54 @@ impl<C: Send> Slot<C> {
     }
 }
 
+impl<C: Send> Row<C> {
+    static func of(_ count: Int) -> Row<C> {
+        let free = FreePlaces()
+        var slots: [Slot<C>] = []
+        var bit = 1
+        for _ in 0..<count {
+            slots = slots.appending(Slot<C>.empty(free, bit))
+            _ = free.empty.add(bit)
+            bit = bit * 2
+        }
+        return Row(free: free, slots: slots)
+    }
+
+    // Claims the first of the places in `free` that is still free.
+    func claim(_ free: Int) -> Slot<C>? {
+        var rest = free
+        var index = 0
+        while rest > 0 {
+            if rest % 2 == 1 {
+                let slot = self.slots[index]
+                if slot.claim() { return .some(slot) }
+            }
+            rest = rest / 2
+            index += 1
+        }
+        return nil
+    }
+}
+
+func rows<C: Send>(_ count: Int) -> [Row<C>] {
+    var rows: [Row<C>] = []
+    var left = count
+    while left > 0 {
+        let length = if left < rowLength { left } else { rowLength }
+        rows = rows.appending(Row<C>.of(length))
+        left -= length
+    }
+    return rows
+}
+
 // Claims the first free place that has a connection, or else the first free one. So the same
-// few connections do the work when little is going on. Looking for the one that came back
-// last would do that too, but every task would have to visit every place. The caller has a
-// permit, so a place is free or about to be. Nil if the pool was closed, because closing
-// also claims places and can take long.
-func claimAny<C: Send>(_ slots: [Slot<C>], unless closed: Atomic<Int>) -> Slot<C>? {
+// few connections do the work when little is going on. The caller has a permit, so a place
+// is free or about to be. Nil if the pool was closed, because closing also claims places and
+// can take long.
+func claimAny<C: Send>(_ rows: [Row<C>], unless closed: Atomic<Int>) -> Slot<C>? {
     while closed.read() == 0 {
-        for slot in slots { if slot.used.read() > 0 && slot.claim() { return .some(slot) } }
-        for slot in slots { if slot.claim() { return .some(slot) } }
+        for row in rows { if let slot = row.claim(row.free.ready.read()) { return .some(slot) } }
+        for row in rows { if let slot = row.claim(row.free.empty.read()) { return .some(slot) } }
         // Other tasks were faster.
         tasks.yieldNow()
     }
