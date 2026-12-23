@@ -229,14 +229,16 @@ pub unsafe extern "C" fn header_write_cb(
 
 #[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
 mod os_impl {
-    use std::cell::RefCell;
     use std::ffi::{CStr, CString, c_char, c_int, c_long, c_void};
-    use std::sync::Once;
+    use std::sync::{Once, OnceLock};
+    use std::time::{Duration, Instant};
 
+    use crate::batteries_sys::http_idle::{IdlePool, origin_key};
     use crate::io::deadline::Deadline;
     use crate::sched::native::foreign;
     use crate::sched::poller_kqueue::PollDirection;
     use crate::sched::worker::{current_task, yield_current_task};
+    use crate::sync::semaphore::{NoPermit, PermitGuard, Semaphore};
 
     use super::*;
 
@@ -278,11 +280,15 @@ mod os_impl {
     const CURL_POLL_OUT: c_int = 2;
     const CURLMOPT_SOCKETFUNCTION: c_int = 20_001;
     const CURLMOPT_SOCKETDATA: c_int = 10_002;
+    const CURLMOPT_MAXCONNECTS: c_int = 6;
 
     /// Look at the transfer at least this often, like `curl_easy_perform`.
     const LONGEST_WAIT_MS: i64 = 1000;
-    /// Sessions with open connections that one thread keeps for later requests.
-    const IDLE_SESSIONS: usize = 8;
+    /// How long a session with an open connection waits for the next request.
+    const KEEP_IDLE: Duration = Duration::from_secs(90);
+    const MOST_IDLE: usize = 1024;
+    /// A session serves one origin and perhaps the target of a redirect.
+    const OPEN_CONNECTIONS: c_long = 2;
 
     // Verified against macOS SDK `<curl/curl.h>`.
     const CURLOPT_WRITEDATA: c_int = 10_001;
@@ -371,6 +377,11 @@ mod os_impl {
         sockets: *mut SocketInterests,
     }
 
+    // SAFETY: Curl lets any thread use its handles if only one does at a time. A
+    // session has one owner: a request, or the pool of idle sessions under its lock.
+    // KANI: proof_batt_sys_http_wire_and_headers
+    unsafe impl Send for CurlSession {}
+
     impl CurlSession {
         fn new() -> Result<Self, (u8, String)> {
             // SAFETY: Both functions allocate a new handle or return null on OOM.
@@ -396,6 +407,11 @@ mod os_impl {
                     multi,
                     CURLMOPT_SOCKETDATA,
                     sockets.cast::<c_void>(),
+                ))?;
+                check_multi(curl_multi_setopt(
+                    multi,
+                    CURLMOPT_MAXCONNECTS,
+                    OPEN_CONNECTIONS,
                 ))?;
             }
             Ok(session)
@@ -489,28 +505,70 @@ mod os_impl {
         Err((FS_ERR_OTHER, text.to_string_lossy().into_owned()))
     }
 
-    thread_local! {
-        // Requests of several tasks can overlap on one thread, so it keeps a few.
-        static IDLE: RefCell<Vec<CurlSession>> = const { RefCell::new(Vec::new()) };
+    /// Idle sessions of all threads.
+    fn idle() -> &'static IdlePool<CurlSession> {
+        static IDLE: OnceLock<IdlePool<CurlSession>> = OnceLock::new();
+        IDLE.get_or_init(|| IdlePool::new(session_limit().min(MOST_IDLE), KEEP_IDLE))
     }
 
-    /// A session taken from the current thread for one request. It goes back to the
-    /// thread on which the request ends, with its DNS cache, TLS sessions and live
-    /// connections and without a pointer into the request.
-    struct Lease(Option<CurlSession>);
+    /// How many requests run at once, and how many idle sessions stay: with up to
+    /// four descriptors each, together no more than the process may open.
+    fn session_limit() -> usize {
+        let files = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
+        let files = files.map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
+        (files / 8).max(8)
+    }
+
+    /// A request beyond the limit waits for its turn here and does not fail for lack
+    /// of descriptors. Returns what is left of its own time limit.
+    fn permit(timeout_ms: i64) -> Result<(PermitGuard<'static>, i64), (u8, String)> {
+        static RUNNING: OnceLock<Semaphore> = OnceLock::new();
+        let running = RUNNING.get_or_init(|| Semaphore::new(session_limit()));
+        let start = Instant::now();
+        let limit = u64::try_from(timeout_ms).unwrap_or(0);
+        // The network or a time limit ends the running requests, so this wait is
+        // never part of a deadlock.
+        let _external_wake = crate::sync::actor::waits::interruptible();
+        let permit = if limit == 0 {
+            running.acquire().map_err(NoPermit::Interrupted)
+        } else {
+            running.acquire_within(limit)
+        };
+        let waited = i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
+        match permit {
+            Ok(permit) if limit == 0 => Ok((permit, timeout_ms)),
+            Ok(permit) if waited < timeout_ms => Ok((permit, timeout_ms - waited)),
+            Ok(_) | Err(NoPermit::TooLate) => Err(timed_out()),
+            Err(NoPermit::Interrupted(_)) => Err(interrupted().err().unwrap_or_else(cancelled)),
+        }
+    }
+
+    /// A session taken from the idle ones for one request. After a complete reply it
+    /// goes back with its DNS cache, TLS sessions and live connections and without a
+    /// pointer into the request.
+    struct Lease {
+        session: Option<CurlSession>,
+        origin: String,
+        reusable: bool,
+    }
 
     impl Lease {
-        fn acquire() -> Result<(Self, *mut CurlEasy), (u8, String)> {
-            let idle = IDLE.try_with(|idle| idle.borrow_mut().pop()).ok().flatten();
-            let session = idle.map_or_else(CurlSession::new, Ok)?;
+        fn acquire(url: &str, version: u8) -> Result<(Self, *mut CurlEasy), (u8, String)> {
+            let origin = origin_key(url, version);
+            let session = idle().take(&origin, CurlSession::new)?;
             let easy = session.easy;
-            Ok((Self(Some(session)), easy))
+            let lease = Self {
+                session: Some(session),
+                origin,
+                reusable: false,
+            };
+            Ok((lease, easy))
         }
     }
 
     impl Drop for Lease {
         fn drop(&mut self) {
-            if let Some(session) = self.0.take() {
+            if let Some(session) = self.session.take() {
                 // SAFETY: Both handles are live. Curl closes the connection of an
                 // unfinished transfer and accepts an easy handle that was never
                 // attached. `curl_easy_reset` clears all request-scoped option pointers
@@ -520,12 +578,9 @@ mod os_impl {
                     curl_multi_remove_handle(session.multi, session.easy);
                     curl_easy_reset(session.easy);
                 }
-                let _ = IDLE.try_with(|idle| {
-                    let mut idle = idle.borrow_mut();
-                    if idle.len() < IDLE_SESSIONS {
-                        idle.push(session);
-                    }
-                });
+                if self.reusable {
+                    idle().give_back(std::mem::take(&mut self.origin), session);
+                }
             }
         }
     }
@@ -569,7 +624,7 @@ mod os_impl {
 
     impl Exchange {
         fn session(&self) -> Result<&CurlSession, (u8, String)> {
-            let session = self.lease.0.as_ref();
+            let session = self.lease.session.as_ref();
             session.ok_or_else(|| (FS_ERR_OTHER, "the curl session is gone".to_owned()))
         }
 
@@ -634,6 +689,8 @@ mod os_impl {
         url: &str,
         spec: &HttpRequestSpec<'_>,
     ) -> Result<Vec<u8>, (u8, String)> {
+        // Released after the session is idle again, so the next request can take it.
+        let (_permit, timeout_ms) = permit(spec.timeout_ms)?;
         // Curl writes here through pointers until the exchange is dropped. The
         // frame of a waiting task keeps its address.
         let mut body = BodyAccumulator {
@@ -642,18 +699,22 @@ mod os_impl {
         };
         let mut headers = HeaderAccumulator::default();
         let (body_ptr, headers_ptr) = (&raw mut body, &raw mut headers);
-        let exchange = foreign(|| prepare(method, url, spec, body_ptr, headers_ptr))?;
+        let mut exchange =
+            foreign(|| prepare(method, url, spec, timeout_ms, body_ptr, headers_ptr))?;
         let ended = exchange.run();
-        let status = foreign(move || {
+        let (ended, status) = foreign(move || {
             let status = exchange.status();
+            exchange.lease.reusable = matches!(ended, Ok(CURLE_OK));
             drop(exchange);
-            status
+            (ended, status)
         });
         match ended? {
             CURLE_OK => {
                 let (status, version) = status?;
-                encode_http_response_wire(status, version, &headers.headers, &body.bytes)
-                    .map_err(|m| (FS_ERR_OTHER, m.to_owned()))
+                foreign(|| {
+                    encode_http_response_wire(status, version, &headers.headers, &body.bytes)
+                })
+                .map_err(|m| (FS_ERR_OTHER, m.to_owned()))
             }
             _ if body.overflowed => Err((
                 FS_ERR_OTHER,
@@ -667,6 +728,7 @@ mod os_impl {
         method: &str,
         url: &str,
         spec: &HttpRequestSpec<'_>,
+        timeout_ms: i64,
         body: *mut BodyAccumulator,
         headers: *mut HeaderAccumulator,
     ) -> Result<Exchange, (u8, String)> {
@@ -703,7 +765,7 @@ mod os_impl {
         let write_fn: CurlWriteFn = body_write_cb;
         let header_fn: CurlWriteFn = header_write_cb;
 
-        let (lease, curl_ptr) = Lease::acquire()?;
+        let (lease, curl_ptr) = Lease::acquire(url, spec.version_pref)?;
         let header_list = slist.0;
         let exchange = Exchange {
             lease,
@@ -723,8 +785,8 @@ mod os_impl {
                 let follow: c_long = if spec.follow_redirects { 1 } else { 0 };
                 rc = curl_easy_setopt(curl_ptr, CURLOPT_FOLLOWLOCATION, follow);
             }
-            if rc == CURLE_OK && spec.timeout_ms > 0 {
-                let timeout_l = c_long::try_from(spec.timeout_ms).unwrap_or(c_long::MAX);
+            if rc == CURLE_OK && timeout_ms > 0 {
+                let timeout_l = c_long::try_from(timeout_ms).unwrap_or(c_long::MAX);
                 rc = curl_easy_setopt(curl_ptr, CURLOPT_TIMEOUT_MS, timeout_l);
             }
             if rc == CURLE_OK {
@@ -809,12 +871,22 @@ fn interrupted() -> Result<(), (u8, String)> {
         return Ok(());
     }
     if crate::scope::deadline::expired() {
-        return Err((
-            CURLE_OPERATION_TIMEDOUT,
-            "HTTP request timed out".to_owned(),
-        ));
+        return Err(timed_out());
     }
-    Err((FS_ERR_OTHER, "HTTP request cancelled".to_owned()))
+    Err(cancelled())
+}
+
+#[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
+fn timed_out() -> (u8, String) {
+    (
+        CURLE_OPERATION_TIMEDOUT,
+        "HTTP request timed out".to_owned(),
+    )
+}
+
+#[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
+fn cancelled() -> (u8, String) {
+    (FS_ERR_OTHER, "HTTP request cancelled".to_owned())
 }
 
 fn http_exchange(method: Input<'_>, url: Input<'_>, req_wire: Input<'_>) -> *mut ObjHeader {
@@ -835,9 +907,10 @@ fn http_exchange(method: Input<'_>, url: Input<'_>, req_wire: Input<'_>) -> *mut
         Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
     };
 
+    // Cleanup code, where cancellation is masked, has no deadline around it.
     let Some(limit) = crate::scope::deadline::limit_millis(
         spec.timeout_ms,
-        crate::scope::deadline::remaining_millis(),
+        crate::io::deadline::remaining_millis(),
     ) else {
         return alloc_err_wire(FS_ERR_OTHER, "HTTP request deadline expired");
     };

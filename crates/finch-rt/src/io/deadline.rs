@@ -148,6 +148,12 @@ fn task_limit() -> Option<Instant> {
     crate::scope::deadline::current()
 }
 
+/// What is left until the deadline around this task, if it applies here.
+pub(crate) fn remaining_millis() -> Option<i64> {
+    task_limit()?;
+    crate::scope::deadline::remaining_millis()
+}
+
 pub(crate) fn check_cancellation() -> Result<(), IoError> {
     // An enclosing timeout unwinds to its own boundary (.expired).
     // Only exhaustion of this operation's budget becomes .timedOut.

@@ -29,7 +29,11 @@ pub use zip_stream::*;
 pub mod datetime_rt;
 pub(crate) mod dispose;
 pub mod fs_rt;
+#[cfg_attr(any(miri, kani), allow(dead_code))]
+mod http_idle;
 pub mod http_rt;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux"), not(miri)))]
+mod http_tests;
 pub mod process_rt;
 pub mod sqlite_rt;
 pub mod watch_rt;

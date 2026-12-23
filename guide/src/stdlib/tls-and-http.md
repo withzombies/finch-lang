@@ -244,6 +244,13 @@ succeeds. A timeout of zero means no timeout. A negative one, such as the
 rest of a budget that has run out, returns `.timeout` and sends nothing.
 A request also stops when its task is cancelled. While it waits for the
 server it occupies no thread, so other tasks go on.
+
+Requests reuse connections. Any task can use one that an earlier request to
+the same host and port left open. A connection that nothing uses closes after
+about 90 seconds, at most 102. A process runs at most one request at a time for every eight files
+that it may open: 32 with the usual limit of 256 on macOS, and 128 with 1024.
+Further requests wait for their turn, and that wait counts towards their time
+limit. Raise the limit with `ulimit -n` if a program needs more at once.
 Check the status before decoding the payload.
 
 ```finch

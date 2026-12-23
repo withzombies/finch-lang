@@ -76,7 +76,7 @@ pub extern "C" fn rt_task_remaining_ms() -> i64 {
 }
 
 /// A guard owned by the calling task. Restores even on early return or panic.
-pub(super) struct Binding {
+pub(crate) struct Binding {
     task: Arc<Task>,
     previous: Option<Deadline>,
 }
@@ -87,7 +87,7 @@ impl Drop for Binding {
     }
 }
 
-pub(super) fn enter(start: Instant, milliseconds: u64, owner: ScopeId) -> Option<Binding> {
+pub(crate) fn enter(start: Instant, milliseconds: u64, owner: ScopeId) -> Option<Binding> {
     let task = current_task()?;
     // Use the same saturated nanosecond horizon as the scheduler timer queue.
     let budget = Duration::from_nanos(milliseconds.saturating_mul(1_000_000));

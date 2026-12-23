@@ -323,6 +323,10 @@ was necessary: a task that has started stays on its thread, so a request that bl
 thread could also hold up the task that wanted to cancel it. A SQLite query still blocks its
 thread. Its progress check notices a token, but only if the task that cancels can run.
 
+Because threads no longer limit the number of requests, the runtime does. The limit is one
+running request for every eight files that the process may open. All threads share the idle
+connections, sorted by host.
+
 The first one matters most. `http.Server` stops its handlers with a token, so
 it has to wait for one that is inside a SQLite query.
 
