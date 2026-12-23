@@ -17,7 +17,7 @@ func main() -> Result<Void, redis.RedisError> {
 }
 ```
 
-Finch provides one **database-agnostic `SqlExecutor` trait** (`sql`) implemented identically by **`sqlite`** (native `libsqlite3`), **`postgres`** (pure-Finch PostgreSQL v3.0 wire protocol with SCRAM-SHA-256 & STARTTLS), **`mysql`** (pure-Finch MySQL v10 prepared binary protocol with `caching_sha2_password` & `CLIENT_SSL` STARTTLS), and **`MockSqlDb`**—alongside a pure-Finch RESP2/RESP3 **`redis`** client and `KvStore` trait. Every client supports concurrent green-thread connection pooling and pluggable transports (TCP, SOCKS5, HTTP `CONNECT`, and in-memory test hubs).
+Finch provides one **database-agnostic `SqlExecutor` trait** (`sql`) implemented identically by **`sqlite`** (native `libsqlite3`), **`postgres`** (pure-Finch PostgreSQL v3.0 wire protocol with SCRAM-SHA-256 & STARTTLS), **`mysql`** (pure-Finch MySQL v10 prepared binary protocol with `caching_sha2_password` & `CLIENT_SSL` STARTTLS), and **`MockSqlDb`**—alongside a pure-Finch RESP2/RESP3 **`redis`** client and `KvStore` trait. PostgreSQL, MySQL and Redis can connect directly, through a SOCKS5 or HTTP `CONNECT` proxy, or in memory for tests. All of them share connections between tasks by the same rules, which come from one module. To add a client for another server, read [Writing a driver](writing-a-driver.md).
 
 ---
 
@@ -26,13 +26,13 @@ Finch provides one **database-agnostic `SqlExecutor` trait** (`sql`) implemented
 | API | Description |
 | :--- | :--- |
 | `SqlExecutor` | Core trait implemented by `SqliteDb`, `SqlitePool`, `PostgresConn`, `PostgresPool`, `MySqlConn`, `MySqlPool`, and `MockSqlDb`. |
-| `SqlPool<D>`, `SqlDriver` | The pool behind `PostgresPool` and `MySqlPool`, and what a driver tells it. |
+| `SqlPool<D>`, `SqlDriver` | The pool behind `PostgresPool` and `MySqlPool`, and what a driver tells it. See [Writing a driver](writing-a-driver.md#drivers-for-sql). |
 | `SqlValue`, `ToSqlValue`, `SqlRow`, `QueryResult`, `ExecOutcome`, `SqlError` | Typed SQL values, named/indexed row getters (`row.int("id")`, `row.text("name")`), and normalized errors (`.constraint`, `.syntax`, `.transaction`, `.server`, `.connection`). |
 | `SqlDialect` & `rewritePlaceholders` | Quote- and comment-aware placeholder rewriting between `$1, $2` and `?` across PostgreSQL, MySQL, and SQLite. |
 | `sql.exec`, `sql.execBatch`, `sql.execBatchTransactional` | Single and batched statement execution on any `DB: sql.SqlExecutor`. `execBatch` and `execBatchTransactional` return `Result<Int, SqlError>` (total `rowsAffected`; `.ok(0)` without contacting `db` for an empty batch). |
 | `sql.queryAll`, `sql.queryOne`, `sql.queryOptional`, `sql.withTransaction` | Generic helpers that work unchanged on any `DB: sql.SqlExecutor` (automatically pinning a single pool connection across transactions). |
 | `sql.decodeRow`, `SqlRow.decode()`, `sql.queryOneDecoded`, `sql.queryAllDecoded` | Synthesized `Decode` row mapping: matches exact column names first, then `camelCase` → `snake_case` (plus case-insensitive fallback), and accepts both SQL `Bool` and integer `0`/`1` (non-zero = `true`) for `Bool` fields, mapping `NULL` to `nil` for optionals and honoring declared field defaults. |
-| `connections.WireStream`, `WireDialer`, `WireTlsPolicy`, `Pool<D>` | Shared `Send` transport/proxy/STARTTLS/pooling substrate (`tcp`, `memory`, `socks5`, `httpConnect`, `withTlsUpgrade`). |
+| `connections.WireDialer`, `WireTlsPolicy` | How a driver reaches its server: `tcp`, `memory`, `socks5`, `httpConnect`, `withTls`. |
 
 ```finch
 import sql

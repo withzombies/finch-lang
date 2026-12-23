@@ -1,9 +1,11 @@
 # RFC — Sharing database connections between tasks
 
-**Status** — Accepted. Part 1 is implemented. Of part 2 the module, its test kit and all
-drivers are done. The guide chapter and row streaming are not. All
-[decisions](#decisions) are taken. Examples marked `ignore` show the proposed API and do
-not compile on their own.
+**Status** — Accepted and implemented, except for [row streaming](streaming-queries.md).
+All [decisions](#decisions) are taken. The guide describes the result in
+[Writing a driver](../../../guide/src/stdlib/writing-a-driver.md) and
+[SQL and Redis](../../../guide/src/stdlib/sql-and-redis.md). Some small calls became slower,
+as [the measurements](#before-and-after-the-move) show. The examples here do not compile on
+their own.
 
 ## Summary
 
@@ -379,8 +381,8 @@ recommendations:
 
 **Part 1**, in this order:
 
-1. *Done.* The number in `tx`, and decisions 1, 2 and 4. All the SQL drivers use one type
-   for this, `sql.SqlSession`, so most of the work is in one place.
+1. *Done.* The number in `tx`, and decisions 1, 2 and 4. All the SQL drivers used one type
+   for this, `sql.SqlSession`. Part 2 replaced it with `connections.Turns`.
 2. *Done.* A wait for a permit with a time limit. Before, `tasks.withTimeout { gate.acquire() }` could
    lose the permit for good. Then decision 3. The new error is `.busy`, and it says what
    each connection is used for.
@@ -393,9 +395,9 @@ recommendations:
 5. *Done.* Measure the pool with the new, faster mutexes. Choose between one list of free
    connections and a flag for each connection. It is a flag, for the reason
    [below](#one-list-or-a-flag-for-each-connection).
-6. Add the module and the test kit. *Done.* Then a guide chapter, "Writing a driver".
-7. Move the drivers and delete the old pools. *Done.*
-8. Build [row streaming](streaming-queries.md) on top.
+6. *Done.* Add the module, the test kit and a guide chapter, "Writing a driver".
+7. *Done.* Move the drivers and delete the old pools.
+8. *Open.* Build [row streaming](streaming-queries.md) on top.
 
 ### One list or a flag for each connection
 
@@ -425,6 +427,42 @@ so only the large differences mean anything:
 What still limits a block that does nothing is counting the references to the shared pool.
 That affects [every shared object](../../shared-object-calls.md) and not only this one.
 
+### Before and after the move
+
+These numbers are preliminary. They were taken on a Mac with 10 cores while other programs
+were running. A full comparison follows when all the work is done. "Before" is part 1 with
+the old pools. All values are calls per second.
+
+Real servers in containers, with a pool of 8. PostgreSQL and MySQL had one undisturbed round.
+Of the Redis runs, the first is shown:
+
+| Server | Request | 1 task | 10 tasks | 100 tasks |
+| --- | --- | --- | --- | --- |
+| PostgreSQL 19 | Query | 2,998 → 2,862 | 14,888 → 15,424 | 15,706 → 16,129 |
+| | Transaction | 1,307 → 1,287 | 6,134 → 5,970 | 6,097 → 5,934 |
+| MySQL 8.4 | Query | 2,055 → 1,963 | 8,547 → 8,559 | 8,583 → 8,462 |
+| | Transaction | 985 → 969 | 4,672 → 4,454 | 4,705 → 4,524 |
+| Redis 8.12 | `GET` | 3,503 → 3,144 | 18,832 → 16,659 | 18,939 → 18,416 |
+
+SQLite, with a pool of 10 and the median of nine rounds:
+
+| Work | 1 task | 10 tasks | 100 tasks |
+| --- | --- | --- | --- |
+| Read that computes for 0.1 ms | 9,700 → 9,500 | 16,300 → 49,300 | 18,300 → 50,300 |
+| Small read | 107,500 → 87,700 | 67,200 → 45,600 | 64,100 → 45,400 |
+| Transaction with a read and a write | 38,800 → 29,000 | 28,400 → 23,500 | 27,800 → 22,200 |
+
+Reads that do real work now use the cores. A small call costs 1 to 2 µs more, probably for
+the checks before and after each loan.
+
+Two results are worse and not explained yet:
+
+- With a pool of 100 and 100 tasks, Redis fell from about 33,000 to 16,200 `GET` per second,
+  and from 15,800 to 7,300 pipelines. This is one sample. Every task looks for a free place
+  from the first one on, which may be the reason. If so, the SQL pools have it too.
+- With a PostgreSQL server in memory and 10 tasks, transactions fell from 7,200–12,100 to
+  2,700–3,200 per second.
+
 ## What has been tested
 
 A prototype of `Link` and `Pool`, about 200 lines of plain Finch, served 64 tasks with
@@ -435,8 +473,7 @@ showed that a number in the connection refuses late use and still lets children 
 The module itself runs the test kit against scripted servers and against real ones:
 PostgreSQL 15 and 19, MySQL 8.4, MariaDB 11.8, Redis 8.12 and Valkey 9.2.
 
-Not tested: the cost of comparing the number. Earlier speed numbers were withdrawn, because
-the comparisons were not fair.
+Not measured on its own: the cost of comparing the number.
 
 SQLite had one more problem, which a separate change fixes. A task that waited for the
 write lock of the file blocked an OS thread, and the owner of the lock could need that

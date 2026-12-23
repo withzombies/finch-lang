@@ -75,6 +75,7 @@
   - [Tar and ZIP archives](stdlib/archives.md)
   - [Hashing, crypto and compression](stdlib/security-and-text.md)
   - [SQL and Redis](stdlib/sql-and-redis.md)
+  - [Writing a driver](stdlib/writing-a-driver.md)
   - [Logs and traces](stdlib/observability.md)
   - [Command-line arguments](stdlib/cli.md)
   - [Formatting and tables](stdlib/fmt.md)

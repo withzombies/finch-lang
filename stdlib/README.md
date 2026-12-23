@@ -18,7 +18,7 @@ to see edge cases and failure paths.
 | Starting a child process | [Commands](process/command.finch) | [Pipelines](process/pipeline_tests.finch), [explicit shell use](process/shell.finch) |
 | Iterating a second time | [Sources and iterators](iter/iter.finch) | [Pull adapters](iter/pull.finch), [tests](iter/pull_tests.finch) |
 | Handling text and bytes | [Strings](core/strings.finch) | [Encoding](core/text_encoding.finch), [integer parsing](core/integers.finch) |
-| Writing a client for a server | [Connections](connections/connections.finch) | [Turns and blocks](connections/link.finch), [pool](connections/pool.finch), [driver checks](connections/kit.finch), [example](connections/example_tests.finch) |
+| Writing a client for a server | [Guide](../guide/src/stdlib/writing-a-driver.md), [connections](connections/connections.finch) | [Turns and blocks](connections/link.finch), [pool](connections/pool.finch), [driver checks](connections/kit.finch), [example](connections/example_tests.finch) |
 | Reading database rows | [SQL](sql/sql.finch) | [Rows](sql/rows.finch), [decoding](sql/decoding.finch), [queries](sql/query_tests.finch) |
 | Styling output | [Terminal](term/term.finch) | [Styles](term/style.finch), [layout](term/layout.finch) |
 
