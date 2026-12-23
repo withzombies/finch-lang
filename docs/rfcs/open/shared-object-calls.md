@@ -1,8 +1,7 @@
 # RFC — Passing shared objects without waiting for other cores
 
-**Status** — Accepted in part. Step 2, [the divided counter](unreachable-actors.md), is finished on
-the branch `wip/divided-retain-counter` and lands after the shared connections. A new Wisp
-measurement follows. Ryan wants borrowing (step 3) as well. The prototype is built first. Then the
+**Status** — Accepted in part. Step 2, [the divided counter](unreachable-actors.md), is on `main`.
+Ryan wants borrowing (step 3) as well. The prototype is built first. Then the
 builds with and without it are compared on a quiet machine, in alternating runs, and it stays if
 Wisp answers at least 10% more requests with 8 tasks. All questions are answered. *Today* describes the source at `f7fac2d7` (December 2026), before the repair.
 Measurements used the compiler installed on 22 December, which is a few commits older.

@@ -1,8 +1,10 @@
 # Bug — All tasks meet at one counter
 
-**Status** — Open on `main`. The repair is finished on the branch `wip/divided-retain-counter` and
-lands after the shared connections: [divide the
-counter](rfcs/open/unreachable-actors.md#the-proposal-divide-the-counter).
+**Status** — Fixed on 23 December 2026. The counter is [divided into two parts for each
+core](rfcs/open/unreachable-actors.md#the-proposal-divide-the-counter). In
+`stress/parallel_scaling.finch`, eight tasks with a shared object each took 73 to 84 times as long
+as one task, and now 2.2 to 2.3 times. With a shared closure each it was 124 to 125 times, and now
+1.4 times. How much a Wisp server gains is not measured yet. The text below describes the state before.
 
 **Severity** — High for servers. Programs stay correct, but more cores do not make them
 faster.

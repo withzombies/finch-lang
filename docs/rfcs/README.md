@@ -13,8 +13,8 @@ right where an old RFC differs.
 | [Read SQL rows one at a time](open/streaming-queries.md) | Being built | [One question](open/streaming-queries.md#unresolved-questions) is checked first. |
 | [What a timeout promises](open/timeouts.md) | Being built | [Steps 1 and 2](open/timeouts.md#plan) first. The driver changes follow the row streaming. |
 | [Letting a waiting task resume on another worker](open/task-migration.md) | Partly accepted | A test mode is being built, off by default. [Whether it becomes the default](open/task-migration.md#unresolved-questions) is open. |
-| [Finding unreachable actors without slowing every task](open/unreachable-actors.md) | Being built | Step 1, the divided counter, lands next. Step 2, a search that holds up no calls, has started. |
-| [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Being built | The repair lands next. A prototype of borrowing has started, and stays if Wisp gains at least 10% on a quiet machine. |
+| [Finding unreachable actors without slowing every task](open/unreachable-actors.md) | Being built | Step 1, the divided counter, is on `main`. Step 2, a search that holds up no calls, has started. |
+| [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Being built | The divided counter is on `main`. A prototype of borrowing has started, and stays if Wisp gains at least 10% on a quiet machine. |
 | [A cache that loads each value once](open/sync-cache.md) | Being built | `getOrInsert` is repaired first. [Five questions](open/sync-cache.md#unresolved-questions) are built as recommended and can still change. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
