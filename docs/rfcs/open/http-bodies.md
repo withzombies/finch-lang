@@ -368,6 +368,8 @@ can cause a refusal. Five seconds is a guess.
 - `within` is the whole time from `begin` until the body has ended. It cannot be extended.
 - The rule of `readTimeoutMs` goes on: 30 seconds, plus time for at least 500 bytes a second. In a
   `receive` block it counts only while `read` waits, so a slow database is not the client's fault.
+  This rule has the hole that is described below: a client that quickly sends almost 16 MiB can then be
+  silent for about 9 hours. See [question 54](../questions.md).
 - **New for every reply:** the server sends pieces of at most 16 KiB, and the client has **60 seconds
   to take each one**. `writeTimeout:` on `Server.bind` changes this, and `nil` removes it.
 
@@ -380,7 +382,10 @@ For a reply this means that a client that took 50 MB may then stop for a day. In
 a client was not cut off, and with a time for each piece it was. The time must not be short either.
 On Linux, a client with a large buffer that took a steady 5,000 bytes a second let one write wait
 for 44 seconds. The server cannot see that such a client is alive. nginx and Apache use 60 seconds
-too. To hold a place, a client has to take about 270 bytes a second.
+too. Over a real network, a client at 3,000 bytes a second let one write wait for 45 seconds, and one
+at 1,000 bytes for 115 seconds. So 60 seconds cuts off clients below roughly 2,000 to 3,000 bytes a
+second, although 16 KiB in 60 seconds looks like 270. Whether that is right is
+[question 55](../questions.md).
 
 Limits are a `Duration`, as [decided for timeouts](timeouts.md#4-units).
 
