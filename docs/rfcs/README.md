@@ -15,7 +15,7 @@ right where an old RFC differs.
 | [Letting a waiting task resume on another worker](open/task-migration.md) | Partly accepted | A test mode is being built, off by default. [Whether it becomes the default](open/task-migration.md#unresolved-questions) is open. |
 | [Finding unreachable actors without slowing every task](open/unreachable-actors.md) | Being built | Step 1, the divided counter, lands next. Step 2, a search that holds up no calls, has started. |
 | [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Accepted in part | The repair lands next, then a prototype of borrowing. It stays if Wisp gains at least 10% on a quiet machine. |
-| [A cache that loads each value once](open/sync-cache.md) | Proposed | [Seven questions](open/sync-cache.md#unresolved-questions). The repair of `getOrInsert` can go first. |
+| [A cache that loads each value once](open/sync-cache.md) | Accepted in part | `getOrInsert` is being repaired. The cache has [five questions](open/sync-cache.md#unresolved-questions). |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 

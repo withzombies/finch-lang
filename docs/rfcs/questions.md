@@ -31,10 +31,6 @@ without these answers. They matter before moving becomes the default.
 
 [RFC](open/sync-cache.md#unresolved-questions). Asked for by Wisps. *Recommended: yes* to all.
 
-46. **Does the cache belong in the standard library,** with four settings and no more?
-47. **Shall `ConcurrentMap.getOrInsert` be repaired first, on its own?** Today it can stop the
-    program if its closure asks for another key, depending on the hash. It also holds up other
-    keys while the closure runs.
 48. **Is a bound by number enough for now?** Weights could follow.
 49. **Does the time of a value start when its load starts?** Wisps proposed the end of the load.
 50. **If loading anew fails while an old value is still served, does that caller get the error?**
