@@ -85,7 +85,7 @@ func cacheNeverShowsWhatWasForgottenBeforeTheQuestion() {
     for (atMost, staleFor) in [(4, 0), (4, 2_000), (1_000, 0), (1_000, 2_000)] {
         let hand = Hand()
         let cache = Cache<Int, Int, String>.new(
-            atMost: atMost, lasting: .some(ms(1_000)), staleFor: ms(staleFor),
+            atMost: atMost, lasting: ms(1_000), staleFor: ms(staleFor),
             clock: { ms(hand.at.read()) })
         var sources: [Source] = []
         for _ in 0..<8 { sources = sources.appending(Source()) }
@@ -143,7 +143,7 @@ func checkNothingIsLeft(_ cache: Cache<Int, Int, String>) {
 
 @Test
 func cacheCancelledLoadsLeaveNoRecordAndNoPermit() {
-    let cache = Cache<Int, Int, String>.new(atMost: 8, lasting: .some(ms(60_000)), staleFor: ms(60_000))
+    let cache = Cache<Int, Int, String>.new(atMost: 8, lasting: ms(60_000), staleFor: ms(60_000))
     let permits = Semaphore(4)
     let begun = Atomic(0)
     withScope { scope in

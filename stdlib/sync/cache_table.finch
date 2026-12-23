@@ -4,7 +4,7 @@
 // ```finch
 // import sync
 // func main() {
-//     let squares = sync.Cache<Int, Int, Never>.new(atMost: 4, lasting: nil)
+//     let squares = sync.Cache<Int, Int, Never>.new(atMost: 4)
 //     for n in 0..<100 { _ = squares.get(n) { .ok(n * n) } }
 //     precondition(squares.count() <= 4)
 // }

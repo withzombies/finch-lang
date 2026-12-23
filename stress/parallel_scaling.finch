@@ -165,7 +165,7 @@ func main() {
     report("children", tasks: tasks, children)
     let map = sync.ConcurrentMap<String, Int>.new()
     for i in 0..<32 { _ = map.set(f"key {i}", 1) }
-    let cache = sync.Cache<String, Int, Never>.new(atMost: 1_000, lasting: nil)
+    let cache = sync.Cache<String, Int, Never>.new(atMost: 1_000)
     report("one-map", tasks: tasks) { reads(map) }
     report("one-cache", tasks: tasks) { hits(cache) }
     print(f"ok parallel_scaling tasks={tasks}")

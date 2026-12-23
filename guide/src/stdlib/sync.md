@@ -510,7 +510,7 @@ func fetchWeather(_ city: String, _ calls: Atomic<Int>) -> Result<Weather, Weath
 
 func main() {
     let weather = sync.Cache<String, Weather, WeatherError>.new(
-        atMost: 10_000, lasting: .some(time.Duration.minutes(5)))
+        atMost: 10_000, lasting: time.Duration.minutes(5))
     let calls = Atomic(0)
     withScope { scope in
         for _ in 0..<100 {
@@ -530,8 +530,9 @@ and is not kept, so the next caller tries again.
 
 | Member | Signature | Description |
 | :--- | :--- | :--- |
-| `new` | `static func new(atMost: Int, lasting: time.Duration?) -> Cache<K, V, E>` | Creates an empty cache. |
-| | `staleFor: time.Duration` | May follow. Shows an old value for this long while a new one loads. |
+| `new` | `static func new(atMost: Int) -> Cache<K, V, E>` | Creates an empty cache whose values never end by time. |
+| | `static func new(atMost: Int, lasting: time.Duration) -> Cache<K, V, E>` | Creates one whose values end `lasting` after their load began. |
+| | `staleFor: time.Duration` | May follow `lasting`. Shows an old value for this long while a new one loads. |
 | | `clock: (() -> time.Duration) & Send` | May come last. Replaces [`time.elapsed`](time.md#measuring-elapsed-time) in a test. |
 | `get` | `func get(_ key: K, _ load: () -> Result<V, E>) -> Result<V, E>` | Returns the value, or loads it. |
 | `forget` | `func forget(_ key: K)` | Forgets one value, also one that is loading. |
@@ -543,7 +544,7 @@ and is not kept, so the next caller tries again.
 - **`atMost`** is a strict bound and counts running loads. It must be at least 2, or the
   program stops. Recently used keys are preferred. A full cache holds between half of
   `atMost` and all of it. The *size* of a value is not bounded.
-- **`lasting: nil`** keeps a value until it is forgotten or pushed out. Zero keeps
+- **Without `lasting`** a value stays until it is forgotten or pushed out. Zero keeps
   nothing, but callers at the same moment still share one load.
 - **`E`** is part of the type because those who wait get the same error. Use `Never` for
   a load that cannot fail.
@@ -571,7 +572,7 @@ func rename(_ names: Names, _ row: Row, _ id: Int, _ name: String) {
 }
 
 func main() {
-    let names = Names.new(atMost: 1_000, lasting: .some(time.Duration.minutes(1)))
+    let names = Names.new(atMost: 1_000, lasting: time.Duration.minutes(1))
     let row = Row(name: Mutex("wren"))
     precondition(names.get(7) { .ok(row.name.read()) } == .ok("wren"))
     rename(names, row, 7, "owl")
@@ -610,7 +611,7 @@ class Hand { let at: Atomic<Int> = Atomic(0) }
 func main() {
     let hand = Hand()
     let prices = sync.Cache<String, Int, String>.new(
-        atMost: 100, lasting: .some(time.Duration.minutes(5)), staleFor: time.Duration.minutes(1),
+        atMost: 100, lasting: time.Duration.minutes(5), staleFor: time.Duration.minutes(1),
         clock: { time.Duration.milliseconds(hand.at.read()) })
     precondition(prices.get("tea") { .ok(3) } == .ok(3))
     _ = hand.at.add(300_000)
@@ -676,7 +677,7 @@ class Hand { let at: Atomic<Int> = Atomic(0) }
 func main() {
     let hand = Hand()
     let cache = sync.Cache<String, Int, Never>.new(
-        atMost: 10, lasting: .some(time.Duration.minutes(5)),
+        atMost: 10, lasting: time.Duration.minutes(5),
         clock: { time.Duration.milliseconds(hand.at.read()) })
     precondition(cache.get("oslo") { .ok(1) } == .ok(1))
     _ = hand.at.add(299_999)
@@ -686,14 +687,14 @@ func main() {
 }
 ```
 
-**Reject** a period without `.some`. `lasting` is optional, and Finch does not wrap
-values for you (`E0371`).
+**Reject** `staleFor` or `clock` without `lasting`. A value that never ends by time has
+no old age to show, and nothing reads the clock (`E0236`).
 
 ```finch,compile_fail
 import sync
 import time
 
-let cache = sync.Cache<String, Int, Never>.new(atMost: 10, lasting: time.Duration.minutes(5))
+let cache = sync.Cache<String, Int, Never>.new(atMost: 10, staleFor: time.Duration.minutes(1))
 ```
 
 ---

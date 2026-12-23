@@ -14,7 +14,7 @@ typealias Tested = Cache<String, Int, String>
 // Values last 1,000 ms on a clock that only the test moves.
 func cacheAt(_ hand: Hand, atMost: Int = 64, staleFor: Int = 0) -> Tested {
     Tested.new(
-        atMost: atMost, lasting: .some(ms(1_000)), staleFor: ms(staleFor),
+        atMost: atMost, lasting: ms(1_000), staleFor: ms(staleFor),
         clock: { ms(hand.at.read()) })
 }
 
@@ -246,14 +246,18 @@ func cacheKeepsASlowLoadAsLongAsItsPeriods() {
 func cacheWithoutAnEndAndWithoutKeeping() {
     let hand = Hand()
     let clock: (() -> time.Duration) & Send = { ms(hand.at.read()) }
-    let forever = Tested.new(atMost: 4, lasting: nil, clock: clock)
+    let forever = Tested.build(
+        atMost: 4, ending: nil, staleFor: time.Duration.zero(), readBy: .some(clock))
     _ = forever.get("k") { .ok(1) }
     hand.move(Int.max)
     #expect(forever.get("k") { .ok(2) } == .ok(1))
     forever.forget("k")
     #expect(forever.get("k") { .ok(2) } == .ok(2))
+    let unlimited = Tested.new(atMost: 4)
+    _ = unlimited.get("k") { .ok(1) }
+    #expect(unlimited.get("k") { .ok(2) } == .ok(1))
 
-    let never = Tested.new(atMost: 4, lasting: .some(time.Duration.zero()))
+    let never = Tested.new(atMost: 4, lasting: time.Duration.zero())
     let slow = SlowLoad()
     let sum = Atomic(0)
     withScope { scope in

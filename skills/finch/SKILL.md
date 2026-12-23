@@ -359,7 +359,7 @@ import time
 
 func main() {
     let sizes = sync.Cache<String, Int, String>.new(
-        atMost: 1_000, lasting: .some(time.Duration.minutes(5)))
+        atMost: 1_000, lasting: time.Duration.minutes(5))
     precondition(sizes.get("a") { .ok(3) } == .ok(3))
     precondition(sizes.get("a") { .ok(4) } == .ok(3))
     sizes.forget("a")

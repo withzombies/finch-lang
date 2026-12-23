@@ -6,7 +6,7 @@
 // import time
 // func main() {
 //     let sizes = sync.Cache<String, Int, String>.new(
-//         atMost: 1_000, lasting: .some(time.Duration.minutes(5)))
+//         atMost: 1_000, lasting: time.Duration.minutes(5))
 //     let loads = Atomic(0)
 //     withScope { scope in
 //         for _ in 0..<100 {
@@ -41,35 +41,41 @@ pub class Cache<K: Hashable & Send, V: Send, E: Send> {
 typealias CacheClock = (() -> time.Duration) & Send
 
 impl<K: Hashable & Send, V: Send, E: Send> Cache<K, V, E> {
-    /// Create an empty cache for at most `atMost` values. Loads that are running count
-    /// too. Fewer than 2 stops the program. A value counts as old `lasting` after its
-    /// load began. With `nil` it has no end. With zero nothing is kept, but callers at
-    /// the same moment still share one load.
-    pub static func new(atMost: Int, lasting: time.Duration?) -> Cache<K, V, E> {
+    /// Create an empty cache whose values never end by time. `forget` still removes
+    /// them, and so does a full cache. It holds at most `atMost` values, and loads that
+    /// are running count too. Fewer than 2 stops the program.
+    pub static func new(atMost: Int) -> Cache<K, V, E> {
+        Cache<K, V, E>.build(atMost: atMost, ending: nil, staleFor: time.Duration.zero(), readBy: nil)
+    }
+
+    /// Create an empty cache whose values end `lasting` after their load began. With
+    /// zero nothing is kept, but callers at the same moment still share one load.
+    pub static func new(atMost: Int, lasting: time.Duration) -> Cache<K, V, E> {
         Cache<K, V, E>.new(atMost: atMost, lasting: lasting, staleFor: time.Duration.zero())
     }
 
     /// Show an old value for another `staleFor` while one caller loads a new one.
     /// Nobody else waits. The caller that loads gets the error if its load fails.
     pub static func new(
-        atMost: Int, lasting: time.Duration?, staleFor: time.Duration
+        atMost: Int, lasting: time.Duration, staleFor: time.Duration
     ) -> Cache<K, V, E> {
-        Cache<K, V, E>.new(atMost: atMost, lasting: lasting, staleFor: staleFor, readBy: nil)
+        Cache<K, V, E>.build(atMost: atMost, ending: .some(lasting), staleFor: staleFor, readBy: nil)
     }
 
     /// Take the time from `clock`, so that a test can move it. It must never go back.
     pub static func new(
-        atMost: Int, lasting: time.Duration?, clock: (() -> time.Duration) & Send
+        atMost: Int, lasting: time.Duration, clock: (() -> time.Duration) & Send
     ) -> Cache<K, V, E> {
         Cache<K, V, E>.new(
-            atMost: atMost, lasting: lasting, staleFor: time.Duration.zero(), readBy: .some(clock))
+            atMost: atMost, lasting: lasting, staleFor: time.Duration.zero(), clock: clock)
     }
 
     /// Set the bound, both periods and the clock.
     pub static func new(
-        atMost: Int, lasting: time.Duration?, staleFor: time.Duration, clock: (() -> time.Duration) & Send
+        atMost: Int, lasting: time.Duration, staleFor: time.Duration, clock: (() -> time.Duration) & Send
     ) -> Cache<K, V, E> {
-        Cache<K, V, E>.new(atMost: atMost, lasting: lasting, staleFor: staleFor, readBy: .some(clock))
+        Cache<K, V, E>.build(
+            atMost: atMost, ending: .some(lasting), staleFor: staleFor, readBy: .some(clock))
     }
 
     /// Return the value for `key`, or call `load` on this task to get it. Whoever asks
@@ -121,8 +127,8 @@ func cachePartCount(_ atMost: Int) -> Int {
 }
 
 impl<K: Hashable & Send, V: Send, E: Send> Cache<K, V, E> {
-    static func new(
-        atMost: Int, lasting: time.Duration?, staleFor: time.Duration,
+    static func build(
+        atMost: Int, ending lasting: time.Duration?, staleFor: time.Duration,
         readBy clock: CacheClock?
     ) -> Cache<K, V, E> {
         precondition(atMost >= 2)

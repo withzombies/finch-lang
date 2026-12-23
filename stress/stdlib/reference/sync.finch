@@ -58,7 +58,7 @@ class Hand { let at: Atomic<Int> = Atomic(0) }
 func anOldValueIsReadWithoutWaitingForItsReload() {
     let hand = Hand()
     let cache = sync.Cache<Int, Int, Never>.new(
-        atMost: 16, lasting: .some(time.Duration.minutes(1)), staleFor: time.Duration.minutes(1),
+        atMost: 16, lasting: time.Duration.minutes(1), staleFor: time.Duration.minutes(1),
         clock: { time.Duration.milliseconds(hand.at.read()) })
     #expect(cache.get(1) { .ok(10) } == .ok(10))
     _ = hand.at.add(60_000)
@@ -74,7 +74,7 @@ func anOldValueIsReadWithoutWaitingForItsReload() {
 // https://github.com/moka-rs/moka/blob/661777ee0d7aeffc8b05c019fa1c558457f01ef6/src/future/cache.rs#L4894
 @Test
 func anAbortedLoadLeavesItsKeyToTheNextCaller() {
-    let cache = sync.Cache<Int, Int, String>.new(atMost: 16, lasting: nil)
+    let cache = sync.Cache<Int, Int, String>.new(atMost: 16)
     let stop = tasks.Cancellation()
     let begun = Semaphore(1)
     begun.acquire()
@@ -99,7 +99,7 @@ func anAbortedLoadLeavesItsKeyToTheNextCaller() {
 // https://github.com/arthurprs/quick-cache/blob/c83355980eac6efeaf4fcee3dccd16285990e6f0/tests/loader_cleanup.rs#L8
 @Test
 func aFailedLoadReleasesItsKey() {
-    let cache = sync.Cache<String, Int, String>.new(atMost: 100, lasting: nil)
+    let cache = sync.Cache<String, Int, String>.new(atMost: 100)
     #expect(cache.get("failed-load") { .err("failed") } == .err("failed"))
     #expect(cache.count() == 0)
     #expect(cache.get("failed-load") { .ok(42) } == .ok(42))

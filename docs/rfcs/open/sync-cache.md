@@ -2,9 +2,8 @@
 
 **Status** — Accepted on 23 December 2026 and built on `wip/sync-cache`. It is not on `main` yet. It
 follows the repair of `getOrInsert` on `wip/callbacks-under-locks`, which contains the flights that
-the cache uses. The build follows the recommended answers to [five
-questions](#unresolved-questions), which Ryan can still change. *Today* describes the compiler and
-library at `86aa7140` (December 2026). Examples marked `ignore` need the new library. [What was
+the cache uses. No question is open. *Today* describes the compiler and library at `86aa7140`
+(December 2026). Examples marked `ignore` need the new library. [What was
 checked](#what-was-checked) separates what we ran, read and guess. No speed was measured yet.
 
 ## Summary
@@ -14,7 +13,7 @@ lets a hundred callers do the same work, and never forgets. This RFC proposes `s
 
 ```finch,ignore
 let weather = sync.Cache<String, Weather, WeatherError>.new(
-    atMost: 10_000, lasting: .some(time.Duration.minutes(5)))
+    atMost: 10_000, lasting: time.Duration.minutes(5))
 
 let today = weather.get(city) { fetchWeather(city) }?
 ```
@@ -117,7 +116,7 @@ func rename(_ birds: Birds, _ id: Int, _ name: String) -> Result<Void, SqlError>
 }
 
 func main() {
-    let birds = Birds.new(atMost: 1_000, lasting: .some(time.Duration.minutes(1)))
+    let birds = Birds.new(atMost: 1_000, lasting: time.Duration.minutes(1))
     // Give `birds` to every handler.
 }
 ```
@@ -168,7 +167,7 @@ Asking for a *different* key is fine.
 
 ```finch,ignore
 sync.Cache<String, Weather, WeatherError>.new(
-    atMost: 1_000, lasting: .some(time.Duration.minutes(5)), staleFor: time.Duration.minutes(1))
+    atMost: 1_000, lasting: time.Duration.minutes(5), staleFor: time.Duration.minutes(1))
 ```
 
 For one minute after a value ends, the first caller loads a new one and everybody else gets the old
@@ -183,7 +182,7 @@ class Hand { let at: Atomic<Int> = Atomic(0) }
 func weatherEndsAfterFiveMinutes() {
     let hand = Hand()
     let cache = sync.Cache<String, Int, Never>.new(
-        atMost: 10, lasting: .some(time.Duration.minutes(5)),
+        atMost: 10, lasting: time.Duration.minutes(5),
         clock: { time.Duration.milliseconds(hand.at.read()) })
     _ = cache.get("oslo") { .ok(1) }
     _ = hand.at.add(300_000)
@@ -199,8 +198,9 @@ func weatherEndsAfterFiveMinutes() {
 pub class Cache<K: Hashable & Send, V: Send, E: Send> { … }
 
 impl<K: Hashable & Send, V: Send, E: Send> Cache<K, V, E> {
-    pub static func new(atMost: Int, lasting: time.Duration?) -> Cache<K, V, E>
-    // The same, followed by `staleFor: time.Duration`,
+    pub static func new(atMost: Int) -> Cache<K, V, E>
+    pub static func new(atMost: Int, lasting: time.Duration) -> Cache<K, V, E>
+    // The second one, followed by `staleFor: time.Duration`,
     // by `clock: (() -> time.Duration) & Send`, or by both in this order.
 
     pub func get(_ key: K, _ load: () -> Result<V, E>) -> Result<V, E>
@@ -212,11 +212,11 @@ impl<K: Hashable & Send, V: Send, E: Send> Cache<K, V, E> {
 
 - `atMost` has no default. It must be at least 2, or the call stops the program.
 - `staleFor` is zero and `clock` is `time.elapsed` if they are left out. Finch allows only
-  constants as default arguments, so these are four functions with different labels.
-- `lasting` is optional, and Finch does not wrap a value on its own. The usual call therefore says
-  `lasting: .some(time.Duration.minutes(5))`.
-- `lasting: nil` means that a value has no end. Zero means that nothing is kept, but callers at the
-  same moment still share one load. This follows [the RFC about timeouts](timeouts.md#4-units).
+  constants as default arguments, so these are five functions with different labels.
+- Without `lasting`, a value never ends by time. `forget` and a full cache still remove it. Then
+  `staleFor` and `clock` would do nothing, and such a call does not compile.
+- Zero for `lasting` means that nothing is kept, but callers at the same moment still share one
+  load. This follows [the RFC about timeouts](timeouts.md#4-units).
 - `E` is part of the type because those who wait get the same error. For a load that cannot fail,
   use `Never`.
 - `time.elapsed` is new. It returns the time since the program started, from a clock that never goes
@@ -457,7 +457,7 @@ var v = await cache.GetOrCreateAsync(city, async cancel => await FetchWeather(ci
 | System | What it does | What it teaches |
 | --- | --- | --- |
 | **Go** `singleflight` | [`Do`](https://pkg.go.dev/golang.org/x/sync/singleflight) makes sure that "only one execution is in-flight for a given key". `Forget` lets later calls start again. The [source](https://github.com/golang/sync/blob/master/singleflight/singleflight.go) removes a finished call only if it is still the one in the map. | The same check as our one rule. `Do` has no parameter for cancellation. If the function uses the first caller's context, its cancellation becomes everyone's error. |
-| **Go** `groupcache` | [One process loads for all](https://github.com/golang/groupcache), and there are "neither cache expiration times, nor explicit cache evictions". A key always means the same value. | The cleanest answer to old values. It fits files and pictures, and `lasting: nil` serves them. |
+| **Go** `groupcache` | [One process loads for all](https://github.com/golang/groupcache), and there are "neither cache expiration times, nor explicit cache evictions". A key always means the same value. | The cleanest answer to old values. It fits files and pictures, and a cache without `lasting` serves them. |
 | **Java** `ConcurrentHashMap` | [`computeIfAbsent`](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/ConcurrentHashMap.html) may block other updates, "so the computation should be short and simple". A recursive update can throw an exception. | The problem of `getOrInsert`, solved with a warning. Finch can do better. |
 | **Java** Caffeine | [Refresh](https://github.com/ben-manes/caffeine/wiki/Refresh) returns the old value while a new one loads, and only logs a failure. [Bounds](https://github.com/ben-manes/caffeine/wiki/Eviction) by number or weight. Tests pass a `Ticker`. | Two periods, and a clock as a parameter. We return the failure to the caller who loaded. |
 | **Rust** moka | [`try_get_with`](https://docs.rs/moka/latest/moka/future/struct.Cache.html) shares a load among callers with the same error type. After a panic, another caller's future is used. | Without `E` in the type, sharing depends on something that the reader does not see. Another caller can take over. |
@@ -512,20 +512,20 @@ program of Wisps, before and after the divided counter.
 
 ## Unresolved questions
 
-46. **Does the cache belong in the standard library?** *Recommended: yes, with these four settings
-    and no more.*
-47. **Shall `getOrInsert` be repaired first, on its own?** `make` would still run once, and only
-    callers of the same key would wait. *Recommended: yes.*
-48. **Is a bound by number enough for now?** It must always be given. Values of very different sizes
-    would need a weight, which can be added later. *Recommended: yes.*
-49. **Does the time of a value start when its load starts?** The request says when it ends.
-    *Recommended: at the start, because then the promise is simple.*
-50. **Shall a caller in the `staleFor` period get the error if its load fails?** The alternative is
-    the old value without a word. *Recommended: yes, the error.*
-51. **Shall the program stop if a load asks for its own key?** It is a mistake in the program, and a
-    mutex does the same. *Recommended: yes.*
-52. **May the clock be a public parameter, with a new `time.elapsed`?** Otherwise users cannot test
-    their own code without waiting. *Recommended: yes.*
+None. Ryan answered them on 23 December 2026, as recommended:
+
+- **46.** The cache belongs in the standard library, with these four settings and no more.
+- **47.** `getOrInsert` is repaired first, on its own.
+- **48.** A bound by number is enough for now. Weights could follow.
+- **49.** The time of a value starts when its load starts.
+- **50.** If loading anew fails while an old value is still served, the caller that loaded gets the
+  error. The others keep getting the old value until its period is over.
+- **51.** The program stops if a load asks for its own key.
+- **52.** A test may pass its own clock, with the new `time.elapsed`.
+
+**Changed after the answers:** `lasting` was a `Duration?`. Finch does not wrap a value on its own,
+so every usual call had to say `lasting: .some(time.Duration.minutes(5))`. Now `lasting` is a plain
+`Duration`, and leaving it out replaces `nil`. The usual call is the short one.
 
 ## Future possibilities
 
@@ -541,10 +541,10 @@ program of Wisps, before and after the divided counter.
 
 **Run with the finished library** on macOS arm64 and Linux arm64, in release and debug builds: the
 73 tests of `stdlib/sync`. Those of the cache cover each row of the table of events, each rule for
-`staleFor`, both borders of a slow load, `lasting: nil`, and random operations against a simple
-model. 16 tasks with random cancellations leave no flight in the table and take no place for good. A
-trap in a load, a load that asks for its own key, one that does so through another key, and `atMost:
-1` each stop the program, and the message names the line of the user.
+`staleFor`, both borders of a slow load, a cache without `lasting`, and random operations against a
+simple model. 16 tasks with random cancellations leave no flight in the table and take no place for
+good. A trap in a load, a load that asks for its own key, one that does so through another key, and
+`atMost: 1` each stop the program, and the message names the line of the user.
 
 **Run on macOS arm64 only:** the examples in the guide, the API pages and the skill, the three
 adapted groups of cases, the two Kani proofs of the walk to that line with its mutation, and Miri
@@ -554,7 +554,9 @@ after five minutes.
 
 **Counted with the finished library.** Allocations and turns on Linux arm64, for `Int` keys and
 values. Each number is the difference between two runs of different length, divided by the calls. A
-turn that calls another method of the same part counts once.
+turn that calls another method of the same part counts once. Two of the three allocations of a hit
+come from the clock. A stored closure could lead back to the cache, so each release of the cache is
+noted for the cycle collector. Without that field a hit has one allocation.
 
 | One call | Allocations | Turns of the table part |
 | --- | --- | --- |

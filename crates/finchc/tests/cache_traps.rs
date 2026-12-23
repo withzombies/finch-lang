@@ -17,7 +17,7 @@ func total(_ numbers: Numbers) -> Int {
 
 func main() {
     let args = process.args()
-    let numbers = Numbers.new(atMost: if args.contains("small") { 1 } else { 100 }, lasting: nil)
+    let numbers = Numbers.new(atMost: if args.contains("small") { 1 } else { 100 })
     if args.contains("own") {
         print(numbers.get("total") { .ok(1 + total(numbers)) }.unwrapOr(0))
     }
