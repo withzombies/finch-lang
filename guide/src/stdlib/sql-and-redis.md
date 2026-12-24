@@ -306,7 +306,7 @@ password and works without TLS too.
 
 | Module | Key Types | Highlights |
 | :--- | :--- | :--- |
-| `import sqlite` | `SqliteDb`, `SqlitePool` (`Send`) | Native `libsqlite3`, `execBatch`, nested `withSavepoint`. File pools use WAL mode, a five second busy timeout and foreign key checks, and opening fails if these cannot be set. Also top-level `sqlite.open(_:)`, `sqlite.inMemory()`, and `sqlite.openPool(_:maxConnections:)`. |
+| `import sqlite` | `SqliteDb`, `SqlitePool` (`Send`) | Native `libsqlite3`, `execBatch`, nested `withSavepoint`. Every connection checks foreign keys and waits up to five seconds for a lock. File pools also use WAL mode. Opening fails if these cannot be set. Also top-level `sqlite.open(_:)`, `sqlite.inMemory()`, and `sqlite.openPool(_:maxConnections:)`. |
 | `import postgres` | `PostgresConfig`, `PostgresConn`, `PostgresPool` (`Send`) | PostgreSQL v3.0 wire protocol, 8-byte `SSLRequest` STARTTLS, RFC 5802/7677 `SCRAM-SHA-256`, pipelined Extended Query, SQLSTATE classification, SOCKS5 & HTTP `CONNECT` proxy support. |
 | `import mysql` | `MySqlConfig`, `MySqlConn`, `MySqlPool` (`Send`) | MySQL v10 binary protocol, `CLIENT_SSL` STARTTLS, `caching_sha2_password` & `mysql_native_password`, prepared binary statements (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`), `$1` -> `?` rewriting, SOCKS5 & HTTP `CONNECT` proxy support. |
 
@@ -672,6 +672,31 @@ func main() -> Result<Void, sql.SqlError> {
 ```
 
 Remember that a write that is stopped [ends its transaction](#the-database-can-end-a-transaction).
+
+### Foreign keys in SQLite
+
+SQLite itself leaves foreign keys unchecked. Finch turns the check on for every connection
+that can write, also in memory, so a test finds what the file would refuse. To rebuild a
+table that others refer to, turn it off first. SQLite ignores this inside a transaction:
+
+```finch
+import sql
+import sqlite
+
+func main() -> Result<Void, sql.SqlError> {
+    let db = sqlite.inMemory()?
+    _ = db.execBatch("CREATE TABLE nests (id INTEGER PRIMARY KEY); CREATE TABLE eggs (nest INT REFERENCES nests)")?
+    guard case .err(.constraint(_)) = sql.exec(db, "INSERT INTO eggs VALUES (7)") else { return .err(.closed) }
+    _ = db.execBatch("PRAGMA foreign_keys=OFF")?
+    // Rebuild the table here, and then look for rows without a partner.
+    let broken = db.query("PRAGMA foreign_key_check", params: [])?
+    precondition(broken.rows.isEmpty)
+    _ = db.execBatch("PRAGMA foreign_keys=ON")?
+    return .ok(())
+}
+```
+
+In a pool, do this with one connection of your own from `sqlite.open`.
 
 ### One SQLite statement or a batch
 

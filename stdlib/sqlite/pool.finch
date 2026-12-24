@@ -120,9 +120,9 @@ impl SqlitePool {
 
 impl connections.Driver for SqliteFile {
     func open() -> Result<SqliteDb, sql.SqlError> {
-        let id = openRawSqlite(self.path, flags: self.openFlags)?
-        let db = SqliteDb.over(id)
-        if let error = self.configure(db).err() {
+        let db = SqliteDb.opening(self.path, flags: self.openFlags)?
+        if self.openFlags != SQLITE_OPEN_RW_CREATE { return .ok(db) }
+        if let error = self.useWal(db).err() {
             db.close()
             return .err(error)
         }
@@ -144,18 +144,6 @@ impl connections.Driver for SqliteFile {
 }
 
 impl SqliteFile {
-    /// The first two settings need no file lock. Changing the journal mode
-    /// does, so it comes last.
-    func configure(_ db: SqliteDb) -> Result<Void, sql.SqlError> {
-        if self.openFlags == SQLITE_OPEN_MEMORY_MODE { return .ok(()) }
-        _ = db.execBatch(f"PRAGMA busy_timeout={lockWaitMillis}")?
-        if self.openFlags == SQLITE_OPEN_RW_CREATE {
-            _ = db.execBatch("PRAGMA foreign_keys=ON")?
-            return self.useWal(db)
-        }
-        return .ok(())
-    }
-
     /// SQLite ignores the busy timeout if several connections change a new
     /// file to WAL together. Only that refusal is worth another try.
     func useWal(_ db: SqliteDb) -> Result<Void, sql.SqlError> {

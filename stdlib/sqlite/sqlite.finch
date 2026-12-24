@@ -74,22 +74,33 @@ impl SqliteDb {
         return SqliteDb(handle: handle, turns: connections.Turns<sql.SqlError>.create { .ok(handle.undo()) })
     }
 
-    /// Opens a fresh private in-memory SQLite3 database.
+    // Every connection of Finch follows the same rules, alone or in a pool. Neither setting
+    // needs a lock on the file. WAL does, and stays in the file, so only a pool sets it.
+    static func opening(_ path: String, flags: Int) -> Result<SqliteDb, sql.SqlError> {
+        let db = SqliteDb.over(openRawSqlite(path, flags: flags)?)
+        let keys = if flags == SQLITE_OPEN_READONLY_MODE { "" } else { "PRAGMA foreign_keys=ON" }
+        if let error = db.execBatch(f"PRAGMA busy_timeout={lockWaitMillis}; {keys}").err() {
+            db.close()
+            return .err(error)
+        }
+        return .ok(db)
+    }
+
+    /// Opens a fresh private in-memory SQLite3 database, which checks foreign keys.
     pub static func openInMemory() -> Result<SqliteDb, sql.SqlError> {
-        let id = openRawSqlite(":memory:", flags: SQLITE_OPEN_MEMORY_MODE)?
-        return .ok(SqliteDb.over(id))
+        SqliteDb.opening(":memory:", flags: SQLITE_OPEN_MEMORY_MODE)
     }
 
-    /// Opens (or creates) a SQLite3 database file at `path`.
+    /// Opens (or creates) a SQLite3 database file at `path`. The connection checks foreign
+    /// keys and waits up to five seconds for a lock, like those of a pool.
     pub static func open(_ path: String) -> Result<SqliteDb, sql.SqlError> {
-        let id = openRawSqlite(path, flags: SQLITE_OPEN_RW_CREATE)?
-        return .ok(SqliteDb.over(id))
+        SqliteDb.opening(path, flags: SQLITE_OPEN_RW_CREATE)
     }
 
-    /// Opens an existing SQLite3 database file at `path` in read-only mode.
+    /// Opens an existing SQLite3 database file at `path` in read-only mode. The connection
+    /// waits up to five seconds for a lock.
     pub static func openReadOnly(_ path: String) -> Result<SqliteDb, sql.SqlError> {
-        let id = openRawSqlite(path, flags: SQLITE_OPEN_READONLY_MODE)?
-        return .ok(SqliteDb.over(id))
+        SqliteDb.opening(path, flags: SQLITE_OPEN_READONLY_MODE)
     }
 
     /// Returns `true` after `close()` has been called.

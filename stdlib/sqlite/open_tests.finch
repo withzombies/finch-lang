@@ -1,0 +1,35 @@
+// Every connection that Finch opens follows the same rules, alone or in a pool.
+
+@Test import tempfile
+
+func settings<DB: sql.SqlExecutor>(_ db: DB) -> Result<[Int], sql.SqlError> {
+    .ok([
+        sql.queryOne(db, "PRAGMA foreign_keys") { row in row.intAt(0) }?,
+        sql.queryOne(db, "PRAGMA busy_timeout") { row in row.intAt(0) }?,
+    ])
+}
+
+@Test
+func sqliteEveryConnectionChecksForeignKeysAndWaitsForALock() -> Result<Void, sql.SqlError> {
+    #expect(settings(inMemory()?) == .ok([1, 5000]))
+    #expect(settings(openPool(":memory:", maxConnections: 1)?) == .ok([1, 5000]))
+    let done = tempfile.withTempDir { dir in
+        .ok({ () -> Result<Void, sql.SqlError> in
+            let path = f"{dir.path()}/one.db"
+            let db = open(path)?
+            #expect(settings(db) == .ok([1, 5000]))
+            // A pool changes the file to WAL, one connection leaves it as it is.
+            #expect(sql.queryOne(db, "PRAGMA journal_mode") { row in row.textAt(0) } == .ok("delete"))
+            _ = db.execBatch("CREATE TABLE p (id INTEGER PRIMARY KEY); CREATE TABLE c (p INT REFERENCES p)")?
+            guard case .err(.constraint(_)) = sql.exec(db, "INSERT INTO c VALUES (1)") else {
+                #expect(false)
+                return .ok(())
+            }
+            #expect(settings(SqliteDb.openReadOnly(path)?).map { seen in seen[1] } == .ok(5000))
+            #expect(settings(openPool(path, maxConnections: 1)?) == .ok([1, 5000]))
+            return .ok(())
+        }())
+    }
+    #expect(done == .ok(.ok(())))
+    return .ok(())
+}

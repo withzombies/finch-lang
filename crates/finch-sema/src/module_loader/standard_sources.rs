@@ -262,6 +262,7 @@ standard_modules! {
         "sqlite/worker_tests",
         "sqlite/batch_tests",
         "sqlite/insert_id_tests",
+        "sqlite/open_tests",
         "sqlite/writer_tests",
         "sqlite/kit_tests",
     ],
