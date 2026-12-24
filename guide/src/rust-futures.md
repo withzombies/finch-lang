@@ -168,14 +168,15 @@ returns the reader's own error.
 
 ```finch
 import tasks
+import time
 
 func readWithin(_ milliseconds: Int, _ read: () -> Result<Int, String>) -> Result<Int, TimeoutError<String>> {
-    tasks.withTimeout(milliseconds: milliseconds) { read() }
+    tasks.withTimeout(time.Duration.milliseconds(milliseconds)) { read() }
 }
 
 func main() {
     let slow = readWithin(20) {
-        tasks.sleep(milliseconds: 1000)
+        tasks.sleep(time.Duration.seconds(1))
         return .ok(42)
     }
     precondition(slow == .err(.expired))

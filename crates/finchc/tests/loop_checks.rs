@@ -9,6 +9,7 @@ use std::time::Duration;
 
 const PROGRAM: &str = r#"
 import tasks
+import time
 
 class Node { let id: Int
     var next: Node? = nil }
@@ -48,7 +49,7 @@ func main() {
     print(mix(1000))
     print(rings(100_000) > 0)
     let rounds = Atomic(0)
-    let stopped = tasks.withTimeout(milliseconds: 50) { endless(rounds) }
+    let stopped = tasks.withTimeout(time.Duration.milliseconds(50)) { endless(rounds) }
     print(stopped.isErr && rounds.read() > 0)
 }
 "#;

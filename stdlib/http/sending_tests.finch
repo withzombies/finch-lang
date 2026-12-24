@@ -14,7 +14,7 @@ func withRawServer(
     secure: Bool = false, _ serve: ((tls.SocketLink, io.Socket, tasks.Cancellation) -> Bool) & Send,
     _ body: (RawSite) -> Bool
 ) -> Bool {
-    let run = tasks.withTimeout(milliseconds: 20_000) { () -> Result<Bool, IOError> in
+    let run = tasks.withTimeout(time.Duration.seconds(20)) { () -> Result<Bool, IOError> in
         guard let id = tls.SelfSignedIdentity.generate(["127.0.0.1"]).ok() else { return .ok(false) }
         return io.withListener("127.0.0.1:0") { listener in
             let done = tasks.Cancellation()
@@ -153,7 +153,7 @@ func aFailureThatIsNoAnswerStaysAnError() {
             httpWaitForSignal(done)
             return true
         }) { site in
-            let plan = Request.put(site.url).withTimeoutMs(0).withFile(path)
+            let plan = Request.put(site.url).withoutTimeout().withFile(path)
             let reply = site.client.upload(plan) { progress in
                 if progress.sent == 0 { precondition(fs.writeString(path, "short").isOk) }
             }

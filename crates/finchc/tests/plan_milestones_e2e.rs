@@ -1510,6 +1510,7 @@ fn dns_local_udp_tcp_fallback_records_errors_and_cancellation_in_both_profiles()
 import dns
 import ip
 import tasks
+import time
 
 func main() {
     guard case let .ok(server) = SocketAddress.parse("ENDPOINT") else {
@@ -1518,7 +1519,7 @@ func main() {
     }
     let client = DnsClient.at(server)
     // With 7 seconds the client asks again after 1 second and not earlier.
-    let v4 = client.query("birds.test.", type: .a, timeoutMs: 7000)
+    let v4 = client.query("birds.test.", type: .a, timeout: time.Duration.seconds(7))
     guard case let .ok(answer) = v4 else {
         precondition(false)
         return
@@ -1534,9 +1535,9 @@ func main() {
     // The fixture accepts two more TCP connections without reading a
     // UDP probe. The second TCP answer itself claims to be truncated.
     let stream = DnsClient.tcp(server)
-    precondition(stream.query("birds.test", type: .a, timeoutMs: 2000) == v4)
-    precondition(stream.query("birds.test", type: .a, timeoutMs: 2000) == .err(.protocolError))
-    guard case let .ok(ipv6) = client.query("birds.test", type: .aaaa, timeoutMs: 7000) else {
+    precondition(stream.query("birds.test", type: .a, timeout: time.Duration.seconds(2)) == v4)
+    precondition(stream.query("birds.test", type: .a, timeout: time.Duration.seconds(2)) == .err(.protocolError))
+    guard case let .ok(ipv6) = client.query("birds.test", type: .aaaa, timeout: time.Duration.seconds(7)) else {
         precondition(false)
         return
     }
@@ -1546,17 +1547,17 @@ func main() {
         return
     }
     precondition(ip6.description() == "2001:db8::7")
-    precondition(client.query("birds.test", type: .mx, timeoutMs: 7000) == .ok(DnsAnswer(records: [])))
-    precondition(client.query("birds.test", type: .ptr, timeoutMs: 7000) == .err(.nxDomain("birds.test")))
-    precondition(client.query("birds.test", type: .srv, timeoutMs: 7000) == .err(.refused(5)))
-    precondition(client.query("birds.test", type: .cname, timeoutMs: 7000) == .err(.temporaryFailure(2)))
-    precondition(client.query("birds.test", type: .txt, timeoutMs: 7000) == .err(.protocolError))
+    precondition(client.query("birds.test", type: .mx, timeout: time.Duration.seconds(7)) == .ok(DnsAnswer(records: [])))
+    precondition(client.query("birds.test", type: .ptr, timeout: time.Duration.seconds(7)) == .err(.nxDomain("birds.test")))
+    precondition(client.query("birds.test", type: .srv, timeout: time.Duration.seconds(7)) == .err(.refused(5)))
+    precondition(client.query("birds.test", type: .cname, timeout: time.Duration.seconds(7)) == .err(.temporaryFailure(2)))
+    precondition(client.query("birds.test", type: .txt, timeout: time.Duration.seconds(7)) == .err(.protocolError))
     // Two packets that belong to other questions come before these replies.
-    precondition(client.query("birds.test", type: .a, timeoutMs: 7000) == .ok(DnsAnswer(records: [])))
-    precondition(client.query("birds.test", type: .a, timeoutMs: 7000) == .ok(DnsAnswer(records: [])))
-    precondition(client.query("birds.test", type: .a, timeoutMs: 40) == .err(.timedOut))
-    let cancelled = tasks.withTimeout(milliseconds: 50) { () -> Result<DnsAnswer, ResolveError> in
-        return client.query("birds.test", type: .a, timeoutMs: 2000)
+    precondition(client.query("birds.test", type: .a, timeout: time.Duration.seconds(7)) == .ok(DnsAnswer(records: [])))
+    precondition(client.query("birds.test", type: .a, timeout: time.Duration.seconds(7)) == .ok(DnsAnswer(records: [])))
+    precondition(client.query("birds.test", type: .a, timeout: time.Duration.milliseconds(40)) == .err(.timedOut))
+    let cancelled = tasks.withTimeout(time.Duration.milliseconds(50)) { () -> Result<DnsAnswer, ResolveError> in
+        return client.query("birds.test", type: .a, timeout: time.Duration.seconds(2))
     }
     guard case .err(.expired) = cancelled else {
         precondition(false)
@@ -1679,6 +1680,7 @@ fn http_server_bounds_parsing_and_drains_before_returning_in_both_profiles() {
 import io
 import sync
 import tasks
+import time
 
 class Requests {
     let active: Atomic<Int> = Atomic(0)
@@ -1704,13 +1706,13 @@ func run() -> Result<Void, HttpError> {
             scoped {
                 precondition(state.active.add(1) == 1)
                 _ = state.entered.add(1)
-                tasks.sleep(milliseconds: 10000)
+                tasks.sleep(time.Duration.seconds(10))
                 return Response.ok("too late")
             } onExit: { _ = state.active.add(-1) }
         }
         .build()?
     let stop = tasks.Cancellation()
-    let server = Server.bind("127.0.0.1:0", maxInFlight: 1, maxHeaderBytes: 160, maxBodyBytes: 4, graceMs: 25)?
+    let server = Server.bind("127.0.0.1:0", maxInFlight: 1, maxHeaderBytes: 160, maxBodyBytes: 4, grace: time.Duration.milliseconds(25))?
     let port = server.localPort()
     let client = http.clientWithTransport(GreenHttp1Transport.direct())
     par let service = server.serve(router, until: stop)
@@ -1724,9 +1726,9 @@ func run() -> Result<Void, HttpError> {
     probe(port, "GET / HTTP/1.1\r\nHost: b\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n", 200)?
     let url = f"http://127.0.0.1:{port}/slow"
     par let first = client.get(url)
-    while state.entered.read() == 0 { tasks.sleep(milliseconds: 1) }
+    while state.entered.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) }
     par let second = client.get(url)
-    tasks.sleep(milliseconds: 15)
+    tasks.sleep(time.Duration.milliseconds(15))
     stop.cancel()
     stop.cancel()
     service?
@@ -1738,7 +1740,7 @@ func run() -> Result<Void, HttpError> {
     let idle = Server.bind("127.0.0.1:0", maxInFlight: 3)?
     let idleStop = tasks.Cancellation()
     par let serving = idle.serve(router, until: idleStop)
-    tasks.sleep(milliseconds: 10)
+    tasks.sleep(time.Duration.milliseconds(10))
     idleStop.cancel()
     serving?
     let broken = Server.bind("127.0.0.1:0", maxInFlight: 1)?
@@ -1749,7 +1751,7 @@ func run() -> Result<Void, HttpError> {
 }
 
 func main() {
-    let result = tasks.withTimeout(milliseconds: 3000) { run() }
+    let result = tasks.withTimeout(time.Duration.seconds(3)) { run() }
     precondition(result.err().isNone)
 }
 "#;
@@ -1775,6 +1777,7 @@ fn http_streaming_to_slow_files_is_bounded_and_starts_before_final_read() {
 import io
 import tasks
 import sync
+import time
 
 class Progress {
     let offered: Atomic<Int> = Atomic(0)
@@ -1793,7 +1796,7 @@ impl io.ByteReader for Generated {
         guard maxBytes > 0 else { return .err(.other("bad read")) }
         if self.remaining == 0 { return .ok([]) }
         if self.progress.offered.read() > 0 {
-            while self.progress.written.read() == 0 { tasks.sleep(milliseconds: 1) }
+            while self.progress.written.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) }
         }
         precondition(self.chunk.count <= maxBytes)
         self.remaining -= 1
@@ -1811,7 +1814,7 @@ impl io.ByteWriter for SlowFile {
     func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
         precondition(chunk.count > 0 && chunk.count <= 16384)
         _ = self.progress.peak.update { old in if old > chunk.count { old } else { chunk.count } }
-        tasks.sleep(milliseconds: 1)
+        tasks.sleep(time.Duration.milliseconds(1))
         self.file.writeAll(chunk)?
         _ = self.progress.written.add(chunk.count)
         return .ok(())
@@ -1851,7 +1854,7 @@ func download(_ blocks: Int) -> Result<Void, HttpError> {
 }
 
 func main() {
-    let result: Result<Void, TimeoutError<HttpError>> = tasks.withTimeout(milliseconds: 12000) {
+    let result: Result<Void, TimeoutError<HttpError>> = tasks.withTimeout(time.Duration.seconds(12)) {
         download(4)?
         return download(128)
     }

@@ -2,11 +2,12 @@
 // agent's real screen. No provider call, API key or file access is involved.
 import console
 import tasks
+import time
 
 func main() -> Result<Void, String> {
     let view = console.open(model: "input-test", project: "scratch")?
     view.show("Finch", "WaitingForTimeout")
-    let first = tasks.withTimeout(milliseconds: 100) { () -> Result<Bool, String> in
+    let first = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Bool, String> in
         return .ok(view.nextInput().isSome)
     }
     guard case .err(.expired) = first else {

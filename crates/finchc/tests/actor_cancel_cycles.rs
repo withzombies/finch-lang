@@ -13,6 +13,7 @@ pub mod common;
 const ACTORS: &str = r#"import process
 import sync
 import tasks
+import time
 
 let inRelay = Atomic(0)
 
@@ -47,7 +48,7 @@ func decision(_ succeeds: Bool) -> Result<Int, String> {
     while inRelay.read() == 0 { tasks.yieldNow() }
     // Both turns are now held. Give the caller time to park. The expected
     // result is the same if the caller is preempted before attempting finish.
-    tasks.sleep(milliseconds: 25)
+    tasks.sleep(time.Duration.milliseconds(25))
     if succeeds {
         print("sibling succeeded")
         return .ok(0)
@@ -145,7 +146,7 @@ func check(_ desk: Desk, _ lock: Mutex<Int>, _ args: [String]) -> Result<Int, St
     }
 
     // The potential canceller is itself stuck on the task holding Desk.
-    tasks.sleep(milliseconds: 10)
+    tasks.sleep(time.Duration.milliseconds(10))
     if args.contains("--mutex") { return .ok(lock.read()) }
     return .ok(desk.count())
 }

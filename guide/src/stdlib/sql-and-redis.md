@@ -518,9 +518,10 @@ limit of its own, also 30 seconds, which `openingAtMost` changes. Use
 ```finch
 import postgres
 import sql
+import time
 
 func report(_ pool: postgres.PostgresPool) -> Result<sql.QueryResult, sql.SqlError> {
-    let patient = pool.waitingAtMost(milliseconds: 120_000)
+    let patient = pool.waitingAtMost(time.Duration.minutes(2))
     return patient.query("SELECT * FROM birds", params: [])
 }
 ```
@@ -538,11 +539,12 @@ move to a new server behind the same name:
 
 ```finch
 import postgres
+import time
 
 func birds(_ config: postgres.PostgresConfig) -> postgres.PostgresPool {
     postgres.PostgresPool.create(config, maxConnections: 8)
-        .pingingAfterIdle(milliseconds: 60_000)
-        .replacingAfter(milliseconds: 1_800_000)
+        .pingingAfterIdle(time.Duration.minutes(1))
+        .replacingAfter(time.Duration.minutes(30))
 }
 ```
 
@@ -659,11 +661,12 @@ So a sibling that fails also stops a long statement, and `tasks.withTimeout` lim
 import sql
 import sqlite
 import tasks
+import time
 
 func main() -> Result<Void, sql.SqlError> {
     let db = sqlite.inMemory()?
     let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) AS n FROM n"
-    let result = tasks.withTimeout(milliseconds: 50) {
+    let result = tasks.withTimeout(time.Duration.milliseconds(50)) {
         sql.queryOne(db, endless) { row in row.int("n") }
     }
     guard case .err(.expired) = result else { return .err(.closed) }
@@ -870,7 +873,7 @@ func rename(_ pool: redis.RedisPool, from old: String, to new: String) -> Result
 
 A call waits up to 30 seconds for a connection and then returns `.err(.busy(...))`. The
 text says what each connection is used for: the name of the command, or the text that you
-pass as `withConnection(for: "...")`. `waitingAtMost(milliseconds:)` returns the pool with
+pass as `withConnection(for: "...")`. `waitingAtMost(_:)` returns the pool with
 another limit. The pool replaces a connection that the server closed while it was idle.
 `openingAtMost`, `pingingAfterIdle` and `replacingAfter` work as they do for a SQL pool.
 

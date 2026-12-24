@@ -63,6 +63,7 @@ fn forwarded_aliases_and_siblings_share_scalars_across_parks() {
         "safe",
         r#"
 import tasks
+import time
 
 func repeatAction(_ action: () -> Int, _ remaining: Int) -> Int {
     if remaining == 0 { return action() }
@@ -77,7 +78,7 @@ func bridge(_ action: () -> Int) -> Int {
 }
 
 func delayed(_ n: Int) -> Int {
-    tasks.sleep(milliseconds: 1)
+    tasks.sleep(time.Duration.milliseconds(1))
     return n
 }
 
@@ -131,6 +132,7 @@ fn cancellation_runs_cleanup_before_retiring_the_frame() {
         r#"
 import sync
 import tasks
+import time
 
 let sleeping = Atomic(0)
 let released = Atomic(0)
@@ -140,7 +142,7 @@ func hold(_ n: Int) -> Result<Int, Never> {
     let pause: () -> Void = {
         step += 1
         _ = sleeping.add(1)
-        tasks.sleep(milliseconds: 60_000)
+        tasks.sleep(time.Duration.minutes(1))
         step += 100
     }
     scoped(pause, onExit: { _ = released.add(step) })
@@ -266,10 +268,11 @@ fn tail_position_rebinding_and_overlapping_loop_instances_preserve_identity() {
         "lifetime",
         r#"
 import tasks
+import time
 
 func forward(_ n: Int, _ work: () -> Int) -> Int {
     if n == 0 {
-        tasks.sleep(milliseconds: 1)
+        tasks.sleep(time.Duration.milliseconds(1))
         return work()
     }
     return forward(n - 1, work)

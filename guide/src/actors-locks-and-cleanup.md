@@ -575,10 +575,12 @@ To limit the wait, say how many milliseconds it may take. The result is `nil`
 if no permit was free in time. Work that has started can take longer:
 
 ```finch
+import time
+
 # func loadReport() -> Int { 42 }
 # func main() {
 let gate = Semaphore(4)
-let answer = gate.withPermit(waitingAtMost: 500) { loadReport() }
+let answer = gate.withPermit(waitingAtMost: time.Duration.milliseconds(500)) { loadReport() }
 match answer {
     case let .some(report) => print(report)
     case .none => print("busy, try again later")

@@ -77,7 +77,7 @@ func main() {
     let values = [first, Link(number: 2, tail: .some(first))]
     for timeout in [0, 1_000] {
         let batches = values.stream()
-            .batched(size: Int.max, flushAfterMs: timeout)
+            .batched(size: Int.max, flushAfter: time.Duration.milliseconds(timeout))
             .toArray()
         precondition(batches.count == 1)
         precondition(batches[0].count == 2)
@@ -148,24 +148,25 @@ fn par_map_ordered_vs_unordered_and_early_break() {
     let src = r#"
 import streams
 import tasks
+import time
 
 func main() {
     let items = [0, 1, 2, 3, 4, 5, 6, 7]
     let ordered = items.stream().parMapOrdered(limit: 8) { x in
-        tasks.sleep(milliseconds: (7 - x) * 15)
+        tasks.sleep(time.Duration.milliseconds((7 - x) * 15))
         return x * 10
     }.toArray()
     print(ordered.map { x in f"{x}" }.join(","))
 
     let arrOrdered = items.parMapOrdered(limit: 8) { x in
-        tasks.sleep(milliseconds: (7 - x) * 10)
+        tasks.sleep(time.Duration.milliseconds((7 - x) * 10))
         return x + 1
     }
     print(arrOrdered.map { x in f"{x}" }.join(","))
 
     // Unordered completion order: item 7 finishes first (0ms) vs item 0 (140ms).
     let unordered = items.stream().parMap(limit: 8) { x in
-        tasks.sleep(milliseconds: (7 - x) * 20)
+        tasks.sleep(time.Duration.milliseconds((7 - x) * 20))
         return x
     }.toArray()
     var sum = 0
@@ -205,6 +206,7 @@ fn batched_latest_merge_fairness_and_par_reduce() {
     let src = r#"
 import streams
 import tasks
+import time
 
 func main() {
     // Batched by size.
@@ -215,15 +217,15 @@ func main() {
 
     // Batched with flushAfterMs timeout flushes partial chunks before size is reached.
     let slowBatchSrc = (0..<4).stream().map { x in
-        tasks.sleep(milliseconds: 35)
+        tasks.sleep(time.Duration.milliseconds(35))
         return x
     }
-    let timedBatches = slowBatchSrc.batched(size: 100, flushAfterMs: 45).toArray()
+    let timedBatches = slowBatchSrc.batched(size: 100, flushAfter: time.Duration.milliseconds(45)).toArray()
     print(timedBatches.count >= 2)
 
     // Fair merge: fast stream finishes before slow stream.
     let slow = [1000, 1001].stream().map { x in
-        tasks.sleep(milliseconds: 120)
+        tasks.sleep(time.Duration.milliseconds(120))
         return x
     }
     let fast = [1, 2, 3, 4, 5].stream()
@@ -277,6 +279,7 @@ import io
 import streams
 import sync
 import tasks
+import time
 
 struct Pair: Hashable, Equatable {
     let a: Int
@@ -290,13 +293,13 @@ func main() {
         {
             var i = 0
             while i < 100 {
-                tasks.sleep(milliseconds: 50)
+                tasks.sleep(time.Duration.milliseconds(50))
                 i += 1
             }
             return 999
         },
         {
-            tasks.sleep(milliseconds: 20)
+            tasks.sleep(time.Duration.milliseconds(20))
             return 7
         }
     )
@@ -307,11 +310,11 @@ func main() {
     assert(!token.isCancelled())
     let outcome = withScope { scope in
         _ = scope.spawn {
-            tasks.sleep(milliseconds: 40)
+            tasks.sleep(time.Duration.milliseconds(40))
             token.cancel()
         }
         return tasks.withCancellation(token) { () -> Result<Int, String> in
-            tasks.sleep(milliseconds: 5000)
+            tasks.sleep(time.Duration.seconds(5))
             return .ok(123)
         }
     }
@@ -366,7 +369,7 @@ func main() {
             let addr = f"127.0.0.1:{port}"
             withScope { scope in
                 _ = scope.spawn {
-                    tasks.sleep(milliseconds: 20)
+                    tasks.sleep(time.Duration.milliseconds(20))
                     match io.Socket.connect(addr) {
                         case let .ok(sock) => {
                             _ = sock.writeAll("hi")
@@ -419,12 +422,13 @@ func main() {
 fn a_worklist_key_can_wait_in_its_comparison() {
     let src = r#"import streams
 import tasks
+import time
 
 struct SlowKey { let n: Int }
 
 impl Equatable for SlowKey {
     func equals(_ other: SlowKey) -> Bool {
-        tasks.sleep(milliseconds: 1)
+        tasks.sleep(time.Duration.milliseconds(1))
         return self.n == other.n
     }
 }
@@ -443,7 +447,7 @@ func main() {
     print(all.sorted() == expected)
 
     // Without the limit this one never ends.
-    let cut = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, String> in
+    let cut = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Int, String> in
         .ok(streams.worklist(seeds: [0], dedupBy: { (n: Int) in SlowKey(n: n) }, limit: 8) { n, feeder in
             feeder.pushAll([n + 1, n + 2])
             return n
@@ -461,12 +465,13 @@ func main() {
 #[test]
 fn a_time_limit_during_a_key_comparison_ends_the_block() {
     let src = r#"import tasks
+import time
 
 struct SlowKey { let n: Int }
 
 impl Equatable for SlowKey {
     func equals(_ other: SlowKey) -> Bool {
-        tasks.sleep(milliseconds: 1)
+        tasks.sleep(time.Duration.milliseconds(1))
         return self.n == other.n
     }
 }
@@ -476,7 +481,7 @@ impl Hashable for SlowKey {
 }
 
 func main() {
-    let cut = tasks.withTimeout(milliseconds: 40) { () -> Result<Int, String> in
+    let cut = tasks.withTimeout(time.Duration.milliseconds(40)) { () -> Result<Int, String> in
         var seen: Set<SlowKey> = Set()
         for n in 0..<1000 { seen = seen.inserting(SlowKey(n: n)) }
         return .ok(seen.count)
@@ -494,6 +499,7 @@ func main() {
 fn idle_workers_of_an_array_call_take_over_slow_neighbors() {
     let src = r#"import process
 import tasks
+import time
 
 class Seen {
     let now: Atomic<Int> = Atomic(0)
@@ -504,7 +510,7 @@ func work(_ item: Int, _ slow: Range<Int>, _ seen: Seen) -> Int {
     if !slow.contains(item) { return item }
     let running = seen.now.add(1)
     seen.most.withLock { most in (most.max(running), ()) }
-    let end = tasks.withTimeout(milliseconds: 1_000) { () -> Result<Void, Never> in
+    let end = tasks.withTimeout(time.Duration.seconds(1)) { () -> Result<Void, Never> in
         while seen.most.read() < 8 { tasks.yieldNow() }
         return .ok(())
     }
@@ -530,15 +536,15 @@ func main() {
     }
     // A time limit ends the call, and no item starts after it has returned.
     let begun = Atomic(0)
-    let cut = tasks.withTimeout(milliseconds: 20) { () -> Result<[Int], Never> in
+    let cut = tasks.withTimeout(time.Duration.milliseconds(20)) { () -> Result<[Int], Never> in
         .ok(items.parMap(limit: 8) { i in
             _ = begun.add(1)
-            if i >= 1_900 { tasks.sleep(milliseconds: 60_000) }
+            if i >= 1_900 { tasks.sleep(time.Duration.minutes(1)) }
             return i
         })
     }
     let before = begun.read()
-    tasks.sleep(milliseconds: 5)
+    tasks.sleep(time.Duration.milliseconds(5))
     print(f"{cut.isErr} {begun.read() == before}")
 }
 "#;

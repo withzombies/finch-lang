@@ -2,6 +2,7 @@
 /// which task arrives first, which worker runs it, or the order of replies.
 import process
 import tasks
+import time
 
 class Wave {
     let callers: Int
@@ -23,7 +24,7 @@ impl TicketDesk {
     func issue(_ name: String, wave: Wave) -> Ticket {
         // Keep the first turn until every caller has reached the desk.
         while wave.ready.read() < wave.callers {
-            tasks.sleep(milliseconds: 1)
+            tasks.sleep(time.Duration.milliseconds(1))
         }
         let number = self.owners.count
         tasks.yieldNow()

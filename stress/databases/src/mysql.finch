@@ -1,6 +1,7 @@
 // MySQL and MariaDB: their types, errors, logins and TLS.
 
 import mysql
+import time
 
 func myConfig(_ s: Settings, user: String? = nil, password: String? = nil, database: String? = nil) -> mysql.MySqlConfig {
     mysql.MySqlConfig.connect(
@@ -61,7 +62,7 @@ func checkMySql(_ report: Report, _ s: Settings) {
         outsider(done(kit.connect(), "connect")?, table: "outsider")
     }
     report.check("pool pings a connection that was idle") {
-        pingsWhenIdle(kit.make(1).pingingAfterIdle(milliseconds: 20), session: kit.session()) { pool in kit.opened(pool) }
+        pingsWhenIdle(kit.make(1).pingingAfterIdle(time.Duration.milliseconds(20)), session: kit.session()) { pool in kit.opened(pool) }
     }
     report.check("driver kit") { kitPassed(connections.checkDriver(MyTested(server: mysql.MySqlServer.create(myConfig(s))))) }
     report.check("types") { myTypes(s) }
@@ -351,7 +352,7 @@ func myLimit(_ s: Settings) -> Result<Void, String> {
     var again = mysql.MySqlConn.connect(config)
     for _ in 0..<50 {
         if again.isOk { break }
-        tasks.sleep(milliseconds: 100)
+        tasks.sleep(time.Duration.milliseconds(100))
         again = mysql.MySqlConn.connect(config)
     }
     _ = done(again, "after one closed")?

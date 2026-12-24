@@ -23,6 +23,7 @@ fn direct_mutual_closure_and_trait_recursion_stop() {
         "endless_calls",
         r#"
 import tasks
+import time
 
 func fib(_ n: Int) -> Int { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
 
@@ -53,7 +54,7 @@ func generic<T: Shape>(_ shape: T, _ n: Int) -> Int {
 }
 
 func expires(_ body: () -> Int) {
-    let result = tasks.withTimeout(milliseconds: 20) { () -> Result<Int, Never> in .ok(body()) }
+    let result = tasks.withTimeout(time.Duration.milliseconds(20)) { () -> Result<Int, Never> in .ok(body()) }
     precondition(result == .err(.expired))
 }
 
@@ -83,6 +84,7 @@ fn values_and_cleanup_are_released_once_on_the_way_out() {
         "released",
         r#"
 import tasks
+import time
 
 let made = Atomic(0)
 let gone = Atomic(0)
@@ -117,7 +119,7 @@ func down(_ n: Int, _ ticket: Ticket) -> Int {
 }
 
 func expires(_ body: () -> Int) {
-    let result = tasks.withTimeout(milliseconds: 20) { () -> Result<Int, Never> in .ok(body()) }
+    let result = tasks.withTimeout(time.Duration.milliseconds(20)) { () -> Result<Int, Never> in .ok(body()) }
     precondition(result == .err(.expired))
 }
 
@@ -144,6 +146,7 @@ fn a_masked_recursion_finishes_and_the_task_stops_after_it() {
         "masked",
         r#"
 import tasks
+import time
 
 let started = Atomic(0)
 let finished = Atomic(0)
@@ -166,7 +169,7 @@ func fill(_ n: Int, _ seen: Dictionary<Slow, Int>) -> Int {
 }
 
 func main() {
-    let result = tasks.withTimeout(milliseconds: 20) { () -> Result<Int, Never> in
+    let result = tasks.withTimeout(time.Duration.milliseconds(20)) { () -> Result<Int, Never> in
         .ok(fill(0, [:]))
     }
     precondition(result == .err(.expired))
@@ -183,24 +186,25 @@ fn the_earlier_of_two_deadlines_ends_only_its_own_block() {
         "nested",
         r#"
 import tasks
+import time
 
 func fib(_ n: Int) -> Int { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
 
 func inner(_ limit: Int) -> Bool {
-    let result = tasks.withTimeout(milliseconds: limit) { () -> Result<Int, Never> in .ok(fib(90)) }
+    let result = tasks.withTimeout(time.Duration.milliseconds(limit)) { () -> Result<Int, Never> in .ok(fib(90)) }
     return result == .err(.expired)
 }
 
 func main() {
     // The inner block ends first. The outer one goes on and recurses again.
-    let goesOn = tasks.withTimeout(milliseconds: 60_000) { () -> Result<Int, Never> in
+    let goesOn = tasks.withTimeout(time.Duration.minutes(1)) { () -> Result<Int, Never> in
         precondition(inner(10))
         return .ok(fib(22))
     }
     precondition(goesOn == .ok(17711))
     // The outer deadline ends both, however long the inner limit is.
     var after = false
-    let ends = tasks.withTimeout(milliseconds: 10) { () -> Result<Int, Never> in
+    let ends = tasks.withTimeout(time.Duration.milliseconds(10)) { () -> Result<Int, Never> in
         _ = inner(60_000)
         after = true
         return .ok(1)

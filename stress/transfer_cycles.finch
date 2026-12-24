@@ -2,6 +2,7 @@
 // once, after the last reader and before the enclosing join returns.
 import process
 import tasks
+import time
 
 class State {
     let drops: Atomic<Int> = Atomic(0)
@@ -102,7 +103,7 @@ func handle(_ state: State) -> Int {
 func parked(_ state: State) -> Int {
     let root = ring(state)
     _ = state.ready.add(1)
-    tasks.sleep(milliseconds: 3000)
+    tasks.sleep(time.Duration.seconds(3))
     return read(root)
 }
 

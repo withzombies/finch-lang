@@ -42,7 +42,7 @@ func ending(_ link: tls.SocketLink) -> Got {
 // Reads on from the middle. macOS can lose a reset when the buffer of the client is
 // full. That client waits, but it does not take the reply for complete either.
 func neverComplete(_ link: tls.SocketLink, _ version: String) -> Bool {
-    let got: Result<Got, TimeoutError<Never>> = tasks.withTimeout(milliseconds: 2_000) { .ok(ending(link)) }
+    let got: Result<Got, TimeoutError<Never>> = tasks.withTimeout(time.Duration.seconds(2)) { .ok(ending(link)) }
     guard case let .ok(rest) = got else { return version == "1.0" }
     // Without chunks, only an error tells.
     return if version == "1.0" { !rest.clean } else { !rest.text.hasSuffix("0\r\n\r\n") }
@@ -61,7 +61,7 @@ impl Ends {
     func reached(_ count: Int) -> Bool {
         for _ in 0..<500 {
             if self.count.read() == count { return true }
-            tasks.sleep(milliseconds: 10)
+            tasks.sleep(time.Duration.milliseconds(10))
         }
         return false
     }
@@ -99,7 +99,7 @@ func streamRouter(_ ends: Ends, _ go: tasks.Cancellation) -> Result<Router, Http
             Answer.stream(contentType: text) { out in
                 out.writeAll("first".utf8.toArray())?
                 out.flush()?
-                while !go.isCancelled() { tasks.sleep(milliseconds: 5) }
+                while !go.isCancelled() { tasks.sleep(time.Duration.milliseconds(5)) }
                 return out.writeAll("last".utf8.toArray())
             }
         }
@@ -154,7 +154,7 @@ func streamRouter(_ ends: Ends, _ go: tasks.Cancellation) -> Result<Router, Http
                 scoped {
                     out.writeAll("first".utf8.toArray())?
                     out.flush()?
-                    tasks.sleep(milliseconds: 60_000)
+                    tasks.sleep(time.Duration.minutes(1))
                     return .ok(())
                 } onExit: { _ = ends.count.add(1) }
             }
@@ -363,7 +363,7 @@ impl Reporting {
         let held = Held(gate: gate)
         return answer.copy(body: .pieces(length: if zips { nil } else { length }, { out in
             _ = held.gate
-            let made: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: limitMs) {
+            let made: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(time.Duration.milliseconds(limitMs)) {
                 if zips { compress.gzipWriter(out).use { zip in run(BodyWriter.over(zip) { out.flush() }) } } else { run(out) }
             }
             let sent = if made.isOk { out.flush() } else { .err(.other("broken")) }
@@ -398,7 +398,7 @@ func wrappersSeeTheEndOfAReply() {
     let settled = { () -> Bool in
         for _ in 0..<200 {
             if gate.held.read() == 0 { return true }
-            tasks.sleep(milliseconds: 10)
+            tasks.sleep(time.Duration.milliseconds(10))
         }
         return false
     }

@@ -83,6 +83,7 @@ fn a_program_raises_its_soft_limit_and_children_get_the_old_one() {
 const REQUESTS: &str = r#"
 import http
 import tasks
+import time
 
 class Inside {
     let now: Atomic<Int> = Atomic(0)
@@ -97,7 +98,7 @@ func main() -> Result<Void, http.HttpError> {
         // Wait until more are here than a limit of 256 files allows.
         for _ in 0..<1000 {
             if inside.most.read() > 32 { break }
-            tasks.sleep(milliseconds: 10)
+            tasks.sleep(time.Duration.milliseconds(10))
         }
         _ = inside.now.add(-1)
         return http.Response.ok("here")
@@ -131,6 +132,7 @@ fn a_low_soft_limit_no_longer_holds_back_http_requests() {
 const NO_DESCRIPTORS: &str = r#"
 import io
 import tasks
+import time
 
 func main() -> Result<Void, IOError> {
     let listener = Listener.bind("127.0.0.1:0")?
@@ -143,7 +145,7 @@ func main() -> Result<Void, IOError> {
     // Every loop that accepts starts without a free descriptor.
     let first = listener.accept().isOk
     var served = 0
-    let ended: Result<Void, tasks.TimeoutError<Never>> = tasks.withTimeout(milliseconds: 20_000) {
+    let ended: Result<Void, tasks.TimeoutError<Never>> = tasks.withTimeout(time.Duration.seconds(20)) {
         for client in listener.connections() {
             client.close()
             served += 1
@@ -157,7 +159,7 @@ func main() -> Result<Void, IOError> {
 }
 
 func later(_ held: [UdpSocket]) {
-    tasks.sleep(milliseconds: 100)
+    tasks.sleep(time.Duration.milliseconds(100))
     for s in held { s.close() }
 }
 "#;

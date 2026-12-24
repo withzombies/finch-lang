@@ -155,7 +155,7 @@ impl SqliteFile {
             if error != .server("database is locked (SQLite error 5)") || waited >= lockWait.asMilliseconds() {
                 return .err(error)
             }
-            tasks.sleep(milliseconds: 5)
+            tasks.sleep(time.Duration.milliseconds(5))
         }
     }
 }

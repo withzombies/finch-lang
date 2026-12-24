@@ -66,9 +66,9 @@ func anUpdateCanUseAnotherCombinableAndOutlastsALimit() {
         calls.record { m in m + 1 }
         return n + 5
     }
-    let cut = tasks.withTimeout(milliseconds: 5) { () -> Result<Void, String> in
+    let cut = tasks.withTimeout(time.Duration.milliseconds(5)) { () -> Result<Void, String> in
         sum.recordAt(3) { n in
-            tasks.sleep(milliseconds: 20)
+            tasks.sleep(time.Duration.milliseconds(20))
             return n + 100
         }
         return .ok(())
@@ -123,14 +123,14 @@ func aCancelledUpdateRunsToItsEnd() {
                         steps.pass()
                         return sum + child
                     }
-                    tasks.sleep(milliseconds: 1)
+                    tasks.sleep(time.Duration.milliseconds(1))
                     _ = steps.ended.add(1)
                     return list.appending(Part(n: n))
                 }
             }
             steps.pass()
             // The cancellation acts here at the latest, unless it came after the block.
-            tasks.sleep(milliseconds: if at <= 8 { 60_000 } else { 0 })
+            tasks.sleep(time.Duration.milliseconds(if at <= 8 { 60_000 } else { 0 }))
             return .ok(())
         }
         #expect(cut.isOk == (at == 9))
@@ -148,16 +148,16 @@ func aCancelledUpdateRunsToItsEnd() {
 @Test
 func aTimeLimitInsideAnUpdateStillActs() {
     let sum = Combinable<Int>.of(0)
-    let cut = tasks.withTimeout(milliseconds: 5) { () -> Result<Void, Never> in
+    let cut = tasks.withTimeout(time.Duration.milliseconds(5)) { () -> Result<Void, Never> in
         sum.recordAt(0) { n in
-            tasks.sleep(milliseconds: 10)
-            let inner = tasks.withTimeout(milliseconds: 1) { () -> Result<Int, Never> in
-                tasks.sleep(milliseconds: 60_000)
+            tasks.sleep(time.Duration.milliseconds(10))
+            let inner = tasks.withTimeout(time.Duration.milliseconds(1)) { () -> Result<Int, Never> in
+                tasks.sleep(time.Duration.minutes(1))
                 return .ok(1)
             }
             return n + (if inner == .err(.expired) { 10 } else { 1 })
         }
-        tasks.sleep(milliseconds: 60_000)
+        tasks.sleep(time.Duration.minutes(1))
         return .ok(())
     }
     #expect(cut == .err(.expired))
@@ -165,7 +165,7 @@ func aTimeLimitInsideAnUpdateStillActs() {
 }
 
 func waitFor(_ flag: Atomic<Int>) {
-    while flag.read() == 0 { tasks.sleep(milliseconds: 1) }
+    while flag.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) }
 }
 
 // Waiting for a turn is not part of the update. A cancelled task leaves the queue.
@@ -183,7 +183,7 @@ func aCancelledTaskLeavesTheQueueOfAStripe() {
             }
         }
         waitFor(begun)
-        let cut = tasks.withTimeout(milliseconds: 5) { () -> Result<Void, Never> in
+        let cut = tasks.withTimeout(time.Duration.milliseconds(5)) { () -> Result<Void, Never> in
             sum.recordAt(0) { n in n + 100 }
             return .ok(())
         }
@@ -203,7 +203,7 @@ func readersWaitForAnUpdate() {
         scope.spawn {
             sum.recordAt(0) { n in
                 _ = begun.fetchAdd(1)
-                tasks.sleep(milliseconds: 10)
+                tasks.sleep(time.Duration.milliseconds(10))
                 return n + 1
             }
         }

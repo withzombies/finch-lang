@@ -1,10 +1,11 @@
 import process
 import tasks
+import time
 
 // Take two terms at multiples of three so both call sites recur.
 func sumOfSquares(_ n: Int) -> Int {
     if n == 0 {
-        tasks.sleep(milliseconds: 1)
+        tasks.sleep(time.Duration.milliseconds(1))
         return 0
     }
     if n % 3 == 0 {
@@ -27,7 +28,7 @@ class Ledger {
 // and row alive until the next row has returned and its cleanup has run.
 func readRows(_ n: Int, ledger: Ledger) -> Row {
     if n == 0 {
-        tasks.sleep(milliseconds: 1)
+        tasks.sleep(time.Duration.milliseconds(1))
         return Row(label: "row-0", cells: [0, 0])
     }
     let row = Row(label: f"row-{n}", cells: [n, n * n])
@@ -61,7 +62,7 @@ let closed = Atomic(0)
 
 func descend(_ n: Int, stop: Cancellation) -> Result<Int, Never> {
     if n == 0 {
-        tasks.sleep(milliseconds: 1)
+        tasks.sleep(time.Duration.milliseconds(1))
         stop.cancel()
         tasks.yieldNow()
         precondition(false)
@@ -116,7 +117,7 @@ func checkNestedStop(_ depth: Int) {
     }
     guard case .err(.cancelled) = outcome else { precondition(false); return }
     precondition(retired.read() == depth)
-    tasks.sleep(milliseconds: 1)
+    tasks.sleep(time.Duration.milliseconds(1))
 }
 
 // Each child parks partway down a different call chain. It will need
@@ -130,7 +131,7 @@ func walk(_ n: Int, lane: Int, midpoint: Int) -> Int {
     if n == midpoint {
         _ = waiting.add(1)
         while waiting.read() < children { tasks.yieldNow() }
-        tasks.sleep(milliseconds: 1)
+        tasks.sleep(time.Duration.milliseconds(1))
     }
     let subtotal = walk(n - 1, lane: lane, midpoint: midpoint)
     return subtotal + saved[0] + saved[1]

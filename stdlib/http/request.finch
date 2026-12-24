@@ -3,9 +3,10 @@
 
 // ```finch
 // import http
+// import time
 // func main() {
 //     let base = http.Request.get("https://example.com/search")
-//     let query = base.withQueryParam("q", "red & gold").withTimeoutMs(1500)
+//     let query = base.withQueryParam("q", "red & gold").withTimeout(time.Duration.milliseconds(1500))
 //     precondition(query.url == "https://example.com/search?q=red+%26+gold")
 //     precondition(base.url == "https://example.com/search")
 // }

@@ -179,7 +179,7 @@ impl<T: http.StreamingTransport & Send, S: log.LogSink, E: trace.SpanExporter> C
         )
         let req = http.Request.get(item.url)
             .withHeader("traceparent", spanCtx.toTraceparent())
-            .withTimeoutMs(10000)
+            .withTimeout(time.Duration.seconds(10))
         let result: Result<Download, http.BodyError<String>> = self.client.withResponseBody(req) { head, body in
             receiveDownload(head, body, job: job, output: self.output, gzip: self.config.gzip)
         }

@@ -124,14 +124,14 @@ func processCaptureLimitsCountOnlyOwnedBytes() {
     #expect(runCommand(cat.stdinBytes([UInt8(0)])).map { out in out.stdout.count } == .ok(1))
     #expect(runCommand(cat.stdinPiped()).isErr)
     let delay = Command.new("sleep").arg("2")
-    #expect(pipeline([delay.timeoutMs(2000), cat.timeoutMs(25)]) == .err(.timedOut(25)))
-    #expect(pipeline([delay.timeoutMs(2000), cat], timeoutMs: 15) == .err(.timedOut(15)))
+    #expect(pipeline([delay.timeout(time.Duration.seconds(2)), cat.timeout(time.Duration.milliseconds(25))]) == .err(.timedOut(time.Duration.milliseconds(25))))
+    #expect(pipeline([delay.timeout(time.Duration.seconds(2)), cat], timeout: .some(time.Duration.milliseconds(15))) == .err(.timedOut(time.Duration.milliseconds(15))))
     #expect(pipeline([cat], timeoutMs: -1).isErr)
 }
 
 @Test
 func processSignalFromAnEarlyConsumerIsVisible() {
-    let result = pipeline([Command.new("yes"), Command.new("head").args(["-n", "1"])], timeoutMs: 3000)
+    let result = pipeline([Command.new("yes"), Command.new("head").args(["-n", "1"])], timeout: .some(time.Duration.seconds(3)))
     guard let out = result.ok() else {
         #expect(false)
         return
@@ -154,7 +154,7 @@ func processStreamChunksAreSerialAndErrorsWin() {
     }
     #expect(status == .ok(ExitStatus.exited(0)))
     #expect(out == "abc".utf8.toArray() && err == "def".utf8.toArray())
-    let failed = stream(Command.new("yes").timeoutMs(3000)) { _ in
+    let failed = stream(Command.new("yes").timeout(time.Duration.seconds(3))) { _ in
         return .err(.io("stop counting"))
     }
     #expect(failed == .err(.io("stop counting")))
@@ -162,7 +162,7 @@ func processStreamChunksAreSerialAndErrorsWin() {
 
 @Test
 func processInteractivePreservesExplicitModesLinesAndWaitTimeouts() {
-    let cat = Command.new("cat").timeoutMs(3000)
+    let cat = Command.new("cat").timeout(time.Duration.seconds(3))
     for cmd in [cat.stdinNull(), cat.stdinText(""), cat.stdinBytes([])] {
         let result: Result<String?, ProcessError> = withChild(cmd) { child in
             child.readStdoutLine()
@@ -179,8 +179,8 @@ func processInteractivePreservesExplicitModesLinesAndWaitTimeouts() {
     }
     #expect(result == .ok(ExitStatus.exited(0)))
     let piped: Result<ExitStatus, ProcessError> = withChild(cat.stdinPiped()) { child in
-        #expect(child.waitWithTimeout(timeoutMs: 0) == .err(.timedOut(0)))
-        #expect(child.waitWithTimeout(timeoutMs: -1).isErr)
+        #expect(child.waitWithTimeout(time.Duration.zero) == .err(.timedOut(time.Duration.zero)))
+        #expect(child.waitWithTimeout(time.Duration.zero).isErr)
         child.writeStdinLine("ping")?
         child.closeStdin()
         #expect(child.readStdoutLine() == .ok(.some("ping")))
@@ -195,7 +195,7 @@ func processInteractivePreservesExplicitModesLinesAndWaitTimeouts() {
 
 @Test
 func childClosingInputStillAllowsBothOutputsToDrain() {
-    let cmd = Command.shell("exec 0<&-; printf 'ready\\n'; printf 'done\\n' >&2").timeoutMs(3000)
+    let cmd = Command.shell("exec 0<&-; printf 'ready\\n'; printf 'done\\n' >&2").timeout(time.Duration.seconds(3))
     let status = withChild(cmd) { child in
         #expect(child.readStdoutLine() == .ok(.some("ready")))
         #expect(child.writeStdinLine("late") == .err(.closed))

@@ -81,6 +81,7 @@ func countsVisits() {
 ```finch
 import http
 import tasks
+import time
 import websocket
 
 actor Room {
@@ -101,7 +102,7 @@ impl Room {
 func share(_ text: String, in room: Room) {
     withScope { scope in
         for member in room.everyone() {
-            scope.spawn { _ = tasks.withTimeout(milliseconds: 1000) { member.send(text) } }
+            scope.spawn { _ = tasks.withTimeout(time.Duration.seconds(1)) { member.send(text) } }
         }
     }
 }
@@ -166,6 +167,7 @@ with the value in one actor turn, so no change is missed.
 
 ```finch
 import tasks
+import time
 
 struct Snapshot {
     let value: Int
@@ -188,7 +190,7 @@ impl Feed {
 
 func wait(for changed: tasks.Cancellation) {
     let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(changed) {
-        while true { tasks.sleep(milliseconds: 3_600_000) }
+        while true { tasks.sleep(time.Duration.hours(1)) }
     }
 }
 

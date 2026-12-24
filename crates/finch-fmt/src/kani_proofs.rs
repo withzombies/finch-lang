@@ -1192,7 +1192,7 @@ fn proof_idempotent_impl_generics_if_else_and_fluent_chains() {
         "impl < T > Box< T > {\nfunc f(){}\n}",
         "func f(_ a: Bool) {\n    if a { x() } else { y() }\n}",
         "func f(_ a: Bool) -> Int {\n    let tag = if a { \"OK\" } else { \"ERR\" }\n    return if a { 1 } else { 2 }\n}",
-        "func f() {\n    let r = http.Request.get(url).withHeader(\"traceparent\", tp).withTimeoutMs(10000)\n}",
+        "func f() {\n    let r = http.Request.get(url).withHeader(\"traceparent\", tp).withTimeout(time.Duration.seconds(10))\n}",
     ];
     let idx = any_usize_below(SAMPLES.len());
     if let Some(&src) = SAMPLES.get(idx) {

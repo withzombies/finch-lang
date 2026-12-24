@@ -3,8 +3,9 @@
 
 // ```finch
 // import dns
+// import time
 // func main() -> Result<Void, dns.ResolveError> {
-//     let addresses = dns.lookup("127.0.0.1", timeoutMs: 500)?
+//     let addresses = dns.lookup("127.0.0.1", timeout: time.Duration.milliseconds(500))?
 //     precondition(addresses.count == 1 && addresses[0].isLoopback())
 //     return .ok(())
 // }
@@ -251,13 +252,13 @@ func dnsLiteralAndHostErrors() {
             #expect(false)
             return
         }
-        #expect(lookup(raw, timeoutMs: 500) == .ok([ip]))
-        #expect(Resolver.system().lookup(raw, timeoutMs: 500) == .ok([ip]))
+        #expect(lookup(raw, timeout: time.Duration.milliseconds(500)) == .ok([ip]))
+        #expect(Resolver.system().lookup(raw, timeout: time.Duration.milliseconds(500)) == .ok([ip]))
     }
     for name in ["", "01.2.3.4", "1.2", "0xff.1.2.3", "300.1.1.1", "[bad::ip]", "a..b", "foo-.test", "bad name", "fe80::1%en0"] {
-        #expect(lookup(name, timeoutMs: 500) == .err(.invalidHost(name)))
+        #expect(lookup(name, timeout: time.Duration.milliseconds(500)) == .err(.invalidHost(name)))
     }
-    #expect(lookup("tést.example", timeoutMs: 500) == .err(.internationalName("tést.example")))
-    #expect(lookup("birds.test", timeoutMs: 0) == .err(.timedOut))
-    #expect(lookup("localhost", timeoutMs: 2000).isOk)
+    #expect(lookup("tést.example", timeout: time.Duration.milliseconds(500)) == .err(.internationalName("tést.example")))
+    #expect(lookup("birds.test", timeout: time.Duration.zero) == .err(.timedOut))
+    #expect(lookup("localhost", timeout: time.Duration.seconds(2)).isOk)
 }

@@ -3,6 +3,7 @@
 import json
 import process
 import tasks
+import time
 
 let entered = Atomic(0)
 let closed = Atomic(0)
@@ -10,7 +11,7 @@ let closed = Atomic(0)
 func park() {
     scoped {
         _ = entered.add(1)
-        tasks.sleep(milliseconds: 60_000)
+        tasks.sleep(time.Duration.minutes(1))
         precondition(false)
     } onExit: {
         _ = closed.add(1)

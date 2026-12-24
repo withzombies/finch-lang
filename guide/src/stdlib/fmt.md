@@ -89,6 +89,7 @@ count grapheme clusters.
 ```finch
 import fmt
 import strings
+import time
 
 func main() {
     assert(fmt.padLeft("42", width: 5, fill: "0") == "00042")
@@ -100,9 +101,9 @@ func main() {
 
     assert(fmt.bytes(1536) == "1.5 KB")
     assert(fmt.bytes(1048576) == "1.0 MB")
-    assert(fmt.durationMs(42) == "42ms")
-    assert(fmt.durationMs(1850) == "1.85s")
-    assert(fmt.durationMs(124000) == "2m 04s")
+    assert(fmt.duration(time.Duration.milliseconds(42)) == "42ms")
+    assert(fmt.duration(time.Duration.milliseconds(1850)) == "1.85s")
+    assert(fmt.duration(time.Duration.seconds(124)) == "2m 04s")
     assert(fmt.ratio(49, 20) == "2.45")
     assert(fmt.ratio(5, 0) == "0.00")
     assert(fmt.percent(7, 8, decimals: 1) == "87.5%")

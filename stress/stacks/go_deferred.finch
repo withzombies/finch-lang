@@ -3,6 +3,7 @@
 // lose exactly one object per return, including on error or cancellation.
 import process
 import tasks
+import time
 
 enum Path: Equatable {
     case finish
@@ -54,7 +55,7 @@ func close(_ token: Token, expected: Int, watches: [Watch]) {
 }
 
 func leaf(_ watches: [Watch], path: Path, stop: Cancellation) -> Result<Int, [String]> {
-    tasks.sleep(milliseconds: 1)
+    tasks.sleep(time.Duration.milliseconds(1))
     for i in 0..<watches.count {
         precondition(watches[i].held?.label == .some(f"frame-{i + 1}"))
     }

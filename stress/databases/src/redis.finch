@@ -50,10 +50,10 @@ func checkRedis(_ report: Report, _ s: Settings) {
             return kitPassed(connections.checkDriver(RdTested(server: server)))
         }
         report.check(label + " ping while idle") {
-            let pool = rdPool(s, version, 1).pingingAfterIdle(milliseconds: 20)
+            let pool = rdPool(s, version, 1).pingingAfterIdle(time.Duration.milliseconds(20))
             for n in 0..<5 {
                 same(pool.command(["ECHO", f"{n}"]), .ok(.bulkString(f"{n}")), "an answer after a ping")?
-                tasks.sleep(milliseconds: 40)
+                tasks.sleep(time.Duration.milliseconds(40))
             }
             return same(pool.openedCount(), 1, "opened connections")
         }
@@ -89,10 +89,10 @@ func rdStore<S: redis.KvStore>(_ db: S, _ label: String) -> Result<Void, String>
     same(db.get(key("text")), .ok(.some("é 🐦")), "GET")?
     same(db.set(key("text"), value: ""), .ok(()), "SET empty")?
     same(db.get(key("text")), .ok(.some("")), "GET empty")?
-    same(db.setEx(key("ttl"), value: "soon", seconds: 1), .ok(()), "SETEX")?
+    same(db.setEx(key("ttl"), value: "soon", expiringAfter: time.Duration.seconds(1)), .ok(()), "SETEX")?
     same(db.get(key("ttl")), .ok(.some("soon")), "before the end")?
     that((done(db.command(["PTTL", key("ttl")]), "PTTL")?).asInt() ?? -5 > 0, "PTTL")?
-    tasks.sleep(milliseconds: 1200)
+    tasks.sleep(time.Duration.milliseconds(1200))
     same(db.get(key("ttl")), .ok(nil), "after the end")?
     same(db.exists([key("ttl"), key("text"), key("text")]), .ok(2), "EXISTS")?
     same(db.setNx(key("once"), value: "a"), .ok(true), "SETNX")?
@@ -277,7 +277,7 @@ func rdErrors(_ s: Settings, _ version: Int) -> Result<Void, String> {
 
 func rdShared(_ s: Settings, _ version: Int) -> Result<Void, String> {
     let db = done(rdConnect(s, version), "connect")?
-    let answers = tasks.withTimeout(milliseconds: 60_000) { () -> Result<[Bool], Never> in
+    let answers = tasks.withTimeout(time.Duration.minutes(1)) { () -> Result<[Bool], Never> in
         .ok(upTo(400).parMapOrdered(limit: 16) { n in
             let text = f"{n} " + "x".repeating(n * 97)
             let one = db.command(["ECHO", text]) == .ok(.bulkString(text))
@@ -289,7 +289,7 @@ func rdShared(_ s: Settings, _ version: Int) -> Result<Void, String> {
     same(right.filter { ok in !ok }.count, 0, "wrong answers")?
     // Cancel one task while it waits for its turn.
     par let slow = db.command(["BLPOP", "finch:nothing", "1"])
-    par let gone = later(100) { tasks.withTimeout(milliseconds: 200) { db.command(["ECHO", "gone"]) } }
+    par let gone = later(100) { tasks.withTimeout(time.Duration.milliseconds(200)) { db.command(["ECHO", "gone"]) } }
     par let third = later(200) { db.command(["ECHO", "third"]) }
     that(match gone { case .err(.expired) => true case _ => false }, "the waiting task did not expire")?
     same(slow, .ok(.nullValue), "the blocking command")?
@@ -300,13 +300,13 @@ func rdShared(_ s: Settings, _ version: Int) -> Result<Void, String> {
 func rdCancel(_ s: Settings, _ version: Int) -> Result<Void, String> {
     let db = done(rdConnect(s, version), "connect")?
     let start = trace.Instant.now()
-    let gone = tasks.withTimeout(milliseconds: 200) { db.command(["BLPOP", "finch:nothing", "3"]) }
+    let gone = tasks.withTimeout(time.Duration.milliseconds(200)) { db.command(["BLPOP", "finch:nothing", "3"]) }
     that(match gone { case .err(.expired) => true case _ => false }, "BLPOP did not expire")?
     that(millisSince(start) < 2500, f"the deadline took {millisSince(start)} ms")?
     // The late reply must not answer another command.
     same(db.command(["ECHO", "a"]), .err(.closed), "the next command")?
     let pool = rdPool(s, version, 1)
-    let again = tasks.withTimeout(milliseconds: 200) { pool.command(["BLPOP", "finch:nothing", "3"]) }
+    let again = tasks.withTimeout(time.Duration.milliseconds(200)) { pool.command(["BLPOP", "finch:nothing", "3"]) }
     that(match again { case .err(.expired) => true case _ => false }, "BLPOP on a pool did not expire")?
     for n in 0..<20 { same(pool.command(["ECHO", f"{n}"]), .ok(.bulkString(f"{n}")), "the next caller")? }
     // A blocking command that is answered.
@@ -326,7 +326,7 @@ func rdPoolLoad(_ s: Settings, _ version: Int) -> Result<Void, String> {
     same(pool.idleCount(), pool.openedCount(), "idle connections")?
     let one = rdPool(s, version, 1)
     par let slow = one.command(["BLPOP", "finch:nothing", "0.5"])
-    par let gone = later(100) { tasks.withTimeout(milliseconds: 100) { one.ping() } }
+    par let gone = later(100) { tasks.withTimeout(time.Duration.milliseconds(100)) { one.ping() } }
     par let waits = later(100) { one.ping() }
     that(match gone { case .err(.expired) => true case _ => false }, "waiting did not expire")?
     same(slow, .ok(.nullValue), "the holder")?
@@ -342,7 +342,7 @@ func rdKilled(_ s: Settings, _ version: Int) -> Result<Void, String> {
     let admin = done(rdConnect(s, version), "connect")?
     let id = (done(pool.command(["CLIENT", "ID"]), "CLIENT ID")?).asInt() ?? 0
     _ = done(admin.command(["CLIENT", "KILL", "ID", f"{id}"]), "CLIENT KILL")?
-    tasks.sleep(milliseconds: 100)
+    tasks.sleep(time.Duration.milliseconds(100))
     // The pool looks at the connection before it lends it, so no caller notices.
     same(pool.ping(), .ok("PONG"), "the first command")?
     same(pool.evictedCount(), 1, "evicted connections")?
@@ -362,7 +362,7 @@ func rdRefuses<T: Debug>(_ result: Result<T, tasks.TimeoutError<redis.RedisError
 func rdSubscribe(_ s: Settings, _ version: Int) -> Result<Void, String> {
     let db = done(rdConnect(s, version), "connect")?
     for args in [["SUBSCRIBE", "finch:news"], ["PSUBSCRIBE", "*"], ["SSUBSCRIBE", "a"], ["UNSUBSCRIBE"], ["MONITOR"], ["CLIENT", "REPLY", "OFF"]] {
-        rdRefuses(tasks.withTimeout(milliseconds: 2000) { db.command(args) }, args.join(" "))?
+        rdRefuses(tasks.withTimeout(time.Duration.seconds(2)) { db.command(args) }, args.join(" "))?
         same(db.ping(), .ok("PONG"), f"after {args[0]}")?
     }
     return .ok(())
@@ -374,7 +374,7 @@ func rdPoolState(_ s: Settings, _ version: Int) -> Result<Void, String> {
     let refused = [["MULTI"], ["EXEC"], ["DISCARD"], ["WATCH", "a"], ["UNWATCH"], ["SELECT", "3"], ["AUTH", "x"], ["HELLO", "2"], ["RESET"], ["QUIT"], ["CLIENT", "SETNAME", "x"], ["CLIENT", "REPLY", "SKIP"], ["SUBSCRIBE", "a"]]
     let one = rdPool(s, version, 1)
     for args in refused {
-        rdRefuses(tasks.withTimeout(milliseconds: 1000) { one.command(args) }, args.join(" "))?
+        rdRefuses(tasks.withTimeout(time.Duration.seconds(1)) { one.command(args) }, args.join(" "))?
         same(one.ping(), .ok("PONG"), f"after {args[0]}")?
     }
     same(one.openedCount(), 1, "connections after refused commands")?
@@ -469,7 +469,7 @@ func rdTls(_ s: Settings) -> Result<Void, String> {
         let result = redis.RedisConn.connect(address, options: rdOptions(s, 3), dialer: connections.WireDialer.tcp().withTls(serverName: name, config: .some(config)))
         that(match result { case .err(.connection(_)) => true case _ => false }, f"a bad certificate: {result.err()!r}")?
     }
-    let plain = tasks.withTimeout(milliseconds: 5000) {
+    let plain = tasks.withTimeout(time.Duration.seconds(5)) {
         redis.RedisConn.connect(address, options: rdOptions(s, 3), dialer: connections.WireDialer.tcp())
     }
     return that(plain.isErr, "plain text on the TLS port")
@@ -489,7 +489,7 @@ func rdLimit(_ s: Settings) -> Result<Void, String> {
     that(error.description().contains("max number of clients"), f"the message of the server is lost: {error!r}")?
     for _ in 0..<50 {
         if rdConnect(s, 3).isOk { return .ok(()) }
-        tasks.sleep(milliseconds: 100)
+        tasks.sleep(time.Duration.milliseconds(100))
     }
     return .err("no connection after the others closed")
 }
@@ -501,7 +501,7 @@ func rdRestart(_ s: Settings) -> Result<Void, String> {
     s.restart()?
     for _ in 0..<240 {
         if rdConnect(s, 3).andThen({ c in c.ping() }).isOk { break }
-        tasks.sleep(milliseconds: 250)
+        tasks.sleep(time.Duration.milliseconds(250))
     }
     var failed = 0
     while pool.ping().isErr {

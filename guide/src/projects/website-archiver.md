@@ -80,7 +80,7 @@ new jobs and rewrites its page after the turn ends.
 | `sql` & `sqlite` | Database-agnostic `SqlExecutor` (`ManifestStore<DB>`), `sql.execBatch`, synthesized `Decode` (`queryOneDecoded`/`queryAllDecoded`), `SqliteDb`, and `MockSqlDb`. |
 | `regex` | Linear-time extraction of `<a>`, `<iframe>`, `<link>`, `<script>`, `<img>`, CSS `url(...)`, `toc*.js`, and `window.path_to_searchindex_js` references. |
 | `tasks` | `tasks.withPool(limit: config.concurrency)` shares one worker limit across pipeline stages and nested `par let` calls. |
-| `streams` | `streams.worklist(seeds:, dedupBy:)` self-feeding network frontier, `.tryParMap` CPU and storage stages, and `.batched(size: 50, flushAfterMs: 100)` SQLite sink. |
+| `streams` | `streams.worklist(seeds:, dedupBy:)` self-feeding network frontier, `.tryParMap` CPU and storage stages, and `.batched(size: 50, flushAfter: time.Duration.milliseconds(100))` SQLite sink. |
 | `sync` | `Atomic<Int>` and `Mutex<Int>` track active and peak fetches. |
 | `hash` & `compress` | Stream a binary asset into `Sha256.streaming()` and `compress.gzipWriter`. Hash rewritten pages after editing their links. |
 | `datetime` & `json` | Physical UTC wall-clock timestamps (`Instant.now().toRfc3339()` / `.toEpochMillis()`) and direct synthesized `json.encode(manifest)`. |
@@ -255,6 +255,7 @@ temporary failure causes a second request.
 
 ```finch
 import http
+import time
 
 func withArchiverMiddleware<T: http.HttpTransport>(
     _ transport: T,
@@ -262,7 +263,7 @@ func withArchiverMiddleware<T: http.HttpTransport>(
 ) -> http.Client<http.RetryingTransport<http.DefaultHeadersTransport<T>>> {
     return http.clientWithTransport(transport)
         .withUserAgent("finch-web-archiver/0.1")
-        .withRetries(maxAttempts: 3, delayMs: delayMs)
+        .withRetries(maxAttempts: 3, delay: time.Duration.milliseconds(delayMs))
 }
 
 func fetchStatus<T: http.HttpTransport>(_ client: http.Client<T>, url: String) -> Result<Int, http.HttpError> {
@@ -915,6 +916,7 @@ import fs
 import http
 import sql
 import sqlite
+import time
 
 func verifyOfflineStack() -> Result<Int, String> {
     let mock = http.MockHttpTransport.create()
@@ -923,7 +925,7 @@ func verifyOfflineStack() -> Result<Int, String> {
 
     let client = http.clientWithTransport(mock)
         .withUserAgent("finch-web-archiver/0.1")
-        .withRetries(maxAttempts: 3, delayMs: 0)
+        .withRetries(maxAttempts: 3, delay: time.Duration.zero)
     let resp = client.get("https://example.test/").mapError { e in f"{e}" }?
     precondition(resp.status == 200 && mock.requestCount() == 2)
 

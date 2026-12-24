@@ -3,6 +3,7 @@
 @Test import fs
 @Test import tempfile
 @Test import tasks
+@Test import time
 
 // Bytes that tell where they are.
 func pattern(_ count: Int) -> [UInt8] {
@@ -145,7 +146,7 @@ func cancelledReadersLeaveTheFileToTheOthers() {
         guard let calm = file.reader(at: 0).ok() else { return .ok(false) }
         #expect(calm.readBytes(maxBytes: 1) == .ok([0]))
         for _ in 0..<5 {
-            let stopped: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 50) {
+            let stopped: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(time.Duration.milliseconds(50)) {
                 withScope { scope in
                     for _ in 0..<16 { scope.spawn { _ = readForever(file, pieces) } }
                 }

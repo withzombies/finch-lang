@@ -821,7 +821,7 @@ func main() {
     assert(collections.eitherLeft(e1).unwrapOr(0) == 7)
 
     // Qualified + unqualified `tasks`, `sync`, `streams`, `codec`
-    let pol = tasks.RetryPolicy.fixed(attempts: 2, delayMs: 0)
+    let pol = tasks.RetryPolicy.fixed(attempts: 2, delay: time.Duration.zero)
     assert(pol.isValid())
     let flag = sync.OnceFlag.create()
     assert(flag.tryClaim() && !flag.tryClaim())

@@ -10,6 +10,7 @@
 
 import io
 import tasks
+import time
 
 /// Copies bytes from `source` to `sink` until end of stream, then tells `sink` that no
 /// more follows. `source` stays open, because its other direction may still be in use.
@@ -124,7 +125,7 @@ impl Relay {
         while !self.bothEnded.isCancelled() && self.moved.read() != seen {
             seen = self.moved.read()
             let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(self.bothEnded) {
-                tasks.sleep(milliseconds: silenceMs)
+                tasks.sleep(time.Duration.milliseconds(silenceMs))
                 return .ok(())
             }
         }

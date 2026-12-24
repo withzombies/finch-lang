@@ -21,10 +21,10 @@ func tlsLastReleaseAndUseBothReleaseNativeState() {
         return
     }
     let alias = session
-    let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, Never> in
+    let timed = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Int, Never> in
         return session.use { live in
             precondition(live.info().isOk)
-            tasks.sleep(milliseconds: 5000)
+            tasks.sleep(time.Duration.seconds(5))
             return .ok(42)
         }
     }
@@ -42,7 +42,7 @@ func tlsUseOnCancellationClosesDirectSocketAndSession() {
     }
     let acceptor = TlsAcceptor(config: TlsServerConfig.fromIdentity(id))
     let cfg = TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
-    let result = tasks.withTimeout(milliseconds: 4000) { () -> Result<Bool, IOError> in
+    let result = tasks.withTimeout(time.Duration.seconds(4)) { () -> Result<Bool, IOError> in
         return io.withListener("127.0.0.1:0") { listener in
             return withScope { scope in
                 scope.spawn {
@@ -54,7 +54,7 @@ func tlsUseOnCancellationClosesDirectSocketAndSession() {
                 let client = io.Socket.connect(f"127.0.0.1:{listener.localPort()}")?
                 let stream = TlsStream.upgradeClient(client, serverName: "localhost", config: cfg)
                     .mapError { e in IOError.other(e.description()) }?
-                let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<[UInt8], IOError> in
+                let timed = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<[UInt8], IOError> in
                     stream.use { active in active.read(16) }
                 }
                 precondition(timed == .err(.expired))

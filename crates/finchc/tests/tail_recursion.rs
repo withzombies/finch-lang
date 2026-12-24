@@ -9,6 +9,7 @@ pub mod common;
 
 const REPLAY: &str = r#"
 import tasks
+import time
 
 struct Snapshot {
     let left: Int
@@ -69,7 +70,7 @@ func main() {
     precondition(snapshot.left == 7 && snapshot.right == 3)
     precondition(snapshot.count == n && snapshot.sum == n * (n + 1) / 2)
     let pool = tasks.Pool(limit: 1)
-    let timed = tasks.withTimeout(milliseconds: 10) { () -> Result<Int, String> in
+    let timed = tasks.withTimeout(time.Duration.milliseconds(10)) { () -> Result<Int, String> in
         return .ok(tasks.withPool(pool) { spin(true) })
     }
     precondition(timed == .err(.expired))

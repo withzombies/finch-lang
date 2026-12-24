@@ -1,4 +1,5 @@
 @Test import tasks
+@Test import time
 
 // Exercise rooted access, staged output and publication of copied directory trees.
 
@@ -293,12 +294,12 @@ func cancelledPublicationClosesEscapedStagesAndLeavesNoFiles() {
             let check: () -> Result<Void, FsError> = {
                 let stage = root.stageDirectory("cancelled")?
                 let output = root.stageFile("unfinished")?
-                let timeout = tasks.withTimeout(milliseconds: 150) { () -> Result<Int, FsError> in
+                let timeout = tasks.withTimeout(time.Duration.milliseconds(150)) { () -> Result<Int, FsError> in
                     return stage.use { work in
                         work.atomicWriteString("test", "unpublished")?
                         return output.use { file in
                             file.write([1])?
-                            tasks.sleep(milliseconds: 5000)
+                            tasks.sleep(time.Duration.seconds(5))
                             return .ok(3)
                         }
                     }

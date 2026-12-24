@@ -10,6 +10,8 @@
 // precondition(stream.isErr)
 // ```
 
+import time
+
 /// An encrypted TLS 1.2/1.3 duplex byte stream over an `io.Socket` or arbitrary
 /// `(readFn, writeFn, closeFn)` callbacks.
 ///
@@ -368,7 +370,7 @@ let tlsAlertMs = 1000
 // its last alert, there is none. The error of the caller matters more than this write.
 func tlsTellPeer(_ session: TlsSession, _ writeFn: ([UInt8]) -> Result<Void, IOError>) {
     guard let alert = session.sendCloseNotify().ok(), !alert.isEmpty else { return }
-    let _: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: tlsAlertMs) { writeFn(alert) }
+    let _: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(time.Duration.milliseconds(tlsAlertMs)) { writeFn(alert) }
 }
 
 func tlsLinkError(_ error: IOError) -> TlsError { .io(io.errorMessage(error)) }

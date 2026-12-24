@@ -38,9 +38,9 @@ func sqliteUseStillClosesIfTheTaskIsCancelled() {
         #expect(false)
         return
     }
-    let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, Never> in
+    let timed = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Int, Never> in
         return db.use { connection in
-            tasks.sleep(milliseconds: 5000)
+            tasks.sleep(time.Duration.seconds(5))
             return .ok(connection.handle.dbId)
         }
     }
@@ -58,11 +58,11 @@ func cancelledTransactionAndSavepointCannotCommitThroughAnAlias() {
         }
         let alias = db
         var started = false
-        let timed = tasks.withTimeout(milliseconds: 150) { () -> Result<Int, sql.SqlError> in
+        let timed = tasks.withTimeout(time.Duration.milliseconds(150)) { () -> Result<Int, sql.SqlError> in
             let change: (SqliteDb) -> Result<Int, sql.SqlError> = { connection in
                 let _ = connection.execBatch("CREATE TABLE birds (name TEXT)")?
                 started = true
-                tasks.sleep(milliseconds: 5000)
+                tasks.sleep(time.Duration.seconds(5))
                 return .ok(1)
             }
             if savepoint { return db.withSavepoint("batch", body: change) }
@@ -373,7 +373,7 @@ func sqlitePoolReportsALockedFileInsteadOfSkippingItsSettings() {
         let released = owner.pinned { own in
             _ = own.execBatch("BEGIN EXCLUSIVE")?
             // The deadline shortens the five second wait for the lock.
-            let early = tasks.withTimeout(milliseconds: 200) { () -> Result<Void, sql.SqlError> in
+            let early = tasks.withTimeout(time.Duration.milliseconds(200)) { () -> Result<Void, sql.SqlError> in
                 let pool = openPool(path, maxConnections: 1)?
                 pool.close()
                 return .ok(())
@@ -424,7 +424,7 @@ func sqliteCancelledQueryStopsAndTheConnectionStaysUsable() {
     let endless = "WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n) SELECT COUNT(*) AS c FROM n"
     // A deadline and not a second task. The query blocks its thread, and a task that started
     // on the same thread could not wake up there to cancel it.
-    #expect(tasks.withTimeout(milliseconds: 50) { db.query(endless, params: []) }.isErr)
+    #expect(tasks.withTimeout(time.Duration.milliseconds(50)) { db.query(endless, params: []) }.isErr)
     #expect(sql.queryOne(db, "SELECT 1 AS n", decodeRow: { row in row.int("n") }) == .ok(1))
     db.close()
 }

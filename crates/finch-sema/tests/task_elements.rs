@@ -58,7 +58,7 @@ const STAGES: &[&str] = &[
     "items.stream().parReduce(identity: { 0 }, fold: { n, b in n + 1 }, merge: { a, b in a + b })",
     "items.stream().buffer(capacity: 1)",
     "items.stream().latest()",
-    "items.stream().batched(size: 2, flushAfterMs: 5)",
+    "items.stream().batched(size: 2, flushAfter: time.Duration.milliseconds(5))",
     "items.stream().batched(size: 2, flushAfterMs: 0)",
     "streams.merge(items, items)",
     "streams.merge([items, items])",
@@ -231,7 +231,7 @@ fn a_stage_refuses_a_source_that_belongs_to_one_task() {
     let stages = [
         "buffer(capacity: 1)",
         "latest()",
-        "batched(size: 2, flushAfterMs: 5)",
+        "batched(size: 2, flushAfter: time.Duration.milliseconds(5))",
         "parMap { n in n }",
         "parMapOrdered { n in n }",
         "parEach { n in }",
@@ -354,7 +354,7 @@ fn a_library_stream_keeps_the_limits_of_its_source() {
         for stage in [
             "buffer(capacity: 1)",
             "parMap { n in n }",
-            "batched(size: 2, flushAfterMs: 1)",
+            "batched(size: 2, flushAfter: time.Duration.milliseconds(1))",
         ] {
             let (found, rendered) = errors(&run(stage));
             assert!(

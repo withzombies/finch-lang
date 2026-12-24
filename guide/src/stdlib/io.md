@@ -331,6 +331,7 @@ not lost. It stays with the socket, and the next `read`, `readByte` or
 ```finch
 import io
 import tasks
+import time
 
 func main() -> Result<Void, IOError> {
     io.withListener("127.0.0.1:0") { listener in
@@ -338,7 +339,7 @@ func main() -> Result<Void, IOError> {
         let sender = io.Socket.connect(f"127.0.0.1:{listener.localPort()}")?
         let receiver = accepted?
         sender.writeAll("half a ")?
-        let early = tasks.withTimeout(milliseconds: 20) { receiver.readLine() }
+        let early = tasks.withTimeout(time.Duration.milliseconds(20)) { receiver.readLine() }
         precondition(early.isErr)
         sender.writeAll("line\n")?
         precondition(receiver.readLine() == .ok("half a line"))
@@ -469,9 +470,10 @@ system may impose a smaller limit on a send.
 ```finch
 import io
 import tasks
+import time
 
 func main() {
-    let result = tasks.withTimeout(milliseconds: 2000) { () -> Result<Bool, IOError> in
+    let result = tasks.withTimeout(time.Duration.seconds(2)) { () -> Result<Bool, IOError> in
         return io.withUdpSocket("127.0.0.1:0") { socket in
             let here = socket.localAddress()?
             socket.send([1, 2, 3], to: here)?

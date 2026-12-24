@@ -13,7 +13,7 @@ func cross<DB: sql.SqlExecutor>(_ db: DB, _ crossing: Crossing, _ first: Int, _ 
         let add = "UPDATE deadlocked SET n = n + 1 WHERE id = "
         _ = sql.exec(tx, f"{add}{first}")?
         _ = crossing.arrived.add(1)
-        while crossing.arrived.read() < 2 { tasks.sleep(milliseconds: 1) }
+        while crossing.arrived.read() < 2 { tasks.sleep(time.Duration.milliseconds(1)) }
         let isVictim = sql.exec(tx, f"{add}{second}").isErr
         // The database would store this at once.
         if isVictim { _ = sql.exec(tx, f"{add}3") }

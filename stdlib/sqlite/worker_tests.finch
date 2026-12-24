@@ -12,12 +12,12 @@ func isStoppedBySibling(_ statement: () -> Result<Void, sql.SqlError>) -> Bool {
     let hasFinished = Atomic(0)
     let result = { () -> Result<Void, String> in
         par let slow = {
-            tasks.sleep(milliseconds: 10)
+            tasks.sleep(time.Duration.milliseconds(10))
             if statement().isOk { _ = hasFinished.add(1) }
         }()
         par let failed = { () -> Result<Void, String> in
             withScope { scope in
-                for _ in 0..<64 { scope.spawn { tasks.sleep(milliseconds: 40) } }
+                for _ in 0..<64 { scope.spawn { tasks.sleep(time.Duration.milliseconds(40)) } }
             }
             return .err("mine")
         }()?

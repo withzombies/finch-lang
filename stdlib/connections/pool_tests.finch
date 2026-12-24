@@ -31,14 +31,14 @@ struct FakeServer { let counts: FakeCounts }
 
 impl Driver for FakeServer {
     func open() -> Result<FakeConn, TestError> {
-        if self.counts.hangs.read() > 0 { tasks.sleep(milliseconds: 60_000) }
+        if self.counts.hangs.read() > 0 { tasks.sleep(time.Duration.minutes(1)) }
         let start = rt_monotonic_micros()
         let connection = FakeConn(id: self.counts.opened.add(1), counts: self.counts)
         if self.counts.opensSlowly.read() > 0 { busyUntil(start + 20_000, 24) }
         return .ok(connection)
     }
     func close(_ connection: FakeConn) {
-        if self.counts.closesSlowly.read() > 0 { tasks.sleep(milliseconds: 100) }
+        if self.counts.closesSlowly.read() > 0 { tasks.sleep(time.Duration.milliseconds(100)) }
         if connection.closed.fetchAdd(1) == 0 { _ = self.counts.closed.add(1) }
     }
     func readiness(_ connection: FakeConn) -> Readiness {
@@ -68,7 +68,7 @@ func idOf(_ pool: Pool<FakeServer>) -> Result<Int, TestError> { pool.withConnect
 func borrowed<T>(
     _ pool: Pool<FakeServer>, within limit: Int, for purpose: String, _ body: (FakeConn) -> Result<T, TestError>
 ) -> Result<T, TestError> {
-    pool.waitingAtMost(milliseconds: limit).withConnection(for: purpose, body)
+    pool.waitingAtMost(time.Duration.milliseconds(limit)).withConnection(for: purpose, body)
 }
 
 @Test
@@ -133,7 +133,7 @@ func poolCloseRefusesWaitersAndClosesLoansWhenTheyEnd() {
         let first = pool.withConnection { c in
             _ = inside.add(1)
             while waiting.read() == 0 { tasks.yieldNow() }
-            tasks.sleep(milliseconds: 10)
+            tasks.sleep(time.Duration.milliseconds(10))
             // A call from here, or from a task started here, could wait forever.
             par let child = idOf(pool)
             #expect(isRefused(child) && isRefused(idOf(pool)))
@@ -153,17 +153,17 @@ func poolChecksRunOnlyWhenAskedFor() {
     #expect(plain.driver().counts.pings.read() == 0 && plain.driver().counts.resets.read() == 0)
 
     let counts = FakeCounts()
-    let pinging = Pool.of(FakeServer(counts: counts), limit: 1).pingingAfterIdle(milliseconds: 30)
+    let pinging = Pool.of(FakeServer(counts: counts), limit: 1).pingingAfterIdle(time.Duration.milliseconds(30))
     #expect(idOf(pinging) == .ok(1) && idOf(pinging) == .ok(1) && counts.pings.read() == 0)
-    tasks.sleep(milliseconds: 40)
+    tasks.sleep(time.Duration.milliseconds(40))
     #expect(idOf(pinging) == .ok(1) && counts.pings.read() == 1)
     _ = counts.isSilent.add(1)
-    tasks.sleep(milliseconds: 40)
+    tasks.sleep(time.Duration.milliseconds(40))
     #expect(idOf(pinging) == .ok(2) && counts.pings.read() == 2 && counts.closed.read() == 1)
 
-    let aging = Pool.of(FakeServer(counts: FakeCounts()), limit: 1).replacingAfter(milliseconds: 30)
+    let aging = Pool.of(FakeServer(counts: FakeCounts()), limit: 1).replacingAfter(time.Duration.milliseconds(30))
     #expect(idOf(aging) == .ok(1))
-    tasks.sleep(milliseconds: 40)
+    tasks.sleep(time.Duration.milliseconds(40))
     #expect(idOf(aging) == .ok(2))
 
     let resetting = Pool.of(FakeServer(counts: FakeCounts()), limit: 1).resettingBetweenLoans()
@@ -181,13 +181,13 @@ func poolSaysWhoHasTheConnectionsWhenTheWaitEnds() {
             scope.spawn {
                 let answer = borrowed(pool, within: 5000, for: purpose) { c in
                     _ = inside.add(1)
-                    while finish.read() == 0 { tasks.sleep(milliseconds: 1) }
+                    while finish.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) }
                     return .ok(c.id)
                 }
                 #expect(answer.isOk)
             }
         }
-        while inside.read() < 2 { tasks.sleep(milliseconds: 1) }
+        while inside.read() < 2 { tasks.sleep(time.Duration.milliseconds(1)) }
         let late = borrowed(pool, within: 20, for: "SELECT 1") { c in .ok(c.id) }
         match late {
             case let .err(.problem(.busy(text))) => {
@@ -220,9 +220,9 @@ func poolReplacesAConnectionThatDiedWhileIdle() {
 @Test
 func poolGetsAConnectionBackFromACancelledTask() {
     let pool = fakePool(1)
-    let late = tasks.withTimeout(milliseconds: 20) {
+    let late = tasks.withTimeout(time.Duration.milliseconds(20)) {
         borrowed(pool, within: 1000, for: "SELECT slow") { c in
-            tasks.sleep(milliseconds: 60_000)
+            tasks.sleep(time.Duration.minutes(1))
             return .ok(c.id)
         }
     }
@@ -241,11 +241,11 @@ func poolKeepsEveryConnectionWhileTasksGiveUpOrAreCancelled() {
         for worker in 0..<32 {
             scope.spawn {
                 for turn in 0..<25 {
-                    _ = tasks.withTimeout(milliseconds: 1 + (worker + turn) % 4) {
+                    _ = tasks.withTimeout(time.Duration.milliseconds(1 + (worker + turn) % 4)) {
                         borrowed(pool, within: worker % 3, for: "SELECT 1") { c in
                             let now = together.add(1)
                             if now > 3 { _ = most.add(1) }
-                            scoped { tasks.sleep(milliseconds: turn % 3) } onExit: { _ = together.add(-1) }
+                            scoped { tasks.sleep(time.Duration.milliseconds(turn % 3)) } onExit: { _ = together.add(-1) }
                             return .ok(c.id)
                         }
                     }
@@ -264,7 +264,7 @@ func openTwo(_ pool: Pool<FakeServer>) {
     let ids = [1, 2].parMap(limit: 2) { _ in
         pool.withConnection { c in
             _ = inside.add(1)
-            while inside.read() < 2 { tasks.sleep(milliseconds: 1) }
+            while inside.read() < 2 { tasks.sleep(time.Duration.milliseconds(1)) }
             return .ok(c.id)
         }
     }
@@ -299,16 +299,16 @@ func closeDuringALoan(cancelled: Bool) -> Pool<FakeServer> {
     withScope { scope in
         let inside = Gate()
         scope.spawn {
-            let answer = tasks.withTimeout(milliseconds: if cancelled { 40 } else { 60_000 }) {
+            let answer = tasks.withTimeout(time.Duration.milliseconds(if cancelled { 40 } else { 60_000 })) {
                 pool.withConnection { c in
                     inside.open()
-                    tasks.sleep(milliseconds: 80)
+                    tasks.sleep(time.Duration.milliseconds(80))
                     return .ok(c.id)
                 }
             }
             #expect(answer.isErr == cancelled)
         }
-        inside.wait { tasks.sleep(milliseconds: 1) }
+        inside.wait { tasks.sleep(time.Duration.milliseconds(1)) }
         pool.close()
     }
     return pool
@@ -331,22 +331,22 @@ func aClosedPoolRefusesAWaiterWhileAConnectionIsStillClosing() {
         let inside = Gate()
         scope.spawn {
             // The deadline comes while the pool closes the connection.
-            let cut = tasks.withTimeout(milliseconds: 100) {
+            let cut = tasks.withTimeout(time.Duration.milliseconds(100)) {
                 pool.withConnection { c in
                     inside.open()
-                    tasks.sleep(milliseconds: 60)
+                    tasks.sleep(time.Duration.milliseconds(60))
                     return .ok(c.id)
                 }
             }
             #expect(cut.isErr)
         }
         scope.spawn {
-            inside.wait { tasks.sleep(milliseconds: 1) }
-            let late = tasks.withTimeout(milliseconds: 5000) { idOf(pool) }
+            inside.wait { tasks.sleep(time.Duration.milliseconds(1)) }
+            let late = tasks.withTimeout(time.Duration.seconds(5)) { idOf(pool) }
             #expect(late == .err(.operation(.problem(.closed))))
         }
-        inside.wait { tasks.sleep(milliseconds: 1) }
-        tasks.sleep(milliseconds: 20)
+        inside.wait { tasks.sleep(time.Duration.milliseconds(1)) }
+        tasks.sleep(time.Duration.milliseconds(20))
         pool.close()
     }
     #expect(pool.idleCount() == 0 && pool.driver().counts.released.read() == 1)
@@ -357,7 +357,7 @@ func poolCloseThatIsCancelledKeepsNoConnection() {
     let pool = fakePool(2)
     openTwo(pool)
     _ = pool.driver().counts.closesSlowly.add(1)
-    let cut = tasks.withTimeout(milliseconds: 20) { () -> Result<Void, Never> in .ok(pool.close()) }
+    let cut = tasks.withTimeout(time.Duration.milliseconds(20)) { () -> Result<Void, Never> in .ok(pool.close()) }
     #expect(cut.isErr && pool.idleCount() == 0 && pool.driver().counts.released.read() == 2)
 }
 
@@ -368,9 +368,9 @@ func poolLimitsHowLongAConnectionTakesToOpen() {
     withScope { scope in
         scope.spawn {
             let text = "the server did not finish opening a connection within 80 ms"
-            #expect(idOf(pool.openingAtMost(milliseconds: 80)) == .err(.problem(.io(.other(text)))))
+            #expect(idOf(pool.openingAtMost(time.Duration.milliseconds(80))) == .err(.problem(.io(.other(text)))))
         }
-        tasks.sleep(milliseconds: 20)
+        tasks.sleep(time.Duration.milliseconds(20))
         // The other caller is not told about a request that has not started.
         match borrowed(pool, within: 20, for: "SELECT 1", { c in .ok(c.id) }) {
             case let .err(.problem(.busy(text))) => #expect(text.contains("in use by opening a connection for "))
@@ -385,7 +385,7 @@ func poolLimitsHowLongAConnectionTakesToOpen() {
 @Test
 func poolReplacesAConnectionThatItsLastBorrowerStillUses() {
     withNoteServer { server in
-        let pool = Pool.of(server, limit: 1).waitingAtMost(milliseconds: 5000)
+        let pool = Pool.of(server, limit: 1).waitingAtMost(time.Duration.seconds(5))
         withScope { scope in
             let holding = Gate()
             let done = Gate()
@@ -394,12 +394,12 @@ func poolReplacesAConnectionThatItsLastBorrowerStillUses() {
                     // This starts during the loan and does not end with it.
                     let late = notes.hold { held in
                         holding.open()
-                        done.wait { tasks.sleep(milliseconds: 1) }
+                        done.wait { tasks.sleep(time.Duration.milliseconds(1)) }
                         return held.get("late")
                     }
                     #expect(late.isErr)
                 }
-                holding.wait { tasks.sleep(milliseconds: 1) }
+                holding.wait { tasks.sleep(time.Duration.milliseconds(1)) }
                 return .ok(1)
             }
             #expect(first == .ok(1) && pool.evictedCount() == 1)
@@ -421,7 +421,7 @@ func poolCountsOnlyTheConnectionsThatItReceived() {
     // On a busy computer the time can pass before `open` starts. Count the ones that started.
     for _ in 0..<1000 {
         if counts.opened.read() == 3 { break }
-        let late: Result<Int, tasks.TimeoutError<TestError>> = tasks.withTimeout(milliseconds: 2) { idOf(pool) }
+        let late: Result<Int, tasks.TimeoutError<TestError>> = tasks.withTimeout(time.Duration.milliseconds(2)) { idOf(pool) }
         #expect(late.isErr)
     }
     #expect(counts.opened.read() == 3 && pool.openedCount() == 0 && pool.idleCount() == 0)

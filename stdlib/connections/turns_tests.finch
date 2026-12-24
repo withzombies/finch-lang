@@ -2,6 +2,7 @@
 // to, and in no other. The log shows the order in which it ran.
 
 import tasks
+import time
 
 // The error of the drivers in these tests.
 enum TestError: Equatable, Debug {
@@ -72,18 +73,18 @@ func turnsBlockKeepsOtherTasksOut() {
     withScope { scope in
         for n in 0..<3 {
             scope.spawn {
-                begun.wait { tasks.sleep(milliseconds: 1) }
+                begun.wait { tasks.sleep(time.Duration.milliseconds(1)) }
                 _ = log.run(f"single {n}")
             }
             scope.spawn {
-                begun.wait { tasks.sleep(milliseconds: 1) }
+                begun.wait { tasks.sleep(time.Duration.milliseconds(1)) }
                 _ = log.block(f"other {n}") { log in _ = log.run("inner") }
             }
         }
         _ = log.block("first") { log in
             begun.open()
             _ = log.run("a")
-            tasks.sleep(milliseconds: 20)
+            tasks.sleep(time.Duration.milliseconds(20))
             _ = log.run("b")
         }
     }
@@ -104,7 +105,7 @@ func turnsChildrenOfABlockBelongToIt() {
     let log = newLog()
     _ = log.block("outer") { log in
         par let left = log.run("child")
-        par let right = tasks.withTimeout(milliseconds: 1000) { log.run("child of a child") }
+        par let right = tasks.withTimeout(time.Duration.seconds(1)) { log.run("child of a child") }
         #expect(left.isOk && right.isOk)
         #expect(log.block("inner") { log in _ = log.run("inside") }.isOk && log.run("after inner").isOk)
     }
@@ -150,7 +151,7 @@ func turnsChildThatOutlivesItsBlock() {
     withScope { scope in
         _ = log.block("first") { held in
             scope.spawn {
-                ended.wait { tasks.sleep(milliseconds: 1) }
+                ended.wait { tasks.sleep(time.Duration.milliseconds(1)) }
                 // The connection of the block is over. The outer one waits for its turn.
                 #expect(isRefused(held.run("orphan")))
                 par let late = log.run("late")
@@ -160,8 +161,8 @@ func turnsChildThatOutlivesItsBlock() {
         }
         _ = log.block("second") { _ in
             ended.open()
-            second.wait { tasks.sleep(milliseconds: 1) }
-            tasks.sleep(milliseconds: 20)
+            second.wait { tasks.sleep(time.Duration.milliseconds(1)) }
+            tasks.sleep(time.Duration.milliseconds(20))
         }
     }
     #expect(log.read() == ["begin first", "end first", "begin second", "end second", "late"])
@@ -222,19 +223,19 @@ func turnsCancellationFreesTheTurn() {
         scope.spawn {
             _ = log.block("long") { _ in
                 begun.open()
-                tasks.sleep(milliseconds: 60)
+                tasks.sleep(time.Duration.milliseconds(60))
             }
         }
-        begun.wait { tasks.sleep(milliseconds: 1) }
-        let single = tasks.withTimeout(milliseconds: 5) { log.run("cancelled") }
+        begun.wait { tasks.sleep(time.Duration.milliseconds(1)) }
+        let single = tasks.withTimeout(time.Duration.milliseconds(5)) { log.run("cancelled") }
         #expect(single.isErr)
-        let block = tasks.withTimeout(milliseconds: 5) { () -> Result<Void, TestError> in
+        let block = tasks.withTimeout(time.Duration.milliseconds(5)) { () -> Result<Void, TestError> in
             log.block("cancelled") { _ in }
         }
         #expect(block.isErr)
     }
-    let inside = tasks.withTimeout(milliseconds: 5) { () -> Result<Void, TestError> in
-        log.block("interrupted") { _ in tasks.sleep(milliseconds: 5000) }
+    let inside = tasks.withTimeout(time.Duration.milliseconds(5)) { () -> Result<Void, TestError> in
+        log.block("interrupted") { _ in tasks.sleep(time.Duration.seconds(5)) }
     }
     #expect(inside.isErr)
     #expect(log.session.isIdle())
@@ -323,8 +324,8 @@ func turnsSmallerBlockHasTheOuterOneToItself() {
 func turnsCancelledSmallerBlockLetsTheOuterOneGoOn() {
     let log = newLog()
     _ = log.block("outer") { outer in
-        let cut = tasks.withTimeout(milliseconds: 100) { () -> Result<Void, TestError> in
-            outer.block("inner") { _ in tasks.sleep(milliseconds: 60_000) }
+        let cut = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Void, TestError> in
+            outer.block("inner") { _ in tasks.sleep(time.Duration.minutes(1)) }
         }
         #expect(cut.isErr && outer.run("after").isOk)
     }
@@ -400,10 +401,10 @@ func turnsUndoACancelledBlockBeforeTheNextWork() {
     }
     let look = { () -> Result<Int, TestError> in .ok(server.isOpen.read()) }
     let cutBlock = {
-        let cut = tasks.withTimeout(milliseconds: 100) {
+        let cut = tasks.withTimeout(time.Duration.milliseconds(100)) {
             turns.hold { held in
                 _ = held.run { () -> Result<Int, TestError> in .ok(server.isOpen.add(1)) }
-                tasks.sleep(milliseconds: 60_000)
+                tasks.sleep(time.Duration.minutes(1))
                 return Result<Int, TestError>.ok(1)
             }
         }
@@ -414,10 +415,10 @@ func turnsUndoACancelledBlockBeforeTheNextWork() {
     cutBlock()
     #expect(turns.hold { held in held.run(look) } == .ok(0))
     // The same for a single request.
-    let cut = tasks.withTimeout(milliseconds: 100) {
+    let cut = tasks.withTimeout(time.Duration.milliseconds(100)) {
         turns.run { () -> Result<Int, TestError> in
             _ = server.isOpen.add(1)
-            tasks.sleep(milliseconds: 60_000)
+            tasks.sleep(time.Duration.minutes(1))
             return .ok(1)
         }
     }
@@ -466,14 +467,14 @@ func turnsOfALoanEndWithIt() {
             scope.spawn {
                 _ = turns.run { () -> Result<Int, TestError> in
                     begun.open()
-                    tasks.sleep(milliseconds: 30)
+                    tasks.sleep(time.Duration.milliseconds(30))
                     return .ok(1)
                 }
             }
-            begun.wait { tasks.sleep(milliseconds: 1) }
+            begun.wait { tasks.sleep(time.Duration.milliseconds(1)) }
             #expect(!turns.isIdle())
             scope.spawn { #expect(isRefused(lent.run(one))) }
-            tasks.sleep(milliseconds: 5)
+            tasks.sleep(time.Duration.milliseconds(5))
         }
     }
     #expect(turns.isIdle())

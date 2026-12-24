@@ -2,6 +2,7 @@
 
 import io
 @Test import tasks
+import time
 
 // Cancel the reader after the bytes have left the link. A write can be made to
 // wait, as with a peer that does not read.
@@ -75,7 +76,7 @@ func aCancelledTlsReadKeepsItsRecords() {
     let link = LateLink(read: { n in a.read(n) }, write: { data in a.writeAll(data) })
     let kept = keepsPlaintext(link, b,
         cancelled: { stop, read in tasks.withCancellation(stop) { read() } == .err(.cancelled) },
-        soon: { read in tasks.withTimeout(milliseconds: 5000) { read() }.unwrapOr([]) })
+        soon: { read in tasks.withTimeout(time.Duration.seconds(5)) { read() }.unwrapOr([]) })
     #expect(kept == .ok(()))
 }
 
@@ -88,7 +89,7 @@ func aCancelledTlsReadKeepsItsRecordsOnASocket() {
         let link = LateLink(read: { n in socket.read(maxBytes: n) }, write: { data in socket.writeBytes(data) })
         let kept = keepsPlaintext(link, io.SocketTransport.wrap(peer),
             cancelled: { stop, read in tasks.withCancellation(stop) { read() } == .err(.cancelled) },
-            soon: { read in tasks.withTimeout(milliseconds: 5000) { read() }.unwrapOr([]) })
+            soon: { read in tasks.withTimeout(time.Duration.seconds(5)) { read() }.unwrapOr([]) })
         socket.close()
         peer.close()
         #expect(kept == .ok(()))
@@ -108,9 +109,9 @@ func aTimeLimitEndsATlsReadWhileAWriterIsStuck() {
     _ = link.isStuck.add(1)
     withScope { scope in
         scope.spawn { _ = client.writeAll([7]) }
-        while link.writers.read() == 0 { tasks.sleep(milliseconds: 1) }
+        while link.writers.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) }
         // The writer holds the turn now, and nothing arrives.
-        #expect(tasks.withTimeout(milliseconds: 20) { client.read(8) }.isErr)
+        #expect(tasks.withTimeout(time.Duration.milliseconds(20)) { client.read(8) }.isErr)
         #expect(server.writeAll([5, 6]).isOk)
         #expect(client.read(8) == .ok([5, 6]))
         link.gate.release()

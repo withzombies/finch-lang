@@ -2,6 +2,7 @@
 
 @Test import fs
 @Test import tempfile
+@Test import time
 
 @Test
 func ioErrorVariantsAndMissingFileNotFound() {
@@ -112,10 +113,10 @@ func scopedFilesCloseAliasesOnErrorAndCancellation() {
     }
     #expect(alias.readLine() == .err(.closed))
     var retained: Reader? = nil
-    let timed = tasks.withTimeout(milliseconds: 150) { () -> Result<String, IOError> in
+    let timed = tasks.withTimeout(time.Duration.milliseconds(150)) { () -> Result<String, IOError> in
         return withReader("stdlib/finch.toml") { input in
             retained = .some(input)
-            tasks.sleep(milliseconds: 5000)
+            tasks.sleep(time.Duration.seconds(5))
             return input.readLine()
         }
     }
@@ -152,7 +153,7 @@ func fileUseReturnsPlainValuesAndCustomErrorsButClosesAllAliases() {
 
 @Test
 func listenerUseKeepsAcceptedSocketsLiveUntilTheirOwnBlockEnds() {
-    let response = tasks.withTimeout(milliseconds: 3000) { () -> Result<String, IOError> in
+    let response = tasks.withTimeout(time.Duration.seconds(3)) { () -> Result<String, IOError> in
         let bound = Listener.bind("127.0.0.1:0")?
         let pair: Result<(Socket, Socket), IOError> = bound.use { listener in
             let address = f"127.0.0.1:{listener.localPort()}"
@@ -242,7 +243,7 @@ func ioLoopbackAcceptConnectReadLineAndWriteAll() {
 
 @Test
 func socketOnlyStripsCarriageReturnBeforeLineFeed() {
-    let response = tasks.withTimeout(milliseconds: 3000) { () -> Result<String, IOError> in
+    let response = tasks.withTimeout(time.Duration.seconds(3)) { () -> Result<String, IOError> in
         return withListener("127.0.0.1:0") { listener in
             let client = Socket.connect(f"127.0.0.1:{listener.localPort()}")?
             let server = listener.accept()?

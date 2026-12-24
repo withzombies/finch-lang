@@ -3,6 +3,7 @@
 
 import http
 import tasks
+import time
 import websocket
 
 /// The people connected right now. An actor serializes joins and leaves. It
@@ -35,7 +36,7 @@ func broadcast(_ line: String, in room: Room) {
     withScope { scope in
         for member in room.everyone() {
             scope.spawn {
-                _ = tasks.withTimeout(milliseconds: 1000) { member.send(line) }
+                _ = tasks.withTimeout(time.Duration.seconds(1)) { member.send(line) }
             }
         }
     }

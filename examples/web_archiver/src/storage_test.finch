@@ -6,6 +6,7 @@ import http
 import io
 import tasks
 @Test import tempfile
+import time
 
 @Test
 func testPageAndSidecarStayInTheOpenArchive() {
@@ -167,7 +168,7 @@ impl io.ByteReader for InterruptedDownload {
             self.chunks += 1
             return .ok("a".repeating(maxBytes).utf8.toArray())
         }
-        if self.stall { tasks.sleep(milliseconds: 2000) }
+        if self.stall { tasks.sleep(time.Duration.seconds(2)) }
         return .err(.closed)
     }
 }
@@ -184,7 +185,7 @@ func checkInterruptedDownloads(_ output: fs.Root) {
     precondition(output.readDir(".").map { entries in entries.count } == .ok(0))
 
     let stalled = InterruptedDownload(stall: true)
-    let stopped = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, String> in
+    let stopped = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Int, String> in
         let saved = saveBinary(stalled, output: output, name: "cancelled", gzip: true)?
         return .ok(saved.count)
     }

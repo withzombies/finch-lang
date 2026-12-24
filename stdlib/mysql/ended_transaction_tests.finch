@@ -2,6 +2,7 @@
 // error packet does not say so, and the status flags of the next ping do.
 
 @Test import tasks
+@Test import time
 
 // Answers like InnoDB and keeps the texts that it received, and those that it stored.
 class MyLedger {
@@ -115,7 +116,7 @@ func mysqlBlockIsNotMarkedByTheTransactionOfAnotherTask() {
                     _ = isOpen.add(1)
                     while isAsking.read() == 0 { tasks.yieldNow() }
                     // Time for the other task to reach the queue.
-                    tasks.sleep(milliseconds: 20)
+                    tasks.sleep(time.Duration.milliseconds(20))
                     return sql.exec(tx, "UPDATE a")
                 }
                 #expect(first.isOk)

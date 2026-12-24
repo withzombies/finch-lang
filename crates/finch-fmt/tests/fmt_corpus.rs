@@ -795,14 +795,14 @@ func classify(_ item: Item, _ entry: Entry, _ a: Int, _ b: Int) -> Int {
 fn breaks_and_aligns_long_fluent_dot_method_chains() {
     let src = "\
 func build(_ item: Item, _ traceparent: String, _ raw: String) {
-    let req = http.Request.get(item.url).withHeader(\"traceparent\", traceparent).withTimeoutMs(10000)
+    let req = http.Request.get(item.url).withHeader(\"traceparent\", traceparent).withTimeout(time.Duration.seconds(10))
     let twoLong = http.Request.get(item.veryLongCanonicalEndpointUrlString).withHeader(\"Authorization\", \"Bearer some-very-long-token\")
     let shortProp = a.b.c.count
     let shortTwo = http.Url.parse(raw).ok()
     let shortThree = xs.a(1).b(2).c(3)
     let inString = \"a.foo(1).bar(2).baz(3).qux(4).quux(5).corge(6).grault(7).garply(8).waldo(9)\"
     let inArgs = wrap(a.firstLongCall(1).secondLongCall(2).thirdLongCall(3).fourthLongCall(4))
-    let fromCall = makeBuilder(item.url).withHeader(\"X-Trace-Id\", traceparent).withTimeoutMs(5000)
+    let fromCall = makeBuilder(item.url).withHeader(\"X-Trace-Id\", traceparent).withTimeout(time.Duration.seconds(5))
     print(req)
     print(twoLong)
     print(shortProp)
@@ -817,7 +817,7 @@ func build(_ item: Item, _ traceparent: String, _ raw: String) {
 func build(_ item: Item, _ traceparent: String, _ raw: String) {
     let req = http.Request.get(item.url)
         .withHeader(\"traceparent\", traceparent)
-        .withTimeoutMs(10000)
+        .withTimeout(time.Duration.seconds(10))
     let twoLong = http.Request.get(item.veryLongCanonicalEndpointUrlString)
         .withHeader(\"Authorization\", \"Bearer some-very-long-token\")
     let shortProp = a.b.c.count
@@ -827,7 +827,7 @@ func build(_ item: Item, _ traceparent: String, _ raw: String) {
     let inArgs = wrap(a.firstLongCall(1).secondLongCall(2).thirdLongCall(3).fourthLongCall(4))
     let fromCall = makeBuilder(item.url)
         .withHeader(\"X-Trace-Id\", traceparent)
-        .withTimeoutMs(5000)
+        .withTimeout(time.Duration.seconds(5))
     print(req)
     print(twoLong)
     print(shortProp)

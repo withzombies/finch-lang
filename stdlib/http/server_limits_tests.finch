@@ -9,7 +9,7 @@ func withLimitedServer<T>(
         }
         .post("/size") { route in Response.ok(f"{route.request.body.count}") }
         .build().mapError { e in IOError.other(e.description()) }?
-    let server = Server.bind("127.0.0.1:0", maxInFlight: 1, readTimeoutMs: readTimeoutMs)
+    let server = Server.bind("127.0.0.1:0", maxInFlight: 1, readTimeout: .some(time.Duration.milliseconds(readTimeoutMs)))
         .mapError { e in IOError.other(e.description()) }?
     let stop = tasks.Cancellation()
     par let serving = server.serve(router, until: stop)

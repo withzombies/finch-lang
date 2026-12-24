@@ -22,6 +22,7 @@
 // ```
 
 import tasks
+import time
 import tls
 
 // Private helpers
@@ -131,7 +132,7 @@ impl ClientLine {
             failed = .some(error)
             // The answer can still be on its way.
             if sink.broken {
-                let _: Result<Void, TimeoutError<Never>> = tasks.withTimeout(milliseconds: httpLateReplyMs) {
+                let _: Result<Void, TimeoutError<Never>> = tasks.withTimeout(time.Duration.milliseconds(httpLateReplyMs)) {
                     httpWaitForSignal(signals.answered)
                     return .ok(())
                 }
@@ -155,7 +156,7 @@ impl ClientLine {
 
     func lateReply() -> Result<(ResponseHead, HttpBufReader), HttpError> {
         let reader = HttpBufReader.create({ n in self.read(n) })
-        return tasks.withTimeout(milliseconds: httpLateReplyMs) { http1ReadHead(reader) }
+        return tasks.withTimeout(time.Duration.milliseconds(httpLateReplyMs)) { http1ReadHead(reader) }
             .map { head in (head, reader) }.mapError { e in e.flattened(expired: .timeout) }
     }
 
@@ -165,7 +166,7 @@ impl ClientLine {
     func hasMore(_ reader: HttpBufReader, unless sent: tasks.Cancellation) -> Bool {
         while !sent.isCancelled() {
             if reader.unread() > 0 || !self.link.isQuiet() { return true }
-            let _: Result<Void, TimeoutError<Never>> = tasks.withTimeout(milliseconds: httpLookMs) {
+            let _: Result<Void, TimeoutError<Never>> = tasks.withTimeout(time.Duration.milliseconds(httpLookMs)) {
                 httpWaitForSignal(sent)
                 return .ok(())
             }

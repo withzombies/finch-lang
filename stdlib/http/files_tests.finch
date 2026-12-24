@@ -282,7 +282,7 @@ func aFileThatChangesWhileItIsSentKeepsItsPromise() {
             let change = { (write: () -> Result<Void, fs.FsError>) -> Result<Got, IOError> in
                 let link = site.open(ask(path))?
                 let head = textFrom(link)?
-                tasks.sleep(milliseconds: 100)
+                tasks.sleep(time.Duration.milliseconds(100))
                 write().mapError { e in IOError.other(e.description()) }?
                 let rest = ending(link)
                 link.close()

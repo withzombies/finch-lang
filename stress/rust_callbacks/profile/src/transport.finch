@@ -1,6 +1,7 @@
 import io
 import process
 import tasks
+import time
 
 // The ordinary loopback test writes first and may never need a readiness
 // notification. Here each timed-out read leaves the same socket available
@@ -19,12 +20,12 @@ func rearmReads() -> Result<Void, IOError> {
 
 func retryReads(_ reader: Socket, from peer: Socket) -> Result<Void, IOError> {
     for line in ["one", "two", "three"] {
-        let empty = tasks.withTimeout(milliseconds: 3) { () -> Result<String, IOError> in
+        let empty = tasks.withTimeout(time.Duration.milliseconds(3)) { () -> Result<String, IOError> in
             return reader.readLine()
         }
         guard case .err(.expired) = empty else { precondition(false); return .ok(()) }
         par let received = reader.readLine()?
-        tasks.sleep(milliseconds: 2)
+        tasks.sleep(time.Duration.milliseconds(2))
         peer.writeAll(line + "\n")?
         precondition(received == line)
     }
@@ -53,7 +54,7 @@ func datagrams() -> Result<Void, IOError> {
 func echoProcess() -> Result<Void, process.ProcessError> {
     let command = process.Command.new("cat").clearEnv()
         .env("PATH", "/dev/null/a:/dev/null/b:/dev/null/c:/bin")
-        .timeoutMs(10_000)
+        .timeout(time.Duration.seconds(10))
     let status = process.withChild(command) { child in
         for n in 0..<64 {
             let line = f"ping {n}"
@@ -71,9 +72,9 @@ func echoProcess() -> Result<Void, process.ProcessError> {
 
 func signalScope() {
     let observed = process.withSignalCancel([.terminate]) { stop -> Result<Bool, Never> in
-        tasks.sleep(milliseconds: 250)
+        tasks.sleep(time.Duration.milliseconds(250))
         return .ok(stop.isCancelled())
     }
     precondition(observed.ok() == .some(false))
-    tasks.sleep(milliseconds: 250)
+    tasks.sleep(time.Duration.milliseconds(250))
 }

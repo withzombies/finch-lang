@@ -13,7 +13,7 @@ func agreed() -> Result<Agreed, IOError> {
 
 // Two connected sockets, the client's first.
 func withSockets(_ body: (io.Socket, io.Socket, Agreed) -> Result<Bool, IOError>) -> Bool {
-    let run = tasks.withTimeout(milliseconds: 15_000) { () -> Result<Bool, IOError> in
+    let run = tasks.withTimeout(time.Duration.seconds(15)) { () -> Result<Bool, IOError> in
         let keys = agreed()?
         return io.withListener("127.0.0.1:0") { listener in
             let near = io.Socket.connect(f"127.0.0.1:{listener.localPort()}")?

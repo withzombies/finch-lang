@@ -232,6 +232,7 @@ loan. That is the trait `Driver`:
 
 ```finch
 import connections
+import time
 # enum NoteError: Equatable, Debug {
 #     case server(String)
 #     case connection(connections.Problem)
@@ -277,8 +278,8 @@ func main() {
     network.listen("notes").use { listener in
         let server = NoteServer(address: "notes", dialer: connections.WireDialer.memory(network))
         let pool = connections.Pool.of(server, limit: 8)
-            .waitingAtMost(milliseconds: 5_000)
-            .pingingAfterIdle(milliseconds: 60_000)
+            .waitingAtMost(time.Duration.seconds(5))
+            .pingingAfterIdle(time.Duration.minutes(1))
         withScope { scope in
             scope.spawn {
                 guard case let .ok(client) = listener.accept() else { return }
@@ -320,6 +321,7 @@ at the call.
 
 ```finch,compile_fail
 import connections
+import time
 
 enum OfficeError: Equatable, Debug { case problem(connections.Problem) }
 impl connections.ConnectionError for OfficeError {
@@ -334,7 +336,7 @@ impl connections.Driver for Office {
 }
 
 func patient() -> connections.Pool<Office> {
-    connections.Pool.of(Office(), limit: 2).pingingAfterIdle(milliseconds: 60_000)
+    connections.Pool.of(Office(), limit: 2).pingingAfterIdle(time.Duration.minutes(1))
 }
 ```
 

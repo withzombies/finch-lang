@@ -1,12 +1,13 @@
 import process
 import shlex
+import time
 
 // Run with finchc run examples/command_pipeline.finch
 func main() -> Result<Void, process.ProcessError> {
     let title = "May's notes; work && play (100%)"
     let prefix = process.Command.parse("printf '%s'")?
     let upper = process.Command.new("tr").args(["a-z", "A-Z"])
-    let result = process.pipeline([prefix.arg(title), upper], timeoutMs: 3000)?
+    let result = process.pipeline([prefix.arg(title), upper], timeout: .some(time.Duration.seconds(3)))?
     let checked = result.checkOk()?
     print(checked.stdoutText()?)
 

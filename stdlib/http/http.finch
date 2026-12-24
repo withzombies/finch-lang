@@ -81,7 +81,7 @@ pub func resilientClient() -> ResilientClient {
 
 /// Creates a `ResilientClient` with a custom `User-Agent`, 3 max attempts, and 150ms retry delay.
 pub func resilientClient(userAgent: String) -> ResilientClient {
-    resilientClient(userAgent: userAgent, maxAttempts: 3, delayMs: 150)
+    resilientClient(userAgent: userAgent, maxAttempts: 3, delay: time.Duration.milliseconds(150))
 }
 
 /// Creates a `ResilientClient` with a custom `User-Agent` and retry configuration.
@@ -179,7 +179,7 @@ impl<T: HttpTransport> Client<T> {
     /// Retry idempotent buffered requests up to three attempts, 150 ms apart.
     /// POST, PATCH and streaming uploads are always sent once.
     pub func withRetries() -> Client<RetryingTransport<T>> {
-        self.withRetries(maxAttempts: 3, delayMs: 150)
+        self.withRetries(maxAttempts: 3, delay: time.Duration.milliseconds(150))
     }
 
     /// Set a total attempt count and a delay. POST, PATCH and streaming

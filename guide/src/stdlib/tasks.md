@@ -235,16 +235,17 @@ resumes with `.err(.cancelled)`.
 
 ```finch
 import tasks
+import time
 
 func main() {
     let stop = tasks.Cancellation()
     let outcome = withScope { scope in
         _ = scope.spawn {
-            tasks.sleep(milliseconds: 25)
+            tasks.sleep(time.Duration.milliseconds(25))
             stop.cancel()
         }
         return tasks.withCancellation(stop) { () -> Result<Int, String> in
-            tasks.sleep(milliseconds: 5000)
+            tasks.sleep(time.Duration.seconds(5))
             return .ok(123)
         }
     }
@@ -286,13 +287,14 @@ pub func withTimeout<T, E>(
 
 ```finch
 import tasks
+import time
 
 class Report { var lines: Int = 0 }
 
 func main() {
     let report = Report()
     var steps = 0
-    let result = tasks.withTimeout(milliseconds: 1000) { () -> Result<Int, Never> in
+    let result = tasks.withTimeout(time.Duration.seconds(1)) { () -> Result<Int, Never> in
         report.lines += 1
         steps += 1
         return .ok(report.lines)
@@ -338,6 +340,7 @@ A block that wants its own late error can record it:
 ```finch
 import crypto
 import tasks
+import time
 
 enum LoadError: Equatable { case unreadable }
 
@@ -350,7 +353,7 @@ func load(_ password: String) -> Result<Int, LoadError> {
 
 func main() {
     var failure: LoadError? = nil
-    let result = tasks.withTimeout(milliseconds: 20) {
+    let result = tasks.withTimeout(time.Duration.milliseconds(20)) {
         load("wren").mapError { e in
             failure = .some(e)
             return e
@@ -371,13 +374,14 @@ network should therefore set a limit of its own:
 
 ```finch
 import tasks
+import time
 
 struct Page { let address: String }
 
 // Two addresses can lead to the same page.
 impl Equatable for Page {
     func equals(_ other: Page) -> Bool {
-        let same = tasks.withTimeout(milliseconds: 50) { () -> Result<Bool, Never> in
+        let same = tasks.withTimeout(time.Duration.milliseconds(50)) { () -> Result<Bool, Never> in
             .ok(resolve(self.address) == resolve(other.address))
         }
         return same.unwrapOr(false)
@@ -389,7 +393,7 @@ impl Hashable for Page {
 }
 
 func resolve(_ address: String) -> String {
-    tasks.sleep(milliseconds: 5)
+    tasks.sleep(time.Duration.milliseconds(5))
     return address.lowercased()
 }
 
@@ -403,12 +407,13 @@ Handle the three outcomes with a `match`:
 
 ```finch,no_run
 import tasks
+import time
 
 # enum ConfigError { case missing }
 # func fetchRemoteConfig() -> Result<String, ConfigError> { .ok("ok") }
 # func useConfig(_ cfg: String) { let _ = cfg }
 # func handleError(_ err: ConfigError) { let _ = err }
-let result = tasks.withTimeout(milliseconds: 500) {
+let result = tasks.withTimeout(time.Duration.milliseconds(500)) {
     fetchRemoteConfig()
 }
 match result {
@@ -423,6 +428,7 @@ one, and leaves the operation's own error as it is:
 
 ```finch
 import tasks
+import time
 
 enum FetchError: Equatable {
     case tooSlow
@@ -431,12 +437,12 @@ enum FetchError: Equatable {
 
 func fetch(_ ms: Int) -> Result<Int, FetchError> {
     if ms < 0 { return .err(.offline) }
-    tasks.sleep(milliseconds: ms)
+    tasks.sleep(time.Duration.milliseconds(ms))
     return .ok(ms)
 }
 
 func bounded(_ ms: Int) -> Result<Int, FetchError> {
-    tasks.withTimeout(milliseconds: 250) { fetch(ms) }
+    tasks.withTimeout(time.Duration.milliseconds(250)) { fetch(ms) }
         .mapError { e in e.flattened(expired: .tooSlow) }
 }
 
@@ -455,7 +461,7 @@ can shorten the budget. It cannot extend the outer deadline. After 350 ms of
 a 500 ms request, a database call with its own two-second timeout has at most
 150 ms left. Retries spend the same budget.
 
-`tasks.remainingMilliseconds()` returns `nil` outside a deadline, zero after
+`tasks.remainingTime()` returns `nil` outside a deadline, zero after
 expiry, or the remaining duration rounded up to the next millisecond.
 Finch checks the budget after evaluating the arguments to a blocking
 standard library operation. If computing the text passed to `fs.write`
@@ -464,16 +470,17 @@ In the `==` or `hash` of a key it returns `nil` unless a deadline started there.
 
 ```finch
 import tasks
+import time
 
 func main() {
-    assert(tasks.remainingMilliseconds() == nil)
-    let result = tasks.withTimeout(milliseconds: 10000) { () -> Result<Int, String> in
-        par let child = tasks.remainingMilliseconds()
+    assert(tasks.remainingTime() == nil)
+    let result = tasks.withTimeout(time.Duration.seconds(10)) { () -> Result<Int, String> in
+        par let child = tasks.remainingTime().map({ left in left.asMilliseconds() })
         return .ok(child ?? -1)
     }
     let remaining = result.unwrapOr(-1)
     assert(remaining > 0 && remaining <= 10000)
-    assert(tasks.remainingMilliseconds() == nil)
+    assert(tasks.remainingTime() == nil)
 }
 ```
 
@@ -606,15 +613,16 @@ Runs `first` and `second` concurrently as sibling child tasks. As soon as either
 
 ```finch
 import tasks
+import time
 
 func main() {
     let winner = tasks.parRace(
         {
-            tasks.sleep(milliseconds: 5000)
+            tasks.sleep(time.Duration.seconds(5))
             return 999
         },
         {
-            tasks.sleep(milliseconds: 15)
+            tasks.sleep(time.Duration.milliseconds(15))
             return 7
         }
     )
@@ -663,9 +671,10 @@ waits for its stripe has not begun and leaves. So do slow work before
 
 ```finch
 import tasks
+import time
 
 func fetch(_ id: Int) -> String {
-    tasks.sleep(milliseconds: 1)
+    tasks.sleep(time.Duration.milliseconds(1))
     return f"page {id}"
 }
 
@@ -775,12 +784,13 @@ caller sees the cancellation and the other two attempts never start.
 
 ```finch
 import tasks
+import time
 
 func main() {
     let stop = tasks.Cancellation()
     let calls = Atomic(0)
     let result = tasks.withCancellation(stop) { () -> Result<Int, Int> in
-        tasks.retry(attempts: 3, delayMs: 0) { () -> Result<Int, Int> in
+        tasks.retry(attempts: 3, delay: time.Duration.zero) { () -> Result<Int, Int> in
             let attempt = calls.add(1)
             stop.cancel()
             return .err(attempt)

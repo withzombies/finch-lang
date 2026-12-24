@@ -3,6 +3,7 @@
 import process
 import sync
 import tasks
+import time
 
 class Gate {
     let holding: Atomic<Int> = Atomic(0)
@@ -15,7 +16,7 @@ class Gate {
 /// and the external runner bounds the entire test if a caller is lost.
 func waitUntil(_ counter: Atomic<Int>, _ target: Int) {
     while counter.read() < target {
-        tasks.sleep(milliseconds: 1)
+        tasks.sleep(time.Duration.milliseconds(1))
     }
 }
 

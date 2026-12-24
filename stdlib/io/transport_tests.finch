@@ -1,6 +1,7 @@
 // Check short reads and writes, memory transports and loopback sockets.
 
 @Test import tasks
+import time
 
 // Exercise the two directions independently with a short-reading source.
 class ShortSource {
@@ -208,10 +209,10 @@ func memoryPeerSeesFinalReleaseAndCancellationAsEof() {
     #expect(receiver.read(1) == .ok([]))
 
     let (client, server) = MemoryDuplexTransport.pair()
-    let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, IOError> in
+    let timed = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Int, IOError> in
         return client.use { transport in
             transport.writeAll([1])?
-            tasks.sleep(milliseconds: 5000)
+            tasks.sleep(time.Duration.seconds(5))
             return .ok(1)
         }
     }
@@ -415,11 +416,11 @@ func lineLimitCountsPayloadAcrossChunkBoundaries() {
 func aCancelledReadKeepsTheBytesThatAlreadyArrived() {
     let (sender, receiver) = MemoryDuplexTransport.pair()
     #expect(sender.writeAll(tpBytes("hel")).isOk)
-    let line = tasks.withTimeout(milliseconds: 20) { receiver.readLine() }
+    let line = tasks.withTimeout(time.Duration.milliseconds(20)) { receiver.readLine() }
     #expect(line == .err(.expired))
     #expect(sender.writeAll(tpBytes("lo\nab")).isOk)
     #expect(receiver.readLine() == .ok("hello"))
-    let exact = tasks.withTimeout(milliseconds: 20) { receiver.readExact(4) }
+    let exact = tasks.withTimeout(time.Duration.milliseconds(20)) { receiver.readExact(4) }
     #expect(exact == .err(.expired))
     #expect(sender.writeAll(tpBytes("cd")).isOk)
     #expect(receiver.readExact(4) == .ok(tpBytes("abcd")))
@@ -448,7 +449,7 @@ func aClosedQueueReturnsWhatItAccepted() {
     #expect(queue.next() == .some(1) && queue.next() == .some(2) && queue.next().isNone)
     let waiting: MemoryQueue<Int> = MemoryQueue.create()
     par let found = waiting.next()
-    tasks.sleep(milliseconds: 5)
+    tasks.sleep(time.Duration.milliseconds(5))
     waiting.close()
     #expect(found.isNone)
 }
@@ -458,9 +459,9 @@ func aWaitingReaderWakesForBytesAndForTheEnd() {
     let pipe = MemoryPipe.create()
     withScope { scope in
         scope.spawn {
-            tasks.sleep(milliseconds: 5)
+            tasks.sleep(time.Duration.milliseconds(5))
             #expect(pipe.write([1, 2]).isOk)
-            tasks.sleep(milliseconds: 5)
+            tasks.sleep(time.Duration.milliseconds(5))
             pipe.close()
         }
         #expect(pipe.read(8) == .ok([1, 2]))
@@ -481,7 +482,7 @@ func aWaitingReaderWakesWhenTheLastReferenceToItsPeerGoes() {
     withScope { scope in
         scope.spawn {
             if let far = ends.next() { #expect(far.writeAll([9]).isOk) }
-            tasks.sleep(milliseconds: 5)
+            tasks.sleep(time.Duration.milliseconds(5))
         }
         #expect(near.read(4) == .ok([9]))
         #expect(near.read(4) == .ok([]))
@@ -493,8 +494,8 @@ func aCancelledReadLeavesThePipeUsable() {
     let pipe = MemoryPipe.create()
     let queue = MemoryQueue<Int>.create()
     for _ in 0..<20 {
-        #expect(tasks.withTimeout(milliseconds: 1) { pipe.read(1) }.isErr)
-        #expect(tasks.withTimeout(milliseconds: 1) { () -> Result<Int?, IOError> in .ok(queue.next()) }.isErr)
+        #expect(tasks.withTimeout(time.Duration.milliseconds(1)) { pipe.read(1) }.isErr)
+        #expect(tasks.withTimeout(time.Duration.milliseconds(1)) { () -> Result<Int?, IOError> in .ok(queue.next()) }.isErr)
     }
     #expect(pipe.write([3]).isOk && queue.push(4))
     #expect(pipe.read(1) == .ok([3]) && queue.next() == .some(4))
@@ -528,13 +529,13 @@ func everyWaitingReaderGetsAnItemOrTheEnd() {
 @Test
 func tasksThatReadOneMemoryEndTakeTurns() {
     let (peer, end) = MemoryDuplexTransport.pair()
-    let lines = tasks.withTimeout(milliseconds: 5000) { () -> Result<[Result<String, IOError>], IOError> in
+    let lines = tasks.withTimeout(time.Duration.seconds(5)) { () -> Result<[Result<String, IOError>], IOError> in
         peer.writeAll(tpBytes("abc"))?
         par let first = end.readLine()
-        tasks.sleep(milliseconds: 20)
+        tasks.sleep(time.Duration.milliseconds(20))
         // The first task waits in the middle of its line now.
         par let second = end.readLine()
-        tasks.sleep(milliseconds: 20)
+        tasks.sleep(time.Duration.milliseconds(20))
         peer.writeAll(tpBytes("def\nx\n"))?
         return .ok([first, second])
     }
@@ -554,7 +555,7 @@ impl ByteReader for UnevenLink {
 
 impl ByteWriter for UnevenLink {
     func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
-        if chunk == [1] { _ = self.pause.withPermit(waitingAtMost: 40) {} }
+        if chunk == [1] { _ = self.pause.withPermit(waitingAtMost: time.Duration.milliseconds(40)) {} }
         self.sent.withLock { sent in (sent.appending(contentsOf: chunk), ()) }
         return .ok(())
     }
@@ -574,7 +575,7 @@ func recordingHasTheOrderInWhichTheLinkSent() {
     let recorder = recording(link)
     withScope { scope in
         scope.spawn { #expect(recorder.writeAll([1]).isOk) }
-        while recorder.writeTranscript().isEmpty { tasks.sleep(milliseconds: 1) }
+        while recorder.writeTranscript().isEmpty { tasks.sleep(time.Duration.milliseconds(1)) }
         #expect(recorder.writeAll([2]).isOk)
     }
     #expect(recorder.allBytesWritten() == link.sent.read())

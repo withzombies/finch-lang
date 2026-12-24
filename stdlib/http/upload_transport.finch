@@ -2,10 +2,11 @@
 // for testing. Network uploads write each part directly to the TCP or TLS stream.
 // ```finch
 // import http
+// import time
 // func sendReport(_ path: String, token: String) -> Result<http.Response, http.HttpError> {
 //     let client = http.defaultClient().withBearerAuth(token)
 //     let upload = http.Request.put("https://files.example/report")
-//         .withTimeoutMs(5000)
+//         .withTimeout(time.Duration.seconds(5))
 //         .withFile(path, contentType: "text/csv")
 //     let response = client.upload(upload) { p in print(f"{p.fraction():.0%}") }?
 //     return response.errorForStatus()

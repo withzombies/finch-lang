@@ -1,6 +1,7 @@
 // Checks of `withRows` that only PostgreSQL can answer.
 
 import tasks
+import time
 import trace
 
 /// The server uses parallel workers for a statement only if it may run to its end at once.
@@ -31,14 +32,14 @@ func pgNoticesCancel(_ kit: PgKit) -> Result<Void, String> {
     same(one(watcher, "SHOW client_connection_check_interval")?, .text("1s"), "the setting")?
     let busy = done(kit.connect(), "connect")?
     let mark = "finch_cancelled_count"
-    expired(tasks.withTimeout(milliseconds: 300) {
+    expired(tasks.withTimeout(time.Duration.milliseconds(300)) {
         readAll(busy, f"SELECT count(*) AS n FROM generate_series(1, 100000) a, generate_series(1, 1000000) b /* {mark} */")
     }, "a count that takes minutes")?
     let start = trace.Instant.now()
     while millisSince(start) < 15_000 {
         let left = one(watcher, f"SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND query LIKE '%{mark}%' AND pid <> pg_backend_pid()")?
         if left == .int(0) { return .ok(()) }
-        tasks.sleep(milliseconds: 100)
+        tasks.sleep(time.Duration.milliseconds(100))
     }
     return .err("the server still computes")
 }

@@ -62,7 +62,7 @@ func cancellingASecureExchangeClosesTheConnectionUnderneath() {
         #expect(false)
         return
     }
-    let run = tasks.withTimeout(milliseconds: 10_000) { () -> Result<Bool, IOError> in
+    let run = tasks.withTimeout(time.Duration.seconds(10)) { () -> Result<Bool, IOError> in
         io.withListener("127.0.0.1:0") { listener in
             par let served = { () -> Bool in
                 guard let socket = listener.accept().ok() else { return false }
@@ -73,7 +73,7 @@ func cancellingASecureExchangeClosesTheConnectionUnderneath() {
             }()
             let stream = WireStream.tcp(io.Socket.connect(f"127.0.0.1:{listener.localPort()}")?)
             let secure = stream.secured(serverName: "db.example", config: trust)?
-            let waited = tasks.withTimeout(milliseconds: 50) { secure.exchange { wire in wire.readByte() } }
+            let waited = tasks.withTimeout(time.Duration.milliseconds(50)) { secure.exchange { wire in wire.readByte() } }
             return .ok(waited.isErr && secure.isClosed() && secure.writeText("x") == .err(.closed) && served)
         }
     }

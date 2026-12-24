@@ -11,10 +11,10 @@ func poolKnowsItsFreePlacesAfterManyLoans() {
             scope.spawn {
                 for n in 0..<20 {
                     // Some loans are cancelled, some lose their connection, some work.
-                    _ = tasks.withTimeout(milliseconds: 1 + (t + n) % 3) {
+                    _ = tasks.withTimeout(time.Duration.milliseconds(1 + (t + n) % 3)) {
                         pool.withConnection { c in
                             if (t + n) % 5 == 0 { _ = c.closed.add(1) }
-                            tasks.sleep(milliseconds: (t * n) % 4)
+                            tasks.sleep(time.Duration.milliseconds((t * n) % 4))
                             return .ok(1)
                         }
                     }
@@ -30,7 +30,7 @@ func poolKnowsItsFreePlacesAfterManyLoans() {
             scope.spawn {
                 let answer = pool.withConnection { c in
                     _ = inside.add(1)
-                    while inside.read() < 130 { tasks.sleep(milliseconds: 1) }
+                    while inside.read() < 130 { tasks.sleep(time.Duration.milliseconds(1)) }
                     return .ok(c.id)
                 }
                 #expect(answer.isOk)

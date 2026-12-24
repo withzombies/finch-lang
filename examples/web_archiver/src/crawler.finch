@@ -13,6 +13,7 @@ import sql
 import streams
 import sync
 import tasks
+import time
 import trace
 import uri
 
@@ -100,7 +101,7 @@ impl<T: http.StreamingTransport & Send, S: log.LogSink, E: trace.SpanExporter> C
             // store stays on the calling task, so DB need not satisfy Send.
             // Group up to 50 rows. The timer lets a small batch through
             // while the next slow page is still downloading.
-            for batch in pipeline.batched(size: 50, flushAfterMs: 100) {
+            for batch in pipeline.batched(size: 50, flushAfter: time.Duration.milliseconds(100)) {
                 var rows: [ArchivedEntry] = []
                 for result in batch {
                     let entry = result?

@@ -60,7 +60,7 @@ func approveInvocation<V: console.Console>(
     // Start empty so the agent's OpenRouter credentials are never inherited.
     var ready = command.cwd(directory)
         .stdinNull()
-        .timeoutMs(shellTimeoutMs)
+        .timeout(time.Duration.milliseconds(shellTimeoutMs))
         .clearEnv()
     for key in ["PATH", "HOME", "TMPDIR", "LANG"] {
         if let value = process.envVar(key) { ready = ready.env(key, value) }

@@ -219,7 +219,7 @@ fn a_timeout_around_the_next_handler_stays_on_the_task() {
         struct Limit { let ms: Int }
         impl Layer for Limit {
             func handle(_ n: Int, next: Next) -> Int {
-                let done = tasks.withTimeout(milliseconds: self.ms) { () -> Result<Int, String> in .ok(next.call(n)) }
+                let done = tasks.withTimeout(time.Duration.milliseconds(self.ms)) { () -> Result<Int, String> in .ok(next.call(n)) }
                 return match done { case let .ok(n) => n\n case .err(_) => -1 }
             }
         }",

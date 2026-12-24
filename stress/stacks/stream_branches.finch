@@ -3,6 +3,7 @@
 import process
 import streams
 import tasks
+import time
 
 let active = Atomic(0)
 let started = Atomic(0)
@@ -100,7 +101,7 @@ func deferredTails(_ depth: Int) {
     }
     precondition(i == 5 && started.read() == 5 && active.read() == 0)
     var j = 0
-    for chunk in source.batched(size: 4, flushAfterMs: 3) {
+    for chunk in source.batched(size: 4, flushAfter: time.Duration.milliseconds(3)) {
         for y in chunk {
             precondition(y == 2 * j)
             j += 1

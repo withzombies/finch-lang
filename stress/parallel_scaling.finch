@@ -13,6 +13,7 @@ import process
 import regex
 import sync
 import tasks
+import time
 
 struct Point: Encode, Decode, Equatable { let x: Int; let name: String }
 class Box { let n: Int }
@@ -196,7 +197,7 @@ func scopes() -> Int {
 func timeouts() -> Int {
     var n = 0
     for i in 0..<4_000 {
-        let done = tasks.withTimeout(milliseconds: 60_000) { () -> Result<Int, Never> in .ok(i) }
+        let done = tasks.withTimeout(time.Duration.minutes(1)) { () -> Result<Int, Never> in .ok(i) }
         if case let .ok(value) = done { n += value & 1 }
     }
     return n

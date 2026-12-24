@@ -55,7 +55,7 @@ func checkPostgres(_ report: Report, _ s: Settings) {
         outsider(done(kit.connect(), "connect")?, table: "outsider")
     }
     report.check("pool pings a connection that was idle") {
-        pingsWhenIdle(kit.make(1).pingingAfterIdle(milliseconds: 20), session: kit.session()) { pool in kit.opened(pool) }
+        pingsWhenIdle(kit.make(1).pingingAfterIdle(time.Duration.milliseconds(20)), session: kit.session()) { pool in kit.opened(pool) }
     }
     report.check("driver kit") { kitPassed(connections.checkDriver(PgTested(server: postgres.PostgresServer.create(pgConfig(s))))) }
     report.check("rows with a parallel plan") { pgRowsInParallel(kit) }
@@ -293,7 +293,7 @@ func deadlock<DB: sql.SqlExecutor & Send>(_ pool: DB, _ table: String) -> Result
     let cross = { (first: Int, second: Int) -> Result<Int, sql.SqlError> in
         sql.withTransaction(pool) { tx in
             _ = sql.exec(tx, f"UPDATE {table} SET n = n + 1 WHERE id = {first}")?
-            tasks.sleep(milliseconds: 500)
+            tasks.sleep(time.Duration.milliseconds(500))
             _ = sql.exec(tx, f"UPDATE {table} SET n = n + 1 WHERE id = {second}")?
             return .ok(first)
         }
@@ -361,7 +361,7 @@ func pgNotifications(_ s: Settings) -> Result<Void, String> {
     _ = run(db, "LISTEN finch_news")?
     for n in 0..<5 {
         _ = run(other, f"NOTIFY finch_news, '{n}'")?
-        tasks.sleep(milliseconds: 20)
+        tasks.sleep(time.Duration.milliseconds(20))
         same(echo(db, n), .ok(n), "after a notification")?
     }
     return .ok(())
@@ -428,7 +428,7 @@ func pgLimit(_ s: Settings) -> Result<Void, String> {
     var again = postgres.PostgresConn.connect(config)
     for _ in 0..<50 {
         if again.isOk { break }
-        tasks.sleep(milliseconds: 100)
+        tasks.sleep(time.Duration.milliseconds(100))
         again = postgres.PostgresConn.connect(config)
     }
     _ = done(again, "after one closed")?
@@ -490,7 +490,7 @@ func pgWithoutTls(_ s: Settings) -> Result<Void, String> {
     let change = { (value: String) -> Result<Void, String> in
         _ = run(admin, f"ALTER SYSTEM SET ssl = {value}")?
         _ = run(admin, "SELECT pg_reload_conf()")?
-        tasks.sleep(milliseconds: 1000)
+        tasks.sleep(time.Duration.seconds(1))
         return .ok(())
     }
     change("off")?

@@ -1,5 +1,6 @@
 import fs
 import tempfile
+import time
 import watch
 
 func main() -> Result<Void, fs.FsError> {
@@ -9,7 +10,7 @@ func main() -> Result<Void, fs.FsError> {
         return watch.withSubscription([file], capacity: 64) { changes in
             // Registration is already active, even before the first poll.
             fs.append(file, "next\n")?
-            let events = changes.poll(timeoutMs: 1000)?
+            let events = changes.poll(timeout: time.Duration.seconds(1))?
             if events.isEmpty { print("No file notifications arrived within one second.") }
             for event in events {
                 if event.kind == .rescan {

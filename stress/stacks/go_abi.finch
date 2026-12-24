@@ -3,6 +3,7 @@
 // arm64 and x64. The final two closures alias one outer mutable binding.
 import process
 import tasks
+import time
 
 class Labels {
     let left: String
@@ -39,7 +40,7 @@ impl Walk {
         precondition(second == (if flag { labels.right } else { labels.left }))
         precondition(before[0] == self.seed && after[0] == self.seed + index)
         if n == 0 {
-            tasks.sleep(milliseconds: 1)
+            tasks.sleep(time.Duration.milliseconds(1))
             precondition(read() == 0)
             return 0.5
         }

@@ -57,7 +57,7 @@ let delay = Duration(millis: -1)
 | Method | Signature | Description |
 | :--- | :--- | :--- |
 | `isZero` | `pub func isZero() -> Bool` | `true` when the duration is zero. |
-| `asMilliseconds` | `pub func asMilliseconds() -> Int` | Total duration in whole milliseconds (ready to pass to [`tasks.sleep(milliseconds:)`](tasks.md#taskssleep) or [`tasks.withTimeout(milliseconds:_:)`](tasks.md#taskswithtimeout)). |
+| `asMilliseconds` | `pub func asMilliseconds() -> Int` | Total duration in whole milliseconds (ready to pass to [`tasks.sleep(_:)`](tasks.md#taskssleep) or [`tasks.withTimeout(_:_:)`](tasks.md#taskswithtimeout)). |
 | `asSeconds` | `pub func asSeconds() -> Int` | Whole seconds component (truncated toward zero). |
 | `adding` | `pub func adding(_ other: Duration) -> Duration` | Sum of two durations. |
 | `subtractingClamped` | `pub func subtractingClamped(_ other: Duration) -> Duration` | Difference clamped at `Duration.zero` (never negative). |
@@ -104,7 +104,7 @@ import json
 func main() {
     let budget = Duration.seconds(5)
     let backoff = Duration.milliseconds(2).scaled(by: 4)
-    tasks.sleep(milliseconds: backoff.asMilliseconds())
+    tasks.sleep(time.Duration.milliseconds(backoff.asMilliseconds()))
     precondition(budget.subtractingClamped(backoff).millis == 4_992)
 
     let valid: Result<Duration, JsonError> = json.decode("{\"millis\":5000}")

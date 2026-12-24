@@ -1,5 +1,6 @@
 import dns
 import http
+import time
 
 // The mock is also useful for wire checks. A DNS-over-HTTPS transaction
 // uses identifier zero. Byte 12 starts the question, byte 16 the "test" label.
@@ -7,7 +8,7 @@ func query(_ packet: [UInt8], name: String = "owl.test") -> Result<dns.DnsAnswer
     let stub = http.MockHttpTransport.create()
     stub.on(.post, "/q", respond: http.Response.bytes(200, packet, contentType: "application/dns-message"))
     let resolver = dns.DnsClient.https("https://mock.test/q", using: stub)?
-    return resolver.query(name, type: .mx, timeoutMs: 2000)
+    return resolver.query(name, type: .mx, timeout: time.Duration.seconds(2))
 }
 
 func mxResponse() -> [UInt8] {

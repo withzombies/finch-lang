@@ -13,12 +13,12 @@ func sendServerFrames(_ listener: io.Listener, _ frames: [UInt8]) -> Result<Void
 }
 
 func receiveServerFrames(_ frames: [UInt8], expected: Message, budget: Int) -> Bool {
-    let run = tasks.withTimeout(milliseconds: 5000) { () -> Result<Bool, IOError> in
+    let run = tasks.withTimeout(time.Duration.seconds(5)) { () -> Result<Bool, IOError> in
         io.withListener("127.0.0.1:0") { listener in
             let url = f"ws://127.0.0.1:{listener.localPort()}/feed?k=1"
             let headers = http.Headers.empty().set("Origin", "https://bird.test")
             let opts = Options(protocols: ["chat", "updates"], headers: .some(headers),
-                timeoutMs: 3000, maxMessageBytes: budget)
+                timeout: time.Duration.seconds(3), maxMessageBytes: budget)
             par let reply = sendServerFrames(listener, frames)
             guard case let .ok(connection) = connect(url, options: opts) else { return .ok(false) }
             let matched = connection.use { peer in

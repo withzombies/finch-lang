@@ -82,7 +82,7 @@ func pgOtherTasksWaitForATransactionToEnd() {
             return
         }
         par let first = sql.withTransaction(db) { tx in
-            tasks.sleep(milliseconds: 60)
+            tasks.sleep(time.Duration.milliseconds(60))
             par let child = sql.exec(tx, "SELECT * FROM users")
             _ = child?
             // The connection around the block is refused, in a child too.
@@ -91,7 +91,7 @@ func pgOtherTasksWaitForATransactionToEnd() {
             #expect(tx.transactionStatus() == "T")
             return .ok(1)
         }
-        tasks.sleep(milliseconds: 20)
+        tasks.sleep(time.Duration.milliseconds(20))
         // Both of these would be refused or join the transaction without a turn.
         let single = sql.exec(db, "SELECT * FROM users")
         #expect(db.transactionStatus() == "I")

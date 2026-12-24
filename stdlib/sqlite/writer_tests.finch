@@ -28,7 +28,7 @@ func sqliteTransactionsThatReadThenWriteAllSucceed() {
                             let done = sql.withTransaction(pool) { tx in
                                 let n = counter(tx)?
                                 // Other tasks run here, and want to write.
-                                tasks.sleep(milliseconds: 1)
+                                tasks.sleep(time.Duration.milliseconds(1))
                                 return sql.exec(tx, "UPDATE t SET n = ?", params: [.int(n + 1)])
                             }
                             if done.isOk { _ = good.add(1) }
@@ -56,7 +56,7 @@ func sqliteSingleWritesWaitForATransactionOfThePool() {
                         let done = match i % 3 {
                             case 0 => sql.withTransaction(pool) { tx in
                                 _ = sql.exec(tx, "UPDATE t SET n = n + 1")?
-                                tasks.sleep(milliseconds: 5)
+                                tasks.sleep(time.Duration.milliseconds(5))
                                 return .ok(())
                             }
                             case 1 => sql.exec(pool, "UPDATE t SET n = n + 1").map { _ in () }
@@ -86,14 +86,14 @@ func sqliteReadsDoNotWaitForAWriter() {
                     let written = sql.withTransaction(pool) { tx in
                         _ = sql.exec(tx, "UPDATE t SET n = 1")?
                         _ = begun.add(1)
-                        while read.read() == 0 { tasks.sleep(milliseconds: 1) }
+                        while read.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) }
                         return .ok(())
                     }
                     #expect(written.isOk)
                 }
-                while begun.read() == 0 { tasks.sleep(milliseconds: 1) }
+                while begun.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) }
                 // The pool gives this read another connection. It sees the stored value.
-                let seen = tasks.withTimeout(milliseconds: 2000) { counter(pool) }
+                let seen = tasks.withTimeout(time.Duration.seconds(2)) { counter(pool) }
                 _ = read.add(1)
                 #expect(seen.ok() == .some(0))
             }
@@ -143,7 +143,7 @@ func sqliteTasksRunWhileManyWritersWaitForAnotherConnection() {
                             own.close()
                         }
                     }
-                    tasks.sleep(milliseconds: 100)
+                    tasks.sleep(time.Duration.milliseconds(100))
                     #expect(good.read() == 0)
                     #expect(owner.execBatch("COMMIT").isOk)
                 }
@@ -167,7 +167,7 @@ func sqliteCancelledWriterGivesItsTurnBack() {
                 withScope { scope in
                     for i in 0..<16 {
                         scope.spawn {
-                            let cut = tasks.withTimeout(milliseconds: 5 + i) { sql.exec(pool, "UPDATE t SET n = n + 1") }
+                            let cut = tasks.withTimeout(time.Duration.milliseconds(5 + i)) { sql.exec(pool, "UPDATE t SET n = n + 1") }
                             #expect(cut.isErr)
                         }
                     }
@@ -196,18 +196,18 @@ func sqliteCancelledTransactionsOfAPoolLeaveNothing() {
 }
 
 func cancelledTransactions(_ path: String) -> Result<Void, sql.SqlError> {
-    let pool = (openPool(path, maxConnections: 4)?).waitingAtMost(milliseconds: 10_000)
+    let pool = (openPool(path, maxConnections: 4)?).waitingAtMost(time.Duration.seconds(10))
     _ = pool.execBatch("CREATE TABLE a (n INTEGER); CREATE TABLE b (n INTEGER)")?
     let stored = Atomic(0)
     let halfway = Atomic(0)
     withScope { scope in
         for n in 0..<400 {
             scope.spawn {
-                let answer = tasks.withTimeout(milliseconds: 1 + n % 40) {
+                let answer = tasks.withTimeout(time.Duration.milliseconds(1 + n % 40)) {
                     sql.withTransaction(pool) { tx in
                         _ = sql.exec(tx, "INSERT INTO a VALUES (?)", params: [.int(n)])?
                         _ = halfway.add(1)
-                        tasks.sleep(milliseconds: 1)
+                        tasks.sleep(time.Duration.milliseconds(1))
                         return sql.exec(tx, "INSERT INTO b VALUES (?)", params: [.int(n)])
                     }
                 }
@@ -328,20 +328,20 @@ func sqliteWriterGivesUpAndSaysWhoHasTheTurn() {
                 scope.spawn {
                     let answer = sql.withTransaction(pool) { tx in
                         _ = inside.add(1)
-                        while finish.read() == 0 { tasks.sleep(milliseconds: 1) }
+                        while finish.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) }
                         return counter(tx)
                     }
                     #expect(answer.isOk)
                 }
-                while inside.read() == 0 { tasks.sleep(milliseconds: 1) }
-                match sql.exec(pool.waitingAtMost(milliseconds: 20), "UPDATE t SET n = n + 1") {
+                while inside.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) }
+                match sql.exec(pool.waitingAtMost(time.Duration.milliseconds(20)), "UPDATE t SET n = n + 1") {
                     case let .err(.busy(text)) => {
                         #expect(text.hasPrefix("waited 20 ms for the turn to write; in use by a transaction for "))
                     }
                     case _ => #expect(false)
                 }
                 // A read does not need the turn.
-                #expect(counter(pool.waitingAtMost(milliseconds: 1000)).isOk)
+                #expect(counter(pool.waitingAtMost(time.Duration.seconds(1))).isOk)
                 _ = finish.add(1)
             }
             return .ok(())

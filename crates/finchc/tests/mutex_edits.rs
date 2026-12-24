@@ -142,33 +142,34 @@ func main() {
 fn a_cancelled_body_leaves_the_old_value() {
     let source = r#"import sync
 import tasks
+import time
 func slow(_ n: Int) -> Int {
-    tasks.sleep(milliseconds: 60_000)
+    tasks.sleep(time.Duration.minutes(1))
     return n
 }
 func main() {
     let m = Mutex([1, 2])
     let k = Mutex([3])
     let stopped = [
-        tasks.withTimeout(milliseconds: 20) { () -> Result<Int, Never> in
+        tasks.withTimeout(time.Duration.milliseconds(20)) { () -> Result<Int, Never> in
             .ok(m.withLock { v in (v.appending(slow(1)), v.count) })
         }.isErr,
-        tasks.withTimeout(milliseconds: 20) { () -> Result<Int, Never> in
+        tasks.withTimeout(time.Duration.milliseconds(20)) { () -> Result<Int, Never> in
             .ok(m.withLock { v in
                 let next = v.appending(5)
-                tasks.sleep(milliseconds: 60_000)
+                tasks.sleep(time.Duration.minutes(1))
                 return (next.appending(6), next.count)
             })
         }.isErr,
-        tasks.withTimeout(milliseconds: 20) { () -> Result<Int, Never> in
+        tasks.withTimeout(time.Duration.milliseconds(20)) { () -> Result<Int, Never> in
             _ = m.update { v in v.appending(slow(2)) }
             return .ok(0)
         }.isErr,
-        tasks.withTimeout(milliseconds: 20) { () -> Result<Int, Never> in
+        tasks.withTimeout(time.Duration.milliseconds(20)) { () -> Result<Int, Never> in
             .ok(sync.withLocks(m, k) { v, w in ((v.appending(4), w.appending(slow(3))), 0) })
         }.isErr,
         // The child has to finish before anything is stored.
-        tasks.withTimeout(milliseconds: 20) { () -> Result<Int, Never> in
+        tasks.withTimeout(time.Duration.milliseconds(20)) { () -> Result<Int, Never> in
             .ok(m.withLock { v in
                 par let late = slow(4)
                 if v.isEmpty { return (v, late) }

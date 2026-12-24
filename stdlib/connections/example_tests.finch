@@ -83,7 +83,7 @@ func noteNumber(_ text: Result<String, NoteError>) -> Result<Int, NoteError> {
 
 func serveNotes(_ stream: WireStream) {
     while case let .ok(line) = stream.readLine() {
-        if line.hasPrefix("SLOW ") { tasks.sleep(milliseconds: 2) }
+        if line.hasPrefix("SLOW ") { tasks.sleep(time.Duration.milliseconds(2)) }
         let isKnown = line.hasPrefix("GET ") || line.hasPrefix("SLOW ")
         let answer = if isKnown { "OK " + (line.split(separator: " ").last ?? "") } else if line == "QUIT" { "OK bye" } else { "ERR no such request" }
         // In two parts, so that a reader can see half a line.
@@ -151,7 +151,7 @@ impl TestedDriver for CarelessServer {
 func kitFindsTheMistakesOfACarelessDriver() {
     // Two readers of one line can also leave a task without a reply, so some checks never end.
     withNoteServer { server in
-        let failures = checkDriver(CarelessServer(inner: server), cancelled: 500, withinMilliseconds: 3000).failures
+        let failures = checkDriver(CarelessServer(inner: server), cancelled: 500, within: time.Duration.seconds(3)).failures
         for expected in [
             "the outer connection worked inside its block",
             "a kept connection worked after its block",

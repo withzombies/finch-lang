@@ -8,7 +8,7 @@ enum TaskStepError: Equatable, Debug {
 
 func slowStep(_ value: Int, delayMs: Int) -> Result<Int, TaskStepError> {
     if delayMs > 0 {
-        tasks.sleep(milliseconds: delayMs)
+        tasks.sleep(time.Duration.milliseconds(delayMs))
     }
     if value < 0 {
         return .err(.rejected("neg"))
@@ -129,12 +129,12 @@ func tasksCancellationErrorWithNever() {
 
 @Test
 func tasksWithTimeoutSuccessOperationErrorAndExpired() {
-    let fast: Result<Int, TimeoutError<TaskStepError>> = tasks.withTimeout(milliseconds: 250) {
+    let fast: Result<Int, TimeoutError<TaskStepError>> = tasks.withTimeout(time.Duration.milliseconds(250)) {
         .ok(7)
     }
     #expect(fast.unwrapOr(0) == 7)
 
-    let opFailed: Result<Int, TimeoutError<TaskStepError>> = tasks.withTimeout(milliseconds: 250) {
+    let opFailed: Result<Int, TimeoutError<TaskStepError>> = tasks.withTimeout(time.Duration.milliseconds(250)) {
         .err(.rejected("bad"))
     }
     let matchedOp = match opFailed {
@@ -146,13 +146,13 @@ func tasksWithTimeoutSuccessOperationErrorAndExpired() {
     #expect(matchedOp)
 
     let resumed = Atomic(0)
-    let expired: Result<Int, TimeoutError<TaskStepError>> = tasks.withTimeout(milliseconds: 10) {
-        tasks.sleep(milliseconds: 5000)
+    let expired: Result<Int, TimeoutError<TaskStepError>> = tasks.withTimeout(time.Duration.milliseconds(10)) {
+        tasks.sleep(time.Duration.seconds(5))
         _ = resumed.add(1)
         return .ok(11)
     }
     #expect(resumed.read() == 0)
-    #expect(remainingMilliseconds() == nil)
+    #expect(remainingTime() == nil)
     let matchedExpired = match expired {
         case .ok(_) => false
         case .err(.expired) => true
@@ -163,7 +163,7 @@ func tasksWithTimeoutSuccessOperationErrorAndExpired() {
 
 @Test
 func tasksWithTimeoutInfallibleNever() {
-    let res: Result<Int, TimeoutError<Never>> = tasks.withTimeout(milliseconds: 100) {
+    let res: Result<Int, TimeoutError<Never>> = tasks.withTimeout(time.Duration.milliseconds(100)) {
         .ok(123)
     }
     #expect(res.unwrapOr(0) == 123)
@@ -185,7 +185,7 @@ func tasksParRaceSleepAndYieldNow() {
         {
             scoped {
                 _ = progress.entered.add(1)
-                tasks.sleep(milliseconds: 5000)
+                tasks.sleep(time.Duration.seconds(5))
             } onExit: {
                 _ = progress.cleaned.add(1)
             }
@@ -203,7 +203,7 @@ func cancellingARequestStopsImmediateAndDelayedRetries() {
         let calls = Atomic(0)
         let resumed = Atomic(0)
         let outcome = tasks.withCancellation(token) { () -> Result<Int, Int> in
-            let reply = retry(attempts: 1000, delayMs: delay) { () -> Result<Int, Int> in
+            let reply = retry(attempts: 1000, delay: time.Duration.milliseconds(delay)) { () -> Result<Int, Int> in
                 let attempt = calls.add(1)
                 token.cancel()
                 return .err(attempt)
@@ -220,7 +220,7 @@ func cancellingARequestStopsImmediateAndDelayedRetries() {
 @Test
 func tasksRetrySucceedsAfterTransientFailures() {
     let calls = Atomic(0)
-    let outcome: Result<Int, TaskStepError> = retry(attempts: 4, delayMs: 1, operation: {
+    let outcome: Result<Int, TaskStepError> = retry(attempts: 4, delay: time.Duration.milliseconds(1), operation: {
         let n = calls.add(1)
         if n < 3 {
             return .err(.transient(n))
@@ -233,10 +233,10 @@ func tasksRetrySucceedsAfterTransientFailures() {
 
 @Test
 func tasksRetryPolicyExhaustedReturnsLastError() {
-    let policy = RetryPolicy.fixed(attempts: 3, delayMs: 0)
+    let policy = RetryPolicy.fixed(attempts: 3, delay: time.Duration.zero)
     #expect(policy.isValid())
     #expect(RetryPolicy.immediate(attempts: 2).delayMs == 0)
-    #expect(!RetryPolicy(maxAttempts: 0, delayMs: 10).isValid())
+    #expect(!RetryPolicy(maxAttempts: 0, delay: time.Duration.milliseconds(10)).isValid())
 
     let attempts = Atomic(0)
     let outcome: Result<Int, TaskStepError> = retryWithPolicy(policy, operation: {
@@ -316,43 +316,43 @@ func scopedValuesRestoreAfterErrorsAndCancellation() {
     let error = key.withValue("error") { () -> Result<Int, String> in .err("offline") }
     #expect(error == .err("offline"))
     #expect(key.value() == "outside")
-    let result = tasks.withTimeout(milliseconds: 8) { () -> Result<Int, String> in
+    let result = tasks.withTimeout(time.Duration.milliseconds(8)) { () -> Result<Int, String> in
         return key.withValue("cancelled") { () -> Result<Int, String> in
-            tasks.sleep(milliseconds: 2000)
+            tasks.sleep(time.Duration.seconds(2))
             return .ok(1)
         }
     }
     #expect(result == .err(.expired))
     #expect(key.value() == "outside")
-    #expect(remainingMilliseconds() == nil)
+    #expect(remainingTime() == nil)
 }
 
 @Test
 func deadlineUsesEarliestTimeAndSkipsExpiredWork() {
-    let zero = tasks.withTimeout(milliseconds: 0) { () -> Result<Int, String> in
+    let zero = tasks.withTimeout(time.Duration.zero) { () -> Result<Int, String> in
         precondition(false)
         return .ok(0)
     }
     #expect(zero == .err(.expired))
-    let result = tasks.withTimeout(milliseconds: 2000) { () -> Result<Int, String> in
-        let before = remainingMilliseconds().unwrapOr(-1)
-        let outer = tasks.withTimeout(milliseconds: 5000) { () -> Result<Int, String> in
-            par let inherited = remainingMilliseconds()
+    let result = tasks.withTimeout(time.Duration.seconds(2)) { () -> Result<Int, String> in
+        let before = remainingTime().map({ left in left.asMilliseconds() }).unwrapOr(-1)
+        let outer = tasks.withTimeout(time.Duration.seconds(5)) { () -> Result<Int, String> in
+            par let inherited = remainingTime().map({ left in left.asMilliseconds() })
             return .ok(inherited.unwrapOr(-1))
         }
         #expect(outer.unwrapOr(-1) <= before)
         #expect(outer.unwrapOr(-1) > 0)
-        let local = tasks.withTimeout(milliseconds: 400) { () -> Result<Int, String> in
-            .ok(remainingMilliseconds().unwrapOr(-1))
+        let local = tasks.withTimeout(time.Duration.milliseconds(400)) { () -> Result<Int, String> in
+            .ok(remainingTime().map({ left in left.asMilliseconds() }).unwrapOr(-1))
         }
         #expect(local.unwrapOr(-1) <= 400)
         #expect(local.unwrapOr(-1) > 0)
-        tasks.sleep(milliseconds: 8)
-        let after = remainingMilliseconds().unwrapOr(-1)
+        tasks.sleep(time.Duration.milliseconds(8))
+        let after = remainingTime().map({ left in left.asMilliseconds() }).unwrapOr(-1)
         #expect(after < before)
         #expect(after > 400)
         return .ok(1)
     }
     #expect(result == .ok(1))
-    #expect(remainingMilliseconds() == nil)
+    #expect(remainingTime() == nil)
 }

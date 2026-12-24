@@ -109,6 +109,7 @@ fn deeply_nested_tasks_warn_once_and_continue() {
 
 const LAST_SPAWN: &str = r#"import sync
 import tasks
+import time
 
 let log = Atomic(0)
 // Each kind of child adds its own power of ten.
@@ -171,9 +172,9 @@ func cancelled() {
     print(f"{result.isOk} {taken()}")
 }
 func timed() {
-    let result = tasks.withTimeout(milliseconds: 30) { () -> Result<Int, Never> in
+    let result = tasks.withTimeout(time.Duration.milliseconds(30)) { () -> Result<Int, Never> in
         withScope { scope in
-            scope.spawn { scoped { tasks.sleep(milliseconds: 5000) } onExit: { note(1_000_000) } }
+            scope.spawn { scoped { tasks.sleep(time.Duration.seconds(5)) } onExit: { note(1_000_000) } }
         }
         return .ok(1)
     }
@@ -361,6 +362,7 @@ fn only_the_last_child_before_a_wait_can_share_the_stack() {
 /// A shared stack must not change what a child can observe.
 const BEHAVIOR: &str = r#"import sync
 import tasks
+import time
 
 let released = Atomic(0)
 let finished = Atomic(0)
@@ -371,7 +373,7 @@ impl Drop for Ticket { func drop() { _ = released.add(1) } }
 class Flag { let n: Atomic<Int> = Atomic(0) }
 impl Flag {
     func raise() { _ = self.n.add(1) }
-    func wait() { while self.n.read() == 0 { tasks.sleep(milliseconds: 1) } }
+    func wait() { while self.n.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) } }
 }
 
 func meet(_ mine: Flag, _ other: Flag) -> Int {
@@ -394,7 +396,7 @@ func fails(after flag: Flag) -> Result<Int, String> {
 func slow(_ flag: Flag) -> Int {
     let ticket = Ticket(id: 1)
     flag.raise()
-    tasks.sleep(milliseconds: 20_000)
+    tasks.sleep(time.Duration.seconds(20))
     return finished.add(1) + ticket.id
 }
 
@@ -413,7 +415,7 @@ func ownFailure() -> Result<Int, String> {
 }
 
 func timesOut() -> Result<Int, tasks.TimeoutError<String>> {
-    tasks.withTimeout(milliseconds: 30) { () -> Result<Int, String> in
+    tasks.withTimeout(time.Duration.milliseconds(30)) { () -> Result<Int, String> in
         par let a = slow(Flag())
         return .ok(a)
     }
@@ -467,6 +469,7 @@ fn placement_preserves_overlap_failures_context_and_cleanup() {
 /// must not be visible, so run every program often enough to see both.
 const CLAIMS: &str = r#"import sync
 import tasks
+import time
 
 let released = Atomic(0)
 let finished = Atomic(0)
@@ -478,7 +481,7 @@ class Flag { let n: Atomic<Int> = Atomic(0) }
 impl Flag {
     func raise() { _ = self.n.add(1) }
     func count() -> Int { self.n.read() }
-    func wait() { while self.n.read() == 0 { tasks.sleep(milliseconds: 1) } }
+    func wait() { while self.n.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) } }
 }
 
 func warmUp(_ n: Int) -> Int {
@@ -508,7 +511,7 @@ func fails(after flag: Flag) -> Result<Int, String> {
 func slow(_ flag: Flag) -> Int {
     let ticket = Ticket(id: 1)
     flag.raise()
-    tasks.sleep(milliseconds: 20_000)
+    tasks.sleep(time.Duration.seconds(20))
     return finished.add(1) + ticket.id
 }
 
@@ -529,7 +532,7 @@ func countAll(_ n: Int) -> Int {
 }
 
 func timesOut() -> Result<Int, tasks.TimeoutError<String>> {
-    tasks.withTimeout(milliseconds: 20) { () -> Result<Int, String> in
+    tasks.withTimeout(time.Duration.milliseconds(20)) { () -> Result<Int, String> in
         withScope { scope in
             scope.spawn { _ = slow(Flag()) }
             scope.spawn { _ = slow(Flag()) }

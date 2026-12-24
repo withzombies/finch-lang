@@ -16,6 +16,7 @@ Use the log record’s `sequence` to order entries from the same logger.
 ```finch
 import log
 import tasks
+import time
 import trace
 
 func main() {
@@ -23,7 +24,7 @@ func main() {
     let (tracer, exporter) = trace.inMemoryTracer(serviceName: "worker")
     tracer.withSpan(name: "poll") { span in
         logger.info("waiting")
-        tasks.sleep(milliseconds: 8)
+        tasks.sleep(time.Duration.milliseconds(8))
         span.addEvent("resumed")
         logger.info("ready")
     }

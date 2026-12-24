@@ -3,6 +3,7 @@
 /// `.missing`, and database error sibling cancellation.
 
 import tasks
+import time
 
 enum DbError: Equatable, Debug {
     case unavailable
@@ -71,7 +72,7 @@ func report(for id: Int, samples: [Int], pool: Pool)
 func slowScore(started: Atomic<Int>, cleanedUp: Atomic<Int>) -> Int {
     return scoped {
         _ = started.add(1)
-        tasks.sleep(milliseconds: 200)
+        tasks.sleep(time.Duration.milliseconds(200))
         return 100
     } onExit: {
         _ = cleanedUp.add(1)

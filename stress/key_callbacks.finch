@@ -53,7 +53,7 @@ func compareKeys(_ place: Place, _ work: (() -> Void) & Send) -> Bool {
 }
 
 func late(_ n: Int) -> Int {
-    tasks.sleep(milliseconds: 2)
+    tasks.sleep(time.Duration.milliseconds(2))
     return n
 }
 
@@ -72,24 +72,24 @@ func parLetFinishes() -> Bool {
 }
 
 func longLimitDoesNotPass() -> Bool {
-    tasks.withTimeout(milliseconds: 60_000) { () -> Result<Int, Never> in .ok(late(1)) } == .ok(1)
+    tasks.withTimeout(time.Duration.minutes(1)) { () -> Result<Int, Never> in .ok(late(1)) } == .ok(1)
 }
 
 func shortLimitPasses() -> Bool {
-    let result = tasks.withTimeout(milliseconds: 1) { () -> Result<Int, Never> in
-        tasks.sleep(milliseconds: 60_000)
+    let result = tasks.withTimeout(time.Duration.milliseconds(1)) { () -> Result<Int, Never> in
+        tasks.sleep(time.Duration.minutes(1))
         return .ok(1)
     }
     return result == .err(.expired)
 }
 
 func refuse() -> Result<Int, String> {
-    tasks.sleep(milliseconds: 1)
+    tasks.sleep(time.Duration.milliseconds(1))
     return .err("refused")
 }
 
 func waitLong() -> Result<Int, String> {
-    tasks.sleep(milliseconds: 60_000)
+    tasks.sleep(time.Duration.minutes(1))
     return .ok(1)
 }
 
@@ -142,7 +142,7 @@ func finishesAfterACancellation() {
                     stop.cancel()
                     if work() { _ = tally.good.add(1) }
                 }
-                tasks.sleep(milliseconds: 60_000)
+                tasks.sleep(time.Duration.minutes(1))
                 _ = tally.after.add(1)
                 return .ok(1)
             }
@@ -155,13 +155,13 @@ func finishesAfterATimeLimit() {
     for place in everyPlace() {
         for (name, work) in everyWork() {
             let tally = Tally()
-            let cut = tasks.withTimeout(milliseconds: 5) { () -> Result<Int, Never> in
+            let cut = tasks.withTimeout(time.Duration.milliseconds(5)) { () -> Result<Int, Never> in
                 _ = compareKeys(place) {
                     _ = tally.began.add(1)
-                    tasks.sleep(milliseconds: 10)
+                    tasks.sleep(time.Duration.milliseconds(10))
                     if work() { _ = tally.good.add(1) }
                 }
-                tasks.sleep(milliseconds: 60_000)
+                tasks.sleep(time.Duration.minutes(1))
                 _ = tally.after.add(1)
                 return .ok(1)
             }
@@ -174,16 +174,16 @@ func finishesAfterATimeLimit() {
 func finishesInAChildTask() {
     for (name, work) in everyWork() {
         let tally = Tally()
-        let cut = tasks.withTimeout(milliseconds: 5) { () -> Result<Int, Never> in
+        let cut = tasks.withTimeout(time.Duration.milliseconds(5)) { () -> Result<Int, Never> in
             withScope { scope in
                 for place in everyPlace() {
                     scope.spawn {
                         _ = compareKeys(place) {
                             _ = tally.began.add(1)
-                            tasks.sleep(milliseconds: 10)
+                            tasks.sleep(time.Duration.milliseconds(10))
                             if work() { _ = tally.good.add(1) }
                         }
-                        tasks.sleep(milliseconds: 60_000)
+                        tasks.sleep(time.Duration.minutes(1))
                         _ = tally.after.add(1)
                     }
                 }
@@ -227,7 +227,7 @@ func aCacheStopsInTheComparison() {
         check(cache.get(sameKey(1, compare)) { .ok(1) } == .ok(1), name)
         let cut = tasks.withCancellation(stop) { () -> Result<Int, Never> in
             _ = cache.get(sameKey(2) { stop.cancel(); compare() }) { .ok(2) }
-            tasks.sleep(milliseconds: 60_000)
+            tasks.sleep(time.Duration.minutes(1))
             _ = tally.after.add(1)
             return .ok(1)
         }

@@ -88,7 +88,7 @@ impl Connection {
         if self.isClosed() { return .ok(()) }
         let payload = closePayload(code, reason)?
         return scoped {
-            tasks.withTimeout(milliseconds: 1000) { () -> Result<Void, WebSocketError> in
+            tasks.withTimeout(time.Duration.seconds(1)) { () -> Result<Void, WebSocketError> in
                 self.line.transmit(.close, payload)?
                 while !self.isClosed() { _ = self.collectMessage()? }
                 return .ok(())
@@ -146,7 +146,7 @@ impl Connection {
         }
         if code != 0 && !self.isClosed() {
             // A slow peer must not hide the original receive error.
-            _ = tasks.withTimeout(milliseconds: 1000) { () -> Result<Void, WebSocketError> in
+            _ = tasks.withTimeout(time.Duration.seconds(1)) { () -> Result<Void, WebSocketError> in
                 self.line.transmit(.close, endian.encodeU16(UInt16(code), order: .big))?
                 // Closing with unread input can reset TCP and lose the reason.
                 while !(self.input.wire.read(16384).mapError(connectionFailure)?).isEmpty {}

@@ -1,6 +1,7 @@
 // Several tasks use one connection. Each must get the answer to its own query.
 
 @Test import tasks
+@Test import time
 
 func sharedMyConn(_ stream: connections.WireStream) -> MySqlConn {
     MySqlConn.over(
@@ -30,8 +31,8 @@ func mysqlTasksSharingAConnectionGetTheirOwnAnswers() {
     let db = sharedMyConn(client)
     let names = ["a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg", "hhhhhhhh"]
     withScope { scope in
-        scope.spawn { echoMyQueries(server, pause: { tasks.sleep(milliseconds: 1) }) }
-        let answers = tasks.withTimeout(milliseconds: 10_000) { () -> Result<[Result<String, sql.SqlError>], Never> in
+        scope.spawn { echoMyQueries(server, pause: { tasks.sleep(time.Duration.milliseconds(1)) }) }
+        let answers = tasks.withTimeout(time.Duration.seconds(10)) { () -> Result<[Result<String, sql.SqlError>], Never> in
             .ok(names.parMapOrdered(limit: 8) { name in myEcho(db, name) })
         }
         #expect(answers == .ok(names.map { name in Result<String, sql.SqlError>.ok(name) }))
@@ -44,15 +45,15 @@ func mysqlCancelledQueryClosesTheConnectionAndAWaiterDoesNot() {
     let (client, server) = connections.WireStream.memoryPair()
     let db = sharedMyConn(client)
     withScope { scope in
-        scope.spawn { echoMyQueries(server, pause: { tasks.sleep(milliseconds: 200) }) }
+        scope.spawn { echoMyQueries(server, pause: { tasks.sleep(time.Duration.milliseconds(200)) }) }
         par let first = myEcho(db, "first")
-        tasks.sleep(milliseconds: 20)
+        tasks.sleep(time.Duration.milliseconds(20))
         // This task gives up before its turn. It has sent nothing.
-        #expect(tasks.withTimeout(milliseconds: 20) { myEcho(db, "waiter") } == .err(.expired))
+        #expect(tasks.withTimeout(time.Duration.milliseconds(20)) { myEcho(db, "waiter") } == .err(.expired))
         #expect(first == .ok("first"))
         #expect(myEcho(db, "second") == .ok("second"))
         // This one stops with its answer still on the way.
-        #expect(tasks.withTimeout(milliseconds: 50) { myEcho(db, "late") } == .err(.expired))
+        #expect(tasks.withTimeout(time.Duration.milliseconds(50)) { myEcho(db, "late") } == .err(.expired))
         #expect(myEcho(db, "next") == .err(.closed))
         #expect(db.isClosed())
     }

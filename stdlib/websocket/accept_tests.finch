@@ -8,12 +8,12 @@ func withServer<T: Send>(
     let builder = http.Router.builder().upgrade("/live/{room}", handler: route)
         .get("/health") { _ in http.Response.ok("ready") }
     guard let router = builder.build().ok(),
-    let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4, graceMs: graceMs)
+    let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4, grace: time.Duration.milliseconds(graceMs))
         .ok() else { return nil }
     let stop = tasks.Cancellation()
     let port = server.localPort()
     par let serving = server.serve(router, until: stop)
-    let result = tasks.withTimeout(milliseconds: limitMs) { () -> Result<T, Never> in .ok(body(port, stop)) }
+    let result = tasks.withTimeout(time.Duration.milliseconds(limitMs)) { () -> Result<T, Never> in .ok(body(port, stop)) }
     stop.cancel()
     if serving.isErr { return nil }
     return result.ok()
@@ -184,7 +184,7 @@ func handlerResultAndServerShutdownChooseTheCloseStatus() {
 
 @Test
 func pingsEndADeadConnectionAndKeepALiveOne() {
-    let quiet = AcceptOptions(pingIntervalMs: 80)
+    let quiet = AcceptOptions(pingInterval: .some(time.Duration.milliseconds(80)))
     let route = { (r: http.RoutedRequest) -> http.UpgradeReply in
         accept(r.request, options: quiet) { channel in echo(channel) }
     }
@@ -200,7 +200,7 @@ func pingsEndADeadConnectionAndKeepALiveOne() {
             let wait = channel.sender()?
             return withScope { scope in
                 scope.spawn {
-                    tasks.sleep(milliseconds: 700)
+                    tasks.sleep(time.Duration.milliseconds(700))
                     _ = wait.send("still here")
                 }
                 return channel.receive()
@@ -244,8 +244,8 @@ func interruptedSendEndsOnlyAPartlyWrittenConnection() {
                     let _ = tasks.withCancellation(stuck) { line.send(bytes: large) }
                 }
                 // The first piece is out, so this frame holds the turn.
-                while line.wrote.read() == 0 { tasks.sleep(milliseconds: 5) }
-                let waited = tasks.withTimeout(milliseconds: 100) { line.send("behind") }
+                while line.wrote.read() == 0 { tasks.sleep(time.Duration.milliseconds(5)) }
+                let waited = tasks.withTimeout(time.Duration.milliseconds(100)) { line.send("behind") }
                 let usable = waited == .err(.expired) && !line.isClosed()
                 stuck.cancel()
                 return usable
@@ -271,7 +271,7 @@ func aPingDoesNotStopTheReceiverWhileAnotherTaskSends() {
             far.writeBytes([0x89, 0x81, 1, 1, 1, 1, 6, 0x89, 0x81, 1, 1, 1, 1, 9, 0x81, 0x81, 0, 0, 0, 0, 97])?
             // A sender that waits for its peer keeps the turn like this.
             line.turn.acquire()
-            let got = tasks.withTimeout(milliseconds: 5000) { channel.receive() }
+            let got = tasks.withTimeout(time.Duration.seconds(5)) { channel.receive() }
             line.turn.release()
             #expect(got == .ok(.text("a")))
             #expect(line.send("b").isOk)
@@ -351,7 +351,7 @@ func secureServerAcceptsAWebSocket() {
     let stop = tasks.Cancellation()
     let port = server.localPort()
     par let serving = server.serve(router, until: stop)
-    let passed = tasks.withTimeout(milliseconds: 8000) { () -> Result<Bool, WebSocketError> in
+    let passed = tasks.withTimeout(time.Duration.seconds(8)) { () -> Result<Bool, WebSocketError> in
         let peer = connect(f"wss://127.0.0.1:{port}/live", options: Options(tlsConfig: .some(trust)))?
         return peer.use { channel in shareSecureSender(channel) }
     }

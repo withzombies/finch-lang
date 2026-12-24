@@ -460,6 +460,7 @@ clients, so each message carries its own return address.
 ```finch
 import io
 import tasks
+import time
 
 func echo() -> Result<[UInt8], IOError> {
     io.withUdpSocket("127.0.0.1:0") { server in
@@ -474,7 +475,7 @@ func echo() -> Result<[UInt8], IOError> {
 }
 
 func main() {
-    let reply = tasks.withTimeout(milliseconds: 2000) { echo() }
+    let reply = tasks.withTimeout(time.Duration.seconds(2)) { echo() }
     precondition(reply == .ok("ping".utf8.toArray()))
 }
 ```

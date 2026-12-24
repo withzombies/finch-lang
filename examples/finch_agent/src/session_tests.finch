@@ -57,7 +57,7 @@ func queueSendsOnlyTheLastPendingPrompt() {
         for _ in 0..<2000 {
             session.drain(in: scope)
             if !session.jobs.containsKey(0) { break }
-            tasks.sleep(milliseconds: 1)
+            tasks.sleep(time.Duration.milliseconds(1))
         }
         #expect(session.queued.isNone && !session.jobs.containsKey(0))
         let sent = mock.recordedRequests()

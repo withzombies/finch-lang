@@ -13,10 +13,11 @@ one text command, `subscribe birds`, and the caller wants the first reply.
 The reply is a complete message, even if it crossed several network reads.
 
 ```finch
+import time
 import websocket
 
 func firstUpdate(_ address: String) -> Result<websocket.Message, websocket.WebSocketError> {
-    let options = websocket.Options(timeoutMs: 5000, maxMessageBytes: 64 * 1024)
+    let options = websocket.Options(timeout: time.Duration.seconds(5), maxMessageBytes: 64 * 1024)
     let socket = websocket.connect(address, options: options)?
     return socket.use { channel in
         channel.send("subscribe birds")?
@@ -72,10 +73,11 @@ closes the connection, so open a fresh one before resubscribing.
 
 ```finch
 import tasks
+import time
 import websocket
 
 func nextUpdate(_ socket: websocket.Connection) -> Result<websocket.Message, TimeoutError<websocket.WebSocketError>> {
-    tasks.withTimeout(milliseconds: 2000) { socket.receive() }
+    tasks.withTimeout(time.Duration.seconds(2)) { socket.receive() }
 }
 ```
 
@@ -180,13 +182,14 @@ each member. A price feed keeps one for each subscriber.
 
 ```finch
 import tasks
+import time
 import websocket
 
 func broadcast(_ line: String, to members: [websocket.Sender]) {
     withScope { scope in
         for member in members {
             scope.spawn {
-                _ = tasks.withTimeout(milliseconds: 1000) { member.send(line) }
+                _ = tasks.withTimeout(time.Duration.seconds(1)) { member.send(line) }
             }
         }
     }
@@ -197,7 +200,7 @@ func ticks(_ channel: websocket.Connection) -> Result<Void, websocket.WebSocketE
     withScope { scope in
         scope.spawn {
             while line.send("tick").isOk {
-                tasks.sleep(milliseconds: 1000)
+                tasks.sleep(time.Duration.seconds(1))
             }
         }
         // Reading answers pings and notices when the client leaves.

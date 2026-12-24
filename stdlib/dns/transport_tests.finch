@@ -35,7 +35,7 @@ func checkTlsResolver(_ identity: tls.SelfSignedIdentity, _ name: String, _ ca: 
                 }
                 socket.close()
             }
-            return client.query("birds.test.", type: .a, timeoutMs: 2000)
+            return client.query("birds.test.", type: .a, timeout: time.Duration.seconds(2))
         }
         return result
     }
@@ -47,7 +47,7 @@ func dnsOverTlsRequiresBothATrustedRootAndTheRightName() {
         #expect(false)
         return
     }
-    let trusted = tasks.withTimeout(milliseconds: 5000) {
+    let trusted = tasks.withTimeout(time.Duration.seconds(5)) {
         checkTlsResolver(id, "resolver.test", .some(id.certPem))
     }
     guard case let .ok(answer) = trusted, answer.records.count == 1,
@@ -56,10 +56,10 @@ func dnsOverTlsRequiresBothATrustedRootAndTheRightName() {
         return
     }
     #expect(ip.description() == "192.0.2.7")
-    let mismatch = tasks.withTimeout(milliseconds: 5000) {
+    let mismatch = tasks.withTimeout(time.Duration.seconds(5)) {
         checkTlsResolver(id, "other.test", .some(id.certPem))
     }
-    let unknown = tasks.withTimeout(milliseconds: 5000) {
+    let unknown = tasks.withTimeout(time.Duration.seconds(5)) {
         checkTlsResolver(id, "resolver.test", nil)
     }
     guard case .err(.operation(.tlsTransport(_))) = mismatch,
@@ -82,19 +82,19 @@ func dnsTlsRejectsMixedTransportsAndInvalidNames() {
         #expect(DnsClient.tls(port853, serverName: name).isErr)
     }
     let error = ResolveError.invalidHost(port853.description())
-    #expect(DnsClient.tcp(port853).query("birds.test", type: .a, timeoutMs: 500) == .err(error))
-    #expect(DnsClient.at(port853).query("birds.test", type: .a, timeoutMs: 500) == .err(error))
+    #expect(DnsClient.tcp(port853).query("birds.test", type: .a, timeout: time.Duration.milliseconds(500)) == .err(error))
+    #expect(DnsClient.at(port853).query("birds.test", type: .a, timeout: time.Duration.milliseconds(500)) == .err(error))
 }
 
 @Test
 func dnsTlsDeadlineCoversHandshakeAndClosesTheSocket() {
-    let res = tasks.withTimeout(milliseconds: 3000) { () -> Result<Bool, IOError> in
+    let res = tasks.withTimeout(time.Duration.seconds(3)) { () -> Result<Bool, IOError> in
         return io.withListener("127.0.0.1:0") { listener in
             let local = f"127.0.0.1:{listener.localPort()}"
             guard case let .ok(address) = SocketAddress.parse(local),
                 case let .ok(client) = DnsClient.tls(address, serverName: "resolver.test") else { return .ok(false) }
             // Keep the TCP listener open without completing a TLS handshake.
-            let reply = client.query("birds.test", type: .a, timeoutMs: 100)
+            let reply = client.query("birds.test", type: .a, timeout: time.Duration.milliseconds(100))
             if reply != .err(.timedOut) { return .ok(false) }
             let socket = listener.accept()?
             // A TCP read can split the ClientHello at any byte.
@@ -127,7 +127,7 @@ func dnsPeerFilter(_ local: String) -> Result<DnsAnswer, IOError> {
                     let _ = server.send(reply, to: packet.source)
                 }
             }
-            return client.query("birds.test", type: .a, timeoutMs: 1500)
+            return client.query("birds.test", type: .a, timeout: time.Duration.milliseconds(1500))
                 .mapError { _ in IOError.other("DNS query failed") }
         }
         other.close()
@@ -138,7 +138,7 @@ func dnsPeerFilter(_ local: String) -> Result<DnsAnswer, IOError> {
 @Test
 func dnsConnectedUdpChecksTheSenderEvenWhenTheQuestionAndIdMatch() {
     for local in ["127.0.0.1:0", "[::1]:0"] {
-        let reply = tasks.withTimeout(milliseconds: 3000) { dnsPeerFilter(local) }
+        let reply = tasks.withTimeout(time.Duration.seconds(3)) { dnsPeerFilter(local) }
         guard case let .ok(answer) = reply, answer.records.count == 1,
             case let .a(ip) = answer.records[0].data else {
             #expect(false)
@@ -180,7 +180,7 @@ func dnsOverUdpWaitsForItsOwnReplyAndAsksAgain() {
         let result: Result<Void, IOError> = io.withUdpSocket("127.0.0.1:0") { server in
             let client = DnsClient.at(server.localAddress()?)
             par let served = unreliableServer(server, lost: lost)
-            let answer = client.query("birds.test", type: .a, timeoutMs: 3000)
+            let answer = client.query("birds.test", type: .a, timeout: time.Duration.seconds(3))
             #expect(answer.map { found in found.records.count } == .ok(1))
             #expect(served? == lost + 1)
             return .ok(())
@@ -194,15 +194,15 @@ func dnsOverUdpEndsAtItsLimitAndAtABrokenReply() {
     let result: Result<Void, IOError> = io.withUdpSocket("127.0.0.1:0") { server in
         let client = DnsClient.at(server.localAddress()?)
         // Each of the three questions gets enough time on a busy machine too.
-        #expect(client.query("birds.test", type: .a, timeoutMs: 700) == .err(.timedOut))
+        #expect(client.query("birds.test", type: .a, timeout: time.Duration.milliseconds(700)) == .err(.timedOut))
         var asked = 0
         while true {
-            let packet = tasks.withTimeout(milliseconds: 20) { server.receive() }
+            let packet = tasks.withTimeout(time.Duration.milliseconds(20)) { server.receive() }
             if packet.isErr { break }
             asked += 1
         }
         #expect(asked == 3)
-        par let answer = client.query("birds.test", type: .a, timeoutMs: 3000)
+        par let answer = client.query("birds.test", type: .a, timeout: time.Duration.seconds(3))
         let ask = server.receive()?
         server.send(ask.bytes.slice(0..<2).appending(contentsOf: [0x81, 0x80, 0]), to: ask.source)?
         #expect(answer == .err(.protocolError))

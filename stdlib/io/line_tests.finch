@@ -1,6 +1,7 @@
 // Lines whose end is late or missing, over a loopback connection.
 
 @Test import tasks
+@Test import time
 
 @Test
 func aLateLineAndATooLongLineKeepTheirBytes() {
@@ -9,7 +10,7 @@ func aLateLineAndATooLongLineKeepTheirBytes() {
         let sender = Socket.connect(f"127.0.0.1:{listener.localPort()}")?
         let receiver = accepted?
         sender.writeAll("one two")?
-        #expect(tasks.withTimeout(milliseconds: 50) { receiver.readLine() }.isErr)
+        #expect(tasks.withTimeout(time.Duration.milliseconds(50)) { receiver.readLine() }.isErr)
         #expect(receiver.readByte() == .ok(111))
         #expect(receiver.read(maxBytes: 3) == .ok("ne ".utf8.toArray()))
         sender.writeAll(" three\r\nnext\n")?

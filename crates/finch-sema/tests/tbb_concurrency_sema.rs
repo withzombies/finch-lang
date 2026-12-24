@@ -268,7 +268,7 @@ func check(_ arr: [Int]) {
     let sr1: Int = s.parReduce(limit: 4, identity: { 0 }, fold: { acc, x in acc + x }, merge: { a, b in a + b })
 
     let b0: Stream<[Int]> = s.batched(size: 8)
-    let b1: Stream<[Int]> = s.batched(size: 8, flushAfterMs: 50)
+    let b1: Stream<[Int]> = s.batched(size: 8, flushAfter: time.Duration.milliseconds(50))
 
     let _ = m0.toArray()
     let _ = m1.toArray()
@@ -515,7 +515,7 @@ func bad(_ s: Stream<Int>) {
     scoped {
         ()
     } onExit: {
-        let _ = s.batched(size: 4, flushAfterMs: 10)
+        let _ = s.batched(size: 4, flushAfter: time.Duration.milliseconds(10))
     }
 }
 "#,

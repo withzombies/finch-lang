@@ -130,7 +130,7 @@ func httpDebugHidesHeadersMarkedSecret() {
     // Every way to derive a request keeps the mark, and so does a client default.
     let defaults = Headers.empty().append("X-Api-Key", key)
     let derived = [
-        request.withText("song").withTimeoutMs(5).withHeader("Accept", "*/*"),
+        request.withText("song").withTimeout(time.Duration.milliseconds(5)).withHeader("Accept", "*/*"),
         request.copy(headers: request.headers.forRedirect(sameOrigin: true, dropBody: true)),
         request.copy(headers: request.headers.forRedirect(sameOrigin: false, dropBody: false)),
         Request.get("https://birds.example/").withDefaultHeaders(defaults),
@@ -174,7 +174,7 @@ func httpRequestFluentBuildersAndWireEncode() {
         .withBearerToken("tok-123")
         .withHeader("X-Custom", "yes")
         .withVersion(.http2)
-        .withTimeoutMs(5000)
+        .withTimeout(time.Duration.seconds(5))
         .followingRedirects(false)
         .withForm([("k", "v 1")])
     #expect(req.method == .post)
@@ -323,7 +323,7 @@ func httpRetryingTransportRecoversAndStopsOn4xx() {
     mock.enqueue(.get, "/flaky", outcome: .respond(Response.ok("recovered")))
     mock.onGet("/bad", respond: Response.text(400, "invalid"))
 
-    let retrying = RetryingTransport(inner: mock, maxAttempts: 4, delayMs: 0)
+    let retrying = RetryingTransport(inner: mock, maxAttempts: 4, delay: time.Duration.zero)
     let client = clientWithBaseUrl("http://mock.local", transport: retrying)
 
     match client.get("/flaky") {
@@ -408,7 +408,7 @@ func httpErgonomicTypealiasesFactoriesAndFluentBuilders() {
     let r2: ResilientClient = resilientClient(userAgent: "custom/2.0")
     #expect(r2.transport.maxAttempts == 3)
     #expect(r2.transport.inner.defaults.get("User-Agent") == .some("custom/2.0"))
-    let r3: ResilientClient = resilientClient(userAgent: "custom/3.0", maxAttempts: 5, delayMs: 25)
+    let r3: ResilientClient = resilientClient(userAgent: "custom/3.0", maxAttempts: 5, delay: time.Duration.milliseconds(25))
     #expect(r3.transport.maxAttempts == 5)
     #expect(r3.transport.delayMs == 25)
 
@@ -462,7 +462,7 @@ func httpErgonomicTypealiasesFactoriesAndFluentBuilders() {
     let retryMock: MockClient = mockClient()
     retryMock.transport.enqueue(.get, "/retry", outcome: .respond(Response.statusOnly(503)))
     retryMock.transport.onGet("/retry", respond: Response.ok("pong"))
-    let retried: Client<RetryingTransport<MockHttpTransport>> = retryMock.withRetries(maxAttempts: 2, delayMs: 0)
+    let retried: Client<RetryingTransport<MockHttpTransport>> = retryMock.withRetries(maxAttempts: 2, delay: time.Duration.zero)
     match retried.get("https://api.example.com/retry") {
         case let .ok(resp) => {
             #expect(resp.status == 200)

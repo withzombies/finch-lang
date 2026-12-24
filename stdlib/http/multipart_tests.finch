@@ -269,13 +269,13 @@ func aCancelledReadLosesNothing() -> Result<Void, IOError> {
     let reads = ReadCount(count: 0)
     let body = BodyReader(pull: { size in
         reads.count += 1
-        if reads.count == 2 { tasks.sleep(milliseconds: 60_000) }
+        if reads.count == 2 { tasks.sleep(time.Duration.minutes(1)) }
         return source.take(size)
     })
     let form = open(body)
     guard let part = form.next()? else { return .err(.closed) }
     #expect(part.read(3)? == "fir".utf8.toArray())
-    let waiting: Result<[UInt8], TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 20) { part.read(9) }
+    let waiting: Result<[UInt8], TimeoutError<IOError>> = tasks.withTimeout(time.Duration.milliseconds(20)) { part.read(9) }
     #expect(waiting == .err(.expired))
     #expect(part.read(9)? == "st".utf8.toArray())
     #expect((part.read(9)?).isEmpty)

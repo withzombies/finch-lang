@@ -43,7 +43,7 @@ func intakeRouter() -> Result<Router, HttpError> {
             return .ok(Answer.text(200, names.join(" ")))
         }
         .receive(.post, "/sleeps", atMost: 100, within: hour) { _, body in
-            tasks.sleep(milliseconds: 900)
+            tasks.sleep(time.Duration.milliseconds(900))
             return .ok(Answer.text(200, f"{(body.read(10)?).count}"))
         }
         .build()
@@ -152,7 +152,7 @@ func eachFailureOfABodyHasItsAnswer() {
         #expect(status(own) == "500" && !own.contains("secret"))
         // The time of a block is not the client's.
         let slow = site.open(post("/sleeps", "Content-Length: 5"))?
-        tasks.sleep(milliseconds: 1_000)
+        tasks.sleep(time.Duration.seconds(1))
         slow.writeBytes("hello".utf8.toArray())?
         #expect(restOf(slow).hasSuffix("\r\n\r\n5"))
         return .ok(true)
@@ -218,7 +218,7 @@ impl HttpHandler for Noting {
     func refused(_ refusal: Refusal) -> Answer {
         let url = refusal.request.map { r in r.url } ?? "nobody"
         self.calls.add(f"{refusal.status} {url}")
-        if url == "/own" { tasks.sleep(milliseconds: 10_000) }
+        if url == "/own" { tasks.sleep(time.Duration.seconds(10)) }
         if url == "/short" { return Answer(status: 200, headers: Headers.empty(), body: .pieces(length: .some(-1), { _ in .ok(()) })) }
         return Answer.text(refusal.status, f"shaped {refusal.text}").withHeader("X-Request-Id", "7")
     }
@@ -314,7 +314,7 @@ impl HttpHandler for Guard {
             })
             case let .receive(atMost, within, run) => .receive(atMost: atMost, within: within, { body in
                 _ = held.gate
-                let made: Result<Answer, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: limitMs) { run(body) }
+                let made: Result<Answer, TimeoutError<IOError>> = tasks.withTimeout(time.Duration.milliseconds(limitMs)) { run(body) }
                 match made {
                     case let .ok(answer) => { return .ok(self.log(request, answer)) }
                     case .err(.expired) => { return .ok(self.log(request, Answer.text(503, "too long"))) }
@@ -336,7 +336,7 @@ func wrappersSeeTheWholeRequest() {
         let free = { () -> Bool in
             for _ in 0..<200 {
                 if gate.held.read() == 0 { return true }
-                tasks.sleep(milliseconds: 10)
+                tasks.sleep(time.Duration.milliseconds(10))
             }
             return false
         }
@@ -400,7 +400,7 @@ func aForgottenBeginIsVisible() {
 
 @Test
 func theFixedCountHelpersDecideAfterTheHeadersToo() {
-    let done: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 15_000) { helpersDecide() }
+    let done: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(time.Duration.seconds(15)) { helpersDecide() }
     #expect(done.isOk)
 }
 

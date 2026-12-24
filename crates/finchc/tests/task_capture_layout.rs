@@ -257,6 +257,7 @@ fn a_larger_object_is_copied_collected_and_released_like_any_other() {
 /// of them on lines of its own would take 128 bytes in place of 32.
 const MILLION: &str = r#"
 import tasks
+import time
 
 class Box { let n: Int }
 actor Store { var all: [Int: Box] }
@@ -275,7 +276,7 @@ func main() {
     let store = Store(all: [:])
     par let n = fill(store)
     print(n)
-    tasks.sleep(milliseconds: 200)
+    tasks.sleep(time.Duration.milliseconds(200))
 }
 "#;
 

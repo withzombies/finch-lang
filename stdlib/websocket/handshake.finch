@@ -1,9 +1,10 @@
 // Use wss:// for an authenticated connection. A client can offer several
 // application protocols. The server may pick one of those names or none.
 // ```finch
+// import time
 // import websocket
 // func openFeed(_ address: String) -> Result<websocket.Connection, websocket.WebSocketError> {
-//     let options = websocket.Options(protocols: ["updates.v2", "updates.v1"], timeoutMs: 5000)
+//     let options = websocket.Options(protocols: ["updates.v2", "updates.v1"], timeout: time.Duration.seconds(5))
 //     return websocket.connect(address, options: options)
 // }
 // ```

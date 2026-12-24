@@ -14,12 +14,12 @@ func withSecureServer<T: Send>(readTimeoutMs: Int = 5000, _ body: (SecureSite) -
         .post("/size") { route in Response.ok(f"{route.request.body.count}") }
         .build()
     guard let site = router.ok(),
-    let server = Server.bind("127.0.0.1:0", maxInFlight: 2, graceMs: 500, readTimeoutMs: readTimeoutMs,
+    let server = Server.bind("127.0.0.1:0", maxInFlight: 2, grace: time.Duration.milliseconds(500), readTimeout: .some(time.Duration.milliseconds(readTimeoutMs)),
         tls: .some(tls.TlsServerConfig.fromIdentity(id))).ok() else { return nil }
     let stop = tasks.Cancellation()
     let port = server.localPort()
     par let serving = server.serve(site, until: stop)
-    let result = tasks.withTimeout(milliseconds: 10_000) { () -> Result<T, Never> in
+    let result = tasks.withTimeout(time.Duration.seconds(10)) { () -> Result<T, Never> in
         .ok(body(SecureSite(port: port, trust: trust, certPem: id.certPem)))
     }
     stop.cancel()

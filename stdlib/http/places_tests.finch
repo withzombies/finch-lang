@@ -18,7 +18,7 @@ impl HttpHandler for Crowd {
             if now >= self.limit { self.isFull.cancel() }
             if request.url.hasSuffix("/wait") {
                 httpWaitForSignal(self.isFull)
-                tasks.sleep(milliseconds: 20)
+                tasks.sleep(time.Duration.milliseconds(20))
             }
             return Response.ok("here")
         } onExit: {
@@ -72,7 +72,7 @@ func aClientOverTheLimitWaitsUntilAnotherLeaves() {
         // Silent clients hold their places, like connections that are open for hours.
         let (first, second) = (site.open("GET / HT")?, site.open("GET / HT")?)
         let third = site.open("GET / HTTP/1.1\r\nHost: b\r\n\r\n")?
-        tasks.sleep(milliseconds: 100)
+        tasks.sleep(time.Duration.milliseconds(100))
         #expect(crowd.served.read() == 0)
         second.close()
         #expect(restOf(third).hasSuffix("\r\n\r\nhere"))
@@ -89,7 +89,7 @@ func aServerStopsInTheMiddleOfABurst() {
         let passed = withSite(Limits(places: 8), crowd) { site in
             withScope { scope in
                 for _ in 0..<40 { scope.spawn { _ = isServed(site, "/") } }
-                tasks.sleep(milliseconds: round % 5)
+                tasks.sleep(time.Duration.milliseconds(round % 5))
                 site.stop.cancel()
             }
             return .ok(true)
@@ -97,7 +97,7 @@ func aServerStopsInTheMiddleOfABurst() {
         // `serve` has returned, so no handler is running or can start.
         let served = crowd.served.read()
         #expect(passed && crowd.here.read() == 0)
-        tasks.sleep(milliseconds: 5)
+        tasks.sleep(time.Duration.milliseconds(5))
         #expect(crowd.served.read() == served && crowd.here.read() == 0)
     }
 }

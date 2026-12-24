@@ -2,6 +2,7 @@
 // use it. The driver supplies the counters, which are not part of `SqlExecutor`.
 
 import tasks
+import time
 import trace
 
 /// How to look inside one kind of pool, and how to make a server wait.
@@ -30,7 +31,7 @@ func expired<T: Debug>(_ result: Result<T, tasks.TimeoutError<sql.SqlError>>, _ 
     }
 }
 
-func millisSince(_ start: trace.Instant) -> Int { trace.Instant.now().elapsedMillis(since: start) }
+func millisSince(_ start: trace.Instant) -> Int { trace.Instant.now().elapsed(since: start).asMilliseconds() }
 
 func echo<DB: sql.SqlExecutor>(_ db: DB, _ n: Int) -> Result<Int, sql.SqlError> {
     sql.queryOne(db, "SELECT 0 + $1 AS n", params: [.int(n)]) { row in row.int("n") }
@@ -67,7 +68,7 @@ func pools<K: PoolKit>(_ report: Report, _ kit: K) {
 func pingsWhenIdle<C: sql.SqlExecutor & Send>(_ pool: C, session: String, opened: (C) -> Int) -> Result<Void, String> {
     let before = one(pool, session)?
     for n in 0..<5 {
-        tasks.sleep(milliseconds: 40)
+        tasks.sleep(time.Duration.milliseconds(40))
         same(echo(pool, n), .ok(n), "an answer after a ping")?
     }
     same(one(pool, session)?, before, "the session")?
@@ -109,7 +110,7 @@ func lateStatements<C: sql.SqlExecutor & Send>(_ pool: C) -> Result<Void, String
 
 /// A transaction holds the only connection. Its own block must not wait for it.
 func refusedInside<C: sql.SqlExecutor & Send>(_ pool: C) -> Result<Void, String> {
-    let nested = tasks.withTimeout(milliseconds: 1500) {
+    let nested = tasks.withTimeout(time.Duration.milliseconds(1500)) {
         sql.withTransaction(pool) { _ in echo(pool, 1) }
     }
     return match nested {
@@ -147,7 +148,7 @@ func waitsForConnection<K: PoolKit>(_ kit: K) -> Result<Void, String> {
 }
 
 func later<T>(_ milliseconds: Int, _ body: () -> T) -> T {
-    tasks.sleep(milliseconds: milliseconds)
+    tasks.sleep(time.Duration.milliseconds(milliseconds))
     return body()
 }
 
@@ -155,7 +156,7 @@ func cancelWaiting<K: PoolKit>(_ kit: K) -> Result<Void, String> {
     let pool = kit.make(1)
     let busy = kit.wait("1")
     par let slow = pool.query(busy, params: none)
-    par let gone = later(100) { tasks.withTimeout(milliseconds: 100) { echo(pool, 1) } }
+    par let gone = later(100) { tasks.withTimeout(time.Duration.milliseconds(100)) { echo(pool, 1) } }
     expired(gone, "the waiter")?
     _ = done(slow, "the holder")?
     same(echo(pool, 8), .ok(8), "the next caller")?
@@ -167,7 +168,7 @@ func cancelWaiting<K: PoolKit>(_ kit: K) -> Result<Void, String> {
 func cancelRunning<K: PoolKit>(_ kit: K) -> Result<Void, String> {
     let pool = kit.make(1)
     let start = trace.Instant.now()
-    let gone = tasks.withTimeout(milliseconds: 200) { pool.query(kit.wait("3"), params: none) }
+    let gone = tasks.withTimeout(time.Duration.milliseconds(200)) { pool.query(kit.wait("3"), params: none) }
     expired(gone, "the query")?
     that(millisSince(start) < 2500, f"the deadline took {millisSince(start)} ms")?
     for n in 1..<20 { same(echo(pool, n), .ok(n), "the next caller")? }
@@ -205,7 +206,7 @@ func killedSession<K: PoolKit>(_ kit: K) -> Result<Void, String> {
     let admin = kit.make(1)
     guard case let .int(id) = one(pool, kit.session())? else { return .err("no session number") }
     _ = done(sql.exec(admin, kit.end(id)), "end the session")?
-    tasks.sleep(milliseconds: 300)
+    tasks.sleep(time.Duration.milliseconds(300))
     // The pool looks at the connection before it lends it, so no caller notices.
     same(echo(pool, 1), .ok(1), "the first query")?
     same(kit.evicted(pool), 1, "evicted connections")?
@@ -220,7 +221,7 @@ func endsBeforeCommit<K: PoolKit>(_ kit: K) -> Result<Void, String> {
     let result: Result<Int, sql.SqlError> = sql.withTransaction(pool) { tx in
         let id = sql.queryOne(tx, kit.session()) { row in row.intAt(0) }?
         _ = sql.exec(admin, kit.end(id))?
-        tasks.sleep(milliseconds: 300)
+        tasks.sleep(time.Duration.milliseconds(300))
         return .ok(id)
     }
     _ = fails(result, "transaction", "COMMIT")?
@@ -269,7 +270,7 @@ func restarted<K: PoolKit>(_ settings: Settings, _ kit: K) -> Result<Void, Strin
         up = echo(probe, 1).isOk
         kit.close(probe)
         if up { break }
-        tasks.sleep(milliseconds: 500)
+        tasks.sleep(time.Duration.milliseconds(500))
     }
     that(up, "the server did not come back")?
     var failed = 0
@@ -290,7 +291,7 @@ func restarted<K: PoolKit>(_ settings: Settings, _ kit: K) -> Result<Void, Strin
 func sharedConnection<K: PoolKit>(_ report: Report, _ kit: K) {
     report.check("shared connection") {
         let db = done(kit.connect(), "connect")?
-        let answers = tasks.withTimeout(milliseconds: 60_000) { () -> Result < [Result<Int, sql.SqlError>], Never > in
+        let answers = tasks.withTimeout(time.Duration.minutes(1)) { () -> Result < [Result<Int, sql.SqlError>], Never > in
             .ok(upTo(200).parMapOrdered(limit: 16) { n in
                 // Different sizes, so that a wrong order cannot go unnoticed.
                 sql.queryOne(db, "SELECT $1 + 0 AS n, $2 AS filler", params: [.int(n), .text("x".repeating(n * 97))]) { row in row.int("n") }
@@ -304,7 +305,7 @@ func sharedConnection<K: PoolKit>(_ report: Report, _ kit: K) {
         let db = done(kit.connect(), "connect")?
         let slow = kit.wait("0.8")
         par let first = db.query(slow, params: none)
-        par let gone = later(100) { tasks.withTimeout(milliseconds: 200) { echo(db, 1) } }
+        par let gone = later(100) { tasks.withTimeout(time.Duration.milliseconds(200)) { echo(db, 1) } }
         par let third = later(200) { echo(db, 3) }
         expired(gone, "the waiting task")?
         _ = done(first, "the running query")?
@@ -314,7 +315,7 @@ func sharedConnection<K: PoolKit>(_ report: Report, _ kit: K) {
     report.check("shared connection, cancel a running query") {
         let db = done(kit.connect(), "connect")?
         let slow = kit.wait("2")
-        let gone = tasks.withTimeout(milliseconds: 200) { db.query(slow, params: none) }
+        let gone = tasks.withTimeout(time.Duration.milliseconds(200)) { db.query(slow, params: none) }
         expired(gone, "the query")?
         // Its answer may still arrive, so this connection cannot be used again.
         return same(echo(db, 5), .err(.closed), "the next query")
@@ -364,7 +365,7 @@ func outsider<C: sql.SqlExecutor & Send>(_ db: C, table: String) -> Result<Void,
     par let failed = undone(db, table)
     par let written = later(150) { sql.exec(db, f"INSERT INTO {table} VALUES (2)") }
     par let second = later(200) { sql.withTransaction(db) { tx in sql.exec(tx, f"INSERT INTO {table} VALUES (3)") } }
-    par let gone = later(200) { tasks.withTimeout(milliseconds: 50) { sql.exec(db, f"INSERT INTO {table} VALUES (50)") } }
+    par let gone = later(200) { tasks.withTimeout(time.Duration.milliseconds(50)) { sql.exec(db, f"INSERT INTO {table} VALUES (50)") } }
     same(failed, .err(.decode("undo")), "the first task")?
     _ = done(written, "the other task's insert")?
     _ = done(second, "the other task's transaction")?
@@ -383,7 +384,7 @@ func undone<C: sql.SqlExecutor & Send>(_ db: C, _ table: String) -> Result<Int, 
         }
         par let child = sql.exec(tx, f"INSERT INTO {table} VALUES (20)")
         _ = child?
-        tasks.sleep(milliseconds: 500)
+        tasks.sleep(time.Duration.milliseconds(500))
         return .err(.decode("undo"))
     }
 }
@@ -396,7 +397,7 @@ func lateChild<C: sql.SqlExecutor & Send>(_ db: C, _ table: String) -> Result<Vo
     withScope { scope in
         _ = sql.withTransaction(db) { tx in
             scope.spawn {
-                tasks.sleep(milliseconds: 100)
+                tasks.sleep(time.Duration.milliseconds(100))
                 if sql.exec(db, f"INSERT INTO {table} VALUES (7)").isOk { _ = late.add(1) }
             }
             return sql.exec(tx, f"INSERT INTO {table} VALUES (6)")

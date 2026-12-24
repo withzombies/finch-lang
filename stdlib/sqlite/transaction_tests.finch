@@ -387,10 +387,10 @@ func sqliteOtherTasksWaitForATransactionToEnd() -> Result<Void, sql.SqlError> {
         _ = sql.exec(tx, "INSERT INTO t VALUES (1)")?
         par let child = sql.exec(tx, "INSERT INTO t VALUES (2)")
         _ = child?
-        tasks.sleep(milliseconds: 60)
+        tasks.sleep(time.Duration.milliseconds(60))
         return .err(.decode("undo"))
     }
-    tasks.sleep(milliseconds: 20)
+    tasks.sleep(time.Duration.milliseconds(20))
     // These wait, so the failed transaction cannot take them with it.
     par let single = sql.exec(db, "INSERT INTO t VALUES (10)")
     par let nested = db.withSavepoint("s") { inner in sql.exec(inner, "INSERT INTO t VALUES (20)") }

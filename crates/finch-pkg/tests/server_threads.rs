@@ -20,6 +20,7 @@ import http
 import io
 import place
 import tasks
+import time
 
 class Here {
     let clients: Atomic<Int> = Atomic(0)
@@ -30,7 +31,7 @@ impl http.HttpHandler for Here {
     func handle(_ request: http.Request) -> http.Response {
         if request.url.hasSuffix("/short") { return http.Response.ok("short") }
         _ = self.clients.add(1)
-        while self.clients.read() < 50 { tasks.sleep(milliseconds: 20) }
+        while self.clients.read() < 50 { tasks.sleep(time.Duration.milliseconds(20)) }
         return http.Response.ok(place.thread())
     }
 }
@@ -54,7 +55,7 @@ func main() -> Result<Void, http.HttpError> {
     let (here, stop) = (Here(), tasks.Cancellation())
     print(server.localPort())
     par let serving = server.serve(here, until: stop)
-    while here.clients.read() < 50 { tasks.sleep(milliseconds: 20) }
+    while here.clients.read() < 50 { tasks.sleep(time.Duration.milliseconds(20)) }
     stop.cancel()
     serving?
     print(here.clients.read())

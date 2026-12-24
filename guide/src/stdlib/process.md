@@ -273,7 +273,7 @@ func main() -> Result<Void, process.ProcessError> {
 }
 ```
 
-The earliest positive `.timeoutMs(n)` among stages, `pipeline(..., timeoutMs: n)`
+The earliest positive `.timeout(time.Duration.milliseconds(n))` among stages, `pipeline(..., timeout: .some(time.Duration.milliseconds(n)))`
 or the [enclosing deadline](tasks.md) limits the whole job. Zero sets
 no local deadline. Timeout or cancellation starts cleanup. Finch closes
 its pipes, requests termination, gives direct children up to 250 ms to
@@ -332,7 +332,7 @@ the child available for your next call.
 
 **When a child ends.** `withChild` and `child.use` end it when their block
 ends, also on an error or a cancellation. After a bare `spawn`, the final
-release of the `Child` does that. The limit from `.timeoutMs(n)` ends it too,
+release of the `Child` does that. The limit from `.timeout(time.Duration.milliseconds(n))` ends it too,
 and so does a [deadline](tasks.md) that was already around the call that
 started it. A `withTimeout` around other work in the same task does not
 touch the child. `run`, `runCommand` and `pipeline` wait for their children,
@@ -345,9 +345,10 @@ feeding the input, even when the child writes before it reads.
 
 ```finch
 import process
+import time
 
 func main() -> Result<Void, process.ProcessError> {
-    let cmd = process.Command.new("cat").timeoutMs(3000)
+    let cmd = process.Command.new("cat").timeout(time.Duration.seconds(3))
     let reply: String? = process.withChild(cmd) { child in
         child.writeStdinLine("ping")?
         child.closeStdin()
@@ -368,9 +369,10 @@ return `.closed`, because they would continue the unfinished one.
 
 ```finch
 import process
+import time
 
 func main() -> Result<Void, process.ProcessError> {
-    let cmd = process.Command.new("cat").timeoutMs(3000)
+    let cmd = process.Command.new("cat").timeout(time.Duration.seconds(3))
     let seen: Int = process.withChild(cmd) { child in
         withScope { scope in
             scope.spawn {
@@ -416,7 +418,7 @@ func main() -> Result<Void, process.ProcessError> {
 `cat` waits for end of input before exiting. Call `wait` when you need
 the exit status. Otherwise the final release of an unclosed `Child`
 also schedules cleanup. `tryWait` polls and
-`waitWithTimeout(timeoutMs:)` limits only that wait. The child can keep
+`waitWithTimeout(_:)` limits only that wait. The child can keep
 running. Use `requestTerminate` for a graceful stop and `kill` for an
 immediate stop. Unread interactive bytes share the same 8 MiB default
 limit. Prefer `stream` when either pipe can produce a lot of data.

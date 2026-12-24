@@ -7,12 +7,12 @@ func silentServer() -> Result<Listener, HttpError> {
 
 func stopsWhenCancelled<T: HttpTransport>(_ transport: T, limitMs: Int) -> Result<Bool, HttpError> {
     let silent = silentServer()?
-    let request = Request.get(f"http://127.0.0.1:{silent.localPort()}/").withTimeoutMs(limitMs)
+    let request = Request.get(f"http://127.0.0.1:{silent.localPort()}/").withTimeout(time.Duration.milliseconds(limitMs))
     let client = clientWithTransport(transport)
     let stop = tasks.Cancellation()
     let started = rt_monotonic_micros()
     par let canceller = {
-        tasks.sleep(milliseconds: 100)
+        tasks.sleep(time.Duration.milliseconds(100))
         stop.cancel()
         return true
     }()
@@ -37,10 +37,10 @@ func aRequestWithoutItsOwnLimitStopsAtTheDeadlineAroundIt() {
     let silent = silentServer()
     #expect(silent.isOk)
     let address = f"http://127.0.0.1:{silent.map { s in s.localPort() }.unwrapOr(0)}/"
-    let request = Request.get(address).withTimeoutMs(0)
+    let request = Request.get(address).withoutTimeout()
     let started = rt_monotonic_micros()
     var resumed = false
-    let result = tasks.withTimeout(milliseconds: 100) { () -> Result<Response, HttpError> in
+    let result = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Response, HttpError> in
         let reply = clientWithTransport(NativeHttpTransport()).send(request)
         resumed = true
         return reply
@@ -51,7 +51,7 @@ func aRequestWithoutItsOwnLimitStopsAtTheDeadlineAroundIt() {
 
 func stopsDuringARequest() -> Result<Bool, HttpError> {
     let silent = silentServer()?
-    let upstream = Request.get(f"http://127.0.0.1:{silent.localPort()}/").withTimeoutMs(10_000)
+    let upstream = Request.get(f"http://127.0.0.1:{silent.localPort()}/").withTimeout(time.Duration.seconds(10))
     let entered = tasks.Cancellation()
     let router = Router.builder()
         .get("/") { _ in
@@ -59,9 +59,9 @@ func stopsDuringARequest() -> Result<Bool, HttpError> {
             return defaultClient().send(upstream).unwrapOr(Response.statusOnly(502))
         }
         .build()?
-    let server = Server.bind("127.0.0.1:0", maxInFlight: 2, graceMs: 300)?
+    let server = Server.bind("127.0.0.1:0", maxInFlight: 2, grace: time.Duration.milliseconds(300))?
     let stop = tasks.Cancellation()
-    let page = Request.get(f"http://127.0.0.1:{server.localPort()}/").withTimeoutMs(10_000)
+    let page = Request.get(f"http://127.0.0.1:{server.localPort()}/").withTimeout(time.Duration.seconds(10))
     par let serving = server.serve(router, until: stop)
     par let reply = clientWithTransport(GreenHttp1Transport.direct()).send(page)
     httpWaitForSignal(entered)
@@ -83,7 +83,7 @@ struct Echo {}
 impl HttpHandler for Echo {
     func handle(_ request: Request) -> Response {
         // Some replies come late, so requests of several tasks wait at once.
-        tasks.sleep(milliseconds: request.body.count % 7)
+        tasks.sleep(time.Duration.milliseconds(request.body.count % 7))
         return Response.bytes(200, request.body, contentType: "application/octet-stream")
     }
 }
@@ -151,7 +151,7 @@ func comparesUntilTheTimeLimit(_ send: ((Request) -> Bool) & Send) {
     withScope { scope in
         scope.spawn { _ = tasks.withCancellation(stop) { serveConcurrent(listener, maxRequests: 100_000, handler: Echo()) } }
         // The eighth key needs at least 42 ms for its seven comparisons alone.
-        let cut = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, HttpError> in
+        let cut = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Int, HttpError> in
             var keys: Set<AskingKey> = Set()
             for n in 0..<1000 { keys = keys.inserting(AskingKey(n: n, answers: answers)) }
             return .ok(keys.count)

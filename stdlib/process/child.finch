@@ -3,8 +3,9 @@
 
 // ```finch
 // import process
+// import time
 // func main() {
-//     let cat = process.Command.new("/bin/cat").stdinPiped().timeoutMs(3000)
+//     let cat = process.Command.new("/bin/cat").stdinPiped().timeout(time.Duration.seconds(3))
 //     let echo: Result<String?, process.ProcessError> = process.withChild(cat) { child in
 //         child.writeStdinLine("hello")?
 //         child.closeStdin()

@@ -106,10 +106,10 @@ func syncConcurrentMapNextTaskTakesOverFromACancelledOne() {
     let made = Atomic(0)
     withScope { scope in
         scope.spawn {
-            let cut = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, Never> in
+            let cut = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Int, Never> in
                 .ok(map.getOrInsert("k") {
                     started.open()
-                    tasks.sleep(milliseconds: 60_000)
+                    tasks.sleep(time.Duration.minutes(1))
                     return 1
                 })
             }
@@ -126,7 +126,7 @@ func syncConcurrentMapNextTaskTakesOverFromACancelledOne() {
             }
         }
         // A task can stop waiting too.
-        let cut = tasks.withTimeout(milliseconds: 5) { () -> Result<Int?, Never> in .ok(map.set("k", 3)) }
+        let cut = tasks.withTimeout(time.Duration.milliseconds(5)) { () -> Result<Int?, Never> in .ok(map.set("k", 3)) }
         #expect(cut.isErr)
     }
     #expect(made.read() == 1 && map.get("k") == .some(2))
@@ -137,17 +137,17 @@ func syncConcurrentMapKeepsNoRecordOfCancelledCallbacks() {
     let map: ConcurrentMap<String, Int> = ConcurrentMap.from([("up", 1)])
     for n in 0..<200 {
         let key = f"key {n}"
-        let cut = tasks.withTimeout(milliseconds: 1) { () -> Result<Int, Never> in
+        let cut = tasks.withTimeout(time.Duration.milliseconds(1)) { () -> Result<Int, Never> in
             .ok(map.getOrInsert(key) {
-                tasks.sleep(milliseconds: 60_000)
+                tasks.sleep(time.Duration.minutes(1))
                 return n
             })
         }
         #expect(cut.isErr)
     }
-    let cut = tasks.withTimeout(milliseconds: 1) { () -> Result<Int, Never> in
+    let cut = tasks.withTimeout(time.Duration.milliseconds(1)) { () -> Result<Int, Never> in
         .ok(map.upsert("up", default: { 0 }, update: { n in
-            tasks.sleep(milliseconds: 60_000)
+            tasks.sleep(time.Duration.minutes(1))
             return n + 1
         }))
     }
@@ -163,9 +163,9 @@ func syncConcurrentMapReleasesTheKeyOfEveryCancelledTask() {
     withScope { scope in
         for n in 0..<400 {
             scope.spawn {
-                _ = tasks.withTimeout(milliseconds: n % 4) { () -> Result<Int, Never> in
+                _ = tasks.withTimeout(time.Duration.milliseconds(n % 4)) { () -> Result<Int, Never> in
                     .ok(map.upsert(f"k{n % 3}", default: { 1 }, update: { old in
-                        tasks.sleep(milliseconds: 1)
+                        tasks.sleep(time.Duration.milliseconds(1))
                         return old + 1
                     }))
                 }
@@ -274,7 +274,7 @@ func syncConcurrentMapUpsertStaysAtomicWhenItsCallbackWaits() {
         for _ in 0..<50 {
             scope.spawn {
                 _ = map.upsert("n", default: { 1 }, update: { n in
-                    tasks.sleep(milliseconds: 0)
+                    tasks.sleep(time.Duration.zero)
                     return n + 1
                 })
             }
@@ -312,9 +312,9 @@ func syncConcurrentMapIsEmptyCountsWhatACallbackStores() {
         }
     }
     // A cancelled callback stores nothing.
-    let cut = tasks.withTimeout(milliseconds: 5) { () -> Result<Int, Never> in
+    let cut = tasks.withTimeout(time.Duration.milliseconds(5)) { () -> Result<Int, Never> in
         .ok(map.getOrInsert(key) {
-            tasks.sleep(milliseconds: 60_000)
+            tasks.sleep(time.Duration.minutes(1))
             return 1
         })
     }

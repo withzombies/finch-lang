@@ -186,11 +186,11 @@ func logMonotonicClockIncludesSuspendedTime() {
     #expect(end.micros >= start.micros)
     #expect(start.elapsedMicros(since: start) == 0)
     logger.info("before")
-    tasks.sleep(milliseconds: 8)
+    tasks.sleep(time.Duration.milliseconds(8))
     logger.info("after")
     let records = sink.records()
     #expect(records[1].elapsedMicros - records[0].elapsedMicros >= 1000)
-    #expect(Instant.now().elapsedMillis(since: start) >= 1)
+    #expect(Instant.now().elapsed(since: start).asMilliseconds() >= 1)
 }
 
 @Test
@@ -208,7 +208,7 @@ func logSequenceMonotonicityAndDurationConversion() {
     #expect(recs[2].sequence == 3)
     #expect(recs[0].elapsedMicros <= recs[1].elapsedMicros)
     #expect(recs[1].elapsedMicros <= recs[2].elapsedMicros)
-    #expect(recs[2].elapsedMillis() >= 0)
+    #expect(recs[2].elapsed().asMilliseconds() >= 0)
 }
 
 @Test
@@ -259,7 +259,7 @@ func logInstantClampingAndElapsedCalculations() {
     let t2 = Instant.fromMicros(3500)
     #expect(t2.elapsedMicros(since: t1) == 2500)
     #expect(t1.elapsedMicros(since: t2) == 0)
-    #expect(t2.elapsedMillis(since: t1) == 2)
+    #expect(t2.elapsed(since: t1).asMilliseconds() == 2)
 }
 
 @Test

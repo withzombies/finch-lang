@@ -336,6 +336,7 @@ subscription per task if every task needs every change.
 ```finch
 import fs
 import tempfile
+import time
 import watch
 
 func main() -> Result<Void, fs.FsError> {
@@ -345,7 +346,7 @@ func main() -> Result<Void, fs.FsError> {
         return watch.withSubscription([file], capacity: 64) { changes in
             // Registration is already active, even before the first poll.
             fs.append(file, "next\n")?
-            let events = changes.poll(timeoutMs: 1000)?
+            let events = changes.poll(timeout: time.Duration.seconds(1))?
             for event in events {
                 if event.kind == .rescan {
                     print("Re-read all watched paths")
@@ -375,10 +376,11 @@ or early return releases the loop's cursor.
 
 ```finch
 import fs
+import time
 import watch
 
 func waitForChange(_ directory: String) -> Result<Void, fs.FsError> {
-    for batch in watch.batches([directory], pollIntervalMs: 250) {
+    for batch in watch.batches([directory], pollInterval: time.Duration.milliseconds(250)) {
         let events = batch?
         if !events.isEmpty { break }
     }

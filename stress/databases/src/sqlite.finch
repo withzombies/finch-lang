@@ -109,7 +109,7 @@ func liteTypes() -> Result<Void, String> {
 func liteCancel() -> Result<Void, String> {
     let db = done(liteOpen(":memory:"), "open")?
     let start = trace.Instant.now()
-    expired(tasks.withTimeout(milliseconds: 200) { db.query(liteSlow, params: none) }, "the query")?
+    expired(tasks.withTimeout(time.Duration.milliseconds(200)) { db.query(liteSlow, params: none) }, "the query")?
     that(millisSince(start) < 1000, f"the deadline took {millisSince(start)} ms")?
     alive(db, "a deadline")?
     let again = trace.Instant.now()
@@ -121,11 +121,11 @@ func liteCancel() -> Result<Void, String> {
 func liteWait() -> Result<Void, String> {
     let db = done(liteOpen(":memory:"), "open")?
     let start = trace.Instant.now()
-    par let slow = tasks.withTimeout(milliseconds: 1500) { db.query(liteSlow, params: none) }
+    par let slow = tasks.withTimeout(time.Duration.milliseconds(1500)) { db.query(liteSlow, params: none) }
     par let waiters = upTo(32).parMap(limit: 32) { _ in
-        tasks.sleep(milliseconds: 100)
+        tasks.sleep(time.Duration.milliseconds(100))
         let begun = millisSince(start)
-        let result = tasks.withTimeout(milliseconds: 200) { echo(db, 1) }
+        let result = tasks.withTimeout(time.Duration.milliseconds(200)) { echo(db, 1) }
         return (begun, result)
     }
     // Some start only after the query, see liteStarved.
@@ -140,7 +140,7 @@ func liteWait() -> Result<Void, String> {
 func liteStarved() -> Result<Void, String> {
     let db = done(liteOpen(":memory:"), "open")?
     let start = trace.Instant.now()
-    par let slow = later(50) { tasks.withTimeout(milliseconds: 1500) { db.query(liteSlow, params: none) } }
+    par let slow = later(50) { tasks.withTimeout(time.Duration.milliseconds(1500)) { db.query(liteSlow, params: none) } }
     let woken = upTo(64).parMap(limit: 64) { _ in later(200) { millisSince(start) } }
     expired(slow, "the query")?
     let late = woken.filter { millis in millis > 1000 }.count
@@ -154,7 +154,7 @@ func liteLocked(_ file: String) -> Result<Void, String> {
     let start = trace.Instant.now()
     let result = sql.withTransaction(first) { tx in
         _ = sql.exec(tx, "INSERT INTO locked VALUES (1)")?
-        let blocked = tasks.withTimeout(milliseconds: 300) { sql.exec(second, "INSERT INTO locked VALUES (2)") }
+        let blocked = tasks.withTimeout(time.Duration.milliseconds(300)) { sql.exec(second, "INSERT INTO locked VALUES (2)") }
         return .ok(blocked.isErr)
     }
     same(result, .ok(true), "a second writer")?

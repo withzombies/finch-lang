@@ -258,20 +258,21 @@ receive, including results waiting for an earlier item in an ordered map.
 
 ```finch
 import tasks
+import time
 
 func main() {
     let items = [0, 1, 2, 3]
 
     // Exact input order even though item 3 finishes first.
     let ordered = items.stream().parMapOrdered(limit: 4, maxInFlight: 8) { x in
-        tasks.sleep(milliseconds: (3 - x) * 15)
+        tasks.sleep(time.Duration.milliseconds((3 - x) * 15))
         return x * 10
     }.toArray()
     assert(ordered == [0, 10, 20, 30])
 
     // Completion order avoids head-of-line blocking when input order is not needed.
     let unordered = items.stream().parMap(limit: 4) { x in
-        tasks.sleep(milliseconds: (3 - x) * 15)
+        tasks.sleep(time.Duration.milliseconds((3 - x) * 15))
         return x
     }.toArray()
     assert(unordered.count == 4 && unordered[0] != 0)
@@ -286,7 +287,7 @@ func main() {
     assert(total == 55)
 
     // Size-bounded batching (and optional timeout flushing via flushAfterMs:).
-    let chunks = (0..<7).stream().batched(size: 3, flushAfterMs: 100).toArray()
+    let chunks = (0..<7).stream().batched(size: 3, flushAfter: time.Duration.milliseconds(100)).toArray()
     assert(chunks.count == 3 && chunks[0].count == 3 && chunks[2].count == 1)
 }
 ```

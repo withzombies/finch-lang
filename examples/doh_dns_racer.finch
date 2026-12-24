@@ -19,6 +19,7 @@ import log
 import sync
 import tasks
 import term
+import time
 import trace
 
 struct ResolverEndpoint {
@@ -127,7 +128,7 @@ func lookupA<T: http.HttpTransport & Send>(
     _ client: http.Client<T>, url: String, hostname: String
 ) -> Result<dns.DnsAnswer, dns.ResolveError> {
     let resolver = dns.DnsClient.https(url, using: client.transport)?
-    return resolver.query(hostname, type: .a, timeoutMs: 8000)
+    return resolver.query(hostname, type: .a, timeout: time.Duration.seconds(8))
 }
 
 func queryResolver<T: http.HttpTransport & Send, E: trace.SpanExporter>(
@@ -145,7 +146,7 @@ func queryResolver<T: http.HttpTransport & Send, E: trace.SpanExporter>(
         let start = trace.Instant.now()
         let result = lookupA(traced, url: endpoint.url, hostname: hostname)
         let received = trace.Instant.now()
-        let elapsed = received.elapsedMillis(since: start)
+        let elapsed = received.elapsed(since: start).asMilliseconds()
         span.addAttr(trace.TraceAttr.int("duration_ms", elapsed))
         match result {
             case let .ok(answer) => {
@@ -296,8 +297,8 @@ func leaderboardRow(_ result: RaceResult) -> term.Line {
     row.append(line: host.paddedRight(to: 18))
     let winner = if result.fromCache { "cache" } else { result.winner }
     row.append(line: term.Line.from([winnerSpan(winner)]).paddedRight(to: 12))
-    let cf = if result.fromCache { "-" } else { fmt.durationMs(result.cloudflareMs) }
-    let google = if result.fromCache { "-" } else { fmt.durationMs(result.googleMs) }
+    let cf = if result.fromCache { "-" } else { fmt.duration(time.Duration.milliseconds(result.cloudflareMs)) }
+    let google = if result.fromCache { "-" } else { fmt.duration(time.Duration.milliseconds(result.googleMs)) }
     row.append(line: term.Line.from([term.Span.text(cf)]).paddedLeft(to: 8))
     row.append(line: term.Line.from([term.Span.text(google)]).paddedLeft(to: 8))
     row.append("  ")
@@ -366,7 +367,7 @@ func main() -> Result<Void, String> {
             let probe: ResolverReply = tracer.withSpan(name: "doh.par_race_probe") { span in
                 fastestResolver(client: client, tracer: tracer, parent: span.context, hostname: firstHost)
             }
-            let message = f"parRace first-wins ({firstHost}): {probe.provider} ({fmt.durationMs(probe.latencyMs)})"
+            let message = f"parRace first-wins ({firstHost}): {probe.provider} ({fmt.duration(time.Duration.milliseconds(probe.latencyMs))})"
             _ = term.Line.from([term.Span.text(message)]).write(mode: mode, to: .stdout)
         }
     }

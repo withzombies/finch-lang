@@ -7,6 +7,7 @@ import process
 import sql
 import strings
 import tasks
+import time
 
 /// How to reach the server under test. The runner sets the environment.
 struct Settings {
@@ -83,7 +84,7 @@ impl Report {
         _ = self.checks.add(1)
         let start = trace.Instant.now()
         let result = tasks.parRace(body) { () -> Result<Void, String> in
-            tasks.sleep(milliseconds: checkLimitMillis)
+            tasks.sleep(time.Duration.milliseconds(checkLimitMillis))
             return .err("no answer in time")
         }
         match result {

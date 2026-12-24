@@ -3,12 +3,13 @@
 // ```finch
 // import postgres
 // import sql
+// import time
 // let config = postgres.PostgresConfig.connect(
 //     host: "localhost", port: 5432, user: "reader", password: "", database: "birds"
 // )
 // let pool = postgres.PostgresPool.create(config, maxConnections: 8)
-//     .waitingAtMost(milliseconds: 5_000)
-//     .replacingAfter(milliseconds: 1_800_000)
+//     .waitingAtMost(time.Duration.seconds(5))
+//     .replacingAfter(time.Duration.minutes(30))
 // pool.close()
 // precondition(sql.exec(pool, "SELECT 1") == .err(.closed))
 // ```

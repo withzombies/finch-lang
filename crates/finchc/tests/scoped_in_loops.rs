@@ -10,6 +10,7 @@ use std::time::Duration;
 
 const SOURCE: &str = r#"import io
 import tasks
+import time
 
 let made = Atomic(0)
 let ended = Atomic(0)
@@ -164,10 +165,10 @@ func tail(_ n: Int, _ sum: Int) -> Int {
 }
 
 func cancelledBody() -> Int {
-    let cut = tasks.withTimeout(milliseconds: 50) { () -> Result<Int, Never> in
+    let cut = tasks.withTimeout(time.Duration.milliseconds(50)) { () -> Result<Int, Never> in
         for i in 0..<5 {
             _ = scoped(acquire: { hold(i) }) { held in
-                if held.id == 2 { tasks.sleep(milliseconds: 60_000) }
+                if held.id == 2 { tasks.sleep(time.Duration.minutes(1)) }
                 return held.id
             } onExit: { _ in _ = ended.add(1) }
         }
@@ -178,10 +179,10 @@ func cancelledBody() -> Int {
 
 // The third acquisition never returns, so it has no cleanup.
 func cancelledAcquire() -> Int {
-    let cut = tasks.withTimeout(milliseconds: 50) { () -> Result<Int, Never> in
+    let cut = tasks.withTimeout(time.Duration.milliseconds(50)) { () -> Result<Int, Never> in
         for i in 0..<5 {
             _ = scoped(acquire: {
-                if i == 2 { tasks.sleep(milliseconds: 60_000) }
+                if i == 2 { tasks.sleep(time.Duration.minutes(1)) }
                 return hold(i)
             }) { held in held.id } onExit: { _ in _ = ended.add(1) }
         }

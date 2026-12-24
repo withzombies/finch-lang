@@ -15,14 +15,14 @@ func flood(
     let seen = Seen()
     let ended = tasks.Cancellation()
     let route = { (r: http.RoutedRequest) -> http.UpgradeReply in
-        accept(r.request, options: AcceptOptions(pingIntervalMs: everyMs)) { channel in
+        accept(r.request, options: AcceptOptions(pingInterval: .some(time.Duration.milliseconds(everyMs)))) { channel in
             let sender = channel.sender()?
             let piece = "x".repeating(size)
             par let sent = { () -> Int in
                 var n = 0
                 while n < total && sender.send(piece).isOk {
                     n += 1
-                    if pauseMs > 0 { tasks.sleep(milliseconds: pauseMs) }
+                    if pauseMs > 0 { tasks.sleep(time.Duration.milliseconds(pauseMs)) }
                 }
                 return n
             }()
@@ -47,7 +47,7 @@ func aSlowClientThatAlwaysReadsKeepsItsConnection() {
                 // Slow for several intervals. Then the test may end. A ping waits behind
                 // more than 1 MB, so for two intervals. The system confirms up to
                 // 256 KiB at once, which takes less than half of one.
-                if n < 150 { tasks.sleep(milliseconds: 50) }
+                if n < 150 { tasks.sleep(time.Duration.milliseconds(50)) }
             }
             channel.send("all")?
             // Wait for the server's end.
@@ -62,7 +62,7 @@ func aSlowClientThatAlwaysReadsKeepsItsConnection() {
 func neverReads(_ port: Int, _ ended: tasks.Cancellation) -> Bool {
     io.withConnection(f"127.0.0.1:{port}") { socket in
         socket.writeBytes(rawOpening().utf8.toArray())?
-        while !ended.isCancelled() { tasks.sleep(milliseconds: 5) }
+        while !ended.isCancelled() { tasks.sleep(time.Duration.milliseconds(5)) }
         return .ok(true)
     } == .ok(true)
 }

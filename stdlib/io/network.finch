@@ -10,6 +10,7 @@
 // ```
 
 import ip
+@Test import time
 
 impl Socket {
     /// Connect to a numeric endpoint. A destination must have a nonzero port.
@@ -50,7 +51,7 @@ func socketAddressAndHostConnection() {
         return
     }
     let port = listener.localPort()
-    guard case let .ok(client) = Socket.connect(host: "localhost", port: port, timeoutMs: 2000) else {
+    guard case let .ok(client) = Socket.connect(host: "localhost", port: port, timeout: time.Duration.seconds(2)) else {
         #expect(false)
         return
     }
@@ -86,11 +87,11 @@ func socketAddressAndHostConnection() {
         #expect(false)
         return
     }
-    guard case .err(_) = Socket.connect(host: "300.1.1.1", port: port, timeoutMs: 100) else {
+    guard case .err(_) = Socket.connect(host: "300.1.1.1", port: port, timeout: time.Duration.milliseconds(100)) else {
         #expect(false)
         return
     }
-    guard case .err(_) = Socket.connect(host: "localhost", port: port, timeoutMs: 0) else {
+    guard case .err(_) = Socket.connect(host: "localhost", port: port, timeout: time.Duration.zero) else {
         #expect(false)
         return
     }

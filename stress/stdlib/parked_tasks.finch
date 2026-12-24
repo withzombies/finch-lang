@@ -6,6 +6,7 @@ import process
 import strings
 import sync
 import tasks
+import time
 
 func roundTrip() {
     let input: [UInt8] = [1, 2, 3]
@@ -35,9 +36,9 @@ func main() {
                 }
             }
         }
-        while ready.read() != count { tasks.sleep(milliseconds: 2) }
+        while ready.read() != count { tasks.sleep(time.Duration.milliseconds(2)) }
         precondition(fs.writeString(marker, "ready").isOk)
-        while fs.readString(marker + ".done").isErr { tasks.sleep(milliseconds: 30) }
+        while fs.readString(marker + ".done").isErr { tasks.sleep(time.Duration.milliseconds(30)) }
         gate.release()
     }
     precondition(finished.read() == count)

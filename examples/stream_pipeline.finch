@@ -13,6 +13,7 @@
 import fmt
 import streams
 import tasks
+import time
 
 enum FeedEvent: Equatable, Debug {
     case metric(Int)
@@ -76,7 +77,7 @@ func verifyAdvancedPipelines() {
         // 4. `.batched(size:flushAfterMs:)` collects chunks with bounded flush latency.
         let batches = (1...7)
             .stream()
-            .batched(size: 3, flushAfterMs: 50)
+            .batched(size: 3, flushAfter: time.Duration.milliseconds(50))
             .toArray()
         assert(batches.count == 3)
         assert(batches[0] == [1, 2, 3])

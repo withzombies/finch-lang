@@ -2,6 +2,7 @@
 /// `struct` `copy` (`README.md`).
 
 import tasks
+import time
 
 struct Trip {
     let city: String
@@ -21,7 +22,7 @@ func flight(_ trip: Trip) -> Result<Int, CostError> {
         return .ok(420)
     }
     if trip.city == "Atlantis" {
-        tasks.sleep(milliseconds: 5)
+        tasks.sleep(time.Duration.milliseconds(5))
         return .ok(999)
     }
     return .err(.noFlight(trip.city))
@@ -35,7 +36,7 @@ func hotel(_ trip: Trip) -> Result<Int, CostError> {
         return .ok(trip.nights * 80)
     }
     if trip.city == "Narnia" {
-        tasks.sleep(milliseconds: 5)
+        tasks.sleep(time.Duration.milliseconds(5))
         return .ok(150)
     }
     return .err(.noHotel(trip.city))

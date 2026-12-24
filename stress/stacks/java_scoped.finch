@@ -2,13 +2,14 @@
 // The child then owns final teardown of the entire inherited chain.
 import process
 import tasks
+import time
 
 let released = Atomic(0)
 let observed = Atomic(0)
 
 func bind(_ n: Int, key: tasks.Scoped<Int>, group: Scope) {
     if n == 0 {
-        tasks.sleep(milliseconds: 1)
+        tasks.sleep(time.Duration.milliseconds(1))
         group.spawn {
             while released.read() == 0 { tasks.yieldNow() }
             precondition(key.value() == 1)

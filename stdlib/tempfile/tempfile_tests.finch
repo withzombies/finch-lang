@@ -1,6 +1,7 @@
 // Examples of temporary files, directories, persistence and cleanup on failure.
 
 @Test import tasks
+@Test import time
 
 @Test
 func useExistingTemporaryNamesOnErrorOrCancellation() {
@@ -15,10 +16,10 @@ func useExistingTemporaryNamesOnErrorOrCancellation() {
     }
     #expect(failure == .err("failed"))
     #expect(!alias.isArmed() && !fs.exists(alias.path()))
-    let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, Never> in
+    let timed = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Int, Never> in
         return dir.use { folder in
             precondition(fs.isDir(folder.path()))
-            tasks.sleep(milliseconds: 5000)
+            tasks.sleep(time.Duration.seconds(5))
             return .ok(1)
         }
     }

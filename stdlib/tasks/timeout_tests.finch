@@ -20,14 +20,14 @@ struct Within { let ms: Int }
 
 impl Limiter for Within {
     func run(_ work: () -> Result<Int, String>) -> Result<Int, TimeoutError<String>> {
-        tasks.withTimeout(milliseconds: self.ms, work)
+        tasks.withTimeout(time.Duration.milliseconds(self.ms), work)
     }
 }
 
 struct StoredWork { let work: () -> Result<Int, String> }
 
 func limited<T, E>(_ work: () -> Result<T, E>) -> Result<T, TimeoutError<E>> {
-    tasks.withTimeout(milliseconds: 60_000, work)
+    tasks.withTimeout(time.Duration.minutes(1), work)
 }
 
 func limitedTwice<T, E>(_ work: () -> Result<T, E>) -> Result<T, TimeoutError<E>> {
@@ -47,14 +47,14 @@ func aBlockChangesWhatItsCallerOwns() {
         calls += 1
         return .ok(tally.count)
     }
-    #expect(tasks.withTimeout(milliseconds: 60_000, count) == .ok(1))
+    #expect(tasks.withTimeout(time.Duration.minutes(1), count) == .ok(1))
     #expect(limited(count) == .ok(2))
     #expect(limitedTwice(count) == .ok(3))
     #expect(through(Within(ms: 60_000), count) == .ok(4))
     let hidden: any Limiter = Within(ms: 60_000)
     #expect(hidden.run(count) == .ok(5))
     let stored = StoredWork(work: count)
-    #expect(tasks.withTimeout(milliseconds: 60_000, stored.work) == .ok(6))
+    #expect(tasks.withTimeout(time.Duration.minutes(1), stored.work) == .ok(6))
     #expect(tally.count == 6 && calls == 6)
 }
 
@@ -75,7 +75,7 @@ func aResultAndAnErrorNeedNotBeSend() {
 func aNegativeLimitSkipsTheBlock() {
     var calls = 0
     for limit in [0, -1, -30, Int.min] {
-        let result = tasks.withTimeout(milliseconds: limit) { () -> Result<Int, Never> in
+        let result = tasks.withTimeout(time.Duration.milliseconds(limit)) { () -> Result<Int, Never> in
             calls += 1
             return .ok(1)
         }
@@ -102,7 +102,7 @@ enum LateError {
 func aLateResultIsDroppedOnce() {
     let drops = Drops()
     var finished = false
-    let result = tasks.withTimeout(milliseconds: 30) { () -> Result<Ticket, Never> in
+    let result = tasks.withTimeout(time.Duration.milliseconds(30)) { () -> Result<Ticket, Never> in
         let slow = crypto.Argon2Params(mCostKib: 65_536, tCost: 6, pCost: 1)
         finished = crypto.hashPassword("finch", params: slow).isOk
         return .ok(Ticket(drops: drops))
@@ -119,7 +119,7 @@ func aLateResultIsDroppedOnce() {
 func aLateErrorIsDroppedOnceAndABlockCanRecordItsOwn() {
     let drops = Drops()
     var recorded = ""
-    let result = tasks.withTimeout(milliseconds: 30) { () -> Result<Int, LateError> in
+    let result = tasks.withTimeout(time.Duration.milliseconds(30)) { () -> Result<Int, LateError> in
         let slow = crypto.Argon2Params(mCostKib: 65_536, tCost: 6, pCost: 1)
         if crypto.hashPassword("finch", params: slow).isOk { recorded = "refused" }
         return .err(.refused(Ticket(drops: drops)))
@@ -138,7 +138,7 @@ func flattenedKeepsTheOwnErrorAndNamesAnExpiry() {
     let late: TimeoutError<TaskStepError> = .expired
     #expect(own.flattened(expired: .cancelled) == .transient(3))
     #expect(late.flattened(expired: .cancelled) == .cancelled)
-    let result = tasks.withTimeout(milliseconds: 0) { slowStep(1, delayMs: 0) }
+    let result = tasks.withTimeout(time.Duration.zero) { slowStep(1, delayMs: 0) }
         .mapError { e in e.flattened(expired: .cancelled) }
     #expect(result == .err(.cancelled))
 }

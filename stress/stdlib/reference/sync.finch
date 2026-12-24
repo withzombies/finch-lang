@@ -83,7 +83,7 @@ func anAbortedLoadLeavesItsKeyToTheNextCaller() {
             let cut = tasks.withCancellation(stop) {
                 cache.get(1) {
                     begun.release()
-                    tasks.sleep(milliseconds: 60_000)
+                    tasks.sleep(time.Duration.minutes(1))
                     return .err("not reached")
                 }
             }

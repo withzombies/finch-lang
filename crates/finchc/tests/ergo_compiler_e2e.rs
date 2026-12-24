@@ -900,6 +900,7 @@ fn unread_child_results_and_unstarted_transfers_release_their_payloads() {
     let src = r#"
 import sync
 import tasks
+import time
 
 let releases = Atomic(0)
 let entered = Atomic(0)
@@ -938,7 +939,7 @@ func replaceLock() {
 func stopChild(_ flight: Flight, _ stop: tasks.Cancellation) -> Flight {
     let _ = entered.add(1)
     stop.cancel()
-    tasks.sleep(milliseconds: 60000)
+    tasks.sleep(time.Duration.minutes(1))
     return flight
 }
 func cancelTransfer() {
@@ -969,7 +970,7 @@ func sendFailure(_ receipt: Receipt) -> Result<Int, Receipt> {
 func blockedParent() -> Result<Int, Receipt> {
     let receipt = Receipt(number: 13)
     par let unread = sendFailure(receipt)?
-    tasks.sleep(milliseconds: 60000)
+    tasks.sleep(time.Duration.minutes(1))
     return .ok(42)
 }
 func checkFailure() {
@@ -1570,6 +1571,7 @@ fn early_exit_and_cancellation_drain_full_buffers_and_preserve_siblings() {
     let src = r#"
 import sync
 import tasks
+import time
 
 let releases = Atomic(0)
 class Probe {
@@ -1591,7 +1593,7 @@ func run(_ kind: Int, _ cancel: tasks.Cancellation) -> Result<Int, String> {
         if kind == 0 { return .ok(value) }
         if kind == 1 { _ = stop()? }
         cancel.cancel()
-        tasks.sleep(milliseconds: 60000)
+        tasks.sleep(time.Duration.minutes(1))
     }
     return .ok(-1)
 }
@@ -1605,7 +1607,7 @@ func manual(_ cancel: tasks.Cancellation) -> Result<Int, String> {
         precondition(it.next() == .some(10))
         while p.produced.read() < 3 { tasks.yieldNow() }
         cancel.cancel()
-        tasks.sleep(milliseconds: 60000)
+        tasks.sleep(time.Duration.minutes(1))
         return stop()
     }
 }
@@ -2035,9 +2037,10 @@ fn ranges_nested_streams_stop_and_drain_on_one_worker() {
 import ranges
 import iter
 import tasks
+import time
 func delayed() -> Result<Int, String> {
     let result = [1,2,3].stream().map { x in
-        tasks.sleep(milliseconds: 300)
+        tasks.sleep(time.Duration.milliseconds(300))
         return x
     }.buffer(capacity: 1).drop(1).take(1).toArray()
     return .ok(result.count)
@@ -2054,7 +2057,7 @@ func main() {
             break
         }
         precondition(endless.take(1).first(where: { x in x == 0 }) == .some(0))
-        let timed = tasks.withTimeout(milliseconds: 10) { delayed() }
+        let timed = tasks.withTimeout(time.Duration.milliseconds(10)) { delayed() }
         match timed {
             case .err(.expired) => print("expired")
             case _ => precondition(false)
@@ -2669,6 +2672,7 @@ func main() -> Result<Void, UuidError> {
 fn search_bounds_callbacks_and_snapshots_survive_suspension() {
     let source = r#"
 import tasks
+import time
 
 struct Item { let value: Int }
 func byValue<T>(_ list: [T], _ test: (T) -> Bool) -> Int? {
@@ -2725,7 +2729,7 @@ func main() {
     let last = words.last(where: { word in
         calls += 1
         words = ["replaced"]
-        tasks.sleep(milliseconds: 1)
+        tasks.sleep(time.Duration.milliseconds(1))
         return word == "two"
     })
     precondition(calls == 2 && last == .some("two"))
@@ -2918,9 +2922,10 @@ func main() {
 fn scoped_values_survive_child_launch_stream_workers_and_exit() {
     let program = r#"
 import tasks
+import time
 struct Trace: Equatable { let span: Int let id: String let tags: [String] }
 func inspect(_ key: Scoped<Trace>) -> Trace {
-    tasks.sleep(milliseconds: 3)
+    tasks.sleep(time.Duration.milliseconds(3))
     return key.value()
 }
 func request(_ key: Scoped<Trace>, _ span: Trace) -> Trace {
@@ -2946,10 +2951,10 @@ func main() {
             par let b = request(key, two)
             precondition(a == one && b == two)
             precondition(key.value() == one)
-            let inside = tasks.withTimeout(milliseconds: 2000) { () -> Result<Int, String> in
+            let inside = tasks.withTimeout(time.Duration.seconds(2)) { () -> Result<Int, String> in
                 return key.withValue(two) { () -> Result<Int, String> in
                     let values = [1, 2, 3].stream().map { x in
-                        let left = tasks.remainingMilliseconds().unwrapOr(-1)
+                        let left = tasks.remainingTime().map({ left in left.asMilliseconds() }).unwrapOr(-1)
                         precondition(left > 0 && left <= 2000)
                         return key.value().span + x
                     }.buffer(capacity: 1).toArray()
@@ -2958,7 +2963,7 @@ func main() {
                 }
             }
             precondition(inside == .err(.operation("domain failure")))
-            precondition(key.value() == one && tasks.remainingMilliseconds() == nil)
+            precondition(key.value() == one && tasks.remainingTime() == nil)
         }
     }
     print("ok")
@@ -3012,13 +3017,14 @@ fn deadline_bounds_sqlite_busy_and_vm_steps_then_restores_the_connection() {
 import tasks
 import sqlite
 import sql
+import time
 func main() -> Result<Void, SqlError> {
     let db = sqlite.open("TEST_DATABASE")?
     let writer = sqlite.open("TEST_DATABASE")?
     let _ = writer.execBatch("PRAGMA busy_timeout=3000;")?
     let _ = db.pinned { own in
         let _ = own.execBatch("CREATE TABLE IF NOT EXISTS events(id INTEGER); BEGIN IMMEDIATE;")?
-        let limit = tasks.withTimeout(milliseconds: 40) { () -> Result<Int, SqlError> in
+        let limit = tasks.withTimeout(time.Duration.milliseconds(40)) { () -> Result<Int, SqlError> in
             let _ = writer.execBatch("INSERT INTO events VALUES (1);")?
             return .ok(1)
         }
@@ -3031,7 +3037,7 @@ func main() -> Result<Void, SqlError> {
     }?
     let ms = sql.queryOne(writer, "PRAGMA busy_timeout", decodeRow: { r in r.int("timeout") })?
     print(ms)
-    let busy = tasks.withTimeout(milliseconds: 20) { () -> Result<Int, SqlError> in
+    let busy = tasks.withTimeout(time.Duration.milliseconds(20)) { () -> Result<Int, SqlError> in
         let _ = writer.execBatch("WITH RECURSIVE big(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM big WHERE x < 100000000) SELECT SUM(x) FROM big;")?
         return .ok(1)
     }
@@ -3058,9 +3064,10 @@ fn exhausted_budget_cannot_start_a_write_after_argument_evaluation() {
 import fs
 import tasks
 import tempfile
+import time
 
 func afterDeadline() -> String {
-    while tasks.remainingMilliseconds().unwrapOr(0) > 0 {}
+    while tasks.remainingTime().map({ left in left.asMilliseconds() }).unwrapOr(0) > 0 {}
     return "late"
 }
 
@@ -3068,7 +3075,7 @@ func main() -> Result<Void, fs.FsError> {
     return tempfile.withTempDir(prefix: "no-late-io-") { directory in
         let file = directory.childPath("target")
         fs.write(file, "original")?
-        let result = tasks.withTimeout(milliseconds: 20) { () -> Result<Void, fs.FsError> in
+        let result = tasks.withTimeout(time.Duration.milliseconds(20)) { () -> Result<Void, fs.FsError> in
             let saved = fs.write(file, afterDeadline())
             print("continued")
             return saved
@@ -3104,11 +3111,12 @@ fn process_cancellation_drains_without_running_the_next_statement() {
 import process
 import tasks
 import sync
+import time
 
 func main() {
     let resumed = Atomic(0)
     for i in 0..<3 {
-        let result = tasks.withTimeout(milliseconds: 30) { () -> Result<Void, ProcessError> in
+        let result = tasks.withTimeout(time.Duration.milliseconds(30)) { () -> Result<Void, ProcessError> in
             let cmd = Command.new("/bin/sleep").arg("2")
             let finished = process.runCommand(cmd)
             let _ = resumed.add(1)
@@ -3122,7 +3130,7 @@ func main() {
     withScope { scope in
         let stop = tasks.Cancellation()
         scope.spawn {
-            tasks.sleep(milliseconds: 50)
+            tasks.sleep(time.Duration.milliseconds(50))
             stop.cancel()
         }
         let result = tasks.withCancellation(stop) { () -> Result<Void, ProcessError> in
@@ -3264,6 +3272,7 @@ import http
 import fs
 import sqlite
 import sql
+import time
 
 func serve(_ outer: Cancellation) -> Result<Void, SignalError<HttpError>> {
     return process.withSignalCancel([.interrupt, .terminate]) { stop in
@@ -3273,7 +3282,7 @@ func serve(_ outer: Cancellation) -> Result<Void, SignalError<HttpError>> {
         let _ = fs.write("ready", "waiting").mapError { _ in HttpError.transport("marker") }?
         server.serve(router, until: stop)?
         precondition(stop.isCancelled() && outer.isCancelled())
-        tasks.sleep(milliseconds: 100)
+        tasks.sleep(time.Duration.milliseconds(100))
         return .ok(())
     }
 }
@@ -3302,7 +3311,7 @@ func main() {
         precondition(fs.write("next", "waiting").isOk)
         let _ = db.execBatch("WITH RECURSIVE items(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM items WHERE i<250000) INSERT INTO rows SELECT i FROM items;").mapError { _ in "cannot insert" }?
         let cancel = tasks.withCancellation(stop) { () -> Result<Int, Never> in
-            tasks.sleep(milliseconds: 5000)
+            tasks.sleep(time.Duration.seconds(5))
             return .ok(42)
         }
         precondition(stop.isCancelled() && cancel.isErr)
@@ -3443,6 +3452,7 @@ import bytes
 import fs
 import tar
 import tasks
+import time
 import zip
 
 class Interrupted {
@@ -3458,7 +3468,7 @@ impl ArchiveReader for Interrupted {
         self.reads += 1
         if self.reads == 1 { return .ok([49]) }
         self.stop.cancel()
-        tasks.sleep(milliseconds: 1000)
+        tasks.sleep(time.Duration.seconds(1))
         return .ok([50])
     }
 }
@@ -3506,7 +3516,7 @@ func main() {
     // The bounded onExit path hands pending files and directories to cleanup workers.
     var attempts = 0
     while fs.readDir("ROOT").unwrapOr([]).count > EXPECTED && attempts < 200 {
-        tasks.sleep(milliseconds: 5)
+        tasks.sleep(time.Duration.milliseconds(5))
         attempts += 1
     }
 }

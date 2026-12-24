@@ -39,7 +39,7 @@ impl HttpTransport for ParallelFixture {
                 if self.released.read() > 0 {
                     return .ok(Response.ok(#"{"choices":[{"message":{"role":"assistant","content":"A ready"}}]}"#))
                 }
-                tasks.sleep(milliseconds: 1)
+                tasks.sleep(time.Duration.milliseconds(1))
             }
             return .err(.transport("the second agent never ran"))
         }
@@ -79,7 +79,7 @@ func twoAgentsFinishInReverseOrderAndTheParentKeepsCallIds() {
                 #expect(parent.waiting == .some(1))
                 _ = fake.released.add(1)
             }
-            tasks.sleep(milliseconds: 1)
+            tasks.sleep(time.Duration.milliseconds(1))
         }
         #expect(fake.released.read() == 1)
         #expect(session.lastReply?.ok() == .some("Done."))

@@ -337,11 +337,12 @@ Check the status before decoding the payload.
 
 ```finch
 import http
+import time
 
 func main() -> Result<Void, http.HttpError> {
     let client = http.mockClient([("/health", http.Response.ok("ready"))])
     let request = http.Request.get("https://api.example/health")
-        .withTimeoutMs(1500)
+        .withTimeout(time.Duration.milliseconds(1500))
         .withResponseLimit(5)
     let response = client.send(request)?
     let checked = response.errorForStatus()?
@@ -439,6 +440,7 @@ Finch sends the final path component unless you supply `filename:`.
 
 ```finch
 import http
+import time
 
 func postPhotos(_ path: String, token: String) -> Result<http.Response, http.HttpError> {
     let form = http.MultipartForm.empty()
@@ -446,7 +448,7 @@ func postPhotos(_ path: String, token: String) -> Result<http.Response, http.Htt
         .file("photo", path: path, contentType: "image/jpeg")
         .bytes("photo", [0, 255], filename: "preview.bin")
     let request = http.Request.post("https://birds.example/photos")
-        .withTimeoutMs(30_000)
+        .withTimeout(time.Duration.seconds(30))
         .withResponseLimit(1_048_576)
         .withMultipart(form)
     let client = http.defaultClient().withBearerAuth(token)
@@ -1026,6 +1028,7 @@ server has news. For both directions, use a WebSocket.
 ```finch
 import http
 import tasks
+import time
 
 func sightings(_ next: ((String) -> (String, String)?) & Send) -> Result<http.Router, http.HttpError> {
     http.Router.builder()
@@ -1037,7 +1040,7 @@ func sightings(_ next: ((String) -> (String, String)?) & Send) -> Result<http.Ro
                         events.send(bird, event: "sighting", id: id)?
                         last = id
                     } else {
-                        tasks.sleep(milliseconds: 1000)
+                        tasks.sleep(time.Duration.seconds(1))
                     }
                 }
                 return .ok(())
@@ -1232,12 +1235,13 @@ when the handler supplied a body or selected chunked transfer.
 ```finch
 import http
 import tasks
+import time
 
 func main() -> Result<Void, http.HttpError> {
     let router = http.Router.builder()
         .get("/health") { _ in http.Response.ok("ready") }
         .build()?
-    let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4, graceMs: 500)?
+    let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4, grace: time.Duration.milliseconds(500))?
     let stop = tasks.Cancellation()
     par let serving = server.serve(router, until: stop)
     let client = http.clientWithTransport(http.GreenHttp1Transport.direct())

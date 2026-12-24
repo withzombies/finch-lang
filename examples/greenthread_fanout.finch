@@ -14,6 +14,7 @@
 import fmt
 import sync
 import tasks
+import time
 
 struct WorkItem: Equatable, Debug {
     let id: Int
@@ -62,7 +63,7 @@ func runShardWorker(workerId: Int, ctx: ShardContext) {
     // Interleave cooperative yields and timed kqueue/timer sleeps across OS workers.
     tasks.yieldNow()
     if workerId % 6 == 0 {
-        tasks.sleep(milliseconds: 1)
+        tasks.sleep(time.Duration.milliseconds(1))
     }
 
     _ = ctx.histogram.upsert(key, default: { 1 }, update: { prev in prev + 1 })
@@ -89,7 +90,7 @@ func runShardWorker(workerId: Int, ctx: ShardContext) {
 func processParMapItem(_ id: Int, counter: Atomic<Int>) -> WorkItem {
     tasks.yieldNow()
     if id % 12 == 0 {
-        tasks.sleep(milliseconds: 1)
+        tasks.sleep(time.Duration.milliseconds(1))
     }
 
     let regionIdx = id % 3
@@ -130,7 +131,7 @@ func appendAudit(_ audit: Mutex<[String]>, entry: String) {
 func applyTransferFromA(_ vaults: VaultCluster, step: Int) -> Bool {
     tasks.yieldNow()
     if step % 4 == 0 {
-        tasks.sleep(milliseconds: 1)
+        tasks.sleep(time.Duration.milliseconds(1))
     }
     let decision = sync.withLocks(vaults.a, vaults.b, vaults.c, vaults.d) { a, b, c, d in
         guard a >= 2 else {
@@ -149,7 +150,7 @@ func applyTransferFromA(_ vaults: VaultCluster, step: Int) -> Bool {
 func applyTransferFromD(_ vaults: VaultCluster, step: Int) -> Bool {
     tasks.yieldNow()
     if step % 4 == 1 {
-        tasks.sleep(milliseconds: 1)
+        tasks.sleep(time.Duration.milliseconds(1))
     }
     // Deliberately pass locks in reversed order to prove deadlock-free identity sorting.
     let decision = sync.withLocks(vaults.d, vaults.c, vaults.b, vaults.a) { d, c, b, a in

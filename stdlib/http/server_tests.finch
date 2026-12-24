@@ -37,7 +37,7 @@ func httpStreamingRetryStopsAtHeadAndKeepsConsumerFailureSeparate() {
     mock.enqueue(.get, "/stream", outcome: .respond(Response.statusOnly(503)))
     let head = ResponseHead(status: 200, headers: Headers.empty())
     mock.onGet("/stream", head: head, chunks: [[], "abc".utf8.toArray(), "def".utf8.toArray()])
-    let client = clientWithTransport(mock).withRetries(maxAttempts: 5, delayMs: 0)
+    let client = clientWithTransport(mock).withRetries(maxAttempts: 5, delay: time.Duration.zero)
     let req = Request.get("https://mock.test/stream")
     var callbacks = 0
     let result: Result<Int, BodyError<IOError>> = client.withResponseBody(req) { response, body in
@@ -167,7 +167,7 @@ func httpTestObserveClose(_ listener: Listener) -> Result<Bool, IOError> {
 
 @Test
 func httpStreamingEarlyReturnAndTimeoutCloseWithoutDraining() {
-    let done: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 4000) {
+    let done: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(time.Duration.seconds(4)) {
         io.withListener("127.0.0.1:0") { listener in
             let req = Request.get(f"http://127.0.0.1:{listener.localPort()}/slow")
             let client = clientWithTransport(GreenHttp1Transport.direct())
@@ -178,7 +178,7 @@ func httpStreamingEarlyReturnAndTimeoutCloseWithoutDraining() {
             #expect(early.ok() == .some(200))
             #expect(first.ok() == .some(true))
             par let second = httpTestObserveClose(listener)
-            let timed: Result<[UInt8], BodyError<IOError>> = client.withResponseBody(req.withTimeoutMs(125)) { _, body in
+            let timed: Result<[UInt8], BodyError<IOError>> = client.withResponseBody(req.withTimeout(time.Duration.milliseconds(125))) { _, body in
                 body.read(1)
             }
             let expired = match timed {
@@ -370,7 +370,7 @@ func readUntilClosed(_ connection: Socket) -> Result<String, IOError> {
 
 @Test
 func concurrentServerReportsIncompleteRequestsAndDrainsOtherWorkers() {
-    let result: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 5000) {
+    let result: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(time.Duration.seconds(5)) {
         io.withListener("127.0.0.1:0") { listener in
             let address = f"127.0.0.1:{listener.localPort()}"
             let handler = HttpEchoHandler(counter: Atomic(0))
@@ -407,7 +407,7 @@ func runParallelClients(_ base: String, count: Int) {
 
 @Test
 func httpConcurrentGreenThreadServerHandlesParallelClients() {
-    let result: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 5000) {
+    let result: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(time.Duration.seconds(5)) {
         io.withListener("127.0.0.1:0") { listener in
             let base = f"http://127.0.0.1:{listener.localPort()}"
             let handler = HttpEchoHandler(counter: Atomic(0))

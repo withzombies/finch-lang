@@ -3,10 +3,11 @@
 // ```finch
 // import connections
 // import redis
+// import time
 // let network = connections.MemoryNetwork.create()
 // let pool = redis.RedisPool.create(
 //     "cache:6379", options: redis.RedisOptions.resp3(), dialer: connections.WireDialer.memory(network), maxConnections: 8
-// ).waitingAtMost(milliseconds: 5_000)
+// ).waitingAtMost(time.Duration.seconds(5))
 // // No server listens on this private network.
 // precondition(pool.get("visits").isErr)
 // pool.close()

@@ -109,10 +109,10 @@ func cacheNeverShowsWhatWasForgottenBeforeTheQuestion() {
                         } else {
                             let floor = source.forgotten.read()
                             let limit = if choice < 25 { 1 } else { 60_000 }
-                            let answer = tasks.withTimeout(milliseconds: limit) {
+                            let answer = tasks.withTimeout(time.Duration.milliseconds(limit)) {
                                 cache.get(key) {
                                     let read = source.stored.read()
-                                    if choice < 40 { tasks.sleep(milliseconds: 1) }
+                                    if choice < 40 { tasks.sleep(time.Duration.milliseconds(1)) }
                                     return if choice > 95 { .err("down") } else { .ok(read) }
                                 }
                             }
@@ -151,11 +151,11 @@ func cacheCancelledLoadsLeaveNoRecordAndNoPermit() {
             scope.spawn {
                 for n in 0..<20 {
                     // Many of these also cancel tasks that wait for the same key.
-                    let cut = tasks.withTimeout(milliseconds: 1 + n % 3) {
+                    let cut = tasks.withTimeout(time.Duration.milliseconds(1 + n % 3)) {
                         cache.get((t * n) % 100) {
                             permits.withPermit {
                                 _ = begun.add(1)
-                                tasks.sleep(milliseconds: 5_000)
+                                tasks.sleep(time.Duration.seconds(5))
                                 return .ok(1)
                             }
                         }

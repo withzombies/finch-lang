@@ -3,6 +3,7 @@ import callback
 import io
 import process
 import tasks
+import time
 
 func increment(_ previous: Int) -> Int { previous + 1 }
 
@@ -128,7 +129,7 @@ func main() -> Result<Void, IOError> {
         case "sibling" => failedSibling()
         case "loop" => stopLoop()
         case "timeouts" => discardTimeouts()
-        case "sleep" => { tasks.sleep(milliseconds: 1_000) }
+        case "sleep" => { tasks.sleep(time.Duration.seconds(1)) }
         case "direct" => {
             for _ in 0..<2_000 { precondition(callback.direct("finch🐦")) }
         }

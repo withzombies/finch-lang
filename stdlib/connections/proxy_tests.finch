@@ -1,5 +1,6 @@
 import io
 import tasks
+import time
 
 // Reads its input to the end and only then answers, like `sort`.
 func answerAtEnd(_ link: WireStream) -> Int {
@@ -68,7 +69,7 @@ func aRelayWaitsForASlowSideThatStillSends() {
     #expect(client.finish().isOk)
     // Longer in total than the limit for silence.
     for _ in 0..<12 {
-        tasks.sleep(milliseconds: 50)
+        tasks.sleep(time.Duration.milliseconds(50))
         #expect(server.writeText("x").isOk)
     }
     #expect(server.finish().isOk)

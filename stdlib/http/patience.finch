@@ -209,7 +209,7 @@ impl RefusedClient {
     // anything arrives after closing, such as a second request or a stray line end, the
     // system answers with a reset, and the client loses what it has not read yet.
     func finish() {
-        let _: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: httpFinishMs) {
+        let _: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(time.Duration.milliseconds(httpFinishMs)) {
             self.reply.link.finish()?
             var left = httpFinishBytes
             while left > 0 {

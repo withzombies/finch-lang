@@ -3,11 +3,12 @@
 
 // ```finch
 // import http
+// import time
 // func main() -> Result<Void, http.HttpError> {
 //     let transport = http.MockHttpTransport.create()
 //     transport.enqueue(.get, "/jobs", outcome: .fail(.timeout))
 //     transport.onGet("/jobs", respond: http.Response.ok("done"))
-//     let client = http.clientWithTransport(transport).withRetries(maxAttempts: 2, delayMs: 0)
+//     let client = http.clientWithTransport(transport).withRetries(maxAttempts: 2, delay: time.Duration.zero)
 //     let reply = client.get("https://example.com/jobs")?
 //     precondition(reply.isSuccess() && transport.requestCount() == 2)
 //     return .ok(())

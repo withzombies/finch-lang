@@ -79,7 +79,7 @@ func runKvStoreSuite<K: KvStore>(_ store: K, prefix: String) -> Result<Void, Red
     store.set(k1, value: "hello-café")?
     #expect(store.get(k1)? == .some("hello-café"))
 
-    store.setEx(k2, value: "ephemeral", seconds: 60)?
+    store.setEx(k2, value: "ephemeral", expiringAfter: time.Duration.minutes(1))?
     #expect(store.get(k2)? == .some("ephemeral"))
 
     #expect(!store.setNx(k1, value: "blocked")?)
@@ -154,14 +154,14 @@ func testPushMessagesBeforeAReplyAreSkipped() {
 @Test
 func testInMemoryKvStoreExpiryAndErrors() {
     let store = InMemoryKvStore.create()
-    #expect(store.setEx("temp", value: "v1", seconds: 10).isOk)
+    #expect(store.setEx("temp", value: "v1", expiringAfter: time.Duration.seconds(10)).isOk)
     #expect(store.get("temp") == .ok(.some("v1")))
     #expect(store.exists(["temp"]) == .ok(1))
 
-    store.advanceClock(seconds: 9)
+    store.advanceClock(by: time.Duration.seconds(9))
     #expect(store.get("temp") == .ok(.some("v1")))
 
-    store.advanceClock(seconds: 1)
+    store.advanceClock(by: time.Duration.seconds(1))
     #expect(store.get("temp") == .ok(nil))
     #expect(store.exists(["temp"]) == .ok(0))
     #expect(store.setNx("temp", value: "reborn") == .ok(true))

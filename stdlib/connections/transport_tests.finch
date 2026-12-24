@@ -2,6 +2,7 @@
 // checkouts.
 
 import tasks
+import time
 
 @Test
 func memoryNetworkRebindKeepsPendingConnectionsWithTheirListener() {
@@ -254,7 +255,7 @@ func wireNoticesThatATcpPeerHungUp() -> Result<Void, IOError> {
         server.close()
         var looks = 0
         while client.isQuiet() && looks < 1000 {
-            tasks.sleep(milliseconds: 5)
+            tasks.sleep(time.Duration.milliseconds(5))
             looks += 1
         }
         #expect(!client.isQuiet())

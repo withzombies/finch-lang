@@ -113,7 +113,7 @@ func validateOpeningAndSelection() {
     }
     #expect(offer(url, Options(protocols: ["chat", "chat"])).isErr)
     #expect(offer(url, Options(protocols: ["chat,quiz"])).isErr)
-    #expect(offer(url, Options(timeoutMs: 0)).isErr)
+    #expect(offer(url, Options(timeout: time.Duration.zero)).isErr)
     #expect(offer(url, Options(maxMessageBytes: -1)).isErr)
     #expect(offer(url, Options(tlsConfig: .some(tls.TlsClientConfig.defaultWebpki()))).isErr)
     for name in ["Host", "CONNECTION", "upgrade", "Sec-WebSocket-Key", "Content-Length", "X?Y"] {

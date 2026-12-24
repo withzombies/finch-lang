@@ -230,7 +230,7 @@ func rowsASlowReaderStopsTheServer() {
         let read = rows.tryParMapOrdered { row in row.int("n") }
         for n in read {
             _ = n?
-            tasks.sleep(milliseconds: 200)
+            tasks.sleep(time.Duration.milliseconds(200))
             return .ok(reply.taken.read())
         }
         return .ok(0)
@@ -251,7 +251,7 @@ func rowsRunTheirCallsTogether() {
     let all = reading(NumberReply(count: 64)) { rows in
         collections.collectResults(rows.tryParMap(limit: 8) { row in
             let now = calls.inside.add(1)
-            tasks.sleep(milliseconds: 5)
+            tasks.sleep(time.Duration.milliseconds(5))
             if now > calls.most.read() { _ = calls.most.add(now - calls.most.read()) }
             _ = calls.inside.add(-1)
             return row.int("n")
@@ -263,11 +263,11 @@ func rowsRunTheirCallsTogether() {
 
 @Test
 func rowsACancelledReaderLeavesTheReplyToOthers() {
-    let reply = NumberReply(count: 100, pause: { tasks.sleep(milliseconds: 20) })
+    let reply = NumberReply(count: 100, pause: { tasks.sleep(time.Duration.milliseconds(20)) })
     let rest = reading(reply) { rows in
         // This one takes the first block, which arrived with the start, and is cancelled while
         // it waits for the second.
-        let cut = tasks.withTimeout(milliseconds: 5) { numbers(rows) }
+        let cut = tasks.withTimeout(time.Duration.milliseconds(5)) { numbers(rows) }
         #expect(cut.isErr)
         return numbers(rows)
     }

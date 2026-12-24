@@ -2,6 +2,7 @@
 // the pool trust them and not the text of the statement.
 
 @Test import tasks
+@Test import time
 
 func isTransactionError<T>(_ result: Result<T, sql.SqlError>) -> Bool {
     match result { case .err(.transaction(_)) => true case _ => false }
@@ -66,13 +67,13 @@ func mysqlOtherTasksWaitForATransactionToEnd() {
             }
         }
         par let first = sql.withTransaction(db) { tx in
-            tasks.sleep(milliseconds: 60)
+            tasks.sleep(time.Duration.milliseconds(60))
             _ = sql.exec(tx, "one")?
             #expect(isTransactionError(sql.exec(db, "around the block")))
             par let child = sql.exec(tx, "two")
             return child
         }
-        tasks.sleep(milliseconds: 20)
+        tasks.sleep(time.Duration.milliseconds(20))
         let other = sql.exec(db, "other")
         #expect(first.isOk && other.isOk)
         db.close()

@@ -129,7 +129,7 @@ func exchangeMessages(_ channel: Connection) -> Result<Bool, WebSocketError> {
 func checkClient(_ address: String, _ config: tls.TlsClientConfig?, _ what: Exchange) -> Bool {
     let headers = http.Headers.empty().set("Origin", "https://bird.test")
     let options = Options(protocols: ["chat", "updates"], headers: .some(headers),
-        tlsConfig: config, timeoutMs: 2000, maxMessageBytes: 2)
+        tlsConfig: config, timeout: time.Duration.seconds(2), maxMessageBytes: 2)
     let result = connect(address, options: options)
     if case .err(.tls(_)) = result { return what == .unknownRoot }
     if case .err(.handshake(_)) = result { return what == .declined }
@@ -148,7 +148,7 @@ func checkClient(_ address: String, _ config: tls.TlsClientConfig?, _ what: Exch
                 return .ok(true)
             }
             case .partial => {
-                let read = tasks.withTimeout(milliseconds: 100) { channel.receive() }
+                let read = tasks.withTimeout(time.Duration.milliseconds(100)) { channel.receive() }
                 return .ok(read == .err(.expired) && channel.isClosed())
             }
             case _ => { return .ok(false) }
@@ -160,7 +160,7 @@ func checkClient(_ address: String, _ config: tls.TlsClientConfig?, _ what: Exch
 }
 
 func runExchange(_ what: Exchange, _ identity: tls.SelfSignedIdentity? = nil) -> Bool {
-    let run = tasks.withTimeout(milliseconds: 5000) { () -> Result<Bool, IOError> in
+    let run = tasks.withTimeout(time.Duration.seconds(5)) { () -> Result<Bool, IOError> in
         io.withListener("127.0.0.1:0") { listener in
             let host = f"127.0.0.1:{listener.localPort()}/feed?k=1"
             if let id = identity {
@@ -213,10 +213,10 @@ func closeAndCancellationRespectAliases() {
 
 @Test
 func openingDeadlineClosesAnUnresponsivePeer() {
-    let result = tasks.withTimeout(milliseconds: 3000) { () -> Result<Bool, IOError> in
+    let result = tasks.withTimeout(time.Duration.seconds(3)) { () -> Result<Bool, IOError> in
         io.withListener("127.0.0.1:0") { listener in
             let address = f"ws://127.0.0.1:{listener.localPort()}/"
-            let attempt = connect(address, options: Options(timeoutMs: 100))
+            let attempt = connect(address, options: Options(timeout: time.Duration.milliseconds(100)))
             guard case .err(.timeout) = attempt else { return .ok(false) }
             let socket = listener.accept()?
             return socket.use(drainOpening)
@@ -284,7 +284,7 @@ func otherTasksSendOnASecureClientWhileItReceives() {
         return
     }
     let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
-    let run = tasks.withTimeout(milliseconds: 20000) { () -> Result<Bool, IOError> in
+    let run = tasks.withTimeout(time.Duration.seconds(20)) { () -> Result<Bool, IOError> in
         io.withListener("127.0.0.1:0") { listener in
             let address = f"wss://127.0.0.1:{listener.localPort()}/"
             par let served = { () -> Bool in

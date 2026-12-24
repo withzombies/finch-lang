@@ -3,6 +3,7 @@
 import process
 import sync
 import tasks
+import time
 
 let opening = Atomic(0)
 let cleaned = Atomic(0)
@@ -13,7 +14,7 @@ let continued = Atomic(0)
 func openSlowly() -> Result<String, Never> {
     scoped {
         _ = opening.add(1)
-        tasks.sleep(milliseconds: 60_000)
+        tasks.sleep(time.Duration.minutes(1))
         precondition(false)
     } onExit: {
         _ = cleaned.add(1)
@@ -146,7 +147,7 @@ func waitForShutdown(_ client: Service<Int>, _ ready: Atomic<Int>, _ n: Int) {
         let opened = owner.serve(client) { () -> Result<Int, Never> in .ok(n) }
         precondition(opened.isOk)
         _ = ready.add(1)
-        tasks.sleep(milliseconds: 60_000)
+        tasks.sleep(time.Duration.minutes(1))
         precondition(false)
     }
 }
@@ -171,7 +172,7 @@ func stopOwner(_ n: Int) {
         while ready.read() == 0 { tasks.yieldNow() }
         let reply = client.call { value in
             stop.cancel()
-            tasks.sleep(milliseconds: 60_000)
+            tasks.sleep(time.Duration.minutes(1))
             precondition(false)
             return f"late-{value}"
         }

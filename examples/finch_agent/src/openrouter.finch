@@ -4,6 +4,7 @@
 // that carries a tool result back to the model.
 
 import json
+import time
 
 let endpoint: String = "https://openrouter.ai/api/v1/chat/completions"
 
@@ -23,7 +24,7 @@ impl<T: HttpTransport> OpenRouter<T> {
         }
         let request = Request.post(endpoint)
             .followingRedirects(false)
-            .withTimeoutMs(60000)
+            .withTimeout(time.Duration.minutes(1))
             .withBearerToken(self.key)
             .withHeader("Content-Type", "application/json")
             .withText(body)

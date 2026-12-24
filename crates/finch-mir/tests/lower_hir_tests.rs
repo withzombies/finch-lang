@@ -2119,18 +2119,19 @@ func main() {
 fn t33_tasks_sleep_yield_and_with_timeout() {
     let src = r#"
 import tasks
+import time
 
 enum WorkErr {
     case boom
 }
 
 func work() -> Result<Int, WorkErr> {
-    tasks.sleep(milliseconds: 5)
+    tasks.sleep(time.Duration.milliseconds(5))
     return .ok(123)
 }
 
 func main() {
-    let res = tasks.withTimeout(milliseconds: 100) {
+    let res = tasks.withTimeout(time.Duration.milliseconds(100)) {
         work()
     }
     match res {

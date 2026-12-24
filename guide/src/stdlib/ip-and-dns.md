@@ -71,7 +71,7 @@ func main() {
 
 ## Name service and connection attempts
 
-`dns.lookup(_ host: String, timeoutMs: Int)` returns
+`dns.lookup(_ host: String, timeout: time.Duration)` returns
 `Result<[IpAddress], ResolveError>`. A literal returns one address.
 For a name, Finch asks the operating system for both address families.
 It preserves the order and removes exact duplicates. This can use a
@@ -80,13 +80,14 @@ hosts file or local cache, so the result carries no DNS time to live.
 ```finch
 import ip
 import dns
+import time
 
 struct LocalBirds {
     let address: IpAddress
 }
 
 impl HostResolver for LocalBirds {
-    func lookup(_ host: String, timeoutMs: Int) -> Result<[IpAddress], ResolveError> {
+    func lookup(_ host: String, timeout: time.Duration) -> Result<[IpAddress], ResolveError> {
         if timeoutMs <= 0 { return .err(.timedOut) }
         if host == "birds.test" { return .ok([self.address]) }
         return .err(.notFound(host))
@@ -95,7 +96,7 @@ impl HostResolver for LocalBirds {
 
 func firstAddress<R: HostResolver>(_ host: String, using resolver: R)
     -> Result<IpAddress, ResolveError> {
-    let all = resolver.lookup(host, timeoutMs: 1500)?
+    let all = resolver.lookup(host, timeout: time.Duration.milliseconds(1500))?
     guard let first = all.first else { return .err(.noAddresses(host)) }
     return .ok(first)
 }
@@ -167,9 +168,10 @@ Each call has one deadline and the client keeps no cache.
 ```finch
 import dns
 import ip
+import time
 
 func addresses(_ server: SocketAddress) -> Result<[DnsRecord], ResolveError> {
-    let reply = DnsClient.at(server).query("birds.test.", type: .a, timeoutMs: 500)?
+    let reply = DnsClient.at(server).query("birds.test.", type: .a, timeout: time.Duration.milliseconds(500))?
     return .ok(reply.records)
 }
 
@@ -178,8 +180,8 @@ func main() -> Result<Void, AddressError> {
     let automatic = DnsClient.at(server)
     let direct = DnsClient.tcp(server)
     // A zero timeout expires before either client sends a packet.
-    precondition(automatic.query("birds.test", type: .a, timeoutMs: 0) == .err(.timedOut))
-    precondition(direct.query("birds.test", type: .a, timeoutMs: 0) == .err(.timedOut))
+    precondition(automatic.query("birds.test", type: .a, timeout: time.Duration.zero) == .err(.timedOut))
+    precondition(direct.query("birds.test", type: .a, timeout: time.Duration.zero) == .err(.timedOut))
     return .ok(())
 }
 ```
@@ -194,11 +196,12 @@ Finch open the connection without first asking another resolver for it.
 ```finch
 import dns
 import ip
+import time
 
 func lookupV6(_ name: String) -> Result<[DnsRecord], ResolveError> {
     let address = IpAddress.parse("8.8.8.8").mapError { _ in ResolveError.invalidHost("8.8.8.8") }?
     let resolver = DnsClient.tls(address: address, serverName: "dns.google")?
-    let reply = resolver.query(name, type: .aaaa, timeoutMs: 3000)?
+    let reply = resolver.query(name, type: .aaaa, timeout: time.Duration.seconds(3))?
     return .ok(reply.records)
 }
 ```
@@ -239,10 +242,11 @@ when called, so you can compile the example offline.
 
 ```finch
 import dns
+import time
 
 func lookupMail(_ name: String) -> Result<[DnsRecord], ResolveError> {
     let resolver = DnsClient.https("https://dns.google/dns-query")?
-    let reply = resolver.query(name, type: .mx, timeoutMs: 3000)?
+    let reply = resolver.query(name, type: .mx, timeout: time.Duration.seconds(3))?
     return .ok(reply.records)
 }
 ```
@@ -263,12 +267,13 @@ To test without a network, pass a transport and check the recorded request.
 ```finch
 import dns
 import http
+import time
 
 func main() -> Result<Void, ResolveError> {
     let mock = http.MockHttpTransport.create()
     mock.on(.post, "/dns-query", respond: http.Response.statusOnly(503))
     let client = DnsClient.https("https://dns.example/dns-query", using: mock)?
-    let reply = client.query("birds.test.", type: .a, timeoutMs: 1000)
+    let reply = client.query("birds.test.", type: .a, timeout: time.Duration.seconds(1))
     precondition(reply == .err(.httpStatus(503)))
     let request = mock.recordedRequests()[0]
     precondition(!request.followRedirects)

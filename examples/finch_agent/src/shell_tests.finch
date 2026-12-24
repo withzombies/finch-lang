@@ -34,7 +34,7 @@ func shellRequiresFreshReviewOfTheExactScriptAndDirectory() {
         var expected = process.Command.shell(script)
             .cwd("/")
             .stdinNull()
-            .timeoutMs(60_000)
+            .timeout(time.Duration.minutes(1))
             .clearEnv()
         for key in ["PATH", "HOME", "TMPDIR", "LANG"] {
             if let value = process.envVar(key) { expected = expected.env(key, value) }
@@ -93,12 +93,12 @@ func shellBoundsBothStreamsAndRequiresValidText() {
 @Test
 func shellTimeoutAndWorkerCancellationDrainTheChild() {
     let sleep = process.Command.shell("exec /bin/sleep 2").clearEnv()
-    #expect(runShell(sleep.timeoutMs(30)) == .err("Command timed out after 30 ms."))
+    #expect(runShell(sleep.timeout(time.Duration.milliseconds(30))) == .err("Command timed out after 30 ms."))
     let stop = tasks.Cancellation()
     let resumed = Atomic(0)
     let result = withScope { scope in
         scope.spawn {
-            tasks.sleep(milliseconds: 40)
+            tasks.sleep(time.Duration.milliseconds(40))
             stop.cancel()
         }
         return tasks.withCancellation(stop) { () -> Result<String, String> in

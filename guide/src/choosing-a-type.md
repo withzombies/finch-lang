@@ -81,6 +81,7 @@ the next number is a short update. Fetching the price might take seconds.
 
 ```finch
 import tasks
+import time
 
 struct Quote {
     let request: Int
@@ -98,7 +99,7 @@ impl FareClient {
             return (next, next)
         }
         // The lock has been released. Simulate waiting for a remote price.
-        tasks.sleep(milliseconds: 10)
+        tasks.sleep(time.Duration.milliseconds(10))
         return Quote(request: id, cents: cents)
     }
 }
@@ -193,6 +194,7 @@ inventory decides whether a price is still valid when it sells a seat.
 
 ```finch
 import tasks
+import time
 
 actor Inventory {
     var remaining: Int
@@ -216,7 +218,7 @@ class BookingClient {
 
 impl BookingClient {
     func book(_ offer: Int) -> Bool {
-        tasks.sleep(milliseconds: 5)  // Wait for the price service.
+        tasks.sleep(time.Duration.milliseconds(5))  // Wait for the price service.
         return self.inventory.sell(at: offer)
     }
 }

@@ -60,7 +60,7 @@ func withUpgradeServer<H: HttpHandler>(_ handler: H, _ body: (Int) -> [String]) 
     let stop = tasks.Cancellation()
     let port = server.localPort()
     par let serving = server.serve(handler, until: stop)
-    let replies = tasks.withTimeout(milliseconds: 5000) { () -> Result<[String], Never> in .ok(body(port)) }
+    let replies = tasks.withTimeout(time.Duration.seconds(5)) { () -> Result<[String], Never> in .ok(body(port)) }
     stop.cancel()
     if serving.isErr { return [] }
     return replies.unwrapOr([])
@@ -129,7 +129,7 @@ func httpUpgradeRefusalsStayOrdinaryResponses() {
 
 @Test
 func httpConcurrentHelperAlsoSwitchesProtocols() {
-    let served = tasks.withTimeout(milliseconds: 5000) { () -> Result<[String], HttpError> in
+    let served = tasks.withTimeout(time.Duration.seconds(5)) { () -> Result<[String], HttpError> in
         let router = upgradeRouter()?
         let listener = io.Listener.bind("127.0.0.1:0").mapError { e in HttpError.transport(io.errorMessage(e)) }?
         return listener.use { active in

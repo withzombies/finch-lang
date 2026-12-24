@@ -12,6 +12,7 @@ import io
 import process
 import tasks
 import tempfile
+import time
 
 func openFiles() -> Int { fs.readDir("/dev/fd").map { all in all.count }.unwrapOr(-1) }
 
@@ -25,7 +26,7 @@ func readForever(_ film: io.SharedFile) -> Result<Void, IOError> {
 // Sixteen tasks are in the middle of a read when they are cancelled.
 func cancelled(_ path: String) -> Bool {
     guard let film = io.SharedFile.open(path).ok() else { return false }
-    let stopped: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 20) {
+    let stopped: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(time.Duration.milliseconds(20)) {
         withScope { scope in
             for _ in 0..<16 { scope.spawn { _ = readForever(film) } }
         }
@@ -57,7 +58,7 @@ func main() -> Result<Void, fs.FsError> {
         // An abandoned read can end a moment later.
         for _ in 0..<500 {
             if openFiles() == before { break }
-            tasks.sleep(milliseconds: 10)
+            tasks.sleep(time.Duration.milliseconds(10))
         }
         print(f"after cancelled reads {openFiles() - before}")
         precondition(owners(path, before).isOk)

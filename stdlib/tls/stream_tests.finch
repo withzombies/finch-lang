@@ -85,7 +85,7 @@ func collectLines(_ client: TlsStream, tasks count: Int, lines: Int) -> Result<I
 
 @Test
 func writersShareAStreamThatAnotherTaskReads() {
-    let run = tasks.withTimeout(milliseconds: 20_000) { () -> Result<Bool, IOError> in
+    let run = tasks.withTimeout(time.Duration.seconds(20)) { () -> Result<Bool, IOError> in
         io.withListener("127.0.0.1:0") { listener in
             guard let id = SelfSignedIdentity.generate(["127.0.0.1"]).ok() else { return .ok(false) }
             let trust = TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)

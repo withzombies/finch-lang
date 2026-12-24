@@ -15,6 +15,7 @@
 import connections
 import sql
 import tasks
+import time
 
 /// Opens (or creates) a SQLite3 database file at `path`.
 pub func open(_ path: String) -> Result<SqliteDb, sql.SqlError> {
@@ -229,7 +230,7 @@ impl SqliteDb {
             guard let limit = lockLimit(wire) else { return .ok(wire) }
             let left = limit - (rt_monotonic_micros() - start) / 1000
             if left <= 0 { return .err(classifySqliteError(5, "database is locked")) }
-            tasks.sleep(milliseconds: if pause < left { pause } else { left })
+            tasks.sleep(time.Duration.milliseconds(if pause < left { pause } else { left }))
             pause = if pause < 8 { pause * 2 } else { 10 }
         }
     }

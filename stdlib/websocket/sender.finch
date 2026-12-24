@@ -16,6 +16,7 @@
 
 import io
 import tasks
+import time
 import tls
 
 /// The outgoing half of a connection. Any number of tasks can share it.
@@ -180,7 +181,7 @@ impl Sender {
 /// that is busy and not receiving cannot see pongs, so it is never blamed.
 func watchPeer(_ line: Sender, every: time.Duration?) {
     guard let interval = every else {
-        while !line.isClosed() { tasks.sleep(milliseconds: 3_600_000) }
+        while !line.isClosed() { tasks.sleep(time.Duration.hours(1)) }
         return
     }
     // Longer than a system waits before it confirms.

@@ -59,7 +59,7 @@ func redisDriverPassesTheKit(_ version: Int) {
     )
     withScope { scope in
         scope.spawn {
-            withScope { clients in while case let .ok(raw) = listener.accept() { clients.spawn { redisKitServe(raw) { tasks.sleep(milliseconds: 2) } } } }
+            withScope { clients in while case let .ok(raw) = listener.accept() { clients.spawn { redisKitServe(raw) { tasks.sleep(time.Duration.milliseconds(2)) } } } }
         }
         #expect(connections.checkDriver(RedisTested(server: server)) == connections.KitReport(failures: [], skipped: ["a skipped reply"]))
         listener.close()

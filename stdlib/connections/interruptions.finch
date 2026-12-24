@@ -76,7 +76,7 @@ impl WireConnector for InterruptedConnector {
 impl WireTransport for InterruptedTransport {
     func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         // Only a cancellation or another fault ends a silence.
-        while case let .silence(left) = self.interruption.fault.read(), left <= 0 { tasks.sleep(milliseconds: 1) }
+        while case let .silence(left) = self.interruption.fault.read(), left <= 0 { tasks.sleep(time.Duration.milliseconds(1)) }
         let most = match self.interruption.fault.read() {
             case .none => maxBytes
             case .pieces => 1

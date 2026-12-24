@@ -49,7 +49,7 @@ func patientRouter() -> Result<Router, HttpError> {
         .get("/quick") { _ in Response.ok("quick") }
         .get("/big") { _ in Response.bytes(200, big, contentType: "text/plain") }
         .get("/later") { _ in
-            tasks.sleep(milliseconds: 900)
+            tasks.sleep(time.Duration.milliseconds(900))
             return Response.ok("later")
         }
         .post("/size") { route in Response.ok(f"{route.request.body.count}") }
@@ -81,7 +81,7 @@ func withSite<H: HttpHandler>(_ limits: Limits, _ handler: H, _ body: (Site) -> 
     let stop = tasks.Cancellation()
     let site = Site(address: f"127.0.0.1:{listener.localPort()}", trust: trust, stop: stop)
     par let serving = server.serve(handler, until: stop)
-    let passed = tasks.withTimeout(milliseconds: 15_000) { body(site) }
+    let passed = tasks.withTimeout(time.Duration.seconds(15)) { body(site) }
     stop.cancel()
     return serving.isOk && passed == .ok(true)
 }
@@ -145,7 +145,7 @@ func onlyAClientThatMaySendIsToldTo() {
         let empty = restOf(site.open(postHead("Content-Length: 0\r\nExpect: 100-continue"))?)
         #expect(empty.hasPrefix("HTTP/1.1 200 ") && !empty.contains(" 100 "))
         let old = site.open(postHead("Content-Length: 5\r\nExpect: 100-continue", version: "1.0"))?
-        let early = tasks.withTimeout(milliseconds: 100) { old.read(maxBytes: 1) }
+        let early = tasks.withTimeout(time.Duration.milliseconds(100)) { old.read(maxBytes: 1) }
         #expect(early == .err(.expired))
         old.writeBytes("hello".utf8.toArray())?
         #expect(restOf(old).hasPrefix("HTTP/1.1 200 "))
@@ -240,7 +240,7 @@ func droppingEndsAfterItsWholeTime() {
         // A few bytes at a time, for ever.
         var pieces = 0
         while pieces < 400 && link.writeBytes([120]).isOk {
-            tasks.sleep(milliseconds: 20)
+            tasks.sleep(time.Duration.milliseconds(20))
             pieces += 1
         }
         #expect(pieces > 5 && pieces < 400)
@@ -326,7 +326,7 @@ func theClosingAlertOfTlsHasALimitToo() {
         return
     }
     let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(made.certPem)
-    let closed: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 10_000) {
+    let closed: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(time.Duration.seconds(10)) {
         io.withListener("127.0.0.1:0") { listener in
             let client = Socket.connect(f"127.0.0.1:{listener.localPort()}")?
             let raw = listener.accept()?
@@ -337,7 +337,7 @@ func theClosingAlertOfTlsHasALimitToo() {
             // Fill every buffer on the way, down to the last byte.
             for size in [65536, 1] {
                 let piece = "x".repeating(size).utf8.toArray()
-                while tasks.withTimeout(milliseconds: 100, { raw.writeBytes(piece) }).isOk {}
+                while tasks.withTimeout(time.Duration.milliseconds(100), { raw.writeBytes(piece) }).isOk {}
             }
             ReplyLink(link: link, limitMs: 100).close()
             #expect(raw.peerAddress() == .err(.closed))
@@ -357,7 +357,7 @@ func onlyAWaitingWriteUsesTheTimeOfAReader() {
         let steady = site.open("GET /big HTTP/1.1\r\nHost: b\r\n\r\n")?
         for _ in 0..<20 {
             #expect(take(steady, 1_500_000)? >= 1_500_000)
-            tasks.sleep(milliseconds: 60)
+            tasks.sleep(time.Duration.milliseconds(60))
         }
         #expect(restOf(steady).hasSuffix("bbbb"))
         return .ok(true)
@@ -390,7 +390,7 @@ func eachPieceOfABodyHasItsOwnTime() {
         let steady = site.open(postHead("Content-Length: 245760"))?
         let piece = "x".repeating(16_384).utf8.toArray()
         for _ in 0..<15 {
-            tasks.sleep(milliseconds: 60)
+            tasks.sleep(time.Duration.milliseconds(60))
             steady.writeBytes(piece)?
         }
         #expect(restOf(steady).hasSuffix("\r\n\r\n245760"))
@@ -400,7 +400,7 @@ func eachPieceOfABodyHasItsOwnTime() {
         var answer = ""
         while sent < 100, answer.isEmpty, drip.writeBytes([120]).isOk {
             sent += 1
-            _ = tasks.withTimeout(milliseconds: 40) { () -> Result<Void, IOError> in
+            _ = tasks.withTimeout(time.Duration.milliseconds(40)) { () -> Result<Void, IOError> in
                 // Kept here, because a timeout drops an answer that comes a moment too late.
                 answer = textFrom(drip)?
                 return .ok(())
@@ -421,7 +421,7 @@ func headersHaveOneLimitForAllOfThem() {
         quick.close()
         // The limit ends with the headers.
         let slow = site.open(postHead("Content-Length: 5"))?
-        tasks.sleep(milliseconds: 900)
+        tasks.sleep(time.Duration.milliseconds(900))
         slow.writeBytes("hello".utf8.toArray())?
         #expect(restOf(slow).hasSuffix("\r\n\r\n5"))
         return .ok(true)
@@ -433,7 +433,7 @@ func headersHaveOneLimitForAllOfThem() {
 func theTimeOfAReaderEndsWithAnUpgrade() {
     let passed = withPatientServer(Limits(writeMs: 200)) { site in
         let link = site.open("GET /flood HTTP/1.1\r\nHost: b\r\nConnection: Upgrade\r\nUpgrade: flood\r\n\r\n")?
-        tasks.sleep(milliseconds: 800)
+        tasks.sleep(time.Duration.milliseconds(800))
         #expect(take(link, bigBytes)? >= bigBytes)
         link.close()
         return .ok(true)
@@ -456,7 +456,7 @@ func stoppingDoesNotWaitForSlowClients() {
             // More than the system keeps, so the server is still writing.
             let early = take(silent, 20_000_000)?
             #expect(early >= 20_000_000)
-            tasks.sleep(milliseconds: 2_500)
+            tasks.sleep(time.Duration.milliseconds(2500))
             #expect(take(silent, bigBytes).unwrapOr(0) < bigBytes - early)
             return .ok(true)
         }

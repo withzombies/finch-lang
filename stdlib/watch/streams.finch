@@ -2,11 +2,12 @@
 // individual events.
 
 // ```finch
+// import time
 // import watch
 // func main() {
 //     let event = watch.WatchEvent(kind: .modified, path: "draft.txt", rawFlags: 0)
 //     let source = watch.MockWatcher.fromBatches([[event], []])
-//     let batches = watch.eventStream(source, pollIntervalMs: 0).toArray()
+//     let batches = watch.eventStream(source, pollInterval: time.Duration.zero).toArray()
 //     precondition(batches == [[event]])
 // }
 // ```
@@ -23,7 +24,7 @@ pub func batches(
 /// Returns a `Stream<[WatchEvent]>` polling `watcher` every 50 ms until an empty poll
 /// or error (for unbounded drains without an explicit cap).
 pub func eventStream<W: FileWatcher>(_ watcher: W) -> Stream<[WatchEvent]> {
-    eventStream(watcher, pollIntervalMs: 50, maxPolls: 0)
+    eventStream(watcher, pollInterval: time.Duration.milliseconds(50), maxPolls: 0)
 }
 
 /// Returns a `Stream<[WatchEvent]>` polling `watcher` with custom `pollInterval`.
@@ -39,7 +40,7 @@ pub func eventStream<W: FileWatcher>(
     _ watcher: W,
     maxPolls: Int
 ) -> Stream<[WatchEvent]> {
-    eventStream(watcher, pollIntervalMs: 50, maxPolls: maxPolls)
+    eventStream(watcher, pollInterval: time.Duration.milliseconds(50), maxPolls: maxPolls)
 }
 
 /// Returns a `Stream<[WatchEvent]>` backed by `watcher.poll(timeout: pollInterval)`.
@@ -91,7 +92,7 @@ pub class WatchStreamCursor<W: FileWatcher> {
 
 /// Lazy pull-based `Iterable` over `[WatchEvent]` batches from any `FileWatcher`.
 ///
-/// Use directly in `for batch in watchPull(watcher, pollIntervalMs: 50, maxPolls: 0)`
+/// Use directly in `for batch in watchPull(watcher, pollInterval: time.Duration.milliseconds(50), maxPolls: 0)`
 /// for on-demand polling that stops immediately on `break`.
 pub struct WatchStreamSource<W: FileWatcher> {
     let watcher: W

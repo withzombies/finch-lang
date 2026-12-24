@@ -306,6 +306,7 @@ fn native_existential_par_let_never_weak_drop_and_scoped_non_closure() {
         "core_fixes",
         r#"
 import tasks
+import time
 
 trait Scored {
     func score() -> Int
@@ -342,7 +343,7 @@ enum CostError {
 }
 
 func fetchFlight(_ city: String) -> Result<Int, CostError> {
-    tasks.sleep(milliseconds: 15)
+    tasks.sleep(time.Duration.milliseconds(15))
     return .ok(200)
 }
 

@@ -19,6 +19,7 @@ const CROSSED: &str = r#"import http
 import process
 import sync
 import tasks
+import time
 
 enum Stop: Debug { case early }
 
@@ -57,7 +58,7 @@ func cross(_ p: Pair) -> Int {
 
 func fail(_ p: Pair) -> Result<Int, Stop> {
     while p.ready.read() < 2 { tasks.yieldNow() }
-    tasks.sleep(milliseconds: 50)
+    tasks.sleep(time.Duration.milliseconds(50))
     return .err(.early)
 }
 "#;
@@ -131,7 +132,7 @@ func main() {
     if which == "loop" {
         leaveLoop(p)
     } else if which == "timeout" {
-        let late = tasks.withTimeout(milliseconds: 200) { () -> Result<Int, Stop> in .ok(cross(p)) }
+        let late = tasks.withTimeout(time.Duration.milliseconds(200)) { () -> Result<Int, Stop> in .ok(cross(p)) }
         precondition(late.err().isSome)
     } else {
         let result = if which == "body" { body(p) } else if which == "first" { first(p) } else { last(p) }
@@ -179,7 +180,7 @@ func hold(_ desk: Desk, _ p: Pair) -> Int {
 
 func quiet(_ p: Pair) -> Result<Int, Stop> {
     while p.ready.read() < 2 { tasks.yieldNow() }
-    tasks.sleep(milliseconds: 50)
+    tasks.sleep(time.Duration.milliseconds(50))
     print("no error")
     return .ok(0)
 }
@@ -248,7 +249,7 @@ func main() -> Result<Void, http.HttpError> {
         .get("/ok") { _ in http.Response.ok("fine") }
         .build()
     guard let routes = router.ok() else { return .ok(()) }
-    let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4, graceMs: 50)?
+    let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4, grace: time.Duration.milliseconds(50))?
     let base = f"http://127.0.0.1:{server.localPort()}"
     let stop = tasks.Cancellation()
     withScope { scope in
@@ -258,7 +259,7 @@ func main() -> Result<Void, http.HttpError> {
         let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
         scope.spawn { _ = client.get(f"{base}/stuck") }
         while p.ready.read() < 2 { tasks.yieldNow() }
-        tasks.sleep(milliseconds: 50)
+        tasks.sleep(time.Duration.milliseconds(50))
         for _ in 0..<20 {
             guard let reply = client.get(f"{base}/ok").ok() else {
                 precondition(false)
@@ -286,7 +287,7 @@ fn repeated_cycles_print_a_bounded_number_of_warnings() {
 func main() {
     for _ in 0..<40 {
         let p = pair()
-        let late = tasks.withTimeout(milliseconds: 20) { () -> Result<Int, Stop> in .ok(cross(p)) }
+        let late = tasks.withTimeout(time.Duration.milliseconds(20)) { () -> Result<Int, Stop> in .ok(cross(p)) }
         precondition(late.err().isSome)
     }
     print("done")
@@ -376,7 +377,7 @@ func allHeld(_ size: Int) {
 }
 
 func limited(_ ms: Int, _ work: () -> Void) -> Bool {
-    let late = tasks.withTimeout(milliseconds: ms) { () -> Result<Void, Stop> in
+    let late = tasks.withTimeout(time.Duration.milliseconds(ms)) { () -> Result<Void, Stop> in
         work()
         return .ok(())
     }
@@ -401,7 +402,7 @@ func siblingFails() -> Result<Int, Stop> {
     let r = ring(2)
     par let n = { () -> Result<Int, Stop> in
         while r.ready.read() < 2 { tasks.yieldNow() }
-        tasks.sleep(milliseconds: 50)
+        tasks.sleep(time.Duration.milliseconds(50))
         return .err(.early)
     }()?
     par let x = { inTurn(r, 0) { takeTurn(r, 1) }; return 1 }()
@@ -419,7 +420,7 @@ func main() {
         _ = limited(20) {
             withScope { scope in
                 for n in 0..<2 {
-                    scope.spawn { inTurn(r, n) { tasks.sleep(milliseconds: 80); takeTurn(r, r.next(n)) } }
+                    scope.spawn { inTurn(r, n) { tasks.sleep(time.Duration.milliseconds(80)); takeTurn(r, r.next(n)) } }
                 }
             }
         }
@@ -427,7 +428,7 @@ func main() {
     if which == "cancelled" {
         let stop = tasks.Cancellation()
         withScope { scope in
-            scope.spawn { tasks.sleep(milliseconds: 100); stop.cancel() }
+            scope.spawn { tasks.sleep(time.Duration.milliseconds(100)); stop.cancel() }
             let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(stop) {
                 allHeld(2)
                 return .ok(())
@@ -502,7 +503,7 @@ func olderChild() -> Result<Int, Stop> {
     let r = ring(2)
     par let n = { () -> Result<Int, Stop> in
         while r.ready.read() < 2 { tasks.yieldNow() }
-        tasks.sleep(milliseconds: 50)
+        tasks.sleep(time.Duration.milliseconds(50))
         return .err(.early)
     }()?
     par let x = { freeTask(r, 1, 0); return 1 }()

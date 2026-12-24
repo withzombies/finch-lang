@@ -101,7 +101,7 @@ impl Question {
             var wait = firstWait(timeout)
             while true {
                 peer.send(self.bytes).mapError(transportError)?
-                let step = tasks.withTimeout(milliseconds: wait) { self.matching(peer) }
+                let step = tasks.withTimeout(time.Duration.milliseconds(wait)) { self.matching(peer) }
                 match step {
                     case let .ok(reply) => { return .ok(reply) }
                     case let .err(.operation(error)) => { return .err(error) }

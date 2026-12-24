@@ -3,6 +3,7 @@
 // and make sure only the boundary that was cancelled resumes its caller.
 import process
 import tasks
+import time
 
 let dropped = Atomic(0)
 let resumed = Atomic(0)
@@ -40,7 +41,7 @@ func checkFailure(_ tickets: [Ticket], _ n: Int) {
 }
 
 func publish(_ n: Int) {
-    let timed = tasks.withTimeout(milliseconds: 60_000) { prepare(n) }
+    let timed = tasks.withTimeout(time.Duration.minutes(1)) { prepare(n) }
     match timed {
         case let .ok(batch) => check(batch, n)
         case let .err(.operation(.rejected(tickets))) => checkFailure(tickets, n)
@@ -58,7 +59,7 @@ func skip(_ n: Int) {
     let stop = tasks.Cancellation()
     stop.cancel()
     let held = Ticket(label: f"skipped-{n}")
-    let timed = tasks.withTimeout(milliseconds: 0) { () -> Result<Ticket, Never> in
+    let timed = tasks.withTimeout(time.Duration.zero) { () -> Result<Ticket, Never> in
         precondition(false)
         return .ok(held)
     }
@@ -80,7 +81,7 @@ func loseToAncestor(_ n: Int, timed: Bool) {
     let stop = tasks.Cancellation()
     let result = tasks.withCancellation(stop) { () -> Result<Int, Never> in
         if timed {
-            _ = tasks.withTimeout(milliseconds: 60_000) { prepare(n, cancel: .some(stop)) }
+            _ = tasks.withTimeout(time.Duration.minutes(1)) { prepare(n, cancel: .some(stop)) }
         } else {
             _ = tasks.withCancellation(tasks.Cancellation()) { prepare(n, cancel: .some(stop)) }
         }
@@ -93,10 +94,10 @@ func loseToAncestor(_ n: Int, timed: Bool) {
 func interruptWait(_ n: Int) {
     let stop = tasks.Cancellation()
     let result = tasks.withCancellation(stop) { () -> Result<Int, Never> in
-        _ = tasks.withTimeout(milliseconds: 60_000) { () -> Result<Ticket, Never> in
+        _ = tasks.withTimeout(time.Duration.minutes(1)) { () -> Result<Ticket, Never> in
             let held = Ticket(label: f"held-{n}")
             stop.cancel()
-            tasks.sleep(milliseconds: 60_000)
+            tasks.sleep(time.Duration.minutes(1))
             _ = resumed.add(1)
             return .ok(held)
         }
@@ -113,7 +114,7 @@ let racing = Atomic(0)
 func slowRequest(_ stop: Cancellation) -> String {
     scoped {
         _ = racing.add(1)
-        tasks.sleep(milliseconds: 60_000)
+        tasks.sleep(time.Duration.minutes(1))
         precondition(false)
     } onExit: {
         stop.cancel()
@@ -140,16 +141,16 @@ func cancelDuringDrain(_ n: Int) {
 // Let the clock expire without parking. A timer callback may run before
 // or after the body returns. The outer deadline wins in either ordering.
 func outlastDeadline(_ ticket: Ticket) -> Result<Ticket, Never> {
-    while (tasks.remainingMilliseconds() ?? 0) > 0 {}
+    while (tasks.remainingTime().map({ left in left.asMilliseconds() }) ?? 0) > 0 {}
     return .ok(ticket)
 }
 
 func expire(_ path: Int) {
     let ticket = Ticket(label: f"expired-{path}")
-    let result = tasks.withTimeout(milliseconds: 3) { () -> Result<Ticket, Never> in
+    let result = tasks.withTimeout(time.Duration.milliseconds(3)) { () -> Result<Ticket, Never> in
         if path == 0 { return outlastDeadline(ticket) }
         if path == 1 {
-            _ = tasks.withTimeout(milliseconds: 60_000) { outlastDeadline(ticket) }
+            _ = tasks.withTimeout(time.Duration.minutes(1)) { outlastDeadline(ticket) }
         } else {
             _ = tasks.withCancellation(tasks.Cancellation()) { outlastDeadline(ticket) }
         }
@@ -238,7 +239,7 @@ func serve(_ group: Clients, _ i: Int, _ cancelled: Bool, _ stopping: Int) -> In
         precondition(group.label.value() == f"job-{i}")
         _ = group.ready.add(1)
         if cancelled {
-            tasks.sleep(milliseconds: 60_000)
+            tasks.sleep(time.Duration.minutes(1))
             precondition(false)
         }
         while group.stopped.read() < stopping { tasks.yieldNow() }
@@ -260,7 +261,7 @@ func client(_ group: Clients, _ i: Int, _ token: Cancellation, _ cancelled: Bool
         // Neither the old cancellation nor the old timer may interrupt
         // this client's next request. Check its restored task-local value.
         let next = tasks.withCancellation(tasks.Cancellation()) { () -> Result<String, Never> in
-            tasks.sleep(milliseconds: 1)
+            tasks.sleep(time.Duration.milliseconds(1))
             return .ok(group.label.value())
         }
         precondition(next.ok() == .some(f"client-{i}"))

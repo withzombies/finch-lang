@@ -1891,8 +1891,9 @@ fn reject_parking_spawning_and_open_trait_in_scoped_on_exit() {
         "on_exit_parking",
         r#"
 import tasks
+import time
 
-func flush() { tasks.sleep(milliseconds: 10) }
+func flush() { tasks.sleep(time.Duration.milliseconds(10)) }
 
 func bad() {
     scoped {

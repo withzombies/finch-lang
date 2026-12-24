@@ -3,6 +3,7 @@
 import collections
 import fs
 import tasks
+import time
 import trace
 
 /// What the checks need to know about the handle that they get.
@@ -214,11 +215,11 @@ func rowCancel<DB: sql.SqlExecutor & Send>(_ kit: RowKit, _ open: () -> Result<D
         let next = echo(db, 1)
         return that(next == .err(.closed), f"after {what} the connection must be closed, not {next!r}")
     }
-    let inBlock = tasks.withTimeout(milliseconds: 100) {
+    let inBlock = tasks.withTimeout(time.Duration.milliseconds(100)) {
         db.withRows(manyRows(), params: []) { rows in
             for row in rows {
                 _ = row?
-                tasks.sleep(milliseconds: 10_000)
+                tasks.sleep(time.Duration.seconds(10))
             }
             return .ok(1)
         }
@@ -227,7 +228,7 @@ func rowCancel<DB: sql.SqlExecutor & Send>(_ kit: RowKit, _ open: () -> Result<D
     usable("a cancelled block")?
     let other = done(open(), "connect")?
     let start = trace.Instant.now()
-    expired(tasks.withTimeout(milliseconds: 150) { readAll(other, kit.slow) }, "a statement that is slow")?
+    expired(tasks.withTimeout(time.Duration.milliseconds(150)) { readAll(other, kit.slow) }, "a statement that is slow")?
     that(millisSince(start) < 3000, f"the wait ended after {millisSince(start)} ms")?
     // A stage whose reader stops cancels its tasks, and that keeps the connection.
     let third = done(open(), "connect")?
@@ -247,7 +248,7 @@ func isBusy<T>(_ result: Result<T, sql.SqlError>) -> Bool { if case .err(.busy(_
 func rowBusy<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, String> {
     let text = f"SELECT n FROM ({manyRows()}) t WHERE n < 2000"
     let tryIt = { (db: DB, place: String) -> Result<Void, String> in
-        let answers = tasks.withTimeout(milliseconds: 20_000) {
+        let answers = tasks.withTimeout(time.Duration.seconds(20)) {
             db.withRows(text, params: []) { rows in
                 par let child = echo(db, 2)
                 var all = [isBusy(echo(db, 1)), isBusy(child), isBusy(readAll(db, "SELECT 1 AS n"))]
@@ -288,7 +289,7 @@ func rowBusy<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, String> {
 func rowNeighbour<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, String> {
     let reading = Atomic(0)
     par let others = { () -> [Result<Int, sql.SqlError>] in
-        while reading.read() == 0 { tasks.sleep(milliseconds: 1) }
+        while reading.read() == 0 { tasks.sleep(time.Duration.milliseconds(1)) }
         return upTo(20).parMapOrdered(limit: 10) { n in echo(db, n) }
     }()
     let sum = db.withRows(manyRows(), params: []) { rows in
@@ -297,7 +298,7 @@ func rowNeighbour<DB: sql.SqlExecutor & Send>(_ db: DB) -> Result<Void, String> 
             sum += (row?).int("n")?
             if reading.read() == 0 {
                 _ = reading.add(1)
-                tasks.sleep(milliseconds: 50)
+                tasks.sleep(time.Duration.milliseconds(50))
             }
         }
         return .ok(sum)
@@ -349,7 +350,7 @@ func rowWrites<DB: sql.SqlExecutor>(_ db: DB, _ kit: RowKit, _ table: String) ->
 
 /// Twenty requests stream from one handle and load more from another.
 func rowRequests<DB: sql.SqlExecutor & Send>(_ main: DB, _ lookup: DB) -> Result<Void, String> {
-    let all = tasks.withTimeout(milliseconds: 120_000) { () -> Result<[Result<Int, sql.SqlError>], Never> in
+    let all = tasks.withTimeout(time.Duration.minutes(2)) { () -> Result<[Result<Int, sql.SqlError>], Never> in
         .ok(upTo(20).parMapOrdered(limit: 20) { _ in
             main.withRows(f"SELECT n FROM ({manyRows()}) t WHERE n < 40", params: []) { rows in
                 var sum = 0

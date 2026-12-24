@@ -10,12 +10,13 @@ const PROGRAM: &str = r#"
 import http
 import io
 import tasks
+import time
 
 func crowd(_ address: String) -> Int {
     var held: [io.Socket] = []
     while held.count < 200, let socket = io.Socket.connect(address).ok() { held = held.appending(socket) }
     // Leave the server unable to accept for a while, then let everyone go.
-    tasks.sleep(milliseconds: 100)
+    tasks.sleep(time.Duration.milliseconds(100))
     for socket in held { socket.close() }
     return held.count
 }
@@ -24,7 +25,7 @@ func healthy(_ url: String) -> Bool {
     let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
     for _ in 0..<100 {
         if let reply = client.get(url).ok() { return reply.status == 200 }
-        tasks.sleep(milliseconds: 50)
+        tasks.sleep(time.Duration.milliseconds(50))
     }
     return false
 }
@@ -62,6 +63,7 @@ import fs
 import http
 import io
 import tasks
+import time
 
 class Inside {
     let now: Atomic<Int> = Atomic(0)
@@ -102,7 +104,7 @@ func misbehave(_ address: String, _ kind: Int) -> Result<Void, IOError> {
         case 5 => ask(address, "POST /echo HTTP/1.1\r\nHost: b\r\nContent-Length: 9999999\r\n\r\nabc")?
         case _ => ask(address, "GET /ec")?
     }
-    if kind % 2 == 0 { tasks.sleep(milliseconds: 900) }
+    if kind % 2 == 0 { tasks.sleep(time.Duration.milliseconds(900)) }
     socket.close()
     return .ok(())
 }
@@ -120,17 +122,17 @@ func main() -> Result<Void, http.HttpError> {
             // Wait for the others, then a moment for one too many.
             for _ in 0..<500 {
                 if inside.most.read() >= 3 { break }
-                tasks.sleep(milliseconds: 10)
+                tasks.sleep(time.Duration.milliseconds(10))
             }
-            tasks.sleep(milliseconds: 100)
+            tasks.sleep(time.Duration.milliseconds(100))
             _ = inside.now.add(-1)
             return http.Response.ok("held")
         }
         .build()?
     let before = openFiles()
     precondition(before > 0)
-    let server = http.Server.bind("127.0.0.1:0", maxInFlight: 3, maxBodyBytes: 1000, readTimeoutMs: 400,
-        writeTimeoutMs: 200, dropWithinMs: 300, maxDropping: 2)?
+    let server = http.Server.bind("127.0.0.1:0", maxInFlight: 3, maxBodyBytes: 1000, readTimeout: .some(time.Duration.milliseconds(400)),
+        writeTimeout: .some(time.Duration.milliseconds(200)), dropWithin: time.Duration.milliseconds(300), maxDropping: 2)?
     let address = f"127.0.0.1:{server.localPort()}"
     let listening = openFiles()
     let stop = tasks.Cancellation()
@@ -151,7 +153,7 @@ func main() -> Result<Void, http.HttpError> {
     // A client that has its answer uses one of the places to drop for a moment.
     for _ in 0..<100 {
         if openFiles() == listening { break }
-        tasks.sleep(milliseconds: 50)
+        tasks.sleep(time.Duration.milliseconds(50))
     }
     // Both places to drop are back.
     let one = refusedUpload(address)
@@ -161,7 +163,7 @@ func main() -> Result<Void, http.HttpError> {
     // The server closes its side a moment after the client.
     for _ in 0..<100 {
         if openFiles() == listening { break }
-        tasks.sleep(milliseconds: 50)
+        tasks.sleep(time.Duration.milliseconds(50))
     }
     print(f"left open while serving: {openFiles() - listening}")
     // Stop while one client is refused and another does not read.

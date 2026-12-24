@@ -1,6 +1,7 @@
 // Check cleanup and a second request after thousands of simultaneous waits.
 // Run with scripts/profile-runtime.py --suite bursts --check.
 import tasks
+import time
 
 func waitAndRetry(_ counts: Counts, _ stop: Cancellation, _ label: tasks.Scoped<Int>, _ i: Int) {
     let result = tasks.withCancellation(stop) { () -> Result<Int, Never> in
@@ -10,7 +11,7 @@ func waitAndRetry(_ counts: Counts, _ stop: Cancellation, _ label: tasks.Scoped<
     tasks.yieldNow()
     let fresh = tasks.Cancellation()
     let next = tasks.withCancellation(fresh) { () -> Result<Int, Never> in
-        tasks.sleep(milliseconds: 1)
+        tasks.sleep(time.Duration.milliseconds(1))
         return .ok(label.value())
     }
     precondition(next.ok() == .some(i))

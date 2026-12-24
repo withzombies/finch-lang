@@ -221,14 +221,14 @@ func traceMonotonicClockIncludesSuspendedTime() {
     #expect(end.micros >= start.micros)
     #expect(start.elapsedMicros(since: start) == 0)
     tracer.withSpan(name: "wait") { span in
-        tasks.sleep(milliseconds: 8)
+        tasks.sleep(time.Duration.milliseconds(8))
         span.addEvent("resumed")
     }
     let completed = exporter.spans()[0]
     #expect(completed.startMicros >= start.micros)
     #expect(completed.events[0].offsetMicros >= 1000)
     #expect(completed.durationMicros >= completed.events[0].offsetMicros)
-    #expect(completed.durationMillis() >= 1)
+    #expect(completed.duration().asMilliseconds() >= 1)
 }
 
 @Test
@@ -239,7 +239,7 @@ func traceInstantAndCompletedSpanDurationConversion() {
     let t2 = Instant.fromMicros(7500)
     #expect(t2.elapsedMicros(since: t1) == 5500)
     #expect(t1.elapsedMicros(since: t2) == 0)
-    #expect(t2.elapsedMillis(since: t1) == 5)
+    #expect(t2.elapsed(since: t1).asMilliseconds() == 5)
 
     let exp = InMemoryExporter.create()
     let tracer = makeTracer(serviceName: "dur", exporter: exp)
@@ -248,7 +248,7 @@ func traceInstantAndCompletedSpanDurationConversion() {
         #expect(false)
         return
     }
-    #expect(s.durationMillis() >= 0)
+    #expect(s.duration().asMilliseconds() >= 0)
 }
 
 @Test

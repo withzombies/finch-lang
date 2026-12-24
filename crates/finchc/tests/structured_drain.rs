@@ -9,6 +9,7 @@ use std::time::Duration;
 pub mod common;
 
 const INTERRUPTED: &str = r#"import tasks
+import time
 
 let cleaned = Atomic(0)
 let resumed = Atomic(0)
@@ -74,7 +75,7 @@ func propagateFailure(_ ready: Atomic<Int>) -> Result<Int, Fault> {
         scope.spawn {
             scoped {
                 _ = ready.add(1)
-                tasks.sleep(milliseconds: 60_000)
+                tasks.sleep(time.Duration.minutes(1))
                 _ = resumed.add(1)
             } onExit: {
                 _ = cleaned.add(1)
@@ -107,7 +108,7 @@ func main() {
     guard case .err(.closed) = propagateFailure(ready) else { precondition(false); return }
     precondition(cleaned.read() == 17 && resumed.read() == 0)
     precondition(tasks.withCancellation(tasks.Cancellation()) { () -> Result<Int, Never> in
-        tasks.sleep(milliseconds: 1)
+        tasks.sleep(time.Duration.milliseconds(1))
         return .ok(42)
     }.ok() == .some(42))
     print("drained")

@@ -4,8 +4,8 @@
 
 @Test
 func udpEchoPreservesBinaryPacketsAndRepliesToTheSource() {
-    #expect(tasks.withTimeout(milliseconds: 3000) { udpEcho("127.0.0.1:0") } == .ok([0, 1, 255]))
-    #expect(tasks.withTimeout(milliseconds: 3000) { udpEcho("[::1]:0") } == .ok([0, 1, 255]))
+    #expect(tasks.withTimeout(time.Duration.seconds(3)) { udpEcho("127.0.0.1:0") } == .ok([0, 1, 255]))
+    #expect(tasks.withTimeout(time.Duration.seconds(3)) { udpEcho("[::1]:0") } == .ok([0, 1, 255]))
 }
 
 func udpEcho(_ host: String) -> Result<[UInt8], IOError> {
@@ -29,7 +29,7 @@ func udpEcho(_ host: String) -> Result<[UInt8], IOError> {
 
 @Test
 func udpLimitNeverReturnsAPrefixOrConsumesTheNextPacket() {
-    let reply = tasks.withTimeout(milliseconds: 3000) { () -> Result<[UInt8], IOError> in
+    let reply = tasks.withTimeout(time.Duration.seconds(3)) { () -> Result<[UInt8], IOError> in
         return withUdpSocket("127.0.0.1:0") { server in
             let client = UdpSocket.connect(address: server.localAddress()?)?
             client.send([1, 2])?
@@ -50,7 +50,7 @@ func udpLimitNeverReturnsAPrefixOrConsumesTheNextPacket() {
 func udpUseClosesAConnectedSocketEvenIfItsReadIsCancelled() {
     let result: Result<Void, IOError> = withUdpSocket("127.0.0.1:0") { server in
         let client = UdpSocket.connect(address: server.localAddress()?)?
-        let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<Datagram, IOError> in
+        let timed = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Datagram, IOError> in
             return client.use { connection in connection.receive() }
         }
         precondition(timed == .err(.expired))
@@ -72,9 +72,9 @@ func udpCancelledReadLeavesSocketUsableAndScopedExitClosesAliases() {
         #expect(false)
         return
     }
-    let timed = tasks.withTimeout(milliseconds: 10) { socket.receive() }
+    let timed = tasks.withTimeout(time.Duration.milliseconds(10)) { socket.receive() }
     #expect(timed == .err(.expired))
-    let next = tasks.withTimeout(milliseconds: 3000) { () -> Result<[UInt8], IOError> in
+    let next = tasks.withTimeout(time.Duration.seconds(3)) { () -> Result<[UInt8], IOError> in
         let peer = UdpSocket.connect((socket.localAddress()?).description())?
         peer.send([27])?
         return .ok((socket.receive()?).bytes)
@@ -138,7 +138,7 @@ func udpKeepsABurstThatFitsInTheBuffer() {
         for _ in 0..<sent { client.send(packet)? }
         var arrived = 0
         while arrived < sent {
-            let next = tasks.withTimeout(milliseconds: 3000) { server.receive() }
+            let next = tasks.withTimeout(time.Duration.seconds(3)) { server.receive() }
             guard case .ok(_) = next else { break }
             arrived += 1
         }
@@ -159,7 +159,7 @@ func udpCountsTheLossWhereTheSystemDoes() {
         if let dropped = server.droppedPackets()? {
             var arrived = 0
             while arrived + dropped < 200 {
-                let next = tasks.withTimeout(milliseconds: 3000) { server.receive() }
+                let next = tasks.withTimeout(time.Duration.seconds(3)) { server.receive() }
                 guard case .ok(_) = next else { break }
                 arrived += 1
             }
@@ -172,8 +172,8 @@ func udpCountsTheLossWhereTheSystemDoes() {
 
 @Test
 func udpReceivesWaitingPacketsTogetherInOrder() {
-    #expect(tasks.withTimeout(milliseconds: 10000) { udpBatch("127.0.0.1:0") } == .ok(()))
-    #expect(tasks.withTimeout(milliseconds: 10000) { udpBatch("[::1]:0") } == .ok(()))
+    #expect(tasks.withTimeout(time.Duration.seconds(10)) { udpBatch("127.0.0.1:0") } == .ok(()))
+    #expect(tasks.withTimeout(time.Duration.seconds(10)) { udpBatch("[::1]:0") } == .ok(()))
 }
 
 func udpBatch(_ host: String) -> Result<Void, IOError> {
@@ -221,7 +221,7 @@ func udpBatch(_ host: String) -> Result<Void, IOError> {
 @Test
 func udpBatchesSurviveShortTimeLimitsAndSeveralReaders() {
     let total: Atomic<Int> = Atomic(0)
-    let result = tasks.withTimeout(milliseconds: 60000) {
+    let result = tasks.withTimeout(time.Duration.minutes(1)) {
         withUdpSocket("127.0.0.1:0") { server in
             let one = UdpSocket.connect(address: server.localAddress()?)?
             let two = UdpSocket.connect(address: server.localAddress()?)?
@@ -234,7 +234,7 @@ func udpBatchesSurviveShortTimeLimitsAndSeveralReaders() {
                     for reader in 0..<(if round % 5 == 0 { 3 } else { 1 }) {
                         scope.spawn {
                             while total.read() < round * 2000 {
-                                let _ = tasks.withTimeout(milliseconds: 1) { countPackets(server, reader, total) }
+                                let _ = tasks.withTimeout(time.Duration.milliseconds(1)) { countPackets(server, reader, total) }
                             }
                         }
                     }
@@ -262,7 +262,7 @@ func countPackets(_ server: UdpSocket, _ reader: Int, _ total: Atomic<Int>) -> R
 @Test
 func udpFloodsLetOtherTasksRun() {
     let stop: Atomic<Int> = Atomic(0)
-    let flooded = tasks.withTimeout(milliseconds: 60000) { () -> Result<Void, IOError> in
+    let flooded = tasks.withTimeout(time.Duration.minutes(1)) { () -> Result<Void, IOError> in
         withScope { scope in
             for _ in 0..<200 {
                 scope.spawn {
@@ -308,7 +308,7 @@ func aBatchStaysWholeWhenItsReaderIsCancelled() {
             }
         }
         while got.read() < rounds * batch {
-            let rest = tasks.withTimeout(milliseconds: 5000) { socket.receive(upTo: 64) }
+            let rest = tasks.withTimeout(time.Duration.seconds(5)) { socket.receive(upTo: 64) }
             guard case let .ok(packets) = rest else { return .err(.closed) }
             _ = got.add(packets.count)
         }

@@ -3,6 +3,7 @@
 // collecting those actors. As calls return, each loses its last client.
 import process
 import tasks
+import time
 
 class Counter {
     let releases: Atomic<Int> = Atomic(0)
@@ -44,7 +45,7 @@ func checkRelease(_ counter: Counter) {
     for _ in 0..<10_000 {
         tasks.yieldNow()
         if counter.releases.read() > 0 { break }
-        tasks.sleep(milliseconds: 1)
+        tasks.sleep(time.Duration.milliseconds(1))
     }
     precondition(counter.releases.read() == 1)
 }

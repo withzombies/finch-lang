@@ -2,6 +2,8 @@
 // `SLOW n`, `BEGIN`, `ROLLBACK` and `BYE`.
 
 // A type of its own, so that these questions do not become part of the public driver.
+@Test import time
+
 struct MyTested { let server: MySqlServer }
 
 impl connections.Driver for MyTested {
@@ -73,7 +75,7 @@ func mysqlDriverPassesTheKit() {
     withScope { scope in
         scope.spawn {
             withScope { clients in
-                while case let .ok(raw) = listener.accept() { clients.spawn { myKitServe(raw) { tasks.sleep(milliseconds: 2) } } }
+                while case let .ok(raw) = listener.accept() { clients.spawn { myKitServe(raw) { tasks.sleep(time.Duration.milliseconds(2)) } } }
             }
         }
         #expect(connections.checkDriver(MyTested(server: MySqlServer(config: config))) == connections.KitReport(failures: [], skipped: ["a skipped reply"]))

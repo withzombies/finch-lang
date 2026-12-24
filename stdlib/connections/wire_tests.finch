@@ -191,9 +191,9 @@ func wireUseClosesAliasesAndCancelledExchanges() {
         let successful: Result<Void, IOError> = client.exchange { link in link.writeAll([3]) }
         #expect(successful.isOk)
         #expect(!client.isClosed())
-        let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, Never> in
+        let timed = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Int, Never> in
             let wait: (WireStream) -> Result<Int, Never> = { _ in
-                tasks.sleep(milliseconds: 5000)
+                tasks.sleep(time.Duration.seconds(5))
                 return .ok(3)
             }
             if reuse { return client.exchange(wait) }
@@ -215,9 +215,9 @@ func listenerUseReleasesNameIncludingAfterCancellation() {
     #expect(status == "db")
     #expect(network.connect("db").isErr)
     let second = network.listen("db")
-    let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, Never> in
+    let timed = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Int, Never> in
         return second.use { _ in
-            tasks.sleep(milliseconds: 5000)
+            tasks.sleep(time.Duration.seconds(5))
             return .ok(7)
         }
     }
@@ -308,7 +308,7 @@ class SilentCloses { let count: Atomic<Int> = Atomic(0) }
 
 impl WireTransport for SilentTransport {
     func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        tasks.sleep(milliseconds: 10_000)
+        tasks.sleep(time.Duration.seconds(10))
         return .ok([])
     }
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> { .ok(()) }
@@ -319,7 +319,7 @@ impl WireTransport for SilentTransport {
 func wireCustomTransportIsClosedAfterACancelledExchange() {
     let closes = SilentCloses()
     let stream = WireStream.wrap(SilentTransport(closes: closes))
-    let reply = tasks.withTimeout(milliseconds: 5) { stream.exchange { wire in wire.readExact(1) } }
+    let reply = tasks.withTimeout(time.Duration.milliseconds(5)) { stream.exchange { wire in wire.readExact(1) } }
     #expect(reply.isErr && stream.isClosed())
     stream.close()
     stream.close()

@@ -277,12 +277,13 @@ a variable lives to the end of its scope: 11 0
 fn a_waiting_failing_or_cancelled_call_releases_what_it_lent_once() {
     let source = r#"
 import tasks
+import time
 let dropped = Atomic(0)
 class Ticket { let n: Int; let name: String }
 impl Drop for Ticket { func drop() { _ = dropped.add(1) } }
 func ticket(_ n: Int) -> Ticket { Ticket(n: n, name: f"ticket {n}") }
 func waits(_ t: Ticket, _ ms: Int) -> Int {
-    tasks.sleep(milliseconds: ms)
+    tasks.sleep(time.Duration.milliseconds(ms))
     return t.name.utf8.count
 }
 func waitsInside(_ t: Ticket, _ ms: Int) -> Int { waits(t, ms) + waits(ticket(2), ms) + t.n }
@@ -292,7 +293,7 @@ func spawns(_ t: Ticket) -> Int {
     return a + b
 }
 func late(_ n: Int) -> Result<Int, String> {
-    tasks.sleep(milliseconds: 1)
+    tasks.sleep(time.Duration.milliseconds(1))
     return .err(f"no {n}")
 }
 func cancels(_ t: Ticket) -> Result<Int, String> {
@@ -389,6 +390,7 @@ func main() {
 fn the_runtime_releases_what_it_hands_to_a_closure() {
     let source = r#"
 import tasks
+import time
 let dropped = Atomic(0)
 class Ticket { let n: Int }
 impl Drop for Ticket { func drop() { _ = dropped.add(1) } }
@@ -405,10 +407,10 @@ func main() {
     }
     print(dropped.read())
     let late = Ticket(n: 1)
-    let made: Result<Int, tasks.TimeoutError<Never>> = tasks.withTimeout(milliseconds: 5_000) { .ok(late.n) }
+    let made: Result<Int, tasks.TimeoutError<Never>> = tasks.withTimeout(time.Duration.seconds(5)) { .ok(late.n) }
     print(made.unwrapOr(-1))
-    let missed: Result<Int, tasks.TimeoutError<Never>> = tasks.withTimeout(milliseconds: 1) {
-        tasks.sleep(milliseconds: 60_000)
+    let missed: Result<Int, tasks.TimeoutError<Never>> = tasks.withTimeout(time.Duration.milliseconds(1)) {
+        tasks.sleep(time.Duration.minutes(1))
         return .ok(late.n)
     }
     print(missed.unwrapOr(-1))

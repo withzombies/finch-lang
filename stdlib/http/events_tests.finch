@@ -7,7 +7,7 @@ func eventRouter(_ ends: Ends, _ go: tasks.Cancellation) -> Result<Router, HttpE
             scoped {
                 _ = ends.bytes.add(1)
                 if route.pathParam("kind") == .some("greets") { events.send("hello")? }
-                while !go.isCancelled() { tasks.sleep(milliseconds: 60_000) }
+                while !go.isCancelled() { tasks.sleep(time.Duration.minutes(1)) }
                 return .ok(())
             } onExit: { _ = ends.count.add(1) }
         }
@@ -52,7 +52,7 @@ func eventRouter(_ ends: Ends, _ go: tasks.Cancellation) -> Result<Router, HttpE
             Answer.events { events in
                 events.send("one")?
                 // Ends when a comment is on its way.
-                tasks.sleep(milliseconds: 2)
+                tasks.sleep(time.Duration.milliseconds(2))
                 return .ok(())
             }
         }
@@ -61,7 +61,7 @@ func eventRouter(_ ends: Ends, _ go: tasks.Cancellation) -> Result<Router, HttpE
             Answer.events { events in
                 for n in 0..<60 {
                     events.send("y".repeating(20_000 * (n % 2) + 1), id: f"{n}")?
-                    tasks.sleep(milliseconds: 1 + n % 5)
+                    tasks.sleep(time.Duration.milliseconds(1 + n % 5))
                 }
                 return .ok(())
             }
@@ -74,7 +74,7 @@ impl Ends {
     func began(_ count: Int) -> Bool {
         for _ in 0..<500 {
             if self.bytes.read() == count { return true }
-            tasks.sleep(milliseconds: 10)
+            tasks.sleep(time.Duration.milliseconds(10))
         }
         return false
     }
@@ -159,7 +159,7 @@ func aSilentStreamSendsComments() {
     ] {
         let passed = withEvents(Limits(graceMs: 5_000, silenceMs: 50)) { site, ends, _ in
             let link = site.open(ask(path, "GET", version))?
-            tasks.sleep(milliseconds: 300)
+            tasks.sleep(time.Duration.milliseconds(300))
             #expect(ends.count.read() == 0)
             site.stop.cancel()
             let text = restOf(link)

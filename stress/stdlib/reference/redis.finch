@@ -1,4 +1,5 @@
 @Test import redis
+@Test import time
 
 // https://github.com/redis/go-redis/blob/063cb4104046017d49c52fe95b1f404f4714581e/internal/proto/reader_test.go#L244
 @Test
@@ -28,12 +29,12 @@ func everySplitOfANestedReplyCanBeRetriedFromTheSameOffset() {
 @Test
 func aFailedConditionalSetPreservesTheOriginalExpiration() {
     let db = redis.InMemoryKvStore.create()
-    #expect(db.setEx("key", value: "old", seconds: 5).isOk)
-    db.advanceClock(seconds: 4)
+    #expect(db.setEx("key", value: "old", expiringAfter: time.Duration.seconds(5)).isOk)
+    db.advanceClock(by: time.Duration.seconds(4))
     #expect(db.setNx("key", value: "early") == .ok(false))
     #expect(db.get("key") == .ok(.some("old")))
-    db.advanceClock(seconds: 1)
+    db.advanceClock(by: time.Duration.seconds(1))
     #expect(db.setNx("key", value: "new") == .ok(true))
-    db.advanceClock(seconds: 6)
+    db.advanceClock(by: time.Duration.seconds(6))
     #expect(db.get("key") == .ok(.some("new")))
 }

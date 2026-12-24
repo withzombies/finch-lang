@@ -249,9 +249,10 @@ task outlives its scope.
 
 ```finch
 import tasks
+import time
 
 func price(_ item: String) -> Result<Int, String> {
-    tasks.sleep(milliseconds: 1)
+    tasks.sleep(time.Duration.milliseconds(1))
     if item.isEmpty { return .err("no item") }
     return .ok(item.utf8.count)
 }
@@ -271,8 +272,8 @@ func main() {
         }
     }
     precondition(total.read() == 7)
-    let late = tasks.withTimeout(milliseconds: 5) { () -> Result<Int, String> in
-        tasks.sleep(milliseconds: 5000)
+    let late = tasks.withTimeout(time.Duration.milliseconds(5)) { () -> Result<Int, String> in
+        tasks.sleep(time.Duration.seconds(5))
         return .ok(1)
     }
     precondition(late.isErr)

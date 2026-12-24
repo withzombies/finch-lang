@@ -116,7 +116,7 @@ pub func printArchiveReport(
             plainCell(entry.httpVersion),
             plainCell(f"d{entry.depth}"),
             plainCell(fmt.bytes(entry.bytes)),
-            plainCell(fmt.durationMs(entry.latencyMs)),
+            plainCell(fmt.duration(time.Duration.milliseconds(entry.latencyMs))),
             plainCell(path)
                 .truncated(to: 34, ellipsis: "...")
                 .appending(term.Span.text(gz)),
@@ -141,7 +141,7 @@ pub func printArchiveReport(
     printRow(summaryRow("manifest_json:", report.manifestJsonPath))
     printRow(summaryRow("entries:", f"total={s.totalEntries}  ok={s.okCount}  pages={report.pagesSaved}  assets={report.assetsSaved}  http2={s.http2Count}"))
     printRow(summaryRow("payload:", f"total={fmt.bytes(s.totalBytes)}  unique_sha256={s.uniqueDigests}  duplicates={report.deduplicatedCount}  gzip={config.gzip}"))
-    printRow(summaryRow("latency:", f"avg={fmt.durationMs(s.avgLatencyMs)}  min={fmt.durationMs(s.minLatencyMs)}  max={fmt.durationMs(s.maxLatencyMs)}  wall={fmt.durationMs(report.wallClockMs)}"))
+    printRow(summaryRow("latency:", f"avg={fmt.duration(time.Duration.milliseconds(s.avgLatencyMs))}  min={fmt.duration(time.Duration.milliseconds(s.minLatencyMs))}  max={fmt.duration(time.Duration.milliseconds(s.maxLatencyMs))}  wall={fmt.duration(time.Duration.milliseconds(report.wallClockMs))}"))
     printRow(summaryRow("concurrency:", f"limit={concLabel}  peak_concurrency={report.peakConcurrency}"))
     printRow(summaryRow("audit_logs:", f"{auditCount} records captured"))
 
@@ -166,9 +166,9 @@ pub func printArchiveReport(
         "STORAGE-LIMITED"
     }
     let stageRows = [
-        ["network (HTTP/TLS)", fmt.durationMs(totalNetMs), fmt.percent(totalNetMs, totalStageMs), fmt.durationMs(totalNetMs / fileDenom)],
-        ["cpu (parse/hash/gz)", fmt.durationMs(totalCpuMs), fmt.percent(totalCpuMs, totalStageMs), fmt.durationMs(totalCpuMs / fileDenom)],
-        ["storage (disk I/O)", fmt.durationMs(totalDiskMs), fmt.percent(totalDiskMs, totalStageMs), fmt.durationMs(totalDiskMs / fileDenom)],
+        ["network (HTTP/TLS)", fmt.duration(time.Duration.milliseconds(totalNetMs)), fmt.percent(totalNetMs, totalStageMs), fmt.duration(time.Duration.milliseconds(totalNetMs / fileDenom))],
+        ["cpu (parse/hash/gz)", fmt.duration(time.Duration.milliseconds(totalCpuMs)), fmt.percent(totalCpuMs, totalStageMs), fmt.duration(time.Duration.milliseconds(totalCpuMs / fileDenom))],
+        ["storage (disk I/O)", fmt.duration(time.Duration.milliseconds(totalDiskMs)), fmt.percent(totalDiskMs, totalStageMs), fmt.duration(time.Duration.milliseconds(totalDiskMs / fileDenom))],
     ]
     print("")
     printHeading("Pipeline Stage Breakdown (task-ms summed across all green threads)")

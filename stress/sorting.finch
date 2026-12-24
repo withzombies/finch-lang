@@ -3,6 +3,7 @@
 import process
 import sync
 import tasks
+import time
 
 struct Job {
     let priority: Int
@@ -129,7 +130,7 @@ func interrupt(_ after: Int, natural: Bool) {
             _ = parcels.sorted(by: { a, b in
                 if calls.add(1) == cancelAt {
                     stop.cancel()
-                    tasks.sleep(milliseconds: 60_000)
+                    tasks.sleep(time.Duration.minutes(1))
                 }
                 return a.id < b.id
             })

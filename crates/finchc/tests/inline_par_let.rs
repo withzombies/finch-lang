@@ -81,6 +81,7 @@ fn check_packet_allocation(source: &std::path::Path, release: bool) {
 fn inline_argument_transfer_keeps_reads_and_unread_drop_timing() {
     let source = r#"import sync
 import tasks
+import time
 
 let released = Atomic(0)
 class Ticket { let id: Int }
@@ -94,7 +95,7 @@ struct Input {
 }
 
 func deliver(_ packet: Input, _ offset: Int) -> (Ticket, String) {
-    tasks.sleep(milliseconds: 1)
+    tasks.sleep(time.Duration.milliseconds(1))
     precondition(packet.ticket.id == offset)
     return (packet.ticket, packet.label)
 }
@@ -137,6 +138,7 @@ func main() {
 fn inline_failure_cancellation_and_interrupted_admission_release_once() {
     let source = r#"import sync
 import tasks
+import time
 
 let dropped = Atomic(0)
 let cleaned = Atomic(0)
@@ -167,7 +169,7 @@ func errorNumber() -> Int {
 func pause(_ item: Ticket, _ stop: tasks.Cancellation) -> Ticket {
     return scoped {
         stop.cancel()
-        tasks.sleep(milliseconds: 60_000)
+        tasks.sleep(time.Duration.minutes(1))
         return item
     } onExit: {
         _ = cleaned.add(1)
@@ -194,7 +196,7 @@ func cancelNested() {
 func hold(_ stop: tasks.Cancellation) -> Int {
     while ready.read() == 0 { tasks.yieldNow() }
     stop.cancel()
-    tasks.sleep(milliseconds: 60_000)
+    tasks.sleep(time.Duration.minutes(1))
     return 0
 }
 
@@ -271,6 +273,7 @@ func main() {
 #[test]
 fn a_cancelled_waiter_cannot_borrow_another_clients_pool_slot() {
     let source = r#"import tasks
+import time
 
 let drops = Atomic(0)
 
@@ -332,7 +335,7 @@ func main() {
         }
         let result = tasks.withCancellation(stop) { compete(gate, pool) }
         guard case .err(.cancelled) = result else { precondition(false); return }
-        let deadline = tasks.withTimeout(milliseconds: 100) { compete(gate, pool) }
+        let deadline = tasks.withTimeout(time.Duration.milliseconds(100)) { compete(gate, pool) }
         guard case .err(.expired) = deadline else { precondition(false); return }
         print(f"ran={gate.ran.read()} continued={gate.continued.read()} cleaned={gate.cleaned.read()} drops={drops.read()}")
         _ = gate.release.add(1)

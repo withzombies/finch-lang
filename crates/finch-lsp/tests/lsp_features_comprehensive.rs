@@ -1090,7 +1090,7 @@ func main() {
     let c = collections.deduped([1, 1, 2])
     let f = codec.applyField(1, .missing)
     let q = sync.makeBoundedQueue<Int>(capacity: 4)
-    let p = tasks.RetryPolicy(maxAttempts: 2, delayMs: 10)
+    let p = tasks.RetryPolicy(maxAttempts: 2, delay: time.Duration.milliseconds(10))
     let _ = streams.countStream([1, 2].stream())
     let r = io.isAbsolutePath("/tmp")
     let j = json.encode(a)

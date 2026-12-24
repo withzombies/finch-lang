@@ -33,9 +33,9 @@ func useExistingChildOnErrorAndCancellation() {
     }
     #expect(result == .err(.io("done")))
     #expect(child.tryWait() == .err(.closed))
-    let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, ProcessError> in
+    let timed = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Int, ProcessError> in
         return other.use { cmd in
-            tasks.sleep(milliseconds: 5000)
+            tasks.sleep(time.Duration.seconds(5))
             return .ok(1)
         }
     }
@@ -222,7 +222,7 @@ func processNativeThreeStagePipelineWithoutShell() {
 
 @Test
 func processTimeoutKillsRunawaySleepCleanly() {
-    let cmd = Command.new("sleep").arg("10").timeoutMs(50)
+    let cmd = Command.new("sleep").arg("10").timeout(time.Duration.milliseconds(50))
     match runCommand(cmd) {
         case .err(.timedOut(50)) => #expect(true)
         case _ => #expect(false)
@@ -278,7 +278,7 @@ func processWithChildAutoKillsLongRunningChildOnScopeExit() {
 @Test
 func processChildKillReportsSignaledSigkill() {
     let res = withChild(Command.new("sleep").arg("30"), body: { child in
-        let timed = child.waitWithTimeout(timeoutMs: 25)
+        let timed = child.waitWithTimeout(time.Duration.milliseconds(25))
         let isTimeout = match timed {
             case .err(.timedOut(_)) => true
             case _ => false
@@ -299,7 +299,7 @@ func processChildKillReportsSignaledSigkill() {
 func processChildRequestTerminateGracefulSigterm() {
     let res = withChild(Command.new("sleep").arg("30"), body: { child in
         child.requestTerminate()?
-        let status = child.waitWithTimeout(timeoutMs: 2000)?
+        let status = child.waitWithTimeout(time.Duration.seconds(2))?
         #expect(!status.success())
         #expect(status.signal() == .some(.terminate))
         #expect(status.exitCodeOrSignal() == 143)
@@ -460,7 +460,7 @@ func processSignalAndErrorDisplayFormatting() {
     #expect(ProcessSignal.interrupt.description() == "SIGINT")
     #expect(ExitStatus.exited(0).description() == "exited(0)")
     #expect(ExitStatus.signaled(9).description() == "signaled(SIGKILL, 9)")
-    #expect(ProcessError.timedOut(100).description().contains("100ms"))
+    #expect(ProcessError.timedOut(time.Duration.milliseconds(100)).description().contains("100ms"))
     #expect(ProcessError.notFound("foo").description().contains("foo"))
     #expect(ProcessError.closed.description().contains("closed"))
 }
@@ -523,7 +523,7 @@ func converse(_ child: Child) -> Result<Int, ProcessError> {
 
 @Test
 func processTasksShareOneChild() {
-    let cmd = Command.new("sh").args(["-c", "echo ready >&2; exec cat"]).timeoutMs(20_000)
+    let cmd = Command.new("sh").args(["-c", "echo ready >&2; exec cat"]).timeout(time.Duration.seconds(20))
     #expect(withChild(cmd) { child in converse(child) } == .ok(40))
 }
 
@@ -536,7 +536,7 @@ func processFinishingAChildEndsAnotherTasksRead() {
     }
     par let line = cat.readStdoutLine()
     let used = cat.use { _ -> Result<Void, ProcessError> in
-        tasks.sleep(milliseconds: 20)
+        tasks.sleep(time.Duration.milliseconds(20))
         return .ok(())
     }
     #expect(used.isOk)
@@ -546,11 +546,11 @@ func processFinishingAChildEndsAnotherTasksRead() {
 @Test
 func noWriteContinuesInTheMiddleOfACancelledOne() {
     // The child reads nothing at first, so a long line fills the pipe. Later there is room.
-    let cmd = Command.new("/bin/sh").arg("-c").arg("sleep 0.3; cat > /dev/null").stdinPiped().timeoutMs(10_000)
+    let cmd = Command.new("/bin/sh").arg("-c").arg("sleep 0.3; cat > /dev/null").stdinPiped().timeout(time.Duration.seconds(10))
     var later: Result<Void, ProcessError> = .ok(())
     let result: Result<Void, ProcessError> = withChild(cmd) { child in
         #expect(child.writeStdinLine("whole").isOk)
-        let cut = tasks.withTimeout(milliseconds: 100) { child.writeStdinLine("a".repeating(1_000_000)) }
+        let cut = tasks.withTimeout(time.Duration.milliseconds(100)) { child.writeStdinLine("a".repeating(1_000_000)) }
         #expect(cut == .err(.expired))
         later = child.writeStdinLine("next")
         return .ok(())
@@ -568,7 +568,7 @@ func endsSoon(_ pid: String) -> Bool {
 func aCaptureCallEndsItsChildWhenTimeRunsOut() {
     let result: Result<Void, fs.FsError> = tempfile.withTempFile { file in
         let cmd = Command.new("/bin/sh").arg("-c").arg("echo $$ > \"$0\"; exec sleep 30").arg(file.path())
-        #expect(tasks.withTimeout(milliseconds: 300) { runCommand(cmd) }.isErr)
+        #expect(tasks.withTimeout(time.Duration.milliseconds(300)) { runCommand(cmd) }.isErr)
         let pid = (file.readString()?).trimmed()
         #expect(!pid.isEmpty && endsSoon(pid))
         return .ok(())
@@ -578,11 +578,11 @@ func aCaptureCallEndsItsChildWhenTimeRunsOut() {
 
 @Test
 func aTimeLimitAroundOtherWorkLeavesAStartedChildAlone() {
-    let cat = Command.new("cat").stdinPiped().timeoutMs(20_000)
+    let cat = Command.new("cat").stdinPiped().timeout(time.Duration.seconds(20))
     let result: Result<Void, ProcessError> = withChild(cat) { child in
         for n in 0..<50 {
-            let other = tasks.withTimeout(milliseconds: 2) { () -> Result<Void, ProcessError> in
-                tasks.sleep(milliseconds: 5000)
+            let other = tasks.withTimeout(time.Duration.milliseconds(2)) { () -> Result<Void, ProcessError> in
+                tasks.sleep(time.Duration.seconds(5))
                 return .ok(())
             }
             #expect(other == .err(.expired))
@@ -603,7 +603,7 @@ func aChildEndsWithItsBlockAlsoWhenThatIsCancelled() {
         return .err(.closed)
     }
     #expect(failed == .err(.closed))
-    let cut = tasks.withTimeout(milliseconds: 50) {
+    let cut = tasks.withTimeout(time.Duration.milliseconds(50)) {
         withChild(cmd) { child in
             pids = pids.appending(f"{child.pid()}")
             return child.wait()

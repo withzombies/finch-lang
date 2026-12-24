@@ -62,7 +62,7 @@ func waiting(_ scope: Scope, _ body: () -> Void) {
     started.pass()
     let never = Semaphore(1)
     never.acquire()
-    #expect(never.withPermit(waitingAtMost: 20) {}.isNone)
+    #expect(never.withPermit(waitingAtMost: time.Duration.milliseconds(20)) {}.isNone)
 }
 
 @Test
@@ -142,7 +142,7 @@ func cacheNextCallerLoadsAfterACancelledOne() {
 func cacheACancelledLoadThatNobodyWaitsForIsOneEntry() {
     let cache = cacheAt(Hand())
     let stuck = SlowLoad()
-    #expect(tasks.withTimeout(milliseconds: 5) { cache.get("k") { stuck.run(.ok(-1)) } }.isErr)
+    #expect(tasks.withTimeout(time.Duration.milliseconds(5)) { cache.get("k") { stuck.run(.ok(-1)) } }.isErr)
     #expect(cache.count() == 1)
     #expect(cache.get("k") { .ok(3) } == .ok(3) && cache.count() == 1)
 }
@@ -162,7 +162,7 @@ func cacheWaiterOfAForgottenAndCancelledLoadJoinsTheNewOne() {
         scope.spawn { #expect(cache.get("k") { second.run(.ok(3)) } == .ok(3)) }
         second.waitForStart()
         stop.cancel()
-        tasks.sleep(milliseconds: 20)
+        tasks.sleep(time.Duration.milliseconds(20))
         second.end()
     }
     #expect(loads.read() == 0)
@@ -175,7 +175,7 @@ func cacheACancelledWaiterLeavesTheLoadAlone() {
     withScope { scope in
         scope.spawn { #expect(cache.get("k") { slow.run(.ok(1)) } == .ok(1)) }
         slow.waitForStart()
-        #expect(tasks.withTimeout(milliseconds: 10) { cache.get("k") { .ok(2) } }.isErr)
+        #expect(tasks.withTimeout(time.Duration.milliseconds(10)) { cache.get("k") { .ok(2) } }.isErr)
         slow.end()
     }
     #expect(cache.get("k") { .ok(3) } == .ok(1))
@@ -340,7 +340,7 @@ func cacheLoadsAgainWhenTheLoaderOfAnOldValueWasCancelled() {
     _ = cache.get("k") { .ok(1) }
     hand.move(1_000)
     let stuck = SlowLoad()
-    #expect(tasks.withTimeout(milliseconds: 5) { cache.get("k") { stuck.run(.ok(-1)) } }.isErr)
+    #expect(tasks.withTimeout(time.Duration.milliseconds(5)) { cache.get("k") { stuck.run(.ok(-1)) } }.isErr)
     #expect(cache.get("k") { .ok(2) } == .ok(2))
 }
 
@@ -364,7 +364,7 @@ func cacheOnlyOneOfManyCallersWaitsForAnOldValue() {
                         // Everybody else has to answer before this load ends.
                         var left = 10_000
                         while others.read() < 15 && left > 0 {
-                            tasks.sleep(milliseconds: 1)
+                            tasks.sleep(time.Duration.milliseconds(1))
                             left -= 1
                         }
                         return .ok(round)
@@ -449,8 +449,8 @@ func cacheCancelledTaskLeavesTheLoadItJoined() {
         let plain = FusedKey(name: "page", fuse: nil)
         _ = askFor(part, plain, .some({ ms(0) })) { .ok("old") }
         // The first load of the new value is cancelled. Its place stays without a user.
-        _ = tasks.withTimeout(milliseconds: 1) { () -> Result<Void, Never> in
-            _ = askFor(part, plain, .some(later)) { tasks.sleep(milliseconds: 60_000) return .ok("never") }
+        _ = tasks.withTimeout(time.Duration.milliseconds(1)) { () -> Result<Void, Never> in
+            _ = askFor(part, plain, .some(later)) { tasks.sleep(time.Duration.minutes(1)) return .ok("never") }
             return .ok(())
         }
         #expect(part.inFlight() == 0)

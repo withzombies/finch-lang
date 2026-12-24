@@ -15,7 +15,7 @@ func countSlowly(_ link: tls.SocketLink) -> Result<Int, IOError> {
         let part = link.read(maxBytes: 65_536)?
         if part.isEmpty { return .ok(got) }
         got += part.count
-        tasks.sleep(milliseconds: 5)
+        tasks.sleep(time.Duration.milliseconds(5))
     }
     return .ok(got)
 }
@@ -33,7 +33,7 @@ func inputAfterARequestDoesNotCutTheReply() {
                 let link = site.open(ask + now)?
                 let got = link.use { open in
                     if !later.isEmpty {
-                        tasks.sleep(milliseconds: 3)
+                        tasks.sleep(time.Duration.milliseconds(3))
                         // It can also be too late, and then no harm is done.
                         _ = open.writeBytes(later.utf8.toArray())
                     }

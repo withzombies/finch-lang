@@ -17,7 +17,7 @@ func redirectStatusDeterminesTheNextMethod() {
     for (status, expected) in table {
         for i in 0..<methods.count {
             var request = Request.new(methods[i], url)
-                .withTimeoutMs(500)
+                .withTimeout(time.Duration.milliseconds(500))
                 .withResponseLimit(1024)
             if methods[i] == .post || methods[i] == .put || methods[i] == .patch {
                 request = request.withText("abc").withHeader("Content-Length", "3")
@@ -247,7 +247,7 @@ func checkRedirectPolicy(_ origin: Listener, _ other: Listener) -> Result<Void, 
 
 @Test
 func redirectsApplyTheSameHeaderPolicyOnBothTransports() {
-    let result: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 4000) {
+    let result: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(time.Duration.seconds(4)) {
         io.withListener("127.0.0.1:0") { origin in
             io.withListener("127.0.0.1:0") { other in
                 checkRedirectPolicy(origin, other)

@@ -2,6 +2,7 @@
 // its arguments are lent, and the caller releases them. Others belong to the
 // call that never ran. Each has to end exactly once.
 import tasks
+import time
 
 let made = Atomic(0)
 let gone = Atomic(0)
@@ -71,7 +72,7 @@ func deep(_ n: Int, _ a: Plain, _ b: Ticket, _ shelf: Shelf) -> Int {
 }
 
 func expires(_ body: () -> Int) {
-    let result = tasks.withTimeout(milliseconds: 15) { () -> Result<Int, Never> in .ok(body()) }
+    let result = tasks.withTimeout(time.Duration.milliseconds(15)) { () -> Result<Int, Never> in .ok(body()) }
     precondition(result == .err(.expired))
 }
 

@@ -124,8 +124,9 @@ pub async fn text() -> &'static str { "copied" }
         r#"
 import callback
 import tasks
+import time
 func main() {
-    let result = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, String> in
+    let result = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Int, String> in
         return callback.stalled()
     }
     guard case .err(.expired) = result else { precondition(false); return }

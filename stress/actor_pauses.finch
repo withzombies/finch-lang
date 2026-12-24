@@ -16,6 +16,7 @@
 import log
 import process
 import tasks
+import time
 
 class Node { let n: Int  let next: Node?  let owner: Holder?  let last: Last? }
 
@@ -65,7 +66,7 @@ func abandon(_ count: Int, watch: Watch, gone: Gone) {
 // Ordinary safe points, at which a search may begin.
 func rest(until done: Atomic<Int>) {
     while done.read() == 0 {
-        tasks.sleep(milliseconds: 1)
+        tasks.sleep(time.Duration.milliseconds(1))
     }
 }
 

@@ -1240,7 +1240,8 @@ func run(_ sem: Semaphore) {
     assert_reject(
         r#"
 import tasks
-func flush() { tasks.sleep(milliseconds: 10) }
+import time
+func flush() { tasks.sleep(time.Duration.milliseconds(10)) }
 func finish() { flush() }
 func bad() {
     scoped {
@@ -2049,6 +2050,7 @@ fn cleanup_allows_scalar_conversion_but_checks_its_input() {
 fn cleanup_follows_comparison_implementations_by_identity() {
     let source = r#"
 import tasks
+import time
 struct Ticket { let id: Int }
 impl Equatable for Ticket {
     func equals(_ other: Ticket) -> Bool {
@@ -2057,7 +2059,7 @@ impl Equatable for Ticket {
 }
 impl Comparable for Ticket {
     func compare(to other: Ticket) -> Ordering {
-        tasks.sleep(milliseconds: 1)
+        tasks.sleep(time.Duration.milliseconds(1))
         return .equal
     }
 }
@@ -2086,7 +2088,7 @@ func run(_ a: Ticket, _ b: Ticket) {
     }
 
     // A different method with the same spelling must not affect the witness.
-    let safe = source.replace("tasks.sleep(milliseconds: 1)", "").replace(
+    let safe = source.replace("tasks.sleep(time.Duration.milliseconds(1))", "").replace(
         "func run(",
         "impl Ticket { func compare(against other: Ticket) -> Ordering { print(1); return .equal } }\nfunc run(",
     );

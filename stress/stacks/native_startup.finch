@@ -3,6 +3,7 @@
 import io
 import process
 import tasks
+import time
 
 func readEmpty() -> Result<String, IOError> {
     let file = io.File.openReadOnly("/dev/null")?
@@ -10,7 +11,7 @@ func readEmpty() -> Result<String, IOError> {
 }
 
 func echo(_ text: String) -> Result<String?, process.ProcessError> {
-    let command = process.Command.new("cat").timeoutMs(10_000)
+    let command = process.Command.new("cat").timeout(time.Duration.seconds(10))
     return process.withChild(command) { child in
         child.writeStdinLine(text)?
         child.closeStdin()

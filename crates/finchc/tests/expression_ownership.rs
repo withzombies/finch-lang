@@ -726,6 +726,7 @@ func main() {
 fn field_updates_reuse_storage_without_exposing_an_empty_field() {
     let source = r#"import sync
 import tasks
+import time
 
 let partial = Atomic(0)
 
@@ -792,7 +793,7 @@ func cancelled() -> Int {
     var stopped = 0
     for delay in 1..<7 {
         let bag = Bag()
-        let result = tasks.withTimeout(milliseconds: delay) { () -> Result<Int, Never> in
+        let result = tasks.withTimeout(time.Duration.milliseconds(delay)) { () -> Result<Int, Never> in
             scoped {
                 for _ in 0..<200 { bag.items = bag.items.appending(contentsOf: more) }
                 return .ok(bag.items.count)
@@ -831,6 +832,7 @@ func main() {
 fn locked_updates_reuse_storage_and_keep_the_old_value_on_other_exits() {
     let source = r#"import sync
 import tasks
+import time
 
 let drops = Atomic(0)
 
@@ -862,12 +864,12 @@ func add(_ m: Mutex<[Int]>, _ fail: Bool) -> Result<Int, String> {
 }
 
 func late(_ n: Int) -> Int {
-    tasks.sleep(milliseconds: 10_000)
+    tasks.sleep(time.Duration.seconds(10))
     return n
 }
 
 func cancelled(_ m: Mutex<[Int]>) -> Bool {
-    let result = tasks.withTimeout(milliseconds: 5) { () -> Result<Int, Never> in
+    let result = tasks.withTimeout(time.Duration.milliseconds(5)) { () -> Result<Int, Never> in
         .ok(m.withLock { items in (items.appending(late(7)), 1) })
     }
     return result.isErr
@@ -1133,6 +1135,7 @@ func main() {
 fn struct_updates_reuse_collections_without_changing_other_copies() {
     let source = r##"import sync
 import tasks
+import time
 
 let drops = Atomic(0)
 let seen = Atomic(0)
@@ -1223,7 +1226,7 @@ func cancelled() -> Int {
     var stopped = 0
     for delay in 1..<7 {
         let shop = Shop()
-        let result = tasks.withTimeout(milliseconds: delay) { () -> Result<Int, Never> in
+        let result = tasks.withTimeout(time.Duration.milliseconds(delay)) { () -> Result<Int, Never> in
             scoped {
                 for _ in 0..<200 { shop.order = shop.order.copy(items: shop.order.items.appending(contentsOf: more)) }
                 return .ok(shop.order.items.count)
@@ -1957,6 +1960,7 @@ true true true true 1
 fn nested_updates_store_before_drop_and_survive_cancellation() {
     let source = r##"import sync
 import tasks
+import time
 
 let drops = Atomic(0)
 let seen = Atomic(0)
@@ -2008,7 +2012,7 @@ func cancelled() -> Int {
     var stopped = 0
     for delay in 1..<7 {
         let bag = Bag()
-        let result = tasks.withTimeout(milliseconds: delay) { () -> Result<Int, Never> in
+        let result = tasks.withTimeout(time.Duration.milliseconds(delay)) { () -> Result<Int, Never> in
             scoped {
                 for _ in 0..<200 {
                     bag.numbers[1] = bag.numbers.get(1, default: []).appending(contentsOf: more)

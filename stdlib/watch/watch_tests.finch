@@ -28,7 +28,7 @@ func hasEventMatching(_ events: [WatchEvent], kind: WatchEventKind, pathSuffix: 
 // Generic hot-reloader helper demonstrating `<W: FileWatcher>` testability
 func countChangedEvents<W: FileWatcher>(_ watcher: W, polls: Int) -> Int {
     var total = 0
-    for batch in eventStream(watcher, pollIntervalMs: 10, maxPolls: polls) {
+    for batch in eventStream(watcher, pollInterval: time.Duration.milliseconds(10), maxPolls: polls) {
         total += batch.count
     }
     return total
@@ -43,7 +43,7 @@ func useExistingSubscriptionClosesEveryAlias() {
         }
         let alias = subscription
         let value = subscription.use { live in !live.isClosed() }
-        precondition(value && alias.isClosed() && alias.poll(timeoutMs: 0).isErr)
+        precondition(value && alias.isClosed() && alias.poll(timeout: time.Duration.zero).isErr)
         return .ok(())
     }
     #expect(result.isOk)
@@ -71,7 +71,7 @@ func watchEventKindAndWatchEventTraits() {
 func watchKqueueBuilderImmutabilityAndEmptyPoll() {
     let empty = KqueueWatcher.watch([])
     #expect(empty.paths().isEmpty)
-    match empty.poll(timeoutMs: 10) {
+    match empty.poll(timeout: time.Duration.milliseconds(10)) {
         case let .ok(events) => #expect(events.isEmpty)
         case .err(_) => #expect(false)
     }
@@ -86,7 +86,7 @@ func watchKqueueBuilderImmutabilityAndEmptyPoll() {
 @Test
 func watchKqueueMissingPathReturnsNotFoundError() {
     let w = KqueueWatcher.single("/nonexistent_finch_watch_target_xyz_999")
-    let isNotFound = match w.poll(timeoutMs: 10) {
+    let isNotFound = match w.poll(timeout: time.Duration.milliseconds(10)) {
         case .err(.notFound(_)) => true
         case _ => false
     }
@@ -97,7 +97,7 @@ func watchKqueueMissingPathReturnsNotFoundError() {
 func watchKqueueUntouchedDirTimesOutCleanly() {
     let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-idle-", body: { dir in
         let watcher = KqueueWatcher.watch([dir.path()])
-        let events = watcher.poll(timeoutMs: 25)?
+        let events = watcher.poll(timeout: time.Duration.milliseconds(25))?
         #expect(events.isEmpty)
         return .ok(true)
     })
@@ -112,7 +112,7 @@ func observeChange(
 ) -> Result<[WatchEvent], fs.FsError> {
     withSubscription(watcher.paths()) { subscription in
         par let changed = change()
-        let events = subscription.poll(timeoutMs: 2000)
+        let events = subscription.poll(timeout: time.Duration.seconds(2))
         let _ = changed?
         return events
     }
@@ -203,12 +203,12 @@ func watchOnceHelperStartsFreshAfterAWrite() {
             fs.append(target, "-pong")?
             // The existing watch owns the pending change. A one-shot poll
             // starts at the current state and cannot consume that event.
-            let fresh = watchOnce(target, timeoutMs: 0)?
+            let fresh = watchOnce(target, timeout: time.Duration.zero)?
             #expect(fresh.isEmpty)
-            let queued = subscription.poll(timeoutMs: 2000)?
+            let queued = subscription.poll(timeout: time.Duration.seconds(2))?
             #expect(hasEventMatching(queued, kind: .modified, pathSuffix: "ping.txt"))
             fs.removeFile(target)?
-            #expect(watchOnce(target, timeoutMs: 0).isErr)
+            #expect(watchOnce(target, timeout: time.Duration.zero).isErr)
             return .ok(())
         }
     }
@@ -235,7 +235,7 @@ func watchKqueueMultiplePathsWithPath() {
 func watchMockWatcherFifoPushPollAndEmpty() {
     let mock = MockWatcher.empty()
     #expect(mock.remainingBatches() == 0 && mock.polls() == 0)
-    #expect(mock.poll(timeoutMs: 10).unwrapOr([]).isEmpty)
+    #expect(mock.poll(timeout: time.Duration.milliseconds(10)).unwrapOr([]).isEmpty)
     #expect(mock.polls() == 1)
 
     let e1 = WatchEvent(kind: .created, path: "/a", rawFlags: 1)
@@ -244,11 +244,11 @@ func watchMockWatcherFifoPushPollAndEmpty() {
     mock.push([e2])
     #expect(mock.remainingBatches() == 2)
 
-    let b1 = mock.poll(timeoutMs: 5).unwrapOr([])
+    let b1 = mock.poll(timeout: time.Duration.milliseconds(5)).unwrapOr([])
     #expect(b1.count == 1 && b1[0] == e1)
-    let b2 = mock.poll(timeoutMs: 5).unwrapOr([])
+    let b2 = mock.poll(timeout: time.Duration.milliseconds(5)).unwrapOr([])
     #expect(b2.count == 1 && b2[0] == e2)
-    let b3 = mock.poll(timeoutMs: 5).unwrapOr([])
+    let b3 = mock.poll(timeout: time.Duration.milliseconds(5)).unwrapOr([])
     #expect(b3.isEmpty)
     #expect(mock.polls() == 4)
 }
@@ -264,7 +264,7 @@ func watchMockWatcherEventStreamMaxPollsAndFilter() {
         [evB, evC]
     ])
 
-    let nonEmpty = eventStream(mock, pollIntervalMs: 5, maxPolls: 3)
+    let nonEmpty = eventStream(mock, pollInterval: time.Duration.milliseconds(5), maxPolls: 3)
         .filter { batch in !batch.isEmpty }
         .toArray()
     #expect(nonEmpty.count == 2)
@@ -282,7 +282,7 @@ func watchMockWatcherEventStreamLazyEarlyBreakAndGenericReloader() {
 
     // True lazy pull cursor (`watchPull`) stops polling immediately on break!
     var pulled: [[WatchEvent]] = []
-    for batch in watchPull(mock, pollIntervalMs: 5, maxPolls: 0) {
+    for batch in watchPull(mock, pollInterval: time.Duration.milliseconds(5), maxPolls: 0) {
         pulled = pulled.appending(batch)
         if pulled.count >= 2 {
             break
@@ -308,7 +308,7 @@ func watchKqueueWatchPullStreamWithConcurrentWriter() {
     let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-pull-") { dir in
         let target = dir.childPath("live.txt")
         let watcher = KqueueWatcher.watch([dir.path()])
-        let source = watchPull(watcher, pollIntervalMs: 2000, maxPolls: 1)
+        let source = watchPull(watcher, pollInterval: time.Duration.seconds(2), maxPolls: 1)
         // Opening the cursor attaches the real watch before the writer starts.
         return source.withCursor { cursor in
             par let write = fs.writeString(target, "streamed")
@@ -338,7 +338,7 @@ impl FileWatcher for WriteOnOpenWatcher {
         return .ok(opened)
     }
 
-    func poll(timeoutMs: Int) -> Result<[WatchEvent], fs.FsError> {
+    func poll(timeout: time.Duration) -> Result<[WatchEvent], fs.FsError> {
         .err(.io("expected eventStream to read from the open subscription"))
     }
 }
@@ -351,7 +351,7 @@ func watchKqueueEventStreamKeepsChangesBeforeFirstRead() {
             first: dir.childPath("live2_a.txt"),
             second: dir.childPath("live2_b.txt")
         )
-        let batches = eventStream(watcher, pollIntervalMs: 25, maxPolls: 2).toArray()
+        let batches = eventStream(watcher, pollInterval: time.Duration.milliseconds(25), maxPolls: 2).toArray()
         #expect(batches.count == 2)
         let events = batches[0].appending(contentsOf: batches[1])
         #expect(hasEventMatching(events, kind: .created, pathSuffix: "live2_a.txt"))
@@ -402,12 +402,12 @@ func watchSubscriptionSeesChangesBetweenReads() {
         let file = dir.childPath("notes")
         fs.writeString(file, "before")?
         return withSubscription([file]) { sub in
-            precondition((sub.poll(timeoutMs: 0)?).isEmpty)
+            precondition((sub.poll(timeout: time.Duration.zero)?).isEmpty)
             fs.append(file, "after")?
-            let changed = sub.poll(timeoutMs: 1000)?
+            let changed = sub.poll(timeout: time.Duration.seconds(1))?
             precondition(hasEventMatching(changed, kind: .modified, pathSuffix: "notes"))
             fs.rename(from: file, to: dir.childPath("renamed"))?
-            precondition(hasEventKind(sub.poll(timeoutMs: 1000)?, .renamed))
+            precondition(hasEventKind(sub.poll(timeout: time.Duration.seconds(1))?, .renamed))
             return .ok(())
         }
     }
@@ -421,7 +421,7 @@ func watchRegistrationIsClosedAfterSuccessOrFailure() {
             return .ok(sub)
         }?
         precondition(registration.isClosed())
-        precondition(registration.poll(timeoutMs: 0).isErr)
+        precondition(registration.poll(timeout: time.Duration.zero).isErr)
         registration.close()
         var saved: Subscription? = nil
         let failed: Result<Void, fs.FsError> = withSubscription([dir.path()]) { sub in
@@ -448,7 +448,7 @@ func watchSubscriptionDoesNotDeliverPartialOverflowBatches() {
         return withSubscription([dir.path()], capacity: 1) { sub in
             fs.writeString(dir.childPath("one"), "a")?
             fs.writeString(dir.childPath("two"), "b")?
-            let changes = sub.poll(timeoutMs: 1000)?
+            let changes = sub.poll(timeout: time.Duration.seconds(1))?
             precondition(changes.count == 1 && changes[0].kind == .rescan)
             precondition(changes[0].path == "")
             return .ok(())
@@ -460,13 +460,13 @@ func watchSubscriptionDoesNotDeliverPartialOverflowBatches() {
 @Test
 func watchOwningTraversalIsLazyAndFallible() {
     var calls = 0
-    for batch in batches(["/nonexistent_finch_watch_target_xyz_999"], pollIntervalMs: 0) {
+    for batch in batches(["/nonexistent_finch_watch_target_xyz_999"], pollInterval: time.Duration.zero) {
         #expect(batch.isErr)
         calls += 1
     }
     #expect(calls == 1)
     let result: Result<Void, fs.FsError> = tempfile.withTempDir(prefix: "finch-loop-") { dir in
-        let input = batches([dir.path()], pollIntervalMs: 0)
+        let input = batches([dir.path()], pollInterval: time.Duration.zero)
         var index = 0
         for batch in input {
             let events = batch?
@@ -488,7 +488,7 @@ func watchOwningTraversalIsLazyAndFallible() {
 @Test
 func emptyTraversalReportsOneErrorWithoutPolling() {
     var polls = 0
-    for batch in batches([], pollIntervalMs: 0) {
+    for batch in batches([], pollInterval: time.Duration.zero) {
         #expect(batch.isErr)
         polls += 1
         if polls > 1 { break }
@@ -501,16 +501,16 @@ func tasksShareOneSubscriptionAndCloseIt() {
     let result: Result<Void, fs.FsError> = tempfile.withTempDir(prefix: "finch-share-") { dir in
         withSubscription([dir.path()]) { sub in
             fs.writeString(dir.childPath("one"), "a")?
-            par let left = sub.poll(timeoutMs: 100)
-            par let right = sub.poll(timeoutMs: 100)
+            par let left = sub.poll(timeout: time.Duration.milliseconds(100))
+            par let right = sub.poll(timeout: time.Duration.milliseconds(100))
             let events = (left?).appending(contentsOf: right?)
             precondition(hasEventMatching(events, kind: .created, pathSuffix: "one"))
 
-            par let waiting = sub.poll(timeoutMs: 1000)
+            par let waiting = sub.poll(timeout: time.Duration.seconds(1))
             sub.close()
             let closed: Result<[WatchEvent], fs.FsError> = .err(.io("closed watch"))
             precondition(waiting == closed || waiting == .ok([]))
-            precondition(sub.poll(timeoutMs: 0) == closed)
+            precondition(sub.poll(timeout: time.Duration.zero) == closed)
             return .ok(())
         }
     }

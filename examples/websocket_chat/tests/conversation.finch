@@ -1,5 +1,6 @@
 import http
 import tasks
+@Test import time
 import websocket
 import websocket_chat
 
@@ -30,7 +31,7 @@ func conversation(_ port: Int, _ stop: tasks.Cancellation) -> Result<[String], w
 
 @Test
 func everyMemberHearsTheRoomUntilTheServerStops() {
-    let result = tasks.withTimeout(milliseconds: 5000) { () -> Result<[String], http.HttpError> in
+    let result = tasks.withTimeout(time.Duration.seconds(5)) { () -> Result<[String], http.HttpError> in
         let router = websocket_chat.routes()?
         let server = http.Server.bind("127.0.0.1:0", maxInFlight: 8)?
         let stop = tasks.Cancellation()

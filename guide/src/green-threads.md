@@ -478,15 +478,16 @@ Notice how `CancellationError<E>` keeps boundary cancellation distinct from doma
 
 ## Deadlines with `tasks.withTimeout`
 
-Bound any operation by wall-clock time using `tasks.withTimeout(milliseconds:)`:
+Bound any operation by wall-clock time using `tasks.withTimeout(_:)`:
 
 ```finch
 import tasks
+import time
 
 # enum FetchError { case offline }
 # func fetchRemoteRecord(_ id: Int) -> Result<String, FetchError> { .ok(f"record-{id}") }
 func fetchBounded(_ id: Int) -> Result<String, TimeoutError<FetchError>> {
-    tasks.withTimeout(milliseconds: 250) {
+    tasks.withTimeout(time.Duration.milliseconds(250)) {
         fetchRemoteRecord(id)
     }
 }
@@ -514,11 +515,12 @@ for the losing task to clean up.
 
 ```finch
 import tasks
+import time
 
 func main() {
     let stop = tasks.Cancellation()
     let result = tasks.withCancellation(stop) { () -> Result<Int, Never> in
-        _ = tasks.withTimeout(milliseconds: 60_000) { () -> Result<Int, Never> in
+        _ = tasks.withTimeout(time.Duration.minutes(1)) { () -> Result<Int, Never> in
             stop.cancel()
             return .ok(7)
         }
@@ -553,7 +555,7 @@ func fastestMirror() -> Int {
 
 As soon as either closure returns, the sibling is cancelled and drained before `parRace` returns the winning value.
 
-For testing or polite cooperative loops, `tasks.sleep(milliseconds: 50)` parks the current green thread without blocking its OS worker thread, and `tasks.yieldNow()` yields to other ready green threads.
+For testing or polite cooperative loops, `tasks.sleep(time.Duration.milliseconds(50))` parks the current green thread without blocking its OS worker thread, and `tasks.yieldNow()` yields to other ready green threads.
 
 ## Collection parallelism: `parMap`, `parMapOrdered`, and `parReduce`
 

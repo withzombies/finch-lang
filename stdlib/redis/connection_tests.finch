@@ -307,9 +307,9 @@ func redisOwnedConnectionClosesTheWireOnErrorOrCancellation() {
             #expect(false)
             return
         }
-        let result = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, RedisError> in
+        let result = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Int, RedisError> in
             return conn.use { _ in
-                if cancel { tasks.sleep(milliseconds: 5000) }
+                if cancel { tasks.sleep(time.Duration.seconds(5)) }
                 return .err(.closed)
             }
         }
@@ -326,9 +326,9 @@ func redisCancelledLeaseIsDiscardedAndItsPermitIsReused() {
     let net = connections.MemoryNetwork.create()
     let hub = net.listen("db")
     let pool = RedisPool.create("db", options: RedisOptions.resp2(), dialer: connections.WireDialer.memory(net), maxConnections: 1)
-    let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, RedisError> in
+    let timed = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Int, RedisError> in
         return pool.withConnection { _ in
-            tasks.sleep(milliseconds: 5000)
+            tasks.sleep(time.Duration.seconds(5))
             return .ok(1)
         }
     }

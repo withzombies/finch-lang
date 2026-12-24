@@ -516,7 +516,7 @@ enum WeatherError { case offline }
 
 func fetchWeather(_ city: String, _ calls: Atomic<Int>) -> Result<Weather, WeatherError> {
     _ = calls.add(1)
-    tasks.sleep(milliseconds: 20)   // a slow service
+    tasks.sleep(time.Duration.milliseconds(20))   // a slow service
     return .ok(Weather(degrees: city.utf8.count))
 }
 

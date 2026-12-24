@@ -103,9 +103,9 @@ func linkHeldByABlockIsForThatBlockOnly() {
         #expect(done == .ok("last") && askLine(link, "after") == .ok("after"))
         if let old = kept.read() { #expect(isRefused(askLine(old, "late"))) }
         // Nobody can know what a cancelled block has left on the server.
-        let cut = tasks.withTimeout(milliseconds: 5) {
+        let cut = tasks.withTimeout(time.Duration.milliseconds(5)) {
             link.hold { _ in
-                tasks.sleep(milliseconds: 60_000)
+                tasks.sleep(time.Duration.minutes(1))
                 return Result<Int, TestError>.ok(1)
             }
         }
@@ -187,9 +187,9 @@ func linkOfAFinishedLoanDoesNotCloseTheConnection() {
         }
         #expect(during == .ok("next") && !link.isClosed())
         // A cancelled block of the old loan closes nothing either.
-        let late: Result<Int, tasks.TimeoutError<TestError>> = tasks.withTimeout(milliseconds: 5) {
+        let late: Result<Int, tasks.TimeoutError<TestError>> = tasks.withTimeout(time.Duration.milliseconds(5)) {
             old.use { _ in
-                tasks.sleep(milliseconds: 60_000)
+                tasks.sleep(time.Duration.minutes(1))
                 return .ok(1)
             }
         }

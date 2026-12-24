@@ -3,6 +3,7 @@
 import process
 import sync
 import tasks
+import time
 
 struct Row {
     let number: Int
@@ -109,7 +110,7 @@ class Batch {
 func interrupt(_ token: tasks.Cancellation, _ prior: Int) -> Receipt {
     precondition(releases.read() == prior)
     token.cancel()
-    tasks.sleep(milliseconds: 5000)
+    tasks.sleep(time.Duration.seconds(5))
     precondition(false)
     return Receipt(id: -1)
 }

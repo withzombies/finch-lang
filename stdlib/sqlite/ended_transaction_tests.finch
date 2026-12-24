@@ -28,7 +28,7 @@ func endsByConflict<DB: sql.SqlExecutor>(_ tx: DB) {
 }
 
 func endsByTimeLimit<DB: sql.SqlExecutor>(_ tx: DB) {
-    #expect(tasks.withTimeout(milliseconds: 30) { sql.exec(tx, endlessInsert) }.isErr)
+    #expect(tasks.withTimeout(time.Duration.milliseconds(30)) { sql.exec(tx, endlessInsert) }.isErr)
 }
 
 // Everything that a block can still try, after `end` has lost its transaction.
@@ -112,7 +112,7 @@ func sqliteStatementsThatOnlyFailKeepTheTransaction() -> Result<Void, sql.SqlErr
         #expect(insertBird(tx, "old").isErr)
         // A read that is stopped loses nothing.
         let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n"
-        #expect(tasks.withTimeout(milliseconds: 30) { tx.query(endless, params: []) }.isErr)
+        #expect(tasks.withTimeout(time.Duration.milliseconds(30)) { tx.query(endless, params: []) }.isErr)
         return insertBird(tx, "new")
     }
     #expect(kept.isOk && birdsOf(db) == .ok(["new", "old"]))

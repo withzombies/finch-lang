@@ -25,6 +25,7 @@ mislead it.
 import postgres
 import sql
 import tasks
+import time
 
 func one<DB: sql.SqlExecutor>(_ db: DB, _ text: String) -> Result<Int, sql.SqlError> {
     sql.queryOne(db, text) { row in row.int("n") }
@@ -43,7 +44,7 @@ func main() -> Result<Void, sql.SqlError> {
     let ended = sql.withTransaction(pool, body: { tx in
         let pid = one(tx, "SELECT pg_backend_pid() AS n")?
         _ = admin.query(f"SELECT pg_terminate_backend({pid})", params: [])?
-        tasks.sleep(milliseconds: 200)
+        tasks.sleep(time.Duration.milliseconds(200))
         return .ok(1)
     })
     print(f"{ended!r}")
@@ -78,6 +79,7 @@ take turns. Replies reach the wrong task. `SqliteDb` does take turns.
 import postgres
 import sql
 import tasks
+import time
 
 // Eight tasks use one connection. Each asks for its own number.
 func one(_ db: postgres.PostgresConn, _ n: Int) -> Result<Int, sql.SqlError> {
@@ -87,7 +89,7 @@ func one(_ db: postgres.PostgresConn, _ n: Int) -> Result<Int, sql.SqlError> {
 func main() -> Result<Void, sql.SqlError> {
     let db = postgres.PostgresConn.connect(postgres.PostgresConfig.connect(host: "127.0.0.1", port: 55432, user: "postgres", password: "rowstest", database: "postgres"))?
     let numbers = [1, 2, 3, 4, 5, 6, 7, 8]
-    let result = tasks.withTimeout(milliseconds: 5000) { () -> Result<[Result<Int, sql.SqlError>], Never> in
+    let result = tasks.withTimeout(time.Duration.seconds(5)) { () -> Result<[Result<Int, sql.SqlError>], Never> in
         .ok(numbers.parMapOrdered(limit: 8) { n in one(db, n) })
     }
     print(if case let .ok(values) = result { f"{values!r}" } else { "expired after 5 s" })
@@ -168,6 +170,7 @@ long string.
 import sql
 import sqlite
 import tasks
+import time
 import trace
 
 func count(_ db: sqlite.SqliteDb) -> Result<Int, sql.SqlError> {
@@ -176,7 +179,7 @@ func count(_ db: sqlite.SqliteDb) -> Result<Int, sql.SqlError> {
 }
 
 func fail() -> Result<Int, sql.SqlError> {
-    tasks.sleep(milliseconds: 50)
+    tasks.sleep(time.Duration.milliseconds(50))
     return .err(.closed)
 }
 
@@ -190,7 +193,7 @@ func main() -> Result<Void, sql.SqlError> {
     let db = sqlite.inMemory()?
     let start = trace.Instant.now()
     let result = both(db)
-    print(f"{result!r} after {trace.Instant.now().elapsedMillis(since: start)} ms")
+    print(f"{result!r} after {trace.Instant.now().elapsed(since: start).asMilliseconds()} ms")
     return .ok(())
 }
 ```
@@ -208,6 +211,7 @@ cancellation.
 import sql
 import sqlite
 import tasks
+import time
 
 func nested(_ pool: sqlite.SqlitePool) -> Result<Int, sql.SqlError> {
     sql.withTransaction(pool, body: { _ in
@@ -217,7 +221,7 @@ func nested(_ pool: sqlite.SqlitePool) -> Result<Int, sql.SqlError> {
 
 func main() -> Result<Void, sql.SqlError> {
     let pool = sqlite.openPool(":memory:", maxConnections: 1)?
-    let result = tasks.withTimeout(milliseconds: 500) { nested(pool) }
+    let result = tasks.withTimeout(time.Duration.milliseconds(500)) { nested(pool) }
     match result {
         case .err(.expired) => print("expired")
         case _ => print("finished")

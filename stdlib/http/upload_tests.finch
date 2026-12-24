@@ -63,7 +63,7 @@ func rawFileStreamsInBoundedChunksAndDoesNotReplay() {
         file.writeBytes(payload)?
         let mock = MockHttpTransport.create()
         mock.on(.put, "/raw", respond: Response.statusOnly(503))
-        let client = clientWithTransport(mock).withRetries(maxAttempts: 4, delayMs: 0)
+        let client = clientWithTransport(mock).withRetries(maxAttempts: 4, delay: time.Duration.zero)
         var last = -1
         var steps = 0
         let sent = client.upload(plan) { update in
@@ -144,8 +144,8 @@ func changedLengthsAndTimeoutsDoNotProduceACompletedUpload() {
             }
             #expect(changed.isErr)
         }
-        let cancelled = client.upload(req.withTimeoutMs(100).withFile(file.path())) { update in
-            if update.sent > 0 { tasks.sleep(milliseconds: 5000) }
+        let cancelled = client.upload(req.withTimeout(time.Duration.milliseconds(100)).withFile(file.path())) { update in
+            if update.sent > 0 { tasks.sleep(time.Duration.seconds(5)) }
         }
         #expect(cancelled.err() == .some(.timeout))
         #expect(mock.recordedRequests().isEmpty)
@@ -160,7 +160,7 @@ func liveUploadSendsBinaryBodyAndReturnsRedirectWithoutFollowingIt() {
     let result: Result<Void, fs.FsError> = tempfile.withTempFile { file in
         let payload: [UInt8] = [0, 255, 13, 10, 127]
         file.writeBytes(payload)?
-        let done: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 4000) {
+        let done: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(time.Duration.seconds(4)) {
             uploadToRedirect(file.path(), payload: payload)
         }
         #expect(done.isOk)

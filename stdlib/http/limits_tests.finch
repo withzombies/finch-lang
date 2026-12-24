@@ -98,7 +98,7 @@ func checkSingleWrite(_ method: Method) {
     let mock = MockHttpTransport.create()
     mock.onAny("/timeout", outcome: .fail(.timeout))
     mock.on(method, "/busy", respond: Response.statusOnly(503))
-    let client = clientWithTransport(mock).withRetries(maxAttempts: 3, delayMs: 0)
+    let client = clientWithTransport(mock).withRetries(maxAttempts: 3, delay: time.Duration.zero)
     let timed = Request.new(method, "https://test/timeout").withText("order")
     let busy = Request.new(method, "https://test/busy").withText("order")
     precondition(client.send(timed) == .err(.timeout))
@@ -114,8 +114,8 @@ func checkSingleWrite(_ method: Method) {
 func retryDelayCountsAgainstTheRequestDeadline() {
     let mock = MockHttpTransport.create()
     mock.onGet("/wait", respond: Response.statusOnly(503))
-    let client = clientWithTransport(mock).withRetries(maxAttempts: 3, delayMs: 5000)
-    let request = Request.get("https://test/wait").withTimeoutMs(150)
+    let client = clientWithTransport(mock).withRetries(maxAttempts: 3, delay: time.Duration.seconds(5))
+    let request = Request.get("https://test/wait").withTimeout(time.Duration.milliseconds(150))
     #expect(client.send(request) == .err(.timeout))
     #expect(mock.requestCount() == 1)
 }
@@ -139,7 +139,7 @@ func aNegativeTimeoutSendsNothingAndZeroHasNoLimit() {
         #expect(NativeHttpTransport().send(late) == .err(.timeout))
     }
     #expect(mock.requestCount() == 0)
-    #expect(client.send(request.withTimeoutMs(0)).isOk)
+    #expect(client.send(request.withoutTimeout()).isOk)
 }
 
 @Test
@@ -176,8 +176,8 @@ func retryAfterIsAMinimumAndInvalidAdviceStopsReplay() {
     let mock = MockHttpTransport.create()
     mock.onGet("/busy", respond: Response.statusOnly(429).withHeader("Retry-After", "3"))
     mock.onGet("/later", respond: Response.statusOnly(503).withHeader("Retry-After", "tomorrow"))
-    let client = clientWithTransport(mock).withRetries(maxAttempts: 2, delayMs: 0)
-    let busy = Request.get("https://test/busy").withTimeoutMs(150)
+    let client = clientWithTransport(mock).withRetries(maxAttempts: 2, delay: time.Duration.zero)
+    let busy = Request.get("https://test/busy").withTimeout(time.Duration.milliseconds(150))
     #expect(client.send(busy) == .err(.timeout))
     let streamed: Result<Int, BodyError<IOError>> = client.withResponseBody(busy) { head, _ in
         .ok(head.status)

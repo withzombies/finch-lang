@@ -4,11 +4,12 @@
 // ```finch
 // import dns
 // import http
+// import time
 // func main() -> Result<Void, dns.ResolveError> {
 //     let peer = http.MockHttpTransport.create()
 //     peer.on(.post, "/dns-query", respond: http.Response.statusOnly(503))
 //     let client = dns.DnsClient.https("https://resolver.example/dns-query", using: peer)?
-//     let reply = client.query("_chat._tcp.example", type: .srv, timeoutMs: 1000)
+//     let reply = client.query("_chat._tcp.example", type: .srv, timeout: time.Duration.seconds(1))
 //     precondition(reply == .err(.httpStatus(503)))
 //     precondition(peer.recordedRequests()[0].body.suffix(4) == [0, 33, 0, 1])
 //     return .ok(())

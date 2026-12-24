@@ -24,7 +24,7 @@ func dnsOverHttpsUsesBinaryPostAndChecksTheQuestion() {
         #expect(false)
         return
     }
-    let answer = client.query("birds.test.", type: .a, timeoutMs: 2000)
+    let answer = client.query("birds.test.", type: .a, timeout: time.Duration.seconds(2))
     guard case let .ok(reply) = answer, reply.records.count == 1 else {
         #expect(false)
         return
@@ -42,8 +42,8 @@ func dnsOverHttpsUsesBinaryPostAndChecksTheQuestion() {
     #expect(request.headers.contentType() == .some("application/dns-message"))
     #expect(request.headers.get("accept") == .some("application/dns-message"))
     #expect(!request.followRedirects && request.timeoutMs == 2000 && request.maxResponseBytes == .some(65_535))
-    #expect(client.query("birds.test", type: .aaaa, timeoutMs: 2000) == .err(.protocolError))
-    #expect(client.query("other.test", type: .a, timeoutMs: 2000) == .err(.protocolError))
+    #expect(client.query("birds.test", type: .aaaa, timeout: time.Duration.seconds(2)) == .err(.protocolError))
+    #expect(client.query("other.test", type: .a, timeout: time.Duration.seconds(2)) == .err(.protocolError))
 }
 
 @Test
@@ -61,12 +61,12 @@ func dnsOverHttpsKeepsHttpAndDnsFailuresSeparate() {
     mock.enqueue(.post, "/query", outcome: .respond(http.Response.bytes(200, body, contentType: "application/dns-message")))
     mock.enqueue(.post, "/query", outcome: .fail(.timeout))
     mock.enqueue(.post, "/query", outcome: .fail(.transport("unavailable")))
-    #expect(client.query("birds.test", type: .a, timeoutMs: 2000) == .err(.httpStatus(302)))
-    #expect(client.query("birds.test", type: .a, timeoutMs: 2000) == .err(.httpStatus(503)))
-    #expect(client.query("birds.test", type: .a, timeoutMs: 2000) == .err(.protocolError))
-    #expect(client.query("birds.test", type: .a, timeoutMs: 2000) == .err(.nxDomain("birds.test")))
-    #expect(client.query("birds.test", type: .a, timeoutMs: 2000) == .err(.timedOut))
-    guard case .err(.httpsTransport(_)) = client.query("birds.test", type: .a, timeoutMs: 2000) else {
+    #expect(client.query("birds.test", type: .a, timeout: time.Duration.seconds(2)) == .err(.httpStatus(302)))
+    #expect(client.query("birds.test", type: .a, timeout: time.Duration.seconds(2)) == .err(.httpStatus(503)))
+    #expect(client.query("birds.test", type: .a, timeout: time.Duration.seconds(2)) == .err(.protocolError))
+    #expect(client.query("birds.test", type: .a, timeout: time.Duration.seconds(2)) == .err(.nxDomain("birds.test")))
+    #expect(client.query("birds.test", type: .a, timeout: time.Duration.seconds(2)) == .err(.timedOut))
+    guard case .err(.httpsTransport(_)) = client.query("birds.test", type: .a, timeout: time.Duration.seconds(2)) else {
         #expect(false)
         return
     }
@@ -83,13 +83,13 @@ func dnsRejectsInvalidEndpointsAndQuestionsBeforeConnecting() {
         #expect(false)
         return
     }
-    #expect(client.query("birds.test", type: .txt, timeoutMs: 0) == .err(.timedOut))
-    #expect(client.query("a..b", type: .txt, timeoutMs: 2000) == .err(.invalidHost("a..b")))
-    #expect(client.query("café.example", type: .txt, timeoutMs: 2000) == .err(.internationalName("café.example")))
+    #expect(client.query("birds.test", type: .txt, timeout: time.Duration.zero) == .err(.timedOut))
+    #expect(client.query("a..b", type: .txt, timeout: time.Duration.seconds(2)) == .err(.invalidHost("a..b")))
+    #expect(client.query("café.example", type: .txt, timeout: time.Duration.seconds(2)) == .err(.internationalName("café.example")))
     #expect(mock.requestCount() == 0)
     guard case let .ok(zero) = SocketAddress.parse("127.0.0.1:0") else {
         #expect(false)
         return
     }
-    #expect(DnsClient.tcp(zero).query("x.test", type: .a, timeoutMs: 10) == .err(.invalidHost(zero.description())))
+    #expect(DnsClient.tcp(zero).query("x.test", type: .a, timeout: time.Duration.milliseconds(10)) == .err(.invalidHost(zero.description())))
 }

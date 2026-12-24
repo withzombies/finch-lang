@@ -35,11 +35,11 @@ func sqliteRowsEndTheStatementOnEveryExit() {
         #expect(firstRow(db, endless) == .ok(1))
         // An open statement would lock the table.
         _ = db.execBatch("DROP TABLE t; CREATE TABLE t (n INTEGER)")?
-        let cancelled = tasks.withTimeout(milliseconds: 50) {
+        let cancelled = tasks.withTimeout(time.Duration.milliseconds(50)) {
             db.withRows(endless, params: []) { rows in
                 for row in rows {
                     _ = row?
-                    tasks.sleep(milliseconds: 5000)
+                    tasks.sleep(time.Duration.seconds(5))
                 }
                 return .ok(0)
             }
@@ -116,7 +116,7 @@ func sqliteRowsWaitForAnotherConnectionThatWrites() {
             return owner.pinned { owner in
                 _ = owner.execBatch("BEGIN EXCLUSIVE")?
                 par let read = firstRow(reader, "SELECT n FROM t")
-                tasks.sleep(milliseconds: 50)
+                tasks.sleep(time.Duration.milliseconds(50))
                 _ = owner.execBatch("COMMIT")?
                 return read
             }

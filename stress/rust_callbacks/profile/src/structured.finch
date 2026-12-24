@@ -1,6 +1,7 @@
 // A cancellation must reach all descendants, release everything they own,
 // and leave unrelated work in the enclosing scope runnable.
 import tasks
+import time
 
 class Counts {
     let acquired: Atomic<Int> = Atomic(0)
@@ -12,7 +13,7 @@ class Counts {
 func waitForStop(_ counts: Counts) -> Int {
     scoped(acquire: { counts.acquired.add(1) }) { _ in
         _ = counts.entered.add(1)
-        tasks.sleep(milliseconds: 60_000)
+        tasks.sleep(time.Duration.minutes(1))
         _ = counts.resumed.add(1)
     } onExit: { _ in
         _ = counts.cleaned.add(1)
@@ -65,7 +66,7 @@ func cancelTree() {
     precondition(counts.cleaned.read() == branches * leaves)
     precondition(counts.resumed.read() == 0 && trace.value() == -1)
     // No cancellation should follow the parent into a fresh wait.
-    tasks.sleep(milliseconds: 1)
+    tasks.sleep(time.Duration.milliseconds(1))
     precondition(!tasks.Cancellation().isCancelled())
 }
 
@@ -195,19 +196,19 @@ func alreadyCancelled() {
 
 func discardTimeouts() {
     for i in 0..<256 {
-        let result = tasks.withTimeout(milliseconds: 60_000) { () -> Result<Int, Never> in
+        let result = tasks.withTimeout(time.Duration.minutes(1)) { () -> Result<Int, Never> in
             return .ok(i)
         }
         precondition(result.ok() == .some(i))
     }
-    let expired = tasks.withTimeout(milliseconds: 10) { () -> Result<Int, Never> in
-        tasks.sleep(milliseconds: 60_000)
+    let expired = tasks.withTimeout(time.Duration.milliseconds(10)) { () -> Result<Int, Never> in
+        tasks.sleep(time.Duration.minutes(1))
         precondition(false)
         return .ok(1)
     }
     guard case .err(.expired) = expired else { precondition(false); return }
     let counts = Counts()
-    let busy = tasks.withTimeout(milliseconds: 10) { () -> Result<Int, Never> in
+    let busy = tasks.withTimeout(time.Duration.milliseconds(10)) { () -> Result<Int, Never> in
         .ok(busyChild(counts))
     }
     guard case .err(.expired) = busy else { precondition(false); return }
@@ -215,7 +216,7 @@ func discardTimeouts() {
     // A deadline can expire before the body starts on a busy host.
     precondition(counts.cleaned.read() == counts.acquired.read())
     precondition(counts.entered.read() <= counts.acquired.read() && counts.acquired.read() <= 1)
-    precondition(tasks.remainingMilliseconds() == nil)
+    precondition(tasks.remainingTime() == nil)
 }
 
 actor Gate { var turns: Int }

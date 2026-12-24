@@ -232,11 +232,11 @@ impl<D: TestedDriver & Send> Kit<D> where D.Failure: Debug {
     func cancelledBlock(_ connection: D.Connection) {
         // `blocks` reports a driver without blocks.
         if self.driver.block(connection, { held in self.ask(held, 0) }).isNone { return }
-        let cut = tasks.withTimeout(milliseconds: 50) {
+        let cut = tasks.withTimeout(time.Duration.milliseconds(50)) {
             self.inBlock(connection) { held in
                 _ = self.ask(held, 1)
                 _ = self.driver.leaveOpen(held)
-                tasks.sleep(milliseconds: 60_000)
+                tasks.sleep(time.Duration.minutes(1))
                 return self.ask(held, 2)
             }
         }
@@ -277,7 +277,7 @@ impl<D: TestedDriver & Send> Kit<D> where D.Failure: Debug {
     }
 
     func insideThePool() {
-        let pool = Pool.of(self.driver, limit: 1).waitingAtMost(milliseconds: 5000)
+        let pool = Pool.of(self.driver, limit: 1).waitingAtMost(time.Duration.seconds(5))
         let start = rt_monotonic_micros()
         let outer = pool.withConnection { c in
             let inner = pool.withConnection { other in self.ask(other, 1) }
@@ -296,7 +296,7 @@ impl<D: TestedDriver & Send> Kit<D> where D.Failure: Debug {
             self.skip("a server that hangs up")
         } else {
             // The news needs a moment to arrive.
-            tasks.sleep(milliseconds: 200)
+            tasks.sleep(time.Duration.milliseconds(200))
             let next = pool.withConnection { c in self.ask(c, 12) }
             self.expect(next.ok() == .some(12), "the pool lent a connection that the server had closed")
         }
@@ -308,7 +308,7 @@ impl<D: TestedDriver & Send> Kit<D> where D.Failure: Debug {
     func cancelling(_ calls: Int) {
         let pool = self.pool()
         let cut = upTo(calls).parMap(limit: 64) { n in
-            let answer = tasks.withTimeout(milliseconds: n % 6) {
+            let answer = tasks.withTimeout(time.Duration.milliseconds(n % 6)) {
                 pool.withConnection { c in
                     if n % 2 == 0 { self.ask(c, n) } else { self.driver.slowNumber(c, n) ?? self.ask(c, n) }
                 }
@@ -322,15 +322,15 @@ impl<D: TestedDriver & Send> Kit<D> where D.Failure: Debug {
         for connection in upTo(self.limit).map({ _ in self.open() }) {
             if let connection = connection { self.driver.close(connection) }
         }
-        tasks.sleep(milliseconds: 100)
+        tasks.sleep(time.Duration.milliseconds(100))
         // All connections at the same time, so that a lost one is missed.
         let inside = Atomic(0)
         let together = upTo(self.limit).parMap(limit: self.limit) { n in
-            let answer = pool.waitingAtMost(milliseconds: 10_000).withConnection { c in
+            let answer = pool.waitingAtMost(time.Duration.seconds(10)).withConnection { c in
                 _ = inside.add(1)
                 var looks = 0
                 while inside.read() < self.limit && looks < 10_000 {
-                    tasks.sleep(milliseconds: 1)
+                    tasks.sleep(time.Duration.milliseconds(1))
                     looks += 1
                 }
                 self.expect(inside.read() == self.limit, "a connection did not come back after cancelled requests")
@@ -351,7 +351,7 @@ impl<D: TestedDriver & Send> Kit<D> where D.Failure: Debug {
         var last = self.driver.open()
         for _ in 0..<100 {
             if last.isOk { break }
-            tasks.sleep(milliseconds: 100)
+            tasks.sleep(time.Duration.milliseconds(100))
             last = self.driver.open()
         }
         if let error = last.err() { self.expect(false, f"cannot open a connection: {error!r}") }
@@ -379,7 +379,7 @@ impl<D: TestedDriver & Send> Kit<D> where D.Failure: Debug {
             interruption.set(.none)
             guard let connection = self.open() else { return }
             interruption.set(fault(bytes))
-            let answer = tasks.withTimeout(milliseconds: 50) { self.ask(connection, 1234) }
+            let answer = tasks.withTimeout(time.Duration.milliseconds(50)) { self.ask(connection, 1234) }
             interruption.set(.none)
             let isWhole = answer.ok() == .some(1234)
             if !isWhole {
