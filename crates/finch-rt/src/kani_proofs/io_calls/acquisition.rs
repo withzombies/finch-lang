@@ -26,6 +26,17 @@ fn missing_listener(omitted: bool) {
             "missing listener takes priority over a missing result"
         );
         assert_eq!(rt_finch_listener_local_port(null_mut()), 0);
+        let mut endpoint = dangling_mut();
+        let text = if omitted {
+            null_mut()
+        } else {
+            &raw mut endpoint
+        };
+        assert!(
+            rt_finch_listener_local_endpoint(null_mut(), text, &mut error) == IOERR_CLOSED
+                && endpoint == dangling_mut(),
+            "a missing listener has no address"
+        );
         rt_finch_listener_close(null_mut());
     }
     assert!(

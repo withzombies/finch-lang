@@ -127,10 +127,16 @@ impl WireListener {
         return .ok(.tcp(l))
     }
 
-    /// The dialable endpoint (`"127.0.0.1:<port>"` or the memory endpoint name).
+    /// The endpoint to connect to from this machine, or the memory endpoint name. A TCP
+    /// listener on every address (`0.0.0.0` or `[::]`) gives the loopback address of its family.
     pub func endpoint() -> String {
         match self {
-            case let .tcp(l) => f"127.0.0.1:{l.localPort()}"
+            case let .tcp(l) => {
+                let port = l.localPort()
+                guard case let .ok(local) = l.localAddress() else { return f"127.0.0.1:{port}" }
+                if !local.address().isUnspecified() { return local.description() }
+                return if local.address().family() == .ipv6 { f"[::1]:{port}" } else { f"127.0.0.1:{port}" }
+            }
             case let .memory(m) => m.endpoint
         }
     }

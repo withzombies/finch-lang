@@ -308,6 +308,31 @@ pub unsafe extern "C" fn rt_finch_listener_local_port(listener: *mut ObjHeader) 
     resource.local_port().into()
 }
 
+/// Writes the bound address of `listener` as text.
+///
+/// # Safety
+/// Non-null pointers are a live Finch listener and two disjoint writable slots.
+// SAFETY: The caller retains a listener claim through this call.
+// KANI: proof_io_absent_listener
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_finch_listener_local_endpoint(
+    listener: *mut ObjHeader,
+    out_ok: *mut *mut BufferHeader,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    // SAFETY: The caller holds the resource through this call and
+    // lends each selected output slot exclusively.
+    // KANI: proof_io_absent_listener
+    let Some((resource, reply)) =
+        (unsafe { call::request(&listener, &LISTENER, &out_ok, &out_err_msg) })
+    else {
+        return IOERR_CLOSED;
+    };
+    reply.finish(Ok(resource.local_addr()), |address| {
+        alloc_finch_string(&address.to_string())
+    })
+}
+
 /// Closes `listener` idempotently without parking (exit-action safe).
 ///
 /// # Safety

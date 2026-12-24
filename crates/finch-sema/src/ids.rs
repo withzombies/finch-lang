@@ -615,6 +615,7 @@ well_known! {
     SharedFileReader = 506,
     SharedFileSize = 507,
     SocketFinishMethod = 508,
+    ListenerLocalEndpoint = 510,
 }
 
 impl WellKnown {

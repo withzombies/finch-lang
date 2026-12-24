@@ -387,6 +387,7 @@ runtime_symbols! {
     RT_FINCH_FILE_WRITE_ALL(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_write_all", parks;
     RT_FINCH_FILE_WRITE_BYTES(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_finch_file_write_bytes", parks;
     RT_FINCH_LISTENER_LOCAL_PORT(Ptr) -> I64 = "rt_finch_listener_local_port";
+    RT_FINCH_LISTENER_LOCAL_ENDPOINT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_listener_local_endpoint";
     RT_FINCH_LISTENER_CLOSE(Ptr) = "rt_finch_listener_close";
     RT_FINCH_UDP_RECEIVED(Ptr) = "rt_finch_udp_received";
     RT_FINCH_UDP_CLOSE(Ptr) = "rt_finch_udp_close";

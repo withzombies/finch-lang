@@ -46,6 +46,9 @@ impl SemaContext {
                 parks("rt_finch_udp_dropped", refused);
             UdpReceived "rt_finch_udp_received"(receiver()) -> Ty::Void;
             UdpClose "rt_finch_udp_close"(receiver()) -> Ty::Void, exit_safe();
+            ListenerLocalEndpoint "rt_finch_listener_local_endpoint"(
+                arg("listener", handle(WellKnown::Listener, []))
+            ) -> io_result(Ty::String), exit_safe();
         }
     }
 

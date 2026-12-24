@@ -29,6 +29,12 @@ impl Listener {
     pub static func bind(address: SocketAddress) -> Result<Listener, IOError> {
         Listener.bind(address.description())
     }
+
+    /// Return the bound address, including the port chosen by the OS.
+    pub func localAddress() -> Result<SocketAddress, IOError> {
+        let endpoint = rt_finch_listener_local_endpoint(self)?
+        return SocketAddress.parse(endpoint).mapError { _ in IOError.other("invalid local endpoint") }
+    }
 }
 
 // Tests

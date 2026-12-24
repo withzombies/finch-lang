@@ -944,7 +944,7 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(1);
 #[derive(Clone)]
 pub struct Listener {
     inner: Arc<SocketInner>,
-    local_port: u16,
+    local: SocketAddr,
 }
 
 impl Listener {
@@ -963,21 +963,25 @@ impl Listener {
         socket.bind(&addr.into()).map_err(io_error)?;
         // The kernel lowers this to its own limit for waiting connections.
         socket.listen(i32::MAX).map_err(io_error)?;
-        let local_port = socket
+        let local = socket
             .local_addr()
             .map_err(io_error)?
             .as_socket()
-            .ok_or(IoError::InvalidInput)?
-            .port();
+            .ok_or(IoError::InvalidInput)?;
         Ok(Self {
             inner: SocketInner::from_configured_fd(socket),
-            local_port,
+            local,
         })
+    }
+
+    /// The address this listener was bound to, also after it closed.
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local
     }
 
     /// Returns the local TCP port this listener is bound to.
     pub fn local_port(&self) -> u16 {
-        self.local_port
+        self.local.port()
     }
 
     /// Cooperatively accept one connection, in order among live waiters. A lost

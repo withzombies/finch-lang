@@ -307,3 +307,22 @@ func wireWaitsForTheRestOfAMessageWithoutTakingWhatArrived() {
     server.close()
     #expect(client.waitForMore() == .err(.closed))
 }
+
+@Test
+func wireListenerNamesAnEndpointThatAcceptsConnections() {
+    for (bound, start) in [("127.0.0.1:0", "127.0.0.1:"), ("[::1]:0", "[::1]:"), ("0.0.0.0:0", "127.0.0.1:"), ("[::]:0", "[::1]:")] {
+        guard case let .ok(listener) = WireListener.bindTcp(bound) else {
+            #expect(false)
+            continue
+        }
+        let connected: Result<Void, IOError> = listener.use { listener in
+            #expect(listener.endpoint().hasPrefix(start))
+            let client = io.Socket.connect(listener.endpoint())?
+            let served = listener.accept()?
+            served.close()
+            client.close()
+            return .ok(())
+        }
+        #expect(connected == .ok(()))
+    }
+}

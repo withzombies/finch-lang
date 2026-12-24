@@ -75,6 +75,7 @@ pub(super) fn plain(wk: WellKnown) -> Option<&'static str> {
         ListenerBindMethod => RT_FINCH_LISTENER_BIND,
         ListenerAcceptMethod => RT_FINCH_LISTENER_ACCEPT,
         ListenerLocalPortMethod => RT_FINCH_LISTENER_LOCAL_PORT,
+        ListenerLocalEndpoint => RT_FINCH_LISTENER_LOCAL_ENDPOINT,
         ListenerCloseMethod => RT_FINCH_LISTENER_CLOSE,
         UdpBind => RT_FINCH_UDP_BIND,
         UdpConnect => RT_FINCH_UDP_CONNECT,

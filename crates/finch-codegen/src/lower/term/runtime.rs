@@ -256,6 +256,7 @@ pub(crate) fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
         | RT_FINCH_LISTENER_ACCEPT
         | RT_FINCH_UDP_BIND
         | RT_FINCH_UDP_CONNECT
+        | RT_FINCH_LISTENER_LOCAL_ENDPOINT
         | RT_FINCH_UDP_LOCAL
         | RT_FINCH_UDP_PEER
         | RT_FINCH_UDP_SEND
