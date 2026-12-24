@@ -754,6 +754,9 @@
     "claim-frame-lose-result",
     "claim-frame-swap-arguments"
   ],
+  "kani_proofs::scope_and_sync::proof_mutex_in_its_object": [
+    "mutex-note-address-of-lock"
+  ],
   "kani_proofs::scope_and_sync::proof_mutex_note": [
     "mutex-forget-note",
     "mutex-note-owned"

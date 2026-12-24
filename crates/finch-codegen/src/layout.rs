@@ -7,7 +7,7 @@ pub(crate) use packing::{Packing, TaggedUnion};
 use std::collections::HashMap;
 
 use cranelift_codegen::ir::types;
-use finch_abi::{ExistentialBox, OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE};
+use finch_abi::{ExistentialBox, MUTEX_VALUE_OFFSET, OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE};
 use finch_mir::{ClassId, ClassKind, EnumId, MirModule, MirType, StructId};
 
 /// Round a known layout up to a power of two. Use `checked_align_up`
@@ -125,8 +125,13 @@ pub struct ClassLayout {
 impl ClassLayout {
     /// The allocation that holds these fields behind an object header.
     fn holding(payload: StructLayout) -> Self {
+        Self::behind(OBJ_HEADER_SIZE, payload)
+    }
+
+    /// The same with the first `start` bytes for the header and the runtime.
+    fn behind(start: usize, payload: StructLayout) -> Self {
         let alloc_align = OBJ_HEADER_ALIGN.max(payload.align);
-        let payload_offset = align_up(OBJ_HEADER_SIZE, payload.align);
+        let payload_offset = align_up(start, payload.align);
         Self {
             alloc_size: align_up(payload_offset + payload.size, alloc_align),
             alloc_align,
@@ -399,16 +404,20 @@ impl LayoutCache {
     /// Computes and caches the heap object layout of `ClassId`.
     pub fn class_layout(&mut self, module: &MirModule, id: ClassId) -> &ClassLayout {
         if !self.classes.contains_key(&id) {
-            let fields = module
-                .class_def(id)
-                .map_or(&[][..], |def| def.fields.as_slice());
-            let start = match module.class_def(id).map(|def| &def.kind) {
+            let class = module.class_def(id);
+            let fields = class.map_or(&[][..], |def| def.fields.as_slice());
+            let kind = class.map(|def| &def.kind);
+            let start = match kind {
                 Some(ClassKind::ClosureEnv) => code_word(module),
                 _ => 0,
             };
             let fields = fields.iter().map(|f| (&f.ty, f.is_weak));
             let fields = self.record_at(module, start, fields);
-            self.classes.insert(id, ClassLayout::holding(fields));
+            let layout = match kind {
+                Some(ClassKind::MutexStorage) => ClassLayout::behind(MUTEX_VALUE_OFFSET, fields),
+                _ => ClassLayout::holding(fields),
+            };
+            self.classes.insert(id, layout);
         }
         &self.classes[&id]
     }

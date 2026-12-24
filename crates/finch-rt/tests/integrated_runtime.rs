@@ -62,7 +62,7 @@ use finch_rt::scope::{
 use finch_rt::sync::{
     Channel, ChannelRecvError, Interruption, Mutex, Service, rt_atomic_add, rt_atomic_fetch_add,
     rt_atomic_new, rt_atomic_read, rt_atomic_store, rt_channel_close, rt_channel_new,
-    rt_channel_recv, rt_channel_send, rt_mutex_lock, rt_mutex_lock_multi, rt_mutex_new,
+    rt_channel_recv, rt_channel_send, rt_mutex_init, rt_mutex_lock, rt_mutex_lock_multi,
     rt_mutex_unlock, rt_mutex_unlock_multi, rt_semaphore_acquire, rt_semaphore_acquire_within,
     rt_semaphore_new, rt_semaphore_release, rt_semaphore_try_acquire, rt_service_call,
     rt_service_close, rt_service_new, rt_service_serve, run_in_fresh_task, scheduler_hooks,
@@ -116,8 +116,8 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
             finch_rt::sync::service::rt_module_service as *const () as usize,
         ),
         (
-            symbols::RT_MUTEX_FREE,
-            finch_rt::sync::mutex::rt_mutex_free as *const () as usize,
+            symbols::RT_MUTEX_DESTROY,
+            finch_rt::sync::mutex::rt_mutex_destroy as *const () as usize,
         ),
         (
             symbols::RT_STRING_CLUSTER_AT,
@@ -415,7 +415,11 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
             symbols::RT_ATOMIC_FETCH_ADD,
             rt_atomic_fetch_add as *const () as usize,
         ),
-        (symbols::RT_MUTEX_NEW, rt_mutex_new as *const () as usize),
+        (symbols::RT_MUTEX_INIT, rt_mutex_init as *const () as usize),
+        (
+            symbols::RT_MUTEX_ADDRESS,
+            finch_rt::sync::rt_mutex_address as *const () as usize,
+        ),
         (symbols::RT_MUTEX_LOCK, rt_mutex_lock as *const () as usize),
         (
             symbols::RT_MUTEX_UNLOCK,

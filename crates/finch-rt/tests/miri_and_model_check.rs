@@ -9,7 +9,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use core::mem::{align_of, size_of};
+use core::mem::{MaybeUninit, align_of, size_of};
 use core::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
@@ -50,14 +50,14 @@ use finch_rt::sched::park::{
 use finch_rt::sched::poller_kqueue::{FakePoller, PollDirection};
 use finch_rt::scope::{rt_scope_begin, rt_scope_cancel, rt_scope_drain, rt_scope_end, with_scope};
 use finch_rt::sync::{
-    AtomicInt, Channel, Interruption, Mutex, PermitAttempt, Semaphore, Service, rt_atomic_add,
-    rt_atomic_fetch_add, rt_atomic_free, rt_atomic_new, rt_atomic_read, rt_atomic_store,
-    rt_channel_close, rt_channel_free, rt_channel_new, rt_channel_recv, rt_channel_send,
-    rt_mutex_free, rt_mutex_lock_multi, rt_mutex_new, rt_mutex_unlock_multi, rt_semaphore_acquire,
-    rt_semaphore_free, rt_semaphore_new, rt_semaphore_release, rt_semaphore_try_acquire,
-    rt_service_call_closure, rt_service_close, rt_service_free, rt_service_new,
-    rt_service_serve_closure, run_in_fresh_task, scheduler_hooks, with_locks_2, with_locks_3,
-    with_locks_10,
+    AtomicInt, Channel, Interruption, Mutex, PermitAttempt, RtMutex, Semaphore, Service,
+    rt_atomic_add, rt_atomic_fetch_add, rt_atomic_free, rt_atomic_new, rt_atomic_read,
+    rt_atomic_store, rt_channel_close, rt_channel_free, rt_channel_new, rt_channel_recv,
+    rt_channel_send, rt_mutex_destroy, rt_mutex_init, rt_mutex_lock_multi, rt_mutex_unlock_multi,
+    rt_semaphore_acquire, rt_semaphore_free, rt_semaphore_new, rt_semaphore_release,
+    rt_semaphore_try_acquire, rt_service_call_closure, rt_service_close, rt_service_free,
+    rt_service_new, rt_service_serve_closure, run_in_fresh_task, scheduler_hooks, with_locks_2,
+    with_locks_3, with_locks_10,
 };
 
 // ===========================================================================
@@ -1152,16 +1152,19 @@ fn miri_multithreaded_sync_primitives_with_locks_and_fake_poller() {
     run_in_fresh_task(|_| {
         // SAFETY: Allocates and frees C ABI mutexes, semaphore, and channel cleanly.
         unsafe {
-            let rm1 = rt_mutex_new(0);
-            let rm2 = rt_mutex_new(0);
-            let pair = [rm2, rm1];
+            let mut objects = [(); 2].map(|()| MaybeUninit::<RtMutex>::uninit());
+            let pair = objects.each_mut().map(MaybeUninit::as_mut_ptr);
+            for mutex in pair {
+                rt_mutex_init(mutex);
+            }
             assert_eq!(
                 rt_mutex_lock_multi(pair.as_ptr(), pair.len()),
                 CallStatus::Ok.as_u8()
             );
             rt_mutex_unlock_multi(pair.as_ptr(), pair.len());
-            rt_mutex_free(rm1);
-            rt_mutex_free(rm2);
+            for mutex in pair {
+                rt_mutex_destroy(mutex);
+            }
 
             let original = rt_semaphore_new(1);
             let rs = original;

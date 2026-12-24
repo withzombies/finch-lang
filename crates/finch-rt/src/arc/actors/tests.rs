@@ -12,9 +12,9 @@ use crate::arc::{
 use crate::collections::array::{
     array_elem_ops_rc, array_new_cyclic, rt_array_data_ptr, rt_array_push,
 };
-use crate::sync::mutex::{RtMutex, rt_mutex_free, rt_mutex_lock, rt_mutex_new};
+use crate::sync::mutex::{RtMutex, rt_mutex_destroy, rt_mutex_init, rt_mutex_lock};
 use crate::sync::{rt_actor_enter, rt_actor_exit, rt_mutex_unlock};
-use finch_abi::{OBJ_HEADER_SIZE, TypeDesc, TypeFlags, VisitCallbackFn};
+use finch_abi::{MUTEX_VALUE_OFFSET, OBJ_HEADER_SIZE, TypeDesc, TypeFlags, VisitCallbackFn};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex};
 
@@ -211,6 +211,8 @@ fn a_mutex_is_read_only_while_no_task_can_own_it() {
             .union(TypeFlags::IS_MUTEX)
             .union(TypeFlags::SHAREABLE)
             .union(TypeFlags::CAN_CYCLE),
+        size: MUTEX_VALUE_OFFSET,
+        payload_offset: MUTEX_VALUE_OFFSET,
         destroy_fields: Some(free_lock),
         visit_strong: Some(visit_value),
         ..ACTOR
@@ -218,13 +220,13 @@ fn a_mutex_is_read_only_while_no_task_can_own_it() {
     static VISITS: AtomicUsize = AtomicUsize::new(0);
 
     extern "C" fn free_lock(payload: *mut u8) {
-        // SAFETY: The box owns its lock and is destroyed once.
-        unsafe { rt_mutex_free(payload.cast::<*mut RtMutex>().read()) };
+        // SAFETY: The object owns its lock and is destroyed once.
+        unsafe { rt_mutex_destroy(mutex_of(payload)) };
     }
 
     extern "C" fn visit_value(payload: *mut u8, _: VisitCallbackFn, _: *mut u8) {
-        // SAFETY: The payload starts with the address of a live lock.
-        let lock = unsafe { &*payload.cast::<*mut RtMutex>().read() };
+        // SAFETY: The payload belongs to a live object with a lock.
+        let lock = unsafe { &*mutex_of(payload) };
         assert!(lock.is_noted(), "another task could replace the value");
         VISITS.fetch_add(1, Ordering::SeqCst);
     }
@@ -235,9 +237,9 @@ fn a_mutex_is_read_only_while_no_task_can_own_it() {
     // on the box into it. The pins are the only other claims.
     unsafe {
         let actor = rt_alloc_obj(&ACTOR);
-        let lock = rt_mutex_new(0);
         let boxed = crate::arc::alloc_obj_shared(&BOX);
-        boxed.add(1).cast::<*mut RtMutex>().write(lock);
+        let lock = boxed.cast::<RtMutex>();
+        rt_mutex_init(lock);
         actor.add(1).cast::<Object>().write(boxed);
         let scan = || {
             let mut search = Search::begin(|| vec![actor]);
@@ -975,28 +977,39 @@ fn an_actor_that_dies_in_the_middle_of_a_search_is_not_read() {
     }
 }
 
+/// The object with the lock in front of this value.
+///
+/// # Safety
+/// `payload` is the value of an object with the flag `IS_MUTEX`.
+unsafe fn mutex_of(payload: *mut u8) -> *mut RtMutex {
+    // SAFETY: The caller has a value at this distance from its object.
+    unsafe { payload.sub(MUTEX_VALUE_OFFSET).cast() }
+}
+
 static BOX: TypeDesc = TypeDesc {
     type_id: 0xAC10_0015,
     flags: TypeFlags::IS_CLASS
         .union(TypeFlags::IS_MUTEX)
         .union(TypeFlags::SHAREABLE)
         .union(TypeFlags::CAN_CYCLE),
+    size: MUTEX_VALUE_OFFSET + size_of::<Object>(),
+    payload_offset: MUTEX_VALUE_OFFSET,
     destroy_fields: Some(free_box),
     visit_strong: Some(visit_value),
     ..ACTOR
 };
 
 extern "C" fn free_box(payload: *mut u8) {
-    // SAFETY: The box owns its lock and its value and is destroyed once.
+    // SAFETY: The object owns its lock and its value and is destroyed once.
     unsafe {
-        rt_mutex_free(payload.cast::<*mut RtMutex>().read());
-        rt_rc_dec(payload.cast::<Object>().add(1).read());
+        rt_mutex_destroy(mutex_of(payload));
+        rt_rc_dec(payload.cast::<Object>().read());
     }
 }
 
 extern "C" fn visit_value(payload: *mut u8, cb: VisitCallbackFn, ctx: *mut u8) {
-    // SAFETY: The value follows the lock and is a claim or null.
-    cb(unsafe { payload.cast::<Object>().add(1).read() }, ctx);
+    // SAFETY: The payload is the value, a claim or null.
+    cb(unsafe { payload.cast::<Object>().read() }, ctx);
 }
 
 /// An actor that owns a mutex with an array as its value. Returns both, and the
@@ -1007,10 +1020,10 @@ fn actor_with_a_mutex() -> (Object, *mut RtMutex, *mut Object) {
     unsafe {
         let actor = rt_alloc_obj(&ACTOR);
         open(actor);
-        let lock = rt_mutex_new(0);
         let boxed = crate::arc::alloc_obj_shared(&BOX);
-        boxed.add(1).cast::<*mut RtMutex>().write(lock);
-        let value = boxed.add(1).cast::<Object>().add(1);
+        let lock = boxed.cast::<RtMutex>();
+        rt_mutex_init(lock);
+        let value = boxed.cast::<u8>().add(MUTEX_VALUE_OFFSET).cast::<Object>();
         value.write(array_of_links(20));
         actor.add(1).cast::<Object>().write(boxed);
         rt_actor_exit(actor);

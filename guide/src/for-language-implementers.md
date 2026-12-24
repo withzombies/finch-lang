@@ -264,6 +264,10 @@ code that makes it, so other closures of the same type stay small. Elements
 of a captured array and messages to an actor also stay small. A captured
 actor is such an object too.
 
+A `Mutex` is one object as well. The lock lies between the header and the
+value, so a task that has the object has the lock with it. The runtime makes
+the lock after the allocation and ends it when the last claim is gone.
+
 ### Who owes the next release?
 
 A callback receives a borrowed pointer. It wants to keep that object

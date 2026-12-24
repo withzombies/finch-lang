@@ -47,9 +47,10 @@ pub use diagnostics::{
 };
 pub use mutex::{
     MultiMutexGuard, Mutex, MutexError, MutexGrant, RawMutexCore, RtMutex, acquire_multi_cores,
-    acquire_multi_cores_with_hook, rt_mutex_free, rt_mutex_lock, rt_mutex_lock_multi, rt_mutex_new,
-    rt_mutex_unlock, rt_mutex_unlock_multi, with_locks_2, with_locks_3, with_locks_4, with_locks_5,
-    with_locks_6, with_locks_7, with_locks_8, with_locks_9, with_locks_10, with_locks_slice,
+    acquire_multi_cores_with_hook, rt_mutex_address, rt_mutex_destroy, rt_mutex_init,
+    rt_mutex_lock, rt_mutex_lock_multi, rt_mutex_unlock, rt_mutex_unlock_multi, with_locks_2,
+    with_locks_3, with_locks_4, with_locks_5, with_locks_6, with_locks_7, with_locks_8,
+    with_locks_9, with_locks_10, with_locks_slice,
 };
 pub use semaphore::{
     NoPermit, PermitAttempt, PermitGuard, RtSemaphore, Semaphore, SemaphoreStats,

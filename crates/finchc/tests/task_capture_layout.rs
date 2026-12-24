@@ -9,7 +9,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use common::{build_finch_profile, run_bounded, run_watched};
-use finch_abi::{CACHE_LINE_BYTES, SupportedTarget, TypeDesc};
+use finch_abi::{CACHE_LINE_BYTES, MUTEX_VALUE_OFFSET, SupportedTarget, TypeDesc};
 use object::{Object, ObjectSection, ObjectSymbol};
 
 /// The size and alignment in each type description of a compiled program.
@@ -92,14 +92,65 @@ func main() {
 }
 "#;
 
-#[test]
-fn only_captured_objects_take_whole_lines_on_every_arm_target() {
-    let host = SupportedTarget::host().expect("supported host");
-    let targets: &[SupportedTarget] = match host {
+fn targets() -> &'static [SupportedTarget] {
+    match SupportedTarget::host().expect("supported host") {
         SupportedTarget::LinuxX64 => &[SupportedTarget::LinuxX64],
         _ => &[SupportedTarget::MacOsArm64, SupportedTarget::LinuxArm64],
-    };
-    for &target in targets {
+    }
+}
+
+/// A local mutex of a task, another one, and one in a field.
+const MUTEXES: &str = r#"
+class Shard { let gate: Mutex<String> }
+func main() {
+    let captured = Mutex(1)
+    let alone = Mutex(true)
+    let shard = Shard(gate: Mutex("a"))
+    withScope { scope in
+        scope.spawn { captured.withLock { n in (n + 1, ()) } }
+    }
+    print(f"{captured.read()} {alone.read()} {shard.gate.read()}")
+}
+"#;
+
+#[test]
+fn a_mutex_is_one_object_with_its_lock() {
+    for &target in targets() {
+        let found = layouts(MUTEXES, target);
+        let mutexes = found.iter().filter(|(name, ..)| name.contains("MutexBox"));
+        let mut all: Vec<_> = mutexes.map(|(_, size, align)| (*size, *align)).collect();
+        all.sort_unstable();
+        let small = MUTEX_VALUE_OFFSET + 8;
+        assert_eq!(all, [(small, 8); 3], "{target:?} {found:?}");
+    }
+}
+
+/// An object with a lock ends the lock when it goes away. On macOS each lock
+/// that was used has memory of its own, which would stay behind.
+const MANY_MUTEXES: &str = r#"
+func main() {
+    var sum = 0
+    for i in 0..<1_000_000 {
+        let gate = Mutex(i)
+        gate.withLock { n in (n + 1, ()) }
+        sum += gate.read() - i
+    }
+    print(sum)
+}
+"#;
+
+#[test]
+fn a_million_mutexes_one_after_another_need_no_memory() {
+    let (_dir, binary) = build_finch_profile("mutexes", MANY_MUTEXES, true);
+    let (out, peak) = run_watched(&binary, &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1000000");
+    assert!(peak < 40_000, "peak={peak} KiB");
+}
+
+#[test]
+fn only_captured_objects_take_whole_lines_on_every_arm_target() {
+    for &target in targets() {
         let found = layouts(LAYOUT, target);
         let of = |part: &str| -> Vec<(usize, usize)> {
             let named = found.iter().filter(|(name, ..)| name.contains(part));
@@ -140,12 +191,18 @@ func alone(_ i: Int) -> Int { look(Node(name: Name(text: f"a{i % 10}"), n: i)) }
 
 func counted(_ i: Int) -> Int {
     let node = Node(name: Name(text: f"b{i % 10}"), n: i)
+    let held = Mutex(Name(text: "held"))
     let pair = Pair(first: node, second: node)
     let other = pair.copy(second: Node(name: Name(text: "cc"), n: 1))
     let add = { (n: Int) -> Int in n + look(node) }
     par let a = look(pair.first)
     par let b = look(other.second)
     par let c = add(1)
+    withScope { scope in
+        for _ in 0..<2 {
+            scope.spawn { held.withLock { old in (Name(text: old.text), ()) } }
+        }
+    }
     return a + b + c
 }
 
@@ -188,7 +245,7 @@ fn a_larger_object_is_copied_collected_and_released_like_any_other() {
         let out = run_bounded(&mut Command::new(&binary), Duration::from_secs(60));
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success(), "release={release}: {out:?}");
-        assert_eq!(text.trim(), "8000", "release={release}: {out:?}");
+        assert_eq!(text.trim(), "12800", "release={release}: {out:?}");
     }
 }
 

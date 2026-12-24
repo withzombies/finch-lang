@@ -8,7 +8,9 @@ use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex as StdMutex, TryLockError};
 
-use finch_abi::CallStatus;
+#[cfg(any(kani, feature = "kani-check"))]
+use finch_abi::TypeDesc;
+use finch_abi::{CallStatus, MUTEX_VALUE_OFFSET, OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE, ObjHeader};
 
 // Kani only replaces the lock primitive. Both builds use the same queue.
 #[cfg(kani)]
@@ -397,16 +399,16 @@ impl RawMutexCore {
     }
 }
 
-/// [`RawMutexCore::note_if_free`] for the payload of a mutex box at `obj`.
+/// [`RawMutexCore::note_if_free`] for the mutex at `obj`.
 ///
 /// # Safety
-/// `payload` starts with the address of a live lock from `rt_mutex_new`.
+/// `obj` is a live object with a lock from [`rt_mutex_init`].
 // KANI: proof_mutex_note
-pub(crate) unsafe fn note_if_free(payload: *const *mut RtMutex, obj: usize) -> bool {
-    // SAFETY: The caller lends both the initialized word and the lock.
+pub(crate) unsafe fn note_if_free(obj: *const RtMutex) -> bool {
+    // SAFETY: The caller lends the object with its lock.
     // KANI: proof_mutex_note
-    let lock = unsafe { &**payload };
-    lock.mutex.core().note_if_free(obj)
+    let core = unsafe { &(*obj).core };
+    core.note_if_free(obj.addr())
 }
 
 /// RAII cleanup guard representing one committed mutex grant.
@@ -971,38 +973,52 @@ define_with_locks_n!(
 // C ABI exports matching `finch_abi::symbols`
 // ---------------------------------------------------------------------------
 
-/// Opaque C ABI handle for a Finch task-owned `Mutex`.
+/// The object of a `Mutex` in a program. The header and the lock are at the
+/// start of one allocation, and the value follows at [`MUTEX_VALUE_OFFSET`].
+/// Whoever has a claim on the object can use the lock.
+#[repr(C)]
 pub struct RtMutex {
-    mutex: Mutex<usize>,
+    header: ObjHeader,
+    core: RawMutexCore,
 }
+
+const _: () = {
+    assert!(std::mem::offset_of!(RtMutex, core) == OBJ_HEADER_SIZE);
+    assert!(align_of::<RtMutex>() == OBJ_HEADER_ALIGN);
+    // The proofs replace the lock primitive, which changes the size.
+    assert!(cfg!(kani) || size_of::<RtMutex>() <= MUTEX_VALUE_OFFSET);
+};
 
 #[cfg(test)]
 impl RtMutex {
     pub(crate) fn is_noted(&self) -> bool {
-        self.mutex.core().lock_queue().note.is_some()
+        self.core.lock_queue().note.is_some()
     }
 }
 
 #[cfg(any(kani, feature = "kani-check"))]
 impl RtMutex {
-    pub(crate) fn with_owner(owner: Option<TaskId>) -> Self {
-        let mutex = Mutex::new(0);
-        if let Ok(mut state) = mutex.core().queue.try_lock() {
+    pub(crate) fn with_owner(desc: &'static TypeDesc, owner: Option<TaskId>) -> Self {
+        let core = RawMutexCore::new(None);
+        if let Ok(mut state) = core.queue.try_lock() {
             state.set_owner(owner.map(|task| Owner {
                 task,
                 site: "proof",
                 since_ns: 0,
             }));
         }
-        Self { mutex }
+        Self {
+            header: ObjHeader::new_shared(desc),
+            core,
+        }
     }
 
     pub(crate) fn hold_queue(&self) -> Option<impl Sized + '_> {
-        self.mutex.core().queue.try_lock().ok()
+        self.core.queue.try_lock().ok()
     }
 
     pub(crate) fn take_note(&self) -> Option<usize> {
-        let note = self.mutex.core().lock_queue().note.take();
+        let note = self.core.lock_queue().note.take();
         note.map(NonZeroUsize::get)
     }
 }
@@ -1031,19 +1047,29 @@ pub(crate) unsafe fn collect_mutex_cores<'a>(
         }
         // SAFETY: Each element is a valid live `RtMutex` pointer.
         // KANI: proof_mutex_c_abi_multi_collect_and_reverse_unlock_order
-        cores.push(unsafe { (*p).mutex.core() });
+        cores.push(unsafe { &(*p).core });
     }
     Some(cores)
 }
 
-/// Allocates a new task-owned `Mutex` initialized with `initial_word`
-/// (`finch_abi::symbols::RT_MUTEX_NEW`).
-// KANI: proof_mutex_c_abi_single_lifecycle_and_free
+/// Makes the lock of a new object (`finch_abi::symbols::RT_MUTEX_INIT`).
+///
+/// # Safety
+/// `mutex` is an object with room for a lock behind its header. No other task
+/// can reach it, and it has no lock yet.
+// KANI: proof_mutex_in_its_object
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_mutex_new(initial_word: usize) -> *mut RtMutex {
-    Box::into_raw(Box::new(RtMutex {
-        mutex: Mutex::new(initial_word),
-    }))
+pub unsafe extern "C" fn rt_mutex_init(mutex: *mut RtMutex) {
+    // SAFETY: The caller lends the room for the lock, which holds no value.
+    // KANI: proof_mutex_in_its_object
+    unsafe { (&raw mut (*mutex).core).write(RawMutexCore::new(None)) };
+}
+
+/// The address of a mutex as a plain word, for a list of several
+/// (`finch_abi::symbols::RT_MUTEX_ADDRESS`). It is no claim.
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_mutex_address(mutex: *mut RtMutex) -> *mut RtMutex {
+    mutex
 }
 
 /// Acquires `mutex` with committed-grant semantics
@@ -1055,16 +1081,16 @@ pub extern "C" fn rt_mutex_new(initial_word: usize) -> *mut RtMutex {
 /// self-acquisition.
 ///
 /// # Safety
-/// `mutex` must be a valid live pointer returned by `rt_mutex_new`.
-// KANI: proof_mutex_c_abi_single_lifecycle_and_free
+/// `mutex` must be a valid live pointer whose lock `rt_mutex_init` made.
+// KANI: proof_mutex_in_its_object
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_mutex_lock(mutex: *mut RtMutex) -> u8 {
     if mutex.is_null() {
         std::process::abort();
     }
     // SAFETY: Caller guarantees `mutex` is a valid live `RtMutex` pointer.
-    // KANI: proof_mutex_c_abi_single_lifecycle_and_free
-    let core = unsafe { (*mutex).mutex.core() };
+    // KANI: proof_mutex_in_its_object
+    let core = unsafe { &(*mutex).core };
     match core.lock_at("<ffi.rt_mutex_lock>") {
         Ok(()) => CallStatus::Ok.as_u8(),
         Err(MutexError::Interrupted(_)) => CallStatus::Cancel.as_u8(),
@@ -1076,7 +1102,7 @@ pub unsafe extern "C" fn rt_mutex_lock(mutex: *mut RtMutex) -> u8 {
 ///
 /// # Safety
 /// `mutex` must be a valid live pointer currently owned by the calling task.
-// KANI: proof_mutex_c_abi_single_lifecycle_and_free
+// KANI: proof_mutex_in_its_object
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_mutex_unlock(mutex: *mut RtMutex) {
     if mutex.is_null() {
@@ -1084,8 +1110,8 @@ pub unsafe extern "C" fn rt_mutex_unlock(mutex: *mut RtMutex) {
     }
     // SAFETY: Caller guarantees `mutex` is a valid live `RtMutex` pointer owned
     // by the calling task.
-    // KANI: proof_mutex_c_abi_single_lifecycle_and_free
-    let core = unsafe { (*mutex).mutex.core() };
+    // KANI: proof_mutex_in_its_object
+    let core = unsafe { &(*mutex).core };
     core.unlock();
 }
 
@@ -1143,18 +1169,18 @@ pub unsafe extern "C" fn rt_mutex_unlock_multi(mutexes: *const *mut RtMutex, cou
     }
 }
 
-/// Frees a C ABI `RtMutex` allocated by `rt_mutex_new`.
+/// Ends the lock of an object that is being destroyed
+/// (`finch_abi::symbols::RT_MUTEX_DESTROY`). The object keeps its memory.
 ///
 /// # Safety
-/// `mutex` must be null or a valid pointer from `rt_mutex_new` not yet freed.
-// KANI: proof_mutex_c_abi_single_lifecycle_and_free
+/// The last claim on `mutex` is gone. Its lock came from [`rt_mutex_init`] and
+/// ends here for the first time.
+// KANI: proof_mutex_in_its_object
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_mutex_free(mutex: *mut RtMutex) {
-    if !mutex.is_null() {
-        // SAFETY: Caller transfers ownership from `rt_mutex_new`.
-        // KANI: proof_mutex_c_abi_single_lifecycle_and_free
-        unsafe { drop(Box::from_raw(mutex)) };
-    }
+pub unsafe extern "C" fn rt_mutex_destroy(mutex: *mut RtMutex) {
+    // SAFETY: The caller gives up the only access to the lock.
+    // KANI: proof_mutex_in_its_object
+    unsafe { (&raw mut (*mutex).core).drop_in_place() };
 }
 
 #[cfg(test)]

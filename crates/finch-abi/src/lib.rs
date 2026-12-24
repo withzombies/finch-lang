@@ -30,9 +30,9 @@ pub use descriptor::{
 pub use header::{
     BUFFER_HEADER_SIZE, BufferHeader, CACHE_LINE_BYTES, CycleColor, DESC_BUFFERED_BIT,
     DESC_COLOR_MASK, DESC_TAG_MASK, EMPTY_BUFFER_HANDLE, EMPTY_OBJ_HANDLE, MAX_STRONG_COUNT,
-    OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE, ObjHeader, RcMode, aligned_payload_offset, buffer_cap,
-    buffer_data_ptr, buffer_len, is_empty_buffer_handle, pack_tagged_desc, unpack_buffered,
-    unpack_cycle_color, unpack_desc_ptr,
+    MUTEX_VALUE_OFFSET, OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE, ObjHeader, RcMode,
+    aligned_payload_offset, buffer_cap, buffer_data_ptr, buffer_len, is_empty_buffer_handle,
+    pack_tagged_desc, unpack_buffered, unpack_cycle_color, unpack_desc_ptr,
 };
 pub use status::{
     ABI_VERSION, CallStatus, DEFAULT_TASK_STACK_BYTES, GUARD_PAGE_BYTES_LINUX,

@@ -459,6 +459,14 @@
     "expect": "do not visit fields during a turn"
   },
   {
+    "id": "mutex-note-address-of-lock",
+    "path": "crates/finch-rt/src/sync/mutex.rs",
+    "before": "core.note_if_free(obj.addr())",
+    "after": "core.note_if_free(std::ptr::from_ref(core).addr())",
+    "harness": "kani_proofs::scope_and_sync::proof_mutex_in_its_object",
+    "expect": "the lock belongs to its object"
+  },
+  {
     "id": "mutex-note-owned",
     "path": "crates/finch-rt/src/sync/mutex.rs",
     "before": "if state.owner.is_some() || state.waiters.first().is_some() {\n            return false;",

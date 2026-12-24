@@ -6,8 +6,8 @@ use cranelift_codegen::ir::{InstBuilder, Value, condcodes::IntCC, types};
 use cranelift_frontend::FunctionBuilder;
 use cranelift_module::FuncId as ClifFuncId;
 use finch_abi::{
-    CallStatus, OUTCOME_FLAG_PAYLOAD_INITIALIZED, OUTCOME_FLAGS_OFFSET, OUTCOME_HEADER_SIZE,
-    OUTCOME_STATUS_OFFSET, symbols,
+    CallStatus, MUTEX_VALUE_OFFSET, OUTCOME_FLAG_PAYLOAD_INITIALIZED, OUTCOME_FLAGS_OFFSET,
+    OUTCOME_HEADER_SIZE, OUTCOME_STATUS_OFFSET, symbols,
 };
 use finch_mir::{FuncId, MirModule, MirType};
 
@@ -50,7 +50,7 @@ impl Emitter<'_, '_> {
         };
         let (acyclic, cyclic) = (self.runtime(acyclic)?, self.runtime(cyclic)?);
         let end_weak = self.runtime(symbols::RT_WEAK_DESTROY)?;
-        let free_mutex = self.runtime(symbols::RT_MUTEX_FREE)?;
+        let end_mutex = self.runtime(symbols::RT_MUTEX_DESTROY)?;
         let params = if action == Action::Visit { 3 } else { 1 };
         let sig = signature(self.conv, &vec![PTR_CLIF_TYPE; params], &[]);
         let callback = signature(self.conv, &[PTR_CLIF_TYPE; 2], &[]);
@@ -63,13 +63,11 @@ impl Emitter<'_, '_> {
             |module, fb, params| {
                 let base = params[0];
                 if action == (Action::Release { mutex: true }) {
-                    // The runtime finds the lock at the start of the payload too.
-                    debug_assert_eq!(fields[0].offset, 0);
-                    // The lock allocation is separate from the ARC box. Its last
-                    // internal pin goes away after users, parked waiters and cleanup
-                    // actions have all finished, even when the payload has no ARC fields.
-                    let lock = load_ptr(fb, base, fields[0].offset);
-                    call(module, fb, free_mutex, &[lock]);
+                    // The lock is in front of the value. The last claim on the object
+                    // goes away after users, parked waiters and cleanup actions have
+                    // all finished.
+                    let object = fb.ins().iadd_imm_s(base, -(MUTEX_VALUE_OFFSET as i64));
+                    call(module, fb, end_mutex, &[object]);
                 }
                 let callback = (action == Action::Visit).then(|| fb.import_signature(callback));
                 for field in fields {

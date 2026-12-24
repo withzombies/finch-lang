@@ -20,20 +20,17 @@ struct Guard {
     fallible: bool,
 }
 
-/// A mutex is an object that holds the lock and the value.
-fn lock(mutex: LocalId) -> Operand {
-    Operand::Copy(Place::local(mutex).class_field(0))
-}
-
+/// A mutex is an object with the value as its field. The lock is in front of
+/// it, where only the runtime uses it.
 fn guarded(mutex: LocalId) -> Place {
-    Place::local(mutex).class_field(1)
+    Place::local(mutex).class_field(0)
 }
 
 fn mutex_guard(mutex: LocalId, fallible: bool) -> Guard {
     Guard {
         acquire: Some(RT_MUTEX_LOCK),
         release: RT_MUTEX_UNLOCK,
-        args: vec![lock(mutex)],
+        args: vec![Operand::copy_local(mutex)],
         fallible,
     }
 }
@@ -132,12 +129,13 @@ impl FnLowerer<'_, '_> {
     pub(super) fn lower_mutex_init(&mut self, value: &HirExpr, span: Span) -> Option<Operand> {
         let ty = self.lower_ty(&value.ty);
         let value = self.eval(value)?;
-        let lock = vec![Operand::const_i64(0)];
-        let lock = self
-            .b
-            .runtime_value(RT_MUTEX_NEW, lock, MirType::RawPtr, span);
         let class = self.ctx.ensure_mutex_box_class(ty);
-        Some(self.allocate(class, vec![Operand::move_local(lock), value], span))
+        let mutex = self.allocate(class, vec![value], span);
+        let mutex = self.b.save(mutex, MirType::Class(class), span);
+        let args = vec![Operand::copy_local(mutex)];
+        self.b
+            .call_next(MirCallee::runtime(RT_MUTEX_INIT), args, None, span);
+        Some(Operand::move_local(mutex))
     }
 
     pub(super) fn lower_mutex_method(
@@ -256,10 +254,18 @@ impl FnLowerer<'_, '_> {
             let ty = self.resolve_ty(&mutex.ty);
             saved.push(self.save_mutex(value, &ty, mutex.span));
         }
-        // The runtime sorts the locks by address.
+        // The runtime takes the locks in the order of their numbers. The list
+        // has no claims, so the saved ones have to outlive the locks.
+        let addresses = saved.iter().map(|(mutex, _)| {
+            let mutex = vec![Operand::copy_local(*mutex)];
+            let address = self
+                .b
+                .runtime_value(RT_MUTEX_ADDRESS, mutex, MirType::RawPtr, span);
+            Operand::move_local(address)
+        });
         let locks = Rvalue::Aggregate {
+            operands: addresses.collect(),
             kind: AggregateKind::Array(MirType::RawPtr),
-            operands: saved.iter().map(|(mutex, _)| lock(*mutex)).collect(),
         };
         let locks = self.b.compute(MirType::array(MirType::RawPtr), locks, span);
         let guard = Guard {

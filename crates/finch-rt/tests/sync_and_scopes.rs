@@ -12,6 +12,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::mem::MaybeUninit;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex as StdMutex};
@@ -30,11 +31,11 @@ use finch_rt::scope::{rt_scope_with_timeout, with_timeout};
 use finch_rt::sync::{
     AtomicInt, AtomicOverflowError, CancelMaskGuard, Channel, ChannelRecvError, ChannelSendError,
     Clock, DumpThresholds, FakeClock, Interruption, LockDiagnostics, Mutex, MutexError, NoPermit,
-    PermitAttempt, Semaphore, Service, ServiceCallError, ServiceError, StartupError, TaskId,
-    WaitReason, acquire_multi_cores, acquire_multi_cores_with_hook, format_task_lock_dump,
+    PermitAttempt, RtMutex, Semaphore, Service, ServiceCallError, ServiceError, StartupError,
+    TaskId, WaitReason, acquire_multi_cores, acquire_multi_cores_with_hook, format_task_lock_dump,
     rt_atomic_add, rt_atomic_fetch_add, rt_atomic_free, rt_atomic_new, rt_atomic_read,
     rt_atomic_store, rt_channel_close, rt_channel_free, rt_channel_new, rt_channel_recv,
-    rt_channel_send, rt_mutex_free, rt_mutex_lock, rt_mutex_lock_multi, rt_mutex_new,
+    rt_channel_send, rt_mutex_destroy, rt_mutex_init, rt_mutex_lock, rt_mutex_lock_multi,
     rt_mutex_unlock, rt_mutex_unlock_multi, rt_semaphore_acquire, rt_semaphore_acquire_within,
     rt_semaphore_free, rt_semaphore_new, rt_semaphore_release, rt_semaphore_try_acquire,
     rt_service_call, rt_service_close, rt_service_free, rt_service_new, rt_service_serve,
@@ -1839,12 +1840,15 @@ fn lock_diagnostics_long_hold_vs_wait_no_false_socket_cycle_and_real_cycle() {
 #[test]
 fn c_abi_mutex_single_and_multi() {
     run_in_fresh_task(|_| {
-        let a = rt_mutex_new(1);
-        let b = rt_mutex_new(2);
-        let c = rt_mutex_new(3);
+        let mut objects = [(); 3].map(|()| MaybeUninit::<RtMutex>::uninit());
+        let [a, b, c] = objects.each_mut().map(MaybeUninit::as_mut_ptr);
         let list = [c, a, b];
-        // SAFETY: All pointers came from `rt_mutex_new` and stay live across calls.
+        // SAFETY: Each lock is made once in room of its own, used while it
+        // lives and ended once.
         unsafe {
+            for mutex in list {
+                rt_mutex_init(mutex);
+            }
             assert_eq!(rt_mutex_lock(a), CallStatus::Ok.as_u8());
             rt_mutex_unlock(a);
 
@@ -1854,9 +1858,9 @@ fn c_abi_mutex_single_and_multi() {
             );
             rt_mutex_unlock_multi(list.as_ptr(), list.len());
 
-            rt_mutex_free(a);
-            rt_mutex_free(b);
-            rt_mutex_free(c);
+            for mutex in list {
+                rt_mutex_destroy(mutex);
+            }
         }
     });
 }

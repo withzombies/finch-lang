@@ -397,8 +397,8 @@ impl<'pkg> LowerCtx<'pkg> {
         cid
     }
 
-    /// Ensures a 2-field `MutexBox<T> { lock: RawPtr, value: T }` class (`is_send = true`)
-    /// pairing a live `RtMutex` lock pointer with the mutex-owned value payload.
+    /// The class of a `Mutex<T>`. Its only field is the value. The back end puts
+    /// the lock of the runtime between the object header and this field.
     pub fn ensure_mutex_box_class(&mut self, inner_ty: MirType) -> ClassId {
         if let Some(&cid) = self.mutex_box_class.get(&inner_ty) {
             return cid;
@@ -406,10 +406,7 @@ impl<'pkg> LowerCtx<'pkg> {
         let reaches = inner_ty.reaches_cycle(&self.module);
         let cid = self.add_own_class(
             "MutexBox",
-            vec![
-                FieldDef::immutable("lock", MirType::RawPtr),
-                FieldDef::mutable("value", inner_ty.clone()),
-            ],
+            vec![FieldDef::mutable("value", inner_ty.clone())],
             reaches,
             true,
             ClassKind::MutexStorage,

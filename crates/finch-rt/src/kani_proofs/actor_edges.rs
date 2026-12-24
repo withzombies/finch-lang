@@ -134,7 +134,7 @@ mod plain {
     }
 
     // SAFETY: This has the contract of the function that it replaces.
-    pub(super) unsafe fn no_mutex(_: *const *mut crate::sync::mutex::RtMutex, _: usize) -> bool {
+    pub(super) unsafe fn no_mutex(_: *const crate::sync::mutex::RtMutex) -> bool {
         panic!("the graph has no mutex")
     }
 }

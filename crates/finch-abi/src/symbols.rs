@@ -213,8 +213,9 @@ runtime_symbols! {
     RT_ACTOR_EXIT(Ptr) = "rt_actor_exit";
     RT_ACTOR_INLINE_ENTER() = "rt_actor_inline_enter";
     RT_ACTOR_INLINE_EXIT() = "rt_actor_inline_exit";
-    RT_MUTEX_NEW(Ptr) -> Ptr = "rt_mutex_new";
-    RT_MUTEX_FREE(Ptr) = "rt_mutex_free";
+    RT_MUTEX_INIT(Ptr) = "rt_mutex_init";
+    RT_MUTEX_DESTROY(Ptr) = "rt_mutex_destroy";
+    RT_MUTEX_ADDRESS(Ptr) -> Ptr = "rt_mutex_address";
     RT_MUTEX_LOCK(Ptr) -> I8 = "rt_mutex_lock", parks;
     RT_MUTEX_UNLOCK(Ptr) = "rt_mutex_unlock";
     RT_MUTEX_LOCK_MULTI(Ptr, I64) -> I8 = "rt_mutex_lock_multi", parks;

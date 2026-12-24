@@ -40,6 +40,10 @@ pub const OBJ_HEADER_ALIGN: usize = align_of::<ObjHeader>();
 /// value for every target keeps the layout of an object the same everywhere.
 pub const CACHE_LINE_BYTES: usize = 128;
 
+/// Where the value of a `Mutex` starts in its object. The lock is between the
+/// object header and the value. The runtime checks that it fits.
+pub const MUTEX_VALUE_OFFSET: usize = OBJ_HEADER_SIZE + 128;
+
 /// Size in bytes of `BufferHeader` (40 bytes on 64-bit targets).
 pub const BUFFER_HEADER_SIZE: usize = size_of::<BufferHeader>();
 

@@ -1041,10 +1041,7 @@ fn reject_releasing_or_returning_borrowed_storage() {
     let mut module = MirModule::new("borrow");
     let ty = MirType::Class(module.add_class(
         "MutexBox",
-        vec![
-            FieldDef::immutable("lock", MirType::RawPtr),
-            FieldDef::mutable("value", MirType::i64()),
-        ],
+        vec![FieldDef::mutable("value", MirType::i64())],
         false,
         false,
         false,

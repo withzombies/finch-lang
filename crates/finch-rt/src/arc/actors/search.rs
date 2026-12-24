@@ -363,10 +363,10 @@ impl Search {
             }
             self.noted.push(obj.addr());
         } else if desc.flags.is_mutex() {
-            // SAFETY: The payload of a mutex box starts with the address of
-            // its lock, which lives as long as the box.
+            // SAFETY: An object with this flag has its lock behind the
+            // header, as long as it lives.
             // KANI: proof_mutex_note
-            if !unsafe { mutex::note_if_free(payload.cast(), obj.addr()) } {
+            if !unsafe { mutex::note_if_free(obj.cast()) } {
                 return Found::InUse;
             }
         }

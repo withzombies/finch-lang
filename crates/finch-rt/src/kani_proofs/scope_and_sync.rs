@@ -774,32 +774,56 @@ pub(super) fn proof_channel_raw_item_single_drop_and_c_abi_lifecycle() {
     }
 }
 
-/// Proves `Box::into_raw` -> `Box::from_raw` ownership lifecycle and alignment for
-/// single `RtMutex` handles.
+/// A lock starts and ends inside an object that the compiler allocated. It
+/// leaves the count, the description and the value of the object alone.
 #[cfg_attr(kani, kani::proof)]
-pub(super) fn proof_mutex_c_abi_single_lifecycle_and_free() {
-    let init_word: usize = kani::any();
-    let boxed = Box::into_raw(Box::new(init_word));
-    assert!(!boxed.is_null());
-    assert!(boxed.is_aligned());
-    // SAFETY: `boxed` came from `Box::into_raw` above.
-    unsafe {
-        assert_eq!(*boxed, init_word);
-        drop(Box::from_raw(boxed));
+#[cfg_attr(kani, kani::unwind(4))]
+pub(super) fn proof_mutex_in_its_object() {
+    use crate::sync::mutex::{RtMutex, note_if_free, rt_mutex_destroy, rt_mutex_init};
+    #[repr(C)]
+    struct Object {
+        mutex: core::mem::MaybeUninit<RtMutex>,
+        value: u64,
     }
-}
-
-#[repr(C)]
-struct MutexBox {
-    header: ObjHeader,
-    lock: *mut crate::sync::mutex::RtMutex,
+    let (count, value): (isize, u64) = (kani::any(), kani::any());
+    let mut object = Object {
+        mutex: core::mem::MaybeUninit::uninit(),
+        value,
+    };
+    let mutex = object.mutex.as_mut_ptr();
+    let header = mutex.cast::<ObjHeader>();
+    // SAFETY: The object has room for a header, which comes first, and for the
+    // lock. The lock is made once, used while it lives and ended once.
+    unsafe {
+        header.write(ObjHeader::new_shared(&MUTEX_BOX));
+        (*header).count.store(count, Ordering::Relaxed);
+        rt_mutex_init(mutex);
+        assert!((*mutex).take_note().is_none(), "a new lock has no note");
+        assert!(note_if_free(mutex), "a new lock is free");
+        assert!(
+            (*mutex).take_note() == Some(mutex.addr()),
+            "the lock belongs to its object"
+        );
+        rt_mutex_destroy(mutex);
+        assert!(
+            (*header).count.load(Ordering::Relaxed) == count
+                && (*header).desc_ptr() == &raw const MUTEX_BOX,
+            "the header outlives the lock"
+        );
+    }
+    assert!(
+        object.value == value,
+        "the lock stays in front of the value"
+    );
+    #[cfg(kani)]
+    kani::cover!(count < -1, "a shared object with several claims");
 }
 
 static MUTEX_BOX: TypeDesc = TypeDesc {
     type_id: 0x4D55_5445_0001,
-    size: core::mem::size_of::<MutexBox>(),
-    align: core::mem::align_of::<MutexBox>(),
-    payload_offset: core::mem::offset_of!(MutexBox, lock),
+    size: finch_abi::MUTEX_VALUE_OFFSET,
+    align: finch_abi::OBJ_HEADER_ALIGN,
+    payload_offset: finch_abi::MUTEX_VALUE_OFFSET,
     flags: TypeFlags::IS_CLASS
         .union(TypeFlags::IS_MUTEX)
         .union(TypeFlags::SHAREABLE),
@@ -818,13 +842,10 @@ pub(super) fn proof_mutex_note() {
     use crate::sync::mutex::{RtMutex, note_if_free};
     let owned: bool = kani::any();
     let changing: bool = kani::any();
-    let mutex = RtMutex::with_owner(owned.then_some(crate::sync::TaskId(7)));
-    let object = MutexBox {
-        header: ObjHeader::new_shared(&MUTEX_BOX),
-        lock: (&raw const mutex).cast_mut(),
-    };
-    // SAFETY: The lock and the word that holds its address outlive the calls.
-    let note = || unsafe { note_if_free(&raw const object.lock, 16) };
+    let owner = owned.then_some(crate::sync::TaskId(7));
+    let mutex = RtMutex::with_owner(&MUTEX_BOX, owner);
+    // SAFETY: The object with its lock outlives the calls.
+    let note = || unsafe { note_if_free(&raw const mutex) };
     if changing {
         let _change = mutex.hold_queue();
         assert!(!note(), "never wait for another holder");
@@ -835,7 +856,7 @@ pub(super) fn proof_mutex_note() {
         "an owned mutex hides the value that its owner may replace"
     );
     assert!(
-        mutex.take_note() == free.then_some(16),
+        mutex.take_note() == free.then_some((&raw const mutex).addr()),
         "the next owner finds the note and the address"
     );
     assert!(mutex.take_note().is_none(), "report once");
@@ -1180,7 +1201,7 @@ pub(super) fn run_smoke_proofs() {
     proof_atomic_c_abi_lifecycle_and_checked_overflow();
     proof_module_atomic_identity();
     proof_channel_raw_item_single_drop_and_c_abi_lifecycle();
-    proof_mutex_c_abi_single_lifecycle_and_free();
+    proof_mutex_in_its_object();
     proof_mutex_note();
     proof_mutex_c_abi_multi_collect_and_reverse_unlock_order();
     proof_semaphore_c_abi_lifecycle_and_permit_conservation();
