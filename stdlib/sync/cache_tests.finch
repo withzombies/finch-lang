@@ -429,3 +429,29 @@ func cacheForgetsALoadThatACancelledTaskPushedOut() {
         for part in cache.parts.all { #expect(part.inFlight() == 0) }
     }
 }
+
+// A task that is cancelled while it joins a load must not count as a user afterwards.
+// Otherwise everybody gets the old value and nobody loads the new one.
+@Test
+func cacheCancelledTaskLeavesTheLoadItJoined() {
+    let ages = CacheAges(lasting: .some(ms(10)), staleFor: ms(1_000))
+    let later: CacheClock = { ms(20) }
+    for at in 1...20 {
+        let part = CachePart<FusedKey, String, Never>.new(half: 4, ages: ages)
+        let plain = FusedKey(name: "page", fuse: nil)
+        _ = askFor(part, plain, .some({ ms(0) })) { .ok("old") }
+        // The first load of the new value is cancelled. Its place stays without a user.
+        _ = tasks.withTimeout(milliseconds: 1) { () -> Result<Void, Never> in
+            _ = askFor(part, plain, .some(later)) { tasks.sleep(milliseconds: 60_000)  return .ok("never") }
+            return .ok(())
+        }
+        #expect(part.inFlight() == 0)
+        let stop = tasks.Cancellation()
+        let fuse = Fuse(left: Atomic(at), cancel: { stop.cancel() })
+        let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(stop) {
+            _ = askFor(part, FusedKey(name: "page", fuse: .some(fuse)), .some(later)) { .ok("new") }
+            return .ok(())
+        }
+        #expect(part.inFlight() == 0)
+    }
+}
