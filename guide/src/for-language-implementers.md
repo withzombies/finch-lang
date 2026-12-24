@@ -427,23 +427,78 @@ collector. A possible cycle gives no deadline for cleanup. Use a
 [managed operation](stdlib/resource-lifetimes.md) when the end of
 a resource's lifetime is part of the program's behavior.
 
-### Why actors need another pass
+### What if other tasks can reach the group?
 
-Two actors can each keep a handle to the other. An actor may also
-be changing its fields on another worker. The local collector's
-assumption of exclusive access would be unsound here. The
-[actor collector](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/arc/actors.rs)
-starts from idle actors, follows intermediate classes, collections
-and closures, and stops at active actors and locked mutexes. A
-candidate seen as idle must stay idle through the decision. The runtime
-holds off turn admission and rechecks counts while excluding new retains
-and weak upgrades before committing to retirement. That final check
-matters if a client obtained a new reference during the search.
+Two actors can each keep a handle to the other. Two shared objects can do
+the same through mutexes. Other workers may use and change them during the
+search, so the rules of the local collector do not hold. The
+[shared collector](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/arc/actors.rs)
+stops no task. It may read something that is out of date, but it has to
+hear of the change before it frees anything.
 
-An idle actor can lead to a mutex that other tasks use. Its owner may
-replace the value and free the old one at any time, so the search reads
-the value only while the mutex is free. Tasks that ask for the mutex
-then wait until the search ends.
+**Where does the search start?** Fields of a shared object never change,
+except inside a mutex or an actor. So every cycle passes through one of
+these. The runtime keeps a [table](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/arc/actors/roots.rs)
+of those whose type can be part of a cycle. A mutex enters it when it is first
+shared, an actor with its first call. An entry is no claim. The last release
+takes it out before it frees anything.
+
+**When may it read a field?** A mutex must be free and an actor idle. The
+search leaves a note there and reads. It does not lock the object. Whoever
+uses the object next finds the note and reports to the search before it goes
+on. If the object is busy, a task is using it, and it counts as live.
+
+**What does a report mean?** The object that was reported is live, with all
+that the search has *read* it to lead to. The fields of today would be wrong:
+
+| Step | Count of `x` | What the search knows |
+| --- | --- | --- |
+| The search reads that mutex `a` leads to `x` | 1 | One claim, from `a` |
+| A task locks `a` and moves `x` into a local variable | 1 | `a` was reported |
+| The search compares the counts | 1 | The claim from `a` still explains the count |
+
+`x` looks dead, and `a` does not lead there any more. `a` may even be freed
+by now. The report of `a` saves `x`, because the search has written down
+that `a` led to it.
+
+**When is a group dead?** The claims from inside the group must explain the
+whole count of each member. During the last comparison, a task that takes a
+new reference to a member reports that too, also through a weak reference.
+Nobody has reported a member at the end, so no task has one and none can get
+one. Everything else stays, and the dead groups are still freed.
+
+**Who does the work?** The search runs in slices of a millisecond, at points
+where a task could yield anyway. It uses about a hundredth of the running
+time. That is not enough for a program that makes cycles all the time. So
+there is a limit, and a task that adds a mutex or an actor above it pays for
+a part of the search:
+
+- The limit is twice the number that the last search left alive, or 2,048 more
+  than that number if this is higher. It also rises if they lead to many objects.
+  A program whose live mutexes grow needs one search each time their number
+  doubles.
+- A dead mutex or actor counts until its memory is free again.
+- For each 64 entries above the limit, the task pays for a part of the search.
+  The last search shows how many steps that is. The payments of all tasks stand
+  in a row, and a task goes on when the steps up to its own are done. It does
+  them itself, or waits while another task does. Either way, other tasks run
+  after each millisecond.
+- It stops as soon as it is cancelled or its deadline has passed.
+- When another task waits for a mutex or an actor that it has, it pays later.
+  Above twice the limit it cannot put that off any more, and the other task
+  waits a little longer.
+
+Why steps and not milliseconds? We tried time first. On a busy computer, eight
+tasks paid for their time while the searching thread did not run, and a million
+dead objects piled up. With steps there were never more than fifteen thousand
+in the same program.
+
+In a program where eight tasks make nothing but cycles, the longest time for
+one new cycle was 17 milliseconds. The computer was busy with other work, and
+the same program took up to 14 milliseconds there before tasks had to pay.
+
+Streams are not part of this. If a stored stream refers back to its owner,
+the group is not reclaimed yet.
 
 ## How do failure and cancellation reach native code?
 

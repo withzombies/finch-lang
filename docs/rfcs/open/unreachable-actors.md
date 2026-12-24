@@ -2,7 +2,8 @@
 
 **Status** — Accepted on 23 December 2026, being built. **Step 1**, the divided counter, is on
 `main`. **Step 2**, a search that does not hold others up, is being built on
-`wip/actor-search-pauses`. No question is open. *Today* describes the source at `9f482c16`
+`wip/actor-search-pauses`. [Mutexes as further roots](#mutexes-as-further-roots) are built.
+No question is open. *Today* describes the source at `9f482c16`
 (December 2026), before both.
 
 ## Summary
@@ -594,7 +595,7 @@ found one of three possible results. Do not use its silence as evidence here.
 
 - **Kani.** The harnesses for pins and a closed gate are written again for marks and reports:
   `proof_actor_search_group`, `proof_actor_search_pair`, `proof_mutex_note` and
-  `proof_weak_actor_notes`. New ones: a call, a death and a
+  `proof_search_roots`. New ones: a call, a death and a
   lock each clear the mark and report. A reported object and all it leads to are set aside. A
   chunk of an array covers each element once. A `weak` load of a dead target gives `nil`.
 - **The graph test** in `arc/actors/graph.rs` compares all graphs of three objects with plain
@@ -605,6 +606,77 @@ found one of three possible results. Do not use its silence as evidence here.
   object for each chunk.
 - **Stress.** The programs of step 1 with a graph that changes all the time, on arm64 and x64
   under the sanitizers, for hours.
+
+## Mutexes as further roots
+
+Ryan asked for this repair on 22 December 2026. A class that refers to itself through a mutex was
+never freed. 20,000 such rings left 80,000 blocks and 9 MB at the end of a program. An older
+collector for them, on `wip/mutex-leak-fix`, came before the search described here and marked the
+counts of all suspects. We did not take it over. The search above already reads through a free
+mutex, and a lock already reports. Only the start was missing: it began at actors alone.
+
+**One table for both.** Nothing else that tasks share can change after it was built, so every
+cycle of shared objects passes through a mutex or an actor. `arc/actors/roots.rs` lists those
+whose type can be part of a cycle. Actors were in the table of weak references before, which
+made each first call allocate a block.
+
+These rules make it safe:
+
+1. What is in the table is in memory. The last release takes the entry out before it changes or
+   frees anything.
+2. A root that the search has listed has a note. Its death is reported before a field changes.
+3. The value of a mutex is read only if it is free, nobody waits for it, and it has the note.
+   The next owner takes the note and reports before it uses the value.
+4. A mutex enters after all that it leads to was published. So each reference that is taken later
+   passes the gate.
+5. A task that has a reference when the search decides either had it when the count was read, or
+   has reported it.
+6. What is reported is alive, with all that the search has *read* it to lead to. The fields of
+   today would be wrong. A task can take `x` out of a mutex and even free the mutex, and no count
+   changes. `proof_search_moved` checks this, and the mutation `root-present-fields` breaks it.
+7. A dead group leaves the table before its teardown.
+
+**No line for all tasks.** The table has 64 parts. The number of a mutex decides about its part.
+A thread takes 1,024 numbers at a time, so a server that makes a mutex for each request stays in
+one part. A part tells the others about its size only after a net change of 64.
+
+**A limit.** A hundredth of the time is too little for a program that makes dead groups all the
+time. Above a limit, the task that adds roots pays with steps of the search. The limit is what the
+last search left alive, plus as many again, plus more if they lead to many objects, and at least
+2,048 more. The paying task yields after each slice. It stops when it is cancelled and when its
+deadline has passed. When another task waits for a mutex or an actor that it has, it pays later.
+
+*How much does it pay?* The last search took so many steps for so many roots. For each 64 new
+roots, a task pays twice their part of that, so a search ends when the roots are half as many
+again at most. The payments of all tasks stand in a row (`arc/actors/pace.rs`). Each is paid when
+the steps of all payments up to it are done, whoever does them. A payment in time does not work.
+On a busy host the searching thread is often paused while the others pay, and memory grew without
+end.
+
+*How does it know that?* It does not count its mutexes, because that would cost something on every
+lock. It writes its number to one word. Then it looks through the tasks that wait. A task that
+begins to wait has entered itself there first, and then looks at the word. The locks of that table
+order both, so one of them sees the other. Only a task that waits, and one that pays, do this.
+
+With twice the limit or more, it pays although somebody waits. Otherwise a task that is nearly
+always inside a lock would never pay.
+
+*What counts for the limit?* A root counts until it is freed, not only until the search has found
+it. The program would otherwise run at full speed while a large group is freed, and make a larger
+one meanwhile. What dies with a group does not count as alive, also if the search leaves it to
+its last claim because it has a `Drop`. A program that makes such garbage would otherwise raise
+its own limit.
+
+Eight tasks that make 1,600,000 rings inside a lock, while others wait for that lock, showed all
+three. With a runtime without optimization there were 1,000,000 dead at once before, and at most
+8,200 now. With the ordinary runtime there are at most 14,400.
+
+*Lent objects.* A function can use an object that its caller lends, without a claim of its own.
+The caller, or one above it, has a claim on the first object of the path that leads there, and
+the fields of that path do not change before the call returns. No edge of the group explains that
+claim, so the search keeps that object and all that it leads to.
+
+**What stays out.** A stream that refers back to its owner is not freed, as before.
 
 ## Plan
 
@@ -619,6 +691,7 @@ Step 1 and step 2 are one piece of work in separate commits. Step 1 can land wit
 | 2b | *Built, the limit is not measured yet.* The announcement, reports of references, and retirement with open parts. Actor calls still stopped as before. | With a million dead objects, no task waits longer than 0.1 ms to take a reference |
 | 2c | *Built, the limits are not measured yet.* Marks and the desk for actors, mutexes and dying actors. Reading in chunks, also inside arrays and tables. No pins. | The limits below |
 | 2d | *Built.* Slices of 1 ms that go on at later safe points. A task frees a large dead group, also in slices. | With one worker, other tasks wait at most 5 ms for a search |
+| 2f | *Built.* [Mutexes as further roots](#mutexes-as-further-roots), and the limit for programs that make dead groups all the time | Each shape of a group is freed. No new work on lock, unlock, retain or release. |
 | 2e | The complete checks for step 2, on all three platforms | All pass, and every mutation fails where it should |
 
 **Result of step 1.** Eight tasks, each with an object or a closure of its own, compared with one

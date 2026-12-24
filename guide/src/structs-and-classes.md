@@ -330,8 +330,36 @@ pending checks before handing a result back to its parent. A parked
 task keeps its own list. An earlier check may leave a group alive because
 a local binding, a return value or another object still reaches it.
 
-A task can examine only its own private objects, and actors have a separate
-check. A cycle through a mutex in a shareable class is not reclaimed yet.
+A cycle can also pass through objects that several tasks share. Such a cycle
+needs a mutex or an actor, because nothing else that tasks share can change:
+
+```finch
+import sync
+
+class Room { let door: sync.Mutex<Room?> }
+
+func connect() {
+    let kitchen = Room(door: sync.Mutex(nil))
+    let hall = Room(door: sync.Mutex(.some(kitchen)))
+    _ = kitchen.door.update { _ in .some(hall) }
+}
+
+func main() {
+    for _ in 0..<10_000 { connect() }
+}
+```
+
+After `connect` returns, no task can reach the two rooms, and Finch frees
+them while the program runs. The other tasks keep running. A program that
+keeps making cycles needs memory for the objects in use and for several
+thousand dead ones. A task that makes them very fast
+[pays for the search](for-language-implementers.md#what-if-other-tasks-can-reach-the-group),
+usually for less than a millisecond at a time. A weak link costs nothing of
+this.
+
+One kind of cycle is not reclaimed yet: a class or an actor that stores a
+stream whose closures or source refer back to it. Store the values, or make
+the stream when it is needed.
 
 This makes two timing guarantees worth separating. A weak reference
 becomes `nil` when its target is reclaimed. Losing the last outside

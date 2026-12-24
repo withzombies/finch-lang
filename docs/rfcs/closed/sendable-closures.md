@@ -27,8 +27,8 @@ The implementation differs from the proposal in four ways:
 
 The unresolved questions have these answers:
 
-1. An actor that stores a closure capturing itself is reclaimed. A class
-   with a `Mutex` is not yet, with or without a closure.
+1. An actor that stores a closure capturing itself is reclaimed. So is a
+   class that stores one in a `Mutex`.
 2. A sendable closure may return a private value. Each call belongs to one
    task, which receives the result.
 3. A type alias can name the type, as in

@@ -231,6 +231,10 @@ func withdraw(_ balance: Mutex<Int>, amount: Int) -> WithdrawDecision {
 }
 ```
 
+A mutex can hold objects that refer back to its owner. Finch frees such a
+[group of shared objects](../structs-and-classes.md#breaking-reference-cycles-with-weak-var)
+when no task can reach it.
+
 ---
 
 ## `sync.withLocks` (Multi-Mutex Acquisition)
