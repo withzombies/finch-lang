@@ -58,6 +58,7 @@ CALLS = {
     ("withRetries", "delayMs"): ("delay", PLAIN, None),
     ("resilientClient", "delayMs"): ("delay", PLAIN, None),
     ("RetryingTransport", "delayMs"): ("delay", PLAIN, None),
+    ("relayWire", "silenceMs"): ("silence", PLAIN, None),
 }
 SECONDS = {("setEx", "seconds"): "expiringAfter", ("advanceClock", "seconds"): "by"}
 # Traits that a program can implement. Their declarations change too.
@@ -186,6 +187,10 @@ class Source:
             self.edit(end, end, ")" + closing)
 
     def scan(self, inside=None):
+        for m in re.finditer(r"\bDuration\.zero(\(\))", self.text):
+            if inside is None or inside(m.start()):
+                self.edit(*m.span(1), "")
+                self.changed[m.start()] = 0
         for m in CALL.finditer(self.text):
             if inside is not None and not inside(m.start()):
                 continue

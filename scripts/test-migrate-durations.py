@@ -73,6 +73,10 @@ class Migration(unittest.TestCase):
         own = migrate("a.finch", call + "impl Beat {\n    func asMilliseconds() -> Int { 1 }\n}\n")[0]
         self.assertIn("tasks.sleep(time.Duration.milliseconds(self.pause.asMilliseconds()))", own)
 
+    def test_zero_is_a_constant(self):
+        source = "import time\nfunc f() { print(time.Duration.zero().isZero()); g(Duration.zero()) }\n"
+        self.assertIn("print(time.Duration.zero.isZero()); g(Duration.zero)", migrate("a.finch", source)[0])
+
     def test_a_time_that_a_text_shows_is_reported(self):
         new, notes = migrate("a.finch", "import process\nfunc f() {\n    match process.run(c) {\n"
                              "        case let .err(.timedOut(ms)) => print(f\"{ms} ms\")\n    }\n    print(f\"{pool.waitLimit} ms\")\n}\n")

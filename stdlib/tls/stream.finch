@@ -364,13 +364,13 @@ func keeping(
 }
 
 // How long the other side may take to accept the reason for a failure.
-let tlsAlertMs = 1000
+let tlsAlertLimit = time.Duration.seconds(1)
 
 // rustls has queued an alert that says what was wrong. If this side has already sent
 // its last alert, there is none. The error of the caller matters more than this write.
 func tlsTellPeer(_ session: TlsSession, _ writeFn: ([UInt8]) -> Result<Void, IOError>) {
     guard let alert = session.sendCloseNotify().ok(), !alert.isEmpty else { return }
-    let _: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(time.Duration.milliseconds(tlsAlertMs)) { writeFn(alert) }
+    let _: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(tlsAlertLimit) { writeFn(alert) }
 }
 
 func tlsLinkError(_ error: IOError) -> TlsError { .io(io.errorMessage(error)) }

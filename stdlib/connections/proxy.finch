@@ -21,13 +21,13 @@ pub func pumpWire(from source: WireStream, to sink: WireStream) {
 
 /// Relays bytes in both directions between `a` and `b`, then closes them. Each side can
 /// end its direction and still read the answer. An error on either side ends the relay.
-/// So does silence from one side for `silenceMs` after the other one has ended, by
+/// So does silence from one side for `silence` after the other one has ended, by
 /// default 10 minutes. Before that, a quiet connection stays open.
-pub func relayWire(_ a: WireStream, _ b: WireStream, silenceMs: Int = 600_000) {
+pub func relayWire(_ a: WireStream, _ b: WireStream, silence: time.Duration = time.Duration.minutes(10)) {
     let relay = Relay()
     withScope { scope in
-        scope.spawn { relay.run(from: a, to: b, silenceMs) }
-        relay.run(from: b, to: a, silenceMs)
+        scope.spawn { relay.run(from: a, to: b, silence) }
+        relay.run(from: b, to: a, silence)
     }
     a.close()
     b.close()
@@ -115,7 +115,7 @@ class Relay {
 
 impl Relay {
     // The task whose direction ends first then watches the other one.
-    func run(from source: WireStream, to sink: WireStream, _ silenceMs: Int) {
+    func run(from source: WireStream, to sink: WireStream, _ silence: time.Duration) {
         pump(from: source, to: sink) { count in _ = self.moved.add(count) }
         if self.ends.add(1) == 2 {
             self.bothEnded.cancel()
@@ -125,7 +125,7 @@ impl Relay {
         while !self.bothEnded.isCancelled() && self.moved.read() != seen {
             seen = self.moved.read()
             let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(self.bothEnded) {
-                tasks.sleep(time.Duration.milliseconds(silenceMs))
+                tasks.sleep(silence)
                 return .ok(())
             }
         }

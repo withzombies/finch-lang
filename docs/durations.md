@@ -71,6 +71,8 @@ Your own functions can keep their numbers. The script wraps the value at the lib
 | `watch.watchOnce(_, timeoutMs:)`, `poll(timeoutMs:)` | `timeout:` | |
 | `watch.batches`, `eventStream`, `watchPull` with `pollIntervalMs:` | `pollInterval:` | |
 | `redis` `setEx(_, value:, seconds:)`, `advanceClock(seconds:)` | `expiringAfter:`, `advanceClock(by:)` | |
+| `connections.relayWire(_, _, silenceMs:)` | `silence:` | |
+| `Duration.zero()` | `Duration.zero`, a constant | |
 | `fmt.durationMs(1850)` | `fmt.duration(value)` | |
 | `elapsedMillis()` and `elapsedMillis(since:)` in `log` and `trace` | `elapsed()` and `elapsed(since:)`, a `Duration` | |
 | `CompletedSpan.durationMillis()` | `CompletedSpan.duration()` | |

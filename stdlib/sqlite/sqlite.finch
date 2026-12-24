@@ -80,7 +80,7 @@ impl SqliteDb {
     static func opening(_ path: String, flags: Int) -> Result<SqliteDb, sql.SqlError> {
         let db = SqliteDb.over(openRawSqlite(path, flags: flags)?)
         let keys = if flags == SQLITE_OPEN_READONLY_MODE { "" } else { "PRAGMA foreign_keys=ON" }
-        if let error = db.execBatch(f"PRAGMA busy_timeout={lockWaitMillis}; {keys}").err() {
+        if let error = db.execBatch(f"PRAGMA busy_timeout={lockWait.asMilliseconds()}; {keys}").err() {
             db.close()
             return .err(error)
         }

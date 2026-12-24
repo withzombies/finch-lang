@@ -52,7 +52,7 @@ fn a_duration_that_is_no_constant_is_refused_where_one_is_needed() {
     );
     rejects(
         "func now() -> Int { 1 }\nlet later = time.Duration.seconds(now())\n",
-        &["E0405", "durations.finch:4:13"],
+        &["E0405", "durations.finch:4:35"],
     );
 }
 

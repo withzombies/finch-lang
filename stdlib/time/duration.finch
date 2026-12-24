@@ -23,7 +23,7 @@ pub struct Duration: Equatable, Hashable, Debug, Encode {
 
 impl Duration {
     /// No time at all (`0ms`).
-    pub static let zero = Duration(millis: 0)
+    pub static let zero = Duration.milliseconds(0)
 
     /// Constructs a duration from `ms` milliseconds (clamping negative inputs to `0`).
     pub static func milliseconds(_ ms: Int) -> Duration {

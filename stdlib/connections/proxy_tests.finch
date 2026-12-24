@@ -49,7 +49,7 @@ func aRelayEndsAfterAnErrorOrWhenTheLastSideStaysSilent() {
     let (far, server) = WireStream.memoryPair()
     #expect(client.writeText("hello").isOk && client.finish().isOk)
     // The server never ends its side.
-    relayWire(near, far, silenceMs: 20)
+    relayWire(near, far, silence: time.Duration.milliseconds(20))
     #expect(near.isClosed() && far.isClosed())
     #expect(server.readExact(5).isOk && server.readByte() == .err(.closed))
 
@@ -65,7 +65,7 @@ func aRelayEndsAfterAnErrorOrWhenTheLastSideStaysSilent() {
 func aRelayWaitsForASlowSideThatStillSends() {
     let (client, near) = WireStream.memoryPair()
     let (far, server) = WireStream.memoryPair()
-    par let relayed = relayWire(near, far, silenceMs: 400)
+    par let relayed = relayWire(near, far, silence: time.Duration.milliseconds(400))
     #expect(client.finish().isOk)
     // Longer in total than the limit for silence.
     for _ in 0..<12 {

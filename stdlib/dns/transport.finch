@@ -88,24 +88,25 @@ func transportError(_ error: IOError) -> ResolveError {
 
 // A packet can get lost. Ask three times in a short limit, after 1/7 and 3/7 of
 // it. In a long one ask again after 1 second, then after 2 more, 4 more and so on.
-func firstWait(_ timeout: Int) -> Int {
-    if timeout >= 7000 { 1000 } else if timeout < 7 { 1 } else { timeout / 7 }
+func firstWait(_ timeout: time.Duration) -> time.Duration {
+    let limit = timeout.asMilliseconds()
+    return time.Duration.milliseconds(if limit >= 7000 { 1000 } else if limit < 7 { 1 } else { limit / 7 })
 }
 
 impl Question {
     // The time limit of `query` ends the loop.
-    func viaDatagram(_ server: SocketAddress, _ timeout: Int) -> Result<DnsAnswer, ResolveError> {
+    func viaDatagram(_ server: SocketAddress, _ timeout: time.Duration) -> Result<DnsAnswer, ResolveError> {
         if server.port() == 0 || server.port() == 853 { return .err(.invalidHost(server.description())) }
         let socket = io.UdpSocket.connect(address: server).mapError(transportError)?
         let reply: Result<Reply, ResolveError> = socket.use { peer in
             var wait = firstWait(timeout)
             while true {
                 peer.send(self.bytes).mapError(transportError)?
-                let step = tasks.withTimeout(time.Duration.milliseconds(wait)) { self.matching(peer) }
+                let step = tasks.withTimeout(wait) { self.matching(peer) }
                 match step {
                     case let .ok(reply) => { return .ok(reply) }
                     case let .err(.operation(error)) => { return .err(error) }
-                    case .err(.expired) => { wait *= 2 }
+                    case .err(.expired) => { wait = wait.scaled(by: 2) }
                 }
             }
             return .err(.timedOut)

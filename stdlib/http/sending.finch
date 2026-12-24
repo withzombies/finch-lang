@@ -31,9 +31,9 @@ import tls
 // the reply in pieces. A buffered reply has its own limit.
 let httpReadAheadBytes = 1_048_576
 // How long to look for an answer after the server has stopped taking the request.
-let httpLateReplyMs = 1_000
+let httpLateReply = time.Duration.seconds(1)
 // How often to look for more of a reply while a large request is sent.
-let httpLookMs = 10
+let httpLookPause = time.Duration.milliseconds(10)
 
 func httpReadAhead(_ limit: Int) -> Int {
     // Chunk sizes and the like come on top of the body.
@@ -132,7 +132,7 @@ impl ClientLine {
             failed = .some(error)
             // The answer can still be on its way.
             if sink.broken {
-                let _: Result<Void, TimeoutError<Never>> = tasks.withTimeout(time.Duration.milliseconds(httpLateReplyMs)) {
+                let _: Result<Void, TimeoutError<Never>> = tasks.withTimeout(httpLateReply) {
                     httpWaitForSignal(signals.answered)
                     return .ok(())
                 }
@@ -156,7 +156,7 @@ impl ClientLine {
 
     func lateReply() -> Result<(ResponseHead, HttpBufReader), HttpError> {
         let reader = HttpBufReader.create({ n in self.read(n) })
-        return tasks.withTimeout(time.Duration.milliseconds(httpLateReplyMs)) { http1ReadHead(reader) }
+        return tasks.withTimeout(httpLateReply) { http1ReadHead(reader) }
             .map { head in (head, reader) }.mapError { e in e.flattened(expired: .timeout) }
     }
 
@@ -166,7 +166,7 @@ impl ClientLine {
     func hasMore(_ reader: HttpBufReader, unless sent: tasks.Cancellation) -> Bool {
         while !sent.isCancelled() {
             if reader.unread() > 0 || !self.link.isQuiet() { return true }
-            let _: Result<Void, TimeoutError<Never>> = tasks.withTimeout(time.Duration.milliseconds(httpLookMs)) {
+            let _: Result<Void, TimeoutError<Never>> = tasks.withTimeout(httpLookPause) {
                 httpWaitForSignal(sent)
                 return .ok(())
             }

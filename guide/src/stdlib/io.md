@@ -401,7 +401,7 @@ it implements the method.
 
 `connections.relayWire(a, b)` passes the end of each direction on. If one
 side has ended and the other sends nothing for 10 minutes, the relay closes
-both. Set another time with `silenceMs`. The SOCKS5 and `CONNECT` proxies
+both. Set another time with `silence`. The SOCKS5 and `CONNECT` proxies
 use this relay.
 
 ### A local echo server and client

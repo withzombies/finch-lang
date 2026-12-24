@@ -3,8 +3,8 @@
 use finch_abi::CODEC_MAX_DEPTH;
 
 use super::{
-    ConstValue, HirGenericParam, ModuleId, Owner, SemaContext, Ty, WellKnown, arg, declare, duration, func,
-    handle, named, plain_enum, projection, signature, stream,
+    ConstValue, HirGenericParam, ModuleId, Owner, SemaContext, Ty, WellKnown, arg, declare,
+    duration, func, handle, named, plain_enum, projection, signature, stream,
 };
 
 impl SemaContext {
