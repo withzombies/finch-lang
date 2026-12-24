@@ -10,6 +10,10 @@ enum Term: Equatable, Hashable, Debug, Encode, Decode {
     case branch([Term], Int)
 }
 
+// A branch is an object with a payload object and an array in it, and a leaf is two
+// objects. The dictionary around a term is one more level.
+func jsonLevels(_ depth: Int) -> Int { 3 * depth + 3 }
+
 func tree(_ depth: Int, leaf: Int) -> Term {
     var item: Term = .leaf(leaf)
     for _ in 0..<depth { item = .branch([item, .leaf(8)], 9) }
@@ -25,30 +29,31 @@ func checkTerms(_ depth: Int) -> Bool {
     precondition(index.count == 3 && index[differentLeaf] == .some(2))
     precondition(index[differentLast] == .some(3))
 
+    let levels = jsonLevels(depth)
     // Build the expected text independently of both recursive codecs.
     let start = #"{"case":"branch","data":{"_0":["#.repeating(depth)
     let end = #",{"case":"leaf","data":{"_0":8}}],"_1":9}}"#.repeating(depth)
     let bad = start + #"{"case":"leaf","data":{}}"# + end
-    let rejected: Result<Term, JsonError> = json.decode(bad)
+    let rejected: Result<Term, JsonError> = json.decode(bad, maxDepth: levels)
     precondition(rejected == .err(.missingKey("_0")))
     let text = start + #"{"case":"leaf","data":{"_0":7}}"# + end
-    precondition(json.encode(value) == .ok(text))
-    let decoded: Result<Term, JsonError> = json.decode(text)
+    precondition(json.encode(value, maxDepth: levels) == .ok(text))
+    let decoded: Result<Term, JsonError> = json.decode(text, maxDepth: levels)
     guard let copy = decoded.ok() else { return false }
     precondition(copy == value && index[copy] == .some(1))
     let prefix = "Term.branch([".repeating(depth) + "Term.leaf(7)"
     let display = prefix + ", Term.leaf(8)], 9)".repeating(depth)
     precondition(copy.debugDescription() == display)
-    return checkMap(value, count: 2 * depth)
+    return checkMap(value, count: 2 * depth, levels: levels)
 }
 
 // OTP-17804. Keep a deep item alongside many siblings. Dictionary
 // iteration order is unspecified, so check each decoded key separately.
-func checkMap(_ value: Term, count: Int) -> Bool {
+func checkMap(_ value: Term, count: Int, levels: Int) -> Bool {
     var entries = ["root": value]
     for i in 0..<count { entries[f"key-{i}"] = .leaf(i) }
-    guard let text = json.encode(entries).ok() else { return false }
-    let decoded: Result<[String: Term], JsonError> = json.decode(text)
+    guard let text = json.encode(entries, maxDepth: levels).ok() else { return false }
+    let decoded: Result<[String: Term], JsonError> = json.decode(text, maxDepth: levels)
     guard let copy = decoded.ok() else { return false }
     precondition(copy.count == count + 1 && copy["root"] == .some(value))
     for i in 0..<count { precondition(copy[f"key-{i}"] == .some(.leaf(i))) }

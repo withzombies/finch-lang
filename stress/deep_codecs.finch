@@ -12,10 +12,15 @@ struct Header: Decode, Equatable {
 
 func checkJson(_ depth: Int) -> Bool {
     let start = "{\"id\":7,\"skip\":" + "[".repeating(depth)
-    let broken: Result<Header, JsonError> = json.decode(start, ignoringUnknownKeys: true)
     let text = start + "0" + "]".repeating(depth) + "}"
-    let full: Result<Header, JsonError> = json.decode(text, ignoringUnknownKeys: true)
-    return broken.isErr && full == .ok(Header(id: 7))
+    // The object around the arrays is one more level.
+    let levels = depth + 1
+    let broken: Result<Header, JsonError> = json.decode(
+        start, ignoringUnknownKeys: true, maxDepth: levels)
+    let full: Result<Header, JsonError> = json.decode(
+        text, ignoringUnknownKeys: true, maxDepth: levels)
+    let refused: Result<Header, JsonError> = json.decode(text, ignoringUnknownKeys: true)
+    return broken.isErr && full == .ok(Header(id: 7)) && refused.isErr
 }
 
 func checkAsn1(_ depth: Int) -> Bool {
