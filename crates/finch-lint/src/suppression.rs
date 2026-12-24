@@ -21,8 +21,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use finch_diagnostics::{FileId, SourceFile, SourceMap, Span};
-use finch_syntax::ast::{self, Decl, DeclKind, ImplItem, Stmt, StmtKind};
+use finch_diagnostics::{DiagnosticBag, FileId, SourceFile, SourceMap, Span};
+use finch_syntax::ast::visit::{self, Visitor};
+use finch_syntax::ast::{self, Decl, DeclKind, ImplItem, Stmt};
+use finch_syntax::lexer::token::TokenKind;
 
 use crate::LintCode;
 
@@ -240,33 +242,60 @@ pub fn parse_allow_directive(comment_body: &str) -> Option<BTreeSet<LintCode>> {
     if rules.is_empty() { None } else { Some(rules) }
 }
 
-/// Finds the first `//` outside double-quoted string literals on a single line.
+/// Finds the first `//` line comment outside strings, raw strings, and block comments
+/// on a single line, using the Finch lexer's token spans.
 fn find_trailing_line_comment(line: &str) -> Option<&str> {
-    let bytes = line.as_bytes();
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut i = 0;
+    if !line.contains("//") {
+        return None;
+    }
+    let mut bag = DiagnosticBag::new();
+    let tokens = finch_syntax::lex(FileId::new(0), line, &mut bag);
+    let mut cursor = 0usize;
+    for tok in tokens {
+        if tok.kind == TokenKind::Eof {
+            break;
+        }
+        let start = tok.span.start.to_usize();
+        let end = tok.span.end.to_usize();
+        if start > cursor
+            && let Some(comment) = find_line_comment_in_gap(line, cursor, start)
+        {
+            return Some(comment);
+        }
+        cursor = cursor.max(end);
+    }
+    if cursor < line.len() {
+        return find_line_comment_in_gap(line, cursor, line.len());
+    }
+    None
+}
+
+/// Scans a lexer-skipped gap `[from..to]` (whitespace and comments only) for the
+/// first `//` outside nestable `/* ... */` block comments.
+fn find_line_comment_in_gap(line: &str, from: usize, to: usize) -> Option<&str> {
+    let bytes = line.as_bytes().get(from..to)?;
+    let mut i = 0usize;
+    let mut block_depth = 0usize;
 
     while i < bytes.len() {
         let b = *bytes.get(i)?;
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_string = false;
+        let next = bytes.get(i + 1).copied();
+        if b == b'/' && next == Some(b'*') {
+            block_depth = block_depth.saturating_add(1);
+            i += 2;
+            continue;
+        }
+        if block_depth > 0 {
+            if b == b'*' && next == Some(b'/') {
+                block_depth -= 1;
+                i += 2;
+                continue;
             }
             i += 1;
             continue;
         }
-        if b == b'"' {
-            in_string = true;
-            i += 1;
-            continue;
-        }
-        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            return line.get(i + 2..);
+        if b == b'/' && next == Some(b'/') {
+            return line.get(from + i + 2..);
         }
         i += 1;
     }
@@ -275,159 +304,146 @@ fn find_trailing_line_comment(line: &str) -> Option<&str> {
 }
 
 fn collect_ast_spans(decls: &[Decl], out: &mut Vec<Span>) {
+    let mut collector = SpanCollector(out);
     for decl in decls {
-        out.push(decl.span);
+        collector.visit_decl(decl);
+    }
+}
+
+struct SpanCollector<'a>(&'a mut Vec<Span>);
+
+impl<'ast> Visitor<'ast> for SpanCollector<'_> {
+    fn visit_decl(&mut self, decl: &'ast Decl) {
+        self.0.push(decl.span);
         match &decl.kind {
-            DeclKind::Func(f) => {
-                out.push(f.span);
-                if let Some(body) = &f.body {
-                    collect_block_spans(&body.stmts, out);
-                }
-            }
-            DeclKind::Struct(s) => {
-                for prop in &s.computed_props {
-                    out.push(prop.span);
-                    collect_block_spans(&prop.body.stmts, out);
-                }
-            }
-            DeclKind::Class(c) => {
-                for prop in &c.computed_props {
-                    out.push(prop.span);
-                    collect_block_spans(&prop.body.stmts, out);
+            DeclKind::Func(f) => self.0.push(f.span),
+            DeclKind::Struct(ast::StructDecl { computed_props, .. })
+            | DeclKind::Class(ast::ClassDecl { computed_props, .. }) => {
+                for prop in computed_props {
+                    self.0.push(prop.span);
                 }
             }
             DeclKind::Trait(t) => {
                 for m in &t.methods {
-                    out.push(m.span);
-                    if let Some(body) = &m.body {
-                        collect_block_spans(&body.stmts, out);
-                    }
+                    self.0.push(m.span);
                 }
             }
             DeclKind::Impl(imp) => {
                 for item in &imp.items {
                     match item {
-                        ImplItem::Init(init) => {
-                            out.push(init.span);
-                            collect_block_spans(&init.body.stmts, out);
-                        }
-                        ImplItem::Method(m) => {
-                            out.push(m.span);
-                            if let Some(body) = &m.body {
-                                collect_block_spans(&body.stmts, out);
-                            }
-                        }
-                        ImplItem::Constant(binding) => out.push(binding.span),
+                        ImplItem::Init(init) => self.0.push(init.span),
+                        ImplItem::Method(m) => self.0.push(m.span),
+                        ImplItem::Constant(binding) => self.0.push(binding.span),
                     }
                 }
             }
-            DeclKind::ModuleLet(m) => {
-                out.push(m.span);
-            }
+            DeclKind::ModuleLet(m) => self.0.push(m.span),
             DeclKind::Import(_) | DeclKind::Enum(_) | DeclKind::TypeAlias(_) | DeclKind::Error => {}
         }
+        visit::walk_bodies(self, decl);
     }
-}
 
-fn collect_block_spans(stmts: &[Stmt], out: &mut Vec<Span>) {
-    for stmt in stmts {
-        out.push(stmt.span);
-        match &stmt.kind {
-            StmtKind::Guard { else_body, .. } => collect_block_spans(&else_body.stmts, out),
-            StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
-                collect_block_spans(&body.stmts, out);
-            }
-            StmtKind::Decl(inner) => collect_ast_spans(core::slice::from_ref(inner.as_ref()), out),
-            StmtKind::Let { init: Some(e), .. }
-            | StmtKind::Var { init: Some(e), .. }
-            | StmtKind::ParLet { init: e, .. }
-            | StmtKind::Assign { value: e, .. }
-            | StmtKind::Return(Some(e))
-            | StmtKind::Expr { expr: e, .. } => collect_expr_spans(e, out),
-            StmtKind::Let { init: None, .. }
-            | StmtKind::Var { init: None, .. }
-            | StmtKind::Return(None)
-            | StmtKind::Break
-            | StmtKind::Continue
-            | StmtKind::Error => {}
-        }
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        self.0.push(stmt.span);
+        visit::walk_stmt(self, stmt);
     }
-}
 
-fn collect_expr_spans(expr: &ast::Expr, out: &mut Vec<Span>) {
-    match &expr.kind {
-        ast::ExprKind::Block(b) => collect_block_spans(&b.stmts, out),
-        ast::ExprKind::Closure { body, .. } => collect_block_spans(&body.stmts, out),
-        ast::ExprKind::If {
-            then_branch,
-            else_branch,
-            ..
-        } => {
-            out.push(expr.span);
-            collect_block_spans(&then_branch.stmts, out);
-            if let Some(eb) = else_branch {
-                collect_expr_spans(eb, out);
-            }
-        }
-        ast::ExprKind::Match { subject, arms } => {
-            out.push(expr.span);
-            collect_expr_spans(subject, out);
-            for arm in arms {
-                out.push(arm.span);
-                collect_expr_spans(&arm.body, out);
-            }
-        }
-        ast::ExprKind::Call { callee, args, .. } => {
-            collect_expr_spans(callee, out);
-            for arg in args {
-                collect_expr_spans(&arg.value, out);
-            }
-        }
-        ast::ExprKind::Grouped(inner)
-        | ast::ExprKind::Unary { operand: inner, .. }
-        | ast::ExprKind::Propagate(inner)
-        | ast::ExprKind::ForceUnwrap(inner)
-        | ast::ExprKind::FieldAccess {
-            receiver: inner, ..
-        }
-        | ast::ExprKind::TupleIndex {
-            receiver: inner, ..
-        }
-        | ast::ExprKind::OptionalChain {
-            receiver: inner, ..
-        }
-        | ast::ExprKind::Expect { expr: inner, .. } => collect_expr_spans(inner, out),
-        ast::ExprKind::Binary { lhs, rhs, .. }
-        | ast::ExprKind::Index {
-            receiver: lhs,
-            index: rhs,
-        } => {
-            collect_expr_spans(lhs, out);
-            collect_expr_spans(rhs, out);
-        }
-        ast::ExprKind::Tuple(elems) => {
-            for e in elems {
-                collect_expr_spans(&e.value, out);
-            }
-        }
-        ast::ExprKind::ArrayLit(elems) => {
-            for e in elems {
-                collect_expr_spans(e, out);
-            }
-        }
-        ast::ExprKind::DictLit(entries) => {
-            for (k, v) in entries {
-                collect_expr_spans(k, out);
-                collect_expr_spans(v, out);
-            }
-        }
-        ast::ExprKind::InterpolatedString(parts) => {
-            for part in parts {
-                for e in part.expressions() {
-                    collect_expr_spans(e, out);
+    fn visit_expr(&mut self, expr: &'ast ast::Expr) {
+        match &expr.kind {
+            ast::ExprKind::If { .. } => self.0.push(expr.span),
+            ast::ExprKind::Match { arms, .. } => {
+                self.0.push(expr.span);
+                for arm in arms {
+                    self.0.push(arm.span);
                 }
             }
+            _ => {}
         }
-        _ => {}
+        visit::walk_expr(self, expr);
+    }
+
+    fn visit_pattern(&mut self, _: &'ast ast::Pattern) {}
+
+    fn visit_type(&mut self, _: &'ast ast::TypeExpr) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_string_with_slashes_is_not_split_as_comment() {
+        let line = r##"let url = #"https://example.com"#"##;
+        assert_eq!(find_trailing_line_comment(line), None);
+
+        let src = r##"let url = #"https://example.com"#"##;
+        let parsed = parse_file_suppressions(src);
+        assert!(parsed.line_allows.is_empty());
+        assert!(parsed.file_allows.is_empty());
+    }
+
+    #[test]
+    fn raw_string_with_trailing_allow_comment_parses_directive() {
+        let src = r##"let url = #"https://example.com"# // finch-lint: allow(L0001)"##;
+        let parsed = parse_file_suppressions(src);
+        assert_eq!(
+            parsed.line_allows.get(&0),
+            Some(&BTreeSet::from([LintCode::L0001]))
+        );
+
+        let multi_hash = r###"let s = ##"https://example.com/#"//finch-lint: allow(L0002)"## // finch-lint: allow(L0003)"###;
+        let parsed_multi = parse_file_suppressions(multi_hash);
+        assert_eq!(
+            parsed_multi.line_allows.get(&0),
+            Some(&BTreeSet::from([LintCode::L0003]))
+        );
+    }
+
+    #[test]
+    fn block_comment_and_f_string_with_slashes_do_not_hide_trailing_allow() {
+        let line = r#"let s = f"{x}//not_comment" /* // finch-lint: allow(L0002) */ // finch-lint: allow(L0001)"#;
+        let parsed = parse_file_suppressions(line);
+        assert_eq!(
+            parsed.line_allows.get(&0),
+            Some(&BTreeSet::from([LintCode::L0001]))
+        );
+        assert_eq!(
+            find_trailing_line_comment("let x = 1 /* // nested /* // */ */"),
+            None
+        );
+        assert_eq!(find_trailing_line_comment("let x = 1 /// doc"), None);
+    }
+
+    #[test]
+    fn visitor_collects_enclosing_decl_stmt_if_and_match_spans() {
+        let src = "\
+func demo(_ x: Int) -> Int {
+    // finch-lint: allow(L0001)
+    let y = match x {
+        case 0 => 1
+        case _ => 2
+    }
+    if y > 0 {
+        return y
+    }
+    return 0
+}
+";
+        let mut sm = SourceMap::new();
+        let fid = sm.add_file("test.finch", src.to_string());
+        let mut bag = DiagnosticBag::new();
+        let ast_file = finch_syntax::parse_source(fid, src, &mut bag);
+        assert!(bag.is_empty(), "unexpected parse errors: {bag:?}");
+
+        let mut asts = BTreeMap::new();
+        asts.insert(fid, &ast_file);
+        let map = SuppressionMap::build(&sm, &asts);
+        let entry = map.get(fid).expect("file entry");
+        // Line 2 (`let y = match x { ... }`) should produce an enclosing span covering the match body.
+        assert!(entry.span_allows.iter().any(|(sp, rules)| {
+            rules.contains(&LintCode::L0001)
+                && sm.get(fid).unwrap().line_index(sp.start) == 2
+                && sp.len() > 20
+        }));
     }
 }

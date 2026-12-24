@@ -134,7 +134,7 @@ pub fn execute(args: &InterpretArgs, color: ColorMode) -> Result<i32, DriverErro
             borrow: if args.compare && !optimize {
                 Borrow::Off
             } else {
-                crate::backend::borrows_arguments()
+                Borrow::All
             },
             test_mode: args.test,
         };

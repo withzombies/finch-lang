@@ -249,7 +249,6 @@ such an object ends, so its end does not move at all.
 
 The verifier checks the finished code. Each borrowed value needs a holder on every path, also on the way
 out after an error or a cancellation, and no work may follow the last use of a lent parameter.
-`FINCH_BORROW_ARGUMENTS=0` turns lending off, to find out whether a problem comes from it.
 
 ### Which objects get a cache line?
 

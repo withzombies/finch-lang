@@ -19,62 +19,48 @@ use finch_sema::visit::{self, Visitor};
 use finch_sema::{CallTarget, LocalId, Ty, WellKnown};
 use finch_syntax::ast::BinaryOp;
 
+use crate::LintCode;
 use crate::rules::LintContext;
-use crate::{CheckedModules, LintCode};
 
-pub fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
-    if !ctx.config.is_enabled(LintCode::L0030) {
-        return;
-    }
-    ctx.for_each_body(modules, |_, body, ctx| {
-        visit::visit_block(body, &mut Blocks { ctx });
-    });
-}
-
-struct Blocks<'a, 'b> {
-    ctx: &'a mut LintContext<'b>,
-}
-
-impl Visitor<'_> for Blocks<'_, '_> {
-    fn enter_block(&mut self, block: &HirBlock) {
-        for (index, statement) in block.stmts.iter().enumerate() {
-            let HirStmtKind::Var {
-                pattern,
-                init: Some(init),
-            } = &statement.kind
-            else {
-                continue;
-            };
-            let HirPatternKind::Binding(variable) = pattern.kind else {
-                continue;
-            };
-            if !matches!(init.ty, Ty::Array(_) | Ty::Dict(..) | Ty::Set(_)) {
-                continue;
+/// Look at each `var` of this block with the statements that follow it.
+pub(crate) fn check_block(block: &HirBlock, ctx: &mut LintContext<'_>) {
+    for (index, statement) in block.stmts.iter().enumerate() {
+        let HirStmtKind::Var {
+            pattern,
+            init: Some(init),
+        } = &statement.kind
+        else {
+            continue;
+        };
+        let HirPatternKind::Binding(variable) = pattern.kind else {
+            continue;
+        };
+        if !matches!(init.ty, Ty::Array(_) | Ty::Dict(..) | Ty::Set(_)) {
+            continue;
+        }
+        let Some(origin) = Place::read_by(init) else {
+            continue;
+        };
+        let mut trail = Trail {
+            variable,
+            origin,
+            changed: None,
+            end: None,
+        };
+        for later in &block.stmts[index + 1..] {
+            trail.follow(later);
+            if trail.end.is_some() {
+                break;
             }
-            let Some(origin) = Place::read_by(init) else {
-                continue;
-            };
-            let mut trail = Trail {
-                variable,
-                origin,
-                changed: None,
-                end: None,
-            };
-            for later in &block.stmts[index + 1..] {
-                trail.follow(later);
-                if trail.end.is_some() {
-                    break;
-                }
-            }
-            if let (Some(changed), Some(End::StoredAgain)) = (trail.changed, trail.end) {
-                self.ctx.emit_warning(
+        }
+        if let (Some(changed), Some(End::StoredAgain)) = (trail.changed, trail.end) {
+            ctx.emit_warning(
                     LintCode::L0030,
                     changed,
                     "this copies the whole collection, because the place that it came from still holds it".to_owned(),
                     "the time grows with the size of the collection",
                     "read, change and store in one assignment, or store an empty collection in that place before the first change".to_owned(),
                 );
-            }
         }
     }
 }

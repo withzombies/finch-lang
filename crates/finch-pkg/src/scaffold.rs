@@ -1,10 +1,9 @@
 //! Cargo-style package scaffolding for `finch new <path> [--bin | --lib]`
 //! and `finch init [path] [--bin | --lib]`.
 
-use std::fs;
 use std::path::Path;
 
-use finchc::scaffold::{Layout, package_name_for};
+use finchc::scaffold::{DEFAULT_GITIGNORE, Layout, default_package_name};
 pub use finchc::scaffold::{ScaffoldError, ScaffoldOutcome};
 
 /// Whether a scaffolded package is a binary application or a shared Finch library.
@@ -33,11 +32,8 @@ func testAnswer() {
     #expect(answer() == 42)
 }
 ",
-    gitignore: "/target\n/.finch-cache\n",
-    default_name: |dir| {
-        let path = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        package_name_for(&path, false)
-    },
+    gitignore: DEFAULT_GITIGNORE,
+    default_name: default_package_name,
 };
 
 const LIB: Layout = Layout {

@@ -5,29 +5,12 @@ use std::collections::BTreeMap;
 
 use finch_diagnostics::Span;
 use finch_sema::hir::{HirCondition, HirLocal};
-use finch_sema::visit::{self, Visitor};
 use finch_sema::{HirExpr, HirExprKind, HirPatternKind, HirStmt, HirStmtKind, LocalId, Ty};
 
 use super::LintContext;
-use crate::{CheckedModules, LintCode};
+use crate::LintCode;
 
-pub fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
-    if ctx.config.is_allowed(LintCode::L0016) {
-        return;
-    }
-    ctx.for_each_body(modules, |func, body, ctx| {
-        let mut uses = TupleUses {
-            names: &func.locals,
-            locals: BTreeMap::new(),
-        };
-        visit::visit_block(body, &mut uses);
-        for binding in uses.locals.into_values() {
-            binding.warn(ctx);
-        }
-    });
-}
-
-struct TupleUses<'a> {
+pub(crate) struct TupleUses<'a> {
     names: &'a [HirLocal],
     locals: BTreeMap<LocalId, Binding>,
 }
@@ -89,8 +72,15 @@ impl TupleUses<'_> {
     }
 }
 
-impl Visitor<'_> for TupleUses<'_> {
-    fn statement(&mut self, stmt: &HirStmt) {
+impl<'a> TupleUses<'a> {
+    pub(crate) fn new(names: &'a [HirLocal]) -> Self {
+        Self {
+            names,
+            locals: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn on_statement(&mut self, stmt: &HirStmt) {
         if let HirStmtKind::Guard { conditions, .. } | HirStmtKind::While { conditions, .. } =
             &stmt.kind
         {
@@ -117,7 +107,7 @@ impl Visitor<'_> for TupleUses<'_> {
         self.declare(id, &pattern.ty, pattern.span, stmt.span);
     }
 
-    fn expression(&mut self, expr: &HirExpr) -> bool {
+    pub(crate) fn on_expression(&mut self, expr: &HirExpr) -> bool {
         if let HirExprKind::If { conditions, .. } = &expr.kind {
             self.conditions(conditions);
         }
@@ -135,6 +125,12 @@ impl Visitor<'_> for TupleUses<'_> {
             self.locals.remove(&id);
         }
         true
+    }
+
+    pub(crate) fn finish(self, ctx: &mut LintContext<'_>) {
+        for binding in self.locals.into_values() {
+            binding.warn(ctx);
+        }
     }
 }
 

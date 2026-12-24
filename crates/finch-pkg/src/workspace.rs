@@ -427,9 +427,12 @@ impl Workspace {
             ..
         } = loader;
 
-        // Verify no dependency cycles exist across the normal dependency graph.
+        // Verify no dependency cycles exist across the normal dependency graph,
+        // sharing DFS state so already-verified subgraphs are visited once.
+        let mut topo_state = BTreeMap::new();
+        let mut topo_order = Vec::new();
         for member in &members {
-            let _ = compute_topo_order(&packages, member, false)?;
+            visit_topo_order(&packages, member, false, &mut topo_state, &mut topo_order)?;
         }
 
         let current_package = if is_package {
@@ -873,18 +876,33 @@ pub(crate) fn compute_topo_order(
     root_pkg: &str,
     include_root_dev_deps: bool,
 ) -> Result<Vec<String>, WorkspaceError> {
-    // 0 = unvisited, 1 = visiting, 2 = done
-    let mut state: BTreeMap<String, u8> = BTreeMap::new();
-    let mut stack: Vec<String> = Vec::new();
-    let mut order: Vec<String> = Vec::new();
+    let mut state = BTreeMap::new();
+    let mut order = Vec::new();
+    visit_topo_order(
+        packages,
+        root_pkg,
+        include_root_dev_deps,
+        &mut state,
+        &mut order,
+    )?;
+    Ok(order)
+}
 
+fn visit_topo_order(
+    packages: &BTreeMap<String, PackageInfo>,
+    root_pkg: &str,
+    include_root_dev_deps: bool,
+    state: &mut BTreeMap<String, u8>,
+    order: &mut Vec<String>,
+) -> Result<(), WorkspaceError> {
+    // 0 = unvisited, 1 = visiting, 2 = done
     struct DfsCtx<'a> {
         packages: &'a BTreeMap<String, PackageInfo>,
         root_pkg: &'a str,
         include_root_dev_deps: bool,
-        state: BTreeMap<String, u8>,
+        state: &'a mut BTreeMap<String, u8>,
         stack: Vec<String>,
-        order: Vec<String>,
+        order: &'a mut Vec<String>,
     }
 
     impl DfsCtx<'_> {
@@ -930,12 +948,11 @@ pub(crate) fn compute_topo_order(
         packages,
         root_pkg,
         include_root_dev_deps,
-        state: std::mem::take(&mut state),
-        stack: std::mem::take(&mut stack),
-        order: std::mem::take(&mut order),
+        state,
+        stack: Vec::new(),
+        order,
     };
-    ctx.visit(root_pkg)?;
-    Ok(ctx.order)
+    ctx.visit(root_pkg)
 }
 
 /// Discovers Cargo-style `lib`, `bin`, and `tests/*.finch` targets for a package.

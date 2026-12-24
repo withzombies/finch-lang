@@ -64,17 +64,6 @@ pub(crate) fn require_entry(mut sema: SemaOutput) -> Result<SemaOutput, Lowering
     })
 }
 
-/// Every call lends the arguments that the called function does not keep.
-/// `FINCH_BORROW_ARGUMENTS=0` turns that off. It is there for one release, to find out whether a problem
-/// comes from lending. An environment variable reaches every command that
-/// compiles a program.
-pub(crate) fn borrows_arguments() -> Borrow {
-    match std::env::var("FINCH_BORROW_ARGUMENTS").as_deref() {
-        Ok("0") => Borrow::Off,
-        _ => Borrow::All,
-    }
-}
-
 impl Product {
     /// Test builds synthesize a harness in place of `main`. Only library
     /// objects omit the native entry point.
@@ -92,7 +81,7 @@ impl Product {
         let lower = LowerOptions {
             debug_assertions: !release,
             optimize: release,
-            borrow: borrows_arguments(),
+            borrow: Borrow::All,
             test_mode: self == Self::Tests,
         };
         let mir = match lower_typed_package(&sema.package, &lower) {

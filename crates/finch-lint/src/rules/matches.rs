@@ -9,20 +9,10 @@ use finch_sema::{
     HirStmtKind, LocalId, Ty, WellKnown,
 };
 
-use crate::rules::{LintContext, walk_hir_block, walk_hir_expr};
-use crate::{CheckedModules, LintCode};
+use crate::LintCode;
+use crate::rules::{LintContext, walk_hir_expr};
 
-/// Runs `L0003` (`collapsible-match`) across all non-synthesized HIR bodies in `modules`.
-pub fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
-    if ctx.config.is_allowed(LintCode::L0003) {
-        return;
-    }
-    ctx.for_each_body(modules, |_, body, ctx| {
-        walk_hir_block(body, &mut |e| check_expr(e, ctx))
-    });
-}
-
-fn check_expr(expr: &HirExpr, ctx: &mut LintContext<'_>) {
+pub(crate) fn check_expr(expr: &HirExpr, ctx: &mut LintContext<'_>) {
     let HirExprKind::Match { subject, arms } = &expr.kind else {
         return;
     };

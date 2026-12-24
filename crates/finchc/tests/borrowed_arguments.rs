@@ -1,28 +1,27 @@
 //! Programs behave the same when a function borrows its arguments.
 //!
-//! Each program runs at each level of the switch, in both profiles. Where the
-//! interpreter can run it too, it checks that nothing is read after its last
-//! release and that nothing leaks.
+//! Each program runs in both profiles. Where the interpreter can run it too,
+//! it compares `Borrow::Off` and `Borrow::All` and checks that nothing is read
+//! after its last release and that nothing leaks.
 
 #![allow(clippy::expect_used)]
 
 use std::fs;
 use std::process::{Command, Output};
 
+use finch_mir::{Borrow, LowerOptions, lower_typed_package};
+use finch_sema::check_source;
+
 #[allow(clippy::panic)]
 pub mod common;
 
-const SWITCH: &str = "FINCH_BORROW_ARGUMENTS";
+const LEVELS: [Borrow; 2] = [Borrow::Off, Borrow::All];
 
-/// Off, known functions only, and also receivers and environments.
-const LEVELS: [&str; 3] = ["0", "1", "2"];
-
-fn finchc(level: &str) -> Command {
+fn finchc() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_finchc"));
     command
         .current_dir(common::workspace_root())
-        .env("NO_COLOR", "1")
-        .env(SWITCH, level);
+        .env("NO_COLOR", "1");
     command
 }
 
@@ -37,20 +36,19 @@ fn output(command: &mut Command, expected: &str) -> Output {
     out
 }
 
-/// Build and run a program at each level and in both profiles.
+/// Build and run a program in both debug and release profiles.
 fn native(source: &str, expected: &str) {
     let dir = tempfile::tempdir().expect("temporary folder");
     let (input, binary) = (dir.path().join("sample.finch"), dir.path().join("sample"));
     fs::write(&input, source).expect("write the program");
-    let ways = LEVELS.map(|level| [(level, false), (level, true)]);
-    for (level, release) in ways.into_iter().flatten() {
-        let mut build = finchc(level);
+    for release in [false, true] {
+        let mut build = finchc();
         build.arg("build").arg(&input).arg("-o").arg(&binary);
         build.arg("--runtime-lib").arg(common::runtime_lib());
         build.arg("--no-cache").args(release.then_some("--release"));
         let built = common::run_bounded(&mut build, common::PROGRAM_LIMIT);
         assert!(built.status.success(), "{built:?}");
-        output(Command::new(&binary).env(SWITCH, level), expected);
+        output(&mut Command::new(&binary), expected);
     }
 }
 
@@ -63,26 +61,25 @@ struct Counts {
     peak: u64,
 }
 
-/// Run the optimized program in the interpreter and count.
-fn interpreted(source: &str, expected: &str, level: &str) -> Counts {
-    let dir = tempfile::tempdir().expect("temporary folder");
-    let input = dir.path().join("sample.finch");
-    fs::write(&input, source).expect("write the program");
-    let mut run = finchc(level);
-    run.arg("interpret").arg(&input);
-    let out = output(run.args(["--release", "--stats"]), expected);
-    let text = String::from_utf8_lossy(&out.stderr);
-    let count = |name: &str| {
-        text.split([' ', ',', '\n'])
-            .find_map(|word| word.strip_prefix(name)?.strip_prefix('='))
-            .and_then(|n| n.parse().ok())
-            .expect("a count")
+/// Run the optimized program in the MIR interpreter at `borrow` and count.
+fn interpreted(source: &str, expected: &str, borrow: Borrow) -> Counts {
+    let sema = check_source("sample.finch", source);
+    assert!(sema.is_ok(), "{:?}", sema.diagnostics.diagnostics());
+    let mode = LowerOptions {
+        debug_assertions: false,
+        optimize: true,
+        borrow,
+        test_mode: false,
     };
+    let mir = lower_typed_package(&sema.package, &mode).expect("valid MIR");
+    let result = finch_interp::run(mir.as_module(), &finch_interp::Options::default());
+    assert_eq!(result.status, Ok(0), "{:?}", result.status);
+    assert_eq!(result.stdout, expected);
     Counts {
-        allocations: count("allocations"),
-        retains: count("retains"),
-        drops: count("drops"),
-        peak: count("peak_live"),
+        allocations: result.stats.allocations,
+        retains: result.stats.retains,
+        drops: result.stats.drops,
+        peak: result.stats.peak_live as u64,
     }
 }
 
@@ -90,12 +87,10 @@ fn interpreted(source: &str, expected: &str, level: &str) -> Counts {
 /// the same number of objects in both cases. It has no text literals: a
 /// borrowed one exists once, which would hide a copy.
 fn stays_in_place(source: &str, expected: &str) {
-    let owned = interpreted(source, expected, "0");
-    for level in ["1", "2"] {
-        let borrowed = interpreted(source, expected, level);
-        assert_eq!(owned.allocations, borrowed.allocations, "{source}");
-        assert!(borrowed.retains <= owned.retains, "{owned:?} {borrowed:?}");
-    }
+    let owned = interpreted(source, expected, Borrow::Off);
+    let borrowed = interpreted(source, expected, Borrow::All);
+    assert_eq!(owned.allocations, borrowed.allocations, "{source}");
+    assert!(borrowed.retains <= owned.retains, "{owned:?} {borrowed:?}");
     native(source, expected);
 }
 
@@ -143,8 +138,8 @@ func main() {{
     let in_place = source("");
     stays_in_place(&in_place, "1000\n500\n1001\n");
     // The count does see a copy, so the comparison above means something.
-    let copies = interpreted(&source("kept = lines"), "1999\n500\n1001\n", "2");
-    let without = interpreted(&in_place, "1000\n500\n1001\n", "2");
+    let copies = interpreted(&source("kept = lines"), "1999\n500\n1001\n", Borrow::All);
+    let without = interpreted(&in_place, "1000\n500\n1001\n", Borrow::All);
     assert!(copies.allocations > without.allocations + 900);
 }
 
@@ -691,12 +686,10 @@ func main() {
 /// While a function works, or waits, it does not hold what it handed on.
 #[test]
 fn a_function_does_not_hold_what_it_handed_on_while_it_works() {
-    let owned = interpreted(HANDED_ON, "320\n", "0");
-    for level in ["1", "2"] {
-        let borrowed = interpreted(HANDED_ON, "320\n", level);
-        assert!(borrowed.peak <= owned.peak, "{owned:?} {borrowed:?}");
-        assert!(borrowed.retains <= owned.retains, "{owned:?} {borrowed:?}");
-    }
+    let owned = interpreted(HANDED_ON, "320\n", Borrow::Off);
+    let borrowed = interpreted(HANDED_ON, "320\n", Borrow::All);
+    assert!(borrowed.peak <= owned.peak, "{owned:?} {borrowed:?}");
+    assert!(borrowed.retains <= owned.retains, "{owned:?} {borrowed:?}");
     native(HANDED_ON, "320\n");
 }
 

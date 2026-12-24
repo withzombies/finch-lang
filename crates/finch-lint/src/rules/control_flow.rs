@@ -14,13 +14,12 @@
 use std::collections::BTreeSet;
 
 use finch_diagnostics::Span;
-use finch_sema::visit;
 use finch_sema::{HirBlock, HirExpr, HirExprKind, HirStmt, HirStmtKind, Ty};
 use finch_syntax::ast::visit::Visitor;
 use finch_syntax::ast::{self, Block, Expr, ExprKind, IfCondition, NodeId, Stmt, StmtKind};
 
+use crate::LintCode;
 use crate::rules::{LintContext, unwrap_grouped};
-use crate::{CheckedModules, LintCode};
 
 /// Runs `L0011` (`prefer-guard-early-return`) on a parsed AST source file.
 pub fn check_file(file: &ast::SourceFile, ctx: &mut LintContext<'_>) {
@@ -171,35 +170,21 @@ fn block_contains_control_flow(block: &Block) -> bool {
     })
 }
 
-/// Runs `L0012` (`single-line-if-else-statement`) across all non-synthesized HIR bodies in `modules`.
-pub fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
-    if ctx.config.is_allowed(LintCode::L0012) {
-        return;
+pub(crate) fn check_hir_block_enter(block: &HirBlock, ctx: &mut LintContext<'_>) {
+    // In Finch HIR, a single-statement `{ if cond { a() } else { b() } }` block lowers
+    // to `tail_expr` even when its type is `Void` or `Never` (no value produced).
+    // Real value-producing tail expressions (e.g. `func f() -> Int { if a { 1 } else { 2 } }`)
+    // are intentionally skipped.
+    if let Some(tail) = &block.tail_expr
+        && matches!(tail.ty, Ty::Void | Ty::Never)
+    {
+        maybe_flag_single_line_if(tail, tail.span, ctx);
     }
-    ctx.for_each_body(modules, |_, body, ctx| {
-        visit::visit_block(body, &mut SingleLineIfs(ctx));
-    });
 }
 
-struct SingleLineIfs<'a, 'b>(&'a mut LintContext<'b>);
-
-impl visit::Visitor<'_> for SingleLineIfs<'_, '_> {
-    fn enter_block(&mut self, block: &HirBlock) {
-        // In Finch HIR, a single-statement `{ if cond { a() } else { b() } }` block lowers
-        // to `tail_expr` even when its type is `Void` or `Never` (no value produced).
-        // Real value-producing tail expressions (e.g. `func f() -> Int { if a { 1 } else { 2 } }`)
-        // are intentionally skipped.
-        if let Some(tail) = &block.tail_expr
-            && matches!(tail.ty, Ty::Void | Ty::Never)
-        {
-            maybe_flag_single_line_if(tail, tail.span, self.0);
-        }
-    }
-
-    fn statement(&mut self, stmt: &HirStmt) {
-        if let HirStmtKind::Expr(expr) = &stmt.kind {
-            maybe_flag_single_line_if(expr, stmt.span, self.0);
-        }
+pub(crate) fn check_hir_stmt(stmt: &HirStmt, ctx: &mut LintContext<'_>) {
+    if let HirStmtKind::Expr(expr) = &stmt.kind {
+        maybe_flag_single_line_if(expr, stmt.span, ctx);
     }
 }
 

@@ -1,17 +1,18 @@
 //! Concrete changes refer to the original source in the checked package.
 //! Keep line numbers, Unicode conversions and file writes out of individual rules.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 
-use finch_diagnostics::{ColorMode, DiagnosticBag, DiagnosticEmitter, SourceMap, Span};
+use finch_diagnostics::{ColorMode, DiagnosticBag, DiagnosticEmitter, FileId, SourceMap, Span};
 use finch_sema::{PackageInput, SemaOutput, analyze_loaded_package, module_loader, target_env_for};
+use finch_syntax::{ast, parse_with_target};
 use tempfile::NamedTempFile;
 
-use crate::{LintCode, LintConfig, analyze_checked_package};
+use crate::{LintCode, LintConfig, analyze_modules};
 
 /// A single non-empty range. Multi-statement rewrites are indivisible.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -121,6 +122,10 @@ impl FixPlan {
         config: &LintConfig,
     ) -> Result<Self, String> {
         let targets: Vec<_> = targets.into_iter().collect();
+        let target_env = target_env_for(config.target);
+        // Reuse parsed ASTs for unchanged files across fix iterations; only
+        // re-parse files whose text or `FileId` changed.
+        let mut ast_cache = HashMap::<(usize, String), (FileId, String, ast::SourceFile)>::new();
         let mut plan = Self::default();
         // Bound the cost even for generated input with deep nested simplifications.
         const MAX_PASSES: usize = 12;
@@ -131,7 +136,7 @@ impl FixPlan {
         }
         for pass in 0..=MAX_PASSES {
             let mut pending = BTreeMap::<String, (String, Vec<LintFix>)>::new();
-            for &(original, selected) in &targets {
+            for (target_idx, &(original, selected)) in targets.iter().enumerate() {
                 let mut input = original.clone();
                 plan.overlay(&mut input);
                 let sema = plan.check(&input, config);
@@ -144,11 +149,36 @@ impl FixPlan {
                 if pass == MAX_PASSES {
                     continue;
                 }
-                let analysis = analyze_checked_package(
-                    &sema.package,
+                let mut parse_bag = DiagnosticBag::new();
+                let mut selected_keys = Vec::new();
+                for sf in sema
+                    .source_map
+                    .files()
+                    .iter()
+                    .filter(|sf| selected.contains(sf.name()))
+                {
+                    let key = (target_idx, sf.name().to_owned());
+                    let needs_parse = ast_cache
+                        .get(&key)
+                        .is_none_or(|(id, src, _)| *id != sf.id() || src != sf.source());
+                    if needs_parse {
+                        let parsed =
+                            parse_with_target(sf.id(), sf.source(), target_env, &mut parse_bag);
+                        ast_cache.insert(key.clone(), (sf.id(), sf.source().to_owned(), parsed));
+                    }
+                    selected_keys.push(key);
+                }
+                let ast_refs: Vec<&ast::SourceFile> = selected_keys
+                    .iter()
+                    .filter_map(|key| ast_cache.get(key).map(|(_, _, file)| file))
+                    .collect();
+                let analysis = analyze_modules(
+                    &sema.package.modules,
+                    &sema.package.conformances,
+                    &sema.package.exit_summaries,
                     &sema.source_map,
                     config,
-                    Some(selected),
+                    ast_refs,
                 );
                 for fix in analysis.fixes {
                     let Some(file) = sema.source_map.get(fix.span.file) else {

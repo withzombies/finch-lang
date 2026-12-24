@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use finch_diagnostics::Span;
-use finch_sema::visit::{self, Visitor};
+use finch_sema::visit::Visitor;
 use finch_sema::{
     HirBlock, HirExpr, HirExprKind as Expr, HirFunction, HirPatternKind, HirStmt, HirStmtKind,
     LocalId, Ty, WellKnown,
@@ -13,92 +13,7 @@ use finch_sema::{
 use finch_syntax::ast::UnaryOp;
 
 use super::LintContext;
-use crate::{CheckedModules, LintCode};
-
-pub(crate) fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
-    if !ctx.config.is_enabled(LintCode::L0027) {
-        return;
-    }
-    ctx.for_each_body(modules, check_function);
-}
-
-fn check_function(func: &HirFunction, body: &HirBlock, ctx: &mut LintContext<'_>) {
-    let Ty::Tuple(fields) = &func.ret_ty else {
-        return;
-    };
-    let [a, b] = fields.as_slice() else { return };
-    let flag = match (&a.ty, &b.ty) {
-        (Ty::Bool, Ty::Bool) => return,
-        (Ty::Bool, _) => 0,
-        (_, Ty::Bool) => 1,
-        _ => return,
-    };
-    // An explicit label like `fromCache` supplies better information than
-    // a placeholder or a verb in the function name.
-    let label = fields[flag].label.as_deref();
-    if label.is_some_and(|s| !status_name(s)) {
-        return;
-    }
-
-    let mut returns = Returns {
-        func,
-        flag,
-        labeled: label.is_some(),
-        bindings: BTreeMap::new(),
-        explicit: Evidence::default(),
-    };
-    visit::visit_block(body, &mut returns);
-    let mut evidence = returns.explicit;
-    returns.tail(body, &mut evidence);
-
-    let (primary, reason, secondary) = if let Some(span) = evidence.named {
-        (
-            span,
-            "this flag appears to describe success or failure",
-            None,
-        )
-    } else if let (Some(success), Some((failure, placeholder))) =
-        (evidence.success, evidence.failure)
-        && (placeholder || operation(&func.name))
-    {
-        let why = if placeholder {
-            "a placeholder accompanies `false`"
-        } else {
-            "this operation returns `false` here"
-        };
-        (
-            failure,
-            why,
-            Some((success, "and a value with `true` here".to_owned())),
-        )
-    } else {
-        return;
-    };
-
-    let help = match &fields[1 - flag].ty {
-        Ty::Optional(_) => {
-            "return one enum. The optional already distinguishes a value from `nil`. Use `Result<T, E>` if the caller needs a reason"
-        }
-        Ty::Result { .. } => {
-            "return one enum. `Result<T, E>` already distinguishes `.ok` from `.err`. Use a named enum for other outcomes"
-        }
-        _ => {
-            "return one enum so each case carries only the data it needs. Use `T?` for absence, `Result<T, E>` for errors, or a named enum for distinct outcomes"
-        }
-    };
-    ctx.emit_warning_with_candidates(
-        LintCode::L0027,
-        primary,
-        &[func.span, primary],
-        format!(
-            "`{}` returns a value with a possible success flag",
-            func.name
-        ),
-        reason,
-        help,
-        secondary,
-    );
-}
+use crate::LintCode;
 
 /// Only keep the source locations needed for one advisory per function.
 #[derive(Clone, Copy, Default)]
@@ -128,7 +43,7 @@ enum Binding {
     Placeholder,
 }
 
-struct Returns<'a> {
+pub(crate) struct Returns<'a> {
     func: &'a HirFunction,
     flag: usize,
     labeled: bool,
@@ -136,8 +51,36 @@ struct Returns<'a> {
     explicit: Evidence,
 }
 
-impl Visitor<'_> for Returns<'_> {
-    fn statement(&mut self, stmt: &HirStmt) {
+impl<'a> Returns<'a> {
+    pub(crate) fn new(func: &'a HirFunction) -> Option<Self> {
+        let Ty::Tuple(fields) = &func.ret_ty else {
+            return None;
+        };
+        let [a, b] = fields.as_slice() else {
+            return None;
+        };
+        let flag = match (&a.ty, &b.ty) {
+            (Ty::Bool, Ty::Bool) => return None,
+            (Ty::Bool, _) => 0,
+            (_, Ty::Bool) => 1,
+            _ => return None,
+        };
+        // An explicit label like `fromCache` supplies better information than
+        // a placeholder or a verb in the function name.
+        let label = fields[flag].label.as_deref();
+        if label.is_some_and(|s| !status_name(s)) {
+            return None;
+        }
+        Some(Self {
+            func,
+            flag,
+            labeled: label.is_some(),
+            bindings: BTreeMap::new(),
+            explicit: Evidence::default(),
+        })
+    }
+
+    pub(crate) fn on_statement(&mut self, stmt: &HirStmt) {
         match &stmt.kind {
             HirStmtKind::Return(Some(expr)) => {
                 let mut evidence = Evidence::default();
@@ -154,6 +97,70 @@ impl Visitor<'_> for Returns<'_> {
             }
             _ => {}
         }
+    }
+
+    pub(crate) fn finish(self, body: &HirBlock, ctx: &mut LintContext<'_>) {
+        let func = self.func;
+        let flag = self.flag;
+        let Ty::Tuple(fields) = &func.ret_ty else {
+            return;
+        };
+        let mut evidence = self.explicit;
+        self.tail(body, &mut evidence);
+
+        let (primary, reason, secondary) = if let Some(span) = evidence.named {
+            (
+                span,
+                "this flag appears to describe success or failure",
+                None,
+            )
+        } else if let (Some(success), Some((failure, placeholder))) =
+            (evidence.success, evidence.failure)
+            && (placeholder || operation(&func.name))
+        {
+            let why = if placeholder {
+                "a placeholder accompanies `false`"
+            } else {
+                "this operation returns `false` here"
+            };
+            (
+                failure,
+                why,
+                Some((success, "and a value with `true` here".to_owned())),
+            )
+        } else {
+            return;
+        };
+
+        let help = match &fields[1 - flag].ty {
+            Ty::Optional(_) => {
+                "return one enum. The optional already distinguishes a value from `nil`. Use `Result<T, E>` if the caller needs a reason"
+            }
+            Ty::Result { .. } => {
+                "return one enum. `Result<T, E>` already distinguishes `.ok` from `.err`. Use a named enum for other outcomes"
+            }
+            _ => {
+                "return one enum so each case carries only the data it needs. Use `T?` for absence, `Result<T, E>` for errors, or a named enum for distinct outcomes"
+            }
+        };
+        ctx.emit_warning_with_candidates(
+            LintCode::L0027,
+            primary,
+            &[func.span, primary],
+            format!(
+                "`{}` returns a value with a possible success flag",
+                func.name
+            ),
+            reason,
+            help,
+            secondary,
+        );
+    }
+}
+
+impl Visitor<'_> for Returns<'_> {
+    fn statement(&mut self, stmt: &HirStmt) {
+        self.on_statement(stmt);
     }
 
     fn expression(&mut self, expr: &HirExpr) -> bool {

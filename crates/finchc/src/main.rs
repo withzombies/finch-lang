@@ -12,7 +12,7 @@ use finchc::scaffold::{create_new_package, init_existing_package};
 use finchc::{ColorMode, version_string};
 
 fn main() -> ExitCode {
-    let color = if std::io::stderr().is_terminal() {
+    let color = if std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
         ColorMode::Ansi
     } else {
         ColorMode::Plain

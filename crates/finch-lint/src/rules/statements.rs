@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 
 use finch_diagnostics::Span;
 use finch_sema::hir::{HirAssignTarget, HirCondition};
-use finch_sema::visit::{self, Visitor};
 use finch_sema::{
     CallTarget, HirBlock, HirExpr, HirExprKind as Expr, HirPatternKind, HirStmt,
     HirStmtKind as Stmt, LocalId, Ty,
@@ -13,29 +12,16 @@ use finch_sema::{
 use finch_syntax::ast::{AssignOp, BinaryOp};
 
 use super::{LintContext, values};
-use crate::{CheckedModules, LintCode};
+use crate::LintCode;
 
-pub fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
-    ctx.for_each_body(modules, |_, body, ctx| {
-        let mut pass = Checks {
-            ctx,
-            swaps: BTreeMap::new(),
-        };
-        visit::visit_block(body, &mut pass);
-        for swap in pass.swaps.into_values().filter(|s| s.reads == 1) {
-            swap.warn(ctx);
-        }
-    });
-}
-
-struct Checks<'a, 's> {
-    ctx: &'a mut LintContext<'s>,
+#[derive(Default)]
+pub(crate) struct StatementSwaps {
     swaps: BTreeMap<LocalId, Swap>,
 }
 
-impl Visitor<'_> for Checks<'_, '_> {
-    fn enter_block(&mut self, block: &HirBlock) {
-        if !self.ctx.config.is_allowed(LintCode::L0019) {
+impl StatementSwaps {
+    pub(crate) fn on_enter_block(&mut self, block: &HirBlock, ctx: &LintContext<'_>) {
+        if !ctx.config.is_allowed(LintCode::L0019) {
             for group in block.stmts.windows(3) {
                 if let Some((id, swap)) = Swap::recognize(group) {
                     self.swaps.insert(id, swap);
@@ -44,12 +30,12 @@ impl Visitor<'_> for Checks<'_, '_> {
         }
     }
 
-    fn statement(&mut self, stmt: &HirStmt) {
+    pub(crate) fn on_statement(&self, stmt: &HirStmt, ctx: &mut LintContext<'_>) {
         match &stmt.kind {
             // A tail expression returned by a function, an explicit `let _`,
             // and an expression followed by `?` are all different from this.
             Stmt::Expr(e) if matches!(e.ty, Ty::Result { .. }) => {
-                self.ctx.emit_warning(LintCode::L0018, e.span, "discarded a `Result` without handling failure",
+                ctx.emit_warning(LintCode::L0018, e.span, "discarded a `Result` without handling failure",
                     "an error here would be lost", "handle the result, propagate it with `?`, or write `let _ = ...` to discard it explicitly");
             }
             Stmt::Expr(e)
@@ -61,7 +47,7 @@ impl Visitor<'_> for Checks<'_, '_> {
                     }
                 ) =>
             {
-                self.ctx.emit_warning(
+                ctx.emit_warning(
                     LintCode::L0023,
                     e.span,
                     "the replacement struct is discarded",
@@ -74,7 +60,7 @@ impl Visitor<'_> for Checks<'_, '_> {
                 op: AssignOp::Assign,
                 value,
             } if matches!(value.kind, Expr::Local(read) if *id == read) => {
-                self.ctx.emit_warning(
+                ctx.emit_warning(
                     LintCode::L0020,
                     stmt.span,
                     "assignment of a local to itself",
@@ -82,12 +68,12 @@ impl Visitor<'_> for Checks<'_, '_> {
                     "check the source and destination names",
                 );
             }
-            Stmt::For { iterable, .. } => empty_range(iterable, self.ctx),
+            Stmt::For { iterable, .. } => empty_range(iterable, ctx),
             _ => {}
         }
     }
 
-    fn expression(&mut self, expr: &HirExpr) -> bool {
+    pub(crate) fn on_expression(&mut self, expr: &HirExpr, ctx: &mut LintContext<'_>) {
         if let Expr::Local(id) | Expr::Move { local: id, .. } = expr.kind
             && let Some(candidate) = self.swaps.get_mut(&id)
         {
@@ -105,7 +91,7 @@ impl Visitor<'_> for Checks<'_, '_> {
                 (conditions.as_slice(), later.as_slice())
             && same_test(a, b)
         {
-            self.ctx.emit_warning_with_candidates(
+            ctx.emit_warning_with_candidates(
                 LintCode::L0025,
                 b.span,
                 &[expr.span, b.span],
@@ -115,8 +101,13 @@ impl Visitor<'_> for Checks<'_, '_> {
                 Some((a.span, "first tested here".into())),
             );
         }
-        values::check(expr, self.ctx);
-        true
+        values::check(expr, ctx);
+    }
+
+    pub(crate) fn finish(self, ctx: &mut LintContext<'_>) {
+        for swap in self.swaps.into_values().filter(|s| s.reads == 1) {
+            swap.warn(ctx);
+        }
     }
 }
 

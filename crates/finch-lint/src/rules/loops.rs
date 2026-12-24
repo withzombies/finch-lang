@@ -2,6 +2,8 @@
 //! `while i < <seq>.count { ...; i += 1 }` (or `i = i + 1`) where `i` is not
 //! otherwise reassigned in the loop body.
 
+use std::collections::{HashMap, HashSet};
+
 use finch_diagnostics::Span;
 use finch_syntax::ast::visit::{self, Visitor};
 use finch_syntax::ast::{
@@ -10,17 +12,21 @@ use finch_syntax::ast::{
 };
 
 use crate::LintCode;
-use crate::rules::{LintContext, unwrap_grouped, walk_ast_blocks};
+use crate::rules::{LintContext, unwrap_grouped};
 
-/// Runs `L0002` (`c-style-index-loop`) on a parsed AST source file.
-pub fn check_file(file: &ast::SourceFile, ctx: &mut LintContext<'_>) {
-    if ctx.config.is_allowed(LintCode::L0002) || !ctx.should_lint_file(file.file) {
-        return;
+pub(crate) struct AssignCacheHandle<'a>(AssignCache<'a>);
+
+impl<'a> AssignCacheHandle<'a> {
+    pub(crate) fn build(file: &'a ast::SourceFile) -> Self {
+        Self(AssignCache::build(file))
     }
-    walk_ast_blocks(file, |block| check_block(block, ctx));
+
+    pub(crate) fn check_block(&self, block: &Block, ctx: &mut LintContext<'_>) {
+        check_block(block, &self.0, ctx);
+    }
 }
 
-fn check_block(block: &Block, ctx: &mut LintContext<'_>) {
+fn check_block(block: &Block, cache: &AssignCache<'_>, ctx: &mut LintContext<'_>) {
     let stmts = &block.stmts;
     for (idx, stmt) in stmts.iter().enumerate() {
         let Some((var_name, start_val)) = extract_index_var_init(stmt) else {
@@ -32,7 +38,7 @@ fn check_block(block: &Block, ctx: &mut LintContext<'_>) {
             match &candidate.kind {
                 StmtKind::While { conditions, body } => {
                     if let Some(seq_span) = match_while_lt_count(conditions, var_name)
-                        && has_only_trailing_unit_increment(body, var_name)
+                        && has_only_trailing_unit_increment(body, var_name, cache)
                     {
                         let seq_text = ctx.snippet_or(seq_span, "items");
                         let help = if start_val == 0 {
@@ -63,7 +69,7 @@ fn check_block(block: &Block, ctx: &mut LintContext<'_>) {
                         break;
                     }
                     if let Some(expr) = init
-                        && count_expr_assigns(expr, var_name) > 0
+                        && cache.expr_assigns(expr, var_name) > 0
                     {
                         break;
                     }
@@ -136,14 +142,14 @@ fn match_while_lt_count(conditions: &[IfCondition], var_name: &str) -> Option<Sp
 
 /// Returns `true` iff the final statement of `body` is `var_name += 1` or
 /// `var_name = var_name + 1`, and `var_name` is assigned nowhere else in `body`.
-fn has_only_trailing_unit_increment(body: &Block, var_name: &str) -> bool {
+fn has_only_trailing_unit_increment(body: &Block, var_name: &str, cache: &AssignCache<'_>) -> bool {
     let Some(last) = body.stmts.last() else {
         return false;
     };
     if !is_unit_increment(last, var_name) {
         return false;
     }
-    count_block_assigns(body, var_name) == 1
+    cache.block_assigns(body, var_name) == 1
 }
 
 fn is_unit_increment(stmt: &Stmt, var_name: &str) -> bool {
@@ -200,132 +206,248 @@ fn pattern_binds(pat: &Pattern, name: &str) -> bool {
     }
 }
 
-fn count_block_assigns(block: &Block, name: &str) -> usize {
-    let mut count = 0usize;
-    for stmt in &block.stmts {
-        match &stmt.kind {
-            StmtKind::Let { pattern, init, .. } | StmtKind::Var { pattern, init, .. } => {
-                if let Some(e) = init {
-                    count = count.saturating_add(count_expr_assigns(e, name));
-                }
-                if pattern_binds(pattern, name) {
-                    // Shadowed for the remainder of this block.
-                    break;
-                }
-            }
-            StmtKind::ParLet { name: id, init, .. } => {
-                count = count.saturating_add(count_expr_assigns(init, name));
-                if id.name == name {
-                    break;
-                }
-            }
-            StmtKind::Assign { target, value, .. } => {
-                if assign_target_writes(target, name) {
-                    count = count.saturating_add(1);
-                }
-                count = count.saturating_add(count_expr_assigns(value, name));
-            }
-            StmtKind::Return(Some(e)) | StmtKind::Expr { expr: e, .. } => {
-                count = count.saturating_add(count_expr_assigns(e, name));
-            }
-            StmtKind::Guard {
-                conditions,
-                else_body,
-            } => {
-                let mut shadowed = false;
-                for c in conditions {
-                    count = count.saturating_add(count_cond_assigns(c, name, &mut shadowed));
-                }
-                count = count.saturating_add(count_block_assigns(else_body, name));
-                if shadowed {
-                    break;
-                }
-            }
-            StmtKind::While { conditions, body } => {
-                let mut shadowed = false;
-                for c in conditions {
-                    count = count.saturating_add(count_cond_assigns(c, name, &mut shadowed));
-                }
-                if !shadowed {
-                    count = count.saturating_add(count_block_assigns(body, name));
-                }
-            }
-            StmtKind::For {
-                pattern,
-                iterable,
-                body,
-            } => {
-                count = count.saturating_add(count_expr_assigns(iterable, name));
-                if !pattern_binds(pattern, name) {
-                    count = count.saturating_add(count_block_assigns(body, name));
-                }
-            }
-            StmtKind::Decl(_)
-            | StmtKind::Return(None)
-            | StmtKind::Break
-            | StmtKind::Continue
-            | StmtKind::Error => {}
+fn collect_pattern_bindings<'a>(pat: &'a Pattern, out: &mut HashSet<&'a str>) {
+    match &pat.kind {
+        PatternKind::Binding { name: id, .. } => {
+            out.insert(id.name.as_str());
         }
+        PatternKind::Tuple(elems) | PatternKind::Or(elems) => {
+            for p in elems {
+                collect_pattern_bindings(p, out);
+            }
+        }
+        PatternKind::EnumCase { args, .. } => {
+            for p in args {
+                collect_pattern_bindings(p, out);
+            }
+        }
+        PatternKind::Wildcard | PatternKind::Literal(_) | PatternKind::Error => {}
     }
-    count
 }
 
-fn count_cond_assigns(cond: &IfCondition, name: &str, shadowed: &mut bool) -> usize {
-    match cond {
-        IfCondition::Expr(e) => count_expr_assigns(e, name),
-        IfCondition::Let { pattern, value, .. } => {
-            let c = value.as_ref().map_or(0, |e| count_expr_assigns(e, name));
-            if pattern_binds(pattern, name) {
-                *shadowed = true;
-            }
-            c
-        }
-        IfCondition::Case { pattern, value, .. } => {
-            let c = count_expr_assigns(value, name);
-            if pattern_binds(pattern, name) {
-                *shadowed = true;
-            }
-            c
+type Counts<'a> = HashMap<&'a str, usize>;
+
+fn merge_unshadowed<'a>(
+    dst: &mut Counts<'a>,
+    shadowed: &HashSet<&'a str>,
+    extra: Option<&HashSet<&'a str>>,
+    src: &Counts<'a>,
+) {
+    for (&name, &c) in src {
+        if c > 0 && !shadowed.contains(name) && !extra.is_some_and(|ex| ex.contains(name)) {
+            let slot = dst.entry(name).or_insert(0);
+            *slot = slot.saturating_add(c);
         }
     }
 }
 
-fn count_expr_assigns(expr: &Expr, name: &str) -> usize {
-    let mut assigns = Assigns { name, count: 0 };
-    assigns.visit_expr(expr);
-    assigns.count
+/// Precomputed unshadowed variable assignment counts for every [`Block`] and
+/// `let`/`var` initializer [`Expr`] in a file, built in a single `O(N)` bottom-up pass.
+#[derive(Default)]
+struct AssignCache<'a> {
+    blocks: HashMap<usize, Counts<'a>>,
+    init_exprs: HashMap<usize, Counts<'a>>,
 }
 
-/// Assignments to `name`, up to each place where another binding hides it.
-struct Assigns<'a> {
-    name: &'a str,
-    count: usize,
-}
-
-impl Visitor<'_> for Assigns<'_> {
-    fn visit_block(&mut self, block: &Block) {
-        self.count = self
-            .count
-            .saturating_add(count_block_assigns(block, self.name));
+impl<'a> AssignCache<'a> {
+    fn build(file: &'a ast::SourceFile) -> Self {
+        let mut cache = Self::default();
+        for decl in &file.decls {
+            cache.populate_decl(decl);
+        }
+        cache
     }
 
-    fn visit_expr(&mut self, expr: &Expr) {
+    fn block_key(block: &Block) -> usize {
+        std::ptr::from_ref(block).addr()
+    }
+
+    fn expr_key(expr: &Expr) -> usize {
+        std::ptr::from_ref(expr).addr()
+    }
+
+    fn block_assigns(&self, block: &Block, name: &str) -> usize {
+        self.blocks
+            .get(&Self::block_key(block))
+            .and_then(|m| m.get(name))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn expr_assigns(&self, expr: &Expr, name: &str) -> usize {
+        self.init_exprs
+            .get(&Self::expr_key(expr))
+            .and_then(|m| m.get(name))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn populate_decl(&mut self, decl: &'a ast::Decl) {
+        struct DeclBodies<'b, 'a>(&'b mut AssignCache<'a>);
+        impl<'a> Visitor<'a> for DeclBodies<'_, 'a> {
+            fn visit_decl(&mut self, d: &'a ast::Decl) {
+                visit::walk_bodies(self, d);
+            }
+            fn visit_block(&mut self, block: &'a Block) {
+                let _ = self.0.eval_block(block);
+            }
+            fn visit_expr(&mut self, expr: &'a Expr) {
+                let _ = self.0.eval_expr(expr);
+            }
+        }
+        visit::walk_bodies(&mut DeclBodies(self), decl);
+    }
+
+    fn eval_block(&mut self, block: &'a Block) -> Counts<'a> {
+        let key = Self::block_key(block);
+        if let Some(existing) = self.blocks.get(&key) {
+            return existing.clone();
+        }
+        let mut counts = Counts::new();
+        let mut shadowed = HashSet::new();
+        for stmt in &block.stmts {
+            match &stmt.kind {
+                StmtKind::Let { pattern, init, .. } | StmtKind::Var { pattern, init, .. } => {
+                    if let Some(e) = init {
+                        let em = self.eval_expr(e);
+                        merge_unshadowed(&mut counts, &shadowed, None, &em);
+                        self.init_exprs.insert(Self::expr_key(e), em);
+                    }
+                    collect_pattern_bindings(pattern, &mut shadowed);
+                }
+                StmtKind::ParLet { name: id, init, .. } => {
+                    let em = self.eval_expr(init);
+                    merge_unshadowed(&mut counts, &shadowed, None, &em);
+                    shadowed.insert(id.name.as_str());
+                }
+                StmtKind::Assign { target, value, .. } => {
+                    let mut written = HashSet::new();
+                    collect_assign_targets(target, &mut written);
+                    for name in written {
+                        if !shadowed.contains(name) {
+                            let slot = counts.entry(name).or_insert(0);
+                            *slot = slot.saturating_add(1);
+                        }
+                    }
+                    let em = self.eval_expr(value);
+                    merge_unshadowed(&mut counts, &shadowed, None, &em);
+                }
+                StmtKind::Return(Some(e)) | StmtKind::Expr { expr: e, .. } => {
+                    let em = self.eval_expr(e);
+                    merge_unshadowed(&mut counts, &shadowed, None, &em);
+                }
+                StmtKind::Guard {
+                    conditions,
+                    else_body,
+                } => {
+                    let mut cond_shadowed = HashSet::new();
+                    for c in conditions {
+                        let cm = self.eval_cond(c, &mut cond_shadowed);
+                        merge_unshadowed(&mut counts, &shadowed, None, &cm);
+                    }
+                    let em = self.eval_block(else_body);
+                    merge_unshadowed(&mut counts, &shadowed, None, &em);
+                    shadowed.extend(cond_shadowed);
+                }
+                StmtKind::While { conditions, body } => {
+                    let mut cond_shadowed = HashSet::new();
+                    for c in conditions {
+                        let cm = self.eval_cond(c, &mut cond_shadowed);
+                        merge_unshadowed(&mut counts, &shadowed, None, &cm);
+                    }
+                    let bm = self.eval_block(body);
+                    merge_unshadowed(&mut counts, &shadowed, Some(&cond_shadowed), &bm);
+                }
+                StmtKind::For {
+                    pattern,
+                    iterable,
+                    body,
+                } => {
+                    let im = self.eval_expr(iterable);
+                    merge_unshadowed(&mut counts, &shadowed, None, &im);
+                    let mut pat_shadowed = HashSet::new();
+                    collect_pattern_bindings(pattern, &mut pat_shadowed);
+                    let bm = self.eval_block(body);
+                    merge_unshadowed(&mut counts, &shadowed, Some(&pat_shadowed), &bm);
+                }
+                StmtKind::Decl(d) => self.populate_decl(d),
+                StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue | StmtKind::Error => {
+                }
+            }
+        }
+        self.blocks.insert(key, counts.clone());
+        counts
+    }
+
+    fn eval_cond(&mut self, cond: &'a IfCondition, shadowed: &mut HashSet<&'a str>) -> Counts<'a> {
+        match cond {
+            IfCondition::Expr(e) => self.eval_expr(e),
+            IfCondition::Let { pattern, value, .. } => {
+                let c = value
+                    .as_ref()
+                    .map_or_else(Counts::new, |e| self.eval_expr(e));
+                collect_pattern_bindings(pattern, shadowed);
+                c
+            }
+            IfCondition::Case { pattern, value, .. } => {
+                let c = self.eval_expr(value);
+                collect_pattern_bindings(pattern, shadowed);
+                c
+            }
+        }
+    }
+
+    fn eval_expr(&mut self, expr: &'a Expr) -> Counts<'a> {
+        let mut collector = ExprCollector {
+            cache: self,
+            counts: Counts::new(),
+        };
+        collector.visit_expr(expr);
+        collector.counts
+    }
+}
+
+struct ExprCollector<'b, 'a> {
+    cache: &'b mut AssignCache<'a>,
+    counts: Counts<'a>,
+}
+
+impl<'a> Visitor<'a> for ExprCollector<'_, 'a> {
+    fn visit_decl(&mut self, decl: &'a ast::Decl) {
+        self.cache.populate_decl(decl);
+    }
+
+    fn visit_block(&mut self, block: &'a Block) {
+        let bm = self.cache.eval_block(block);
+        merge_unshadowed(&mut self.counts, &HashSet::new(), None, &bm);
+    }
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        let empty = HashSet::new();
         match &expr.kind {
-            ExprKind::Closure { params, .. } if params.iter().any(|p| p.name.name == self.name) => {
+            ExprKind::Closure { params, .. } => {
+                let mut inner = ExprCollector {
+                    cache: self.cache,
+                    counts: Counts::new(),
+                };
+                visit::walk_expr(&mut inner, expr);
+                for p in params {
+                    inner.counts.remove(p.name.name.as_str());
+                }
+                merge_unshadowed(&mut self.counts, &empty, None, &inner.counts);
             }
             ExprKind::If {
                 conditions,
                 then_branch,
                 else_branch,
             } => {
-                let mut shadowed = false;
+                let mut cond_shadowed = HashSet::new();
                 for c in conditions {
-                    let found = count_cond_assigns(c, self.name, &mut shadowed);
-                    self.count = self.count.saturating_add(found);
+                    let cm = self.cache.eval_cond(c, &mut cond_shadowed);
+                    merge_unshadowed(&mut self.counts, &empty, None, &cm);
                 }
-                if !shadowed {
-                    self.visit_block(then_branch);
-                }
+                let tm = self.cache.eval_block(then_branch);
+                merge_unshadowed(&mut self.counts, &cond_shadowed, None, &tm);
                 if let Some(otherwise) = else_branch {
                     self.visit_expr(otherwise);
                 }
@@ -333,12 +455,16 @@ impl Visitor<'_> for Assigns<'_> {
             ExprKind::Match { subject, arms } => {
                 self.visit_expr(subject);
                 for arm in arms {
-                    if !pattern_binds(&arm.pattern, self.name) {
-                        if let Some(guard) = &arm.guard {
-                            self.visit_expr(guard);
-                        }
-                        self.visit_expr(&arm.body);
+                    let mut pat_shadowed = HashSet::new();
+                    collect_pattern_bindings(&arm.pattern, &mut pat_shadowed);
+                    let mut arm_counts = Counts::new();
+                    if let Some(guard) = &arm.guard {
+                        let gm = self.cache.eval_expr(guard);
+                        merge_unshadowed(&mut arm_counts, &pat_shadowed, None, &gm);
                     }
+                    let bm = self.cache.eval_expr(&arm.body);
+                    merge_unshadowed(&mut arm_counts, &pat_shadowed, None, &bm);
+                    merge_unshadowed(&mut self.counts, &empty, None, &arm_counts);
                 }
             }
             _ => visit::walk_expr(self, expr),
@@ -346,26 +472,74 @@ impl Visitor<'_> for Assigns<'_> {
     }
 }
 
-fn assign_target_writes(target: &AssignTarget, name: &str) -> bool {
+fn collect_assign_targets<'a>(target: &'a AssignTarget, out: &mut HashSet<&'a str>) {
     match target {
-        AssignTarget::Place(expr) => match &unwrap_grouped(expr).kind {
-            ExprKind::Ident(id) => id.name == name,
-            ExprKind::FieldAccess { receiver, .. }
-            | ExprKind::TupleIndex { receiver, .. }
-            | ExprKind::Index { receiver, .. } => place_root_is(receiver, name),
-            _ => false,
-        },
-        AssignTarget::Tuple { elems, .. } => elems.iter().any(|e| assign_target_writes(e, name)),
-        AssignTarget::Wildcard(_) => false,
+        AssignTarget::Place(expr) => {
+            if let Some(root) = place_root_name(expr) {
+                out.insert(root);
+            }
+        }
+        AssignTarget::Tuple { elems, .. } => {
+            for e in elems {
+                collect_assign_targets(e, out);
+            }
+        }
+        AssignTarget::Wildcard(_) => {}
     }
 }
 
-fn place_root_is(expr: &Expr, name: &str) -> bool {
+fn place_root_name(expr: &Expr) -> Option<&str> {
     match &unwrap_grouped(expr).kind {
-        ExprKind::Ident(id) => id.name == name,
+        ExprKind::Ident(id) => Some(id.name.as_str()),
         ExprKind::FieldAccess { receiver, .. }
         | ExprKind::TupleIndex { receiver, .. }
-        | ExprKind::Index { receiver, .. } => place_root_is(receiver, name),
-        _ => false,
+        | ExprKind::Index { receiver, .. } => place_root_name(receiver),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::LintConfig;
+    use crate::suppression::SuppressionMap;
+    use finch_diagnostics::{DiagnosticBag, SourceMap};
+
+    #[test]
+    fn deep_nested_while_loops_cache_each_block_once() {
+        let depth = 24usize;
+        let mut src = String::from("func deep(_ xs: [Int]) {\n");
+        for d in 0..depth {
+            src.push_str(&format!("var i{d} = 0\nwhile i{d} < xs.count {{\n"));
+            if d % 2 == 1 {
+                src.push_str(&format!("if i{d} < 0 {{ i{d} += 2 }}\n"));
+            }
+        }
+        for d in (0..depth).rev() {
+            src.push_str(&format!("i{d} += 1\n}}\n"));
+        }
+        src.push_str("}\n");
+
+        let mut sm = SourceMap::new();
+        let fid = sm.add_file("deep.finch", &src);
+        let mut parse_bag = DiagnosticBag::new();
+        let ast = finch_syntax::parse_source(fid, &src, &mut parse_bag);
+        assert!(!parse_bag.has_errors());
+
+        let asts = BTreeMap::from([(fid, &ast)]);
+        let suppressions = SuppressionMap::build(&sm, &asts);
+        let config = LintConfig::new();
+        let mut ctx = LintContext {
+            config: &config,
+            source_map: &sm,
+            suppressions: &suppressions,
+            only_files: None,
+            diagnostics: DiagnosticBag::new(),
+            fixes: Vec::new(),
+        };
+        crate::rules::check_ast_blocks_fused(&ast, &mut ctx);
+        assert_eq!(ctx.diagnostics.warning_count(), depth / 2);
     }
 }

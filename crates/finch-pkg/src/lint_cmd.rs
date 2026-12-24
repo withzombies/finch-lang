@@ -5,13 +5,15 @@ use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use finch_diagnostics::{ColorMode, DiagnosticEmitter};
-use finch_lint::{LintConfig, fixes::FixPlan, format_summary, lint_checked_package};
+use finch_diagnostics::{ColorMode, DiagnosticBag, DiagnosticEmitter, SourceMap};
+use finch_lint::{LintConfig, format_summary};
 use finch_sema::{ImportGraph, PackageInput, load_directory_input};
+use finchc::driver::{
+    apply_lint_allow_args, apply_or_preview_lint_fixes, check_and_lint_retaining_asts,
+};
 
 use crate::linker::{
     BuildError, ResolvedRustBinding, assemble_binary_package_input, assemble_library_package_input,
-    run_sema_checked,
 };
 use crate::manifest::MANIFEST_FILE_NAME;
 use crate::workspace::{Workspace, WorkspaceError};
@@ -31,23 +33,23 @@ pub struct LintOptions {
     pub target_path: Option<PathBuf>,
 }
 
-fn module_warnings(
-    sema: &finch_sema::SemaOutput,
-    config: &LintConfig,
+fn merge_module_warnings(
+    source_map: &SourceMap,
+    sema_bag: &DiagnosticBag,
+    mut lint_bag: DiagnosticBag,
     pending: &BTreeSet<String>,
-) -> finch_diagnostics::DiagnosticBag {
-    let mut bag = lint_checked_package(&sema.package, &sema.source_map, config, Some(pending));
-    for diagnostic in sema.diagnostics.diagnostics() {
+) -> DiagnosticBag {
+    for diagnostic in sema_bag.diagnostics() {
         if diagnostic
             .primary_span()
-            .and_then(|span| sema.source_map.get(span.file))
+            .and_then(|span| source_map.get(span.file))
             .is_some_and(|file| pending.contains(file.name()))
         {
-            bag.emit(diagnostic.clone());
+            lint_bag.emit(diagnostic.clone());
         }
     }
-    bag.sort_deterministic();
-    bag
+    lint_bag.sort_deterministic();
+    lint_bag
 }
 
 /// Summary of a `finch lint` run.
@@ -124,17 +126,7 @@ pub fn run_lint(
     let mut config = LintConfig::new()
         .with_extended(options.extended)
         .with_deny_warnings(options.deny_warnings);
-    for raw in &options.allow {
-        for token in raw.split(',') {
-            let trimmed = token.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if !config.allow_by_name(trimmed) {
-                return Err(LintCmdError::UnknownRule(trimmed.to_string()));
-            }
-        }
-    }
+    apply_lint_allow_args(&mut config, &options.allow).map_err(LintCmdError::UnknownRule)?;
 
     if let Some(raw_target) = &options.target_path {
         let resolved = if raw_target.is_absolute() {
@@ -231,27 +223,26 @@ fn lint_targets(
     config: &LintConfig,
     color: ColorMode,
 ) -> Result<LintOutcome, LintCmdError> {
-    let mut rendered = String::new();
-    if options.fix || options.dry_run {
-        let error = |message| LintCmdError::Diagnostics {
-            rendered: format!("error: {message}"),
-        };
-        let plan = FixPlan::prepare(targets.iter().map(|(input, files)| (input, files)), config)
-            .map_err(error)?;
-        rendered = plan.finish(options.dry_run).map_err(error)?;
-        if plan.checks_edited_text(options.dry_run) {
-            for (input, _) in &mut targets {
-                plan.overlay(input);
-            }
-        }
-    }
+    let mut rendered =
+        apply_or_preview_lint_fixes(&mut targets, options.fix, options.dry_run, config).map_err(
+            |message| LintCmdError::Diagnostics {
+                rendered: format!("error: {message}"),
+            },
+        )?;
     let mut linted_files = BTreeSet::new();
     let mut warning_count = 0usize;
     for (input, selected) in targets {
-        let sema = run_sema_checked(&input, config.target, ImportGraph::Tests)?;
-        let pending = selected.difference(&linted_files).cloned().collect();
-        let bag = module_warnings(&sema, config, &pending);
-        for sf in sema.source_map.files() {
+        let pending: BTreeSet<String> = selected.difference(&linted_files).cloned().collect();
+        let (source_map, sema_bag, lint_bag) = check_and_lint_retaining_asts(
+            &input,
+            config.target,
+            ImportGraph::Tests,
+            config,
+            &pending,
+        )
+        .map_err(BuildError::Driver)?;
+        let bag = merge_module_warnings(&source_map, &sema_bag, lint_bag, &pending);
+        for sf in source_map.files() {
             if pending.contains(sf.name()) {
                 linted_files.insert(sf.name().to_string());
             }
@@ -261,7 +252,7 @@ fn lint_targets(
             if !rendered.is_empty() {
                 rendered.push('\n');
             }
-            rendered.push_str(&DiagnosticEmitter::new(&sema.source_map, color).render_bag(&bag));
+            rendered.push_str(&DiagnosticEmitter::new(&source_map, color).render_bag(&bag));
         }
     }
 

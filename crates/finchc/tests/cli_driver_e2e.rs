@@ -768,6 +768,127 @@ func main() {
 }
 
 #[test]
+fn driver_check_consults_meta_cache_for_local_dependencies_and_preserves_generics() {
+    let tmp = TempDir::new().expect("tempdir");
+
+    // 1. Lossless function-only dependency `mathlib`
+    let math_dir = tmp.path().join("mathlib");
+    fs::create_dir_all(math_dir.join("src")).unwrap();
+    fs::write(
+        math_dir.join("finch.toml"),
+        "[package]\nname = \"mathlib\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let math_file = math_dir.join("src/lib.finch");
+    fs::write(
+        &math_file,
+        "func secret(_ n: Int) -> Int { return n * 2 }\npub func double(_ n: Int) -> Int { return secret(n) }\n",
+    )
+    .unwrap();
+
+    // 2. Generic + struct dependency `boxlib`
+    let box_dir = tmp.path().join("boxlib");
+    fs::create_dir_all(box_dir.join("src")).unwrap();
+    fs::write(
+        box_dir.join("finch.toml"),
+        "[package]\nname = \"boxlib\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        box_dir.join("src/lib.finch"),
+        "pub struct Boxed<T> {\n    pub let value: T\n}\npub func wrap<T>(_ v: T) -> Boxed<T> {\n    return Boxed(value: v)\n}\n",
+    )
+    .unwrap();
+
+    // 3. Root app importing both `mathlib` and `boxlib`
+    let app_dir = tmp.path().join("app");
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    fs::write(
+        app_dir.join("finch.toml"),
+        r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+mathlib = { path = "../mathlib" }
+boxlib = { path = "../boxlib" }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("src/main.finch"),
+        "import mathlib\nimport boxlib\nfunc main() {\n    let b = boxlib.wrap(mathlib.double(21))\n    print(b.value)\n}\n",
+    )
+    .unwrap();
+
+    // Cold check: misses cache, populates `.meta.json` for `mathlib`, `boxlib`, and `app`.
+    let cold = check(&CheckArgs {
+        path: Some(app_dir.clone()),
+        target: Some("aarch64-apple-darwin".to_string()),
+        no_cache: false,
+    })
+    .expect("cold check");
+    let cold_report = cold.cache_report.expect("cold cache report");
+    assert_eq!(cold_report.cache_hits, 0);
+    assert!(
+        !cold
+            .sema
+            .package
+            .modules
+            .values()
+            .any(|m| m.name == "mathlib"),
+        "lossless function dependency `mathlib` should be satisfied via ExternalModuleSummary"
+    );
+
+    // Warm check: hits `MetaCache` for `mathlib`, `boxlib`, and `app`!
+    let warm = check(&CheckArgs {
+        path: Some(app_dir.clone()),
+        target: Some("aarch64-apple-darwin".to_string()),
+        no_cache: false,
+    })
+    .expect("warm check");
+    let warm_report = warm.cache_report.expect("warm cache report");
+    assert_eq!(warm_report.cache_hits, 3);
+    assert!(!warm_report.any_invalidated());
+
+    // Private body edit in `mathlib` -> `mathlib` re-checks, fingerprint stays identical -> `app` stays Unchanged!
+    fs::write(
+        &math_file,
+        "func secret(_ n: Int) -> Int { let twice = n + n\n return twice }\npub func double(_ n: Int) -> Int { return secret(n) }\n",
+    )
+    .unwrap();
+    let priv_edit = check(&CheckArgs {
+        path: Some(app_dir.clone()),
+        target: Some("aarch64-apple-darwin".to_string()),
+        no_cache: false,
+    })
+    .expect("private dep edit check");
+    let priv_report = priv_edit.cache_report.expect("priv report");
+    assert!(!priv_report.any_invalidated());
+
+    // Public label change in `mathlib` -> breaks caller in `app` (Reject case!) AND `--no-cache` agrees!
+    fs::write(
+        &math_file,
+        "pub func double(value n: Int) -> Int { return n * 2 }\n",
+    )
+    .unwrap();
+    let cached_err = check(&CheckArgs {
+        path: Some(app_dir.clone()),
+        target: Some("aarch64-apple-darwin".to_string()),
+        no_cache: false,
+    })
+    .expect_err("public label change in mathlib must reject stale unlabeled call in app");
+    let nocache_err = check(&CheckArgs {
+        path: Some(app_dir),
+        target: Some("aarch64-apple-darwin".to_string()),
+        no_cache: true,
+    })
+    .expect_err("--no-cache must reject identically");
+    assert!(cached_err.to_string().contains("value"));
+    assert!(nocache_err.to_string().contains("value"));
+}
+
+#[test]
 fn dump_mir_and_dump_clif_wire_through_sema_and_mir_lowering_cleanly() {
     let tmp = TempDir::new().expect("tempdir");
     let file = tmp.path().join("hello.finch");

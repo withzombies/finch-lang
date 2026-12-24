@@ -11,7 +11,7 @@ pub mod suppression;
 #[cfg(any(kani, feature = "kani-check"))]
 mod kani_proofs;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 
@@ -20,8 +20,8 @@ pub use finch_diagnostics::{
     ColorMode, Diagnostic, DiagnosticBag, DiagnosticEmitter, FileId, SourceMap, Span,
 };
 use finch_sema::{
-    HirConformance, HirModule, ModuleId, PackageInput, SemaConfig, TypedPackage, check_package,
-    target_env_for,
+    DefId, ExitEffectSummary, HirConformance, HirModule, ModuleId, PackageInput, SemaConfig,
+    TypedPackage, check_package, target_env_for,
 };
 use finch_syntax::{ast, parse_with_target};
 
@@ -79,6 +79,27 @@ impl LintConfig {
         } else {
             false
         }
+    }
+
+    /// Parses CLI `--allow` values (each may be comma-separated) and disables matching rule(s).
+    /// Returns the first unrecognized token in `Err`.
+    pub fn parse_allow_flags<I, S>(&mut self, values: I) -> Result<(), String>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        for raw in values {
+            for token in raw.as_ref().split(',') {
+                let trimmed = token.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if !self.allow_by_name(trimmed) {
+                    return Err(trimmed.to_string());
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Returns `true` if `code` is currently allowed (suppressed globally).
@@ -243,6 +264,7 @@ pub fn analyze_checked_package(
     analyze_modules(
         &package.modules,
         &package.conformances,
+        &package.exit_summaries,
         source_map,
         config,
         &asts,
@@ -257,6 +279,7 @@ pub type CheckedModules = BTreeMap<ModuleId, HirModule>;
 pub fn analyze_modules<'a>(
     modules: &CheckedModules,
     conformances: &[HirConformance],
+    exit_summaries: &HashMap<DefId, ExitEffectSummary>,
     source_map: &SourceMap,
     config: &LintConfig,
     files: impl IntoIterator<Item = &'a ast::SourceFile>,
@@ -266,29 +289,17 @@ pub fn analyze_modules<'a>(
     let suppressions = SuppressionMap::build(source_map, &asts);
     let mut ctx = LintContext::new(source_map, config, &suppressions, Some(&only_ids));
 
-    // Typed HIR passes
-    rules::mutability::check_modules(modules, &mut ctx);
-    rules::tuples::check_modules(modules, &mut ctx);
-    rules::statements::check_modules(modules, &mut ctx);
-    rules::matches::check_modules(modules, &mut ctx);
-    rules::booleans::check_modules(modules, &mut ctx);
-    rules::boolean_status::check_modules(modules, &mut ctx);
-    rules::control_flow::check_modules(modules, &mut ctx);
-    rules::perf_and_concurrency::check_modules(modules, &mut ctx);
-
+    // Typed HIR passes (fused per-body walk + whole-program recursion check)
+    rules::run_hir_body_passes(modules, conformances, exit_summaries, &mut ctx);
     rules::recursion::check_modules(modules, &mut ctx);
-    rules::collection_copies::check_modules(modules, conformances, &mut ctx);
-    rules::variable_copies::check_modules(modules, &mut ctx);
 
     // Surface AST passes
     rules::imports::check_modules(modules, &asts, &mut ctx);
     for ast_file in asts.values() {
         rules::file_length::check_file(ast_file.file, &mut ctx);
-        rules::loops::check_file(ast_file, &mut ctx);
+        rules::check_ast_blocks_fused(ast_file, &mut ctx);
         rules::nesting::check_file(ast_file, &mut ctx);
         rules::control_flow::check_file(ast_file, &mut ctx);
-        rules::signatures::check_file(ast_file, &mut ctx);
-        rules::perf_and_concurrency::check_file(ast_file, &mut ctx);
     }
 
     // A mutation, reference or import use can be hidden in an inactive
@@ -322,5 +333,26 @@ pub fn format_summary(tool: &str, warning_count: usize) -> String {
         0 => format!("{tool}: 0 warnings emitted"),
         1 => format!("{tool}: 1 warning emitted"),
         n => format!("{tool}: {n} warnings emitted"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_allow_flags_accepts_csv_and_reports_unknown() {
+        let mut cfg = LintConfig::new();
+        cfg.parse_allow_flags(["L0001, , never-mutated-var", "unused-import"])
+            .expect("valid allow flags");
+        assert!(cfg.is_allowed(LintCode::L0001));
+        assert!(cfg.is_allowed(LintCode::L0015));
+
+        let err = cfg
+            .parse_allow_flags(["L0002,does-not-exist,L0003"])
+            .expect_err("unknown rule must fail");
+        assert_eq!(err, "does-not-exist");
+        assert!(cfg.is_allowed(LintCode::L0002));
+        assert!(!cfg.is_allowed(LintCode::L0003));
     }
 }

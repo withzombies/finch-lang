@@ -1,28 +1,31 @@
 //! Modular lint rule registry and shared emission context.
 
 pub(crate) mod boolean_status;
-pub mod booleans;
-pub mod collection_copies;
-pub mod control_flow;
-pub mod file_length;
-pub mod imports;
-pub mod loops;
-pub mod matches;
-pub mod mutability;
-pub mod nesting;
-pub mod perf_and_concurrency;
-pub mod recursion;
-pub mod signatures;
-pub mod statements;
-pub mod tuples;
+pub(crate) mod booleans;
+pub(crate) mod collection_copies;
+pub(crate) mod control_flow;
+pub(crate) mod file_length;
+pub(crate) mod imports;
+pub(crate) mod loops;
+pub(crate) mod matches;
+pub(crate) mod mutability;
+pub(crate) mod nesting;
+pub(crate) mod perf_and_concurrency;
+pub(crate) mod recursion;
+pub(crate) mod signatures;
+pub(crate) mod statements;
+pub(crate) mod tuples;
 mod values;
-pub mod variable_copies;
+pub(crate) mod variable_copies;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, SourceMap, Span};
-use finch_sema::visit;
-use finch_sema::{FuncKind, HirBlock, HirExpr, HirFunction};
+use finch_sema::visit::{self, Visitor as HirVisitor};
+use finch_sema::{
+    DefId, ExitEffectSummary, FuncKind, HirBlock, HirConformance, HirExpr, HirExprKind,
+    HirFunction, HirStmt, HirStmtKind,
+};
 use finch_syntax::ast::visit::Visitor;
 use finch_syntax::ast::{self, Expr, ExprKind};
 
@@ -201,4 +204,237 @@ pub fn walk_ast_blocks<'ast>(file: &'ast ast::SourceFile, f: impl FnMut(&'ast as
         }
     }
     Blocks(f).visit_source_file(file);
+}
+
+/// Run all per-body typed HIR lint passes in a single traversal per function body.
+pub(crate) fn run_hir_body_passes(
+    modules: &CheckedModules,
+    conformances: &[HirConformance],
+    exit_summaries: &HashMap<DefId, ExitEffectSummary>,
+    ctx: &mut LintContext<'_>,
+) {
+    let check_l1 = !ctx.config.is_allowed(LintCode::L0001);
+    let check_l3 = !ctx.config.is_allowed(LintCode::L0003);
+    let check_l6 = !ctx.config.is_allowed(LintCode::L0006);
+    let check_l12 = !ctx.config.is_allowed(LintCode::L0012);
+    let check_l16 = !ctx.config.is_allowed(LintCode::L0016);
+    let check_l27 = ctx.config.is_enabled(LintCode::L0027);
+    let check_l30 = ctx.config.is_enabled(LintCode::L0030);
+    let perf = perf_and_concurrency::PerfTables::new(modules, exit_summaries, ctx.config);
+    let copies = ctx
+        .config
+        .is_enabled(LintCode::L0029)
+        .then(|| collection_copies::Program::new(modules, conformances));
+
+    ctx.for_each_body(modules, |func, body, ctx| {
+        let mut mutability = check_l1.then(|| mutability::MutabilityCollector::new(&func.locals));
+        let mut tuples = check_l16.then(|| tuples::TupleUses::new(&func.locals));
+        let mut swaps = statements::StatementSwaps::default();
+        let mut status = check_l27
+            .then(|| boolean_status::Returns::new(func))
+            .flatten();
+        let mut par_inits = HashSet::new();
+
+        {
+            let mut visitor = FusedBodyVisitor {
+                ctx,
+                mutability: mutability.as_mut(),
+                tuples: tuples.as_mut(),
+                swaps: &mut swaps,
+                check_matches: check_l3,
+                check_booleans: check_l6,
+                check_single_line_if: check_l12,
+                check_variable_copies: check_l30,
+                status: status.as_mut(),
+                perf: perf.as_ref(),
+                copies: copies.as_ref(),
+                par_inits: &mut par_inits,
+                loop_depth: 0,
+                closure_depth: 0,
+                skip_tuple_depth: 0,
+                concurrent_depth: 0,
+            };
+            visit::visit_block(body, &mut visitor);
+        }
+
+        if let Some(m) = mutability {
+            m.finish(ctx);
+        }
+        if let Some(t) = tuples {
+            t.finish(ctx);
+        }
+        swaps.finish(ctx);
+        if let Some(s) = status {
+            s.finish(body, ctx);
+        }
+    });
+}
+
+struct FusedBodyVisitor<'a, 's, 'r> {
+    ctx: &'a mut LintContext<'s>,
+    mutability: Option<&'a mut mutability::MutabilityCollector>,
+    tuples: Option<&'a mut tuples::TupleUses<'r>>,
+    swaps: &'a mut statements::StatementSwaps,
+    check_matches: bool,
+    check_booleans: bool,
+    check_single_line_if: bool,
+    check_variable_copies: bool,
+    status: Option<&'a mut boolean_status::Returns<'r>>,
+    perf: Option<&'a perf_and_concurrency::PerfTables>,
+    copies: Option<&'a collection_copies::Program<'r>>,
+    par_inits: &'a mut HashSet<*const HirExpr>,
+    loop_depth: usize,
+    closure_depth: usize,
+    skip_tuple_depth: usize,
+    concurrent_depth: usize,
+}
+
+impl HirVisitor<'_> for FusedBodyVisitor<'_, '_, '_> {
+    fn enter_block(&mut self, block: &HirBlock) {
+        self.swaps.on_enter_block(block, self.ctx);
+        if self.check_single_line_if {
+            control_flow::check_hir_block_enter(block, self.ctx);
+        }
+        if self.check_variable_copies {
+            variable_copies::check_block(block, self.ctx);
+        }
+    }
+
+    fn statement(&mut self, stmt: &HirStmt) {
+        if let Some(m) = self.mutability.as_deref_mut() {
+            m.on_statement(stmt);
+        }
+        if let Some(t) = self.tuples.as_deref_mut() {
+            t.on_statement(stmt);
+        }
+        self.swaps.on_statement(stmt, self.ctx);
+        if self.closure_depth == 0
+            && let Some(s) = self.status.as_deref_mut()
+        {
+            s.on_statement(stmt);
+        }
+        if self.check_single_line_if {
+            control_flow::check_hir_stmt(stmt, self.ctx);
+        }
+        if self.perf.is_some()
+            && let HirStmtKind::ParLet { init, .. } = &stmt.kind
+        {
+            self.par_inits.insert(std::ptr::from_ref(init));
+        }
+        if self.loop_depth > 0
+            && let Some(program) = self.copies
+        {
+            collection_copies::check_loop_statement(program, stmt, self.ctx);
+        }
+    }
+
+    fn loop_body(&mut self, body: &HirBlock) -> bool {
+        self.loop_depth = self.loop_depth.saturating_add(1);
+        visit::visit_block(body, self);
+        self.loop_depth = self.loop_depth.saturating_sub(1);
+        false
+    }
+
+    fn expression(&mut self, expr: &HirExpr) -> bool {
+        let is_par_init = self.perf.is_some() && self.par_inits.remove(&std::ptr::from_ref(expr));
+        if is_par_init {
+            self.concurrent_depth = self.concurrent_depth.saturating_add(1);
+        }
+
+        if let Some(m) = self.mutability.as_deref_mut() {
+            m.on_expression(expr);
+        }
+        let skip_tuple_receiver = if self.skip_tuple_depth == 0
+            && let Some(t) = self.tuples.as_deref_mut()
+        {
+            !t.on_expression(expr)
+        } else {
+            false
+        };
+        self.swaps.on_expression(expr, self.ctx);
+        if self.check_matches {
+            matches::check_expr(expr, self.ctx);
+        }
+        if self.check_booleans {
+            booleans::check_expr(expr, self.ctx);
+        }
+
+        let is_closure = matches!(expr.kind, HirExprKind::Closure { .. });
+        if is_closure {
+            self.closure_depth = self.closure_depth.saturating_add(1);
+        }
+
+        if let HirExprKind::Call {
+            callee,
+            receiver,
+            target,
+            args,
+        } = &expr.kind
+            && let Some(perf) = self.perf
+        {
+            perf.check_call(
+                expr,
+                target,
+                args,
+                self.loop_depth,
+                self.concurrent_depth,
+                self.ctx,
+            );
+            if let Some(c) = callee {
+                visit::visit_expr(c, self);
+            }
+            if let Some(r) = receiver {
+                visit::visit_expr(r, self);
+            }
+            let enters_concurrency = perf.is_concurrency_scope_call(target);
+            for arg in args {
+                let runs_apart =
+                    enters_concurrency && perf_and_concurrency::is_closure_arg_expr(arg);
+                let saved = self.concurrent_depth;
+                self.concurrent_depth = saved.saturating_add(usize::from(runs_apart));
+                visit::visit_expr(arg, self);
+                self.concurrent_depth = saved;
+            }
+        } else if skip_tuple_receiver {
+            self.skip_tuple_depth = self.skip_tuple_depth.saturating_add(1);
+            visit::walk_expr(expr, self);
+            self.skip_tuple_depth = self.skip_tuple_depth.saturating_sub(1);
+        } else {
+            visit::walk_expr(expr, self);
+        }
+
+        if is_closure {
+            self.closure_depth = self.closure_depth.saturating_sub(1);
+        }
+        if is_par_init {
+            self.concurrent_depth = self.concurrent_depth.saturating_sub(1);
+        }
+        false
+    }
+}
+
+/// Run block-based surface AST lint passes (`L0002`, `L0004`, `L0005`) in one
+/// shared block walk per file.
+pub(crate) fn check_ast_blocks_fused(file: &ast::SourceFile, ctx: &mut LintContext<'_>) {
+    if !ctx.should_lint_file(file.file) {
+        return;
+    }
+    let check_l2 = !ctx.config.is_allowed(LintCode::L0002);
+    let check_l4 = !ctx.config.is_allowed(LintCode::L0004);
+    let check_l5 = !ctx.config.is_allowed(LintCode::L0005);
+    if !check_l2 && !check_l4 && !check_l5 {
+        return;
+    }
+    if check_l4 || check_l5 {
+        signatures::check_top_decls(file, check_l4, check_l5, ctx);
+    }
+    let assign_cache = check_l2.then(|| loops::AssignCacheHandle::build(file));
+    walk_ast_blocks(file, |block| {
+        if let Some(cache) = &assign_cache {
+            cache.check_block(block, ctx);
+        }
+        if check_l4 || check_l5 {
+            signatures::check_block_nested_decls(block, check_l4, check_l5, ctx);
+        }
+    });
 }

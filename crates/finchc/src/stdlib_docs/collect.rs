@@ -80,10 +80,7 @@ pub(super) fn analyze(
 }
 
 pub(super) fn public(ctx: &SemaContext) -> impl Iterator<Item = &DefInfo> {
-    // Channel is a private primitive made visible to trusted modules only.
-    ctx.defs
-        .values()
-        .filter(|d| d.vis.is_pub() && d.name != "Channel")
+    ctx.defs.values().filter(|d| d.vis.is_pub())
 }
 
 struct Catalog<'a> {
@@ -284,7 +281,7 @@ impl Catalog<'_> {
                 .owner_def
                 .or(sig.trait_def)
                 .and_then(|id| self.ctx.defs.get(&id));
-            if nominal.is_some_and(|t| !t.vis.is_pub() || t.name == "Channel") {
+            if nominal.is_some_and(|t| !t.vis.is_pub()) {
                 continue;
             }
             let owner = self
@@ -299,10 +296,6 @@ impl Catalog<'_> {
             let mut item = if def.span.is_dummy() {
                 let key = format!("{}.{}", owner.unwrap_or(module_name), def.name);
                 let note = self.note(&key)?;
-                if owner == Some("Float64") && def.name.starts_with("is") {
-                    // The property already has a signature, supplied by the editor inventory.
-                    continue;
-                }
                 Item::new(kind, &def.name, native::signature(self.ctx, sig), note)
             } else if matches!(
                 def.kind,

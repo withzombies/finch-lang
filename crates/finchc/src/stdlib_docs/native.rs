@@ -6,25 +6,12 @@ use finch_sema::{
     ConstValue, DefId, IntKind, Ty, TypeParamId, WellKnown,
     collect::{DefInfo, FuncSig, SemaContext},
     hir::{HirGenericParam, HirWherePredicate},
-    presentation::{builtin_properties_for_ty, format_func_sig},
+    presentation::{builtin_properties_for_ty, format_func_sig, parse_native_docs},
 };
 use std::collections::HashMap;
 
 pub(super) fn docs() -> Result<HashMap<&'static str, &'static str>, String> {
-    let mut result = HashMap::new();
-    for line in include_str!("../../../../stdlib/native-docs.tsv").lines() {
-        let Some((key, doc)) = line.split_once('\t') else {
-            return Err(format!(
-                "expected a tab after the name in stdlib/native-docs.tsv: {line}"
-            ));
-        };
-        if key.is_empty() || doc.trim().is_empty() || result.insert(key, doc).is_some() {
-            return Err(format!(
-                "empty or duplicate entry in stdlib/native-docs.tsv: {key}"
-            ));
-        }
-    }
-    Ok(result)
+    parse_native_docs()
 }
 
 pub(super) fn bounds(ctx: &SemaContext, ids: &[DefId]) -> String {
@@ -66,14 +53,7 @@ pub(super) fn type_signature(ctx: &SemaContext, def: &DefInfo) -> String {
     } else if *id == WellKnown::Atomic.def_id() {
         "Atomic<Int>".to_owned()
     } else if let Some(h) = ctx.opaques.get(id) {
-        // Opaque runtime handles register placeholder type names (T0).
-        // Keep the type parameter spelling consistent with their methods.
-        match name.as_str() {
-            "Service" => "Service<State>".to_owned(),
-            "Mutex" | "Feeder" => format!("{name}<T: Send>"),
-            "Range" | "ClosedRange" | "Stream" => format!("{name}<T>"),
-            _ => format!("{name}{}", params(ctx, &h.generics)),
-        }
+        format!("{name}{}", params(ctx, &h.generics))
     } else {
         name.clone()
     }
@@ -260,20 +240,6 @@ pub(super) fn primitives(ctx: &SemaContext, module: &mut Module) {
         }
     }
     for (owner, name, kind, sig, doc) in [
-        (
-            "Float64",
-            "fromBits",
-            Kind::Static,
-            "static func fromBits(_ bits: UInt64) -> Float64",
-            "Interpret a binary64 bit pattern without converting its numeric value.",
-        ),
-        (
-            "Set",
-            "from",
-            Kind::Static,
-            "static func from(_ values: [Element]) -> Set<Element>",
-            "Collect unique elements from an array.",
-        ),
         (
             "Set",
             "init",

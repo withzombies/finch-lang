@@ -20,38 +20,17 @@ use finch_sema::updates::{
     Declarations, KeepsOld, Shape, Source, UpdateKind, call_inputs, expansion, input_names,
     keeps_old, place, rebuild, single_expression, update,
 };
-use finch_sema::visit::{self, Visitor};
+use finch_sema::visit::{self};
 use finch_sema::{
-    CallTarget, CallableKey, DefId, HirBlock, HirExpr, HirExprKind, HirFunction, LocalId, Ty,
-    WellKnown,
+    CallTarget, CallableKey, DefId, HirExpr, HirExprKind, HirFunction, LocalId, Ty, WellKnown,
 };
 use finch_syntax::ast::AssignOp;
 
 use crate::rules::LintContext;
 use crate::{CheckedModules, LintCode};
 
-pub fn check_modules(
-    modules: &CheckedModules,
-    conformances: &[HirConformance],
-    ctx: &mut LintContext<'_>,
-) {
-    if !ctx.config.is_enabled(LintCode::L0029) {
-        return;
-    }
-    let program = Program::new(modules, conformances);
-    ctx.for_each_body(modules, |_, body, ctx| {
-        visit::visit_block(
-            body,
-            &mut Loops {
-                program: &program,
-                ctx,
-            },
-        );
-    });
-}
-
 /// The declarations of all modules by identity.
-struct Program<'a> {
+pub(crate) struct Program<'a> {
     functions: BTreeMap<DefId, &'a HirFunction>,
     structs: BTreeMap<DefId, &'a HirStruct>,
     enums: BTreeMap<DefId, &'a HirEnum>,
@@ -96,7 +75,7 @@ fn holds_value(place: &Source) -> bool {
 }
 
 impl<'a> Program<'a> {
-    fn new(modules: &'a CheckedModules, conformances: &[HirConformance]) -> Self {
+    pub(crate) fn new(modules: &'a CheckedModules, conformances: &[HirConformance]) -> Self {
         let all = || modules.values();
         let impls = || {
             all().flat_map(|module| &module.impls).filter_map(|found| {
@@ -269,100 +248,79 @@ fn can_be_expression(function: &HirFunction) -> bool {
     function.trait_def.is_none() && single_expression(function).is_none()
 }
 
-struct Loops<'a, 'b, 'c> {
-    program: &'a Program<'b>,
-    ctx: &'a mut LintContext<'c>,
-}
-
-impl Visitor<'_> for Loops<'_, '_, '_> {
-    fn loop_body(&mut self, body: &HirBlock) -> bool {
-        visit::visit_block(
-            body,
-            &mut Updates {
-                program: self.program,
-                ctx: self.ctx,
-            },
-        );
-        false // The inner walk already visited all nested loops.
-    }
-}
-
-struct Updates<'a, 'b, 'c> {
-    program: &'a Program<'b>,
-    ctx: &'a mut LintContext<'c>,
-}
-
-impl Visitor<'_> for Updates<'_, '_, '_> {
-    fn statement(&mut self, statement: &HirStmt) {
-        let HirStmtKind::Assign {
-            target,
-            op: AssignOp::Assign,
-            value,
-        } = &statement.kind
-        else {
-            return;
-        };
-        let stored = match target {
-            HirAssignTarget::Local(root) => Some(Source::local(*root)),
-            HirAssignTarget::Field {
-                receiver,
-                field_index,
-                is_class_field,
-                is_weak: false,
-                ..
-            } => place(receiver).map(|found| found.part(*field_index, *is_class_field)),
-            HirAssignTarget::Index {
-                receiver,
-                is_dict: true,
-                ..
-            } => place(receiver),
-            _ => None,
-        };
-        let Some(stored) = stored else { return };
-        let copies = match target {
-            // `self.map[key] = value` is an insertion.
-            HirAssignTarget::Index { receiver, .. } => holds_value(&stored)
-                .then(|| self.program.keeps_old(UpdateKind::DictInsert, &receiver.ty))
-                .flatten(),
-            _ => self.program.copies(&stored, holds_value(&stored), value, 0),
-        };
-        let (message, help) = match copies {
-            None => return,
-            Some(Copies::Key(key)) => (
-                format!(
-                    "this copies the whole collection on every iteration, because `{key}` has its own hashing or equality"
-                ),
-                format!(
-                    "request `Equatable, Hashable` in the header of `{key}` if the generated ones will do, or build the collection in a local variable and store it after the loop"
-                ),
+pub(crate) fn check_loop_statement(
+    program: &Program<'_>,
+    statement: &HirStmt,
+    ctx: &mut LintContext<'_>,
+) {
+    let HirStmtKind::Assign {
+        target,
+        op: AssignOp::Assign,
+        value,
+    } = &statement.kind
+    else {
+        return;
+    };
+    let stored = match target {
+        HirAssignTarget::Local(root) => Some(Source::local(*root)),
+        HirAssignTarget::Field {
+            receiver,
+            field_index,
+            is_class_field,
+            is_weak: false,
+            ..
+        } => place(receiver).map(|found| found.part(*field_index, *is_class_field)),
+        HirAssignTarget::Index {
+            receiver,
+            is_dict: true,
+            ..
+        } => place(receiver),
+        _ => None,
+    };
+    let Some(stored) = stored else { return };
+    let copies = match target {
+        // `self.map[key] = value` is an insertion.
+        HirAssignTarget::Index { receiver, .. } => holds_value(&stored)
+            .then(|| program.keeps_old(UpdateKind::DictInsert, &receiver.ty))
+            .flatten(),
+        _ => program.copies(&stored, holds_value(&stored), value, 0),
+    };
+    let (message, help) = match copies {
+        None => return,
+        Some(Copies::Key(key)) => (
+            format!(
+                "this copies the whole collection on every iteration, because `{key}` has its own hashing or equality"
             ),
-            Some(Copies::Values) => (
-                "this copies the whole dictionary on every iteration, because merging can release class instances"
-                    .to_owned(),
-                "assign each entry with a subscript, or build the dictionary in a local variable and store it after the loop"
-                    .to_owned(),
+            format!(
+                "request `Equatable, Hashable` in the header of `{key}` if the generated ones will do, or build the collection in a local variable and store it after the loop"
             ),
-            Some(Copies::Function(function)) => {
-                let name = &function.name;
-                let store = "update a local variable and store it after the loop";
-                (
-                    format!(
-                        "`{name}` copies the whole collection on every iteration, because the old value is still stored while it runs"
-                    ),
-                    if can_be_expression(function) {
-                        format!("make the updated value the whole body of `{name}`, or {store}")
-                    } else {
-                        store.to_owned()
-                    },
-                )
-            }
-        };
-        self.ctx.emit_warning(
-            LintCode::L0029,
-            statement.span,
-            message,
-            "the time grows with the size of the collection",
-            help,
-        );
-    }
+        ),
+        Some(Copies::Values) => (
+            "this copies the whole dictionary on every iteration, because merging can release class instances"
+                .to_owned(),
+            "assign each entry with a subscript, or build the dictionary in a local variable and store it after the loop"
+                .to_owned(),
+        ),
+        Some(Copies::Function(function)) => {
+            let name = &function.name;
+            let store = "update a local variable and store it after the loop";
+            (
+                format!(
+                    "`{name}` copies the whole collection on every iteration, because the old value is still stored while it runs"
+                ),
+                if can_be_expression(function) {
+                    format!("make the updated value the whole body of `{name}`, or {store}")
+                } else {
+                    store.to_owned()
+                },
+            )
+        }
+    };
+    ctx.emit_warning(
+        LintCode::L0029,
+        statement.span,
+        message,
+        "the time grows with the size of the collection",
+        help,
+    );
 }

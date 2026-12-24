@@ -17,7 +17,9 @@ impl Catalog<'_> {
     fn receiver<'a>(&'a self, ty: &'a Ty) -> Option<(&'a str, &'a str)> {
         if let Some(id) = ty.nominal_def() {
             let decl = self.ctx.defs.get(&id)?;
-            return (decl.vis.is_pub() && decl.name != "Channel")
+            return decl
+                .vis
+                .is_pub()
                 .then(|| (self.module(decl), decl.name.as_str()));
         }
         Some((

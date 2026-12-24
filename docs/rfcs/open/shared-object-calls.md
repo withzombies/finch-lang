@@ -2,7 +2,7 @@
 
 **Status** — Accepted and built. Step 2, [the divided counter](unreachable-actors.md), is on `main`.
 Borrowing (step 3) brings 14.5% more requests in Wisp with 8 tasks, where 10% was required, and is on by
-default. `FINCH_BORROW_ARGUMENTS=0` turns it off for one release. One program became slower alone, and not
+default. The setting that could turn it off is gone. One program became slower alone, and not
 together with
 [cache lines of their own for captured objects](#one-program-became-slower-and-why-it-is-not-any-more).
 [What was built](#what-was-built) has the rules as they are

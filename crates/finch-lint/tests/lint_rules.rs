@@ -294,6 +294,28 @@ func sum(_ xs: [Int]) -> Int {
 }
 "#;
     assert_eq!(warning_codes(suppressed_above_while), Vec::<String>::new());
+
+    // Nested while loops with shadowing and inner mutation run in O(N).
+    let mut nested = String::from(
+        "// finch-lint: allow(L0010)\nfunc deep(_ xs: [Int]) -> Int {\n    var acc = 0\n",
+    );
+    for d in 0..6 {
+        nested.push_str(&format!("    var i{d} = 0\n    while i{d} < xs.count {{\n"));
+        if d % 2 == 1 {
+            // Odd depths mutate `i{d}` inside an `if`, disqualifying L0002 for `i{d}` only.
+            nested.push_str(&format!("        if acc < 0 {{ i{d} += 2 }}\n"));
+        } else {
+            // Even depths shadow `i{d}` inside a closure parameter, keeping outer `i{d}` eligible!
+            nested.push_str(&format!(
+                "        let f = {{ (i{d}: Int) -> Int in var x = i{d}; x += 1; return x }}\n        acc += f(0)\n"
+            ));
+        }
+    }
+    for d in (0..6).rev() {
+        nested.push_str(&format!("        i{d} += 1\n    }}\n"));
+    }
+    nested.push_str("    return acc\n}\n");
+    assert_eq!(warning_codes(&nested), vec!["L0002"; 3]);
 }
 
 #[test]
@@ -633,40 +655,75 @@ func zipAll(_ chunks: [[UInt8]]) {
 }
 "#;
     assert_eq!(warning_codes(suppressed), Vec::<String>::new());
+
+    let user_client_no_false_positive = r#"
+struct LocalCache {
+    let entries: [String: Int]
+}
+
+impl LocalCache {
+    func get(_ key: String) -> Int? {
+        return self.entries[key]
+    }
+}
+
+func sumKeys(_ keys: [String]) -> Int {
+    let client = LocalCache(entries: ["a": 1, "b": 2])
+    var total = 0
+    for key in keys {
+        total += client.get(key).unwrapOr(0)
+    }
+    return total
+}
+"#;
+    assert_eq!(
+        warning_codes(user_client_no_false_positive),
+        Vec::<String>::new()
+    );
+
+    let typed_http_client_renamed = r#"
+import http
+
+func fetchAll(_ api: http.Client<http.NativeHttpTransport>, _ urls: [String]) {
+    for url in urls {
+        let _ = api.get(url)
+    }
+}
+"#;
+    assert_eq!(warning_codes(typed_http_client_renamed), vec!["L0008"]);
 }
 
 #[test]
 fn l0009_manual_middleware_stack_positive_clean_and_suppressed() {
     let bad = r#"
-struct NativeHttpTransport {}
-struct DefaultHeadersTransport<T> {
-    let inner: T
-}
-struct RetryingTransport<T> {
-    let inner: T
-}
+import http
 
-func makeTransport() -> RetryingTransport<DefaultHeadersTransport<NativeHttpTransport>> {
-    return RetryingTransport(inner: DefaultHeadersTransport(inner: NativeHttpTransport()))
+func makeTransport() -> http.RetryingTransport<http.DefaultHeadersTransport<http.NativeHttpTransport>> {
+    return http.RetryingTransport(
+        inner: http.DefaultHeadersTransport(
+            inner: http.NativeHttpTransport(),
+            defaults: http.Headers.empty()
+        )
+    )
 }
 "#;
     assert_eq!(warning_codes(bad), vec!["L0009"]);
 
     let clean_generic = r#"
-struct DefaultHeadersTransport<T> {
-    let inner: T
-}
-struct RetryingTransport<T> {
-    let inner: T
-}
+import http
 
-func wrap<T>(_ inner: T) -> RetryingTransport<DefaultHeadersTransport<T>> {
-    return RetryingTransport(inner: DefaultHeadersTransport(inner: inner))
+func wrap<T: http.HttpTransport>(_ inner: T) -> http.RetryingTransport<http.DefaultHeadersTransport<T>> {
+    return http.RetryingTransport(
+        inner: http.DefaultHeadersTransport(
+            inner: inner,
+            defaults: http.Headers.empty()
+        )
+    )
 }
 "#;
     assert_eq!(warning_codes(clean_generic), Vec::<String>::new());
 
-    let suppressed = r#"
+    let clean_user_structs = r#"
 struct NativeHttpTransport {}
 struct DefaultHeadersTransport<T> {
     let inner: T
@@ -675,9 +732,23 @@ struct RetryingTransport<T> {
     let inner: T
 }
 
-// finch-lint: allow(manual-middleware-stack)
-func makeTransport() -> RetryingTransport<DefaultHeadersTransport<NativeHttpTransport>> {
+func makeUserTransport() -> RetryingTransport<DefaultHeadersTransport<NativeHttpTransport>> {
     return RetryingTransport(inner: DefaultHeadersTransport(inner: NativeHttpTransport()))
+}
+"#;
+    assert_eq!(warning_codes(clean_user_structs), Vec::<String>::new());
+
+    let suppressed = r#"
+import http
+
+// finch-lint: allow(manual-middleware-stack)
+func makeTransport() -> http.RetryingTransport<http.DefaultHeadersTransport<http.NativeHttpTransport>> {
+    return http.RetryingTransport(
+        inner: http.DefaultHeadersTransport(
+            inner: http.NativeHttpTransport(),
+            defaults: http.Headers.empty()
+        )
+    )
 }
 "#;
     assert_eq!(warning_codes(suppressed), Vec::<String>::new());

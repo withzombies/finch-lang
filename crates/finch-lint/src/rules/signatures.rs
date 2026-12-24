@@ -6,7 +6,7 @@ use finch_syntax::ast::{
 };
 
 use crate::LintCode;
-use crate::rules::{LintContext, walk_ast_blocks};
+use crate::rules::LintContext;
 
 /// Minimum tuple element count flagged by `L0004`.
 pub const WIDE_TUPLE_THRESHOLD: usize = 3;
@@ -14,24 +14,28 @@ pub const WIDE_TUPLE_THRESHOLD: usize = 3;
 /// Maximum recommended parameter count before `L0005` triggers.
 pub const MAX_RECOMMENDED_PARAMS: usize = 6;
 
-/// Runs `L0004` and `L0005` on a parsed AST source file.
-pub fn check_file(file: &ast::SourceFile, ctx: &mut LintContext<'_>) {
-    let check_l4 = !ctx.config.is_allowed(LintCode::L0004);
-    let check_l5 = !ctx.config.is_allowed(LintCode::L0005);
-    if (!check_l4 && !check_l5) || !ctx.should_lint_file(file.file) {
-        return;
-    }
-
+/// Runs `L0004` and `L0005` on top-level declarations in `file`.
+pub(crate) fn check_top_decls(
+    file: &ast::SourceFile,
+    check_l4: bool,
+    check_l5: bool,
+    ctx: &mut LintContext<'_>,
+) {
     for decl in &file.decls {
         check_decl(decl, check_l4, check_l5, ctx);
     }
+}
 
-    // Also inspect any nested local function declarations inside blocks.
-    walk_ast_blocks(file, |block| {
-        for stmt in &block.stmts {
-            check_stmt_nested_decl(stmt, check_l4, check_l5, ctx);
-        }
-    });
+/// Runs `L0004` and `L0005` on nested local declarations within `block`.
+pub(crate) fn check_block_nested_decls(
+    block: &ast::Block,
+    check_l4: bool,
+    check_l5: bool,
+    ctx: &mut LintContext<'_>,
+) {
+    for stmt in &block.stmts {
+        check_stmt_nested_decl(stmt, check_l4, check_l5, ctx);
+    }
 }
 
 fn check_stmt_nested_decl(stmt: &Stmt, check_l4: bool, check_l5: bool, ctx: &mut LintContext<'_>) {

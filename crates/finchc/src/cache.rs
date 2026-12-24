@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use finch_abi::SupportedTarget;
 use finch_sema::ids::CallableKey;
 use finch_sema::{
-    ExternalModuleSummary, ImportGraph, ModuleInput, ModuleSummary, SemaConfig, TypedPackage,
+    ExternalModuleSummary, ImportGraph, ModuleInput, ModuleSummary, SemaConfig, Ty, TypedPackage,
     check_package_for,
 };
 use serde::{Deserialize, Serialize};
@@ -121,6 +121,7 @@ pub struct ModuleCacheEntryReport {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CacheUpdateReport {
     pub modules: Vec<ModuleCacheEntryReport>,
+    pub cache_hits: usize,
 }
 
 impl CacheUpdateReport {
@@ -310,7 +311,7 @@ impl MetaCache {
             path: summary_path.clone(),
             message: err.to_string(),
         })?;
-        fs::write(&summary_path, summary_json).map_err(CacheError::io(&summary_path))?;
+        write_cache_file_atomic(&summary_path, summary_json.as_bytes())?;
 
         let inputs_path = self.inputs_path(
             &summary.identity.package_name,
@@ -329,13 +330,13 @@ impl MetaCache {
                 path: inputs_path.clone(),
                 message: err.to_string(),
             })?;
-        fs::write(&inputs_path, inputs_json).map_err(CacheError::io(&inputs_path))?;
+        write_cache_file_atomic(&inputs_path, inputs_json.as_bytes())?;
 
         Ok(status)
     }
 
-    /// Records `.meta` summaries for every checked module in `typed_pkg`, computing
-    /// source fingerprints from `module_inputs` and tracking downstream invalidation.
+    /// Records `.meta` summaries for every checked module listed in `module_inputs`,
+    /// computing source fingerprints and tracking downstream invalidation.
     pub fn record_typed_package(
         &self,
         typed_pkg: &TypedPackage,
@@ -343,14 +344,20 @@ impl MetaCache {
         dependency_fingerprints: &BTreeMap<String, u64>,
         target: SupportedTarget,
     ) -> Result<CacheUpdateReport, CacheError> {
-        let mut source_hashes: BTreeMap<String, u64> = BTreeMap::new();
+        let mut source_hashes: BTreeMap<String, (u64, Option<&str>)> = BTreeMap::new();
         for m in module_inputs {
-            source_hashes.insert(m.name.clone(), fingerprint_module_input(m));
+            source_hashes.insert(
+                m.name.clone(),
+                (fingerprint_module_input(m), m.package_name.as_deref()),
+            );
         }
 
         let mut report = CacheUpdateReport::default();
         for (&mid, hmod) in &typed_pkg.modules {
-            let Some(summary) = ModuleSummary::from_typed_package(
+            let Some(&(src_fp, override_pkg)) = source_hashes.get(&hmod.name) else {
+                continue;
+            };
+            let Some(mut summary) = ModuleSummary::from_typed_package(
                 typed_pkg,
                 mid,
                 target,
@@ -358,7 +365,12 @@ impl MetaCache {
             ) else {
                 continue;
             };
-            let src_fp = source_hashes.get(&hmod.name).copied().unwrap_or(0);
+            if let Some(pkg_name) = override_pkg
+                && summary.identity.package_name != pkg_name
+            {
+                summary.identity.package_name = pkg_name.to_string();
+                summary.identity.fingerprint = summary.recompute_fingerprint();
+            }
             let status = self.store_summary(&summary, target, src_fp)?;
             report.modules.push(ModuleCacheEntryReport {
                 package_name: summary.identity.package_name.clone(),
@@ -370,18 +382,26 @@ impl MetaCache {
         Ok(report)
     }
 
-    /// Loads a cached [`ExternalModuleSummary`] for a single-module local Finch
-    /// dependency if its source and upstream fingerprints are unchanged; otherwise
-    /// type-checks the dependency, stores its new `.meta`, and returns
-    /// `(ExternalModuleSummary, summary_fingerprint, cache_hit, invalidation_status)`.
-    pub fn load_or_check_dependency_module(
+    /// Loads a cached [`ModuleSummary`] + [`ExternalModuleSummary`] for a single-module
+    /// local Finch dependency if its source and upstream fingerprints are unchanged;
+    /// otherwise type-checks the dependency, stores its new `.meta` atomically, and returns
+    /// `(ModuleSummary, ExternalModuleSummary, cache_hit, invalidation_status)`.
+    pub fn load_or_check_dependency_summary(
         &self,
         package_name: &str,
         module_input: &ModuleInput,
         upstream_externals: Vec<ExternalModuleSummary>,
         dependency_fingerprints: &BTreeMap<String, u64>,
         target: SupportedTarget,
-    ) -> Result<(ExternalModuleSummary, u64, bool, InvalidationStatus), DependencyCheckError> {
+    ) -> Result<
+        (
+            ModuleSummary,
+            ExternalModuleSummary,
+            bool,
+            InvalidationStatus,
+        ),
+        DependencyCheckError,
+    > {
         let src_fp = fingerprint_module_input(module_input);
         if let CachedLookup::Hit { summary, external } = self.lookup_module(
             package_name,
@@ -390,12 +410,7 @@ impl MetaCache {
             src_fp,
             dependency_fingerprints,
         ) {
-            return Ok((
-                external,
-                summary.identity.fingerprint,
-                true,
-                InvalidationStatus::Unchanged,
-            ));
+            return Ok((summary, external, true, InvalidationStatus::Unchanged));
         }
 
         let pkg_input = finch_sema::PackageInput {
@@ -426,9 +441,30 @@ impl MetaCache {
         let status = self
             .store_summary(&summary, target, src_fp)
             .map_err(DependencyCheckError::Cache)?;
-        let fp = summary.identity.fingerprint;
         let external = summary.to_external_module_summary();
-        Ok((external, fp, false, status))
+        Ok((summary, external, false, status))
+    }
+
+    /// Loads a cached [`ExternalModuleSummary`] for a single-module local Finch
+    /// dependency if its source and upstream fingerprints are unchanged; otherwise
+    /// type-checks the dependency, stores its new `.meta`, and returns
+    /// `(ExternalModuleSummary, summary_fingerprint, cache_hit, invalidation_status)`.
+    pub fn load_or_check_dependency_module(
+        &self,
+        package_name: &str,
+        module_input: &ModuleInput,
+        upstream_externals: Vec<ExternalModuleSummary>,
+        dependency_fingerprints: &BTreeMap<String, u64>,
+        target: SupportedTarget,
+    ) -> Result<(ExternalModuleSummary, u64, bool, InvalidationStatus), DependencyCheckError> {
+        let (summary, external, hit, status) = self.load_or_check_dependency_summary(
+            package_name,
+            module_input,
+            upstream_externals,
+            dependency_fingerprints,
+            target,
+        )?;
+        Ok((external, summary.identity.fingerprint, hit, status))
     }
 }
 
@@ -558,6 +594,61 @@ fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
     for &b in bytes {
         *hash ^= u64::from(b);
         *hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+}
+
+/// Atomically writes `contents` to `path` via a unique temporary sibling file
+/// and `fs::rename`, preventing concurrent compiler runs from observing partial
+/// or truncated `.meta.json` / `.inputs.json` files.
+fn write_cache_file_atomic(path: &Path, contents: &[u8]) -> Result<(), CacheError> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(CacheError::io(parent))?;
+
+    let tmp_path = parent.join(crate::driver::unique_name(".finch-meta-tmp"));
+    fs::write(&tmp_path, contents).map_err(CacheError::io(&tmp_path))?;
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(CacheError::Io {
+            path: path.to_path_buf(),
+            source: err,
+        });
+    }
+    Ok(())
+}
+
+/// Returns `true` when `summary.to_external_module_summary()` preserves 100% of
+/// the module's exported semantic surface for `finchc check` without requiring
+/// HIR body templates, struct/enum layout tables, or trait conformances.
+pub fn summary_supports_external_import(summary: &ModuleSummary) -> bool {
+    summary.types.is_empty()
+        && summary.traits.is_empty()
+        && summary.conformances.is_empty()
+        && summary.templates.is_empty()
+        && summary.functions.iter().all(|f| {
+            f.owner_type.is_none()
+                && f.generics.is_empty()
+                && f.where_predicates.is_empty()
+                && f.params
+                    .iter()
+                    .all(|p| !p.has_default && !p.is_variadic && ty_has_no_nominal_defs(&p.ty))
+                && ty_has_no_nominal_defs(&f.ret_ty)
+        })
+}
+
+fn ty_has_no_nominal_defs(ty: &Ty) -> bool {
+    match ty {
+        Ty::Void | Ty::Never | Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
+        Ty::Array(inner) | Ty::Set(inner) | Ty::Optional(inner) => ty_has_no_nominal_defs(inner),
+        Ty::Dict(k, v) => ty_has_no_nominal_defs(k) && ty_has_no_nominal_defs(v),
+        Ty::Result { ok, err } => ty_has_no_nominal_defs(ok) && ty_has_no_nominal_defs(err),
+        Ty::Tuple(fields) => fields.iter().all(|f| ty_has_no_nominal_defs(&f.ty)),
+        Ty::Fn { params, ret, .. } => {
+            params.iter().all(ty_has_no_nominal_defs) && ty_has_no_nominal_defs(ret)
+        }
+        _ => false,
     }
 }
 
@@ -1181,5 +1272,46 @@ impl Feed for NumFeed {
             ),
             "downstream app must miss cache after upstream public label change"
         );
+    }
+
+    #[test]
+    fn atomic_store_leaves_no_temp_files_and_classifies_lossless_external_imports() {
+        let tmp = TempDir::new().expect("tempdir");
+        let cache = MetaCache::new(tmp.path().join(".finch-cache"));
+        let target = SupportedTarget::MacOsArm64;
+        let deps = BTreeMap::new();
+
+        let fn_only = make_mod(
+            "math",
+            "pub func clamp(_ v: Int, min lo: Int, max hi: Int) -> Int {\n    if v < lo { return lo }\n    if v > hi { return hi }\n    return v\n}\n",
+        );
+        let (sum_fn, _, hit, _) = cache
+            .load_or_check_dependency_summary("math", &fn_only, vec![], &deps, target)
+            .expect("fn_only summary");
+        assert!(!hit);
+        assert!(summary_supports_external_import(&sum_fn));
+
+        let with_struct = make_mod(
+            "geom",
+            "pub struct Point { pub let x: Int }\npub func id<T>(_ v: T) -> T { return v }\n",
+        );
+        let (sum_struct, _, _, _) = cache
+            .load_or_check_dependency_summary("geom", &with_struct, vec![], &deps, target)
+            .expect("with_struct summary");
+        assert!(!summary_supports_external_import(&sum_struct));
+
+        // Overwrite existing entry and confirm zero `.finch-meta-tmp*` files remain.
+        let (_, _, hit2, _) = cache
+            .load_or_check_dependency_summary("math", &fn_only, vec![], &deps, target)
+            .expect("warm hit");
+        assert!(hit2);
+        for entry in fs::read_dir(cache.meta_dir()).expect("read meta_dir") {
+            let name = entry.expect("dir entry").file_name();
+            let name_str = name.to_string_lossy();
+            assert!(
+                !name_str.contains(".finch-meta-tmp"),
+                "unexpected leftover temp file `{name_str}`"
+            );
+        }
     }
 }
