@@ -3152,7 +3152,9 @@ func main() {
     let (_, dump) = lower_ok(src);
     let text = dump.split("fn text").nth(1).expect("text");
     let text = text.split("\nfn ").next().expect("text");
-    assert_eq!(text.matches("const \" \"").count(), 2, "{text}");
+    // One for each static separator and one that the fills of the fields share.
+    // The verifier refuses the function if a separator reads the shared one.
+    assert_eq!(text.matches("const \" \"").count(), 3, "{text}");
 }
 
 #[test]

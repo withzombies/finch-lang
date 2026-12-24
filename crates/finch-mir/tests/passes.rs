@@ -573,13 +573,9 @@ fn borrowed_string_literals_release_on_every_call_exit() {
     let err = b.new_block();
     let cancel = b.new_block();
     b.call(
-        // A routine that can return its argument needs a string of its own.
-        MirCallee::runtime(symbols::RT_STRING_REPLACING),
-        vec![
-            Operand::const_str("owned"),
-            Operand::const_str(""),
-            Operand::const_str(""),
-        ],
+        // `only_reads_text` does not list the first argument of this routine.
+        MirCallee::runtime(symbols::RT_STRING_SPLIT),
+        vec![Operand::const_str("owned"), Operand::const_str("")],
         Some(Place::local(LocalId::RETURN_PLACE)),
         ok,
         Some(err),
