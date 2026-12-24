@@ -820,6 +820,11 @@ another one, which passes `flush` on, and gzip in pieces, because `compress` has
 A client that sends a body from a block, with the same `BodyWriter`. Reading and writing at the same
 time over HTTP/2.
 
+**Accepted on 24 December 2026 (question 60).** A server starts tasks when clients come and keeps 16
+waiting, instead of starting one for every client it may ever serve. In the measurements a waiting server needs 8.8 MB
+instead of 27.7. A request with an almost empty handler costs about 4 microseconds more, which is 9 to 12%
+with 16 and 256 clients.
+
 ## What was checked
 
 - **Run, today's Finch** at `86aa7140` on Linux arm64: the program above, `bodyText()` on a form, the

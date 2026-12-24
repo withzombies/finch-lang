@@ -438,6 +438,22 @@ would be another language.
 **Doing nothing.** Programs can start one process for each core. That contradicts what
 Finch promises about green threads.
 
+### Another memory allocator
+
+The system places small objects of different tasks on one cache line, so tasks that share nothing still
+disturb each other. mimalloc gives each thread pages of its own. A study in December 2026 compared it with a rule in the
+compiler that gives an object 128 bytes of its own if a new task captures it. Eight tasks against one on
+Linux arm64, median and worst of 10 runs:
+
+| | before | rule in the compiler | mimalloc |
+| --- | --- | --- | --- |
+| Objects | 8.3 (21) | 1.2 (1.4) | 1.1 (1.5) |
+| Closures | 1.1 (2.5) | 1.4 (1.7) | 1.3 (1.6) |
+
+mimalloc makes one task 20 to 35% faster where much is allocated. But a video call with 50 people needs 421 MB
+instead of 245, and Miri and ASan cannot check a program that uses it. x64 was not measured.
+Ryan decided on 24 December 2026 (question 58): no mimalloc. The runtime keeps the system's allocator, and the rule is built.
+
 ## Prior art
 
 | Language | What it does | What we take |

@@ -314,6 +314,11 @@ Persistence across power loss is a different guarantee. For example,
 for the new directory entry. Leave a configurable durability policy
 for a separate decision.
 
+**Later step, accepted on 24 December 2026 (question 59).** An `io.File` stays on one task because all its
+users share one position. A type without a position lets several tasks share a file that is open
+for reading. Each reader has its own position. `Answer.file` takes it too, so a server opens a film once for all its
+clients. `io.File` stays as it is.
+
 ## Writing under one directory
 
 The web archiver currently [joins a name onto its output directory](../../../examples/web_archiver/src/crawler.finch),

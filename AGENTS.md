@@ -220,9 +220,10 @@ user-facing names. Keep target triples and external tool identifiers intact.
   Keep live frames at stable addresses across calls and suspension. Pool
   at most two empty ordinary segments per worker. Measure machine frames
   after register allocation and include every unchecked callee in the bound.
-  Keep atomic ARC as the concurrent baseline. Demote eligible buffers only at
-  proven exclusive mutation. Promote before sharing and treat descendants
-  independently.
+  Keep atomic ARC as the concurrent baseline. Leave an exclusively owned
+  shared buffer with counted children shared when editing it, and share each
+  new child before storing it. Demote other buffers only at proven exclusive
+  mutation. Promote before sharing and treat descendants independently.
 - Keep non-test code panic-free under workspace Clippy lints. Isolate
   documented language traps. Every `unsafe` block, function and impl needs
   its own `// SAFETY:` invariant. Pair each production unsafe site in
