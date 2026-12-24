@@ -626,9 +626,9 @@ pub(crate) fn try_alloc_u8_array_truncating<E>(
     };
     match written {
         Ok(0) => {
-            // SAFETY: `buf` is uniquely owned with no initialized elements to drop.
+            // SAFETY: Nothing else has seen `buf`, and its bytes own nothing.
             // KANI: proof_batteries_wire_read_and_alloc_u8_array
-            unsafe { crate::arc::header::rt_rc_dec(buf.cast()) };
+            unsafe { array_free_storage_only(buf.cast()) };
             Ok(EMPTY_BUFFER_HANDLE.cast())
         }
         Ok(len) => {
@@ -638,9 +638,9 @@ pub(crate) fn try_alloc_u8_array_truncating<E>(
             Ok(buf.cast())
         }
         Err(err) => {
-            // SAFETY: `buf` is uniquely owned with no initialized elements to drop.
+            // SAFETY: Nothing else has seen `buf`, and its bytes own nothing.
             // KANI: proof_batteries_wire_read_and_alloc_u8_array
-            unsafe { crate::arc::header::rt_rc_dec(buf.cast()) };
+            unsafe { array_free_storage_only(buf.cast()) };
             Err(err)
         }
     }
@@ -716,9 +716,10 @@ impl std::io::Write for U8ArrayBuilder {
 impl Drop for U8ArrayBuilder {
     fn drop(&mut self) {
         if !self.buf.is_null() {
-            // SAFETY: `self.buf` is uniquely owned and has not been finished.
+            // SAFETY: Only this builder has seen `self.buf`, which it has not
+            // handed out, and the bytes own nothing.
             // KANI: proof_batteries_wire_read_and_alloc_u8_array
-            unsafe { crate::arc::header::rt_rc_dec(self.buf.cast()) };
+            unsafe { array_free_storage_only(self.buf.cast()) };
         }
     }
 }
