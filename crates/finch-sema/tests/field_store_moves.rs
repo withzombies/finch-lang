@@ -187,7 +187,7 @@ pub func read(_ n: Node) -> Bool { n.next.isSome }
     restored.verify_compatibility(config.target)?;
     assert_eq!(restored, summary);
     let mut old = restored.clone();
-    old.identity.format_version = 4;
+    old.identity.format_version = 5;
     assert!(matches!(
         old.verify_compatibility(config.target),
         Err(MetaError::Incompatible {

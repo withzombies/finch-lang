@@ -30,7 +30,9 @@ use crate::ty::Ty;
 /// Version 5 records field stores between arguments, receivers and results,
 /// and how many times a method can invoke a callback through its receiver or
 /// arguments. Clients need both facts before permitting an exclusive move.
-pub const META_FORMAT_VERSION: u32 = 5;
+/// Version 6 numbers user declarations from 1024 instead of 512. An older
+/// summary could name a built-in declaration by mistake.
+pub const META_FORMAT_VERSION: u32 = 6;
 /// Compiler version string embedded in `.meta` files.
 pub const COMPILER_VERSION: &str = finch_abi::TOOLCHAIN_VERSION;
 

@@ -632,7 +632,8 @@ impl WellKnown {
     }
 
     /// First `DefId` value allocated to user declarations (above all well-known IDs).
-    pub const FIRST_USER_DEF: u32 = 512;
+    /// Module summaries on disk hold ids, so raise `META_FORMAT_VERSION` with it.
+    pub const FIRST_USER_DEF: u32 = 1024;
 
     /// Returns the canonical [`DefId`] for this well-known declaration.
     pub const fn def_id(self) -> DefId {
