@@ -6,7 +6,7 @@ use super::kani;
 use crate::sched::park::WaitPolicy;
 use crate::sched::segments::{RESERVE, SEGMENT_BYTES, TASK_LIMIT, extend, segment_size};
 use crate::sched::task::fill_once;
-use crate::sched::worker::spread::{Owned, is_near, leaves_to, may_start};
+use crate::sched::worker::spread::{Owned, leaves_to, may_start};
 use crate::scope::admission::{Launch, admit};
 use crate::scope::claim::{Runner, take_child};
 use crate::scope::nesting::{DEEP, step};
@@ -192,65 +192,38 @@ pub(super) fn proof_new_task_worker_contract() {
     }
 }
 
-/// Asked of the worker that wants a new task, and then of every other one.
-#[cfg_attr(kani, kani::proof_for_contract(crate::sched::worker::spread::is_near))]
-pub(super) fn proof_live_task_limit_contract() {
-    let own: usize = kani::any();
-    let fewest: usize = kani::any();
-    let near = is_near(own, fewest);
-    assert!(near || own > fewest, "the emptiest worker is always near");
-    #[cfg(kani)]
-    {
-        kani::cover!(near && own > fewest, "ahead");
-        kani::cover!(!near, "too far ahead");
-    }
-    #[cfg(not(kani))]
-    assert!(is_near(151, 100) && !is_near(152, 100));
-}
-
-fn any_owned() -> Owned {
-    Owned {
-        live: kani::any(),
-        busy: kani::any(),
-    }
-}
-
+/// Each worker asks all others and may leave a new task to one of them. It does
+/// so only for one that comes first in a strict order. So the first of all keeps
+/// it, however many workers there are, and somebody always starts the task.
 #[cfg_attr(
     kani,
     kani::proof_for_contract(crate::sched::worker::spread::leaves_to)
 )]
 pub(super) fn proof_leave_task_contract() {
-    let (own, other) = (any_owned(), any_owned());
-    let leaves = leaves_to(own, other);
-    assert!(!leaves || own != other, "equal workers keep their tasks");
-    #[cfg(kani)]
-    {
-        kani::cover!(leaves && own.live < other.live, "fewer live, but busier");
-        kani::cover!(leaves && own.busy == other.busy, "the live tasks decide");
-        kani::cover!(!leaves && own.busy > other.busy, "a little busier");
-    }
-}
-
-/// Each worker asks all others and may leave a new task to one of them. If all
-/// of them did, nobody would ever start it.
-#[cfg_attr(kani, kani::proof)]
-pub(super) fn proof_some_worker_starts_a_new_task() {
-    let all = [any_owned(), any_owned(), any_owned()];
-    let fewest = all[0].live.min(all[1].live).min(all[2].live);
-    let near = all.map(|one| is_near(one.live, fewest));
-    let may = |own: usize| {
-        let leaves = |other: usize| near[other] && leaves_to(all[own], all[other]);
-        near[own] && !leaves(0) && !leaves(1) && !leaves(2)
+    let any = || Owned {
+        weight: kani::any(),
+        live: kani::any(),
     };
-    assert!(may(0) || may(1) || may(2), "some worker takes the task");
+    let (own, other) = (any(), any());
+    let leaves = leaves_to(own, other);
+    assert!(!leaves || other < own, "some worker takes the task");
     #[cfg(kani)]
     {
-        kani::cover!(may(0) && !may(1) && !may(2), "only one may");
+        kani::cover!(leaves && own.live < other.live, "fewer live, but heavier");
         kani::cover!(
-            !may(0) && all[0].live < fewest.saturating_add(1),
-            "few, but busy"
+            leaves && own.weight == other.weight,
+            "the live tasks decide"
         );
-        kani::cover!(may(0) && may(1) && may(2), "all are close");
+        kani::cover!(!leaves && other < own, "a little ahead");
+    }
+    #[cfg(not(kani))]
+    {
+        let busy = Owned::new(33, 7);
+        assert!(leaves_to(busy, Owned::new(118, 0)), "busy tasks count");
+        assert!(
+            !leaves_to(busy, Owned::new(10_000, 0)),
+            "so do 10,000 quiet ones"
+        );
     }
 }
 
@@ -400,9 +373,7 @@ pub(super) fn run_smoke_proofs() {
     proof_child_claim_contract();
     proof_first_dispatch_contract();
     proof_new_task_worker_contract();
-    proof_live_task_limit_contract();
     proof_leave_task_contract();
-    proof_some_worker_starts_a_new_task();
     proof_stack_extension_contract();
     proof_segment_size_contract();
     proof_child_admission_contract();

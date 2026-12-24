@@ -545,9 +545,10 @@ that fires every 20 ms always is.
 Before a worker starts another task, it compares both counts with those of
 every free worker. A worker is free if it runs no task at that moment and can
 get an execution permit. A long calculation or a blocking call makes it
-occupied. [Three small functions](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/sched/worker/spread.rs)
-decide. First they compare the busy tasks, and if those are about even, the live
-ones:
+occupied. [Two small functions](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/sched/worker/spread.rs)
+decide. First they compare the weights. A busy task weighs one, and so do 64
+quiet ones together. If the weights are about even, they compare the live tasks.
+Both comparisons use the same margin:
 
 | This worker owns | A free worker owns | Who starts the task? |
 | --- | --- | --- |
@@ -556,9 +557,10 @@ ones:
 | 57 | 50 | This one. The margin is one task and an eighth of the smaller count. |
 | 58 | 50 | The free one |
 
-The live tasks also set a limit. A worker with more than `n + n / 2 + 1` of them
-starts nothing, where `n` is the smallest count of a free worker. Otherwise
-the one with the most quiet tasks could collect all others too.
+Quiet tasks need some weight, or the worker with the most of them could collect
+all others too. A limit on the live tasks alone does harm. The worker of a task
+that starts 1,000 others is occupied meanwhile and gets few of them. With such
+a limit it then got 43 of the next 50 busy tasks.
 
 The runtime does not move tasks later, and it cannot know what a new task will
 do. If 50 tasks start at once and one of them then works harder than the rest,

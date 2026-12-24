@@ -984,10 +984,8 @@
     "callback-end-drops-outer-mark"
   ],
   "kani_proofs::task_contracts::proof_leave_task_contract": [
-    "spread-ignore-live"
-  ],
-  "kani_proofs::task_contracts::proof_live_task_limit_contract": [
-    "spread-live-limit"
+    "spread-ignore-live",
+    "spread-leave-to-heavier"
   ],
   "kani_proofs::task_contracts::proof_new_task_worker_contract": [
     "spread-no-limit",
@@ -995,9 +993,6 @@
   ],
   "kani_proofs::task_contracts::proof_segment_size_contract": [
     "contract-segment-reserve"
-  ],
-  "kani_proofs::task_contracts::proof_some_worker_starts_a_new_task": [
-    "spread-leave-to-busier"
   ],
   "kani_proofs::task_contracts::proof_stack_extension_contract": [
     "contract-extension-wraps"

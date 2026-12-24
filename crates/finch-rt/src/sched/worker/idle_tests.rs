@@ -12,7 +12,7 @@
 
 use std::collections::HashSet;
 
-use super::spread::{Owned, is_near, leaves_to};
+use super::spread::{Owned, leaves_to, may_start};
 
 const WORKERS: usize = 3;
 const PRODUCERS: usize = 2;
@@ -34,11 +34,10 @@ enum Step {
     WakeOwner(usize),
     /// Look for the sleeping worker with the fewest tasks.
     Sleeper,
-    /// Ask whether `worker` may start a task: read the phase of each worker, then
-    /// its tasks. The first round finds the fewest live ones, and the second
-    /// compares the workers near to that.
-    Phase(Ask, usize, usize, usize),
-    Tasks(Ask, usize, usize, usize),
+    /// Ask whether `worker` may start a task: read the phase of `other`, then
+    /// its tasks.
+    Phase(Ask, usize, usize),
+    Tasks(Ask, usize, usize),
     TakePlace(usize),
     Wake(usize),
     GiveBack,
@@ -100,10 +99,7 @@ impl State {
     }
 
     fn owned(&self, worker: usize) -> Owned {
-        Owned {
-            live: self.live[worker],
-            busy: self.busy[worker],
-        }
+        Owned::new(self.live[worker], self.busy[worker])
     }
 
     fn end_search(&mut self, who: usize) {
@@ -135,12 +131,6 @@ impl State {
     }
 }
 
-impl Step {
-    fn ask(ask: Ask, worker: usize) -> Self {
-        Self::Phase(ask, worker, 0, usize::MAX)
-    }
-}
-
 /// The search for a sleeper only suggests a worker, so it counts as one step.
 /// With `whole` the question whether that worker may start a task does too.
 /// This keeps the number of orders small enough for three workers.
@@ -149,15 +139,7 @@ fn next(s: &State, who: usize, fault: Fault, whole: bool) -> Vec<State> {
     while let [only] = states.as_slice()
         && match only.at[who] {
             Step::Sleeper => true,
-            // The busy tasks change only together with the live ones, and the
-            // first round has read those one access at a time.
-            Step::Tasks(_, _, other, _) if other >= WORKERS => true,
-            Step::Phase(_, _, other, _) | Step::Tasks(_, _, other, _) => {
-                // Nobody else changes its own tasks, or those of a worker that
-                // calculates for ever. The end of the question reads nothing.
-                let other = (other < 2 * WORKERS).then_some(other % WORKERS);
-                whole || other.is_none_or(|w| w == who || only.at[w] == Step::Done)
-            }
+            Step::Phase(..) | Step::Tasks(..) => whole,
             _ => false,
         }
     {
@@ -188,36 +170,23 @@ fn step(s: &State, who: usize, fault: Fault) -> Vec<State> {
         Step::Sleeper if s.searching > 0 && s.asleep.contains(&true) => s.after_wake(who),
         Step::Sleeper => {
             let asleep = || (0..WORKERS).filter(|w| s.asleep[*w]);
-            let fewest = asleep().map(|w| s.live[w]).min().unwrap_or_default();
-            let near = asleep().filter(|w| is_near(s.live[*w], fewest));
-            match near.min_by_key(|w| (s.busy[*w], s.live[*w])) {
-                Some(best) => Step::ask(Ask::Wake, best),
+            let least = asleep().map(|w| s.owned(w).weight).min();
+            let light =
+                asleep().filter(|w| least.is_some_and(|n| may_start(s.owned(*w).weight, n)));
+            match light.min_by_key(|w| s.live[*w]) {
+                Some(best) => Step::Phase(Ask::Wake, best, 0),
                 None => s.after_wake(who),
             }
         }
-        Step::Phase(ask, worker, other, _) if other == 2 * WORKERS => {
-            n.answer(who, ask, worker, true, fault)
+        Step::Phase(ask, worker, WORKERS) => n.answer(who, ask, worker, true, fault),
+        Step::Phase(ask, worker, other) if other == worker || s.running[other] => {
+            Step::Phase(ask, worker, other + 1)
         }
-        Step::Phase(ask, worker, WORKERS, fewest) if !is_near(s.live[worker], fewest) => {
+        Step::Phase(ask, worker, other) => Step::Tasks(ask, worker, other),
+        Step::Tasks(ask, worker, other) if leaves_to(s.owned(worker), s.owned(other)) => {
             n.answer(who, ask, worker, false, fault)
         }
-        Step::Phase(ask, worker, other, fewest)
-            if other % WORKERS != worker && s.running[other % WORKERS] =>
-        {
-            Step::Phase(ask, worker, other + 1, fewest)
-        }
-        Step::Phase(ask, worker, other, fewest) => Step::Tasks(ask, worker, other, fewest),
-        Step::Tasks(ask, worker, other, fewest) if other < WORKERS => {
-            Step::Phase(ask, worker, other + 1, fewest.min(s.live[other]))
-        }
-        Step::Tasks(ask, worker, other, fewest) => {
-            let other_tasks = s.owned(other % WORKERS);
-            if is_near(other_tasks.live, fewest) && leaves_to(s.owned(worker), other_tasks) {
-                n.answer(who, ask, worker, false, fault)
-            } else {
-                Step::Phase(ask, worker, other + 1, fewest)
-            }
-        }
+        Step::Tasks(ask, worker, other) => Step::Phase(ask, worker, other + 1),
         Step::TakePlace(target) if s.searching == 0 => {
             n.searching = 1;
             Step::Wake(target)
@@ -257,7 +226,7 @@ fn step(s: &State, who: usize, fault: Fault) -> Vec<State> {
             (n.asleep[who], n.locked[who]) = (false, false);
             Step::Look
         }
-        Step::LastLook if s.unstarted > 0 => Step::ask(Ask::LastLook, who),
+        Step::LastLook if s.unstarted > 0 => Step::Phase(Ask::LastLook, who, 0),
         Step::LastLook if late => Step::Announce,
         Step::LastLook => {
             (n.sleeping[who], n.locked[who]) = (true, false);
@@ -269,7 +238,7 @@ fn step(s: &State, who: usize, fault: Fault) -> Vec<State> {
             n.pinned[who] = false;
             Step::Run
         }
-        Step::Look if s.unstarted > 0 => Step::ask(Ask::Take, who),
+        Step::Look if s.unstarted > 0 => Step::Phase(Ask::Take, who, 0),
         Step::Look => Step::EndSearch,
         Step::Take if s.unstarted > 0 => {
             n.unstarted -= 1;
@@ -372,13 +341,13 @@ fn no_order_of_steps_strands_a_task_while_a_worker_sleeps() {
         [Some((3, 0)), Some((0, 0)), None],
         [Some((4, 0)), Some((2, 0)), Some((0, 0))],
         [Some((9, 3)), Some((9, 0)), None],
-        [Some((9, 4)), Some((9, 2)), Some((10, 0))],
+        [Some((9, 4)), Some((9, 2)), Some((40, 0))],
     ] {
         for resumed in [None, Some(0), Some(1)] {
             assert!(!loses_a_wake(owned, resumed, Fault::None), "{owned:?}");
         }
     }
-    let lost = |fault| loses_a_wake([Some((3, 0)), Some((0, 0)), None], None, fault);
+    let lost = |fault| loses_a_wake([Some((9, 3)), Some((9, 0)), None], None, fault);
     assert!(lost(Fault::NoSecondLook));
     assert!(lost(Fault::LateAnnouncement));
     assert!(lost(Fault::NoPassOn));

@@ -42,7 +42,7 @@ use crate::sync::bridge::Seat;
 pub(crate) mod queues;
 pub(crate) mod spread;
 use queues::{Dispatch, LocalQueues, peer_order};
-use spread::{Load, Phase, Windows, is_near, leaves_to, may_start};
+use spread::{Load, Phase, Windows, leaves_to, may_start};
 
 const STEAL_BATCH_LIMIT: usize = 16;
 const GLOBAL_POLL_CADENCE: usize = 8;
@@ -652,29 +652,15 @@ impl RuntimeInner {
         if may_start(own, 0) {
             return true;
         }
+        let newest = self.newest_window();
+        let own = worker.load.owned(newest);
         let permit_is_free = self.permits.available() > 0;
         // Read the tasks after the phase, so that they are at least as recent.
         // Two workers could otherwise each think that the other owns fewer.
-        let takers = || {
-            self.workers()
-                .filter(|w| w.index == worker.index || w.load.can_take(permit_is_free))
-        };
-        let Some(fewest) = takers().map(|w| w.load.live()).min() else {
-            return true;
-        };
-        if !is_near(own, fewest) {
-            return false;
-        }
-        let newest = self.newest_window();
-        let own = worker.load.owned(newest);
-        // Nobody can be clearly less busy than this. The usual parent of short
-        // children among many tasks that wait ends here.
-        if may_start(own.busy, 0) && may_start(own.live, fewest) {
-            return true;
-        }
-        !takers().any(|w| {
-            let other = w.load.owned(newest);
-            is_near(other.live, fewest) && leaves_to(own, other)
+        !self.workers().any(|other| {
+            other.index != worker.index
+                && other.load.can_take(permit_is_free)
+                && leaves_to(own, other.load.owned(newest))
         })
     }
 
@@ -688,14 +674,12 @@ impl RuntimeInner {
     /// The sleeping worker that should start the next task. There is none if
     /// one that is awake should, because it looks before it sleeps.
     fn next_to_wake(&self, avoid: Option<usize>) -> Option<&Arc<WorkerSlot>> {
-        let asleep = || self.workers().filter(|w| w.is_asleep());
-        let fewest = asleep().map(|w| w.load.live()).min()?;
         let newest = self.newest_window();
+        let asleep = || self.workers().filter(|w| w.is_asleep());
+        let least = asleep().map(|w| w.load.owned(newest).weight).min()?;
         asleep()
-            .map(|w| (w, w.load.owned(newest)))
-            .filter(|(_, owned)| is_near(owned.live, fewest))
-            .min_by_key(|(w, owned)| (owned.busy, owned.live, Some(w.index) == avoid))
-            .map(|(w, _)| w)
+            .filter(|w| may_start(w.load.owned(newest).weight, least))
+            .min_by_key(|w| (w.load.live(), Some(w.index) == avoid))
             .filter(|w| self.may_start_on(w))
     }
 

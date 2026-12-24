@@ -188,13 +188,15 @@ fn new_tasks_fill_the_workers_whose_tasks_have_ended() {
     tasks.end(&rt, |worker| worker < 4);
     let left = tasks.spread(&rt);
     assert_eq!(left[..4], [0; 4]);
-    tasks.one_by_one(&rt, 32);
+    // New tasks count as busy for a moment. So let them come slowly.
+    tasks.start(&rt, 32, || {
+        sleep_current_task(Duration::from_millis(30));
+    });
     let counts = tasks.spread(&rt);
     println!("{left:?} then {counts:?}");
-    // New tasks count as busy for a moment, so the full workers get some of
-    // them, but only once the empty ones are within reach.
-    let (least, most) = (counts.iter().min().unwrap(), counts.iter().max().unwrap());
-    assert!(*most <= least + least / 2 + 2, "{counts:?}");
+    assert_eq!(left[4..], counts[4..], "a full worker got more");
+    // The task that starts them is busy, so its worker gets a few less.
+    assert!(counts[..4].iter().all(|n| *n >= 5), "{counts:?}");
     tasks.end(&rt, |_| true);
     assert_eq!(rt.live(), [0; WORKERS]);
 }
@@ -240,6 +242,20 @@ fn a_crowded_worker_starts_tasks_while_the_other_one_calculates() {
     tasks.end(&rt, |_| true);
 }
 
+/// The worker of a task that starts many others is occupied, so it gets few of
+/// them. It must not get all the busy ones that come later in return.
+#[test]
+fn busy_tasks_do_not_make_up_for_missing_quiet_ones() {
+    let rt = runtime(WORKERS);
+    let mut tasks = Waiting::default();
+    tasks.one_by_one(&rt, 800);
+    tasks.end(&rt, |worker| worker == 0);
+    let (before, counts) = (tasks.spread(&rt), start_busy(&rt, 40));
+    println!("{before:?} waiting, {counts:?} busy");
+    tasks.end(&rt, |_| true);
+    assert!(*counts.iter().max().unwrap() <= 8, "{counts:?}");
+}
+
 /// Clients that come one after the other and then stay quiet. Their start is
 /// soon forgotten, so every worker looks free, but none may collect them all.
 #[test]
@@ -255,23 +271,15 @@ fn quiet_tasks_that_come_slowly_do_not_gather_on_one_worker() {
     tasks.end(&rt, |_| true);
 }
 
-/// Each worker has about 50 tasks that wait, as the server of 400 idle pages.
-/// Then 40 come that run all the time. They would all fit on two workers without
-/// making the live tasks uneven.
-#[test]
-fn tasks_that_run_often_are_spread_among_many_that_wait() {
-    const BUSY: usize = 40;
-    let rt = runtime(WORKERS);
-    let mut tasks = Waiting::default();
-    tasks.one_by_one(&rt, 400);
-    let before = tasks.spread(&rt);
+/// Wait until all others are forgotten, start tasks that run every 5 ms and
+/// count them on each worker. Then end them.
+fn start_busy(rt: &Runtime, count: usize) -> Vec<usize> {
     let over = Arc::new(AtomicBool::new(false));
     let end = Arc::clone(&over);
     let (send, busy) = std::sync::mpsc::channel();
     rt.spawn(move || {
-        // Until the start of those that wait is forgotten.
         sleep_current_task(Duration::from_millis(300));
-        for _ in 0..BUSY {
+        for _ in 0..count {
             let end = Arc::clone(&end);
             let task = spawn_current(move || {
                 while !end.load(Ordering::Acquire) {
@@ -289,12 +297,23 @@ fn tasks_that_run_often_are_spread_among_many_that_wait() {
     for task in &busy {
         counts[Waiting::on(task)] += 1;
     }
-    println!("{before:?} waiting, {counts:?} busy");
-    assert_even(&rt.live());
     over.store(true, Ordering::Release);
     for task in busy {
         assert_eq!(task.join_blocking(), TaskTerminal::Completed);
     }
+    counts
+}
+
+/// Each worker has about 50 tasks that wait, as the server of 400 idle pages.
+/// Then 40 come that run all the time. They would all fit on two workers without
+/// making the live tasks uneven.
+#[test]
+fn tasks_that_run_often_are_spread_among_many_that_wait() {
+    let rt = runtime(WORKERS);
+    let mut tasks = Waiting::default();
+    tasks.one_by_one(&rt, 400);
+    let (before, counts) = (tasks.spread(&rt), start_busy(&rt, 40));
+    println!("{before:?} waiting, {counts:?} busy");
     tasks.end(&rt, |_| true);
     assert!(*counts.iter().max().unwrap() <= 8, "{counts:?}");
 }

@@ -7,9 +7,8 @@
 //! tasks each worker owns.
 //!
 //! But a task that runs every few milliseconds costs more than one that waits
-//! for an hour. So the worker with the fewest busy tasks starts the new one, and
-//! the live tasks decide if the busy ones are about even. Whatever the busy ones
-//! are, no worker gets far ahead of the others in live tasks.
+//! for an hour. So quiet tasks weigh little, and the worker with the least weight
+//! starts the new one. If the weights are about even, the live tasks decide.
 
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -26,30 +25,35 @@ pub(crate) fn may_start(own: usize, other: usize) -> bool {
     own <= other.saturating_add(other / 8).saturating_add(1)
 }
 
-/// Whether a worker with `own` live tasks can get another one at all, if some
-/// free worker has only `fewest`. It may be ahead by one and by half of that.
-/// So a worker cannot collect tasks without end just because they are quiet.
-#[cfg_attr(kani, kani::ensures(|near: &bool| *near
-    == (own as u128 <= fewest as u128 + fewest as u128 / 2 + 1)))]
-pub(crate) fn is_near(own: usize, fewest: usize) -> bool {
-    own <= fewest.saturating_add(fewest / 2).saturating_add(1)
-}
+/// So many quiet tasks weigh as much as a busy one. A worker cannot collect them
+/// without end, but a hundred more or less do not outweigh a few busy ones.
+const QUIET_PER_BUSY: usize = 64;
 
 /// The tasks of one worker.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(kani, derive(kani::Arbitrary))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Owned {
+    pub(crate) weight: usize,
     pub(crate) live: usize,
-    pub(crate) busy: usize,
 }
 
-/// Whether a worker leaves a new task to a free one, if both are near the fewest
-/// live tasks. The other one never has more busy tasks. So two workers cannot
-/// leave a task to each other, nor can several in a circle.
-#[cfg_attr(kani, kani::ensures(|leaves: &bool| *leaves == (other.busy <= own.busy
-    && !(may_start(own.busy, other.busy) && may_start(own.live, other.live)))))]
+impl Owned {
+    pub(crate) fn new(live: usize, busy: usize) -> Self {
+        let quiet = live.saturating_sub(busy);
+        Self {
+            weight: busy.saturating_add(quiet / QUIET_PER_BUSY),
+            live,
+        }
+    }
+}
+
+/// Whether a worker leaves a new task to a free one. The other one then comes
+/// first in the order of `Owned`. So two workers cannot leave a task to each
+/// other, nor can several in a circle, and the first of all never leaves it.
+#[cfg_attr(kani, kani::ensures(|leaves: &bool| *leaves == (other.weight <= own.weight
+    && !(may_start(own.weight, other.weight) && may_start(own.live, other.live)))))]
 pub(crate) fn leaves_to(own: Owned, other: Owned) -> bool {
-    other.busy <= own.busy && !(may_start(own.busy, other.busy) && may_start(own.live, other.live))
+    other.weight <= own.weight
+        && !(may_start(own.weight, other.weight) && may_start(own.live, other.live))
 }
 
 /// A task that runs in one window after the other is busy, and so is a new one
@@ -250,10 +254,7 @@ impl Load {
 
     /// The tasks here, if `newest` is the last window in which any worker ran.
     pub(super) fn owned(&self, newest: u32) -> Owned {
-        Owned {
-            live: self.live(),
-            busy: self.recent().busy(newest),
-        }
+        Owned::new(self.live(), self.recent().busy(newest))
     }
 
     /// The last window in which this worker ran a task.
