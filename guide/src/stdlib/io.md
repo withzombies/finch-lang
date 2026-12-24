@@ -241,6 +241,14 @@ each child open its own file.
 
 `Listener` and `Socket` are **`Send` runtime handles** backed by non-blocking sockets registered with the platform poller. Because `Socket` is `Send`, one connection can be shared across two green threads for **full-duplex** concurrent reading and writing (for example, via `par let`). A socket sends each write at once (`TCP_NODELAY`), so join small parts into one array before writing them.
 
+A connection can stay silent for as long as both machines exist. After 15
+silent seconds the system asks the other machine for a sign of life. If nine
+questions in a row, 15 seconds apart, get no answer, the connection ends and
+a waiting read returns an error. So a peer that lost its power or its network
+holds a reader for about two and a half minutes, not forever. This says
+nothing about a program that hangs on a working machine. Use a time limit for
+that.
+
 ### `io.Listener`
 
 | Member | Signature | Safe in `onExit` | Description |

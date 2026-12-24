@@ -3,6 +3,8 @@
 //! pair or an accepted socket that could not be put in nonblocking mode.
 
 use super::{Domain, IoError, Native, Protocol, Type, io_error};
+use socket2::TcpKeepalive;
+use std::time::Duration;
 
 fn stream() -> Type {
     #[cfg(target_os = "linux")]
@@ -19,17 +21,33 @@ fn configured(socket: Native) -> Result<Native, IoError> {
     Ok(socket)
 }
 
+/// How long a connection can be silent before the system asks the peer for a
+/// sign of life, and how long it waits before it asks again.
+const SILENCE: Duration = Duration::from_secs(15);
+/// This many questions without an answer end the connection.
+const UNANSWERED: u32 = 9;
+
+/// The options of every TCP connection, opened or accepted.
+///
 /// Send each write at once. Otherwise a small write after another one that
 /// needs no answer waits for the peer's delayed acknowledgment, about 40 ms.
 /// A peer that is already gone can make this fail, and the next read or write
 /// reports that better.
-pub(crate) fn send_at_once(socket: &Native) {
+///
+/// Without keepalive a reader waits forever for a machine that lost its power
+/// or its network, because TCP itself sends nothing on a silent connection.
+pub(crate) fn usual_options(socket: &Native) {
     let _ = socket.set_tcp_nodelay(true);
+    let keepalive = TcpKeepalive::new()
+        .with_time(SILENCE)
+        .with_interval(SILENCE)
+        .with_retries(UNANSWERED);
+    let _ = socket.set_tcp_keepalive(&keepalive);
 }
 
 pub(super) fn open() -> Result<Native, IoError> {
     let socket = Native::new(Domain::IPV4, stream(), Some(Protocol::TCP)).map_err(io_error)?;
-    send_at_once(&socket);
+    usual_options(&socket);
     configured(socket)
 }
 
@@ -86,7 +104,7 @@ pub(super) fn accept(listener: &Native) -> Result<Result<Native, Missed>, IoErro
     let Ok(socket) = accepted(socket) else {
         return Ok(Err(Missed::Client));
     };
-    send_at_once(&socket);
+    usual_options(&socket);
     Ok(Ok(socket))
 }
 
@@ -284,7 +302,12 @@ mod tests {
         let dialed = Socket::connect(addr.into()).unwrap();
         for socket in [&client, &accepted, &dialed] {
             let guard = socket.inner.fd.read().unwrap();
-            assert!(guard.as_ref().unwrap().tcp_nodelay().unwrap());
+            let socket = guard.as_ref().unwrap();
+            assert!(socket.tcp_nodelay().unwrap());
+            assert!(socket.keepalive().unwrap());
+            assert_eq!(socket.tcp_keepalive_time().unwrap(), SILENCE);
+            assert_eq!(socket.tcp_keepalive_interval().unwrap(), SILENCE);
+            assert_eq!(socket.tcp_keepalive_retries().unwrap(), UNANSWERED);
         }
         assert_eq!(client.peer_addr().unwrap(), addr.into());
         let alias = listener.clone();
