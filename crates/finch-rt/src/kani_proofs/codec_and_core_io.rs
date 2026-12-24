@@ -233,7 +233,7 @@ pub(super) fn proof_codec_encoder_lifecycle_and_null_guards() {
         assert_eq!(rt_codec_enc_float(null_enc, 1.0, core::ptr::null_mut()), 0);
         rt_codec_enc_free(null_enc);
 
-        let enc = rt_codec_enc_new(is_tiny);
+        let enc = rt_codec_enc_new(is_tiny, 1);
         assert!(!enc.is_null());
         assert_eq!(rt_codec_enc_boolean(enc, flag, core::ptr::null_mut()), -1);
         assert_eq!(rt_codec_enc_null(enc, core::ptr::null_mut()), -1);
@@ -257,6 +257,7 @@ pub(super) fn proof_codec_encoder_lifecycle_and_null_guards() {
 )]
 pub(super) fn proof_codec_encoder_list_fields() {
     let mut enc = RtCodecEncoder::with_capacity(false, 11);
+    enc.max_depth = 1;
     // SAFETY: The encoder is exclusively borrowed until the trace returns.
     unsafe { check_list_fields(&raw mut enc, 0) };
 }
@@ -268,6 +269,13 @@ unsafe fn check_list_fields(enc: *mut RtCodecEncoder, expected_len: usize) {
     // SAFETY: The caller owns the encoder and declines optional messages.
     unsafe {
         assert_eq!(rt_codec_enc_begin_list(enc, core::ptr::null_mut()), -1);
+        // Both callers allow one open container. The text shows below that a
+        // refused one writes nothing.
+        assert_eq!(
+            rt_codec_enc_begin_list(enc, core::ptr::null_mut()),
+            0,
+            "a list inside the only allowed one must not open"
+        );
         rt_codec_enc_list_elem(enc);
         assert_eq!(rt_codec_enc_null(enc, core::ptr::null_mut()), -1);
         rt_codec_enc_list_elem(enc);
@@ -295,7 +303,7 @@ unsafe fn check_list_fields(enc: *mut RtCodecEncoder, expected_len: usize) {
     kani::stub(crate::collections::string::string_from_str, unexpected_string_output)
 )]
 pub(super) fn proof_codec_encoder_float() {
-    let enc = rt_codec_enc_new(0);
+    let enc = rt_codec_enc_new(0, 1);
     // SAFETY: Each write borrows the live encoder, and errors are declined.
     unsafe {
         assert_eq!(rt_codec_enc_float(enc, -0.0, core::ptr::null_mut()), -1);

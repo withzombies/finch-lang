@@ -12,7 +12,7 @@ use std::mem::MaybeUninit;
 use std::sync::Mutex;
 use std::sync::{Arc, Weak};
 
-use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE};
+use finch_abi::{BufferHeader, CODEC_MAX_DEPTH, EMPTY_BUFFER_HANDLE};
 
 use crate::collections::string::string_from_str as alloc_finch_str;
 use crate::ffi::{borrow_finch_string, output_slot, write_out_slot, write_out_slot_with};
@@ -95,6 +95,7 @@ pub unsafe extern "C" fn rt_codec_json_quote(s: *const BufferHeader) -> *mut Buf
 // ---------------------------------------------------------------------------
 
 const ENC_OK: i32 = -1;
+const ENC_ERR_FAILED: i32 = 0;
 const ENC_ERR_UNSUPPORTED_NAME: i32 = 2;
 
 /// Mutable runtime encoder backing `Json.encode` (`is_tiny == false`) and
@@ -106,6 +107,17 @@ pub struct RtCodecEncoder {
     record_stack: Vec<bool>,
     /// Per-open-list stack of `is_first_elem` flags.
     list_stack: Vec<bool>,
+    /// How many records and lists may be open at once.
+    pub(crate) max_depth: usize,
+}
+
+/// A depth from the program. A negative one allows no container at all.
+fn depth_limit(depth: i64) -> usize {
+    usize::try_from(depth).unwrap_or(0)
+}
+
+fn too_deep(max_depth: usize) -> String {
+    format!("more than {max_depth} arrays and objects inside each other")
 }
 
 impl RtCodecEncoder {
@@ -115,7 +127,14 @@ impl RtCodecEncoder {
             buf: String::with_capacity(bytes),
             record_stack: Vec::new(),
             list_stack: Vec::new(),
+            max_depth: depth_limit(CODEC_MAX_DEPTH),
         }
+    }
+
+    /// Another container may only open while fewer than the limit are open.
+    /// An encoder calls itself once for each level, like a decoder.
+    fn has_room(&self) -> bool {
+        self.record_stack.len() + self.list_stack.len() < self.max_depth
     }
 
     pub(crate) fn begin_record(&mut self, name: &str) -> bool {
@@ -137,13 +156,24 @@ impl RtCodecEncoder {
 /// workers, so tasks that encode small records would wait for each other.
 const FIRST_CAPACITY: usize = 256;
 
+/// # Safety
+/// A non-null slot must accept one owned string handle.
+// SAFETY: The caller provides a writable slot or declines the error message.
+// KANI: proof_codec_encoder_list_fields
+unsafe fn refuse_depth(max_depth: usize, out_err_msg: *mut *mut BufferHeader) -> i32 {
+    // SAFETY: The caller supplies a writable slot or null.
+    // KANI: proof_codec_encoder_list_fields
+    unsafe { write_out_slot_with(out_err_msg, || alloc_finch_str(&too_deep(max_depth))) };
+    ENC_ERR_FAILED
+}
+
 /// Allocates a new runtime encoder (`is_tiny == 0` for JSON, `1` for Tiny).
+/// It refuses to open more than `max_depth` records and lists at once.
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_codec_enc_new(is_tiny: u8) -> *mut RtCodecEncoder {
-    Box::into_raw(Box::new(RtCodecEncoder::with_capacity(
-        is_tiny != 0,
-        FIRST_CAPACITY,
-    )))
+pub extern "C" fn rt_codec_enc_new(is_tiny: u8, max_depth: i64) -> *mut RtCodecEncoder {
+    let mut encoder = RtCodecEncoder::with_capacity(is_tiny != 0, FIRST_CAPACITY);
+    encoder.max_depth = depth_limit(max_depth);
+    Box::into_raw(Box::new(encoder))
 }
 
 /// Begins encoding a record (`Encoder.beginRecord`).
@@ -168,6 +198,11 @@ pub unsafe extern "C" fn rt_codec_enc_begin_record(
     // SAFETY: Caller guarantees `name` is a valid Finch `String` handle.
     // KANI: proof_codec_json_record
     let rec_name = unsafe { borrow_finch_string(&name) };
+    if !e.has_room() {
+        // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+        // KANI: proof_codec_encoder_list_fields
+        return unsafe { refuse_depth(e.max_depth, out_err_msg) };
+    }
     if e.begin_record(rec_name) {
         return ENC_OK;
     }
@@ -394,7 +429,7 @@ pub unsafe extern "C" fn rt_codec_enc_float(
         // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
         // KANI: proof_codec_encoder_float
         unsafe { write_err_msg(out_err_msg, "non-finite Float64") };
-        return 0;
+        return ENC_ERR_FAILED;
     }
     // SAFETY: Caller guarantees `enc` is a live `RtCodecEncoder` pointer.
     // KANI: proof_codec_encoder_float
@@ -410,12 +445,13 @@ pub unsafe extern "C" fn rt_codec_enc_float(
 /// Begins encoding a JSON/Tiny array (`[`).
 ///
 /// # Safety
-/// `enc` must be null or a live, exclusively borrowed codec encoder.
+/// - `enc` must be null or a live, exclusively borrowed codec encoder.
+/// - `out_err_msg`, if non-null, must point to writable storage.
 #[unsafe(no_mangle)]
 // KANI: proof_codec_encoder_list_fields
 pub unsafe extern "C" fn rt_codec_enc_begin_list(
     enc: *mut RtCodecEncoder,
-    _out_err_msg: *mut *mut BufferHeader,
+    out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if enc.is_null() {
         return 0;
@@ -423,6 +459,11 @@ pub unsafe extern "C" fn rt_codec_enc_begin_list(
     // SAFETY: Caller guarantees `enc` is a live `RtCodecEncoder` pointer.
     // KANI: proof_codec_encoder_list_fields
     let e = unsafe { &mut *enc };
+    if !e.has_room() {
+        // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+        // KANI: proof_codec_encoder_list_fields
+        return unsafe { refuse_depth(e.max_depth, out_err_msg) };
+    }
     e.buf.push('[');
     e.list_stack.push(true);
     ENC_OK
@@ -777,6 +818,7 @@ unsafe fn publish_parse(
 }
 
 /// Strictly parses an RFC 8259 JSON string into a runtime decoder handle.
+/// More than `max_depth` arrays and records inside each other are an error.
 ///
 /// # Safety
 /// - `input` must be null or a valid live Finch `String` handle.
@@ -785,18 +827,21 @@ unsafe fn publish_parse(
 // KANI: proof_codec_empty_input
 pub unsafe extern "C" fn rt_codec_parse_json(
     input: *const BufferHeader,
+    max_depth: i64,
     out_dec: *mut *mut RtCodecHandle,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     // SAFETY: The optional string is live until the parse is complete.
     // KANI: proof_codec_empty_input
-    let parsed = parser::json(unsafe { borrow_finch_string(&input) });
+    let input = unsafe { borrow_finch_string(&input) };
+    let parsed = parser::json(input, depth_limit(max_depth));
     // SAFETY: The ABI provides writable optional output slots.
     // KANI: proof_codec_empty_input
     unsafe { publish_parse(parsed, out_dec, out_err_msg) }
 }
 
 /// Strictly parses a `Tiny` (`Name{k=v;}`) string into a runtime decoder handle.
+/// More than `max_depth` arrays and records inside each other are an error.
 ///
 /// # Safety
 /// - `input` must be null or a valid live Finch `String` handle.
@@ -805,12 +850,14 @@ pub unsafe extern "C" fn rt_codec_parse_json(
 // KANI: proof_codec_empty_input
 pub unsafe extern "C" fn rt_codec_parse_tiny(
     input: *const BufferHeader,
+    max_depth: i64,
     out_dec: *mut *mut RtCodecHandle,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     // SAFETY: The optional string is live until the parse is complete.
     // KANI: proof_codec_empty_input
-    let parsed = parser::tiny(unsafe { borrow_finch_string(&input) });
+    let input = unsafe { borrow_finch_string(&input) };
+    let parsed = parser::tiny(input, depth_limit(max_depth));
     // SAFETY: The ABI provides writable optional output slots.
     // KANI: proof_codec_empty_input
     unsafe { publish_parse(parsed, out_dec, out_err_msg) }
@@ -1352,7 +1399,7 @@ mod tests {
     fn a_small_record_fits_the_first_buffer() {
         // SAFETY: The encoder is new, used by one thread and freed once.
         unsafe {
-            let enc = rt_codec_enc_new(0);
+            let enc = rt_codec_enc_new(0, CODEC_MAX_DEPTH);
             let name = alloc_finch_str("name");
             let no_error = std::ptr::null_mut();
             rt_codec_enc_begin_record(enc, name, no_error);
@@ -1436,7 +1483,7 @@ mod tests {
         // Input strings and the parsed root outlive both decoder operations.
         unsafe {
             assert_eq!(
-                rt_codec_parse_tiny(input, &raw mut root, null_mut()),
+                rt_codec_parse_tiny(input, CODEC_MAX_DEPTH, &raw mut root, null_mut()),
                 PARSE_OK
             );
             assert_eq!(
@@ -1461,7 +1508,8 @@ mod tests {
         let mut err_msg: *mut BufferHeader = EMPTY_BUFFER_HANDLE;
 
         // SAFETY: `input` is a live Finch String handle and out pointers are valid.
-        let status = unsafe { rt_codec_parse_json(input, &mut root_dec, &mut err_msg) };
+        let status =
+            unsafe { rt_codec_parse_json(input, CODEC_MAX_DEPTH, &mut root_dec, &mut err_msg) };
         assert_eq!(status, DEC_OK);
         assert!(!root_dec.is_null());
 
@@ -1516,7 +1564,7 @@ mod tests {
         let mut err_msg: *mut BufferHeader = EMPTY_BUFFER_HANDLE;
         // SAFETY: All codec encoder/decoder handles and output slots are valid and freed once.
         unsafe {
-            let enc = rt_codec_enc_new(0);
+            let enc = rt_codec_enc_new(0, CODEC_MAX_DEPTH);
             assert_eq!(rt_codec_enc_begin_list(enc, &mut err_msg), ENC_OK);
             rt_codec_enc_list_elem(enc);
             assert_eq!(rt_codec_enc_float(enc, 1.5, &mut err_msg), ENC_OK);
@@ -1534,7 +1582,10 @@ mod tests {
             assert_eq!(string_as_str(json), "[1.5,0.0,7]");
 
             let mut root: *mut RtCodecHandle = std::ptr::null_mut();
-            assert_eq!(rt_codec_parse_json(json, &mut root, &mut err_msg), DEC_OK);
+            assert_eq!(
+                rt_codec_parse_json(json, CODEC_MAX_DEPTH, &mut root, &mut err_msg),
+                DEC_OK
+            );
             let mut len: i64 = -1;
             assert_eq!(rt_codec_dec_list_len(root, &mut len, &mut err_msg), DEC_OK);
             assert_eq!(len, 3);
@@ -1559,7 +1610,7 @@ mod tests {
             let map_json = string_from_str(r#"{"a":2,"b":3.25}"#);
             let mut mroot: *mut RtCodecHandle = std::ptr::null_mut();
             assert_eq!(
-                rt_codec_parse_json(map_json, &mut mroot, &mut err_msg),
+                rt_codec_parse_json(map_json, CODEC_MAX_DEPTH, &mut mroot, &mut err_msg),
                 DEC_OK
             );
             let mut mlen: i64 = -1;

@@ -455,3 +455,48 @@ func recordsRoundTripFloatingPointFields() {
     let text: Result<TomlSampling, CodecError> = decode("rate = \"1\"\n")
     #expect(text.isErr)
 }
+
+class TomlChain {
+    let next: TomlChain?
+}
+
+impl Encode for TomlChain {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        encoder.beginRecord("TomlChain")?
+        encoder.field("next", value: self.next)?
+        return encoder.endRecord()
+    }
+}
+
+impl Decode for TomlChain {
+    static func decode<D: Decoder>(from decoder: D) -> Result<TomlChain, DecodeError> {
+        let next: Field<TomlChain?> = (decoder.record("TomlChain")?).field("next")?
+        return .ok(TomlChain(next: match next {
+            case let .present(inner) => inner
+            case .missing => nil
+        }))
+    }
+}
+
+func tomlChain(_ depth: Int) -> TomlChain {
+    var chain = TomlChain(next: nil)
+    for _ in 1..<depth { chain = TomlChain(next: .some(chain)) }
+    return chain
+}
+
+// Two letters for each level would otherwise use up the stack of the task.
+@Test
+func recordsInsideEachOtherHaveALimit() {
+    let refused = "more than 1000 tables inside each other"
+    let most: Result<TomlChain, CodecError> = decode("[" + "next.".repeating(998) + "next]")
+    #expect(most.isOk)
+    for depth in [1000, 4000] {
+        let read: Result<TomlChain, CodecError> = decode("[" + "next.".repeating(depth - 1) + "next]")
+        #expect(read.err() == .some(.invalidValue(refused)))
+    }
+    let more: Result<TomlChain, CodecError> = decode("[" + "next.".repeating(1998) + "next]", maxDepth: 2000)
+    #expect(more.isOk)
+    #expect(encode(tomlChain(1000)).isOk)
+    #expect(encode(tomlChain(1001)) == .err(.failed(refused)))
+    #expect(encode(tomlChain(1001), maxDepth: 1001).isOk)
+}

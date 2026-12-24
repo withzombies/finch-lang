@@ -593,7 +593,7 @@ well_known! {
     TaskScopedBind = 484,
     TaskScopedRead = 485,
     SignalRegister = 486,
-    JsonDecodeIgnoringUnknownKeys = 487,
+    // Slot 487 reserved (`json.decode` has one declaration with defaults).
     EncoderFloatMethod = 488,
     DecoderFloatMethod = 489,
     SemaphoreWithPermitWithinMethod = 490,
@@ -617,6 +617,12 @@ well_known! {
 }
 
 impl WellKnown {
+    /// Whether the lowering of this built-in function reads its options by
+    /// position, so that an omitted one has to be filled in.
+    pub fn takes_all_arguments(self) -> bool {
+        matches!(self, Self::JsonEncode | Self::JsonDecode)
+    }
+
     pub const fn is_string_view(id: DefId) -> bool {
         matches!(
             Self::from_def_id(id),
@@ -896,7 +902,7 @@ mod tests {
             assert_eq!(WellKnown::from_def_id(id), Some(item));
         }
         // 101 and 102 previously identified the retired Tiny codec.
-        for raw in [0, 101, 102, WellKnown::FIRST_USER_DEF, u32::MAX] {
+        for raw in [0, 101, 102, 487, WellKnown::FIRST_USER_DEF, u32::MAX] {
             assert_eq!(WellKnown::from_def_id(DefId(raw)), None, "{raw}");
         }
     }

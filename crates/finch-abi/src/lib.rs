@@ -8,6 +8,13 @@ pub const TOOLCHAIN_VERSION: &str = match option_env!("FINCH_RELEASE_VERSION") {
     _ => env!("CARGO_PKG_VERSION"),
 };
 
+/// How many arrays and objects `json.encode` and `json.decode` accept inside
+/// each other unless the caller names a limit. A codec calls itself once for
+/// each level and needs about 1 KiB of stack for it, so any text costs its
+/// task at most about 1 MiB. Hand-written documents stay far below it. The
+/// other text formats of the standard library use the same number.
+pub const CODEC_MAX_DEPTH: i64 = 1_000;
+
 pub mod builtins;
 pub mod collections;
 pub mod descriptor;

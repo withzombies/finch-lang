@@ -214,10 +214,8 @@ a duplicate key or malformed JSON still fails, even if the duplicate or
 syntax error occurs inside an unused field. Use strict decoding for inputs
 such as a configuration file where a misspelled key should be reported.
 
-The parser keeps track of open arrays and objects in a list. A deeply
-nested field can use more memory, but each level does not require another
-function call. The parser still checks the whole document before `Decode`
-reads your fields. Your own recursive decoding code can have its own limits.
+The parser checks the whole document before `Decode` reads your fields,
+unused ones too.
 
 ```finch
 import json
@@ -237,6 +235,44 @@ func main() {
     precondition(rejected.isErr)
 }
 ```
+
+## How deep a value can be
+
+A comment with replies, which have replies of their own, can be of any depth.
+A decoder calls itself for each level, whether it is derived or written by
+hand, and each call takes stack. A text from a client could therefore stop
+the whole program. `json.decode` accepts at most 1,000 arrays and objects
+inside each other and returns an error with the byte offset of the next one.
+Fields that the type does not have count too.
+
+```finch
+import json
+
+struct Comment: Encode, Decode {
+    let text: String
+    let replies: [Comment] = []
+}
+
+func main() {
+    let reply = #"{"text":"no","replies":["#
+    let deep = reply.repeating(5_000) + "]}".repeating(5_000)
+    let refused: Result<Comment, JsonError> = json.decode(deep)
+    precondition(refused.err().map { e in f"{e}" } == .some(
+        "invalid JSON: more than 1000 arrays and objects inside each other at byte offset 12000"))
+
+    // Each comment is an object with an array in it.
+    let trusted: Result<Comment, JsonError> = json.decode(deep, maxDepth: 10_000)
+    precondition(trusted.isOk)
+    precondition(trusted.andThen { comment in json.encode(comment) }.isErr)
+    precondition(trusted.andThen { comment in json.encode(comment, maxDepth: 10_000) }.isOk)
+}
+```
+
+`json.encode` has the same limit, because a program can build a deep value
+one level at a time. Raise `maxDepth` only for data that you trust. A level
+takes about 1 KiB of stack, and a program stops when a task needs more than
+1 GiB. `toml.decode`, `toml.encode` and the record functions of `asn1` have
+the same parameter and the same default.
 
 ## Finding the value that failed
 

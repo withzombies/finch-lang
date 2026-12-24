@@ -21,6 +21,7 @@
 /// Task-local, because fields go out in order. Encode each value on its own and
 /// join the results.
 pub class TomlEncoder {
+    let maxDepth: Int
     var frames: [TomlRecordFrame]
     var lastValue: TomlValue?
     var lastWasNull: Bool
@@ -32,6 +33,8 @@ pub class TomlEncoder {
 /// reads can be shared.
 pub class TomlRecordDecoder {
     let entries: [(String, TomlValue)]
+    // This record and those around it.
+    let depth: Int
     var consumed: [String]
     let tracker: TomlDecodeTracker
 }
@@ -41,12 +44,15 @@ pub class TomlRecordDecoder {
 /// reads can be shared.
 pub class TomlDecoder {
     let value: TomlValue
+    // The records around this value.
+    let depth: Int
     let tracker: TomlDecodeTracker
 }
 
 impl Encoder for TomlEncoder {
     func beginRecord(_ name: String) -> Result<Void, EncodeError> {
         let _ = name
+        if self.frames.count >= self.maxDepth { return .err(.failed(tooDeep(self.maxDepth))) }
         self.frames = self.frames.appending(TomlRecordFrame(entries: []))
         self.lastValue = nil
         self.lastWasNull = false
@@ -135,7 +141,7 @@ impl RecordDecoder for TomlRecordDecoder {
         guard let raw = found else {
             return .ok(.missing)
         }
-        let child = TomlDecoder(value: raw, tracker: self.tracker)
+        let child = TomlDecoder(value: raw, depth: self.depth, tracker: self.tracker)
         let decoded: T = T.decode(from: child)?
         return .ok(.present(decoded))
     }
@@ -186,6 +192,10 @@ impl Decoder for TomlDecoder {
 
 // Private helpers
 
+// A codec calls itself once for each level. Without a limit a short text could use up
+// the stack of its task. `json` has the same default.
+func tooDeep(_ maxDepth: Int) -> String { f"more than {maxDepth} tables inside each other" }
+
 func mapEncodeError(_ err: EncodeError) -> CodecError {
     return match err {
         case let .failed(msg) => .failed(msg)
@@ -218,6 +228,7 @@ class TomlRecordFrame {
 }
 
 class TomlDecodeTracker {
+    let maxDepth: Int
     var records: [TomlRecordDecoder]
 }
 
@@ -233,7 +244,10 @@ impl TomlRecordDecoder {
 
 impl TomlDecoder {
     func openRecord(_ entries: [(String, TomlValue)]) -> Result<TomlRecordDecoder, DecodeError> {
-        let rec = TomlRecordDecoder(entries: entries, consumed: [], tracker: self.tracker)
+        if self.depth >= self.tracker.maxDepth {
+            return .err(.invalidValue(tooDeep(self.tracker.maxDepth)))
+        }
+        let rec = TomlRecordDecoder(entries: entries, depth: self.depth + 1, consumed: [], tracker: self.tracker)
         self.tracker.records = self.tracker.records.appending(rec)
         return .ok(rec)
     }

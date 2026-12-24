@@ -1,4 +1,12 @@
-use super::{CodecNode, ParseErr, json, tiny};
+use super::{CodecNode, ParseErr};
+
+fn json(input: &str) -> Result<(Vec<CodecNode>, usize), ParseErr> {
+    super::json(input, usize::MAX)
+}
+
+fn tiny(input: &str) -> Result<(Vec<CodecNode>, usize), ParseErr> {
+    super::tiny(input, usize::MAX)
+}
 
 // Exercise the same transitions under Miri without allocating a large tree.
 const DEPTH: usize = if cfg!(miri) { 4 } else { 25_000 };
@@ -82,4 +90,25 @@ fn a_completed_child_belongs_to_its_immediate_parent() {
     ] {
         assert!(matches!(duplicate, Err(ParseErr::DuplicateKey(k)) if k == "x"));
     }
+}
+
+#[test]
+fn both_formats_stop_at_the_bracket_that_passes_the_limit() {
+    let at = |result, limit: usize, offset: usize| {
+        let want = format!(
+            "more than {limit} arrays and objects inside each other at byte offset {offset}"
+        );
+        assert!(matches!(result, Err(ParseErr::Syntax(found)) if found == want));
+    };
+    let list = r#"[[],{"a":[]}]"#;
+    assert!(super::json(list, 3).is_ok());
+    at(super::json(list, 2), 2, 9);
+    at(super::json(list, 1), 1, 1);
+    at(super::json("{}", 0), 0, 0);
+    assert!(super::json("7", 0).is_ok());
+    let record = "A{x=B{};y=B{z=C{};};}";
+    assert!(super::tiny(record, 3).is_ok());
+    at(super::tiny(record, 2), 2, 15);
+    // An unfinished text is refused at the same place, before it is stored.
+    at(super::json(&"[".repeat(DEPTH), 3), 3, 3);
 }

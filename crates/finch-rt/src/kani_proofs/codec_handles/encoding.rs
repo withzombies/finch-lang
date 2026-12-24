@@ -95,7 +95,7 @@ fn proof_codec_json_key() {
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(3))]
 fn proof_codec_encoder_finish() {
-    let enc = rt_codec_enc_new(0);
+    let enc = rt_codec_enc_new(0, 1);
     // SAFETY: Finish consumes this encoder exactly once. The caller owns
     // the resulting pair of quote characters until check_text releases it.
     unsafe {
@@ -154,7 +154,7 @@ fn proof_codec_tiny_field_rejection() {
 }
 
 fn integer(signed: bool) {
-    let enc = rt_codec_enc_new(0);
+    let enc = rt_codec_enc_new(0, 1);
     // SAFETY: The encoder is exclusively owned through one write and free.
     unsafe {
         let (status, expected) = if signed {

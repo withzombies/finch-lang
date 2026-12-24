@@ -4,7 +4,7 @@
 
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE};
 
-use super::{CodecNode, FieldMap, ParseErr, place};
+use super::{CodecNode, FieldMap, ParseErr, place, too_deep};
 
 pub(crate) mod string;
 
@@ -21,6 +21,8 @@ struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
     format: Format,
+    /// How many arrays and records may be open at once.
+    max_depth: usize,
     nodes: Vec<CodecNode>,
 }
 
@@ -43,14 +45,15 @@ enum Step {
     Complete(usize),
 }
 
-pub(super) fn json(input: &str) -> Result<(Vec<CodecNode>, usize), ParseErr> {
-    Parser::new(input, Format::Json).parse_root()
+pub(super) fn json(input: &str, max_depth: usize) -> Result<(Vec<CodecNode>, usize), ParseErr> {
+    Parser::new(input, Format::Json, max_depth).parse_root()
 }
 
 /// See [`super::place::rt_codec_json_duplicate_path`].
 pub(super) fn duplicate_path(input: &str) -> *mut BufferHeader {
     let mut open = Vec::new();
-    let parsed = Parser::new(input, Format::Json).parse_document(&mut open);
+    // The first reading found a repeated key, so the depth was in order.
+    let parsed = Parser::new(input, Format::Json, usize::MAX).parse_document(&mut open);
     // The object itself is closed by the error. The rest are around it.
     let (Err(ParseErr::DuplicateKey(_)), false) = (parsed, open.is_empty()) else {
         return EMPTY_BUFFER_HANDLE;
@@ -65,16 +68,17 @@ pub(super) fn duplicate_path(input: &str) -> *mut BufferHeader {
     place::text(&steps)
 }
 
-pub(super) fn tiny(input: &str) -> Result<(Vec<CodecNode>, usize), ParseErr> {
-    Parser::new(input, Format::Tiny).parse_root()
+pub(super) fn tiny(input: &str, max_depth: usize) -> Result<(Vec<CodecNode>, usize), ParseErr> {
+    Parser::new(input, Format::Tiny, max_depth).parse_root()
 }
 
 impl<'a> Parser<'a> {
-    fn new(input: &'a str, format: Format) -> Self {
+    fn new(input: &'a str, format: Format, max_depth: usize) -> Self {
         Self {
             bytes: input.as_bytes(),
             pos: 0,
             format,
+            max_depth,
             nodes: Vec::new(),
         }
     }
@@ -125,12 +129,12 @@ impl<'a> Parser<'a> {
             };
             return Err(ParseErr::Syntax(msg.to_owned()));
         }
-        let mut step = self.parse_value()?;
+        let mut step = self.parse_value(0)?;
         let root = loop {
             step = match step {
                 Step::ReadChild(parent) => {
                     parents.push(parent);
-                    self.parse_value()?
+                    self.parse_value(parents.len())?
                 }
                 Step::Complete(child) => {
                     let Some(parent) = parents.pop() else {
@@ -151,7 +155,8 @@ impl<'a> Parser<'a> {
         Ok(root)
     }
 
-    fn parse_value(&mut self) -> Result<Step, ParseErr> {
+    /// `depth` counts the containers around this value.
+    fn parse_value(&mut self, depth: usize) -> Result<Step, ParseErr> {
         self.skip_ws();
         let Some(b) = self.peek() else {
             let msg = match self.format {
@@ -165,11 +170,15 @@ impl<'a> Parser<'a> {
             return Ok(self.push_node(CodecNode::Str(s)));
         }
         if self.format == Format::Tiny {
-            return self.tiny_value(b);
+            return self.tiny_value(b, depth);
         }
         match b {
-            b'{' => self.start_record(None),
+            b'{' => {
+                self.check_depth(depth)?;
+                self.start_record(None)
+            }
             b'[' => {
+                self.check_depth(depth)?;
                 self.pos += 1;
                 self.skip_ws();
                 if self.consume(b']') {
@@ -187,6 +196,19 @@ impl<'a> Parser<'a> {
                 other as char, self.pos
             ))),
         }
+    }
+
+    /// A decoder calls itself once for each level, so a text that nests without
+    /// end would use up the stack of its task.
+    fn check_depth(&self, depth: usize) -> Result<(), ParseErr> {
+        if depth < self.max_depth {
+            return Ok(());
+        }
+        Err(ParseErr::Syntax(format!(
+            "{} at byte offset {}",
+            too_deep(self.max_depth),
+            self.pos
+        )))
     }
 
     fn start_record(&mut self, type_name: Option<String>) -> Result<Step, ParseErr> {
@@ -294,7 +316,7 @@ impl<'a> Parser<'a> {
         Ok(s.to_owned())
     }
 
-    fn tiny_value(&mut self, b: u8) -> Result<Step, ParseErr> {
+    fn tiny_value(&mut self, b: u8, depth: usize) -> Result<Step, ParseErr> {
         match b {
             b'-' | b'0'..=b'9' => {
                 let start = self.pos;
@@ -315,6 +337,7 @@ impl<'a> Parser<'a> {
                 let ident = self.parse_ident()?;
                 self.skip_ws();
                 if self.peek() == Some(b'{') {
+                    self.check_depth(depth)?;
                     self.start_record(Some(ident))
                 } else {
                     match ident.as_str() {

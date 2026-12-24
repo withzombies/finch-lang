@@ -34,8 +34,9 @@ pub func stringify(_ value: TomlValue) -> Result<String, TomlError> {
 }
 
 /// Encodes any Finch `Encode` record (synthesized or handwritten) into canonical TOML text.
-pub func encode<T: Encode>(_ value: T) -> Result<String, CodecError> {
-    let encoder = TomlEncoder(frames: [], lastValue: nil, lastWasNull: false)
+/// More than `maxDepth` records inside each other are an error.
+pub func encode<T: Encode>(_ value: T, maxDepth: Int = 1_000) -> Result<String, CodecError> {
+    let encoder = TomlEncoder(maxDepth: maxDepth, frames: [], lastValue: nil, lastWasNull: false)
     value.encode(to: encoder).mapError(mapEncodeError)?
     guard let root = encoder.lastValue else {
         return .err(.failed("encoder produced no TOML root value"))
@@ -45,10 +46,12 @@ pub func encode<T: Encode>(_ value: T) -> Result<String, CodecError> {
 
 /// Decodes a TOML document into any Finch `Decode` record (synthesized or handwritten),
 /// enforcing strict duplicate-key, missing-key, and unknown-key rejection.
-pub func decode<T: Decode>(_ source: String) -> Result<T, CodecError> {
+/// Each record inside another one takes stack, so more than `maxDepth` are an error.
+/// Raise the limit only for text that you trust.
+pub func decode<T: Decode>(_ source: String, maxDepth: Int = 1_000) -> Result<T, CodecError> {
     let parsed = parse(source).mapError { e in mapTomlError(e) }?
-    let tracker = TomlDecodeTracker(records: [])
-    let decoder = TomlDecoder(value: parsed, tracker: tracker)
+    let tracker = TomlDecodeTracker(maxDepth: maxDepth, records: [])
+    let decoder = TomlDecoder(value: parsed, depth: 0, tracker: tracker)
     let decoded: Result<T, DecodeError> = T.decode(from: decoder)
     let value: T = decoded.mapError { e in mapDecodeError(e) }?
     // Strict decoding contract: reject any unconsumed keys in root or nested tables.

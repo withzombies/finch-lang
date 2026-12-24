@@ -82,9 +82,12 @@ pub(super) fn type_signature(ctx: &SemaContext, def: &DefInfo) -> String {
 pub(super) fn signature(ctx: &SemaContext, sig: &FuncSig) -> String {
     let mut signature = format_func_sig(ctx, sig);
     for p in &sig.params {
-        if let Some(ConstValue::Int { value, .. }) = p.default_const {
-            signature = signature.replacen(" = ...", &format!(" = {value}"), 1);
-        }
+        let value = match p.default_const {
+            Some(ConstValue::Int { value, .. }) => value.to_string(),
+            Some(ConstValue::Bool(value)) => value.to_string(),
+            _ => continue,
+        };
+        signature = signature.replacen(" = ...", &format!(" = {value}"), 1);
     }
     if !sig.where_predicates.is_empty() {
         let clauses = sig

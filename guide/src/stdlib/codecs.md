@@ -280,9 +280,9 @@ func main() {
 
 | Function | Signature | Description |
 | :--- | :--- | :--- |
-| `json.encode` | `pub func encode<T: Encode>(_ value: T) -> Result<String, JsonError>` | Serializes `value` into strict UTF-8 JSON text. |
-| `json.decode` | `pub func decode<T: Decode>(_ text: String) -> Result<T, JsonError>` | Strictly decodes `text` into `T`, rejecting unknown keys, duplicate keys (including `\uXXXX`-escaped duplicates), invalid types, and trailing tokens. |
-| `json.decode` | `pub func decode<T: Decode>(_ text: String, ignoringUnknownKeys: Bool) -> Result<T, JsonError>` | With `true`, accept unused keys at every record depth. Missing fields still need defaults and `null` still requires an optional. See [reading part of an API response](../json-and-rust-interop.md#reading-part-of-an-api-response). |
+| `json.encode` | `pub func encode<T: Encode>(_ value: T, maxDepth: Int = 1000) -> Result<String, JsonError>` | Serializes `value` into strict UTF-8 JSON text. More than `maxDepth` arrays and objects inside each other are an error. |
+| `json.decode` | `pub func decode<T: Decode>(_ text: String, ignoringUnknownKeys: Bool = false, maxDepth: Int = 1000) -> Result<T, JsonError>` | Strictly decodes `text` into `T`, rejecting unknown keys, duplicate keys (including `\uXXXX`-escaped duplicates), invalid types, and trailing tokens. |
+| | | With `ignoringUnknownKeys: true`, accept unused keys at every record depth. Missing fields still need defaults and `null` still requires an optional. See [reading part of an API response](../json-and-rust-interop.md#reading-part-of-an-api-response) and [how deep a value can be](../json-and-rust-interop.md#how-deep-a-value-can-be). |
 | `json.decodeInt` | `pub func decodeInt(_ text: String) -> Result<Int, JsonError>` | Strictly decodes a standalone JSON integer literal. |
 | `json.quote` | `pub func quote(_ text: String) -> String` | Escapes and wraps `text` as a valid JSON string literal (`"..."`). |
 
@@ -484,7 +484,8 @@ func main() {
 
 When the keys are known, decode into a Finch record. The field default
 applies when the document omits `secure`. An unknown key produces a
-`toml.CodecError`.
+`toml.CodecError`, and so do more than 1,000 records inside each other. Pass
+`maxDepth` to allow another number.
 
 ```finch
 import toml

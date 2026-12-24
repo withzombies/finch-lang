@@ -1,8 +1,10 @@
 //! Module-qualified functions and their task and cleanup effects.
 
+use finch_abi::CODEC_MAX_DEPTH;
+
 use super::{
-    HirGenericParam, ModuleId, Owner, SemaContext, Ty, WellKnown, arg, declare, func, handle,
-    named, plain_enum, projection, signature, stream,
+    ConstValue, HirGenericParam, ModuleId, Owner, SemaContext, Ty, WellKnown, arg, declare, func,
+    handle, named, plain_enum, projection, signature, stream,
 };
 
 impl SemaContext {
@@ -129,15 +131,15 @@ impl SemaContext {
         let decoded = |ok: Ty| Ty::result(ok, plain_enum(WellKnown::JsonError));
         let text = || arg("text", Ty::String);
         let value = self.type_parameter("T", &[WellKnown::Encode]);
-        let strict = self.type_parameter("T", &[WellKnown::Decode]);
-        let lenient = self.type_parameter("T", &[WellKnown::Decode]);
-        // Both forms of `decode` use the same witness. Only the final check for
-        // unread record fields depends on the optional call-site policy.
+        let target = self.type_parameter("T", &[WellKnown::Decode]);
+        let max_depth = || named("maxDepth", Ty::int()).default_int(CODEC_MAX_DEPTH.into());
+        let ignoring =
+            named("ignoringUnknownKeys", Ty::Bool).default(Some(ConstValue::Bool(false)));
         declare! { self, Owner::Free(ModuleId::STD_JSON);
-            JsonEncode "encode"(arg("value", value.ty())) -> decoded(Ty::String), generic([value]);
-            JsonDecode "decode"(text()) -> decoded(strict.ty()), generic([strict]);
-            JsonDecodeIgnoringUnknownKeys "decode"(text(), named("ignoringUnknownKeys", Ty::Bool))
-                -> decoded(lenient.ty()), generic([lenient]);
+            JsonEncode "encode"(arg("value", value.ty()), max_depth())
+                -> decoded(Ty::String), generic([value]);
+            JsonDecode "decode"(text(), ignoring, max_depth())
+                -> decoded(target.ty()), generic([target]);
             JsonDecodeInt "decodeInt"(text()) -> decoded(Ty::int());
             JsonQuote "quote"(text()) -> Ty::String;
         }

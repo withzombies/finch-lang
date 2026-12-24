@@ -25,9 +25,9 @@ fn borrowed_children_survive_growth_aliases_and_root_cleanup() {
         // final root free. Inputs and output slots outlive every ABI call.
         unsafe {
             let status = if tiny {
-                rt_codec_parse_tiny(input, &raw mut root, null_mut())
+                rt_codec_parse_tiny(input, CODEC_MAX_DEPTH, &raw mut root, null_mut())
             } else {
-                rt_codec_parse_json(input, &raw mut root, null_mut())
+                rt_codec_parse_json(input, CODEC_MAX_DEPTH, &raw mut root, null_mut())
             };
             assert_eq!(status, PARSE_OK);
             assert!(!root.is_null());
@@ -115,7 +115,7 @@ fn list_aliases_survive_first_last_and_invalid_index_lookups() {
     // separate owner and can be released immediately after parsing.
     unsafe {
         assert_eq!(
-            rt_codec_parse_json(source, &raw mut root, null_mut()),
+            rt_codec_parse_json(source, CODEC_MAX_DEPTH, &raw mut root, null_mut()),
             PARSE_OK
         );
         rt_rc_dec(source.cast());
@@ -158,7 +158,7 @@ fn concurrent_lookups_borrow_the_same_live_child() {
     // read opaque handles. The scope joins both workers before teardown.
     unsafe {
         assert_eq!(
-            rt_codec_parse_json(input, &raw mut root, null_mut()),
+            rt_codec_parse_json(input, CODEC_MAX_DEPTH, &raw mut root, null_mut()),
             PARSE_OK
         );
         rt_rc_dec(input.cast());
@@ -191,7 +191,10 @@ fn parse_commits_only_the_selected_slot_even_if_storage_overlaps() {
     // SAFETY: Both pointers name one uninitialized, aligned pointer slot.
     // Only the result selected by the parse status is read and released.
     unsafe {
-        assert_eq!(rt_codec_parse_json(input, out, out.cast()), PARSE_OK);
+        assert_eq!(
+            rt_codec_parse_json(input, CODEC_MAX_DEPTH, out, out.cast()),
+            PARSE_OK
+        );
         rt_rc_dec(input.cast());
         let root = out.read();
         let mut value = 0;
@@ -202,7 +205,7 @@ fn parse_commits_only_the_selected_slot_even_if_storage_overlaps() {
         assert_eq!(value, 17);
         rt_codec_dec_free(root);
         assert_eq!(
-            rt_codec_parse_tiny(EMPTY_BUFFER_HANDLE, out, out.cast()),
+            rt_codec_parse_tiny(EMPTY_BUFFER_HANDLE, CODEC_MAX_DEPTH, out, out.cast()),
             PARSE_ERR_SYNTAX
         );
         let err = out.cast::<*mut BufferHeader>().read();

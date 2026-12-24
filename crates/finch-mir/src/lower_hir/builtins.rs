@@ -331,9 +331,7 @@ impl FnLowerer<'_, '_> {
             }
             SetFromMethod => self.lower_set_from(args.first()?, ret_ty, span),
             JsonEncode => Some(self.lower_json_encode(args, type_args, ret_ty, span)),
-            JsonDecode | JsonDecodeIgnoringUnknownKeys => {
-                Some(self.lower_json_decode(args, type_args, ret_ty, span))
-            }
+            JsonDecode => Some(self.lower_json_decode(args, type_args, ret_ty, span)),
             JsonDecodeInt => Some(self.lower_json_decode(args, &[Ty::int()], ret_ty, span)),
             JsonErrorPlace => {
                 let error = self.eval(args.first()?)?;

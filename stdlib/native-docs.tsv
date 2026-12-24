@@ -320,9 +320,9 @@ Utf8View	A read-only view of the bytes in a string's UTF-8 encoding.
 Utf8View.firstIndex	Returns the first matching byte index, or `nil` on a miss. A match may fall inside a scalar.
 Utf8View.lastIndex	Returns the last matching byte index, or `nil` on a miss. A match may fall inside a scalar.
 Utf8View.toArray	Copies the UTF-8 bytes into a `[UInt8]` array.
-json.decode	Decodes one JSON value. Unknown fields are rejected by default and duplicate keys always fail.
+json.decode	Decodes one JSON value. Unknown fields are rejected by default and duplicate keys always fail. More than `maxDepth` arrays and objects inside each other are an error, because each level takes stack. Raise the limit only for text that you trust.
 json.decodeInt	Decodes a single JSON integer that fits in `Int`.
-json.encode	Encodes a value as JSON text or returns a typed encoding error.
+json.encode	Encodes a value as JSON text or returns a typed encoding error. More than `maxDepth` arrays and objects inside each other are an error.
 json.quote	Escapes a string for JSON and includes the surrounding double quotes.
 prelude.assert	Evaluates the condition once in every build. A false condition traps only when debug assertions are enabled.
 prelude.precondition	Checks a required condition and traps on failure in every build mode.

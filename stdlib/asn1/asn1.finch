@@ -38,8 +38,9 @@ pub func parseBer(_ bytes: [UInt8]) -> Result<Asn1Value, Asn1Error> {
 
 /// Encodes any Finch `Encode` value (synthesized or handwritten) as canonical ASN.1 DER
 /// `SEQUENCE` of `(UTF8String fieldName, value)` pairs.
-pub func encodeRecordDer<T: Encode>(_ value: T) -> Result<[UInt8], CodecError> {
-    let encoder = Asn1Encoder(frames: [], lastValue: nil)
+/// More than `maxDepth` records inside each other are an error.
+pub func encodeRecordDer<T: Encode>(_ value: T, maxDepth: Int = 1_000) -> Result<[UInt8], CodecError> {
+    let encoder = Asn1Encoder(maxDepth: maxDepth, frames: [], lastValue: nil)
     value.encode(to: encoder).mapError(mapEncodeError)?
     guard let root = encoder.lastValue else {
         return .err(.failed("encoder produced no ASN.1 root value"))
@@ -49,10 +50,12 @@ pub func encodeRecordDer<T: Encode>(_ value: T) -> Result<[UInt8], CodecError> {
 
 /// Decodes canonical ASN.1 DER bytes into any Finch `Decode` value (synthesized or handwritten),
 /// enforcing strict missing-key, duplicate-key, and unknown-key rejection.
-pub func decodeRecordDer<T: Decode>(_ der: [UInt8]) -> Result<T, CodecError> {
+/// Each record inside another one takes stack, so more than `maxDepth` are an error.
+/// Raise the limit only for bytes that you trust.
+pub func decodeRecordDer<T: Decode>(_ der: [UInt8], maxDepth: Int = 1_000) -> Result<T, CodecError> {
     let parsed = parseDer(der).mapError { e in mapAsn1Error(e) }?
-    let tracker = Asn1DecodeTracker(records: [])
-    let decoder = Asn1Decoder(value: parsed, tracker: tracker)
+    let tracker = Asn1DecodeTracker(maxDepth: maxDepth, records: [])
+    let decoder = Asn1Decoder(value: parsed, depth: 0, tracker: tracker)
     let decoded: Result<T, DecodeError> = T.decode(from: decoder)
     let value: T = decoded.mapError { e in mapDecodeError(e) }?
     for rec in tracker.records {

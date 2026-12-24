@@ -93,3 +93,42 @@ func encodingAllowsWideValues() {
     }
     #expect(parseDer(wire) == .ok(wide))
 }
+
+class DerChain {
+    let next: DerChain?
+}
+
+impl Encode for DerChain {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        encoder.beginRecord("DerChain")?
+        encoder.field("next", value: self.next)?
+        return encoder.endRecord()
+    }
+}
+
+impl Decode for DerChain {
+    static func decode<D: Decoder>(from decoder: D) -> Result<DerChain, DecodeError> {
+        let next: Field<DerChain?> = (decoder.record("DerChain")?).field("next")?
+        return .ok(DerChain(next: match next {
+            case let .present(inner) => inner
+            case .missing => nil
+        }))
+    }
+}
+
+func derChain(_ depth: Int) -> DerChain {
+    var chain = DerChain(next: nil)
+    for _ in 1..<depth { chain = DerChain(next: .some(chain)) }
+    return chain
+}
+
+@Test
+func recordsInsideEachOtherHaveALimit() {
+    let refused = "more than 1000 records inside each other"
+    #expect(encodeRecordDer(derChain(1001)) == .err(.failed(refused)))
+    let der = encodeRecordDer(derChain(1001), maxDepth: 1001).unwrapOr([])
+    let read: Result<DerChain, CodecError> = decodeRecordDer(der)
+    #expect(read.err() == .some(.invalidValue(refused)))
+    let more: Result<DerChain, CodecError> = decodeRecordDer(der, maxDepth: 1001)
+    #expect(more.isOk)
+}

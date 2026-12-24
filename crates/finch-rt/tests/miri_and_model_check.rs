@@ -947,7 +947,7 @@ fn miri_collections_nested_arc_cow_and_codec_zero_leaks() {
         for is_tiny in [0u8, 1u8] {
             // Exercise the full unsigned range with both parsers. Reject
             // signed narrowing without writing the destination or leaking.
-            let numbers = rt_codec_enc_new(is_tiny);
+            let numbers = rt_codec_enc_new(is_tiny, 1);
             let mut err = EMPTY_BUFFER_HANDLE;
             assert_eq!(rt_codec_enc_unsigned(numbers, u64::MAX, &mut err), -1);
             let text = rt_codec_enc_finish(numbers);
@@ -958,7 +958,7 @@ fn miri_collections_nested_arc_cow_and_codec_zero_leaks() {
             } else {
                 rt_codec_parse_tiny
             };
-            assert_eq!(parse(text, &mut number, &mut err), -1);
+            assert_eq!(parse(text, 9, &mut number, &mut err), -1);
             let mut unsigned = 0;
             let mut signed = 42;
             assert_eq!(rt_codec_dec_unsigned(number, &mut unsigned, &mut err), -1);
@@ -977,7 +977,7 @@ fn miri_collections_nested_arc_cow_and_codec_zero_leaks() {
             let k_opt = string_from_str("opt");
             let v_name = string_from_str("finch");
 
-            let enc = rt_codec_enc_new(is_tiny);
+            let enc = rt_codec_enc_new(is_tiny, 1);
             let mut enc_err: *mut BufferHeader = EMPTY_BUFFER_HANDLE;
             assert_eq!(rt_codec_enc_begin_record(enc, rec_name, &mut enc_err), -1);
             assert_eq!(rt_codec_enc_field_key(enc, k_id, &mut enc_err), -1);
@@ -999,9 +999,9 @@ fn miri_collections_nested_arc_cow_and_codec_zero_leaks() {
             let mut root: *mut RtCodecHandle = core::ptr::null_mut();
             let mut err: *mut BufferHeader = EMPTY_BUFFER_HANDLE;
             let parse_res = if is_tiny == 0 {
-                rt_codec_parse_json(encoded, &mut root, &mut err)
+                rt_codec_parse_json(encoded, 9, &mut root, &mut err)
             } else {
-                rt_codec_parse_tiny(encoded, &mut root, &mut err)
+                rt_codec_parse_tiny(encoded, 9, &mut root, &mut err)
             };
             assert_eq!(parse_res, -1);
             assert!(err.is_null());
@@ -1534,12 +1534,12 @@ fn miri_ffi_and_core_io_c_abi_null_and_empty_edge_cases() {
         // Codec null-output-pointer zero-leak edge cases (regression check).
         let json_in = string_from_str(r#"{"msg":"ok"}"#);
         assert_eq!(
-            rt_codec_parse_json(json_in, core::ptr::null_mut(), core::ptr::null_mut()),
+            rt_codec_parse_json(json_in, 9, core::ptr::null_mut(), core::ptr::null_mut()),
             -1
         );
         let mut root_dec: *mut RtCodecHandle = core::ptr::null_mut();
         assert_eq!(
-            rt_codec_parse_json(json_in, &mut root_dec, core::ptr::null_mut()),
+            rt_codec_parse_json(json_in, 9, &mut root_dec, core::ptr::null_mut()),
             -1
         );
         let mut rec_dec: *mut RtCodecHandle = core::ptr::null_mut();

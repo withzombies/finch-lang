@@ -214,6 +214,7 @@
     "cursor-consumes-borrow"
   ],
   "kani_proofs::codec_and_core_io::proof_codec_encoder_list_fields": [
+    "codec-depth-limit-off-by-one",
     "codec-list-leading-comma"
   ],
   "kani_proofs::codec_and_core_io::proof_core_io_print_c_abi_null_and_primitives": [

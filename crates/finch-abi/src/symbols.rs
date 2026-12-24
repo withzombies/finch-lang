@@ -397,7 +397,7 @@ runtime_symbols! {
     // Codecs
     RT_CODEC_JSON_QUOTE(Ptr) -> Ptr = "rt_codec_json_quote";
     RT_CODEC_ENC_FINISH(Ptr) -> Ptr = "rt_codec_enc_finish";
-    RT_CODEC_ENC_NEW(I8) -> Ptr = "rt_codec_enc_new";
+    RT_CODEC_ENC_NEW(I8, I64) -> Ptr = "rt_codec_enc_new";
     RT_CODEC_ENC_FIELD_END(Ptr) = "rt_codec_enc_field_end";
     RT_CODEC_ENC_LIST_ELEM(Ptr) = "rt_codec_enc_list_elem";
     RT_CODEC_ENC_FREE(Ptr) = "rt_codec_enc_free";
@@ -423,8 +423,8 @@ runtime_symbols! {
     RT_CODEC_ENC_UNSIGNED(Ptr, I64, Ptr) -> I32 = "rt_codec_enc_unsigned";
     RT_CODEC_ENC_FLOAT(Ptr, F64, Ptr) -> I32 = "rt_codec_enc_float";
     RT_CODEC_ENC_BOOLEAN(Ptr, I8, Ptr) -> I32 = "rt_codec_enc_boolean";
-    RT_CODEC_PARSE_JSON(Ptr, Ptr, Ptr) -> I32 = "rt_codec_parse_json";
-    RT_CODEC_PARSE_TINY(Ptr, Ptr, Ptr) -> I32 = "rt_codec_parse_tiny";
+    RT_CODEC_PARSE_JSON(Ptr, I64, Ptr, Ptr) -> I32 = "rt_codec_parse_json";
+    RT_CODEC_PARSE_TINY(Ptr, I64, Ptr, Ptr) -> I32 = "rt_codec_parse_tiny";
     RT_CODEC_DEC_INTEGER(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_integer";
     RT_CODEC_DEC_UNSIGNED(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_unsigned";
     RT_CODEC_DEC_FLOAT(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_float";

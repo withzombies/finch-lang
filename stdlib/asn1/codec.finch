@@ -21,6 +21,7 @@
 /// Task-local, because fields go out in order. Encode each value on its own and
 /// join the results.
 pub class Asn1Encoder {
+    let maxDepth: Int
     var frames: [Asn1RecordFrame]
     var lastValue: Asn1Value?
 }
@@ -30,6 +31,8 @@ pub class Asn1Encoder {
 /// it reads can be shared.
 pub class Asn1RecordDecoder {
     let entries: [Asn1FieldEntry]
+    // This record and those around it.
+    let depth: Int
     var consumed: [String]
     let tracker: Asn1DecodeTracker
 }
@@ -39,12 +42,15 @@ pub class Asn1RecordDecoder {
 /// it reads can be shared.
 pub class Asn1Decoder {
     let value: Asn1Value
+    // The records around this value.
+    let depth: Int
     let tracker: Asn1DecodeTracker
 }
 
 impl Encoder for Asn1Encoder {
     func beginRecord(_ name: String) -> Result<Void, EncodeError> {
         let _ = name
+        if self.frames.count >= self.maxDepth { return .err(.failed(tooDeep(self.maxDepth))) }
         self.frames = self.frames.appending(Asn1RecordFrame(pairs: [], keys: []))
         self.lastValue = nil
         return .ok(())
@@ -116,7 +122,7 @@ impl RecordDecoder for Asn1RecordDecoder {
         guard let raw = found else {
             return .ok(.missing)
         }
-        let child = Asn1Decoder(value: raw, tracker: self.tracker)
+        let child = Asn1Decoder(value: raw, depth: self.depth, tracker: self.tracker)
         let decoded: T = T.decode(from: child)?
         return .ok(.present(decoded))
     }
@@ -166,6 +172,10 @@ impl Decoder for Asn1Decoder {
 
 // Private helpers
 
+// A codec calls itself once for each level. Without a limit a short text could use up
+// the stack of its task. `json` has the same default.
+func tooDeep(_ maxDepth: Int) -> String { f"more than {maxDepth} records inside each other" }
+
 func mapEncodeError(_ err: EncodeError) -> CodecError {
     return match err {
         case let .failed(msg) => .failed(msg)
@@ -201,6 +211,7 @@ class Asn1FieldEntry {
 }
 
 class Asn1DecodeTracker {
+    let maxDepth: Int
     var records: [Asn1RecordDecoder]
 }
 
@@ -216,6 +227,9 @@ impl Asn1RecordDecoder {
 
 impl Asn1Decoder {
     func openRecord(_ items: [Asn1Value], _ recordName: String) -> Result<Asn1RecordDecoder, DecodeError> {
+        if self.depth >= self.tracker.maxDepth {
+            return .err(.invalidValue(tooDeep(self.tracker.maxDepth)))
+        }
         var entries: [Asn1FieldEntry] = []
         for item in items {
             let pair = match item {
@@ -233,7 +247,7 @@ impl Asn1Decoder {
             }
             entries = entries.appending(Asn1FieldEntry(key: key, value: pair[1]))
         }
-        let rec = Asn1RecordDecoder(entries: entries, consumed: [], tracker: self.tracker)
+        let rec = Asn1RecordDecoder(entries: entries, depth: self.depth + 1, consumed: [], tracker: self.tracker)
         self.tracker.records = self.tracker.records.appending(rec)
         return .ok(rec)
     }

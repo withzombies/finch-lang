@@ -424,11 +424,86 @@ func isSyntaxError<T>(_ result: Result<T, JsonError>) -> Bool {
 @Test
 func validateDeepSkippedFieldsWithoutUsingTheCallStack() {
     let start = "{\"extra\":" + "[".repeating(100_000)
-    let missing: Result<DeepEnvelope, JsonError> = json.decode(start, ignoringUnknownKeys: true)
+    let deep = 200_000
+    let missing: Result<DeepEnvelope, JsonError> = json.decode(start, ignoringUnknownKeys: true, maxDepth: deep)
     #expect(isSyntaxError(missing))
     let text = start + "null" + "]".repeating(100_000) + ",\"id\":7}"
-    let decoded: Result<DeepEnvelope, JsonError> = json.decode(text, ignoringUnknownKeys: true)
+    let decoded: Result<DeepEnvelope, JsonError> = json.decode(text, ignoringUnknownKeys: true, maxDepth: deep)
     #expect(decoded == .ok(DeepEnvelope(id: 7)))
+}
+
+struct Reply: Encode, Decode {
+    let id: Int = 0
+    let replies: [Reply] = []
+}
+
+func nestedReplies(_ depth: Int) -> String {
+    #"{"replies":["#.repeating(depth) + "]}".repeating(depth)
+}
+
+// 14 MB of this text used to end the whole process with a stack overflow.
+@Test
+func decodingRefusesMoreLevelsThanItsLimit() {
+    // Each reply is an object and an array.
+    let most: Result<Reply, JsonError> = json.decode(nestedReplies(500))
+    #expect(most.isOk)
+    for depth in [501, 1_000_000] {
+        let refused: Result<Reply, JsonError> = json.decode(nestedReplies(depth))
+        #expect(refused.map { _ in 0 } == .err(.invalidSyntax(
+            "more than 1000 arrays and objects inside each other at byte offset 6000")))
+    }
+    // An unknown field counts too. The caller can allow more, or less.
+    let unknown = #"{"id":1,"x":[[{}]]}"#
+    let extra: Result<DeepEnvelope, JsonError> = json.decode(unknown, ignoringUnknownKeys: true, maxDepth: 4)
+    #expect(extra == .ok(DeepEnvelope(id: 1)))
+    let short: Result<DeepEnvelope, JsonError> = json.decode(unknown, ignoringUnknownKeys: true, maxDepth: 3)
+    #expect(short == .err(.invalidSyntax("more than 3 arrays and objects inside each other at byte offset 14")))
+    let more: Result<Reply, JsonError> = json.decode(nestedReplies(20_000), maxDepth: 40_000)
+    #expect(more.isOk)
+    for none in [0, -1] {
+        let number: Result<Int, JsonError> = json.decode("7", maxDepth: none)
+        #expect(number == .ok(7))
+        let empty: Result<[Int], JsonError> = json.decode("[]", maxDepth: none)
+        #expect(empty == .err(.invalidSyntax("more than 0 arrays and objects inside each other at byte offset 0")))
+    }
+}
+
+func replyChain(_ depth: Int) -> Reply {
+    var reply = Reply()
+    for _ in 1..<depth { reply = Reply(replies: [reply]) }
+    return reply
+}
+
+@Test
+func encodingRefusesMoreLevelsThanItsLimit() {
+    #expect(json.encode(replyChain(500)).isOk)
+    let refused = json.encode(replyChain(501))
+    #expect(refused == .err(.invalidValue("more than 1000 arrays and objects inside each other")))
+    #expect(json.encode(replyChain(501), maxDepth: 1002).isOk)
+    #expect(json.encode([[1], [2], [3]], maxDepth: 2) == .ok("[[1],[2],[3]]"))
+    #expect(json.encode([[1]], maxDepth: 1).isErr)
+    #expect(json.encode(["a": ["b": 1]], maxDepth: 1).isErr)
+    #expect(json.encode("a", maxDepth: 0) == .ok(#""a""#))
+}
+
+// No release calls itself for each level. At 1 GiB of stack that would end the process.
+@Test
+func aVeryDeepValueIsReleased() {
+    #expect(replyChain(3_000_000).replies.count == 1)
+}
+
+func said(_ log: Mutex<[Int]>, _ value: Int) -> Int {
+    log.withLock { seen in (seen.appending(value), value) }
+}
+
+@Test
+func optionsAreEvaluatedOnceAndInOrder() {
+    let log = Mutex<[Int]>([])
+    let text = json.encode([said(log, 1)], maxDepth: said(log, 2)).unwrapOr("")
+    let back: Result<[Int], JsonError> = json.decode(
+        text, ignoringUnknownKeys: said(log, 3) == 0, maxDepth: said(log, 4))
+    #expect(back == .ok([1]))
+    #expect(log.read() == [1, 2, 3, 4])
 }
 
 @Test

@@ -5776,7 +5776,7 @@ impl<'a> FnChecker<'a> {
             | CallTarget::GenericTrait { method_def: def_id, .. }
             | CallTarget::TraitConformance { method_def: def_id, .. }
             | CallTarget::ExistentialWitness { method_def: def_id, .. }
-                if WellKnown::from_def_id(*def_id).is_none());
+                if WellKnown::from_def_id(*def_id).is_none_or(WellKnown::takes_all_arguments));
         let variadic = sig.params.last().is_some_and(|p| p.is_variadic);
         if variadic || (needs_argument_slots && hargs.len() < sig.params.len()) {
             let mut full_hargs: Vec<Option<HirExpr>> = vec![None; sig.params.len()];

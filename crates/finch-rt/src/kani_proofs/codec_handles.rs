@@ -287,12 +287,12 @@ pub(super) fn proof_codec_empty_input() {
     // SAFETY: Null denotes the empty string. The sentinel is never dereferenced.
     unsafe {
         assert!(
-            rt_codec_parse_json(EMPTY_BUFFER_HANDLE, &raw mut decoder, null_mut()) == 0
+            rt_codec_parse_json(EMPTY_BUFFER_HANDLE, 1, &raw mut decoder, null_mut()) == 0
                 && decoder == marker,
             "empty JSON must leave the decoder slot untouched"
         );
         assert!(
-            rt_codec_parse_tiny(EMPTY_BUFFER_HANDLE, &raw mut decoder, null_mut()) == 0
+            rt_codec_parse_tiny(EMPTY_BUFFER_HANDLE, 1, &raw mut decoder, null_mut()) == 0
                 && decoder == marker,
             "empty Tiny input must leave the decoder slot untouched"
         );

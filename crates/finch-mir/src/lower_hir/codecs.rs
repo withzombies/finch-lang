@@ -1,9 +1,9 @@
 //! JSON entry points. A user codec can return an error or be cancelled.
 //! Its borrowed runtime handle belongs to the root operation in either case.
 
-use finch_abi::symbols;
+use finch_abi::{CODEC_MAX_DEPTH, symbols};
 use finch_diagnostics::Span;
-use finch_sema::{HirExpr, Ty, WellKnown};
+use finch_sema::{HirExpr, HirExprKind, Ty, WellKnown};
 
 use crate::ir::{BlockId, EnumId, LocalId, MirType, Operand, Place, Rvalue, TerminatorKind};
 
@@ -53,7 +53,7 @@ impl FnLowerer<'_, '_> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let ([input], [value_ty]) = (args, type_args) else {
+        let ([input, max_depth], [value_ty]) = (args, type_args) else {
             return self.internal_error_operand(
                 "expected a checked json.encode<T> call",
                 ret_ty,
@@ -61,6 +61,17 @@ impl FnLowerer<'_, '_> {
             );
         };
         let value = self.lower_expr(input);
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        // An ordinary call names no depth, and its value needs no extra slot.
+        let value = if matches!(max_depth.kind, HirExprKind::IntLit { .. }) {
+            value
+        } else {
+            let ty = self.ctx.lower_ty(value_ty);
+            Operand::move_local(self.b.save(value, ty, span))
+        };
+        let max_depth = self.lower_expr(max_depth);
         if !self.is_live() {
             return Operand::const_void();
         }
@@ -82,7 +93,7 @@ impl FnLowerer<'_, '_> {
         let handle = self.b.new_temp(handle_ty, Some("codec_enc".into()), span);
         self.emit_runtime_call(
             symbols::RT_CODEC_ENC_NEW,
-            vec![Operand::const_bool(false)],
+            vec![Operand::const_bool(false), max_depth],
             Some(Place::local(handle)),
             span,
         );
@@ -132,7 +143,7 @@ impl FnLowerer<'_, '_> {
         ret_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let ([input, policy @ ..], [target]) = (args, type_args) else {
+        let ([input, options @ ..], [target]) = (args, type_args) else {
             return self.internal_error_operand(
                 "expected a checked json.decode<T> call",
                 ret_ty,
@@ -143,19 +154,23 @@ impl FnLowerer<'_, '_> {
         if !self.is_live() {
             return Operand::const_void();
         }
-        // Evaluate both arguments, in order, before parsing or acquiring a
-        // decoder handle. A policy expression may itself return or suspend.
+        // Evaluate all arguments, in order, before parsing or acquiring a
+        // decoder handle. An option may itself return or suspend.
         let text = self.b.save(text, MirType::String, span);
-        let ignore_unknown = if let [option] = policy {
-            let flag = self.lower_expr(option);
-            if !self.is_live() {
-                return Operand::const_void();
+        let mut ignore_unknown = Operand::const_bool(false);
+        let mut max_depth = Operand::const_i64(CODEC_MAX_DEPTH);
+        if let [ignore, depth] = options {
+            for (option, ty, value) in [
+                (ignore, MirType::Bool, &mut ignore_unknown),
+                (depth, MirType::i64(), &mut max_depth),
+            ] {
+                let given = self.lower_expr(option);
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                *value = Operand::move_local(self.b.save(given, ty, span));
             }
-            let saved_flag = self.b.save(flag, MirType::Bool, span);
-            Some(Operand::move_local(saved_flag))
-        } else {
-            None
-        };
+        }
         let reader = Ty::well_known_opaque(WellKnown::Decoder, vec![]);
         let Some(decode) = self.ctx.resolve_trait_method_func(
             WellKnown::Decode.def_id(),
@@ -177,7 +192,7 @@ impl FnLowerer<'_, '_> {
             .new_temp(MirType::Enum(parsed_ty), Some("parse_res".into()), span);
         self.emit_runtime_call(
             symbols::RT_CODEC_PARSE_JSON,
-            vec![Operand::copy_local(text)],
+            vec![Operand::copy_local(text), max_depth],
             Some(Place::local(parsed)),
             span,
         );
@@ -216,15 +231,13 @@ impl FnLowerer<'_, '_> {
         // Parsing already checked syntax and duplicates. Only after a
         // successful Decode can a caller skip the unused-field check.
         self.b.switch_to_block(ok);
-        if let Some(ignore) = ignore_unknown {
-            let accept = self.b.new_block();
-            let strict = self.b.new_block();
-            self.b.branch(ignore, accept, strict, span);
-            self.b.switch_to_block(accept);
-            self.free_codec_handle(FREE_DECODER, handle, span);
-            self.finish_json(out, RES_OK_TAG, payload(decoded, RES_OK_TAG), span);
-            self.b.switch_to_block(strict);
-        }
+        let accept = self.b.new_block();
+        let strict = self.b.new_block();
+        self.b.branch(ignore_unknown, accept, strict, span);
+        self.b.switch_to_block(accept);
+        self.free_codec_handle(FREE_DECODER, handle, span);
+        self.finish_json(out, RES_OK_TAG, payload(decoded, RES_OK_TAG), span);
+        self.b.switch_to_block(strict);
         let check_ty = self.ctx.ensure_result_enum(&Ty::Void, &err);
         let checked = self.b.runtime_value(
             symbols::RT_CODEC_DEC_CHECK_UNKNOWN,

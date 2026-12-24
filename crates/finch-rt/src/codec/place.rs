@@ -147,7 +147,7 @@ mod tests {
     #[test]
     fn every_node_names_the_containers_around_it() {
         let input = r#"{"a":[7,{"b\"c":[8]}],"d":7}"#;
-        let (nodes, root) = parser::json(input).unwrap();
+        let (nodes, root) = parser::json(input, usize::MAX).unwrap();
         let shown: Vec<_> = (0..nodes.len()).map(|node| steps(&nodes, node)).collect();
         assert!(shown[root].is_empty());
         let at = |want: &[Step<'_>]| shown.iter().filter(|found| *found == want).count();

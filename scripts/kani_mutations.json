@@ -3747,6 +3747,14 @@
     "expect": "only an error without a place gets the one of this value"
   },
   {
+    "id": "codec-depth-limit-off-by-one",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "self.record_stack.len() + self.list_stack.len() < self.max_depth",
+    "after": "self.record_stack.len() + self.list_stack.len() <= self.max_depth",
+    "harness": "kani_proofs::codec_and_core_io::proof_codec_encoder_list_fields",
+    "expect": "a list inside the only allowed one must not open"
+  },
+  {
     "id": "codec-list-leading-comma",
     "path": "crates/finch-rt/src/codec.rs",
     "before": "if let Some(first) = e.list_stack.last_mut() {\n        if !*first {",
