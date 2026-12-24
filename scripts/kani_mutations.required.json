@@ -671,6 +671,9 @@
   "kani_proofs::retire::proof_retire_group_fields": [
     "cycle-skip-invalidation"
   ],
+  "kani_proofs::retire::proof_retire_in_steps": [
+    "teardown-skips-field"
+  ],
   "kani_proofs::retire::proof_retire_variable_fields": [
     "cycle-use-variable-destructor"
   ],

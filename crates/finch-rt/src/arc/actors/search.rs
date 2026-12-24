@@ -413,6 +413,12 @@ impl Search {
     }
 
     fn detach(&mut self) -> bool {
+        // Room that is never used costs nothing. A list that grows would copy
+        // a large group in one step.
+        #[cfg(not(kani))]
+        if self.at == 0 {
+            self.retired.reserve_exact(self.graph.candidate_count());
+        }
         for _ in 0..PIECE / OBJECT {
             let Some(obj) = self.graph.candidate(self.at) else {
                 return false;

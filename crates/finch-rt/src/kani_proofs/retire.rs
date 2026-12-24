@@ -128,12 +128,13 @@ pub(super) fn run_smoke_proofs() {
     proof_retire_pin_contract();
     proof_retire_group_fields();
     proof_retire_variable_fields();
+    proof_retire_in_steps();
 }
 
 use crate::arc::header::{alloc_obj_local, dealloc_fixed_object, rt_rc_dec};
+use crate::arc::retire::{Teardown, release_fields, retire};
 #[cfg(not(kani))]
 use crate::arc::retire::{reclaim, release_group};
-use crate::arc::retire::{release_fields, retire};
 use core::ptr;
 use finch_abi::VisitCallbackFn;
 
@@ -512,5 +513,65 @@ pub(super) fn proof_retire_variable_fields() {
     {
         one_member(true, true);
         one_member(true, false);
+    }
+}
+
+/// One member with two claims on itself. The caller may stop after each step:
+/// two fields, the end of the fields and the storage.
+fn check_steps(pinned: bool) {
+    let mut probe = Probe::new();
+    let watch = &raw mut probe;
+    // SAFETY: Both claims come from this member, and only the teardown can
+    // reach it. The header is read while its storage is still there.
+    unsafe {
+        let obj = allocate(watch, true);
+        connect(obj, obj, obj, if pinned { -3 } else { 2 });
+        let member = retire(obj, 2, vec![obj, obj]);
+        let mut teardown = Teardown::new(vec![member]);
+        for left in [-2, -1, -1] {
+            assert!(teardown.step(1), "the storage is still there");
+            assert!(
+                (*obj).raw_count_word(Ordering::Acquire) == left,
+                "each step releases the next field once"
+            );
+        }
+        #[cfg(kani)]
+        assert!((*watch).freed == 0, "the storage goes last");
+        assert!(teardown.step(1), "the end is a step of its own");
+        assert!(!teardown.step(1), "nothing is left");
+    }
+    probe.finish();
+    #[cfg(kani)]
+    {
+        kani::cover!(pinned, "a group of actors");
+        kani::cover!(!pinned, "a group of one task");
+    }
+}
+
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(kani, kani::stub(crate::arc::weak::invalidate_weak_for, invalidate))]
+#[cfg_attr(kani, kani::stub(crate::arc::header::dealloc_raw_storage_only, free))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::worklist::destroy_object_iterative, unexpected_final)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::release_unvisited, no_array)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+pub(super) fn proof_retire_in_steps() {
+    #[cfg(kani)]
+    check_steps(kani::any());
+    #[cfg(not(kani))]
+    for pinned in [false, true] {
+        check_steps(pinned);
     }
 }

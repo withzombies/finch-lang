@@ -2,7 +2,9 @@
 // unreachable actors? One actor holds many objects. The program calls it, or
 // an actor that has nothing to do with it, and keeps the longest time. Then it
 // abandons an actor with as many objects that refer back to it, and keeps the
-// longest time that a task needs to take references meanwhile.
+// longest time that a task needs to take references meanwhile. At last it does
+// so again and measures how long a yield takes, until all these objects are
+// freed. That is how long a task waits for others, and for the runtime.
 //
 // A time counts only if a search ran during the calls. Each measurement begins
 // with a group that nobody can reach, and goes on until a weak reference to it
@@ -15,17 +17,28 @@ import log
 import process
 import tasks
 
-class Node { let n: Int  let next: Node?  let owner: Holder? }
+class Node { let n: Int  let next: Node?  let owner: Holder?  let last: Last? }
+
+/// Counts the groups that are gone. All objects of a group share one of these.
+class Gone { let groups: Atomic<Int> = Atomic(0) }
+
+class Last { let gone: Gone }
+
+impl Drop for Last {
+    func drop() { _ = self.gone.groups.add(1) }
+}
 
 actor Holder { var nodes: [Node] = [] }
 
 impl Holder {
     func fill(_ count: Int) {
-        self.nodes = (0..<count).stream().map { i in Node(n: i, next: nil, owner: nil) }.toArray()
+        self.nodes = (0..<count).stream().map { i in Node(n: i, next: nil, owner: nil, last: nil) }.toArray()
     }
     // Each object leads back here, so only the search can free this group.
-    func close(_ count: Int, owner: Holder) {
-        self.nodes = (0..<count).stream().map { i in Node(n: i, next: nil, owner: .some(owner)) }.toArray()
+    func close(_ count: Int, owner: Holder, last: Last) {
+        self.nodes = (0..<count).stream().map { i in
+            Node(n: i, next: nil, owner: .some(owner), last: .some(last))
+        }.toArray()
     }
     func size() -> Int { self.nodes.count }
     func first() -> Node? { self.nodes.first }
@@ -43,9 +56,9 @@ impl Counter {
 /// Empty as soon as a search has freed the group.
 class Watch { weak var node: Node? = nil }
 
-func abandon(_ count: Int, watch: Watch) {
+func abandon(_ count: Int, watch: Watch, gone: Gone) {
     let holder = Holder()
-    holder.close(count, owner: holder)
+    holder.close(count, owner: holder, last: Last(gone: gone))
     watch.node = holder.first()
 }
 
@@ -59,6 +72,9 @@ func rest(until done: Atomic<Int>) {
 struct Longest {
     let micros: Int
     let calls: Int
+    /// How many took over a tenth of a millisecond, and in what time.
+    let slow: Int
+    let seconds: Int
 }
 
 // The longest of the calls that begin before a search has freed the group, and
@@ -69,6 +85,7 @@ func longest(milliseconds: Int, watch: Watch, _ call: () -> Int) -> Longest {
     let start = log.Instant.now()
     var worst = 0
     var calls = 0
+    var slow = 0
     var elapsed = 0
     // A look at the weak reference is a use of the group. A search that hears
     // of one leaves the group to the next search, so look rarely.
@@ -78,7 +95,9 @@ func longest(milliseconds: Int, watch: Watch, _ call: () -> Int) -> Longest {
         if elapsed >= look { look += interval }
         let one = log.Instant.now()
         _ = call()
-        worst = worst.max(log.Instant.now().elapsedMicros(since: one))
+        let micros = log.Instant.now().elapsedMicros(since: one)
+        worst = worst.max(micros)
+        if micros > 100 { slow += 1 }
         calls += 1
         elapsed = log.Instant.now().elapsedMicros(since: start)
         // Otherwise no search ran during the calls, and the time says nothing.
@@ -86,21 +105,53 @@ func longest(milliseconds: Int, watch: Watch, _ call: () -> Int) -> Longest {
     }
     _ = done.add(1)
     _ = searches
-    return Longest(micros: worst, calls: calls)
+    return Longest(micros: worst, calls: calls, slow: slow, seconds: elapsed / 1_000_000)
 }
 
 // The longest time to put a shared object into an array twice, which takes two
-// references. The time includes the array.
+// references. The time includes the array. Without dead objects no search runs.
+// The longest times are then those in which the system ran something else.
 func measureReferences(_ count: Int, milliseconds: Int) {
-    let node = Node(n: 7, next: nil, owner: nil)
+    let node = Node(n: 7, next: nil, owner: nil, last: nil)
     let watch = Watch()
-    abandon(count, watch: watch)
+    if count > 0 { abandon(count, watch: watch, gone: Gone()) }
     let reference = longest(milliseconds: milliseconds, watch: watch) {
         let pair = [node, node]
         return pair[0].n + pair[1].n
     }
     if process.args().contains("--times") {
-        print(f"{count} dead objects: longest time to take two references {reference.micros} us, {reference.calls} times during a search")
+        print(f"{count} dead objects: longest time to take two references {reference.micros} us, {reference.slow} of {reference.calls} over 100 us in {reference.seconds} s")
+    }
+}
+
+// The longest turn of all other tasks and of the runtime, while a search finds
+// a dead group and the runtime frees it. With one CPU, all of them share the
+// worker of this task.
+func measureTurns(_ count: Int, milliseconds: Int) {
+    let gone = Gone()
+    let watch = Watch()
+    abandon(count, watch: watch, gone: gone)
+    let search = longest(milliseconds: milliseconds, watch: watch) {
+        tasks.yieldNow()
+        return 0
+    }
+    // Nobody can see the group now, but its objects are still there.
+    let start = log.Instant.now()
+    var worst = search.micros
+    var before = start
+    var after = 0
+    while after < 10_000 {
+        tasks.yieldNow()
+        let now = log.Instant.now()
+        worst = worst.max(now.elapsedMicros(since: before))
+        before = now
+        // The storage goes after the last field.
+        if gone.groups.read() == 1 { after += 1 }
+        precondition(now.elapsedMicros(since: start) < 600_000_000)
+    }
+    precondition(gone.groups.read() == 1)
+    if process.args().contains("--times") {
+        print(f"{count} dead objects: longest wait for a turn {worst} us, {search.calls} turns during a search")
     }
 }
 
@@ -109,9 +160,9 @@ func measure(_ count: Int, milliseconds: Int) {
     holder.fill(count)
     let counter = Counter()
     let watch = Watch()
-    abandon(1, watch: watch)
+    abandon(1, watch: watch, gone: Gone())
     let elsewhere = longest(milliseconds: milliseconds, watch: watch) { counter.add() }
-    abandon(1, watch: watch)
+    abandon(1, watch: watch, gone: Gone())
     let itself = longest(milliseconds: milliseconds, watch: watch) { holder.size() }
     precondition(holder.size() == count)
     if process.args().contains("--times") {
@@ -128,9 +179,11 @@ func main() {
     } else {
         ([1, 1_000], 100)
     }
+    if args.contains("--times") { measureReferences(0, milliseconds: 30_000) }
     for size in sizes {
         measure(size, milliseconds: milliseconds)
         measureReferences(size, milliseconds: milliseconds)
+        measureTurns(size, milliseconds: milliseconds)
     }
     print(f"ok actor_pauses sizes={sizes.count}")
 }

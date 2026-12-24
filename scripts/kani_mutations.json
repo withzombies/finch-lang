@@ -4537,6 +4537,14 @@
     "expect": "only retire an actor that nobody uses"
   },
   {
+    "id": "teardown-skips-field",
+    "path": "crates/finch-rt/src/arc/retire.rs",
+    "before": "                    self.field += 1;",
+    "after": "                    self.field += 2;",
+    "harness": "kani_proofs::retire::proof_retire_in_steps",
+    "expect": "each step releases the next field once"
+  },
+  {
     "id": "actor-leave-note",
     "path": "crates/finch-rt/src/arc/actors/search.rs",
     "before": "        for &actor in &self.noted {\n            actor::forget_note(actor);\n",

@@ -169,6 +169,7 @@ REQUIRED = {
         "kani_proofs::array_claims::proof_array_chunk_contract": 4,
         "kani_proofs::cycles::proof_cycle_purple_pass": 2,
         "kani_proofs::retire::proof_retire_variable_fields": 2,
+        "kani_proofs::retire::proof_retire_in_steps": 2,
         "kani_proofs::retire::proof_retire_group_fields": 2,
         "kani_proofs::retire::proof_retire_pin_contract": 5,
         "kani_proofs::cycles::proof_cycle_trace_root": 2,

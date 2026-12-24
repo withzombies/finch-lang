@@ -9,7 +9,9 @@ use crate::arc::{
     rt_alloc_obj, rt_make_shared, rt_rc_dec, rt_rc_inc, rt_weak_destroy, rt_weak_load,
     rt_weak_store,
 };
-use crate::collections::array::{array_elem_ops_rc, array_new_cyclic, rt_array_push};
+use crate::collections::array::{
+    array_elem_ops_rc, array_new_cyclic, rt_array_data_ptr, rt_array_push,
+};
 use crate::sync::mutex::{RtMutex, rt_mutex_free, rt_mutex_lock, rt_mutex_new};
 use crate::sync::{rt_actor_enter, rt_actor_exit, rt_mutex_unlock};
 use finch_abi::{OBJ_HEADER_SIZE, TypeDesc, TypeFlags, VisitCallbackFn};
@@ -802,6 +804,88 @@ fn a_small_dead_group_is_freed_although_a_task_looks_at_it() {
         rt_rc_dec(large);
         collect();
     }
+}
+
+/// A dead ring of `count` objects. All links share one probe, so that it goes
+/// with the last link. The order of the links depends on their addresses.
+#[cfg(not(miri))]
+fn dead_ring_with_probe(count: usize, drops: &Arc<AtomicUsize>) -> Vec<Retired> {
+    let mut right = scan();
+    let root = ring_through_an_array(count);
+    // SAFETY: The second field of each link is empty, and nobody else can
+    // reach the ring before the search. The last element is the actor.
+    unsafe {
+        let resource = rt_alloc_obj(&PROBE);
+        let payload = resource.cast::<u8>().add(OBJ_HEADER_SIZE);
+        payload.cast::<Arc<AtomicUsize>>().write(Arc::clone(drops));
+        rt_make_shared(resource);
+        let items = root.add(1).cast::<Object>().read();
+        let links = rt_array_data_ptr(items.cast()).cast::<Object>();
+        for i in 0..count - 1 {
+            rt_rc_inc(resource);
+            (*links.add(i))
+                .add(1)
+                .cast::<Object>()
+                .add(1)
+                .write(resource);
+        }
+        rt_rc_dec(resource);
+    }
+    search_all(&mut right)
+}
+
+/// Runs this as the first task on a runtime with one worker, until the last
+/// task has ended.
+#[cfg(not(miri))]
+fn on_one_worker(work: impl FnOnce() + Send + 'static) {
+    let runtime = crate::sched::Runtime::with_config(crate::sched::RuntimeConfig {
+        worker_permits: 1,
+        max_spare_workers: 0,
+        ..Default::default()
+    })
+    .unwrap();
+    let task = runtime.spawn(work).unwrap();
+    let terminal = task.join_blocking();
+    assert!(matches!(terminal, crate::sched::TaskTerminal::Completed));
+    runtime.wait_idle();
+}
+
+// A task that waits for the only worker gets it after one slice.
+#[cfg(not(miri))]
+#[test]
+fn other_tasks_run_while_a_dead_group_is_freed() {
+    let _test = ACTOR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let drops = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&drops);
+    on_one_worker(move || {
+        let group = dead_ring_with_probe(5000, &seen);
+        let count = group.len();
+        assert!(count >= 5000);
+        // Each slice has time for one piece.
+        assert_eq!(release_in_slices(group, 0), count);
+        let mut turns = 0;
+        while seen.load(Ordering::SeqCst) == 0 {
+            turns += 1;
+            assert!(turns < 1_000_000, "the rest is never freed");
+            yield_current_task();
+        }
+        assert!(turns > 50, "only {turns} turns for others");
+    });
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
+// The first task ends at once. The program still frees everything.
+#[cfg(not(miri))]
+#[test]
+fn a_program_ends_after_its_dead_groups_are_freed() {
+    let _test = ACTOR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let drops = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&drops);
+    on_one_worker(move || {
+        release_in_slices(dead_ring_with_probe(5000, &seen), 0);
+        assert_eq!(seen.load(Ordering::SeqCst), 0);
+    });
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
 
 // The caller of an explicit search expects that it finds what died before the

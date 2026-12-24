@@ -6,9 +6,9 @@
 //! in short pieces next to the program. No worker does all of it at once
 //! either: it stops after about a millisecond and goes on at a later safe
 //! point, on any worker. Teardown comes last, outside of the
-//! search. It runs the outgoing releases. The claims reserved before prevent
-//! a recursive destruction inside the group, in any order. No user hook runs
-//! while the search holds anything.
+//! search, and a large one goes on in a task of its own. It runs the outgoing
+//! releases. The claims reserved before prevent a recursive destruction inside
+//! the group, in any order. No user hook runs while the search holds anything.
 
 pub(crate) mod desk;
 pub(crate) mod gate;
@@ -27,8 +27,10 @@ use std::sync::{Mutex, MutexGuard};
 
 use finch_abi::{MAX_STRONG_COUNT, ObjHeader};
 
-use super::retire::{Retired, release_group, retire};
+use super::retire::{Retired, Teardown, release_group, retire};
 use super::weak::has_actor_observations;
+use crate::sched::worker::{with_current_worker, yield_current_task};
+use crate::sync::bridge::{Seat, scheduler_hooks};
 pub(crate) use desk::report_note;
 pub(crate) use gate::retain_guard;
 use search::Search;
@@ -157,7 +159,9 @@ pub(crate) fn collect_sometimes() -> usize {
     };
     let retired = slice(&mut right, SLICE_NS);
     drop(right);
-    let reclaimed = release(retired);
+    // Both share one slice.
+    let left = SLICE_NS.saturating_sub(now_ns().saturating_sub(start));
+    let reclaimed = release_in_slices(retired, left);
     let now = now_ns();
     let _ = PAID_AT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |paid_at| {
         Some(paid_after(paid_at, now, now.saturating_sub(start)))
@@ -198,6 +202,44 @@ fn release(retired: Vec<Retired>) -> usize {
     // the search has ended, and without its lock.
     // KANI: proof_actor_search_group
     unsafe { release_group(retired) };
+    reclaimed
+}
+
+/// Fields or objects to release before the next look at the clock.
+const PIECE: usize = 64;
+
+/// Frees a dead group for this long. A task does the rest and lets others run
+/// in between. If there are none, it goes on at once. The program ends only
+/// after it, like after every task, so each `Drop` still runs.
+fn release_in_slices(retired: Vec<Retired>, nanos: u64) -> usize {
+    if retired.is_empty() {
+        return 0;
+    }
+    // Only a worker can start a task.
+    if with_current_worker(|_, _| ()).is_none() {
+        return release(retired);
+    }
+    let reclaimed = retired.len();
+    // SAFETY: As in `release`. The task goes on to the end.
+    // KANI: proof_retire_in_steps
+    let mut teardown = unsafe { Teardown::new(retired) };
+    let mut slice = move || {
+        let start = now_ns();
+        while teardown.step(PIECE) {
+            if now_ns().saturating_sub(start) >= nanos {
+                return true;
+            }
+        }
+        false
+    };
+    if slice() {
+        let rest = move |_| {
+            while slice() {
+                yield_current_task();
+            }
+        };
+        scheduler_hooks().seat_child_task(Box::new(rest), Seat::Even);
+    }
     reclaimed
 }
 

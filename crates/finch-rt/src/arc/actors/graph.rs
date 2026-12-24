@@ -176,6 +176,10 @@ impl Graph {
         self.nodes.get(index).map(|node| node.obj)
     }
 
+    pub(crate) fn candidate_count(&self) -> usize {
+        self.candidates.len()
+    }
+
     /// The objects that were not alive when they were listed.
     pub(crate) fn candidate(&self, index: usize) -> Option<Object> {
         self.at(*self.candidates.get(index)?)

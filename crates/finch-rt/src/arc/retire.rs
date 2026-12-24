@@ -74,11 +74,79 @@ pub(crate) unsafe fn release_group(retired: Vec<Retired>) {
     }
 }
 
+/// [`release_group`] in steps. The dead group does not change in between, so
+/// they can be as far apart as the caller likes, and on different threads.
+pub(crate) struct Teardown {
+    group: Vec<Retired>,
+    /// The next field to release.
+    node: usize,
+    field: usize,
+}
+
+// SAFETY: Only the owner of this can reach the group, and nothing in it
+// belongs to a thread.
+// KANI: proof_retire_in_steps
+unsafe impl Send for Teardown {}
+
+impl Teardown {
+    /// # Safety
+    /// As for [`release_group`]. Go on with [`Self::step`] to its end, or the
+    /// group and what it refers to stay in memory.
+    // KANI: proof_retire_in_steps
+    pub(crate) unsafe fn new(group: Vec<Retired>) -> Self {
+        Self {
+            group,
+            node: 0,
+            field: 0,
+        }
+    }
+
+    /// Releases this many fields or objects. Returns false at the end.
+    pub(crate) fn step(&mut self, room: usize) -> bool {
+        for _ in 0..room {
+            if let Some(node) = self.group.get(self.node) {
+                // SAFETY: Every member is still pinned, and each position
+                // comes once.
+                // KANI: proof_retire_in_steps
+                if unsafe { release_field(node, self.field) } {
+                    self.field += 1;
+                } else {
+                    self.node += 1;
+                    self.field = 0;
+                }
+            } else if let Some(node) = self.group.pop() {
+                // SAFETY: All members released their fields before.
+                // KANI: proof_retire_in_steps
+                unsafe { reclaim(node) };
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// # Safety
 /// Every group member is pinned and unreachable. Its weak observers are
 /// invalid. This is the unique call consuming this node's strong fields.
 // KANI: proof_retire_group_fields
 pub(crate) unsafe fn release_fields(node: &Retired) {
+    let mut at = 0;
+    // SAFETY: Each position is released once, in order, up to the end.
+    // KANI: proof_retire_group_fields
+    while unsafe { release_field(node, at) } {
+        at += 1;
+    }
+}
+
+/// Releases the field at this position, or all of them if the type can only do
+/// that. Returns false after the last one.
+///
+/// # Safety
+/// As for [`release_fields`]. The positions begin at 0 and go up by one until
+/// this returns false.
+// KANI: proof_retire_group_fields
+unsafe fn release_field(node: &Retired, at: usize) -> bool {
     // SAFETY: The teardown claim keeps the static descriptor accessible.
     // KANI: proof_retire_group_fields
     let desc = unsafe { (*node.obj).desc() };
@@ -88,18 +156,20 @@ pub(crate) unsafe fn release_fields(node: &Retired) {
         // SAFETY: This is the unique call consuming these fields.
         // KANI: proof_retire_group_fields
         destroy(unsafe { node.obj.cast::<u8>().add(desc.payload_offset) });
-    } else {
-        // Variable-size destructors free their own backing storage. Use
-        // the captured edges so release and raw deallocation stay separate.
-        for &child in &node.edges {
-            // SAFETY: Each occurrence is one live strong claim.
-            // KANI: proof_retire_variable_fields
-            unsafe { rt_rc_dec(child) };
-        }
-        // SAFETY: Only the collector can reach this live object.
-        // KANI: proof_array_release_unvisited
-        unsafe { release_unvisited(node.obj) };
+        return false;
     }
+    // Variable-size destructors free their own backing storage. Use
+    // the captured edges so release and raw deallocation stay separate.
+    if let Some(&child) = node.edges.get(at) {
+        // SAFETY: Each occurrence is one live strong claim.
+        // KANI: proof_retire_variable_fields
+        unsafe { rt_rc_dec(child) };
+        return true;
+    }
+    // SAFETY: Only the collector can reach this live object.
+    // KANI: proof_array_release_unvisited
+    unsafe { release_unvisited(node.obj) };
+    false
 }
 
 /// # Safety

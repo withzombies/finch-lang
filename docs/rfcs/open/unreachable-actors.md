@@ -403,10 +403,16 @@ remain:
   slices. A task that loads a weak reference into such a group all the time can keep it alive.
   The search in one go had the same weakness, but in a much shorter time.
 - **The graph stays in memory between slices.** For a large program that is most of the time.
-- **Teardown is not divided.** It holds no lock, as when an ordinary large object is freed.
-  With a million dead objects the other tasks of that worker wait 26 ms.
+- **One long destructor is not divided.** That is a `Drop`, or the last reference to a large
+  ordinary object outside of the group.
 
-The longest call in `stress/actor_pauses.finch --times`, which cannot see the teardown:
+A dead group is freed in the rest of the slice in which the search ends. If that is not enough,
+a new task goes on, and yields after each millisecond. The queue of the scheduler then does all
+that we need. Other tasks get their turn, an idle program goes on at once, and a program ends
+only after its last task, so each `Drop` still runs once. We need no thread and no share of the
+time for this. An explicit search still frees all that it finds before it returns.
+
+The longest call in `stress/actor_pauses.finch --times`:
 
 | | 100,000 objects | A million objects |
 | --- | --- | --- |
@@ -414,6 +420,12 @@ The longest call in `stress/actor_pauses.finch --times`, which cannot see the te
 | All 10 cores of the same computer, one run | 1.1 ms | 1.1 ms |
 | macOS arm64, five runs | 1.0 to 2.2 ms | 1.1 to 3.5 ms |
 | macOS arm64 before the slices | 17 ms | Half a second |
+
+**The system disturbs these times.** A task that takes references waits up to several
+milliseconds now and then. We traced each wait of more than 0.1 ms. The thread did not compute
+in that time, and it did not wait for the search, so the system had given its core to another
+program. The program also measures without any search, and finds the same: up to 10 ms, on a
+Mac with a load of 7 to 12.
 
 ### The bounds
 
@@ -423,12 +435,12 @@ The longest call in `stress/actor_pauses.finch --times`, which cannot see the te
 | A call to an actor that is being read | One chunk, and other reports | 64 objects or 1,024 elements | 99.9% under 0.11 ms, longest 0.18 ms |
 | A task that locks a mutex that is being read | The same | The same | Not measured |
 | A task that takes a reference | The tasks in the same part, once at each announcement | One retain | At most 0.25 µs |
-| Tasks behind the search on a single worker | One slice, and the teardown of a dead group | About 1 ms, and the teardown | Search 1.1 ms with a million objects. Teardown 3 ms for 100,000 dead objects and 26 ms for a million. |
+| Tasks behind the search on a single worker | One slice of the search or of a teardown | About 1 ms, or one long destructor | 1.0 ms with 100,000 dead objects, up to 2.2 ms with a million. 39 ms before the teardown was divided. |
 
 The bounds count work and not time. If the system stops the thread of the search in the
 middle of a chunk, a reporting task waits until it runs again. Every lock of the runtime has
-this weakness. Freeing a dead group runs its destructors, on the thread of the search, as when
-an ordinary large object is freed. It holds no lock.
+this weakness. Freeing a dead group runs its destructors, on the thread of the search or in a
+task of its own. It holds no lock.
 
 ### The difficult cases
 
@@ -606,7 +618,7 @@ Step 1 and step 2 are one piece of work in separate commits. Step 1 can land wit
 | 2a | *Done.* `stress/actor_pauses.finch --times` prints the times. A test in `arc/actors/tests.rs` calls an actor in the middle of a search. Add a test that measures the longest call during a search, with 100,000 and 1,000,000 objects elsewhere and in the called actor. Merge `wip/faster-locks-and-deadlock-check` first. | It fails today |
 | 2b | *Built, the limit is not measured yet.* The announcement, reports of references, and retirement with open parts. Actor calls still stopped as before. | With a million dead objects, no task waits longer than 0.1 ms to take a reference |
 | 2c | *Built, the limits are not measured yet.* Marks and the desk for actors, mutexes and dying actors. Reading in chunks, also inside arrays and tables. No pins. | The limits below |
-| 2d | *Built. The search keeps the limit, the teardown of a very large dead group does not.* Slices of 1 ms that go on at later safe points | With one worker, other tasks wait at most 5 ms for a search |
+| 2d | *Built.* Slices of 1 ms that go on at later safe points. A task frees a large dead group, also in slices. | With one worker, other tasks wait at most 5 ms for a search |
 | 2e | The complete checks for step 2, on all three platforms | All pass, and every mutation fails where it should |
 
 **Result of step 1.** Eight tasks, each with an object or a closure of its own, compared with one
