@@ -1,8 +1,7 @@
 # RFC — HTTP bodies in pieces
 
-**Status** — Accepted on 23 December 2026, being built. Steps 1 to 5 of the [plan](#plan) are done:
-the repairs of today's server, `begin` with whole and piecewise bodies, the reader for forms,
-replies in pieces and event streams. Step 6, files and ranges, is open. The rules in force are in
+**Status** — Implemented. Accepted on 23 December 2026, and all six steps of the [plan](#plan) are
+done. The rules in force are in
 [the HTTP chapter](../../../guide/src/stdlib/tls-and-http.md). *Today* describes the compiler and
 library at `86aa7140` (December 2026). Examples marked `ignore` show the proposed API and do not compile. The main parts
 ran in a [prototype](#what-was-checked) written in Finch.
@@ -388,7 +387,7 @@ at 1,000 bytes for 115 seconds. So 60 seconds cuts off clients below roughly 2,0
 second, although 16 KiB in 60 seconds looks like 270. That is accepted:
 a client that is gone should not hold its place for longer.
 
-Limits are a `Duration`, as [decided for timeouts](timeouts.md#4-units).
+Limits are a `Duration`, as [decided for timeouts](../open/timeouts.md#4-units).
 
 ### An early answer
 
@@ -581,6 +580,18 @@ range with `206`, or `416` if it lies outside the file. **Several ranges get the
 type is not guessed. A file that shrinks while it is sent is a failure after the status.
 
 This needs one new operation, a file reader that starts at an offset.
+
+*As built:* `file.reader(at:)` and `file.size()`. Where this RFC left a choice:
+
+- `etag:` is the plain text. The server adds the quotes. A space, a quote or a control character in
+  it gives `500`, and so does a closed file or anything that is not a regular file.
+- `If-None-Match` is answered with `304`, before a range is looked at. There is no
+  `Last-Modified`, so a date never matches.
+- Only `GET` has ranges. `HEAD` gets the headers of the whole file.
+- A range that is not valid is ignored, as in RFC 9110. nginx answers `416`. An empty file has no
+  ranges, as in Go.
+- An `io.File` stays on one task, as before. So each request opens the file, and one open
+  file cannot be shared by the handlers of several requests.
 
 ### Cancellation and stopping
 
@@ -867,4 +878,4 @@ time over HTTP/2.
 - [RFC 7578](https://www.rfc-editor.org/rfc/rfc7578), forms with files
 - [Server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html), with the
   advice to send a comment "every 15 seconds or so"
-- [What a timeout promises](timeouts.md) and [Read SQL rows one at a time](streaming-queries.md)
+- [What a timeout promises](../open/timeouts.md) and [Read SQL rows one at a time](../open/streaming-queries.md)
