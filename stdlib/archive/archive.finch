@@ -13,18 +13,10 @@
 import fs
 import io
 
-/// Consume the remaining entries into a new directory under root. Publication
-/// requires every body, checksum and archive terminator to pass validation.
+/// Consume the remaining entries into a new directory under root, within `limits`.
+/// Publication requires every body, checksum and archive terminator to pass validation.
 pub func extract<A: ArchiveReader>(
-    _ input: A, to root: Root, directory: String
-) -> Result<Void, ArchiveError> {
-    extract(input, to: root, directory: directory, limits: Limits())
-}
-
-/// Stage the remaining entries under the supplied limits. Publish the directory only
-/// if extraction and validation both succeed.
-pub func extract<A: ArchiveReader>(
-    _ input: A, to root: Root, directory: String, limits: Limits
+    _ input: A, to root: Root, directory: String, limits: Limits = Limits()
 ) -> Result<Void, ArchiveError> {
     let stage = root.stageDirectory(directory).mapError { error in ArchiveError(entry: directory, issue: .file(error)) }?
     return stage.use(mapError: { error in ArchiveError(entry: directory, issue: .file(error)) }) { work in

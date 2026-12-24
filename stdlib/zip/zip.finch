@@ -26,14 +26,11 @@ import bytes
 import hash
 import io
 
-/// Open a ZIP reader with the default archive limits. Invalid directory metadata
-/// fails the open operation.
-pub func reader<R: SeekableByteReader>(_ source: R) -> Result<ZipReader<R>, ArchiveError> {
-    reader(source, limits: Limits())
-}
-
-/// Validate metadata before exposing any entries. Payloads are verified as read.
-pub func reader<R: SeekableByteReader>(_ source: R, limits: Limits) -> Result<ZipReader<R>, ArchiveError> {
+/// Open a ZIP reader. Validate metadata before exposing any entries, so invalid
+/// directory metadata fails the open operation. Payloads are verified as read.
+pub func reader<R: SeekableByteReader>(
+    _ source: R, limits: Limits = Limits()
+) -> Result<ZipReader<R>, ArchiveError> {
     let info = directory(source, limits)?
     let records = central(source, info, limits)?
     let first = if records.isEmpty { info.offset } else { records[0].offset }
@@ -49,14 +46,9 @@ pub func reader<R: SeekableByteReader>(_ source: R, limits: Limits) -> Result<Zi
     return .ok(ZipReader(source: source, records: checked))
 }
 
-/// Start writing an archive with default limits. The output only needs to support
-/// sequential writes.
-pub func writer<W: io.ByteWriter>(_ output: W) -> ZipWriter<W> {
-    writer(output, limits: Limits())
-}
-
-/// Start an archive with caller-supplied limits on entries and data sizes.
-pub func writer<W: io.ByteWriter>(_ output: W, limits: Limits) -> ZipWriter<W> {
+/// Start writing an archive with limits on entries and data sizes. The output only
+/// needs to support sequential writes.
+pub func writer<W: io.ByteWriter>(_ output: W, limits: Limits = Limits()) -> ZipWriter<W> {
     ZipWriter(output: output, limits: limits, index: archive.Index.new(limits))
 }
 

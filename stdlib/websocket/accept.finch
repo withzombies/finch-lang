@@ -35,14 +35,6 @@ pub struct AcceptOptions: Debug {
     pub let pingIntervalMs: Int = 30_000
 }
 
-/// Answer a WebSocket opening request with the default limits, no subprotocol
-/// and browser access from this server's own origin only.
-pub func accept(
-    _ request: http.Request, _ body: (Connection) -> Result<Void, WebSocketError>
-) -> http.UpgradeReply {
-    accept(request, options: AcceptOptions(), body)
-}
-
 /// Answer a WebSocket opening request. Return the result from an upgrade
 /// route or from `HttpHandler.upgrade`. A request that fails a check gets an
 /// HTTP error response and `body` never runs.
@@ -50,9 +42,12 @@ pub func accept(
 /// The connection closes when `body` returns, with status 1000 after `.ok` and
 /// 1011 after `.err`. Log an error inside `body` if you need to see it. When
 /// the server starts to stop, the client gets status 1001.
+///
+/// Without `options`, no subprotocol is accepted and browsers can connect from this
+/// server's own origin only.
 pub func accept(
     _ request: http.Request,
-    options: AcceptOptions,
+    options: AcceptOptions = AcceptOptions(),
     _ body: (Connection) -> Result<Void, WebSocketError>
 ) -> http.UpgradeReply {
     match checkOpening(request, options) {

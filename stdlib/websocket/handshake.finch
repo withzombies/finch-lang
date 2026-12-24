@@ -13,15 +13,11 @@ import encoding
 import hash
 import tasks
 
-/// Connect using the standard trust roots, a 30-second opening timeout
-/// and an 8 MiB message limit. Use `connection.use` for the conversation.
-pub func connect(_ address: String) -> Result<Connection, WebSocketError> {
-    connect(address, options: Options())
-}
-
 /// Establish TCP, authenticate TLS for wss and verify the HTTP upgrade.
 /// Never redirect an opening request or fall back from TLS to plaintext.
-pub func connect(_ address: String, options: Options) -> Result<Connection, WebSocketError> {
+/// Use `connection.use` for the conversation. The default options use the standard
+/// trust roots, a 30-second opening timeout and an 8 MiB message limit.
+pub func connect(_ address: String, options: Options = Options()) -> Result<Connection, WebSocketError> {
     let url = endpoint(address)?
     let request = offer(url, options)?
     return tasks.withTimeout(milliseconds: options.timeoutMs) { () -> Result<Connection, WebSocketError> in

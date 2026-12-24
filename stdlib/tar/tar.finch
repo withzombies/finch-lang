@@ -26,23 +26,13 @@ import io
 import strings
 @Test import fs
 
-/// Read a tar stream using the default archive limits.
-pub func reader<R: io.ByteReader>(_ source: R) -> TarReader<R> {
-    reader(source, limits: Limits())
-}
-
-/// Apply the given limits as each header is read, before exposing the entry.
-pub func reader<R: io.ByteReader>(_ source: R, limits: Limits) -> TarReader<R> {
+/// Read a tar stream. Apply the limits as each header is read, before exposing the entry.
+pub func reader<R: io.ByteReader>(_ source: R, limits: Limits = Limits()) -> TarReader<R> {
     TarReader(source: source, index: archive.Index.new(limits))
 }
 
-/// Start an archive with the default entry and size limits.
-pub func writer<W: io.ByteWriter>(_ output: W) -> TarWriter<W> {
-    writer(output, limits: Limits())
-}
-
-/// Apply the supplied archive limits as entries are added.
-pub func writer<W: io.ByteWriter>(_ output: W, limits: Limits) -> TarWriter<W> {
+/// Start an archive. Apply the limits as entries are added.
+pub func writer<W: io.ByteWriter>(_ output: W, limits: Limits = Limits()) -> TarWriter<W> {
     TarWriter(output: output, index: archive.Index.new(limits))
 }
 
