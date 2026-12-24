@@ -6,12 +6,13 @@
 //! every run. A task either keeps its worker for ever or waits at once and
 //! leaves it free. A lost wake leaves a task in the queue while a worker sleeps.
 //!
-//! The workers own different numbers of live tasks, so some of them leave a new
-//! task to another one. Every worker has a permit.
+//! The workers own different numbers of live and busy tasks, so some of them
+//! leave a new task to another one. Every worker has a permit. A busy task stays
+//! busy here, because the newest window stands still when nobody runs.
 
 use std::collections::HashSet;
 
-use super::spread::may_start;
+use super::spread::{Fewest, may_start};
 
 const WORKERS: usize = 3;
 const PRODUCERS: usize = 2;
@@ -32,11 +33,11 @@ enum Step {
     Resume(usize),
     WakeOwner(usize),
     /// Look for the sleeping worker with the fewest tasks.
-    Sleeper(usize, Option<usize>),
-    /// Ask whether `worker` may start a task: read the phase of `other`, then
-    /// its tasks.
-    Phase(Ask, usize, usize),
-    Tasks(Ask, usize, usize),
+    Sleeper,
+    /// Ask whether `worker` may start a task: read the phase of each worker, then
+    /// its tasks. The first round is for the live ones, the second for the busy.
+    Phase(Ask, usize, usize, Fewest),
+    Tasks(Ask, usize, usize, Fewest),
     TakePlace(usize),
     Wake(usize),
     GiveBack,
@@ -60,6 +61,7 @@ struct State {
     unstarted: usize,
     searching: usize,
     live: [usize; WORKERS],
+    busy: [usize; WORKERS],
     running: [bool; WORKERS],
     pinned: [bool; WORKERS],
     asleep: [bool; WORKERS],
@@ -118,14 +120,18 @@ impl State {
                 if fault == Fault::SilentRefusal {
                     Step::Asleep
                 } else {
-                    Step::Sleeper(0, None)
+                    Step::Sleeper
                 }
             }
         }
     }
 }
 
-const LOOK_FOR_SLEEPER: Step = Step::Sleeper(0, None);
+impl Step {
+    fn ask(ask: Ask, worker: usize) -> Self {
+        Self::Phase(ask, worker, 0, Fewest::ANY)
+    }
+}
 
 /// The search for a sleeper only suggests a worker, so it counts as one step.
 /// With `whole` the question whether that worker may start a task does too.
@@ -134,8 +140,16 @@ fn next(s: &State, who: usize, fault: Fault, whole: bool) -> Vec<State> {
     let mut states = step(s, who, fault);
     while let [only] = states.as_slice()
         && match only.at[who] {
-            Step::Sleeper(..) => true,
-            Step::Phase(..) | Step::Tasks(..) => whole,
+            Step::Sleeper => true,
+            // The busy tasks change only together with the live ones, and the
+            // first round has read those one access at a time.
+            Step::Tasks(_, _, other, _) if other >= WORKERS => true,
+            Step::Phase(_, _, other, _) | Step::Tasks(_, _, other, _) => {
+                // Nobody else changes its own tasks, or those of a worker that
+                // calculates for ever. The end of the question reads nothing.
+                let other = (other < 2 * WORKERS).then_some(other % WORKERS);
+                whole || other.is_none_or(|w| w == who || only.at[w] == Step::Done)
+            }
             _ => false,
         }
     {
@@ -150,7 +164,7 @@ fn step(s: &State, who: usize, fault: Fault) -> Vec<State> {
     n.at[who] = match s.at[who] {
         Step::Publish => {
             n.unstarted += 1;
-            LOOK_FOR_SLEEPER
+            Step::Sleeper
         }
         Step::Resume(w) => {
             n.pinned[w] = true;
@@ -163,21 +177,34 @@ fn step(s: &State, who: usize, fault: Fault) -> Vec<State> {
             }
             Step::Done
         }
-        Step::Sleeper(WORKERS, None) => s.after_wake(who),
-        Step::Sleeper(WORKERS, Some(best)) => Step::Phase(Ask::Wake, best, 0),
-        Step::Sleeper(w, best) => {
-            let fewer = best.is_none_or(|b| s.live[w] < s.live[b]);
-            Step::Sleeper(w + 1, if s.asleep[w] && fewer { Some(w) } else { best })
+        Step::Sleeper => {
+            let asleep = || (0..WORKERS).filter(|w| s.asleep[*w]);
+            let live = asleep().map(|w| s.live[w]).min().unwrap_or_default();
+            let near = asleep().filter(|w| may_start(s.live[*w], live));
+            match near.min_by_key(|w| (s.busy[*w], s.live[*w])) {
+                Some(best) => Step::ask(Ask::Wake, best),
+                None => s.after_wake(who),
+            }
         }
-        Step::Phase(ask, worker, WORKERS) => n.answer(who, ask, worker, true, fault),
-        Step::Phase(ask, worker, other) if other == worker || s.running[other] => {
-            Step::Phase(ask, worker, other + 1)
+        Step::Phase(ask, worker, other, fewest) if other == 2 * WORKERS => {
+            let may = fewest.allows(s.live[worker], s.busy[worker]);
+            n.answer(who, ask, worker, may, fault)
         }
-        Step::Phase(ask, worker, other) => Step::Tasks(ask, worker, other),
-        Step::Tasks(ask, worker, other) if may_start(s.live[worker], s.live[other]) => {
-            Step::Phase(ask, worker, other + 1)
+        Step::Phase(ask, worker, other, fewest)
+            if other % WORKERS != worker && s.running[other % WORKERS] =>
+        {
+            Step::Phase(ask, worker, other + 1, fewest)
         }
-        Step::Tasks(ask, worker, _) => n.answer(who, ask, worker, false, fault),
+        Step::Phase(ask, worker, other, fewest) => Step::Tasks(ask, worker, other, fewest),
+        Step::Tasks(ask, worker, other, fewest) => {
+            let (live, busy) = (s.live[other % WORKERS], s.busy[other % WORKERS]);
+            let fewest = if other < WORKERS {
+                fewest.with_live(live)
+            } else {
+                fewest.with_busy(live, busy)
+            };
+            Step::Phase(ask, worker, other + 1, fewest)
+        }
         Step::TakePlace(target) if s.searching == 0 => {
             n.searching = 1;
             Step::Wake(target)
@@ -197,7 +224,7 @@ fn step(s: &State, who: usize, fault: Fault) -> Vec<State> {
                 Step::LookAgain
             }
         }
-        Step::LookAgain if s.unstarted > 0 => LOOK_FOR_SLEEPER,
+        Step::LookAgain if s.unstarted > 0 => Step::Sleeper,
         Step::LookAgain => s.after_wake(who),
         Step::EndSearch => {
             n.end_search(who);
@@ -217,7 +244,7 @@ fn step(s: &State, who: usize, fault: Fault) -> Vec<State> {
             (n.asleep[who], n.locked[who]) = (false, false);
             Step::Look
         }
-        Step::LastLook if s.unstarted > 0 => Step::Phase(Ask::LastLook, who, 0),
+        Step::LastLook if s.unstarted > 0 => Step::ask(Ask::LastLook, who),
         Step::LastLook if late => Step::Announce,
         Step::LastLook => {
             (n.sleeping[who], n.locked[who]) = (true, false);
@@ -229,11 +256,12 @@ fn step(s: &State, who: usize, fault: Fault) -> Vec<State> {
             n.pinned[who] = false;
             Step::Run
         }
-        Step::Look if s.unstarted > 0 => Step::Phase(Ask::Take, who, 0),
+        Step::Look if s.unstarted > 0 => Step::ask(Ask::Take, who),
         Step::Look => Step::EndSearch,
         Step::Take if s.unstarted > 0 => {
             n.unstarted -= 1;
             n.live[who] += 1;
+            n.busy[who] += 1;
             Step::Run
         }
         Step::Take => Step::EndSearch,
@@ -249,7 +277,7 @@ fn step(s: &State, who: usize, fault: Fault) -> Vec<State> {
                 Step::Startable
             }
         }
-        Step::Startable if s.unstarted > 0 => LOOK_FOR_SLEEPER,
+        Step::Startable if s.unstarted > 0 => Step::Sleeper,
         Step::Startable => Step::Choose,
         Step::Choose => {
             let mut waits = s.clone();
@@ -265,25 +293,31 @@ fn step(s: &State, who: usize, fault: Fault) -> Vec<State> {
 
 /// Whether some order ends with work that no worker will ever take.
 /// Two producers start a task each, or the second wakes a waiting task of the
-/// worker `resumed`. A worker without a number calculates for ever.
-fn loses_a_wake(live: [Option<usize>; WORKERS], resumed: Option<usize>, fault: Fault) -> bool {
+/// worker `resumed`. A worker owns so many live and busy tasks, and one without
+/// numbers calculates for ever.
+fn loses_a_wake(
+    owned: [Option<(usize, usize)>; WORKERS],
+    resumed: Option<usize>,
+    fault: Fault,
+) -> bool {
     let mut at = [Step::Publish; WORKERS + PRODUCERS];
-    for (at, live) in at.iter_mut().zip(live) {
-        *at = if live.is_some() {
+    for (at, owned) in at.iter_mut().zip(owned) {
+        *at = if owned.is_some() {
             Step::Look
         } else {
             Step::Done
         };
     }
-    let whole = live.iter().all(Option::is_some);
+    let whole = owned.iter().all(Option::is_some);
     if let Some(worker) = resumed {
         at[WORKERS + 1] = Step::Resume(worker);
     }
     let mut stack = vec![State {
         unstarted: 0,
         searching: 0,
-        live: live.map(Option::unwrap_or_default),
-        running: live.map(|n| n.is_none()),
+        live: owned.map(|n| n.unwrap_or_default().0),
+        busy: owned.map(|n| n.unwrap_or_default().1),
+        running: owned.map(|n| n.is_none()),
         pinned: [false; WORKERS],
         asleep: [false; WORKERS],
         sleeping: [false; WORKERS],
@@ -309,7 +343,7 @@ fn loses_a_wake(live: [Option<usize>; WORKERS], resumed: Option<usize>, fault: F
             return true;
         }
     }
-    println!("{live:?}, {resumed:?} resumes: {} states", seen.len());
+    println!("{owned:?}, {resumed:?} resumes: {} states", seen.len());
     false
 }
 
@@ -318,17 +352,20 @@ fn loses_a_wake(live: [Option<usize>; WORKERS], resumed: Option<usize>, fault: F
 #[test]
 fn no_order_of_steps_strands_a_task_while_a_worker_sleeps() {
     // With 4, 2 and 0 the first leaves a task to the second, and the second
-    // leaves it to the third.
-    for live in [
-        [Some(0), Some(0), None],
-        [Some(3), Some(0), None],
-        [Some(4), Some(2), Some(0)],
+    // leaves it to the third. The last two rows do so by the busy tasks, once
+    // against the live ones.
+    for owned in [
+        [Some((0, 0)), Some((0, 0)), None],
+        [Some((3, 0)), Some((0, 0)), None],
+        [Some((4, 0)), Some((2, 0)), Some((0, 0))],
+        [Some((9, 3)), Some((9, 0)), None],
+        [Some((9, 4)), Some((9, 2)), Some((10, 0))],
     ] {
         for resumed in [None, Some(0), Some(1)] {
-            assert!(!loses_a_wake(live, resumed, Fault::None), "{live:?}");
+            assert!(!loses_a_wake(owned, resumed, Fault::None), "{owned:?}");
         }
     }
-    let lost = |fault| loses_a_wake([Some(3), Some(0), None], None, fault);
+    let lost = |fault| loses_a_wake([Some((3, 0)), Some((0, 0)), None], None, fault);
     assert!(lost(Fault::NoSecondLook));
     assert!(lost(Fault::LateAnnouncement));
     assert!(lost(Fault::NoPassOn));

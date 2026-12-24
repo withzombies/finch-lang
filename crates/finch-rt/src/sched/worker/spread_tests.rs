@@ -238,6 +238,50 @@ fn a_crowded_worker_starts_tasks_while_the_other_one_calculates() {
     tasks.end(&rt, |_| true);
 }
 
+/// Each worker has about 50 tasks that wait, as the server of 400 idle pages.
+/// Then 40 come that run all the time. They would all fit on two workers without
+/// making the live tasks uneven.
+#[test]
+fn tasks_that_run_often_are_spread_among_many_that_wait() {
+    const BUSY: usize = 40;
+    let rt = runtime(WORKERS);
+    let mut tasks = Waiting::default();
+    tasks.one_by_one(&rt, 400);
+    let before = tasks.spread(&rt);
+    let over = Arc::new(AtomicBool::new(false));
+    let end = Arc::clone(&over);
+    let (send, busy) = std::sync::mpsc::channel();
+    rt.spawn(move || {
+        // Until the start of those that wait is forgotten.
+        sleep_current_task(Duration::from_millis(300));
+        for _ in 0..BUSY {
+            let end = Arc::clone(&end);
+            let task = spawn_current(move || {
+                while !end.load(Ordering::Acquire) {
+                    sleep_current_task(Duration::from_millis(5));
+                }
+            });
+            send.send(task.unwrap()).unwrap();
+            sleep_current_task(Duration::from_millis(2));
+        }
+    })
+    .unwrap();
+    let busy: Vec<_> = busy.iter().collect();
+    wait_until("some task never started", || !rt.inner.has_stealable());
+    let mut counts = vec![0; WORKERS];
+    for task in &busy {
+        counts[Waiting::on(task)] += 1;
+    }
+    println!("{before:?} waiting, {counts:?} busy");
+    assert_even(&rt.live());
+    over.store(true, Ordering::Release);
+    for task in busy {
+        assert_eq!(task.join_blocking(), TaskTerminal::Completed);
+    }
+    tasks.end(&rt, |_| true);
+    assert!(*counts.iter().max().unwrap() <= 8, "{counts:?}");
+}
+
 /// Start a child that ends at once and wait for it, like `scope.spawn` in a
 /// scope with more than one child.
 fn short_children(count: usize) {

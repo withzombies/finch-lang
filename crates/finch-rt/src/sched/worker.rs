@@ -42,7 +42,7 @@ use crate::sync::bridge::Seat;
 pub(crate) mod queues;
 pub(crate) mod spread;
 use queues::{Dispatch, LocalQueues, peer_order};
-use spread::{Load, Phase, may_start};
+use spread::{Fewest, Load, Phase, may_start};
 
 const STEAL_BATCH_LIMIT: usize = 16;
 const GLOBAL_POLL_CADENCE: usize = 8;
@@ -392,6 +392,7 @@ pub fn current_worker_index() -> Option<usize> {
 
 /// Shared internal state of an M:N `Runtime`.
 pub(crate) struct RuntimeInner {
+    began: Instant,
     pub(crate) config: RuntimeConfig,
     pub(crate) permits: PermitPool,
     global_stealable: Mutex<VecDeque<Arc<Task>>>,
@@ -441,6 +442,7 @@ impl RuntimeInner {
             .saturating_add(config.max_spare_workers);
         let workers = (0..most).map(|_| OnceLock::new()).collect();
         Ok(Arc::new(Self {
+            began: Instant::now(),
             config,
             permits,
             global_stealable: Mutex::new(VecDeque::new()),
@@ -653,19 +655,40 @@ impl RuntimeInner {
         let permit_is_free = self.permits.available() > 0;
         // Read the tasks after the phase, so that they are at least as recent.
         // Two workers could otherwise each think that the other owns fewer.
-        self.workers().all(|other| {
-            other.index == worker.index
-                || !other.load.can_take(permit_is_free)
-                || may_start(own, other.load.live())
-        })
+        let takers = || {
+            self.workers()
+                .filter(|w| w.index == worker.index || w.load.can_take(permit_is_free))
+        };
+        let fewest = takers().fold(Fewest::ANY, |fewest, w| fewest.with_live(w.load.live()));
+        if !may_start(own, fewest.live()) {
+            return false;
+        }
+        let newest = self.newest_window();
+        let busy = |w: &WorkerSlot| w.load.recent().busy(newest);
+        takers()
+            .fold(fewest, |fewest, w| fewest.with_busy(w.load.live(), busy(w)))
+            .allows(own, busy(worker))
+    }
+
+    /// The last window in which some worker ran a task. It stands still while
+    /// all sleep, so that a decision cannot change behind their backs, and it
+    /// needs no clock.
+    fn newest_window(&self) -> u32 {
+        self.workers().map(|w| w.load.window()).max().unwrap_or(0)
     }
 
     /// The sleeping worker that should start the next task. There is none if
     /// one that is awake should, because it looks before it sleeps.
     fn next_to_wake(&self, avoid: Option<usize>) -> Option<&Arc<WorkerSlot>> {
-        self.workers()
-            .filter(|w| w.is_asleep())
-            .min_by_key(|w| (w.load.live(), Some(w.index) == avoid))
+        let asleep = || self.workers().filter(|w| w.is_asleep());
+        let live = asleep().map(|w| w.load.live()).min()?;
+        let newest = self.newest_window();
+        asleep()
+            .filter(|w| may_start(w.load.live(), live))
+            .min_by_key(|w| {
+                let busy = w.load.recent().busy(newest);
+                (busy, w.load.live(), Some(w.index) == avoid)
+            })
             .filter(|w| self.may_start_on(w))
     }
 
@@ -686,9 +709,9 @@ impl RuntimeInner {
         }
     }
 
-    /// Call after publishing a task or a permit. Wakes the worker with the
-    /// fewest live tasks, and `avoid` only if no other has as few. Every check below is
-    /// sequentially consistent with those of a worker that falls asleep.
+    /// Call after publishing a task or a permit. Wakes the worker that
+    /// should start the next task, and `avoid` only if no other has as few. Every
+    /// check below is sequentially consistent with those of a worker that falls asleep.
     fn wake_idle_worker(self: &Arc<Self>, avoid: Option<usize>) {
         while let Some(next) = self.next_to_wake(avoid) {
             let place = self
@@ -1477,9 +1500,9 @@ fn worker_thread_main(
                 worker.index, pinned_idx
             );
             let epoch = task.begin_execution();
-            if epoch == 1 {
-                worker.load.task_started();
-            }
+            let started_at = Instant::now();
+            let window = spread::window(started_at.duration_since(runtime.began));
+            worker.load.task_runs(epoch == 1, &task.runs, window);
             worker.load.enter(Phase::Running);
             // SAFETY: claim_runnable and begin_execution above make this
             // worker the only one that can touch the suspended task.
@@ -1492,7 +1515,7 @@ fn worker_thread_main(
                 ctrl.state = WorkerState::Running {
                     task_id: task.id,
                     task_epoch: epoch,
-                    started_at: Instant::now(),
+                    started_at,
                 };
             }
 
@@ -1553,8 +1576,8 @@ fn worker_thread_main(
                         super::asan::retire_root(&stack);
                         drop(spare_roots.put(stack));
                     }
+                    worker.load.task_ended(&task.runs);
                     drop(task);
-                    worker.load.task_ended();
                     runtime.mark_task_finished();
                 }
             }

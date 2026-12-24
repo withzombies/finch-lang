@@ -549,8 +549,21 @@ So when a task starts on a worker, that worker has at most `n + n / 8 + 2` live
 tasks, where `n` is the count of any worker that was free. The runtime does not
 move tasks later. If many tasks on one worker end, new ones fill it up again.
 
+The same number of tasks can still mean very different work. In a test a
+server had about 110 tasks per worker that waited for HTTP clients. The margin
+of 14 tasks then let one worker of ten start 23 of 50 video connections. So
+workers within the margin also compare their busy tasks, with the same small
+function. A task is busy if it ran in two windows of 100 ms one after the
+other. A new task counts at once and until the end of the next window. A timer
+that fires once a second is never busy, and one that fires every 20 ms always is.
+
+The busy tasks only decide within the margin. A worker cannot collect tasks
+without a limit just because all of them are quiet.
+
 There is no shared counter. Only its own worker writes a count, and a worker
-with one live task or none does not look at the others at all.
+with one live task or none does not look at the others at all. A switch between
+tasks reads the clock as often as before, and changes the count of busy tasks
+only when a task runs for the first time in a window.
 
 A worker that leaves a task to another one may go to sleep. First it announces
 that, looks at the queues again and wakes the emptier worker if that one is

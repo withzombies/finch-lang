@@ -83,6 +83,8 @@ pub struct Task {
     pub(crate) nesting: AtomicU32,
     /// Its parent wants it on the same worker. See [`Seat::Near`].
     pub(super) near: bool,
+    /// When it ran lately, for its worker only. See [`super::worker::spread::Runs`].
+    pub(super) runs: AtomicU64,
     /// Worker index once started (`UNPINNED_WORKER` while unstarted and stealable).
     pinned_worker: AtomicUsize,
     /// Monotonic dispatch epoch incremented each time a worker begins running this task.
@@ -182,6 +184,7 @@ impl Task {
             nesting: AtomicU32::new(crate::scope::nesting::below_current()),
             deadline: Mutex::new(crate::scope::deadline::snapshot()),
             near,
+            runs: AtomicU64::new(0),
             pinned_worker: AtomicUsize::new(UNPINNED_WORKER),
             dispatch_epoch: AtomicU64::new(0),
             yield_requested_epoch: AtomicU64::new(0),

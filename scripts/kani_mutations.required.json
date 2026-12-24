@@ -990,6 +990,10 @@
   "kani_proofs::task_contracts::proof_segment_size_contract": [
     "contract-segment-reserve"
   ],
+  "kani_proofs::task_contracts::proof_some_worker_starts_a_new_task": [
+    "spread-busy-of-full-workers",
+    "spread-ignore-live"
+  ],
   "kani_proofs::task_contracts::proof_stack_extension_contract": [
     "contract-extension-wraps"
   ],

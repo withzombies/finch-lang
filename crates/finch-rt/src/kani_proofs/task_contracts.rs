@@ -6,7 +6,7 @@ use super::kani;
 use crate::sched::park::WaitPolicy;
 use crate::sched::segments::{RESERVE, SEGMENT_BYTES, TASK_LIMIT, extend, segment_size};
 use crate::sched::task::fill_once;
-use crate::sched::worker::spread::may_start;
+use crate::sched::worker::spread::{Fewest, may_start};
 use crate::scope::admission::{Launch, admit};
 use crate::scope::claim::{Runner, take_child};
 use crate::scope::nesting::{DEEP, step};
@@ -192,6 +192,35 @@ pub(super) fn proof_new_task_worker_contract() {
     }
 }
 
+/// Each worker asks all others and may leave a new task to one of them. If all
+/// of them did, nobody would ever start it.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_some_worker_starts_a_new_task() {
+    let any = || (kani::any::<usize>(), kani::any::<usize>());
+    let owned: [(usize, usize); 3] = [any(), any(), any()];
+    let fewest = owned
+        .iter()
+        .fold(Fewest::ANY, |fewest, (live, _)| fewest.with_live(*live));
+    let fewest = owned.iter().fold(fewest, |fewest, (live, busy)| {
+        fewest.with_busy(*live, *busy)
+    });
+    let may = owned.map(|(live, busy)| fewest.allows(live, busy));
+    assert!(may[0] || may[1] || may[2], "some worker takes the task");
+    // The live tasks stay even, whatever the busy ones are.
+    for ((live, _), may) in owned.iter().zip(may) {
+        assert!(!may || may_start(*live, fewest.live()), "too many tasks");
+    }
+    #[cfg(kani)]
+    {
+        let [a, b, c] = owned;
+        kani::cover!(!may[0] && a.0 < b.0 && a.0 < c.0, "fewest live, but busy");
+        kani::cover!(!may[0] && a.1 < b.1 && a.1 < c.1, "least busy, but full");
+        kani::cover!(may[0] && may[1] && may[2], "all are close");
+    }
+    #[cfg(not(kani))]
+    let _ = may;
+}
+
 /// The race proof composes this decision for two attempts in either order.
 #[cfg_attr(kani, kani::proof_for_contract(crate::scope::claim::take_child))]
 pub(super) fn proof_child_claim_contract() {
@@ -338,6 +367,7 @@ pub(super) fn run_smoke_proofs() {
     proof_child_claim_contract();
     proof_first_dispatch_contract();
     proof_new_task_worker_contract();
+    proof_some_worker_starts_a_new_task();
     proof_stack_extension_contract();
     proof_segment_size_contract();
     proof_child_admission_contract();

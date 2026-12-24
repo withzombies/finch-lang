@@ -3962,6 +3962,22 @@
     "expect": "|may: &bool| *may == (own as u128 <= other as u128 + other as u128 / 8 + 1)"
   },
   {
+    "id": "spread-busy-of-full-workers",
+    "path": "crates/finch-rt/src/sched/worker/spread.rs",
+    "before": "let busy = if counts { self.busy.min(busy) } else { self.busy };",
+    "after": "let busy = self.busy.min(busy);",
+    "harness": "kani_proofs::task_contracts::proof_some_worker_starts_a_new_task",
+    "expect": "some worker takes the task"
+  },
+  {
+    "id": "spread-ignore-live",
+    "path": "crates/finch-rt/src/sched/worker/spread.rs",
+    "before": "may_start(live, self.live) && may_start(busy, self.busy)",
+    "after": "may_start(busy, self.busy)",
+    "harness": "kani_proofs::task_contracts::proof_some_worker_starts_a_new_task",
+    "expect": "too many tasks"
+  },
+  {
     "id": "nesting-count-wraps",
     "path": "crates/finch-rt/src/scope/nesting.rs",
     "before": "parent.saturating_add(1)",
