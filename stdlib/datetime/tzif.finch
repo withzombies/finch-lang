@@ -173,11 +173,11 @@ func parsePosixMDate(_ raw: [UInt8], start: Int) -> (PosixDstDate, Int)? {
     var timeSecs = 7200 // default 02:00:00
     if idx < raw.count && Int(raw[idx]) == 47 { // '/'
         idx += 1
-        guard let parsedTime = parsePosixSignedOffsetSeconds(raw, start: idx, invertSign: false) else {
+        guard let (seconds, next) = parsePosixSignedOffsetSeconds(raw, start: idx, invertSign: false) else {
             return nil
         }
-        timeSecs = parsedTime.0
-        idx = parsedTime.1
+        timeSecs = seconds
+        idx = next
     }
     return .some((PosixDstDate(month: month, week: week, weekday: weekday, timeSeconds: timeSecs), idx))
 }
@@ -187,15 +187,13 @@ func parsePosixTzFooter(_ footer: String) -> PosixTzRule? {
     if raw.isEmpty {
         return nil
     }
-    guard let stdAbbrPart = parsePosixAbbrev(raw, start: 0) else {
+    guard let (stdAbbrev, offsetStart) = parsePosixAbbrev(raw, start: 0) else {
         return nil
     }
-    let stdAbbrev = stdAbbrPart.0
-    guard let stdOffPart = parsePosixSignedOffsetSeconds(raw, start: stdAbbrPart.1, invertSign: true) else {
+    guard let (stdOffset, dstStart) = parsePosixSignedOffsetSeconds(raw, start: offsetStart, invertSign: true) else {
         return nil
     }
-    let stdOffset = stdOffPart.0
-    var idx = stdOffPart.1
+    var idx = dstStart
     let dummyDate = PosixDstDate(month: 1, week: 1, weekday: 0, timeSeconds: 0)
     if idx >= raw.count {
         return .some(
@@ -210,35 +208,34 @@ func parsePosixTzFooter(_ footer: String) -> PosixTzRule? {
             )
         )
     }
-    guard let dstAbbrPart = parsePosixAbbrev(raw, start: idx) else {
+    guard let (dstAbbrev, afterName) = parsePosixAbbrev(raw, start: idx) else {
         return nil
     }
-    let dstAbbrev = dstAbbrPart.0
-    idx = dstAbbrPart.1
+    idx = afterName
     var dstOffset = stdOffset + SECONDS_PER_HOUR
     if idx < raw.count && Int(raw[idx]) != 44 { // optional explicit DST offset before ','
-        guard let dstOffPart = parsePosixSignedOffsetSeconds(raw, start: idx, invertSign: true) else {
+        guard let (seconds, next) = parsePosixSignedOffsetSeconds(raw, start: idx, invertSign: true) else {
             return nil
         }
-        dstOffset = dstOffPart.0
-        idx = dstOffPart.1
+        dstOffset = seconds
+        idx = next
     }
     if idx >= raw.count || Int(raw[idx]) != 44 { // ','
         return nil
     }
     idx += 1
-    guard let startRule = parsePosixMDate(raw, start: idx) else {
+    guard let (startDate, afterStart) = parsePosixMDate(raw, start: idx) else {
         return nil
     }
-    idx = startRule.1
+    idx = afterStart
     if idx >= raw.count || Int(raw[idx]) != 44 { // ','
         return nil
     }
     idx += 1
-    guard let endRule = parsePosixMDate(raw, start: idx) else {
+    guard let (endDate, end) = parsePosixMDate(raw, start: idx) else {
         return nil
     }
-    if endRule.1 != raw.count {
+    if end != raw.count {
         return nil
     }
     return .some(
@@ -248,8 +245,8 @@ func parsePosixTzFooter(_ footer: String) -> PosixTzRule? {
             hasDst: true,
             dstAbbrev: dstAbbrev,
             dstOffset: dstOffset,
-            dstStart: startRule.0,
-            dstEnd: endRule.0
+            dstStart: startDate,
+            dstEnd: endDate
         )
     )
 }

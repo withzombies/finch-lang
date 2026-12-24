@@ -23,8 +23,8 @@ pub struct IpAddress: Equatable, Hashable, Debug {
 impl IpAddress {
     /// Parse a numeric IPv4 or IPv6 literal without a port, zone or name lookup.
     pub static func parse(_ text: String) -> Result<IpAddress, AddressError> {
-        guard let parts = rt_ip_parse(text) else { return .err(.invalidAddress(text)) }
-        return .ok(IpAddress(v4: parts.0, high: parts.1, low: parts.2))
+        guard let (v4, high, low) = rt_ip_parse(text) else { return .err(.invalidAddress(text)) }
+        return .ok(IpAddress(v4: v4, high: high, low: low))
     }
 
     /// Read four IPv4 bytes or sixteen IPv6 bytes in network order. Other lengths
@@ -155,10 +155,10 @@ impl SocketAddress {
     /// Parse an address and port, for example `127.0.0.1:8080` or `[::1]:8080`. IPv6
     /// addresses require brackets.
     pub static func parse(_ text: String) -> Result<SocketAddress, AddressError> {
-        guard let parts = rt_ip_parse_endpoint(text) else { return .err(.invalidEndpoint(text)) }
-        let addr = IpAddress(v4: parts.0, high: parts.1, low: parts.2)
-        let zone: String? = if parts.4.isEmpty { nil } else { .some(parts.4) }
-        return .ok(SocketAddress(ip: addr, number: parts.3, scope: zone))
+        guard let (v4, high, low, port, name) = rt_ip_parse_endpoint(text) else { return .err(.invalidEndpoint(text)) }
+        let addr = IpAddress(v4: v4, high: high, low: low)
+        let zone: String? = if name.isEmpty { nil } else { .some(name) }
+        return .ok(SocketAddress(ip: addr, number: port, scope: zone))
     }
 
     /// Build an endpoint without a zone. Ports must be in `0...65535`.

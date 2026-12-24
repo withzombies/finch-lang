@@ -28,7 +28,7 @@ func ask(_ stream: WireStream, _ policy: WireTlsPolicy) -> Result<String, IOErro
 
 @Test
 func verifiedPolicyEncryptsAfterAPlaintextRequest() {
-    guard case let .some((id, trust)) = identityFor("db.example") else {
+    guard let (id, trust) = identityFor("db.example") else {
         #expect(false)
         return
     }
@@ -41,7 +41,7 @@ func verifiedPolicyEncryptsAfterAPlaintextRequest() {
 
 @Test
 func verifiedPolicyRefusesTheWrongNameOrAnUnknownAuthority() {
-    guard case let .some((id, trust)) = identityFor("db.example") else {
+    guard let (id, trust) = identityFor("db.example") else {
         #expect(false)
         return
     }
@@ -58,7 +58,7 @@ func verifiedPolicyRefusesTheWrongNameOrAnUnknownAuthority() {
 
 @Test
 func cancellingASecureExchangeClosesTheConnectionUnderneath() {
-    guard case let .some((id, trust)) = identityFor("db.example") else {
+    guard let (id, trust) = identityFor("db.example") else {
         #expect(false)
         return
     }
@@ -82,7 +82,7 @@ func cancellingASecureExchangeClosesTheConnectionUnderneath() {
 
 @Test
 func dialerStartsTlsAtOnceThroughAProxyAndClosesAStreamItCannotTrust() {
-    guard case let .some((id, trust)) = identityFor("db.example") else {
+    guard let (id, trust) = identityFor("db.example") else {
         #expect(false)
         return
     }

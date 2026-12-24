@@ -136,8 +136,8 @@ func iterStringMinByKeyMaxByKeyAndMinMax() {
 
     let lexBounds = minMax(words)
     #expect(lexBounds.isSome)
-    if let b = lexBounds {
-        #expect(b.0 == "apple" && b.1 == "pear")
+    if let (first, last) = lexBounds {
+        #expect(first == "apple" && last == "pear")
     }
 }
 

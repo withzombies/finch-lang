@@ -201,11 +201,11 @@ impl Command {
             state.helpRequested = true
             return .ok(())
         }
-        if let eqPair = strings.splitOnce(body, separator: "=") {
-            guard let opt = self.findOptLong(eqPair.0) else {
-                return .err(.unknownOption(f"--{eqPair.0}"))
+        if let (name, value) = strings.splitOnce(body, separator: "=") {
+            guard let opt = self.findOptLong(name) else {
+                return .err(.unknownOption(f"--{name}"))
             }
-            return applyOptionValue(opt, raw: eqPair.1, displayFlag: f"--{eqPair.0}", state: state)
+            return applyOptionValue(opt, raw: value, displayFlag: f"--{name}", state: state)
         }
         if let fl = self.findFlagLong(body) {
             state.flags = state.flags.inserting(true, forKey: fl.long)

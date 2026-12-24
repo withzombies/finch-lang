@@ -339,14 +339,14 @@ func iterMinByKeyMaxByKeyAndMinMax() {
 
     let bounds = minMax([7, -3, 12, 0, 5])
     #expect(bounds.isSome)
-    if let b = bounds {
-        #expect(b.0 == -3 && b.1 == 12)
+    if let (low, high) = bounds {
+        #expect(low == -3 && high == 12)
     }
 
     let singleBounds = minMax([42])
     #expect(singleBounds.isSome)
-    if let sb = singleBounds {
-        #expect(sb.0 == 42 && sb.1 == 42)
+    if let (low, high) = singleBounds {
+        #expect(low == 42 && high == 42)
     }
 
     let empty: [Int] = []
@@ -359,8 +359,8 @@ func iterMinByKeyMaxByKeyAndMinMax() {
 func iterFindPositionFoundMissingAndEmpty() {
     let found = findPosition(["alpha", "beta", "gamma"]) { s in s.hasPrefix("b") }
     #expect(found.isSome)
-    if let pair = found {
-        #expect(pair.0 == 1 && pair.1 == "beta")
+    if let (index, word) = found {
+        #expect(index == 1 && word == "beta")
     }
 
     #expect(findPosition([1, 3, 5]) { n in n % 2 == 0 }.isNone)

@@ -941,7 +941,7 @@ func sightings(_ next: ((String) -> (String, String)?) & Send) -> Result<http.Ro
             var last = route.request.headers.get("last-event-id") ?? ""
             return http.Answer.events { events in
                 while true {
-                    if case let .some((id, bird)) = next(last) {
+                    if let (id, bird) = next(last) {
                         events.send(bird, event: "sighting", id: id)?
                         last = id
                     } else {

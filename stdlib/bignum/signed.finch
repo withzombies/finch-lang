@@ -51,14 +51,14 @@ impl BigInt {
 
     /// Parses a signed integer with optional `+`/`-` sign, optional `0x`/`0b`/`0o` prefix, and `_` separators.
     pub static func parse(_ s: String) -> Result<BigInt, BigNumError> {
-        guard case let .some((sign, body)) = splitSign(s) else { return .err(.invalidSyntax(s)) }
+        guard let (sign, body) = splitSign(s) else { return .err(.invalidSyntax(s)) }
         let mag = BigUInt.parse(body)?
         return .ok(canonicalBigInt(sign, mag))
     }
 
     /// Parses a signed integer in the given `radix` (`2...36`).
     pub static func parseRadix(_ s: String, radix: Int) -> Result<BigInt, BigNumError> {
-        guard case let .some((sign, body)) = splitSign(s) else { return .err(.invalidSyntax(s)) }
+        guard let (sign, body) = splitSign(s) else { return .err(.invalidSyntax(s)) }
         let mag = BigUInt.parseRadix(body, radix: radix)?
         return .ok(canonicalBigInt(sign, mag))
     }

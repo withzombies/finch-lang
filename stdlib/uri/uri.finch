@@ -248,9 +248,9 @@ impl Uri {
             if entry.isEmpty {
                 continue
             }
-            if let pair = strings.splitOnce(entry, separator: "=") {
-                let k = percentDecodeInternal(pair.0, plusAsSpace: true).unwrapOr(pair.0)
-                let v = percentDecodeInternal(pair.1, plusAsSpace: true).unwrapOr(pair.1)
+            if let (key, value) = strings.splitOnce(entry, separator: "=") {
+                let k = percentDecodeInternal(key, plusAsSpace: true).unwrapOr(key)
+                let v = percentDecodeInternal(value, plusAsSpace: true).unwrapOr(value)
                 out = out.appending((k, v))
             } else {
                 let k = percentDecodeInternal(entry, plusAsSpace: true).unwrapOr(entry)

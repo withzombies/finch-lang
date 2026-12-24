@@ -144,9 +144,9 @@ func optResZipOptionsAllCombinations() {
 
     let both = zipOptions(a, b)
     #expect(both.isSome)
-    if let pair = both {
-        #expect(pair.0 == 3)
-        #expect(pair.1 == "three")
+    if let (number, word) = both {
+        #expect(number == 3)
+        #expect(word == "three")
     }
     #expect(zipOptions(noneInt, b).isNone)
     #expect(zipOptions(a, noneStr).isNone)

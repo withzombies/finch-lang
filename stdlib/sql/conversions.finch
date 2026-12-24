@@ -46,11 +46,11 @@ pub func formatFloat64(_ value: Float64) -> String {
     if !value.isFinite { return f"{value}" }
     let compact = f"{value:.15g}"
     let text = if strings.parseFloat64(compact) == .some(value) { compact } else { f"{value:.17g}" }
-    if let scientific = strings.splitOnce(text, separator: "e") {
-        let exponent = strings.parseInt(scientific.1).unwrapOr(0)
+    if let (digits, power) = strings.splitOnce(text, separator: "e") {
+        let exponent = strings.parseInt(power).unwrapOr(0)
         // SQL's compact decimal spelling retains the fixed 10^-5 interval.
         if exponent == -5 { return f"{value}" }
-        let mantissa = if scientific.0.contains(".") { scientific.0 } else { scientific.0 + ".0" }
+        let mantissa = if digits.contains(".") { digits } else { digits + ".0" }
         return f"{mantissa}e{exponent}"
     }
     return if text.contains(".") { text } else { text + ".0" }

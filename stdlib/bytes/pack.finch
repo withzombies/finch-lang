@@ -216,13 +216,12 @@ func parseStructFormat(_ fmt: String) -> Result<ParsedFormat, PackError> {
             if symbol == "<" || symbol == "=" || symbol == "@" { continue }
         }
 
-        guard let spec = specifier(symbol) else {
+        guard let (kind, unit) = specifier(symbol) else {
             return .err(.invalidFormat("unsupported format specifier", pos))
         }
         let count = repeatCount ?? 1
         repeatCount = nil
-        let kind = spec.0
-        guard let width = spec.1.checkedMultiply(count) else {
+        guard let width = unit.checkedMultiply(count) else {
             return .err(.invalidFormat("size overflow", pos))
         }
         guard let size = byteCount.checkedAdd(width) else {

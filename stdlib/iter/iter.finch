@@ -56,9 +56,9 @@ pub func pullFromArray<T>(_ items: [T]) -> PullSource<T> {
 pub func pullUnfold<S, T>(initial: S, next: (S) -> (T, S)?) -> PullSource<T> {
     var state = initial
     let advance: () -> T? = {
-        guard let step = next(state) else { return nil }
-        state = step.1
-        return .some(step.0)
+        guard let (item, following) = next(state) else { return nil }
+        state = following
+        return .some(item)
     }
     return pull(advance)
 }

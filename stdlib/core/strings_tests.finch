@@ -80,9 +80,9 @@ func stringsTrimPrefixAndTrimSuffix() {
 func stringsSplitOnce() {
     let pair = splitOnce("key=value=extra", separator: "=")
     #expect(pair.isSome)
-    if let p = pair {
-        #expect(p.0 == "key")
-        #expect(p.1 == "value=extra")
+    if let (key, value) = pair {
+        #expect(key == "key")
+        #expect(value == "value=extra")
     }
     #expect(splitOnce("no-delim", separator: "=").isNone)
     #expect(splitOnce("abc", separator: "").isNone)

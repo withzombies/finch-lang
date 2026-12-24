@@ -36,22 +36,22 @@ func detectScheme(_ rest: String) -> (String, String)? {
 func parseRefParts(_ raw: String) -> Result<ParsedReference, UriError> {
     var rest = raw
     var fragment: String? = nil
-    if let fragPair = strings.splitOnce(rest, separator: "#") {
-        rest = fragPair.0
-        fragment = .some(fragPair.1)
+    if let (before, after) = strings.splitOnce(rest, separator: "#") {
+        rest = before
+        fragment = .some(after)
     }
     var query: String? = nil
-    if let queryPair = strings.splitOnce(rest, separator: "?") {
-        rest = queryPair.0
-        query = .some(queryPair.1)
+    if let (before, after) = strings.splitOnce(rest, separator: "?") {
+        rest = before
+        query = .some(after)
     }
     var scheme = ""
-    if let schemePair = detectScheme(rest) {
-        if !isValidScheme(schemePair.0) {
-            return .err(.invalidScheme(schemePair.0))
+    if let (name, after) = detectScheme(rest) {
+        if !isValidScheme(name) {
+            return .err(.invalidScheme(name))
         }
-        scheme = schemePair.0.lowercased()
-        rest = schemePair.1
+        scheme = name.lowercased()
+        rest = after
     }
     if !rest.hasPrefix("//") {
         return .ok(ParsedReference(
@@ -107,8 +107,8 @@ func parsePortText(_ portText: String) -> Result<Int?, UriError> {
 // and preserves case, including through reference resolution.
 func foldedHost(_ host: String) -> String {
     if host.hasPrefix("[") {
-        if let zone = strings.splitOnce(host, separator: "%") {
-            return zone.0.lowercased() + "%" + zone.1
+        if let (address, zone) = strings.splitOnce(host, separator: "%") {
+            return address.lowercased() + "%" + zone
         }
     }
     return host.lowercased()
@@ -117,21 +117,21 @@ func foldedHost(_ host: String) -> String {
 func parseAuthority(_ raw: String, scheme: String) -> Result<ParsedAuthority, UriError> {
     var userinfo: String? = nil
     var hostPort = raw
-    if let atPair = strings.splitOnce(raw, separator: "@") {
-        userinfo = .some(atPair.0)
-        hostPort = atPair.1
+    if let (user, after) = strings.splitOnce(raw, separator: "@") {
+        userinfo = .some(user)
+        hostPort = after
     }
     if hostPort.hasPrefix("[") {
         return parseBracketedAuthority(hostPort, userinfo: userinfo, scheme: scheme, raw: raw)
     }
     var host = hostPort
     var port: Int? = nil
-    if let colonPair = strings.splitOnce(hostPort, separator: ":") {
-        if colonPair.1.contains(":") {
+    if let (name, portText) = strings.splitOnce(hostPort, separator: ":") {
+        if portText.contains(":") {
             return .err(.invalidAuthority(raw))
         }
-        host = colonPair.0
-        port = parsePortText(colonPair.1)?
+        host = name
+        port = parsePortText(portText)?
     }
     if shouldLowercaseHost(scheme) {
         host = foldedHost(host)
