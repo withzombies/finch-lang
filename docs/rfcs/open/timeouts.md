@@ -1,7 +1,7 @@
 # RFC — What a timeout promises
 
 **Status** — Accepted on 23 December 2026, being built. The [plan](#plan) has the steps. Steps 1 and
-2 and the HTTP half of step 3 are done. Step 4 waits on `wip/duration-limits`. Today's rules stay in force until each step lands. *Today*
+2, step 6 and the HTTP half of step 3 are done. Step 4 waits on `wip/duration-limits`. Today's rules stay in force until each step lands. *Today*
 describes the compiler at `cc1fe49` (December 2026). *Proposed* describes a possible change. The rules in force are in
 [the tasks chapter](../../../guide/src/stdlib/tasks.md#taskswithtimeout).
 
@@ -346,8 +346,8 @@ it has to wait for one that is inside a SQLite query.
 
 ### 8. A recursion without a loop
 
-**Recommendation:** keep the prototype on `wip/recursion-deadline` if it stays within the limits
-below. It works, and counted in instructions it is cheaper than today's check.
+**Built.** On one fast core of a quiet Linux arm64 machine `fib` is 3% faster than before and a
+second recursive program 20%. No benchmark got slower beyond the noise.
 
 A function that calls itself has no point where it can stop. The simple repair is a check in
 every call. A loop of one turn makes today's compiler add one, so we could measure it:
@@ -377,15 +377,15 @@ and its check alone. The processor's own counter gives, for `fib(38)` with 126 m
 | Linux arm64, release | Instructions | For each call |
 | --- | --- | --- |
 | Today | 9.68 billion | 76.6 |
-| Prototype | 9.18 billion | 72.6 |
+| With the stack check | 9.18 billion | 72.6 |
 | With a check in every call | 24.67 billion | 195.1 |
-| Prototype, `fib` changed to return its value without a status | 6.52 billion | 51.6 |
+| With the stack check, `fib` changed to return its value without a status | 6.52 billion | 51.6 |
 
 The question about the stack became four instructions shorter, because it now compares with one
 number instead of two. The status costs 21 instructions, but we pay them today. A program grows
 by about 4 KB for the runtime, and by 0.3 and 0.6% in all for the two largest programs in
-`examples/`. **Times are not measured yet.** The limits stay: no program in
-`scripts/bench-finch.py` more than 2% slower, and `fib(38)` at most 10% slower.
+`examples/`. The limits were: no program in `scripts/bench-finch.py` more than 2% slower, and
+`fib` at most 10% slower.
 
 **How the mark works.** Each task has one atomic number, its *floor*: the lowest address that a
 frame may reach. A cancellation is recorded first and then sets the floor above every address.
@@ -554,15 +554,14 @@ Each step can land alone.
 | 3 | SQLite and HTTP notice a cancelled token. *Done for HTTP.* SQLite is on `wip/faster-locks-and-deadlock-check`. | A server stops while a handler is in a query. It does while a handler is in an HTTP request: [`aServerStopsWhileAHandlerWaitsForARequest`](../../../stdlib/http/cancel_tests.finch). |
 | 4 | `Duration` for every limit, wait, pause and delay, with `nil` for *no limit*. One cutover on `wip/duration-limits`, without a time in which both forms exist. A script makes the mechanical edits, and runs again over the other branches at the merge. | No call takes a plain number of milliseconds, and none reads 0 as *no limit* |
 | 5 | PostgreSQL: keep the secret and send the request | A test sees the query disappear on a real server, and 1,000 cancelled queries at once stay within the limit |
-| 6 | The prototype for recursion. *Built on `wip/recursion-deadline`, times not measured.* | It stays within the limits in [section 8](#8-a-recursion-without-a-loop) |
+| 6 | The stack check for recursion. *Done.* | It stays within the limits in [section 8](#8-a-recursion-without-a-loop) |
 
 ## Unresolved questions
 
 None. Decided on 23 December 2026:
 
-- Recursion without a loop stops at a deadline if the [prototype](#8-a-recursion-without-a-loop)
-  with the stack check costs at most 2% in the benchmarks and 10% in `fib`. Otherwise the
-  contract keeps naming the exception (question 9).
+- Recursion without a loop [stops at a deadline](#8-a-recursion-without-a-loop) through the
+  stack check. The limits were 2% in the benchmarks and 10% in `fib`, and it met both (question 9).
 - Limits become a `Duration` before 1.0, [written out](#4-units) as `Duration.seconds(5)` (10).
 - A late error is [not kept](#9-an-error-that-arrives-late) inside `.expired` (11).
 - A cancelled query is [stopped on the server](#10-telling-the-database-server) for PostgreSQL,
@@ -580,9 +579,8 @@ file reads could check the deadline between blocks.
 - **Run:** the examples, the tables of late returns and the cost of a check in every call.
 - **Read:** the linked sources, the stack check in the compiler and the login of both
   drivers. For Swift, the proposal and its reviews.
-- **Counted:** instructions and sizes of the prototype for recursion, on Linux arm64.
+- **Counted:** instructions, sizes and times of the stack check for recursion, on Linux arm64.
 - **Not run:** a cancel request and `KILL`. The limits in the plan are our choice.
-- **Not measured:** times of the prototype.
 - **Not tested:** x64.
 
 ## References

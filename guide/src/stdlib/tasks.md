@@ -308,8 +308,8 @@ func main() {
   function, a trait method or a stored closure first.
 - The block runs at most once. A limit of zero or less skips it, so you can
   pass what is left of a budget without checking its sign.
-- The block stops at its next wait or loop iteration. Tail recursion counts
-  as a loop.
+- The block stops at its next wait or loop iteration, or when a function that
+  can call itself is called again.
 - `onExit` and `Drop` run and all children finish before the call returns.
   Nothing keeps running.
 - A block that returns before the deadline keeps its result. You get `.ok(v)`,
@@ -323,11 +323,9 @@ func main() {
 
 #### What a timeout cannot do
 
-- **Return at an exact time.** Cleanup counts, and two kinds of work have no
-  point where they can stop. A *recursion without a loop*, such as a plain
-  `fib`, runs to its end. A *native call*, such as a password hash or reading
-  a large file at once, has to return first. If it can take long, give it its
-  own limit or use a [child process](process.md).
+- **Return at an exact time.** Cleanup counts, and a *native call*, such as a
+  password hash or reading a large file at once, has to return first. If it can
+  take long, give it its own limit or use a [child process](process.md).
 - **Undo an effect.** A file written before the deadline stays, although you
   get `.expired`. A remote server may go on with a request that you no longer
   wait for.
@@ -338,27 +336,27 @@ func main() {
 A block that wants its own late error can record it:
 
 ```finch
+import crypto
 import tasks
 
 enum LoadError: Equatable { case unreadable }
 
-func load(_ depth: Int) -> Result<Int, LoadError> {
-    // A recursion without a loop cannot stop at the deadline.
-    if fib(depth) > 0 { return .err(.unreadable) }
-    return .ok(depth)
+func load(_ password: String) -> Result<Int, LoadError> {
+    // Hashing a password cannot stop in the middle.
+    let slow = crypto.Argon2Params(mCostKib: 65536, tCost: 4, pCost: 1)
+    _ = crypto.hashPassword(password, params: slow)
+    return .err(.unreadable)
 }
-
-func fib(_ n: Int) -> Int { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
 
 func main() {
     var failure: LoadError? = nil
     let result = tasks.withTimeout(milliseconds: 20) {
-        load(37).mapError { e in
+        load("wren").mapError { e in
             failure = .some(e)
             return e
         }
     }
-    precondition(result.isErr && failure == .some(.unreadable))
+    precondition(result == .err(.expired) && failure == .some(.unreadable))
 }
 ```
 
