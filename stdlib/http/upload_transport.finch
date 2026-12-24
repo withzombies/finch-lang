@@ -53,7 +53,7 @@ impl UploadTransport for MockHttpTransport {
             return .err(.transport("mock upload exceeds the 16 MiB recording limit"))
         }
         let sink = bytes.ByteWriter.empty()
-        body.write(to: sink, progress: progress).mapError(uploadError)?
+        body.write(to: sink, progress: progress).mapError(httpLinkError)?
         return self.send(request.withBytes(sink.toBytes()))
     }
 }
@@ -94,10 +94,6 @@ func uploadOver(
         return body.write(to: out, progress: progress)
     }?
     return http1ReadResponse(head, reader, isHead: false, limit: request.maxResponseBytes)
-}
-
-func uploadError(_ error: IOError) -> HttpError {
-    .transport(io.errorMessage(error))
 }
 
 func validateUpload(_ request: Request, _ body: UploadBody) -> Result<Url, HttpError> {

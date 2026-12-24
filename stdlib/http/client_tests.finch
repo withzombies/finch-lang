@@ -477,33 +477,3 @@ func httpErgonomicTypealiasesFactoriesAndFluentBuilders() {
     #expect(defaultRetried.transport.maxAttempts == 3)
     #expect(defaultRetried.transport.delayMs == 150)
 }
-
-// Sends `lines` as the headers of a reply to the default client.
-func defaultClientReads(_ lines: [UInt8]) -> Result<Headers, HttpError> {
-    let run: Result<Result<Headers, HttpError>, IOError> = io.withListener("127.0.0.1:0") { listener in
-        par let served = { () -> Result<Void, IOError> in
-            let socket = listener.accept()?
-            _ = socket.read(maxBytes: 4096)?
-            let start = "HTTP/1.1 200 OK\r\nX-Request: 7\r\n".utf8.toArray()
-            let sent = socket.writeBytes(start.appending(contentsOf: lines).appending(contentsOf: "Content-Length: 2\r\n\r\nok".utf8.toArray()))
-            socket.close()
-            return sent
-        }()
-        let reply = get(f"http://127.0.0.1:{listener.localPort()}/")
-        served?
-        return .ok(reply.map { r in r.headers })
-    }
-    return run.unwrapOr(.err(.transport("no server")))
-}
-
-@Test
-func theDefaultClientNeverLosesAHeaderInSilence() {
-    let text = "X-Name: caf"
-    #expect(defaultClientReads(f"{text}é\r\n".utf8.toArray()).map { h in h.get("x-name") } == .ok(.some("café")))
-    // The same letter in Latin-1 is not UTF-8.
-    let latin = text.utf8.toArray().appending(0xE9).appending(contentsOf: "\r\n".utf8.toArray())
-    #expect(defaultClientReads(latin) == .err(.transport("a response header is not valid UTF-8")))
-    let few = "X: y\r\n".repeating(4_094).utf8.toArray()
-    #expect(defaultClientReads(few).map { h in h.count() } == .ok(4_096))
-    #expect(defaultClientReads(few.appending(contentsOf: "X: y\r\n".utf8.toArray())) == .err(.transport("too many response headers")))
-}

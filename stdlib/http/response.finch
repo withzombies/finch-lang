@@ -117,3 +117,39 @@ impl Response {
         return json.decode(s)
     }
 }
+
+// Private helpers
+
+impl ResponseHead {
+    // The client has unpacked the body, so these would describe other bytes than the
+    // caller has. Somebody who passes the reply on would send plain text marked as gzip.
+    func unpacked() -> ResponseHead {
+        self.copy(headers: self.headers.removing("content-encoding").removing("content-length"))
+    }
+}
+
+func http1ReadResponse(
+    _ received: ResponseHead, _ reader: HttpBufReader, isHead: Bool, limit: Int? = nil
+) -> Result<Response, HttpError> {
+    var head = received
+    let source = http1Body(reader, head, isHead: isHead, limit: limit ?? 67_108_864)?
+    let coding = http1ContentCoding(head, isHead: isHead)?
+    var body = source.collectBytes()?
+    if coding == .gzip { head = head.unpacked() }
+    if coding == .gzip && !body.isEmpty {
+        let decoded = if let cap = limit {
+            compress.gunzip(body, maxOutputBytes: cap)
+        } else {
+            compress.gunzip(body)
+        }
+        match decoded {
+            case let .ok(plain) => {
+                body = plain
+            }
+            case let .err(e) => {
+                return .err(.codec(f"gzip decompression failed: {e.description()}"))
+            }
+        }
+    }
+    return .ok(Response(status: head.status, version: .http1_1, headers: head.headers, body: body))
+}
