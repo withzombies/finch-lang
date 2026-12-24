@@ -114,12 +114,17 @@ A-labels such as `xn--caf-dma.example`. Malformed literals, NUL bytes and
 invalid names produce `.invalidHost`. Unconverted international text
 produces `.internationalName`.
 
-A separate bounded pool runs at most four system lookups with 32 queued.
-When the queue fills, green threads park in arrival order. A slot opening,
-cancellation or timeout wakes the relevant caller. The timeout includes
-queueing. Cancellation removes pending work and releases its place. A
-running system call may finish later and keeps its worker until it does.
-The runtime discards its result without waking a later operation.
+Every lookup has its own time limit, which includes any wait for a
+thread. The program continues at once, but the operating system cannot
+stop a lookup that is running. With a dead name server its thread stays
+busy for several seconds. Lookups therefore never share threads with
+files, and three rules keep them apart from each other:
+
+- Callers that ask for the same name share one system lookup.
+- Up to 56 names can be looked up at once. More names wait their turn.
+- A name that answered within a second the last time uses 8 other
+  threads. So slow names do not hold back the database that your service
+  connects to all the time.
 
 [Socket.connect(host:port:timeoutMs:)](io.md#iosocket) spends a single
 budget on lookup and TCP. It alternates families, keeping their internal

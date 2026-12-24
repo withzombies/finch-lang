@@ -3,10 +3,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::deadline::Deadline;
-use super::resolver::{ResolveError, resolve_with};
+use super::resolver::ResolveError;
+use super::resolver::shared::SharedLookups;
 use super::socket::udp::{BufferSide, USUAL_RECEIVE_BUFFER};
-use super::{File, IoError, Listener, Socket, UdpSocket, dial};
-use crate::sched::blocking_pool::BlockingPool;
+use super::{File, IoError, Listener, Socket, UdpSocket, blocking_call, dial};
+use crate::sched::blocking_pool::{BlockingError, BlockingPool};
 use crate::sched::park::ParkState;
 use crate::sched::worker::{current_task, interrupted_at_poll};
 use crate::sched::{Runtime, RuntimeConfig, TaskTerminal, sleep_current_task};
@@ -37,7 +38,8 @@ fn wait(condition: impl Fn() -> bool) {
 #[test]
 fn saturated_resolver_leaves_files_and_timers_live_and_discards_late_results() {
     let runtime = one_worker();
-    let pool = Arc::new(BlockingPool::new(2, 1));
+    let lookups = Arc::new(SharedLookups::new(2, 1));
+    let pool = &lookups.any;
     let release = Arc::new((Mutex::new(false), Condvar::new()));
     let drops = Arc::new(AtomicUsize::new(0));
     let calls = Arc::new(AtomicUsize::new(0));
@@ -48,45 +50,38 @@ fn saturated_resolver_leaves_files_and_timers_live_and_discards_late_results() {
         }
     }
     let (tx, rx) = mpsc::channel();
-    let launch = |millis| {
+    let launch = |host: &'static str, millis| {
         let release = release.clone();
-        let pool = pool.clone();
+        let lookups = lookups.clone();
         let probe = Arc::new(Probe(drops.clone()));
         let calls = calls.clone();
         let tx = tx.clone();
         runtime
             .spawn(move || {
-                let answer = resolve_with(
-                    &pool,
-                    "birds.test.",
-                    Deadline::new(millis).unwrap(),
-                    move |name| {
-                        let _probe = probe;
-                        assert_eq!(name, "birds.test.");
-                        calls.fetch_add(1, Ordering::SeqCst);
-                        let (lock, cv) = &*release;
-                        let (guard, _) = cv
-                            .wait_timeout_while(
-                                lock.lock().unwrap(),
-                                Duration::from_secs(5),
-                                |open| !*open,
-                            )
-                            .unwrap();
-                        assert!(*guard);
-                        Ok(vec![(Ipv4Addr::LOCALHOST, 0).into()])
-                    },
-                );
+                let answer = lookups.resolve(host, Deadline::new(millis).unwrap(), move |name| {
+                    let _probe = probe;
+                    assert_eq!(name, host);
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    let (lock, cv) = &*release;
+                    let (guard, _) = cv
+                        .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(5), |open| {
+                            !*open
+                        })
+                        .unwrap();
+                    assert!(*guard);
+                    Ok(vec![(Ipv4Addr::LOCALHOST, 0).into()])
+                });
                 tx.send(answer).unwrap();
             })
             .unwrap()
     };
-    let running = launch(4_000);
+    let running = launch("one.test.", 4_000);
     wait(|| pool.active_jobs() == 1);
-    let timeout = launch(100);
+    let timeout = launch("two.test.", 100);
     wait(|| pool.active_jobs() == 2);
-    let queued = launch(4_000);
+    let queued = launch("three.test.", 4_000);
     wait(|| pool.queued_jobs() == 1);
-    let saturated = launch(30);
+    let saturated = launch("four.test.", 30);
     let other = runtime
         .spawn(|| {
             assert!(sleep_current_task(Duration::from_millis(2)));
@@ -120,7 +115,6 @@ fn saturated_resolver_leaves_files_and_timers_live_and_discards_late_results() {
     }
     assert_eq!(pool.active_jobs(), 2);
     assert_eq!(pool.queued_jobs(), 0);
-    assert_eq!(pool.waiting_submitters(), 0);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(drops.load(Ordering::SeqCst), 2);
     *release.0.lock().unwrap() = true;
@@ -128,7 +122,7 @@ fn saturated_resolver_leaves_files_and_timers_live_and_discards_late_results() {
     wait(|| drops.load(Ordering::SeqCst) == 4);
     pool.shutdown();
     assert_eq!(pool.completed_jobs(), 2);
-    assert_eq!(pool.skipped_cancelled_jobs(), 1);
+    assert_eq!(pool.skipped_cancelled_jobs(), 2);
     assert_eq!(pool.active_jobs(), 0);
     assert!(rx.try_recv().is_err());
     // A later timer on this worker must not be woken by an old generation.
@@ -140,6 +134,73 @@ fn saturated_resolver_leaves_files_and_timers_live_and_discards_late_results() {
         })
         .unwrap();
     assert_eq!(timer.join_blocking(), TaskTerminal::Completed);
+    runtime.shutdown();
+}
+
+#[test]
+fn an_error_of_the_name_service_keeps_its_stage_in_the_text() {
+    let text = IoError::Lookup(ResolveError::NotFound).to_string();
+    assert_eq!(
+        text,
+        "the lookup of the host name failed: there is no such name"
+    );
+}
+
+#[test]
+fn callers_share_a_lookup_and_slow_names_leave_a_thread_for_a_prompt_one() {
+    let runtime = one_worker();
+    let lookups = Arc::new(SharedLookups::new(2, 1));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let launch = |host: &'static str, millis: i64| {
+        let (lookups, calls, release) = (lookups.clone(), calls.clone(), release.clone());
+        let (tx, rx) = mpsc::channel();
+        let task = runtime
+            .spawn(move || {
+                let limit = Deadline::new(millis).unwrap();
+                let found = lookups.resolve(host, limit, move |name| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    if name.starts_with("slow") {
+                        let (lock, cv) = &*release;
+                        let limit = Duration::from_secs(5);
+                        let open = cv.wait_timeout_while(lock.lock().unwrap(), limit, |o| !*o);
+                        assert!(*open.unwrap().0);
+                    }
+                    Ok(vec![(Ipv4Addr::LOCALHOST, 0).into()])
+                });
+                tx.send(found.map(|all| all.len())).unwrap();
+            })
+            .unwrap();
+        (task, rx)
+    };
+    assert_eq!(launch("prompt.test", 4_000).1.recv().unwrap(), Ok(1));
+    // Four callers of one slow name take one thread, also after they left.
+    for _ in 0..4 {
+        let (_, late) = launch("slow1.test", 20);
+        assert_eq!(late.recv().unwrap(), Err(ResolveError::TimedOut));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(lookups.any.active_jobs(), 1);
+    let joined = [launch("slow1.test", 4_000), launch("slow1.test", 4_000)];
+    let other = launch("slow2.test", 4_000);
+    wait(|| lookups.any.active_jobs() == 2);
+    // Every ordinary thread is stuck now. A name that was prompt still answers.
+    assert_eq!(launch("prompt.test", 4_000).1.recv().unwrap(), Ok(1));
+    let queued = [launch("new.test", 4_000), launch("new.test", 4_000)];
+    wait(|| lookups.any.queued_jobs() == 1);
+    runtime.cancel(&queued[0].0, 5);
+    assert_eq!(queued[0].1.recv().unwrap(), Err(ResolveError::Cancelled));
+    assert_eq!(lookups.any.queued_jobs(), 1);
+    *release.0.lock().unwrap() = true;
+    release.1.notify_all();
+    for (_, found) in joined.iter().chain([&other, &queued[1]]) {
+        assert_eq!(found.recv().unwrap(), Ok(1));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 5);
+    // A refused job reaches its caller, too.
+    lookups.any.shutdown();
+    let refused = launch("late.test", 4_000).1.recv().unwrap();
+    assert_eq!(refused, Err(ResolveError::ResolverFailure(libc::EIO)));
     runtime.shutdown();
 }
 
@@ -240,12 +301,8 @@ fn cancelled_capacity_grant_wakes_the_next_waiter_without_polling() {
         let answers = answers.clone();
         runtime
             .spawn(move || {
-                let result = resolve_with(
-                    &pool,
-                    "birds.test",
-                    Deadline::new(3000).unwrap(),
-                    move |_| Ok(vec![SocketAddr::from((Ipv4Addr::LOCALHOST, u16::from(id)))]),
-                );
+                let limit = Deadline::new(3000).unwrap();
+                let result = blocking_call::run(&pool, Some(limit), || move || id);
                 answers.send((id, result)).unwrap();
             })
             .unwrap()
@@ -276,15 +333,12 @@ fn cancelled_capacity_grant_wakes_the_next_waiter_without_polling() {
     resume.send(()).unwrap();
     assert_eq!(runner.join_blocking(), TaskTerminal::Completed);
     assert_eq!(first.join_blocking(), TaskTerminal::Completed);
-    assert_eq!(received.recv().unwrap(), (1, Err(ResolveError::Cancelled)));
+    assert_eq!(received.recv().unwrap(), (1, Err(BlockingError::Cancelled)));
     wait(|| pool.queued_jobs() == 1 && pool.waiting_submitters() == 0);
     release.send(()).unwrap();
     assert_eq!(executing.wait_blocking(), Some(()));
     assert_eq!(second.join_blocking(), TaskTerminal::Completed);
-    assert_eq!(
-        received.recv().unwrap(),
-        (2, Ok(vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 2))]))
-    );
+    assert_eq!(received.recv().unwrap(), (2, Ok(2)));
     pool.shutdown();
     assert_eq!(pool.skipped_cancelled_jobs(), 1);
     assert_eq!(pool.completed_jobs(), 2);
@@ -306,11 +360,9 @@ fn shutdown_releases_all_pending_admissions() {
             let pool = pool.clone();
             runtime
                 .spawn(move || {
-                    let result =
-                        resolve_with(&pool, "birds.test", Deadline::new(3000).unwrap(), |_| {
-                            Ok(vec![])
-                        });
-                    assert_eq!(result, Err(ResolveError::ResolverFailure(libc::EIO)));
+                    let limit = Deadline::new(3000).unwrap();
+                    let result = blocking_call::run(&pool, Some(limit), || || 0);
+                    assert_eq!(result, Err(BlockingError::ShutDown));
                 })
                 .unwrap()
         })

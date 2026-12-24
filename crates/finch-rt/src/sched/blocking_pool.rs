@@ -84,7 +84,7 @@ pub struct BlockingJobHandle<T: Send + 'static> {
 }
 
 impl<T: Send + 'static> BlockingJobHandle<T> {
-    fn new(ticket: Option<Arc<()>>) -> Arc<Self> {
+    pub(crate) fn new(ticket: Option<Arc<()>>) -> Arc<Self> {
         Arc::new(Self {
             ticket,
             state: AtomicU8::new(JOB_QUEUED),
@@ -165,7 +165,7 @@ impl<T: Send + 'static> BlockingJobHandle<T> {
         comp.result.take()
     }
 
-    fn finish(&self, value: Option<T>) {
+    pub(crate) fn finish(&self, value: Option<T>) {
         self.state.store(JOB_COMPLETED, Ordering::Release);
         let waiter = {
             let mut comp = self.completion.lock().unwrap_or_else(|e| e.into_inner());
@@ -325,7 +325,7 @@ impl Admission<'_> {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        self.pool.submit_inner(job, Some(self.ticket.clone()))
+        self.pool.submit_inner(job, Some(self.ticket.clone()), true)
     }
 }
 
@@ -388,7 +388,19 @@ impl BlockingPool {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        self.submit_inner(job, None)
+        self.submit_inner(job, None, false)
+    }
+
+    /// Like `submit`, for a job that `cancel_queued` can take back.
+    pub(crate) fn submit_revocable<T, F>(
+        &self,
+        job: F,
+    ) -> Result<Arc<BlockingJobHandle<T>>, BlockingError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        self.submit_inner(job, Some(Arc::new(())), false)
     }
 
     pub(crate) fn admission(&self) -> Admission<'_> {
@@ -405,10 +417,14 @@ impl BlockingPool {
     /// Drop a job that has not started on this task and give its place to the
     /// next in line. The job must own everything that it uses.
     pub(crate) fn cancel_queued<T: Send + 'static>(&self, handle: &BlockingJobHandle<T>) {
-        let Some(ticket) = &handle.ticket else { return };
-        if !handle.try_cancel_before_start() {
-            return;
+        if handle.ticket.is_some() && handle.try_cancel_before_start() {
+            self.remove_cancelled(handle);
         }
+    }
+
+    /// The second half of `cancel_queued`, after the caller cancelled the job.
+    pub(crate) fn remove_cancelled<T: Send + 'static>(&self, handle: &BlockingJobHandle<T>) {
+        let Some(ticket) = &handle.ticket else { return };
         let (cancelled, wake) = {
             let mut q = self.queue.0.lock().unwrap_or_else(|e| e.into_inner());
             let index = q.jobs.iter().position(|entry| {
@@ -434,6 +450,7 @@ impl BlockingPool {
         &self,
         job: F,
         ticket: Option<Arc<()>>,
+        in_line: bool,
     ) -> Result<Arc<BlockingJobHandle<T>>, BlockingError>
     where
         T: Send + 'static,
@@ -482,7 +499,7 @@ impl BlockingPool {
             if q.shutdown {
                 return Err(BlockingError::ShutDown);
             }
-            if q.jobs.len() >= q.max_queue || !q.waiting.owns(ticket.as_ref()) {
+            if q.jobs.len() >= q.max_queue || !q.waiting.owns(ticket.as_ref().filter(|_| in_line)) {
                 return Err(BlockingError::QueueFull);
             }
             // Register the handle under the same lock as dequeue and

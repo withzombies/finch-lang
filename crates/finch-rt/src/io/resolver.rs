@@ -11,12 +11,13 @@ use finch_abi::ObjHeader;
 
 use crate::batteries::input::buffer_export;
 use crate::batteries::wire::alloc_u8_array;
-use crate::sched::blocking_pool::{BlockingError, BlockingPool};
 
 use super::IoError;
 use super::address::{Host, classify_host};
-use super::blocking_call;
 use super::deadline::Deadline;
+use shared::SharedLookups;
+
+pub(super) mod shared;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolveError {
@@ -197,37 +198,11 @@ fn native(name: String) -> Result<Vec<SocketAddr>, ResolveError> {
     }
 }
 
-/// A caller that leaves early detaches from the owned job. A queued
-/// cancellation wins the dispatch CAS or leaves a running worker alone.
-/// In either case the worker releases its own arguments and late result.
-pub(crate) fn resolve_with<F>(
-    pool: &BlockingPool,
-    host: &str,
-    deadline: Deadline,
-    resolve: F,
-) -> Result<Vec<SocketAddr>, ResolveError>
-where
-    F: FnOnce(String) -> Result<Vec<SocketAddr>, ResolveError> + Send + 'static,
-{
-    blocking_call::run(pool, Some(deadline), || {
-        let name = host.to_owned();
-        move || resolve(name)
-    })
-    .map_err(|error| match error {
-        BlockingError::Cancelled => ResolveError::Cancelled,
-        BlockingError::TimedOut => ResolveError::TimedOut,
-        _ => ResolveError::ResolverFailure(libc::EIO),
-    })?
-}
-
 pub(crate) fn system(name: &str, deadline: Deadline) -> Result<Vec<SocketAddr>, ResolveError> {
-    static POOL: OnceLock<BlockingPool> = OnceLock::new();
-    resolve_with(
-        POOL.get_or_init(|| BlockingPool::new(4, 32)),
-        name,
-        deadline,
-        native,
-    )
+    static NAMES: OnceLock<SharedLookups> = OnceLock::new();
+    NAMES
+        .get_or_init(|| SharedLookups::new(56, 8))
+        .resolve(name, deadline, native)
 }
 
 pub(crate) fn lookup(name: &str, deadline: Deadline) -> Result<Vec<IpAddr>, ResolveError> {
