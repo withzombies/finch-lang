@@ -1,7 +1,7 @@
 // The statement that stays open while a block reads its rows.
 
-@Test import fs
-@Test import tempfile
+import fs
+import tempfile
 
 let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n"
 

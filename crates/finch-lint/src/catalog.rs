@@ -62,7 +62,7 @@ define_lints! {
     L0012, "single-line-if-else-statement", false,
         "Expand a single-line if/else statement or bind its result.";
     L0013, "redundant-test-import", true,
-        "Remove a test import already covered by a regular import.";
+        "Remove `@Test` from an import that is for tests anyway, or that a regular import covers.";
     L0014, "file-too-long", false,
         "Split source files longer than 500 lines.";
     L0015, "unused-import", true,

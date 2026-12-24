@@ -1,7 +1,7 @@
 // The server says after every statement whether a transaction is open. The driver
 // and the pool trust that and not the text of the statement.
 
-@Test import tasks
+import tasks
 
 func isTransactionError<T>(_ result: Result<T, sql.SqlError>) -> Bool {
     match result { case .err(.transaction(_)) => true case _ => false }

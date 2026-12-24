@@ -403,7 +403,7 @@ fn insert_synthesized_impl(
 /// Visits all stored fields in declaration order (including private fields, skipping
 /// computed properties) and reports missing conformances at the offending field!
 pub fn verify_synthesized_field_bounds(
-    ctx: &SemaContext,
+    ctx: &mut SemaContext,
     pending: &[PendingSynthesisCheck],
     bag: &mut DiagnosticBag,
 ) {
@@ -413,6 +413,8 @@ pub fn verify_synthesized_field_bounds(
         if !visited.insert((check.owner_def, check.trait_def)) {
             continue;
         }
+        ctx.look_from(check.trait_span, false);
+        let ctx = &*ctx;
         let trait_name = ctx.def_name(check.trait_def);
         // Every stored value: its type, where it is declared and how to name it.
         let (owner, generics, span, parts): (_, _, _, Vec<(&Ty, Span, [String; 2])>) =

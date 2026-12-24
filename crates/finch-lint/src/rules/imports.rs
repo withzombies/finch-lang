@@ -36,7 +36,25 @@ pub fn check_modules(
         }
         for (name, imp) in imports {
             let span = imp.span;
+            let in_test_file = module.test_files.contains(&span.file);
+            let marked = ctx
+                .source_map
+                .snippet(span)
+                .is_some_and(|s| s.starts_with('@'));
+            if in_test_file && marked {
+                if ctx.emit_warning(
+                    LintCode::L0013,
+                    span,
+                    "every import in this file is for tests".to_owned(),
+                    "`@Test` is not needed here",
+                    format!("write `import {name}`"),
+                ) {
+                    ctx.fix(LintCode::L0013, span, span, format!("import {name}"));
+                }
+                continue;
+            }
             if imp.is_test
+                && !in_test_file
                 && let Some(&original) = ordinary.get(&name)
             {
                 if ctx.emit_warning_with_candidates(
@@ -57,17 +75,22 @@ pub fn check_modules(
                 continue;
             };
             let here = uses.iter().any(|site| site.file == span.file);
-            let keyword = if imp.is_test {
-                "@Test import"
-            } else {
-                "import"
-            };
+            let keyword = if marked { "@Test import" } else { "import" };
             let declaration = format!("{keyword} {name}");
+            let declared = |test, site: &Span| declarations.get(&(name.clone(), test, site.file));
             let duplicate = uses
                 .iter()
                 .filter(|site| !here || site.file == span.file)
-                .filter_map(|site| declarations.get(&(name.clone(), imp.is_test, site.file)))
-                .find(|&&other| other != span);
+                .filter_map(|site| declared(imp.is_test, site))
+                .find(|&&other| other != span)
+                .or_else(|| {
+                    // Only test files use it, and each has its own import.
+                    let only_tests =
+                        !here && uses.iter().all(|site| declared(true, site).is_some());
+                    uses.first()
+                        .filter(|_| only_tests)
+                        .and_then(|site| declared(true, site))
+                });
             if let Some(&other) = duplicate {
                 ctx.emit_warning_with_candidates(
                     LintCode::L0015,
@@ -79,13 +102,22 @@ pub fn check_modules(
                     Some((other, "this import already covers the use".into())),
                 );
             } else if !here {
-                unused(ctx, span, &declaration, uses);
+                // A test file writes a plain `import`.
+                let to_tests = uses
+                    .first()
+                    .is_some_and(|site| module.test_files.contains(&site.file));
+                let moved = if to_tests {
+                    format!("import {name}")
+                } else {
+                    declaration.clone()
+                };
+                unused(ctx, span, &declaration, &moved, uses);
             }
         }
     }
 }
 
-fn unused(ctx: &mut LintContext<'_>, span: Span, declaration: &str, uses: &[Span]) {
+fn unused(ctx: &mut LintContext<'_>, span: Span, declaration: &str, moved: &str, uses: &[Span]) {
     let Some(&site) = uses.first() else {
         if ctx.emit_warning(
             LintCode::L0015,
@@ -105,10 +137,10 @@ fn unused(ctx: &mut LintContext<'_>, span: Span, declaration: &str, uses: &[Span
         .and_then(|name| name.to_str())
         .unwrap_or("the file that uses it");
     let help = if uses.len() == 1 {
-        format!("move `{declaration}` to `{sibling}`")
+        format!("move `{moved}` to `{sibling}`")
     } else {
         format!(
-            "move `{declaration}` to `{sibling}` or another of the {} files that use it",
+            "move `{moved}` to `{sibling}` or another of the {} files that use it",
             uses.len()
         )
     };

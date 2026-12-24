@@ -29,7 +29,10 @@ mod prelude;
 mod runtime;
 mod search;
 mod standard;
+mod test_files;
 mod values;
+
+pub use test_files::ModuleNames;
 
 use builtin::{
     Owner, arg, declare, duration, func, handle, io_result, labeled, named, placeholder,
@@ -443,9 +446,13 @@ pub struct ModuleScope {
     pub files: Vec<finch_diagnostics::FileId>,
     pub package_id: PackageId,
     pub name: String,
-    pub imports: Vec<ModuleId>,
-    pub imported_names: HashMap<String, ModuleId>,
-    /// Extra module IDs and qualifiers available in inline test bodies.
+    /// Every name, or those of ordinary code while a pass resolves it.
+    names: ModuleNames,
+    /// The names without those of tests, if the module has tests.
+    ordinary: Option<ModuleNames>,
+    /// The `*_tests.finch` files and their text, to explain a missing name.
+    test_sources: std::sync::Arc<Vec<(String, String)>>,
+    /// Extra module IDs and qualifiers available only to tests.
     pub test_imports: Vec<ModuleId>,
     /// Generated calls for argument rows, kept out of source name lookup.
     pub test_cases: Vec<DefId>,
@@ -456,14 +463,6 @@ pub struct ModuleScope {
     /// One resolved use per importing file, independent of the file that
     /// declared the import. A module can share a binding across its files.
     import_uses: BTreeMap<ModuleId, BTreeMap<finch_diagnostics::FileId, Span>>,
-    /// Type/trait/alias definitions in this module by simple name.
-    pub types: HashMap<String, DefId>,
-    /// Module-level `let` bindings by name.
-    pub values: HashMap<String, DefId>,
-    /// Free functions in this module grouped by canonical `(base_name, labels)`.
-    pub funcs: HashMap<CallableKey, Vec<DefId>>,
-    /// Free functions indexed by base name for diagnostics & suggestions.
-    pub funcs_by_base: HashMap<String, Vec<DefId>>,
     /// Unselected Rust export hints (only populated for external Rust modules).
     pub unselected_hints: Vec<ExternalUnselectedHint>,
     /// Consulted prelude names for incremental invalidation.
@@ -507,6 +506,7 @@ pub struct SemaContext {
 
     /// Resolved trait conformances (populated by `traits.rs` & `derive.rs`).
     pub conformances: Vec<HirConformance>,
+    tests: test_files::TestDeclarations,
     /// Derived sharing & cycle facts keyed by nominal [`DefId`].
     pub type_facts: HashMap<DefId, TypeFacts>,
     /// Compiler-owned declarations seeded only into trusted scopes.
@@ -531,7 +531,6 @@ impl ModuleScope {
     pub(crate) fn import_references(&self) -> BTreeMap<String, Vec<Span>> {
         self.imported_names
             .iter()
-            .chain(&self.test_imported_names)
             .map(|(name, target)| {
                 let uses = self
                     .import_uses
@@ -608,6 +607,7 @@ impl SemaContext {
             explicit_inits: HashMap::new(),
             builtin_methods: HashMap::new(),
             conformances: Vec::new(),
+            tests: test_files::TestDeclarations::default(),
             type_facts: HashMap::new(),
             runtime_builtins: HashMap::new(),
             rust_functions: Default::default(),
@@ -657,8 +657,11 @@ impl SemaContext {
                         id: mid,
                         package_id: lm.package_id,
                         name: lm.name.clone(),
-                        imports: lm.resolved_imports.clone(),
-                        imported_names,
+                        names: ModuleNames {
+                            imports: lm.resolved_imports.clone(),
+                            imported_names,
+                            ..ModuleNames::default()
+                        },
                         ..ModuleScope::default()
                     },
                 );
@@ -671,6 +674,7 @@ impl SemaContext {
                         crate::module_loader::unlisted_toolchain_source(lm, &loaded.source_map);
                 }
                 scope.files = lm.files.iter().map(|file| file.file).collect();
+                scope.test_sources = std::sync::Arc::new(lm.test_sources.clone());
                 scope.test_imports = lm.resolved_test_imports.clone();
                 for (name, span) in &lm.raw_test_imports {
                     let short = name.rsplit('.').next().unwrap_or(name);
@@ -689,6 +693,7 @@ impl SemaContext {
                 }
             }
 
+            ctx.add_test_files(lm.test_files.iter().copied());
             if lm.trusted_toolchain.as_slice() == [ModuleId::STD_IO] {
                 ctx.seed_udp_operations(mid);
                 ctx.seed_shared_file_operations(mid);
@@ -797,6 +802,15 @@ impl SemaContext {
             return None;
         }
         let declaration = *scope.test_import_spans.get(name)?;
+        if self.in_test_file(declaration) {
+            return Some(
+                Diagnostic::error(format!("module `{name}` is only imported for tests"))
+                    .with_code("E0214")
+                    .with_primary_label(span, "ordinary code cannot use an import of a test file")
+                    .with_secondary_label(declaration, "this file belongs to the tests")
+                    .with_help(format!("add `import {name}` to this file")),
+            );
+        }
         Some(
             Diagnostic::error(format!("module `{name}` is only imported for tests"))
                 .with_code("E0214")
@@ -806,7 +820,8 @@ impl SemaContext {
                     "available only inside this module's `@Test` functions",
                 )
                 .with_help(format!(
-                    "use `import {name}` without `@Test` if production code needs this module"
+                    "move a helper for tests to a file whose name ends in `_tests.finch`, or use \
+                     `import {name}` without `@Test` if production code needs this module"
                 )),
         )
     }
@@ -1253,6 +1268,8 @@ pub fn collect_package<'src>(
         }
     }
 
+    ctx.separate_test_names();
+
     // Pass 2: Expand aliases in dependency order, including forward references.
     for &mid in &order {
         if let Some(lm) = loaded.modules.get(&mid) {
@@ -1274,6 +1291,7 @@ pub fn collect_package<'src>(
         };
         for decl in lm.files.iter().flat_map(|f| &f.decls) {
             if let DeclKind::Trait(t) = &decl.kind {
+                ctx.look_from(decl.span, false);
                 collect_trait_head(ctx, mid, lm.package_id, t, bag);
             }
         }
@@ -1286,6 +1304,8 @@ pub fn collect_package<'src>(
         };
         for file in &lm.files {
             for decl in &file.decls {
+                let is_test = matches!(&decl.kind, DeclKind::Func(f) if f.is_test);
+                ctx.look_from(decl.span, is_test);
                 match &decl.kind {
                     DeclKind::Struct(s) => collect_properties(
                         ctx,
@@ -1322,6 +1342,8 @@ pub fn collect_package<'src>(
         };
         for file in &lm.files {
             for decl in &file.decls {
+                let is_test = matches!(&decl.kind, DeclKind::Func(f) if f.is_test);
+                ctx.look_from(decl.span, is_test);
                 match &decl.kind {
                     DeclKind::Func(f) => {
                         collect_free_func(ctx, mid, lm.package_id, f, &mut bodies, bag)
@@ -1335,6 +1357,8 @@ pub fn collect_package<'src>(
             }
         }
     }
+
+    ctx.separate_test_names();
 
     // Pass 5: Validate `weak var` field types (must be optional class references)
     // and synthesize struct memberwise `init` + `copy` & class module-private `init`.
@@ -1566,7 +1590,10 @@ pub fn resolve_type_path_def(
             }
             Ok(None) => {}
         }
-        if let Some(diag) = ctx.test_std_item_error(mid, name, path.span, true) {
+        if let Some(diag) = ctx
+            .test_file_item_error(mid, name, path.span)
+            .or_else(|| ctx.test_std_item_error(mid, name, path.span, true))
+        {
             bag.emit(diag);
             return None;
         }
@@ -1629,14 +1656,15 @@ pub fn resolve_type_path_def(
         .get(&target_mid)
         .and_then(|m| m.types.get(&type_seg.name))
     else {
-        bag.emit(
+        let error = ctx.test_file_item_error(target_mid, &type_seg.name, type_seg.span);
+        bag.emit(error.unwrap_or_else(|| {
             Diagnostic::error(format!(
                 "module `{mod_prefix}` has no type `{}`",
                 type_seg.name
             ))
             .with_code("E0215")
-            .with_primary_label(type_seg.span, "not found in module"),
-        );
+            .with_primary_label(type_seg.span, "not found in module")
+        }));
         return None;
     };
 
@@ -2304,6 +2332,7 @@ fn collect_type_alias(
     ta: &TypeAliasDecl,
     bag: &mut DiagnosticBag,
 ) {
+    ctx.look_from(ta.span, false);
     let Some(&def_id) = ctx
         .modules
         .get(&mid)
@@ -2783,6 +2812,7 @@ fn collect_free_func<'src>(
     );
     bodies.record(fdef, f.body.as_ref());
     let key = ctx.funcs[&fdef].callable_key.clone();
+    ctx.show_tests();
     if let Some(m) = ctx.modules.get_mut(&mid) {
         m.funcs.entry(key).or_default().push(fdef);
         m.funcs_by_base
@@ -2968,6 +2998,7 @@ fn collect_module_let(
         ml.span,
     );
     record_binding(ctx, def_id, (mid, pkg_id), ml, None, bag);
+    ctx.show_tests();
     if let Some(m) = ctx.modules.get_mut(&mid) {
         if let Some(&prev) = m.values.get(&ml.name.name) {
             let prev_span = ctx.defs[&prev].span;
@@ -3131,6 +3162,12 @@ fn collect_impl<'src>(
         );
     }
 
+    if trait_def == Some(WellKnown::Drop.def_id())
+        && let Some(nominal) = target_nominal
+    {
+        ctx.check_test_impl(nominal, imp.span, "a `Drop` implementation", bag);
+    }
+
     let impl_def = ctx.def_gen.next_id();
     let mut methods = Vec::new();
     let mut inits = Vec::new();
@@ -3165,6 +3202,7 @@ fn collect_impl<'src>(
                 bodies.record(idef, Some(&init.body));
                 inits.push(idef);
                 if let Some(nom) = target_nominal {
+                    ctx.check_test_impl(nom, init.span, "an initializer", bag);
                     ctx.explicit_inits.entry(nom).or_default().push(idef);
                     if let Some(s) = ctx.structs.get_mut(&nom) {
                         s.has_explicit_init = true;

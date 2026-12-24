@@ -16,7 +16,6 @@ right where an old RFC differs.
 | [Finding unreachable actors without slowing every task](open/unreachable-actors.md) | Being built | Step 1, the divided counter, is on `main`. Step 2, a search that holds up no calls, is built and also frees groups of mutexes. |
 | [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Being built | The divided counter and borrowing are in. Wisp answers 14.5% more requests with 8 tasks. One question about closures is open. |
 | [Defaults and constants that hold whole values](open/declaration-values.md) | Being built | Accepted on 24 December 2026. Defaults and `static let` first, then one object for each large constant. |
-| [Everything in a `*_tests.finch` file is test code](open/test-files.md) | Proposed | Questions 75 and 76. Requested by Wisps: helpers of tests cannot use a development dependency. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 
@@ -46,6 +45,7 @@ All of these are implemented, except the ones under *Turned down*.
 - [Floor division, modular arithmetic and saturation](closed/floor-division.md)
 - [Imports used only by inline tests](closed/test-only-imports.md)
 - [Change a stored collection through a variable without a copy](closed/updates-through-a-variable.md), as a guide change and a lint
+- [Everything in a `*_tests.finch` file is test code](closed/test-files.md)
 - [Who can call a Finch runtime builtin?](closed/runtime-builtins.md)
 
 ### Standard library

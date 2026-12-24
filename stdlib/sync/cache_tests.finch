@@ -1,7 +1,7 @@
 // Every row of the table of events in the guide, and the rules for old values. The
 // tests move the clock themselves and count, so a busy machine changes no result.
 
-@Test import tasks
+import tasks
 
 // Tasks wait here until another one opens it, so the tests need no fixed times.
 class Gate { let closed: Semaphore }

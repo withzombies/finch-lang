@@ -1,6 +1,6 @@
 // Check buffering and framing across in-memory wire transports.
 
-@Test import tasks
+import tasks
 
 @Test
 func wireStreamMemoryPairBuffersAndEof() {

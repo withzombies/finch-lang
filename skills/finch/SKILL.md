@@ -468,8 +468,11 @@ func clampsPorts(_ given: Int, _ expected: Int) {
 }
 ```
 
-- Put a test beside the code it covers. Use `@Test import` for modules only
-  tests need. `finch test name` runs every test whose name contains `name`,
+- Put a test beside the code it covers, or in a file whose name ends in
+  `_tests.finch`. Everything in such a file is for tests: helpers, types and a
+  plain `import`. Ordinary code cannot use it (`E0207`). `pub` shares a helper
+  with the tests of other modules in the package. In an ordinary file, use
+  `@Test import` for modules only tests need. `finch test name` runs every test whose name contains `name`,
   and succeeds when none do.
 - A test returns nothing or `Result<Void, E>`. With a `Result`, use `?` in the
   body and end with `return .ok(())`. A returned `.err` fails the test.

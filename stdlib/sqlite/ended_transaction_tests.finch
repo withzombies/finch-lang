@@ -1,8 +1,8 @@
 // SQLite rolls back a whole transaction for `OR ROLLBACK` and when a write is stopped. Nothing
 // that the block does afterwards may be stored.
 
-@Test import tasks
-@Test import tempfile
+import tasks
+import tempfile
 
 let endlessInsert = "INSERT INTO birds WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT 'x' || i FROM n"
 

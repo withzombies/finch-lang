@@ -1,7 +1,7 @@
 // Examples of temporary files, directories, persistence and cleanup on failure.
 
-@Test import tasks
-@Test import time
+import tasks
+import time
 
 @Test
 func useExistingTemporaryNamesOnErrorOrCancellation() {

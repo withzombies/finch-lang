@@ -62,8 +62,13 @@ pub(super) fn compute(
                 .unwrap_or(&input.package_name),
         );
         hash.update_str(&module.name);
-        hash.update_u64(module.files.len() as u64);
-        for (path, source) in &module.files {
+        // An edit of a test file leaves the build up to date.
+        let files = module.files.iter();
+        let files: Vec<_> = files
+            .filter(|(path, _)| !input.belongs_to_tests(module, path))
+            .collect();
+        hash.update_u64(files.len() as u64);
+        for (path, source) in files {
             hash.update_str(path);
             hash.update_str(source);
         }

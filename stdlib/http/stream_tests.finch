@@ -1,7 +1,7 @@
 // Replies in pieces. The clients are raw sockets, because the end of a reply is
 // what matters: complete, cut off, or a broken connection.
 
-@Test import compress
+import compress
 
 // What a client gets, and whether the connection ended without an error.
 struct Got { let text: String; let clean: Bool }

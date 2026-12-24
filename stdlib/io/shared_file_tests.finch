@@ -1,9 +1,9 @@
 // One open file for many tasks.
 
-@Test import fs
-@Test import tempfile
-@Test import tasks
-@Test import time
+import fs
+import tempfile
+import tasks
+import time
 
 // Bytes that tell where they are.
 func pattern(_ count: Int) -> [UInt8] {

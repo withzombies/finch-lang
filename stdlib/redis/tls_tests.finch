@@ -1,6 +1,6 @@
 // Reach a Redis server over TLS and through proxies.
 
-@Test import tls
+import tls
 
 // The server's end of a TLS connection. Only tests can import `tls` here.
 struct SecureServer {

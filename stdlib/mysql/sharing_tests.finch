@@ -1,7 +1,7 @@
 // Several tasks use one connection. Each must get the answer to its own query.
 
-@Test import tasks
-@Test import time
+import tasks
+import time
 
 func sharedMyConn(_ stream: connections.WireStream) -> MySqlConn {
     MySqlConn.over(

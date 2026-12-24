@@ -68,9 +68,12 @@ pub fn check_all_bodies(
     let mut hir_modules = BTreeMap::new();
 
     for mid in order {
+        ctx.show_tests();
         let Some(scope) = ctx.modules.get(&mid).cloned() else {
             continue;
         };
+        let imports = scope.names(false).imports.clone();
+        let test_files = ctx.test_files_of(&scope);
 
         let module_lets = constants.lets.remove(&mid).unwrap_or_default();
 
@@ -220,13 +223,7 @@ pub fn check_all_bodies(
         fn_ids.extend_from_slice(&scope.test_cases);
         fn_ids.sort();
         fn_ids.dedup();
-        // Resolve ordinary functions first. Temporarily extend this module's
-        // lookup tables only for test bodies, so other declarations and the
-        // exported HIR keep exactly their production dependencies.
-        let (tests, ordinary): (Vec<_>, Vec<_>) = fn_ids
-            .into_iter()
-            .partition(|id| ctx.funcs.get(id).is_some_and(|f| f.is_test));
-        for fdef in ordinary {
+        for fdef in fn_ids {
             if fdef.raw() < WellKnown::FIRST_USER_DEF
                 || ctx.funcs.get(&fdef).is_some_and(|f| !f.has_body)
             {
@@ -234,20 +231,7 @@ pub fn check_all_bodies(
             }
             functions.push(check_function_body(ctx, bodies, fdef, None, bag));
         }
-        if !tests.is_empty() {
-            if let Some(m) = ctx.modules.get_mut(&mid) {
-                m.imports.extend_from_slice(&scope.test_imports);
-                m.imported_names.extend(scope.test_imported_names);
-            }
-            for fdef in tests {
-                functions.push(check_function_body(ctx, bodies, fdef, None, bag));
-            }
-            if let Some(m) = ctx.modules.get_mut(&mid) {
-                m.imports.truncate(scope.imports.len());
-                m.imported_names = scope.imported_names;
-            }
-            functions.sort_by_key(|f| f.def_id);
-        }
+        ctx.show_tests();
 
         let consulted: Vec<String> = ctx
             .modules
@@ -266,8 +250,9 @@ pub fn check_all_bodies(
                 files: scope.files,
                 package_id: scope.package_id,
                 name: scope.name,
-                imports: scope.imports,
+                imports,
                 test_imports: scope.test_imports,
+                test_files,
                 import_uses: ctx.modules[&mid].import_references(),
                 structs,
                 classes,
@@ -402,6 +387,7 @@ fn check_standalone_expr(
     expected: Option<&Ty>,
     bag: &mut DiagnosticBag,
 ) -> HirExpr {
+    ctx.look_from(expr.span, false);
     FnChecker::new(ctx, mid, bag).standalone(expr, expected)
 }
 
@@ -415,7 +401,9 @@ fn check_binding(
     bag: &mut DiagnosticBag,
 ) -> HirExpr {
     let binding = &ctx.module_lets[&id];
-    let module = binding.module_id;
+    let (module, span) = (binding.module_id, binding.span);
+    ctx.look_from(span, false);
+    let binding = &ctx.module_lets[&id];
     let owner = binding
         .owner
         .and_then(|o| ctx.impls.get(&o.impl_id))
@@ -506,6 +494,7 @@ fn check_callable(
     in_trait: Option<DefId>,
     bag: &mut DiagnosticBag,
 ) -> HirFunction {
+    ctx.look_from(sig.span, sig.is_test);
     let where_env = WhereEnv::for_signature(ctx, &sig, bag);
     let type_params = sig
         .outer_generics(ctx)
@@ -2097,7 +2086,11 @@ impl<'a> FnChecker<'a> {
                 }
                 let error = self
                     .ctx
-                    .test_import_error(self.module_id, &ident.name, ident.span)
+                    .test_file_item_error(self.module_id, &ident.name, ident.span)
+                    .or_else(|| {
+                        self.ctx
+                            .test_import_error(self.module_id, &ident.name, ident.span)
+                    })
                     .or_else(|| {
                         self.ctx
                             .test_std_item_error(self.module_id, &ident.name, ident.span, false)

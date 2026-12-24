@@ -1,6 +1,6 @@
 // A task that is cancelled while a link delivers must not lose the bytes.
 
-@Test import tasks
+import tasks
 
 // Deliver `text` once, and cancel the reader after the bytes have left the link.
 func lateLink(_ text: String, _ stop: Cancellation) -> (Int) -> Result<[UInt8], IOError> {

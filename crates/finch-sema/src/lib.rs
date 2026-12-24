@@ -266,13 +266,14 @@ fn analyze(loaded: &module_loader::LoadedPackage, bag: &mut DiagnosticBag) -> Pa
     // Coherence must see synthesized impls before field bounds are checked.
     let pending_synthesis = derive::expand_synthesized_traits(&mut ctx, bag);
     traits::check_traits_and_coherence(&mut ctx, bag);
-    derive::verify_synthesized_field_bounds(&ctx, &pending_synthesis, bag);
+    derive::verify_synthesized_field_bounds(&mut ctx, &pending_synthesis, bag);
 
     let mut modules = infer::check_all_bodies(&mut ctx, &bodies, bag);
     drop(bodies);
     for module in modules.values() {
-        type_bounds::check_declarations(&ctx, module, bag);
+        type_bounds::check_declarations(&mut ctx, module, bag);
     }
+    ctx.show_tests();
     // Only complete calls and layouts have reliable parameter mappings.
     // In particular, an infinite inline layout already has a diagnostic.
     if !bag.has_errors() {

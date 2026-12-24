@@ -1,7 +1,7 @@
 // Several tasks use one connection. Each must get the answer to its own command,
 // and a pool must not pass on what a caller changed.
 
-@Test import tasks
+import tasks
 
 // Answer every ECHO. Stop in the middle to let other tasks run.
 func echoCommands(_ server: connections.WireStream, pause: () -> Void) {

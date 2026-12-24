@@ -1,6 +1,6 @@
 // Cursor consumption, lazy transformations and early exits.
 
-@Test import streams
+import streams
 
 @Test
 func iterStreamTakeAndDrop() {

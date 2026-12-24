@@ -32,7 +32,9 @@ the cost of parallel work visible. Prefer one spelling per operation.
 
 - A directory defines a module. Mark public declarations `pub`. Use
   explicit function signatures, infer locals and prefer `let`. Use
-  `@Test import` for dependencies used only by tests.
+  `@Test import` for dependencies used only by inline tests. A
+  [`*_tests.finch` file](guide/src/testing-formatting-and-editors.md#test-files)
+  is for tests as a whole.
 - [Ordered argument labels](guide/src/functions-and-closures.md) distinguish
   names. Use labels by default and declaration-side `_` to omit one. Reject
   overloading by argument type. Limit declarations, closures and function

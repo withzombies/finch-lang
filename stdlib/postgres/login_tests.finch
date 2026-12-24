@@ -1,6 +1,6 @@
 // Which logins may send the password itself, and how much a server may send before it.
 
-@Test import tasks
+import tasks
 
 func pgLoginOnce(_ listener: connections.WireListener, _ config: PostgresConfig, sslKey: UInt8? = nil) -> Result<Void, sql.SqlError> {
     let opts = PgServerOptions(authMode: "cleartext", password: "topsecret", allowSsl: sslKey.isSome, sslKey: sslKey ?? 0)

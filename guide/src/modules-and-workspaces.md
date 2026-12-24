@@ -66,7 +66,8 @@ points to the private helper at the call site. Use `metrics.makeSample`
 to apply the library's rule.
 
 For a module used only in inline tests, write
-[`@Test import`](testing-formatting-and-editors.md#test-only-imports).
+[`@Test import`](testing-formatting-and-editors.md#test-only-imports). A file
+whose name ends in `_tests.finch` is [for tests as a whole](testing-formatting-and-editors.md#test-files).
 An import is local to its module. Consumers declare their own imports.
 
 ## Ownership across module boundaries
@@ -125,8 +126,9 @@ test_fixtures = { path = "../test_fixtures" }
 
 Packages listed under `[dev-dependencies]` are linked **only** during `finch test`, keeping production binaries lean.
 
-An inline test can use `@Test import test_fixtures` anywhere in the
-package's module. Put the declaration beside one of its uses so
+A [test file](testing-formatting-and-editors.md#test-files) such as
+`orders_tests.finch` imports it with `import test_fixtures`. An inline test
+can use `@Test import test_fixtures` anywhere in the package's module. Put the declaration beside one of its uses so
 [`finch lint`](testing-formatting-and-editors.md#checking-imports)
 can identify both unused and misplaced imports. An integration suite in `tests/` has its own imports.
 `finch check`, `finch build` and `finch run` skip development dependencies.

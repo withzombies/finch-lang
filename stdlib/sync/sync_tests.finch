@@ -1,7 +1,7 @@
 // Locks, semaphores and service calls.
 
-@Test import sync
-@Test import tasks
+import sync
+import tasks
 
 @Test
 func counterBalancesNestingFailureAndCancellation() {

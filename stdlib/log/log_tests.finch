@@ -1,6 +1,6 @@
 // Formatting and logger configuration.
 
-@Test import mem
+import mem
 
 @Test
 func logLevelOrderingAndRanks() {

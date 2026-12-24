@@ -230,6 +230,20 @@ impl PackageInput {
     }
 }
 
+/// Does everything in a file of this name belong to the tests of its module?
+pub fn is_test_file(name: &str) -> bool {
+    name.ends_with("_tests.finch")
+}
+
+impl PackageInput {
+    /// A module that is one file on its own is a program or an integration
+    /// suite. Its name says nothing about what is in it.
+    pub fn belongs_to_tests(&self, module: &ModuleInput, file: &str) -> bool {
+        let is_program = module.name == self.root_module_name && module.files.len() == 1;
+        is_test_file(file) && !is_program
+    }
+}
+
 /// Only a test graph checks inline tests in the selected package. Upstream
 /// packages and embedded standard modules always use their production graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,6 +275,10 @@ pub struct LoadedModule {
     pub package_name: String,
     pub name: String,
     pub files: Vec<SourceFile>,
+    /// Those of `files` that belong to the tests as a whole.
+    pub test_files: Vec<FileId>,
+    /// Name and text of every test file, also when `files` leaves them out.
+    pub test_sources: Vec<(String, String)>,
     /// Direct import edges `(imported_module_name, import_span)`.
     pub raw_imports: Vec<(String, Span)>,
     /// Source locations for diagnostics, including in production builds.
@@ -677,10 +695,28 @@ fn load_package_input(
         let mut raw_imports = Vec::new();
         let mut raw_test_imports = Vec::new();
         let include_tests = graph.includes_tests(pkg_id, mid == root_module);
+        let mut test_files = Vec::new();
+        let mut test_sources = Vec::new();
 
         for (file_name, source) in mod_in.files.iter().chain(&siblings) {
+            let for_tests = is_test_file(file_name)
+                && (!siblings.is_empty() || input.belongs_to_tests(mod_in, file_name));
+            if for_tests {
+                test_sources.push((file_name.clone(), source.clone()));
+                if !include_tests {
+                    continue;
+                }
+            }
             let file_id: FileId = source_map.add_file(file_name.clone(), source.clone());
             let mut sf = parse_with_target(file_id, source, target, bag);
+            if for_tests {
+                test_files.push(file_id);
+                for decl in &mut sf.decls {
+                    if let DeclKind::Import(import) = &mut decl.kind {
+                        import.is_test = true;
+                    }
+                }
+            }
             sf.decls.retain(|decl| {
                 if let DeclKind::Import(imp) = &decl.kind {
                     let imported = imp.path.dotted();
@@ -722,6 +758,8 @@ fn load_package_input(
                 package_name: pkg_name,
                 name: mod_in.name.clone(),
                 files: parsed_files,
+                test_files,
+                test_sources,
                 raw_imports,
                 raw_test_imports,
                 resolved_imports: Vec::new(),
@@ -812,7 +850,7 @@ fn load_package_input(
         let files_to_load: Vec<(&'static str, &'static str)> = embedded_files
             .iter()
             .copied()
-            .filter(|(path, _)| !standalone_paths.contains(*path))
+            .filter(|(path, _)| !is_test_file(path) && !standalone_paths.contains(*path))
             .collect();
         if files_to_load.is_empty() {
             continue;
@@ -873,6 +911,8 @@ fn load_package_input(
                 package_name: "std".to_string(),
                 name: mod_name.to_string(),
                 files: parsed_files,
+                test_files: Vec::new(),
+                test_sources: Vec::new(),
                 raw_imports,
                 raw_test_imports: Vec::new(),
                 resolved_imports,

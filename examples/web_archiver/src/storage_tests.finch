@@ -5,7 +5,7 @@ import fs
 import http
 import io
 import tasks
-@Test import tempfile
+import tempfile
 import time
 
 @Test

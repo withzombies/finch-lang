@@ -1,7 +1,7 @@
 // Files and parts of files as replies.
 
-@Test import fs
-@Test import tempfile
+import fs
+import tempfile
 
 // Bytes that tell where they are.
 func numbered(_ count: Int) -> String {

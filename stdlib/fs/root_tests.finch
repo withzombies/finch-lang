@@ -1,5 +1,5 @@
-@Test import tasks
-@Test import time
+import tasks
+import time
 
 // Exercise rooted access, staged output and publication of copied directory trees.
 

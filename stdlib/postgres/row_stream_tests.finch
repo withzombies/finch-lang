@@ -1,6 +1,6 @@
 // The messages of `withRows`, byte for byte, and a reply that arrives in pieces.
 
-@Test import tasks
+import tasks
 
 let pgIdle: UInt8 = 73
 

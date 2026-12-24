@@ -129,7 +129,7 @@ source and its uses determine whether an edit is available.
 | `L0010` | `deep-nesting` | Default | No | Flatten control flow nested more than four levels deep. |
 | `L0011` | `prefer-guard-early-return` | Default | No | Use a guard to exit a loop iteration or flatten nested conditions. |
 | `L0012` | `single-line-if-else-statement` | Default | No | Expand a single-line if/else statement or bind its result. |
-| `L0013` | `redundant-test-import` | Default | Yes | Remove a test import already covered by a regular import. |
+| `L0013` | `redundant-test-import` | Default | Yes | Remove `@Test` from an import that is for tests anyway, or that a regular import covers. |
 | `L0014` | `file-too-long` | Default | No | Split source files longer than 500 lines. |
 | `L0015` | `unused-import` | Default | Yes | Remove unused imports or move them to the file that uses them. |
 | `L0016` | `prefer-tuple-destructuring` | Default | Yes | Bind tuple elements by name instead of reading several positions. |

@@ -1,8 +1,8 @@
 // Examples of scoped files, buffered reads and loopback connections.
 
-@Test import fs
-@Test import tempfile
-@Test import time
+import fs
+import tempfile
+import time
 
 @Test
 func ioErrorVariantsAndMissingFileNotFound() {

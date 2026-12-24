@@ -1,8 +1,8 @@
 // Error 1213 rolls back the whole transaction, and error 1205 usually only the statement. An
 // error packet does not say so, and the status flags of the next ping do.
 
-@Test import tasks
-@Test import time
+import tasks
+import time
 
 // Answers like InnoDB and keeps the texts that it received, and those that it stored.
 class MyLedger {

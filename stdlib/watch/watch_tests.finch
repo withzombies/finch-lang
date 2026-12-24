@@ -1,6 +1,6 @@
 // Examples of file changes, multiple polls, overflow and cleanup on exit.
 
-@Test import tempfile
+import tempfile
 
 func hasEventKind(_ events: [WatchEvent], _ kind: WatchEventKind) -> Bool {
     var i = 0

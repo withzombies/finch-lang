@@ -1,6 +1,6 @@
 // Examples of reading, writing and rejecting invalid archives.
 
-@Test import fs
+import fs
 
 func sample() -> Result<[UInt8], ArchiveError> {
     let buffer = bytes.ByteWriter.empty()

@@ -1,6 +1,6 @@
 // A connection keeps its prepared statements. Nothing of an earlier execution may show.
 
-@Test import tempfile
+import tempfile
 
 @Test
 func sqliteBatchStopsAtTheFirstErrorAndKeepsWhatRanBefore() -> Result<Void, sql.SqlError> {

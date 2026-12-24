@@ -41,6 +41,7 @@ pub(super) fn collect<'src>(
     decls: impl Iterator<Item = &'src Decl>,
     bag: &mut DiagnosticBag,
 ) {
+    ctx.show_tests();
     let Some(module) = ctx.modules.get(&mid) else {
         return;
     };

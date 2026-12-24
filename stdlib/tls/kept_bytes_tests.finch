@@ -1,7 +1,7 @@
 // A cancelled reader must not lose records that have left the link.
 
 import io
-@Test import tasks
+import tasks
 import time
 
 // Cancel the reader after the bytes have left the link. A write can be made to

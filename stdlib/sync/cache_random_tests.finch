@@ -1,8 +1,8 @@
 // Long random runs. One task is compared with a simple model, step by step. Several
 // tasks are checked against what `get` promises.
 
-@Test import random
-@Test import tasks
+import random
+import tasks
 
 // What a cache without a bound would hold.
 struct Known { let value: Int  let since: Int }

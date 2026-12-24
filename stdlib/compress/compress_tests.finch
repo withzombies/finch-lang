@@ -1,6 +1,6 @@
 // Buffer codecs, data errors and output limits.
 
-@Test import random
+import random
 
 func makeZeroPayload(_ count: Int) -> [UInt8] {
     var out: [UInt8] = []

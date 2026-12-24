@@ -1,6 +1,6 @@
 // Exercise both native loopback families and the two-buffer datagram result.
 
-@Test import tasks
+import tasks
 
 @Test
 func udpEchoPreservesBinaryPacketsAndRepliesToTheSource() {

@@ -1,7 +1,7 @@
 // Handwritten readers and writers exercise the public codec traits.
 // The built-in JSON codec also supports arrays, dictionaries and Float64.
 
-@Test import tasks
+import tasks
 
 struct CodecSecretAccount {
     let name: String

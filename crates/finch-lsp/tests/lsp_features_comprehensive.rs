@@ -2434,6 +2434,49 @@ fn inline_test_imports_control_completions_definitions_and_related_diagnostics()
 }
 
 #[test]
+fn names_of_a_test_file_are_offered_only_to_tests() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().canonicalize().unwrap().join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(
+        tmp.path().join("finch.toml"),
+        "[package]\nname = \"pages\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let ordinary = "func visits() -> Int { 1 }\nfunc more() -> Int { visits() }";
+    let tests = "import json\nfunc sample() -> Int { 41 }\nfunc again() -> Int { sample() }\n\
+                 @Test func adds() { #expect(json.encode(sample()).isOk) }";
+    let (path, test_path) = (src.join("lib.finch"), src.join("lib_tests.finch"));
+    fs::write(&path, ordinary).unwrap();
+    fs::write(&test_path, tests).unwrap();
+    let (uri, test_uri) = (path_to_file_uri(&path), path_to_file_uri(&test_path));
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    for batch in [h.open(&uri, ordinary), h.open(&test_uri, tests)] {
+        let found: Vec<_> = batch.iter().flat_map(|p| &p.diagnostics).collect();
+        assert!(found.is_empty(), "{found:?}");
+    }
+    let mut offers = |uri: &str, text: &str, after: &str, label: &str| {
+        let found = h.completion(uri, find_pos_after(text, after));
+        found.items.iter().any(|c| c.label.starts_with(label))
+    };
+    // A helper outside `@Test` sees the other helpers and the import.
+    assert!(offers(&test_uri, tests, "again() -> Int { s", "sample("));
+    assert!(offers(&test_uri, tests, "json.", "encode("));
+    assert!(offers(&test_uri, tests, "again() -> Int { ", "visits("));
+    assert!(offers(&uri, ordinary, "more() -> Int { ", "visits("));
+    assert!(!offers(&uri, ordinary, "more() -> Int { ", "sample("));
+
+    let broken = "func visits() -> Int { sample() }";
+    let diagnostics = h.change_full(&uri, 2, broken);
+    let codes: Vec<_> = diagnostics
+        .iter()
+        .flat_map(|d| &d.diagnostics)
+        .map(|d| d.code.as_deref())
+        .collect();
+    assert_eq!(codes, [Some("E0207")], "{diagnostics:#?}");
+}
+
+#[test]
 fn completion_stdlib_module_dot_completion() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("std_dots.finch");

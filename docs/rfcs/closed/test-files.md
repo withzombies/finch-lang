@@ -1,7 +1,8 @@
 # RFC — Everything in a `*_tests.finch` file is test code
 
-**Status** — Proposed, not implemented. *Today* describes the compiler at `6ca47d3d`
-(December 2026). Examples marked `ignore` show the proposed behavior and do not compile.
+**Status** — Implemented on 24 December 2026. See
+[test files](../../../guide/src/testing-formatting-and-editors.md#test-files). *Today* describes
+the compiler at `6ca47d3d`, before the change.
 
 ## Summary
 
@@ -80,12 +81,13 @@ src/pages_tests.finch
 
 Everything in the second file is for tests: imports, helpers and types. It can use what is
 private in the module, and packages from `[dev-dependencies]`. `finch build`, `finch run` and
-programs that import the package never see it.
+programs that import the package never see it. A `pub` helper is there for the tests of the
+other modules in the package.
 
 Ordinary code cannot use anything from it. **Reject**, with this message:
 
 ```text
-error: `sampleVisits` exists only for tests
+error[E0207]: `sampleVisits` exists only for tests
   |
 1 | pub func visits() -> Int { sampleVisits() + 1 }
   |                            ^^^^^^^^^^^^ used by ordinary code
@@ -93,8 +95,6 @@ error: `sampleVisits` exists only for tests
   = note: it is declared in `pages_tests.finch`, and files with this ending belong to the tests
   = help: move it to a file without `_tests` in its name
 ```
-
-The number of the error is not chosen yet.
 
 ## Reference-level explanation
 
@@ -107,23 +107,29 @@ The number of the error is not chosen yet.
 3. **What it sees.** All declarations of its module, including private ones, its own imports, the
    `@Test import` lines of the module and other test files of the module.
 4. **Who sees it.** `@Test` functions anywhere in the module, and test files. Ordinary code gets
-   the error above. This also holds during `finch test`, so that a passing test never hides a
+   error `E0207` above. This also holds during `finch test`, so that a passing test never hides a
    program that does not build.
 5. **Implementations.** An `impl` in a test file exists only for tests too. Ordinary code that
-   relies on it is refused in the same way.
+   relies on it is refused, with the message for a missing implementation. A test file cannot
+   give an ordinary type an `init` or `Drop` (`E0208`). Both would change what ordinary code does
+   with the type during a test run.
 6. **Imports.** `import kit` in a test file is an import for tests (question 76). It no longer
    serves the ordinary files of the module.
-7. **`pub`** has no use in a test file, because nobody can import it. The lint for unused code
-   may report it later. It is not an error, so that a file can be renamed.
+7. **`pub`** shares a declaration with the tests of the other modules in the package. The first
+   text of this RFC said that it has no use. Folio showed the opposite: tests in three modules
+   use the picture that `storage/image_formats_tests.finch` makes.
+8. **One file alone.** A module that is one file, such as a suite in `tests/`, is a program. Its
+   name says nothing about what is in it.
 
 `@Test` still marks the functions that run. `@Test` functions and `@Test import` in ordinary
 files keep their rules.
 
 **In the compiler.** `load_package` in `finch-sema/src/module_loader.rs` already drops `@Test`
-functions and imports unless the graph includes tests. It would drop whole files at the same
-place. In a graph with tests each declaration keeps a mark, and name lookup from ordinary code
-refuses it. The standard library follows the same rule, so its test files need the same
-check. `finch-pkg` leaves the files out of the fingerprint of a build. The editor shows them
+functions and imports unless the graph includes tests. It drops whole files at the same place.
+In a graph with tests, `collect/test_files.rs` keeps a second set of names, members and
+implementations without those of tests, and exchanges the two before each declaration. Lookup
+itself does not change, so ordinary code finds in `finch test` what it finds in `finch build`.
+The standard library follows the same rule. `finch-pkg` leaves the files out of the fingerprint of a build. The editor shows them
 as it shows `@Test` functions. Generated code and the runtime do not change, so nothing
 changes for tasks, memory or workers.
 
@@ -149,7 +155,7 @@ changes for tasks, memory or workers.
   and `impl`.
 - **Infer it.** A helper that only tests call could count as test code. An edit somewhere else
   could then change what a helper may use. The
-  [RFC about test imports](../closed/test-only-imports.md) turned this down for the same reason.
+  [RFC about test imports](test-only-imports.md) turned this down for the same reason.
 - **A library instead of a language change.** Helpers in a package of their own work today, and
   stay right for helpers that several packages share. They cannot see private declarations.
 - **Do nothing.** Every program can be written. Tests with helpers repeat code or move to
@@ -183,8 +189,6 @@ discussion. This proposal does not allow it either.
 - A mistake in a test file does not stop `finch build`, and an edit there leaves it `Fresh`.
 - The tests of a dependency are never loaded.
 - The library suites run the same number of tests as before. Wisps passes all its tests.
-- **Stop** if the mark for `impl` cannot be checked in ordinary code without slowing the check of
-  all programs. The rule for functions, types and imports could then land first.
 
 ## Plan
 
@@ -196,13 +200,14 @@ discussion. This proposal does not allow it either.
 
 Steps 1 and 2 land together, since a helper needs both.
 
-## Unresolved questions
+## Decisions
 
-- **75.** Should every file in `src/` whose name ends in `_tests.finch` count as test code?
-  *Recommendation: yes.*
-- **76.** Should an ordinary `import` in such a file count as an import for tests? `@Test import`
-  would mean the same there, and a lint with an automatic fix would remove the `@Test`.
-  *Recommendation: yes. The file already says it.*
+Ryan answered both on 24 December 2026.
+
+- **75.** Should every file in `src/` whose name ends in `_tests.finch` count as test code? **Yes.**
+- **76.** Should an ordinary `import` in such a file count as an import for tests? **Yes.**
+  `@Test import` means the same there, and the lint `L0013` with its automatic fix writes
+  `import`.
 
 ## Future possibilities
 
@@ -221,11 +226,12 @@ somebody needs it for real integration tests.
   text search. The check took 11.7 s with the files and 10.2 s without, once each on a busy
   machine.
 - **Read**: the module loader and the linked pages for Go, Rust, Kotlin, Gradle and Zig.
-- **Not checked**: whether ordinary code of the standard library uses a test file, other
-  programs than Wisps, and the cost of the mark for `impl`.
+- **After the change**, on macOS arm64: the library runs the same number of tests in each module.
+  Its one mistake was `json.finch`, which used the `import json` of its test file. Wisps gives
+  the same test results with the old and the new compiler, without an edit.
 
 ## References
 
-- [Imports used only by inline tests](../closed/test-only-imports.md)
+- [Imports used only by inline tests](test-only-imports.md)
 - [Test-only imports in the guide](../../../guide/src/testing-formatting-and-editors.md#test-only-imports)
 - The linked pages under *Prior art*

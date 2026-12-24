@@ -1,7 +1,7 @@
 // Lines whose end is late or missing, over a loopback connection.
 
-@Test import tasks
-@Test import time
+import tasks
+import time
 
 @Test
 func aLateLineAndATooLongLineKeepTheirBytes() {

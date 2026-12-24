@@ -1383,7 +1383,7 @@ fn lint_tests_identifies_misplaced_import_and_respects_allow() {
     for expected in [
         "L0015",
         "lib.finch",
-        "move `@Test import json` to `prices_tests.finch`",
+        "move `import json` to `prices_tests.finch`",
     ] {
         assert!(stderr.contains(expected), "{stderr}");
     }

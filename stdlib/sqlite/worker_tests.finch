@@ -1,7 +1,7 @@
 // A task that has started stays on its worker. A long statement on that worker must still let
 // it go on, because it may be the one that cancels the statement.
 
-@Test import tasks
+import tasks
 
 let numbers = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000000)"
 

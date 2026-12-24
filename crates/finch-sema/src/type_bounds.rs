@@ -311,9 +311,14 @@ pub(crate) fn check_function(
     }
 }
 
-pub(crate) fn check_declarations(ctx: &SemaContext, module: &HirModule, bag: &mut DiagnosticBag) {
+pub(crate) fn check_declarations(
+    ctx: &mut SemaContext,
+    module: &HirModule,
+    bag: &mut DiagnosticBag,
+) {
     let env = WhereEnv::default();
     for binding in &module.module_lets {
+        ctx.look_from(binding.span, false);
         let mut bounds = Bounds::new(ctx, &env, bag);
         bounds.check(&binding.ty, binding.span);
         visit_expr(&binding.init, &mut |expr: &HirExpr| bounds.expression(expr));
@@ -329,6 +334,7 @@ pub(crate) fn check_declarations(ctx: &SemaContext, module: &HirModule, bag: &mu
                 .map(|c| (&c.generics, &c.fields, c.span)),
         )
     {
+        ctx.look_from(span, false);
         let env = WhereEnv::build(ctx, generics, &[], span, bag);
         let mut bounds = Bounds::new(ctx, &env, bag);
         for field in fields {
@@ -339,6 +345,7 @@ pub(crate) fn check_declarations(ctx: &SemaContext, module: &HirModule, bag: &mu
         }
     }
     for e in &module.enums {
+        ctx.look_from(e.span, false);
         let env = WhereEnv::build(ctx, &e.generics, &[], e.span, bag);
         let mut bounds = Bounds::new(ctx, &env, bag);
         for case in &e.cases {
@@ -348,6 +355,7 @@ pub(crate) fn check_declarations(ctx: &SemaContext, module: &HirModule, bag: &mu
         }
     }
     for alias in &module.type_aliases {
+        ctx.look_from(alias.span, false);
         let env = WhereEnv::build(ctx, &alias.generics, &[], alias.span, bag);
         Bounds::new(ctx, &env, bag).check(&alias.target, alias.span);
     }

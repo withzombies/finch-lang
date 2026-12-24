@@ -1,6 +1,6 @@
 // Several tasks use one connection. Each must get the answer to its own query.
 
-@Test import tasks
+import tasks
 
 func sharedPgConn(_ stream: connections.WireStream) -> PostgresConn {
     PostgresConn.over(stream, PostgresState(serverParams: Mutex([:]), txStatus: Atomic(73)))

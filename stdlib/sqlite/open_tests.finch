@@ -1,6 +1,6 @@
 // Every connection that Finch opens follows the same rules, alone or in a pool.
 
-@Test import tempfile
+import tempfile
 
 func settings<DB: sql.SqlExecutor>(_ db: DB) -> Result<[Int], sql.SqlError> {
     .ok([

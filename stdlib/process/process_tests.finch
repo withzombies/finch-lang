@@ -16,9 +16,9 @@ func runCountPipelineVia<R: ProcessRunner>(_ runner: R, text: String) -> Result<
     return okOut.stdoutTrimmed()
 }
 
-@Test import fs
-@Test import tasks
-@Test import tempfile
+import fs
+import tasks
+import tempfile
 
 @Test
 func useExistingChildOnErrorAndCancellation() {

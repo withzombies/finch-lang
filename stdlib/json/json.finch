@@ -13,6 +13,8 @@
 // }
 // ```
 
+import json
+
 /// One step from a JSON value to a value inside it. Encoded as JSON, a key is a
 /// string and a position is a number.
 pub enum PathStep: Equatable, Hashable, Debug {

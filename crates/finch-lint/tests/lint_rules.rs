@@ -79,6 +79,39 @@ fn l0013_test_imports_are_redundant_only_in_the_same_module() {
 }
 
 #[test]
+fn imports_of_a_test_file_need_no_attribute() {
+    use finch_sema::PackageInput;
+    let test =
+        |import: &str| format!("{import}\n@Test func quotes() {{ let _ = json.quote(\"x\") }}");
+    let lint = |ordinary: &str, tests: String| {
+        let mut input = PackageInput::single_file("lib.finch", ordinary);
+        input.modules[0]
+            .files
+            .push(("lib_tests.finch".into(), tests));
+        let report = finch_lint::lint_package(&input, &LintConfig::new());
+        (
+            report.diagnostics.warning_count(),
+            report.render(ColorMode::Plain),
+        )
+    };
+    let uses = "import json\nfunc useJson() { let _ = json.quote(\"x\") }";
+    for ordinary in ["", uses] {
+        let (count, text) = lint(ordinary, test("import json"));
+        assert_eq!(count, 0, "{text}");
+        let (count, text) = lint(ordinary, test("@Test import json"));
+        assert_eq!(count, 1, "{text}");
+        assert!(
+            text.contains("L0013") && text.contains("write `import json`"),
+            "{text}"
+        );
+    }
+    // The ordinary file does not need an import that only the tests use.
+    let (count, text) = lint("import json", test("import json"));
+    assert_eq!(count, 1, "{text}");
+    assert!(text.contains("remove `import json` here"), "{text}");
+}
+
+#[test]
 fn hard_compile_error_short_circuits_linting() {
     let src = "func main() {\n    var x = 1\n    let bad: Int = \"nope\"\n}\n";
     let report = lint_source("bad.finch", src, &LintConfig::new());
@@ -1045,12 +1078,12 @@ fn sibling_import_points_to_the_file_that_needs_it() {
         assert_eq!(report.warning_count, 1, "{rendered}");
         assert!(rendered.contains("L0015"), "{rendered}");
         assert!(
-            rendered.contains(&format!("move `{declaration}` to `decimal_tests.finch`")),
+            rendered.contains("move `import json` to `decimal_tests.finch`"),
             "{rendered}"
         );
         assert!(!rendered.contains("remove"), "{rendered}");
 
-        input.modules[0].files[1].1 = format!("{declaration}\n{body}");
+        input.modules[0].files[1].1 = format!("import json\n{body}");
         let duplicate = finch_lint::lint_package(&input, &LintConfig::new());
         let rendered = duplicate.render(ColorMode::Plain);
         assert_eq!(duplicate.warning_count, 1, "{rendered}");

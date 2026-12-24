@@ -1,6 +1,6 @@
 // Examples of instants, clocks, durations and serialization.
 
-@Test import json
+import json
 
 @Test
 func instantPreEpochNormalizationAndEpochMillisRoundtrip() {

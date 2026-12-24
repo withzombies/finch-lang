@@ -1,6 +1,7 @@
 # RFC — Imports used only by inline tests
 
 **Status** — Implemented. See [test-only imports](../../../guide/src/testing-formatting-and-editors.md#test-only-imports) and [development dependencies](../../../guide/src/modules-and-workspaces.md#local-dependencies-and-dev-dependencies).
+Since 24 December 2026 a helper can stand in a [test file](test-files.md).
 The original proposal below records the previous behavior and motivation.
 
 ## Does importing time bring in JSON?

@@ -148,14 +148,65 @@ func clampsNegativeSamples() {
 Run `finch test --test metrics_api` from the package root. The package
 tool builds the library and makes `import metrics` available to the test.
 
+### Test files
+
+Put a few short tests beside the code that they check. For more, make a file
+whose name ends in `_tests.finch`:
+
+```text
+src/pages.finch
+src/pages_tests.finch
+```
+
+Everything in the second file is for tests: imports, helper functions and
+types. `finch build`, `finch check`, `finch run` and the consumers of the
+package leave it out, and an edit there does not compile the program again.
+
+```finch
+import json
+
+struct Visit: Encode, Decode, Equatable, Debug { let page: String }
+
+func sample() -> Visit { Visit(page: "home") }
+
+@Test
+func visitsSurviveJson() -> Result<Void, JsonError> {
+    let text = json.encode(sample())?
+    let back: Visit = json.decode(text)?
+    #expect(back == sample())
+    return .ok(())
+}
+```
+
+A test file can use what is private in its module, and the packages in
+[`[dev-dependencies]`](modules-and-workspaces.md#local-dependencies-and-dev-dependencies).
+It can also add an `impl` for tests to a type of the module, but not an `init`
+or `Drop`, because these would change the type for ordinary code too (`E0208`).
+Mark a helper `pub` to use it in the tests of other modules of the package.
+
+**Reject** a call of `sample()` in `pages.finch`. Ordinary code cannot use what
+stands in a test file, also not during `finch test`:
+
+```text
+error[E0207]: `sample` exists only for tests
+ --> src/pages.finch:1:28
+  |
+1 | pub func first() -> Int { sample() + 1 }
+  |                           ^^^^^^^^ used by ordinary code
+  |
+  = note: it is declared in `pages_tests.finch`, and files with this ending belong to the tests
+  = help: move it to a file without `_tests` in its name
+```
+
+Only the ending `_tests.finch` counts. A file in `tests/` is a program of its
+own, whatever its name is.
+
 ### Test-only imports
 
-Use `@Test import` when only the inline tests need a module. All `@Test`
-functions in the same directory can use that import, even in another file.
-Keep it in a file that uses it. If only `decimal_tests.finch` calls
-`json.decode`, put `@Test import json` there. An ordinary helper outside
-an `@Test` function still needs a regular import, even in a file named
-`*_tests.finch`.
+In a file with ordinary code, use `@Test import` when only the `@Test`
+functions need a module. All `@Test` functions and test files in the same
+directory can use that import. An `import` in a test file is for tests in any
+case and needs no `@Test`.
 
 For example, the following test encodes a duration as JSON and checks that
 decoding it gives back the same duration.
@@ -185,7 +236,7 @@ func durationRoundTrip() {
 omit its test functions and their imports. An application that imports
 `time` alone can use `Duration` without loading JSON for this round trip.
 
-**Reject.** The helper below is an ordinary function. Even when only
+**Reject.** The helper below stands in an ordinary file. Even when only
 a test calls it, the compiler reports `E0214` at `json.encode` and points
 to the test-only import.
 
@@ -202,8 +253,8 @@ func encodes() {
 }
 ```
 
-Keep the operation inside a test or move the helper into an integration
-suite. If ordinary code needs JSON, write `import json` once. Tests share
+Keep the operation inside a test or move the helper into a test file. If
+ordinary code needs JSON, write `import json` once. Tests share
 that import. For a test helper package, also declare it in
 [`[dev-dependencies]`](modules-and-workspaces.md#local-dependencies-and-dev-dependencies).
 
@@ -460,7 +511,7 @@ Run `finch test` after editing.
 | `L0010` | `deep-nesting` | Control-flow or closure nesting depth exceeding 4; flatten with `guard let`, `?`, or helper functions. |
 | `L0011` | `prefer-guard-early-return` | Trailing `if` in a loop body or nested `if let` pyramid; prefer `guard ... else { continue }` or `guard let`. |
 | `L0012` | `single-line-if-else-statement` | Statement-level `if`/`else` written on a single line; format across multiple lines or bind a value with `let x = if ...`. |
-| `L0013` | `redundant-test-import` | Remove `@Test import` when the same module already has an ordinary import of that dependency. |
+| `L0013` | `redundant-test-import` | Remove `@Test import` when an ordinary import of the module covers it. In a `*_tests.finch` file write `import`. |
 | `L0014` | `file-too-long` | A source file exceeds 500 lines, including comments, blank lines and tests. |
 | `L0015` | `unused-import` | Remove an unused `import` or `@Test import`. Move it when a sibling file still relies on it. |
 | `L0016` | `prefer-tuple-destructuring` | Name the elements of a local tuple when you read several positions and never use the tuple as a whole. |

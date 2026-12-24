@@ -872,7 +872,7 @@ func main() {
     let _ = codec.CodecPoint(x: 1, y: 2)
 }
 "#,
-        "is private",
+        "module `codec` has no function `CodecPoint`",
     );
 }
 

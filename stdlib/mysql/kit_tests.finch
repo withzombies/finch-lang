@@ -2,7 +2,7 @@
 // `SLOW n`, `BEGIN`, `ROLLBACK` and `BYE`.
 
 // A type of its own, so that these questions do not become part of the public driver.
-@Test import time
+import time
 
 struct MyTested { let server: MySqlServer }
 

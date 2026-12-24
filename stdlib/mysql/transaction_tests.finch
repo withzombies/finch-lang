@@ -1,8 +1,8 @@
 // The server's status flags say whether a transaction is open. The driver and
 // the pool trust them and not the text of the statement.
 
-@Test import tasks
-@Test import time
+import tasks
+import time
 
 func isTransactionError<T>(_ result: Result<T, sql.SqlError>) -> Bool {
     match result { case .err(.transaction(_)) => true case _ => false }

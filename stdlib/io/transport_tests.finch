@@ -1,6 +1,6 @@
 // Check short reads and writes, memory transports and loopback sockets.
 
-@Test import tasks
+import tasks
 import time
 
 // Exercise the two directions independently with a short-reading source.

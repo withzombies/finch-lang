@@ -1,7 +1,7 @@
 // SQL queries and parameter binding.
 
-@Test import fs
-@Test import tempfile
+import fs
+import tempfile
 
 func liveDatabase(_ id: Int) -> Bool {
     let empty: [UInt8] = []

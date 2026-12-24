@@ -613,16 +613,18 @@ fn find_innermost_pattern(
     }
 }
 
-/// Test-only names are available in the test's body, including when an
+/// Test-only names are available in test files and in a test's body, including when an
 /// incomplete expression left the current HIR without a resolved call.
 pub fn in_test_body(snap: &AnalysisSnapshot, file: FileId, offset: BytePos) -> bool {
-    snap.ast_files.get(&file).is_some_and(|ast| {
-        ast.decls.iter().any(|decl| {
-            matches!(&decl.kind,
+    let here = Span::from_offsets(file, offset.raw(), offset.raw());
+    snap.ctx.in_test_file(here)
+        || snap.ast_files.get(&file).is_some_and(|ast| {
+            ast.decls.iter().any(|decl| {
+                matches!(&decl.kind,
             ast::DeclKind::Func(func) if func.is_test && func.body.as_ref()
                 .is_some_and(|body| span_contains_inclusive(body.span, offset)))
+            })
         })
-    })
 }
 
 /// Resolves a nominal type/trait/alias name visible from `module_id` in `ctx`.
@@ -633,14 +635,11 @@ pub fn resolve_visible_type(
     in_test: bool,
 ) -> Option<DefId> {
     if let Some(scope) = ctx.modules.get(&module_id) {
-        if let Some(&def_id) = scope.types.get(name) {
+        let names = scope.names(in_test);
+        if let Some(&def_id) = names.types.get(name) {
             return Some(def_id);
         }
-        for &imp in scope
-            .imports
-            .iter()
-            .chain(scope.test_imports.iter().filter(|_| in_test))
-        {
+        for &imp in &names.imports {
             if let Some(imp_scope) = ctx.modules.get(&imp)
                 && let Some(&def_id) = imp_scope.types.get(name)
             {
@@ -689,11 +688,7 @@ pub fn resolve_module_qualifier(
     in_test: bool,
 ) -> Option<ModuleId> {
     let scope = ctx.modules.get(&module_id)?;
-    scope
-        .imported_names
-        .get(qualifier)
-        .or_else(|| scope.test_imported_names.get(qualifier).filter(|_| in_test))
-        .copied()
+    scope.names(in_test).imported_names.get(qualifier).copied()
 }
 
 /// Ensures `selection` is strictly inside `outer`, clamping safely to maintain the

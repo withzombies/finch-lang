@@ -110,8 +110,8 @@ pub fn extensions<'a>(
     ];
     let visible = module == ModuleId::STD_RANGES
         || ctx.modules.get(&module).is_some_and(|home| {
-            home.imports.contains(&ModuleId::STD_RANGES)
-                || in_test && home.test_imports.contains(&ModuleId::STD_RANGES)
+            let imports = &home.names(in_test).imports;
+            imports.contains(&ModuleId::STD_RANGES)
         });
     NAMES.iter().copied().filter_map(move |name| {
         if !visible {

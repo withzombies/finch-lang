@@ -1,7 +1,7 @@
 // Check authentication, command pipelining and pool use on loopback connections.
 
-@Test import io
-@Test import tasks
+import io
+import tasks
 
 @Test
 func testLoopbackAuthAndSelectIsolation() {

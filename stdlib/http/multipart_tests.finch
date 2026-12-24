@@ -1,5 +1,5 @@
-@Test import bytes
-@Test import tasks
+import bytes
+import tasks
 
 // What a form says, as text: one line for each part, then "end" or the error.
 func readForm(_ body: BodyReader, _ mark: String, pieces: Int = 16_384) -> String {

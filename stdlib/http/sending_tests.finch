@@ -1,7 +1,7 @@
 // Servers that answer early, send back what they receive, or cut the connection. Each
 // one is a raw socket, so it decides what is on the wire and when.
 
-@Test import tempfile
+import tempfile
 
 struct RawSite {
     let url: String

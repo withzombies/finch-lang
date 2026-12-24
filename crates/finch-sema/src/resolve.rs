@@ -428,7 +428,10 @@ pub fn resolve_unqualified_call(
         return FreeCallResolution::Error;
     }
 
-    if let Some(diag) = ctx.test_std_item_error(mid, base_name, call_span, false) {
+    if let Some(diag) = ctx
+        .test_file_item_error(mid, base_name, call_span)
+        .or_else(|| ctx.test_std_item_error(mid, base_name, call_span, false))
+    {
         bag.emit(diag);
         return FreeCallResolution::Error;
     }
@@ -566,11 +569,12 @@ pub fn resolve_qualified_call(
         return FreeCallResolution::Error;
     }
 
-    bag.emit(
+    let error = ctx.test_file_item_error(target_mid, base_name, call_span);
+    bag.emit(error.unwrap_or_else(|| {
         Diagnostic::error(format!("module `{mod_name}` has no function `{base_name}`"))
             .with_code("E0233")
-            .with_primary_label(call_span, "not found in module"),
-    );
+            .with_primary_label(call_span, "not found in module")
+    }));
     FreeCallResolution::Error
 }
 

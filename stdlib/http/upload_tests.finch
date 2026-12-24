@@ -1,6 +1,6 @@
 // Exercise the same upload writer against both recording and live transports.
 
-@Test import tempfile
+import tempfile
 
 @Test
 func multipartPreservesOrderBytesAndFileNamesWithoutDirectories() {

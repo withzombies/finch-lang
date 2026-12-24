@@ -111,10 +111,10 @@ examples/web_archiver/
     ├── storage.finch          # Stream files, publish them and recover
     ├── manifest.finch         # SQLite rows and JSON records
     ├── logger.finch           # ArchiverLogFormatter and trace waterfall
-    ├── archiver_test.finch    # Offline crawls and competing workers
-    ├── url_rewrite_test.finch # CLI options, paths and links
-    ├── storage_test.finch     # Interrupted downloads and recovery
-    └── report_test.finch      # Logs, traces and SQL
+    ├── archiver_tests.finch   # Offline crawls and competing workers
+    ├── url_rewrite_tests.finch # CLI options, paths and links
+    ├── storage_tests.finch    # Interrupted downloads and recovery
+    └── report_tests.finch     # Logs, traces and SQL
 ```
 
 The manifest `finch.toml` needs only the package name and version. All

@@ -1,6 +1,6 @@
 // Callbacks of a concurrent map hold their own key and nothing else.
 
-@Test import tasks
+import tasks
 
 // The first keys of `prefix` that share a shard with `key`.
 func neighbours(_ key: String, _ prefix: String, count: Int) -> [String] {

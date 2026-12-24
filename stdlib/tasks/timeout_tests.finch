@@ -1,6 +1,6 @@
 // What `withTimeout` promises about the task, the limit and a late result.
 
-@Test import crypto
+import crypto
 
 // A plain class with a mutable field is not `Send`. A block that could run on
 // another task would not compile with it.

@@ -184,7 +184,19 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
     check_iteration_conflicts(ctx, bag);
 
     // 8. Validate associated-type bounds (e.g. `associatedtype Iter: Cursor`) and supertraits!
+    ctx.separate_test_implementations();
+    ctx.hide_tests();
+    check_requirements(ctx, false, bag);
+    ctx.show_tests();
+    check_requirements(ctx, true, bag);
+}
+
+/// Check the conformances of ordinary code or those of test files.
+fn check_requirements(ctx: &SemaContext, of_tests: bool, bag: &mut DiagnosticBag) {
     for conf in &ctx.conformances {
+        if ctx.in_test_file(conf.span) != of_tests {
+            continue;
+        }
         let where_env =
             WhereEnv::build(ctx, &conf.generics, &conf.where_predicates, conf.span, bag);
         if let Some(tinfo) = ctx.traits.get(&conf.trait_def) {

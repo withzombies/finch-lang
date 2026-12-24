@@ -904,17 +904,14 @@ fn complete_leading_dot(
     // 2. Visible user enum cases from current module and imported modules.
     let mut visible_mods = vec![mod_id];
     if let Some(scope) = snap.ctx.modules.get(&mod_id) {
-        visible_mods.extend(scope.imports.iter().copied());
-        if in_test {
-            visible_mods.extend(scope.test_imports.iter().copied());
-        }
+        visible_mods.extend(scope.names(in_test).imports.iter().copied());
     }
     for mid in visible_mods {
         let Some(scope) = snap.ctx.modules.get(&mid) else {
             continue;
         };
         let same_mod = mid == mod_id;
-        for &def_id in scope.types.values() {
+        for &def_id in scope.names(in_test).types.values() {
             let Some(en) = snap.ctx.enums.get(&def_id) else {
                 continue;
             };
@@ -989,12 +986,7 @@ fn complete_identifiers(
     };
     let standard_imports = scope
         .into_iter()
-        .flat_map(|scope| {
-            scope
-                .imports
-                .iter()
-                .chain(scope.test_imports.iter().filter(|_| in_test))
-        })
+        .flat_map(|scope| &scope.names(in_test).imports)
         .filter(|id| {
             snap.ctx
                 .modules
@@ -1008,6 +1000,7 @@ fn complete_identifiers(
         let Some(scope) = snap.ctx.modules.get(&target_mod) else {
             continue;
         };
+        let scope = scope.names(in_test);
         let sort_group = if target_mod == mod_id { "1" } else { "2" };
 
         for ids in scope.funcs_by_base.values() {
@@ -1110,7 +1103,7 @@ fn complete_identifiers(
         if !in_test
             && scope.is_some_and(|scope| {
                 scope.test_import_spans.contains_key(std_mod)
-                    && !scope.imported_names.contains_key(std_mod)
+                    && !scope.names(false).imported_names.contains_key(std_mod)
             })
         {
             continue;
@@ -1123,11 +1116,7 @@ fn complete_identifiers(
         }
     }
     if let Some(scope) = snap.ctx.modules.get(&mod_id) {
-        for imp_name in scope
-            .imported_names
-            .keys()
-            .chain(scope.test_imported_names.keys().filter(|_| in_test))
-        {
+        for imp_name in scope.names(in_test).imported_names.keys() {
             if matches(imp_name) && seen.insert(format!("mod:{imp_name}")) {
                 items.push(CompletionItem {
                     detail: Some("imported module".to_string()),
