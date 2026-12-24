@@ -2,10 +2,15 @@
 """Check that independent tasks do not slow each other down.
 
 stress/parallel_scaling.finch repeats the same work in one task and in eight.
-Except for the workloads in SHARED, nothing is shared, so the time should stay close to that of one task while
-there is a core for each. A much larger ratio means that the runtime or the
-library keeps state that all tasks touch. Each workload counts with its best
-round, so that other programs on the machine do not decide the result.
+Except for the workloads in SHARED, nothing is shared, so the time should stay
+close to that of one task while there is a core for each. A much larger ratio
+means that the runtime or the library keeps state that all tasks touch.
+
+Each workload counts with the median ratio of its rounds. The best round would
+hide a fault that depends on addresses, such as objects of two tasks on one
+cache line, because one lucky round is enough. For the same reason the work on
+shared objects also runs in a process of its own. There the allocator has not
+been used much, and gives small blocks next to each other to different threads.
 
 On Linux a second check runs stress/actor_mutex_values.finch in turn on one
 CPU and on two. Two of its tasks yield in a loop, and each yield may start a
@@ -19,6 +24,7 @@ import argparse
 import os
 from pathlib import Path
 import resource
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -29,6 +35,7 @@ TASKS = 8
 SHARED = {"one-map", "one-cache"}
 RUNS = 30
 SEARCH_LIMIT = 3.5
+ALONE = ["sharedobjects", "sharedclosures"]
 
 
 def build(finchc, runtime, source, program):
@@ -68,8 +75,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--finchc", type=Path, default=ROOT / "target/release/finchc")
     parser.add_argument("--runtime-lib", type=Path)
-    parser.add_argument("--rounds", type=int, default=5)
-    parser.add_argument("--limit", type=float, default=4.0, help="largest accepted ratio")
+    parser.add_argument("--rounds", type=int, default=9)
+    parser.add_argument("--limit", type=float, default=4.0, help="largest accepted median ratio")
     args = parser.parse_args()
 
     finchc = args.finchc.resolve(strict=True)
@@ -86,25 +93,27 @@ def main():
         print(f"skipped: {TASKS} tasks need {TASKS} cores, this machine has {cores}")
         return not alone
 
-    best = {}
+    rounds = {}
     with tempfile.TemporaryDirectory() as work:
         program = Path(work) / "scaling"
         build(finchc, runtime, "parallel_scaling.finch", program)
         for _ in range(args.rounds):
-            output = subprocess.run([program, "--times"], check=True, capture_output=True, text=True).stdout
-            *lines, done = output.splitlines()
-            if done != f"ok parallel_scaling tasks={TASKS}":
-                sys.exit(f"unexpected last line: {done}")
-            for line in lines:
-                name, one, many = line.split()
-                old = best.get(name, (int(one), int(many)))
-                best[name] = (min(old[0], int(one)), min(old[1], int(many)))
+            for only in ([], *([name] for name in ALONE)):
+                output = subprocess.run([program, "--times", *only], check=True, capture_output=True, text=True).stdout
+                *lines, done = output.splitlines()
+                if done != f"ok parallel_scaling tasks={TASKS}" or (len(lines) == 1) != bool(only) or not lines:
+                    sys.exit(f"unexpected output of {only or 'all workloads'}: {output}")
+                for line in lines:
+                    name, one, many = line.split()
+                    rounds.setdefault(f"{name} alone" if only else name, []).append((int(one), int(many)))
 
     slow = []
-    print(f"{'workload':14}{'1 task':>10}{f'{TASKS} tasks':>10}   ratio")
-    for name, (one, many) in best.items():
-        ratio = many / max(one, 1)
-        print(f"{name:14}{one:7} us{many:7} us{ratio:7.1f}x")
+    print(f"{'median of':22}{'1 task':>10}{f'{TASKS} tasks':>10}   ratio    best   worst")
+    for name, times in rounds.items():
+        one, many = (int(statistics.median(column)) for column in zip(*times))
+        ratios = [many / max(one, 1) for one, many in times]
+        ratio = statistics.median(ratios)
+        print(f"{name:22}{one:7} us{many:7} us{ratio:7.1f}x{min(ratios):7.1f}x{max(ratios):7.1f}x")
         if ratio > args.limit and name not in SHARED:
             slow.append(name)
     if slow:

@@ -402,10 +402,12 @@ For the limits of each check, see [how cancellation is verified](../docs/verific
 Tasks that share nothing should not slow each other down. The
 [scaling check](../scripts/test-scaling.py) builds [one program](parallel_scaling.finch)
 that repeats the same work in one task and in eight. It fails when a kind of
-work takes more than four times as long with eight. The usual cause is a
-counter or a lock that the whole process shares. It needs eight cores.
-Two more workloads read one `ConcurrentMap` and one `Cache` from all tasks.
-Their times are shown and have no limit yet.
+work takes more than four times as long with eight, in the median of nine
+runs. The usual cause is a counter or a lock that the whole process shares,
+or two objects on one cache line. The second depends on addresses, so a good
+best run proves nothing. It needs eight cores. Two more workloads read one
+`ConcurrentMap` and one `Cache` from all tasks. Their times are shown and have
+no limit yet.
 
 On Linux the script also runs the [mutex behind an actor](actor_mutex_values.finch)
 30 times on one CPU and 30 times on two. It fails when the runs on two CPUs
@@ -585,7 +587,7 @@ process holding the test's output pipes open.
 | [Task-local cycles](local_cycles.finch) | Check progress in a loop that abandons rings with weak observers and mutexes. Retain a live ring through a child return, then count all final releases after propagation of an unread error. |
 | [Actor cycles](actor_cycles.finch) | Walk two paths around each visiting ring. Verify it can be collected while the home ring it points to stays usable. Check 8,192 individual final releases across 512 rings. |
 | [Mutex behind an actor](actor_mutex_values.finch) | Two tasks replace the values of a mutex while two others look for unreachable actors. The scan reaches the mutex through an idle actor and must never read a value that was freed. |
-| [Calls during a search](actor_pauses.finch) | One actor holds many objects. Call it, or another actor, while the runtime looks for unreachable actors. Then abandon as many objects and take references meanwhile. Then measure how long a yield takes until such a group is freed, and check that its `Drop` ran once. `--times` prints the longest times, and those without a search to compare with. |
+| [Calls during a search](actor_pauses.finch) | One actor holds many objects. Call it, or another actor, while the runtime looks for unreachable actors. Then abandon as many objects and take references meanwhile. Each measurement goes on until a search has freed a group that was abandoned just before, so a time without a search cannot count. Then measure how long a yield takes until such a group is freed, and check that its `Drop` ran once. `--times` prints the longest times, and those without a search to compare with. |
 | [Independent actors](actor_independent.finch) | Eight actors make 640,000 increments. Each caller checks every result against its own sequence. |
 | [Crowded mailbox](actor_mailbox.finch) | 320 callers compete in each of 24 waves. Each issued ticket must point back to its unique owner, even after yielding in a turn. |
 | [Withdrawal](actor_withdraw.finch) | 1,536 cancelled callers leave no effects. A separate ledger checks that the 1,536 surviving callers get every ticket exactly once. The same actor can be used again. |

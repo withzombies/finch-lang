@@ -4,7 +4,8 @@
 // the last two workloads. A
 // workload that slows down has found state that all tasks share, such as a
 // global counter or lock in the runtime. scripts/test-scaling.py checks the
-// ratios. It passes --times to get the microseconds of one task and of all.
+// ratios. It passes --times to get the microseconds of one task and of all,
+// and the names of workloads to run only those.
 
 import json
 import log
@@ -197,6 +198,9 @@ func run(_ work: () -> Int, tasks: Int) -> Int {
 }
 
 func report(_ name: String, tasks: Int, _ work: () -> Int) {
+    // The first argument is the program itself.
+    let named = process.args().dropFirst(1).filter { arg in !arg.hasPrefix("--") }
+    if !named.isEmpty && !named.contains(name) { return }
     let alone = run(work, tasks: 1)
     let together = run(work, tasks: tasks)
     if process.args().contains("--times") { print(f"{name} {alone} {together}") }
