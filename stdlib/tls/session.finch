@@ -21,6 +21,8 @@
 pub class TlsSession {
     let sessionId: Int
     let freed: Atomic<Int> = Atomic(0)
+    // Set while a reply to the peer waits in the session.
+    let owes: Atomic<Int> = Atomic(0)
 }
 
 impl TlsSession {
@@ -72,7 +74,21 @@ impl TlsSession {
         self.feed(ciphertext, holdOutput: false)
     }
 
-    /// Held output stays in the session and comes before its next record.
+    /// Decrypts records that have left the link. A reply to the peer stays in the
+    /// session and comes before its next record, or goes out with `takeReply`. This
+    /// never waits, not even for a task that writes.
+    func receive(_ ciphertext: [UInt8]) -> Result<TlsStepResult, TlsError> {
+        self.feed(ciphertext, holdOutput: true)
+    }
+
+    /// Whether a reply to the peer waits in the session.
+    func owesReply() -> Bool { self.owes.read() > 0 }
+
+    /// The records of a waiting reply, for the caller to send at once.
+    func takeReply() -> Result<[UInt8], TlsError> {
+        .ok((self.feed([], holdOutput: false)?).outboundCiphertext)
+    }
+
     func feed(_ ciphertext: [UInt8], holdOutput: Bool) -> Result<TlsStepResult, TlsError> {
         if self.isClosed() {
             return .err(.closed)
@@ -82,7 +98,10 @@ impl TlsSession {
         if payload.isEmpty {
             return .err(.protocolError("missing state byte in TLS step response"))
         }
-        let state = Int(payload[0])
+        // The third bit reports a reply that was left in the session.
+        let owes = Int(payload[0]) / 4
+        _ = self.owes.add(owes - self.owes.read())
+        let state = Int(payload[0]) % 4
         let (outbound, plaintextOffset) = tlsReadLenU32Bytes(payload, 1)?
         let (plaintext, _) = tlsReadLenU32Bytes(payload, plaintextOffset)?
         return .ok(TlsStepResult(state: state, outboundCiphertext: outbound, plaintext: plaintext))

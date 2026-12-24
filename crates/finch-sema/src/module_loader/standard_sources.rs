@@ -66,6 +66,7 @@ standard_modules! {
         "io/socket",
         "io/shared_file",
         "io/line_tests",
+        "io/kept_bytes_tests",
         "io/shared_file_tests",
         "io/udp",
         "io/udp_tests",
@@ -428,6 +429,7 @@ standard_modules! {
         "tls/tls_tests",
         "tls/lifetime_tests",
         "tls/stream_tests",
+        "tls/kept_bytes_tests",
         "tls/reference_tests",
     ],
     "process" => STD_PROCESS [

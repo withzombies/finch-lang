@@ -403,6 +403,8 @@ registry! {
     rt_tls_server_new ["tls"] (Text, Text, Bytes) -> Bytes, Allocate;
     rt_tls_free ["tls"] (Int) -> Bytes, Release;
     rt_tls_dispose ["tls"] (Int) -> Int, Cleanup;
+    rt_keep_begin ["io", "tls"] () -> Int, Cleanup;
+    rt_keep_end ["io", "tls"] () -> Int, Cleanup;
     rt_tls_self_signed_cert ["tls"] (Text) -> Bytes, Allocate;
     rt_process_run ["process"] (Bytes) -> Bytes, Wait;
     rt_process_stream ["process"] (Bytes) -> Bytes, Blocking;

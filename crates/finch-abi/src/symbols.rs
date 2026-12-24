@@ -389,7 +389,6 @@ runtime_symbols! {
     RT_FINCH_LISTENER_LOCAL_PORT(Ptr) -> I64 = "rt_finch_listener_local_port";
     RT_FINCH_LISTENER_LOCAL_ENDPOINT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_listener_local_endpoint";
     RT_FINCH_LISTENER_CLOSE(Ptr) = "rt_finch_listener_close";
-    RT_FINCH_UDP_RECEIVED(Ptr) = "rt_finch_udp_received";
     RT_FINCH_UDP_CLOSE(Ptr) = "rt_finch_udp_close";
     RT_FINCH_SOCKET_IS_QUIET(Ptr) -> I8 = "rt_finch_socket_is_quiet";
     RT_FINCH_SOCKET_CLOSE(Ptr) = "rt_finch_socket_close";

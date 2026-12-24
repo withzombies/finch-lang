@@ -16,6 +16,12 @@ import bytes
 /// link and returns an empty array at the end of input. Bytes stay here until
 /// a call can deliver them, so an error, the end of input or a cancelled wait
 /// loses nothing. One task should read at a time.
+///
+/// A task can be cancelled while the link delivers. The bytes are then here for the
+/// next reader. A closure of your own must return as soon as it has taken bytes. A
+/// cancelled task would stop at a later loop, lock, wait or call. A call that
+/// has returned bytes has delivered them, and they are gone if its task is cancelled
+/// before it uses them. `fill` and `consume` leave them here until you have used them.
 pub class ReadAhead {
     let held: Mutex<bytes.ByteQueue> = Mutex(bytes.ByteQueue())
 }
@@ -30,12 +36,12 @@ impl ReadAhead {
     /// Returns up to `maxBytes`, reading the link only if no bytes are waiting.
     pub func read(_ maxBytes: Int, from link: (Int) -> Result<[UInt8], IOError>) -> Result<[UInt8], IOError> {
         guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
-        let ready = self.take(maxBytes)
-        if !ready.isEmpty { return .ok(ready) }
-        let more = link(maxBytes)?
-        if more.count <= maxBytes { return .ok(more) }
-        self.append(more)
-        return .ok(self.take(maxBytes))
+        while true {
+            let ready = self.take(maxBytes)
+            if !ready.isEmpty { return .ok(ready) }
+            if !(self.pull(maxBytes, from: link)?) { return .ok([]) }
+        }
+        return .ok([])
     }
 
     /// Returns exactly `count` bytes, or `.closed` if the input ends first. Each
@@ -47,10 +53,8 @@ impl ReadAhead {
         while true {
             let (taken, missing) = self.takeAll(count)
             if missing == 0 { return .ok(taken) }
-            let more = link(if chunk > missing { chunk } else { missing })?
-            if more.isEmpty { return .err(.closed) }
-            if more.count == count && missing == count { return .ok(more) }
-            self.append(more)
+            let more = self.pull(if chunk > missing { chunk } else { missing }, from: link)?
+            if !more { return .err(.closed) }
         }
         return .err(.closed)
     }
@@ -75,9 +79,8 @@ impl ReadAhead {
             let (found, waiting) = self.takeThrough(byte, limit: limit, scanned: scanned)
             if found.isSome || waiting >= limit { return .ok(found) }
             scanned = waiting
-            let more = link(if chunk < limit - scanned { chunk } else { limit - scanned })?
-            if more.isEmpty { return .ok(nil) }
-            self.append(more)
+            let more = self.pull(if chunk < limit - scanned { chunk } else { limit - scanned }, from: link)?
+            if !more { return .ok(nil) }
         }
         return .ok(nil)
     }
@@ -98,15 +101,22 @@ impl ReadAhead {
 
     /// Reads the link once and keeps the bytes, or returns `.closed` at the end of input.
     pub func fill(chunk: Int, from link: (Int) -> Result<[UInt8], IOError>) -> Result<Void, IOError> {
-        let more = link(chunk)?
-        if more.isEmpty { return .err(.closed) }
-        self.append(more)
-        return .ok(())
+        return if self.pull(chunk, from: link)? { .ok(()) } else { .err(.closed) }
     }
 
     /// Adds bytes that arrived some other way, after the ones already waiting.
     pub func append(_ more: [UInt8]) {
+        if more.isEmpty { return }
         self.held.withLock { held in (held.appending(more), ()) }
+    }
+
+    // Read the link once and keep the bytes. Returns false at the end of input.
+    func pull(_ limit: Int, from link: (Int) -> Result<[UInt8], IOError>) -> Result<Bool, IOError> {
+        let more = keeping({ link(limit) }, store: { more in
+            self.append(more)
+            return .ok(more)
+        })?
+        return .ok(!more.isEmpty)
     }
 
     // Every one of `count` bytes, or none of them and how many are missing.
@@ -148,6 +158,37 @@ impl ReadAhead {
 }
 
 // Private helpers
+
+// Take bytes out of a link and bring them to their place, although the task is
+// being cancelled. `take` can be cancelled while it waits. Once it returns, the
+// cancellation waits until `store` has run. Nothing in `store` may wait for a peer,
+// or for a lock whose owner can wait for one. Calls nest.
+//
+// `take` is a closure for a reason. A cancellation can stop a task at the start of
+// every function that may call itself, also through a closure, and this function
+// can be one of them. A call `store(taken)` after the bytes have left the link would
+// lose them there. So the delay begins in the same function in which `take` returns,
+// with no call of a Finch function before it. For the same reason `take` has to
+// return directly from the call that took the bytes.
+//
+// The types are not generic, because a value of an unknown type could hold the
+// link. The compiler would then refuse a link that is only lent to its caller.
+//
+// `io/read_ahead.finch` and `tls/stream.finch` have this function word for word, since
+// modules share only public names and no program should get it. Nothing else calls
+// the two entries of the runtime.
+func keeping(
+    _ take: () -> Result<[UInt8], IOError>, store: ([UInt8]) -> Result<[UInt8], IOError>
+) -> Result<[UInt8], IOError> {
+    let taken = take()
+    _ = rt_keep_begin()
+    let result = match taken {
+        case let .ok(bytes) => store(bytes)
+        case let .err(error) => .err(error)
+    }
+    _ = rt_keep_end()
+    return result
+}
 
 func lineText(_ line: [UInt8], name: String) -> Result<String, IOError> {
     var end = line.count

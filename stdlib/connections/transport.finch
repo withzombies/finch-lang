@@ -90,13 +90,24 @@ impl WireStream {
     /// Read up to a positive limit, preferring buffered data. An empty read signals EOF.
     pub func readBytes(maxBytes: Int) -> Result<[UInt8], IOError> {
         if let error = self.refusal() { return .err(error) }
-        return .ok(self.decodeBytes(self.pending.bytes.read(maxBytes, from: { n in self.rawReadSome(n) })?))
+        let held = self.pending.bytes
+        if self.xorKey == 0 { return held.read(maxBytes, from: { n in self.rawReadSome(n) }) }
+        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+        if held.count() == 0, case let .err(error) = held.fill(chunk: maxBytes, from: { n in self.rawReadSome(n) }) {
+            // The end of the input is no error here.
+            return if error == .closed && !self.isClosed() { .ok([]) } else { .err(error) }
+        }
+        return .ok(self.decoded(maxBytes))
     }
 
     /// Reads exactly `count` bytes or fails with `.closed` at end of stream.
     pub func readExact(_ count: Int) -> Result<[UInt8], IOError> {
         if let error = self.refusal() { return .err(error) }
-        return .ok(self.decodeBytes(self.pending.bytes.readExact(count, chunk: 16384, from: { n in self.rawReadSome(n) })?))
+        let held = self.pending.bytes
+        if self.xorKey == 0 { return held.readExact(count, chunk: 16384, from: { n in self.rawReadSome(n) }) }
+        if count <= 0 { return .ok([]) }
+        self.waitForMore(until: count)?
+        return .ok(self.decoded(count))
     }
 
     /// Passes the bytes that have already arrived to `parse`, as one array and
@@ -296,6 +307,15 @@ impl WireStream {
             case let .custom(t) => t.readSome(maxBytes)?
         }
         return .ok(raw)
+    }
+
+    // Take up to `limit` waiting bytes. A cancelled task leaves the loop that decodes
+    // them, so they are removed only after it.
+    func decoded(_ limit: Int) -> [UInt8] {
+        self.pending.bytes.consume { raw, start in
+            let end = start + (if limit < raw.count - start { limit } else { raw.count - start })
+            return (end - start, self.decodeBytes(raw.slice(start..<end)))
+        }
     }
 
     // A transport read can cross an upgrade boundary. Keep raw bytes in the

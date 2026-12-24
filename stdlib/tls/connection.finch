@@ -83,9 +83,10 @@ impl ByteReader for TlsConnection {
             if self.isClosed() { return .err(.closed) }
             let output = self.output
             let got = self.input.held.read(maxBytes, from: { _ in
-                self.input.more(from: { n in output.link.read(n) }, decrypt: { data in output.receive(data) })
+                self.input.more(from: { n in output.link.read(n) }, over: output.session, reply: { output.reply() })
             })?
-            return if self.isClosed() { .err(.closed) } else { .ok(got) }
+            // A call here could stop a cancelled task and lose what it has taken.
+            return if self.output.ended.read() > 0 { .err(.closed) } else { .ok(got) }
         }
     }
 }

@@ -9,6 +9,7 @@ use std::collections::HashSet;
 
 use finch_abi::ObjHeader;
 use finch_abi::builtins::{ALL, BuiltinId, Lowering, Scalar};
+use finch_rt::sched::{rt_keep_begin, rt_keep_end};
 use finch_rt::{batteries::*, batteries_sys::*};
 
 type Borrow = *const ObjHeader;
@@ -97,6 +98,7 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
     verify!((Borrow, i64) -> Owned; rt_text_previous_cluster);
     verify!((Borrow) -> u8; rt_text_valid_utf8);
     verify!((Borrow, FloatOut) -> u8; rt_text_parse_float64);
+    verify!(() -> i64; rt_keep_begin, rt_keep_end);
     verify!(() -> i64; rt_task_cores, rt_task_key, rt_task_nested_update, rt_task_remaining_ms);
     verify!((i64) -> u8; rt_signal_unregister, rt_task_pop, rt_text_valid_scalar);
     verify!((Borrow, i64, u8, u8, BufferOut, IntOut, IntOut, IntOut) -> Void; rt_text_decode);

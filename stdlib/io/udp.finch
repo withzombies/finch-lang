@@ -121,26 +121,25 @@ impl UdpSocket {
     /// keep the others. An error after the first packet is returned by the next call.
     /// A `count` of zero or less is an error.
     pub func receive(upTo count: Int) -> Result<[Datagram], IOError> {
-        let (payloads, senders) = rt_finch_udp_receive_many(self, count)?
-        // The runtime delays cancellation from here, because it would end the loop
-        // early and lose packets. Every path must reach `rt_finch_udp_received`.
+        // The packets have left the socket. A cancelled task leaves a loop early,
+        // which would lose them.
+        var received: ([[UInt8]], [String]) = ([], [])
         var packets: [Datagram] = []
-        var source: SocketAddress? = nil
-        var failure: IOError? = nil
-        for index in 0..<payloads.count {
-            // No text means that the packet has the sender of the one before.
-            if !senders[index].isEmpty {
-                match udpAddress(senders[index]) {
-                    case let .ok(address) => { source = .some(address) }
-                    case let .err(error) => { failure = .some(error) }
+        _ = keeping({
+            received = rt_finch_udp_receive_many(self, count)?
+            return .ok([])
+        }, store: { _ in
+            let (payloads, senders) = received
+            var source: SocketAddress? = nil
+            for index in 0..<payloads.count {
+                // No text means that the packet has the sender of the one before.
+                if !senders[index].isEmpty { source = .some(udpAddress(senders[index])?) }
+                if let sender = source {
+                    packets = packets.appending(Datagram(bytes: payloads[index], source: sender))
                 }
             }
-            if let sender = source {
-                packets = packets.appending(Datagram(bytes: payloads[index], source: sender))
-            }
-        }
-        rt_finch_udp_received(self)
-        if let error = failure { return .err(error) }
+            return .ok([])
+        })?
         return .ok(packets)
     }
 

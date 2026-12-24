@@ -701,7 +701,10 @@ pub fn proof_scope_cancel_mask_depth_nesting() {
     #[cfg(not(kani))]
     let park = crate::sched::park::ParkStateMachine::new_running();
     for n in 0..depth {
-        check(park.set_cancel_masked(true) == (n != 0));
+        assert!(
+            park.set_cancel_masked(true) == (n != 0),
+            "a mask reports the one around it"
+        );
     }
     if pending {
         let _ = park.request_cancel(0);
@@ -711,7 +714,10 @@ pub fn proof_scope_cancel_mask_depth_nesting() {
         "pending cancellation stays masked until exit"
     );
     for n in 1..=depth {
-        check(park.set_cancel_masked(false));
+        assert!(
+            park.set_cancel_masked(false),
+            "the end of a mask reports that it was there"
+        );
         assert!(
             park.is_cancel_active() == (pending && n == depth),
             "only the outermost mask exit may expose cancellation"

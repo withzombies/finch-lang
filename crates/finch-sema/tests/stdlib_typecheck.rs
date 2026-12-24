@@ -66,6 +66,27 @@ fn workspace_stdlib_dir() -> PathBuf {
         .join("stdlib")
 }
 
+/// Private functions cannot cross modules, so io and tls each have this one.
+#[test]
+fn io_and_tls_delay_a_cancellation_in_the_same_way() {
+    let mut texts = Vec::new();
+    let mut files = Vec::new();
+    collect_finch_files(&workspace_stdlib_dir(), &mut files);
+    for file in files {
+        let text = fs::read_to_string(&file).unwrap();
+        let calls = text.matches("rt_keep_").count();
+        if calls == 0 {
+            continue;
+        }
+        assert_eq!(calls, 2, "{} calls the entries elsewhere", file.display());
+        let from = text.find("// Take bytes out of a link").unwrap();
+        let end = from + text[from..].find("\n}\n").unwrap();
+        texts.push(text[from..end].to_owned());
+    }
+    assert_eq!(texts.len(), 2);
+    assert_eq!(texts[0], texts[1]);
+}
+
 #[test]
 fn every_stdlib_source_has_one_owner_and_matches_the_embedded_text() {
     use finch_sema::module_loader::{

@@ -1,5 +1,7 @@
 // Check buffering and framing across in-memory wire transports.
 
+@Test import tasks
+
 @Test
 func wireStreamMemoryPairBuffersAndEof() {
     let (client, server) = WireStream.memoryPair()
@@ -78,6 +80,34 @@ func wireStreamReadAheadSpansProtocolChanges() {
     #expect(upgraded.readLine() == .ok("de"))
     #expect(server.readByte() == .ok(33))
     #expect(server.bufferedCount() == 0)
+}
+
+// Cancels the reader after the bytes have left the transport.
+struct LateTransport {
+    let stop: Cancellation
+    let data: [UInt8]
+}
+
+impl WireTransport for LateTransport {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        self.stop.cancel()
+        return .ok(self.data)
+    }
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> { .ok(()) }
+    func close() {}
+}
+
+@Test
+func aCancelledReadKeepsBytesThatStillHaveToBeDecoded() {
+    for exact in [false, true] {
+        let stop = tasks.Cancellation()
+        let data = xorBytes("abcd".utf8.toArray(), 0x5A)
+        let stream = WireStream.wrap(LateTransport(stop: stop, data: data)).withXorKey(0x5A)
+        let result = tasks.withCancellation(stop) { if exact { stream.readExact(4) } else { stream.readBytes(maxBytes: 4) } }
+        #expect(result == .err(.cancelled))
+        #expect(stream.bufferedCount() == 4)
+        #expect(stream.readExact(4) == .ok("abcd".utf8.toArray()))
+    }
 }
 
 @Test

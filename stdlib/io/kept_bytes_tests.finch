@@ -1,0 +1,174 @@
+// A task that is cancelled while a link delivers must not lose the bytes.
+
+@Test import tasks
+
+// Deliver `text` once, and cancel the reader after the bytes have left the link.
+func lateLink(_ text: String, _ stop: Cancellation) -> (Int) -> Result<[UInt8], IOError> {
+    { _ in
+        stop.cancel()
+        return .ok(text.utf8.toArray())
+    }
+}
+
+@Test
+func everyMethodKeepsWhatTheLinkDeliveredToACancelledTask() {
+    let methods: [(String, (ReadAhead, (Int) -> Result<[UInt8], IOError>) -> Result<Void, IOError>)] = [
+        ("read", { held, link in held.read(8, from: link).map { _ in () } }),
+        ("short read", { held, link in held.read(1, from: link).map { _ in () } }),
+        ("readExact", { held, link in held.readExact(4, from: link).map { _ in () } }),
+        ("longer readExact", { held, link in held.readExact(9, from: link).map { _ in () } }),
+        ("readLine", { held, link in held.readLine(from: link).map { _ in () } }),
+        ("readThrough", { held, link in held.readThrough(10, limit: 99, chunk: 8, from: link).map { _ in () } }),
+        ("fill", { held, link in held.fill(chunk: 8, from: link) }),
+    ]
+    for (name, method) in methods {
+        let held = ReadAhead()
+        let stop = tasks.Cancellation()
+        let ended = tasks.withCancellation(stop) { method(held, lateLink("abc\n", stop)) }
+        #expect(ended == .err(.cancelled))
+        if held.count() != 4 { print(name) }
+        #expect(held.readLine(from: { _ in .ok([]) }) == .ok("abc"))
+        #expect(held.count() == 0)
+    }
+}
+
+// The compiler decides where a call can stop a cancelled task. A link that itself
+// reads through a buffer makes each of these functions able to call itself, which
+// gives it a stop at its start. The bytes must be in one of the two buffers.
+@Test
+func buffersOnTopOfEachOtherKeepWhatWasDelivered() {
+    for index in 0..<7 {
+        let outer = ReadAhead()
+        let inner = ReadAhead()
+        let stop = tasks.Cancellation()
+        let source = lateLink("abc\n", stop)
+        let link: (Int) -> Result<[UInt8], IOError> = { n in inner.read(n, from: source) }
+        let ended = tasks.withCancellation(stop) { () -> Result<Void, IOError> in
+            match index {
+                case 0 => { _ = outer.read(8, from: link)? }
+                case 1 => { _ = outer.read(1, from: link)? }
+                case 2 => { _ = outer.readExact(4, from: link)? }
+                case 3 => { _ = outer.readExact(9, from: link)? }
+                case 4 => { _ = outer.readLine(from: link)? }
+                case 5 => { _ = outer.readThrough(10, limit: 99, chunk: 8, from: link)? }
+                case _ => { outer.fill(chunk: 8, from: link)? }
+            }
+            return .ok(())
+        }
+        #expect(ended == .err(.cancelled))
+        #expect(outer.count() + inner.count() == 4)
+        #expect(outer.readLine(from: { n in inner.read(n, from: { _ in .ok([]) }) }) == .ok("abc"))
+    }
+}
+
+@Test
+func bytesOfARealSocketStayAfterACancelledRead() {
+    #expect(withListener("127.0.0.1:0") { listener in
+        par let server = listener.accept()
+        let socket = Socket.connect(f"127.0.0.1:{listener.localPort()}")?
+        let peer = server?
+        peer.writeBytes("abc\n".utf8.toArray())?
+        let held = ReadAhead()
+        let stop = tasks.Cancellation()
+        let ended = tasks.withCancellation(stop) { () -> Result<Void, IOError> in
+            held.fill(chunk: 16, from: { n in
+                let got = socket.read(maxBytes: n)
+                stop.cancel()
+                return got
+            })
+        }
+        #expect(ended == .err(.cancelled))
+        #expect(held.count() == 4)
+        #expect(held.readLine(from: { _ in .ok([]) }) == .ok("abc"))
+        socket.close()
+        peer.close()
+        return .ok(())
+    } == .ok(()))
+}
+
+// The cancellation comes at any point of a read here, not at a chosen one.
+@Test
+func aSocketStreamStaysWholeWhenReadersAreCancelled() {
+    let rounds = 300
+    #expect(withListener("127.0.0.1:0") { listener in
+        par let server = listener.accept()
+        let socket = Socket.connect(f"127.0.0.1:{listener.localPort()}")?
+        let peer = server?
+        let held = ReadAhead()
+        for round in 0..<rounds {
+            let stop = tasks.Cancellation()
+            withScope { scope in
+                scope.spawn { _ = peer.writeBytes([UInt8(round % 251)]) }
+                scope.spawn { stop.cancel() }
+                _ = tasks.withCancellation(stop) { held.fill(chunk: 16, from: { n in socket.read(maxBytes: n) }) }
+            }
+        }
+        let all = held.readExact(rounds, from: { n in socket.read(maxBytes: n) })?
+        #expect(all == (0..<rounds).stream().map { round in UInt8(round % 251) }.toArray())
+        socket.close()
+        peer.close()
+        return .ok(())
+    } == .ok(()))
+}
+
+@Test
+func aTranscriptHasTheBytesThatLeftTheBuffer() {
+    let (a, b) = MemoryDuplexTransport.pair()
+    let recorder = recording(b)
+    #expect(a.writeAll("ab".utf8.toArray()).isOk)
+    let stop = tasks.Cancellation()
+    let ended = tasks.withCancellation(stop) { () -> Result<Void, IOError> in
+        recorder.recorded { stop.cancel(); return .ok("ab".utf8.toArray()) }.map { _ in () }
+    }
+    #expect(ended == .err(.cancelled))
+    #expect(recorder.allBytesRead() == "ab".utf8.toArray())
+}
+
+@Test
+func aDelayedCancellationWaitsForTheOutermostEndAndThenActs() {
+    let inside = Atomic(0)
+    let after = Atomic(0)
+    let log: Mutex<[Int]> = Mutex([])
+    let stop = tasks.Cancellation()
+    let ended = tasks.withCancellation(stop) { () -> Result<Void, IOError> in
+        _ = keeping({
+            stop.cancel()
+            return .ok([])
+        }, store: { none in
+            _ = keeping({ .ok(none) }, store: { none in
+                log.withLock { held in (held.appending(1), ()) }
+                return .ok(none)
+            })
+            scoped { _ = inside.add(1) } onExit: { _ = inside.add(1) }
+            for index in 0..<50 {
+                _ = inside.add(1)
+                log.withLock { held in (held.appending(index), ()) }
+            }
+            return .ok(none)
+        })
+        // A loop directly after the delay must notice the cancellation.
+        for _ in 0..<1_000_000_000 { _ = after.add(1) }
+        return .ok(())
+    }
+    #expect(ended == .err(.cancelled))
+    #expect(inside.read() == 52)
+    #expect(log.read().count == 51)
+    #expect(after.read() < 1000)
+}
+
+@Test
+func aFailureInsideADelayStillEndsIt() {
+    let after = Atomic(0)
+    let stop = tasks.Cancellation()
+    let ended = tasks.withCancellation(stop) { () -> Result<Void, IOError> in
+        let failed = keeping({
+            stop.cancel()
+            return .err(.closed)
+        }, store: { bytes in .ok(bytes) })
+        #expect(failed == .err(.closed))
+        for _ in 0..<1_000_000_000 { _ = after.add(1) }
+        return .ok(())
+    }
+    #expect(ended == .err(.cancelled))
+    #expect(after.read() < 1000)
+}

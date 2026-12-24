@@ -45,16 +45,11 @@ impl TlsWriter {
     /// True once the connection has ended for every task that uses it.
     pub func isClosed() -> Bool { self.ended.read() > 0 }
 
-    /// Decrypt input for the task that reads. A peer that does not read can
+    /// Send a waiting reply for the task that reads. A peer that does not read can
     /// block a write, and must not stop this task from reading. While another
-    /// task writes, any reply stays queued and precedes the next record.
-    func receive(_ ciphertext: [UInt8]) -> Result<TlsStepResult, IOError> {
-        let answered = self.ifFree { () -> Result<TlsStepResult, IOError> in
-            let step = self.session.feed(ciphertext, holdOutput: false).mapError(tlsTransportError)?
-            if !step.outboundCiphertext.isEmpty { self.put(step.outboundCiphertext)? }
-            return .ok(step)
-        }
-        return answered ?? self.session.feed(ciphertext, holdOutput: true).mapError(tlsTransportError)
+    /// task writes, the reply stays queued and precedes the next record.
+    func reply() -> Result<Void, IOError> {
+        self.ifFree { self.send(self.session.takeReply()) } ?? .ok(())
     }
 
     /// Tell the peer that no more data follows. Later writes fail.

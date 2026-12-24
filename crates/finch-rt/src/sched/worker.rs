@@ -1897,6 +1897,22 @@ pub unsafe extern "C" fn rt_scoped_mask_set(_task: *mut c_void, masked: u8) -> u
     u8::from(mask_cancellation(masked != 0))
 }
 
+/// Delay the cancellation of the current task while it stores bytes that have
+/// already left a link. Only `keeping` in the io and tls modules calls this.
+/// The mask counts, so pairs nest with each other and with cleanups, and the
+/// caller has no earlier state to hand back. A `scoped` or a lock that ends
+/// inside leaves the delay in place. Returns whether there was a mask before.
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_keep_begin() -> i64 {
+    i64::from(mask_cancellation(true))
+}
+
+/// End the innermost delay. A cancellation that waited acts at the next check.
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_keep_end() -> i64 {
+    i64::from(mask_cancellation(false))
+}
+
 /// Delay the cancellation of the current task until the matching call with
 /// `false`. Pairs can nest. Returns whether it was already delayed.
 pub(crate) fn mask_cancellation(masked: bool) -> bool {

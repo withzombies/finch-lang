@@ -335,6 +335,8 @@ fn feed_ciphertext(id: i64, in_bytes: &[u8], hold: i64) -> *mut ObjHeader {
             }
         }
 
+        // The caller learns that it still has to send what it left queued.
+        let owes = if session.conn.wants_write() { 4u8 } else { 0 };
         let state_u8 = if session.peer_closed {
             2u8
         } else if session.conn.is_handshaking() {
@@ -342,7 +344,7 @@ fn feed_ciphertext(id: i64, in_bytes: &[u8], hold: i64) -> *mut ObjHeader {
         } else {
             1u8
         };
-        let payload = encode_tls_io_step_payload(state_u8, &out_cipher, &plain)?;
+        let payload = encode_tls_io_step_payload(state_u8 | owes, &out_cipher, &plain)?;
         Ok(wire_ok(&payload))
     })
 }

@@ -88,7 +88,6 @@ pub(super) fn plain(wk: WellKnown) -> Option<&'static str> {
         UdpSetBuffer => RT_FINCH_UDP_SET_BUFFER,
         UdpBuffer => RT_FINCH_UDP_BUFFER,
         UdpDropped => RT_FINCH_UDP_DROPPED,
-        UdpReceived => RT_FINCH_UDP_RECEIVED,
         UdpClose => RT_FINCH_UDP_CLOSE,
         SocketConnectMethod => RT_FINCH_SOCKET_CONNECT,
         SocketConnectHostMethod => RT_FINCH_SOCKET_CONNECT_HOST,

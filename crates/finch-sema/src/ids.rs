@@ -607,7 +607,6 @@ well_known! {
     RangeValue = 498,
     SocketResetMethod = 499,
     UdpReceiveMany = 500,
-    UdpReceived = 501,
     FileReaderAtMethod = 502,
     FileSizeMethod = 503,
     SharedFile = 504,

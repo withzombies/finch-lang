@@ -1,0 +1,119 @@
+// A cancelled reader must not lose records that have left the link.
+
+import io
+@Test import tasks
+
+// Cancel the reader after the bytes have left the link. A write can be made to
+// wait, as with a peer that does not read.
+class LateLink {
+    let read: ((Int) -> Result<[UInt8], IOError>) & Send
+    let write: (([UInt8]) -> Result<Void, IOError>) & Send
+    let stop: Mutex<Cancellation?> = Mutex(nil)
+    let isStuck: Atomic<Int> = Atomic(0)
+    let writers: Atomic<Int> = Atomic(0)
+    let gate: Semaphore = Semaphore(1)
+}
+
+impl ByteReader for LateLink {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        let stop = self.stop.read()
+        let read = self.read
+        let got = read(maxBytes)
+        if let token = stop { token.cancel() }
+        return got
+    }
+}
+
+impl ByteWriter for LateLink {
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        if self.isStuck.read() > 0 {
+            _ = self.writers.add(1)
+            self.gate.withPermit {}
+        }
+        let write = self.write
+        return write(bytes)
+    }
+}
+
+func keptPair(
+    _ link: LateLink, _ other: any ByteReader & ByteWriter & Send
+) -> Result<(TlsConnection, TlsConnection), TlsError> {
+    let settings = TlsServerConfig.fromIdentity(SelfSignedIdentity.generate(["localhost"])?)
+    par let opened = TlsConnection.server(over: other, config: settings)
+    let trust = TlsClientConfig.defaultWebpki().insecureSkipVerify()
+    let client = TlsConnection.client(over: link, serverName: "localhost", config: trust)?
+    let server = opened?
+    // Session tickets go first.
+    server.writeAll([0]).mapError(tlsLinkError)?
+    _ = client.read(1).mapError(tlsLinkError)?
+    return .ok((client, server))
+}
+
+// Each call returns whether the reader was cancelled, and what the next one got.
+func keepsPlaintext(
+    _ link: LateLink, _ other: any ByteReader & ByteWriter & Send,
+    cancelled: (Cancellation, () -> Result<[UInt8], IOError>) -> Bool,
+    soon: (() -> Result<[UInt8], IOError>) -> [UInt8]
+) -> Result<Void, TlsError> {
+    let (client, server) = keptPair(link, other)?
+    for size in [2, 8] {
+        server.writeAll([1, 2, 3, 4]).mapError(tlsLinkError)?
+        let stop = Cancellation()
+        link.stop.withLock { _ in (.some(stop), ()) }
+        guard cancelled(stop, { client.read(size) }) else { return .err(.protocolError("not cancelled")) }
+        link.stop.withLock { _ in (nil, ()) }
+        if soon({ client.read(8) }) != [1, 2, 3, 4] { return .err(.protocolError("the bytes are gone")) }
+    }
+    client.close()
+    server.close()
+    return .ok(())
+}
+
+@Test
+func aCancelledTlsReadKeepsItsRecords() {
+    let (a, b) = io.MemoryDuplexTransport.pair()
+    let link = LateLink(read: { n in a.read(n) }, write: { data in a.writeAll(data) })
+    let kept = keepsPlaintext(link, b,
+        cancelled: { stop, read in tasks.withCancellation(stop) { read() } == .err(.cancelled) },
+        soon: { read in tasks.withTimeout(milliseconds: 5000) { read() }.unwrapOr([]) })
+    #expect(kept == .ok(()))
+}
+
+@Test
+func aCancelledTlsReadKeepsItsRecordsOnASocket() {
+    #expect(io.withListener("127.0.0.1:0") { listener in
+        par let accepted = listener.accept()
+        let socket = io.Socket.connect(f"127.0.0.1:{listener.localPort()}")?
+        let peer = accepted?
+        let link = LateLink(read: { n in socket.read(maxBytes: n) }, write: { data in socket.writeBytes(data) })
+        let kept = keepsPlaintext(link, io.SocketTransport.wrap(peer),
+            cancelled: { stop, read in tasks.withCancellation(stop) { read() } == .err(.cancelled) },
+            soon: { read in tasks.withTimeout(milliseconds: 5000) { read() }.unwrapOr([]) })
+        socket.close()
+        peer.close()
+        #expect(kept == .ok(()))
+        return .ok(())
+    } == .ok(()))
+}
+
+@Test
+func aTimeLimitEndsATlsReadWhileAWriterIsStuck() {
+    let (a, b) = io.MemoryDuplexTransport.pair()
+    let link = LateLink(read: { n in a.read(n) }, write: { data in a.writeAll(data) })
+    guard case let .ok((client, server)) = keptPair(link, b) else {
+        #expect(false)
+        return
+    }
+    #expect(link.gate.tryAcquire() == .granted)
+    _ = link.isStuck.add(1)
+    withScope { scope in
+        scope.spawn { _ = client.writeAll([7]) }
+        while link.writers.read() == 0 { tasks.sleep(milliseconds: 1) }
+        // The writer holds the turn now, and nothing arrives.
+        #expect(tasks.withTimeout(milliseconds: 20) { client.read(8) }.isErr)
+        #expect(server.writeAll([5, 6]).isOk)
+        #expect(client.read(8) == .ok([5, 6]))
+        link.gate.release()
+    }
+    #expect(server.read(8) == .ok([7]))
+}

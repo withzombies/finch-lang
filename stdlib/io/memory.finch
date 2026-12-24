@@ -222,6 +222,16 @@ impl<Inner: ByteTransport> RecordingTransport<Inner> {
             self.readLog.withLock { log in (log.appending(bytes), ()) }
         }
     }
+
+    // Read, and record what left the buffer even if the task is being cancelled.
+    func recorded(_ read: () -> Result<[UInt8], IOError>) -> Result<[UInt8], IOError> {
+        self.reading.withPermit {
+            keeping(read, store: { bytes in
+                self.recordRead(bytes)
+                return .ok(bytes)
+            })
+        }
+    }
 }
 
 impl ByteReader for MemoryDuplexTransport {
@@ -265,11 +275,7 @@ impl ByteTransport for MemoryDuplexTransport {
 
 impl<Inner: ByteTransport> ByteReader for RecordingTransport<Inner> {
     func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        self.reading.withPermit {
-            let got = self.pending.read(maxBytes, from: { n in self.inner.read(n) })?
-            self.recordRead(got)
-            return .ok(got)
-        }
+        self.recorded { self.pending.read(maxBytes, from: { n in self.inner.read(n) }) }
     }
 }
 
@@ -284,19 +290,12 @@ impl<Inner: ByteTransport> ByteWriter for RecordingTransport<Inner> {
 
 impl<Inner: ByteTransport> ByteTransport for RecordingTransport<Inner> {
     func readExact(_ count: Int) -> Result<[UInt8], IOError> {
-        self.reading.withPermit {
-            let got = self.pending.readExact(count, from: { n in self.inner.read(n) })?
-            self.recordRead(got)
-            return .ok(got)
-        }
+        self.recorded { self.pending.readExact(count, from: { n in self.inner.read(n) }) }
     }
 
     func readLine() -> Result<String, IOError> {
-        self.reading.withPermit {
-            let raw = self.pending.lineBytes(chunk: 4096, from: { n in self.inner.read(n) })?
-            self.recordRead(raw)
-            return lineText(raw, name: "line")
-        }
+        let raw = self.recorded { self.pending.lineBytes(chunk: 4096, from: { n in self.inner.read(n) }) }
+        return lineText(raw?, name: "line")
     }
 
     func flush() -> Result<Void, IOError> {

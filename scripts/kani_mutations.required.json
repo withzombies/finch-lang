@@ -495,7 +495,8 @@
   ],
   "kani_proofs::mega_sched_arm64::proof_scope_cancel_mask_depth_nesting": [
     "mask-clear-all-on-exit",
-    "mask-ignore-entry"
+    "mask-ignore-entry",
+    "mask-reports-itself"
   ],
   "kani_proofs::mega_sync_protocols::proof_real_semaphore_try_acquire_release_conservation": [
     "semaphore-phantom-grant"

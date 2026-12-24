@@ -182,12 +182,11 @@ impl TlsStream {
     }
 
     func decryptMore() -> Result<[UInt8], IOError> {
-        self.input.more(from: self.readFn, decrypt: { records in
-            if let output = self.output { return output.receive(records) }
-            let step = self.session.feedCiphertext(records).mapError(tlsTransportError)?
+        self.input.more(from: self.readFn, over: self.session, reply: {
+            if let output = self.output { return output.reply() }
+            let records = self.session.takeReply().mapError(tlsTransportError)?
             let wf = self.writeFn
-            if !step.outboundCiphertext.isEmpty { wf(step.outboundCiphertext)? }
-            return .ok(step)
+            return if records.isEmpty { .ok(()) } else { wf(records) }
         })
     }
 }
@@ -283,23 +282,62 @@ class TlsInput {
 
 impl TlsInput {
     // Records can carry only control messages, so read until one has data. An
-    // empty result means the peer has finished.
+    // empty result means the peer has finished. A reply goes out before the next wait
+    // and never between a read and its result, where a cancellation would lose bytes.
     func more(
         from link: (Int) -> Result<[UInt8], IOError>,
-        decrypt: ([UInt8]) -> Result<TlsStepResult, IOError>
+        over session: TlsSession,
+        reply: () -> Result<Void, IOError>
     ) -> Result<[UInt8], IOError> {
         while self.ended.read() == 0 {
-            let records = link(16384)?
-            if records.isEmpty {
-                _ = self.ended.add(1)
-                break
-            }
-            let step = decrypt(records)?
-            if step.isPeerClosed() { _ = self.ended.add(1) }
-            if !step.plaintext.isEmpty { return .ok(step.plaintext) }
+            if session.owesReply() { reply()? }
+            let plaintext = keeping({ link(16384) }, store: { records in self.decrypt(records, over: session) })?
+            // Only a return may follow, up to the buffer that stores this.
+            if !plaintext.isEmpty { return .ok(plaintext) }
         }
         return .ok([])
     }
+
+    func decrypt(_ records: [UInt8], over session: TlsSession) -> Result<[UInt8], IOError> {
+        if records.isEmpty {
+            _ = self.ended.add(1)
+            return .ok([])
+        }
+        let step = session.receive(records).mapError(tlsTransportError)?
+        if step.isPeerClosed() { _ = self.ended.add(1) }
+        return .ok(step.plaintext)
+    }
+}
+
+// Take bytes out of a link and bring them to their place, although the task is
+// being cancelled. `take` can be cancelled while it waits. Once it returns, the
+// cancellation waits until `store` has run. Nothing in `store` may wait for a peer,
+// or for a lock whose owner can wait for one. Calls nest.
+//
+// `take` is a closure for a reason. A cancellation can stop a task at the start of
+// every function that may call itself, also through a closure, and this function
+// can be one of them. A call `store(taken)` after the bytes have left the link would
+// lose them there. So the delay begins in the same function in which `take` returns,
+// with no call of a Finch function before it. For the same reason `take` has to
+// return directly from the call that took the bytes.
+//
+// The types are not generic, because a value of an unknown type could hold the
+// link. The compiler would then refuse a link that is only lent to its caller.
+//
+// `io/read_ahead.finch` and `tls/stream.finch` have this function word for word, since
+// modules share only public names and no program should get it. Nothing else calls
+// the two entries of the runtime.
+func keeping(
+    _ take: () -> Result<[UInt8], IOError>, store: ([UInt8]) -> Result<[UInt8], IOError>
+) -> Result<[UInt8], IOError> {
+    let taken = take()
+    _ = rt_keep_begin()
+    let result = match taken {
+        case let .ok(bytes) => store(bytes)
+        case let .err(error) => .err(error)
+    }
+    _ = rt_keep_end()
+    return result
 }
 
 func tlsLinkError(_ error: IOError) -> TlsError { .io(io.errorMessage(error)) }

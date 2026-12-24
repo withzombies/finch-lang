@@ -98,8 +98,13 @@ func main() {
 ```
 
 If `readExact` reaches EOF early, a smaller read can recover the prefix.
-Bytes that arrived before a read was cancelled, for example by
-`tasks.withTimeout`, are also there for the next read.
+Bytes that arrive while a read is being cancelled, for example by
+`tasks.withTimeout`, are also there for the next read. This holds for TCP,
+TLS and in-memory connections. A read that has already returned its bytes
+has delivered them. If the time limit ends the task before it uses them,
+they are gone with its result. Where several tasks share a connection and
+one of them can be cancelled, use `fill` to wait and `consume` to take a whole
+message. Then the bytes leave the buffer only when you have used them.
 An overlong line also leaves the bytes available. A line with invalid
 UTF-8 is consumed and appears in the transcript even when decoding fails.
 The write transcript records attempts. A failed write may have delivered
@@ -107,8 +112,9 @@ only a prefix to its destination.
 
 To write a transport of your own, keep the extra bytes in an `io.ReadAhead`.
 It has the same `read`, `readExact` and `readLine`, and takes a closure that
-reads the link underneath. The TCP, TLS, database and Redis links in this
-library use it too.
+reads the link underneath. That closure should return as soon as it has bytes,
+because a cancelled task can stop at a later loop, lock, wait or call.
+The TCP, TLS, database and Redis links in this library use it too.
 
 ```finch
 import io

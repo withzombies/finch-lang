@@ -64,7 +64,7 @@ pub use sysmon::{PermitStats, RuntimeConfig, RuntimeDump, WorkerDump, WorkerStat
 pub use task::{Task, TaskHandle, TaskId, TaskTerminal, UNPINNED_WORKER};
 pub use worker::{
     Runtime, current_task, current_task_id, current_worker_index, park_current_task,
-    rt_cancel_is_requested, rt_held_cancel, rt_key_callback_set, rt_poll_check, rt_runtime_main,
-    rt_scoped_mask_set, rt_sleep_ms, rt_yield_now, sleep_current_task, spawn_current,
-    yield_current_task,
+    rt_cancel_is_requested, rt_held_cancel, rt_keep_begin, rt_keep_end, rt_key_callback_set,
+    rt_poll_check, rt_runtime_main, rt_scoped_mask_set, rt_sleep_ms, rt_yield_now,
+    sleep_current_task, spawn_current, yield_current_task,
 };

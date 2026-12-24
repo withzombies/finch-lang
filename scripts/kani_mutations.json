@@ -222,7 +222,9 @@
     "harness": "kani_proofs::mega_sched_arm64::proof_scope_cancel_mask_depth_nesting",
     "expect": "pending cancellation stays masked until exit",
     "related": [
-      "mega_sched_arm64 invariant violated"
+      "mega_sched_arm64 invariant violated",
+      "a mask reports the one around it",
+      "the end of a mask reports that it was there"
     ]
   },
   {
@@ -233,7 +235,21 @@
     "harness": "kani_proofs::mega_sched_arm64::proof_scope_cancel_mask_depth_nesting",
     "expect": "only the outermost mask exit may expose cancellation",
     "related": [
-      "mega_sched_arm64 invariant violated"
+      "mega_sched_arm64 invariant violated",
+      "a mask reports the one around it",
+      "the end of a mask reports that it was there"
+    ]
+  },
+  {
+    "id": "mask-reports-itself",
+    "path": "crates/finch-rt/src/sync/hold.rs",
+    "before": "let before = self.in_cleanup();",
+    "after": "let before = begins;",
+    "harness": "kani_proofs::mega_sched_arm64::proof_scope_cancel_mask_depth_nesting",
+    "expect": "a mask reports the one around it",
+    "related": [
+      "mega_sched_arm64 invariant violated",
+      "the end of a mask reports that it was there"
     ]
   },
   {
