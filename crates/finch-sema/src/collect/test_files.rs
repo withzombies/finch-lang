@@ -13,8 +13,7 @@ use std::ops::{Deref, DerefMut};
 use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, Span};
 use finch_syntax::ast::DeclKind;
 
-use super::{ModuleScope, SemaContext};
-use crate::hir::HirConformance;
+use super::{ConformanceIndex, ModuleScope, SemaContext};
 use crate::ids::{CallableKey, DefId, ModuleId};
 
 /// Everything that a name can mean in a module, apart from the prelude.
@@ -37,7 +36,8 @@ pub struct ModuleNames {
 struct Implementations {
     inherent_methods: HashMap<DefId, Vec<DefId>>,
     static_lets: HashMap<DefId, Vec<DefId>>,
-    conformances: Vec<HirConformance>,
+    /// The ids stay those of the complete list.
+    conformances: ConformanceIndex,
 }
 
 /// Which declarations belong to the tests, and what is hidden at the moment.
@@ -169,9 +169,12 @@ impl SemaContext {
         {
             return;
         }
-        let ordinary = self.conformances.iter().filter(|c| !in_tests(c.span));
+        let mut ordinary = ConformanceIndex::default();
+        for conf in self.conformances.iter().filter(|c| !in_tests(c.span)) {
+            ordinary.add(conf);
+        }
         self.tests.implementations = Some(Implementations {
-            conformances: ordinary.cloned().collect(),
+            conformances: ordinary,
             inherent_methods: self.ordinary_groups(&self.inherent_methods),
             static_lets: self.ordinary_groups(&self.static_lets),
         });
@@ -211,7 +214,7 @@ impl SemaContext {
         if let Some(other) = &mut self.tests.implementations {
             std::mem::swap(&mut self.inherent_methods, &mut other.inherent_methods);
             std::mem::swap(&mut self.static_lets, &mut other.static_lets);
-            std::mem::swap(&mut self.conformances, &mut other.conformances);
+            std::mem::swap(&mut self.conformance_index, &mut other.conformances);
         }
     }
 

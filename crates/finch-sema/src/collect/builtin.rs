@@ -32,6 +32,7 @@ pub(super) enum Owner {
     Method(WellKnown),
     Static(WellKnown),
     Primitive(&'static str),
+    StaticPrimitive(&'static str),
     Requirement(WellKnown),
     StaticRequirement(WellKnown),
     DefaultMethod(WellKnown),
@@ -346,6 +347,7 @@ impl SemaContext {
         let (kind, definition, owner_def) = match owner {
             Free(_) | Private(_) => (FuncKind::Free, DefKind::FreeFunc, None),
             Primitive(_) => (FuncKind::InherentMethod, DefKind::InherentMethod, None),
+            StaticPrimitive(_) => (FuncKind::StaticMethod, DefKind::StaticMethod, None),
             Method(id) => (
                 FuncKind::InherentMethod,
                 DefKind::InherentMethod,
@@ -384,7 +386,7 @@ impl SemaContext {
             .unzip();
         let sig = FuncSig {
             vis,
-            is_static: matches!(owner, Static(_) | StaticRequirement(_)),
+            is_static: matches!(owner, Static(_) | StaticPrimitive(_) | StaticRequirement(_)),
             owner_def,
             owner_ty: decl.receiver.or_else(|| is_trait.then_some(Ty::SelfTy)),
             trait_def: owner_def.filter(|_| is_trait),
@@ -416,7 +418,9 @@ impl SemaContext {
                         .push(def_id);
                 }
             }
-            Primitive(bucket) => self.builtin_methods.entry(bucket).or_default().push(def_id),
+            Primitive(bucket) | StaticPrimitive(bucket) => {
+                self.builtin_methods.entry(bucket).or_default().push(def_id);
+            }
             Method(id) | Static(id) => self
                 .inherent_methods
                 .entry(id.def_id())

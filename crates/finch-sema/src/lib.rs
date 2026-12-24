@@ -270,6 +270,7 @@ fn analyze(loaded: &module_loader::LoadedPackage, bag: &mut DiagnosticBag) -> Pa
 
     let mut modules = infer::check_all_bodies(&mut ctx, &bodies, bag);
     drop(bodies);
+    ctx.cache_function_where_envs(&modules);
     for module in modules.values() {
         type_bounds::check_declarations(&mut ctx, module, bag);
     }

@@ -201,7 +201,7 @@ impl<'a> Summary<'a> {
         body: &HirBlock,
         has_writes: bool,
     ) -> Vec<ParamSummary> {
-        let where_env = WhereEnv::for_function(ctx, func);
+        let where_env = ctx.where_env_for(func);
         let calls = CallTargets::collect(ctx, func, body, &where_env);
         Summary::for_params(
             ctx,

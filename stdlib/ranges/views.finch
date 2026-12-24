@@ -1,0 +1,223 @@
+// Chain lazy adapters and finish with a terminal method on `View`,
+// `ReversibleView`, or `Stream`.
+//
+// ```finch
+// import ranges
+// func main() {
+//     let top = [4, 1, 9, 2, 7].view().filter { n in n > 2 }.sorted()
+//     precondition(top == [4, 7, 9])
+//     precondition(["a", "b", "c"].stream().take(2).join("-") == "a-b")
+// }
+// ```
+
+import iter
+
+impl<T> View<T> {
+    /// Apply `transform` when each item is requested, preserving input order.
+    pub func map<U>(_ transform: (T) -> U) -> View<U> { map(self, transform) }
+
+    /// Read until `predicate` succeeds for an item, then yield it.
+    pub func filter(_ predicate: (T) -> Bool) -> View<T> { filter(self, predicate) }
+
+    /// Transform each item and skip `nil` results.
+    pub func compactMap<U>(_ transform: (T) -> U?) -> View<U> { compactMap(self, transform) }
+
+    /// Pair each item with an increasing index starting at `start`.
+    pub func enumerated(start: Int = 0) -> View<(Int, T)> { enumerated(self, start: start) }
+
+    /// Yield at most `n` items without reading ahead.
+    pub func take(_ n: Int) -> View<T> { take(self, n) }
+
+    /// Skip the first `n` elements and yield the rest.
+    pub func drop(_ n: Int) -> View<T> { drop(self, n) }
+
+    /// Yield the matching prefix, consuming the first failing item when the prefix ends.
+    pub func takeWhile(_ predicate: (T) -> Bool) -> View<T> { takeWhile(self, predicate) }
+
+    /// Skip the matching prefix and yield the remainder, including the first nonmatching item.
+    pub func dropWhile(_ predicate: (T) -> Bool) -> View<T> { dropWhile(self, predicate) }
+
+    /// Keep the first item, skip `stride - 1` between results and stop if `stride` is nonpositive.
+    pub func stepBy(_ stride: Int) -> View<T> { stepBy(self, stride) }
+
+    /// Yield non-overlapping arrays of up to `size` elements, keeping a short final group.
+    pub func chunked(size: Int) -> View<[T]> { chunked(self, size: size) }
+
+    /// Slide by one element, yielding only full windows of `size`.
+    pub func windows(size: Int) -> View<[T]> { windows(self, size: size) }
+
+    /// Yield all items from `self`, then all items from `other`.
+    pub func chain<R: Sequence>(_ other: R) -> View<T> where R.Item == T { chain(self, other) }
+
+    /// Pair items in order until either view or sequence ends.
+    pub func zip<R: Sequence>(_ other: R) -> View<(T, R.Item)> { zip(self, other) }
+
+    /// Visit each sequence produced by `transform` in turn before requesting the next item.
+    pub func flatMap<R: Sequence>(_ transform: (T) -> R) -> View<R.Item> { flatMap(self, transform) }
+
+    /// Stop at the first item that satisfies `predicate`, or return `nil` if none does.
+    pub func first(where predicate: (T) -> Bool) -> T? { first(self, where: predicate) }
+
+    /// Return `false` on the first failure, or `true` for an empty view.
+    pub func all(_ predicate: (T) -> Bool) -> Bool { all(self, predicate) }
+
+    /// Update an accumulator in traversal order, returning `initial` unchanged when empty.
+    pub func reduce<R>(_ initial: R, _ combine: (R, T) -> R) -> R { reduce(self, initial, combine) }
+
+    /// Traverse to exhaustion and return the number of items consumed.
+    pub func count() -> Int { count(self) }
+
+    /// Collect the remaining elements into an array in traversal order.
+    pub func toArray() -> [T] { toArray(self) }
+}
+
+impl<T: Equatable> View<T> {
+    /// Stop when an element equals `value`, or return `false` at the end.
+    pub func contains(_ value: T) -> Bool { contains(self, value) }
+}
+
+impl<T: Comparable> View<T> {
+    /// Collect all items and return a sorted array in ascending order.
+    pub func sorted() -> [T] { sorted(self) }
+}
+
+impl View<String> {
+    /// Join the strings in traversal order with `separator` between neighboring items.
+    pub func join(_ separator: String = "") -> String { join(self, separator) }
+}
+
+impl<T> ReversibleView<T> {
+    /// Apply `transform` when each item is requested, preserving traversal order.
+    pub func map<U>(_ transform: (T) -> U) -> View<U> { map(self, transform) }
+
+    /// Read until `predicate` succeeds for an item, then yield it.
+    pub func filter(_ predicate: (T) -> Bool) -> View<T> { filter(self, predicate) }
+
+    /// Transform each item and skip `nil` results.
+    pub func compactMap<U>(_ transform: (T) -> U?) -> View<U> { compactMap(self, transform) }
+
+    /// Pair each item with an increasing index starting at `start`.
+    pub func enumerated(start: Int = 0) -> View<(Int, T)> { enumerated(self, start: start) }
+
+    /// Yield at most `n` items without reading ahead.
+    pub func take(_ n: Int) -> View<T> { take(self, n) }
+
+    /// Skip the first `n` elements and yield the rest.
+    pub func drop(_ n: Int) -> View<T> { drop(self, n) }
+
+    /// Yield the matching prefix, consuming the first failing item when the prefix ends.
+    pub func takeWhile(_ predicate: (T) -> Bool) -> View<T> { takeWhile(self, predicate) }
+
+    /// Skip the matching prefix and yield the remainder, including the first nonmatching item.
+    pub func dropWhile(_ predicate: (T) -> Bool) -> View<T> { dropWhile(self, predicate) }
+
+    /// Yield non-overlapping arrays of up to `size` elements, keeping a short final group.
+    pub func chunked(size: Int) -> View<[T]> { chunked(self, size: size) }
+
+    /// Slide by one element, yielding only full windows of `size`.
+    pub func windows(size: Int) -> View<[T]> { windows(self, size: size) }
+
+    /// Yield all items from `self`, then all items from `other`.
+    pub func chain<R: Sequence>(_ other: R) -> View<T> where R.Item == T { chain(self, other) }
+
+    /// Pair items in order until either view or sequence ends.
+    pub func zip<R: Sequence>(_ other: R) -> View<(T, R.Item)> { zip(self, other) }
+
+    /// Visit each sequence produced by `transform` in turn before requesting the next item.
+    pub func flatMap<R: Sequence>(_ transform: (T) -> R) -> View<R.Item> { flatMap(self, transform) }
+
+    /// Stop at the first item that satisfies `predicate`, or return `nil` if none does.
+    pub func first(where predicate: (T) -> Bool) -> T? { first(self, where: predicate) }
+
+    /// Return `false` on the first failure, or `true` for an empty view.
+    pub func all(_ predicate: (T) -> Bool) -> Bool { all(self, predicate) }
+
+    /// Update an accumulator in traversal order, returning `initial` unchanged when empty.
+    pub func reduce<R>(_ initial: R, _ combine: (R, T) -> R) -> R { reduce(self, initial, combine) }
+
+    /// Traverse to exhaustion and return the number of items consumed.
+    pub func count() -> Int { count(self) }
+
+    /// Collect the remaining elements into an array in traversal order.
+    pub func toArray() -> [T] { toArray(self) }
+}
+
+impl<T: Equatable> ReversibleView<T> {
+    /// Stop when an element equals `value`, or return `false` at the end.
+    pub func contains(_ value: T) -> Bool { contains(self, value) }
+}
+
+impl<T: Comparable> ReversibleView<T> {
+    /// Collect all items and return a sorted array in ascending order.
+    pub func sorted() -> [T] { sorted(self) }
+}
+
+impl ReversibleView<String> {
+    /// Join the strings in traversal order with `separator` between neighboring items.
+    pub func join(_ separator: String = "") -> String { join(self, separator) }
+}
+
+impl<T> Stream<T> {
+    /// Transform each item and skip `nil` results.
+    pub func compactMap<U>(_ transform: (T) -> U?) -> Stream<U> { iter.streamCompactMap(self, transform) }
+
+    /// Pair each item with an increasing index starting at `start`.
+    pub func enumerated(start: Int = 0) -> Stream<(Int, T)> { iter.streamEnumerate(self, start: start) }
+
+    /// Yield at most `n` items in the consuming scope without reading ahead.
+    pub func take(_ n: Int) -> Stream<T> { streamTake(self, n) }
+
+    /// Skip the first `n` elements when the stream is consumed.
+    pub func drop(_ n: Int) -> Stream<T> { streamDrop(self, n) }
+
+    /// Yield the matching prefix, consuming the first failing item when the prefix ends.
+    pub func takeWhile(_ predicate: (T) -> Bool) -> Stream<T> { iter.streamTakeWhile(self, predicate) }
+
+    /// Skip the matching prefix and yield the remainder, including the first nonmatching item.
+    pub func dropWhile(_ predicate: (T) -> Bool) -> Stream<T> { iter.streamDropWhile(self, predicate) }
+
+    /// Keep the first item, skip `stride - 1` between results and stop if `stride` is nonpositive.
+    pub func stepBy(_ stride: Int) -> Stream<T> { iter.streamStepBy(self, stride) }
+
+    /// Yield non-overlapping arrays of up to `size` elements, keeping a short final group.
+    pub func chunked(size: Int) -> Stream<[T]> { iter.streamChunked(self, size: size) }
+
+    /// Slide by one element, yielding only full windows of `size`.
+    pub func windows(size: Int) -> Stream<[T]> { iter.streamWindows(self, size: size) }
+
+    /// Yield `self`, then `other`, in a single scoped traversal.
+    pub func chain<S: Iterable>(_ other: S) -> Stream<T> where S.Item == T { streamChain(self, other) }
+
+    /// Pair stream items with `other` until either input ends.
+    pub func zip<S: Iterable>(_ other: S) -> Stream<(T, S.Item)> { streamZip(self, other) }
+
+    /// Visit each sequence produced by `transform` in turn before requesting the next item.
+    pub func flatMap<S: Sequence>(_ transform: (T) -> S) -> Stream<S.Item> { iter.streamFlatMap(self, transform) }
+
+    /// Stop at the first item that satisfies `predicate`, or return `nil` if none does.
+    pub func first(where predicate: (T) -> Bool) -> T? { first(self, where: predicate) }
+
+    /// Return `false` on the first failure, or `true` for an empty stream.
+    pub func all(_ predicate: (T) -> Bool) -> Bool { all(self, predicate) }
+
+    /// Update an accumulator in traversal order, returning `initial` unchanged when empty.
+    pub func reduce<R>(_ initial: R, _ combine: (R, T) -> R) -> R { reduce(self, initial, combine) }
+
+    /// Traverse to exhaustion and return the number of items consumed.
+    pub func count() -> Int { count(self) }
+}
+
+impl<T: Equatable> Stream<T> {
+    /// Stop when an element equals `value`, or return `false` at the end.
+    pub func contains(_ value: T) -> Bool { contains(self, value) }
+}
+
+impl<T: Comparable> Stream<T> {
+    /// Collect all items and return a sorted array in ascending order.
+    pub func sorted() -> [T] { sorted(self) }
+}
+
+impl Stream<String> {
+    /// Join the strings in traversal order with `separator` between neighboring items.
+    pub func join(_ separator: String = "") -> String { join(self, separator) }
+}

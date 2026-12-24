@@ -256,16 +256,10 @@ struct ClosureEnforcer<'a> {
     checks_open_types: bool,
     ctx: &'a SemaContext,
     factories: &'a BTreeMap<DefId, ValueShareProof>,
-    where_env: WhereEnv,
+    where_env: std::borrow::Cow<'a, WhereEnv>,
     locals: &'a mut [crate::hir::HirLocal],
     /// Value-level sharing proofs for locals holding closures or structs/arrays of closures.
     value_share: HashMap<LocalId, ValueShareProof>,
-    /// Tracks whether a local holds a single-shot consuming closure (captures & transfers a `sending` value),
-    /// along with alias group -> already invoked span!
-    consuming_closure_group: HashMap<LocalId, usize>,
-    consuming_group_invoked: HashMap<usize, Span>,
-    consuming_group_desc: HashMap<usize, String>,
-    next_group: usize,
     /// Locals that are `Scope` parameters from `withScope` (must not escape!).
     scope_locals: HashSet<LocalId>,
     /// Locals that are `par let` pending join slots.
@@ -312,7 +306,7 @@ fn check_fn_closures(
     let Some(mut body) = func.body.take() else {
         return HashSet::new();
     };
-    let where_env = WhereEnv::for_function(ctx, func);
+    let where_env = ctx.where_env_for(func);
 
     let mut value_share = factories::possible_writes(ctx, func, &where_env, &body, factories);
     let mut reducer_params = HashSet::new();
@@ -359,10 +353,6 @@ fn check_fn_closures(
         where_env,
         locals: &mut func.locals,
         value_share,
-        consuming_closure_group: HashMap::new(),
-        consuming_group_invoked: HashMap::new(),
-        consuming_group_desc: HashMap::new(),
-        next_group: 1,
         scope_locals,
         par_let_locals,
         params: &func.params,
@@ -422,16 +412,13 @@ impl<'a> ClosureEnforcer<'a> {
             let limit = summary.map_or(MaxInvocations::Many, |s| s.max_invocations);
             let arg_crosses = ctx_crosses_task
                 || (requires_share && !is_send_projection(self.ctx, &self.where_env, arg));
-            let (proof, group) = self.check_expr(
+            let proof = self.check_expr(
                 arg,
                 summary.is_none_or(|s| s.escapes),
                 arg_crosses,
                 limit,
                 in_loop,
             );
-            if let Some(id) = group {
-                self.check_consuming_argument(id, arg, limit, in_loop);
-            }
 
             if requires_share {
                 self.check_shared_argument(arg, &proof);
@@ -531,45 +518,11 @@ impl<'a> ClosureEnforcer<'a> {
     ) -> ValueShareProof {
         let shares = self.calls.shares_elements(self.ctx, target, receiver, args)
             && self.checks_environment(&receiver.ty, ShareRequirement::Elements);
-        let (proof, _) = self.check_operand(receiver, ctx_crosses_task || shares, in_loop);
+        let proof = self.check_operand(receiver, ctx_crosses_task || shares, in_loop);
         if shares {
             self.check_shared_argument(receiver, &proof);
         }
         proof
-    }
-
-    fn check_consuming_argument(
-        &mut self,
-        group: usize,
-        arg: &HirExpr,
-        limit: MaxInvocations,
-        in_loop: bool,
-    ) {
-        if limit == MaxInvocations::Many
-            || (in_loop && !matches!(arg.kind, HirExprKind::Closure { .. }))
-        {
-            let name = self
-                .consuming_group_desc
-                .get(&group)
-                .map_or("capture", String::as_str);
-            let message = format!(
-                "cannot pass consuming closure (for `{name}`) to a callee that may invoke it more than once"
-            );
-            self.bag.emit(
-                Diagnostic::error(message)
-                    .with_code("E0424")
-                    .with_primary_label(arg.span, "callee may invoke this callback repeatedly"),
-            );
-        } else if let Some(&first) = self.consuming_group_invoked.get(&group) {
-            self.bag.emit(
-                Diagnostic::error("consuming closure was already invoked")
-                    .with_code("E0424")
-                    .with_primary_label(arg.span, "already consumed")
-                    .with_secondary_label(first, "first invoked here"),
-            );
-        } else {
-            self.consuming_group_invoked.insert(group, arg.span);
-        }
     }
 
     fn check_block(
@@ -582,8 +535,7 @@ impl<'a> ClosureEnforcer<'a> {
             self.check_stmt(stmt, in_cross_task, in_loop);
         }
         if let Some(tail) = &mut blk.tail_expr {
-            let (proof, _) =
-                self.check_expr(tail, true, in_cross_task, MaxInvocations::Many, in_loop);
+            let proof = self.check_expr(tail, true, in_cross_task, MaxInvocations::Many, in_loop);
             if matches!(proof, ValueShareProof::ProvenShareable) {
                 return proof;
             }
@@ -591,26 +543,18 @@ impl<'a> ClosureEnforcer<'a> {
         self.result_share_proof(&blk.ty)
     }
 
-    fn bind_value(
-        &mut self,
-        local: LocalId,
-        proof: ValueShareProof,
-        consuming_group: Option<usize>,
-    ) {
+    fn bind_value(&mut self, local: LocalId, proof: ValueShareProof) {
         self.value_share
             .entry(local)
             .and_modify(|writes| *writes = proof.join(writes))
             .or_insert(proof);
-        if let Some(group) = consuming_group {
-            self.consuming_closure_group.insert(local, group);
-        }
     }
 
     fn check_stmt(&mut self, stmt: &mut HirStmt, in_cross_task: bool, in_loop: bool) {
         match &mut stmt.kind {
             HirStmtKind::Let { pattern, init } | HirStmtKind::Var { pattern, init } => {
                 if let Some(e) = init {
-                    let (proof, consuming_grp) = self.check_expr(
+                    let proof = self.check_expr(
                         e,
                         false,
                         in_cross_task,
@@ -618,7 +562,7 @@ impl<'a> ClosureEnforcer<'a> {
                         in_loop,
                     );
                     if let HirPatternKind::Binding(loc) = pattern.kind {
-                        self.bind_value(loc, proof, consuming_grp);
+                        self.bind_value(loc, proof);
                     }
                 }
             }
@@ -627,30 +571,14 @@ impl<'a> ClosureEnforcer<'a> {
                 let _ = self.check_expr(init, true, true, MaxInvocations::ZeroOrOne, in_loop);
             }
             HirStmtKind::Assign { target, value, .. } => {
-                let (_, consuming_grp) = self.check_expr(
+                let _ = self.check_expr(
                     value,
                     false,
                     in_cross_task,
                     MaxInvocations::ZeroOrOne,
                     in_loop,
                 );
-                match target {
-                    HirAssignTarget::Local(loc) => {
-                        if let Some(g) = consuming_grp {
-                            self.consuming_closure_group.insert(*loc, g);
-                        }
-                    }
-                    HirAssignTarget::Field { receiver, .. } => {
-                        let _ = self.check_operand(receiver, in_cross_task, in_loop);
-                    }
-                    HirAssignTarget::Index {
-                        receiver, index, ..
-                    } => {
-                        let _ = self.check_operand(receiver, in_cross_task, in_loop);
-                        let _ = self.check_operand(index, in_cross_task, in_loop);
-                    }
-                    _ => {}
-                }
+                self.check_assign_target(target, in_cross_task, in_loop);
             }
             HirStmtKind::Return(Some(e)) => {
                 let _ = self.check_expr(e, true, in_cross_task, MaxInvocations::Many, in_loop);
@@ -681,13 +609,38 @@ impl<'a> ClosureEnforcer<'a> {
         }
     }
 
+    fn check_assign_target(
+        &mut self,
+        target: &mut HirAssignTarget,
+        in_cross_task: bool,
+        in_loop: bool,
+    ) {
+        match target {
+            HirAssignTarget::Field { receiver, .. } => {
+                let _ = self.check_operand(receiver, in_cross_task, in_loop);
+            }
+            HirAssignTarget::Index {
+                receiver, index, ..
+            } => {
+                let _ = self.check_operand(receiver, in_cross_task, in_loop);
+                let _ = self.check_operand(index, in_cross_task, in_loop);
+            }
+            HirAssignTarget::Tuple(parts) => {
+                for part in parts {
+                    self.check_assign_target(part, in_cross_task, in_loop);
+                }
+            }
+            HirAssignTarget::Local(_) | HirAssignTarget::Wildcard => {}
+        }
+    }
+
     /// A value that stays in this frame. It can be read or called repeatedly.
     fn check_operand(
         &mut self,
         expr: &mut HirExpr,
         crosses_task: bool,
         in_loop: bool,
-    ) -> (ValueShareProof, Option<usize>) {
+    ) -> ValueShareProof {
         self.check_expr(expr, false, crosses_task, MaxInvocations::Many, in_loop)
     }
 
@@ -696,8 +649,8 @@ impl<'a> ClosureEnforcer<'a> {
             HirCondition::Let { local, value } => {
                 // Unwrapping preserves the payload's environment. This also
                 // covers the implicit binding in an optional member access.
-                let (proof, group) = self.check_operand(value, in_cross_task, in_loop);
-                self.bind_value(*local, proof, group);
+                let proof = self.check_operand(value, in_cross_task, in_loop);
+                self.bind_value(*local, proof);
             }
             HirCondition::Expr(e) | HirCondition::Case { value: e, .. } => {
                 let _ = self.check_operand(e, in_cross_task, in_loop);
@@ -716,7 +669,7 @@ impl<'a> ClosureEnforcer<'a> {
         in_loop: bool,
     ) {
         let before = self.bag.len();
-        let (proof, group) = self.check_expr(
+        let proof = self.check_expr(
             inner,
             true,
             adds_send || ctx_crosses_task,
@@ -737,9 +690,6 @@ impl<'a> ClosureEnforcer<'a> {
                 "several tasks can call this closure, because its type is `& Send`",
             ));
         }
-        if let Some(group) = group {
-            self.check_consuming_argument(group, inner, MaxInvocations::Many, in_loop);
-        }
         if let HirExprKind::Move { .. } = inner.kind {
             // A transfer to one task says nothing about calls from several.
             self.bag.emit(
@@ -754,7 +704,7 @@ impl<'a> ClosureEnforcer<'a> {
     }
 
     /// Checks `expr` under the expected context `(escapes, crosses_task, max_invocations)`
-    /// and returns `(ValueShareProof, Option<consuming_group_id>)`.
+    /// and returns its [`ValueShareProof`].
     fn check_expr(
         &mut self,
         expr: &mut HirExpr,
@@ -762,21 +712,18 @@ impl<'a> ClosureEnforcer<'a> {
         ctx_crosses_task: bool,
         ctx_max_inv: MaxInvocations,
         in_loop: bool,
-    ) -> (ValueShareProof, Option<usize>) {
+    ) -> ValueShareProof {
         let span = expr.span;
         let sendable = expr.ty.function_is_send() == Some(true);
         match &mut expr.kind {
             HirExprKind::ConvertFunction(inner) => {
                 self.check_conversion(inner, sendable, ctx_crosses_task, in_loop);
-                (ValueShareProof::ProvenShareable, None)
+                ValueShareProof::ProvenShareable
             }
-            HirExprKind::Move { local, .. } => {
+            HirExprKind::Move { .. } => {
                 // The ownership pass verifies exclusive control and destination
                 // safety. A transfer does not establish a sharing proof.
-                (
-                    ValueShareProof::Unknown,
-                    self.consuming_closure_group.get(local).copied(),
-                )
+                ValueShareProof::Unknown
             }
             HirExprKind::Local(loc) => {
                 if ctx_crosses_task {
@@ -834,13 +781,10 @@ impl<'a> ClosureEnforcer<'a> {
                         );
                     }
                 }
-                let proof = self
-                    .value_share
+                self.value_share
                     .get(loc)
                     .cloned()
-                    .unwrap_or_else(|| self.result_share_proof(&expr.ty));
-                let cgrp = self.consuming_closure_group.get(loc).copied();
-                (proof, cgrp)
+                    .unwrap_or_else(|| self.result_share_proof(&expr.ty))
             }
             HirExprKind::Closure {
                 id,
@@ -878,21 +822,16 @@ impl<'a> ClosureEnforcer<'a> {
 
                 // Analyze every capture on this closure!
                 let mut share_proof = ValueShareProof::ProvenShareable;
-                let mut consumes_outer: Option<(String, Span)> = None;
 
                 // Inference records moves on every enclosing capture frame,
                 // including moves inside condition guards and nested calls.
                 for cap in captures.iter_mut() {
-                    if cap.is_consumed {
-                        consumes_outer = Some((cap.name.clone(), cap.span));
-                        if ctx_max_inv == MaxInvocations::ZeroOrOne
-                            && !cap.is_mutated
-                            && !cap.ty.is_scope()
-                        {
+                    if cap.is_consumed && !cap.is_mutated && !cap.ty.is_scope() {
+                        if ctx_max_inv == MaxInvocations::ZeroOrOne && !in_loop {
                             cap.mode = CaptureMode::ConsumingSend;
-                            share_proof = ValueShareProof::consumed_capture(cap);
-                            continue;
                         }
+                        share_proof = ValueShareProof::consumed_capture(cap);
+                        continue;
                     }
 
                     // 1. Pending `par let` capture: force join before scope escape or cross-task handoff!
@@ -1030,27 +969,7 @@ impl<'a> ClosureEnforcer<'a> {
                     }
                 }
 
-                // A closure that consumes a capture can only be called once.
-                let mut cgrp = None;
-                if let Some((cname, cspan)) = consumes_outer {
-                    if ctx_max_inv == MaxInvocations::Many {
-                        self.bag.emit(
-                            Diagnostic::error(format!(
-                                "closure moves captured `{cname}`, but may be invoked more than once"
-                            ))
-                            .with_code("E0424")
-                            .with_primary_label(span, "closure may run multiple times")
-                            .with_secondary_label(cspan, format!("consumes captured `{cname}` here"))
-                            .with_help("allocate a fresh value inside the closure or pass to a helper proven to invoke it at most once"),
-                        );
-                    }
-                    let gid = self.next_group;
-                    self.next_group += 1;
-                    self.consuming_group_desc.insert(gid, cname);
-                    cgrp = Some(gid);
-                }
-
-                (share_proof, cgrp)
+                share_proof
             }
             HirExprKind::Call {
                 callee,
@@ -1058,41 +977,14 @@ impl<'a> ClosureEnforcer<'a> {
                 target,
                 args,
             } => {
-                // Indirect call on a consuming closure variable (`run(); again();` -> REJECT second call!)
                 if let Some(c) = callee {
-                    let (_, cgrp) = self.check_expr(
+                    let _ = self.check_expr(
                         c,
                         false,
                         ctx_crosses_task,
                         MaxInvocations::ZeroOrOne,
                         in_loop,
                     );
-                    if let Some(gid) = cgrp {
-                        let name = self
-                            .consuming_group_desc
-                            .get(&gid)
-                            .map_or("capture", String::as_str);
-                        if let Some(&first) = self.consuming_group_invoked.get(&gid) {
-                            self.bag.emit(
-                                Diagnostic::error(format!(
-                                    "cannot invoke closure again after it already consumed captured `{name}`"
-                                ))
-                                .with_code("E0424")
-                                .with_primary_label(span, "second invocation of single-use consuming closure")
-                                .with_secondary_label(first, "first invoked here"),
-                            );
-                        } else if in_loop {
-                            self.bag.emit(
-                                Diagnostic::error(format!(
-                                    "cannot invoke single-use consuming closure (for `{name}`) inside a loop"
-                                ))
-                                .with_code("E0424")
-                                .with_primary_label(span, "loop may invoke closure more than once"),
-                            );
-                        } else {
-                            self.consuming_group_invoked.insert(gid, span);
-                        }
-                    }
                 }
 
                 let receiver_proof = receiver.as_mut().map(|receiver| {
@@ -1107,7 +999,7 @@ impl<'a> ClosureEnforcer<'a> {
                     in_loop,
                 );
 
-                let ret_proof = match target {
+                match target {
                     CallTarget::StructInit { .. } | CallTarget::EnumVariant { .. } => agg_proof,
                     // A copy preserves omitted fields. Appending preserves all
                     // prior elements, including on a temporary receiver.
@@ -1130,13 +1022,12 @@ impl<'a> ClosureEnforcer<'a> {
                             .unwrap_or(ValueShareProof::Unknown)
                     }
                     _ => self.result_share_proof(&expr.ty),
-                };
-                (ret_proof, None)
+                }
             }
             HirExprKind::ArrayLit(elems) | HirExprKind::Tuple(elems) => {
                 let mut proof = ValueShareProof::ProvenShareable;
                 for e in elems {
-                    let (p, _) = self.check_expr(
+                    let p = self.check_expr(
                         e,
                         ctx_escapes,
                         ctx_crosses_task,
@@ -1145,7 +1036,7 @@ impl<'a> ClosureEnforcer<'a> {
                     );
                     proof = proof.join(&p);
                 }
-                (proof, None)
+                proof
             }
             HirExprKind::If {
                 conditions,
@@ -1157,15 +1048,15 @@ impl<'a> ClosureEnforcer<'a> {
                 }
                 let present = self.check_block(then_branch, ctx_crosses_task, in_loop);
                 if let Some(eb) = else_branch {
-                    let (other, _) =
+                    let other =
                         self.check_expr(eb, ctx_escapes, ctx_crosses_task, ctx_max_inv, in_loop);
                     // Only an unconditional proof survives a branch. In a
                     // chain the absent branch is nil and carries no captures.
                     if matches!(present.join(&other), ValueShareProof::ProvenShareable) {
-                        return (ValueShareProof::ProvenShareable, None);
+                        return ValueShareProof::ProvenShareable;
                     }
                 }
-                (self.result_share_proof(&expr.ty), None)
+                self.result_share_proof(&expr.ty)
             }
             HirExprKind::Match { subject, arms } => {
                 let _ = self.check_operand(subject, ctx_crosses_task, in_loop);
@@ -1181,20 +1072,18 @@ impl<'a> ClosureEnforcer<'a> {
                         in_loop,
                     );
                 }
-                (self.result_share_proof(&expr.ty), None)
+                self.result_share_proof(&expr.ty)
             }
-            HirExprKind::Block(b) => (self.check_block(b, ctx_crosses_task, in_loop), None),
+            HirExprKind::Block(b) => self.check_block(b, ctx_crosses_task, in_loop),
             HirExprKind::ComputedPropAccess {
                 receiver, prop_def, ..
             } => {
                 self.check_operand(receiver, ctx_crosses_task, in_loop);
-                let proof = self
-                    .factories
+                self.factories
                     .get(prop_def)
                     .filter(|_| !sendable)
                     .cloned()
-                    .unwrap_or_else(|| self.result_share_proof(&expr.ty));
-                (proof, None)
+                    .unwrap_or_else(|| self.result_share_proof(&expr.ty))
             }
             HirExprKind::FieldAccess { receiver, .. }
             | HirExprKind::TupleIndex { receiver, .. } => {
@@ -1209,7 +1098,7 @@ impl<'a> ClosureEnforcer<'a> {
                     in_loop,
                 );
                 if is_ty_send(self.ctx, &expr.ty, &self.where_env) {
-                    (ValueShareProof::ProvenShareable, None)
+                    ValueShareProof::ProvenShareable
                 } else {
                     source
                 }
@@ -1230,56 +1119,50 @@ impl<'a> ClosureEnforcer<'a> {
                 in_loop,
             ),
             HirExprKind::Binary { lhs, rhs, .. } => {
-                let (left, _) = self.check_operand(lhs, ctx_crosses_task, in_loop);
-                let (right, _) = self.check_operand(rhs, ctx_crosses_task, in_loop);
+                let left = self.check_operand(lhs, ctx_crosses_task, in_loop);
+                let right = self.check_operand(rhs, ctx_crosses_task, in_loop);
                 // Coalescing and concatenation can return data from either
                 // operand. Scalar comparisons have no captured environment.
-                let proof = if is_ty_send(self.ctx, &expr.ty, &self.where_env) {
+                if is_ty_send(self.ctx, &expr.ty, &self.where_env) {
                     ValueShareProof::ProvenShareable
                 } else {
                     left.join(&right)
-                };
-                (proof, None)
+                }
             }
             HirExprKind::Index {
                 receiver, index, ..
             } => {
-                let (p, _) = self.check_operand(receiver, ctx_crosses_task, in_loop);
+                let p = self.check_operand(receiver, ctx_crosses_task, in_loop);
                 let _ = self.check_operand(index, ctx_crosses_task, in_loop);
-                (p, None)
+                p
             }
             HirExprKind::FuncRef { receiver, .. } => {
                 if let Some(r) = receiver {
-                    let (p, _) = self.check_expr(
+                    self.check_expr(
                         r,
                         ctx_escapes,
                         ctx_crosses_task,
                         MaxInvocations::Many,
                         in_loop,
-                    );
-                    (p, None)
+                    )
                 } else {
-                    (ValueShareProof::ProvenShareable, None)
+                    ValueShareProof::ProvenShareable
                 }
             }
             HirExprKind::DictLit(pairs) => {
                 let mut proof = ValueShareProof::ProvenShareable;
                 for (key, value) in pairs {
                     for item in [key, value] {
-                        proof = proof.join(
-                            &self
-                                .check_expr(
-                                    item,
-                                    true,
-                                    ctx_crosses_task,
-                                    MaxInvocations::Many,
-                                    in_loop,
-                                )
-                                .0,
-                        );
+                        proof = proof.join(&self.check_expr(
+                            item,
+                            true,
+                            ctx_crosses_task,
+                            MaxInvocations::Many,
+                            in_loop,
+                        ));
                     }
                 }
-                (proof, None)
+                proof
             }
             HirExprKind::InterpolatedString(parts) => {
                 for part in parts {
@@ -1287,9 +1170,9 @@ impl<'a> ClosureEnforcer<'a> {
                         self.check_operand(e, ctx_crosses_task, in_loop);
                     }
                 }
-                (ValueShareProof::ProvenShareable, None)
+                ValueShareProof::ProvenShareable
             }
-            _ => (ValueShareProof::ProvenShareable, None),
+            _ => ValueShareProof::ProvenShareable,
         }
     }
 }

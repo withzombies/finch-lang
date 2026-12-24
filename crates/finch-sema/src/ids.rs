@@ -376,8 +376,7 @@ well_known! {
     EncoderBeginRecordMethod = 188,
     EncoderFieldMethod = 189,
     EncoderEndRecordMethod = 190,
-    EncoderBeginEnumMethod = 191,
-    EncoderEndEnumMethod = 192,
+    // Slots 191..=192 reserved (retired Encoder enum hooks).
 
     // ---- Extended stdlib types, traits & methods (strictly >= 200 for ABI stability) ----
     MapAlias = 200,
@@ -501,10 +500,7 @@ well_known! {
     ReaderReadBytesMethod = 326,
     Float64ToBitsMethod = 327,
     Float64FromBitsMethod = 328,
-    Float64IsNaNMethod = 329,
-    Float64IsInfiniteMethod = 330,
-    Float64IsFiniteMethod = 331,
-    Float64IsSignNegativeMethod = 332,
+    // Slots 329..=332 reserved (Float64 classification properties).
     SocketWriteBytesMethod = 333,
     FileWriteBytesMethod = 334,
     StringFromUtf8Method = 335,
@@ -621,12 +617,6 @@ well_known! {
 }
 
 impl WellKnown {
-    /// Whether the lowering of this built-in function reads its options by
-    /// position, so that an omitted one has to be filled in.
-    pub fn takes_all_arguments(self) -> bool {
-        matches!(self, Self::JsonEncode | Self::JsonDecode)
-    }
-
     pub const fn is_string_view(id: DefId) -> bool {
         matches!(
             Self::from_def_id(id),
@@ -649,168 +639,6 @@ impl WellKnown {
         matches!(
             self,
             Self::Encode | Self::Decode | Self::Debug | Self::Equatable | Self::Hashable
-        )
-    }
-
-    /// Returns `true` if this well-known operation is an audited bounded,
-    /// non-suspending runtime primitive safe inside `onExit` and `Drop.drop`
-    /// (`guide/src/stdlib/intro.md#exit-action-onexit-and-drop-safety-contracts`).
-    pub const fn is_audited_exit_safe(self) -> bool {
-        matches!(
-            self,
-            Self::SemaphoreReleaseMethod
-                | Self::AtomicReadMethod
-                | Self::AtomicAddMethod
-                | Self::AtomicFetchAddMethod
-                | Self::CancellationCancelMethod
-                | Self::CancellationIsCancelledMethod
-                | Self::Assert
-                | Self::Precondition
-                | Self::IntCheckedAddMethod
-                | Self::IntCheckedSubMethod
-                | Self::IntCheckedMulMethod
-                | Self::IntSatAddMethod
-                | Self::IntSatSubMethod
-                | Self::IntSatMulMethod
-                | Self::IntSatNegMethod
-                | Self::IntSatAbsMethod
-                | Self::IntSatPowMethod
-                | Self::IntSatDivMethod
-                | Self::IntCheckedDivMethod
-                | Self::IntAbsMethod
-                | Self::IntMinMethod
-                | Self::IntMaxMethod
-                | Self::IntClampedToMethod
-                | Self::SocketCloseMethod
-                | Self::SocketResetMethod
-                | Self::SocketIsQuietMethod
-                | Self::SocketUnconfirmedBytesMethod
-                | Self::UdpClose
-                | Self::FileCloseMethod
-                | Self::ListenerLocalPortMethod
-                | Self::ListenerCloseMethod
-                | Self::Float64ToBitsMethod
-                | Self::Float64FromBitsMethod
-                | Self::Float64IsNaNMethod
-                | Self::Float64IsInfiniteMethod
-                | Self::Float64IsFiniteMethod
-                | Self::Float64IsSignNegativeMethod
-                | Self::ArrayStreamMethod
-                | Self::SetStreamMethod
-                | Self::RangeContainsMethod
-                | Self::ClosedRangeContainsMethod
-                | Self::RangeExactCountMethod
-                | Self::ClosedRangeExactCountMethod
-                | Self::StreamFromPull
-                | Self::RangeStreamMethod
-                | Self::ClosedRangeStreamMethod
-                | Self::StreamStreamMethod
-                | Self::PoolLimitMethod
-                | Self::FeederCloseMethod
-        )
-    }
-
-    /// Returns `true` if this well-known operation may park/suspend on I/O,
-    /// locks, timers, or channels.
-    pub const fn can_park(self) -> bool {
-        matches!(
-            self,
-            Self::Print
-                | Self::TasksSleep
-                | Self::TasksYieldNow
-                | Self::TasksWithTimeout
-                | Self::TasksParRace
-                | Self::IterableWithCursorMethod
-                | Self::MutexReadMethod
-                | Self::MutexUpdateMethod
-                | Self::MutexWithLockMethod
-                | Self::SyncWithLocks2
-                | Self::SyncWithLocks3
-                | Self::SyncWithLocks4
-                | Self::SyncWithLocks5
-                | Self::SyncWithLocks6
-                | Self::SyncWithLocks7
-                | Self::SyncWithLocks8
-                | Self::SyncWithLocks9
-                | Self::SyncWithLocks10
-                | Self::SemaphoreAcquireMethod
-                | Self::SemaphoreWithPermitMethod
-                | Self::SemaphoreWithPermitWithinMethod
-                | Self::ServiceCallMethod
-                | Self::ScopeServeMethod
-                | Self::ChannelSendMethod
-                | Self::ChannelRecvMethod
-                | Self::SocketReadMethod
-                | Self::SocketReadByteMethod
-                | Self::SocketReadLineMethod
-                | Self::SocketWriteAllMethod
-                | Self::SocketWriteBytesMethod
-                | Self::SocketFinishMethod
-                | Self::FileOpenMethod
-                | Self::FileOpenReadOnlyMethod
-                | Self::FileReadLineMethod
-                | Self::FileReadAllMethod
-                | Self::FileWriteAllMethod
-                | Self::FileWriteBytesMethod
-                | Self::FileReaderAtMethod
-                | Self::FileSizeMethod
-                | Self::SharedFileOpen
-                | Self::SharedFileReader
-                | Self::SharedFileSize
-                | Self::ReaderReadLineMethod
-                | Self::ReaderReadBytesMethod
-                | Self::UdpBind
-                | Self::UdpConnect
-                | Self::UdpLocal
-                | Self::UdpPeer
-                | Self::UdpSend
-                | Self::UdpSendTo
-                | Self::UdpReceive
-                | Self::UdpReceiveMany
-                | Self::UdpSetBuffer
-                | Self::UdpBuffer
-                | Self::UdpDropped
-                | Self::SocketConnectMethod
-                | Self::SocketConnectHostMethod
-                | Self::SocketPeerEndpointMethod
-                | Self::ListenerBindMethod
-                | Self::ListenerAcceptMethod
-                | Self::StreamBatchedMethod
-                | Self::StreamBatchedTimedMethod
-        )
-    }
-
-    /// Returns `true` if this well-known operation spawns child tasks.
-    pub const fn can_spawn(self) -> bool {
-        matches!(
-            self,
-            Self::WithScope
-                | Self::IterableWithCursorMethod
-                | Self::ScopeSpawnMethod
-                | Self::ScopeServeMethod
-                | Self::ArrayParMapMethod
-                | Self::ArrayParEachMethod
-                | Self::TasksParRace
-                | Self::TasksWithTimeout
-                | Self::StreamsMerge
-                | Self::StreamsMergeCollection
-                | Self::StreamBufferMethod
-                | Self::StreamLatestMethod
-                | Self::StreamParMapMethod
-                | Self::StreamParEachMethod
-                | Self::ArrayBufferMethod
-                | Self::ArrayLatestMethod
-                | Self::TasksWithPoolLimit
-                | Self::TasksWithPoolHandle
-                | Self::StreamsWorklist
-                | Self::StreamsWorklistDedup
-                | Self::StreamParMapOrderedMethod
-                | Self::ArrayParMapOrderedMethod
-                | Self::ArrayParReduceMethod
-                | Self::StreamParReduceMethod
-                | Self::StreamTryParMapMethod
-                | Self::StreamTryParMapOrderedMethod
-                | Self::StreamBatchedTimedMethod
         )
     }
 }
@@ -908,8 +736,23 @@ mod tests {
             assert!(id.raw() < WellKnown::FIRST_USER_DEF, "{item:?}");
             assert_eq!(WellKnown::from_def_id(id), Some(item));
         }
-        // 101 and 102 previously identified the retired Tiny codec.
-        for raw in [0, 101, 102, 487, WellKnown::FIRST_USER_DEF, u32::MAX] {
+        // Reserved slots (retired Tiny codec, Encoder enum hooks, Float64 predicate methods, json.decode overload).
+        for raw in [
+            0,
+            101,
+            102,
+            191,
+            192,
+            329,
+            330,
+            331,
+            332,
+            487,
+            501,
+            509,
+            WellKnown::FIRST_USER_DEF,
+            u32::MAX,
+        ] {
             assert_eq!(WellKnown::from_def_id(DefId(raw)), None, "{raw}");
         }
     }

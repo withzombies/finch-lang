@@ -210,7 +210,11 @@ fn closure_calling(place: &str, sig: &FuncSig) -> String {
     let has_receiver = !sig.is_static && sig.owner_def.is_some();
     let mut names = Vec::new();
     let mut arguments = Vec::new();
-    for param in sig.params.iter().filter(|p| p.default_expr.is_none()) {
+    for param in sig
+        .params
+        .iter()
+        .filter(|p| p.default_expr.is_none() && p.default_const.is_none())
+    {
         names.push(param.int_name.clone());
         arguments.push(match &param.ext_label {
             Some(label) => format!("{label}: {}", param.int_name),

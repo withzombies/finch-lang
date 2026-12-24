@@ -50,7 +50,12 @@ fn every_builtin_is_reachable_by_its_declared_owner_and_labels() {
             assert_indexed_once(&module.funcs[&sig.callable_key], id);
             assert_indexed_once(&module.funcs_by_base[&sig.name], id);
         } else {
-            assert_eq!(sig.kind, FuncKind::InherentMethod);
+            assert!(
+                matches!(sig.kind, FuncKind::InherentMethod | FuncKind::StaticMethod),
+                "{:?}: {:?}",
+                id,
+                sig.kind
+            );
             let entries = ctx.builtin_methods.values().flatten();
             assert_eq!(entries.filter(|&&item| item == id).count(), 1, "{id:?}");
         }
@@ -81,19 +86,17 @@ fn callback_effects_follow_the_argument_past_defaulted_limits() {
     assert!(spawn.crosses_task && !spawn.retains_env_in_return);
 }
 
-/// `can_spawn` drives the ownership check. The declaration drives the check of
-/// the element type. A stage that is missing from one of them loses a check.
+/// `ctx.exit_summaries` is the single source of truth for `can_spawn`, `can_park`,
+/// and `audited_safe` across exit checking and ownership checking.
 #[test]
-fn both_tables_agree_on_what_starts_a_task() {
+fn declared_exit_summaries_cover_task_spawning_builtins() {
     let ctx = builtins();
-    let mut checked = 0;
-    for id in (0..WellKnown::FIRST_USER_DEF).map(DefId) {
-        let (Some(wk), Some(effects)) = (WellKnown::from_def_id(id), ctx.exit_summaries.get(&id))
-        else {
-            continue;
-        };
-        assert_eq!(effects.can_spawn, wk.can_spawn(), "{wk:?}");
-        checked += usize::from(effects.can_spawn);
-    }
+    let checked = (0..WellKnown::FIRST_USER_DEF)
+        .map(DefId)
+        .filter(|id| {
+            WellKnown::from_def_id(*id).is_some()
+                && ctx.exit_summaries.get(id).is_some_and(|e| e.can_spawn)
+        })
+        .count();
     assert!(checked > 25, "only {checked} declarations start a task");
 }

@@ -1,7 +1,7 @@
 //! Enum patterns select a case of the subject's enum. The subject
 //! supplies generic arguments, even when the qualifier is a partial alias.
 
-use super::FnChecker;
+use super::*;
 use crate::collect::resolve_type_path_def;
 use crate::traits::match_conformance_head;
 use crate::{Diagnostic, Ty};
@@ -98,5 +98,190 @@ impl FnChecker<'_> {
             .with_primary_label(path.span, "the case must belong to the matched enum")
             .with_help("use the matching enum name or omit the qualifier and start with `.`"),
         );
+    }
+}
+
+impl FnChecker<'_> {
+    pub(super) fn check_subpattern(
+        &mut self,
+        pat: &Pattern,
+        expected_ty: &Ty,
+        bindings: &mut or_patterns::Bindings,
+    ) -> HirPattern {
+        let norm_ty = self.where_env.normalize(self.ctx, expected_ty);
+        let kind = match &pat.kind {
+            PatternKind::Wildcard => HirPatternKind::Wildcard,
+            PatternKind::Binding { name, .. } => {
+                HirPatternKind::Binding(self.pattern_binding(name, &norm_ty, bindings))
+            }
+            PatternKind::Literal(lit) => {
+                let (hlit, lit_ty) = match lit {
+                    PatLiteral::Int { value, negated, .. } => {
+                        let (kind, Some(value)) =
+                            self.check_integer_literal(*value, *negated, Some(&norm_ty), pat.span)
+                        else {
+                            return HirPattern {
+                                kind: HirPatternKind::Error,
+                                ty: norm_ty,
+                                span: pat.span,
+                            };
+                        };
+                        (HirPatLiteral::Int(value), Ty::Int(kind))
+                    }
+                    PatLiteral::Float { raw, negated } => {
+                        let mut v: f64 = raw.replace('_', "").parse().unwrap_or(0.0);
+                        if *negated {
+                            v = -v;
+                        }
+                        (HirPatLiteral::FloatBits(v.to_bits()), Ty::Float64)
+                    }
+                    PatLiteral::Bool(b) => (HirPatLiteral::Bool(*b), Ty::Bool),
+                    PatLiteral::String(s) => (HirPatLiteral::String(s.clone()), Ty::String),
+                    PatLiteral::Nil => {
+                        if !matches!(norm_ty, Ty::Optional(_) | Ty::Error) {
+                            self.bag.emit(
+                                Diagnostic::error(format!(
+                                    "`nil` pattern requires an optional type, found `{}`",
+                                    self.ctx.display_ty(&norm_ty)
+                                ))
+                                .with_code("E0343")
+                                .with_primary_label(pat.span, "not an optional type"),
+                            );
+                        }
+                        (HirPatLiteral::Nil, norm_ty.clone())
+                    }
+                };
+                if !norm_ty.is_error() && lit_ty != norm_ty {
+                    self.bag.emit(
+                        Diagnostic::error(format!(
+                            "pattern literal of type `{}` does not match `{}`",
+                            self.ctx.display_ty(&lit_ty),
+                            self.ctx.display_ty(&norm_ty)
+                        ))
+                        .with_code("E0343")
+                        .with_primary_label(pat.span, "mismatched pattern type"),
+                    );
+                }
+                HirPatternKind::Literal(hlit)
+            }
+            PatternKind::Tuple(elems) => {
+                let elem_tys: Vec<Ty> = match &norm_ty {
+                    Ty::Tuple(fields) => {
+                        if fields.len() != elems.len() {
+                            self.bag.emit(
+                                Diagnostic::error(format!(
+                                    "tuple pattern has {} elements, expected {}",
+                                    elems.len(),
+                                    fields.len()
+                                ))
+                                .with_code("E0344")
+                                .with_primary_label(pat.span, "tuple arity mismatch"),
+                            );
+                        }
+                        fields.iter().map(|f| f.ty.clone()).collect()
+                    }
+                    Ty::Error => vec![Ty::Error; elems.len()],
+                    _ => {
+                        self.bag.emit(
+                            Diagnostic::error(format!(
+                                "tuple pattern cannot match type `{}`",
+                                self.ctx.display_ty(&norm_ty)
+                            ))
+                            .with_code("E0344")
+                            .with_primary_label(pat.span, "not a tuple type"),
+                        );
+                        vec![Ty::Error; elems.len()]
+                    }
+                };
+                let subs = elems
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        self.check_subpattern(p, elem_tys.get(i).unwrap_or(&Ty::Error), bindings)
+                    })
+                    .collect();
+                HirPatternKind::Tuple(subs)
+            }
+            PatternKind::EnumCase {
+                path,
+                case_name,
+                args,
+                ..
+            } => {
+                if let Some((enum_def, tag, payload_tys)) =
+                    self.resolve_enum_case(&norm_ty, &case_name.name)
+                {
+                    if let Some(path) = path {
+                        self.check_pattern_qualifier(path, &norm_ty);
+                    }
+                    let payload_tys =
+                        self.pattern_payload_types(&case_name.name, pat.span, args, payload_tys);
+                    let hargs = args
+                        .iter()
+                        .enumerate()
+                        .map(|(i, a)| {
+                            self.check_subpattern(
+                                a,
+                                payload_tys.get(i).unwrap_or(&Ty::Error),
+                                bindings,
+                            )
+                        })
+                        .collect();
+                    HirPatternKind::EnumCase {
+                        enum_def,
+                        tag,
+                        case_name: case_name.name.clone(),
+                        args: hargs,
+                    }
+                } else {
+                    if !norm_ty.is_error() {
+                        self.bag.emit(
+                            Diagnostic::error(format!(
+                                "type `{}` has no enum case `.{}`",
+                                self.ctx.display_ty(&norm_ty),
+                                case_name.name
+                            ))
+                            .with_code("E0346")
+                            .with_primary_label(case_name.span, "unknown enum case"),
+                        );
+                    }
+                    HirPatternKind::Error
+                }
+            }
+            PatternKind::Or(alts) => self.check_alternatives(alts, &norm_ty, bindings),
+            PatternKind::Error => HirPatternKind::Error,
+        };
+
+        HirPattern {
+            kind,
+            ty: norm_ty,
+            span: pat.span,
+        }
+    }
+
+    pub(super) fn resolve_enum_case(
+        &self,
+        ty: &Ty,
+        case_name: &str,
+    ) -> Option<(DefId, u32, Vec<Ty>)> {
+        let norm = self.where_env.normalize(self.ctx, ty);
+        match norm {
+            Ty::Optional(inner) => match case_name {
+                "none" => Some((WellKnown::Optional.def_id(), 0, vec![])),
+                "some" => Some((WellKnown::Optional.def_id(), 1, vec![*inner])),
+                _ => None,
+            },
+            Ty::Result { ok, err } => match case_name {
+                "ok" => Some((WellKnown::Result.def_id(), 0, vec![*ok])),
+                "err" => Some((WellKnown::Result.def_id(), 1, vec![*err])),
+                _ => None,
+            },
+            Ty::Enum { def, args } => {
+                let einfo = self.ctx.enums.get(&def)?;
+                let c = einfo.cases.iter().find(|c| c.name == case_name)?;
+                Some((def, c.tag, results::specialized_payload(einfo, c, &args)))
+            }
+            _ => None,
+        }
     }
 }

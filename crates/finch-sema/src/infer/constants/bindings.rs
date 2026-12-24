@@ -85,6 +85,9 @@ impl<'ast> Visitor<'ast> for References<'_> {
 pub(super) fn check(ctx: &mut SemaContext, bag: &mut DiagnosticBag) -> Bindings {
     let mut edges = BTreeMap::new();
     for (&id, binding) in &ctx.module_lets {
+        if ctx.external_module_ids.contains(&binding.module_id) {
+            continue;
+        }
         let Some(module) = ctx.modules.get(&binding.module_id) else {
             continue;
         };
@@ -138,6 +141,22 @@ pub(super) fn check(ctx: &mut SemaContext, bag: &mut DiagnosticBag) -> Bindings 
         // may expand it again.
         if value.ty.is_error() && bag.error_count() > errors {
             fail(ctx, id, ConstantError::Reported);
+        }
+        if expected.is_none() {
+            let b = &ctx.module_lets[&id];
+            let owner_pub = b
+                .owner
+                .is_none_or(|o| ctx.defs.get(&o.nominal).is_none_or(|d| d.vis.is_pub()));
+            if b.vis.is_pub() && owner_pub {
+                crate::collect::check_ty_not_private(
+                    ctx,
+                    &value.ty,
+                    b.module_id,
+                    b.span,
+                    &b.name,
+                    bag,
+                );
+            }
         }
         if let Some(slot) = ctx.module_lets.get_mut(&id) {
             slot.ty = expected.unwrap_or_else(|| value.ty.clone());

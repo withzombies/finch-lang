@@ -159,7 +159,7 @@ standard_modules! {
         "iter/iter_tests",
         "iter/pull_tests",
     ],
-    "ranges" => STD_RANGES ["ranges/ranges"],
+    "ranges" => STD_RANGES ["ranges/ranges", "ranges/views", "ranges/ranges_tests"],
     "endian" => STD_ENDIAN ["endian/endian"],
     "random" => STD_RANDOM ["random/random"],
     "archive" => STD_ARCHIVE ["archive/archive"],

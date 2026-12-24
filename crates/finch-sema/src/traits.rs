@@ -20,8 +20,18 @@ use crate::ty::{TupleFieldTy, Ty};
 /// - Local associated-type inference (once per conformance)
 /// - Method signature, label, `static`/instance dispatch, and default method selection
 pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag) {
-    let mut accepted: Vec<HirConformance> = Vec::with_capacity(ctx.impls.len());
-    for imp in ctx.impls.values() {
+    let external_confs: Vec<HirConformance> = ctx
+        .conformances
+        .drain(..)
+        .filter(|c| ctx.external_module_ids.contains(&c.module_id))
+        .collect();
+    ctx.conformance_index = Default::default();
+    for conf in external_confs {
+        ctx.register_conformance(conf);
+    }
+    let external_conf_count = ctx.conformances.len();
+    let impls: Vec<ImplInfo> = ctx.impls.values().cloned().collect();
+    for imp in &impls {
         let Some(trait_def) = imp.trait_def else {
             continue;
         };
@@ -129,10 +139,10 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
 
         // 5. Overlap / duplicate conformance detection across files & synthesized + handwritten impls.
         let mut overlapped = false;
-        for prev_imp in &accepted {
-            if prev_imp.trait_def != trait_def {
+        for &prev_id in ctx.conformances_for_trait(trait_def) {
+            let Some(prev_imp) = ctx.conformance(prev_id) else {
                 continue;
-            }
+            };
             if conformances_overlap(&prev_imp.target_ty, &imp.target_ty) {
                 overlapped = true;
                 let kind_note = if prev_imp.is_synthesized || imp.is_synthesized {
@@ -163,7 +173,7 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
         // 7. Validate required & default methods and build `method_impls`.
         let method_impls = validate_conformance_methods(ctx, imp, trait_def, &assoc_bindings, bag);
 
-        accepted.push(HirConformance {
+        ctx.register_conformance(HirConformance {
             module_id: imp.module_id,
             package_id: imp.package_id,
             trait_def,
@@ -174,80 +184,110 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
             method_impls,
             is_synthesized: imp.is_synthesized,
             span: imp.span,
-            id: ConformanceId::new(accepted.len() as u32),
+            id: ConformanceId::new(0),
         });
     }
 
-    // Store accepted conformances so associated-type bound checks and trait lookups can query them.
-    ctx.conformances = accepted;
-
     check_iteration_conflicts(ctx, bag);
 
-    // 8. Validate associated-type bounds (e.g. `associatedtype Iter: Cursor`) and supertraits!
+    // 8. Validate associated-type projections, bounds (e.g. `associatedtype Iter: Cursor`) and supertraits!
     ctx.separate_test_implementations();
-    ctx.hide_tests();
-    check_requirements(ctx, false, bag);
-    ctx.show_tests();
-    check_requirements(ctx, true, bag);
-}
-
-/// Check the conformances of ordinary code or those of test files.
-fn check_requirements(ctx: &SemaContext, of_tests: bool, bag: &mut DiagnosticBag) {
-    for conf in &ctx.conformances {
-        if ctx.in_test_file(conf.span) != of_tests {
+    let conf_count = ctx.conformances.len();
+    for idx in external_conf_count..conf_count {
+        let Some((target_ty, trait_def, generics, where_predicates, assoc_names, span)) =
+            ctx.conformances.get(idx).map(|conf| {
+                (
+                    conf.target_ty.clone(),
+                    conf.trait_def,
+                    conf.generics.clone(),
+                    conf.where_predicates.clone(),
+                    conf.assoc_bindings.keys().cloned().collect::<Vec<_>>(),
+                    conf.span,
+                )
+            })
+        else {
             continue;
+        };
+        ctx.look_from(span, false);
+        let mut where_env = WhereEnv::build(ctx, &generics, &where_predicates, span, bag);
+        let mut normalized_bindings = Vec::with_capacity(assoc_names.len());
+        for assoc_name in assoc_names {
+            let proj = Ty::AssocProj {
+                base: Box::new(target_ty.clone()),
+                trait_def,
+                assoc_name: assoc_name.clone(),
+            };
+            let norm_ty = where_env.normalize_checked(ctx, &proj, span, bag);
+            normalized_bindings.push((assoc_name, norm_ty));
         }
-        let where_env =
-            WhereEnv::build(ctx, &conf.generics, &conf.where_predicates, conf.span, bag);
-        if let Some(tinfo) = ctx.traits.get(&conf.trait_def) {
-            // Check supertraits
-            for &sup in &tinfo.supertraits {
-                if !satisfies_trait(ctx, &conf.target_ty, sup, &where_env) {
-                    bag.emit(
-                        Diagnostic::error(format!(
-                            "type `{}` must also implement supertrait `{}` to implement `{}`",
-                            ctx.display_ty(&conf.target_ty),
-                            ctx.def_name(sup),
-                            tinfo.name
-                        ))
-                        .with_code("E0266")
-                        .with_primary_label(
-                            conf.span,
-                            format!("missing supertrait `{}`", ctx.def_name(sup)),
-                        ),
-                    );
-                }
+        if !normalized_bindings.is_empty()
+            && let Some(conf_mut) = ctx.conformances.get_mut(idx)
+        {
+            for (name, norm_ty) in &normalized_bindings {
+                conf_mut
+                    .assoc_bindings
+                    .insert(name.clone(), norm_ty.clone());
             }
-            // Check associated-type bounds
-            for assoc in &tinfo.assoc_types {
-                if let Some(bound_ty) = conf.assoc_bindings.get(&assoc.name) {
-                    for &req_trait in &assoc.bounds {
-                        if !satisfies_trait(ctx, bound_ty, req_trait, &where_env) {
-                            bag.emit(
-                                Diagnostic::error(format!(
-                                    "associated type `{}` = `{}` in `impl {} for {}` does not satisfy bound `{}`",
-                                    assoc.name,
+        }
+        let Some(tinfo) = ctx.traits.get(&trait_def) else {
+            continue;
+        };
+        let trait_name = tinfo.name.clone();
+        let supertraits = tinfo.supertraits.clone();
+        let assoc_specs: Vec<(String, Vec<DefId>)> = tinfo
+            .assoc_types
+            .iter()
+            .map(|a| (a.name.clone(), a.bounds.clone()))
+            .collect();
+        // Check supertraits
+        for sup in supertraits {
+            if !satisfies_trait(ctx, &target_ty, sup, &where_env) {
+                bag.emit(
+                    Diagnostic::error(format!(
+                        "type `{}` must also implement supertrait `{}` to implement `{trait_name}`",
+                        ctx.display_ty(&target_ty),
+                        ctx.def_name(sup),
+                    ))
+                    .with_code("E0266")
+                    .with_primary_label(
+                        span,
+                        format!("missing supertrait `{}`", ctx.def_name(sup)),
+                    ),
+                );
+            }
+        }
+        // Check associated-type bounds
+        for (assoc_name, bounds) in assoc_specs {
+            if let Some((_, bound_ty)) = normalized_bindings.iter().find(|(n, _)| *n == assoc_name)
+            {
+                if bound_ty.contains_error() {
+                    continue;
+                }
+                for req_trait in bounds {
+                    if !satisfies_trait(ctx, bound_ty, req_trait, &where_env) {
+                        bag.emit(
+                            Diagnostic::error(format!(
+                                "associated type `{assoc_name}` = `{}` in `impl {trait_name} for {}` does not satisfy bound `{}`",
+                                ctx.display_ty(bound_ty),
+                                ctx.display_ty(&target_ty),
+                                ctx.def_name(req_trait)
+                            ))
+                            .with_code("E0267")
+                            .with_primary_label(
+                                span,
+                                format!(
+                                    "`{}` does not conform to `{}`",
                                     ctx.display_ty(bound_ty),
-                                    tinfo.name,
-                                    ctx.display_ty(&conf.target_ty),
                                     ctx.def_name(req_trait)
-                                ))
-                                .with_code("E0267")
-                                .with_primary_label(
-                                    conf.span,
-                                    format!(
-                                        "`{}` does not conform to `{}`",
-                                        ctx.display_ty(bound_ty),
-                                        ctx.def_name(req_trait)
-                                    ),
                                 ),
-                            );
-                        }
+                            ),
+                        );
                     }
                 }
             }
         }
     }
+    ctx.show_tests();
 }
 
 /// Checks whether two `impl` target types can match a common concrete instantiation
@@ -255,8 +295,9 @@ fn check_requirements(ctx: &SemaContext, of_tests: bool, bag: &mut DiagnosticBag
 fn check_iteration_conflicts(ctx: &SemaContext, bag: &mut DiagnosticBag) {
     for imp in ctx.impls.values() {
         let implements = |wk: WellKnown| {
-            ctx.conformances.iter().any(|c| {
-                c.trait_def == wk.def_id() && conformances_overlap(&c.target_ty, &imp.target_ty)
+            ctx.conformances_for_trait(wk.def_id()).iter().any(|&id| {
+                ctx.conformance(id)
+                    .is_some_and(|c| conformances_overlap(&c.target_ty, &imp.target_ty))
             })
         };
         let cursor = implements(WellKnown::Cursor);
@@ -554,8 +595,9 @@ pub fn lookup_assoc_binding(
     let cursor = WellKnown::Cursor.def_id();
     if (trait_def == iter || trait_def == sequence) && assoc_name == "Iter" {
         if is_iter_projection(base)
-            || ctx.conformances.iter().any(|c| {
-                c.trait_def == cursor && match_conformance_head(&c.target_ty, base).is_some()
+            || ctx.conformances_for_trait(cursor).iter().any(|&id| {
+                ctx.conformance(id)
+                    .is_some_and(|c| match_conformance_head(&c.target_ty, base).is_some())
             })
         {
             return Some(base.clone());
@@ -583,11 +625,11 @@ pub fn lookup_assoc_binding(
         return builtin_iterable_item(iter_src);
     }
 
-    // Search concrete & generic conformances
-    for conf in &ctx.conformances {
-        if conf.trait_def != trait_def {
+    // Search concrete & generic conformances indexed by trait_def
+    for &id in ctx.conformances_for_trait(trait_def) {
+        let Some(conf) = ctx.conformance(id) else {
             continue;
-        }
+        };
         if let Some(subst) = match_conformance_head(&conf.target_ty, base)
             && let Some(bound_ty) = conf.assoc_bindings.get(assoc_name)
         {
@@ -729,9 +771,30 @@ pub fn find_conformance<'a>(
     where_env: &WhereEnv,
 ) -> Option<(&'a HirConformance, HashMap<TypeParamId, Ty>)> {
     let norm = where_env.normalize(ctx, ty);
-    ctx.conformances
+    let by_trait = ctx.conformances_for_trait(trait_def);
+    if by_trait.is_empty() {
+        return None;
+    }
+    if let Some(head) = crate::collect::TypeHead::for_ty(&norm) {
+        let by_head = ctx
+            .conformance_index
+            .by_head
+            .get(&head)
+            .map_or(&[][..], Vec::as_slice);
+        if by_head.len() + ctx.conformance_index.blanket.len() < by_trait.len() {
+            return by_head
+                .iter()
+                .chain(ctx.conformance_index.blanket.iter())
+                .filter_map(|&id| ctx.conformance(id))
+                .filter(|conf| conf.trait_def == trait_def)
+                .find_map(|conf| {
+                    applicable_substitution(ctx, conf, &norm, where_env).map(|subst| (conf, subst))
+                });
+        }
+    }
+    by_trait
         .iter()
-        .filter(|conf| conf.trait_def == trait_def)
+        .filter_map(|&id| ctx.conformance(id))
         .find_map(|conf| {
             applicable_substitution(ctx, conf, &norm, where_env).map(|subst| (conf, subst))
         })
@@ -1151,9 +1214,9 @@ pub fn lookup_trait_method_on_ty(
             consider(bound, None);
         }
     }
-    for conf in &ctx.conformances {
+    ctx.for_each_receiver_conformance(&norm, |conf| {
         consider(conf.trait_def, Some(conf));
-    }
+    });
     matches.sort_by_key(|m| (m.trait_def, m.method));
     matches.dedup_by_key(|m| (m.trait_def, m.method));
     matches

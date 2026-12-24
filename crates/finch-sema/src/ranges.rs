@@ -4,7 +4,7 @@
 //! types, constraints, capture summaries and monomorphization.
 
 use crate::assoc::WhereEnv;
-use crate::collect::SemaContext;
+use crate::collect::{ModuleNames, SemaContext};
 use crate::traits::satisfies_trait;
 use crate::{DefId, Diagnostic, DiagnosticBag, ModuleId, Span, Ty, WellKnown};
 
@@ -56,6 +56,17 @@ pub(crate) fn report_walk(
     true
 }
 
+fn ranges_owner(ctx: &SemaContext, caller: ModuleId, names: &ModuleNames) -> Option<ModuleId> {
+    let home = ctx.modules.get(&caller)?;
+    if caller == ModuleId::STD_RANGES || home.trusted_toolchain.contains(&ModuleId::STD_RANGES) {
+        return Some(caller);
+    }
+    names
+        .imports
+        .contains(&ModuleId::STD_RANGES)
+        .then_some(ModuleId::STD_RANGES)
+}
+
 /// The receiver supplies the first argument of the returned free function.
 pub fn extension(
     ctx: &SemaContext,
@@ -65,15 +76,15 @@ pub fn extension(
     name: &str,
     expected: Option<&Ty>,
 ) -> Option<DefId> {
-    let home = ctx.modules.get(&module)?;
-    if module != ModuleId::STD_RANGES && !home.imports.contains(&ModuleId::STD_RANGES) {
-        return None;
-    }
-    resolve(ctx, env, receiver, name, expected)
+    // Inference has already hidden the names of tests from ordinary code.
+    let owner = ranges_owner(ctx, module, ctx.modules.get(&module)?)?;
+    resolve(ctx, env, owner, receiver, name, expected)
 }
 
-/// Public spellings for editor queries. Resolve each against the actual
-/// receiver and toolchain declarations, including test-only imports.
+/// Public entry/keyword bridges for editor queries (`Sequence.view()`, integer
+/// `Range.reversed()`, and keyword `.any(_:)` -> `anyMatch`). All other
+/// adapters and terminals on `View`, `ReversibleView`, and `Stream` are
+/// ordinary inherent methods in `stdlib/ranges/views.finch`.
 pub fn extensions<'a>(
     ctx: &'a SemaContext,
     env: &'a WhereEnv,
@@ -81,65 +92,30 @@ pub fn extensions<'a>(
     receiver: &'a Ty,
     in_test: bool,
 ) -> impl Iterator<Item = (&'static str, DefId)> + 'a {
-    const NAMES: &[&str] = &[
-        "view",
-        "reversed",
-        "first",
-        "contains",
-        "any",
-        "all",
-        "reduce",
-        "count",
-        "toArray",
-        "join",
-        "sorted",
-        "map",
-        "filter",
-        "compactMap",
-        "enumerated",
-        "take",
-        "drop",
-        "takeWhile",
-        "dropWhile",
-        "stepBy",
-        "chunked",
-        "windows",
-        "chain",
-        "zip",
-        "flatMap",
-    ];
-    let visible = module == ModuleId::STD_RANGES
-        || ctx.modules.get(&module).is_some_and(|home| {
-            let imports = &home.names(in_test).imports;
-            imports.contains(&ModuleId::STD_RANGES)
-        });
-    NAMES.iter().copied().filter_map(move |name| {
-        if !visible {
-            return None;
-        }
-        Some((name, resolve(ctx, env, receiver, name, None)?))
-    })
+    const NAMES: &[&str] = &["view", "reversed", "any"];
+    let home = ctx.modules.get(&module);
+    let owner = home.and_then(|home| ranges_owner(ctx, module, home.names(in_test)));
+    NAMES
+        .iter()
+        .copied()
+        .filter_map(move |name| Some((name, resolve(ctx, env, owner?, receiver, name, None)?)))
 }
 
 fn resolve(
     ctx: &SemaContext,
     env: &WhereEnv,
+    owner: ModuleId,
     receiver: &Ty,
     name: &str,
     expected: Option<&Ty>,
 ) -> Option<DefId> {
-    let ranges = ctx.modules.get(&ModuleId::STD_RANGES)?;
+    let ranges = ctx.modules.get(&owner)?;
     let stream = receiver.nominal_def() == Some(WellKnown::Stream.def_id());
     let is_view = |ty: &Ty, kind: &str| {
         ty.nominal_def()
             .is_some_and(|d| ranges.types.get(kind) == Some(&d))
     };
     let view = is_view(receiver, "View") || is_view(receiver, "ReversibleView");
-    let mut owner = ModuleId::STD_RANGES;
-    let mut in_iter = |function| {
-        owner = ModuleId::STD_ITER;
-        function
-    };
     let function = match name {
         "view" if satisfies_trait(ctx, receiver, WellKnown::Sequence.def_id(), env) => {
             match receiver {
@@ -158,33 +134,9 @@ fn resolve(
             }
         }
         "any" if view || stream => "anyMatch",
-        "first" | "contains" | "all" | "reduce" | "count" | "toArray" | "join" | "sorted"
-            if view || stream =>
-        {
-            name
-        }
-        "map" | "filter" | "compactMap" | "enumerated" | "take" | "drop" | "takeWhile"
-        | "dropWhile" | "stepBy" | "chunked" | "windows" | "chain" | "zip" | "flatMap"
-            if view =>
-        {
-            name
-        }
-        "compactMap" if stream => in_iter("streamCompactMap"),
-        "enumerated" if stream => in_iter("streamEnumerate"),
-        "take" if stream => "streamTake",
-        "drop" if stream => "streamDrop",
-        "takeWhile" if stream => in_iter("streamTakeWhile"),
-        "dropWhile" if stream => in_iter("streamDropWhile"),
-        "stepBy" if stream => in_iter("streamStepBy"),
-        "chunked" if stream => in_iter("streamChunked"),
-        "windows" if stream => in_iter("streamWindows"),
-        "chain" if stream => "streamChain",
-        "zip" if stream => "streamZip",
-        "flatMap" if stream => in_iter("streamFlatMap"),
         _ => return None,
     };
-    ctx.modules
-        .get(&owner)?
+    ranges
         .funcs_by_base
         .get(function)?
         .iter()

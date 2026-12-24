@@ -17,6 +17,11 @@ fn is_derived(ctx: &SemaContext, nominal: DefId, required: WellKnown) -> bool {
                 && implementation.trait_def == Some(required.def_id())
                 && implementation.is_synthesized
         })
+        || ctx.conformances.iter().any(|conf| {
+            conf.trait_def == required.def_id()
+                && conf.is_synthesized
+                && conf.target_ty.nominal_def() == Some(nominal)
+        })
 }
 
 const fn nominal(value: &ConstValue) -> Option<DefId> {

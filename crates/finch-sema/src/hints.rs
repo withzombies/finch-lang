@@ -4,9 +4,13 @@
 //! reject a program. `tests/familiar_names.rs` compiles every replacement.
 //! Keep an entry only while that spelling is the one to use.
 
-use finch_diagnostics::Diagnostic;
+use finch_diagnostics::{Diagnostic, Span};
+use finch_syntax::ast::{CallArg, ExprKind};
 
-use crate::ids::WellKnown;
+use crate::assoc::WhereEnv;
+use crate::collect::{FuncSig, SemaContext};
+use crate::hir::Vis;
+use crate::ids::{ModuleId, WellKnown};
 use crate::ty::Ty;
 
 pub(crate) trait WithHint {
@@ -169,4 +173,180 @@ pub(crate) fn wrapping(payload: bool, optional: bool, nested: bool) -> Option<&'
     } else {
         None
     }
+}
+
+/// Tailored cold-path diagnostic when a call argument's type mismatches the
+/// selected overload (e.g. a sibling 1-argument labeled overload accepts the
+/// actual type, a raw `[UInt8]` array was passed to `decodeUtf16`/`decodeUtf32`,
+/// or an array was passed to a 1-arg variadic overload with a labeled list sibling).
+#[allow(clippy::too_many_arguments)]
+#[cold]
+pub(crate) fn argument_mismatch(
+    ctx: &SemaContext,
+    where_env: &WhereEnv,
+    caller_module: ModuleId,
+    sig: &FuncSig,
+    self_ty: Option<&Ty>,
+    param_index: usize,
+    expected_elem: &Ty,
+    actual_ty: &Ty,
+    args: &[CallArg],
+    arg_index: usize,
+) -> Option<Diagnostic> {
+    if actual_ty.is_error() {
+        return None;
+    }
+    let arg = args.get(arg_index)?;
+
+    // 1. General sibling 1-arg labeled overload hint: e.g. `row.append(aSpan)`
+    // resolved to `append(_ text: String)`, while a visible sibling overload
+    // `append(span: Span)` accepts `aSpan`'s actual type.
+    if param_index == 0
+        && args.len() == 1
+        && arg.label.is_none()
+        && sig
+            .params
+            .first()
+            .is_some_and(|p| p.ext_label.is_none() && !p.is_variadic)
+    {
+        let siblings = if let Some(owner_def) = sig.owner_def {
+            ctx.inherent_methods.get(&owner_def)
+        } else {
+            ctx.modules
+                .get(&sig.module_id)
+                .and_then(|m| m.funcs_by_base.get(&sig.name))
+        };
+        if let Some(label) = siblings.and_then(|ids| {
+            ids.iter().find_map(|&id| {
+                if id == sig.def_id {
+                    return None;
+                }
+                let other = ctx.funcs.get(&id)?;
+                if other.name != sig.name
+                    || other.is_static != sig.is_static
+                    || (other.module_id != caller_module && other.vis != Vis::Pub)
+                {
+                    return None;
+                }
+                let first = other.params.first()?;
+                let label = first.ext_label.as_deref()?;
+                let rest_defaulted = other.params[1..]
+                    .iter()
+                    .all(|p| p.default_expr.is_some() || p.default_const.is_some());
+                if !rest_defaulted || first.is_variadic {
+                    return None;
+                }
+                let candidate_ty =
+                    where_env.normalize(ctx, &first.ty.substitute(&Default::default(), self_ty));
+                where_env
+                    .are_equal(ctx, &candidate_ty, actual_ty)
+                    .then_some(label)
+            })
+        }) {
+            let value = match &arg.value.kind {
+                ExprKind::Ident(ident) => ident.name.as_str(),
+                _ => "...",
+            };
+            let prefix = if sig.owner_def.is_none() && caller_module != sig.module_id {
+                ctx.modules
+                    .get(&sig.module_id)
+                    .map_or_else(String::new, |m| format!("{}.", m.name))
+            } else {
+                String::new()
+            };
+            return Some(
+                Diagnostic::error(format!(
+                    "type mismatch in argument to `{}`: expected `{}`, found `{}`",
+                    sig.name,
+                    ctx.display_ty(expected_elem),
+                    ctx.display_ty(actual_ty)
+                ))
+                .with_code("E0371")
+                .with_primary_label(arg.span, format!("missing `{label}:` label"))
+                .with_help(format!("use `{prefix}{}({label}: {value})`", sig.name)),
+            );
+        }
+    }
+
+    // 2. Raw `[UInt8]` bytes passed to `strings.decodeUtf16` / `strings.decodeUtf32`.
+    if sig.module_id == ModuleId::STD_STRINGS
+        && matches!(sig.name.as_str(), "decodeUtf16" | "decodeUtf32")
+        && *actual_ty == Ty::array(Ty::u8())
+    {
+        let code = if sig.name == "decodeUtf16" {
+            "utf16"
+        } else {
+            "utf32"
+        };
+        return Some(
+            Diagnostic::error(format!(
+                "expected `{}` code units, found `[UInt8]` bytes",
+                ctx.display_ty(expected_elem)
+            ))
+            .with_code("E0371")
+            .with_primary_label(arg.span, "raw bytes need an explicit byte order")
+            .with_help(format!(
+                "use `strings.decode(bytes, as: .{code}(.little))` or choose `.big`"
+            )),
+        );
+    }
+
+    // 3. A positional variadic takes elements. When a labeled list form exists,
+    // show the exact alternative.
+    if sig.params.get(param_index).is_some_and(|p| p.is_variadic)
+        && sig.params.len() == 1
+        && args.len() == 1
+        && let Ty::Array(inner) = actual_ty
+        && where_env.are_equal(ctx, inner, expected_elem)
+        && let Some(scope) = ctx.modules.get(&sig.module_id)
+        && let Some(candidates) = scope.funcs_by_base.get(&sig.name)
+        && let Some(label) = candidates.iter().find_map(|id| {
+            let other = ctx.funcs.get(id)?;
+            let [param] = other.params.as_slice() else {
+                return None;
+            };
+            if !param.is_variadic
+                && (other.module_id == caller_module || other.vis == Vis::Pub)
+                && where_env.are_equal(ctx, &param.ty, actual_ty)
+            {
+                param.ext_label.as_deref()
+            } else {
+                None
+            }
+        })
+    {
+        let prefix = if caller_module == sig.module_id {
+            String::new()
+        } else {
+            format!("{}.", scope.name)
+        };
+        return Some(
+            Diagnostic::error(format!(
+                "type mismatch in argument: expected `{}`, found `{}`",
+                ctx.display_ty(expected_elem),
+                ctx.display_ty(actual_ty),
+            ))
+            .with_code("E0371")
+            .with_primary_label(arg.span, "each variadic argument must be a single element")
+            .with_help(format!(
+                "pass the array with `{prefix}{}({label}: ...)`",
+                sig.name
+            )),
+        );
+    }
+
+    None
+}
+
+/// Diagnostic when a private prelude type (such as `Channel`) is constructed or
+/// accessed statically outside trusted standard library modules.
+#[cold]
+pub(crate) fn private_stdlib_type(name: &str, is_channel: bool, span: Span) -> Diagnostic {
+    let mut diag = Diagnostic::error(format!("type `{name}` is internal to the standard library"))
+        .with_code("E0216")
+        .with_primary_label(span, "private to the standard library");
+    if is_channel {
+        diag = diag.with_help("use a stream for a sequence of values or a service for requests");
+    }
+    diag
 }

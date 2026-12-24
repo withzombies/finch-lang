@@ -2,8 +2,8 @@
 
 use super::{
     ExitEffectSummary, ExitViolationKind, ExitViolationReason, IntKind, ModuleId, Owner,
-    SemaContext, Ty, WellKnown, arg, declare, func, handle, io_result, named, prelude::Sharing,
-    scope, signature, stream,
+    SemaContext, Ty, Vis, WellKnown, arg, declare, func, handle, io_result, named,
+    prelude::Sharing, scope, signature, stream,
 };
 
 impl SemaContext {
@@ -11,7 +11,15 @@ impl SemaContext {
     /// own source can see the primitive operations and the raw endpoint pair.
     pub(super) fn seed_udp_operations(&mut self, module: ModuleId) {
         let id = WellKnown::UdpSocket;
-        self.seed_opaque(id, module, "UdpSocket", 0, Sharing::Shared, true);
+        self.seed_opaque(
+            id,
+            module,
+            "UdpSocket",
+            Vis::Pub,
+            &[],
+            Sharing::Shared,
+            true,
+        );
         let socket = || handle(id, []);
         let receiver = || arg("socket", socket());
         let bytes = || Ty::array(Ty::u8());
@@ -55,7 +63,15 @@ impl SemaContext {
     /// leave its position alone exist for it, so several tasks can use it.
     pub(super) fn seed_shared_file_operations(&mut self, module: ModuleId) {
         let id = WellKnown::SharedFile;
-        self.seed_opaque(id, module, "SharedFile", 0, Sharing::Shared, true);
+        self.seed_opaque(
+            id,
+            module,
+            "SharedFile",
+            Vis::Pub,
+            &[],
+            Sharing::Shared,
+            true,
+        );
         let shared = || handle(id, []);
         let receiver = || arg("file", shared());
         let refused = "file I/O can suspend the task";
@@ -123,7 +139,7 @@ impl SemaContext {
             StreamFromPull "makePullStream"(
                 arg("open", func([scope()], cursor.ty())).retained(),
                 arg("next", func([cursor.ty()], Ty::optional(item.ty()))).retained(),
-            ) -> stream(item.ty()), generic([cursor, item]);
+            ) -> stream(item.ty()), generic([cursor, item]), exit_safe();
         }
     }
 

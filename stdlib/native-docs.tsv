@@ -123,6 +123,7 @@ File.reader	Creates a reader with a position independent of the file and other r
 File.size	Returns the size in bytes at this moment. Only a regular file has one. For a folder or a pipe the error is `.unsupported`.
 File.writeAll	Writes every UTF-8 byte of the text at the shared file position.
 File.writeBytes	Writes the entire array of bytes at the shared file position.
+Float64.fromBits	Interprets a binary64 bit pattern without converting its numeric value.
 Float64.isFinite	Returns `true` for finite values, including signed zeros and subnormal numbers.
 Float64.isInfinite	Checks for positive or negative infinity.
 Float64.isNaN	Tests for a NaN, which compares unequal even to itself.
@@ -241,6 +242,7 @@ ServiceError.case.closed	The service shut down before dispatching this request.
 ServiceError.case.outcomeUnknown	The request started but the caller did not receive a reply. Retrying could repeat a change.
 ServiceError.case.unavailable	The service has no running owner to handle this request.
 Set.contains	Tests membership using the element's hash and equality.
+Set.from	Collects unique elements from an array.
 Set.inserting	Returns a set containing the element, keeping a single copy if already present.
 Set.intersection	Keeps only members found in both sets.
 Set.isDisjoint	Tests whether the sets have no members in common.
@@ -290,6 +292,9 @@ String.dropFirst	Removes up to the requested number of leading grapheme clusters
 String.dropLast	Removes up to the requested number of trailing grapheme clusters, or one by default.
 String.filter	Keeps matching grapheme clusters in order and returns a string.
 String.first	Returns the first grapheme cluster satisfying the predicate, or `nil` on a miss.
+String.fromScalars	Concatenates Unicode scalar values into UTF-8 text.
+String.fromUtf8	Validates a `[UInt8]` slice as UTF-8 and returns `nil` if any byte sequence is invalid.
+String.fromUtf8Lossy	Decodes `[UInt8]` bytes as UTF-8, replacing malformed byte sequences with `U+FFFD`.
 String.hasPrefix	Checks for an exact UTF-8 match at the start of the string.
 String.hasSuffix	Checks for an exact UTF-8 match at the end of the string.
 String.last	Returns the last grapheme cluster satisfying the predicate, or `nil` on a miss.

@@ -3,65 +3,185 @@
 //! (`guide/src/functions-and-closures.md`, `guide/src/stdlib/prelude.md`, `guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 mod labels;
 pub(crate) use labels::{LabelSlot, match_label_slots};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, Span};
 
-use finch_syntax::ast::CallArg;
+use finch_syntax::ast::{CallArg, DeclKind, TypeKind, Visibility};
 
 use crate::collect::{FuncSig, SemaContext};
 use crate::hints::{self, WithHint};
 use crate::ids::{CallableKey, DefId, ModuleId, PackageId};
+use crate::module_loader::{STDLIB_MODULES, embedded_stdlib_sources};
 
-/// Known standard library function names for helpful import suggestions when
-/// called unqualified without an import (`guide/src/stdlib/prelude.md#prelude-functions`).
-pub fn stdlib_import_suggestion(name: &str) -> Option<(&'static str, &'static str)> {
-    match name {
-        "Duration" => Some(("time", "time")),
-        "merge"
-        | "chain"
-        | "zip"
-        | "takeStream"
-        | "dropStream"
-        | "foldStream"
-        | "countStream"
-        | "anyStream"
-        | "allStream"
-        | "collectFallibleStream"
-        | "worklist"
-        | "Feeder" => Some(("streams", "streams")),
-        "withTimeout" | "withCancellation" | "parRace" | "sleep" | "yieldNow"
-        | "retryWithPolicy" | "parMapFallible" | "parFilter" | "withPool" | "Pool" => {
-            Some(("tasks", "tasks"))
+#[derive(Default)]
+struct StdlibExports {
+    funcs: HashMap<String, &'static str>,
+    types: HashMap<String, &'static str>,
+    module_funcs: HashMap<&'static str, HashSet<String>>,
+    module_types: HashMap<&'static str, HashSet<String>>,
+}
+
+fn stdlib_exports() -> &'static StdlibExports {
+    static EXPORTS: OnceLock<StdlibExports> = OnceLock::new();
+    EXPORTS.get_or_init(|| {
+        let mut index = StdlibExports::default();
+        let target = finch_syntax::TargetEnv::new("macOS", "arm64");
+        for &(mod_name, std_mid) in STDLIB_MODULES {
+            let Some((_, files)) = embedded_stdlib_sources(std_mid) else {
+                continue;
+            };
+            for &(path, src) in files {
+                if path.ends_with("_tests.finch") {
+                    continue;
+                }
+                let mut bag = DiagnosticBag::new();
+                let sf = finch_syntax::parse_with_target(FileId::DUMMY, src, target, &mut bag);
+                for decl in &sf.decls {
+                    match &decl.kind {
+                        DeclKind::Func(f) if matches!(f.vis, Visibility::Pub(_)) && !f.is_test => {
+                            index.funcs.entry(f.name.name.clone()).or_insert(mod_name);
+                            index
+                                .module_funcs
+                                .entry(mod_name)
+                                .or_default()
+                                .insert(f.name.name.clone());
+                        }
+                        DeclKind::Struct(s) if matches!(s.vis, Visibility::Pub(_)) => {
+                            index.types.entry(s.name.name.clone()).or_insert(mod_name);
+                            index
+                                .module_types
+                                .entry(mod_name)
+                                .or_default()
+                                .insert(s.name.name.clone());
+                        }
+                        DeclKind::Class(c) if matches!(c.vis, Visibility::Pub(_)) => {
+                            index.types.entry(c.name.name.clone()).or_insert(mod_name);
+                            index
+                                .module_types
+                                .entry(mod_name)
+                                .or_default()
+                                .insert(c.name.name.clone());
+                        }
+                        DeclKind::Enum(e) if matches!(e.vis, Visibility::Pub(_)) => {
+                            index.types.entry(e.name.name.clone()).or_insert(mod_name);
+                            index
+                                .module_types
+                                .entry(mod_name)
+                                .or_default()
+                                .insert(e.name.name.clone());
+                        }
+                        DeclKind::Trait(t) if matches!(t.vis, Visibility::Pub(_)) => {
+                            index.types.entry(t.name.name.clone()).or_insert(mod_name);
+                            index
+                                .module_types
+                                .entry(mod_name)
+                                .or_default()
+                                .insert(t.name.name.clone());
+                        }
+                        DeclKind::TypeAlias(ta) if matches!(ta.vis, Visibility::Pub(_)) => {
+                            index
+                                .module_types
+                                .entry(mod_name)
+                                .or_default()
+                                .insert(ta.name.name.clone());
+                            // Prefer canonical modules over cross-module re-export aliases
+                            // (such as `pub typealias WriteMode = fs.WriteMode`).
+                            let is_reexport = matches!(
+                                &ta.target.kind,
+                                TypeKind::Path { segments }
+                                    if segments.len() == 2
+                                        && segments[1].name.name == ta.name.name
+                            );
+                            if !is_reexport {
+                                index.types.entry(ta.name.name.clone()).or_insert(mod_name);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
-        "withLocks"
-        | "makeBoundedQueue"
-        | "boundedQueueTryPush"
-        | "boundedQueueTryPop"
-        | "boundedQueueSnapshot"
-        | "startActorCell"
-        | "actorCellGet"
-        | "actorCellReplace" => Some(("sync", "sync")),
-        "withFile" | "withListener" | "withConnection" | "sendAndReceiveLine"
-        | "isAbsolutePath" | "joinPath" | "fileName" | "fileStem" | "fileExtension"
-        | "parentDir" | "normalizePath" => Some(("io", "io")),
-        "gcd" | "lcm" | "checkedPow" | "checkedClamp" | "divEuclid" | "remEuclid"
-        | "isPowerOfTwo" | "nextPowerOfTwo" | "midpoint" | "sumInts" | "productInts" => {
-            Some(("math", "math"))
+        index
+    })
+}
+
+/// Dynamic lookup for standard library functions and types when referenced
+/// unqualified without an import (`guide/src/stdlib/prelude.md#prelude-functions`).
+/// Checks loaded `PackageId::STD` module scopes first (skipping re-export aliases),
+/// then falls back to the lazy embedded stdlib export index.
+pub fn stdlib_import_suggestion(
+    ctx: &SemaContext,
+    name: &str,
+    is_type: bool,
+) -> Option<&'static str> {
+    for &(mod_name, std_mid) in STDLIB_MODULES {
+        let Some(scope) = ctx.modules.get(&std_mid) else {
+            continue;
+        };
+        if scope.package_id != PackageId::STD {
+            continue;
         }
-        "parseInt" | "formatInt" | "padLeft" | "padRight" | "trimPrefix" | "trimSuffix"
-        | "splitOnce" | "repeatString" | "commonPrefix" | "isAscii" | "isAsciiDigits"
-        | "countOccurrences" | "reverseClusters" => Some(("strings", "strings")),
-        "emptyQueue" | "queueFrom" | "emptyStack" | "stackFrom" | "emptyCounter"
-        | "counterFrom" | "emptyMultiMap" | "chunked" | "windowed" | "partitioned" | "deduped"
-        | "zipArrays" | "binarySearch" | "groupBy" | "invertMap" | "frequencies" | "zipOptions"
-        | "zipResults" | "collectResults" | "partitionResults" | "flattenOption" | "minByKey"
-        | "maxByKey" | "isSorted" | "hashCombine" => Some(("collections", "collections")),
-        "roundTripJson" | "applyField" => Some(("codec", "codec")),
-        "encode" | "decode" | "decodeInt" | "quote" => Some(("json", "json")),
-        _ => None,
+        if is_type {
+            if let Some(&def_id) = scope.types.get(name)
+                && ctx.defs.get(&def_id).is_some_and(|d| d.vis.is_pub())
+                && ctx.plain_nominal_alias(def_id) == def_id
+            {
+                return Some(mod_name);
+            }
+        } else if scope.funcs_by_base.get(name).is_some_and(|ids| {
+            ids.iter()
+                .any(|id| ctx.funcs.get(id).is_some_and(|s| s.vis.is_pub()))
+        }) {
+            return Some(mod_name);
+        }
+    }
+    let exports = stdlib_exports();
+    if is_type {
+        exports.types.get(name).copied()
+    } else {
+        exports.funcs.get(name).copied()
+    }
+}
+
+/// Whether `mod_name` in the standard library exports `name` publicly.
+pub(crate) fn stdlib_module_exports(
+    ctx: &SemaContext,
+    mod_name: &str,
+    name: &str,
+    is_type: bool,
+) -> bool {
+    if let Some(&std_mid) = ctx.module_by_name.get(mod_name)
+        && let Some(scope) = ctx.modules.get(&std_mid)
+        && scope.package_id == PackageId::STD
+    {
+        let visible = |id: &DefId| ctx.defs.get(id).is_some_and(|d| d.vis.is_pub());
+        let found = if is_type {
+            scope.types.get(name).is_some_and(visible)
+        } else {
+            scope
+                .funcs_by_base
+                .get(name)
+                .is_some_and(|ids| ids.iter().any(visible))
+        };
+        if found {
+            return true;
+        }
+    }
+    let exports = stdlib_exports();
+    if is_type {
+        exports
+            .module_types
+            .get(mod_name)
+            .is_some_and(|set| set.contains(name))
+    } else {
+        exports
+            .module_funcs
+            .get(mod_name)
+            .is_some_and(|set| set.contains(name))
     }
 }
 
@@ -460,13 +580,13 @@ pub fn resolve_unqualified_call(
         }
         return FreeCallResolution::Error;
     }
-    if let Some((mod_name, qual)) = stdlib_import_suggestion(base_name) {
+    if let Some(mod_name) = stdlib_import_suggestion(ctx, base_name, false) {
         bag.emit(
             Diagnostic::error(format!("cannot find function `{base_name}` in this scope"))
                 .with_code("E0233")
                 .with_primary_label(call_span, "not found in scope")
                 .with_help(format!(
-                    "add `import {mod_name}` and call `{qual}.{base_name}`"
+                    "add `import {mod_name}` and call `{mod_name}.{base_name}`"
                 )),
         );
         return FreeCallResolution::Error;

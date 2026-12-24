@@ -256,8 +256,6 @@ fn well_known_abi_discriminants_preserved_and_new_ids_above_200() {
         (188, WellKnown::EncoderBeginRecordMethod),
         (189, WellKnown::EncoderFieldMethod),
         (190, WellKnown::EncoderEndRecordMethod),
-        (191, WellKnown::EncoderBeginEnumMethod),
-        (192, WellKnown::EncoderEndEnumMethod),
     ];
     for &(raw, wk) in existing {
         assert_eq!(wk as u32, raw);
@@ -697,7 +695,7 @@ func bad() {
     let _ = Set.from(42)
 }
 "#,
-        "`Set.from(_:)` expects an array `[T]`",
+        "expected an array",
     );
 
     // Reject wrong label on `Dictionary.get(_:default:)`
@@ -1343,8 +1341,7 @@ func probeFloat(_ x: Float64) -> Bool {
         mysql.MySqlConfig.connect(host: "127.0.0.1", port: 3306, user: "app", password: "pw", database: "app"),
         tls.TlsClientConfig.defaultWebpki(),
     )
-    return back.isFinite && back.isFinite() && !back.isNaN && !back.isNaN() &&
-        !back.isInfinite && !back.isInfinite() && !back.isSignNegative && !back.isSignNegative()
+    return back.isFinite && !back.isNaN && !back.isInfinite && !back.isSignNegative
 }
 
 func probeWriteBytes(_ sock: io.Socket, _ file: io.File, _ raw: [UInt8]) -> Result<Void, IOError> {
@@ -1354,6 +1351,10 @@ func probeWriteBytes(_ sock: io.Socket, _ file: io.File, _ raw: [UInt8]) -> Resu
 }
 "#;
     let res = assert_ok(src);
+    assert_reject(
+        "func bad(_ x: Float64) -> Bool { x.isNaN() }",
+        "type `Float64` has no method `isNaN()`",
+    );
     assert!(
         res.package
             .modules

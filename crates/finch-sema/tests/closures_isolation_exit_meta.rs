@@ -887,7 +887,7 @@ func main() {
     again()
 }
 "#,
-        "cannot invoke closure again",
+        "this consuming closure may already have run",
     );
 }
 

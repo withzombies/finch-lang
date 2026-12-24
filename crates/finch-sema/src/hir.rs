@@ -807,7 +807,6 @@ pub struct HirFunction {
     pub where_predicates: Vec<HirWherePredicate>,
     pub params: Vec<HirParam>,
     pub ret_ty: Ty,
-    pub ret_sending: bool,
     pub locals: Vec<HirLocal>,
     pub body: Option<HirBlock>,
     pub span: Span,

@@ -134,7 +134,7 @@ pub(super) fn infer(
             continue;
         }
         let Some(body) = &function.body else { continue };
-        let env = WhereEnv::for_function(ctx, function);
+        let env = ctx.where_env_for(function);
         let mut returns = Returns {
             origins: Origins::new(ctx, function, &env),
             values: Vec::new(),

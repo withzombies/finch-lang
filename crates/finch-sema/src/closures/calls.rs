@@ -224,14 +224,24 @@ impl CallTargets {
         args: &[HirExpr],
         uses: impl Fn(&HirExpr, usize) -> bool,
     ) -> bool {
-        if !has_elements(&receiver.ty) {
-            return false;
-        }
-        let Some(def) = callback_def(target).filter(|d| WellKnown::from_def_id(*d).is_some())
-        else {
+        let Some(def) = callback_def(target) else {
             return false;
         };
         let Some(sig) = ctx.funcs.get(&def) else {
+            return false;
+        };
+        let is_well_known = WellKnown::from_def_id(def).is_some();
+        let iterable_elem = if is_well_known {
+            if !has_elements(&receiver.ty) {
+                return false;
+            }
+            None
+        } else if sig.owner_ty.is_some() && !sig.is_static {
+            let Some(elem) = item_type(ctx, &receiver.ty) else {
+                return false;
+            };
+            Some(elem)
+        } else {
             return false;
         };
         let mapping = align_arg_param_indices(ctx, Some(def), args, sig.params.len());
@@ -244,18 +254,25 @@ impl CallTargets {
                 .and_then(|m| m.get(i))
                 .copied()
                 .unwrap_or(i);
-            if !sig
-                .params
-                .get(slot)
-                .is_some_and(|p| matches!(p.ty, Ty::Fn { .. }))
-            {
+            let Some(Ty::Fn {
+                params: formal_params,
+                ..
+            }) = sig.params.get(slot).map(|p| &p.ty)
+            else {
                 return false;
-            }
+            };
             params.iter().enumerate().any(|(index, ty)| {
-                // The first reducer parameter is the accumulator, not an element.
-                !(def == WellKnown::ArrayReduceMethod.def_id() && index == 0)
-                    && needs_contract(ty, true)
-                    && uses(arg, index)
+                if let Some(elem) = &iterable_elem {
+                    let is_method_generic = formal_params
+                        .get(index)
+                        .is_some_and(|fp| sig.generics.iter().any(|g| &g.ty() == fp));
+                    !is_method_generic && ty == elem && needs_contract(ty, true) && uses(arg, index)
+                } else {
+                    // The first reducer parameter is the accumulator, not an element.
+                    !(def == WellKnown::ArrayReduceMethod.def_id() && index == 0)
+                        && needs_contract(ty, true)
+                        && uses(arg, index)
+                }
             })
         })
     }

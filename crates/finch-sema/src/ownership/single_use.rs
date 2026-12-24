@@ -3,8 +3,8 @@
 //! forwarding. Check their shared single-use obligations at the actual call.
 
 use super::{
-    Checker, ClosureId, DefId, Origin, OwnershipSummary, Pass, Roots, SemaContext, State,
-    StoredFields, Ty, WellKnown,
+    Checker, ClosureId, DefId, Origin, OwnershipSummary, Roots, SemaContext, State, StoredFields,
+    Ty, WellKnown,
 };
 use crate::hir::{CallTarget, HirExpr, HirExprKind, MaxInvocations, ParamSummary};
 use crate::ids::LocalId;
@@ -237,15 +237,6 @@ impl Checker<'_> {
     }
 
     fn callback_error(&mut self, at: Span, error: Diagnostic) {
-        // A direct call can already have a more specific diagnostic from
-        // the closure checker. Keep that diagnostic and its source labels.
-        if let Pass::Diagnose(bag, _) = &self.pass
-            && bag.diagnostics().iter().any(|d| {
-                d.code.is_some_and(|c| c.as_str() == "E0424") && d.primary_span() == Some(at)
-            })
-        {
-            return;
-        }
         self.emit(at, "E0424", error);
     }
     pub(super) fn invoke_callback(&mut self, roots: &Roots, at: Span, state: &mut State) {
@@ -278,7 +269,7 @@ impl Checker<'_> {
         if contains_callback(roots) {
             self.callback_error(
                 at,
-                Diagnostic::error("cannot prove this consuming closure will run at most once")
+                Diagnostic::error("this consuming closure may be invoked more than once")
                     .with_primary_label(at, "the callback can be stored or called repeatedly here")
                     .with_help(
                         "call it once locally, or create a fresh object inside the callback",

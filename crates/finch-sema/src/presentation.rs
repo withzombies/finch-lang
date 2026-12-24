@@ -1,7 +1,92 @@
-//! Shared Finch spellings for the editor and the book's generated reference.
+//! Shared Finch spellings and native standard library documentation for the
+//! editor and the book's generated reference.
 
-use crate::collect::{FuncSig, ParamSig, SemaContext};
-use crate::{FuncKind, Ty, WellKnown};
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use crate::collect::{DefKind, FuncSig, ParamSig, SemaContext};
+use crate::{DefId, FuncKind, Ty, WellKnown};
+
+const NATIVE_DOCS_TSV: &str = include_str!("../../../stdlib/native-docs.tsv");
+
+/// Parses and validates every row in `stdlib/native-docs.tsv`.
+pub fn parse_native_docs() -> Result<HashMap<&'static str, &'static str>, String> {
+    let mut result = HashMap::new();
+    for line in NATIVE_DOCS_TSV.lines() {
+        let Some((key, doc)) = line.split_once('\t') else {
+            return Err(format!(
+                "expected a tab after the name in stdlib/native-docs.tsv: {line}"
+            ));
+        };
+        if key.is_empty() || doc.trim().is_empty() || result.insert(key, doc).is_some() {
+            return Err(format!(
+                "empty or duplicate entry in stdlib/native-docs.tsv: {key}"
+            ));
+        }
+    }
+    Ok(result)
+}
+
+fn native_docs_map() -> &'static HashMap<&'static str, &'static str> {
+    static DOCS: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    DOCS.get_or_init(|| parse_native_docs().unwrap_or_default())
+}
+
+/// Looks up a curated explanation in `stdlib/native-docs.tsv` by surface key
+/// (such as `"Mutex"`, `"Array.parMap"`, `"Result.case.ok"`, or `"tasks.sleep"`).
+pub fn native_doc(key: &str) -> Option<&'static str> {
+    native_docs_map().get(key).copied()
+}
+
+/// Looks up a curated explanation for a compiler-seeded enum variant.
+pub fn native_doc_for_enum_case(enum_name: &str, case_name: &str) -> Option<&'static str> {
+    native_doc(&format!("{enum_name}.case.{case_name}"))
+}
+
+/// Looks up a curated explanation in `stdlib/native-docs.tsv` for a compiler-seeded
+/// [`DefId`] (types, traits, associated types, methods, and module functions).
+pub fn native_doc_for_def(ctx: &SemaContext, def_id: DefId) -> Option<&'static str> {
+    let def = ctx.defs.get(&def_id)?;
+    if !def.span.is_dummy() {
+        return None;
+    }
+    match def.kind {
+        DefKind::Struct
+        | DefKind::Class
+        | DefKind::Opaque
+        | DefKind::Trait
+        | DefKind::Enum
+        | DefKind::TypeAlias => native_doc(&def.name),
+        DefKind::AssocType => {
+            let tr = ctx
+                .traits
+                .values()
+                .find(|t| t.assoc_types.iter().any(|a| a.def_id == def_id))?;
+            native_doc(&format!("{}.{}", tr.name, def.name))
+        }
+        DefKind::FreeFunc
+        | DefKind::Init
+        | DefKind::InherentMethod
+        | DefKind::StaticMethod
+        | DefKind::TraitMethod => {
+            let sig = ctx.funcs.get(&def_id)?;
+            let nominal_owner = sig
+                .owner_def
+                .or(sig.trait_def)
+                .and_then(|id| ctx.defs.get(&id))
+                .map(|d| d.name.as_str());
+            let owner = nominal_owner
+                .or_else(|| {
+                    ctx.builtin_methods
+                        .iter()
+                        .find_map(|(&bucket, ids)| ids.contains(&def_id).then_some(bucket))
+                })
+                .or_else(|| ctx.modules.get(&def.module_id).map(|m| m.name.as_str()))?;
+            native_doc(&format!("{owner}.{}", def.name))
+        }
+        _ => None,
+    }
+}
 
 /// Formats a single [`ParamSig`] in Finch surface syntax (with external label,
 /// internal name, type, and default marker).
@@ -159,22 +244,26 @@ pub fn builtin_properties_for_ty(
             (
                 "isNaN",
                 "Bool",
-                "Returns `true` if this `Float64` is IEEE-754 NaN.",
+                native_doc("Float64.isNaN")
+                    .unwrap_or("Tests for a NaN, which compares unequal even to itself."),
             ),
             (
                 "isInfinite",
                 "Bool",
-                "Returns `true` if this `Float64` is positive or negative infinity.",
+                native_doc("Float64.isInfinite").unwrap_or("Checks for positive or negative infinity."),
             ),
             (
                 "isFinite",
                 "Bool",
-                "Returns `true` if this `Float64` is neither infinite nor NaN.",
+                native_doc("Float64.isFinite").unwrap_or(
+                    "Returns `true` for finite values, including signed zeros and subnormal numbers.",
+                ),
             ),
             (
                 "isSignNegative",
                 "Bool",
-                "Returns `true` if the IEEE-754 sign bit is set (including `-0.0`).",
+                native_doc("Float64.isSignNegative")
+                    .unwrap_or("Tests the sign bit, including on negative zero and NaNs."),
             ),
         ],
         Ty::Opaque { def, .. } if WellKnown::is_string_view(*def) => &[

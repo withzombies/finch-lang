@@ -108,6 +108,10 @@ pub struct RustModuleAbi {
     pub importers: std::collections::BTreeSet<String>,
     pub descriptors: BTreeMap<String, String>,
     pub functions: BTreeMap<String, RustFunctionAbi>,
+    /// Full `.meta` summary when this external module came from a precompiled
+    /// Finch `.meta` file (`is_rust_binding == false`).
+    #[serde(default)]
+    pub finch_meta: Option<Box<crate::meta::ModuleSummary>>,
 }
 
 /// One machine argument or return register in a generated Rust wrapper.
@@ -188,9 +192,22 @@ pub struct ExternalModuleSummary {
 impl ExternalModuleSummary {
     /// Record a direct Rust import independently of the transitive link.
     pub fn declare_rust_import(&mut self, package: &str) {
-        if let Some(abi) = &mut self.rust_abi {
+        if self.is_rust_binding
+            && let Some(abi) = &mut self.rust_abi
+        {
             abi.importers.insert(package.to_owned());
         }
+    }
+
+    /// Returns the full Finch `.meta` summary if this external module came from
+    /// [`ModuleSummary::to_external_module_summary`](crate::meta::ModuleSummary::to_external_module_summary).
+    pub fn finch_meta(&self) -> Option<&crate::meta::ModuleSummary> {
+        if self.is_rust_binding {
+            return None;
+        }
+        self.rust_abi
+            .as_deref()
+            .and_then(|abi| abi.finch_meta.as_deref())
     }
 }
 
@@ -860,7 +877,7 @@ fn load_package_input(
         let mut raw_imports = Vec::new();
 
         for (virt_path, src) in files_to_load {
-            let file_id: FileId = source_map.add_file(virt_path.to_string(), src.to_string());
+            let file_id: FileId = source_map.add_static_file(virt_path, src);
             let mut sf = parse_with_target(file_id, src, target, bag);
             // A client never imports the standard library's private test graph.
             sf.decls.retain(|decl| match &decl.kind {

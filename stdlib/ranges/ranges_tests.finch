@@ -1,0 +1,116 @@
+import iter
+
+/// An API can take its limits as a range and read them back.
+func limitText<T: Display>(_ range: ClosedRange<T>) -> String {
+    f"{range.lowerBound} to {range.upperBound}"
+}
+
+@Test
+func stepResumesAfterAnEarlyBreakAtTheIntegerLimits() {
+    let source = closedView(Int.min...Int.max).stepBy(Int.max)
+    let it = source.iter()
+    for value in it {
+        #expect(value == Int.min)
+        break
+    }
+    #expect(it.next() == .some(-1))
+    #expect(it.next() == .some(Int.max - 1))
+    #expect(it.next().isNone)
+    #expect(it.next().isNone)
+    // A new traversal of the view starts over, even after exhaustion.
+    #expect(source.take(1).toArray() == [Int.min])
+    let reverse = reverseClosed(Int.min...Int.max).stepBy(Int.max)
+    #expect(reverse.toArray() == [Int.max, 0, -Int.max])
+    #expect(reverseHalfOpen(Int.min..<Int.min).stepBy(Int.max).toArray().isEmpty)
+}
+
+@Test
+func viewsStepThroughOtherIntegerTypesUpToTheirLimits() {
+    #expect(closedView(Int8.min...Int8.max).stepBy(100).toArray() == [-128, -28, 72])
+    #expect(reverseClosed(Int8.min...Int8.max).stepBy(200).toArray() == [127, -73])
+    #expect(reverseHalfOpen(UInt8.min..<UInt8.max).take(2).toArray() == [254, 253])
+    // The two halves of UInt64 are adjacent, although Int ends between them.
+    let middle: UInt64 = 9223372036854775807
+    let all = UInt64.min...UInt64.max
+    #expect(closedView(middle...middle + 1).toArray() == [middle, middle + 1])
+    #expect(closedView(all).stepBy(Int.max).toArray() == [0, middle, middle * 2])
+    #expect(reverseClosed(all).take(1).toArray() == [UInt64.max])
+}
+
+@Test
+func resumeAfterTakeMatchesEveryEightItemPredicate() {
+    for bits in 0..<256 {
+        for limit in 0...8 {
+            let it = (0..<8).iter()
+            let matches = filter(it) { index in (bits & (1 << index)) != 0 }
+            let result = matches.take(limit).toArray()
+            var expected: [Int] = []
+            var index = 0
+            while index < 8 && expected.count < limit {
+                if (bits & (1 << index)) != 0 { expected = expected.appending(index) }
+                index += 1
+            }
+            #expect(result == expected)
+            if index < 8 {
+                #expect(it.next() == .some(index))
+            } else {
+                #expect(it.next() == nil)
+            }
+        }
+    }
+}
+
+@Test
+func openOnlyWhenDemanded() {
+    var opens = 0
+    let sequence = iter.lazyIterable {
+        opens += 1
+        return iter.pullFromArray([1, 2, 3])
+    }
+    #expect(toArray(take(sequence, 0)).isEmpty)
+    #expect(toArray(windows(sequence, size: 0)).isEmpty)
+    #expect(toArray(chunked(sequence, size: -1)).isEmpty)
+    #expect(toArray(stepBy(sequence, 0)).isEmpty)
+    #expect(stream(sequence).take(0).toArray().isEmpty)
+    #expect(toArray(take(chain([4, 5], sequence), 1)) == [4])
+    #expect(opens == 0)
+    #expect(toArray(take(sequence, 1)) == [1])
+    #expect(opens == 1)
+    #expect(toArray(take(sequence, 2)) == [1, 2])
+    #expect(opens == 2)
+}
+
+@Test
+func rangesOfEveryElementTypeGiveTheirBounds() {
+    let ages = 13...150
+    #expect(ages.lowerBound == 13 && ages.upperBound == 150 && !ages.isEmpty)
+    let slots = 0..<8
+    #expect(slots.lowerBound == 0 && slots.upperBound == 8 && !slots.isEmpty)
+    let low: UInt8 = 200
+    let bytes = low...UInt8.max
+    let top: UInt8 = bytes.upperBound
+    #expect(top == 255 && bytes.lowerBound == low && !bytes.isEmpty)
+    #expect((UInt8.max...low).isEmpty && (low..<low).isEmpty && !(low...low).isEmpty)
+    #expect((UInt64.max...1).isEmpty && !(UInt64(1)..<UInt64.max).isEmpty)
+    let shares = 0.25...0.75
+    #expect(shares.upperBound - shares.lowerBound == 0.5)
+    #expect(limitText(bytes) == "200 to 255" && limitText("a"..."f") == "a to f" && limitText(ages) == "13 to 150")
+    #expect(f"{bytes!r} {(low..<low)!r} {shares!r}" == "200...255 200..<200 0.25...0.75")
+}
+
+@Test
+func inherentViewAndStreamMethodsChainCleanly() {
+    let rev = [3, 1, 4, 2].view()
+    #expect(rev.reversed().take(2).toArray() == [2, 4])
+    #expect(rev.sorted() == [1, 2, 3, 4])
+    #expect(rev.contains(4) && !rev.contains(9))
+    #expect(["x", "y"].view().reversed().join(":") == "y:x")
+
+    let st = [5, 1, 4, 2, 3].stream()
+    #expect(st.filter { n in n % 2 == 1 }.sorted() == [1, 3, 5])
+    #expect(st.contains(4) && !st.contains(8))
+    #expect(st.any { n in n == 2 } && st.all { n in n > 0 })
+    #expect(st.reduce(0) { sum, n in sum + n } == 15)
+    #expect(st.count() == 5)
+    #expect(["hi", "finch"].stream().join(" ") == "hi finch")
+}

@@ -1,6 +1,7 @@
 //! Local associated-type inference (`guide/src/traits-and-generics.md#associated-types-and-where-clauses`),
 //! `where`-clause equivalence groups, and bounded cached projection normalization.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
@@ -66,6 +67,23 @@ impl WhereEnv {
                 func.span,
                 &mut bag,
             )
+        }
+    }
+
+    /// Fast check returning `true` when `func` has no generic parameters, no
+    /// `where` clauses (own or enclosing `impl`), and no `TraitDefault` `Self` bound.
+    pub(crate) fn is_trivial_for(ctx: &SemaContext, func: &crate::hir::HirFunction) -> bool {
+        if let Some(sig) = ctx.funcs.get(&func.def_id) {
+            sig.generics.is_empty()
+                && sig.where_predicates.is_empty()
+                && !(sig.kind == crate::hir::FuncKind::TraitDefault && sig.trait_def.is_some())
+                && sig.outer_generics(ctx).is_empty()
+                && sig
+                    .impl_id
+                    .and_then(|id| ctx.impls.get(&id))
+                    .is_none_or(|imp| imp.where_predicates.is_empty())
+        } else {
+            func.generics.is_empty() && func.where_predicates.is_empty()
         }
     }
 
@@ -221,12 +239,15 @@ impl WhereEnv {
 
     /// Returns `true` if `a` and `b` are proven equal in this `WhereEnv`.
     pub fn are_equal(&self, ctx: &SemaContext, a: &Ty, b: &Ty) -> bool {
-        let na = self.normalize(ctx, a);
-        let nb = self.normalize(ctx, b);
+        let na = self.normalize_cow(ctx, a);
+        let nb = self.normalize_cow(ctx, b);
         if na == nb {
             return true;
         }
-        if let (Some(&ia), Some(&ib)) = (self.index_of.get(&na), self.index_of.get(&nb)) {
+        if let (Some(&ia), Some(&ib)) = (
+            self.index_of.get(na.as_ref()),
+            self.index_of.get(nb.as_ref()),
+        ) {
             return self.find_immut(ia) == self.find_immut(ib);
         }
         // Also check recursively for compound types like `Optional<C.Item>` vs `Optional<D.Input>`
@@ -238,8 +259,8 @@ impl WhereEnv {
 
     /// Returns `true` if `ty` (or any type equal to it in this `WhereEnv`) has trait bound `trait_def`.
     pub fn has_bound(&self, ctx: &SemaContext, ty: &Ty, trait_def: DefId) -> bool {
-        let norm = self.normalize(ctx, ty);
-        if let Some(&idx) = self.index_of.get(&norm) {
+        let norm = self.normalize_cow(ctx, ty);
+        if let Some(&idx) = self.index_of.get(norm.as_ref()) {
             let root = self.find_immut(idx);
             if self
                 .class_bounds
@@ -249,21 +270,21 @@ impl WhereEnv {
                 return true;
             }
         }
-        matches!(norm, Ty::Param { .. } | Ty::AssocProj { .. })
-            && self.bounds_of(ctx, &norm).contains(&trait_def)
+        matches!(norm.as_ref(), Ty::Param { .. } | Ty::AssocProj { .. })
+            && self.bounds_of(ctx, norm.as_ref()).contains(&trait_def)
     }
 
     /// Returns all trait bounds known for `ty` in this `WhereEnv`.
     pub fn bounds_of(&self, ctx: &SemaContext, ty: &Ty) -> Vec<DefId> {
-        let norm = self.normalize(ctx, ty);
+        let norm = self.normalize_cow(ctx, ty);
         let mut out = HashSet::new();
-        if let Some(&idx) = self.index_of.get(&norm) {
+        if let Some(&idx) = self.index_of.get(norm.as_ref()) {
             let root = self.find_immut(idx);
             if let Some(set) = self.class_bounds.get(&root) {
                 out.extend(set.iter().copied());
             }
         }
-        if let Ty::Param { id, .. } = &norm
+        if let Ty::Param { id, .. } = norm.as_ref()
             && let Some(bounds) = self.param_bounds.get(id)
         {
             for &bound in bounds {
@@ -274,7 +295,7 @@ impl WhereEnv {
             trait_def,
             assoc_name,
             ..
-        } = &norm
+        } = norm.as_ref()
             && let Some(tinfo) = ctx.traits.get(trait_def)
             && let Some(ainfo) = tinfo.assoc_types.iter().find(|a| a.name == *assoc_name)
         {
@@ -287,12 +308,24 @@ impl WhereEnv {
         out.into_iter().collect()
     }
 
+    fn normalize_cow<'a>(&self, ctx: &SemaContext, ty: &'a Ty) -> Cow<'a, Ty> {
+        if !ty.mentions_assoc_proj() {
+            return Cow::Borrowed(ty);
+        }
+        let mut in_progress = HashSet::new();
+        let mut work = 0usize;
+        Cow::Owned(self.normalize_unified(ctx, ty, &mut in_progress, &mut work, None))
+    }
+
     /// Normalizes associated type projections using known conformances and `where` equalities,
     /// with cycle detection and bounded work limit (`guide/src/getting-started.md#running-single-file-scripts-with-finchc`).
     pub fn normalize(&self, ctx: &SemaContext, ty: &Ty) -> Ty {
+        if !ty.mentions_assoc_proj() {
+            return ty.clone();
+        }
         let mut in_progress = HashSet::new();
         let mut work = 0usize;
-        self.normalize_inner(ctx, ty, &mut in_progress, &mut work)
+        self.normalize_unified(ctx, ty, &mut in_progress, &mut work, None)
     }
 
     /// Normalizes with explicit diagnostic reporting for projection cycles or exhausted work limit.
@@ -303,19 +336,60 @@ impl WhereEnv {
         span: Span,
         bag: &mut DiagnosticBag,
     ) -> Ty {
+        if !ty.mentions_assoc_proj() {
+            return ty.clone();
+        }
         let mut in_progress = HashSet::new();
         let mut work = 0usize;
-        self.normalize_with_cache(ctx, ty, &mut in_progress, &mut work, span, bag)
+        let mut checked = CheckedNorm {
+            staged_cache: HashMap::new(),
+            cache_hits: 0,
+            span,
+            bag,
+            emitted_limit: false,
+        };
+        let res = self.normalize_unified(ctx, ty, &mut in_progress, &mut work, Some(&mut checked));
+        ctx.metrics.assoc_projection_cache_hits += checked.cache_hits;
+        self.proj_cache.extend(checked.staged_cache);
+        res
     }
 
-    fn normalize_inner(
+    fn resolve_concrete_equivalence(&self, proj: &Ty) -> Option<Ty> {
+        let &idx = self.index_of.get(proj)?;
+        let root = self.find_immut(idx);
+        self.types
+            .iter()
+            .enumerate()
+            .find(|&(i, t)| self.find_immut(i) == root && is_concrete_rigid(t))
+            .map(|(_, t)| t.clone())
+    }
+
+    fn normalize_unified(
         &self,
         ctx: &SemaContext,
         ty: &Ty,
         in_progress: &mut HashSet<(Ty, DefId, String)>,
         work: &mut usize,
+        mut mode: Option<&mut CheckedNorm<'_>>,
     ) -> Ty {
+        if !ty.mentions_assoc_proj() {
+            return ty.clone();
+        }
         if *work >= MAX_PROJECTION_WORK {
+            if let Some(m) = mode {
+                if !m.emitted_limit {
+                    m.emitted_limit = true;
+                    m.bag.emit(
+                        Diagnostic::error(format!(
+                            "associated type projection limit ({MAX_PROJECTION_WORK}) exceeded while resolving `{}`",
+                            ctx.display_ty(ty)
+                        ))
+                        .with_code("E0245")
+                        .with_primary_label(m.span, "projection expansion limit exceeded"),
+                    );
+                }
+                return Ty::Error;
+            }
             return ty.clone();
         }
         match ty {
@@ -325,7 +399,11 @@ impl WhereEnv {
                 assoc_name,
             } => {
                 *work += 1;
-                let norm_base = self.normalize_inner(ctx, base, in_progress, work);
+                let norm_base =
+                    self.normalize_unified(ctx, base, in_progress, work, mode.as_deref_mut());
+                if norm_base.is_error() {
+                    return Ty::Error;
+                }
                 if assoc_name == "Iter"
                     && (*trait_def == WellKnown::Sequence.def_id()
                         || *trait_def == WellKnown::Iterable.def_id())
@@ -335,122 +413,85 @@ impl WhereEnv {
                     return norm_base;
                 }
                 let key = (norm_base.clone(), *trait_def, assoc_name.clone());
-                if let Some(cached) = self.proj_cache.get(&key) {
-                    return cached.clone();
+                let cached = self
+                    .proj_cache
+                    .get(&key)
+                    .or_else(|| mode.as_ref().and_then(|m| m.staged_cache.get(&key)))
+                    .cloned();
+                if let Some(cached) = cached {
+                    if let Some(m) = mode {
+                        m.cache_hits += 1;
+                    }
+                    return cached;
                 }
                 if !in_progress.insert(key.clone()) {
+                    if let Some(m) = mode {
+                        m.bag.emit(
+                            Diagnostic::error(format!(
+                                "cyclic associated type projection `{}.{assoc_name}`",
+                                ctx.display_ty(&norm_base)
+                            ))
+                            .with_code("E0246")
+                            .with_primary_label(
+                                m.span,
+                                "cycle detected while resolving associated type",
+                            ),
+                        );
+                        return Ty::Error;
+                    }
                     return Ty::AssocProj {
                         base: Box::new(norm_base),
                         trait_def: *trait_def,
                         assoc_name: assoc_name.clone(),
                     };
                 }
-                // Check concrete conformance table first.
+                // Check concrete conformance table first, then concrete rigid equivalence group.
                 let resolved = if let Some(bound_ty) =
                     crate::traits::lookup_assoc_binding(ctx, &norm_base, *trait_def, assoc_name)
                 {
-                    self.normalize_inner(ctx, &bound_ty, in_progress, work)
+                    let is_canonical_iter = crate::traits::is_iter_projection(&bound_ty)
+                        && matches!(&bound_ty, Ty::AssocProj { base: b, .. } if b.as_ref() == &norm_base)
+                        && (crate::traits::is_iter_projection(&norm_base)
+                            || crate::traits::builtin_iterable_item(&norm_base).is_some()
+                            || matches!(norm_base, Ty::Param { .. } | Ty::SelfTy));
+                    if is_canonical_iter {
+                        bound_ty
+                    } else {
+                        self.normalize_unified(
+                            ctx,
+                            &bound_ty,
+                            in_progress,
+                            work,
+                            mode.as_deref_mut(),
+                        )
+                    }
                 } else {
                     let proj = Ty::AssocProj {
                         base: Box::new(norm_base),
                         trait_def: *trait_def,
                         assoc_name: assoc_name.clone(),
                     };
-                    // Check if equivalence group contains a concrete rigid type.
-                    if let Some(&idx) = self.index_of.get(&proj) {
-                        let root = self.find_immut(idx);
-                        let mut concrete = None;
-                        for (i, t) in self.types.iter().enumerate() {
-                            if self.find_immut(i) == root && is_concrete_rigid(t) {
-                                concrete = Some(t.clone());
-                                break;
-                            }
-                        }
-                        concrete.unwrap_or(proj)
-                    } else {
-                        proj
-                    }
+                    self.resolve_concrete_equivalence(&proj).unwrap_or(proj)
                 };
                 in_progress.remove(&key);
+                if let Some(m) = mode {
+                    m.staged_cache.insert(key, resolved.clone());
+                }
                 resolved
             }
-            _ => ty.map_children(|child| self.normalize_inner(ctx, child, in_progress, work)),
+            _ => ty.map_children(|child| {
+                self.normalize_unified(ctx, child, in_progress, work, mode.as_deref_mut())
+            }),
         }
     }
+}
 
-    fn normalize_with_cache(
-        &mut self,
-        ctx: &mut SemaContext,
-        ty: &Ty,
-        in_progress: &mut HashSet<(Ty, DefId, String)>,
-        work: &mut usize,
-        span: Span,
-        bag: &mut DiagnosticBag,
-    ) -> Ty {
-        if *work >= MAX_PROJECTION_WORK {
-            bag.emit(
-                Diagnostic::error(format!(
-                    "associated type projection limit ({MAX_PROJECTION_WORK}) exceeded while resolving `{}`",
-                    ctx.display_ty(ty)
-                ))
-                .with_code("E0245")
-                .with_primary_label(span, "projection expansion limit exceeded"),
-            );
-            return Ty::Error;
-        }
-        if let Ty::AssocProj {
-            base,
-            trait_def,
-            assoc_name,
-        } = ty
-        {
-            *work += 1;
-            let norm_base = self.normalize_with_cache(ctx, base, in_progress, work, span, bag);
-            if assoc_name == "Iter"
-                && (*trait_def == WellKnown::Sequence.def_id()
-                    || *trait_def == WellKnown::Iterable.def_id())
-                && matches!(norm_base, Ty::Param { .. } | Ty::SelfTy)
-                && self.has_bound(ctx, &norm_base, WellKnown::Cursor.def_id())
-            {
-                return norm_base;
-            }
-            let key = (norm_base.clone(), *trait_def, assoc_name.clone());
-            if let Some(cached) = self.proj_cache.get(&key) {
-                ctx.metrics.assoc_projection_cache_hits += 1;
-                return cached.clone();
-            }
-            if !in_progress.insert(key.clone()) {
-                bag.emit(
-                    Diagnostic::error(format!(
-                        "cyclic associated type projection `{}.{assoc_name}`",
-                        ctx.display_ty(&norm_base)
-                    ))
-                    .with_code("E0246")
-                    .with_primary_label(span, "cycle detected while resolving associated type"),
-                );
-                return Ty::Error;
-            }
-            let res = if let Some(bound_ty) =
-                crate::traits::lookup_assoc_binding(ctx, &norm_base, *trait_def, assoc_name)
-            {
-                if bound_ty == *ty && crate::traits::is_iter_projection(&bound_ty) {
-                    bound_ty
-                } else {
-                    self.normalize_with_cache(ctx, &bound_ty, in_progress, work, span, bag)
-                }
-            } else {
-                Ty::AssocProj {
-                    base: Box::new(norm_base),
-                    trait_def: *trait_def,
-                    assoc_name: assoc_name.clone(),
-                }
-            };
-            in_progress.remove(&key);
-            self.proj_cache.insert(key, res.clone());
-            return res;
-        }
-        self.normalize_inner(ctx, ty, in_progress, work)
-    }
+struct CheckedNorm<'a> {
+    staged_cache: HashMap<(Ty, DefId, String), Ty>,
+    cache_hits: usize,
+    span: Span,
+    bag: &'a mut DiagnosticBag,
+    emitted_limit: bool,
 }
 
 fn is_concrete_rigid(ty: &Ty) -> bool {

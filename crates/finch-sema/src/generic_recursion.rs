@@ -107,9 +107,7 @@ impl Flow {
                     return;
                 };
                 let Some(implementation) = ctx
-                    .conformances
-                    .iter()
-                    .find(|c| c.id == *conformance)
+                    .conformance(*conformance)
                     .and_then(|c| c.method_impls.get(&requirement.callable_key))
                 else {
                     return;

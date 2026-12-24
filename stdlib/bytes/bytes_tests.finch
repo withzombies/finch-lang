@@ -180,10 +180,10 @@ func ieee754Float64KnownExactBitVectors() {
     let negInf = -1.0 / 0.0
     let negZero = -0.0
     let posZero = 0.0
-    #expect(nanVal.isNaN && nanVal.isNaN() && !nanVal.isFinite && !nanVal.isInfinite)
-    #expect(posInf.isInfinite && posInf.isInfinite() && !posInf.isFinite && !posInf.isSignNegative)
-    #expect(negInf.isInfinite && negInf.isSignNegative && negInf.isSignNegative())
-    #expect(negZero.isFinite && negZero.isFinite() && negZero.isSignNegative)
+    #expect(nanVal.isNaN && !nanVal.isFinite && !nanVal.isInfinite)
+    #expect(posInf.isInfinite && !posInf.isFinite && !posInf.isSignNegative)
+    #expect(negInf.isInfinite && negInf.isSignNegative)
+    #expect(negZero.isFinite && negZero.isSignNegative)
     #expect(posZero.isFinite && !posZero.isSignNegative)
     #expect(Float64.fromBits(3.141592653589793.toBits()) == 3.141592653589793)
 }

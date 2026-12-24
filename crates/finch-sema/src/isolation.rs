@@ -30,12 +30,22 @@ pub fn derive_type_facts_and_check_module_state(
     hir_modules: &BTreeMap<ModuleId, HirModule>,
     bag: &mut DiagnosticBag,
 ) {
-    // 1. Collect all user nominal types (structs, classes, enums).
+    // 1. Collect all source nominal types (structs, classes, enums).
+    // External `.meta` types already carry precomputed `TypeFacts` in `ctx.type_facts`.
     let mut nodes: Vec<DefId> = Vec::new();
-    nodes.extend(ctx.structs.keys().copied());
-    nodes.extend(ctx.classes.keys().copied());
-    for &eid in ctx.enums.keys() {
-        if eid.raw() >= WellKnown::FIRST_USER_DEF {
+    for (&sid, s) in &ctx.structs {
+        if !ctx.external_module_ids.contains(&s.module_id) {
+            nodes.push(sid);
+        }
+    }
+    for (&cid, c) in &ctx.classes {
+        if !ctx.external_module_ids.contains(&c.module_id) {
+            nodes.push(cid);
+        }
+    }
+    for (&eid, e) in &ctx.enums {
+        if eid.raw() >= WellKnown::FIRST_USER_DEF && !ctx.external_module_ids.contains(&e.module_id)
+        {
             nodes.push(eid);
         }
     }
@@ -52,12 +62,20 @@ pub fn derive_type_facts_and_check_module_state(
         let mut edges = Vec::new();
         let mut opaque_reasons = Vec::new();
         for f in strong_fields(ctx.stored_fields(def)) {
-            collect_strong_ty_edges(&f.ty, &f.name, &node_set, &mut edges, &mut opaque_reasons);
+            collect_strong_ty_edges(
+                ctx,
+                &f.ty,
+                &f.name,
+                &node_set,
+                &mut edges,
+                &mut opaque_reasons,
+            );
         }
         if let Some(e) = ctx.enums.get(&def) {
             for case in &e.cases {
                 for pty in &case.payload {
                     collect_strong_ty_edges(
+                        ctx,
                         pty,
                         &case.name,
                         &node_set,
@@ -109,6 +127,13 @@ pub fn derive_type_facts_and_check_module_state(
         .collect();
 
     // 6. Derive `Send` for every user nominal type (`guide/src/isolation-and-sending.md#value-sharing-with-send`).
+    let cursor_nominals: HashSet<DefId> = ctx
+        .impls
+        .values()
+        .filter(|imp| imp.trait_def == Some(WellKnown::Cursor.def_id()))
+        .filter_map(|imp| imp.target_nominal)
+        .collect();
+
     let mut is_send_map: HashMap<DefId, bool> = HashMap::new();
     let mut send_cond_map: HashMap<DefId, Vec<usize>> = HashMap::new();
     let mut non_send_reason: HashMap<DefId, Option<String>> = HashMap::new();
@@ -116,17 +141,23 @@ pub fn derive_type_facts_and_check_module_state(
     // Sharing is a greatest fixed point. An isolated handle stops the walk.
     // All other references require immutable storage and shareable contents.
     for &u in &nodes {
-        let reason = ctx
-            .classes
-            .get(&u)
-            .and_then(|class| match class_sharing(ctx, class) {
+        let reason = ctx.classes.get(&u).and_then(|class| {
+            match reference_sharing(
+                class.is_actor,
+                class
+                    .fields
+                    .iter()
+                    .map(|f| (f.name.as_str(), f.is_var, f.is_weak)),
+                || cursor_nominals.contains(&class.def_id),
+            ) {
                 ReferenceSharing::Mutable(field) => Some(format!(
                     "class `{}` has mutable field `{}`",
                     class.name, field
                 )),
                 ReferenceSharing::Cursor => Some("a traversal cursor is task-local".to_string()),
                 ReferenceSharing::Isolated | ReferenceSharing::CheckFields => None,
-            });
+            }
+        });
         is_send_map.insert(u, reason.is_none());
         non_send_reason.insert(u, reason);
     }
@@ -151,13 +182,57 @@ pub fn derive_type_facts_and_check_module_state(
         }
     }
 
-    // 7. Store finalized `TypeFacts` in `ctx.type_facts`.
+    // Derive structural per-def transferability (`can_transfer`) and non-phantom
+    // parameter indices (`transfer_conditional_params`): a private class with mutable
+    // fields can transfer under exclusive `move` unless the nominal definition itself
+    // implements `Cursor` or embeds non-transferable storage, treating its own stored
+    // generic parameters as conditionally transferable.
+    let mut can_transfer_map: HashMap<DefId, bool> = nodes
+        .iter()
+        .map(|&u| (u, !cursor_nominals.contains(&u)))
+        .collect();
+    let mut transfer_cond_map: HashMap<DefId, Vec<usize>> = nodes
+        .iter()
+        .map(|&u| (u, (0..ctx.nominal_generics(u).len()).collect()))
+        .collect();
+    loop {
+        let mut changed = false;
+        for &u in &nodes {
+            if !can_transfer_map.get(&u).copied().unwrap_or(false) {
+                continue;
+            }
+            let (ok, conds) = eval_nominal_transfer(
+                ctx,
+                u,
+                &can_transfer_map,
+                &transfer_cond_map,
+                &is_send_map,
+                &send_cond_map,
+            );
+            if !ok {
+                can_transfer_map.insert(u, false);
+                transfer_cond_map.remove(&u);
+                changed = true;
+            } else if transfer_cond_map.get(&u) != Some(&conds) {
+                transfer_cond_map.insert(u, conds);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    // 7. Store finalized `TypeFacts` and transfer parameter indices in `ctx`.
     for &u in &nodes {
+        if let Some(conds) = transfer_cond_map.remove(&u) {
+            ctx.transfer_conditional_params.insert(u, conds);
+        }
         ctx.type_facts.insert(
             u,
             TypeFacts {
                 is_actor: ctx.classes.get(&u).is_some_and(|c| c.is_actor),
-                can_transfer: false,
+                can_transfer: can_transfer_map.get(&u).copied().unwrap_or(false),
                 is_send: is_send_map.get(&u).copied().unwrap_or(false),
                 send_conditional_params: send_cond_map.remove(&u).unwrap_or_default(),
                 can_cycle: cycles.can_cycle(u),
@@ -167,31 +242,6 @@ pub fn derive_type_facts_and_check_module_state(
                 cycle_path: cycle_path(ctx, u),
             },
         );
-    }
-
-    // Compute transfer eligibility separately: a private class with mutable
-    // fields may be transferable even though it cannot be shared.
-    for &def in &nodes {
-        let ty = if ctx.classes.contains_key(&def) {
-            Ty::Class {
-                def,
-                args: Vec::new(),
-            }
-        } else if ctx.structs.contains_key(&def) {
-            Ty::Struct {
-                def,
-                args: Vec::new(),
-            }
-        } else {
-            Ty::Enum {
-                def,
-                args: Vec::new(),
-            }
-        };
-        let ok = crate::ownership::can_transfer(ctx, &WhereEnv::default(), &ty);
-        if let Some(facts) = ctx.type_facts.get_mut(&def) {
-            facts.can_transfer = ok;
-        }
     }
 
     // 8. The nominal graph alone cannot prove a specialized Drop impl safe.
@@ -208,6 +258,7 @@ pub(crate) fn strong_fields(fields: &[FieldInfo]) -> impl Iterator<Item = &Field
 }
 
 fn collect_strong_ty_edges(
+    ctx: &SemaContext,
     ty: &Ty,
     label: &str,
     node_set: &HashSet<DefId>,
@@ -218,30 +269,35 @@ fn collect_strong_ty_edges(
         Ty::Struct { def, args } | Ty::Class { def, args } | Ty::Enum { def, args } => {
             if node_set.contains(def) {
                 edges.push((*def, label.to_string()));
+            } else if ctx.type_facts.get(def).is_some_and(|f| f.reaches_cycle) {
+                opaque_reasons.push(format!("{label} ({})", ctx.def_name(*def)));
             }
             for a in args {
-                collect_strong_ty_edges(a, label, node_set, edges, opaque_reasons);
+                collect_strong_ty_edges(ctx, a, label, node_set, edges, opaque_reasons);
             }
         }
-        Ty::Opaque { args, .. } => {
+        Ty::Opaque { def, args } => {
+            if ctx.type_facts.get(def).is_some_and(|f| f.reaches_cycle) {
+                opaque_reasons.push(format!("{label} ({})", ctx.def_name(*def)));
+            }
             for a in args {
-                collect_strong_ty_edges(a, label, node_set, edges, opaque_reasons);
+                collect_strong_ty_edges(ctx, a, label, node_set, edges, opaque_reasons);
             }
         }
         Ty::Array(i) | Ty::Set(i) | Ty::Optional(i) => {
-            collect_strong_ty_edges(i, label, node_set, edges, opaque_reasons);
+            collect_strong_ty_edges(ctx, i, label, node_set, edges, opaque_reasons);
         }
         Ty::Dict(k, v) => {
-            collect_strong_ty_edges(k, label, node_set, edges, opaque_reasons);
-            collect_strong_ty_edges(v, label, node_set, edges, opaque_reasons);
+            collect_strong_ty_edges(ctx, k, label, node_set, edges, opaque_reasons);
+            collect_strong_ty_edges(ctx, v, label, node_set, edges, opaque_reasons);
         }
         Ty::Result { ok, err } => {
-            collect_strong_ty_edges(ok, label, node_set, edges, opaque_reasons);
-            collect_strong_ty_edges(err, label, node_set, edges, opaque_reasons);
+            collect_strong_ty_edges(ctx, ok, label, node_set, edges, opaque_reasons);
+            collect_strong_ty_edges(ctx, err, label, node_set, edges, opaque_reasons);
         }
         Ty::Tuple(fields) => {
             for f in fields {
-                collect_strong_ty_edges(&f.ty, label, node_set, edges, opaque_reasons);
+                collect_strong_ty_edges(ctx, &f.ty, label, node_set, edges, opaque_reasons);
             }
         }
         // Existentials & closures may conceal cyclic objects conservatively (`guide/src/isolation-and-sending.md#value-sharing-with-send`).
@@ -428,13 +484,22 @@ fn check_field_ty_send(
                 if !ok {
                     return Err(format!("`{}` is not `Send`", ctx.def_name(*def)));
                 }
-            } else if let Some(facts) = ctx.type_facts.get(def)
-                && !facts.is_send
-            {
-                return Err(format!("`{}` is not `Send`", ctx.def_name(*def)));
-            }
-            for a in args {
-                check_field_ty_send(ctx, a, tp_indices, current_send, cond_params)?;
+                for a in args {
+                    check_field_ty_send(ctx, a, tp_indices, current_send, cond_params)?;
+                }
+            } else if let Some(facts) = ctx.type_facts.get(def) {
+                if !facts.is_send {
+                    return Err(format!("`{}` is not `Send`", ctx.def_name(*def)));
+                }
+                for &idx in &facts.send_conditional_params {
+                    if let Some(a) = args.get(idx) {
+                        check_field_ty_send(ctx, a, tp_indices, current_send, cond_params)?;
+                    }
+                }
+            } else {
+                for a in args {
+                    check_field_ty_send(ctx, a, tp_indices, current_send, cond_params)?;
+                }
             }
             Ok(())
         }
@@ -470,6 +535,165 @@ fn check_field_ty_send(
             }
         }
         _ => Err("cannot prove `Send`".to_string()),
+    }
+}
+
+struct TransferEvalEnv<'a> {
+    ctx: &'a SemaContext,
+    tp_indices: HashMap<crate::ids::TypeParamId, usize>,
+    current_transfer: &'a HashMap<DefId, bool>,
+    transfer_cond_map: &'a HashMap<DefId, Vec<usize>>,
+    is_send_map: &'a HashMap<DefId, bool>,
+    send_cond_map: &'a HashMap<DefId, Vec<usize>>,
+}
+
+fn eval_nominal_transfer(
+    ctx: &SemaContext,
+    def: DefId,
+    current_transfer: &HashMap<DefId, bool>,
+    transfer_cond_map: &HashMap<DefId, Vec<usize>>,
+    is_send_map: &HashMap<DefId, bool>,
+    send_cond_map: &HashMap<DefId, Vec<usize>>,
+) -> (bool, Vec<usize>) {
+    let mut cond_params = Vec::new();
+    let storage = if let Some(c) = ctx.classes.get(&def) {
+        if c.is_actor {
+            return (true, vec![]);
+        }
+        Some((&c.generics, &c.fields))
+    } else {
+        ctx.structs.get(&def).map(|s| (&s.generics, &s.fields))
+    };
+    if let Some((generics, fields)) = storage {
+        let env = TransferEvalEnv {
+            ctx,
+            tp_indices: generics
+                .iter()
+                .enumerate()
+                .map(|(i, g)| (g.id, i))
+                .collect(),
+            current_transfer,
+            transfer_cond_map,
+            is_send_map,
+            send_cond_map,
+        };
+        for f in fields {
+            if !check_field_ty_transfer(&env, &f.ty, &mut cond_params) {
+                return (false, vec![]);
+            }
+        }
+        cond_params.sort_unstable();
+        cond_params.dedup();
+        return (true, cond_params);
+    }
+    if let Some(e) = ctx.enums.get(&def) {
+        let env = TransferEvalEnv {
+            ctx,
+            tp_indices: e
+                .generics
+                .iter()
+                .enumerate()
+                .map(|(i, g)| (g.id, i))
+                .collect(),
+            current_transfer,
+            transfer_cond_map,
+            is_send_map,
+            send_cond_map,
+        };
+        for c in &e.cases {
+            for pty in &c.payload {
+                if !check_field_ty_transfer(&env, pty, &mut cond_params) {
+                    return (false, vec![]);
+                }
+            }
+        }
+        cond_params.sort_unstable();
+        cond_params.dedup();
+        return (true, cond_params);
+    }
+    (false, vec![])
+}
+
+fn check_field_ty_transfer(
+    env: &TransferEvalEnv<'_>,
+    ty: &Ty,
+    cond_params: &mut Vec<usize>,
+) -> bool {
+    let ctx = env.ctx;
+    match ty {
+        Ty::Error | Ty::Void | Ty::Never | Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
+        Ty::Param { id, .. } => {
+            if let Some(&idx) = env.tp_indices.get(id) {
+                cond_params.push(idx);
+                true
+            } else {
+                false
+            }
+        }
+        Ty::Fn { is_send, .. } | Ty::Existential { is_send, .. } => *is_send,
+        Ty::Class { .. } if ctx.is_actor(ty) => true,
+        Ty::Array(i) | Ty::Set(i) | Ty::Optional(i) => check_field_ty_transfer(env, i, cond_params),
+        Ty::Dict(k, v) | Ty::Result { ok: k, err: v } => {
+            check_field_ty_transfer(env, k, cond_params)
+                && check_field_ty_transfer(env, v, cond_params)
+        }
+        Ty::Tuple(fields) => fields
+            .iter()
+            .all(|f| check_field_ty_transfer(env, &f.ty, cond_params)),
+        Ty::Class { def, args } | Ty::Struct { def, args } | Ty::Enum { def, args } => {
+            if env.is_send_map.get(def).copied().unwrap_or(false)
+                && env.send_cond_map.get(def).is_some_and(Vec::is_empty)
+            {
+                return true;
+            }
+            let def_ok = env
+                .current_transfer
+                .get(def)
+                .copied()
+                .or_else(|| ctx.type_facts.get(def).map(|f| f.can_transfer))
+                .unwrap_or(false);
+            if !def_ok {
+                return false;
+            }
+            if let Some(indices) = env.transfer_cond_map.get(def) {
+                indices.iter().all(|&idx| {
+                    args.get(idx)
+                        .is_none_or(|a| check_field_ty_transfer(env, a, cond_params))
+                })
+            } else if let Some(facts) = ctx.type_facts.get(def)
+                && facts.is_send
+            {
+                facts.send_conditional_params.iter().all(|&idx| {
+                    args.get(idx)
+                        .is_none_or(|a| check_field_ty_transfer(env, a, cond_params))
+                })
+            } else {
+                args.iter()
+                    .all(|a| check_field_ty_transfer(env, a, cond_params))
+            }
+        }
+        Ty::Opaque { def, args } => ctx.opaques.get(def).is_some_and(|o| {
+            if o.facts.is_send {
+                return o.facts.send_conditional_params.iter().all(|&idx| {
+                    args.get(idx)
+                        .is_none_or(|a| check_field_ty_transfer(env, a, cond_params))
+                });
+            }
+            o.facts.can_transfer
+                && args
+                    .iter()
+                    .all(|a| check_field_ty_transfer(env, a, cond_params))
+        }),
+        Ty::AssocProj { .. } => {
+            let where_env = WhereEnv::default();
+            match where_env.normalize(ctx, ty) {
+                known if !matches!(known, Ty::AssocProj { .. }) => {
+                    check_field_ty_transfer(env, &known, cond_params)
+                }
+                open => where_env.has_bound(ctx, &open, WellKnown::Send.def_id()),
+            }
+        }
+        _ => false,
     }
 }
 

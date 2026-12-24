@@ -10,107 +10,62 @@ impl FnChecker<'_> {
         recv_targs: &[Ty],
         call: MemberCall<'_>,
     ) -> Option<HirExpr> {
-        let builtin_hint = self.concrete_hint(call.expected);
-        // 1. `Set.from(_:)` / `Set<T>.from(_:)`
-        if type_name == "Set" && call.member.name == "from" {
-            if call.args.len() != 1 || call.labels[0].is_some() {
-                if let Some(owner) = self.builtin_type(type_name, recv_targs, call.expected)
-                    && let Some(expr) = self.try_static_trait_call(&owner, call)
-                {
-                    return Some(expr);
-                }
-                self.bag.emit(
-                    Diagnostic::error("`Set.from(_:)` expects one unlabeled array argument")
-                        .with_code("E0236")
-                        .with_primary_label(call.span, "expected `Set.from(items)`"),
-                );
-                return Some(HirExpr::error(call.span));
-            }
-            let expected_elem = recv_targs.first().cloned().or_else(|| match builtin_hint {
-                Some(Ty::Set(inner)) => Some((**inner).clone()),
-                _ => None,
-            });
-            let exp_arr = expected_elem.as_ref().map(|e| Ty::array(e.clone()));
-            let ha = self.check_call_arg(&call.args[0], exp_arr.as_ref());
-            let elem_ty = match &ha.ty {
-                Ty::Array(inner) => (**inner).clone(),
-                Ty::Error => expected_elem.unwrap_or(Ty::Error),
-                other => {
-                    self.bag.emit(
-                        Diagnostic::error(format!(
-                            "`Set.from(_:)` expects an array `[T]`, found `{}`",
-                            self.ctx.display_ty(other)
-                        ))
-                        .with_code("E0371")
-                        .with_primary_label(call.args[0].span, "expected an array"),
-                    );
-                    Ty::Error
-                }
-            };
-            let target =
-                CallTarget::direct(WellKnown::SetFromMethod.def_id(), vec![elem_ty.clone()]);
-            return Some(HirExpr::call(target, vec![ha], Ty::set(elem_ty), call.span));
-        }
-
-        // 1b. Checked conversions from exactly one unlabeled argument.
-        let conversion = match (type_name, call.member.name.as_str()) {
-            ("Float64", "fromBits") => Some((
-                WellKnown::Float64FromBitsMethod,
-                Ty::Int(IntKind::UInt64),
-                Ty::Float64,
-                "expected `Float64.fromBits(bits)`",
-            )),
-            ("String", name) => {
-                let (wk, element, ret_ty) = match name {
-                    "fromScalars" => (
-                        WellKnown::StringFromScalarsMethod,
-                        Ty::well_known_opaque(WellKnown::UnicodeScalar, vec![]),
-                        Ty::String,
-                    ),
-                    "fromUtf8Lossy" => (WellKnown::StringFromUtf8LossyMethod, Ty::u8(), Ty::String),
-                    "fromUtf8" => (
-                        WellKnown::StringFromUtf8Method,
-                        Ty::u8(),
-                        Ty::optional(Ty::String),
-                    ),
-                    _ => return self.check_builtin_static_trait_call(Ty::String, call),
-                };
-                let help = "provide an array without an argument label";
-                Some((wk, Ty::array(element), ret_ty, help))
-            }
+        // 1. Registered static methods on primitive/container types (`Set.from`, `Float64.fromBits`,
+        //    `String.fromUtf8`, `String.fromUtf8Lossy`, `String.fromScalars`).
+        let bucket = match type_name {
+            "Dictionary" | "Map" => Some("Dict"),
+            "String" | "Float64" | "Set" | "Array" => Some(type_name),
+            _ if IntKind::from_name(type_name).is_some() => Some("Int"),
             _ => None,
         };
-        if let Some((wk, param, ret_ty, help)) = conversion {
-            let label_sig = format!("{type_name}.{}(_:)", call.member.name);
-            let expected = self.ctx.display_ty(&param);
-            if call.args.len() != 1 || call.labels[0].is_some() {
+        if let Some(key) = bucket
+            && let Some(methods) = self.ctx.builtin_methods.get(key).cloned()
+        {
+            let static_cands: Vec<DefId> = methods
+                .into_iter()
+                .filter(|&m| {
+                    self.ctx.funcs[&m].is_static && self.ctx.funcs[&m].name == call.member.name
+                })
+                .collect();
+            for &mdef in &static_cands {
+                let sig = self.ctx.funcs[&mdef].clone();
+                if let Some(mapping) = match_call_arguments(&sig, call.labels, call.args) {
+                    let explicit = if call.type_args.is_empty() && !recv_targs.is_empty() {
+                        recv_targs
+                    } else {
+                        call.type_args
+                    };
+                    return Some(self.check_call_with_sig(
+                        sig,
+                        None,
+                        None,
+                        CallTarget::direct(mdef, vec![]),
+                        HashMap::new(),
+                        explicit,
+                        call.args,
+                        &mapping,
+                        CallContext::Direct(call.expected),
+                        call.span,
+                    ));
+                }
+            }
+            if !static_cands.is_empty() {
                 if let Some(owner) = self.builtin_type(type_name, recv_targs, call.expected)
                     && let Some(expr) = self.try_static_trait_call(&owner, call)
                 {
                     return Some(expr);
                 }
-                self.bag.emit(
-                    Diagnostic::error(format!(
-                        "`{label_sig}` expects one unlabeled `{expected}` argument"
-                    ))
-                    .with_code("E0236")
-                    .with_primary_label(call.span, help),
+                emit_label_mismatch(
+                    self.ctx,
+                    &call.member.name,
+                    call.labels,
+                    call.span,
+                    call.args,
+                    &static_cands,
+                    self.bag,
                 );
                 return Some(HirExpr::error(call.span));
             }
-            let ha = self.check_call_arg(&call.args[0], Some(&param));
-            if ha.ty != Ty::Error && ha.ty != param {
-                self.bag.emit(
-                    Diagnostic::error(format!(
-                        "`{label_sig}` expects `{expected}`, found `{}`",
-                        self.ctx.display_ty(&ha.ty)
-                    ))
-                    .with_code("E0371")
-                    .with_primary_label(call.args[0].span, format!("expected `{expected}`")),
-                );
-            }
-            let target = CallTarget::direct(wk.def_id(), vec![]);
-            return Some(HirExpr::call(target, vec![ha], ret_ty, call.span));
         }
 
         // 2. Built-in static trait methods (`defaultValue`, `decode`)
@@ -355,6 +310,21 @@ impl FnChecker<'_> {
         recv_targs: &[Ty],
         call: MemberCall<'_>,
     ) -> HirExpr {
+        if self
+            .ctx
+            .defs
+            .get(&tdef)
+            .is_some_and(|d| d.module_id != self.module_id && !d.vis.is_pub())
+            && !self.ctx.is_trusted_stdlib_module(self.module_id)
+        {
+            let name = self.ctx.def_name(tdef);
+            self.bag.emit(hints::private_stdlib_type(
+                &name,
+                tdef == WellKnown::Channel.def_id(),
+                call.span,
+            ));
+            return HirExpr::error(call.span);
+        }
         let expanded = self.call_alias_target(tdef, recv_targs, call.span);
         if expanded.as_ref().is_some_and(Ty::is_error) {
             return HirExpr::error(call.span);

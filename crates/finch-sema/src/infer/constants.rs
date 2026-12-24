@@ -95,9 +95,14 @@ fn supply_payloads(ctx: &SemaContext, expr: &mut HirExpr) {
 fn check_payloads(ctx: &mut SemaContext, bag: &mut DiagnosticBag) -> Vec<(Node, HirExpr)> {
     let mut found = Vec::new();
     for e in ctx.enums.values() {
+        if ctx.external_module_ids.contains(&e.module_id) {
+            continue;
+        }
         for case in &e.cases {
             for (i, ty) in case.payload.iter().enumerate() {
-                if let Some(default) = case.default_at(i) {
+                if let Some(default) = case.default_at(i)
+                    && default.value.is_none()
+                {
                     let node = Node::Payload(e.def_id, case.tag, i);
                     found.push((node, e.module_id, default.expr.clone(), ty.clone()));
                 }

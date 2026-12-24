@@ -161,7 +161,6 @@ fn dummy_sig(base_name: &str, params: Vec<ParamSig>) -> FuncSig {
         where_predicates: Vec::new(),
         params,
         ret_ty: Ty::Void,
-        ret_sending: false,
         has_body: false,
         is_external_ffi: false,
         ffi_c_symbol: None,
@@ -1499,6 +1498,7 @@ pub fn proof_exit_effect_audited_safe_never_poisons_caller() {
 
 #[cfg_attr(kani, kani::proof)]
 pub fn proof_well_known_exit_safety_disjoint_from_park_and_spawn() {
+    let ctx = empty_sema_ctx();
     let all_audited = [
         WellKnown::SemaphoreReleaseMethod,
         WellKnown::AtomicReadMethod,
@@ -1526,9 +1526,10 @@ pub fn proof_well_known_exit_safety_disjoint_from_park_and_spawn() {
     ];
     let idx = (any_u8() as usize) % all_audited.len();
     let wk = all_audited[idx];
-    kani_assert(wk.is_audited_exit_safe());
-    kani_assert(!wk.can_park());
-    kani_assert(!wk.can_spawn());
+    let summary = ctx.exit_summaries.get(&wk.def_id());
+    kani_assert(summary.is_some_and(|s| s.audited_safe));
+    kani_assert(summary.is_some_and(|s| !s.can_park));
+    kani_assert(summary.is_some_and(|s| !s.can_spawn));
 }
 
 /// Two branches can each use a callback once on mutually exclusive paths.

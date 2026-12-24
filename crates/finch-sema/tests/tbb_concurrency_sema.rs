@@ -72,22 +72,35 @@ fn tbb_well_known_ids_roundtrip() {
         assert_eq!(wk as u32, raw);
         assert_eq!(WellKnown::from_def_id(DefId(raw)), Some(wk));
     }
-    assert!(WellKnown::ArrayStreamMethod.is_audited_exit_safe());
-    assert!(WellKnown::SetStreamMethod.is_audited_exit_safe());
-    assert!(WellKnown::RangeStreamMethod.is_audited_exit_safe());
-    assert!(WellKnown::ClosedRangeStreamMethod.is_audited_exit_safe());
-    assert!(WellKnown::StreamStreamMethod.is_audited_exit_safe());
-    assert!(WellKnown::StreamBatchedMethod.can_park());
-    assert!(!WellKnown::StreamBatchedMethod.can_spawn());
-    assert!(WellKnown::StreamBatchedTimedMethod.can_spawn());
-    assert!(WellKnown::TasksWithPoolLimit.can_spawn());
-    assert!(WellKnown::TasksWithPoolHandle.can_spawn());
-    assert!(WellKnown::StreamsWorklist.can_spawn());
-    assert!(WellKnown::StreamsWorklistDedup.can_spawn());
-    assert!(WellKnown::StreamParMapOrderedMethod.can_spawn());
-    assert!(WellKnown::ArrayParMapOrderedMethod.can_spawn());
-    assert!(WellKnown::ArrayParReduceMethod.can_spawn());
-    assert!(WellKnown::StreamParReduceMethod.can_spawn());
+    let input = finch_sema::PackageInput::single_file(
+        "effects.finch",
+        "import tasks\nimport streams\nfunc main() {}",
+    );
+    let mut bag = finch_sema::DiagnosticBag::new();
+    let loaded = finch_sema::module_loader::load_package(
+        &input,
+        finch_sema::target_env_for(finch_sema::SemaConfig::default().target),
+        &mut bag,
+    );
+    assert!(!bag.has_errors());
+    let ctx = finch_sema::collect::SemaContext::new(&loaded);
+    let effect = |wk: WellKnown| ctx.exit_summaries[&wk.def_id()].clone();
+    assert!(effect(WellKnown::ArrayStreamMethod).audited_safe);
+    assert!(effect(WellKnown::SetStreamMethod).audited_safe);
+    assert!(effect(WellKnown::RangeStreamMethod).audited_safe);
+    assert!(effect(WellKnown::ClosedRangeStreamMethod).audited_safe);
+    assert!(effect(WellKnown::StreamStreamMethod).audited_safe);
+    assert!(effect(WellKnown::StreamBatchedMethod).can_park);
+    assert!(!effect(WellKnown::StreamBatchedMethod).can_spawn);
+    assert!(effect(WellKnown::StreamBatchedTimedMethod).can_spawn);
+    assert!(effect(WellKnown::TasksWithPoolLimit).can_spawn);
+    assert!(effect(WellKnown::TasksWithPoolHandle).can_spawn);
+    assert!(effect(WellKnown::StreamsWorklist).can_spawn);
+    assert!(effect(WellKnown::StreamsWorklistDedup).can_spawn);
+    assert!(effect(WellKnown::StreamParMapOrderedMethod).can_spawn);
+    assert!(effect(WellKnown::ArrayParMapOrderedMethod).can_spawn);
+    assert!(effect(WellKnown::ArrayParReduceMethod).can_spawn);
+    assert!(effect(WellKnown::StreamParReduceMethod).can_spawn);
 }
 
 #[test]

@@ -215,10 +215,6 @@ pub enum Ty {
     Fn {
         params: Vec<Ty>,
         ret: Box<Ty>,
-        #[serde(default)]
-        param_sending: Vec<bool>,
-        #[serde(default)]
-        ret_sending: bool,
         /// `((A) -> B) & Send`. Several tasks may call the value at once.
         #[serde(default)]
         is_send: bool,
@@ -278,14 +274,11 @@ impl Ty {
         Self::Tuple(fields.into_iter().map(field).collect())
     }
 
-    /// Convenience constructor for an ordinary function type without `sending` flags.
+    /// Convenience constructor for an ordinary function type.
     pub fn func(params: Vec<Ty>, ret: Ty) -> Self {
-        let len = params.len();
         Self::Fn {
             params,
             ret: Box::new(ret),
-            param_sending: vec![false; len],
-            ret_sending: false,
             is_send: false,
         }
     }
@@ -496,20 +489,7 @@ impl Ty {
             (Self::Tuple(xs), Self::Tuple(ys)) => {
                 xs.iter().map(|x| &x.label).eq(ys.iter().map(|y| &y.label))
             }
-            (
-                Self::Fn {
-                    param_sending: xs,
-                    ret_sending: x,
-                    is_send: p,
-                    ..
-                },
-                Self::Fn {
-                    param_sending: ys,
-                    ret_sending: y,
-                    is_send: q,
-                    ..
-                },
-            ) => xs == ys && x == y && p == q,
+            (Self::Fn { is_send: p, .. }, Self::Fn { is_send: q, .. }) => p == q,
             _ => true,
         }
     }
@@ -683,14 +663,10 @@ impl Ty {
             Self::Fn {
                 params,
                 ret,
-                param_sending,
-                ret_sending,
                 is_send,
             } => Self::Fn {
                 params: params.iter().map(&mut map).collect(),
                 ret: Box::new(map(ret)),
-                param_sending: param_sending.clone(),
-                ret_sending: *ret_sending,
                 is_send: *is_send,
             },
         }
@@ -754,28 +730,11 @@ impl Ty {
             Self::Fn {
                 params,
                 ret,
-                param_sending,
-                ret_sending,
                 is_send,
             } => {
-                let ps: Vec<String> = params
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| {
-                        let s = p.display_with(name_of);
-                        if param_sending.get(i).copied().unwrap_or(false) {
-                            format!("sending {s}")
-                        } else {
-                            s
-                        }
-                    })
-                    .collect();
+                let ps: Vec<String> = params.iter().map(|p| p.display_with(name_of)).collect();
                 let r = ret.display_with(name_of);
-                let plain = if *ret_sending {
-                    format!("({}) -> sending {r}", ps.join(", "))
-                } else {
-                    format!("({}) -> {r}", ps.join(", "))
-                };
+                let plain = format!("({}) -> {r}", ps.join(", "));
                 if *is_send {
                     format!("({plain}) & Send")
                 } else {

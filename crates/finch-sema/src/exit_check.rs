@@ -88,7 +88,7 @@ struct Effects<'a> {
     owner: &'a HirFunction,
     label: &'a str,
     par_locals: Option<&'a HashSet<LocalId>>,
-    env: OnceCell<WhereEnv>,
+    env: OnceCell<std::borrow::Cow<'a, WhereEnv>>,
     bounded_locals: OnceCell<HashSet<LocalId>>,
     sum: ExitEffectSummary,
     callees: HashSet<DefId>,
@@ -176,7 +176,12 @@ impl<'a> Effects<'a> {
             } => {
                 if let Some(wk) = WellKnown::from_def_id(*def_id) {
                     self.builtin_call(wk, receiver, args);
-                    if wk.is_audited_exit_safe() {
+                    if self
+                        .ctx
+                        .exit_summaries
+                        .get(def_id)
+                        .is_some_and(|s| s.audited_safe)
+                    {
                         return;
                     }
                 }
@@ -264,7 +269,12 @@ impl<'a> Effects<'a> {
 
     fn builtin_call(&mut self, method: WellKnown, receiver: Option<&Ty>, args: &[HirExpr]) {
         use WellKnown::*;
-        if !method.can_spawn()
+        let can_spawn = self
+            .ctx
+            .exit_summaries
+            .get(&method.def_id())
+            .is_some_and(|s| s.can_spawn);
+        if !can_spawn
             && args.iter().any(|arg| matches!(arg.ty, Ty::Fn { .. }))
             && receiver.is_some_and(|ty| {
                 matches!(
@@ -449,9 +459,7 @@ impl<'a> Effects<'a> {
         ) {
             return false;
         }
-        let env = self
-            .env
-            .get_or_init(|| WhereEnv::for_function(self.ctx, self.owner));
+        let env = self.env.get_or_init(|| self.ctx.where_env_for(self.owner));
         if let HirAssignTarget::Local(id) = target
             && locals::hides_owners(ty)
             && self
@@ -487,9 +495,7 @@ impl<'a> Effects<'a> {
             );
             return;
         };
-        let env = self
-            .env
-            .get_or_init(|| WhereEnv::for_function(ctx, self.owner));
+        let env = self.env.get_or_init(|| ctx.where_env_for(self.owner));
         if matches!(ty, Ty::AssocProj { .. }) {
             let concrete = env.normalize(ctx, ty);
             // Normalization can leave a cyclic projection inside a container.
@@ -932,122 +938,101 @@ fn verify_drop_hook(ctx: &SemaContext, m: &HirFunction, bag: &mut DiagnosticBag)
 }
 
 fn check_no_self_resurrection_block(blk: &HirBlock, self_loc: LocalId, bag: &mut DiagnosticBag) {
-    for stmt in &blk.stmts {
-        match &stmt.kind {
-            HirStmtKind::Let { init: Some(e), .. }
-            | HirStmtKind::Var { init: Some(e), .. }
-            | HirStmtKind::Return(Some(e))
-            | HirStmtKind::Expr(e) => check_no_self_resurrection_expr(e, self_loc, false, bag),
-            HirStmtKind::Assign { target, value, .. } => {
-                check_no_self_resurrection_expr(value, self_loc, false, bag);
-                if let HirAssignTarget::Field { receiver, .. } = target {
-                    // `self.field = ...` is allowed (receiver is direct field access)
-                    if !matches!(receiver.kind, HirExprKind::Local(l) if l == self_loc) {
-                        check_no_self_resurrection_expr(receiver, self_loc, false, bag);
-                    }
+    let mut checker = SelfResurrectionChecker {
+        self_loc,
+        allowed_field_receivers: HashSet::new(),
+        bag,
+    };
+    visit::visit_block(blk, &mut checker);
+}
+
+struct SelfResurrectionChecker<'a> {
+    self_loc: LocalId,
+    /// Expression pointers of `self` receivers that belong directly to a stored
+    /// field assignment target (`self.field = ...`), exempted when `visit_stmt`
+    /// walks `HirAssignTarget::Field`.
+    allowed_field_receivers: HashSet<usize>,
+    bag: &'a mut DiagnosticBag,
+}
+
+impl SelfResurrectionChecker<'_> {
+    fn allow_direct_self_field_targets(&mut self, target: &HirAssignTarget) {
+        match target {
+            HirAssignTarget::Field { receiver, .. } => {
+                if matches!(receiver.kind, HirExprKind::Local(loc) if loc == self.self_loc) {
+                    self.allowed_field_receivers
+                        .insert(std::ptr::from_ref(receiver.as_ref()) as usize);
                 }
             }
-            HirStmtKind::Guard { else_body, .. } => {
-                check_no_self_resurrection_block(else_body, self_loc, bag);
+            HirAssignTarget::Tuple(parts) => {
+                for part in parts {
+                    self.allow_direct_self_field_targets(part);
+                }
             }
-            HirStmtKind::While { body, .. } | HirStmtKind::For { body, .. } => {
-                check_no_self_resurrection_block(body, self_loc, bag);
-            }
-            _ => {}
+            HirAssignTarget::Index { .. }
+            | HirAssignTarget::Local(_)
+            | HirAssignTarget::Wildcard => {}
         }
     }
-    if let Some(tail) = &blk.tail_expr {
-        check_no_self_resurrection_expr(tail, self_loc, false, bag);
+
+    fn emit_resurrection(&mut self, span: Span) {
+        self.bag.emit(
+            Diagnostic::error("cannot retain, return, pass, or capture `self` inside `Drop.drop()`")
+                .with_code("E0431")
+                .with_primary_label(span, "resurrection of dying `self` is forbidden")
+                .with_help(
+                    "access initialized fields directly (e.g. `self.slot.disable()`) instead of passing `self`",
+                ),
+        );
     }
 }
 
-fn check_no_self_resurrection_expr(
-    expr: &HirExpr,
-    self_loc: LocalId,
-    allow_field_receiver: bool,
-    bag: &mut DiagnosticBag,
-) {
-    match &expr.kind {
-        HirExprKind::Local(loc) if *loc == self_loc && !allow_field_receiver => {
-            bag.emit(
-                Diagnostic::error("cannot retain, return, pass, or capture `self` inside `Drop.drop()`")
-                    .with_code("E0431")
-                    .with_primary_label(expr.span, "resurrection of dying `self` is forbidden")
-                    .with_help("access initialized fields directly (e.g. `self.slot.disable()`) instead of passing `self`"),
-            );
+impl visit::Visitor<'_> for SelfResurrectionChecker<'_> {
+    fn statement(&mut self, stmt: &HirStmt) {
+        if let HirStmtKind::Assign { target, .. } = &stmt.kind {
+            self.allow_direct_self_field_targets(target);
         }
-        HirExprKind::FieldAccess { receiver, .. } => {
-            // `self.field` is legal!
-            check_no_self_resurrection_expr(receiver, self_loc, true, bag);
-        }
-        HirExprKind::Closure { captures, body, .. } => {
-            for cap in captures {
-                if cap.local == self_loc {
-                    bag.emit(
-                        Diagnostic::error(
-                            "cannot capture `self` in a closure inside `Drop.drop()`",
-                        )
-                        .with_code("E0431")
-                        .with_primary_label(
-                            cap.span,
-                            "capturing `self` could resurrect the dying instance",
-                        ),
-                    );
+    }
+
+    fn expression(&mut self, expr: &HirExpr) -> bool {
+        match &expr.kind {
+            HirExprKind::FieldAccess { receiver, .. } if matches!(receiver.kind, HirExprKind::Local(loc) if loc == self.self_loc) =>
+            {
+                // Direct stored field access `self.field` is legal; skip walking the bare `self` local.
+                false
+            }
+            HirExprKind::Local(loc) if *loc == self.self_loc => {
+                let addr = std::ptr::from_ref(expr) as usize;
+                if !self.allowed_field_receivers.remove(&addr) {
+                    self.emit_resurrection(expr.span);
                 }
+                false
             }
-            check_no_self_resurrection_block(body, self_loc, bag);
-        }
-        HirExprKind::Call {
-            callee,
-            receiver,
-            args,
-            ..
-        } => {
-            if let Some(c) = callee {
-                check_no_self_resurrection_expr(c, self_loc, false, bag);
+            HirExprKind::Move { local, .. } if *local == self.self_loc => {
+                self.emit_resurrection(expr.span);
+                false
             }
-            if let Some(r) = receiver {
-                // Calling a method directly on `self` passes `self` to a helper -> forbidden in v1!
-                check_no_self_resurrection_expr(r, self_loc, false, bag);
+            HirExprKind::Closure { captures, .. } => {
+                let mut captured_self = false;
+                for cap in captures {
+                    if cap.local == self.self_loc {
+                        captured_self = true;
+                        self.bag.emit(
+                            Diagnostic::error(
+                                "cannot capture `self` in a closure inside `Drop.drop()`",
+                            )
+                            .with_code("E0431")
+                            .with_primary_label(
+                                cap.span,
+                                "capturing `self` could resurrect the dying instance",
+                            ),
+                        );
+                    }
+                }
+                !captured_self
             }
-            for a in args {
-                check_no_self_resurrection_expr(a, self_loc, false, bag);
-            }
+            _ => true,
         }
-        HirExprKind::Unary { operand, .. }
-        | HirExprKind::Propagate(operand)
-        | HirExprKind::ForceUnwrap(operand)
-        | HirExprKind::ConvertFunction(operand)
-        | HirExprKind::BoxExistential { inner: operand, .. } => {
-            check_no_self_resurrection_expr(operand, self_loc, false, bag);
-        }
-        HirExprKind::Binary { lhs, rhs, .. } => {
-            check_no_self_resurrection_expr(lhs, self_loc, false, bag);
-            check_no_self_resurrection_expr(rhs, self_loc, false, bag);
-        }
-        HirExprKind::Tuple(elems) | HirExprKind::ArrayLit(elems) => {
-            for e in elems {
-                check_no_self_resurrection_expr(e, self_loc, false, bag);
-            }
-        }
-        HirExprKind::If {
-            then_branch,
-            else_branch,
-            ..
-        } => {
-            check_no_self_resurrection_block(then_branch, self_loc, bag);
-            if let Some(eb) = else_branch {
-                check_no_self_resurrection_expr(eb, self_loc, false, bag);
-            }
-        }
-        HirExprKind::Match { subject, arms } => {
-            check_no_self_resurrection_expr(subject, self_loc, false, bag);
-            for arm in arms {
-                check_no_self_resurrection_expr(&arm.body, self_loc, false, bag);
-            }
-        }
-        HirExprKind::Block(b) => check_no_self_resurrection_block(b, self_loc, bag),
-        _ => {}
     }
 }
 

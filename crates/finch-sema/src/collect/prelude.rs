@@ -354,32 +354,115 @@ impl SemaContext {
         use Sharing::*;
         use WellKnown::*;
         let (prelude, tasks) = (ModuleId::PRELUDE, ModuleId::STD_TASKS);
-        for (id, module, name, generics, sharing, has_drop) in [
-            (Range, prelude, "Range", 1, IfItem, false),
-            (ClosedRange, prelude, "ClosedRange", 1, IfItem, false),
-            (Utf8View, prelude, "Utf8View", 0, Shared, false),
-            (Utf16View, prelude, "Utf16View", 0, Shared, false),
-            (Utf32View, prelude, "Utf32View", 0, Shared, false),
-            (ScalarView, prelude, "ScalarView", 0, Shared, false),
-            (UnicodeScalar, prelude, "UnicodeScalar", 0, Shared, false),
-            (Hasher, prelude, "Hasher", 0, TaskLocal, false),
-            (Scope, prelude, "Scope", 0, TaskLocal, false),
-            (Atomic, prelude, "Atomic", 1, Shared, false),
-            (Mutex, prelude, "Mutex", 1, IfItem, false),
-            (Semaphore, prelude, "Semaphore", 0, Shared, false),
+        let t_only: &[(&str, &[WellKnown])] = &[("T", &[])];
+        let t_send: &[(&str, &[WellKnown])] = &[("T", &[Send])];
+        let state_only: &[(&str, &[WellKnown])] = &[("State", &[])];
+        for (id, module, name, vis, generics, sharing, has_drop) in [
+            (Range, prelude, "Range", Vis::Pub, t_only, IfItem, false),
+            (
+                ClosedRange,
+                prelude,
+                "ClosedRange",
+                Vis::Pub,
+                t_only,
+                IfItem,
+                false,
+            ),
+            (Utf8View, prelude, "Utf8View", Vis::Pub, &[], Shared, false),
+            (
+                Utf16View,
+                prelude,
+                "Utf16View",
+                Vis::Pub,
+                &[],
+                Shared,
+                false,
+            ),
+            (
+                Utf32View,
+                prelude,
+                "Utf32View",
+                Vis::Pub,
+                &[],
+                Shared,
+                false,
+            ),
+            (
+                ScalarView,
+                prelude,
+                "ScalarView",
+                Vis::Pub,
+                &[],
+                Shared,
+                false,
+            ),
+            (
+                UnicodeScalar,
+                prelude,
+                "UnicodeScalar",
+                Vis::Pub,
+                &[],
+                Shared,
+                false,
+            ),
+            (Hasher, prelude, "Hasher", Vis::Pub, &[], TaskLocal, false),
+            (Scope, prelude, "Scope", Vis::Pub, &[], TaskLocal, false),
+            (Atomic, prelude, "Atomic", Vis::Pub, t_only, Shared, false),
+            (Mutex, prelude, "Mutex", Vis::Pub, t_send, IfItem, false),
+            (
+                Semaphore,
+                prelude,
+                "Semaphore",
+                Vis::Pub,
+                &[],
+                Shared,
+                false,
+            ),
             // A service keeps its state on the owner task, so any state will do.
-            (Service, prelude, "Service", 1, Shared, false),
-            (Channel, prelude, "Channel", 1, Shared, false),
-            (Cancellation, prelude, "Cancellation", 0, Shared, false),
-            (Socket, prelude, "Socket", 0, Shared, true),
-            (Listener, prelude, "Listener", 0, Shared, true),
-            (Stream, prelude, "Stream", 1, IfItem, false),
-            (Pool, tasks, "Pool", 0, Shared, false),
-            (Feeder, ModuleId::STD_STREAMS, "Feeder", 1, IfItem, false),
-            (File, prelude, "File", 0, TaskLocal, true),
-            (Reader, prelude, "Reader", 0, TaskLocal, true),
+            (
+                Service,
+                prelude,
+                "Service",
+                Vis::Pub,
+                state_only,
+                Shared,
+                false,
+            ),
+            (
+                Channel,
+                prelude,
+                "Channel",
+                Vis::Private,
+                t_only,
+                Shared,
+                false,
+            ),
+            (
+                Cancellation,
+                prelude,
+                "Cancellation",
+                Vis::Pub,
+                &[],
+                Shared,
+                false,
+            ),
+            (Socket, prelude, "Socket", Vis::Pub, &[], Shared, true),
+            (Listener, prelude, "Listener", Vis::Pub, &[], Shared, true),
+            (Stream, prelude, "Stream", Vis::Pub, t_only, IfItem, false),
+            (Pool, tasks, "Pool", Vis::Pub, &[], Shared, false),
+            (
+                Feeder,
+                ModuleId::STD_STREAMS,
+                "Feeder",
+                Vis::Pub,
+                t_send,
+                IfItem,
+                false,
+            ),
+            (File, prelude, "File", Vis::Pub, &[], TaskLocal, true),
+            (Reader, prelude, "Reader", Vis::Pub, &[], TaskLocal, true),
         ] {
-            self.seed_opaque(id, module, name, generics, sharing, has_drop);
+            self.seed_opaque(id, module, name, vis, generics, sharing, has_drop);
         }
         self.register_def(
             PoolCtor.def_id(),
@@ -541,12 +624,14 @@ impl SemaContext {
         self.expose_type(ModuleId::PRELUDE, name, def_id);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn seed_opaque(
         &mut self,
         wk: WellKnown,
         module_id: ModuleId,
         name: &str,
-        num_generics: usize,
+        vis: Vis,
+        generics: &[(&str, &[WellKnown])],
         sharing: Sharing,
         has_drop: bool,
     ) {
@@ -556,12 +641,13 @@ impl SemaContext {
             module_id,
             PackageId::STD,
             name,
-            Vis::Pub,
+            vis,
             DefKind::Opaque,
             Span::DUMMY,
         );
-        let generics = (0..num_generics)
-            .map(|i| self.type_parameter(&format!("T{i}"), &[]))
+        let generics = generics
+            .iter()
+            .map(|&(param_name, bounds)| self.type_parameter(param_name, bounds))
             .collect();
         let is_send = sharing != Sharing::TaskLocal;
         let conditions = if sharing == Sharing::IfItem {
@@ -581,7 +667,7 @@ impl SemaContext {
                 module_id,
                 package_id: PackageId::STD,
                 name: name.to_string(),
-                vis: Vis::Pub,
+                vis,
                 generics,
                 facts: facts.clone(),
                 span: Span::DUMMY,

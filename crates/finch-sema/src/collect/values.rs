@@ -178,6 +178,14 @@ impl SemaContext {
 
     fn seed_string_methods(&mut self) {
         let count = || arg("count", Ty::int());
+        let bytes = || Ty::array(Ty::u8());
+        let scalar = || handle(WellKnown::UnicodeScalar, []);
+        declare! { self, Owner::StaticPrimitive("String");
+            StringFromUtf8Method "fromUtf8"(arg("bytes", bytes())) -> Ty::optional(Ty::String);
+            StringFromUtf8LossyMethod "fromUtf8Lossy"(arg("bytes", bytes())) -> Ty::String;
+            StringFromScalarsMethod "fromScalars"(arg("scalars", Ty::array(scalar())))
+                -> Ty::String;
+        }
         declare! { self, Owner::Primitive("String");
             StringNormalizedMethod "normalized"(
                 arg("form", plain_enum(WellKnown::NormalizationForm)),
@@ -235,6 +243,11 @@ impl SemaContext {
     }
 
     fn seed_set_methods(&mut self) {
+        let from_item = self.type_parameter("Element", &[]);
+        declare! { self, Owner::StaticPrimitive("Set");
+            SetFromMethod "from"(arg("values", Ty::array(from_item.ty())))
+                -> Ty::set(from_item.ty()), generic([from_item]);
+        }
         let item = placeholder(0, "Element");
         let same = || Ty::set(item.ty());
         declare! { self, Owner::Primitive("Set");
@@ -276,12 +289,12 @@ impl SemaContext {
                 labeled("to", "range", handle(WellKnown::ClosedRange, [Ty::SelfTy])),
             ) -> Ty::SelfTy, exit_safe();
         }
+        declare! { self, Owner::StaticPrimitive("Float64");
+            Float64FromBitsMethod "fromBits"(arg("bits", Ty::Int(IntKind::UInt64))) -> Ty::Float64,
+                exit_safe();
+        }
         declare! { self, Owner::Primitive("Float64");
             Float64ToBitsMethod "toBits"() -> Ty::Int(IntKind::UInt64), exit_safe();
-            Float64IsNaNMethod "isNaN"() -> Ty::Bool, exit_safe();
-            Float64IsInfiniteMethod "isInfinite"() -> Ty::Bool, exit_safe();
-            Float64IsFiniteMethod "isFinite"() -> Ty::Bool, exit_safe();
-            Float64IsSignNegativeMethod "isSignNegative"() -> Ty::Bool, exit_safe();
         }
     }
 }
