@@ -511,7 +511,8 @@
     "mutex-abi-skip-null"
   ],
   "kani_proofs::mutex_abi::proof_mutex_c_abi_single": [
-    "mutex-abi-forget-unlock"
+    "mutex-abi-forget-unlock",
+    "mutex-abi-lost-line"
   ],
   "kani_proofs::open_files::proof_open_files_for_child": [
     "open-files-child-keeps-change"

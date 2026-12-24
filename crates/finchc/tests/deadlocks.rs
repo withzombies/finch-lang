@@ -216,6 +216,18 @@ func main() {
         let (before, trap) = stderr.split_once(TRAP).expect("a trap");
         assert!(trap.contains("waiting for mutex"), "{case}: {stderr}");
         assert!(trap.contains("(held at "), "{case}: {stderr}");
+        assert!(!trap.contains("rt_mutex"), "{case}: {stderr}");
+        if case == "mutexes" {
+            for name in ["func forward", "func backward"] {
+                let at = CROSSED.lines().position(|line| line.contains(name));
+                let at = at.expect("the function") + 1;
+                // The function takes one lock here and waits for the other there.
+                for line in [at + 1, at + 3] {
+                    let place = format!(".finch:{line}:");
+                    assert!(trap.contains(&place), "{place}: {stderr}");
+                }
+            }
+        }
         // The parent or the other child may still run when the cycle closes.
         assert!(before.matches(WARNING).count() <= 1, "{case}: {stderr}");
         match case {

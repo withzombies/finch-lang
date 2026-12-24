@@ -114,6 +114,14 @@ fn objects<const N: usize>() -> [MaybeUninit<RtMutex>; N] {
     [const { MaybeUninit::uninit() }; N]
 }
 
+static SITE: &str = "a:1";
+
+fn keeps_site(lock: *mut RtMutex) -> bool {
+    // SAFETY: Every caller still owns this lock.
+    let site = unsafe { (*lock).held_at() };
+    site.is_some_and(|site| core::ptr::eq(site, SITE))
+}
+
 fn held(lock: *mut RtMutex) -> bool {
     // SAFETY: Every caller still owns this lock.
     unsafe { (*lock).owner() }.is_some()
@@ -143,8 +151,9 @@ pub(super) fn proof_mutex_c_abi_single() {
     unsafe {
         rt_mutex_init(lock);
         rt_mutex_init(other);
-        assert!(rt_mutex_lock(lock) == CallStatus::Ok.as_u8());
+        assert!(rt_mutex_lock(lock, SITE.as_ptr(), SITE.len()) == CallStatus::Ok.as_u8());
         assert!(held(lock) && !held(other), "take the lock that was named");
+        assert!(keeps_site(lock), "keep the line of the call");
         rt_mutex_unlock(lock);
         assert!(!held(lock), "release the lock that was named");
         rt_mutex_destroy(lock);
@@ -182,11 +191,15 @@ pub(super) fn proof_mutex_c_abi_multi() {
         for lock in [first, second, other] {
             rt_mutex_init(lock);
         }
-        let status = rt_mutex_lock_multi(pair.as_ptr(), 2);
+        let status = rt_mutex_lock_multi(pair.as_ptr(), 2, SITE.as_ptr(), SITE.len());
         if status == CallStatus::Ok.as_u8() {
             assert!(
                 held(first) && held(second) && !held(other),
                 "take exactly the locks in the array"
+            );
+            assert!(
+                keeps_site(first) && keeps_site(second),
+                "keep the line of the call"
             );
             rt_mutex_unlock_multi(pair.as_ptr(), 2);
             #[cfg(kani)]

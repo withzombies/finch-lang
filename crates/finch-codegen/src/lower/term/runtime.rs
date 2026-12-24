@@ -79,6 +79,8 @@ pub(crate) enum Arg {
     SecondOffset,
     ItemOffset,
     Null,
+    /// The line of the call, as an address and a length, for a report.
+    Site,
     /// Where the runtime writes the result, whether there is one, and the
     /// message of an error.
     Out,
@@ -136,7 +138,9 @@ pub(crate) fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
             (&[Words, Out], Optional)
         }
         RT_SEMAPHORE_ACQUIRE_WITHIN => (&[Word(0), Word(1)], Value),
-        RT_MUTEX_LOCK_MULTI | RT_MUTEX_UNLOCK_MULTI => (&[Data(0), Word(1)], Status),
+        RT_MUTEX_LOCK => (&[Word(0), Site], Status),
+        RT_MUTEX_LOCK_MULTI => (&[Data(0), Word(1), Site], Status),
+        RT_MUTEX_UNLOCK_MULTI => (&[Data(0), Word(1)], Status),
 
         RT_TASK_BIND => (&[Word(0), Address(1), Elems(Of::Arg(1))], Value),
         RT_TASK_READ => (&[Word(0), Address(1), Elems(Of::Arg(1)), Out], Filled),
@@ -513,6 +517,10 @@ fn planned(
                 };
                 let offset = fl.cg.layouts.enum_layout(fl.cg.mir, id).payload_offset;
                 fb.ins().iconst(PTR_CLIF_TYPE, offset as i64)
+            }
+            Arg::Site => {
+                args.extend(fl.cg.call_site(fb, span)?);
+                continue;
             }
             Arg::Null => fb.ins().iconst(PTR_CLIF_TYPE, 0),
             Arg::Out => *out.insert(target.slot(fb)),

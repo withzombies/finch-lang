@@ -248,14 +248,14 @@ fn a_mutex_is_read_only_while_no_task_can_own_it() {
             VISITS.load(Ordering::SeqCst)
         };
         crate::sync::run_in_fresh_task(|_| {
-            assert_eq!(rt_mutex_lock(lock), 0);
+            assert_eq!(rt_mutex_lock(lock, core::ptr::null(), 0), 0);
             assert_eq!(scan(), 0);
             rt_mutex_unlock(lock);
         });
         assert_eq!(scan(), 1);
         // The next owner takes the note away.
         crate::sync::run_in_fresh_task(|_| {
-            assert_eq!(rt_mutex_lock(lock), 0);
+            assert_eq!(rt_mutex_lock(lock, core::ptr::null(), 0), 0);
             assert!(!(*lock).is_noted());
             rt_mutex_unlock(lock);
         });
@@ -1045,7 +1045,7 @@ fn a_lock_in_the_middle_of_a_search_frees_what_was_read() {
         unsafe {
             let dead = search_with_a_change(actor, steps, || {
                 crate::sync::run_in_fresh_task(|_| {
-                    assert_eq!(rt_mutex_lock(lock), 0);
+                    assert_eq!(rt_mutex_lock(lock, core::ptr::null(), 0), 0);
                     let old = value.replace(core::ptr::null_mut());
                     rt_rc_dec(old);
                     rt_mutex_unlock(lock);
@@ -1123,7 +1123,7 @@ fn searches_run_next_to_calls_locks_deaths_and_weak_references() {
                 let (actor, lock, value) = actor_with_a_mutex();
                 crate::sync::run_in_fresh_task(|_| {
                     for _ in 0..rounds {
-                        assert_eq!(rt_mutex_lock(lock), 0);
+                        assert_eq!(rt_mutex_lock(lock, core::ptr::null(), 0), 0);
                         rt_rc_dec(value.replace(array_of_links(2)));
                         rt_mutex_unlock(lock);
                     }

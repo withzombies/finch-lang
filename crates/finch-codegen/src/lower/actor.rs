@@ -39,6 +39,20 @@ impl ModuleCodegen<'_> {
         }
     }
 
+    /// The file and line of a call that waits for a lock. The text is an exact
+    /// copy of a `String`, so the runtime need not check it.
+    pub(super) fn call_site(
+        &mut self,
+        fb: &mut FunctionBuilder<'_>,
+        span: Span,
+    ) -> Result<[Value; 2], CodegenError> {
+        let site = match self.source_map.and_then(|map| map.lookup_span_start(span)) {
+            Some((file, loc)) => format!("{}:{loc}", file.name()),
+            None => format!("file {} byte {}", span.file.0, span.start.0),
+        };
+        self.static_diagnostic_bytes(fb, site)
+    }
+
     pub(super) fn static_diagnostic_bytes(
         &mut self,
         fb: &mut FunctionBuilder<'_>,

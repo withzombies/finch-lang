@@ -1849,11 +1849,14 @@ fn c_abi_mutex_single_and_multi() {
             for mutex in list {
                 rt_mutex_init(mutex);
             }
-            assert_eq!(rt_mutex_lock(a), CallStatus::Ok.as_u8());
+            assert_eq!(
+                rt_mutex_lock(a, core::ptr::null(), 0),
+                CallStatus::Ok.as_u8()
+            );
             rt_mutex_unlock(a);
 
             assert_eq!(
-                rt_mutex_lock_multi(list.as_ptr(), list.len()),
+                rt_mutex_lock_multi(list.as_ptr(), list.len(), core::ptr::null(), 0),
                 CallStatus::Ok.as_u8()
             );
             rt_mutex_unlock_multi(list.as_ptr(), list.len());

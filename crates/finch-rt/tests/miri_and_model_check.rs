@@ -1158,7 +1158,7 @@ fn miri_multithreaded_sync_primitives_with_locks_and_fake_poller() {
                 rt_mutex_init(mutex);
             }
             assert_eq!(
-                rt_mutex_lock_multi(pair.as_ptr(), pair.len()),
+                rt_mutex_lock_multi(pair.as_ptr(), pair.len(), core::ptr::null(), 0),
                 CallStatus::Ok.as_u8()
             );
             rt_mutex_unlock_multi(pair.as_ptr(), pair.len());

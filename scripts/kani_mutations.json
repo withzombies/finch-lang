@@ -475,6 +475,14 @@
     "expect": "release the lock that was named"
   },
   {
+    "id": "mutex-abi-lost-line",
+    "path": "crates/finch-rt/src/sync/mutex.rs",
+    "before": "    if site.is_null() {\n        return \"<unknown>\";",
+    "after": "    if !site.is_null() {\n        return \"<unknown>\";",
+    "harness": "kani_proofs::mutex_abi::proof_mutex_c_abi_single",
+    "expect": "keep the line of the call"
+  },
+  {
     "id": "mutex-abi-skip-null",
     "path": "crates/finch-rt/src/sync/mutex.rs",
     "before": "        if p.is_null() {\n            return None;",

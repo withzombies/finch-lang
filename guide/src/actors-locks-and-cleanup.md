@@ -285,9 +285,11 @@ whether anything could still cancel one of its tasks:
 
 ```text
 finch runtime trap: deadlock (confirmed wait cycle)
-  task 7 waiting for mutex 1 at ... (held at ...) -> task 8
-  task 8 waiting for actor 0x1014bdbf0 turn at ... (held at ...) -> task 7
+  task 7 waiting for mutex 1 at main.finch:14:9 (held at main.finch:21:5) -> task 8
+  task 8 waiting for actor 0x1014bdbf0 turn at Desk.ask at main.finch:22:9 (held at Desk.ask at main.finch:13:5) -> task 7
 ```
+
+For a mutex, `at` names the call that waits and `held at` the call that took it.
 
 A parent that waits for one of the stuck tasks cannot cancel it. The same
 is true of a `fetch` that needs something the stuck tasks hold.

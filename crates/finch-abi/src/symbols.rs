@@ -219,9 +219,9 @@ runtime_symbols! {
     RT_MUTEX_INIT(Ptr) = "rt_mutex_init";
     RT_MUTEX_DESTROY(Ptr) = "rt_mutex_destroy";
     RT_MUTEX_ADDRESS(Ptr) -> Ptr = "rt_mutex_address";
-    RT_MUTEX_LOCK(Ptr) -> I8 = "rt_mutex_lock", parks;
+    RT_MUTEX_LOCK(Ptr, Ptr, I64) -> I8 = "rt_mutex_lock", parks;
     RT_MUTEX_UNLOCK(Ptr) = "rt_mutex_unlock";
-    RT_MUTEX_LOCK_MULTI(Ptr, I64) -> I8 = "rt_mutex_lock_multi", parks;
+    RT_MUTEX_LOCK_MULTI(Ptr, I64, Ptr, I64) -> I8 = "rt_mutex_lock_multi", parks;
     RT_MUTEX_UNLOCK_MULTI(Ptr, I64) = "rt_mutex_unlock_multi";
     RT_SEMAPHORE_NEW(I64) -> Ptr = "rt_semaphore_new";
     RT_SEMAPHORE_ACQUIRE(Ptr) -> I8 = "rt_semaphore_acquire", parks;

@@ -1022,6 +1022,11 @@ impl RtMutex {
         self.core.owner()
     }
 
+    /// The line that took the lock.
+    pub(crate) fn held_at(&self) -> Option<&'static str> {
+        self.core.lock_queue().owner.map(|owner| owner.site)
+    }
+
     pub(crate) fn with_owner(desc: &'static TypeDesc, owner: Option<TaskId>) -> Self {
         let core = RawMutexCore::new(None);
         if let Ok(mut state) = core.queue.try_lock() {
@@ -1096,6 +1101,22 @@ pub extern "C" fn rt_mutex_address(mutex: *mut RtMutex) -> *mut RtMutex {
     mutex
 }
 
+/// The place in the source that takes a lock, for the report of a deadlock.
+/// Every lock passes here, so this does not check the text.
+///
+/// # Safety
+/// `site` is null, or `len` bytes of UTF-8 that stay unchanged for the life of
+/// the process. The compiler writes them from a `String`.
+// KANI: proof_mutex_c_abi_single
+unsafe fn call_site(site: *const u8, len: usize) -> &'static str {
+    if site.is_null() {
+        return "<unknown>";
+    }
+    // SAFETY: The caller supplies static UTF-8.
+    // KANI: proof_mutex_c_abi_single
+    unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(site, len)) }
+}
+
 /// Acquires `mutex` with committed-grant semantics
 /// (`finch_abi::symbols::RT_MUTEX_LOCK`).
 ///
@@ -1105,17 +1126,25 @@ pub extern "C" fn rt_mutex_address(mutex: *mut RtMutex) -> *mut RtMutex {
 /// self-acquisition.
 ///
 /// # Safety
-/// `mutex` must be a valid live pointer whose lock `rt_mutex_init` made.
+/// `mutex` must be a valid live pointer whose lock `rt_mutex_init` made. The
+/// site is as for [`call_site`].
 // KANI: proof_mutex_c_abi_single
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_mutex_lock(mutex: *mut RtMutex) -> u8 {
+pub unsafe extern "C" fn rt_mutex_lock(
+    mutex: *mut RtMutex,
+    site: *const u8,
+    site_len: usize,
+) -> u8 {
     if mutex.is_null() {
         std::process::abort();
     }
     // SAFETY: Caller guarantees `mutex` is a valid live `RtMutex` pointer.
     // KANI: proof_mutex_c_abi_single
     let core = unsafe { &(*mutex).core };
-    match core.lock_at("<ffi.rt_mutex_lock>") {
+    // SAFETY: The caller supplies static text.
+    // KANI: proof_mutex_c_abi_single
+    let site = unsafe { call_site(site, site_len) };
+    match core.lock_at(site) {
         Ok(()) => CallStatus::Ok.as_u8(),
         Err(MutexError::Interrupted(_)) => CallStatus::Cancel.as_u8(),
         Err(error) => crate::trap::mutex(&error),
@@ -1149,16 +1178,25 @@ pub unsafe extern "C" fn rt_mutex_unlock(mutex: *mut RtMutex) {
 ///
 /// # Safety
 /// `mutexes` must point to a valid array of `count` non-null `RtMutex` pointers.
+/// The site is as for [`call_site`].
 // KANI: proof_mutex_c_abi_multi
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_mutex_lock_multi(mutexes: *const *mut RtMutex, count: usize) -> u8 {
+pub unsafe extern "C" fn rt_mutex_lock_multi(
+    mutexes: *const *mut RtMutex,
+    count: usize,
+    site: *const u8,
+    site_len: usize,
+) -> u8 {
     // SAFETY: Caller guarantees `mutexes` covers `count` live `RtMutex` pointers.
     // KANI: proof_mutex_c_abi_multi
     let Some(cores) = (unsafe { collect_mutex_cores(mutexes, count) }) else {
         std::process::abort();
     };
 
-    match acquire_multi_cores(&cores, "<ffi.rt_mutex_lock_multi>") {
+    // SAFETY: The caller supplies static text.
+    // KANI: proof_mutex_c_abi_multi
+    let site = unsafe { call_site(site, site_len) };
+    match acquire_multi_cores(&cores, site) {
         Ok(guard) => {
             // Keep locks held across FFI return without leaking `guard`'s `Vec`;
             // caller releases via `rt_mutex_unlock_multi`.
