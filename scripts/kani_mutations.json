@@ -3454,6 +3454,14 @@
     "expect": "a missing socket is not ready for reuse"
   },
   {
+    "id": "io-missing-socket-unconfirmed",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "handle_ref(sock, &SOCKET) }.map_or(0, |socket|",
+    "after": "handle_ref(sock, &SOCKET) }.map_or(1, |socket|",
+    "harness": "kani_proofs::io_calls::proof_io_absent_socket",
+    "expect": "a missing socket has sent nothing"
+  },
+  {
     "id": "io-missing-socket-reset",
     "path": "crates/finch-rt/src/io/finch_io.rs",
     "before": "handle_ref(sock, &SOCKET) }) else {\n        return;\n    };\n    resource.reset()",

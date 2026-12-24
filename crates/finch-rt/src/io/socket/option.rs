@@ -60,6 +60,36 @@ pub(super) fn dropped_packets(socket: impl AsFd) -> Option<u32> {
     Some(memory[DROPS])
 }
 
+/// The bytes in the send buffer. They stay there until the peer's system
+/// confirms them.
+#[cfg(target_vendor = "apple")]
+pub(super) fn unconfirmed_bytes(socket: impl AsFd) -> Option<u32> {
+    option_words::<1>(socket, libc::SOL_SOCKET, libc::SO_NWRITE).map(|[count]| count)
+}
+
+/// Linux has counters for the life of a connection in `struct tcp_info`. The
+/// ones here exist since version 4.19. No other socket has them.
+#[cfg(target_os = "linux")]
+pub(super) fn unconfirmed_bytes(socket: impl AsFd) -> Option<u32> {
+    // The positions of 32-bit words. The first three counters have 64 bits.
+    const ACKNOWLEDGED: usize = 120 / 4;
+    const SENT: usize = 200 / 4;
+    const SENT_AGAIN: usize = 208 / 4;
+    const NOT_SENT: usize = 144 / 4;
+    let info: [u32; SENT_AGAIN + 2] = option_words(socket, libc::IPPROTO_TCP, libc::TCP_INFO)?;
+    let long = |at: usize| {
+        let [a, b, c, d] = info[at].to_ne_bytes();
+        let [e, f, g, h] = info[at + 1].to_ne_bytes();
+        u64::from_ne_bytes([a, b, c, d, e, f, g, h])
+    };
+    // The handshake can count as one more confirmed byte.
+    let waiting = long(SENT)
+        .saturating_sub(long(SENT_AGAIN))
+        .saturating_sub(long(ACKNOWLEDGED));
+    let total = waiting.saturating_add(u64::from(info[NOT_SENT]));
+    Some(u32::try_from(total).unwrap_or(u32::MAX))
+}
+
 #[cfg(all(test, not(miri)))]
 mod tests {
     use super::option_words;

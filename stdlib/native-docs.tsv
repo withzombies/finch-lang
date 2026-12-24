@@ -263,6 +263,7 @@ Socket.read	Reads up to the byte limit. With a positive limit, an empty array si
 Socket.readByte	Returns one byte as an integer from 0 through 255, or `.err(.closed)` at end of stream.
 Socket.readLine	Removes the LF or CRLF terminator. Returns any final unterminated line, then `.err(.closed)`. A line over 1 MiB returns `.limitExceeded`. The next read still gets the bytes of such a line, or of one that a time limit interrupts.
 Socket.reset	Closes the connection at once, so that the other side sees that it broke. Data that was not delivered yet is lost. Use it when the other side could take what it has for the whole. macOS can lose this signal if the other side has a full buffer, so prefer a format that marks its end.
+Socket.unconfirmedBytes	How many written bytes the peer's system has not confirmed yet. It says nothing about the program there, which may read them later. Looks once and never waits. Zero after `close`.
 Socket.writeAll	Writes all UTF-8 bytes, waiting for socket capacity as needed.
 Socket.writeBytes	Writes the entire byte array, waiting for socket capacity as needed.
 StartupError	Distinguishes failure to start a service from an error returned by its state factory.

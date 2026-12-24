@@ -88,6 +88,9 @@ impl SocketLink {
         return isRead && self.pending.count() == 0 && self.socket.isQuiet()
     }
 
+    /// How many bytes the other end's system has not confirmed, as for `Socket`.
+    pub func unconfirmedBytes() -> Int { self.socket.unconfirmedBytes() }
+
     /// Sends a closing alert if the link uses TLS, then closes the socket.
     pub func close() {
         if let secure = self.secure { secure.close() }

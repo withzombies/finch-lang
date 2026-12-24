@@ -615,6 +615,7 @@ well_known! {
     SharedFileSize = 507,
     SocketFinishMethod = 508,
     ListenerLocalEndpoint = 510,
+    SocketUnconfirmedBytesMethod = 511,
 }
 
 impl WellKnown {
@@ -681,6 +682,7 @@ impl WellKnown {
                 | Self::SocketCloseMethod
                 | Self::SocketResetMethod
                 | Self::SocketIsQuietMethod
+                | Self::SocketUnconfirmedBytesMethod
                 | Self::UdpClose
                 | Self::FileCloseMethod
                 | Self::ListenerLocalPortMethod

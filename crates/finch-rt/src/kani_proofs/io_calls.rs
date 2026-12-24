@@ -150,6 +150,10 @@ fn no_look(_: &Socket) -> bool {
     panic!("absent socket look")
 }
 #[cfg(kani)]
+fn no_unconfirmed(_: &Socket) -> u32 {
+    panic!("absent socket bytes")
+}
+#[cfg(kani)]
 fn no_socket_reset(_: &Socket) {
     panic!("absent socket reset")
 }
@@ -196,6 +200,11 @@ fn absent_socket(limit: i64) {
             !rt_finch_socket_is_quiet(null_mut()),
             "a missing socket is not ready for reuse"
         );
+        assert_eq!(
+            rt_finch_socket_unconfirmed(null_mut()),
+            0,
+            "a missing socket has sent nothing"
+        );
         rt_finch_socket_close(null_mut());
         rt_finch_socket_reset(null_mut());
     }
@@ -220,6 +229,10 @@ fn absent_socket(limit: i64) {
 )]
 #[cfg_attr(kani, kani::stub(crate::io::socket::Socket::peer_addr, no_peer))]
 #[cfg_attr(kani, kani::stub(crate::io::socket::Socket::is_quiet, no_look))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::io::socket::Socket::unconfirmed, no_unconfirmed)
+)]
 #[cfg_attr(kani, kani::stub(crate::io::socket::Socket::close, no_socket_close))]
 #[cfg_attr(kani, kani::stub(crate::io::socket::Socket::reset, no_socket_reset))]
 #[cfg_attr(kani, kani::stub(crate::io::socket::Socket::finish, no_socket_finish))]

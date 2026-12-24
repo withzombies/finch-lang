@@ -32,6 +32,7 @@ pub class Sender {
     let ended: Atomic<Int> = Atomic(0)
     // Progress counters for watchPeer. A pending receive counts as waiting.
     let heard: Atomic<Int> = Atomic(0)
+    // The bytes that the system took.
     let wrote: Atomic<Int> = Atomic(0)
     let waiting: Atomic<Int> = Atomic(0)
 }
@@ -126,7 +127,7 @@ impl Sender {
                 let end = if frame.count - start > 65536 { start + 65536 } else { frame.count }
                 let part = if end - start == frame.count { frame } else { frame.slice(start..<end) }
                 self.link.writeBytes(part).mapError(connectionFailure)?
-                _ = self.wrote.add(1)
+                _ = self.wrote.add(part.count)
                 start = end
             }
             sent = true
@@ -145,6 +146,36 @@ impl Sender {
 
 // Private helpers
 
+// Systems confirm up to this much at once when a program reads slowly.
+let peerStepBytes = 262_144
+
+// What watchPeer saw at one moment.
+struct PeerState {
+    let heard: Int
+    let wrote: Int
+    // What the peer's system has. It rises only when that system takes more. TLS
+    // adds a little to each message, which only makes the rise look smaller.
+    let taken: Int
+}
+
+impl Sender {
+    func peerState() -> PeerState {
+        let (heard, wrote) = (self.heard.read(), self.wrote.read())
+        return PeerState(heard: heard, wrote: wrote, taken: wrote - self.link.unconfirmedBytes())
+    }
+
+    // Whether the peer's program reads, although its pong is late. Its system takes more
+    // while data waits only if the program makes room. `queued` is what was written a
+    // moment ago, because a system confirms even the smallest message with a delay.
+    // Nothing waits for a while after the peer's system enlarges its buffer, so a large
+    // amount counts too. Without a reader that ends when the buffer is full.
+    func isCatchingUp(since old: PeerState, queued: Int) -> Bool {
+        let now = self.peerState()
+        let more = now.taken - old.taken
+        return more >= peerStepBytes || (more > 0 && now.taken < queued)
+    }
+}
+
 /// Ping at each interval and end a connection whose peer has gone. A handler
 /// that is busy and not receiving cannot see pongs, so it is never blamed.
 func watchPeer(_ line: Sender, everyMs: Int) {
@@ -152,19 +183,32 @@ func watchPeer(_ line: Sender, everyMs: Int) {
         while !line.isClosed() { tasks.sleep(milliseconds: 3_600_000) }
         return
     }
+    // Longer than a system waits before it confirms.
+    let moment = if everyMs < 4_000 { everyMs / 4 } else { 1_000 }
     while !line.isClosed() {
         tasks.sleep(milliseconds: everyMs)
-        let heard = line.heard.read()
-        let wrote = line.wrote.read()
+        let before = line.peerState()
         let ping = tasks.withTimeout(milliseconds: everyMs) { line.transmit(.ping, []) }
-        if ping == .err(.expired) && line.wrote.read() == wrote {
+        if ping == .err(.expired) {
+            // The ping did not go out, because another write has the turn. The system
+            // reports a write only in large steps, so also ask what the peer took.
+            let now = line.peerState()
+            if now.wrote > before.wrote || now.taken > before.taken { continue }
             line.abort()
             return
         }
-        tasks.sleep(milliseconds: everyMs)
-        if line.waiting.read() > 0 && line.heard.read() == heard {
-            line.abort()
-            return
+        // Each interval in which the peer catches up gives it another one.
+        var last = line.peerState()
+        while true {
+            tasks.sleep(milliseconds: everyMs - moment)
+            let queued = line.peerState().wrote
+            tasks.sleep(milliseconds: moment)
+            if line.isClosed() || line.waiting.read() == 0 || line.heard.read() != before.heard { break }
+            if !line.isCatchingUp(since: last, queued: queued) {
+                line.abort()
+                return
+            }
+            last = line.peerState()
         }
     }
 }

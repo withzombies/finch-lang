@@ -465,6 +465,7 @@ standard_modules! {
         "websocket/frames_tests",
         "websocket/connection_tests",
         "websocket/accept_tests",
+        "websocket/slow_tests",
         "websocket/reference_tests",
     ],
     "dns" => STD_DNS [

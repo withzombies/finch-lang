@@ -435,6 +435,19 @@ pub unsafe extern "C" fn rt_finch_socket_is_quiet(sock: *mut ObjHeader) -> bool 
     unsafe { handle_ref(sock, &SOCKET) }.is_some_and(Socket::is_quiet)
 }
 
+/// How many written bytes the peer's system has not confirmed. Never waits.
+/// An absent socket has none.
+///
+/// # Safety
+/// `sock` must be null or a live `Socket` handle.
+// KANI: proof_io_absent_socket
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_finch_socket_unconfirmed(sock: *mut ObjHeader) -> i64 {
+    // SAFETY: A live handle stays borrowed through this call.
+    // KANI: proof_io_absent_socket
+    unsafe { handle_ref(sock, &SOCKET) }.map_or(0, |socket| i64::from(socket.unconfirmed()))
+}
+
 /// Reads up to `max_bytes` bytes from `sock`, returning a Finch `Array<UInt8>`.
 ///
 /// # Safety

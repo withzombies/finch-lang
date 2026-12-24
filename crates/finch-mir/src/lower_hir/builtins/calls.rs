@@ -99,6 +99,7 @@ pub(super) fn plain(wk: WellKnown) -> Option<&'static str> {
         SocketWriteBytesMethod => RT_FINCH_SOCKET_WRITE_BYTES,
         SocketFinishMethod => RT_FINCH_SOCKET_FINISH,
         SocketIsQuietMethod => RT_FINCH_SOCKET_IS_QUIET,
+        SocketUnconfirmedBytesMethod => RT_FINCH_SOCKET_UNCONFIRMED,
         SocketCloseMethod => RT_FINCH_SOCKET_CLOSE,
         SocketResetMethod => RT_FINCH_SOCKET_RESET,
         FileOpenMethod => RT_FINCH_FILE_OPEN,

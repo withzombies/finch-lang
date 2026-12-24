@@ -290,6 +290,70 @@ mod tests {
         }
     }
 
+    #[cfg(not(miri))]
+    #[test]
+    fn unconfirmed_bytes_fall_only_when_the_peer_takes_them() {
+        let listener = Listener::bind_ipv4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, listener.local_port());
+        let client = Socket::connect_ipv4(addr).unwrap();
+        let server = listener.accept().unwrap();
+        assert_eq!((client.unconfirmed(), server.unconfirmed()), (0, 0));
+        // Fill both systems until nothing moves, without waiting for the peer.
+        let piece = [7u8; 65536];
+        let mut sent = 0;
+        let mut stuck = 0;
+        while stuck < 20 {
+            let guard = server.inner.fd.read().unwrap();
+            match send(guard.as_ref().unwrap(), &piece) {
+                Ok(count) => (sent, stuck) = (sent + count, 0),
+                Err(error) => {
+                    assert_eq!(error, IoError::WouldBlock);
+                    stuck += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        }
+        // Nobody reads, so the count settles once the last confirmations are in.
+        let mut waiting = server.unconfirmed();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let now = server.unconfirmed();
+            if now == waiting {
+                break;
+            }
+            waiting = now;
+        }
+        assert!(
+            waiting > 0 && (waiting as usize) < sent,
+            "{waiting} of {sent}"
+        );
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            let guard = server.inner.fd.read().unwrap();
+            let mut queued: libc::c_int = 0;
+            // SAFETY: The descriptor is open and the call writes one integer.
+            let status = unsafe {
+                libc::ioctl(
+                    guard.as_ref().unwrap().as_raw_fd(),
+                    libc::TIOCOUTQ,
+                    &raw mut queued,
+                )
+            };
+            assert_eq!((status, queued.cast_unsigned()), (0, waiting));
+        }
+        let mut buf = vec![0; 65536];
+        let mut left = sent;
+        while left > 0 {
+            left -= client.read(&mut buf).unwrap();
+        }
+        while server.unconfirmed() > 0 {
+            std::thread::yield_now();
+        }
+        server.close();
+        assert_eq!(server.unconfirmed(), 0);
+    }
+
     #[test]
     fn listener_connect_accept_and_pair_keep_descriptor_flags_and_single_close() {
         let listener = Listener::bind_ipv4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();

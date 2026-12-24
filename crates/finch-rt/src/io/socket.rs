@@ -430,7 +430,6 @@ fn finish_cancelled_turn_wait<'a>(
 }
 
 pub(crate) mod batch;
-#[cfg(any(target_os = "linux", kani, feature = "kani-check", test))]
 pub(crate) mod option;
 pub(crate) mod read;
 pub(crate) mod udp;
@@ -790,6 +789,16 @@ impl Socket {
         guard.as_ref().is_some_and(|socket| {
             native::receive(socket, &mut [0], true) == Err(IoError::WouldBlock)
         })
+    }
+
+    /// How many written bytes the peer's system has not confirmed yet. This
+    /// looks once and never waits. A closed socket has none.
+    pub fn unconfirmed(&self) -> u32 {
+        let guard = self.inner.fd.read().unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_ref()
+            .and_then(option::unconfirmed_bytes)
+            .unwrap_or(0)
     }
 
     /// Connect to a numeric peer using the poller for both families.

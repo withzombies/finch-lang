@@ -273,6 +273,18 @@ hears nothing for a whole interval after a ping, the connection ends. Set
 `pingIntervalMs` to change the interval or to zero to turn pings off.
 Pongs arrive through `receive`, so keep reading while you wait for work.
 
+A client on a slow line gets more time. A ping waits behind the messages that you sent
+before it, and the client cannot answer until it gets there. As long as messages are
+waiting to be sent and the client's system takes some of them in each interval, the
+connection stays. A client that never reads soon has full buffers, takes nothing more
+and loses the connection.
+
+The server cannot see how much of the data that has arrived the client's program has
+read. That can be a few megabytes. If you stop sending and the client needs longer than one
+interval for the rest, it can still be cut off. So can one that takes less than about
+256 KiB in an interval, because systems confirm data in steps of up to that size.
+Choose a longer interval for such clients.
+
 When the server's stop signal fires, each client gets close status 1001.
 The block sees `.closed` at its next `receive` and has the server's
 `graceMs` to finish. Its task is cancelled after that.

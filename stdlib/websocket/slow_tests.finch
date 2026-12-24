@@ -1,0 +1,83 @@
+// Clients that take their messages slowly, or not at all.
+
+struct Flood {
+    let sent: Int
+    let answer: Result<Message, WebSocketError>
+}
+
+class Seen { let flood: Mutex<Flood?> = Mutex(nil) }
+
+// The server sends `total` messages and receives meanwhile. Returns what it saw.
+// `client` gets the port and a signal for the end of the connection.
+func flood(
+    _ total: Int, bytes size: Int, pauseMs: Int = 0, everyMs: Int, _ client: (Int, tasks.Cancellation) -> Bool
+) -> Flood? {
+    let seen = Seen()
+    let ended = tasks.Cancellation()
+    let route = { (r: http.RoutedRequest) -> http.UpgradeReply in
+        accept(r.request, options: AcceptOptions(pingIntervalMs: everyMs)) { channel in
+            let sender = channel.sender()?
+            let piece = "x".repeating(size)
+            par let sent = { () -> Int in
+                var n = 0
+                while n < total && sender.send(piece).isOk {
+                    n += 1
+                    if pauseMs > 0 { tasks.sleep(milliseconds: pauseMs) }
+                }
+                return n
+            }()
+            let answer = channel.receive()
+            let what = Flood(sent: sent, answer: answer)
+            _ = seen.flood.update { _ in .some(what) }
+            ended.cancel()
+            return .ok(())
+        }
+    }
+    let ran = withServer(route, limitMs: 40_000) { port, _ in client(port, ended) }
+    return if ran == .some(true) { seen.flood.read() } else { nil }
+}
+
+@Test
+func aSlowClientThatAlwaysReadsKeepsItsConnection() {
+    let total = 1_000
+    let seen = flood(total, bytes: 20_000, everyMs: 1_500) { port, _ in
+        dial(port) { channel in
+            for n in 0..<total {
+                guard case .text(_) = channel.receive()? else { return .ok(false) }
+                // Slow for several intervals. Then the test may end. A ping waits behind
+                // more than 1 MB, so for two intervals. The system confirms up to
+                // 256 KiB at once, which takes less than half of one.
+                if n < 150 { tasks.sleep(milliseconds: 50) }
+            }
+            channel.send("all")?
+            // Wait for the server's end.
+            _ = channel.receive()
+            return .ok(true)
+        } == .ok(true)
+    }
+    #expect(seen.map { s in s.sent } == .some(total) && seen.map { s in s.answer } == .some(.ok(.text("all"))))
+}
+
+// Takes the connection and reads nothing until the server has ended it.
+func neverReads(_ port: Int, _ ended: tasks.Cancellation) -> Bool {
+    io.withConnection(f"127.0.0.1:{port}") { socket in
+        socket.writeBytes(rawOpening().utf8.toArray())?
+        while !ended.isCancelled() { tasks.sleep(milliseconds: 5) }
+        return .ok(true)
+    } == .ok(true)
+}
+
+@Test
+func aClientThatNeverReadsLosesItsConnection() {
+    // Full buffers, and small messages that would fit for a long time.
+    for seen in [
+        flood(5_000, bytes: 20_000, everyMs: 200, neverReads),
+        flood(100_000, bytes: 100, pauseMs: 20, everyMs: 1_200, neverReads)
+    ] {
+        guard let what = seen else {
+            #expect(false)
+            continue
+        }
+        #expect(what.sent > 0 && what.sent < 5_000 && what.answer.isErr)
+    }
+}
