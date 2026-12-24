@@ -69,7 +69,6 @@ pub enum ResolvedPlace {
         index_val: Value,
         elem_size: usize,
         elem_align: usize,
-        elem_scalar: Option<types::Type>,
         owner: ArrayOwner,
     },
 }
@@ -636,15 +635,14 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
                             index_val,
                             elem_size: layout.size,
                             elem_align: layout.align,
-                            elem_scalar: layout.scalar(),
                             owner,
                         };
                         return Ok((element, elem_ty));
                     }
                     // The next projection needs an address. Copy the element.
-                    let copy = Self::alloc_temp_slot(fb, layout.size, layout.align).1;
-                    self.call_runtime(fb, symbols::RT_ARRAY_GET, &[arr_handle, index_val, copy])?;
-                    addr = Some(copy);
+                    let read = [arr_handle, index_val];
+                    let copy = self.read_element(fb, read, &layout, &elem_ty)?;
+                    addr = Some(Self::spill(fb, copy, &layout));
                     register = None;
                     ty = elem_ty;
                     is_weak = false;
@@ -731,14 +729,11 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
             ResolvedPlace::ArrayElem {
                 arr_handle,
                 index_val,
-                elem_size,
-                elem_align,
-                elem_scalar,
                 ..
             } => {
-                let copy = Self::alloc_temp_slot(fb, elem_size, elem_align).1;
-                self.call_runtime(fb, symbols::RT_ARRAY_GET, &[arr_handle, index_val, copy])?;
-                (copy, elem_size, elem_align, elem_scalar)
+                let layout = self.type_layout(&ty);
+                let value = self.read_element(fb, [arr_handle, index_val], &layout, &ty)?;
+                return Ok((value, ty));
             }
         };
         let value = match scalar {
@@ -746,6 +741,30 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
             None => LoweredValue::Addr { addr, size, align },
         };
         Ok((value, ty))
+    }
+
+    /// Reads an array element that the caller stores at once.
+    pub(super) fn read_to_store(
+        &mut self,
+        fb: &mut FunctionBuilder<'_>,
+        place: &Place,
+        span: Span,
+    ) -> Result<LoweredValue, CodegenError> {
+        match self.resolve_place(fb, place, span)? {
+            (ResolvedPlace::ArrayElem { elem_size: 0, .. }, _) => Ok(LoweredValue::ZeroSized),
+            (
+                ResolvedPlace::ArrayElem {
+                    arr_handle,
+                    index_val,
+                    ..
+                },
+                ty,
+            ) => {
+                let layout = self.type_layout(&ty);
+                self.element_in_place(fb, [arr_handle, index_val], &layout, &ty)
+            }
+            _ => Ok(self.read_place(fb, place, span)?.0),
+        }
     }
 
     /// Writes a [`LoweredValue`] into a [`Place`].

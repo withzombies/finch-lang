@@ -11,6 +11,7 @@ mod actor;
 mod builtins;
 mod captures;
 mod debug;
+mod elements;
 pub(crate) mod emit;
 pub mod func;
 mod rust_bridge;

@@ -350,6 +350,11 @@ pub(super) fn lower(
             }
             return Ok(false);
         }
+        RT_STRING_BYTE_AT => {
+            let byte = [call.word(fl, 0)?, call.word(fl, 1)?];
+            let byte = fl.read_byte(fb, byte)?;
+            call.finish(fl, fb, LoweredValue::Scalar(byte))?;
+        }
         RT_ARRAY_LEN | RT_DICT_LEN | RT_SET_LEN => length(fl, fb, call)?,
         RT_SCOPE_DRAIN => tasks::drain(fl, fb, call)?,
         RT_UNPACK_PAR_ERR => tasks::take_error(fl, fb, call)?,

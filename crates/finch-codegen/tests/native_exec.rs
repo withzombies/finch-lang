@@ -87,7 +87,9 @@ typedef struct {
     size_t cap;
     size_t foreign_borrows;
     ElemOps ops;
-    uint8_t *data;
+    size_t layout[3];
+    // Generated code reads elements here, see array_data_offset in finch-abi.
+    uint8_t data[];
 } MockArray;
 
 static long g_live_allocs = 0;
@@ -234,11 +236,7 @@ uint8_t rt_scoped_mask_set(void *task, uint8_t masked) { (void)task; (void)maske
 void rt_key_callback_set(uint8_t begins) { (void)begins; }
 void rt_held_cancel(void) { fputs("held cancel\n", stderr); exit(9); }
 
-static void mock_array_destroy(uint8_t *payload) {
-    MockArray *arr = (MockArray *)(payload - sizeof(ObjHeader));
-    free(arr->data);
-    arr->data = NULL;
-}
+static void mock_array_destroy(uint8_t *payload) { (void)payload; }
 
 static const TypeDesc MOCK_ARRAY_DESC = {
     .type_id = 0xA22A4,
@@ -254,7 +252,7 @@ static const TypeDesc MOCK_ARRAY_DESC = {
 
 void *rt_array_new(size_t cap, const ElemOps *ops) {
     if (cap == 0) return NULL;
-    MockArray *arr = (MockArray *)calloc(1, sizeof(MockArray));
+    MockArray *arr = (MockArray *)calloc(1, sizeof(MockArray) + cap * ops->elem_size);
     if (!arr) abort();
     arr->header.count = 1;
     arr->header.tagged_desc = (uintptr_t)&MOCK_ARRAY_DESC;
@@ -262,7 +260,6 @@ void *rt_array_new(size_t cap, const ElemOps *ops) {
     arr->len = 0;
     arr->cap = cap;
     arr->ops = *ops;
-    arr->data = (uint8_t *)calloc(cap, ops->elem_size > 0 ? ops->elem_size : 1);
     return arr;
 }
 
@@ -295,7 +292,8 @@ void *rt_array_push(void *raw, const uint8_t *elem, const ElemOps *ops) {
     if (!arr) arr = (MockArray *)rt_array_new(4, ops);
     if (arr->len >= arr->cap) {
         arr->cap *= 2;
-        arr->data = (uint8_t *)realloc(arr->data, arr->cap * arr->ops.elem_size);
+        arr = (MockArray *)realloc(arr, sizeof(MockArray) + arr->cap * arr->ops.elem_size);
+        if (!arr) abort();
     }
     memcpy(arr->data + arr->len * arr->ops.elem_size, elem, arr->ops.elem_size);
     arr->len++;

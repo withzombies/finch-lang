@@ -26,7 +26,7 @@ use std::ops::Range;
 
 use finch_abi::{
     BUFFER_HEADER_SIZE, BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader, TypeDesc, TypeFlags,
-    VisitCallbackFn, aligned_payload_offset, buffer_len,
+    VisitCallbackFn, buffer_len,
 };
 
 use super::buffer;
@@ -42,6 +42,8 @@ pub const ARRAY_ACYCLIC_TYPE_ID: u64 = 0x4649_4E43_485F_4152; // "FINCH_AR"
 /// Storage ID shared by private and shareable cyclic CoW arrays.
 pub const ARRAY_CYCLIC_TYPE_ID: u64 = 0x4649_4E43_485F_4143; // "FINCH_AC"
 
+pub(crate) use finch_abi::collections::ArrayMeta;
+use finch_abi::collections::{ARRAY_PREFIX_SIZE, array_data_offset};
 pub use finch_abi::collections::{
     ElemOps, ElemReleaseFn, ElemRetainFn, ElemVisitFn, ElementOwnership,
 };
@@ -124,27 +126,15 @@ pub(crate) const fn array_elem_ops_string() -> ElemOps {
     }
 }
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ArrayMeta {
-    pub(crate) ops: ElemOps,
-    pub(crate) data_offset: usize,
-    pub(crate) total_alloc_size: usize,
-    pub(crate) alloc_align: usize,
-}
-
-impl ArrayMeta {
-    /// The layout of the whole allocation.
-    fn layout(&self) -> Layout {
-        Layout::from_size_align(self.total_alloc_size, self.alloc_align).unwrap_or_else(|_| {
-            eprintln!("finch runtime trap: corrupted array layout metadata");
-            std::process::abort();
-        })
-    }
+/// The layout of the whole allocation.
+fn stored_layout(meta: &ArrayMeta) -> Layout {
+    Layout::from_size_align(meta.total_alloc_size, meta.alloc_align).unwrap_or_else(|_| {
+        eprintln!("finch runtime trap: corrupted array layout metadata");
+        std::process::abort();
+    })
 }
 
 const ARRAY_META_OFFSET: usize = BUFFER_HEADER_SIZE;
-const ARRAY_PREFIX_SIZE: usize = ARRAY_META_OFFSET + core::mem::size_of::<ArrayMeta>();
 
 pub(crate) fn compute_array_layout(cap: usize, ops: ElemOps) -> Option<(usize, Layout)> {
     assert!(
@@ -152,7 +142,7 @@ pub(crate) fn compute_array_layout(cap: usize, ops: ElemOps) -> Option<(usize, L
         "array element alignment must be a non-zero power of two"
     );
     let alloc_align = core::mem::align_of::<BufferHeader>().max(ops.elem_align);
-    let data_offset = aligned_payload_offset(ARRAY_PREFIX_SIZE, ops.elem_align);
+    let data_offset = array_data_offset(ops.elem_align);
     let elem_bytes = cap.checked_mul(ops.elem_size)?;
     let total_size = data_offset.checked_add(elem_bytes)?;
     let layout = Layout::from_size_align(total_size, alloc_align).ok()?;
@@ -259,7 +249,7 @@ pub(crate) unsafe fn array_free_storage_only(buf: *mut ObjHeader) {
     // SAFETY: The array's metadata records the layout of this allocation.
     // KANI: proof_array_layout_and_cow_operations
     unsafe {
-        let layout = read_array_meta(buf.cast()).layout();
+        let layout = stored_layout(&read_array_meta(buf.cast()));
         buffer::free(buf, layout);
     }
 }
@@ -483,7 +473,7 @@ pub(crate) unsafe fn enlarge(
     unsafe {
         let cap = next_growth_cap((*buf).cap, needed);
         let (_, layout) = allocation_layout(cap, meta.ops);
-        let buf = buffer::enlarge(buf, meta.layout(), layout, cap);
+        let buf = buffer::enlarge(buf, stored_layout(meta), layout, cap);
         (*array_meta_ptr(buf)).total_alloc_size = layout.size();
         buf
     }

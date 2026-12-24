@@ -4830,5 +4830,13 @@
     "after": "            let _ = rt_rc_inc;\n            return more;",
     "harness": "kani_proofs::array::edit::proof_array_append_alias",
     "expect": "an empty handle takes a claim on the operand"
+  },
+  {
+    "id": "array-elements-off-shared-offset",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "let data_offset = array_data_offset(ops.elem_align);",
+    "after": "let data_offset = array_data_offset(ops.elem_align) + ops.elem_align;",
+    "harness": "kani_proofs::array::edit::proof_array_direct_read",
+    "expect": "compiled code reads what the runtime stored"
   }
 ]

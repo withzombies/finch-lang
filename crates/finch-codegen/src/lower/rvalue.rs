@@ -52,7 +52,12 @@ pub fn lower_assign_rvalue(
 ) -> Result<(), CodegenError> {
     match rvalue {
         Rvalue::Use(op) => {
-            let (val, _) = fl.eval_operand(fb, op, span)?;
+            let val = match op {
+                Operand::Copy(place) if place.is_array_element() => {
+                    fl.read_to_store(fb, place, span)?
+                }
+                _ => fl.eval_operand(fb, op, span)?.0,
+            };
             fl.write_place(fb, dest, val, span)
         }
 

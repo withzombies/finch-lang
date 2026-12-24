@@ -1,7 +1,7 @@
 //! Collection operation records shared by native code generation and the runtime.
 //! Callbacks receive addresses of initialized slots of their concrete type.
 
-use crate::VisitCallbackFn;
+use crate::{BUFFER_HEADER_SIZE, VisitCallbackFn, aligned_payload_offset};
 use core::mem::{align_of, offset_of, size_of};
 
 /// A collection can be shared only when all its elements can be shared.
@@ -72,9 +72,33 @@ pub struct SetOps {
     pub eq: KeyEqFn,
 }
 
+/// What an array says about its elements, after its [`BufferHeader`](crate::BufferHeader). The
+/// elements follow at [`array_data_offset`], `ops.elem_size` bytes apart.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct ArrayMeta {
+    pub ops: ElemOps,
+    pub data_offset: usize,
+    pub total_alloc_size: usize,
+    pub alloc_align: usize,
+}
+
+/// The bytes before the elements, if they needed no alignment.
+pub const ARRAY_PREFIX_SIZE: usize = BUFFER_HEADER_SIZE + size_of::<ArrayMeta>();
+
+/// Where the elements of an array start. The runtime allocates with this
+/// distance, and compiled code reads elements with it.
+#[must_use]
+pub const fn array_data_offset(elem_align: usize) -> usize {
+    aligned_payload_offset(ARRAY_PREFIX_SIZE, elem_align)
+}
+
 // All supported targets have 64-bit pointers. Codegen uses these same records
 // with offset_of! and size_of! to emit data and callback relocations.
 const _: () = {
+    // Elements of every type start at the same distance.
+    assert!(ARRAY_PREFIX_SIZE == 112 && array_data_offset(1) == array_data_offset(16));
+    assert!(size_of::<ArrayMeta>() == 72 && offset_of!(ArrayMeta, ops) == 0);
     assert!(size_of::<ElemOps>() == 48 && align_of::<ElemOps>() == 8);
     assert!(offset_of!(ElemOps, elem_size) == 0);
     assert!(offset_of!(ElemOps, elem_align) == 8);

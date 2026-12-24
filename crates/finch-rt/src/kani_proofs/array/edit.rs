@@ -5,6 +5,7 @@
 use super::fixtures;
 use super::fixtures::{BYTE_OPS, EVENTS, LEAF, OPS, pair, retire, retire_original};
 use crate::collections::array::{
+    alloc_array_buffer, array_elem_ops_copy, array_elem_ptr, array_free_storage_only,
     compute_array_layout, enlarge, read_array_meta, rt_array_data_ptr, rt_array_len, rt_array_new,
     rt_array_push, rt_array_set,
 };
@@ -18,12 +19,14 @@ use crate::kani_proofs::kani;
 use crate::kani_proofs::table::{both_choices, no_leak};
 use core::{ptr, sync::atomic::Ordering::Relaxed};
 use finch_abi::ObjHeader;
+use finch_abi::collections::array_data_offset;
 
 pub(super) fn run_smoke_proofs() {
     proof_insertion_index_contract();
     proof_array_enlarge();
     proof_array_enlarge_large();
     proof_array_push_second();
+    proof_array_direct_read();
     proof_array_append_all();
     proof_array_append_alias();
     proof_array_append_shared();
@@ -226,6 +229,39 @@ fn check_second(copy: bool, full: bool) {
         kani::cover!(copy && !full, "copy a shared array");
         kani::cover!(copy && full, "copy a full shared array");
     }
+}
+
+/// Compiled code finds an element from the handle, the index and the type
+/// alone. The runtime stores it there, whatever the type demands.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+pub(in crate::kani_proofs) fn proof_array_direct_read() {
+    check_direct_read::<u8>(kani::any(), kani::any());
+    check_direct_read::<(u8, i64)>((kani::any(), 1), (kani::any(), 2));
+    check_direct_read::<u128>(kani::any(), kani::any());
+}
+
+fn check_direct_read<T: Copy + PartialEq>(first: T, second: T) {
+    let ops = array_elem_ops_copy::<T>();
+    let array = alloc_array_buffer(2, ops);
+    // SAFETY: The new array has room for two elements of this type and one
+    // owner, which frees it at the end.
+    unsafe {
+        let meta = read_array_meta(array);
+        array_elem_ptr(array, &meta, 0).cast::<T>().write(first);
+        array_elem_ptr(array, &meta, 1).cast::<T>().write(second);
+        (*array).len = 2;
+        // The two steps of `lower/elements.rs` in finch-codegen.
+        let start = array.cast::<u8>().add(array_data_offset(align_of::<T>()));
+        let element = |index: usize| start.add(index * size_of::<T>()).cast::<T>().read();
+        assert!(
+            element(0) == first && element(1) == second,
+            "compiled code reads what the runtime stored"
+        );
+        array_free_storage_only(array.cast());
+    }
+    #[cfg(kani)]
+    kani::cover!(first != second, "two different elements");
 }
 
 /// The whole of `more` lands behind the old elements, and each copy gets one
