@@ -171,7 +171,7 @@ func performSaslScram(_ stream: connections.WireStream, _ config: PostgresConfig
     let authMessage = f"{clientFirstBare},{serverFirst},{clientFinalNoProof}"
     let authBytes = authMessage.utf8.toArray()
     let clientSig = hash.hmacSha256(key: storedKey, data: authBytes)
-    let clientProof = xorEqualBytes(clientKey, clientSig)
+    let clientProof = bytes.xor(clientKey, repeating: clientSig)
     let clientFinal = f"{clientFinalNoProof},p={encoding.encodeBase64(clientProof)}"
     stream.writeAll(writeFramed(112, clientFinal.utf8.toArray())).mapError { e in sql.sqlErrorFromIO(e) }?
 
@@ -189,7 +189,7 @@ func performSaslScram(_ stream: connections.WireStream, _ config: PostgresConfig
     let serverSigBytes = encoding.decodeBase64(serverSigB64).mapError { _ in sql.SqlError.protocolError("invalid base64 SCRAM server signature") }?
     let serverKey = hash.hmacSha256(key: salted, data: "Server Key".utf8.toArray())
     let expectedServerSig = hash.hmacSha256(key: serverKey, data: authBytes)
-    if !constantTimeEqualBytes(serverSigBytes, expectedServerSig) {
+    if !mem.constantTimeEq(serverSigBytes, expectedServerSig) {
         return .err(.auth("SCRAM server signature verification failed"))
     }
     return .ok(())

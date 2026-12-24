@@ -60,6 +60,7 @@ pub func qpackDecode(_ block: [UInt8]) -> Result<[HeaderField], HttpError> {
         return .err(.protocolError("QPACK non-zero Base is not supported"))
     }
     var out: [HeaderField] = []
+    var huffman: HuffmanTables? = nil
     var pos = startPos
     while pos < block.count {
         let b = Int(block[pos])
@@ -83,7 +84,10 @@ pub func qpackDecode(_ block: [UInt8]) -> Result<[HeaderField], HttpError> {
             guard let entry = qpStaticEntry(idx) else {
                 return .err(.protocolError("QPACK static name index out of bounds"))
             }
-            let (value, p3) = hpDecodeString(block, offset: p2)?
+            if huffman.isNone && p2 < block.count && (Int(block[p2]) & 128) != 0 {
+                huffman = .some(buildHuffmanTables())
+            }
+            let (value, p3) = hpDecodeString(block, offset: p2, tables: huffman)?
             out = out.appending(HeaderField(name: entry.name, value: value, isSecret: (b & 32) != 0))
             pos = p3
         } else if (b & 224) == 32 {
@@ -93,8 +97,12 @@ pub func qpackDecode(_ block: [UInt8]) -> Result<[HeaderField], HttpError> {
             if nameLen < 0 || nameLen > block.count - p2 {
                 return .err(.protocolError("truncated QPACK literal name"))
             }
-            let name = hpText(block.slice(p2..<(p2 + nameLen)), isHuffman: isHuffman)?
-            let (value, p3) = hpDecodeString(block, offset: p2 + nameLen)?
+            let valPos = p2 + nameLen
+            if huffman.isNone && (isHuffman || (valPos < block.count && (Int(block[valPos]) & 128) != 0)) {
+                huffman = .some(buildHuffmanTables())
+            }
+            let name = hpText(block.slice(p2..<valPos), isHuffman: isHuffman, tables: huffman)?
+            let (value, p3) = hpDecodeString(block, offset: valPos, tables: huffman)?
             out = out.appending(HeaderField(name: name, value: value, isSecret: (b & 16) != 0))
             pos = p3
         } else if (b & 240) == 16 {

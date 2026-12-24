@@ -56,7 +56,7 @@ impl TlsWriter {
     /// Send the reason why the records of the peer were not valid, unless another task
     /// writes.
     func tellPeer() {
-        _ = self.ifFree { tlsTellPeer(self.session, { alert in self.link.writeAll(alert) }) }
+        _ = self.ifFree { tlsTellPeer(self.session, { alert in self.put(alert) }) }
     }
 
     /// Tell the peer that no more data follows. Later writes fail.

@@ -107,6 +107,7 @@ enum Expectation: Equatable {
 }
 
 func http1Expectation(_ headers: Headers) -> Expectation {
+    if !headers.contains("expect") { return .none }
     var found = Expectation.none
     for name in headers.items("expect") {
         if !httpSameName(name, "100-continue") { return .unknown }

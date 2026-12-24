@@ -16,44 +16,24 @@ import sync
 import tasks
 import time
 
-/// Creates a `TextLogger` writing to stdout with default `minLevel: .info`.
-pub func consoleLogger(target: String) -> TextLogger {
-    makeLogger(sink: textConsoleSink(), target: target, minLevel: .info)
-}
-
-/// Creates a `TextLogger` writing to stdout with an explicit `minLevel`.
-pub func consoleLogger(target: String, minLevel: Level) -> TextLogger {
+/// Creates a `TextLogger` writing to stdout (default `minLevel: .info`).
+pub func consoleLogger(target: String, minLevel: Level = .info) -> TextLogger {
     makeLogger(sink: textConsoleSink(), target: target, minLevel: minLevel)
 }
 
-/// Creates a `JsonLogger` writing to stdout with default `minLevel: .info`.
-pub func jsonLogger(target: String) -> JsonLogger {
-    makeLogger(sink: jsonConsoleSink(), target: target, minLevel: .info)
-}
-
-/// Creates a `JsonLogger` writing to stdout with an explicit `minLevel`.
-pub func jsonLogger(target: String, minLevel: Level) -> JsonLogger {
+/// Creates a `JsonLogger` writing to stdout (default `minLevel: .info`).
+pub func jsonLogger(target: String, minLevel: Level = .info) -> JsonLogger {
     makeLogger(sink: jsonConsoleSink(), target: target, minLevel: minLevel)
 }
 
-/// Creates a `MemoryLogger` and its backing `MemorySink` with default `minLevel: .info`.
-pub func memoryLogger(target: String) -> (MemoryLogger, MemorySink) {
-    memoryLogger(target: target, minLevel: .info)
-}
-
-/// Creates a `MemoryLogger` and its backing `MemorySink` with an explicit `minLevel`.
-pub func memoryLogger(target: String, minLevel: Level) -> (MemoryLogger, MemorySink) {
+/// Creates a `MemoryLogger` and its backing `MemorySink` (default `minLevel: .info`).
+pub func memoryLogger(target: String, minLevel: Level = .info) -> (MemoryLogger, MemorySink) {
     let sink = MemorySink.create()
     return (makeLogger(sink: sink, target: target, minLevel: minLevel), sink)
 }
 
-/// Creates a root `Logger<S>` defaulting to `minLevel: .info`.
-pub func makeLogger<S: LogSink>(sink: S, target: String) -> Logger<S> {
-    makeLogger(sink: sink, target: target, minLevel: .info)
-}
-
-/// Creates a root `Logger<S>` with an explicit minimum severity level.
-pub func makeLogger<S: LogSink>(sink: S, target: String, minLevel: Level) -> Logger<S> {
+/// Creates a root `Logger<S>` (default `minLevel: .info`).
+pub func makeLogger<S: LogSink>(sink: S, target: String, minLevel: Level = .info) -> Logger<S> {
     let emptyAttrs: [Attr] = []
     return Logger(
         sink: sink,
@@ -146,14 +126,8 @@ impl<S: LogSink> Logger<S> {
         self.counts.activeOps.read()
     }
 
-    /// Emits a log record at `level` with `msg` and only the logger's inherited attributes.
-    pub func log(_ level: Level, _ msg: String) {
-        let empty: [Attr] = []
-        self.log(level, msg, attrs: empty)
-    }
-
-    /// Emits a log record at `level` with `msg` and per-event `attrs` merged after `baseAttrs`.
-    pub func log(_ level: Level, _ msg: String, attrs: [Attr]) {
+    /// Emits a log record at `level` with `msg` and optional per-event `attrs` merged after `baseAttrs`.
+    pub func log(_ level: Level, _ msg: String, attrs: [Attr] = []) {
         if level.rank() < self.minLevel.rank() {
             return
         }
@@ -176,66 +150,46 @@ impl<S: LogSink> Logger<S> {
         self.sink.emit(record)
     }
 
-    /// Logs a `.trace` message.
-    pub func trace(_ msg: String) {
-        self.log(.trace, msg)
-    }
-
-    /// Logs a `.trace` message with structured attributes.
-    pub func trace(_ msg: String, attrs: [Attr]) {
+    /// Logs a `.trace` message with optional structured attributes.
+    pub func trace(_ msg: String, attrs: [Attr] = []) {
         self.log(.trace, msg, attrs: attrs)
     }
 
-    /// Logs a `.debug` message.
-    pub func debug(_ msg: String) {
-        self.log(.debug, msg)
-    }
-
-    /// Logs a `.debug` message with structured attributes.
-    pub func debug(_ msg: String, attrs: [Attr]) {
+    /// Logs a `.debug` message with optional structured attributes.
+    pub func debug(_ msg: String, attrs: [Attr] = []) {
         self.log(.debug, msg, attrs: attrs)
     }
 
-    /// Logs an `.info` message.
-    pub func info(_ msg: String) {
-        self.log(.info, msg)
-    }
-
-    /// Logs an `.info` message with structured attributes.
-    pub func info(_ msg: String, attrs: [Attr]) {
+    /// Logs an `.info` message with optional structured attributes.
+    pub func info(_ msg: String, attrs: [Attr] = []) {
         self.log(.info, msg, attrs: attrs)
     }
 
-    /// Logs a `.warn` message.
-    pub func warn(_ msg: String) {
-        self.log(.warn, msg)
-    }
-
-    /// Logs a `.warn` message with structured attributes.
-    pub func warn(_ msg: String, attrs: [Attr]) {
+    /// Logs a `.warn` message with optional structured attributes.
+    pub func warn(_ msg: String, attrs: [Attr] = []) {
         self.log(.warn, msg, attrs: attrs)
     }
 
-    /// Logs an `.error` message.
-    pub func error(_ msg: String) {
-        self.log(.error, msg)
-    }
-
-    /// Logs an `.error` message with structured attributes.
-    pub func error(_ msg: String, attrs: [Attr]) {
+    /// Logs an `.error` message with optional structured attributes.
+    pub func error(_ msg: String, attrs: [Attr] = []) {
         self.log(.error, msg, attrs: attrs)
     }
 
     /// Runs `body` while tracking an active-operation counter until it returns or is cancelled,
     /// then logs start/finish records outside `onExit` so cleanup never suspends on sink locks.
     pub func withLoggedOperation<T>(_ name: String, _ body: () -> T) -> T {
-        self.info("op.start", attrs: [Attr.str("op", name)])
-        let start = Instant.now()
+        let logInfo = Level.info.rank() >= self.minLevel.rank()
+        if logInfo {
+            self.info("op.start", attrs: [Attr.str("op", name)])
+        }
+        let start = if logInfo { Instant.now() } else { Instant(micros: 0) }
         let outcome = self.counts.activeOps.withIncrement { _ in
             body()
         }
-        let durMicros = Instant.now().elapsedMicros(since: start)
-        self.info("op.finish", attrs: [Attr.str("op", name), Attr.int("elapsed_us", durMicros)])
+        if logInfo {
+            let durMicros = Instant.now().elapsedMicros(since: start)
+            self.info("op.finish", attrs: [Attr.str("op", name), Attr.int("elapsed_us", durMicros)])
+        }
         return outcome
     }
 }
@@ -248,6 +202,8 @@ class LoggerCounts {
 }
 
 func mergeAttrs(_ first: [Attr], _ second: [Attr]) -> [Attr] {
+    if second.isEmpty { return first }
+    if first.isEmpty { return second }
     var out = first
     for item in second {
         out = out.appending(item)

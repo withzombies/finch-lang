@@ -114,11 +114,11 @@ impl Style {
         if self.isInverse {
             codes = codes.appending("7")
         }
-        let fg = fgCode(self.fgColor)
+        let fg = sgrColorCode(self.fgColor, offset: 0)
         if !fg.isEmpty {
             codes = codes.appending(fg)
         }
-        let bg = bgCode(self.bgColor)
+        let bg = sgrColorCode(self.bgColor, offset: 10)
         if !bg.isEmpty {
             codes = codes.appending(bg)
         }
@@ -171,50 +171,26 @@ pub enum Color: Equatable, Debug {
 
 // Private helpers
 
-func fgCode(_ color: Color) -> String {
+func sgrColorCode(_ color: Color, offset: Int) -> String {
     match color {
         case .defaultColor => ""
-        case .black => "30"
-        case .red => "31"
-        case .green => "32"
-        case .yellow => "33"
-        case .blue => "34"
-        case .magenta => "35"
-        case .cyan => "36"
-        case .white => "37"
-        case .brightBlack => "90"
-        case .brightRed => "91"
-        case .brightGreen => "92"
-        case .brightYellow => "93"
-        case .brightBlue => "94"
-        case .brightMagenta => "95"
-        case .brightCyan => "96"
-        case .brightWhite => "97"
-        case let .ansi256(n) => f"38;5;{n}"
-        case let .rgb(r, g, b) => f"38;2;{r};{g};{b}"
-    }
-}
-
-func bgCode(_ color: Color) -> String {
-    match color {
-        case .defaultColor => ""
-        case .black => "40"
-        case .red => "41"
-        case .green => "42"
-        case .yellow => "43"
-        case .blue => "44"
-        case .magenta => "45"
-        case .cyan => "46"
-        case .white => "47"
-        case .brightBlack => "100"
-        case .brightRed => "101"
-        case .brightGreen => "102"
-        case .brightYellow => "103"
-        case .brightBlue => "104"
-        case .brightMagenta => "105"
-        case .brightCyan => "106"
-        case .brightWhite => "107"
-        case let .ansi256(n) => f"48;5;{n}"
-        case let .rgb(r, g, b) => f"48;2;{r};{g};{b}"
+        case .black => f"{30 + offset}"
+        case .red => f"{31 + offset}"
+        case .green => f"{32 + offset}"
+        case .yellow => f"{33 + offset}"
+        case .blue => f"{34 + offset}"
+        case .magenta => f"{35 + offset}"
+        case .cyan => f"{36 + offset}"
+        case .white => f"{37 + offset}"
+        case .brightBlack => f"{90 + offset}"
+        case .brightRed => f"{91 + offset}"
+        case .brightGreen => f"{92 + offset}"
+        case .brightYellow => f"{93 + offset}"
+        case .brightBlue => f"{94 + offset}"
+        case .brightMagenta => f"{95 + offset}"
+        case .brightCyan => f"{96 + offset}"
+        case .brightWhite => f"{97 + offset}"
+        case let .ansi256(n) => f"{38 + offset};5;{n}"
+        case let .rgb(r, g, b) => f"{38 + offset};2;{r};{g};{b}"
     }
 }

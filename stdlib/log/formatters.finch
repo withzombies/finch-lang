@@ -13,7 +13,7 @@
 
 import json
 import mem
-import term
+import strings
 
 /// Formats a `LogRecord` into a single output line; must be `Send` for concurrent sinks.
 pub trait LogFormatter: Send {
@@ -77,7 +77,7 @@ impl LogFormatter for TextFormatter {
             line = line + " " + record.attrs.map { attr in attr.description() }.join(" ")
         }
         // A line break in a message or key would otherwise start a forged record.
-        return term.Line.from([term.Span.text(line)]).plain()
+        return strings.escapeControls(line)
     }
 }
 
@@ -97,27 +97,34 @@ impl LogFormatter for JsonLogFormatter {
     }
 }
 
-// Private helpers
-
-func formatAttrsJson(_ attrs: [Attr]) -> String {
-    if attrs.isEmpty { return "{}" }
+/// Formats pre-encoded `(key, jsonValue)` pairs as a compact JSON object, keeping
+/// the first position and last value for any duplicate key.
+pub func formatJsonObject(_ entries: [(String, String)]) -> String {
+    if entries.isEmpty { return "{}" }
     // Updating an existing entry keeps the order stable and avoids duplicate JSON keys.
     var positions: [String: Int] = [:]
     var fields: [String] = []
-    for attr in attrs {
-        let field = f"{json.quote(attr.key)}:{formatAttrValueJson(attr.value)}"
-        if let index = positions[attr.key] {
+    for entry in entries {
+        let field = f"{json.quote(entry.0)}:{entry.1}"
+        if let index = positions[entry.0] {
             fields = fields.replacing(at: index, with: field)
         } else {
-            positions = positions.inserting(fields.count, forKey: attr.key)
+            positions = positions.inserting(fields.count, forKey: entry.0)
             fields = fields.appending(field)
         }
     }
     return "{" + fields.join(",") + "}"
 }
 
-func formatFloat64Json(_ value: Float64) -> String {
+/// Formats a `Float64` as a JSON number, or `"null"` for NaN and infinities.
+pub func formatFloat64Json(_ value: Float64) -> String {
     json.encode(value).unwrapOr("null")
+}
+
+// Private helpers
+
+func formatAttrsJson(_ attrs: [Attr]) -> String {
+    formatJsonObject(attrs.map { attr in (attr.key, formatAttrValueJson(attr.value)) })
 }
 
 func formatAttrValueJson(_ value: AttrValue) -> String {

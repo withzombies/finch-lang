@@ -42,6 +42,8 @@ struct SqliteFile {
 
 class WriteTurn {
     let turn: Semaphore = Semaphore(1)
+    // Nonzero while a writer holds `turn`. Cleared atomically in `onExit:`.
+    let active: Atomic<Int> = Atomic(0)
     // What the writer does and since when, for the error of one that waited in vain.
     let now: Mutex<(String, Int)> = Mutex(("", 0))
 }
@@ -75,6 +77,16 @@ impl SqlitePool {
         self.copy(pool: self.pool.waitingAtMost(limit))
     }
 
+    /// The same pool with another limit for opening a connection.
+    pub func openingAtMost(_ limit: time.Duration) -> SqlitePool {
+        self.copy(pool: self.pool.openingAtMost(limit))
+    }
+
+    /// The same pool, but its calls replace a connection that was opened longer ago.
+    pub func replacingAfter(_ age: time.Duration) -> SqlitePool {
+        self.copy(pool: self.pool.replacingAfter(age))
+    }
+
     /// Runs `ddl` on a checked-out connection.
     pub func execBatch(_ ddl: String) -> Result<sql.ExecOutcome, sql.SqlError> {
         self.writing(ddl) { limit in self.lend(for: ddl, limit) { conn in conn.execBatch(ddl) } }
@@ -88,6 +100,16 @@ impl SqlitePool {
     /// Total SQLite handles opened by this pool so far.
     pub func openedCount() -> Int {
         self.pool.openedCount()
+    }
+
+    /// Connections closed so far because of a check.
+    pub func evictedCount() -> Int {
+        self.pool.evictedCount()
+    }
+
+    /// The most connections in use at one time.
+    pub func peakInUse() -> Int {
+        self.pool.peakInUse()
     }
 
     /// Closes all idle connections and rejects further checkouts with `.closed`.
@@ -105,13 +127,25 @@ impl SqlitePool {
         let start = rt_monotonic_micros()
         let answer = self.writers.turn.withPermit(waitingAtMost: limit) {
             _ = self.writers.now.update { _ in (connections.beginning(purpose), rt_monotonic_micros()) }
-            let waited = time.Duration.milliseconds((rt_monotonic_micros() - start) / 1000)
-            return body(limit.subtractingClamped(waited))
+            let out = scoped {
+                _ = self.writers.active.add(1)
+                let waited = time.Duration.milliseconds((rt_monotonic_micros() - start) / 1000)
+                return body(limit.subtractingClamped(waited))
+            } onExit: {
+                _ = self.writers.active.add(-1)
+            }
+            _ = self.writers.now.update { _ in ("", 0) }
+            return out
         }
         if let answer = answer { return answer }
-        let (writer, since) = self.writers.now.read()
-        let elapsed = time.Duration.milliseconds((rt_monotonic_micros() - since) / 1000)
-        return .err(sql.SqlError.from(connections.stillBusy(waiting: limit, for: "the turn to write", behind: [(writer, elapsed)])))
+        let (writer, since) = if self.writers.active.read() > 0 { self.writers.now.read() } else { ("", 0) }
+        let elapsed = if since == 0 {
+            time.Duration.zero
+        } else {
+            time.Duration.milliseconds((rt_monotonic_micros() - since) / 1000)
+        }
+        let behind: [(String, time.Duration)] = if since == 0 { [] } else { [(writer, elapsed)] }
+        return .err(sql.SqlError.from(connections.stillBusy(waiting: limit, for: "the turn to write", behind: behind)))
     }
 
     func lend<T>(for purpose: String, _ limit: time.Duration, _ body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {

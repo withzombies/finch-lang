@@ -16,80 +16,23 @@
 import fs
 import path
 
-/// Creates a `TempFile` with default prefix `"finch-"` and suffix `".tmp"`, runs `body`,
-/// and deterministically deletes the file on every normal or error exit unless persisted.
-pub func withTempFile<T>(
-    body: (TempFile) -> Result<T, fs.FsError>
-) -> Result<T, fs.FsError> {
-    withTempFile(prefix: "finch-", suffix: ".tmp", inDir: "", body: body)
-}
-
-/// Creates a `TempFile` with a custom `prefix`, runs `body`, and deterministically deletes it on exit.
-pub func withTempFile<T>(
-    prefix: String,
-    body: (TempFile) -> Result<T, fs.FsError>
-) -> Result<T, fs.FsError> {
-    withTempFile(prefix: prefix, suffix: ".tmp", inDir: "", body: body)
-}
-
-/// Creates a `TempFile` with custom `prefix` and `suffix`, runs `body`, and deletes it on exit.
-pub func withTempFile<T>(
-    prefix: String,
-    suffix: String,
-    body: (TempFile) -> Result<T, fs.FsError>
-) -> Result<T, fs.FsError> {
-    withTempFile(prefix: prefix, suffix: suffix, inDir: "", body: body)
-}
-
-/// Creates a `TempFile` inside `inDir`, runs `body`, and deterministically deletes it on exit.
-pub func withTempFile<T>(
-    inDir: String,
-    body: (TempFile) -> Result<T, fs.FsError>
-) -> Result<T, fs.FsError> {
-    withTempFile(prefix: "finch-", suffix: ".tmp", inDir: inDir, body: body)
-}
-
 /// Creates a `TempFile`, runs `body`, and deterministically deletes the file on every
 /// normal or error exit unless `body` disarmed it via `persist(to:)`.
 pub func withTempFile<T>(
-    prefix: String,
-    suffix: String,
-    inDir: String,
+    prefix: String = "finch-",
+    suffix: String = ".tmp",
+    inDir: String = "",
     body: (TempFile) -> Result<T, fs.FsError>
 ) -> Result<T, fs.FsError> {
     let tf = TempFile.create(prefix: prefix, suffix: suffix, inDir: inDir)?
     return tf.use(body)
 }
 
-/// Creates a `TempDir` with default prefix `"finch-dir-"`, runs `body`, and deterministically
-/// removes the directory and all its contents on every normal or error exit unless kept.
-pub func withTempDir<T>(
-    body: (TempDir) -> Result<T, fs.FsError>
-) -> Result<T, fs.FsError> {
-    withTempDir(prefix: "finch-dir-", inDir: "", body: body)
-}
-
-/// Creates a `TempDir` with a custom `prefix`, runs `body`, and removes it on exit.
-pub func withTempDir<T>(
-    prefix: String,
-    body: (TempDir) -> Result<T, fs.FsError>
-) -> Result<T, fs.FsError> {
-    withTempDir(prefix: prefix, inDir: "", body: body)
-}
-
-/// Creates a `TempDir` inside `inDir`, runs `body`, and removes it on exit.
-pub func withTempDir<T>(
-    inDir: String,
-    body: (TempDir) -> Result<T, fs.FsError>
-) -> Result<T, fs.FsError> {
-    withTempDir(prefix: "finch-dir-", inDir: inDir, body: body)
-}
-
 /// Creates a `TempDir`, runs `body`, and deterministically removes the directory and
 /// all its contents on every normal or error exit unless `body` disarmed it via `keep()`.
 pub func withTempDir<T>(
-    prefix: String,
-    inDir: String,
+    prefix: String = "finch-dir-",
+    inDir: String = "",
     body: (TempDir) -> Result<T, fs.FsError>
 ) -> Result<T, fs.FsError> {
     let td = TempDir.create(prefix: prefix, inDir: inDir)?
@@ -115,39 +58,13 @@ impl TempFile {
         scoped { body(self) } onExit: { self.dropQuietly() }
     }
 
-    /// Creates a new exclusive (`O_CREAT | O_EXCL`, mode `0o600`) temporary file
-    /// using the default prefix `"finch-"`, suffix `".tmp"`, and OS temp directory.
-    pub static func create() -> Result<TempFile, fs.FsError> {
-        TempFile.create(prefix: "finch-", suffix: ".tmp", inDir: "")
-    }
-
-    /// Creates a new exclusive (`0o600`) temporary file with a custom `prefix`.
-    pub static func create(prefix: String) -> Result<TempFile, fs.FsError> {
-        TempFile.create(prefix: prefix, suffix: ".tmp", inDir: "")
-    }
-
-    /// Creates a new exclusive (`0o600`) temporary file with a custom `suffix`.
-    pub static func create(suffix: String) -> Result<TempFile, fs.FsError> {
-        TempFile.create(prefix: "finch-", suffix: suffix, inDir: "")
-    }
-
-    /// Creates a new exclusive (`0o600`) temporary file inside directory `inDir`.
-    pub static func create(inDir: String) -> Result<TempFile, fs.FsError> {
-        TempFile.create(prefix: "finch-", suffix: ".tmp", inDir: inDir)
-    }
-
-    /// Creates a new exclusive (`0o600`) temporary file with custom `prefix` and `suffix`.
-    pub static func create(prefix: String, suffix: String) -> Result<TempFile, fs.FsError> {
-        TempFile.create(prefix: prefix, suffix: suffix, inDir: "")
-    }
-
     /// Creates a new exclusive (`O_CREAT | O_EXCL`, mode `0o600`) temporary file.
     ///
     /// When `inDir` is empty, the operating system's default temporary directory is used.
     pub static func create(
-        prefix: String,
-        suffix: String,
-        inDir: String
+        prefix: String = "finch-",
+        suffix: String = ".tmp",
+        inDir: String = ""
     ) -> Result<TempFile, fs.FsError> {
         let wire = rt_fs_create_temp_file(inDir, prefix, suffix)
         let created = unwrapTempPath(wire)?
@@ -251,27 +168,12 @@ impl TempDir {
         scoped { body(self) } onExit: { self.dropQuietly() }
     }
 
-    /// Creates a new exclusive (mode `0o700`) temporary directory with defaults.
-    pub static func create() -> Result<TempDir, fs.FsError> {
-        TempDir.create(prefix: "finch-dir-", inDir: "")
-    }
-
-    /// Creates a new exclusive (mode `0o700`) temporary directory with a custom `prefix`.
-    pub static func create(prefix: String) -> Result<TempDir, fs.FsError> {
-        TempDir.create(prefix: prefix, inDir: "")
-    }
-
-    /// Creates a new exclusive (mode `0o700`) temporary directory inside `inDir`.
-    pub static func create(inDir: String) -> Result<TempDir, fs.FsError> {
-        TempDir.create(prefix: "finch-dir-", inDir: inDir)
-    }
-
     /// Creates a new exclusive (mode `0o700`) temporary directory.
     ///
     /// When `inDir` is empty, the operating system's default temporary directory is used.
     pub static func create(
-        prefix: String,
-        inDir: String
+        prefix: String = "finch-dir-",
+        inDir: String = ""
     ) -> Result<TempDir, fs.FsError> {
         let wire = rt_fs_create_temp_dir(inDir, prefix)
         let created = unwrapTempPath(wire)?

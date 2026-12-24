@@ -66,7 +66,7 @@ func wireStreamConcurrentReaderParksUntilData() {
 func wireStreamReadAheadSpansProtocolChanges() {
     let (client, server) = WireStream.memoryPair()
     // One read contains the greeting, a transformed packet and a plain trailer.
-    let packet = xorBytes("abcde\r\n".utf8.toArray(), 0x5A)
+    let packet = bytes.xor("abcde\r\n".utf8.toArray(), repeating: [0x5A])
     let frame = "hi".utf8.toArray()
         .appending(contentsOf: packet)
         .appending(33)
@@ -75,11 +75,14 @@ func wireStreamReadAheadSpansProtocolChanges() {
     #expect(server.readExact(2) == .ok("hi".utf8.toArray()))
     #expect(server.bufferedCount() == 8)
     let upgraded = server.withXorKey(0x5A)
+    #expect(server.bufferedCount() == 0)
     #expect(upgraded.readBytes(maxBytes: 2) == .ok("ab".utf8.toArray()))
     #expect(upgraded.readExact(1) == .ok("c".utf8.toArray()))
     #expect(upgraded.readLine() == .ok("de"))
-    #expect(server.readByte() == .ok(33))
-    #expect(server.bufferedCount() == 0)
+    let trailing = upgraded.withXorKey(0x5A)
+    #expect(trailing.readByte() == .ok(33))
+    #expect(upgraded.bufferedCount() == 0)
+    #expect(trailing.bufferedCount() == 0)
 }
 
 // Cancels the reader after the bytes have left the transport.
@@ -101,7 +104,7 @@ impl WireTransport for LateTransport {
 func aCancelledReadKeepsBytesThatStillHaveToBeDecoded() {
     for exact in [false, true] {
         let stop = tasks.Cancellation()
-        let data = xorBytes("abcd".utf8.toArray(), 0x5A)
+        let data = bytes.xor("abcd".utf8.toArray(), repeating: [0x5A])
         let stream = WireStream.wrap(LateTransport(stop: stop, data: data)).withXorKey(0x5A)
         let result = tasks.withCancellation(stop) { if exact { stream.readExact(4) } else { stream.readBytes(maxBytes: 4) } }
         #expect(result == .err(.cancelled))
@@ -187,7 +190,8 @@ func wireLastWriterSignalsEofAfterQueuedBytes() {
 func wireUseClosesAliasesAndCancelledExchanges() {
     for reuse in [false, true] {
         let (client, server) = WireStream.memoryPair()
-        let alias = client.withXorKey(17)
+        let alias = client.withXorKey(0)
+        let wrapped = client.withXorKey(17)
         let successful: Result<Void, IOError> = client.exchange { link in link.writeAll([3]) }
         #expect(successful.isOk)
         #expect(!client.isClosed())
@@ -202,6 +206,7 @@ func wireUseClosesAliasesAndCancelledExchanges() {
         #expect(timed == .err(.expired))
         #expect(alias.isClosed())
         #expect(alias.writeAll([4]) == .err(.closed))
+        #expect(wrapped.writeAll([4]) == .err(.closed))
         #expect(server.readByte() == .ok(3))
         #expect(server.readByte() == .err(.closed))
     }
@@ -254,16 +259,17 @@ func wireBoundedLineAcrossViewsAndFragments() {
         let plain = WireStream.wrap(ChunkedWireTransport(inner: reader, chunkSize: size))
         let decoded = plain.withXorKey(0x5A)
         // The encoded P is a raw LF. Only the decoded LF terminates this line.
-        let line = xorBytes("Péché\r\n".utf8.toArray(), 0x5A)
+        let line = bytes.xor("Péché\r\n".utf8.toArray(), repeating: [0x5A])
         #expect(writer.writeAll(line.appending(contentsOf: [0, 255, 10])).isOk)
         writer.close()
         #expect(decoded.readBytes(maxBytes: 0) == .err(.other("read size must be positive")))
         #expect(decoded.readExact(0) == .ok([]))
         #expect(decoded.readLine() == .ok("Péché"))
         #expect(plain.readBytes(maxBytes: -1).isErr)
-        #expect(plain.readExact(3) == .ok([0, 255, 10]))
+        let restored = decoded.withXorKey(0x5A)
+        #expect(restored.readExact(3) == .ok([0, 255, 10]))
         #expect(decoded.bufferedCount() == 0)
-        #expect(plain.readLine() == .err(.closed))
+        #expect(restored.readLine() == .err(.closed))
     }
 }
 

@@ -141,6 +141,12 @@ impl Headers {
         self.get(name).isSome
     }
 
+    /// Returns `true` when any header entry matching `name` contains the
+    /// comma-separated `token` (case-insensitive ASCII match, spaces and tabs trimmed).
+    pub func containsToken(_ name: String, _ token: String) -> Bool {
+        self.items(name).contains(where: { item in httpSameName(item, token) })
+    }
+
     /// Returns a copy with all existing entries matching `name` replaced by a single `name: value`.
     pub func set<V: HeaderValue>(_ name: String, _ value: V) -> Headers {
         self.setting(value.headerField(name))
@@ -206,14 +212,20 @@ impl Headers {
     }
 }
 
+func httpIsTokenPunctuation(_ c: UInt8) -> Bool {
+    match c {
+        case 33 | 35 | 36 | 37 | 38 | 39 | 42 | 43 | 45 | 46 | 94 | 95 | 96 | 124 | 126 => true
+        case _ => false
+    }
+}
+
 /// Whether `name` is a nonempty HTTP token, as used in field names
 /// and protocol negotiation.
 pub func isToken(_ name: String) -> Bool {
     if name.isEmpty { return false }
-    let punctuation = "!#$%&'*+-.^_`|~".utf8.toArray()
     for c in name.utf8 {
         if c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 { continue }
-        if !punctuation.contains(c) { return false }
+        if !httpIsTokenPunctuation(c) { return false }
     }
     return true
 }

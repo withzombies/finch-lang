@@ -74,28 +74,30 @@ pub func formatInt(_ value: Int, radix: Int) -> String {
     if value == 0 {
         return "0"
     }
-    let alphabet = [
-        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
-        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j",
-        "k", "l", "m", "n", "o", "p", "q", "r", "s", "t",
-        "u", "v", "w", "x", "y", "z",
-    ]
     let negative = value < 0
     var current = value
-    var revDigits: [String] = []
+    var bytes: [UInt8] = []
     while current != 0 {
         var rem = current % radix
         if rem < 0 {
             rem = -rem
         }
-        revDigits = revDigits.appending(alphabet[rem])
+        bytes = bytes.appending(UInt8(if rem < 10 { 48 + rem } else { 87 + rem }))
         current = current / radix
     }
-    let body = revDigits.reversed().join("")
     if negative {
-        return "-" + body
+        bytes = bytes.appending(UInt8(45))
     }
-    return body
+    var lo = 0
+    var hi = bytes.count - 1
+    while lo < hi {
+        let tmp = bytes[lo]
+        bytes[lo] = bytes[hi]
+        bytes[hi] = tmp
+        lo += 1
+        hi -= 1
+    }
+    return String.fromUtf8(bytes) ?? ""
 }
 
 /// Errors returned when parsing an integer from UTF-8 text.

@@ -104,11 +104,14 @@ pub struct RedactingSink<S: LogSink> {
     pub let inner: S
     /// Whole attribute names compared after lowercasing. Message text passes through unchanged.
     pub let sensitiveKeys: [String]
+    let cachedKeys: ([String], Set<String>)? = nil
 }
 
 /// Creates a `RedactingSink` for exactly these keys. Whole names match, ignoring case.
 pub func makeRedactingSink<S: LogSink>(_ inner: S, keys: [String]) -> RedactingSink<S> {
-    RedactingSink(inner: inner, sensitiveKeys: keys.map { key in key.lowercased() })
+    let lowered = keys.map { key in key.lowercased() }
+    let lookup = Set.from(lowered)
+    return RedactingSink(inner: inner, sensitiveKeys: lowered, cachedKeys: .some((lowered, lookup)))
 }
 
 impl<F: LogFormatter> LogSink for ConsoleSink<F> {
@@ -140,9 +143,14 @@ impl<A: LogSink, B: LogSink> LogSink for FanoutSink<A, B> {
 
 impl<S: LogSink> LogSink for RedactingSink<S> {
     func emit(_ record: LogRecord) {
+        if record.attrs.isEmpty || self.sensitiveKeys.isEmpty {
+            self.inner.emit(record)
+            return
+        }
+        let keySet = sensitiveKeySet(self.sensitiveKeys, cached: self.cachedKeys)
         var scrubbed: [Attr] = []
         for attr in record.attrs {
-            if isSensitiveKey(attr.key, sensitiveKeys: self.sensitiveKeys) {
+            if keySet.contains(attr.key.lowercased()) {
                 scrubbed = scrubbed.appending(Attr.secret(attr.key, attr.value))
             } else {
                 scrubbed = scrubbed.appending(attr)
@@ -162,12 +170,9 @@ impl<S: LogSink> LogSink for RedactingSink<S> {
 
 // Private helpers
 
-func isSensitiveKey(_ key: String, sensitiveKeys: [String]) -> Bool {
-    let lower = key.lowercased()
-    for s in sensitiveKeys {
-        if lower == s.lowercased() {
-            return true
-        }
+func sensitiveKeySet(_ sensitiveKeys: [String], cached: ([String], Set<String>)?) -> Set<String> {
+    match cached {
+        case let .some((source, lookup)) if source == sensitiveKeys => lookup
+        case _ => Set.from(sensitiveKeys.map { key in key.lowercased() })
     }
-    return false
 }

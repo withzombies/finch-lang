@@ -26,7 +26,7 @@ pub func pbkdf2HmacSha256(password: [UInt8], salt: [UInt8], iterations: Int) -> 
     var i = 1
     while i < iterations {
         u = hash.hmacSha256(key: password, data: u)
-        out = xorEqualBytes(out, u)
+        out = bytes.xor(out, repeating: u)
         i += 1
     }
     return out
@@ -63,30 +63,6 @@ func preparedPassword(_ password: String) -> String {
 func isInvisible(_ code: Int) -> Bool {
     code == 0xAD || code == 0x34F || code == 0x1806 || (0x180B...0x180D).contains(code) ||
         code == 0x200C || code == 0x200D || code == 0x2060 || (0xFE00...0xFE0F).contains(code) || code == 0xFEFF
-}
-
-func xorEqualBytes(_ a: [UInt8], _ b: [UInt8]) -> [UInt8] {
-    var out: [UInt8] = []
-    var i = 0
-    let n = if a.count < b.count { a.count } else { b.count }
-    while i < n {
-        out = out.appending(a[i] ^ b[i])
-        i += 1
-    }
-    return out
-}
-
-func constantTimeEqualBytes(_ a: [UInt8], _ b: [UInt8]) -> Bool {
-    if a.count != b.count {
-        return false
-    }
-    var diff: UInt8 = 0
-    var i = 0
-    while i < a.count {
-        diff = diff | (a[i] ^ b[i])
-        i += 1
-    }
-    return diff == 0
 }
 
 func parseScramAttrs(_ message: String) -> [String: String] {

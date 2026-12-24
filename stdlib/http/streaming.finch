@@ -184,22 +184,23 @@ impl GreenHttp1Transport {
         }
         let origin = Url.parse(request.url)?
         var next = request
+        var parsed = origin
         var redirects = 0
         while true {
-            let parsed = Url.parse(next.url)?
             let socket = self.open(parsed, presentIdentity: sameOrigin(origin, parsed))?
             let line = ClientLine(link: socket, acceptsCut: self.acceptsCutOffReplies)
             let started = http1StartExchange(next, parsed, line, readAhead: readAhead)
             if case .err(_) = started { socket.abort() }
             let stream = started?
-            let step = next.nextRedirect(
+            let step = next.nextRedirectUrl(
                 from: parsed, status: stream.head.status, headers: stream.head.headers,
                 remaining: self.maxRedirects - redirects
             )
             if case .ok(nil) = step { return .ok(stream) }
             stream.close()
             guard let redirected = step? else { return .err(.protocolError("missing redirect target")) }
-            next = redirected
+            next = redirected.0
+            parsed = redirected.1
             redirects += 1
         }
         return .err(.protocolError("missing redirected HTTP response"))

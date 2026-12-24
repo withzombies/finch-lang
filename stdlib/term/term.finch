@@ -15,6 +15,7 @@
 // ```
 
 import math
+import strings
 
 /// Literal text with one style. Control characters are printable escapes.
 pub struct Span: Equatable, Debug {
@@ -30,9 +31,7 @@ impl Span {
 
     /// Apply one style to the whole value, escaping control characters before layout.
     pub static func text(_ value: String, style: Style) -> Span {
-        let escaped = rt_term_escape(value)
-        let literal = if escaped.isEmpty { value } else { escaped }
-        return Span(content: literal, style: style)
+        Span(content: strings.escapeControls(value), style: style)
     }
 }
 

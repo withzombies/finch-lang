@@ -68,3 +68,18 @@ pub func parseFloat64(_ text: String) -> Float64? {
     if lower == "-infinity" || lower == "-inf" { return .some(-1.0 / 0.0) }
     return nil
 }
+
+/// Classifies a SQLSTATE error code into the matching `SqlError` variant.
+/// When `fatal` is `true`, non-auth/non-syntax codes map to `.connection`.
+/// A violation has only the message. A driver that knows more builds its own.
+pub func classifySqlState(_ code: String, _ message: String, fatal: Bool = false) -> SqlError {
+    if code.hasPrefix("28") { return .auth(message) }
+    if code.hasPrefix("3D") || code.hasPrefix("3F") { return .syntax(message) }
+    // Class 08 is a connection failure and 57P a server that shuts down.
+    if fatal || code.hasPrefix("08") || code.hasPrefix("57P") { return .connection(message) }
+    if code.hasPrefix("23") { return .constraint(Violation(sort: .other, text: message)) }
+    if code.hasPrefix("25") || code.hasPrefix("40") { return .transaction(message) }
+    // A missing permission has a code between those of syntax errors.
+    if code.hasPrefix("42") && code != "42501" { return .syntax(message) }
+    return .server(message)
+}

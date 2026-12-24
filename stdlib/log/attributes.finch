@@ -135,8 +135,10 @@ impl AttrScalar {
 }
 
 /// Formats a `Float64` cleanly as a decimal string (e.g. `0.75` -> `"0.75"`, `3.0` -> `"3.0"`).
-func formatFloat64(_ value: Float64) -> String {
+/// Non-finite values format as `"NaN"`, `"inf"`, or `"-inf"`.
+pub func formatFloat64(_ value: Float64) -> String {
     if value.isNaN { return "NaN" }
+    if value.isInfinite { return if value.isSignNegative { "-inf" } else { "inf" } }
     var text = f"{value:.6f}"
     if text == "-0.000000" { return "0.0" }
     while text.hasSuffix("0") && !text.hasSuffix(".0") {

@@ -88,8 +88,11 @@ impl SecretBytes {
         let count = self.raw.count
         let prev = self.raw
         self.raw = []
-        let _ = rt_mem_wipe_handle(prev)
-        self.raw = makeZeroBytes(count)
+        if rt_mem_wipe_handle(prev) != 0 {
+            self.raw = prev
+        } else {
+            self.raw = makeZeroBytes(count)
+        }
         self.wiped = true
     }
 

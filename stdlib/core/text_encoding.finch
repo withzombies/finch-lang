@@ -30,6 +30,11 @@ pub func decodeLossy(_ data: [UInt8], as encoding: TextEncoding) -> String {
     return result.0
 }
 
+/// Decodes ASCII bytes, replacing each non-ASCII byte with `"?"`.
+pub func decodeAsciiLossy(_ bytes: [UInt8]) -> String {
+    decodeLossy(bytes, as: .ascii).replacing("\u{FFFD}", with: "?")
+}
+
 /// Encode without inserting a byte order mark or a terminator.
 pub func encode(_ text: String, as encoding: TextEncoding) -> Result<[UInt8], TextError> {
     let result = rt_text_encode(text, encodingCode(encoding))

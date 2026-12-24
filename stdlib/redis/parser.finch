@@ -147,19 +147,22 @@ func parseFrame(_ buf: [UInt8], from start: Int, depthLimit: Int?) -> RespParse 
         while let top = stack {
             // Attributes are consumed but only the annotated value
             // itself is handed to the parent.
-            if top.kind != 124 { top.items = top.items.appending(completed) }
+            if top.kind != 124 {
+                let items = top.takeItems()
+                top.items = items.appending(completed)
+            }
             top.remaining -= 1
             if top.remaining > 0 { break }
             stack = top.parent
             depth -= 1
             if top.kind == 42 {
-                completed = .array(top.items)
+                completed = .array(top.takeItems())
             } else if top.kind == 126 {
-                completed = .set(top.items)
+                completed = .set(top.takeItems())
             } else if top.kind == 62 {
-                completed = .push(top.items)
+                completed = .push(top.takeItems())
             } else if top.kind == 37 {
-                completed = .map(pairEntries(top.items))
+                completed = .map(pairEntries(top.takeItems()))
             }
             // For `|` (124), `completed` is already the annotated value.
         }
@@ -183,6 +186,15 @@ class AggregateFrame {
     var remaining: Int
     let parent: AggregateFrame?
     var items: [RespValue] = []
+}
+
+impl AggregateFrame {
+    // Moves `items` out so appends and completion keep RC == 1 in place.
+    func takeItems() -> [RespValue] {
+        let items = self.items
+        self.items = []
+        return items
+    }
 }
 
 let RESP_MAX_BULK = 536870912

@@ -68,6 +68,37 @@ func asciiText(_ bytes: [UInt8], _ start: Int, _ end: Int) -> String? {
 }
 
 func parseIntBytes(_ buf: [UInt8], _ start: Int, _ end: Int) -> Int? {
-    guard let text = decodeUtf8(buf, start, end) else { return nil }
-    return parseDecimal(text)
+    if start < 0 || start >= end || end > buf.count {
+        return nil
+    }
+    var idx = start
+    var negative = false
+    let first = buf[idx]
+    if first == 45 {
+        negative = true
+        idx += 1
+    } else if first == 43 {
+        idx += 1
+    }
+    if idx >= end {
+        return nil
+    }
+    var acc = 0
+    while idx < end {
+        let byte = buf[idx]
+        if byte < 48 || byte > 57 {
+            return nil
+        }
+        let d = Int(byte) - 48
+        guard let shifted = acc.checkedMultiply(10) else { return nil }
+        if negative {
+            guard let next = shifted.checkedSubtract(d) else { return nil }
+            acc = next
+        } else {
+            guard let next = shifted.checkedAdd(d) else { return nil }
+            acc = next
+        }
+        idx += 1
+    }
+    return .some(acc)
 }

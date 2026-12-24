@@ -32,57 +32,38 @@ pub struct Url: Equatable, Debug {
 impl Url {
     /// Parses an `http://` or `https://` URL string.
     pub static func parse(_ raw: String) -> Result<Url, HttpError> {
-        let text = raw
-        if text.isEmpty {
+        if raw.isEmpty {
             return .err(.invalidUrl("URL must not be empty"))
         }
-        for b in text.utf8.toArray() {
-            let code = Int(b)
-            if code <= 32 || code == 127 || code == 92 {
-                return .err(.invalidUrl("URL contains forbidden whitespace, backslash or control byte"))
-            }
+        if hasForbiddenUrlByte(raw) {
+            return .err(.invalidUrl("URL contains forbidden whitespace, backslash or control byte"))
         }
-        guard let sep = text.byteOffset(of: "://") else {
+        guard let sep = raw.byteOffset(of: "://") else {
             return .err(.invalidUrl("URL missing '://' scheme separator"))
         }
-        let scheme = (text.slice(utf8: 0..<sep) ?? "").lowercased()
-        if scheme != "http" && scheme != "https" {
-            return .err(.invalidUrl(f"unsupported URL scheme '{scheme}'"))
+        let parsed = uri.parse(raw).mapError { e in HttpError.invalidUrl(e.message()) }?
+        if parsed.scheme != "http" && parsed.scheme != "https" {
+            return .err(.invalidUrl(f"unsupported URL scheme '{parsed.scheme}'"))
         }
-        let afterScheme = text.slice(utf8: (sep + 3)..<text.utf8.count) ?? ""
+        if parsed.userinfo.isSome {
+            return .err(.invalidUrl("URL must not contain userinfo"))
+        }
+        let afterScheme = raw.slice(utf8: (sep + 3)..<raw.utf8.count) ?? ""
         if afterScheme.isEmpty {
             return .err(.invalidUrl("URL missing authority/host"))
         }
-        // Strip optional #fragment first
         let withoutFrag = match afterScheme.byteOffset(of: "#") {
             case let .some(hashIdx) => afterScheme.slice(utf8: 0..<hashIdx) ?? ""
             case nil => afterScheme
         }
-        // Split authority from path/query at first '/' or '?'
-        let rawBytes = withoutFrag.utf8.toArray()
-        let authEnd = rawBytes.firstIndex { c in c == 47 || c == 63 } ?? rawBytes.count
+        let authEnd = withoutFrag.utf8.firstIndex { c in c == 47 || c == 63 } ?? withoutFrag.utf8.count
         let authority = withoutFrag.slice(utf8: 0..<authEnd) ?? ""
         if authority.isEmpty {
             return .err(.invalidUrl("URL host must not be empty"))
         }
         let (host, port) = httpSplitUrlAuthority(authority)?
-
-        let rest = withoutFrag.slice(utf8: authEnd..<withoutFrag.utf8.count) ?? ""
-        var path = "/"
-        var query: String? = nil
-        if !rest.isEmpty {
-            match rest.byteOffset(of: "?") {
-                case let .some(qIdx) => {
-                    let p = rest.slice(utf8: 0..<qIdx) ?? ""
-                    path = if p.isEmpty { "/" } else { p }
-                    query = .some(rest.slice(utf8: (qIdx + 1)..<rest.utf8.count) ?? "")
-                }
-                case nil => {
-                    path = rest
-                }
-            }
-        }
-        return .ok(Url(scheme: scheme, host: host, port: port, path: path, query: query))
+        let path = if parsed.path.isEmpty { "/" } else { parsed.path }
+        return .ok(Url(scheme: parsed.scheme, host: host, port: port, path: path, query: parsed.query))
     }
 
     /// Returns the explicit port if set, or the scheme default (`443` for `https`, `80` for `http`).
@@ -146,6 +127,18 @@ impl Url {
         self.copy(path: "", query: nil).toString()
     }
 
+    func toUri() -> uri.Uri {
+        uri.Uri(
+            scheme: self.scheme,
+            userinfo: nil,
+            host: self.escapedHost(),
+            port: self.port,
+            path: self.path,
+            query: self.query,
+            fragment: nil
+        )
+    }
+
     // The IPv6 zone belongs to the local socket, never the TLS identity
     // or the Host header sent to another machine.
     func serverIdentity() -> String {
@@ -196,16 +189,53 @@ func httpSplitUrlAuthority(_ authority: String) -> Result<(String, Int?), HttpEr
     return .ok((pair.host, .some(pair.port)))
 }
 
-func httpResolveRedirect(_ base: Url, _ location: String) -> String {
+func hasForbiddenUrlByte(_ text: String) -> Bool {
+    for b in text.utf8 {
+        if b <= 32 || b == 127 || b == 92 { return true }
+    }
+    return false
+}
+
+func urlFromUri(_ parsed: uri.Uri) -> Result<Url, HttpError> {
+    if parsed.scheme != "http" && parsed.scheme != "https" {
+        return .err(.invalidUrl(f"unsupported URL scheme '{parsed.scheme}'"))
+    }
+    if parsed.userinfo.isSome {
+        return .err(.invalidUrl("URL must not contain userinfo"))
+    }
+    if parsed.host.isEmpty {
+        return .err(.invalidUrl("URL host must not be empty"))
+    }
+    if hasForbiddenUrlByte(parsed.host) || hasForbiddenUrlByte(parsed.path) {
+        return .err(.invalidUrl("URL contains forbidden whitespace, backslash or control byte"))
+    }
+    if let q = parsed.query, hasForbiddenUrlByte(q) {
+        return .err(.invalidUrl("URL contains forbidden whitespace, backslash or control byte"))
+    }
+    let (host, _) = httpSplitUrlAuthority(parsed.host)?
+    let path = if parsed.path.isEmpty { "/" } else { parsed.path }
+    return .ok(Url(scheme: parsed.scheme, host: host, port: parsed.port, path: path, query: parsed.query))
+}
+
+func httpResolveRedirectUrl(_ base: Url, _ location: String) -> Result<Url, HttpError> {
     // An absolute path changes no authority component, including an IPv6 zone.
     if location.hasPrefix("/") && !location.hasPrefix("//") {
-        let origin = base.origin()
-        guard let ref = uri.parseReference(location).ok() else { return "" }
+        let ref = uri.parseReference(location).mapError { e in HttpError.invalidUrl(e.message()) }?
         let path = uri.normalizePath(ref.path)
-        if let query = ref.query { return f"{origin}{path}?{query}" }
-        return origin + path
+        if hasForbiddenUrlByte(path) {
+            return .err(.invalidUrl("URL contains forbidden whitespace, backslash or control byte"))
+        }
+        if let q = ref.query, hasForbiddenUrlByte(q) {
+            return .err(.invalidUrl("URL contains forbidden whitespace, backslash or control byte"))
+        }
+        return .ok(base.copy(path: path, query: ref.query))
     }
-    guard let source = uri.parse(base.toString()).ok(), let next = source.resolveHttp(location),
-        next.userinfo.isNone else { return "" }
-    return next.toString()
+    guard let next = base.toUri().resolveHttp(location), next.userinfo.isNone else {
+        return .err(.invalidUrl("invalid redirect target"))
+    }
+    return urlFromUri(next)
+}
+
+func httpResolveRedirect(_ base: Url, _ location: String) -> String {
+    httpResolveRedirectUrl(base, location).map { u in u.toString() }.unwrapOr("")
 }

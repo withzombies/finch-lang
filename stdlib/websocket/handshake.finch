@@ -13,6 +13,7 @@ import crypto
 import encoding
 import hash
 import tasks
+import uri
 import time
 
 /// Establish TCP, authenticate TLS for wss and verify the HTTP upgrade.
@@ -35,15 +36,18 @@ func connectionFailure(_ error: IOError) -> WebSocketError {
 }
 
 func endpoint(_ address: String) -> Result<http.Url, WebSocketError> {
-    guard let separator = address.byteOffset(of: "://"), !address.contains("#") else {
-        return .err(.invalidRequest("expected a ws or wss URL without a fragment"))
+    let parsed = uri.parse(address).mapError { e in WebSocketError.invalidRequest(e.message()) }?
+    guard parsed.fragment.isNone, parsed.userinfo.isNone else {
+        return .err(.invalidRequest("expected a ws or wss URL without userinfo or a fragment"))
     }
-    let scheme = (address.slice(utf8: 0..<separator) ?? "").lowercased()
-    if scheme != "ws" && scheme != "wss" {
+    guard parsed.scheme == "ws" || parsed.scheme == "wss" else {
+        return .err(.invalidRequest("expected ws:// or wss://"))
+    }
+    guard let separator = address.byteOffset(of: "://") else {
         return .err(.invalidRequest("expected ws:// or wss://"))
     }
     let suffix = address.slice(utf8: separator..<address.utf8.count) ?? ""
-    let prefix = if scheme == "wss" { "https" } else { "http" }
+    let prefix = if parsed.scheme == "wss" { "https" } else { "http" }
     return http.Url.parse(prefix + suffix).mapError { e in WebSocketError.invalidRequest(e.description()) }
 }
 

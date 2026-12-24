@@ -20,7 +20,7 @@ pub func cachingSha2Scramble(password: String, nonce: [UInt8]) -> [UInt8] {
     let s2 = hash.sha256(s1)
     let combined = s2.appending(contentsOf: nonce)
     let s3 = hash.sha256(combined)
-    return xorBytesEqual(s1, s3)
+    return bytes.xor(s1, repeating: s3)
 }
 
 /// Computes the legacy `mysql_native_password` scramble:
@@ -31,21 +31,10 @@ pub func mysqlNativeScramble(password: String, nonce: [UInt8]) -> [UInt8] {
     let s2 = hash.sha1(s1)
     let combined = nonce.appending(contentsOf: s2)
     let s3 = hash.sha1(combined)
-    return xorBytesEqual(s1, s3)
+    return bytes.xor(s1, repeating: s3)
 }
 
 // Private helpers
-
-func xorBytesEqual(_ a: [UInt8], _ b: [UInt8]) -> [UInt8] {
-    var out: [UInt8] = []
-    let n = if a.count < b.count { a.count } else { b.count }
-    var i = 0
-    while i < n {
-        out = out.appending(a[i] ^ b[i])
-        i += 1
-    }
-    return out
-}
 
 // A connection that has greeted the server and may already use TLS.
 struct MySqlLogin {

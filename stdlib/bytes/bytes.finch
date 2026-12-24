@@ -100,41 +100,74 @@ pub func float64FromBits(_ bits: UInt64) -> Float64 {
     Float64.fromBits(bits)
 }
 
+/// XORs each byte of `left` with the corresponding byte of `key`, repeating `key`
+/// cyclically. Returns `left` unchanged when `key` is empty.
+pub func xor(_ left: [UInt8], repeating key: [UInt8]) -> [UInt8] {
+    if key.isEmpty || left.isEmpty {
+        return left
+    }
+    var out = left
+    var i = 0
+    var j = 0
+    while i < out.count {
+        out[i] = out[i] ^ key[j]
+        i += 1
+        j += 1
+        if j == key.count {
+            j = 0
+        }
+    }
+    return out
+}
+
 /// Formats `data` as a canonical `hexdump -C`-style 16-byte-per-line hex + ASCII dump.
 pub func hexdump(_ data: [UInt8]) -> String {
     if data.isEmpty {
         return ""
     }
-    let hex = hexLowerTable()
-    var lines: [String] = []
+    var out: [UInt8] = []
     var offset = 0
     while offset < data.count {
-        var line: [String] = [f"{offset:08x}", "  "]
-        var asciiCol: [UInt8] = []
+        if offset > 0 {
+            out = out.appending(UInt8(10))
+        }
+        var shift = 28
+        while shift >= 0 {
+            out = out.appending(hexDigitByte((offset >> shift) & 0x0F))
+            shift -= 4
+        }
+        out = out.appending(UInt8(32))
+        out = out.appending(UInt8(32))
         var col = 0
         while col < 16 {
             if col == 8 {
-                line = line.appending(" ")
+                out = out.appending(UInt8(32))
             }
             let idx = offset + col
             if idx < data.count {
                 let b = Int(data[idx])
-                line = line.appending(hex[(b >> 4) & 0x0F])
-                line = line.appending(hex[b & 0x0F])
-                line = line.appending(" ")
-                asciiCol = asciiCol.appending(if b >= 32 && b <= 126 { data[idx] } else { 46 })
+                out = out.appending(hexDigitByte((b >> 4) & 0x0F))
+                out = out.appending(hexDigitByte(b & 0x0F))
+                out = out.appending(UInt8(32))
             } else {
-                line = line.appending("   ")
+                out = out.appending(UInt8(32))
+                out = out.appending(UInt8(32))
+                out = out.appending(UInt8(32))
             }
             col += 1
         }
-        line = line.appending(" |")
-        line = line.appending(String.fromUtf8(asciiCol) ?? "")
-        line = line.appending("|")
-        lines = lines.appending(line.join(""))
+        out = out.appending(UInt8(32))
+        out = out.appending(UInt8(124))
+        col = 0
+        while col < 16 && offset + col < data.count {
+            let b = data[offset + col]
+            out = out.appending(if b >= 32 && b <= 126 { b } else { UInt8(46) })
+            col += 1
+        }
+        out = out.appending(UInt8(124))
         offset += 16
     }
-    return lines.join("\n")
+    return String.fromUtf8(out) ?? ""
 }
 
 impl Display for PackError {
@@ -156,6 +189,6 @@ impl Display for PackError {
 
 // Private helpers
 
-func hexLowerTable() -> [String] {
-    ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+func hexDigitByte(_ nibble: Int) -> UInt8 {
+    UInt8(if nibble < 10 { 48 + nibble } else { 87 + nibble })
 }

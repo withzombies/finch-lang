@@ -366,8 +366,7 @@ func unitRemainder(_ amount: Int, _ unit: Int) -> Int {
 }
 
 func asciiBytesToString(_ bytes: [UInt8]) -> String {
-    // TZif abbreviations use one question mark per non-ASCII byte.
-    strings.decodeLossy(bytes, as: .ascii).replacing("�", with: "?")
+    strings.decodeAsciiLossy(bytes)
 }
 
 func formatYearIso(_ year: Int) -> String {

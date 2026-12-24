@@ -150,20 +150,13 @@ func classifySqlState(
     _ code: String, _ text: String, fatal: Bool = false, named: [UInt8: String] = [:]
 ) -> sql.SqlError {
     let msg = f"{text} (SQLSTATE {code})"
-    if code.hasPrefix("28") { return .auth(msg) }
-    if code.hasPrefix("3D") || code.hasPrefix("3F") { return .syntax(msg) }
-    // Class 08 is a connection failure and 57P a server that shuts down.
-    if fatal || code.hasPrefix("08") || code.hasPrefix("57P") { return .connection(msg) }
-    if code.hasPrefix("23") {
+    if !fatal && code.hasPrefix("23") {
         let column = named[99] // 'c'
         return .constraint(sql.Violation(
             sort: violationSort(code), table: named[116], name: named[110], // 't' and 'n'
             columns: if let column = column { [column] } else { [] }, text: msg))
     }
-    if code.hasPrefix("25") || code.hasPrefix("40") { return .transaction(msg) }
-    // A missing permission has a code between those of syntax errors.
-    if code.hasPrefix("42") && code != "42501" { return .syntax(msg) }
-    return .server(msg)
+    return sql.classifySqlState(code, msg, fatal: fatal)
 }
 
 func violationSort(_ code: String) -> sql.ViolationSort {

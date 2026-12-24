@@ -13,6 +13,8 @@
 // }
 // ```
 
+import collections
+
 /// A counter that tracks how many operations are in progress.
 pub trait ActivityCounter {
     /// Count one active operation while `body` runs. Pass it the count
@@ -121,10 +123,10 @@ impl TokenBucket {
     }
 }
 
-/// Thread-safe bounded FIFO queue backed by a `Mutex<[T]>`.
+/// Thread-safe bounded FIFO queue backed by a `Mutex`.
 pub class BoundedQueue<T: Send> {
     let maxCapacity: Int
-    let storage: Mutex<[T]>
+    let storage: Mutex<collections.Queue<T>>
 }
 
 impl<T: Send> BoundedQueue<T> {
@@ -135,52 +137,50 @@ impl<T: Send> BoundedQueue<T> {
 
     /// Returns a snapshot of the current number of queued items.
     pub func count() -> Int {
-        self.storage.read().count
+        self.storage.read().count()
     }
 
     /// Returns `true` when the queue currently holds no items.
     pub func isEmpty() -> Bool {
-        self.storage.read().isEmpty
+        self.storage.read().isEmpty()
     }
 
     /// Returns `true` when the queue has reached its capacity limit.
     pub func isFull() -> Bool {
-        self.storage.read().count >= self.maxCapacity
+        self.storage.read().count() >= self.maxCapacity
     }
 }
 
 /// Creates a new `BoundedQueue<T>` with capacity clamped to at least `0`.
 pub func makeBoundedQueue<T: Send>(capacity: Int) -> BoundedQueue<T> {
     let cap = if capacity < 0 { 0 } else { capacity }
-    let empty: [T] = []
-    return BoundedQueue(maxCapacity: cap, storage: Mutex(empty))
+    return BoundedQueue(maxCapacity: cap, storage: Mutex(collections.emptyQueue()))
 }
 
 /// Attempts to enqueue `item`, returning `false` when the queue is at capacity.
 pub func boundedQueueTryPush<T: Send>(_ queue: BoundedQueue<T>, _ item: T) -> Bool {
     let cap = queue.maxCapacity
     return queue.storage.withLock { items in
-        if items.count >= cap {
+        if items.count() >= cap {
             return (items, false)
         }
-        return (items.appending(item), true)
+        return (collections.queueEnqueue(items, item), true)
     }
 }
 
 /// Attempts to dequeue the oldest item, returning `nil` when the queue is empty.
 pub func boundedQueueTryPop<T: Send>(_ queue: BoundedQueue<T>) -> T? {
     return queue.storage.withLock { items in
-        if items.isEmpty {
+        if items.isEmpty() {
             return (items, nil)
         }
-        let first = items.first
-        return (items.removingFirst(), first)
+        return collections.queueDequeue(items)
     }
 }
 
 /// Returns a point-in-time array snapshot of all items in FIFO order.
 pub func boundedQueueSnapshot<T: Send>(_ queue: BoundedQueue<T>) -> [T] {
-    queue.storage.read()
+    collections.queueToArray(queue.storage.read())
 }
 
 /// Scoped actor wrapper around `Service` owning a single mutable value of type `T: Send`.

@@ -25,8 +25,8 @@ func openWithTestKey(_ sealed: [UInt8]) -> [UInt8]? {
         return nil
     }
     let maskedBlock = padded.slice(21..<128)
-    let seed = xorBytesEqual(padded.slice(1..<21), mgf1(maskedBlock, 20))
-    let block = xorBytesEqual(maskedBlock, mgf1(seed, 107))
+    let seed = bytes.xor(padded.slice(1..<21), repeating: mgf1(maskedBlock, 20))
+    let block = bytes.xor(maskedBlock, repeating: mgf1(seed, 107))
     guard block.slice(0..<20) == hash.sha1([]) else { return nil }
     var at = 20
     while at < block.count && block[at] == 0 { at += 1 }

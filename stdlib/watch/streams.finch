@@ -12,7 +12,7 @@
 // }
 // ```
 
-import streams
+import iter
 
 /// A fresh native registration per traversal. The cursor owns it until exit.
 pub func batches(
@@ -21,47 +21,24 @@ pub func batches(
     WatchBatches(watcher: KqueueWatcher.watch(paths), interval: pollInterval, capacity: capacity)
 }
 
-/// Returns a `Stream<[WatchEvent]>` polling `watcher` every 50 ms until an empty poll
-/// or error (for unbounded drains without an explicit cap).
-pub func eventStream<W: FileWatcher>(_ watcher: W) -> Stream<[WatchEvent]> {
-    eventStream(watcher, pollInterval: time.Duration.milliseconds(50), maxPolls: 0)
-}
-
-/// Returns a `Stream<[WatchEvent]>` polling `watcher` with custom `pollInterval`.
-pub func eventStream<W: FileWatcher>(
-    _ watcher: W,
-    pollInterval: time.Duration
-) -> Stream<[WatchEvent]> {
-    eventStream(watcher, pollInterval: pollInterval, maxPolls: 0)
-}
-
-/// Returns a `Stream<[WatchEvent]>` polling `watcher` up to `maxPolls` times (50 ms interval).
-pub func eventStream<W: FileWatcher>(
-    _ watcher: W,
-    maxPolls: Int
-) -> Stream<[WatchEvent]> {
-    eventStream(watcher, pollInterval: time.Duration.milliseconds(50), maxPolls: maxPolls)
-}
-
 /// Returns a `Stream<[WatchEvent]>` backed by `watcher.poll(timeout: pollInterval)`.
 ///
+/// Defaults to a 50 ms poll interval and `maxPolls: 0` (drains consecutive non-empty
+/// event batches until the first empty poll or error, bounded to 1024 polls).
 /// When `maxPolls > 0`, collects up to `maxPolls` poll batches (stopping early on error).
-/// When `maxPolls <= 0`, drains consecutive non-empty event batches until the first empty
-/// poll or error (bounded to 1024 polls per stream materialization).
 pub func eventStream<W: FileWatcher>(
     _ watcher: W,
-    pollInterval: time.Duration,
-    maxPolls: Int
+    pollInterval: time.Duration = time.Duration.milliseconds(50),
+    maxPolls: Int = 0
 ) -> Stream<[WatchEvent]> {
     let limit = if maxPolls < 0 { 0 } else { maxPolls }
-    var batches: [[WatchEvent]] = []
     let bound = if limit > 0 { limit } else { 1024 }
-    for batch in watchPull(watcher, pollInterval: pollInterval, maxPolls: bound) {
-        if limit == 0 && batch.isEmpty { break }
-        batches = batches.appending(batch)
-    }
-    let emptyTail: [[WatchEvent]] = []
-    return streams.chain(batches, emptyTail)
+    return iter.asStream(WatchStreamSource(
+        watcher: watcher,
+        pollInterval: pollInterval,
+        maxPolls: bound,
+        stopOnEmpty: limit == 0
+    ))
 }
 
 /// An owning traversal exposes registration and read failures as a final result.
@@ -88,6 +65,7 @@ pub class WatchStreamCursor<W: FileWatcher> {
     let input: BatchCursor<W>
     let maxPolls: Int
     var pollsDone: Int = 0
+    let stopOnEmpty: Bool = false
 }
 
 /// Lazy pull-based `Iterable` over `[WatchEvent]` batches from any `FileWatcher`.
@@ -98,6 +76,7 @@ pub struct WatchStreamSource<W: FileWatcher> {
     let watcher: W
     let pollInterval: time.Duration
     let maxPolls: Int
+    let stopOnEmpty: Bool = false
 }
 
 /// Returns a lazy pull-based `WatchStreamSource<W>` (`Iterable`) polling `watcher`
@@ -111,6 +90,15 @@ pub func watchPull<W: FileWatcher>(
     return WatchStreamSource(watcher: watcher, pollInterval: pollInterval, maxPolls: limit)
 }
 
+impl<W: FileWatcher> BatchCursor<W> {
+    func finish() {
+        self.exhausted = true
+        if case let .ok(.some(subscription)) = self.opened {
+            subscription.close()
+        }
+    }
+}
+
 impl<W: FileWatcher> Cursor for BatchCursor<W> {
     func next() -> Result<[WatchEvent], fs.FsError>? {
         if self.exhausted { return nil }
@@ -119,7 +107,7 @@ impl<W: FileWatcher> Cursor for BatchCursor<W> {
             case let .ok(.some(subscription)) => subscription.poll(timeout: self.interval)
             case .ok(.none) => self.watcher.poll(timeout: self.interval)
         }
-        if result.isErr { self.exhausted = true }
+        if result.isErr { self.finish() }
         return .some(result)
     }
 }
@@ -134,16 +122,30 @@ impl<W: FileWatcher> Iterable for WatchBatches<W> {
 
 impl<W: FileWatcher> Cursor for WatchStreamCursor<W> {
     func next() -> [WatchEvent]? {
-        if self.maxPolls > 0 && self.pollsDone >= self.maxPolls { return nil }
+        if self.maxPolls > 0 && self.pollsDone >= self.maxPolls {
+            self.input.finish()
+            return nil
+        }
         self.pollsDone += 1
-        guard let item = self.input.next() else { return nil }
-        return item.ok()
+        guard let item = self.input.next(), let batch = item.ok() else {
+            self.input.finish()
+            return nil
+        }
+        if self.stopOnEmpty && batch.isEmpty {
+            self.input.finish()
+            return nil
+        }
+        return .some(batch)
     }
 }
 
 impl<W: FileWatcher> Iterable for WatchStreamSource<W> {
     func cursor(in scope: Scope) -> WatchStreamCursor<W> {
         let source = WatchBatches(watcher: self.watcher, interval: self.pollInterval, capacity: 1024)
-        return WatchStreamCursor(input: source.cursor(in: scope), maxPolls: self.maxPolls)
+        return WatchStreamCursor(
+            input: source.cursor(in: scope),
+            maxPolls: self.maxPolls,
+            stopOnEmpty: self.stopOnEmpty
+        )
     }
 }

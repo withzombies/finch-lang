@@ -59,11 +59,24 @@ func headerDate(_ at: Instant, zone: String) -> Result<String, DateTimeError> {
 
 // `name` is a short English name in any case.
 func monthNumber(_ name: String) -> Int? {
-    let wanted = name.lowercased()
-    for n in 1...12 {
-        if Month.fromNumber(n).map({ month in month.shortName().lowercased() }) == .ok(wanted) { return .some(n) }
+    let raw = name.utf8
+    if raw.count != 3 { return nil }
+    let key = (Int(raw[0] | 32) << 16) | (Int(raw[1] | 32) << 8) | Int(raw[2] | 32)
+    return match key {
+        case 0x6a616e => .some(1) // jan
+        case 0x666562 => .some(2) // feb
+        case 0x6d6172 => .some(3) // mar
+        case 0x617072 => .some(4) // apr
+        case 0x6d6179 => .some(5) // may
+        case 0x6a756e => .some(6) // jun
+        case 0x6a756c => .some(7) // jul
+        case 0x617567 => .some(8) // aug
+        case 0x736570 => .some(9) // sep
+        case 0x6f6374 => .some(10) // oct
+        case 0x6e6f76 => .some(11) // nov
+        case 0x646563 => .some(12) // dec
+        case _ => nil
     }
-    return nil
 }
 
 func headerInstant(_ date: CivilDate, _ time: CivilTime, _ offset: UtcOffset) -> Instant {

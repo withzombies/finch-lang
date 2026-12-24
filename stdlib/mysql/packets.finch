@@ -77,6 +77,11 @@ func readLenEncBytes(_ r: bytes.ByteReader) -> Result<[UInt8], sql.SqlError> {
     return r.readExact(len).mapError { _ in sql.SqlError.protocolError("truncated mysql len-enc bytes") }
 }
 
+func skipLenEncBytes(_ r: bytes.ByteReader) -> Result<Void, sql.SqlError> {
+    let len = readLenEncInt(r)?
+    return r.skip(len).mapError { _ in sql.SqlError.protocolError("truncated mysql len-enc bytes") }
+}
+
 func writeNullTerm(_ w: bytes.ByteWriter, _ text: String) {
     w.writeBytes(text.utf8.toArray())
     w.writeU8(0)
@@ -168,11 +173,7 @@ func classifyMySqlErr(_ code: Int, _ state: String, _ text: String) -> sql.SqlEr
         case _ => {}
     }
     if let violation = violationOf(code, state, text, msg) { return .constraint(violation) }
-    if state.hasPrefix("08") { return .connection(msg) }
-    if state.hasPrefix("25") || state.hasPrefix("40") { return .transaction(msg) }
-    if state.hasPrefix("28") { return .auth(msg) }
-    if state.hasPrefix("42") { return .syntax(msg) }
-    return .server(msg)
+    return sql.classifySqlState(state, msg)
 }
 
 func parseErrPacket(_ body: [UInt8]) -> sql.SqlError {

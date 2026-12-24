@@ -10,6 +10,7 @@
 // ```
 
 import bytes
+import collections
 
 /// One end of an in-memory duplex byte pipe. Create connected ends with
 /// `MemoryDuplexTransport.pair()`; bytes written on one end are read on the other.
@@ -126,13 +127,13 @@ impl MemoryPipe {
 /// Connections or messages waiting for one in-memory listener. It closes like a
 /// `MemoryPipe`: whatever was accepted before the close can still be taken.
 pub class MemoryQueue<T: Send> {
-    let items: Mutex<[T]>
+    let items: Mutex<collections.Queue<T>>
     let arrivals: Arrivals = Arrivals()
 }
 
 impl<T: Send> MemoryQueue<T> {
     /// Creates an empty open queue.
-    pub static func create() -> MemoryQueue<T> { MemoryQueue(items: Mutex([])) }
+    pub static func create() -> MemoryQueue<T> { MemoryQueue(items: Mutex(collections.emptyQueue())) }
 
     /// Refuse new items when the block ends. Items queued before that remain available.
     pub func use<U>(_ body: (MemoryQueue<T>) -> U) -> U {
@@ -144,7 +145,7 @@ impl<T: Send> MemoryQueue<T> {
         self.items.withLock { items in
             if self.isClosed() { return (items, false) }
             self.arrivals.announce()
-            return (items.appending(item), true)
+            return (collections.queueEnqueue(items, item), true)
         }
     }
 
@@ -153,8 +154,11 @@ impl<T: Send> MemoryQueue<T> {
         while true {
             let closed = self.isClosed()
             let found: T? = self.items.withLock { items in
-                if items.isEmpty { self.arrivals.expect() }
-                return (items.removingFirst(), items.first)
+                if items.isEmpty() {
+                    self.arrivals.expect()
+                    return (items, nil)
+                }
+                return collections.queueDequeue(items)
             }
             if found.isSome || closed { return found }
             self.arrivals.wait()

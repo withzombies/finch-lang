@@ -61,25 +61,37 @@ func mysqlPreparedBinaryRowMultipleColumnsAndNullNote() {
         }
         match MySqlConn.connect(cfg) {
             case let .ok(conn) => {
-                match conn.query("SELECT * FROM accounts", params: []) {
-                    case let .ok(qr) => {
-                        #expect(qr.count() == 2)
-                        #expect(qr.rows[0].text("owner") == .ok("Ada"))
-                        #expect(qr.rows[0].float("rate") == .ok(1.75))
-                        #expect(qr.rows[0].bool("active") == .ok(true))
-                        #expect(qr.rows[0].blob("tag") == .ok([0x00, 0xAB, 0xFF]))
-                        #expect(qr.rows[0].optionalText("note") == .ok(.some("vip")))
-                        #expect(qr.rows[1].text("owner") == .ok("Grace"))
-                        #expect(qr.rows[1].bool("active") == .ok(false))
-                        #expect(qr.rows[1].optionalText("note") == .ok(nil))
+                for res in [
+                    conn.query("SELECT * FROM accounts", params: []),
+                    conn.executePrepared("SELECT * FROM accounts", params: []),
+                ] {
+                    match res {
+                        case let .ok(qr) => {
+                            #expect(qr.count() == 2)
+                            #expect(qr.rows[0].text("owner") == .ok("Ada"))
+                            #expect(qr.rows[0].float("rate") == .ok(1.75))
+                            #expect(qr.rows[0].bool("active") == .ok(true))
+                            #expect(qr.rows[0].blob("tag") == .ok([0x00, 0xAB, 0xFF]))
+                            #expect(qr.rows[0].optionalText("note") == .ok(.some("vip")))
+                            #expect(qr.rows[1].text("owner") == .ok("Grace"))
+                            #expect(qr.rows[1].bool("active") == .ok(false))
+                            #expect(qr.rows[1].optionalText("note") == .ok(nil))
+                        }
+                        case .err(_) => #expect(false)
                     }
-                    case .err(_) => #expect(false)
                 }
                 conn.close()
             }
             case .err(_) => #expect(false)
         }
     }
+    // Parameterless query() uses one COM_QUERY round trip instead of COM_STMT_PREPARE.
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = sharedMyConn(client)
+    let textRow = myHead().appending(contentsOf: myPacket(3, [1, 55])).appending(contentsOf: myEnd(myIdle))
+    par let commands = myPeer(server, [textRow])
+    #expect(db.query("SELECT 7 AS n", params: []).andThen({ r in r.rows[0].int("n") }) == .ok(7))
+    #expect(commands == [myCommand(COM_QUERY, "SELECT 7 AS n")])
 }
 
 @Test

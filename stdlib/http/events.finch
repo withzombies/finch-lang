@@ -123,8 +123,10 @@ impl Heartbeat {
     // Nil when a comment is due.
     func timeLeft() -> time.Duration? {
         guard let since = self.quietSince.read() else { return .some(self.silence) }
-        let left = since + self.silence.asMilliseconds() - httpNowMs()
-        return if left > 0 { .some(time.Duration.milliseconds(left)) } else { nil }
+        let elapsed = httpNowMs() - since
+        if elapsed < 0 { return .some(self.silence) }
+        let left = self.silence.subtractingClamped(time.Duration.milliseconds(elapsed))
+        return if !left.isZero() { .some(left) } else { nil }
     }
 
     func send(_ reply: ReplyLink) -> Result<Void, HttpError> {

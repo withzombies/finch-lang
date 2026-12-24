@@ -17,21 +17,35 @@ pub func crc32(_ data: [UInt8]) -> UInt32 {
     crc32Update(0, with: data)
 }
 
+func crc32Nibble(_ index: Int) -> UInt32 {
+    match index {
+        case 0 => 0x00000000
+        case 1 => 0x1DB71064
+        case 2 => 0x3B6E20C8
+        case 3 => 0x26D930AC
+        case 4 => 0x76DC4190
+        case 5 => 0x6B6B51F4
+        case 6 => 0x4DB26158
+        case 7 => 0x5005713C
+        case 8 => 0xEDB88320
+        case 9 => 0xF00F9344
+        case 10 => 0xD6D6A3E8
+        case 11 => 0xCB61B38C
+        case 12 => 0x9B64C2B0
+        case 13 => 0x86D3D2D4
+        case 14 => 0xA00AE278
+        case _ => 0xBDBDF21C
+    }
+}
+
 /// Extend an IEEE CRC-32 checksum. Use zero before the first chunk.
 pub func crc32Update(_ prior: UInt32, with data: [UInt8]) -> UInt32 {
+    if data.isEmpty { return prior }
     var crc = prior ^ UInt32.max
-    let poly = UInt32(0xEDB88320)
     for b in data {
         crc = crc ^ UInt32(b)
-        var bit = 0
-        while bit < 8 {
-            if (crc & UInt32(1)) != UInt32(0) {
-                crc = (crc >> UInt32(1)) ^ poly
-            } else {
-                crc = crc >> UInt32(1)
-            }
-            bit += 1
-        }
+        crc = (crc >> UInt32(4)) ^ crc32Nibble(Int(crc & UInt32(0x0F)))
+        crc = (crc >> UInt32(4)) ^ crc32Nibble(Int(crc & UInt32(0x0F)))
     }
     return crc ^ UInt32.max
 }

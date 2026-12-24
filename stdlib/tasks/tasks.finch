@@ -284,7 +284,10 @@ impl<T: Send> AccumulatorSlot<T> {
 // Run `body` to its end. A cancellation or a time limit from outside acts at the next check
 // after it, as for the `==` of a key. Scopes and time limits inside work as usual.
 func finishing(_ body: () -> Void) {
-    _ = rt_task_finish_set(true)
-    body()
-    _ = rt_task_finish_set(false)
+    scoped {
+        _ = rt_task_finish_set(true)
+        body()
+    } onExit: {
+        _ = rt_task_finish_set(false)
+    }
 }

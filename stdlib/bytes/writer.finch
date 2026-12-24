@@ -62,12 +62,16 @@ impl ByteWriter {
 
     /// Appends a 16-bit unsigned integer in big-endian byte order.
     pub func writeU16BE(_ value: UInt16) {
-        self.buffer = endian.appendU16(value, to: self.buffer, order: .big)
+        self.buffer = self.buffer
+            .appending(UInt8((value >> 8) & 0xFF))
+            .appending(UInt8(value & 0xFF))
     }
 
     /// Appends a 16-bit unsigned integer in little-endian byte order.
     pub func writeU16LE(_ value: UInt16) {
-        self.buffer = endian.appendU16(value, to: self.buffer, order: .little)
+        self.buffer = self.buffer
+            .appending(UInt8(value & 0xFF))
+            .appending(UInt8((value >> 8) & 0xFF))
     }
 
     /// Appends a 16-bit unsigned integer in the specified `endian` byte order.
@@ -80,12 +84,12 @@ impl ByteWriter {
 
     /// Appends a 16-bit signed integer in big-endian byte order.
     pub func writeI16BE(_ value: Int16) {
-        self.buffer = endian.appendI16(value, to: self.buffer, order: .big)
+        self.writeU16BE(UInt16(truncatingIfNeeded: value))
     }
 
     /// Appends a 16-bit signed integer in little-endian byte order.
     pub func writeI16LE(_ value: Int16) {
-        self.buffer = endian.appendI16(value, to: self.buffer, order: .little)
+        self.writeU16LE(UInt16(truncatingIfNeeded: value))
     }
 
     /// Appends a 16-bit signed integer in the specified `endian` byte order.
@@ -95,12 +99,20 @@ impl ByteWriter {
 
     /// Appends a 32-bit unsigned integer in big-endian byte order.
     pub func writeU32BE(_ value: UInt32) {
-        self.buffer = endian.appendU32(value, to: self.buffer, order: .big)
+        self.buffer = self.buffer
+            .appending(UInt8((value >> 24) & 0xFF))
+            .appending(UInt8((value >> 16) & 0xFF))
+            .appending(UInt8((value >> 8) & 0xFF))
+            .appending(UInt8(value & 0xFF))
     }
 
     /// Appends a 32-bit unsigned integer in little-endian byte order.
     pub func writeU32LE(_ value: UInt32) {
-        self.buffer = endian.appendU32(value, to: self.buffer, order: .little)
+        self.buffer = self.buffer
+            .appending(UInt8(value & 0xFF))
+            .appending(UInt8((value >> 8) & 0xFF))
+            .appending(UInt8((value >> 16) & 0xFF))
+            .appending(UInt8((value >> 24) & 0xFF))
     }
 
     /// Appends a 32-bit unsigned integer in the specified `endian` byte order.
@@ -113,12 +125,12 @@ impl ByteWriter {
 
     /// Appends a 32-bit signed integer in big-endian byte order.
     pub func writeI32BE(_ value: Int32) {
-        self.buffer = endian.appendI32(value, to: self.buffer, order: .big)
+        self.writeU32BE(UInt32(truncatingIfNeeded: value))
     }
 
     /// Appends a 32-bit signed integer in little-endian byte order.
     pub func writeI32LE(_ value: Int32) {
-        self.buffer = endian.appendI32(value, to: self.buffer, order: .little)
+        self.writeU32LE(UInt32(truncatingIfNeeded: value))
     }
 
     /// Appends a 32-bit signed integer in the specified `endian` byte order.
@@ -128,12 +140,28 @@ impl ByteWriter {
 
     /// Appends a 64-bit unsigned integer in big-endian byte order.
     pub func writeU64BE(_ value: UInt64) {
-        self.buffer = endian.appendU64(value, to: self.buffer, order: .big)
+        self.buffer = self.buffer
+            .appending(UInt8((value >> 56) & 0xFF))
+            .appending(UInt8((value >> 48) & 0xFF))
+            .appending(UInt8((value >> 40) & 0xFF))
+            .appending(UInt8((value >> 32) & 0xFF))
+            .appending(UInt8((value >> 24) & 0xFF))
+            .appending(UInt8((value >> 16) & 0xFF))
+            .appending(UInt8((value >> 8) & 0xFF))
+            .appending(UInt8(value & 0xFF))
     }
 
     /// Appends a 64-bit unsigned integer in little-endian byte order.
     pub func writeU64LE(_ value: UInt64) {
-        self.buffer = endian.appendU64(value, to: self.buffer, order: .little)
+        self.buffer = self.buffer
+            .appending(UInt8(value & 0xFF))
+            .appending(UInt8((value >> 8) & 0xFF))
+            .appending(UInt8((value >> 16) & 0xFF))
+            .appending(UInt8((value >> 24) & 0xFF))
+            .appending(UInt8((value >> 32) & 0xFF))
+            .appending(UInt8((value >> 40) & 0xFF))
+            .appending(UInt8((value >> 48) & 0xFF))
+            .appending(UInt8((value >> 56) & 0xFF))
     }
 
     /// Appends a 64-bit unsigned integer in the specified `endian` byte order.
@@ -146,12 +174,12 @@ impl ByteWriter {
 
     /// Appends a 64-bit signed integer in big-endian byte order.
     pub func writeI64BE(_ value: Int64) {
-        self.buffer = endian.appendI64(value, to: self.buffer, order: .big)
+        self.writeU64BE(UInt64(truncatingIfNeeded: value))
     }
 
     /// Appends a 64-bit signed integer in little-endian byte order.
     pub func writeI64LE(_ value: Int64) {
-        self.buffer = endian.appendI64(value, to: self.buffer, order: .little)
+        self.writeU64LE(UInt64(truncatingIfNeeded: value))
     }
 
     /// Appends a 64-bit signed integer in the specified `endian` byte order.
@@ -161,12 +189,12 @@ impl ByteWriter {
 
     /// Appends an IEEE-754 binary32 float in big-endian byte order.
     pub func writeF32BE(_ value: Float32) {
-        self.buffer = endian.appendF32(value, to: self.buffer, order: .big)
+        self.writeU32BE(value.toBits())
     }
 
     /// Appends an IEEE-754 binary32 float in little-endian byte order.
     pub func writeF32LE(_ value: Float32) {
-        self.buffer = endian.appendF32(value, to: self.buffer, order: .little)
+        self.writeU32LE(value.toBits())
     }
 
     /// Appends an IEEE-754 binary32 float in the specified `endian` byte order.
@@ -176,12 +204,12 @@ impl ByteWriter {
 
     /// Appends an IEEE-754 binary64 float in big-endian byte order.
     pub func writeF64BE(_ value: Float64) {
-        self.buffer = endian.appendF64(value, to: self.buffer, order: .big)
+        self.writeU64BE(float64ToBits(value))
     }
 
     /// Appends an IEEE-754 binary64 float in little-endian byte order.
     pub func writeF64LE(_ value: Float64) {
-        self.buffer = endian.appendF64(value, to: self.buffer, order: .little)
+        self.writeU64LE(float64ToBits(value))
     }
 
     /// Appends an IEEE-754 binary64 float in the specified `endian` byte order.

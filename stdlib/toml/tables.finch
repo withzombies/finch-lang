@@ -25,6 +25,7 @@ class TableBuilder {
     var kind: TableKind
     var keys: [String]
     var values: [ParsedCell]
+    var keyIndex: [String: Int] = [:]
 }
 
 enum ParsedNode {
@@ -35,7 +36,8 @@ enum ParsedNode {
 
 impl TableBuilder {
     func findIndex(_ key: String) -> Int? {
-        self.keys.firstIndex(of: key)
+        if self.keys.isEmpty { return nil }
+        return self.keyIndex[key]
     }
 
     func setAt(_ idx: Int, _ node: ParsedNode) {
@@ -43,8 +45,10 @@ impl TableBuilder {
     }
 
     func appendEntry(_ key: String, _ node: ParsedNode) {
+        let idx = self.keys.count
         self.keys = self.keys.appending(key)
         self.values = self.values.appending(ParsedCell(node: node))
+        self.keyIndex[key] = idx
     }
 
     // Freeze children before appending them to a parent. Inline values

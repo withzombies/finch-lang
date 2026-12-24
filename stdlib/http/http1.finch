@@ -328,38 +328,37 @@ func http1Body(_ reader: HttpBufReader, _ head: ResponseHead, isHead: Bool, limi
     return .ok(HttpBodyState(reader: reader, chunked: !empty && chunked, remaining: remaining, limit: limit))
 }
 
+func http1AppendHeader(_ out: [UInt8], _ field: HeaderField) -> [UInt8] {
+    var next = out.appending(contentsOf: field.name.utf8.toArray())
+    next = next.appending(58).appending(32)
+    next = next.appending(contentsOf: field.value.utf8.toArray())
+    return next.appending(13).appending(10)
+}
+
 func http1SerializeRequest(_ request: Request, _ url: Url) -> [UInt8] {
-    var head = f"{request.method.asString()} {url.requestTarget()} HTTP/1.1\r\n"
-    var hdrs = request.headers
-    if !hdrs.contains("host") {
-        hdrs = hdrs.set("Host", url.hostHeader())
-    }
-    if !hdrs.contains("connection") {
-        hdrs = hdrs.set("Connection", "close")
-    }
-    if !hdrs.contains("accept-encoding") {
-        hdrs = hdrs.set("Accept-Encoding", "gzip")
-    }
-    if !request.body.isEmpty && !hdrs.contains("content-length") && !hdrs.contains("transfer-encoding") {
-        hdrs = hdrs.set("Content-Length", f"{request.body.count}")
-    }
-    for field in hdrs.entries {
-        head = head + f"{field.name}: {field.value}\r\n"
-    }
-    head = head + "\r\n"
-    return head.utf8.toArray().appending(contentsOf: request.body)
+    var out = f"{request.method.asString()} {url.requestTarget()} HTTP/1.1\r\n".utf8.toArray()
+    let hdrs = request.headers
+    let (hasHost, hasConn, hasEnc, hasLen) = (
+        hdrs.contains("host"), hdrs.contains("connection"),
+        hdrs.contains("accept-encoding"), hdrs.contains("content-length") || hdrs.contains("transfer-encoding")
+    )
+    for field in hdrs.entries { out = http1AppendHeader(out, field) }
+    if !hasHost { out = http1AppendHeader(out, HeaderField(name: "Host", value: url.hostHeader())) }
+    if !hasConn { out = http1AppendHeader(out, HeaderField(name: "Connection", value: "close")) }
+    if !hasEnc { out = http1AppendHeader(out, HeaderField(name: "Accept-Encoding", value: "gzip")) }
+    if !request.body.isEmpty && !hasLen { out = http1AppendHeader(out, HeaderField(name: "Content-Length", value: f"{request.body.count}")) }
+    out = out.appending(13).appending(10)
+    return if request.body.isEmpty { out } else { out.appending(contentsOf: request.body) }
 }
 
 // Every reply of a server gets its headers here, so no way around the check exists.
 // A line break in a value would add headers and a body of somebody else's choice.
 func http1ResponseHeader(_ status: Int, _ headers: Headers) -> Result<[UInt8], HttpError> {
     headers.validate()?
-    var head = f"HTTP/1.1 {status} {httpReasonPhrase(status)}\r\n"
-    if !headers.contains("connection") { head = head + "Connection: close\r\n" }
-    for field in headers.entries {
-        head = head + f"{field.name}: {field.value}\r\n"
-    }
-    return .ok((head + "\r\n").utf8.toArray())
+    var out = f"HTTP/1.1 {status} {httpReasonPhrase(status)}\r\n".utf8.toArray()
+    if !headers.contains("connection") { out = http1AppendHeader(out, HeaderField(name: "Connection", value: "close")) }
+    for field in headers.entries { out = http1AppendHeader(out, field) }
+    return .ok(out.appending(13).appending(10))
 }
 
 func http1SerializeResponse(_ response: Response, chunked: Bool, isHead: Bool = false) -> Result<[UInt8], HttpError> {
@@ -430,18 +429,7 @@ func httpParseHexInt(_ text: String) -> Int? {
 }
 
 func httpFormatHex(_ value: Int) -> String {
-    if value <= 0 {
-        return "0"
-    }
-    let digits = "0123456789abcdef"
-    var n = value
-    var rev: [String] = []
-    while n > 0 {
-        let d = n & 15
-        rev = rev.appending(digits.slice(utf8: d..<(d + 1)) ?? "0")
-        n = n >> 4
-    }
-    return rev.reversed().join("")
+    strings.formatInt(if value <= 0 { 0 } else { value }, radix: 16)
 }
 
 func httpReasonPhrase(_ status: Int) -> String {

@@ -408,3 +408,32 @@ func sqliteTwoThousandTasksShareAPool() {
     }
     #expect(done.isOk)
 }
+
+@Test
+func sqliteWriterClearsRecordedPurposeOnExitAndError() {
+    let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        withCounter(folder.path()) { (_, pool) in
+            #expect(pool.execBatch("UPDATE t SET n = 1").isOk)
+            #expect(pool.writers.now.read() == ("", 0))
+            let failed: Result<Void, sql.SqlError> = sql.withTransaction(pool) { tx in
+                let _ = sql.exec(tx, "UPDATE t SET n = 2")?
+                return .err(.decode("abort"))
+            }
+            #expect(failed == .err(.decode("abort")))
+            #expect(pool.writers.now.read() == ("", 0))
+            let short = pool.waitingAtMost(time.Duration.milliseconds(10))
+            _ = short.writers.turn.tryAcquire()
+            let err = short.execBatch("UPDATE t SET n = 3").err()
+            short.writers.turn.release()
+            match err {
+                case let .some(.busy(msg)) => {
+                    #expect(!msg.contains("UPDATE t SET n = 2"))
+                }
+                case _ => { #expect(false) }
+            }
+            return .ok(())
+        }
+        return .ok(())
+    }
+    #expect(done.isOk)
+}

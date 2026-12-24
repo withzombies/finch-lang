@@ -108,31 +108,12 @@ impl<E: SpanExporter, S: Sampler> Tracer<E, S> {
         self.counts.activeSpans.read()
     }
 
-    /// Run `body` inside an `.internal` span. It inherits this tracer’s current
-    /// span, or starts a root when there is no current span.
+    /// Run `body` inside a span that inherits this tracer’s current span (or starts
+    /// a root when there is no current span), defaulting to `.internal` and no attributes.
     pub func withSpan<T>(
         name: String,
-        _ body: (ActiveSpan) -> T
-    ) -> T {
-        let empty: [TraceAttr] = []
-        return self.withSpan(name: name, parent: self.currentContext(), kind: .internal, attrs: empty, body)
-    }
-
-    /// Executes `body` inside an `.internal` span with an explicit optional `parent` context.
-    pub func withSpan<T>(
-        name: String,
-        parent: SpanContext?,
-        _ body: (ActiveSpan) -> T
-    ) -> T {
-        let empty: [TraceAttr] = []
-        return self.withSpan(name: name, parent: parent, kind: .internal, attrs: empty, body)
-    }
-
-    /// Run `body` in a span with the current parent, `kind` and initial `attrs`.
-    pub func withSpan<T>(
-        name: String,
-        kind: SpanKind,
-        attrs: [TraceAttr],
+        kind: SpanKind = .internal,
+        attrs: [TraceAttr] = [],
         _ body: (ActiveSpan) -> T
     ) -> T {
         self.withSpan(name: name, parent: self.currentContext(), kind: kind, attrs: attrs, body)
@@ -145,39 +126,21 @@ impl<E: SpanExporter, S: Sampler> Tracer<E, S> {
     pub func withSpan<T>(
         name: String,
         parent: SpanContext?,
-        kind: SpanKind,
-        attrs: [TraceAttr],
+        kind: SpanKind = .internal,
+        attrs: [TraceAttr] = [],
         _ body: (ActiveSpan) -> T
     ) -> T {
         self.span(name, parent, kind, attrs, body) { _, recorded in recorded }
     }
 
-    /// Run `body` in an `.internal` span under the current parent. Record
-    /// `SpanStatus.ok` on `.ok(...)` and `SpanStatus.error(err.description())` on `.err(err)`.
-    /// An error status set by `body` is kept, so it can replace text that must not be exported.
+    /// Run fallible `body` in a span under the current parent, defaulting to `.internal`
+    /// and no attributes. Records `SpanStatus.ok` on `.ok(...)` and
+    /// `SpanStatus.error(err.description())` on `.err(err)`. An error status set by `body`
+    /// is kept, so it can replace text that must not be exported.
     pub func withFallibleSpan<T, Err: Display>(
         name: String,
-        _ body: (ActiveSpan) -> Result<T, Err>
-    ) -> Result<T, Err> {
-        let empty: [TraceAttr] = []
-        return self.withFallibleSpan(name: name, parent: self.currentContext(), kind: .internal, attrs: empty, body)
-    }
-
-    /// Executes fallible `body` inside an `.internal` span with an explicit optional `parent`.
-    pub func withFallibleSpan<T, Err: Display>(
-        name: String,
-        parent: SpanContext?,
-        _ body: (ActiveSpan) -> Result<T, Err>
-    ) -> Result<T, Err> {
-        let empty: [TraceAttr] = []
-        return self.withFallibleSpan(name: name, parent: parent, kind: .internal, attrs: empty, body)
-    }
-
-    /// Run a fallible `body` in a span with the current parent, `kind` and initial `attrs`.
-    pub func withFallibleSpan<T, Err: Display>(
-        name: String,
-        kind: SpanKind,
-        attrs: [TraceAttr],
+        kind: SpanKind = .internal,
+        attrs: [TraceAttr] = [],
         _ body: (ActiveSpan) -> Result<T, Err>
     ) -> Result<T, Err> {
         self.withFallibleSpan(name: name, parent: self.currentContext(), kind: kind, attrs: attrs, body)
@@ -187,8 +150,8 @@ impl<E: SpanExporter, S: Sampler> Tracer<E, S> {
     pub func withFallibleSpan<T, Err: Display>(
         name: String,
         parent: SpanContext?,
-        kind: SpanKind,
-        attrs: [TraceAttr],
+        kind: SpanKind = .internal,
+        attrs: [TraceAttr] = [],
         _ body: (ActiveSpan) -> Result<T, Err>
     ) -> Result<T, Err> {
         self.span(name, parent, kind, attrs, body) { result, recorded in fallibleStatus(result, recorded) }
@@ -203,46 +166,50 @@ impl<E: SpanExporter, S: Sampler> Tracer<E, S> {
         _ body: (ActiveSpan) -> T,
         _ outcome: (T, SpanStatus) -> SpanStatus
     ) -> T {
-        let spanId = self.nextSpanId()
         let traceId = match parent {
             case let .some(p) => p.traceId
             case .none => self.nextTraceId()
-        }
-        let parentSpanId: SpanId? = match parent {
-            case let .some(p) => .some(p.spanId)
-            case .none => nil
         }
         let sampled = match parent {
             case let .some(p) => p.sampled
             case .none => self.sampler.shouldSample(traceId, name)
         }
+        let spanId = self.nextSpanId()
         let ctx = SpanContext(traceId: traceId, spanId: spanId, sampled: sampled)
+        if !sampled {
+            let active = ActiveSpan(context: ctx, recording: nil)
+            return self.counts.activeSpans.withIncrement { _ in
+                self.current.withValue(.some(ctx)) { body(active) }
+            }
+        }
+        let parentSpanId: SpanId? = match parent {
+            case let .some(p) => .some(p.spanId)
+            case .none => nil
+        }
         let start = Instant.now()
         let emptyEvents: [SpanEvent] = []
-        let active = ActiveSpan(
-            context: ctx,
+        let rec = ActiveSpanRecording(
             startInstant: start,
             buffer: Mutex(ActiveSpanBuffer(attrs: attrs, events: emptyEvents, status: .unset))
         )
+        let active = ActiveSpan(context: ctx, recording: .some(rec))
         let result = self.counts.activeSpans.withIncrement { _ in
             self.current.withValue(.some(ctx)) { body(active) }
         }
         let durMicros = Instant.now().elapsedMicros(since: start)
-        if sampled {
-            let snap = active.buffer.read()
-            let completed = CompletedSpan(
-                name: name,
-                context: ctx,
-                parentSpanId: parentSpanId,
-                kind: kind,
-                startMicros: start.micros,
-                durationMicros: durMicros,
-                status: outcome(result, snap.status),
-                attrs: snap.attrs,
-                events: snap.events
-            )
-            self.exporter.exportSpan(completed)
-        }
+        let snap = rec.buffer.read()
+        let completed = CompletedSpan(
+            name: name,
+            context: ctx,
+            parentSpanId: parentSpanId,
+            kind: kind,
+            startMicros: start.micros,
+            durationMicros: durMicros,
+            status: outcome(result, snap.status),
+            attrs: snap.attrs,
+            events: snap.events
+        )
+        self.exporter.exportSpan(completed)
         return result
     }
 }

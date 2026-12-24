@@ -17,24 +17,14 @@
 import strings
 import mem
 
-/// Sensible default encryption (ChaCha20-Poly1305 with auto-generated 12-byte CSPRNG nonce).
-pub func encrypt(key: SymmetricKey, plaintext: [UInt8], aad: [UInt8]) -> Result<[UInt8], CryptoError> {
+/// Sensible default encryption (ChaCha20-Poly1305 with auto-generated 12-byte CSPRNG nonce and optional AAD).
+pub func encrypt(key: SymmetricKey, plaintext: [UInt8], aad: [UInt8] = []) -> Result<[UInt8], CryptoError> {
     ChaCha20Poly1305.new().seal(key: key, plaintext: plaintext, aad: aad)
 }
 
-/// Sensible default encryption with empty AAD (ChaCha20-Poly1305).
-pub func encrypt(key: SymmetricKey, plaintext: [UInt8]) -> Result<[UInt8], CryptoError> {
-    ChaCha20Poly1305.new().seal(key: key, plaintext: plaintext, aad: [])
-}
-
-/// Sensible default decryption (ChaCha20-Poly1305).
-pub func decrypt(key: SymmetricKey, sealed: [UInt8], aad: [UInt8]) -> Result<[UInt8], CryptoError> {
+/// Sensible default decryption (ChaCha20-Poly1305 with optional AAD).
+pub func decrypt(key: SymmetricKey, sealed: [UInt8], aad: [UInt8] = []) -> Result<[UInt8], CryptoError> {
     ChaCha20Poly1305.new().open(key: key, sealed: sealed, aad: aad)
-}
-
-/// Sensible default decryption with empty AAD (ChaCha20-Poly1305).
-pub func decrypt(key: SymmetricKey, sealed: [UInt8]) -> Result<[UInt8], CryptoError> {
-    ChaCha20Poly1305.new().open(key: key, sealed: sealed, aad: [])
 }
 
 /// 256-bit (32-byte) symmetric key wrapper with constant-time equality and
@@ -121,11 +111,6 @@ impl Display for CryptoError {
 
 // Private helpers
 
-func decodeAsciiLossy(_ bytes: [UInt8]) -> String {
-    // These diagnostic protocols use one question mark per non-ASCII byte.
-    strings.decodeLossy(bytes, as: .ascii).replacing("�", with: "?")
-}
-
 func decodeCryptoWire(_ wire: [UInt8]) -> Result<[UInt8], CryptoError> {
     if wire.isEmpty {
         return .err(.invalidParameter("empty runtime response"))
@@ -137,7 +122,7 @@ func decodeCryptoWire(_ wire: [UInt8]) -> Result<[UInt8], CryptoError> {
         return .err(.invalidParameter("malformed runtime error response"))
     }
     let code = Int(wire[1])
-    let msg = decodeAsciiLossy(wire.slice(2..<wire.count))
+    let msg = strings.decodeAsciiLossy(wire.slice(2..<wire.count))
     if code == 1 {
         return .err(.authenticationFailed)
     }
@@ -149,11 +134,11 @@ func decodePasswordWire(_ wire: [UInt8]) -> Result<String, CryptoError> {
         return .err(.passwordHashError("empty runtime response"))
     }
     if wire[0] == UInt8(1) {
-        return .ok(decodeAsciiLossy(wire.slice(1..<wire.count)))
+        return .ok(strings.decodeAsciiLossy(wire.slice(1..<wire.count)))
     }
     if wire.count < 2 {
         return .err(.passwordHashError("malformed runtime error response"))
     }
-    let msg = decodeAsciiLossy(wire.slice(2..<wire.count))
+    let msg = strings.decodeAsciiLossy(wire.slice(2..<wire.count))
     return .err(.passwordHashError(msg))
 }

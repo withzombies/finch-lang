@@ -57,7 +57,7 @@ impl PostgresWire {
                         // The types come from the values, and a text belongs to its types.
                         if parsed != .some(oids) { writeParse(out, native.text, oids: oids) }
                         parsed = .some(oids)
-                        writeRun(out, cells: cells, describe: at == 0)
+                        writeRun(out, cells: cells, describe: at == 0 && size == 0)
                         size += 1
                     }
                     case let .err(error) => { refusal = .some(error) }

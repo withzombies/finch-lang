@@ -12,6 +12,7 @@
 import bytes
 import connections
 import io
+import mem
 import sql
 
 /// Connection settings for `PostgresConn` and `PostgresPool`.

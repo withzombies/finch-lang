@@ -37,7 +37,9 @@ impl ByteQueue {
 
     /// Adds `more` after the bytes already held.
     pub func appending(_ more: [UInt8]) -> ByteQueue {
-        self.copy(later: self.later.appending(more), size: self.size + more.count)
+        if more.isEmpty { return self }
+        if self.size == 0 { return ByteQueue(front: more, size: more.count) }
+        return self.copy(later: self.later.appending(more), size: self.size + more.count)
     }
 
     /// Splits off up to `limit` bytes. Returns the queue that remains and those bytes.

@@ -62,8 +62,8 @@ impl RsaPublicKey {
         var block = hash.sha1([])
         while block.count < size - 22 - message.count { block = block.appending(0) }
         block = block.appending(1).appending(contentsOf: message)
-        let maskedBlock = xorBytesEqual(block, mgf1(seed, block.count))
-        let maskedSeed = xorBytesEqual(seed, mgf1(maskedBlock, seed.count))
+        let maskedBlock = bytes.xor(block, repeating: mgf1(seed, block.count))
+        let maskedSeed = bytes.xor(seed, repeating: mgf1(maskedBlock, seed.count))
         let bad = sql.SqlError.protocolError("mysql password encryption failed")
         let number = numberFrom(maskedSeed.appending(contentsOf: maskedBlock)).mapError { _ in bad }?
         let sealed = number.modPow(exp: self.exponent, modulus: self.modulus).mapError { _ in bad }?

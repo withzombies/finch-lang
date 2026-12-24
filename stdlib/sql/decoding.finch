@@ -34,11 +34,7 @@ pub func queryOneDecoded<T: Decode, DB: SqlExecutor>(
     _ query: String,
     params: [SqlValue]
 ) -> Result<T, SqlError> {
-    let result = db.query(query, params: params)?
-    if result.rows.count != 1 {
-        return .err(.unexpectedRowCount(result.rows.count))
-    }
-    return decodeRow(result.rows[0])
+    queryOne(db, query, params: params, decodeRow: { row in decodeRow(row) })
 }
 
 /// Executes a parameterless `query` and decodes every returned row via `Decode`.
@@ -56,13 +52,7 @@ pub func queryAllDecoded<T: Decode, DB: SqlExecutor>(
     _ query: String,
     params: [SqlValue]
 ) -> Result<[T], SqlError> {
-    let result = db.query(query, params: params)?
-    var out: [T] = []
-    for row in result.rows {
-        let item: T = decodeRow(row)?
-        out = out.appending(item)
-    }
-    return .ok(out)
+    queryAll(db, query, params: params, decodeRow: { row in decodeRow(row) })
 }
 
 // Private helpers
@@ -73,29 +63,36 @@ enum SqlDecodeTarget {
 }
 
 func camelCaseToSnakeCase(_ name: String) -> String {
-    let raw = name.utf8.toArray()
-    var parts: [String] = []
-    var segStart = 0
+    let utf8 = name.utf8
+    let len = utf8.count
+    var hasUpper = false
+    var scan = 0
+    while scan < len {
+        let b = utf8[scan]
+        if b >= 65 && b <= 90 {
+            hasUpper = true
+            break
+        }
+        scan += 1
+    }
+    if !hasUpper {
+        return name
+    }
+    var out: [UInt8] = []
     var idx = 0
-    for b in raw {
-        let code = Int(b)
-        if code >= 65 && code <= 90 {
-            if idx > segStart {
-                parts = parts.appending(name.slice(utf8: segStart..<idx) ?? "")
-            }
+    while idx < len {
+        let b = utf8[idx]
+        if b >= 65 && b <= 90 {
             if idx > 0 {
-                parts = parts.appending("_")
+                out = out.appending(95)
             }
-            let ch = name.slice(utf8: idx..<(idx + 1)) ?? ""
-            parts = parts.appending(ch.lowercased())
-            segStart = idx + 1
+            out = out.appending(b + 32)
+        } else {
+            out = out.appending(b)
         }
         idx += 1
     }
-    if segStart < raw.count {
-        parts = parts.appending(name.slice(utf8: segStart..<raw.count) ?? "")
-    }
-    return parts.join("")
+    return String.fromUtf8(out) ?? name
 }
 
 func rowValueAt(_ row: SqlRow, _ idx: Int) -> SqlValue? {

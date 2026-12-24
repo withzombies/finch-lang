@@ -71,7 +71,7 @@ impl X25519SecretKey {
         if wire[0] == UInt8(1) {
             return .ok(wire.slice(1..<wire.count))
         }
-        let msg = if wire.count >= 2 { decodeAsciiLossy(wire.slice(2..<wire.count)) } else { "" }
+        let msg = if wire.count >= 2 { strings.decodeAsciiLossy(wire.slice(2..<wire.count)) } else { "" }
         if msg.contains("low-order") || msg.contains("all-zero") {
             return .err(.lowOrderPoint)
         }

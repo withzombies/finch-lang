@@ -166,8 +166,8 @@ func servePgStartupRes(_ rawStream: connections.WireStream, _ opts: PgServerOpti
         let clientFinalNoProof = f"c=biws,r={combinedNonce}"
         let authMessage = f"{clientFirstBare},{serverFirst},{clientFinalNoProof}"
         let clientSig = hash.hmacSha256(key: storedKey, data: authMessage.utf8.toArray())
-        let expectedProof = xorEqualBytes(clientKey, clientSig)
-        if !constantTimeEqualBytes(clientProof, expectedProof) {
+        let expectedProof = bytes.xor(clientKey, repeating: clientSig)
+        if !mem.constantTimeEq(clientProof, expectedProof) {
             pgSendError(stream, code: "28P01", msg: "SCRAM-SHA-256 authentication failed")
             stream.close()
             return .err(.auth("bad scram"))
@@ -175,7 +175,7 @@ func servePgStartupRes(_ rawStream: connections.WireStream, _ opts: PgServerOpti
         let serverKey = hash.hmacSha256(key: salted, data: "Server Key".utf8.toArray())
         var serverSig = hash.hmacSha256(key: serverKey, data: authMessage.utf8.toArray())
         if opts.authMode == "scram_bad_sig" {
-            serverSig = xorEqualBytes(serverSig, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            serverSig = bytes.xor(serverSig, repeating: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
         }
         let serverFinal = f"v={encoding.encodeBase64(serverSig)}"
         pgSendAuthInt(stream, 12, extra: serverFinal.utf8.toArray())

@@ -146,15 +146,15 @@ func nextPart(_ r: bytes.ByteReader) -> Result<Int, bytes.PackError> {
 
 func parseColumnDef41(_ body: [UInt8]) -> Result<MySqlColDef, sql.SqlError> {
     let r = bytes.ByteReader.fromBytes(body)
-    let _ = readLenEncBytes(r)? // catalog
-    let _ = readLenEncBytes(r)? // schema
-    let _ = readLenEncBytes(r)? // table
-    let _ = readLenEncBytes(r)? // org_table
+    skipLenEncBytes(r)? // catalog
+    skipLenEncBytes(r)? // schema
+    skipLenEncBytes(r)? // table
+    skipLenEncBytes(r)? // org_table
     let nameBytes = readLenEncBytes(r)? // name
-    let _ = readLenEncBytes(r)? // org_name
+    skipLenEncBytes(r)? // org_name
     let _ = readLenEncInt(r)? // fixed-length fields len (0x0C)
     let charset = r.readU16LE().mapError { _ in sql.SqlError.protocolError("truncated column character set") }?
-    let _ = r.readU32LE() // column length
+    r.skip(4).mapError { _ in sql.SqlError.protocolError("truncated column length") }?
     let colType = r.readU8().mapError { _ in sql.SqlError.protocolError("truncated column type") }?
     let flags = r.readU16LE().mapError { _ in sql.SqlError.protocolError("truncated column flags") }?
     let decimals = r.readU8().mapError { _ in sql.SqlError.protocolError("truncated column decimals") }?

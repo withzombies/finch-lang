@@ -7,6 +7,7 @@
 // }
 // ```
 
+import bytes
 import endian
 
 enum Opcode: Equatable {
@@ -121,7 +122,7 @@ impl FrameInput {
         let count = self.size(short)?
         if !kind.control() && count > UInt64(remaining) { return .err(.tooLarge) }
         let mask = if self.fromClient { self.take(4)? } else { [] }
-        let data = applyMask(self.payload(Int(count))?, mask)
+        let data = bytes.xor(self.payload(Int(count))?, repeating: mask)
         return .ok(Frame(kind: kind, complete: complete, data: data))
     }
 }
@@ -131,15 +132,6 @@ func clientFrame(_ kind: Opcode, _ payload: [UInt8]) -> Result<[UInt8], WebSocke
     if kind.control() && payload.count > 125 { return .err(.tooLarge) }
     let mask = crypto.randomBytes(4).mapError { _ in WebSocketError.randomSource }?
     return .ok(encodeFrame(kind, payload, mask))
-}
-
-func applyMask(_ data: [UInt8], _ mask: [UInt8]) -> [UInt8] {
-    if mask.isEmpty { return data }
-    var result = data
-    for i in 0..<data.count {
-        result[i] = data[i] ^ mask[i % 4]
-    }
-    return result
 }
 
 // An empty mask writes the unmasked frame a server sends.
@@ -154,7 +146,7 @@ func encodeFrame(_ kind: Opcode, _ payload: [UInt8], _ mask: [UInt8]) -> [UInt8]
     } else {
         data = endian.appendU64(UInt64(count), to: data.appending(masked | 127), order: .big)
     }
-    return data.appending(contentsOf: mask).appending(contentsOf: applyMask(payload, mask))
+    return data.appending(contentsOf: mask).appending(contentsOf: bytes.xor(payload, repeating: mask))
 }
 
 func validStatus(_ code: Int) -> Bool {

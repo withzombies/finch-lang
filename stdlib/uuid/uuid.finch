@@ -41,14 +41,23 @@ pub struct Uuid: Equatable, Hashable, Debug {
 impl Uuid {
     /// Accept either case and require hyphens at all four standard boundaries.
     pub static func parse(_ text: String) -> Result<Uuid, UuidError> {
-        let wire = text.utf8.toArray()
+        let wire = text.utf8
         if wire.count != 36 { return .err(.invalidText) }
-        for index in [8, 13, 18, 23] {
-            if wire[index] != UInt8(45) { return .err(.invalidText) }
+        if wire[8] != 45 || wire[13] != 45 || wire[18] != 45 || wire[23] != 45 {
+            return .err(.invalidText)
         }
-        let raw = encoding.decodeHex(text.replacing("-", with: "")).unwrapOr([])
-        if raw.count != 16 { return .err(.invalidText) }
-        return Uuid.fromBytes(raw)
+        var high: UInt64 = 0
+        var low: UInt64 = 0
+        for i in 0..<36 {
+            if i == 8 || i == 13 || i == 18 || i == 23 { continue }
+            guard let nibble = encoding.hexNibble(wire[i]) else { return .err(.invalidText) }
+            if i < 18 {
+                high = (high << 4) | UInt64(nibble)
+            } else {
+                low = (low << 4) | UInt64(nibble)
+            }
+        }
+        return .ok(Uuid(high: high, low: low))
     }
 
     /// Read exactly 16 bytes in network order. This accepts any UUID version.
@@ -101,12 +110,20 @@ pub enum UuidError: Equatable, Debug {
 
 impl Display for Uuid {
     func description() -> String {
-        let data = self.bytes()
-        return encoding.encodeHex(data.slice(0..<4)) + "-" +
-            encoding.encodeHex(data.slice(4..<6)) + "-" +
-            encoding.encodeHex(data.slice(6..<8)) + "-" +
-            encoding.encodeHex(data.slice(8..<10)) + "-" +
-            encoding.encodeHex(data.slice(10..<16))
+        var out: [UInt8] = []
+        var nibblePos = 0
+        for i in 0..<36 {
+            if i == 8 || i == 13 || i == 18 || i == 23 {
+                out = out.appending(UInt8(45))
+            } else {
+                let word = if nibblePos < 16 { self.high } else { self.low }
+                let shift = UInt64((15 - (nibblePos & 15)) * 4)
+                let nibble = Int((word >> shift) & 15)
+                out = out.appending(UInt8(if nibble < 10 { 48 + nibble } else { 87 + nibble }))
+                nibblePos += 1
+            }
+        }
+        return String.fromUtf8(out) ?? ""
     }
 }
 

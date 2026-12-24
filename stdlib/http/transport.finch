@@ -134,7 +134,7 @@ impl GreenHttp1Transport {
         let tunnelRes: Result<Void, HttpError> = if self.proxyMode == .socks5 {
             httpSocks5Tunnel(sock, authority: authority, username: self.proxyUsername, password: self.proxyPassword)
         } else {
-            httpConnectTunnel(sock, authority: authority, username: self.proxyUsername, password: self.proxyPassword)
+            httpConnectTunnel(sock, proxyAddress: self.proxyAddress, authority: authority, username: self.proxyUsername, password: self.proxyPassword)
         }
         match tunnelRes {
             case .ok(_) => {
@@ -186,8 +186,8 @@ impl HttpTransport for NativeHttpTransport {
         }
         validateBufferedRequest(current)?
         var redirects = 0
+        var source = Url.parse(current.url)?
         while true {
-            let source = Url.parse(current.url)?
             // One native exchange per hop. libcurl never follows a redirect.
             // Finch applies the same policy as the streaming client before it
             // constructs the next request.
@@ -195,10 +195,11 @@ impl HttpTransport for NativeHttpTransport {
             let response = httpDecodeNativeResponseWire(rt_http_exchange(
                 current.method.asString(), current.url, wire
             ))?
-            guard let next = current.nextRedirect(
+            guard let next = current.nextRedirectUrl(
                 from: source, status: response.status, headers: response.headers, remaining: 5 - redirects
             )? else { return .ok(response) }
-            current = next
+            current = next.0
+            source = next.1
             redirects += 1
         }
         return .err(.protocolError("missing redirected HTTP response"))
@@ -238,29 +239,39 @@ impl Request {
     func nextRedirect(
         from source: Url, status: Int, headers: Headers, remaining: Int
     ) -> Result<Request?, HttpError> {
+        self.nextRedirectUrl(from: source, status: status, headers: headers, remaining: remaining)
+            .map { pair in pair.map { p in p.0 } }
+    }
+
+    func nextRedirectUrl(
+        from source: Url, status: Int, headers: Headers, remaining: Int
+    ) -> Result<(Request, Url)?, HttpError> {
         guard self.followRedirects, remaining > 0 else { return .ok(nil) }
         guard let location = httpRedirectLocation(status, headers) else { return .ok(nil) }
         if headers.getAll("location").count != 1 { return .err(.protocolError("multiple redirect targets")) }
-        let next = self.redirected(from: source, status: status, to: location)?
-        let target = Url.parse(next.url)?
+        let (next, target) = self.redirectedTo(from: source, status: status, to: location)?
         if source.isTls() && !target.isTls() { return .ok(nil) }
         if !next.body.isEmpty && !sameOrigin(source, target) { return .ok(nil) }
-        return .ok(.some(next))
+        return .ok(.some((next, target)))
     }
 
     // Apply the same rules before the next buffered or streaming exchange.
     func redirected(from source: Url, status: Int, to location: String) -> Result<Request, HttpError> {
-        let target = httpResolveRedirect(source, location)
-        let destination = Url.parse(target)?
+        self.redirectedTo(from: source, status: status, to: location).map { pair in pair.0 }
+    }
+
+    func redirectedTo(from source: Url, status: Int, to location: String) -> Result<(Request, Url), HttpError> {
+        let destination = httpResolveRedirectUrl(source, location)?
+        let target = destination.toString()
         let useGet = (status == 303 && self.method != .head) ||
             ((status == 301 || status == 302) && self.method == .post)
         let stays = sameOrigin(source, destination)
         let kept = self.headers.forRedirect(sameOrigin: stays, dropBody: useGet)
         let headers = if stays { kept } else { self.secretHeaderPolicy.apply(to: kept, leavingFor: destination)? }
         if useGet {
-            return .ok(self.copy(method: .get, url: target, headers: headers, body: []))
+            return .ok((self.copy(method: .get, url: target, headers: headers, body: []), destination))
         }
-        return .ok(self.copy(url: target, headers: headers))
+        return .ok((self.copy(url: target, headers: headers), destination))
     }
 }
 
@@ -288,23 +299,27 @@ impl SecretHeaderPolicy {
     }
 }
 
+func httpIsBodyField(_ name: String) -> Bool {
+    match name {
+        case "content-type" | "content-length" | "content-encoding" | "content-language"
+            | "content-location" | "content-range" | "content-disposition" | "last-modified"
+            | "digest" | "content-digest" | "repr-digest" | "content-md5"
+            | "transfer-encoding" | "trailer" | "expect" => true
+        case _ => false
+    }
+}
+
 impl Headers {
     // RFC 9110 section 15.4. Derive Host from the destination. Keep credentials
     // on the original origin and remove metadata along with a discarded body.
     func forRedirect(sameOrigin: Bool, dropBody: Bool) -> Headers {
-        let bodyFields = [
-            "content-type", "content-length", "content-encoding", "content-language",
-            "content-location", "content-range", "content-disposition", "last-modified",
-            "digest", "content-digest", "repr-digest", "content-md5",
-            "transfer-encoding", "trailer", "expect"
-        ]
         let kept = self.entries.filter { field in
             let name = field.name.lowercased()
             if name == "host" { return false }
             if !sameOrigin && (name == "authorization" || name == "proxy-authorization" || name == "cookie") {
                 return false
             }
-            return !dropBody || !bodyFields.contains(name)
+            return !dropBody || !httpIsBodyField(name)
         }
         return Headers(entries: kept)
     }
@@ -386,31 +401,32 @@ func httpSocks5Tunnel(
     ).mapError(httpLinkError)
 }
 
+struct PreconnectedSocket {
+    let socket: Socket
+}
+
+impl io.StreamConnector for PreconnectedSocket {
+    func connect(_ endpoint: String) -> Result<io.SocketTransport, IOError> {
+        let _ = endpoint
+        return .ok(io.SocketTransport.wrap(self.socket, chunkSize: 1))
+    }
+}
+
 func httpConnectTunnel(
     _ sock: Socket,
+    proxyAddress: String,
     authority: String,
     username: String,
     password: String
 ) -> Result<Void, HttpError> {
-    var req = f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n"
-    if !username.isEmpty {
-        let b64 = encoding.encodeBase64(f"{username}:{password}".utf8.toArray())
-        req = req + f"Proxy-Authorization: Basic {b64}\r\n"
+    let auth: String? = if !username.isEmpty {
+        .some(io.proxyBasicAuth(username: username, password: password))
+    } else {
+        nil
     }
-    req = req + "\r\n"
-    sock.writeBytes(req.utf8.toArray()).mapError(httpLinkError)?
-    let reader = HttpBufReader.create({ n in sock.read(maxBytes: n) })
-    let statusLine = reader.readHeaderLine()?
-    let parts = statusLine.split(separator: " ")
-    if parts.count < 2 || !parts[0].hasPrefix("HTTP/1.") {
-        return .err(.transport(f"malformed CONNECT proxy status '{statusLine}'"))
-    }
-    guard let code = httpParseNonNegInt(parts[1]) else {
-        return .err(.transport(f"invalid CONNECT status '{parts[1]}'"))
-    }
-    let _ = http1ReadHeaders(reader)?
-    if code < 200 || code >= 300 {
-        return .err(.transport(f"HTTP CONNECT proxy returned status {code}"))
-    }
-    return .ok(())
+    return io.HttpConnectConnector(
+        inner: PreconnectedSocket(socket: sock),
+        proxyAddress: proxyAddress,
+        proxyAuthorization: auth
+    ).connect(authority).map { _ in () }.mapError(httpLinkError)
 }

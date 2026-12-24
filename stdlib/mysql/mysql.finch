@@ -400,7 +400,10 @@ impl sql.SqlExecutor for MySqlConn {
     }
 
     func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        self.executePrepared(sqlText, params: params)
+        if params.isEmpty {
+            return self.textQuery(sqlText)
+        }
+        return self.executePrepared(sqlText, params: params)
     }
 
     // START TRANSACTION would silently commit an open transaction. Check and

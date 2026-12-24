@@ -13,6 +13,7 @@
 // ```
 
 import json
+import log
 import mem
 
 /// Destination for completed spans; must be `Send` so tracers share across green threads.
@@ -155,8 +156,7 @@ pub func formatSpanJsonLine(_ span: CompletedSpan) -> String {
 /// Escape a JSON string’s contents without the surrounding quotes.
 /// Use `json.quote(text)` when writing a complete JSON value.
 pub func escapeJsonString(_ text: String) -> String {
-    let quoted = json.quote(text)
-    return quoted.slice(utf8: 1..<(quoted.utf8.count - 1)) ?? ""
+    log.escapeJsonString(text)
 }
 
 impl SpanExporter for InMemoryExporter {
@@ -194,20 +194,7 @@ func formatTraceAttrValueJson(_ value: TraceAttrValue) -> String {
 }
 
 func formatTraceAttrsJson(_ attrs: [TraceAttr]) -> String {
-    if attrs.isEmpty { return "{}" }
-    // Updating an existing entry keeps the order stable and avoids duplicate JSON keys.
-    var positions: [String: Int] = [:]
-    var fields: [String] = []
-    for attr in attrs {
-        let field = f"{json.quote(attr.key)}:{formatTraceAttrValueJson(attr.value)}"
-        if let index = positions[attr.key] {
-            fields = fields.replacing(at: index, with: field)
-        } else {
-            positions = positions.inserting(fields.count, forKey: attr.key)
-            fields = fields.appending(field)
-        }
-    }
-    return "{" + fields.join(",") + "}"
+    log.formatJsonObject(attrs.map { attr in (attr.key, formatTraceAttrValueJson(attr.value)) })
 }
 
 func formatSpanEventsJson(_ events: [SpanEvent]) -> String {
@@ -231,5 +218,5 @@ func formatSpanStatusJson(_ status: SpanStatus) -> String {
 }
 
 func formatFloat64Json(_ value: Float64) -> String {
-    json.encode(value).unwrapOr("null")
+    log.formatFloat64Json(value)
 }

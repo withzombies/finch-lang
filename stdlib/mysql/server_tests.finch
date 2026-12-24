@@ -193,14 +193,27 @@ func myHandleTextQuery(_ stream: connections.WireStream, _ q: String, _ state: M
         return
     }
     if upper.hasPrefix("SELECT") {
-        let _ = writePacket(stream, seq: 1, payload: [2])
+        let _ = writePacket(stream, seq: 1, payload: [7])
         let _ = writePacket(stream, seq: 2, payload: myBuildColDef("id", colType: MYSQL_TYPE_LONGLONG))
         let _ = writePacket(stream, seq: 3, payload: myBuildColDef("owner", colType: MYSQL_TYPE_VAR_STRING))
-        var seq: UInt8 = 4
+        let _ = writePacket(stream, seq: 4, payload: myBuildColDef("balance", colType: MYSQL_TYPE_LONGLONG))
+        let _ = writePacket(stream, seq: 5, payload: myBuildColDef("rate", colType: MYSQL_TYPE_DOUBLE))
+        let _ = writePacket(stream, seq: 6, payload: myBuildColDef("active", colType: MYSQL_TYPE_TINY))
+        let _ = writePacket(stream, seq: 7, payload: myBuildColDef("tag", colType: MYSQL_TYPE_BLOB, charset: MYSQL_CHARSET_BINARY))
+        let _ = writePacket(stream, seq: 8, payload: myBuildColDef("note", colType: MYSQL_TYPE_VAR_STRING))
+        var seq: UInt8 = 9
         for a in state.accounts.read() {
             let rw = bytes.ByteWriter.empty()
             writeLenEncBytes(rw, f"{a.id}".utf8.toArray())
             writeLenEncBytes(rw, a.owner.utf8.toArray())
+            writeLenEncBytes(rw, f"{a.balance}".utf8.toArray())
+            writeLenEncBytes(rw, sql.formatFloat64(a.rate).utf8.toArray())
+            writeLenEncBytes(rw, (if a.active { "1" } else { "0" }).utf8.toArray())
+            writeLenEncBytes(rw, a.tag)
+            match a.note {
+                case let .some(note) => writeLenEncBytes(rw, note.utf8.toArray())
+                case nil => rw.writeU8(0xfb)
+            }
             let _ = writePacket(stream, seq: seq, payload: rw.toBytes())
             seq = UInt8((Int(seq) + 1) & 255)
         }

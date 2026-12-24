@@ -11,6 +11,7 @@
 // }
 // ```
 
+import encoding
 import random
 
 /// Immutable W3C Trace Context v1 propagation token (`trace-id`, `span-id`, `sampled`).
@@ -188,14 +189,8 @@ func nextNonZeroU64(_ counter: Atomic<Int>, salt: UInt64) -> UInt64 {
 }
 
 func parseLowerHexNibble(_ byte: UInt8) -> UInt64? {
-    let code = Int(byte)
-    if code >= 48 && code <= 57 {
-        return .some(UInt64(code - 48))
-    }
-    if code >= 97 && code <= 102 {
-        return .some(UInt64(code - 97 + 10))
-    }
-    return nil
+    if byte >= 65 && byte <= 70 { return nil }
+    return encoding.hexNibble(byte).map { n in UInt64(n) }
 }
 
 func u64ToHex16(_ value: UInt64) -> String {

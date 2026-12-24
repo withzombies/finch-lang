@@ -168,7 +168,7 @@ class Source:
         return re.search(r"\bfunc\s+$", self.text[max(0, at - 40):at]) is not None
 
     def value(self, start, end, unit=1, optional=False):
-        """Wrap the number between `start` and `end` in a factory."""
+        """Wrap the number between `start` and `end` in a factory. Returns True if it names `Duration`."""
         raw = self.text[start:end]
         new = raw.strip()
         start += len(raw) - len(raw.lstrip())
@@ -177,7 +177,8 @@ class Source:
         # A number that came from a `Duration` is one again.
         whole = re.fullmatch(r"([\w.]+(?:\([^()]*\))?)\.asMilliseconds\(\)", new)
         if whole and unit == 1 and "asMilliseconds" not in self.declared:
-            return self.edit(start, end, f"{opening}{whole[1]}{closing}")
+            self.edit(start, end, f"{opening}{whole[1]}{closing}")
+            return False
         duration = self.type_at(start)
         if NUMBER.match(new):
             self.edit(start, end, f"{opening}{duration}.{written(new, unit)}{closing}")
@@ -185,6 +186,19 @@ class Source:
             name = "seconds" if unit == 1000 else "milliseconds"
             self.edit(start, start, f"{opening}{duration}.{name}(")
             self.edit(end, end, ")" + closing)
+        return True
+
+    def valid_reader_args(self, name, args):
+        if name == "durationMillis":
+            return not args
+        if name == "elapsedMillis":
+            if not args:
+                return True
+            if len(args) == 1:
+                m = LABEL.match(self.text, args[0][0], args[0][1])
+                return m is not None and m[1] == "since"
+            return False
+        return False
 
     def scan(self, inside=None):
         for m in re.finditer(r"\bDuration\.zero(\(\))", self.text):
@@ -209,15 +223,14 @@ class Source:
                 continue
             if name in METHODS and receiver and len(args) == 1 and not LABEL.match(self.text, args[0][0], args[0][1]):
                 self.method(name, at, open_, args[0], close)
-            elif name in READERS and receiver and name not in self.declared:
+            elif name in READERS and receiver and name not in self.declared and self.valid_reader_args(name, args):
                 self.edit(at, open_ - 1, READERS[name])
                 if not self.in_prose(at):
                     self.edit(close + 1, close + 1, ".asMilliseconds()")
                 self.changed[at] = 0
             elif name == "durationMs" and len(args) == 1 and name not in self.declared and not self.is_declaration(at):
                 self.edit(at, open_ - 1, "duration")
-                self.touch(at)
-                self.value(*args[0])
+                self.changed[at] = 1 if self.value(*args[0]) else 0
             elif name == "remainingMilliseconds" and not args and not self.is_declaration(at) and name not in self.declared:
                 self.remaining(at, open_, close)
             elif name == "timedOut" and len(args) == 1 and NUMBER.match(self.text[slice(*args[0])].strip()):
@@ -225,8 +238,7 @@ class Source:
                 if re.search(r"\bcase\b[^=]*$", line):
                     self.note(at, "a pattern cannot hold a `Duration`. Bind it and compare")
                     continue
-                self.touch(at)
-                self.value(*args[0])
+                self.changed[at] = 1 if self.value(*args[0]) else 0
             elif name == "timedOut" and len(args) == 1 and re.fullmatch(r"\s*(?:let )?[a-z]\w*\s*", self.text[slice(*args[0])]):
                 line = self.text[self.text.rfind("\n", 0, at) + 1:at]
                 if re.search(r"\bcase\b[^=]*$", line) and re.search(r"\bprocess\b", self.text) and not self.is_declaration(at):
@@ -257,8 +269,7 @@ class Source:
                 self.note(at, f"{zero}. Leave out this call")
             return
         self.edit(at, open_ - 1, new)
-        self.touch(at)
-        self.value(*arg)
+        self.changed[at] = 1 if self.value(*arg) else 0
         if not NUMBER.match(value):
             self.note(at, f"{zero}. Can the value be 0 here")
 
@@ -285,34 +296,37 @@ class Source:
             if value == "Int" or key in self.declared:
                 return
             self.edit(*label, f"{SECONDS[key]}: ")
-            self.touch(at)
-            return self.value(m.end(), end, 1000)
+            self.changed[at] = 1 if self.value(m.end(), end, 1000) else 0
+            return
         if key not in CALLS:
             return
         new, kind, zero = CALLS[key]
         if self.is_declaration(at):
             if key in REQUIREMENTS and value == "Int":
-                self.edit(label[0], m.end() + 3, f"{new}: {self.type_at(at)}")
-                self.touch(at)
-                self.note(at, "the body still uses `timeoutMs` as a number")
+                int_match = re.search(r"Int\b", self.text[m.end():end])
+                if int_match:
+                    self.edit(label[0], m.end() + int_match.end(), f"{new}: {self.type_at(at)}")
+                    self.touch(at)
+                    self.note(at, "the body still uses `timeoutMs` as a number")
             return
         if key in self.declared and key not in REQUIREMENTS:
             return self.note(at, f"the program declares `{name}({m[1]}:)` itself")
         if value == "Int":  # `poll(timeoutMs: Int)` in a text
             return self.edit(label[0], end, f"{new or '_'}: {self.type_at(at)}{'?' if kind == OPTIONAL else ''}")
-        if not value or value.startswith("_"):  # `poll(timeoutMs:)` in a text
-            return self.edit(*label, f"{new}: ".rstrip() if new else "_:")
+        if not value:  # `poll(timeoutMs:)` in a text
+            return self.edit(*label, f"{new}:" if new else "_:")
+        if value.startswith("_"):  # `sleep(milliseconds: _)` in a text
+            return self.edit(*label, f"{new}: " if new else "")
         if name == "withPermit":
             # The label stays, so only a plain number is certain to be the old form.
             if not NUMBER.match(value):
                 if "Duration" not in value and re.search(r"(?i)\w(ms|millis\w*)\b", value):
-                    self.touch(at)
-                    self.value(m.end(), end)
+                    self.changed[at] = 1 if self.value(m.end(), end) else 0
                 elif "Duration" not in value:
                     self.note(at, "make sure that this is a `Duration`")
                 return
-            self.touch(at)
-            return self.value(m.end(), end)
+            self.changed[at] = 1 if self.value(m.end(), end) else 0
+            return
         literal = NUMBER.match(value)
         if literal and zero and value.startswith("-"):
             return self.note(at, "a `Duration` cannot be negative")
@@ -324,8 +338,11 @@ class Source:
                 self.note(at, f"{zero}. Leave out this argument")
             return
         self.edit(*label, f"{new}: " if new else "")
-        self.touch(at)
-        self.value(m.end(), end, optional=kind == OPTIONAL)
+        used_duration = self.value(m.end(), end, optional=kind == OPTIONAL)
+        if used_duration:
+            self.touch(at)
+        elif at not in self.changed:
+            self.changed[at] = 0
         if zero and not literal:
             self.note(at, f"{zero}. Can the value be 0 here")
 
@@ -343,7 +360,23 @@ class Source:
 
 
 IMPORT = re.compile(r"(?m)^(?P<lead>[ \t]*(?:///?[ ]?|# )?)(?P<test>@Test )?import (?P<name>[\w./]+)[^\n\\]*$")
-SHADOW = re.compile(r"\b(?:let|var)\s+time\b|\btime\s+in\b|\btime:\s|\b(?:let|var)\s*\([^)=]*\btime\b|\(time\)")
+SHADOW = re.compile(r"\b(?:let|var)\s+time\b|\btime\s+in\b|\b(?:let|var)\s*\([^)=]*\btime\b")
+
+
+def code_only(chunk):
+    """Blank out line comments and string literals so SHADOW only sees bindings."""
+    return re.sub(r'//[^\n]*|"(?:[^"\\]|\\.)*"', lambda m: " " * len(m[0]), chunk)
+
+
+def enclosing_function_span(text, at):
+    """Return (start, end) of the top-level declaration containing `at`, if any."""
+    starts = [m.start() for m in re.finditer(r"(?m)^(?:pub\s+)?(?:static\s+)?func\b", text)]
+    i = bisect_right(starts, at) - 1
+    if i < 0:
+        return None
+    start = starts[i]
+    end = starts[i + 1] if i + 1 < len(starts) else len(text)
+    return (start, end)
 
 
 def scoped_source(base, scopes, prose=lambda at: False):
@@ -355,7 +388,13 @@ def scoped_source(base, scopes, prose=lambda at: False):
         def type_at(self, at):
             for start, end in scopes:
                 if start <= at < end:
-                    return "Duration" if SHADOW.search(self.text, start, end) else "time.Duration"
+                    # For a whole-file scope, inspect the enclosing function if present.
+                    if start == 0 and end == len(self.text):
+                        span = enclosing_function_span(self.text, at)
+                        if span is not None:
+                            start, end = span
+                    chunk = code_only(self.text[start:end])
+                    return "Duration" if SHADOW.search(chunk) else "time.Duration"
             return "time.Duration"
     return Scoped(*base)
 
@@ -458,8 +497,12 @@ def finch(path, text, declared):
         # A plain import in a test file serves its helpers, which need this one too.
         has_plain = any(not m["test"] for m in own)
         test = in_tests and not (path.stem.endswith(("_tests", "_test")) and has_plain)
-        # Files of one module share their imports.
-        siblings = [p.read_text() for p in path.parent.glob("*.finch") if p != path] if in_module(path) else []
+        # Files of one module share their imports (ignore test files).
+        siblings = [
+            p.read_text()
+            for p in path.parent.glob("*.finch")
+            if p != path and not p.stem.endswith(("_tests", "_test"))
+        ] if in_module(path) else []
         shared = any(re.search(r"(?m)^import time$", s) for s in siblings)
         head = re.compile(r"(?:[ \t]*//[^\n]*\n|[ \t]*\n)*").match(text).end()
         # A documentation comment belongs to the declaration after it.
@@ -558,13 +601,20 @@ def main():
     options = parser.parse_args()
     found = [p for p in dict.fromkeys(files(options.paths)) if not p.is_symlink()]
     texts = {p: p.read_text(encoding="utf-8") for p in found}
-    declared = set().union(*(declarations(t) for p, t in texts.items() if p.suffix == ".finch"))
+    module_declared = {}
+    for p, t in texts.items():
+        if p.suffix == ".finch" and in_module(p):
+            module_declared.setdefault(p.parent, set()).update(declarations(t))
     # Production files first, so that the tests of a module see its imports.
     order = sorted(found, key=lambda p: (p.stem.endswith(("_tests", "_test")), str(p)))
     count = calls = 0
     for path in order:
-        # A guide can show the signatures of the library, so its declarations do not count.
-        own = declared | declarations(texts[path]) if path.suffix == ".rs" else declared
+        if path.suffix == ".finch":
+            own = module_declared[path.parent] if in_module(path) else declarations(texts[path])
+        elif path.suffix == ".rs":
+            own = declarations(texts[path])
+        else:
+            own = set()
         source = KINDS[path.suffix](path, texts[path], own)
         new = source.result()
         if new != texts[path]:

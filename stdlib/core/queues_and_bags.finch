@@ -69,8 +69,10 @@ pub func queueEnqueue<T>(_ queue: Queue<T>, _ item: T) -> Queue<T> {
 /// Removes and returns the front element alongside the updated queue, or `(queue, nil)` if empty.
 pub func queueDequeue<T>(_ queue: Queue<T>) -> (Queue<T>, T?) {
     if queue.front.isEmpty {
+        if queue.back.isEmpty { return (queue, nil) }
         let shifted = queue.back.reversed()
-        return (Queue(front: shifted.removingLast(), back: []), shifted.last)
+        let item = shifted.last
+        return (Queue(front: shifted.removingLast(), back: []), item)
     }
     let item = queue.front.last
     return (Queue(front: queue.front.removingLast(), back: queue.back), item)
@@ -81,8 +83,8 @@ pub func queueToArray<T>(_ queue: Queue<T>) -> [T] {
     queue.front.reversed().appending(contentsOf: queue.back)
 }
 
-/// Task-local pull cursor traversing a `Queue<T>` snapshot in FIFO order.
-/// The queue itself can be shared, and each task can open its own cursor.
+/// Task-local pull cursor traversing a `Queue<T>` or `Stack<T>` snapshot.
+/// The collection itself can be shared, and each task can open its own cursor.
 pub class QueueCursor<T> {
     let items: [T]
     var index: Int = 0
@@ -129,7 +131,8 @@ pub func stackPush<T>(_ stack: Stack<T>, _ item: T) -> Stack<T> {
 
 /// Pops the top element, returning `(remainingStack, poppedItem)` or `(stack, nil)` if empty.
 pub func stackPop<T>(_ stack: Stack<T>) -> (Stack<T>, T?) {
-    (Stack(items: stack.items.removingLast()), stack.items.last)
+    let item = stack.items.last
+    return (Stack(items: stack.items.removingLast()), item)
 }
 
 /// Returns the top element of `stack` without removing it, or `nil` if empty.
@@ -145,8 +148,7 @@ pub func stackToArray<T>(_ stack: Stack<T>) -> [T] {
 /// Task-local pull cursor traversing a `Stack<T>` snapshot from top to bottom.
 /// The stack itself can be shared, and each task can open its own cursor.
 pub class StackCursor<T> {
-    let items: [T]
-    var index: Int
+    let inner: QueueCursor<T>
 }
 
 /// An immutable multiset / frequency bag mapping hashable items to positive integer counts.
@@ -316,17 +318,12 @@ impl<T> Sequence for Queue<T> {
 
 impl<T> Cursor for StackCursor<T> {
     func next() -> T? {
-        if self.index >= self.items.count {
-            return nil
-        }
-        let value = self.items[self.index]
-        self.index += 1
-        return .some(value)
+        self.inner.next()
     }
 }
 
 impl<T> Sequence for Stack<T> {
     func iter() -> StackCursor<T> {
-        StackCursor(items: stackToArray(self), index: 0)
+        StackCursor(inner: QueueCursor(items: stackToArray(self)))
     }
 }

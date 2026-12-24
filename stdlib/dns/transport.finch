@@ -133,7 +133,7 @@ impl Question {
     func viaTcp(_ server: SocketAddress) -> Result<DnsAnswer, ResolveError> {
         if server.port() == 0 || server.port() == 853 { return .err(.invalidHost(server.description())) }
         let socket = io.Socket.connect(address: server).mapError(transportError)?
-        return self.framed(io.SocketTransport.wrap(socket))
+        return io.SocketTransport.wrap(socket).use { stream in self.framed(stream) }
     }
 
     func viaTls(

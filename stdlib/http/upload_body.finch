@@ -100,7 +100,7 @@ impl UploadRequest {
         let request = req.copy(url: url, followRedirects: false)
             .withHeader("Content-Type", media)
             .withHeader("Content-Length", f"{builder.length}")
-        return .ok((request, UploadBody(byteCount: builder.length, segments: builder.segments)))
+        return .ok((request, UploadBody(byteCount: builder.length, segments: builder.takeSegments())))
     }
 }
 
@@ -115,8 +115,16 @@ impl UploadBuilder {
     func add(_ part: UploadSegment, _ size: Int) -> Result<Void, HttpError> {
         if size < 0 || size > Int.max - self.length { return .err(.protocolError("upload is too large")) }
         self.length += size
-        self.segments = self.segments.appending(part)
+        let segments = self.takeSegments()
+        self.segments = segments.appending(part)
         return .ok(())
+    }
+
+    // Moves `segments` out so appends and final handoff keep RC == 1 in place.
+    func takeSegments() -> [UploadSegment] {
+        let segments = self.segments
+        self.segments = []
+        return segments
     }
 
     func addText(_ text: String) -> Result<Void, HttpError> {

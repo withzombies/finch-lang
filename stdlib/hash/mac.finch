@@ -123,11 +123,6 @@ impl MacAlgorithm for Blake3KeyedMac {
 
 // Private helpers
 
-func decodeAsciiLossy(_ bytes: [UInt8]) -> String {
-    // These diagnostic protocols use one question mark per non-ASCII byte.
-    strings.decodeLossy(bytes, as: .ascii).replacing("�", with: "?")
-}
-
 func decodeHmacWire(_ wire: [UInt8]) -> Result<[UInt8], String> {
     if wire.isEmpty {
         return .err("empty runtime response")
@@ -139,7 +134,7 @@ func decodeHmacWire(_ wire: [UInt8]) -> Result<[UInt8], String> {
         return .err("malformed runtime error response")
     }
     let msgBytes = wire.slice(2..<wire.count)
-    let msg = decodeAsciiLossy(msgBytes)
+    let msg = strings.decodeAsciiLossy(msgBytes)
     if msg.isEmpty {
         return .err(f"mac computation failed (code {Int(wire[1])})")
     }

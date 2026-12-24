@@ -129,7 +129,7 @@ impl ReplyLink {
             let left = wire.count - sent
             let end = if left > httpPieceBytes { sent + httpPieceBytes } else { wire.count }
             // The usual reply is one piece, and needs no copy.
-            let piece = if left == end && sent == 0 { wire } else { wire.slice(sent..<end) }
+            let piece = if sent == 0 && end == wire.count { wire } else { wire.slice(sent..<end) }
             if case let .err(error) = self.inTime({ self.link.writeBytes(piece) }) {
                 self.breakOff(endsByClosing: endsByClosing)
                 return .err(httpLinkError(error))

@@ -14,6 +14,7 @@
 // }
 // ```
 
+import log
 import mem
 
 /// Handle passed to span closures for adding attributes, events, status updates, and
@@ -21,32 +22,28 @@ import mem
 pub class ActiveSpan {
     /// Pass this to a child or call `toTraceparent()` to propagate it to another service.
     pub let context: SpanContext
-    let startInstant: Instant
-    let buffer: Mutex<ActiveSpanBuffer>
+    let recording: ActiveSpanRecording?
 }
 
 impl ActiveSpan {
     /// Appends a structured attribute to this active span.
     pub func addAttr(_ attr: TraceAttr) {
-        self.buffer.withLock { st in (st.copy(attrs: st.attrs.appending(attr)), ()) }
+        guard let rec = self.recording else { return }
+        rec.buffer.withLock { st in (st.copy(attrs: st.attrs.appending(attr)), ()) }
     }
 
-    /// Records a timestamped event with no attributes on this active span.
-    pub func addEvent(_ name: String) {
-        let empty: [TraceAttr] = []
-        self.addEvent(name, attrs: empty)
-    }
-
-    /// Records a timestamped event with structured attributes on this active span.
-    pub func addEvent(_ name: String, attrs: [TraceAttr]) {
-        let offset = Instant.now().elapsedMicros(since: self.startInstant)
+    /// Records a timestamped event with optional structured attributes on this active span.
+    pub func addEvent(_ name: String, attrs: [TraceAttr] = []) {
+        guard let rec = self.recording else { return }
+        let offset = Instant.now().elapsedMicros(since: rec.startInstant)
         let ev = SpanEvent(name: name, offsetMicros: offset, attrs: attrs)
-        self.buffer.withLock { st in (st.copy(events: st.events.appending(ev)), ()) }
+        rec.buffer.withLock { st in (st.copy(events: st.events.appending(ev)), ()) }
     }
 
     /// Sets the terminal `SpanStatus` for this active span.
     pub func setStatus(_ status: SpanStatus) {
-        self.buffer.withLock { st in (st.copy(status: status), ()) }
+        guard let rec = self.recording else { return }
+        rec.buffer.withLock { st in (st.copy(status: status), ()) }
     }
 }
 
@@ -250,13 +247,7 @@ impl Display for TraceAttr {
 
 // Text descriptions keep six fractional digits at most. JSON uses the full value.
 func formatFloat64(_ value: Float64) -> String {
-    if value.isNaN { return "NaN" }
-    var text = f"{value:.6f}"
-    if text == "-0.000000" { return "0.0" }
-    while text.hasSuffix("0") && !text.hasSuffix(".0") {
-        text = text.dropLast(1)
-    }
-    return text
+    log.formatFloat64(value)
 }
 
 // An error status recorded by the body wins over the text of the returned error.
@@ -266,6 +257,11 @@ func fallibleStatus<T, Err: Display>(_ result: Result<T, Err>, _ recorded: SpanS
         case .ok(_) => .ok
         case let .err(e) => .error(e.description())
     }
+}
+
+class ActiveSpanRecording {
+    let startInstant: Instant
+    let buffer: Mutex<ActiveSpanBuffer>
 }
 
 struct ActiveSpanBuffer {

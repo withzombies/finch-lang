@@ -101,39 +101,42 @@ impl BigDecimal {
         var sawDot = false
         var fracDigits = 0
         var digitParts: [String] = []
+        var runStart = -1
         var cur = idx
         while cur < mantissaEnd {
             let c = Int(bytes[cur])
+            if c >= 48 && c <= 57 {
+                if runStart < 0 { runStart = cur }
+                if sawDot { fracDigits += 1 }
+                cur += 1
+                continue
+            }
+            if runStart >= 0 {
+                guard let run = s.slice(utf8: runStart..<cur) else { return .err(.invalidSyntax(s)) }
+                digitParts = digitParts.appending(run)
+                runStart = -1
+            }
             if c == 95 {
                 cur += 1
                 continue
             }
-            if c == 46 {
-                if sawDot {
-                    return .err(.invalidSyntax(s))
-                }
+            if c == 46 && !sawDot {
                 sawDot = true
                 cur += 1
                 continue
             }
-            if c < 48 || c > 57 {
-                return .err(.invalidSyntax(s))
-            }
-            guard let ch = s.slice(utf8: cur..<(cur + 1)) else {
-                return .err(.invalidSyntax(s))
-            }
-            digitParts = digitParts.appending(ch)
-            if sawDot {
-                fracDigits += 1
-            }
-            cur += 1
+            return .err(.invalidSyntax(s))
+        }
+        if runStart >= 0 {
+            guard let run = s.slice(utf8: runStart..<mantissaEnd) else { return .err(.invalidSyntax(s)) }
+            digitParts = digitParts.appending(run)
         }
 
         if digitParts.isEmpty {
             return .err(.invalidSyntax(s))
         }
 
-        let digitStr = digitParts.join("")
+        let digitStr = if digitParts.count == 1 { digitParts[0] } else { digitParts.join("") }
         let mag = BigUInt.parseRadix(digitStr, radix: 10)?
         let unscaled = canonicalBigInt(sign, mag)
         guard let scale = fracDigits.checkedSubtract(expAdjust) else { return .err(.overflow) }

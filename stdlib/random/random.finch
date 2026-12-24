@@ -178,12 +178,14 @@ pub trait RandomSource {
         if count < 0 || count > 67108864 { return .err(.invalidByteCount(count)) }
         var out: [UInt8] = []
         while out.count < count {
-            let block = endian.encodeU64(self.nextU64(), order: .little)
+            var word = self.nextU64()
             let remaining = count - out.count
-            if remaining < 8 {
-                out = out.appending(contentsOf: block.slice(0..<remaining))
-            } else {
-                out = out.appending(contentsOf: block)
+            let take = if remaining < 8 { remaining } else { 8 }
+            var i = 0
+            while i < take {
+                out = out.appending(UInt8(word & 255))
+                word = word >> 8
+                i += 1
             }
         }
         return .ok(out)

@@ -49,12 +49,12 @@ func pgBatchNeedsFewRoundTripsInATransaction() {
     let insert = "INSERT INTO birds VALUES ($1)"
     onPgBatchServer { db, server in
         #expect(sql.execBatchTransactional(db, insert, batch: pgLists(300)) == .ok(300))
-        // Two groups. The first list of each travels alone.
-        #expect([server.count(80), server.count(66), server.count(83)] == [2, 300, 4])
+        // Two groups. The first list of each travels alone, with one Describe per group.
+        #expect([server.count(80), server.count(66), server.count(68), server.count(83)] == [2, 300, 2, 4])
     }
     onPgBatchServer { db, server in
         #expect(sql.execBatch(db, insert, batch: pgLists(300)) == .ok(300))
-        #expect([server.count(80), server.count(66), server.count(83)] == [2, 300, 300])
+        #expect([server.count(80), server.count(66), server.count(68), server.count(83)] == [2, 300, 2, 300])
     }
     // Another type needs the text again.
     onPgBatchServer { db, server in
