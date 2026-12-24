@@ -106,8 +106,15 @@ struct ReplyLink {
 }
 
 impl ReplyLink {
+    // The client must not take the first part of a reply for the whole. If it has a
+    // length or chunks, the missing end tells, and closing always arrives. macOS can
+    // lose a reset when the client's buffer is full, so use it only without them.
+    func breakOff(endsByClosing: Bool) {
+        if endsByClosing { self.link.reset() } else { self.link.abort() }
+    }
+
     // A client that is too slow loses the connection at once.
-    func send(_ wire: [UInt8]) -> Result<Void, HttpError> {
+    func send(_ wire: [UInt8], endsByClosing: Bool = false) -> Result<Void, HttpError> {
         if self.limitMs == 0 { return self.link.writeBytes(wire).mapError(httpLinkError) }
         var sent = 0
         while sent < wire.count {
@@ -115,7 +122,10 @@ impl ReplyLink {
             let end = if left > httpPieceBytes { sent + httpPieceBytes } else { wire.count }
             // The usual reply is one piece, and needs no copy.
             let piece = if left == end && sent == 0 { wire } else { wire.slice(sent..<end) }
-            self.inTime { self.link.writeBytes(piece) }.mapError(httpLinkError)?
+            if case let .err(error) = self.inTime({ self.link.writeBytes(piece) }) {
+                self.breakOff(endsByClosing: endsByClosing)
+                return .err(httpLinkError(error))
+            }
             sent = end
         }
         return .ok(())
@@ -124,10 +134,12 @@ impl ReplyLink {
     // Closing a TLS connection sends an alert, which can wait like any write.
     func close() {
         if self.limitMs > 0 && self.link.isSecure() {
-            _ = self.inTime { () -> Result<Void, IOError> in
+            let told = self.inTime { () -> Result<Void, IOError> in
                 self.link.close()
                 return .ok(())
             }
+            // The system still delivers the reply.
+            if told.isErr { self.link.abort() }
         } else {
             self.link.close()
         }
@@ -138,10 +150,7 @@ impl ReplyLink {
         match done {
             case .ok(_) => { return .ok(()) }
             case let .err(.operation(error)) => { return .err(error) }
-            case .err(.expired) => {
-                self.link.abort()
-                return .err(.other("the client did not take its reply in time"))
-            }
+            case .err(.expired) => { return .err(.other("the client did not take its reply in time")) }
         }
     }
 }

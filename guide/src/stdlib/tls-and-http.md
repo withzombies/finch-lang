@@ -208,7 +208,7 @@ codecs are separate from connection negotiation.
 | `HttpTransport: Send` | Pluggable transport trait implemented by `NativeHttpTransport` (`libcurl` HTTPS/H1.1/H2/H3), `GreenHttp1Transport` (pure-Finch H1.1 with chunked transfer, automatic `compress.gunzip`, redirects, SOCKS5 & HTTP `CONNECT` proxies), and `MockHttpTransport`. |
 | `Client<T>` & top-level helpers | `defaultClient()`, `resilientClient(...)`, `bearerClient(token:...)`, `mockClient(...)`, `clientWithTransport`, `clientWithBaseUrl`, `get`, `postText`, `postJson`, `getJson`, `send`. |
 | Client aliases & fluent builders | `NativeClient`, `ResilientClient`, `AuthenticatedClient`, `MockClient`, plus `.withBaseUrl`, `.withDefaultHeaders`, `.withDefaultHeader`, `.withUserAgent`, `.withBearerAuth`, `.withRetries`. |
-| Server | `Router`, `HttpHandler`, `Intake`, `Answer`, `Refusal`, `UpgradeReply`, `Server.bind(_:maxInFlight:)`, `serve(_:until:)` and the fixed-count helpers `serveOnce`, `serveN` and `serveConcurrent`. |
+| Server | `Router`, `HttpHandler`, `Intake`, `Answer`, [`BodyWriter`](#sending-a-reply-in-pieces), `Refusal`, `UpgradeReply`, `Server.bind(_:maxInFlight:)`, `serve(_:until:)` and the fixed-count helpers `serveOnce`, `serveN` and `serveConcurrent`. |
 | Streaming | `StreamingTransport`, `Client.withResponseBody`, `BodyReader` and `writeHttp1Body`. |
 | Files | `uploadFile`, `MultipartForm`, `UploadRequest`, `UploadProgress`, `UploadTransport` and `download`. |
 | Forms | [`MultipartReader`, `Part`](#reading-a-form-with-files) and `BodyReader.over` for a body in memory. |
@@ -771,6 +771,82 @@ func invalid() {
 }
 ```
 
+### Sending a reply in pieces
+
+A large export should not have to fit in memory either. A route added with
+`answer` returns an `Answer`, and `Answer.stream` makes one whose body your
+block writes:
+
+```finch
+import http
+
+func reports() -> Result<http.Router, http.HttpError> {
+    http.Router.builder()
+        .answer(.get, "/report.csv") { route in
+            http.Answer.stream(contentType: "text/csv") { out in
+                for row in 0..<1_000_000 { out.writeAll(f"{row},wren\n".utf8.toArray())? }
+                return .ok(())
+            }
+        }
+        .build()
+}
+```
+
+`out` is a `BodyWriter`. It collects about 16 KiB and then sends them, so
+small writes cost little. `out.flush()` sends at once. A write waits while
+the client is not ready, so the memory stays the same for every size, and
+[`writeTimeoutMs`](#clients-that-read-slowly) applies to each piece.
+
+If you know the size, pass `length:`, and a browser can show progress. You
+must then write exactly that many bytes. For another status, use
+`copy(status:)`. The request body has been read before your handler runs.
+`answer` takes `atMost:` for [its limit](#a-body-limit-for-one-route), and a
+`receive` block can return a stream too.
+
+**Pass on every error with `?`.** The status goes out with the first piece,
+and it cannot be taken back. So the time of a failure decides:
+
+| When the block fails | The client gets |
+| --- | --- |
+| Before the first piece or `flush` | `500` through `refused` |
+| Later | A reply that breaks off, so it knows that the body is not complete |
+
+A wrong `length` counts as a failure, even if the block returns `.ok`. The
+server does not report the error anywhere, so log it in the block.
+
+When the client leaves, the next write fails and your block ends through
+`?`. A block that only computes or waits goes on until it writes. When the
+server stops, it cancels blocks that still run after `graceMs`. Put
+cleanup into `scoped` or a `Drop`, which run in each case.
+
+A `HEAD` request needs a route of its own, `answer(.head, ...)`, as every
+method does. The client gets only the headers, and the block does not run. The
+statuses 204 and 304 cannot have a body, so a stream with one of them becomes
+a `500`. Use `Answer.from(http.Response.statusOnly(204))` there.
+
+An HTTP/1.0 client gets a body without `length` that ends when the
+connection closes. If the block fails, the server resets the connection, since
+nothing else tells such a client that the end is missing. macOS can lose the
+reset if the client is behind. The client then waits until its own time limit.
+Pass `length:` if you serve such clients.
+
+The writer belongs to the block. After the block each write returns
+`.closed`. **Reject** writing from another task, because the bytes have one
+order. Prepare the parts in several tasks and write them in the block.
+
+```finch,compile_fail
+import http
+
+func invalid() {
+    let _ = http.Answer.stream(contentType: "text/plain") { out in
+        withScope { scope in
+            scope.spawn { _ = out.writeAll([97]) }
+        }
+        return .ok(())
+    }
+}
+```
+
 ### Deciding before the body arrives
 
 A `Router` is an `HttpHandler`. The server calls `begin` on a handler when
@@ -786,8 +862,8 @@ the headers have arrived. `request.body` is empty at this point, and
 
 Each way ends in an `Answer`, which has a status, headers and a body. Make
 one with `Answer.text` or `Answer.from(response)`. `answer.whole()` gives
-the `Response` back, which you can keep or compare. The server cannot send
-an `AnswerBody.pieces` yet and answers `500` in its place.
+the `Response` back, which you can keep or compare. It gives `nil` for a
+[reply in pieces](#sending-a-reply-in-pieces).
 
 The default `begin` collects the body and calls `handle`, so a handler that
 only has `handle` works as before.
@@ -803,7 +879,7 @@ short text such as `413 Content Too Large`.
 #### Wrapping a handler
 
 A handler around another one must pass on all four methods. If it forgets
-`begin`, a `receive` route answers `501`. To do something with the answer,
+`begin`, `receive` and `answer` routes give `501`. To do something with the answer,
 wrap the blocks too, because they run after `begin` has returned.
 
 ```finch
@@ -841,6 +917,34 @@ If a wrapper counts requests in progress, release the place in the `Drop` of
 an object that the blocks capture. A block may never run, for example when
 the body is too large. The server lets go of the blocks and the answer
 before it reads and drops what a refused client still sends.
+
+A reply in pieces is written after all these blocks have returned. To see
+its end, or to change its bytes, wrap its block as well. This one compresses
+and writes a line in a log:
+
+```finch
+import compress
+import http
+
+func zipped(_ answer: http.Answer, log: (String) -> Void) -> http.Answer {
+    guard case let .pieces(_, run) = answer.body else { return answer }
+    return answer.withHeader("Content-Encoding", "gzip").copy(body: .pieces(length: nil, { out in
+        let sent = compress.gzipWriter(out).use { zip in run(http.BodyWriter.over(zip)) }.andThen { _ in out.flush() }
+        log(if sent.isOk { "sent" } else { "broken" })
+        return sent
+    }))
+}
+```
+
+`BodyWriter.over` gives the inner block a writer that ends in yours. Its
+`flush` does nothing here, because gzip keeps data back until the end. Do not
+compress a stream whose client waits for each part. For a wrapper that can
+pass a flush on, use `BodyWriter.over(sink) { out.flush() }`.
+
+After `out.flush()` the operating system has the bytes. That does not mean
+that the client received them. If the server cancels the connection, only
+exit actions run, and no line is written. For `HEAD` the block does not run,
+so log that when you wrap.
 
 ### Serving a fixed number of requests
 

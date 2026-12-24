@@ -68,24 +68,46 @@ pub struct Answer {
 pub enum AnswerBody {
     /// All bytes.
     case whole([UInt8])
-    /// A block that writes the body. **The server cannot send these yet and
-    /// answers `500`.** The case exists so that a wrapper can handle it now.
+    /// A block that writes the body. The server sends it while the block runs, on
+    /// the same task. `length` is its exact size, if it is known.
     case pieces(length: Int?, (BodyWriter) -> Result<Void, IOError>)
 }
 
-/// Where the block of `AnswerBody.pieces` writes its body.
-/// Task-local, because the bytes of a body have one order.
+/// Where the block of `AnswerBody.pieces` writes its body. It collects about
+/// 16 KiB and then sends them. A write waits while the client is not ready, so the
+/// body never fills the memory. After a failure every later write fails too.
+/// Task-local, because the bytes of a body have one order. It ends with its block.
 pub class BodyWriter {
     let send: ([UInt8]) -> Result<Void, IOError>
+    let push: () -> Result<Void, IOError>
+    var open: Bool = true
 }
 
 impl BodyWriter {
-    /// Sends everything that was written so far.
-    pub func flush() -> Result<Void, IOError> { .ok(()) }
+    /// Writes to `sink`, one call for each write. Use it to run a block of
+    /// `AnswerBody.pieces` in a test, or in a wrapper that changes the bytes.
+    /// `flush` does nothing.
+    pub static func over<W: io.ByteWriter>(_ sink: W) -> BodyWriter {
+        BodyWriter(send: { data in sink.writeAll(data) }, push: { .ok(()) })
+    }
+
+    /// The same with a block for `flush`. A wrapper passes it on to the writer that
+    /// it was given.
+    pub static func over<W: io.ByteWriter>(_ sink: W, flush: () -> Result<Void, IOError>) -> BodyWriter {
+        BodyWriter(send: { data in sink.writeAll(data) }, push: { flush() })
+    }
+
+    /// Sends everything that was written so far, and the status if it has not been sent.
+    pub func flush() -> Result<Void, IOError> {
+        guard self.open else { return .err(.closed) }
+        let push = self.push
+        return push()
+    }
 }
 
 impl io.ByteWriter for BodyWriter {
     func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
+        guard self.open else { return .err(.closed) }
         let send = self.send
         return send(chunk)
     }
@@ -122,6 +144,24 @@ impl Answer {
     /// A plain-text answer.
     pub static func text(_ status: Int, _ text: String) -> Answer {
         Answer.from(Response.text(status, text))
+    }
+
+    /// An answer with status 200 whose body `write` makes piece by piece. The
+    /// status goes out with the first piece, after about 16 KiB or a `flush`. If the
+    /// block fails before that, the client gets `500`. If it fails later, the
+    /// reply breaks off, so that the client knows that the body is not complete.
+    /// Use `copy(status:)` for another status.
+    pub static func stream(contentType: String, write: (BodyWriter) -> Result<Void, IOError>) -> Answer {
+        Answer(status: 200, headers: Headers.empty().set("Content-Type", contentType), body: .pieces(length: nil, write))
+    }
+
+    /// The same for a body of exactly `length` bytes, so that a browser can show
+    /// progress. Writing one more is an error, and so is ending with fewer.
+    pub static func stream(
+        contentType: String, length: Int, write: (BodyWriter) -> Result<Void, IOError>
+    ) -> Answer {
+        Answer(status: 200, headers: Headers.empty().set("Content-Type", contentType),
+            body: .pieces(length: .some(length), write))
     }
 
     /// Returns a copy with header `name` set to `value`.

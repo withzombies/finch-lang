@@ -212,14 +212,14 @@ struct Noting { let inner: Router; let calls: Calls }
 impl HttpHandler for Noting {
     func handle(_ request: Request) -> Response { self.inner.handle(request) }
     func begin(_ request: Request) -> Intake {
-        if request.url == "/pieces" { return .answer(Answer(status: 200, headers: Headers.empty(), body: .pieces(length: nil, { _ in .ok(()) }))) }
+        if request.url == "/pieces" { return .answer(Answer(status: 200, headers: Headers.empty(), body: .pieces(length: .some(-1), { _ in .ok(()) }))) }
         return self.inner.begin(request)
     }
     func refused(_ refusal: Refusal) -> Answer {
         let url = refusal.request.map { r in r.url } ?? "nobody"
         self.calls.add(f"{refusal.status} {url}")
         if url == "/own" { tasks.sleep(milliseconds: 10_000) }
-        if url == "/short" { return Answer(status: 200, headers: Headers.empty(), body: .pieces(length: nil, { _ in .ok(()) })) }
+        if url == "/short" { return Answer(status: 200, headers: Headers.empty(), body: .pieces(length: .some(-1), { _ in .ok(()) })) }
         return Answer.text(refusal.status, f"shaped {refusal.text}").withHeader("X-Request-Id", "7")
     }
 }

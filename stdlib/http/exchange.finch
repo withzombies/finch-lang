@@ -179,7 +179,7 @@ impl<H: HttpHandler> Exchange<H> {
                 // Nobody asked anything, or nobody waits for an answer.
                 if why == .clientLeft || (why == .tooSlow && self.clock.received == 0) { return Ended(error: .some(error)) }
                 let status = if why == .tooSlow { 408 } else { httpRefusalStatus(error) }
-                return self.finish(self.refusal(status, nil), nil, nil, unknownRest: true, error: .some(error))
+                return self.refuseWith(status, nil, nil, error, unknownRest: true)
             }
         }
     }
@@ -188,8 +188,7 @@ impl<H: HttpHandler> Exchange<H> {
         let request = head.request
         if head.oddExpectation {
             let rest = head.bodyIfAny(self.reader, atMost: 0)
-            return self.finish(self.refusal(417, .some(request)), .some(request), rest,
-                error: .some(.protocolError("unknown expectation")))
+            return self.refuseWith(417, .some(request), rest, .protocolError("unknown expectation"))
         }
         if asksToUpgrade(head, self.reader), let reply = self.handler.upgrade(request) {
             return Ended(error: switchProtocol(self.reply, self.reader, request, reply, self.stopping).err())
@@ -198,16 +197,16 @@ impl<H: HttpHandler> Exchange<H> {
         match self.handler.begin(request) {
             case let .answer(answer) => {
                 let rest = head.bodyIfAny(self.reader, atMost: 0)
-                return self.finish(answer, .some(request), rest)
+                return self.finish(answer, request, rest)
             }
             case let .collect(atMost, run) => {
-                if !head.hasBody() { return self.finish(run(request), .some(request), nil) }
+                if !head.hasBody() { return self.finish(run(request), request, nil) }
                 let body = head.body(self.reader, atMost: atMost ?? self.reader.maxBodyBytes)
                 self.clock.startBody()
                 match body.collectRequest() {
                     case let .ok(bytes) => {
                         let whole = request.copy(body: bytes, bodyUnread: false)
-                        return self.finish(run(whole), .some(request), .some(body))
+                        return self.finish(run(whole), request, .some(body))
                     }
                     case let .err(error) => {
                         return self.refuse(httpBodyFailure(error, self.reader, self.clock), request, .some(body), error)
@@ -223,11 +222,11 @@ impl<H: HttpHandler> Exchange<H> {
                 let source = BodyReader(pull: { n in incoming.pull(n) }, incoming: .some(incoming))
                 let made = scoped { run(source) } onExit: { source.open = false }
                 match made {
-                    case let .ok(answer) => { return self.finish(answer, .some(request), body) }
+                    case let .ok(answer) => { return self.finish(answer, request, body) }
                     case let .err(error) => {
                         let reason = incoming.error ?? httpLinkError(error)
                         if let why = source.failure { return self.refuse(why, request, body, reason) }
-                        return self.finish(self.refusal(500, .some(request)), .some(request), body, error: .some(reason))
+                        return self.refuseWith(500, .some(request), body, reason)
                     }
                 }
             }
@@ -241,32 +240,54 @@ impl<H: HttpHandler> Exchange<H> {
             case .tooSlow => 408
             case .malformed => 400
         }
-        return self.finish(self.refusal(status, .some(request)), .some(request), body, error: .some(error))
+        return self.refuseWith(status, .some(request), body, error)
     }
 
-    // What the handler makes of a refusal, or the short text if it fails.
-    func refusal(_ status: Int, _ request: Request?) -> Answer {
+    // The client gets what the handler makes of a refusal, or the short text if
+    // that fails. The handler is asked once.
+    func refuseWith(
+        _ status: Int, _ request: Request?, _ body: HttpBodyState?, _ error: HttpError, unknownRest: Bool = false
+    ) -> Ended {
+        // Never `100 Continue` after a final answer.
+        self.reader.asks = false
         let text = f"{status} {httpReasonPhrase(status)}"
         let refusal = Refusal(status: status, text: text, request: request)
         let made: Result<Answer, TimeoutError<Never>> = tasks.withTimeout(milliseconds: self.refusedMs) {
             .ok(self.handler.refused(refusal))
         }
-        if case let .ok(answer) = made, case .whole(_) = answer.body { return answer }
-        return Answer.text(status, text)
+        let method = request.map { r in r.method } ?? .get
+        var sent = self.send(made.unwrapOr(Answer.text(status, text)), method)
+        if case .nothing(_) = sent { sent = self.send(Answer.text(status, text), method) }
+        if case .all = sent { return self.after(body, unknownRest: unknownRest, error: .some(error)) }
+        return Ended(error: .some(error))
     }
 
-    func finish(
-        _ answer: Answer, _ request: Request?, _ body: HttpBodyState?, unknownRest: Bool = false, error: HttpError? = nil
-    ) -> Ended {
-        // Never `100 Continue` after a final answer.
+    func finish(_ answer: Answer, _ request: Request, _ body: HttpBodyState?) -> Ended {
         self.reader.asks = false
-        guard let response = answer.whole() else {
-            return self.finish(self.refusal(500, request), request, body, error: .some(.protocolError("a body in pieces")))
+        match self.send(answer, request.method) {
+            case .all => { return self.after(body, unknownRest: false, error: nil) }
+            case let .nothing(error) => { return self.refuseWith(500, .some(request), body, error) }
+            case let .broken(error) => { return Ended(error: .some(error)) }
         }
-        let method = request.map { r in r.method } ?? .get
-        if case let .err(lost) = http1WriteReply(self.reply, method: method, response: response) {
-            return Ended(error: .some(error ?? lost))
+    }
+
+    func send(_ answer: Answer, _ method: Method) -> Sent {
+        match answer.body {
+            case let .whole(bytes) => {
+                let response = Response(status: answer.status, version: .http1_1, headers: answer.headers, body: bytes)
+                if case let .err(error) = http1WriteReply(self.reply, method: method, response: response) {
+                    return .broken(error)
+                }
+                return .all
+            }
+            case let .pieces(length, run) => {
+                return httpSendPieces(self.reply, answer, length: length, http1_0: self.reader.http1_0,
+                    isHead: method == .head, run)
+            }
         }
+    }
+
+    func after(_ body: HttpBodyState?, unknownRest: Bool, error: HttpError?) -> Ended {
         let left = unknownRest || (body.map { state in !state.ended() } ?? false)
         if !left || self.reader.eof { return Ended(error: error) }
         return Ended(error: error, rest: .some(RefusedClient.after(self.reply, self.reader, self.clock, body)))

@@ -1,0 +1,485 @@
+// Replies in pieces. The clients are raw sockets, because the end of a reply is
+// what matters: complete, cut off, or a broken connection.
+
+@Test import compress
+
+// What a client gets, and whether the connection ended without an error.
+struct Got { let text: String; let clean: Bool }
+
+impl Got {
+    // As a client that follows the rules of HTTP sees it.
+    func complete() -> Bool {
+        let parts = self.text.split(separator: "\r\n\r\n")
+        let head = parts.get(0) ?? ""
+        if head.contains("Transfer-Encoding: chunked") { return self.text.hasSuffix("\r\n0\r\n\r\n") }
+        for line in head.split(separator: "\r\n") {
+            if line.hasPrefix("Content-Length: ") {
+                let count = httpParseNonNegInt(line.split(separator: " ").get(1) ?? "").unwrapOr(-1)
+                return self.text.utf8.count == head.utf8.count + 4 + count
+            }
+        }
+        return self.clean
+    }
+}
+
+impl Site {
+    func fetch(_ request: String) -> Result<Got, IOError> { .ok((self.open(request)?).use { link in ending(link) }) }
+}
+
+func ending(_ link: tls.SocketLink) -> Got {
+    var text = ""
+    while true {
+        match textFrom(link) {
+            case let .ok(part) => {
+                if part.isEmpty { return Got(text: text, clean: true) }
+                text = text + part
+            }
+            case .err(_) => { return Got(text: text, clean: false) }
+        }
+    }
+}
+
+// Reads on from the middle. macOS can lose a reset when the buffer of the client is
+// full. That client waits, but it does not take the reply for complete either.
+func neverComplete(_ link: tls.SocketLink, _ version: String) -> Bool {
+    let got: Result<Got, TimeoutError<Never>> = tasks.withTimeout(milliseconds: 2_000) { .ok(ending(link)) }
+    guard case let .ok(rest) = got else { return version == "1.0" }
+    // Without chunks, only an error tells.
+    return if version == "1.0" { !rest.clean } else { !rest.text.hasSuffix("0\r\n\r\n") }
+}
+
+func ask(_ path: String, _ method: String = "GET", _ version: String = "1.1") -> String {
+    f"{method} {path} HTTP/{version}\r\nHost: b\r\n\r\n"
+}
+
+func some(_ count: Int) -> [UInt8] { "x".repeating(count).utf8.toArray() }
+
+// Notes the cleanup of a block, also after a cancellation, when it cannot wait.
+class Ends { let count: Atomic<Int> = Atomic(0); let bytes: Atomic<Int> = Atomic(0); let lines: Calls = Calls() }
+
+impl Ends {
+    func reached(_ count: Int) -> Bool {
+        for _ in 0..<500 {
+            if self.count.read() == count { return true }
+            tasks.sleep(milliseconds: 10)
+        }
+        return false
+    }
+}
+
+func counting(_ ends: Ends) -> Answer {
+    Answer.stream(contentType: "text/plain") { out in
+        _ = ends.count.add(1)
+        for n in 0..<3 { out.writeAll(f"{n}\n".utf8.toArray())? }
+        return .ok(())
+    }
+}
+
+func streamRouter(_ ends: Ends, _ go: tasks.Cancellation) -> Result<Router, HttpError> {
+    let text = "text/plain"
+    return Router.builder()
+        .get("/quick") { _ in Response.ok("quick") }
+        .answer(.get, "/count") { _ in counting(ends) }
+        .answer(.head, "/count") { _ in counting(ends) }
+        .answer(.post, "/echo", atMost: 5) { route in
+            let data = route.request.body
+            return Answer.stream(contentType: text, length: data.count) { out in out.writeAll(data) }.copy(status: 201)
+        }
+        .answer(.get, "/none") { _ in Answer.stream(contentType: text) { _ in .ok(()) } }
+        .answer(.get, "/large/{size}") { route in
+            let size = httpParseNonNegInt(route.pathParam("size") ?? "").unwrapOr(0)
+            return Answer.stream(contentType: text) { out in
+                out.writeAll(some(10))?
+                out.writeAll(some(size))?
+                out.writeAll([])?
+                return out.writeAll(some(10))
+            }
+        }
+        .answer(.get, "/waits") { _ in
+            Answer.stream(contentType: text) { out in
+                out.writeAll("first".utf8.toArray())?
+                out.flush()?
+                while !go.isCancelled() { tasks.sleep(milliseconds: 5) }
+                return out.writeAll("last".utf8.toArray())
+            }
+        }
+        // Fails after `sent` bytes, which were flushed or not.
+        .answer(.get, "/fails/{sent}/{flush}") { route in
+            let sent = httpParseNonNegInt(route.pathParam("sent") ?? "").unwrapOr(0)
+            let flushes = route.pathParam("flush") == .some("yes")
+            return Answer.stream(contentType: text) { out in
+                out.writeAll(some(sent))?
+                if flushes { out.flush()? }
+                return .err(.other("the secret path"))
+            }
+        }
+        // Announces 5 bytes, writes others, and overlooks the error.
+        .answer(.get, "/announced/{sent}/{flush}") { route in
+            let sent = httpParseNonNegInt(route.pathParam("sent") ?? "").unwrapOr(0)
+            let flushes = route.pathParam("flush") == .some("yes")
+            return Answer.stream(contentType: text, length: 5) { out in
+                out.writeAll(some(4))?
+                if flushes { out.flush()? }
+                let rest = out.writeAll(some(sent - 4))
+                #expect(rest.isErr == (sent > 5))
+                if rest.isErr { #expect(out.writeAll(some(1)).isErr && out.flush().isErr) }
+                return .ok(())
+            }
+        }
+        .answer(.get, "/status/{code}") { route in
+            let code = httpParseNonNegInt(route.pathParam("code") ?? "").unwrapOr(0)
+            return Answer.stream(contentType: text) { _ in
+                _ = ends.count.add(1)
+                return .ok(())
+            }.copy(status: code)
+        }
+        .answer(.get, "/negative") { _ in Answer.stream(contentType: text, length: -1) { _ in .ok(()) } }
+        .answer(.get, "/header") { _ in
+            Answer.stream(contentType: text) { _ in .ok(()) }.withHeader("X-A", "1\r\nX-B: 2")
+        }
+        .answer(.get, "/endless") { _ in
+            Answer.stream(contentType: text) { out in
+                scoped {
+                    let piece = some(16_384)
+                    while true {
+                        out.writeAll(piece)?
+                        _ = ends.bytes.add(piece.count)
+                    }
+                    return .ok(())
+                } onExit: { _ = ends.count.add(1) }
+            }
+        }
+        .answer(.get, "/silent") { _ in
+            Answer.stream(contentType: text) { out in
+                scoped {
+                    out.writeAll("first".utf8.toArray())?
+                    out.flush()?
+                    tasks.sleep(milliseconds: 60_000)
+                    return .ok(())
+                } onExit: { _ = ends.count.add(1) }
+            }
+        }
+        .build()
+}
+
+func withStreams(
+    _ limits: Limits, _ body: (Site, Ends, tasks.Cancellation) -> Result<Bool, IOError>
+) -> Bool {
+    let (ends, go) = (Ends(), tasks.Cancellation())
+    guard let router = streamRouter(ends, go).ok() else { return false }
+    return withSite(limits, router) { site in body(site, ends, go) }
+}
+
+@Test
+func aReplyInPiecesArrivesWhole() {
+    for secure in [false, true] {
+        let passed = withStreams(Limits(secure: secure)) { site, ends, _ in
+            let chunks = site.fetch(ask("/count"))?
+            #expect(chunks.clean && chunks.text.contains("Transfer-Encoding: chunked\r\n"))
+            #expect(!chunks.text.contains("Content-Length") && chunks.text.contains("Content-Type: text/plain\r\n"))
+            // Small writes travel together.
+            #expect(chunks.text.hasSuffix("\r\n\r\n6\r\n0\n1\n2\n\r\n0\r\n\r\n"))
+            let known = site.fetch(post("/echo", "Content-Length: 5", "hello"))?
+            #expect(known.text.hasPrefix("HTTP/1.1 201 ") && known.text.contains("Content-Length: 5\r\n"))
+            #expect(known.clean && known.text.hasSuffix("\r\n\r\nhello") && !known.text.contains("chunked"))
+            let empty = site.fetch(ask("/none"))?
+            #expect(empty.clean && empty.text.hasSuffix("\r\n\r\n0\r\n\r\n") && status(empty.text) == "200")
+            // HTTP/1.0 knows no chunks.
+            let old = site.fetch(ask("/count", "GET", "1.0"))?
+            #expect(old.clean && old.text.hasSuffix("\r\n\r\n0\n1\n2\n") && !old.text.contains("chunked"))
+            #expect(old.text.contains("Connection: close\r\n"))
+            // Nobody reads what the block would write.
+            let runs = ends.count.read()
+            let head = site.fetch(ask("/count", "HEAD"))?
+            #expect(head.clean && head.text.contains("chunked\r\n") && head.text.hasSuffix("\r\n\r\n"))
+            #expect(status(head.text) == "200" && ends.count.read() == runs)
+            return .ok(true)
+        }
+        #expect(passed)
+    }
+}
+
+@Test
+func piecesOfEverySizeKeepTheirBytes() {
+    let passed = withStreams(Limits()) { site, _, _ in
+        // Around one piece and two, where the parts are joined or cut.
+        for size in [0, 1, 16_355, 16_356, 16_357, 16_366, 16_367, 16_376, 32_741, 32_742, 32_743, 100_000] {
+            let old = site.fetch(ask(f"/large/{size}", "GET", "1.0"))?
+            #expect(old.clean && (old.text.split(separator: "\r\n\r\n").get(1) ?? "").utf8.count == size + 20)
+            var rest = ((site.fetch(ask(f"/large/{size}"))?).text.split(separator: "\r\n\r\n").get(1) ?? "").split(separator: "\r\n")
+            // The last part is the empty chunk.
+            #expect(rest.last == .some("0"))
+            var total = 0
+            var at = 0
+            while at + 1 < rest.count {
+                #expect(httpFormatHex(rest[at + 1].utf8.count) == rest[at] && rest[at + 1].utf8.count <= httpChunkBytes)
+                total += rest[at + 1].utf8.count
+                at += 2
+            }
+            #expect(total == size + 20)
+        }
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+@Test
+func flushSendsWhatThereIs() {
+    let passed = withStreams(Limits()) { site, _, go in
+        let link = site.open(ask("/waits"))?
+        var text = ""
+        while !text.contains("first") { text = text + textFrom(link)? }
+        go.cancel()
+        #expect(restOf(link) == "4\r\nlast\r\n0\r\n\r\n" && text.hasSuffix("\r\n\r\n5\r\nfirst\r\n"))
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+@Test
+func aFailureIsNeverTakenForTheEnd() {
+    for secure in [false, true] {
+        let passed = withStreams(Limits(secure: secure)) { site, _, _ in
+            for version in ["1.0", "1.1"] {
+                for (path, sent) in [
+                    // Nothing has been sent, so the client gets an ordinary error.
+                    ("/fails/0/no", false), ("/fails/9/no", false), ("/announced/4/no", false),
+                    ("/announced/6/no", false),
+                    // The status is out. An empty body has started too.
+                    ("/fails/0/yes", true), ("/fails/1/yes", true), ("/fails/20000/no", true),
+                    ("/announced/4/yes", true), ("/announced/6/yes", true)
+                ] {
+                    let got = site.fetch(ask(path, "GET", version))?
+                    if sent {
+                        #expect(!got.complete() && !got.text.contains(" 500 "))
+                    } else {
+                        #expect(got.complete() && got.text.hasSuffix("\r\n\r\n500 Internal Server Error"))
+                    }
+                    #expect(!got.text.contains("secret"))
+                }
+                let right = site.fetch(ask("/announced/5/yes", "GET", version))?
+                #expect(right.clean && right.complete() && right.text.hasSuffix("\r\n\r\nxxxxx"))
+            }
+            return .ok(true)
+        }
+        #expect(passed)
+    }
+}
+
+@Test
+func anAnswerThatCannotBeSentIsAnError() {
+    let passed = withStreams(Limits()) { site, ends, _ in
+        for path in ["/status/204", "/status/304", "/status/101", "/negative", "/header"] {
+            let got = site.fetch(ask(path))?
+            #expect(status(got.text) == "500" && got.complete() && !got.text.contains("X-B"))
+        }
+        #expect(ends.count.read() == 0)
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+@Test
+func aClientThatStopsReadingEndsTheBlock() {
+    for (secure, version) in [(false, "1.1"), (true, "1.1"), (false, "1.0")] {
+        let passed = withStreams(Limits(writeMs: 300, secure: secure)) { site, ends, _ in
+            let link = site.open(ask("/endless", "GET", version))?
+            #expect(ends.reached(1))
+            // The block went no further than the buffers of the two systems.
+            #expect(ends.bytes.read() < 30_000_000 && site.serves())
+            #expect(neverComplete(link, version))
+            link.close()
+            return .ok(true)
+        }
+        #expect(passed)
+    }
+}
+
+@Test
+func aClientThatLeavesEndsTheBlock() {
+    let passed = withStreams(Limits()) { site, ends, _ in
+        let link = site.open(ask("/endless"))?
+        #expect((textFrom(link)?).hasPrefix("HTTP/1.1 200 "))
+        link.close()
+        #expect(ends.reached(1) && site.serves())
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+@Test
+func aServerThatStopsBreaksItsReplies() {
+    for version in ["1.0", "1.1"] {
+        let passed = withStreams(Limits(places: 2, graceMs: 100)) { site, ends, _ in
+            let silent = site.open(ask("/silent", "GET", version))?
+            #expect((textFrom(silent)?).hasPrefix("HTTP/1.1 200 "))
+            let busy = site.open(ask("/endless", "GET", version))?
+            #expect((textFrom(busy)?).hasPrefix("HTTP/1.1 200 "))
+            site.stop.cancel()
+            #expect(ends.reached(2) && neverComplete(silent, version) && neverComplete(busy, version))
+            silent.close()
+            busy.close()
+            return .ok(true)
+        }
+        #expect(passed)
+    }
+}
+
+@Test
+func aWriterEndsWithItsBlock() {
+    let done: Result<Void, IOError> = io.withListener("127.0.0.1:0") { listener in
+        let near = Socket.connect(f"127.0.0.1:{listener.localPort()}")?
+        let far = listener.accept()?
+        var kept: BodyWriter? = nil
+        let answer = Answer.stream(contentType: "text/plain") { out in
+            kept = .some(out)
+            return out.writeAll([97])
+        }
+        let reply = ReplyLink(link: tls.SocketLink.plain(near), limitMs: 1000)
+        guard case let .pieces(length, run) = answer.body else { return .err(.closed) }
+        let sent = httpSendPieces(reply, answer, length: length, http1_0: false, isHead: false, run)
+        if case .all = sent {} else { #expect(false) }
+        near.close()
+        #expect(ending(tls.SocketLink.plain(far)).complete())
+        guard let out = kept else { return .err(.closed) }
+        #expect(out.writeAll([98]) == .err(.closed) && out.flush() == .err(.closed))
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+// The wrappers of a framework, around the block: gzip, a time limit, a number of
+// replies in progress and a log.
+struct Reporting { let inner: Router; let gate: Gate; let limitMs: Int }
+
+impl Reporting {
+    func wrap(_ request: Request, _ answer: Answer) -> Answer {
+        guard case let .pieces(length, run) = answer.body else { return answer }
+        let (gate, limitMs) = (self.gate, self.limitMs)
+        if case .busy = gate.permits.tryAcquire() { return Answer.text(503, "busy") }
+        let zips = request.headers.contains("x-zip")
+        _ = gate.held.add(1)
+        let held = Held(gate: gate)
+        return answer.copy(body: .pieces(length: if zips { nil } else { length }, { out in
+            _ = held.gate
+            let made: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: limitMs) {
+                if zips { compress.gzipWriter(out).use { zip in run(BodyWriter.over(zip) { out.flush() }) } } else { run(out) }
+            }
+            let sent = if made.isOk { out.flush() } else { .err(.other("broken")) }
+            gate.lines.add(f"{if sent.isOk { "sent" } else { "broken" }} {request.url}")
+            return sent
+        }))
+    }
+}
+
+impl HttpHandler for Reporting {
+    func handle(_ request: Request) -> Response { self.inner.handle(request) }
+    func refused(_ refusal: Refusal) -> Answer {
+        self.gate.lines.add(f"refused {refusal.status}")
+        return self.inner.refused(refusal)
+    }
+    func begin(_ request: Request) -> Intake {
+        match self.inner.begin(request) {
+            case let .collect(atMost, run) => .collect(atMost: atMost, { whole in self.wrap(request, run(whole)) })
+            case let other => other
+        }
+    }
+}
+
+@Test
+func wrappersSeeTheEndOfAReply() {
+    let (ends, go) = (Ends(), tasks.Cancellation())
+    guard let router = streamRouter(ends, go).ok() else {
+        #expect(false)
+        return
+    }
+    let gate = Gate(permits: Semaphore(1))
+    let settled = { () -> Bool in
+        for _ in 0..<200 {
+            if gate.held.read() == 0 { return true }
+            tasks.sleep(milliseconds: 10)
+        }
+        return false
+    }
+    let passed = withSite(Limits(places: 2, graceMs: 100), Reporting(inner: router, gate: gate, limitMs: 400)) { site in
+        for (request, complete, lines) in [
+            (ask("/count"), true, ["sent /count"]),
+            (post("/echo", "Content-Length: 5", "hello"), true, ["sent /echo"]),
+            (ask("/silent"), false, ["broken /silent"]),
+            (ask("/fails/9/yes"), false, ["broken /fails/9/yes"]),
+            (ask("/fails/9/no"), true, ["broken /fails/9/no", "refused 500"]),
+            (ask("/count", "HEAD"), false, [])
+        ] {
+            let got = site.fetch(request)?
+            #expect(got.complete() == complete && settled() && gate.lines.take() == lines)
+        }
+        // The client leaves.
+        let left = site.open(ask("/endless"))?
+        _ = textFrom(left)?
+        left.close()
+        #expect(settled() && gate.lines.take() == ["broken /endless"])
+        // Compressed on the way, without collecting it.
+        let link = site.open("GET /large/100000 HTTP/1.0\r\nX-Zip: 1\r\n\r\n")?
+        var raw: [UInt8] = []
+        while let part = link.read(maxBytes: 4096).ok(), !part.isEmpty { raw = raw.appending(contentsOf: part) }
+        link.close()
+        let start = httpBodyStart(raw)
+        #expect(raw.count < 2_000 && compress.gunzipString(raw.slice(start..<raw.count)).ok().map { t in t.utf8.count } == .some(100_020))
+        _ = gate.lines.take()
+        // The server stops. Only the cleanup runs, and no line is written.
+        let last = site.open(ask("/waits"))?
+        _ = textFrom(last)?
+        site.stop.cancel()
+        #expect(neverComplete(last, "1.1") && settled() && gate.lines.take() == [])
+        last.close()
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+func httpBodyStart(_ raw: [UInt8]) -> Int {
+    for i in 0..<(raw.count - 3) {
+        if raw[i] == 13 && raw[i + 1] == 10 && raw[i + 2] == 13 && raw[i + 3] == 10 { return i + 4 }
+    }
+    return raw.count
+}
+
+@Test
+func aRefusalCanComeInPiecesToo() {
+    guard let router = intakeRouter().ok() else {
+        #expect(false)
+        return
+    }
+    let passed = withSite(Limits(), StreamedRefusals(inner: router)) { site in
+        let got = site.fetch(post("/notes", "Content-Length: 6", "123456"))?
+        #expect(status(got.text) == "413" && got.complete() && got.text.hasSuffix("\r\n\r\n3\r\nown\r\n0\r\n\r\n"))
+        // A refusal that fails becomes the short text, and nobody is asked again.
+        let short = site.fetch(post("/own", "Host: c"))?
+        #expect(status(short.text) == "500" && short.text.hasSuffix("\r\n\r\n500 Internal Server Error"))
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+struct StreamedRefusals { let inner: Router }
+
+impl HttpHandler for StreamedRefusals {
+    func handle(_ request: Request) -> Response { self.inner.handle(request) }
+    func begin(_ request: Request) -> Intake { self.inner.begin(request) }
+    func refused(_ refusal: Refusal) -> Answer {
+        let fails = refusal.status == 500
+        return Answer.stream(contentType: "text/plain") { out in
+            out.writeAll("own".utf8.toArray())?
+            return if fails { .err(.closed) } else { .ok(()) }
+        }.copy(status: refusal.status)
+    }
+}
+
+@Test
+func aStreamNeedsAConnection() {
+    guard let router = streamRouter(Ends(), tasks.Cancellation()).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(router.handle(Request.get("/count")).status == 501 && router.handle(Request.get("/quick")).status == 200)
+}

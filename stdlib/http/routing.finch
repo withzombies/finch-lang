@@ -106,6 +106,19 @@ impl RouterBuilder {
         self.adding(method, pattern, .some(atMost), .receive(within, handler))
     }
 
+    /// As `route`, but the handler returns an `Answer`, so the body of the reply can
+    /// come in pieces. The limit of the server applies to the body of the request.
+    pub func answer(_ method: Method, _ pattern: String, handler: (RoutedRequest) -> Answer) -> RouterBuilder {
+        self.adding(method, pattern, nil, .answer(handler))
+    }
+
+    /// The same with a limit for the body of the request, as for `route`.
+    pub func answer(
+        _ method: Method, _ pattern: String, atMost: Int, handler: (RoutedRequest) -> Answer
+    ) -> RouterBuilder {
+        self.adding(method, pattern, .some(atMost), .answer(handler))
+    }
+
     /// Handle GET requests whose path matches `pattern`.
     pub func get(_ pattern: String, handler: (RoutedRequest) -> Response) -> RouterBuilder {
         self.route(.get, pattern, handler: handler)
@@ -234,6 +247,9 @@ impl HttpHandler for Router {
                 if case let .receive(within, run) = entry.action {
                     return .receive(atMost: entry.atMost ?? 0, within: within, { body in run(route, body) })
                 }
+                if case let .answer(run) = entry.action {
+                    return .collect(atMost: entry.atMost, { whole in run(route.copy(request: whole)) })
+                }
                 return .collect(atMost: entry.atMost, { whole in Answer.from(entry.respond(route.copy(request: whole))) })
             }
         }
@@ -285,19 +301,20 @@ struct RouteSpec {
 
 enum RouteAction {
     case respond(((RoutedRequest) -> Response) & Send)
+    case answer(((RoutedRequest) -> Answer) & Send)
     case switching(((RoutedRequest) -> UpgradeReply) & Send)
     case receive(Duration, ((RoutedRequest, BodyReader) -> Result<Answer, IOError>) & Send)
 }
 
 impl RouteSpec {
-    // Without a connection there is nothing to hand over or to read from.
+    // Without a connection there is nothing to hand over, to read from or to write to.
     func respond(_ route: RoutedRequest) -> Response {
         match self.action {
             case let .respond(run) => { return run(route) }
             case let .switching(run) => {
                 if case let .refused(response) = run(route) { return response }
             }
-            case .receive(_, _) => {}
+            case .answer(_) | .receive(_, _) => {}
         }
         return Response.statusOnly(501)
     }

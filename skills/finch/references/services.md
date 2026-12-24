@@ -147,7 +147,10 @@ func main() -> Result<Void, http.HttpError> {
   credentials too, since other programs can omit `Origin`. A proxy must
   keep the public `Host`, or the origin check answers 403.
 - An `HttpHandler` that wraps a router must forward `upgrade`, `begin` and
-  `refused` as well as `handle`. Without `begin`, `receive` routes answer 501.
+  `refused` as well as `handle`. Without `begin`, `receive` and `answer` routes
+  answer 501.
+- Send a large reply with `.answer(.get, path) { route in http.Answer.stream(contentType:) { out in ... } }`.
+  Pass on write errors with `?`. After the first piece, a failure breaks the reply off.
 
 ## Push changes to viewers
 

@@ -1,0 +1,160 @@
+// A reply that is sent while the handler makes it. The status goes out with the
+// first piece, so a block that fails before that can still become an error page.
+
+// ```finch
+// import http
+// import io
+// func main() -> Result<Void, IOError> {
+//     let router = http.Router.builder().answer(.get, "/count") { _ in
+//         http.Answer.stream(contentType: "text/plain") { out in
+//             for n in 0..<3 { out.writeAll(f"{n}\n".utf8.toArray())? }
+//             return .ok(())
+//         }
+//     }.build().mapError { e in IOError.other(e.description()) }?
+//     return io.withListener("127.0.0.1:0") { listener in
+//         par let served = http.serveConcurrent(listener, maxRequests: 1, handler: router)
+//         let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
+//         let reply = client.get(f"http://127.0.0.1:{listener.localPort()}/count")
+//         _ = served
+//         precondition(reply.ok()?.text().ok() == .some("0\n1\n2\n"))
+//         return .ok(())
+//     }
+// }
+// ```
+
+// Private helpers
+
+// With the size line and its line ends, one chunk is one piece for the client's time.
+let httpChunkBytes = httpPieceBytes - 8
+
+enum BodyFraming: Equatable {
+    // This many bytes are still to come.
+    case length
+    case chunks
+    // HTTP/1.0 has no chunks. Closing the connection ends the body.
+    case untilClose
+}
+
+// The bytes of `AnswerBody.pieces` on their way out. It holds less than one piece.
+class OutgoingBody {
+    let reply: ReplyLink
+    let framing: BodyFraming
+    var left: Int
+    // The status and headers, until they are sent.
+    var head: [UInt8]
+    var started: Bool = false
+    var held: [UInt8] = []
+    // The first failure stays, so a block cannot overlook it and go on.
+    var failure: IOError? = nil
+}
+
+impl OutgoingBody {
+    func write(_ data: [UInt8]) -> Result<Void, IOError> {
+        if let error = self.failure { return .err(error) }
+        if self.framing == .length {
+            if data.count > self.left { return .err(self.fail(.other("the body is longer than its announced length"))) }
+            self.left -= data.count
+        }
+        var from = 0
+        while data.count - from >= httpChunkBytes - self.held.count {
+            let end = from + httpChunkBytes - self.held.count
+            let part = if from == 0 && end == data.count { data } else { data.slice(from..<end) }
+            let piece = if self.held.isEmpty { part } else { self.takeHeld().appending(contentsOf: part) }
+            self.send(piece, last: false)?
+            from = end
+        }
+        if from < data.count {
+            self.held = self.takeHeld().appending(contentsOf: if from == 0 { data } else { data.slice(from..<data.count) })
+        }
+        return .ok(())
+    }
+
+    func flush() -> Result<Void, IOError> {
+        if let error = self.failure { return .err(error) }
+        if self.held.isEmpty && self.started { return .ok(()) }
+        return self.send(self.takeHeld(), last: false)
+    }
+
+    func finish() -> Result<Void, IOError> {
+        if let error = self.failure { return .err(error) }
+        if self.framing == .length && self.left > 0 {
+            return .err(self.fail(.other("the body is shorter than its announced length")))
+        }
+        return self.send(self.takeHeld(), last: true)
+    }
+
+    // Gives up the array, so that appending to it needs no copy.
+    func takeHeld() -> [UInt8] {
+        let held = self.held
+        self.held = []
+        return held
+    }
+
+    // An empty chunk would end the body.
+    func send(_ data: [UInt8], last: Bool) -> Result<Void, IOError> {
+        var wire = self.head
+        self.head = []
+        if self.framing == .chunks {
+            if !data.isEmpty {
+                wire = wire.appending(contentsOf: f"{httpFormatHex(data.count)}\r\n".utf8.toArray())
+                    .appending(contentsOf: data).appending(contentsOf: "\r\n".utf8.toArray())
+            }
+            if last { wire = wire.appending(contentsOf: "0\r\n\r\n".utf8.toArray()) }
+        } else {
+            wire = if wire.isEmpty { data } else { wire.appending(contentsOf: data) }
+        }
+        if wire.isEmpty { return .ok(()) }
+        self.started = true
+        return self.reply.send(wire, endsByClosing: self.framing == .untilClose).mapError { e in self.fail(.other(e.description())) }
+    }
+
+    func fail(_ error: IOError) -> IOError {
+        if self.failure.isNone { self.failure = .some(error) }
+        return error
+    }
+}
+
+// How sending an answer ended.
+enum Sent {
+    case all
+    // Nothing has been sent, so another answer can take its place.
+    case nothing(HttpError)
+    // The connection is closed.
+    case broken(HttpError)
+}
+
+func httpSendPieces(
+    _ reply: ReplyLink, _ answer: Answer, length: Int?, http1_0: Bool, isHead: Bool,
+    _ run: (BodyWriter) -> Result<Void, IOError>
+) -> Sent {
+    if answer.status < 200 || answer.status == 204 || answer.status == 304 {
+        return .nothing(.protocolError(f"status {answer.status} cannot carry a body"))
+    }
+    if (length ?? 0) < 0 { return .nothing(.protocolError("negative body length")) }
+    if case let .err(error) = answer.headers.validate() { return .nothing(error) }
+    let framing: BodyFraming = if length.isSome { .length } else if http1_0 { .untilClose } else { .chunks }
+    // The server owns these three.
+    var headers = answer.headers.removing("content-length").removing("transfer-encoding").set("Connection", "close")
+    if let count = length { headers = headers.set("Content-Length", f"{count}") }
+    if framing == .chunks { headers = headers.set("Transfer-Encoding", "chunked") }
+    let head = http1ResponseHeader(answer.status, headers)
+    if isHead {
+        if case let .err(error) = reply.send(head) { return .broken(error) }
+        return .all
+    }
+    let body = OutgoingBody(reply: reply, framing: framing, left: length ?? 0, head: head)
+    let out = BodyWriter(send: { data in body.write(data) }, push: { body.flush() })
+    var whole = false
+    let made: Result<Void, IOError> = scoped {
+        run(out)?
+        body.finish()?
+        whole = true
+        return .ok(())
+    } onExit: {
+        out.open = false
+        if !whole && body.started { reply.breakOff(endsByClosing: framing == .untilClose) }
+    }
+    guard case let .err(error) = made else { return .all }
+    let reason = httpLinkError(error)
+    return if body.started { .broken(reason) } else { .nothing(reason) }
+}
