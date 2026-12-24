@@ -3,7 +3,9 @@
 **Status** — Accepted and built. Step 2, [the divided counter](unreachable-actors.md), is on `main`.
 Borrowing (step 3) brings 14.5% more requests in Wisp with 8 tasks, where 10% was required, and is on by
 default. `FINCH_BORROW_ARGUMENTS=0` turns it off for one release. One program became slower alone, and not
-together with [cache lines of their own for captured objects](#one-program-became-slower). [What was built](#what-was-built) has the rules as they are
+together with
+[cache lines of their own for captured objects](#one-program-became-slower-and-why-it-is-not-any-more).
+[What was built](#what-was-built) has the rules as they are
 now and the numbers. The rest of this text is the proposal. *Today* describes the source at `f7fac2d7` (December 2026), before the repair.
 Measurements used the compiler installed on 22 December, which is a few commits older.
 [What was checked](#what-was-checked) separates what we ran, what we read and what we guess.
@@ -549,7 +551,7 @@ The first version, without the rule for memory, brought 16.4% with 8 tasks in an
 | All call one stored closure | 142x | about 1.1x |
 | All call one trait object | 95x | about 1.0x |
 
-### One program became slower
+### One program became slower, and why it is not any more
 
 `actor_independent` has eight tasks that each call an actor of their own. On one core it is 1.0% faster (0.5 to
 1.4). In parallel it takes about 30% longer. Two measurements gave 35% (27 to 43) and 30% (27 to 34). In the first,
@@ -561,13 +563,26 @@ lines. A test supports it. We gave each actor that a task captures lines of its 
 makes the program 5.1% faster (3.7 to 6.4), and with borrowing 6.2% (4.9 to 7.5). So the loss is gone, and the gain
 comes from the lines, not from borrowing. The compiler now gives captured actors such lines, for 96 bytes each.
 
-`sharedclosures` in `test-scaling.py` also became slower with 8 tasks. It was better in four runs with lines for
-captured closures, which is too few for a number. An allocator that keeps the tasks apart could help both
-([question 58](../questions.md)).
+`sharedclosures` in `test-scaling.py` also became slower with 8 tasks. An allocator that keeps the tasks apart could
+help both ([question 58](../questions.md)).
 
-`stream_drain --wide` takes 2.2% longer on one core (1.4 to 3.1), just over the limit. The loss is gone as soon as
-captured objects get their own lines. No other workload of `bench-finch.py` is slower on one core. A presorted sort
-is 13% faster.
+The same comparison with these cache lines in both builds, on the fast cores of the same machine, 200 to 400
+alternating rounds. It is the change of the time, so less is better:
+
+| | Control | With borrowing |
+| --- | --- | --- |
+| Wisp, one application, 1 task | +0.3% (-0.5 to +1.1) | -7.5% (-8.2 to -6.7) |
+| Wisp, one application, 8 tasks | +0.2% (-0.3 to +0.6) | **-13.9%** (-14.2 to -13.6) |
+| `sharedclosures`, 8 tasks | -1.8% (-4.2 to +0.7) | -36.3% (-38.0 to -34.6) |
+| `actor_independent` | +0.5% (-1.2 to +2.2) | -1.1% (-2.9 to +0.8) |
+| `stream_drain --wide`, one core | -0.1% (-0.7 to +0.5) | -3.5% (-3.9 to -3.1) |
+
+So no loss is left in these programs. On all ten cores, eight tasks of `sharedclosures` are 20% faster (18 to 22) and
+one task is 37% faster (34 to 41). There the ratio of the two rises from 2.2 to 2.9, below the limit of 4 in
+`test-scaling.py`.
+
+In the first comparison `stream_drain --wide` took 2.2% longer on one core (1.4 to 3.1), just over the
+limit. No other workload of `bench-finch.py` was slower on one core. A presorted sort was 13% faster.
 
 Counted on macOS arm64 with the rule for memory. These numbers do not depend on other work on the machine:
 
