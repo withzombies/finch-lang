@@ -590,8 +590,10 @@ This needs one new operation, a file reader that starts at an offset.
 - Only `GET` has ranges. `HEAD` gets the headers of the whole file.
 - A range that is not valid is ignored, as in RFC 9110. nginx answers `416`. An empty file has no
   ranges, as in Go.
-- An `io.File` stays on one task, as before. So each request opens the file, and one open
-  file cannot be shared by the handlers of several requests.
+- An `io.File` stays on one task, as before.
+- *Added on 24 December 2026:* one open file for the handlers of all requests. Ryan accepted it as
+  question 59. `io.SharedFile` has no position, so it is `Send`, and `Answer.file` takes it like an
+  `io.File`. It has no `close`: one handler could break the replies of the others. The last owner closes it.
 
 ### Cancellation and stopping
 

@@ -23,13 +23,14 @@
 // ```
 
 impl Answer {
-    /// The contents of an open regular file. The server sends the size and reads one
+    /// The contents of an open regular file. Open an `io.SharedFile` once for all
+    /// requests, or an `io.File` for this one. The server sends the size and reads one
     /// piece at a time. A request for one range gets that part with `206`, or `416` if it lies
     /// outside the file. Several ranges at once get the whole file. The position of
     /// `file` does not move, and the file closes with the answer if nobody else
     /// keeps it. If it becomes shorter while it is sent, the reply breaks off. If it
     /// is closed or not a regular file, the client gets `500`.
-    pub static func file(_ file: File, for request: Request, contentType: String) -> Answer {
+    pub static func file<F: io.OpenFile>(_ file: F, for request: Request, contentType: String) -> Answer {
         httpFileAnswer(file, request, contentType, nil)
     }
 
@@ -38,14 +39,14 @@ impl Answer {
     /// is sent as `ETag`. A client that has this version gets `304`. A client that
     /// goes on with a download gets the whole file if the version is another one.
     /// Spaces, quotes and control characters are an error, and the client gets `500`.
-    pub static func file(_ file: File, for request: Request, contentType: String, etag: String) -> Answer {
+    pub static func file<F: io.OpenFile>(_ file: F, for request: Request, contentType: String, etag: String) -> Answer {
         httpFileAnswer(file, request, contentType, .some(etag))
     }
 }
 
 // Private helpers
 
-func httpFileAnswer(_ file: File, _ request: Request, _ contentType: String, _ version: String?) -> Answer {
+func httpFileAnswer<F: io.OpenFile>(_ file: F, _ request: Request, _ contentType: String, _ version: String?) -> Answer {
     var headers = Headers.empty()
     var tag: String? = nil
     if let text = version {
@@ -75,7 +76,7 @@ func httpFileAnswer(_ file: File, _ request: Request, _ contentType: String, _ v
     }
 }
 
-func httpFilePart(_ status: Int, _ headers: Headers, _ file: File, first: Int, count: Int) -> Answer {
+func httpFilePart<F: io.OpenFile>(_ status: Int, _ headers: Headers, _ file: F, first: Int, count: Int) -> Answer {
     Answer(status: status, headers: headers, body: .pieces(length: .some(count), { out in
         if count == 0 { return .ok(()) }
         // Each reply has its own position in the file.

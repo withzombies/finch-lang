@@ -871,6 +871,25 @@ func films(_ folder: String) -> Result<http.Router, http.HttpError> {
 func known(_ id: String) -> String? { if id == "wren" { .some("wren.mp4") } else { nil } }
 ```
 
+This opens the film for each request. If many clients ask for the same file, open
+it once as an [`io.SharedFile`](io.md#iosharedfile). Every reply reads at its own position:
+
+```finch
+import http
+import io
+
+func oneFilm(_ film: io.SharedFile) -> Result<http.Router, http.HttpError> {
+    http.Router.builder()
+        .answer(.get, "/film") { route in
+            http.Answer.file(film, for: route.request, contentType: "video/mp4", etag: "v7")
+        }
+        .build()
+}
+```
+
+The server then keeps sending the file that it opened, also when a new version gets
+the same name. That fits a version in `etag:` that does not change.
+
 **You open the file, so you decide which paths exist.** Never join a path from
 the request to a folder without a check. The content type is not guessed.
 

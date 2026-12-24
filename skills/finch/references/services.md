@@ -153,6 +153,7 @@ func main() -> Result<Void, http.HttpError> {
   Pass on write errors with `?`. After the first piece, a failure breaks the reply off.
 - Send a file with `http.Answer.file(file, for: route.request, contentType: "video/mp4", etag: version)`.
   It handles ranges, `304` and `HEAD`. Open the file in the handler from a path that you chose.
+  For one file that many clients ask for, open `io.SharedFile.open(path)` once and capture it in the handler.
 - Send events to browsers with `http.Answer.events { events in events.send(text, event: name, id: id)? ... }`.
   Each open stream holds one place of `maxInFlight`. Clients that leave are noticed.
 
