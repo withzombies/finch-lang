@@ -9,6 +9,7 @@
 use finch_abi::ObjHeader;
 use std::sync::atomic::Ordering;
 
+use super::actors::roots::{self, leave};
 use super::header::{dealloc_raw_storage_only, rt_rc_dec};
 use super::weak::invalidate_weak_for;
 use crate::collections::array::release_unvisited;
@@ -18,6 +19,8 @@ type Object = *mut ObjHeader;
 pub(crate) struct Retired {
     obj: Object,
     edges: Vec<Object>,
+    /// It has left the table of roots, but counts there until it is freed.
+    was_root: bool,
 }
 
 /// Reserve a teardown claim. A negative count keeps internal releases out
@@ -50,11 +53,23 @@ pub(crate) unsafe fn reserve_teardown(obj: Object, incoming: usize) {
 pub(crate) unsafe fn retire(obj: Object, incoming: usize, edges: Vec<Object>) -> Retired {
     // SAFETY: The caller owns the unreachable group during retirement.
     // KANI: proof_retire_group_fields
-    unsafe {
+    let was_root = unsafe {
+        // The search made the decision itself, so it needs no report. The bit of
+        // a local object has another meaning, and its collector looks after it.
+        let was_root =
+            (*obj).is_buffered() && (*obj).is_shared(Ordering::Relaxed) && leave(obj).is_some();
         reserve_teardown(obj, incoming);
         invalidate_weak_for(obj);
+        was_root
+    };
+    if was_root {
+        roots::still_in_memory(1);
     }
-    Retired { obj, edges }
+    Retired {
+        obj,
+        edges,
+        was_root,
+    }
 }
 
 /// # Safety
@@ -187,4 +202,7 @@ pub(crate) unsafe fn reclaim(node: Retired) {
     // SAFETY: All internal, external and weak edges are gone.
     // KANI: proof_cycle_last_owner
     unsafe { dealloc_raw_storage_only(node.obj) };
+    if node.was_root {
+        roots::still_in_memory(-1);
+    }
 }

@@ -48,6 +48,7 @@ pub mod open_files;
 pub mod publication;
 pub mod retire;
 pub mod ring_queue;
+pub mod roots;
 pub mod sched;
 pub mod sched_x64;
 pub mod scope_and_sync;
@@ -90,6 +91,7 @@ pub fn run_all_kani_smoke_proofs() {
     network::run_smoke_proofs();
     open_files::smoke();
     publication::smoke();
+    roots::smoke();
     text::run_smoke_proofs();
     retire::run_smoke_proofs();
     ring_queue::smoke();

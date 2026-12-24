@@ -7,6 +7,7 @@ use core::sync::atomic::Ordering;
 use finch_abi::{ObjHeader, TypeFlags};
 
 use super::{
+    actors::roots,
     cycles::collect_child_edge,
     header::{flip_local_header_to_shared, record_visit},
 };
@@ -153,7 +154,8 @@ pub(super) unsafe fn publish<const TRANSFER: bool>(root: Object) {
     }
 
     let private = privacy.map(Privacy::ancestors);
-    for obj in ordered {
+    let mut has_root = false;
+    for &obj in &ordered {
         if private
             .as_ref()
             .is_some_and(|set| set.contains(&obj.addr()))
@@ -163,7 +165,28 @@ pub(super) unsafe fn publish<const TRANSFER: bool>(root: Object) {
         // SAFETY: Discovery recorded each local allocation once. No claim
         // has been released. Each header is unlinked before publication.
         // KANI: proof_publication_graph
-        unsafe { flip_local_header_to_shared(obj) };
+        let desc = unsafe {
+            flip_local_header_to_shared(obj);
+            (*obj).desc()
+        };
+        has_root |= roots::can_close_cycle(desc);
+    }
+    if !has_root {
+        return;
+    }
+    // The search may read an object from the moment that it is a root. By now
+    // all that it leads to counts its owners atomically.
+    for obj in ordered {
+        // SAFETY: The caller still holds the root of this graph.
+        // KANI: proof_publication_roots
+        let is_due = unsafe {
+            (*obj).is_shared(Ordering::Relaxed)
+                && roots::can_close_cycle((*obj).desc())
+                && !roots::enter(obj)
+        };
+        if is_due {
+            super::actors::owe_search();
+        }
     }
 }
 #[cfg(test)]

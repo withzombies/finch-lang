@@ -372,6 +372,17 @@ pub fn current_task_id() -> Option<TaskId> {
     read_current_task(|task| task.id)
 }
 
+/// Makes the running task yield at its next poll.
+pub(crate) fn request_own_yield() {
+    read_current_task(|task| task.request_yield_for_epoch(task.dispatch_epoch()));
+}
+
+/// Whether the running task should end soon, because it is cancelled or its
+/// time is over.
+pub(crate) fn current_task_must_end() -> bool {
+    current_task_cancelled() || crate::scope::deadline::expired()
+}
+
 pub(crate) fn current_task_cancelled() -> bool {
     read_current_task(|task| task.park.is_cancel_active()).unwrap_or(false)
 }
@@ -1815,11 +1826,22 @@ pub(crate) fn interrupted_at_poll() -> bool {
     yield_and_check()
 }
 
+/// Pays for a new root before the running task goes on. The caller has no turn
+/// or lock for this call yet, so this is a better moment than its next poll.
+#[cold]
+#[inline(never)]
+pub(crate) fn pay_now() {
+    if with_current_worker(|_, _| ()).is_some() {
+        crate::arc::actors::pay_for_roots();
+    }
+}
+
 /// Every loop polls and few polls yield. Keep the frame of the switch out of
 /// the common path.
 #[cold]
 #[inline(never)]
 fn yield_and_check() -> bool {
+    crate::arc::actors::pay_for_roots();
     crate::arc::actors::collect_sometimes();
     yield_current_task();
     // Another task may have cancelled us during the yield.

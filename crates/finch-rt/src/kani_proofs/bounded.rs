@@ -135,6 +135,17 @@ impl<K: Eq, V> Map<K, V> {
         self.iter().map(|(_, v)| v)
     }
 
+    #[cfg(kani)]
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (&K, &mut V)> {
+        let slots = [&mut self.0, &mut self.1];
+        slots.into_iter().flatten().map(|(k, v)| (&*k, v))
+    }
+
+    #[cfg(kani)]
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
+        self.iter_mut().map(|(_, v)| v)
+    }
+
     pub(crate) fn len(&self) -> usize {
         usize::from(self.0.is_some()) + usize::from(self.1.is_some())
     }

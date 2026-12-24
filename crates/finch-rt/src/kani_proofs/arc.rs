@@ -653,8 +653,9 @@ pub(super) fn proof_actor_graph_lifetime() {
         ..KANI_PLAIN_DESC
     };
 
-    use crate::arc::weak::needs_actor_observation;
+    use crate::arc::actors::roots::can_close_cycle;
     let actor: bool = kani::any();
+    let mutex: bool = kani::any();
     let member: bool = kani::any();
     let visitor: bool = kani::any();
     let mut candidate = TypeDesc {
@@ -664,6 +665,9 @@ pub(super) fn proof_actor_graph_lifetime() {
     if actor {
         candidate.flags |= TypeFlags::IS_ACTOR;
     }
+    if mutex {
+        candidate.flags |= TypeFlags::IS_MUTEX;
+    }
     if member {
         candidate.flags |= TypeFlags::CAN_CYCLE;
     }
@@ -671,8 +675,8 @@ pub(super) fn proof_actor_graph_lifetime() {
         candidate.visit_strong = None;
     }
     assert!(
-        needs_actor_observation(&candidate) == (actor && member && visitor),
-        "only an actor that can belong to a cycle is a root"
+        can_close_cycle(&candidate) == ((actor || mutex) && member && visitor),
+        "only an actor or a mutex that can belong to a cycle is a root"
     );
     #[cfg(kani)]
     {
@@ -681,6 +685,10 @@ pub(super) fn proof_actor_graph_lifetime() {
             "actor owns a separate private ring"
         );
         kani::cover!(actor && member && visitor, "actor belongs to a ring");
+        kani::cover!(
+            !actor && mutex && member && visitor,
+            "mutex belongs to a ring"
+        );
     }
 
     // The collector sees full-width counts, including stale observations.

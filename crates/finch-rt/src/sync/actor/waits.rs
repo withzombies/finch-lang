@@ -235,6 +235,7 @@ pub(crate) fn check_mutex_wait(task: TaskId, owner: Option<TaskId>) {
     let Some(owner) = owner else {
         return;
     };
+    crate::arc::actors::hurry(owner);
     if ACTOR_WAITS.load(Ordering::Relaxed) || may_lead_to_cycle(task, owner) {
         check_wait(task);
     }

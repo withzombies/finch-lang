@@ -11,6 +11,8 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use finch_abi::ObjHeader;
 
+use crate::arc::actors::roots;
+
 use super::bridge::{TaskId, WaiterHandle, scheduler_hooks};
 use super::service::DEFAULT_MAILBOX_CAPACITY;
 
@@ -158,7 +160,12 @@ pub unsafe extern "C" fn rt_actor_enter(
     }
     // SAFETY: The generated activation keeps this initialized receiver live.
     // KANI: proof_actor_graph_lifetime
-    unsafe { crate::arc::weak::observe_actor(actor) };
+    unsafe {
+        if roots::can_close_cycle((*actor).desc()) && !roots::enter(actor) {
+            crate::arc::actors::roots::owe();
+            crate::sched::worker::pay_now();
+        }
+    }
     // SAFETY: The compiler supplies static diagnostic text as documented above.
     // KANI: proof_actor_static_site_and_mailbox
     let site = unsafe { static_site(site, site_len) };
@@ -214,9 +221,11 @@ fn enter(actor: ActorId, site: &'static str) -> bool {
         let waiter = hooks.create_waiter();
         let request = Request { waiter, site };
         mailbox.submit(request, DEFAULT_MAILBOX_CAPACITY);
+        let owner = mailbox.owner.waiter.task_id;
         state.dependencies.add_request(task, actor, request);
         let warnings = state.check_wait_cycle(task);
         drop(state);
+        crate::arc::actors::hurry(owner);
         warnings.print();
         waiter
     };
@@ -264,6 +273,21 @@ fn enter(actor: ActorId, site: &'static str) -> bool {
         drop(state);
         warnings.print();
     }
+}
+
+/// Whether another task waits for a turn of an actor that `task` has.
+pub(crate) fn is_waited_for(task: TaskId) -> bool {
+    let turns_of_task = frames(task).all(task);
+    if turns_of_task.is_empty() {
+        return false;
+    }
+    let state = turns();
+    turns_of_task.iter().any(|actor| {
+        state.queued.get(actor).is_some_and(|mailbox| {
+            mailbox.owner.waiter.task_id == task
+                && !(mailbox.admitted.is_empty() && mailbox.waiting.is_empty())
+        })
+    })
 }
 
 /// End a successful entry after all user cleanup and structured drains. A

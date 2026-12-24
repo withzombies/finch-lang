@@ -150,6 +150,14 @@ impl Stack {
 }
 
 impl Frames {
+    /// Every actor whose turn the task has, once for each entry.
+    pub(super) fn all(&self, task: TaskId) -> Vec<ActorId> {
+        self.0.get(&task).map_or_else(Vec::new, |stack| {
+            let parents = stack.parents.iter().copied();
+            parents.chain([stack.top]).flatten().collect()
+        })
+    }
+
     pub(super) fn current(&self, task: TaskId) -> Option<ActorId> {
         self.0.get(&task)?.top
     }

@@ -296,6 +296,18 @@ impl LockDiagnostics {
         (owner.task != task).then_some(owner.task)
     }
 
+    /// Whether a task waits for a mutex that `owner` holds. A mutex without
+    /// waiters is known to its owner alone, so this says nothing about it.
+    pub(crate) fn is_waited_for(&self, owner: TaskId) -> bool {
+        self.shards.iter().any(|shard| {
+            let waits = shard.0.lock().unwrap_or_else(|e| e.into_inner());
+            waits.values().any(|wait| {
+                let holding = wait.lock.as_ref().and_then(|lock| lock.read().owner);
+                holding.is_some_and(|o| o.task == owner && wait.record.task_id != owner)
+            })
+        })
+    }
+
     /// The mutex that this task waits for, unless it is free.
     pub(crate) fn mutex_wait(&self, task: TaskId) -> Option<MutexWait> {
         let wait = self.shard(task).get(&task)?.clone();

@@ -707,6 +707,19 @@
     "uring-lose-failed-command",
     "uring-queue-arrivals-ahead"
   ],
+  "kani_proofs::publication::proof_publication_roots": [
+    "root-enter-early",
+    "root-skip-publication"
+  ],
+  "kani_proofs::roots::proof_search_moved": [
+    "root-present-fields"
+  ],
+  "kani_proofs::roots::proof_search_roots": [
+    "root-forget-note",
+    "root-lose-note",
+    "root-silent-death",
+    "root-keep-bit"
+  ],
   "kani_proofs::sched::proof_guarded_segment_handoff": [
     "segment-expose-reserve",
     "segment-grow-ordinary",
@@ -1090,12 +1103,6 @@
     "uring-resubmit-cancel",
     "uring-return-error-as-success",
     "uring-skip-late-release"
-  ],
-  "kani_proofs::weak::proof_weak_actor_notes": [
-    "weak-forget-note",
-    "weak-leaked-actor-observation",
-    "weak-root-ordinary-class",
-    "weak-silent-death"
   ],
   "kani_proofs::weak::proof_weak_declared_dead": [
     "weak-unreported-upgrade",

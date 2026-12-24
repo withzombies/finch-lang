@@ -38,13 +38,11 @@ const NUM_SHARDS: usize = 64;
 /// with the zero in an empty Vec in the verification model.
 struct WeakCounts {
     targets: AtomicUsize,
-    actors: AtomicUsize,
     blocks: AtomicUsize,
 }
 
 static COUNTS: WeakCounts = WeakCounts {
     targets: AtomicUsize::new(0),
-    actors: AtomicUsize::new(0),
     blocks: AtomicUsize::new(0),
 };
 
@@ -174,19 +172,11 @@ pub struct WeakControlBlock {
     state: StateLock<WeakTargetState>,
 }
 
-/// What the table knows about a live object, under its address.
-pub(crate) struct Registered {
-    pub(crate) block: *mut WeakControlBlock,
-    pub(crate) target: *mut ObjHeader,
-    /// A possible root for the search for unreachable actors.
-    pub(crate) actor: bool,
-    /// That search may read this actor. Its death has to be reported.
-    pub(crate) noted: bool,
-}
+/// The block of a live object, under its address.
+struct Registered(*mut WeakControlBlock);
 
 // SAFETY: Access to the map is synchronized by its shard `Mutex`, and
-// `WeakControlBlock` itself uses internal atomic + mutex synchronization. The
-// table does not read the target.
+// `WeakControlBlock` itself uses internal atomic + mutex synchronization.
 // KANI: proof_weak_slot_claims
 unsafe impl Send for Registered {}
 
@@ -200,7 +190,7 @@ impl WeakControlBlock {
         self.weak_refs.load(Ordering::Acquire)
     }
 
-    fn allocate(target: *mut ObjHeader, refs: usize, actor: bool) -> Registered {
+    fn allocate(target: *mut ObjHeader, refs: usize) -> *mut Self {
         let block = Box::new(Self {
             weak_refs: AtomicUsize::new(refs),
             state: StateLock::new(WeakTargetState {
@@ -210,15 +200,7 @@ impl WeakControlBlock {
         });
         COUNTS.blocks.fetch_add(1, Ordering::Relaxed);
         COUNTS.targets.fetch_add(1, Ordering::Release);
-        if actor {
-            COUNTS.actors.fetch_add(1, Ordering::Release);
-        }
-        Registered {
-            block: Box::into_raw(block),
-            target,
-            actor,
-            noted: false,
-        }
+        Box::into_raw(block)
     }
 }
 
@@ -248,7 +230,7 @@ fn weak_table() -> &'static WeakTable {
 // callback so the claim cannot disappear before the caller acquires its own.
 fn register(
     addr: usize,
-    create: impl FnOnce() -> Registered,
+    create: impl FnOnce() -> *mut WeakControlBlock,
     existing: impl FnOnce(*mut WeakControlBlock),
 ) -> *mut WeakControlBlock {
     use std::collections::hash_map::Entry;
@@ -258,31 +240,21 @@ fn register(
         .unwrap_or_else(|e| e.into_inner());
     match shard.entry(addr) {
         Entry::Occupied(entry) => {
-            let ptr = entry.get().block;
+            let ptr = entry.get().0;
             existing(ptr);
             ptr
         }
-        Entry::Vacant(entry) => entry.insert(create()).block,
+        Entry::Vacant(entry) => entry.insert(Registered(create())).0,
     }
 }
 
 // Removing transfers the table's claim. Return without holding the shard.
-fn unregister(addr: usize) -> Option<Registered> {
+fn unregister(addr: usize) -> Option<*mut WeakControlBlock> {
     let mut shard = weak_table()
         .shard_for(addr)
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    shard.remove(&addr)
-}
-
-/// Goes through one shard of the table. Returns false if there is none.
-fn visit_registered(shard: usize, mut visit: impl FnMut(&mut Registered)) -> bool {
-    let Some(shard) = weak_table().shards.get(shard) else {
-        return false;
-    };
-    let mut entries = shard.lock().unwrap_or_else(|e| e.into_inner());
-    entries.values_mut().for_each(&mut visit);
-    true
+    shard.remove(&addr).map(|entry| entry.0)
 }
 
 /// Decrements a [`WeakControlBlock`]'s `weak_refs` count and frees the block
@@ -338,26 +310,13 @@ unsafe fn invalidate_weak_for_inner(target: *mut ObjHeader) {
         return;
     }
 
-    if let Some(Registered {
-        block,
-        actor,
-        noted,
-        ..
-    }) = unregister(target.addr())
-    {
-        // The search must know before this actor loses its fields.
-        if noted {
-            super::actors::report_note(target.addr());
-        }
+    if let Some(block) = unregister(target.addr()) {
         COUNTS.targets.fetch_sub(1, Ordering::Release);
         // Lock ordering: shard lock is already dropped before acquiring `state`.
         {
             // SAFETY: The table entry owned a `weak_refs` claim keeping `block` alive.
             // KANI: proof_weak_upgrade_order
             let mut state = unsafe { (*block).state.lock().unwrap_or_else(|e| e.into_inner()) };
-            if actor {
-                COUNTS.actors.fetch_sub(1, Ordering::Release);
-            }
             weak_state_invalidate(&mut state);
         }
         // SAFETY: Removing `addr` from `WeakTable` transferred the table's
@@ -400,7 +359,7 @@ pub unsafe extern "C" fn rt_weak_store(slot: *mut *mut WeakControlBlock, target:
     let block = register(
         target.addr(),
         // One claim for the table and one for the new slot.
-        || WeakControlBlock::allocate(target, 2, false),
+        || WeakControlBlock::allocate(target, 2),
         |existing| {
             // SAFETY: The shard lock keeps the table's claim live here.
             // KANI: proof_weak_slot_claims
@@ -520,55 +479,6 @@ pub unsafe extern "C" fn rt_weak_destroy(slot: *mut *mut WeakControlBlock) {
     unsafe {
         rt_weak_clear(slot);
     }
-}
-
-/// Only a possible member of a cycle needs a global observation. An
-/// acyclic actor may own a private ring. Pinning that actor on another
-/// worker can postpone its ordinary final release beyond its owner's join.
-pub(crate) fn needs_actor_observation(desc: &finch_abi::TypeDesc) -> bool {
-    desc.flags.is_actor() && desc.flags.can_cycle() && desc.visit_strong.is_some()
-}
-
-/// Register a live actor as a possible cycle root. The table's single weak
-/// claim disappears on ordinary final release, even without a collection.
-///
-/// # Safety
-/// target has a live strong receiver claim and an immutable actor descriptor.
-// SAFETY: Only the generated actor entry point registers its borrowed receiver.
-// KANI: proof_weak_actor_notes
-#[cfg_attr(kani, kani::requires(!target.is_null() && crate::kani_proofs::arc::shared_or_empty(target)))]
-pub(crate) unsafe fn observe_actor(target: *mut ObjHeader) {
-    // SAFETY: The receiver keeps its header and descriptor alive.
-    // KANI: proof_weak_actor_notes
-    let desc = unsafe { (*target).desc() };
-    if !needs_actor_observation(desc) {
-        return;
-    }
-    register(
-        target.addr(),
-        || WeakControlBlock::allocate(target, 1, true),
-        |_| {},
-    );
-}
-
-pub(crate) fn has_actor_observations() -> bool {
-    COUNTS.actors.load(Ordering::Acquire) != 0
-}
-
-/// Leaves a note on each registered actor in one shard of the table and
-/// returns these actors, or nothing after the last shard. They are not held.
-/// One that dies takes its note out of the table and reports it before it
-/// loses a field, so the caller must look for reports before it reads any of
-/// them.
-pub(crate) fn note_some_actors(shard: usize) -> Option<Vec<*mut ObjHeader>> {
-    let mut roots = Vec::new();
-    visit_registered(shard, |entry| {
-        if entry.actor {
-            entry.noted = true;
-            roots.push(entry.target);
-        }
-    })
-    .then_some(roots)
 }
 
 #[cfg(test)]

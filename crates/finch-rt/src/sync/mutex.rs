@@ -411,6 +411,17 @@ pub(crate) unsafe fn note_if_free(obj: *const RtMutex) -> bool {
     core.note_if_free(obj.addr())
 }
 
+/// The number of the mutex at `obj`.
+///
+/// # Safety
+/// `obj` is a live object with a lock from [`rt_mutex_init`].
+// KANI: proof_mutex_in_its_object
+pub(crate) unsafe fn id_of(obj: *const RtMutex) -> u64 {
+    // SAFETY: The caller lends the object. The number never changes.
+    // KANI: proof_mutex_in_its_object
+    unsafe { (*obj).core.id }
+}
+
 /// RAII cleanup guard representing one committed mutex grant.
 ///
 /// Dropping this guard releases the mutex exactly once with cancellation masked.

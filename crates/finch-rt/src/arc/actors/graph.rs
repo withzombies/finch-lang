@@ -185,7 +185,6 @@ impl Graph {
         self.at(*self.candidates.get(index)?)
     }
 
-    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.nodes.len()
     }
@@ -229,7 +228,8 @@ impl Graph {
     }
 
     /// Sets the objects in `from` aside. One of them may be gone already. What
-    /// they lead to follows in [`Self::settle`].
+    /// they led to when the search read them follows in [`Self::settle`]. That
+    /// may differ from what their fields say now, and only the former is right.
     pub(crate) fn keep(&mut self, from: impl IntoIterator<Item = Object>) {
         for obj in from {
             self.set_aside(obj.addr());
@@ -256,7 +256,8 @@ impl Graph {
         }
     }
 
-    /// Sets aside what the objects that are alive lead to, and looks at up to
+    /// Sets aside what the objects that are alive lead to, by the recorded
+    /// fields, and looks at up to
     /// `room` fields for that. Returns whether nothing is left to do. Until
     /// then the search may not touch any object.
     pub(crate) fn settle(&mut self, room: usize) -> bool {
@@ -333,6 +334,24 @@ impl Graph {
             incoming: node.incoming,
             edges: self.edges_of(node).collect(),
         })
+    }
+
+    /// The edges of a dead object go. Returns how many objects that were set
+    /// aside nothing leads to any more. The search leaves an object with a hook
+    /// to its last claim, so this is most often the end of one too. No count of
+    /// a dead object changes.
+    pub(crate) fn drop_edges(&mut self, edges: &[Object]) -> usize {
+        let mut left = 0;
+        for child in edges {
+            if let Some(place) = self.place(child.addr())
+                && let Some(node) = self.nodes.get_mut(place)
+                && node.state == State::Alive
+            {
+                node.incoming = node.incoming.saturating_sub(1);
+                left += usize::from(node.incoming == 0);
+            }
+        }
+        left
     }
 
     /// Frees some of its memory. Returns whether there is more. The graph is

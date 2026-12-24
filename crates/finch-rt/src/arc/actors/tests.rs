@@ -4,7 +4,6 @@ use super::desk::Session;
 use super::gate::{Check, parts, parts_for};
 use super::*;
 use crate::arc::rt_handle::OwnedHandle;
-use crate::arc::weak::note_some_actors;
 use crate::arc::{
     rt_alloc_obj, rt_make_shared, rt_rc_dec, rt_rc_inc, rt_weak_destroy, rt_weak_load,
     rt_weak_store,
@@ -20,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 // The prompt-release test excludes collectors, while the cycle test
 // needs its collection attempts to make progress.
-static ACTOR_TESTS: Mutex<()> = Mutex::new(());
+pub(super) static ACTOR_TESTS: Mutex<()> = Mutex::new(());
 
 #[test]
 fn automatic_searches_use_a_small_share_of_the_time() {
@@ -50,7 +49,7 @@ fn automatic_searches_use_a_small_share_of_the_time() {
 }
 
 /// Waits up to `seconds`. Miri on macOS has no timed wait.
-fn becomes_true(seconds: u64, condition: impl Fn() -> bool) -> bool {
+pub(super) fn becomes_true(seconds: u64, condition: impl Fn() -> bool) -> bool {
     let end = Instant::now() + std::time::Duration::from_secs(seconds);
     while !condition() {
         if Instant::now() >= end {
@@ -61,7 +60,7 @@ fn becomes_true(seconds: u64, condition: impl Fn() -> bool) -> bool {
     true
 }
 
-static ACTOR: TypeDesc = TypeDesc {
+pub(super) static ACTOR: TypeDesc = TypeDesc {
     type_id: 0xAC10_0010,
     size: OBJ_HEADER_SIZE + 16,
     align: 8,
@@ -76,13 +75,13 @@ static ACTOR: TypeDesc = TypeDesc {
     promote_children: None,
 };
 
-static LINK: TypeDesc = TypeDesc {
+pub(super) static LINK: TypeDesc = TypeDesc {
     type_id: 0xAC10_0011,
     flags: TypeFlags::IS_CLASS.union(TypeFlags::CAN_CYCLE),
     ..ACTOR
 };
 
-static PROBE: TypeDesc = TypeDesc {
+pub(super) static PROBE: TypeDesc = TypeDesc {
     type_id: 0xAC10_0012,
     flags: TypeFlags::IS_CLASS.union(TypeFlags::HAS_DROP),
     drop_hook: Some(drop_probe),
@@ -117,7 +116,7 @@ extern "C" fn drop_probe(payload: *mut u8) {
     drops.fetch_add(1, Ordering::SeqCst);
 }
 
-fn open(obj: Object) {
+pub(super) fn open(obj: Object) {
     // SAFETY: Tests retain this initialized receiver through its turn.
     assert_eq!(unsafe { rt_actor_enter(obj, core::ptr::null(), 0) }, 1);
 }
@@ -133,8 +132,9 @@ fn an_actor_that_only_reaches_a_cycle_is_no_root() {
     // SAFETY: A fresh zeroed holder has two null strong fields.
     unsafe {
         let holder = rt_alloc_obj(&HOLDER);
-        crate::arc::weak::observe_actor(holder);
-        assert!(!note_actors().contains(&holder));
+        open(holder);
+        rt_actor_exit(holder);
+        assert!(!roots::contains(holder));
         rt_rc_dec(holder);
     }
 }
@@ -641,8 +641,8 @@ fn a_call_to_another_actor_does_not_wait_for_a_search() {
     }));
 }
 
-fn note_actors() -> Vec<Object> {
-    (0..).map_while(note_some_actors).flatten().collect()
+fn note_roots() -> Vec<Object> {
+    (0..).map_while(roots::note_some).flatten().collect()
 }
 
 /// Enough pieces to reach every phase. Under Miri each has one object.
@@ -653,8 +653,8 @@ const STEPS: usize = if cfg!(miri) { 80 } else { 5 };
 /// right to search, or another test may free the group first.
 fn search_with_a_change(root: Object, steps: usize, change: impl FnOnce()) -> usize {
     let mut search = Search::begin(|| {
-        // Every registered actor gets a note. Look only at this one.
-        let mut roots = note_actors();
+        // Every root gets a note. Look only at this one.
+        let mut roots = note_roots();
         roots.retain(|&obj| obj == root);
         roots
     });
@@ -671,7 +671,7 @@ fn search_with_a_change(root: Object, steps: usize, change: impl FnOnce()) -> us
 }
 
 /// A shared array that owns `count` objects.
-fn array_of_links(count: usize) -> Object {
+pub(super) fn array_of_links(count: usize) -> Object {
     let ops = array_elem_ops_rc();
     // SAFETY: The array takes a claim of its own on each fresh element.
     unsafe {
@@ -839,7 +839,7 @@ fn dead_ring_with_probe(count: usize, drops: &Arc<AtomicUsize>) -> Vec<Retired> 
 /// Runs this as the first task on a runtime with one worker, until the last
 /// task has ended.
 #[cfg(not(miri))]
-fn on_one_worker(work: impl FnOnce() + Send + 'static) {
+pub(super) fn on_one_worker(work: impl FnOnce() + Send + 'static) {
     let runtime = crate::sched::Runtime::with_config(crate::sched::RuntimeConfig {
         worker_permits: 1,
         max_spare_workers: 0,
@@ -864,7 +864,7 @@ fn other_tasks_run_while_a_dead_group_is_freed() {
         let count = group.len();
         assert!(count >= 5000);
         // Each slice has time for one piece.
-        assert_eq!(release_in_slices(group, 0), count);
+        assert_eq!(release_with(group, 0, 0), count);
         let mut turns = 0;
         while seen.load(Ordering::SeqCst) == 0 {
             turns += 1;
@@ -913,7 +913,9 @@ fn an_explicit_search_does_not_go_on_with_an_old_one() {
 #[test]
 fn an_announced_search_does_not_wait_until_it_is_paid_for() {
     let _test = ACTOR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-    let end = Instant::now() + std::time::Duration::from_secs(10);
+    // Miri needs a tenth of a second for each slice.
+    let limit = if cfg!(miri) { 120 } else { 10 };
+    let end = Instant::now() + std::time::Duration::from_secs(limit);
     let mut right = scan();
     ring_through_an_array(if cfg!(miri) { 40 } else { 5000 });
     while !right.as_ref().is_some_and(|search| search.is_announced()) {
@@ -973,7 +975,7 @@ fn an_actor_that_dies_in_the_middle_of_a_search_is_not_read() {
         // SAFETY: The last claim on the root, which holds the child.
         let dead = search_with_a_change(root, steps, || unsafe { rt_rc_dec(root) });
         assert_eq!(dead, 0, "after {steps} pieces");
-        assert!(!note_actors().contains(&child));
+        assert!(!roots::contains(child));
     }
 }
 
@@ -981,7 +983,7 @@ fn an_actor_that_dies_in_the_middle_of_a_search_is_not_read() {
 ///
 /// # Safety
 /// `payload` is the value of an object with the flag `IS_MUTEX`.
-unsafe fn mutex_of(payload: *mut u8) -> *mut RtMutex {
+pub(super) unsafe fn mutex_of(payload: *mut u8) -> *mut RtMutex {
     // SAFETY: The caller has a value at this distance from its object.
     unsafe { payload.sub(MUTEX_VALUE_OFFSET).cast() }
 }

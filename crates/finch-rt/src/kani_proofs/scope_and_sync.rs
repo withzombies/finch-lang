@@ -778,7 +778,7 @@ pub(super) fn proof_channel_raw_item_single_drop_and_c_abi_lifecycle() {
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(4))]
 pub(super) fn proof_mutex_in_its_object() {
-    use crate::sync::mutex::{RtMutex, note_if_free, rt_mutex_destroy, rt_mutex_init};
+    use crate::sync::mutex::{RtMutex, id_of, note_if_free, rt_mutex_destroy, rt_mutex_init};
     #[repr(C)]
     struct Object {
         mutex: core::mem::MaybeUninit<RtMutex>,
@@ -797,6 +797,7 @@ pub(super) fn proof_mutex_in_its_object() {
         header.write(ObjHeader::new_shared(&MUTEX_BOX));
         (*header).count.store(count, Ordering::Relaxed);
         rt_mutex_init(mutex);
+        assert!(id_of(mutex) > 0, "a lock has its number from the start");
         assert!((*mutex).take_note().is_none(), "a new lock has no note");
         assert!(note_if_free(mutex), "a new lock is free");
         assert!(

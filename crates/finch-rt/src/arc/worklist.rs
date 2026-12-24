@@ -8,7 +8,8 @@
 //!
 //! For each dead object popped from the worklist, destruction follows the exact
 //! book order (`guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`):
-//! 1. Unlink from the task's cycle-collector suspect list if buffered.
+//! 1. Leave the list that the `buffered` bit stands for: the suspects of this
+//!    task, or the roots of the search for unreachable groups.
 //! 2. Invalidate weak references (`invalidate_weak_for`) **before** `Drop.drop`.
 //! 3. Run `TypeDesc.drop_hook` once (if present).
 //! 4. Release strong child fields (via `destroy_fields`, or `visit_strong` when
@@ -21,8 +22,7 @@ use std::cell::RefCell;
 
 use finch_abi::ObjHeader;
 
-use crate::arc::cycles::unlink_suspect_current;
-use crate::arc::header::{dealloc_fixed_object, record_drop_hook, rt_rc_dec};
+use crate::arc::header::{dealloc_fixed_object, record_drop_hook, rt_rc_dec, unlink_buffered};
 use crate::arc::weak::invalidate_weak_for;
 
 pub(crate) struct DestroyWorklist {
@@ -208,15 +208,16 @@ pub(crate) unsafe fn destroy_object_hooks_and_free(obj: *mut ObjHeader) {
 // KANI: proof_worklist_visitor_release
 #[cfg_attr(kani, kani::requires(crate::kani_proofs::worklist::dead_header(obj)))]
 pub(crate) unsafe fn destroy_single_object(obj: *mut ObjHeader) {
-    // 1. Unlink from the task's suspect list if still buffered.
+    // 1. Leave the list of suspects or the table of roots. That search must
+    // hear of the death before a field is released.
     // SAFETY: `obj` is live header memory not yet deallocated.
     // KANI: proof_worklist_visitor_release
     let is_buffered = unsafe { (*obj).is_buffered() };
     if is_buffered {
-        // SAFETY: `obj` is buffered in the current task's suspect list.
+        // SAFETY: `obj` keeps its header and its fields until this returns.
         // KANI: proof_worklist_visitor_release
         unsafe {
-            unlink_suspect_current(obj);
+            unlink_buffered(obj);
         }
     }
 

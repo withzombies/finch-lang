@@ -142,7 +142,7 @@ mod plain {
 /// The table of turns for a single thread. An address stands for the turn or
 /// the note of one actor. More actors than two are a failed assertion.
 #[cfg(kani)]
-mod turns {
+pub(super) mod turns {
     use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
     // The solver cannot settle early whether an address is zero. The flags
@@ -181,7 +181,7 @@ mod turns {
         TABLE.count.store(free + 1, Relaxed);
         true
     }
-    pub(super) fn forget_note(actor: usize) {
+    pub(crate) fn forget_note(actor: usize) {
         for noted in &TABLE.noted {
             if noted.load(Relaxed) == actor {
                 noted.store(0, Relaxed);
@@ -580,7 +580,7 @@ pub(super) fn proof_actor_edges_member_list() {
 // This actor has no weak observers. At the registry boundary check both the
 // teardown reservation and that a weak load would still ask the desk.
 #[cfg(kani)]
-unsafe fn unobserved(obj: Object) {
+pub(super) unsafe fn unobserved(obj: Object) {
     // SAFETY: The actor of the fixture is still on the stack.
     let word = unsafe { (*obj).raw_count_word(Ordering::Acquire) };
     assert!(word < -1, "retirement reserves a claim of its own");

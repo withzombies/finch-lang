@@ -1,7 +1,7 @@
-//! One search for unreachable actors, in short pieces.
+//! One search for unreachable groups of shared objects, in short pieces.
 //!
-//! 1. **Read.** Leave a note on each actor in the table, so that its death is
-//!    reported. Then follow the fields. An idle actor and a free mutex get a
+//! 1. **Read.** Leave a note on each root in the [`super::roots`], so that its
+//!    death is reported. Then follow the fields. An idle actor and a free mutex get a
 //!    note before their fields are read, so that a call or a lock is reported.
 //!    One that is in use is alive, with all that is known to come after it.
 //! 2. **Compare.** An object with more claims than the graph explains is
@@ -15,6 +15,17 @@
 //! long as the field through which the search found it does not change. Only
 //! the owner of an actor's turn or of a mutex changes such a field, or the
 //! teardown of a dead owner. All of them report to the [`super::desk`] first.
+//!
+//! A reference can also **move** without a change of any count. A task locks a
+//! mutex, takes `x` out of it and keeps it, or puts it into another mutex. The
+//! count of `x` still fits what the search has read. Therefore "all that it
+//! leads to" always means the fields as the search has **read** them, never as
+//! they are now. The lock was reported before `x` moved. So `x` is set aside
+//! with the mutex, although the mutex does not lead there any more, and also if
+//! it is gone. If the search reads `x` in its new place as well, it finds more
+//! fields than claims, which keeps `x` too. The same holds for the field of an
+//! actor and the start of a turn. (`proof_search_moved`)
+//!
 //! This assumes that a call reports on the thread on which it began. A task
 //! cannot move to another thread in between, because it does not suspend.
 
@@ -25,10 +36,9 @@ use super::gate::Check;
 #[cfg(not(kani))]
 use super::graph::Graph;
 use super::graph::State;
-use super::{Object, retire};
+use super::{Object, pace, retire, roots};
 use crate::arc::cycles::collect_child_edge;
 use crate::arc::retire::Retired;
-use crate::arc::weak::note_some_actors;
 use crate::collections::visit::visit_some;
 #[cfg(kani)]
 use crate::kani_proofs::graph::{Graph, list};
@@ -48,7 +58,7 @@ const OBJECT: usize = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Phase {
-    /// Leave notes on the registered actors.
+    /// Leave notes on all roots.
     Roots,
     Read,
     /// Compare the counts, so that few objects have to be announced.
@@ -79,12 +89,19 @@ enum Announced {
 
 pub(crate) struct Search {
     graph: Graph,
-    /// The next object in this phase, or shard of the table of actors.
+    /// The next object in this phase, or part of the table of roots.
     at: usize,
     phase: Phase,
     /// The actors with a note in the table of turns.
     noted: Vec<usize>,
     retired: Vec<Retired>,
+    /// What to tell the table of roots, if the search began there: how many
+    /// have survived, and how many objects the next search has to read again.
+    outcome: Option<(usize, usize)>,
+    /// How many roots this search began with.
+    listed: usize,
+    /// How many objects were alive only below a dead one.
+    below_dead: usize,
     /// How often a retain was in the way of the last comparison.
     refusals: u8,
     refused: bool,
@@ -101,14 +118,16 @@ pub(crate) struct Search {
 unsafe impl Send for Search {}
 
 impl Search {
-    /// A search from every registered actor.
+    /// A search from every root.
     pub(crate) fn everything() -> Self {
         let mut search = Self::begin(list);
+        roots::begin();
+        search.outcome = Some((0, 0));
         search.phase = Phase::Roots;
         search
     }
 
-    /// A search from these actors. `roots` leaves notes in the table of actors
+    /// A search from these objects. `roots` leaves notes in the table of roots
     /// and returns them. The desk is open by then.
     pub(crate) fn begin(roots: impl FnOnce() -> Vec<Object>) -> Self {
         let session = Some(Session::open());
@@ -118,6 +137,9 @@ impl Search {
             phase: Phase::Read,
             noted: list(),
             retired: list(),
+            outcome: None,
+            listed: 0,
+            below_dead: 0,
             refusals: 0,
             refused: false,
             check: None,
@@ -172,16 +194,21 @@ impl Search {
                 // reporting references before the desk closes.
                 self.check = None;
                 self.session = None;
+                if let Some((_, objects)) = &mut self.outcome {
+                    let dead = self.retired.len() + self.below_dead;
+                    *objects = self.graph.len().saturating_sub(dead);
+                }
             }
         }
         true
     }
 
     fn roots(&mut self) -> bool {
-        let Some(roots) = note_some_actors(self.at) else {
+        let Some(found) = roots::note_some(self.at) else {
             return false;
         };
-        self.graph.add_roots(roots);
+        self.listed += found.len();
+        self.graph.add_roots(found);
         self.at += 1;
         true
     }
@@ -351,7 +378,10 @@ impl Search {
         // SAFETY: The caller keeps the allocation and its descriptor alive.
         // KANI: proof_actor_search_group
         let (header, desc) = unsafe { (&*obj, (*obj).desc()) };
-        if desc.visit_strong.is_none() || desc.drop_hook.is_some() || header.is_buffered() {
+        // A task still has to look at an object on its list of suspects. The same
+        // bit of a shared object means that this is a root.
+        let suspect = header.is_buffered() && header.is_local(Ordering::Acquire);
+        if desc.visit_strong.is_none() || desc.drop_hook.is_some() || suspect {
             return Found::InUse;
         }
         // SAFETY: The offset of the descriptor is inside the live allocation.
@@ -425,6 +455,7 @@ impl Search {
             };
             self.at += 1;
             if let Some(dead) = self.graph.dead(obj) {
+                self.below_dead += self.graph.drop_edges(&dead.edges);
                 // SAFETY: The decision proved that no claim, turn or weak
                 // reference from outside can reach this group. Tasks still ask
                 // the desk before they use a weak one.
@@ -442,7 +473,32 @@ impl Search {
                 actor::forget_note(actor);
             }
         }
-        self.graph.clear_some(PIECE) || !self.noted.is_empty()
+        self.graph.clear_some(PIECE) | self.settle() || !self.noted.is_empty()
+    }
+
+    /// Takes the notes in one part of the table of roots back. After the last
+    /// one it is known when the next search is due.
+    fn settle(&mut self) -> bool {
+        let Some((survivors, objects)) = &mut self.outcome else {
+            return false;
+        };
+        if let Some(more) = roots::forget_notes(self.at) {
+            *survivors += more;
+            self.at += 1;
+            return true;
+        }
+        // A search that gave up does not know what is dead.
+        if self.refusals < REFUSALS {
+            roots::settle(*survivors, *objects);
+            pace::settle(self.listed, roots::limit());
+        }
+        self.outcome = None;
+        false
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_over(&self) -> bool {
+        self.phase == Phase::Done
     }
 
     /// How many objects the search has found.

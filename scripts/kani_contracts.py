@@ -127,7 +127,6 @@ CALLER_CHECKS = {
         "arc::rt_handle::OwnedHandle::retain",
         "arc::weak::install_claim",
         "arc::weak::invalidate_weak_for_inner",
-        "arc::weak::observe_actor",
         "arc::weak::release_control_block",
         "arc::weak::rt_weak_clear",
         "arc::weak::rt_weak_destroy",

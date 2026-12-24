@@ -10,6 +10,12 @@ use std::thread::LocalKey;
 
 const BLOCK: u64 = 1024;
 
+/// The number of the block that an ID comes from. One thread hands out all IDs
+/// of a block.
+pub(crate) fn block_of(id: u64) -> u64 {
+    id.saturating_sub(1) / BLOCK
+}
+
 /// The unused rest of a thread's block, as the next ID and the end.
 pub(crate) type Block = Cell<(u64, u64)>;
 

@@ -105,7 +105,7 @@ impl Graph {
         self.at(index)
     }
 
-    #[cfg(test)]
+    #[cfg(any(kani, test))]
     pub(crate) fn len(&self) -> usize {
         usize::from(!self.first.obj.is_null()) + usize::from(!self.second.obj.is_null())
     }
@@ -184,6 +184,12 @@ impl Graph {
             found.insert(self.second.obj.addr());
         }
         found
+    }
+
+    /// Only tells when the next search is due, which no proof looks at.
+    #[cfg(kani)]
+    pub(crate) fn drop_edges(&mut self, _: &[Object]) -> usize {
+        0
     }
 
     pub(crate) fn dead(&self, obj: Object) -> Option<Dead> {

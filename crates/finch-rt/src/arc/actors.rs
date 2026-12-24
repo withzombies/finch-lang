@@ -1,6 +1,11 @@
-//! Finds groups of actors that nobody can reach any more, with the classes,
-//! collections and closures between them. The caller's stack keeps an actor
-//! alive while a call is queued, running, suspended or returning a reply.
+//! Finds groups of shared objects that nobody can reach any more. They refer to
+//! each other through actors and mutexes, with the classes, collections and
+//! closures between them. The caller's stack keeps an actor alive while a call
+//! is queued, running, suspended or returning a reply, and a mutex while a
+//! task has it or waits for it.
+//!
+//! [`roots`] has the table where a search begins, and why it may read what it
+//! finds there.
 //!
 //! [`search`] describes the steps. No task waits for a whole search: it works
 //! in short pieces next to the program. No worker does all of it at once
@@ -13,6 +18,8 @@
 pub(crate) mod desk;
 pub(crate) mod gate;
 pub(crate) mod graph;
+pub(crate) mod pace;
+pub(crate) mod roots;
 pub(crate) mod search;
 
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -28,9 +35,12 @@ use std::sync::{Mutex, MutexGuard};
 use finch_abi::{MAX_STRONG_COUNT, ObjHeader};
 
 use super::retire::{Retired, Teardown, release_group, retire};
-use super::weak::has_actor_observations;
-use crate::sched::worker::{with_current_worker, yield_current_task};
-use crate::sync::bridge::{Seat, scheduler_hooks};
+use crate::sched::worker::{
+    current_task_must_end, request_own_yield, with_current_worker, yield_current_task,
+};
+use crate::sync::actor::is_waited_for;
+use crate::sync::bridge::{Seat, TaskId, scheduler_hooks};
+use crate::sync::global_lock_diagnostics;
 pub(crate) use desk::report_note;
 pub(crate) use gate::retain_guard;
 use search::Search;
@@ -121,13 +131,30 @@ fn abandon(right: &mut Option<Box<Search>>) -> Vec<Retired> {
     })
 }
 
+#[cfg(test)]
+static SLICES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static SEARCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Goes on with the search, or begins one, for this long. Returns the dead
 /// group as soon as the search does not need it any more.
 fn slice(right: &mut Option<Box<Search>>, nanos: u64) -> Vec<Retired> {
+    slice_until(right, nanos, || false)
+}
+
+/// [`slice`], which also ends after the piece in which `stop` becomes true.
+fn slice_until(
+    right: &mut Option<Box<Search>>,
+    nanos: u64,
+    stop: impl Fn() -> bool,
+) -> Vec<Retired> {
+    #[cfg(test)]
+    SLICES.fetch_add(1, Ordering::Relaxed);
     let start = now_ns();
     let search = right.get_or_insert_with(|| Box::new(Search::everything()));
     while search.step() {
-        if search.is_refused() || now_ns().saturating_sub(start) >= nanos {
+        pace::count_step();
+        if search.is_refused() || now_ns().saturating_sub(start) >= nanos || stop() {
             let waiting = if search.is_announced() {
                 URGENT
             } else {
@@ -138,6 +165,8 @@ fn slice(right: &mut Option<Box<Search>>, nanos: u64) -> Vec<Retired> {
         }
     }
     WAITING.store(NOTHING, Ordering::Relaxed);
+    #[cfg(test)]
+    SEARCHES.fetch_add(1, Ordering::Relaxed);
     right.take().map_or_else(Vec::new, |search| search.finish())
 }
 
@@ -147,7 +176,7 @@ fn slice(right: &mut Option<Box<Search>>, nanos: u64) -> Vec<Retired> {
 /// time, so its cost must not depend on how often they do.
 pub(crate) fn collect_sometimes() -> usize {
     let waiting = WAITING.load(Ordering::Relaxed);
-    if waiting == NOTHING && !has_actor_observations() {
+    if waiting == NOTHING && !roots::any() {
         return 0;
     }
     let start = now_ns();
@@ -157,7 +186,12 @@ pub(crate) fn collect_sometimes() -> usize {
     let Some(mut right) = try_search() else {
         return 0;
     };
-    let retired = slice(&mut right, SLICE_NS);
+    // This may run in a task that owns a mutex or has a turn.
+    let turn = Turn::begin();
+    if turn.is_hurried() && waiting != URGENT {
+        return 0;
+    }
+    let retired = slice_until(&mut right, SLICE_NS, || turn.is_hurried());
     drop(right);
     // Both share one slice.
     let left = SLICE_NS.saturating_sub(now_ns().saturating_sub(start));
@@ -169,9 +203,124 @@ pub(crate) fn collect_sometimes() -> usize {
     reclaimed
 }
 
+/// The task that searches at the moment, or 0. A task that has to wait for a
+/// mutex or an actor of this one takes it away, and the slice ends.
+///
+/// Both sides look after they have written. The one that waits enters its wait
+/// in a table, under a lock, and then looks here. The one that searches writes
+/// here and then looks through that table. So at least one of them sees the
+/// other. An owner needs no list of its mutexes for that.
+///
+/// There is one search, but a second task can begin a slice while the first one
+/// still frees what it found. It takes the word over. The first one then ends
+/// its slice as if somebody waited for it, so nobody has to tell it any more.
+static SEARCHING: AtomicU64 = AtomicU64::new(0);
+
+/// The caller waits for a mutex or an actor of `owner`, and has entered this
+/// in the table of waits.
+pub(crate) fn hurry(owner: TaskId) {
+    if SEARCHING.load(Ordering::Relaxed) == owner.0 {
+        let _ = SEARCHING.compare_exchange(owner.0, 0, Ordering::Relaxed, Ordering::Relaxed);
+    }
+}
+
+/// Whether a task waits for a mutex or an actor of this one.
+fn somebody_waits_for(task: TaskId) -> bool {
+    global_lock_diagnostics().is_waited_for(task) || is_waited_for(task)
+}
+
+/// The running task searches or frees a group for a while.
+struct Turn(TaskId);
+
+impl Turn {
+    fn begin() -> Self {
+        let me = scheduler_hooks().current_task_id();
+        SEARCHING.store(me.0, Ordering::Relaxed);
+        if somebody_waits_for(me) {
+            hurry(me);
+        }
+        Self(me)
+    }
+
+    /// Whether a task waits for this one.
+    fn is_hurried(&self) -> bool {
+        SEARCHING.load(Ordering::Relaxed) != self.0.0
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        hurry(self.0);
+    }
+}
+
+/// A task that makes dead groups faster than the hundredth can find them would
+/// use memory without end. So a task that adds roots above the limit pays for
+/// them with a slice of the search, at its next safe point.
+pub(crate) fn owe_search() {
+    roots::owe();
+    request_own_yield();
+}
+
+/// Pays for what this task has added. It waits until the steps are done for all
+/// payments up to its own, and does them itself if no other task is at it.
+///
+/// * It counts steps and not time. A thread that the system has paused does no
+///   work, and neither do those that wait for it. So the search keeps up with
+///   the program on every machine.
+/// * It works in slices, and other tasks run in between.
+/// * A task that is cancelled or whose time is over stops after the current
+///   step.
+/// * While another task waits for a mutex or an actor of this one, it pays
+///   later. With twice as many roots as the limit allows it cannot put that off
+///   any more, because it could do so for ever.
+pub(crate) fn pay_for_roots() {
+    if !roots::take_debt() || roots::excess() == 0 {
+        return;
+    }
+    let me = scheduler_hooks().current_task_id();
+    if roots::excess() < 2 && somebody_waits_for(me) {
+        roots::owe();
+        return;
+    }
+    let target = pace::add_payment();
+    while !pace::has_reached(target) && !current_task_must_end() {
+        match roots::excess() {
+            0 => {
+                pace::forgive();
+                return;
+            }
+            1 if somebody_waits_for(me) => {
+                roots::owe();
+                return;
+            }
+            _ => {}
+        }
+        // Only one task searches at a time. If the roots that are too many are
+        // dead already, a new search would find nothing. The task that frees
+        // them does the steps. But a search that has begun may still hold them.
+        let is_useful = WAITING.load(Ordering::Relaxed) != NOTHING || roots::is_table_full();
+        if is_useful && let Some(mut right) = try_search() {
+            let turn = Turn::begin();
+            let start = now_ns();
+            let retired = slice_until(&mut right, SLICE_NS, || {
+                pace::has_reached(target)
+                    || current_task_must_end()
+                    || turn.is_hurried() && roots::excess() < 2
+            });
+            drop(right);
+            let left = SLICE_NS.saturating_sub(now_ns().saturating_sub(start));
+            release_in_slices(retired, if turn.is_hurried() { 0 } else { left });
+        }
+        if !pace::has_reached(target) {
+            yield_current_task();
+        }
+    }
+}
+
 /// Search now, in one go. Concurrent collectors never wait for one another.
 pub(crate) fn collect() -> usize {
-    if WAITING.load(Ordering::Relaxed) == NOTHING && !has_actor_observations() {
+    if WAITING.load(Ordering::Relaxed) == NOTHING && !roots::any() {
         return 0;
     }
     let Some(mut right) = try_search() else {
@@ -208,10 +357,15 @@ fn release(retired: Vec<Retired>) -> usize {
 /// Fields or objects to release before the next look at the clock.
 const PIECE: usize = 64;
 
-/// Frees a dead group for this long. A task does the rest and lets others run
-/// in between. If there are none, it goes on at once. The program ends only
-/// after it, like after every task, so each `Drop` still runs.
+/// Frees a dead group for this long. A task does the rest, a slice at a time,
+/// and lets others run in between. If there are none, it goes on at once. The
+/// program ends only after it, like after every task, so each `Drop` still runs.
 fn release_in_slices(retired: Vec<Retired>, nanos: u64) -> usize {
+    release_with(retired, nanos, SLICE_NS)
+}
+
+/// [`release_in_slices`], where that task has this long for each slice.
+fn release_with(retired: Vec<Retired>, nanos: u64, later: u64) -> usize {
     if retired.is_empty() {
         return 0;
     }
@@ -223,18 +377,19 @@ fn release_in_slices(retired: Vec<Retired>, nanos: u64) -> usize {
     // SAFETY: As in `release`. The task goes on to the end.
     // KANI: proof_retire_in_steps
     let mut teardown = unsafe { Teardown::new(retired) };
-    let mut slice = move || {
+    let mut slice = move |nanos| {
         let start = now_ns();
         while teardown.step(PIECE) {
+            pace::count_step();
             if now_ns().saturating_sub(start) >= nanos {
                 return true;
             }
         }
         false
     };
-    if slice() {
+    if slice(nanos) {
         let rest = move |_| {
-            while slice() {
+            while slice(later) {
                 yield_current_task();
             }
         };
@@ -243,5 +398,7 @@ fn release_in_slices(retired: Vec<Retired>, nanos: u64) -> usize {
     reclaimed
 }
 
+#[cfg(test)]
+mod root_tests;
 #[cfg(test)]
 mod tests;

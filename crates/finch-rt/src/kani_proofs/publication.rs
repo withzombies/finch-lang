@@ -104,6 +104,83 @@ pub(super) fn proof_publication_graph() {
     }
 }
 
+static ROOT: TypeDesc = descriptor(
+    4,
+    TypeFlags::IS_ACTOR
+        .union(TypeFlags::SHAREABLE)
+        .union(TypeFlags::CAN_CYCLE),
+);
+
+#[cfg(kani)]
+static ENTERED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(kani)]
+unsafe fn enter_after_all(obj: *mut ObjHeader) -> bool {
+    // SAFETY: The fixture keeps both objects and the field.
+    let child = unsafe { (*obj.cast::<Link>()).child };
+    if !child.is_null() {
+        // SAFETY: As above.
+        let word = unsafe { (*child).raw_count_word(Ordering::Acquire) };
+        assert!(
+            word < 0,
+            "a root enters after all that it leads to is shared"
+        );
+    }
+    ENTERED.fetch_add(1, Ordering::Relaxed);
+    true
+}
+
+/// A root that leads to another object. Publication meets the owner first, so
+/// that must not enter at once.
+fn publish_roots(child_is_root: bool) {
+    // No search may look at these objects on the stack.
+    #[cfg(not(kani))]
+    let _right = crate::arc::actors::scan();
+    let mut child = Link::new(
+        if child_is_root { &ROOT } else { &PUBLIC },
+        core::ptr::null_mut(),
+    );
+    let mut owner = Link::new(&ROOT, (&raw mut child).cast());
+    // SAFETY: Both objects are held here, and outlive their entries.
+    unsafe { rt_make_shared((&raw mut owner).cast()) };
+    assert!(owner.word() == -1 && child.word() == -1);
+    #[cfg(kani)]
+    {
+        assert!(
+            ENTERED.load(Ordering::Relaxed) == 1 + usize::from(child_is_root),
+            "publication lists every root once"
+        );
+        kani::cover!(child_is_root, "two roots in one graph");
+        kani::cover!(!child_is_root, "a root that leads to a class");
+    }
+    #[cfg(not(kani))]
+    for (link, is_root) in [(&mut owner, true), (&mut child, child_is_root)] {
+        // SAFETY: Nobody uses these objects any more.
+        let entry = unsafe { crate::arc::actors::roots::leave((&raw mut *link).cast()) };
+        assert!(entry.is_some() == is_root);
+    }
+}
+
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(kani, kani::stub(crate::arc::actors::roots::enter, enter_after_all))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::unlink_suspect_current, never_buffered)
+)]
+pub(super) fn proof_publication_roots() {
+    #[cfg(kani)]
+    if kani::any() {
+        publish_roots(true);
+    } else {
+        publish_roots(false);
+    }
+    #[cfg(not(kani))]
+    for child_is_root in [false, true] {
+        publish_roots(child_is_root);
+    }
+}
+
 #[cfg(not(kani))]
 fn transfer_pair(private_child: bool) {
     let mut leaf = Link::new(
@@ -336,6 +413,7 @@ pub(super) fn proof_publication_shared_leaves() {
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn smoke() {
     proof_publication_graph();
+    proof_publication_roots();
     proof_publication_transfer();
     proof_shared_edit_claim();
     proof_shared_edit_child();

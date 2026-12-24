@@ -592,11 +592,11 @@
   },
   {
     "id": "actor-pin-acyclic",
-    "path": "crates/finch-rt/src/arc/weak.rs",
-    "before": "desc.flags.is_actor() && desc.flags.can_cycle() && desc.visit_strong.is_some()",
-    "after": "desc.flags.is_actor() && desc.flags.reaches_cycle() && desc.visit_strong.is_some()",
+    "path": "crates/finch-rt/src/arc/actors/roots.rs",
+    "before": "&& desc.flags.can_cycle()",
+    "after": "&& desc.flags.reaches_cycle()",
     "harness": "kani_proofs::arc::proof_actor_graph_lifetime",
-    "expect": "only an actor that can belong to a cycle is a root"
+    "expect": "only an actor or a mutex that can belong to a cycle is a root"
   },
   {
     "id": "alignment-allows-three",
@@ -2333,8 +2333,8 @@
   {
     "id": "weak-registration-extra-claim",
     "path": "crates/finch-rt/src/arc/weak.rs",
-    "before": "WeakControlBlock::allocate(target, 2, false)",
-    "after": "WeakControlBlock::allocate(target, 3, false)",
+    "before": "WeakControlBlock::allocate(target, 2)",
+    "after": "WeakControlBlock::allocate(target, 3)",
     "harness": "kani_proofs::weak::proof_weak_slot_claims",
     "expect": "registration gives one table and one slot claim"
   },
@@ -2395,36 +2395,12 @@
     "expect": "address reuse must not revive an expired slot"
   },
   {
-    "id": "weak-forget-note",
-    "path": "crates/finch-rt/src/arc/weak.rs",
-    "before": "entry.noted = true;",
-    "after": "",
-    "harness": "kani_proofs::weak::proof_weak_actor_notes",
-    "expect": "the death of a noted actor is reported before its fields go"
-  },
-  {
-    "id": "weak-leaked-actor-observation",
-    "path": "crates/finch-rt/src/arc/weak.rs",
-    "before": "COUNTS.actors.fetch_sub(1, Ordering::Release);",
-    "after": "COUNTS.actors.fetch_sub(0, Ordering::Release);",
-    "harness": "kani_proofs::weak::proof_weak_actor_notes",
-    "expect": "actor observation ends at invalidation"
-  },
-  {
     "id": "weak-skip-retarget-release",
     "path": "crates/finch-rt/src/arc/weak.rs",
     "before": "if !prev.is_null() {",
     "after": "if !prev.is_null() && (block.is_null() || prev == block) {",
     "harness": "kani_proofs::weak::proof_weak_slot_retarget",
     "expect": "retarget must release the old expired block"
-  },
-  {
-    "id": "weak-root-ordinary-class",
-    "path": "crates/finch-rt/src/arc/weak.rs",
-    "before": "if entry.actor {",
-    "after": "if true {",
-    "harness": "kani_proofs::weak::proof_weak_actor_notes",
-    "expect": "a class with a weak reference is no root"
   },
   {
     "id": "handle-trusts-duplicate-id",
@@ -2485,7 +2461,7 @@
   {
     "id": "worklist-skip-buffered-unlink",
     "path": "crates/finch-rt/src/arc/worklist.rs",
-    "before": "unlink_suspect_current(obj);",
+    "before": "unlink_buffered(obj);",
     "after": "let _ = obj;",
     "harness": "kani_proofs::worklist::proof_worklist_visitor_release",
     "expect": "unlink a buffered parent before invalidation"
@@ -2822,8 +2798,8 @@
   {
     "id": "arc-rollback-keeps-suspect",
     "path": "crates/finch-rt/src/arc/header.rs",
-    "before": "if unsafe { (*obj).is_buffered() } {\n        // SAFETY: `obj` is buffered in the current task's suspect list.",
-    "after": "if unsafe { (*obj).is_buffered() && (*obj).strong_count(Ordering::Relaxed) > 1 } {\n        // SAFETY: `obj` is buffered in the current task's suspect list.",
+    "before": "if unsafe { (*obj).is_buffered() } {\n        // SAFETY: `obj` still has its header. No task can reach it.",
+    "after": "if unsafe { (*obj).is_buffered() && (*obj).strong_count(Ordering::Relaxed) > 1 } {\n        // SAFETY: `obj` still has its header. No task can reach it.",
     "harness": "kani_proofs::allocation::proof_arc_partial_unlink",
     "expect": "unlink the constructor before weak invalidation"
   },
@@ -4609,14 +4585,6 @@
     "expect": "the rows before an error are kept"
   },
   {
-    "id": "weak-silent-death",
-    "path": "crates/finch-rt/src/arc/weak.rs",
-    "before": "if noted {",
-    "after": "if false {",
-    "harness": "kani_proofs::weak::proof_weak_actor_notes",
-    "expect": "the death of a noted actor is reported before its fields go"
-  },
-  {
     "id": "actor-ignore-call",
     "path": "crates/finch-rt/src/arc/actors/desk.rs",
     "before": "if DESK.open.load(Ordering::Acquire) {",
@@ -4663,5 +4631,67 @@
     "after": "for slot in range.start..self.cap() {",
     "harness": "kani_proofs::dictionary::proof_dict_visit_in_pieces",
     "expect": "the pieces report each child once"
+  },
+  {
+    "id": "root-forget-note",
+    "path": "crates/finch-rt/src/arc/actors/roots.rs",
+    "before": "        *noted = true;\n",
+    "after": "        let _ = noted;\n",
+    "harness": "kani_proofs::roots::proof_search_roots",
+    "expect": "assertion failed: roots::leave(obj) == Some(noted)",
+    "related": [
+      "the search hears of the death of a root that it has listed"
+    ]
+  },
+  {
+    "id": "root-lose-note",
+    "path": "crates/finch-rt/src/arc/actors/roots.rs",
+    "before": "        if header.is_buffered() {\n            return true;\n        }\n        part.entries",
+    "after": "        part.entries",
+    "harness": "kani_proofs::roots::proof_search_roots",
+    "expect": "assertion failed: roots::leave(obj) == Some(noted)",
+    "related": [
+      "the search hears of the death of a root that it has listed"
+    ]
+  },
+  {
+    "id": "root-silent-death",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "        Some(true) => super::actors::report_note(obj.addr()),",
+    "after": "        Some(true) => {}",
+    "harness": "kani_proofs::roots::proof_search_roots",
+    "expect": "the search hears of the death of a root that it has listed"
+  },
+  {
+    "id": "root-keep-bit",
+    "path": "crates/finch-rt/src/arc/actors/roots.rs",
+    "before": "    header.set_buffered(false);\n",
+    "after": "    let _ = header;\n",
+    "harness": "kani_proofs::roots::proof_search_roots",
+    "expect": "the bit has its other meaning again"
+  },
+  {
+    "id": "root-enter-early",
+    "path": "crates/finch-rt/src/arc/publication.rs",
+    "before": "        has_root |= roots::can_close_cycle(desc);\n",
+    "after": "        if roots::can_close_cycle(desc) {\n            // SAFETY: As below.\n            unsafe { roots::enter(obj) };\n        }\n",
+    "harness": "kani_proofs::publication::proof_publication_roots",
+    "expect": "a root enters after all that it leads to is shared"
+  },
+  {
+    "id": "root-skip-publication",
+    "path": "crates/finch-rt/src/arc/publication.rs",
+    "before": "        has_root |= roots::can_close_cycle(desc);\n",
+    "after": "        has_root = roots::can_close_cycle(desc);\n",
+    "harness": "kani_proofs::publication::proof_publication_roots",
+    "expect": "publication lists every root once"
+  },
+  {
+    "id": "root-present-fields",
+    "path": "crates/finch-rt/src/arc/actors/search.rs",
+    "before": "            self.graph.keep_reported(reports);\n",
+    "after": "            // By now a reported object leads to nothing but itself.\n            for obj in [self.graph.at(0), self.graph.at(1)].into_iter().flatten() {\n                if reports.contains(&obj.addr()) {\n                    self.graph.add(obj, &[], State::Alive);\n                }\n            }\n",
+    "harness": "kani_proofs::roots::proof_search_moved",
+    "expect": "a reference that moves keeps its object alive"
   }
 ]

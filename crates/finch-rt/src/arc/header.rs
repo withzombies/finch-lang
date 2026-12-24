@@ -10,6 +10,7 @@ use finch_abi::{
     TypeDesc,
 };
 
+use crate::arc::actors::roots;
 use crate::arc::cycles::{record_suspect_current, unlink_suspect_current};
 use crate::arc::weak::invalidate_weak_for;
 use crate::arc::worklist::destroy_object_iterative;
@@ -337,6 +338,34 @@ pub unsafe extern "C" fn rt_alloc_obj(desc: *const TypeDesc) -> *mut ObjHeader {
     }
 }
 
+/// Takes a dying object off the list that its `buffered` bit stands for. That
+/// is the table of roots for a shared mutex or actor, and the list of suspects
+/// of this task for any other object.
+///
+/// # Safety
+/// `obj` has its header and all its fields, and nobody has a claim on it. A
+/// local one is a suspect of the current task.
+// KANI: proof_search_roots
+pub(crate) unsafe fn unlink_buffered(obj: *mut ObjHeader) {
+    // SAFETY: The caller keeps the object until this returns.
+    // KANI: proof_search_roots
+    let noted = unsafe {
+        let desc = (*obj).desc();
+        roots::can_close_cycle(desc)
+            .then(|| roots::leave(obj))
+            .flatten()
+    };
+    match noted {
+        // The search must know before this object loses a field.
+        Some(true) => super::actors::report_note(obj.addr()),
+        Some(false) => {}
+        // SAFETY: The only other list belongs to the current task. A mutex can
+        // die there before it was ever shared.
+        // KANI: proof_arc_partial_unlink
+        None => unsafe { unlink_suspect_current(obj) },
+    }
+}
+
 /// Deallocates raw object storage **without** invoking `Drop.drop` or
 /// `destroy_fields` (used on failed/partial construction rollback where the
 /// compiler already released initialized fields, `guide/src/structs-and-classes.md#classes-identity-and-mutable-state`).
@@ -361,10 +390,10 @@ pub unsafe extern "C" fn rt_dealloc_obj(obj: *mut ObjHeader) {
     // SAFETY: `obj` is live header memory owned exclusively by the caller.
     // KANI: proof_arc_object_rollback
     if unsafe { (*obj).is_buffered() } {
-        // SAFETY: `obj` is buffered in the current task's suspect list.
+        // SAFETY: `obj` still has its header. No task can reach it.
         // KANI: proof_arc_partial_unlink
         unsafe {
-            unlink_suspect_current(obj);
+            unlink_buffered(obj);
         }
     }
     // This ABI consumes an unpublished constructor claim, Local(+1) or
