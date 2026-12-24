@@ -583,12 +583,11 @@ pub(super) fn run_smoke_proofs() {
     proof_arc_cycle_collector_transitions_and_traversability();
 }
 
-/// An idle actor with no outside claims receives exactly one teardown pin.
-/// Active actors are opaque, including to a concurrent cycle collector.
+/// An actor with no outside claims receives exactly one claim for teardown.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(6))]
 pub(super) fn proof_actor_graph_lifetime() {
-    use crate::arc::actors::{exclusively_internal, visit_edges};
+    use crate::arc::actors::exclusively_internal;
     use crate::arc::header::rt_alloc_obj;
     use crate::arc::retire::reserve_teardown;
     static DESC: TypeDesc = TypeDesc {
@@ -619,7 +618,7 @@ pub(super) fn proof_actor_graph_lifetime() {
     }
     assert!(
         needs_actor_observation(&candidate) == (actor && member && visitor),
-        "only an actor that can belong to a cycle needs a collector pin"
+        "only an actor that can belong to a cycle is a root"
     );
     #[cfg(kani)]
     {
@@ -631,32 +630,27 @@ pub(super) fn proof_actor_graph_lifetime() {
     }
 
     // The collector sees full-width counts, including stale observations.
-    // Account for the pin by subtracting it from the observed magnitude.
     // Check both mismatch directions independently of the small heap below.
     let observed: isize = kani::any();
     let edges: usize = kani::any();
-    let pinned: bool = kani::any();
-    let claims = observed.unsigned_abs().checked_sub(usize::from(pinned));
-    let eligible = observed != 0 && edges < MAX_STRONG_COUNT && claims == Some(edges);
+    let claims = observed.unsigned_abs();
+    let eligible = observed != 0 && edges < MAX_STRONG_COUNT && claims == edges;
     assert!(
-        exclusively_internal(observed, edges, pinned) == eligible,
+        exclusively_internal(observed, edges) == eligible,
         "only exact internal claims may retire an actor graph"
     );
     #[cfg(kani)]
     {
-        kani::cover!(eligible && pinned && observed < 0 && edges == MAX_STRONG_COUNT - 1);
-        kani::cover!(
-            !eligible && !pinned && claims == Some(MAX_STRONG_COUNT) && edges == MAX_STRONG_COUNT
-        );
-        kani::cover!(!eligible && pinned && observed == -1 && edges == 1);
+        kani::cover!(eligible && observed < 0 && edges == MAX_STRONG_COUNT - 1);
+        kani::cover!(!eligible && claims == MAX_STRONG_COUNT && edges == MAX_STRONG_COUNT);
+        kani::cover!(!eligible && observed == -2 && edges == 1);
     }
 
     let incoming = usize::from(kani::any::<u8>() % 3);
     let external: bool = kani::any();
-    let idle: bool = kani::any();
-    let count = incoming + usize::from(pinned) + usize::from(external);
+    let count = incoming + usize::from(external);
     if count == 0 {
-        assert!(!exclusively_internal(0, incoming, pinned));
+        assert!(!exclusively_internal(0, incoming));
         return;
     }
     // SAFETY: The static descriptor describes a fixed object, owned solely
@@ -664,25 +658,16 @@ pub(super) fn proof_actor_graph_lifetime() {
     unsafe {
         let root = rt_alloc_obj(&DESC);
         assert_eq!((*root).raw_count_word(Ordering::Acquire), -1);
-        let edges = visit_edges(root, &|_| idle);
-        assert!(
-            edges.is_some() == idle,
-            "an active turn must hide its private fields"
-        );
         #[cfg(kani)]
         {
-            kani::cover!(!idle && !external && incoming == 1);
-            kani::cover!(idle && pinned && !external && incoming == 2);
-            kani::cover!(idle && !pinned && external && incoming == 2);
-        }
-        if let Some(visited) = edges {
-            assert!(visited.is_empty());
+            kani::cover!(!external && incoming == 2);
+            kani::cover!(external && incoming == 2);
         }
         let word = -(count as isize);
         (*root).count.store(word, Ordering::Relaxed);
-        let internal = exclusively_internal(word, incoming, pinned);
+        let internal = exclusively_internal(word, incoming);
         assert_eq!(internal, !external);
-        if idle && internal {
+        if internal {
             reserve_teardown(root, incoming);
             for _ in 0..incoming {
                 assert_eq!(rc_dec_step_kernel(root, true), RcDecStep::KeepAlive);

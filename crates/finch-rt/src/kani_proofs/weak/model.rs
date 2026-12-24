@@ -7,7 +7,9 @@ use core::cell::{RefCell, RefMut};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::Relaxed};
 
-use crate::arc::weak::WeakControlBlock;
+use finch_abi::ObjHeader;
+
+use crate::arc::weak::{Registered, WeakControlBlock};
 
 pub(crate) type StateGuard<'a, T> = RefMut<'a, T>;
 pub(crate) struct StateLock<T>(RefCell<T>);
@@ -37,6 +39,9 @@ impl<T> StateLock<T> {
 struct Registry {
     key: AtomicUsize,
     block: AtomicPtr<WeakControlBlock>,
+    target: AtomicPtr<ObjHeader>,
+    actor: AtomicBool,
+    noted: AtomicBool,
     locked: AtomicBool,
     drops: AtomicUsize,
 }
@@ -44,6 +49,9 @@ struct Registry {
 static STATE: Registry = Registry {
     key: AtomicUsize::new(0),
     block: AtomicPtr::new(null_mut()),
+    target: AtomicPtr::new(null_mut()),
+    actor: AtomicBool::new(false),
+    noted: AtomicBool::new(false),
     locked: AtomicBool::new(false),
     drops: AtomicUsize::new(0),
 };
@@ -64,6 +72,9 @@ impl<T> Drop for StateLock<T> {
 pub(super) fn start() {
     STATE.key.store(0, Relaxed);
     STATE.block.store(null_mut(), Relaxed);
+    STATE.target.store(null_mut(), Relaxed);
+    STATE.actor.store(false, Relaxed);
+    STATE.noted.store(false, Relaxed);
     STATE.locked.store(false, Relaxed);
     STATE.drops.store(0, Relaxed);
 }
@@ -92,17 +103,17 @@ impl Drop for Shard {
 
 pub(super) fn register(
     addr: usize,
-    create: impl FnOnce() -> *mut WeakControlBlock,
+    create: impl FnOnce() -> Registered,
     existing: impl FnOnce(*mut WeakControlBlock),
 ) -> *mut WeakControlBlock {
     let _guard = Shard::acquire();
     let ptr = STATE.block.load(Relaxed);
     if ptr.is_null() {
-        let allocated = create();
-        assert!(!allocated.is_null());
+        let entry = create();
+        assert!(!entry.block.is_null());
         STATE.key.store(addr, Relaxed);
-        STATE.block.store(allocated, Relaxed);
-        allocated
+        put(&entry);
+        entry.block
     } else {
         assert_eq!(
             STATE.key.load(Relaxed),
@@ -114,20 +125,38 @@ pub(super) fn register(
     }
 }
 
-pub(super) fn unregister(addr: usize) -> Option<*mut WeakControlBlock> {
+fn put(entry: &Registered) {
+    STATE.block.store(entry.block, Relaxed);
+    STATE.target.store(entry.target, Relaxed);
+    STATE.actor.store(entry.actor, Relaxed);
+    STATE.noted.store(entry.noted, Relaxed);
+}
+
+fn get() -> Option<Registered> {
+    let block = STATE.block.load(Relaxed);
+    (!block.is_null()).then(|| Registered {
+        block,
+        target: STATE.target.load(Relaxed),
+        actor: STATE.actor.load(Relaxed),
+        noted: STATE.noted.load(Relaxed),
+    })
+}
+
+pub(super) fn unregister(addr: usize) -> Option<Registered> {
     let _guard = Shard::acquire();
     if STATE.key.load(Relaxed) != addr {
         return None;
     }
-    let ptr = STATE.block.swap(null_mut(), Relaxed);
-    (!ptr.is_null()).then_some(ptr)
+    let entry = get();
+    STATE.block.store(null_mut(), Relaxed);
+    entry
 }
 
-pub(super) fn visit(mut visit: impl FnMut(*mut WeakControlBlock)) {
+pub(super) fn visit(mut visit: impl FnMut(&mut Registered)) {
     let _guard = Shard::acquire();
-    let ptr = STATE.block.load(Relaxed);
-    if !ptr.is_null() {
-        visit(ptr);
+    if let Some(mut entry) = get() {
+        visit(&mut entry);
+        put(&entry);
     }
 }
 

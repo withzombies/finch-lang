@@ -115,7 +115,7 @@ CALLER_CHECKS = {
         "codec::publish_parse",
         "codec::rt_codec_dec_free",
         "arc::publication::publish",
-        "arc::actors::visit_edges",
+        "arc::actors::search::Search::read_fields",
         "arc::claim::Claim::<ACYCLIC>::take",
         "arc::header::rt_alloc_obj",
         "arc::header::rt_dealloc_obj",

@@ -28,6 +28,7 @@ pub(super) fn run_smoke_proofs() {
     proof_array_owned_edges();
     proof_array_visit_and_destroy();
     proof_array_release_unvisited();
+    proof_visit_in_pieces();
     proof_array_push_first();
     proof_array_set_snapshot();
     proof_array_pop_transfer();
@@ -253,6 +254,97 @@ pub(super) fn proof_array_release_unvisited() {
     }
     #[cfg(kani)]
     kani::cover!(bytes[0] != 0 && bytes[1] != 0, "both bytes held a value");
+}
+
+// SAFETY: This has the contract of the function that it replaces.
+#[cfg(kani)]
+pub(super) unsafe fn only_collections(
+    _: &finch_abi::TypeDesc,
+    _: *mut u8,
+    _: finch_abi::VisitCallbackFn,
+    _: *mut u8,
+) {
+    panic!("a collection is visited in pieces")
+}
+
+/// Two pieces together report each child once, wherever the cut is.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(5))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::read_array_meta, fixtures::child_meta)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::visit::visit_whole, only_collections)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        fixtures::reject_nested_drop
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+pub(super) fn proof_visit_in_pieces() {
+    #[cfg(kani)]
+    {
+        let cut = kani::any();
+        kani::assume(cut <= 4);
+        check_pieces(cut);
+    }
+    #[cfg(not(kani))]
+    for cut in 0..=4 {
+        check_pieces(cut);
+    }
+}
+
+extern "C" fn tally(child: *mut ObjHeader, ctx: *mut u8) {
+    // SAFETY: The check lends its pair of a child and two counts.
+    let (first, seen) = unsafe { &mut *ctx.cast::<(*mut ObjHeader, [usize; 2])>() };
+    seen[usize::from(child != *first)] += 1;
+}
+
+fn check_pieces(cut: usize) {
+    use crate::collections::{array::ARRAY_ACYCLIC_DESC as DESC, visit::visit_some};
+    let leaves = [ObjHeader::new_local(&LEAF), ObjHeader::new_local(&LEAF)];
+    let [a, b] = [&raw const leaves[0], &raw const leaves[1]].map(<*const _>::cast_mut);
+    let mut seen = (a, [0usize; 2]);
+    let ctx = ptr::from_mut(&mut seen).cast();
+    // SAFETY: Install three initialized elements of exactly the operations'
+    // type. The visits borrow them. The storage goes without their claims.
+    unsafe {
+        let array = rt_array_new(3, &OPS);
+        let slots = rt_array_data_ptr(array).cast_mut().cast::<*mut ObjHeader>();
+        slots.write(a);
+        slots.add(1).write(ptr::null_mut());
+        slots.add(2).write(b);
+        (*array).len = 3;
+        let next = visit_some(&DESC, array.cast(), 0..cut, tally, ctx);
+        assert!(
+            next == (cut < 3).then_some(cut),
+            "say where the next piece starts"
+        );
+        if let Some(next) = next {
+            let end = visit_some(&DESC, array.cast(), next..next + 3, tally, ctx);
+            assert!(end.is_none(), "the second piece is the last");
+        }
+        crate::collections::array::array_free_storage_only(array.cast());
+    }
+    let [first, last] = seen.1;
+    assert!(first == 1 && last == 1, "the pieces report each child once");
+    #[cfg(kani)]
+    {
+        kani::cover!(cut == 0, "an empty piece");
+        kani::cover!(cut == 1, "a cut in the middle");
+        kani::cover!(cut == 4, "one piece for all");
+    }
 }
 
 /// The empty handle grows into an owned buffer with one initialized slot.

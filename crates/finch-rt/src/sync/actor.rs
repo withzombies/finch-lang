@@ -17,8 +17,12 @@ use super::service::DEFAULT_MAILBOX_CAPACITY;
 pub(crate) mod registry;
 pub(crate) mod waits;
 
-pub(crate) use registry::with_idle_actors;
+#[cfg(all(feature = "kani-check", not(kani)))]
+pub(crate) use registry::hold_turn;
+#[cfg(test)]
+pub(crate) use registry::is_idle;
 use registry::{Owner, frames, owners};
+pub(crate) use registry::{forget_note, note_if_idle};
 
 type ActorId = usize;
 
@@ -175,8 +179,10 @@ fn enter(actor: ActorId, site: &'static str) -> bool {
             return true;
         }
         let slot = match active.entry(actor) {
-            Entry::Vacant(v) => {
-                v.insert(Owner::Immediate(Request {
+            Entry::Occupied(e) if !matches!(e.get(), Owner::Noted) => e.into_mut(),
+            free => {
+                let noted = matches!(free, Entry::Occupied(_));
+                free.insert_entry(Owner::Immediate(Request {
                     waiter: WaiterHandle {
                         task_id: task,
                         generation: 0,
@@ -184,9 +190,14 @@ fn enter(actor: ActorId, site: &'static str) -> bool {
                     site,
                 }));
                 task_frames.push(task, Some(actor));
+                drop(task_frames);
+                drop(active);
+                // The search must know before the method changes a field.
+                if noted {
+                    crate::arc::actors::report_note(actor);
+                }
                 return true;
             }
-            Entry::Occupied(e) => e.into_mut(),
         };
         drop(task_frames);
 
@@ -406,7 +417,7 @@ mod tests {
         }
         assert_eq!(sales.load(Ordering::Relaxed), 1);
         assert!(!reserve(&obj, || {}));
-        assert!(with_idle_actors(|idle| idle(obj.as_ptr().addr())));
+        assert!(is_idle(obj.as_ptr().addr()));
     }
 
     #[test]
@@ -450,14 +461,14 @@ mod tests {
         rt_actor_inline_enter();
         assert_eq!(frames(task).current(task), None);
         assert!(request(&inner, "inline child"));
-        with_idle_actors(|idle| assert!(!idle(a) && !idle(b)));
+        assert!(!is_idle(a) && !is_idle(b));
         rt_actor_exit(inner.as_ptr());
         assert_eq!(frames(task).current(task), None);
         rt_actor_inline_exit();
         assert_eq!(frames(task).current(task), Some(a));
-        with_idle_actors(|idle| assert!(!idle(a) && idle(b)));
+        assert!(!is_idle(a) && is_idle(b));
         rt_actor_exit(outer.as_ptr());
-        with_idle_actors(|idle| assert!(idle(a) && idle(b)));
+        assert!(is_idle(a) && is_idle(b));
     }
 
     fn await_request(id: ActorId, position: usize, old: Option<WaiterHandle>) -> WaiterHandle {
@@ -488,7 +499,7 @@ mod tests {
             workers.push(std::thread::spawn(move || {
                 run_in_fresh_task(|_| {
                     assert!(request(&child, "queued"));
-                    with_idle_actors(|idle| assert!(!idle(id)));
+                    assert!(!is_idle(id));
                     completed.send(position).unwrap();
                     rt_actor_exit(child.as_ptr());
                 })
@@ -500,7 +511,7 @@ mod tests {
         let renewed = await_request(id, 0, Some(old));
         assert_eq!(renewed.task_id, old.task_id);
         assert!(!scheduler_hooks().wake_waiter(&old));
-        with_idle_actors(|idle| assert!(!idle(id)));
+        assert!(!is_idle(id));
         rt_actor_exit(obj.as_ptr());
         for worker in workers {
             worker.join().unwrap();
@@ -508,7 +519,7 @@ mod tests {
         drop(send);
         assert_eq!(receive.into_iter().collect::<Vec<_>>(), [0, 1, 2]);
         assert!(!turns().queued.contains_key(&id));
-        with_idle_actors(|idle| assert!(idle(id)));
+        assert!(is_idle(id));
     }
 
     #[test]
@@ -536,7 +547,7 @@ mod tests {
             scope.end();
             assert!(request(&a, "next caller"));
             rt_actor_exit(a.as_ptr());
-            with_idle_actors(|idle| assert!(idle(id) && idle(b.as_ptr().addr())));
+            assert!(is_idle(id) && is_idle(b.as_ptr().addr()));
         })
     }
 
@@ -555,7 +566,7 @@ mod tests {
         scheduler_hooks().notify_task_interrupted(waiter.task_id, Interruption::Cancelled);
         worker.join().unwrap();
         assert!(turns().queued[&id].admitted.is_empty());
-        with_idle_actors(|idle| assert!(!idle(id)));
+        assert!(!is_idle(id));
         rt_actor_exit(obj.as_ptr());
         assert!(reserve(&obj, || {}));
     }

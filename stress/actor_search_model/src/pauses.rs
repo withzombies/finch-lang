@@ -24,6 +24,7 @@ pub struct Read {
     pub look_again: bool,
     pub spread: bool,
     pub respect_turn: bool,
+    pub close_releases: bool,
 }
 pub const READ: Read = Read {
     report_call: true,
@@ -31,6 +32,7 @@ pub const READ: Read = Read {
     look_again: true,
     spread: true,
     respect_turn: true,
+    close_releases: true,
 };
 
 /// Actor A refers to B in a field, and B refers to A. A task calls A, changes the field
@@ -41,11 +43,13 @@ pub const READ: Read = Read {
 ///
 /// Locations: 0 and 1 counts, 2 lock of the owner table, 3 a call must report, 4 the desk,
 /// 5 A was reported, 6 A has a turn, 7 A is registered, 8 lock of the table of actors,
-/// 9 the field of A leads to B, 10 the death must be reported.
+/// 9 the field of A leads to B, 10 the death must be reported, 11 the desk is open. Notes stay
+/// after the search. Who takes one away then does not go to the desk.
 pub fn reading(c: Read) -> Vec<Model> {
     let (table, watched, desk, reported, busy, reg, actors, death) = (2, 3, 4, 5, 6, 7, 8, 10);
+    let open = 11;
     // Registers: 0 A was copied, 7 A may be read, 8 stop reading.
-    let mut s = vec![lock(actors), Op::Load(reg, 0, Rlx)];
+    let mut s = vec![Op::Store(open, 1, Rlx), lock(actors), Op::Load(reg, 0, Rlx)];
     s.extend(when(|r| r[0] == 1, vec![Op::Store(death, 1, Rlx)]));
     s.push(unlock(actors));
     let look = || {
@@ -95,6 +99,7 @@ pub fn reading(c: Read) -> Vec<Model> {
         vec![unlock(desk)],
     ]);
     s.extend(when(|r| r[0] == 1, cat(vec![first, second])));
+    s.push(Op::Store(open, 0, if c.close_releases { Rel } else { Rlx }));
 
     // Take the note away under the lock that protects it, and report after that.
     let leave_note = |lock_at: usize, note: usize, change: Op, reports: bool| {
@@ -108,7 +113,13 @@ pub fn reading(c: Read) -> Vec<Model> {
         if reports {
             p.extend(when(
                 |r| r[6] == 1,
-                vec![lock(desk), Op::Store(reported, 1, Rlx), unlock(desk)],
+                cat(vec![
+                    vec![Op::Load(open, 5, Acq)],
+                    when(
+                        |r| r[5] == 1,
+                        vec![lock(desk), Op::Store(reported, 1, Rlx), unlock(desk)],
+                    ),
+                ]),
             ));
         }
         p
@@ -130,7 +141,7 @@ pub fn reading(c: Read) -> Vec<Model> {
         vec![Op::Free(0)],
     ]);
     vec![(
-        vec![SHARED | 2, SHARED | 1, 0, 0, 0, 0, 0, 1, 0, 1, 0],
+        vec![SHARED | 2, SHARED | 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0],
         3,
         vec![s, t],
     )]

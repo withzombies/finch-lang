@@ -1,13 +1,16 @@
 #![cfg(test)]
 
-use super::gate::{parts, parts_for};
+use super::desk::Session;
+use super::gate::{Check, parts, parts_for};
 use super::*;
 use crate::arc::rt_handle::OwnedHandle;
 use crate::arc::{
-    rt_alloc_obj, rt_make_shared, rt_rc_inc, rt_weak_destroy, rt_weak_load, rt_weak_store,
+    rt_alloc_obj, rt_make_shared, rt_rc_dec, rt_rc_inc, rt_weak_destroy, rt_weak_load,
+    rt_weak_store,
 };
 use crate::collections::array::{array_elem_ops_rc, array_new_cyclic, rt_array_push};
-use crate::sync::{rt_actor_enter, rt_actor_exit};
+use crate::sync::mutex::{RtMutex, rt_mutex_free, rt_mutex_lock, rt_mutex_new};
+use crate::sync::{rt_actor_enter, rt_actor_exit, rt_mutex_unlock};
 use finch_abi::{OBJ_HEADER_SIZE, TypeDesc, TypeFlags, VisitCallbackFn};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex};
@@ -117,26 +120,19 @@ fn open(obj: Object) {
 }
 
 #[test]
-fn an_actor_that_only_reaches_a_cycle_gets_no_collector_pin() {
-    let _test = ACTOR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+fn an_actor_that_only_reaches_a_cycle_is_no_root() {
     static HOLDER: TypeDesc = TypeDesc {
         flags: TypeFlags::IS_ACTOR
             .union(TypeFlags::SHAREABLE)
             .union(TypeFlags::REACHES_CYCLE),
         ..ACTOR
     };
-    // SAFETY: A fresh zeroed holder has two null strong fields. Keep
-    // the original claim until after releasing all temporary pins.
+    // SAFETY: A fresh zeroed holder has two null strong fields.
     unsafe {
         let holder = rt_alloc_obj(&HOLDER);
         crate::arc::weak::observe_actor(holder);
-        let pins = pin_observed_actors();
-        let pinned = pins.contains(&holder);
-        for pin in pins {
-            rt_rc_dec(pin);
-        }
+        assert!(!note_actors().contains(&holder));
         rt_rc_dec(holder);
-        assert!(!pinned);
     }
 }
 
@@ -188,11 +184,10 @@ fn room_member_cycle_with_private_array_and_duplicate_aliases() {
         open(reply.as_ptr());
         rt_actor_exit(reply.as_ptr());
         drop(reply);
-        for _ in 0..100 {
+        // Another test may hold the right to search for a while.
+        let end = Instant::now() + std::time::Duration::from_secs(10);
+        while drops.load(Ordering::SeqCst) == 0 && Instant::now() < end {
             collect();
-            if drops.load(Ordering::SeqCst) != 0 {
-                break;
-            }
             std::thread::yield_now();
         }
         assert_eq!(drops.load(Ordering::SeqCst), 1);
@@ -207,9 +202,6 @@ fn room_member_cycle_with_private_array_and_duplicate_aliases() {
 // The scan may only follow the value while no task can become the owner.
 #[test]
 fn a_mutex_is_read_only_while_no_task_can_own_it() {
-    use crate::sync::mutex::{RtMutex, rt_mutex_free, rt_mutex_lock, rt_mutex_new};
-    use crate::sync::rt_mutex_unlock;
-
     static BOX: TypeDesc = TypeDesc {
         type_id: 0xAC10_0013,
         flags: TypeFlags::IS_CLASS
@@ -229,12 +221,13 @@ fn a_mutex_is_read_only_while_no_task_can_own_it() {
 
     extern "C" fn visit_value(payload: *mut u8, _: VisitCallbackFn, _: *mut u8) {
         // SAFETY: The payload starts with the address of a live lock.
-        let taken = unsafe { mutex::pause_box(payload.cast()) };
-        assert!(taken.is_none(), "another task could replace the value");
+        let lock = unsafe { &*payload.cast::<*mut RtMutex>().read() };
+        assert!(lock.is_noted(), "another task could replace the value");
         VISITS.fetch_add(1, Ordering::SeqCst);
     }
 
     let _test = ACTOR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _search = gate::scan();
     // SAFETY: The test holds one claim on the actor and moves the claim
     // on the box into it. The pins are the only other claims.
     unsafe {
@@ -244,12 +237,9 @@ fn a_mutex_is_read_only_while_no_task_can_own_it() {
         boxed.add(1).cast::<*mut RtMutex>().write(lock);
         actor.add(1).cast::<Object>().write(boxed);
         let scan = || {
-            rt_rc_inc(actor);
-            let paused = Paused::default();
-            let mut pins = vec![actor];
-            assert!(identify(&mut pins, &|obj| paused.stable(obj, &|_| true)).is_none());
-            drop(paused);
-            rt_rc_dec(actor);
+            let mut search = Search::begin(|| vec![actor]);
+            while search.step() {}
+            assert!(search.finish().is_empty());
             VISITS.load(Ordering::SeqCst)
         };
         crate::sync::run_in_fresh_task(|_| {
@@ -258,9 +248,10 @@ fn a_mutex_is_read_only_while_no_task_can_own_it() {
             rt_mutex_unlock(lock);
         });
         assert_eq!(scan(), 1);
-        // The scan resumed the mutex. Another task can own it again.
+        // The next owner takes the note away.
         crate::sync::run_in_fresh_task(|_| {
             assert_eq!(rt_mutex_lock(lock), 0);
+            assert!(!(*lock).is_noted());
             rt_mutex_unlock(lock);
         });
         rt_rc_dec(actor);
@@ -300,7 +291,7 @@ fn a_retain_in_any_part_defers_the_announcement() {
     let _search = gate::scan();
     for part in parts() {
         let retain = part.enter();
-        assert!(Check::begin(gate::Set::new()).is_none());
+        assert!(Check::begin(gate::Set::default()).is_none());
         drop(retain);
     }
     drop(announce(&[]));
@@ -315,18 +306,21 @@ fn a_reference_that_is_taken_during_a_comparison_keeps_what_it_leads_to() {
     let _search = gate::scan();
     let [a, b, c] = [actor(), actor(), actor()];
     let [a, b, c] = [&a, &b, &c].map(OwnedHandle::as_ptr);
-    let node = |edges: Vec<Object>| graph::Node::new(edges, 1, false);
-    let graph = graph::Graph::from([(a, node(vec![b])), (b, node(vec![])), (c, node(vec![]))]);
-    let check = announce(&[a, b, c]);
+    let mut graph = graph::Graph::new(vec![a, b, c]);
+    graph.add(a, &[b], graph::State::Read);
+    let session = Session::open();
+    let _check = announce(&[a, b, c]);
+    let _ = graph.members();
     // SAFETY: The handles outlive this. Each claim is returned.
     unsafe {
         rt_rc_inc(a);
         rt_rc_dec(a);
     }
-    let alive = check.decide(gate::Set::new(), |alive, reports| {
-        graph::set_aside(&graph, alive, reports);
-    });
-    assert_eq!(*alive, gate::Set::from([a.addr(), b.addr()]));
+    drop(session.listen(|reports| graph.keep_reported(reports)));
+    assert_eq!(
+        graph.take_revived(),
+        gate::Set::from_iter([a.addr(), b.addr()])
+    );
 }
 
 #[test]
@@ -338,15 +332,19 @@ fn a_weak_reference_to_a_dead_object_is_nil_from_the_decision_on() {
     // the slot. Every upgrade is released.
     unsafe {
         rt_weak_store(&raw mut slot, target.as_ptr());
+        let session = Session::open();
         let check = announce(&[target.as_ptr()]);
         let found = rt_weak_load(&raw mut slot);
         assert_eq!(found, target.as_ptr());
         rt_rc_dec(found);
         let mut reported = Vec::new();
-        check.decide(gate::Set::new(), |_, reports| reported.extend(reports));
-        assert_eq!(reported, [target.as_ptr().addr()]);
+        let desk = session.listen(|reports| reported.extend(reports));
+        desk.decide(gate::Set::default());
+        // Another test may take away a note that an earlier search left.
+        assert!(reported.contains(&target.as_ptr().addr()));
         assert!(rt_weak_load(&raw mut slot).is_null());
         drop(check);
+        drop(session);
         // This decision was not a real one, so the target is still there.
         let found = rt_weak_load(&raw mut slot);
         assert_eq!(found, target.as_ptr());
@@ -599,14 +597,319 @@ fn finishes_during_a_search(other: impl FnOnce() + Send) -> bool {
 }
 
 #[test]
-#[ignore = "a search stops all actor calls until step 2c of the RFC"]
 fn a_call_to_another_actor_does_not_wait_for_a_search() {
     let _test = ACTOR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-    let counter = actor();
+    // It belongs to no cycle, so the search does not know it. The first call
+    // to one that the search has read waits for the piece that is going on,
+    // and the visitor above does not let that end.
+    static OUTSIDE: TypeDesc = TypeDesc {
+        type_id: 0xAC10_0016,
+        flags: TypeFlags::IS_ACTOR.union(TypeFlags::SHAREABLE),
+        ..ACTOR
+    };
+    // SAFETY: The handle takes a second claim and this returns the first.
+    let counter = unsafe {
+        let obj = rt_alloc_obj(&OUTSIDE);
+        let handle = OwnedHandle::retain(obj).unwrap();
+        rt_rc_dec(obj);
+        handle
+    };
     assert!(finishes_during_a_search(|| {
         for _ in 0..100 {
             open(counter.as_ptr());
             rt_actor_exit(counter.as_ptr());
         }
     }));
+}
+
+/// Enough pieces to reach every phase. Under Miri each has one object.
+const STEPS: usize = if cfg!(miri) { 80 } else { 5 };
+
+/// Runs a search that starts at `root`, and `change` after `steps` pieces.
+/// Returns the number of dead objects, which are freed. The caller holds the
+/// right to search, or another test may free the group first.
+fn search_with_a_change(root: Object, steps: usize, change: impl FnOnce()) -> usize {
+    let mut search = Search::begin(|| {
+        // Every registered actor gets a note. Look only at this one.
+        let mut roots = note_actors();
+        roots.retain(|&obj| obj == root);
+        roots
+    });
+    for _ in 0..steps {
+        search.step();
+    }
+    change();
+    while search.step() {}
+    let retired = search.finish();
+    let count = retired.len();
+    // SAFETY: The search has ended and nobody can reach these objects.
+    unsafe { release_group(retired) };
+    count
+}
+
+/// A shared array that owns `count` objects.
+fn array_of_links(count: usize) -> Object {
+    let ops = array_elem_ops_rc();
+    // SAFETY: The array takes a claim of its own on each fresh element.
+    unsafe {
+        let mut items = array_new_cyclic(count + 1, ops);
+        for _ in 0..count {
+            let link = rt_alloc_obj(&LINK);
+            items = rt_array_push(items, (&raw const link).cast(), &ops);
+            rt_rc_dec(link);
+        }
+        rt_make_shared(items.cast());
+        items.cast()
+    }
+}
+
+/// An actor that refers to itself through an array with `count` elements. The
+/// caller owns no claim any more.
+fn ring_through_an_array(count: usize) -> Object {
+    let ops = array_elem_ops_rc();
+    // SAFETY: Every claim moves into the ring.
+    unsafe {
+        let root = rt_alloc_obj(&ACTOR);
+        open(root);
+        let mut items = array_new_cyclic(count, ops);
+        for i in 0..count {
+            // The array takes a claim of its own.
+            if i == count - 1 {
+                items = rt_array_push(items, (&raw const root).cast(), &ops);
+            } else {
+                let link = rt_alloc_obj(&LINK);
+                rt_make_shared(link);
+                items = rt_array_push(items, (&raw const link).cast(), &ops);
+                rt_rc_dec(link);
+            }
+        }
+        rt_make_shared(items.cast());
+        root.add(1).cast::<Object>().write(items.cast());
+        rt_actor_exit(root);
+        rt_rc_dec(root);
+        root
+    }
+}
+
+// A task waits for one piece at most, so no piece may grow with the graph.
+#[test]
+fn a_large_array_is_read_in_pieces() {
+    let _search = gate::scan();
+    let count = if cfg!(miri) { 40 } else { 5000 };
+    let root = ring_through_an_array(count);
+    let end = Instant::now() + std::time::Duration::from_secs(10);
+    let retired = loop {
+        let mut search = Search::begin(|| vec![root]);
+        let mut found = search.found();
+        while search.step() {
+            assert!(search.found() - found <= search::PIECE, "one long piece");
+            found = search.found();
+        }
+        // Another test may be retaining something. Then the search gives up.
+        let retired = search.finish();
+        if !retired.is_empty() || Instant::now() >= end {
+            break retired;
+        }
+    };
+    // The elements, the array and the actor.
+    assert_eq!(retired.len(), count + 1);
+    // SAFETY: The search has ended and nobody can reach these objects.
+    unsafe { release_group(retired) };
+}
+
+// The steps cover every phase of the search. The call empties a field, which
+// frees all that the search has found so far.
+#[test]
+fn a_call_in_the_middle_of_a_search_frees_what_was_read() {
+    let _search = gate::scan();
+    for steps in 0..STEPS {
+        let root = ring_through_an_array(20);
+        // SAFETY: The ring keeps the actor alive. This claim is returned.
+        unsafe { rt_rc_inc(root) };
+        let dead = search_with_a_change(root, steps, || {
+            open(root);
+            // SAFETY: This task has the turn. The array leaves the field once.
+            unsafe {
+                let field = root.add(1).cast::<Object>();
+                let items = field.replace(core::ptr::null_mut());
+                rt_rc_dec(items);
+            }
+            rt_actor_exit(root);
+        });
+        assert_eq!(dead, 0, "after {steps} pieces");
+        // SAFETY: The last claim. The array and its elements are gone.
+        unsafe { rt_rc_dec(root) };
+    }
+}
+
+#[test]
+fn an_actor_that_dies_in_the_middle_of_a_search_is_not_read() {
+    let _search = gate::scan();
+    for steps in 0..STEPS {
+        // SAFETY: Each fresh actor has one claim, and the first one moves the
+        // claim on the second into its field.
+        let (root, child) = unsafe {
+            let [root, child] = [(); 2].map(|()| {
+                let obj = rt_alloc_obj(&ACTOR);
+                open(obj);
+                rt_actor_exit(obj);
+                obj
+            });
+            root.add(1).cast::<Object>().write(child);
+            (root, child)
+        };
+        // SAFETY: The last claim on the root, which holds the child.
+        let dead = search_with_a_change(root, steps, || unsafe { rt_rc_dec(root) });
+        assert_eq!(dead, 0, "after {steps} pieces");
+        assert!(!note_actors().contains(&child));
+    }
+}
+
+static BOX: TypeDesc = TypeDesc {
+    type_id: 0xAC10_0015,
+    flags: TypeFlags::IS_CLASS
+        .union(TypeFlags::IS_MUTEX)
+        .union(TypeFlags::SHAREABLE)
+        .union(TypeFlags::CAN_CYCLE),
+    destroy_fields: Some(free_box),
+    visit_strong: Some(visit_value),
+    ..ACTOR
+};
+
+extern "C" fn free_box(payload: *mut u8) {
+    // SAFETY: The box owns its lock and its value and is destroyed once.
+    unsafe {
+        rt_mutex_free(payload.cast::<*mut RtMutex>().read());
+        rt_rc_dec(payload.cast::<Object>().add(1).read());
+    }
+}
+
+extern "C" fn visit_value(payload: *mut u8, cb: VisitCallbackFn, ctx: *mut u8) {
+    // SAFETY: The value follows the lock and is a claim or null.
+    cb(unsafe { payload.cast::<Object>().add(1).read() }, ctx);
+}
+
+/// An actor that owns a mutex with an array as its value. Returns both, and the
+/// place of the value. The caller has the claim on the actor.
+fn actor_with_a_mutex() -> (Object, *mut RtMutex, *mut Object) {
+    // SAFETY: Each claim moves into the next owner, except for the ones that
+    // the caller gets.
+    unsafe {
+        let actor = rt_alloc_obj(&ACTOR);
+        open(actor);
+        let lock = rt_mutex_new(0);
+        let boxed = crate::arc::alloc_obj_shared(&BOX);
+        boxed.add(1).cast::<*mut RtMutex>().write(lock);
+        let value = boxed.add(1).cast::<Object>().add(1);
+        value.write(array_of_links(20));
+        actor.add(1).cast::<Object>().write(boxed);
+        rt_actor_exit(actor);
+        (actor, lock, value)
+    }
+}
+
+// The owner of a mutex replaces the value, which frees what the search found
+// through it.
+#[test]
+fn a_lock_in_the_middle_of_a_search_frees_what_was_read() {
+    let _search = gate::scan();
+    for steps in 0..STEPS {
+        let (actor, lock, value) = actor_with_a_mutex();
+        // SAFETY: The test has the claim on the actor, which holds the box.
+        // Only the owner of the lock uses the value.
+        unsafe {
+            let dead = search_with_a_change(actor, steps, || {
+                crate::sync::run_in_fresh_task(|_| {
+                    assert_eq!(rt_mutex_lock(lock), 0);
+                    let old = value.replace(core::ptr::null_mut());
+                    rt_rc_dec(old);
+                    rt_mutex_unlock(lock);
+                });
+            });
+            assert_eq!(dead, 0, "after {steps} pieces");
+            rt_rc_dec(actor);
+        }
+    }
+}
+
+// Everything that takes a note away, against searches in very short pieces.
+// The sanitizers and Miri see a read of something that is freed.
+#[test]
+fn searches_run_next_to_calls_locks_deaths_and_weak_references() {
+    let _test = ACTOR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    const TASKS: usize = 3;
+    let rounds = if cfg!(miri) { 6 } else { 2_000 };
+    let done = AtomicUsize::new(0);
+    // SAFETY: Each thread owns the claims that it returns. A field changes
+    // only during a turn, and a value only under its lock.
+    unsafe {
+        let called = {
+            // No search may free the ring before this thread has a claim.
+            let _search = gate::scan();
+            OwnedHandle::retain(ring_through_an_array(3)).unwrap()
+        };
+        let seen = called.clone();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let called = called;
+                let field = called.as_ptr().add(1).cast::<Object>();
+                for round in 0..rounds {
+                    open(called.as_ptr());
+                    let next = if round % 2 == 0 {
+                        array_of_links(3)
+                    } else {
+                        rt_rc_inc(called.as_ptr());
+                        called.as_ptr()
+                    };
+                    let old = field.replace(next);
+                    rt_actor_exit(called.as_ptr());
+                    rt_rc_dec(old);
+                }
+                // Break the ring, so that nothing stays.
+                open(called.as_ptr());
+                let old = field.replace(core::ptr::null_mut());
+                rt_actor_exit(called.as_ptr());
+                rt_rc_dec(old);
+                drop(called);
+                done.fetch_add(1, Ordering::Relaxed);
+            });
+            scope.spawn(|| {
+                let seen = seen;
+                let mut weak = core::ptr::null_mut();
+                for _ in 0..rounds {
+                    // This actor dies at once, with all that it leads to.
+                    let short = rt_alloc_obj(&ACTOR);
+                    open(short);
+                    short.add(1).cast::<Object>().write(array_of_links(2));
+                    rt_actor_exit(short);
+                    rt_weak_store(&raw mut weak, short);
+                    rt_rc_dec(short);
+                    assert!(rt_weak_load(&raw mut weak).is_null());
+                    rt_weak_store(&raw mut weak, seen.as_ptr());
+                    let found = rt_weak_load(&raw mut weak);
+                    assert_eq!(found, seen.as_ptr());
+                    rt_rc_dec(found);
+                }
+                rt_weak_destroy(&raw mut weak);
+                drop(seen);
+                done.fetch_add(1, Ordering::Relaxed);
+            });
+            scope.spawn(|| {
+                let (actor, lock, value) = actor_with_a_mutex();
+                crate::sync::run_in_fresh_task(|_| {
+                    for _ in 0..rounds {
+                        assert_eq!(rt_mutex_lock(lock), 0);
+                        rt_rc_dec(value.replace(array_of_links(2)));
+                        rt_mutex_unlock(lock);
+                    }
+                });
+                rt_rc_dec(actor);
+                done.fetch_add(1, Ordering::Relaxed);
+            });
+            while done.load(Ordering::Relaxed) < TASKS {
+                collect();
+                std::thread::yield_now();
+            }
+        });
+    }
 }

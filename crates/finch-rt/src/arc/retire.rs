@@ -25,7 +25,7 @@ pub(crate) struct Retired {
 ///
 /// # Safety
 /// The object is unreachable outside the group and has exactly `incoming`
-/// internal references plus any temporary collector pin. The caller owns
+/// internal references plus any claim of the collector. The caller owns
 /// it exclusively and `incoming` is no larger than `MAX_STRONG_COUNT`.
 // KANI: proof_retire_pin_contract
 #[cfg_attr(kani, kani::requires(crate::kani_proofs::retire::owned(obj, incoming)))]

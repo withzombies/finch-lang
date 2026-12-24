@@ -809,42 +809,36 @@ static MUTEX_BOX: TypeDesc = TypeDesc {
     promote_children: None,
 };
 
-/// The collector may read a value only while no task can own its mutex. A
-/// mutex that is owned, or whose queue is being changed, refuses the pause.
+/// The search may read a value only while no task can own its mutex. A mutex
+/// that is owned, or whose queue is being changed, takes no note. The next
+/// owner finds the note.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(4))]
-pub(super) fn proof_mutex_pause() {
-    use crate::arc::actors::Paused;
-    use crate::sync::mutex::{RtMutex, pause_box};
+pub(super) fn proof_mutex_note() {
+    use crate::sync::mutex::{RtMutex, note_if_free};
     let owned: bool = kani::any();
     let changing: bool = kani::any();
     let mutex = RtMutex::with_owner(owned.then_some(crate::sync::TaskId(7)));
-    let mut object = MutexBox {
+    let object = MutexBox {
         header: ObjHeader::new_shared(&MUTEX_BOX),
         lock: (&raw const mutex).cast_mut(),
     };
-    let obj = (&raw mut object).cast::<ObjHeader>();
-    let scan = |paused: &Paused| paused.stable(obj, &|_| false);
-    // SAFETY: The lock and the word that holds its address outlive the pause.
-    let available = || unsafe { pause_box(&raw const object.lock) }.is_some();
+    // SAFETY: The lock and the word that holds its address outlive the calls.
+    let note = || unsafe { note_if_free(&raw const object.lock, 16) };
     if changing {
         let _change = mutex.hold_queue();
-        assert!(!scan(&Paused::default()), "never wait for another holder");
+        assert!(!note(), "never wait for another holder");
     }
-    let paused = Paused::default();
-    let free = scan(&paused);
+    let free = note();
     assert!(
         free != owned,
         "an owned mutex hides the value that its owner may replace"
     );
-    if free {
-        assert!(!available(), "the pause keeps every other task out");
-    }
-    drop(paused);
     assert!(
-        available() != owned,
-        "the end of the scan resumes the mutex"
+        mutex.take_note() == free.then_some(16),
+        "the next owner finds the note and the address"
     );
+    assert!(mutex.take_note().is_none(), "report once");
     #[cfg(kani)]
     {
         kani::cover!(owned && !changing, "owned");
@@ -1187,7 +1181,7 @@ pub(super) fn run_smoke_proofs() {
     proof_module_atomic_identity();
     proof_channel_raw_item_single_drop_and_c_abi_lifecycle();
     proof_mutex_c_abi_single_lifecycle_and_free();
-    proof_mutex_pause();
+    proof_mutex_note();
     proof_mutex_c_abi_multi_collect_and_reverse_unlock_order();
     proof_semaphore_c_abi_lifecycle_and_permit_conservation();
     proof_service_outcome_buffer_and_out_ptr_bounds();

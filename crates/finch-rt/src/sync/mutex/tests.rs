@@ -43,6 +43,25 @@ fn task(work: impl FnOnce(TaskId) + Send + 'static) -> JoinHandle<()> {
     thread::spawn(|| run_in_fresh_task(work))
 }
 
+/// The search for unreachable actors reads the value of a free mutex. The next
+/// owner has to tell it, and only that one.
+#[test]
+fn the_next_owner_takes_the_note() {
+    let lock = Bench::new().mutex();
+    let core = lock.core();
+    assert!(core.note_if_free(8));
+    run_in_fresh_task(|_| {
+        let grant = lock.lock_at("a.finch:1").unwrap();
+        assert!(core.lock_queue().note.is_none());
+        assert!(!core.note_if_free(8), "the owner may change the value");
+        drop(grant);
+    });
+    let queue = core.lock_queue();
+    assert!(!core.note_if_free(8), "never wait for the queue");
+    drop(queue);
+    assert!(core.note_if_free(8));
+}
+
 /// Holds a mutex from the first message until the second.
 fn holder(lock: &Mutex<Vec<u64>>, site: &'static str) -> (JoinHandle<()>, TaskId, Sender<()>) {
     let lock = lock.clone();

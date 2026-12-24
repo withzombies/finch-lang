@@ -579,7 +579,7 @@ process holding the test's output pipes open.
 | [Task-local cycles](local_cycles.finch) | Check progress in a loop that abandons rings with weak observers and mutexes. Retain a live ring through a child return, then count all final releases after propagation of an unread error. |
 | [Actor cycles](actor_cycles.finch) | Walk two paths around each visiting ring. Verify it can be collected while the home ring it points to stays usable. Check 8,192 individual final releases across 512 rings. |
 | [Mutex behind an actor](actor_mutex_values.finch) | Two tasks replace the values of a mutex while two others look for unreachable actors. The scan reaches the mutex through an idle actor and must never read a value that was freed. |
-| [Calls during a search](actor_pauses.finch) | One actor holds many objects. Call it, or another actor, while the runtime looks for unreachable actors. `--times` prints the longest calls. |
+| [Calls during a search](actor_pauses.finch) | One actor holds many objects. Call it, or another actor, while the runtime looks for unreachable actors. Then abandon as many objects and take references meanwhile. `--times` prints the longest times. |
 | [Independent actors](actor_independent.finch) | Eight actors make 640,000 increments. Each caller checks every result against its own sequence. |
 | [Crowded mailbox](actor_mailbox.finch) | 320 callers compete in each of 24 waves. Each issued ticket must point back to its unique owner, even after yielding in a turn. |
 | [Withdrawal](actor_withdraw.finch) | 1,536 cancelled callers leave no effects. A separate ledger checks that the 1,536 surviving callers get every ticket exactly once. The same actor can be used again. |

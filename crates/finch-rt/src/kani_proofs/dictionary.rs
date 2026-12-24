@@ -632,6 +632,71 @@ pub(super) fn proof_dict_visit_children() {
     });
 }
 
+/// The entry is reported once, whether the cut is before or after its bucket.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::visit::visit_whole, super::array::only_collections)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_final_release
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+pub(super) fn proof_dict_visit_in_pieces() {
+    both_choices(|first_piece| {
+        let mut key = ObjHeader::new_local(&LEAF);
+        let mut value = ObjHeader::new_local(&LEAF);
+        let mut seen = Seen {
+            key: &raw mut key,
+            value: &raw mut value,
+            keys: 0,
+            values: 0,
+            unknown: 0,
+        };
+        let mut data = handles(seen.key, seen.value);
+        let mut visit = |range| {
+            // SAFETY: The table and the counters outlive this borrowed visit.
+            unsafe {
+                crate::collections::visit::visit_some(
+                    &DICT_TYPE_DESC,
+                    (&raw mut data).cast(),
+                    range,
+                    count_child,
+                    (&raw mut seen).cast(),
+                )
+            }
+        };
+        // No bucket before the cut, or every bucket.
+        let cut = if first_piece { usize::MAX } else { 0 };
+        let next = visit(0..cut);
+        assert_eq!(next, (!first_piece).then_some(0), "say where to go on");
+        if let Some(next) = next {
+            assert_eq!(visit(next..usize::MAX), None, "nothing is left");
+        }
+        assert_eq!(seen.unknown, 0, "only report live dictionary children");
+        assert!(
+            seen.keys == 1 && seen.values == 1,
+            "the pieces report each child once"
+        );
+        #[cfg(kani)]
+        {
+            kani::cover!(first_piece, "one piece for all");
+            kani::cover!(!first_piece, "an empty piece");
+        }
+    });
+}
+
 /// One extra claim keeps each child alive while the dictionary releases
 /// both of its owned slots and requests final storage disposal.
 #[cfg_attr(kani, kani::proof)]
@@ -844,6 +909,7 @@ pub(super) fn run_smoke_proofs() {
     proof_dict_projection_arrays();
     proof_dict_release_children();
     proof_dict_visit_children();
+    proof_dict_visit_in_pieces();
     proof_dict_retained_lookup();
     proof_dict_replace_children();
 }

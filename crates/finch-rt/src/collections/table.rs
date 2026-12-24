@@ -280,8 +280,17 @@ impl<O: TableOps> Table<O> {
     ///
     /// `visit` must not edit this table. The caller's claim prevents that,
     /// since an edit through another claim makes a copy.
-    pub(crate) fn all(&self, mut visit: impl FnMut(usize, Entry) -> bool) -> bool {
-        for slot in 0..self.cap() {
+    pub(crate) fn all(&self, visit: impl FnMut(usize, Entry) -> bool) -> bool {
+        self.all_in(0..usize::MAX, visit)
+    }
+
+    /// [`Self::all`] for the buckets in `range`.
+    fn all_in(
+        &self,
+        range: core::ops::Range<usize>,
+        mut visit: impl FnMut(usize, Entry) -> bool,
+    ) -> bool {
+        for slot in range.start..range.end.min(self.cap()) {
             // SAFETY: `slot` is below the capacity of a live table.
             // KANI: proof_dict_live_entries
             let entry = unsafe { (*self.state(slot) == OCCUPIED).then(|| self.entry(slot)) };
@@ -451,15 +460,32 @@ extern "C" fn destroy<O: TableOps>(payload: *mut u8) {
 extern "C" fn visit_strong<O: TableOps>(payload: *mut u8, cb: VisitCallbackFn, ctx: *mut u8) {
     // SAFETY: The collector passes the start of a live table.
     // KANI: proof_dict_visit_children
-    let Some(table) = (unsafe { Table::<O>::open(payload.cast()) }) else {
-        return;
+    unsafe { visit_range::<O>(payload.cast(), 0..usize::MAX, cb, ctx) };
+}
+
+/// Visits the entries of the buckets in `range` and returns the capacity.
+///
+/// # Safety
+/// `buf` is null or a live table of kind `O` that nobody changes during the
+/// call.
+// KANI: proof_dict_visit_children
+pub(crate) unsafe fn visit_range<O: TableOps>(
+    buf: *const BufferHeader,
+    range: core::ops::Range<usize>,
+    cb: VisitCallbackFn,
+    ctx: *mut u8,
+) -> usize {
+    // SAFETY: The caller lends a live table.
+    // KANI: proof_dict_visit_children
+    let Some(table) = (unsafe { Table::<O>::open(buf) }) else {
+        return 0;
     };
     let ops = &table.meta.ops;
     let (key, val) = (ops.key().visit_strong, ops.val().visit_strong);
     if key.is_none() && val.is_none() {
-        return;
+        return 0;
     }
-    table.for_each(|entry| {
+    table.all_in(range, |_, entry| {
         // SAFETY: An occupied bucket holds an initialized key and value.
         // KANI: proof_dict_visit_children
         unsafe {
@@ -470,5 +496,7 @@ extern "C" fn visit_strong<O: TableOps>(payload: *mut u8, cb: VisitCallbackFn, c
                 visit(entry.val, cb, ctx);
             }
         }
+        true
     });
+    table.cap()
 }

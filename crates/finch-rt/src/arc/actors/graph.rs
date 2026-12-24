@@ -1,152 +1,220 @@
-//! Trial deletion for a frozen actor graph. The graph only uses object
-//! addresses as identities. The collector owns the pins and field access.
+//! Trial deletion for the objects that idle actors lead to. The graph uses
+//! addresses only as names. The search reads the objects themselves.
 
-use super::{Object, exclusively_internal, gate::Set};
-
-#[cfg(kani)]
-use crate::kani_proofs::bounded::Map as HashMap;
+#[cfg(not(kani))]
+use super::{exclusively_internal, gate::Set};
 #[cfg(not(kani))]
 use std::collections::HashMap;
+
+use super::Object;
+
+/// What the search knows about one object.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum State {
+    /// Its fields are read up to this position. Only an array or a table can
+    /// be read in part.
+    Unread(usize),
+    Read,
+    /// Somebody uses it, or may use it. The search does not touch it again.
+    Alive,
+}
 
 pub(crate) struct Node {
     pub(crate) edges: Vec<Object>,
     pub(crate) incoming: usize,
-    pub(crate) pinned: bool,
-    live: bool,
+    pub(crate) state: State,
 }
 
-impl Node {
-    /// A member whose references all come from the group and the collector.
-    #[cfg(any(kani, test, feature = "kani-check"))]
-    pub(crate) fn new(edges: Vec<Object>, incoming: usize, pinned: bool) -> Self {
-        Self {
-            edges,
-            incoming,
-            pinned,
-            live: false,
-        }
-    }
+/// The objects found so far, in the order in which they are read. Kani uses
+/// the small one in `kani_proofs::graph`.
+#[cfg(not(kani))]
+pub(crate) struct Graph {
+    nodes: HashMap<Object, Node>,
+    order: Vec<Object>,
+    /// The addresses that became [`State::Alive`] after [`Graph::members`].
+    revived: Option<Set<usize>>,
 }
 
-pub(crate) type Graph = HashMap<Object, Node>;
-
-/// Each registry entry supplies one collector pin. Every later discovery
-/// through a field adds one incoming claim, even for a duplicate or a loop.
-/// Opaque and busy objects are boundaries. Skipping their outgoing fields
-/// makes their references count as external claims on the target objects.
-pub(crate) fn isolated(
-    pins: &[Object],
-    visit: impl Fn(Object) -> Option<Vec<Object>>,
-    count: impl Fn(Object) -> isize,
-) -> Graph {
-    let mut graph = Graph::new();
-    let mut work = Vec::new();
-    let include = |obj, pinned: bool, work: &mut Vec<Object>| {
-        let outgoing = visit(obj);
-        let live = outgoing.is_none();
-        let edges = outgoing.unwrap_or_default();
-        work.extend_from_slice(&edges);
-        Node {
-            edges,
-            incoming: usize::from(!pinned),
-            pinned,
-            live,
+#[cfg(not(kani))]
+impl Graph {
+    /// Each root is an actor that nobody has called yet since it was noted.
+    pub(crate) fn new(roots: Vec<Object>) -> Self {
+        let mut graph = Self {
+            nodes: HashMap::new(),
+            order: Vec::new(),
+            revived: None,
+        };
+        for root in roots {
+            graph.find(root);
         }
-    };
-    for &root in pins {
-        graph.insert(root, include(root, true, &mut work));
-    }
-    while let Some(child) = work.pop() {
-        if let Some(node) = graph.get_mut(&child) {
-            node.incoming += 1;
-        } else {
-            graph.insert(child, include(child, false, &mut work));
-        }
+        graph
     }
 
-    // A client keeps the entire reachable subgraph alive. Only the final
-    // recheck in the collector excludes concurrent retains.
-    for (&obj, node) in &graph {
-        if !node.live && !exclusively_internal(count(obj), node.incoming, node.pinned) {
-            work.push(obj);
-        }
-    }
-    while let Some(obj) = work.pop() {
-        if let Some(node) = graph.get_mut(&obj)
-            && !node.live
-        {
-            node.live = true;
-            work.extend_from_slice(&node.edges);
-        }
-    }
-    graph.retain(|_, node| !node.live);
-    graph
-}
-
-/// Adds the members among `from` to `alive`, with all that they lead to. This
-/// uses only the records of the search. An object that a task has reported
-/// may be gone already.
-pub(crate) fn set_aside(graph: &Graph, alive: &mut Set<usize>, from: Set<usize>) {
-    let mut work = Vec::new();
-    for addr in from {
-        let mut next = Some(core::ptr::without_provenance_mut(addr));
-        while let Some(obj) = next {
-            if let Some(node) = graph.get(&obj)
-                && alive.insert(obj.addr())
-            {
-                work.extend_from_slice(&node.edges);
+    fn find(&mut self, obj: Object) -> &mut Node {
+        let order = &mut self.order;
+        self.nodes.entry(obj).or_insert_with(|| {
+            order.push(obj);
+            Node {
+                edges: Vec::new(),
+                incoming: 0,
+                state: State::Unread(0),
             }
-            next = work.pop();
+        })
+    }
+
+    pub(crate) fn at(&self, index: usize) -> Option<Object> {
+        self.order.get(index).copied()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    pub(crate) fn state(&self, obj: Object) -> State {
+        self.nodes.get(&obj).map_or(State::Alive, |node| node.state)
+    }
+
+    #[cfg(all(test, feature = "kani-check"))]
+    pub(crate) fn edges(&self, obj: Object) -> &[Object] {
+        self.nodes.get(&obj).map_or(&[], |node| &node.edges)
+    }
+
+    /// Records fields of `parent`. Each counts as one claim, also a second one
+    /// that leads to the same object, or one that leads back to `parent`.
+    pub(crate) fn add(&mut self, parent: Object, edges: &[Object], state: State) {
+        for &child in edges {
+            self.find(child).incoming += 1;
+        }
+        if let Some(node) = self.nodes.get_mut(&parent) {
+            node.edges.extend_from_slice(edges);
+            node.state = state;
         }
     }
-}
 
-// The same for members without strong fields. The proofs of the comparison use
-// this, and proof_actor_edges_singleton compares it with the real one.
-#[cfg(any(kani, feature = "kani-check"))]
-pub(crate) fn set_aside_leaves(graph: &Graph, alive: &mut Set<usize>, from: Set<usize>) {
-    for addr in from {
-        if let Some(node) = graph.get(&core::ptr::without_provenance_mut(addr)) {
-            assert!(node.edges.is_empty());
-            alive.insert(addr);
+    /// Sets the objects in `from` aside, with all that they lead to so far.
+    /// One of them may be gone already.
+    pub(crate) fn keep(&mut self, from: impl IntoIterator<Item = Object>) {
+        let mut work = Vec::new();
+        for first in from {
+            let mut next = Some(first);
+            while let Some(obj) = next {
+                if let Some(node) = self.nodes.get_mut(&obj)
+                    && node.state != State::Alive
+                {
+                    node.state = State::Alive;
+                    if let Some(revived) = &mut self.revived {
+                        revived.insert(obj.addr());
+                    }
+                    work.extend_from_slice(&node.edges);
+                }
+                next = work.pop();
+            }
         }
     }
-}
 
-// Bound the safe graph walk to a single pin with no outgoing fields for
-// the unsafe collector proof. Exercise both production callbacks. Reject
-// any fixture outside this domain rather than assuming it away.
-#[cfg(any(kani, feature = "kani-check"))]
-pub(crate) fn singleton(
-    pins: &[Object],
-    visit: impl Fn(Object) -> Option<Vec<Object>>,
-    count: impl Fn(Object) -> isize,
-) -> Graph {
-    assert!(pins.len() == 1);
-    let obj = pins[0];
-    let edges = visit(obj);
-    assert!(edges.as_ref().is_some_and(Vec::is_empty));
-    let mut graph = Graph::new();
-    let word = count(obj);
-    assert!(word == -1 || word == -2);
-    if word == -1 {
-        graph.insert(obj, Node::new(Vec::new(), 0, true));
+    /// [`Self::keep`] for the addresses that tasks reported.
+    pub(crate) fn keep_reported(&mut self, reports: Set<usize>) {
+        self.keep(reports.into_iter().map(core::ptr::without_provenance_mut));
     }
-    graph
+
+    /// Whether claims from outside the graph hold this object.
+    pub(crate) fn is_claimed(&self, obj: Object, count: isize) -> bool {
+        self.nodes
+            .get(&obj)
+            .is_none_or(|node| !exclusively_internal(count, node.incoming))
+    }
+
+    /// The addresses of all objects that are not alive. From now on, collect
+    /// those that turn out to be alive after all.
+    pub(crate) fn members(&mut self) -> Set<usize> {
+        self.revived = Some(Set::default());
+        self.nodes
+            .iter()
+            .filter(|(_, node)| node.state != State::Alive)
+            .map(|(obj, _)| obj.addr())
+            .collect()
+    }
+
+    pub(crate) fn take_revived(&mut self) -> Set<usize> {
+        self.revived.take().unwrap_or_default()
+    }
+
+    /// Removes a dead object. The rest of the graph is not used again.
+    pub(crate) fn take_dead(&mut self, obj: Object) -> Option<Node> {
+        self.nodes
+            .remove(&obj)
+            .filter(|node| node.state != State::Alive)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const IDS: [Object; 3] = [
+        core::ptr::without_provenance_mut(1),
+        core::ptr::without_provenance_mut(2),
+        core::ptr::without_provenance_mut(3),
+    ];
+
+    fn bit(obj: Object) -> u8 {
+        1 << (obj.addr() - 1)
+    }
+
+    /// What the search does with the graph, one object for each step. A task
+    /// can report an object after any step. Only what the search has found
+    /// carries a note, so nobody reports another one. Returns the dead ones
+    /// and whether the report counted.
+    fn search(
+        roots: u8,
+        visit: impl Fn(Object) -> Option<Vec<Object>>,
+        count: impl Fn(Object) -> isize,
+        report: Option<(usize, Object)>,
+    ) -> (Graph, u8, bool) {
+        let of = |set: u8| IDS.into_iter().filter(move |&id| set & bit(id) != 0);
+        let mut graph = Graph::new(of(roots).collect());
+        let mut reported = false;
+        let mut steps = 0;
+        let mut step = |graph: &mut Graph| {
+            if let Some((at, obj)) = report
+                && at == steps
+                && graph.order.contains(&obj)
+            {
+                reported = true;
+                graph.keep([obj]);
+            }
+            steps += 1;
+        };
+        let mut at = 0;
+        while let Some(obj) = graph.at(at) {
+            step(&mut graph);
+            if graph.state(obj) != State::Alive {
+                match visit(obj) {
+                    Some(edges) => graph.add(obj, &edges, State::Read),
+                    None => graph.keep([obj]),
+                }
+            }
+            at += 1;
+        }
+        for at in 0..graph.len() {
+            step(&mut graph);
+            let obj = graph.order[at];
+            if graph.state(obj) != State::Alive && graph.is_claimed(obj, count(obj)) {
+                graph.keep([obj]);
+            }
+        }
+        step(&mut graph);
+        let dead = of(7).filter(|&id| graph.state(id) != State::Alive);
+        let dead = dead.fold(0, |set, id| set | bit(id));
+        (graph, dead, reported)
+    }
+
     // Three vertices let a client preserve a cycle through a third party.
     // The oracle computes reachability by transitive closure, independently
     // of reference counts, discovery order and the collector worklist.
     #[test]
-    fn compare_to_reachability_with_clients_pins_and_busy_boundaries() {
-        let ids: [Object; 3] = [1usize, 2, 3].map(core::ptr::without_provenance_mut);
-        let masks = 0u16..512;
-        for shape in masks {
+    fn compare_to_reachability_with_clients_reports_and_busy_boundaries() {
+        for shape in 0u16..512 {
             // Native runs every graph. Miri exercises a smaller selection.
             if cfg!(miri) && !matches!(shape, 0 | 0o124 | 0o533 | 0o777) {
                 continue;
@@ -155,7 +223,7 @@ mod tests {
             let mut incoming = [0isize; 3];
             let mut outgoing = [Vec::new(), Vec::new(), Vec::new()];
             for (i, fields) in outgoing.iter_mut().enumerate() {
-                for (j, &child) in ids.iter().enumerate() {
+                for (j, &child) in IDS.iter().enumerate() {
                     if shape & (1 << (3 * i + j)) == 0 {
                         continue;
                     }
@@ -180,48 +248,49 @@ mod tests {
                     .fold(0, |live, i| live | reachable[i])
             };
             for roots in 1u8..8 {
-                let pins = ids
-                    .into_iter()
-                    .filter(|id| roots & (1 << (id.addr() - 1)) != 0)
-                    .collect::<Vec<_>>();
                 for clients in 0u8..8 {
+                    // An object that nothing refers to is not in the table.
+                    if (0..3).any(|i| roots & !clients & (1 << i) != 0 && incoming[i] == 0) {
+                        continue;
+                    }
                     for opaque in 0u8..8 {
                         let visit = |id: Object| {
-                            let i = id.addr() - 1;
-                            (opaque & (1 << i) == 0).then(|| outgoing[i].clone())
+                            (opaque & bit(id) == 0).then(|| outgoing[id.addr() - 1].clone())
                         };
                         let count = |id: Object| {
-                            let i = id.addr() - 1;
-                            let pin = roots & (1 << i) != 0;
-                            let client = clients & (1 << i) != 0;
-                            let total = incoming[i] + isize::from(pin) + isize::from(client);
-                            if pin { -total } else { total }
+                            let total =
+                                incoming[id.addr() - 1] + isize::from(clients & bit(id) != 0);
+                            if roots & bit(id) != 0 { -total } else { total }
                         };
-                        let actual = isolated(&pins, visit, count);
                         // Unseen owners and active turns both keep their
                         // descendants alive even when the scan skips them.
-                        let live = closure(clients | opaque | !closure(roots));
-                        for (i, id) in ids.iter().enumerate() {
-                            let node = actual.get(id);
-                            assert_eq!(
-                                node.is_none(),
-                                live & (1 << i) != 0,
-                                "vertex {i}, graph {shape:o}, pins {roots:b}, clients {clients:b}, busy {opaque:b}"
-                            );
-                            if let Some(node) = node {
-                                assert_eq!(node.edges, outgoing[i]);
-                                assert_eq!(node.incoming, incoming[i] as usize);
-                                assert_eq!(node.pinned, roots & (1 << i) != 0);
-                            }
+                        let live = closure(clients | opaque | (!closure(roots) & 7));
+                        let (graph, dead, _) = search(roots, visit, count, None);
+                        assert_eq!(
+                            dead,
+                            !live & 7,
+                            "graph {shape:o}, roots {roots:b}, clients {clients:b}, busy {opaque:b}"
+                        );
+                        for id in IDS.into_iter().filter(|&id| dead & bit(id) != 0) {
+                            let node = &graph.nodes[&id];
+                            assert_eq!(node.edges, outgoing[id.addr() - 1]);
+                            assert_eq!(node.incoming, incoming[id.addr() - 1] as usize);
                         }
-                        // A member that a task reports is alive with all the
-                        // members that it leads to, and no other is.
-                        for reports in 1u8..8 {
-                            let addrs =
-                                |set: u8| (1..=3).filter(move |i| set & (1 << (i - 1)) != 0);
-                            let mut alive = Set::new();
-                            set_aside(&actual, &mut alive, addrs(reports).collect());
-                            assert_eq!(alive, addrs(closure(reports & !live) & !live).collect());
+                        if clients != 0 || opaque != 0 {
+                            continue;
+                        }
+                        // What a task reports is alive with all that it leads
+                        // to, and nothing else is.
+                        for at in 0..7 {
+                            for id in IDS {
+                                let (_, dead, known) = search(roots, visit, count, Some((at, id)));
+                                let live = if known {
+                                    live | reachable[id.addr() - 1]
+                                } else {
+                                    live
+                                };
+                                assert_eq!(dead, !live & 7, "{id:?} after {at}, graph {shape:o}");
+                            }
                         }
                     }
                 }

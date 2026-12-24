@@ -32,6 +32,8 @@ pub mod dictionary;
 pub mod ffi_and_io;
 pub mod foreign_slots;
 pub mod formatting;
+#[cfg(any(kani, test))]
+pub(crate) mod graph;
 pub mod io_calls;
 #[cfg(kani)]
 mod leaf;

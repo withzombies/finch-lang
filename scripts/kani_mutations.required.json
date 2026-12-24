@@ -34,39 +34,39 @@
   ],
   "kani_proofs::actor_edges::proof_actor_edges_alias_accounting": [
     "actor-collapse-alias-edges",
-    "actor-visit-owned-mutex"
+    "actor-leave-note",
+    "actor-visit-busy"
   ],
   "kani_proofs::actor_edges::proof_actor_edges_count_contract": [
     "actor-accept-excess-edges",
     "actor-admit-limit",
-    "actor-ignore-pin"
-  ],
-  "kani_proofs::actor_edges::proof_actor_edges_identify": [
-    "actor-detach-unannounced",
-    "actor-ignore-refused-validation",
-    "actor-keep-retired-pin"
+    "actor-ignore-client"
   ],
   "kani_proofs::actor_edges::proof_actor_edges_member_list": [
     "actor-free-list-with-reader",
     "actor-keep-member-list",
     "actor-look-at-first-part-only"
   ],
-  "kani_proofs::actor_edges::proof_actor_edges_pin_return": [
-    "actor-leak-collector-pin"
-  ],
-  "kani_proofs::actor_edges::proof_actor_edges_recheck": [
-    "actor-announce-over-retain",
-    "actor-check-first-candidate-only",
-    "actor-close-first-part-only",
-    "actor-leak-validation",
-    "actor-leave-parts-closed"
-  ],
   "kani_proofs::actor_edges::proof_actor_edges_report": [
     "actor-decide-over-reports",
     "actor-forget-report"
   ],
-  "kani_proofs::actor_edges::proof_actor_edges_singleton": [
-    "actor-discard-external-claim"
+  "kani_proofs::actor_edges::proof_actor_search_call": [
+    "actor-ignore-call"
+  ],
+  "kani_proofs::actor_edges::proof_actor_search_group": [
+    "actor-detach-unannounced",
+    "actor-discard-external-claim",
+    "actor-leak-validation"
+  ],
+  "kani_proofs::actor_edges::proof_actor_search_pair": [
+    "actor-check-first-candidate-only"
+  ],
+  "kani_proofs::actor_edges::proof_actor_search_retain": [
+    "actor-announce-over-retain",
+    "actor-close-first-part-only",
+    "actor-ignore-refused-validation",
+    "actor-leave-parts-closed"
   ],
   "kani_proofs::allocation::proof_arc_object_rollback": [
     "arc-actor-starts-local",
@@ -85,8 +85,7 @@
     "storage-skip-zero-count"
   ],
   "kani_proofs::arc::proof_actor_graph_lifetime": [
-    "actor-pin-acyclic",
-    "actor-visit-busy"
+    "actor-pin-acyclic"
   ],
   "kani_proofs::arc::proof_arc_cycle_collector_transitions_and_traversability": [
     "cycle-no-teardown-pin",
@@ -149,6 +148,10 @@
   "kani_proofs::array::proof_array_visit_and_destroy": [
     "array-skip-child-release",
     "array-skip-strong-child"
+  ],
+  "kani_proofs::array::proof_visit_in_pieces": [
+    "visit-array-again",
+    "visit-stop-before-last"
   ],
   "kani_proofs::array_claims::proof_array_chunk_claims": [
     "array-claim-ignore-failure",
@@ -342,6 +345,9 @@
   ],
   "kani_proofs::dictionary::proof_dict_visit_children": [
     "dict-unvisited-value"
+  ],
+  "kani_proofs::dictionary::proof_dict_visit_in_pieces": [
+    "visit-table-past-end"
   ],
   "kani_proofs::ffi_and_io::proof_ffi_borrow_guard_pin_and_release": [
     "ffi-pin-miss-acquire",
@@ -720,9 +726,9 @@
     "claim-frame-lose-result",
     "claim-frame-swap-arguments"
   ],
-  "kani_proofs::scope_and_sync::proof_mutex_pause": [
-    "mutex-pause-ends-early",
-    "mutex-pause-owned"
+  "kani_proofs::scope_and_sync::proof_mutex_note": [
+    "mutex-forget-note",
+    "mutex-note-owned"
   ],
   "kani_proofs::scope_and_sync::proof_par_result_ownership": [
     "pack-miss-abandon",
@@ -1041,10 +1047,11 @@
     "uring-return-error-as-success",
     "uring-skip-late-release"
   ],
-  "kani_proofs::weak::proof_weak_actor_pins": [
+  "kani_proofs::weak::proof_weak_actor_notes": [
+    "weak-forget-note",
     "weak-leaked-actor-observation",
-    "weak-pin-ordinary-class",
-    "weak-skip-actor-pin"
+    "weak-root-ordinary-class",
+    "weak-silent-death"
   ],
   "kani_proofs::weak::proof_weak_declared_dead": [
     "weak-unreported-upgrade",

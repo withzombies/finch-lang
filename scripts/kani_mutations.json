@@ -403,20 +403,20 @@
     "expect": "a live or shared node cannot be retired"
   },
   {
-    "id": "actor-ignore-pin",
+    "id": "actor-ignore-client",
     "path": "crates/finch-rt/src/arc/actors.rs",
-    "before": "word.unsigned_abs() == incoming + usize::from(pinned)",
-    "after": "word.unsigned_abs() == incoming",
+    "before": "word.unsigned_abs() == incoming",
+    "after": "word.unsigned_abs() >= incoming",
     "harness": "kani_proofs::actor_edges::proof_actor_edges_count_contract",
-    "expect": "|yes: &bool| *yes == crate::kani_proofs::actor_edges::balanced(word, incoming, pinned)"
+    "expect": "|yes: &bool| *yes == crate::kani_proofs::actor_edges::balanced(word, incoming)"
   },
   {
     "id": "actor-accept-excess-edges",
     "path": "crates/finch-rt/src/arc/actors.rs",
-    "before": "word.unsigned_abs() == incoming + usize::from(pinned)",
-    "after": "word.unsigned_abs() <= incoming + usize::from(pinned)",
+    "before": "word.unsigned_abs() == incoming",
+    "after": "word.unsigned_abs() <= incoming",
     "harness": "kani_proofs::actor_edges::proof_actor_edges_count_contract",
-    "expect": "|yes: &bool| *yes == crate::kani_proofs::actor_edges::balanced(word, incoming, pinned)"
+    "expect": "|yes: &bool| *yes == crate::kani_proofs::actor_edges::balanced(word, incoming)"
   },
   {
     "id": "actor-admit-limit",
@@ -424,42 +424,31 @@
     "before": "&& incoming < MAX_STRONG_COUNT",
     "after": "&& incoming <= MAX_STRONG_COUNT",
     "harness": "kani_proofs::actor_edges::proof_actor_edges_count_contract",
-    "expect": "|yes: &bool| *yes == crate::kani_proofs::actor_edges::balanced(word, incoming, pinned)"
+    "expect": "|yes: &bool| *yes == crate::kani_proofs::actor_edges::balanced(word, incoming)"
   },
   {
     "id": "actor-visit-busy",
-    "path": "crates/finch-rt/src/arc/actors.rs",
-    "before": "|| (guarded && !stable(obj))",
-    "after": "",
-    "harness": "kani_proofs::arc::proof_actor_graph_lifetime",
-    "expect": "an active turn must hide its private fields"
-  },
-  {
-    "id": "actor-visit-owned-mutex",
-    "path": "crates/finch-rt/src/arc/actors.rs",
-    "before": "desc.flags.is_actor() || desc.flags.is_mutex();",
-    "after": "desc.flags.is_actor();",
+    "path": "crates/finch-rt/src/arc/actors/search.rs",
+    "before": "if !actor::note_if_idle(obj.addr()) {",
+    "after": "if !actor::note_if_idle(obj.addr()) && false {",
     "harness": "kani_proofs::actor_edges::proof_actor_edges_alias_accounting",
     "expect": "do not visit fields during a turn"
   },
   {
-    "id": "mutex-pause-owned",
+    "id": "mutex-note-owned",
     "path": "crates/finch-rt/src/sync/mutex.rs",
-    "before": "state.owner.is_none().then_some(Pause(state))",
-    "after": "Some(Pause(state))",
-    "harness": "kani_proofs::scope_and_sync::proof_mutex_pause",
-    "expect": "an owned mutex hides the value that its owner may replace",
-    "related": [
-      "the end of the scan resumes the mutex"
-    ]
+    "before": "if state.owner.is_some() {\n            return false;",
+    "after": "if false {\n            return false;",
+    "harness": "kani_proofs::scope_and_sync::proof_mutex_note",
+    "expect": "an owned mutex hides the value that its owner may replace"
   },
   {
-    "id": "mutex-pause-ends-early",
-    "path": "crates/finch-rt/src/arc/actors.rs",
-    "before": "self.0.borrow_mut().extend(pause);",
-    "after": "drop(pause);",
-    "harness": "kani_proofs::scope_and_sync::proof_mutex_pause",
-    "expect": "the pause keeps every other task out"
+    "id": "mutex-forget-note",
+    "path": "crates/finch-rt/src/sync/mutex.rs",
+    "before": "state.note = NonZeroUsize::new(obj);",
+    "after": "let _ = (&mut state, obj);",
+    "harness": "kani_proofs::scope_and_sync::proof_mutex_note",
+    "expect": "the next owner finds the note and the address"
   },
   {
     "id": "abi-mutex-aliases-actor",
@@ -551,7 +540,7 @@
     "before": "desc.flags.is_actor() && desc.flags.can_cycle() && desc.visit_strong.is_some()",
     "after": "desc.flags.is_actor() && desc.flags.reaches_cycle() && desc.visit_strong.is_some()",
     "harness": "kani_proofs::arc::proof_actor_graph_lifetime",
-    "expect": "only an actor that can belong to a cycle needs a collector pin"
+    "expect": "only an actor that can belong to a cycle is a root"
   },
   {
     "id": "alignment-allows-three",
@@ -2350,19 +2339,19 @@
     "expect": "address reuse must not revive an expired slot"
   },
   {
-    "id": "weak-skip-actor-pin",
+    "id": "weak-forget-note",
     "path": "crates/finch-rt/src/arc/weak.rs",
-    "before": "if block.actor {",
-    "after": "if false {",
-    "harness": "kani_proofs::weak::proof_weak_actor_pins",
-    "expect": "repeat registrations give exactly one strong pin"
+    "before": "entry.noted = true;",
+    "after": "",
+    "harness": "kani_proofs::weak::proof_weak_actor_notes",
+    "expect": "the death of a noted actor is reported before its fields go"
   },
   {
     "id": "weak-leaked-actor-observation",
     "path": "crates/finch-rt/src/arc/weak.rs",
     "before": "COUNTS.actors.fetch_sub(1, Ordering::Release);",
     "after": "COUNTS.actors.fetch_sub(0, Ordering::Release);",
-    "harness": "kani_proofs::weak::proof_weak_actor_pins",
+    "harness": "kani_proofs::weak::proof_weak_actor_notes",
     "expect": "actor observation ends at invalidation"
   },
   {
@@ -2374,12 +2363,12 @@
     "expect": "retarget must release the old expired block"
   },
   {
-    "id": "weak-pin-ordinary-class",
+    "id": "weak-root-ordinary-class",
     "path": "crates/finch-rt/src/arc/weak.rs",
-    "before": "if block.actor {",
+    "before": "if entry.actor {",
     "after": "if true {",
-    "harness": "kani_proofs::weak::proof_weak_actor_pins",
-    "expect": "a class weak slot cannot become an actor pin"
+    "harness": "kani_proofs::weak::proof_weak_actor_notes",
+    "expect": "a class with a weak reference is no root"
   },
   {
     "id": "handle-trusts-duplicate-id",
@@ -2463,18 +2452,18 @@
   },
   {
     "id": "actor-collapse-alias-edges",
-    "path": "crates/finch-rt/src/arc/actors.rs",
-    "before": "Some(edges)\n}",
-    "after": "if edges.len() == 2 && edges[0] == edges[1] { edges.pop(); }\n    Some(edges)\n}",
+    "path": "crates/finch-rt/src/arc/actors/search.rs",
+    "before": "next.map_or(Found::All, Found::Until)",
+    "after": "if edges.len() == 2 && edges[0] == edges[1] { edges.pop(); }\n        next.map_or(Found::All, Found::Until)",
     "harness": "kani_proofs::actor_edges::proof_actor_edges_alias_accounting",
     "expect": "count physical strong fields"
   },
   {
     "id": "actor-check-first-candidate-only",
-    "path": "crates/finch-rt/src/arc/actors.rs",
-    "before": "for (&obj, node) in &graph {",
-    "after": "for (&obj, node) in (&graph).into_iter().take(1) {",
-    "harness": "kani_proofs::actor_edges::proof_actor_edges_recheck",
+    "path": "crates/finch-rt/src/arc/actors/search.rs",
+    "before": "if self.graph.state(obj) == State::Read {",
+    "after": "if self.at == 1 && self.graph.state(obj) == State::Read {",
+    "harness": "kani_proofs::actor_edges::proof_actor_search_pair",
     "expect": "compare the count of every candidate"
   },
   {
@@ -2482,15 +2471,15 @@
     "path": "crates/finch-rt/src/arc/actors/gate.rs",
     "before": "for part in parts() {",
     "after": "for part in parts().iter().take(1) {",
-    "harness": "kani_proofs::actor_edges::proof_actor_edges_recheck",
-    "expect": "announce the comparison to a retain in any part"
+    "harness": "kani_proofs::actor_edges::proof_actor_search_retain",
+    "expect": "tasks ask the desk until the weak references are gone"
   },
   {
     "id": "actor-leave-parts-closed",
     "path": "crates/finch-rt/src/arc/actors/gate.rs",
     "before": "self.0.fetch_and(!CLOSED, Ordering::Relaxed);",
     "after": "",
-    "harness": "kani_proofs::actor_edges::proof_actor_edges_recheck",
+    "harness": "kani_proofs::actor_edges::proof_actor_search_retain",
     "expect": "open every part again on every return"
   },
   {
@@ -2498,16 +2487,8 @@
     "path": "crates/finch-rt/src/arc/actors/gate.rs",
     "before": "check.announced += 1;",
     "after": "check.announced = 1;",
-    "harness": "kani_proofs::actor_edges::proof_actor_edges_recheck",
+    "harness": "kani_proofs::actor_edges::proof_actor_search_group",
     "expect": "open every part again on every return"
-  },
-  {
-    "id": "actor-leak-collector-pin",
-    "path": "crates/finch-rt/src/arc/actors.rs",
-    "before": "unsafe { rt_rc_dec(obj) };",
-    "after": "let _ = obj;",
-    "harness": "kani_proofs::actor_edges::proof_actor_edges_pin_return",
-    "expect": "return exactly one temporary pin"
   },
   {
     "id": "cycle-lose-swapped-root",
@@ -2887,19 +2868,11 @@
     "expect": "release the allocation exactly once"
   },
   {
-    "id": "actor-keep-retired-pin",
-    "path": "crates/finch-rt/src/arc/actors.rs",
-    "before": "pins.retain(|ptr| !dead.graph.contains_key(ptr));",
-    "after": "let _ = pins;",
-    "harness": "kani_proofs::actor_edges::proof_actor_edges_identify",
-    "expect": "transfer the pin to the retired group"
-  },
-  {
     "id": "actor-ignore-refused-validation",
     "path": "crates/finch-rt/src/arc/actors/gate.rs",
     "before": "if !part.announce() {\n                return None;",
     "after": "if !part.announce() {\n                break;",
-    "harness": "kani_proofs::actor_edges::proof_actor_edges_identify",
+    "harness": "kani_proofs::actor_edges::proof_actor_search_retain",
     "expect": "tasks ask the desk until the weak references are gone"
   },
   {
@@ -2907,15 +2880,15 @@
     "path": "crates/finch-rt/src/arc/actors/gate.rs",
     "before": "let empty = self.is_seen_empty();",
     "after": "let empty = self.is_seen_empty() || true;",
-    "harness": "kani_proofs::actor_edges::proof_actor_edges_recheck",
-    "expect": "announce the comparison to a retain in any part"
+    "harness": "kani_proofs::actor_edges::proof_actor_search_retain",
+    "expect": "only retire an actor that nobody uses"
   },
   {
     "id": "actor-detach-unannounced",
-    "path": "crates/finch-rt/src/arc/actors.rs",
-    "before": "let Dead { graph, check } = dead;",
-    "after": "let Dead { graph, check } = dead;\n    drop(check);\n    let check = ();",
-    "harness": "kani_proofs::actor_edges::proof_actor_edges_identify",
+    "path": "crates/finch-rt/src/arc/actors/search.rs",
+    "before": "desk.decide(self.graph.take_revived());",
+    "after": "desk.decide(self.graph.take_revived());\n        self.check = None;",
+    "harness": "kani_proofs::actor_edges::proof_actor_search_group",
     "expect": "tasks ask the desk until the weak references are gone"
   },
   {
@@ -2928,9 +2901,9 @@
   },
   {
     "id": "actor-decide-over-reports",
-    "path": "crates/finch-rt/src/arc/actors/gate.rs",
-    "before": "Desk::Open(reports) if !reports.is_empty() =>",
-    "after": "Desk::Open(reports) if false =>",
+    "path": "crates/finch-rt/src/arc/actors/desk.rs",
+    "before": "if state.addresses.is_empty() {",
+    "after": "if true {",
     "harness": "kani_proofs::actor_edges::proof_actor_edges_report",
     "expect": "a member with a new reference is alive"
   },
@@ -2944,9 +2917,9 @@
   },
   {
     "id": "weak-unreported-upgrade",
-    "path": "crates/finch-rt/src/arc/actors/gate.rs",
-    "before": "!self.concerns(obj) || report_at(&mut desk(), obj)",
-    "after": "!self.concerns(obj)\n            || !matches!(&*desk(), Desk::Decided(alive) if !alive.contains(&obj))",
+    "path": "crates/finch-rt/src/arc/actors/desk.rs",
+    "before": "state.addresses.insert(obj);",
+    "after": "",
     "harness": "kani_proofs::weak::proof_weak_declared_dead",
     "expect": "an upgrade keeps a member alive"
   },
@@ -2972,15 +2945,18 @@
     "before": "        GATE.members.release();\n",
     "after": "",
     "harness": "kani_proofs::actor_edges::proof_actor_edges_member_list",
-    "expect": "free the list at once"
+    "expect": "free the list at once",
+    "related": [
+      "free every list"
+    ]
   },
   {
     "id": "actor-discard-external-claim",
-    "path": "crates/finch-rt/src/arc/actors/graph.rs",
-    "before": "if !node.live && !exclusively_internal(count(obj), node.incoming, node.pinned) {",
-    "after": "if !node.live && !exclusively_internal(-1, node.incoming, node.pinned) {",
-    "harness": "kani_proofs::actor_edges::proof_actor_edges_singleton",
-    "expect": "only the isolated pin is a candidate"
+    "path": "crates/finch-rt/src/arc/actors/search.rs",
+    "before": "if self.graph.is_claimed(obj, count) {",
+    "after": "if self.graph.is_claimed(obj, count.max(-1)) {",
+    "harness": "kani_proofs::actor_edges::proof_actor_search_group",
+    "expect": "only retire an actor that nobody uses"
   },
   {
     "id": "codec-child-keeps-root",
@@ -4495,5 +4471,53 @@
     "after": "            rows.clear();\n            break End::Stopped(rc);",
     "harness": "kani_proofs::sqlite_rows::proof_sqlite_block_copies",
     "expect": "the rows before an error are kept"
+  },
+  {
+    "id": "weak-silent-death",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "if noted {",
+    "after": "if false {",
+    "harness": "kani_proofs::weak::proof_weak_actor_notes",
+    "expect": "the death of a noted actor is reported before its fields go"
+  },
+  {
+    "id": "actor-ignore-call",
+    "path": "crates/finch-rt/src/arc/actors/desk.rs",
+    "before": "if DESK.open.load(Ordering::Acquire) {",
+    "after": "if false {",
+    "harness": "kani_proofs::actor_edges::proof_actor_search_call",
+    "expect": "only retire an actor that nobody uses"
+  },
+  {
+    "id": "actor-leave-note",
+    "path": "crates/finch-rt/src/arc/actors/search.rs",
+    "before": "            actor::forget_note(actor);\n",
+    "after": "            let _ = actor;\n",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_alias_accounting",
+    "expect": "take every note back"
+  },
+  {
+    "id": "visit-stop-before-last",
+    "path": "crates/finch-rt/src/collections/visit.rs",
+    "before": "(end < len).then_some(end)",
+    "after": "(end + 1 < len).then_some(end)",
+    "harness": "kani_proofs::array::proof_visit_in_pieces",
+    "expect": "say where the next piece starts"
+  },
+  {
+    "id": "visit-array-again",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "for i in range.start..range.end.min(len) {",
+    "after": "for i in 0..range.end.min(len) {",
+    "harness": "kani_proofs::array::proof_visit_in_pieces",
+    "expect": "the pieces report each child once"
+  },
+  {
+    "id": "visit-table-past-end",
+    "path": "crates/finch-rt/src/collections/table.rs",
+    "before": "for slot in range.start..range.end.min(self.cap()) {",
+    "after": "for slot in range.start..self.cap() {",
+    "harness": "kani_proofs::dictionary::proof_dict_visit_in_pieces",
+    "expect": "the pieces report each child once"
   }
 ]

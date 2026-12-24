@@ -10,7 +10,7 @@
 //!    closed for as long as a retain is still going on inside.
 //! 2. It reads the count of each member once.
 //! 3. A task that takes a reference finds the bit in the word that it changes
-//!    anyway. It reports a member at the *desk*, before it leaves the part.
+//!    anyway. It reports a member at the [`desk`], before it leaves the part.
 //! 4. At the desk the search decides. What was reported, or has a count that
 //!    the group does not explain, is alive with all that it leads to.
 //!
@@ -32,7 +32,8 @@
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, TryLockError};
+use std::sync::{OnceLock, TryLockError};
+
 #[cfg(not(kani))]
 use std::sync::{Mutex, MutexGuard};
 
@@ -41,9 +42,22 @@ use std::sync::{Mutex, MutexGuard};
 use crate::kani_proofs::weak::{StateGuard as MutexGuard, StateLock as Mutex};
 
 #[cfg(kani)]
-pub(crate) use crate::kani_proofs::bounded::Set;
+pub(crate) use crate::kani_proofs::graph::Addresses as Set;
 #[cfg(not(kani))]
-pub(crate) use std::collections::HashSet as Set;
+use std::hash::{BuildHasherDefault, DefaultHasher};
+
+/// The hasher needs no random seed, so the set of the desk can be a constant.
+#[cfg(not(kani))]
+pub(crate) type Set<T> = std::collections::HashSet<T, BuildHasherDefault<DefaultHasher>>;
+
+pub(super) const fn empty_set() -> Set<usize> {
+    #[cfg(kani)]
+    return Set::new();
+    #[cfg(not(kani))]
+    Set::with_hasher(BuildHasherDefault::new())
+}
+
+use super::desk;
 
 /// One part of the gate that a retain passes. It holds the number of retains
 /// inside and the two bits below.
@@ -73,16 +87,6 @@ const TRIES: usize = if cfg!(kani) { 1 } else { 200 };
 #[repr(align(128))]
 struct Members(AtomicPtr<Set<usize>>);
 
-/// Reports of tasks, and the answer to them.
-enum Desk {
-    /// No comparison is going on.
-    Idle,
-    /// The addresses that were reported since the announcement.
-    Open(Set<usize>),
-    /// All members are dead, except for these.
-    Decided(Arc<Set<usize>>),
-}
-
 // Keep all of this in one object. In Kani 0.68 on macOS an isolated atomic
 // with the value zero was reused as RawVec's immutable zero-capacity constant
 // in the CBMC model.
@@ -92,7 +96,6 @@ struct Gate {
     entrants: AtomicUsize,
     parts: [Part; MAX_PARTS],
     members: Members,
-    desk: Mutex<Desk>,
 }
 
 static GATE: Gate = Gate {
@@ -100,7 +103,6 @@ static GATE: Gate = Gate {
     entrants: AtomicUsize::new(0),
     parts: [const { Part(AtomicUsize::new(0)) }; MAX_PARTS],
     members: Members(AtomicPtr::new(core::ptr::null_mut())),
-    desk: Mutex::new(Desk::Idle),
 };
 
 /// The right to search. There is one search at a time, and nobody waits.
@@ -116,10 +118,6 @@ pub(super) fn try_scan() -> Option<MutexGuard<'static, ()>> {
 #[cfg(any(test, feature = "kani-check"))]
 pub(crate) fn scan() -> MutexGuard<'static, ()> {
     GATE.scan.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn desk() -> MutexGuard<'static, Desk> {
-    GATE.desk.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Members {
@@ -155,7 +153,7 @@ impl Members {
 }
 
 /// Whether tasks have to report references at this moment.
-#[cfg(any(kani, feature = "kani-check"))]
+#[cfg(kani)]
 pub(crate) fn announced() -> bool {
     parts()
         .iter()
@@ -179,8 +177,7 @@ pub(crate) fn has_members() -> bool {
 /// Whether the search has declared this object dead and is not done yet.
 #[cfg(test)]
 pub(super) fn declared_dead(obj: usize) -> bool {
-    retain_guard().concerns(obj)
-        && matches!(&*desk(), Desk::Decided(alive) if !alive.contains(&obj))
+    retain_guard().concerns(obj) && desk::is_declared_dead(obj)
 }
 
 /// Two parts for each core, rounded up to a power of two. The second leaves
@@ -299,7 +296,7 @@ impl RetainGuard {
 
     /// The task has taken a reference to `obj` through another reference.
     pub(crate) fn report(&self, obj: usize) {
-        if self.concerns(obj) && !report_at(&mut desk(), obj) {
+        if self.concerns(obj) && !desk::report(obj) {
             crate::trap::retained_dead_object();
         }
     }
@@ -308,21 +305,7 @@ impl RetainGuard {
     /// Returns false if the object is dead already, although the search may
     /// not have removed the weak reference yet.
     pub(crate) fn may_upgrade(&self, obj: usize) -> bool {
-        !self.concerns(obj) || report_at(&mut desk(), obj)
-    }
-}
-
-/// Returns false if the object was declared dead.
-fn report_at(desk: &mut Desk, obj: usize) -> bool {
-    match desk {
-        // The search is over. If this object was dead, its weak references
-        // are gone.
-        Desk::Idle => true,
-        Desk::Open(reports) => {
-            reports.insert(obj);
-            true
-        }
-        Desk::Decided(alive) => alive.contains(&obj),
+        !self.concerns(obj) || desk::report(obj)
     }
 }
 
@@ -343,7 +326,6 @@ impl Check {
         if !GATE.members.publish(members) {
             return None;
         }
-        *desk() = Desk::Open(Set::new());
         // Dropping this takes the bits away again, also after giving up.
         let mut check = Self { announced: 0 };
         for part in parts() {
@@ -354,40 +336,15 @@ impl Check {
         }
         Some(check)
     }
-
-    /// Declares every member dead that is not in `alive`. Before that,
-    /// `set_aside` adds what tasks have reported, and all that it leads to.
-    /// This holds the desk only to take the reports or to decide.
-    pub(crate) fn decide(
-        &self,
-        mut alive: Set<usize>,
-        mut set_aside: impl FnMut(&mut Set<usize>, Set<usize>),
-    ) -> Arc<Set<usize>> {
-        loop {
-            let reports = {
-                let mut desk = desk();
-                match &mut *desk {
-                    Desk::Open(reports) if !reports.is_empty() => core::mem::take(reports),
-                    _ => {
-                        let alive = Arc::new(alive);
-                        *desk = Desk::Decided(Arc::clone(&alive));
-                        return alive;
-                    }
-                }
-            };
-            set_aside(&mut alive, reports);
-        }
-    }
 }
 
 impl Drop for Check {
     fn drop(&mut self) {
-        // A retain that is still inside may report once more, and the desk
-        // ignores it. The next search begins only after it has left.
+        // A retain that is still inside may report once more. That does no
+        // harm. The next comparison begins only after it has left.
         for part in parts().iter().take(self.announced) {
             part.0.fetch_and(!CHECKING, Ordering::Release);
         }
-        *desk() = Desk::Idle;
         // If a task is still reading, the next search frees the list.
         GATE.members.release();
     }

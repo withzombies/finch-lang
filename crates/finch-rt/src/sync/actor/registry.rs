@@ -6,8 +6,8 @@
 //!
 //! Lock order on entry is owner shard, then task shard OR wait graph. Exit
 //! drops the task shard before touching the owner. No code holding the wait
-//! graph acquires a shard. The collector can hold all owner shards in index
-//! order while it checks and detaches idle graphs.
+//! graph acquires a shard. The search for unreachable actors holds its desk
+//! while it takes one shard. A task goes to the desk only without a shard.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -41,6 +41,9 @@ impl<T: Default> Shard<T> {
 }
 
 pub(crate) enum Owner {
+    /// Nobody has a turn. The search for unreachable actors reads the fields.
+    /// The next caller has to report before it uses them.
+    Noted,
     Immediate(Request),
     Queued,
 }
@@ -72,13 +75,41 @@ pub(super) fn frames(task: TaskId) -> MutexGuard<'static, Frames> {
     TASKS[shard(task.0)].lock()
 }
 
-/// Tells `inspect` which actors have no turn. A turn begins only with an entry
-/// in one of these shards. All of them stay locked until `inspect` returns, so
-/// an idle actor stays idle and nobody changes its fields. The collector
-/// relies on this in `visit_edges`.
-pub(crate) fn with_idle_actors<R>(inspect: impl FnOnce(&dyn Fn(ActorId) -> bool) -> R) -> R {
-    let guards = OWNERS.each_ref().map(Shard::lock);
-    inspect(&|id| !guards[shard(id as u64)].contains_key(&id))
+/// Leaves a note on an actor that has no turn. A turn begins only with an
+/// entry in this table, so the next caller finds the note and reports before
+/// it changes a field. Returns false for an actor that has a turn.
+pub(crate) fn note_if_idle(actor: ActorId) -> bool {
+    matches!(
+        owners(actor).entry(actor).or_insert(Owner::Noted),
+        Owner::Noted
+    )
+}
+
+/// Takes the note away if no caller has.
+pub(crate) fn forget_note(actor: ActorId) {
+    if let Entry::Occupied(entry) = owners(actor).entry(actor)
+        && matches!(entry.get(), Owner::Noted)
+    {
+        entry.remove();
+    }
+}
+
+/// Gives an actor a turn that belongs to no task.
+#[cfg(all(feature = "kani-check", not(kani)))]
+pub(crate) fn hold_turn(actor: ActorId) -> impl Drop {
+    struct Turn(ActorId);
+    impl Drop for Turn {
+        fn drop(&mut self) {
+            owners(self.0).remove(&self.0);
+        }
+    }
+    owners(actor).insert(actor, Owner::Queued);
+    Turn(actor)
+}
+
+#[cfg(test)]
+pub(crate) fn is_idle(actor: ActorId) -> bool {
+    matches!(owners(actor).get(&actor), None | Some(Owner::Noted))
 }
 
 // A task can move to another worker. Only the top frame gives permission to

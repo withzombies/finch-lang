@@ -1,6 +1,8 @@
 // How long does a call to an actor take while the runtime looks for
 // unreachable actors? One actor holds many objects. The program calls it, or
-// an actor that has nothing to do with it, and keeps the longest time.
+// an actor that has nothing to do with it, and keeps the longest time. Then it
+// abandons an actor with as many objects that refer back to it, and keeps the
+// longest time that a task needs to take references meanwhile.
 //
 // `--times` prints the times, with up to a million objects. The search may use
 // a hundredth of the time, so a run has to last long enough for one. The other
@@ -16,6 +18,10 @@ actor Holder { var nodes: [Node] = [] }
 impl Holder {
     func fill(_ count: Int) {
         self.nodes = (0..<count).stream().map { i in Node(n: i, next: nil, owner: nil) }.toArray()
+    }
+    // Each object leads back here, so only the search can free this group.
+    func close(_ count: Int, owner: Holder) {
+        self.nodes = (0..<count).stream().map { i in Node(n: i, next: nil, owner: .some(owner)) }.toArray()
     }
     func size() -> Int { self.nodes.count }
 }
@@ -49,6 +55,28 @@ func longest(milliseconds: Int, _ call: () -> Int) -> Int {
     return worst
 }
 
+func abandon(_ count: Int) {
+    let holder = Holder()
+    holder.close(count, owner: holder)
+    precondition(holder.size() == count)
+}
+
+// The longest time to put a shared object into an array twice, which takes two
+// references. The time includes the array.
+func measureReferences(_ count: Int, milliseconds: Int) {
+    let node = Node(n: 7, next: nil, owner: nil)
+    abandon(count)
+    par let searches = rest(milliseconds: milliseconds)
+    let reference = longest(milliseconds: milliseconds) {
+        let pair = [node, node]
+        return pair[0].n + pair[1].n
+    }
+    _ = searches
+    if process.args().contains("--times") {
+        print(f"{count} dead objects: longest time to take two references {reference} us")
+    }
+}
+
 func measure(_ count: Int, milliseconds: Int) {
     let holder = Holder()
     holder.fill(count)
@@ -74,6 +102,9 @@ func main() {
     } else {
         ([0, 1_000], 100)
     }
-    for size in sizes { measure(size, milliseconds: milliseconds) }
+    for size in sizes {
+        measure(size, milliseconds: milliseconds)
+        measureReferences(size, milliseconds: milliseconds)
+    }
     print(f"ok actor_pauses sizes={sizes.count}")
 }

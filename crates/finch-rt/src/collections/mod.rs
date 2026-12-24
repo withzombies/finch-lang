@@ -14,6 +14,7 @@ pub mod set;
 pub(crate) mod storage;
 pub mod string;
 pub(crate) mod table;
+pub(crate) mod visit;
 
 pub use array::{
     ElemOps, ElemReleaseFn, ElemRetainFn, ElemVisitFn, ElementOwnership, array_elem_ops_copy,

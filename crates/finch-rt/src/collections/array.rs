@@ -329,22 +329,39 @@ extern "C" fn array_visit_strong(payload: *mut u8, cb: VisitCallbackFn, ctx: *mu
     if payload.is_null() {
         return;
     }
-    let bh = payload.cast::<BufferHeader>();
-    // SAFETY: `payload_offset == 0`, so `bh` is a valid live `Array` buffer.
+    // SAFETY: `payload_offset == 0`, so this is a valid live `Array` buffer.
+    // KANI: proof_array_visit_and_destroy
+    unsafe { visit_range(payload.cast(), 0..usize::MAX, cb, ctx) };
+}
+
+/// Visits the elements in `range` and returns the length.
+///
+/// # Safety
+/// `bh` is a live array that nobody changes during the call.
+// KANI: proof_array_visit_and_destroy
+pub(crate) unsafe fn visit_range(
+    bh: *mut BufferHeader,
+    range: core::ops::Range<usize>,
+    cb: VisitCallbackFn,
+    ctx: *mut u8,
+) -> usize {
+    // SAFETY: The caller lends a live array.
     // KANI: proof_array_visit_and_destroy
     let (len, meta) = unsafe { ((*bh).len, read_array_meta(bh)) };
-    if let Some(visit) = meta.ops.visit_strong {
-        for i in 0..len {
-            // SAFETY: `0..len` are initialized elements inside `bh`.
-            // KANI: proof_array_visit_and_destroy
-            let elem = unsafe { array_elem_ptr(bh, &meta, i) };
-            // SAFETY: Element `i` is initialized and live.
-            // KANI: proof_array_visit_and_destroy
-            unsafe {
-                visit(elem, cb, ctx);
-            }
+    let Some(visit) = meta.ops.visit_strong else {
+        return 0;
+    };
+    for i in range.start..range.end.min(len) {
+        // SAFETY: `0..len` are initialized elements inside `bh`.
+        // KANI: proof_array_visit_and_destroy
+        let elem = unsafe { array_elem_ptr(bh, &meta, i) };
+        // SAFETY: Element `i` is initialized and live.
+        // KANI: proof_array_visit_and_destroy
+        unsafe {
+            visit(elem, cb, ctx);
         }
     }
+    len
 }
 
 /// Static descriptor for acyclic CoW `Array` buffers (`SHAREABLE | VARIABLE_SIZE`).

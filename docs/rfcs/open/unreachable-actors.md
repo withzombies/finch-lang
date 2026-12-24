@@ -557,9 +557,9 @@ found one of three possible results. Do not use its silence as evidence here.
 
 ### What step 2 needs
 
-- **Kani.** The harnesses `proof_actor_edges_recheck`, `_identify`, `_singleton`,
-  `_pin_return`, `proof_mutex_pause` and `proof_weak_actor_pins` describe pins and a closed
-  gate. They have to be written again for marks and reports. New ones: a call, a death and a
+- **Kani.** The harnesses for pins and a closed gate are written again for marks and reports:
+  `proof_actor_search_group`, `proof_actor_search_pair`, `proof_mutex_note` and
+  `proof_weak_actor_notes`. New ones: a call, a death and a
   lock each clear the mark and report. A reported object and all it leads to are set aside. A
   chunk of an array covers each element once. A `weak` load of a dead target gives `nil`.
 - **The graph test** in `arc/actors/graph.rs` compares all graphs of three objects with plain
@@ -580,9 +580,9 @@ Step 1 and step 2 are one piece of work in separate commits. Step 1 can land wit
 | 1a | *Done.* Add two workloads to `stress/parallel_scaling.finch`: each task uses its own shared object with a `String`, and its own shared closure. | Both fail the limit of 4 between one task and eight. Otherwise find out why first. |
 | 1b | *Done.* Divide the counter in `arc/actors.rs`. `header.rs` and `weak.rs` keep calling `retain_guard()`. Add the proofs and mutations for step 1. | Both workloads stay under 4. One task is at most 2% slower. All checks pass. Then land it and close the bug. |
 | 1c | Repeat the Wisp test with 1, 8 and 16 tasks | This decides about the next steps in [the RFC on shared objects](shared-object-calls.md#plan), not about step 2 |
-| 2a | *Done.* `stress/actor_pauses.finch --times` prints the times. A test in `arc/actors/tests.rs` calls an actor in the middle of a search and is ignored until step 2c. Add a test that measures the longest call during a search, with 100,000 and 1,000,000 objects elsewhere and in the called actor. Merge `wip/faster-locks-and-deadlock-check` first. | It fails today |
-| 2b | *Built, the limit is not measured yet.* The announcement, reports of references, and retirement with open parts. Actor calls still stop as today. | With a million dead objects, no task waits longer than 0.1 ms to take a reference |
-| 2c | Marks and the desk for actors, mutexes and dying actors. Reading in chunks, also inside arrays and tables. No pins. | The limits below |
+| 2a | *Done.* `stress/actor_pauses.finch --times` prints the times. A test in `arc/actors/tests.rs` calls an actor in the middle of a search. Add a test that measures the longest call during a search, with 100,000 and 1,000,000 objects elsewhere and in the called actor. Merge `wip/faster-locks-and-deadlock-check` first. | It fails today |
+| 2b | *Built, the limit is not measured yet.* The announcement, reports of references, and retirement with open parts. Actor calls still stopped as before. | With a million dead objects, no task waits longer than 0.1 ms to take a reference |
+| 2c | *Built, the limits are not measured yet.* Marks and the desk for actors, mutexes and dying actors. Reading in chunks, also inside arrays and tables. No pins. | The limits below |
 | 2d | Slices of 1 ms that go on at later safe points | With one worker, other tasks wait at most 5 ms for a search |
 | 2e | The complete checks for step 2, on all three platforms | All pass, and every mutation fails where it should |
 

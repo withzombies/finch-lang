@@ -654,6 +654,14 @@ fn main() {
         }),
     );
     run(
+        "the search leaves the desk without release",
+        false,
+        reading(Read {
+            close_releases: false,
+            ..READ
+        }),
+    );
+    run(
         "a list is announced without release",
         false,
         member_list(

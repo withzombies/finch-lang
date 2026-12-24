@@ -271,13 +271,13 @@ pub(super) fn proof_weak_declared_dead() {
 }
 
 fn declared_dead(member: bool, decided: bool) {
-    use crate::arc::actors::gate;
+    use crate::arc::actors::{desk::Session, gate};
     #[cfg(not(kani))]
     let _search = gate::scan();
     let header = ObjHeader::new_shared(&CLASS);
     let target = (&raw const header).cast_mut();
     let mut slot: *mut WeakControlBlock = null_mut();
-    let mut members = gate::Set::new();
+    let mut members = gate::Set::default();
     if member {
         members.insert(target.addr());
     }
@@ -285,9 +285,10 @@ fn declared_dead(member: bool, decided: bool) {
     // successful upgrade is returned.
     unsafe {
         rt_weak_store(&raw mut slot, target);
-        if let Some(check) = gate::Check::begin(members) {
+        let session = Session::open();
+        if let Some(_check) = gate::Check::begin(members) {
             if decided {
-                check.decide(gate::Set::new(), |_, _| {});
+                session.listen(|_| {}).decide(gate::Set::default());
             }
             let owned = rt_weak_load(&raw mut slot);
             assert!(
@@ -299,9 +300,7 @@ fn declared_dead(member: bool, decided: bool) {
             }
             if !decided {
                 let mut reported = false;
-                check.decide(gate::Set::new(), |_, reports| {
-                    reported = reports.contains(&target.addr());
-                });
+                drop(session.listen(|reports| reported |= reports.contains(&target.addr())));
                 assert!(reported == member, "an upgrade keeps a member alive");
             }
         } else {
@@ -309,6 +308,7 @@ fn declared_dead(member: bool, decided: bool) {
             #[cfg(kani)]
             panic!("no retain is going on");
         }
+        drop(session);
         assert_eq!(rc_dec_step_kernel(target, false), RcDecStep::DestroyNow);
         invalidate_weak_for(target);
         rt_weak_destroy(&raw mut slot);
@@ -327,7 +327,7 @@ fn declared_dead(member: bool, decided: bool) {
 #[cfg_attr(kani, kani::stub(crate::arc::weak::unregister, model::unregister))]
 #[cfg_attr(kani, kani::stub(crate::arc::weak::visit_registered, model::visit))]
 #[cfg_attr(kani, kani::unwind(5))]
-pub(super) fn proof_weak_actor_pins() {
+pub(super) fn proof_weak_actor_notes() {
     #[cfg(kani)]
     {
         model::start();
@@ -354,11 +354,11 @@ pub(super) fn proof_weak_actor_pins() {
     let cyclic: bool = kani::any();
     #[cfg(not(kani))]
     let cyclic = false;
-    let expired: bool = kani::any();
+    let noted: bool = kani::any();
     let header = ObjHeader::new_shared(if cyclic { &MEMBER } else { &HOLDER });
     let target = (&raw const header).cast_mut();
-    // SAFETY: The shared receiver stays live through both observations.
-    // All temporary pins are returned before the stack header disappears.
+    // SAFETY: The shared receiver stays live through both observations. The
+    // search copies its address and never reads through it.
     unsafe {
         weak::observe_actor(target);
         weak::observe_actor(target);
@@ -374,28 +374,35 @@ pub(super) fn proof_weak_actor_pins() {
         #[cfg(kani)]
         kani::cover!(
             !cyclic && !weak::has_actor_observations(),
-            "acyclic owner needs no collector pin"
+            "an acyclic owner is no root"
         );
         if !cyclic {
             drained(0);
             assert_eq!(rc_dec_step_kernel(target, false), RcDecStep::DestroyNow);
             return;
         }
-        if expired {
-            assert_eq!(rc_dec_step_kernel(target, false), RcDecStep::DestroyNow);
-        }
-        let pins = weak::pin_observed_actors();
-        if expired {
-            assert!(pins.is_empty(), "the scan cannot pin an expired actor");
-        } else {
+        // A search that began earlier must not hear of a death without a note.
+        #[cfg(kani)]
+        let session = crate::arc::actors::desk::Session::open();
+        if noted {
+            let roots = weak::note_actors();
             assert!(
-                pins.as_slice() == [target] && header.raw_count_word(Relaxed) == -2,
-                "repeat registrations give exactly one strong pin"
+                roots.as_slice() == [target] && header.raw_count_word(Relaxed) == -1,
+                "repeat registrations give one root and no claim"
             );
-            assert_eq!(rc_dec_step_kernel(target, false), RcDecStep::KeepAlive);
-            assert_eq!(rc_dec_step_kernel(pins[0], false), RcDecStep::DestroyNow);
         }
+        assert_eq!(rc_dec_step_kernel(target, false), RcDecStep::DestroyNow);
         invalidate_weak_for(target);
+        #[cfg(kani)]
+        {
+            let mut reported = false;
+            drop(session.listen(|reports| reported |= reports.contains(&target.addr())));
+            assert!(
+                reported == noted,
+                "the death of a noted actor is reported before its fields go"
+            );
+            drop(session);
+        }
         assert!(
             !weak::has_actor_observations(),
             "actor observation ends at invalidation"
@@ -404,8 +411,8 @@ pub(super) fn proof_weak_actor_pins() {
     drained(1);
     #[cfg(kani)]
     {
-        kani::cover!(expired, "registered actor already at zero");
-        kani::cover!(!expired, "one actor pinned after two observations");
+        kani::cover!(noted, "a noted actor dies");
+        kani::cover!(!noted, "an actor dies that no search has seen");
     }
 }
 
@@ -421,12 +428,12 @@ fn scan_ordinary_class() {
     unsafe {
         rt_weak_store(&raw mut slot, target);
         assert!(!slot.is_null());
-        let pins = weak::pin_observed_actors();
+        let roots = weak::note_actors();
         assert!(
-            pins.is_empty() && header.raw_count_word(Relaxed) == -1,
-            "a class weak slot cannot become an actor pin"
+            roots.is_empty() && header.raw_count_word(Relaxed) == -1,
+            "a class with a weak reference is no root"
         );
-        kani::cover!(pins.is_empty(), "skip a registered ordinary class");
+        kani::cover!(roots.is_empty(), "skip a registered ordinary class");
         rt_weak_clear(&raw mut slot);
         assert_eq!(rc_dec_step_kernel(target, false), RcDecStep::DestroyNow);
         invalidate_weak_for(target);
@@ -513,7 +520,7 @@ pub(super) fn smoke() {
         }
     }
     proof_weak_declared_dead();
-    proof_weak_actor_pins();
+    proof_weak_actor_notes();
     proof_weak_slot_retarget();
     retarget(true);
 }

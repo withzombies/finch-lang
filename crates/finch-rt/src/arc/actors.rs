@@ -1,219 +1,38 @@
-//! Trial deletion for groups of idle actors, including intermediate class,
-//! collection and closure objects. The caller stack itself keeps an actor
-//! alive while queued, running, suspended or returning a reply.
+//! Finds groups of actors that nobody can reach any more, with the classes,
+//! collections and closures between them. The caller's stack keeps an actor
+//! alive while a call is queued, running, suspended or returning a reply.
 //!
-//! 1. Upgrade non-owning observations to temporary pins. Active actors and
-//!    locked mutexes are boundaries. Only an idle actor's stable, private
-//!    graph may be visited. A free mutex stays paused until retirement, so
-//!    that no task can replace its value and free what the scan has found.
-//! 2. Count *physical* strong edges, once per allocation, including repeated
-//!    fields. Any residual client claim keeps all its descendants alive.
-//! 3. Compare the counts again while tasks report each reference that they
-//!    take, and decide. [`gate`] explains why that is enough. No task waits.
-//! 4. Invalidate every retired weak link and reserve one teardown claim per
-//!    dead object. Tasks go on meanwhile. A weak reference to a dead object
-//!    gives `nil` from the decision on.
-//! 5. Outside the collector, tear down fields (including weak slots) and run
-//!    outgoing ARC releases. The teardown claims prevent recursive destruction
-//!    inside the group, in any order. No user hook runs under a collector lock.
+//! [`search`] describes the steps. No task waits for a whole search: it works
+//! in short pieces next to the program. Teardown comes last, outside of the
+//! search. It runs the outgoing releases. The claims reserved before prevent
+//! a recursive destruction inside the group, in any order. No user hook runs
+//! while the search holds anything.
 
+pub(crate) mod desk;
 pub(crate) mod gate;
 pub(crate) mod graph;
+pub(crate) mod search;
 
-use std::cell::RefCell;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use finch_abi::{MAX_STRONG_COUNT, ObjHeader};
 
-use super::cycles::collect_child_edge;
-use super::header::rt_rc_dec;
-use super::retire::{Retired, release_group, retire};
-use super::weak::{has_actor_observations, pin_observed_actors};
-use crate::sync::mutex::{self, Pause};
-use gate::Check;
+use super::retire::{release_group, retire};
+use super::weak::{has_actor_observations, note_actors};
+pub(crate) use desk::report_note;
 pub(crate) use gate::retain_guard;
-use graph::Graph;
+use search::Search;
 
 type Object = *mut ObjHeader;
 
-/// A temporary root pin is internal to this collection. A mismatch in either
-/// direction leaves the node live. Never overflow when reserving teardown.
-#[cfg_attr(kani, kani::ensures(|yes: &bool| *yes == crate::kani_proofs::actor_edges::balanced(word, incoming, pinned)))]
-pub(crate) fn exclusively_internal(word: isize, incoming: usize, pinned: bool) -> bool {
-    word != 0
-        && incoming < MAX_STRONG_COUNT
-        && word.unsigned_abs() == incoming + usize::from(pinned)
-}
-
-/// Visit only stable edges. Opaque handles and objects with user Drop hooks
-/// remain ordinary outgoing ARC claims. An active turn never exposes fields.
-///
-/// # Safety
-/// `obj` is pinned directly or through a chain of stable strong fields. No
-/// task may change a strong field that this scan reads until it ends. Each
-/// kind of object has its own guarantor:
-///
-/// - `stable` answers for an actor and a mutex. It refuses one that is in use
-///   and holds off the next turn or the next owner. [`collect`] passes
-///   [`Paused::stable`] under `with_idle_actors`, which does both.
-/// - The type checker answers for an object that several tasks can share. It
-///   accepts only a class with fixed fields and a closure that writes no
-///   capture (E0421, E0422). A shared buffer is copied before it changes.
-/// - Only the actor or mutex that leads here can reach any other object. While
-///   that one is held, no task runs that could write a field.
-///
-/// A new kind of object whose fields change while tasks share it needs a flag
-/// here and an answer from `stable`. A pin keeps an object alive, but does not
-/// keep its fields the same.
-// SAFETY: The pins keep every visited object alive. The guarantors above keep
-// the fields unchanged. `proof_mutex_pause` checks `Paused`, and this proof
-// checks that the scan asks `stable` before it reads.
-// KANI: proof_actor_edges_alias_accounting
-#[cfg_attr(kani, kani::requires(!obj.is_null() && crate::kani_proofs::arc::live_or_empty(obj)))]
-pub(crate) unsafe fn visit_edges(
-    obj: Object,
-    stable: &dyn Fn(Object) -> bool,
-) -> Option<Vec<Object>> {
-    // SAFETY: The caller pins the header and its static descriptor.
-    // KANI: proof_actor_edges_alias_accounting
-    let (hdr, desc) = unsafe { (&*obj, (*obj).desc()) };
-    let visit = desc.visit_strong?;
-    let guarded = desc.flags.is_actor() || desc.flags.is_mutex();
-    if desc.drop_hook.is_some() || hdr.is_buffered() || (guarded && !stable(obj)) {
-        return None;
-    }
-    // SAFETY: The descriptor's offset is within the pinned live allocation.
-    // KANI: proof_actor_edges_alias_accounting
-    let payload = unsafe { obj.cast::<u8>().add(desc.payload_offset) };
-    let mut edges = Vec::new();
-    visit(payload, collect_child_edge, (&raw mut edges).cast());
-    Some(edges)
-}
-
-/// A group that nobody can reach any more. Tasks report references until the
-/// whole group has been retired.
-pub(crate) struct Dead {
-    pub(crate) graph: Graph,
-    check: Check,
-}
-
-/// Compares the counts of the candidates while tasks report the references
-/// that they take, and keeps those that are dead. Returns nothing if the
-/// announcement did not reach all tasks.
-///
-/// # Safety
-/// Each candidate is pinned through a stable edge or an owned registry pin
-/// until this returns, and its recorded edges are all of its strong fields.
-// SAFETY: The caller retains the pins and keeps the fields unchanged.
-// KANI: proof_actor_edges_recheck
-pub(crate) unsafe fn confirm(mut graph: Graph) -> Option<Dead> {
-    let check = Check::begin(graph.keys().map(|obj| obj.addr()).collect())?;
-    let mut changed = gate::Set::new();
-    for (&obj, node) in &graph {
-        // SAFETY: Each input remains live until the decision.
-        // KANI: proof_actor_edges_recheck
-        let count = unsafe { (*obj).count.load(Ordering::Acquire) };
-        if !exclusively_internal(count, node.incoming, node.pinned) {
-            changed.insert(obj.addr());
-        }
-    }
-    let mut alive = gate::Set::new();
-    graph::set_aside(&graph, &mut alive, changed);
-    let alive = check.decide(alive, |alive, reports| {
-        graph::set_aside(&graph, alive, reports);
-    });
-    graph.retain(|obj, _| !alive.contains(&obj.addr()));
-    Some(Dead { graph, check })
-}
-
-/// # Safety
-/// Every member of pins has a distinct live, owned strong reference. `stable`
-/// satisfies [`visit_edges`] until this returns, not only during one visit. It
-/// reports an idle actor under the same registry lock used by turn admission,
-/// and a free mutex under the lock that decides its next owner.
-// SAFETY: collect holds pins and the turn registry until the decision.
-// KANI: proof_actor_edges_identify
-pub(crate) unsafe fn identify(
-    pins: &mut Vec<Object>,
-    stable: &dyn Fn(Object) -> bool,
-) -> Option<Dead> {
-    // SAFETY: Every object is a pinned root or is held through a chain
-    // of stable strong fields. Nothing in use is ever traversed.
-    // KANI: proof_actor_edges_identify
-    let visit = |obj| unsafe { visit_edges(obj, stable) };
-    // SAFETY: The same pins protect every object through the entire scan.
-    // KANI: proof_actor_edges_identify
-    let read = |obj: Object| unsafe { (*obj).count.load(Ordering::Acquire) };
-    let graph = graph::isolated(pins, visit, read);
-    if graph.is_empty() {
-        return None;
-    }
-    // SAFETY: Root pins and stable outgoing edges outlive the decision.
-    // KANI: proof_actor_edges_identify
-    let dead = unsafe { confirm(graph) }?;
-    pins.retain(|ptr| !dead.graph.contains_key(ptr));
-    Some(dead)
-}
-
-/// Detaches a dead group for teardown. No lock is held, because nobody can
-/// reach a member. Only a weak reference still leads to one, and the desk
-/// refuses it until this has removed it.
-pub(crate) fn detach(dead: Dead) -> Vec<Retired> {
-    let Dead { graph, check } = dead;
-    let retired = graph
-        .into_iter()
-        // SAFETY: The decision proved that no external edge, admission or
-        // upgrade can reach this group, and the check is still announced.
-        // Existing collector pins become the teardown claims.
-        // KANI: proof_actor_edges_identify
-        .map(|(obj, node)| unsafe { retire(obj, node.incoming, node.edges) })
-        .collect();
-    drop(check);
-    retired
-}
-
-/// The mutexes that a scan has read. Each one is found through its owner, so
-/// an owner that is a mutex comes first. Resume in reverse order. A mutex is
-/// then still owned while it resumes, because the value that leads to it
-/// cannot be replaced yet.
-#[derive(Default)]
-pub(crate) struct Paused(RefCell<Vec<Pause<'static>>>);
-
-impl Paused {
-    pub(crate) fn stable(&self, obj: Object, idle: &dyn Fn(usize) -> bool) -> bool {
-        // SAFETY: The scan only asks about an object that it keeps alive.
-        // KANI: proof_mutex_pause
-        let desc = unsafe { (*obj).desc() };
-        if !desc.flags.is_mutex() {
-            return idle(obj.addr());
-        }
-        // SAFETY: As above, until this pause is dropped. The payload of a
-        // mutex box starts with the address of its lock.
-        // KANI: proof_mutex_pause
-        let pause = unsafe { mutex::pause_box(obj.cast::<u8>().add(desc.payload_offset).cast()) };
-        let free = pause.is_some();
-        self.0.borrow_mut().extend(pause);
-        free
-    }
-}
-
-impl Drop for Paused {
-    fn drop(&mut self) {
-        let paused = self.0.get_mut();
-        while paused.pop().is_some() {}
-    }
-}
-
-// Take the global collector gate only for observation and detachment. The
-// caller tears down fields and releases pins after this scope has ended.
-fn try_observe<T>(inspect: impl FnOnce() -> T) -> Option<T> {
-    if !has_actor_observations() {
-        return None;
-    }
-    let _search = gate::try_scan()?;
-    Some(inspect())
+/// Whether the claims from inside the graph explain the whole count. A
+/// mismatch in either direction leaves the node alive. Never overflow when
+/// reserving teardown.
+#[cfg_attr(kani, kani::ensures(|yes: &bool| *yes == crate::kani_proofs::actor_edges::balanced(word, incoming)))]
+pub(crate) fn exclusively_internal(word: isize, incoming: usize) -> bool {
+    word != 0 && incoming < MAX_STRONG_COUNT && word.unsigned_abs() == incoming
 }
 
 /// The automatic searches may use one hundredth of the running time.
@@ -245,8 +64,8 @@ fn now_ns() -> u64 {
 
 /// The search at an ordinary safe point, such as a yield, the end of a task or
 /// the transfer of a value to another one. It reads everything that idle
-/// actors can reach and pauses their free mutexes meanwhile. Programs reach
-/// such points all the time, so its cost must not depend on how often they do.
+/// actors can reach. Programs reach such points all the time, so its cost
+/// must not depend on how often they do.
 pub(crate) fn collect_sometimes() -> usize {
     if !has_actor_observations() {
         return 0;
@@ -265,31 +84,21 @@ pub(crate) fn collect_sometimes() -> usize {
 
 /// Search now. Concurrent collectors never wait for one another.
 pub(crate) fn collect() -> usize {
-    let Some((pins, retired)) = try_observe(|| {
-        let mut pins = pin_observed_actors();
-        let dead = crate::sync::actor::with_idle_actors(|idle| {
-            let paused = Paused::default();
-            // SAFETY: Each pin is a live owned claim. The registry and the
-            // paused mutexes keep every visited graph unchanged until the
-            // decision.
-            // KANI: proof_actor_edges_pin_return
-            unsafe { identify(&mut pins, &|obj| paused.stable(obj, idle)) }
-        });
-        let retired = dead.map_or_else(Vec::new, detach);
-        (pins, retired)
-    }) else {
+    if !has_actor_observations() {
+        return 0;
+    }
+    let Some(right) = gate::try_scan() else {
         return 0;
     };
+    let mut search = Search::begin(note_actors);
+    while search.step() {}
+    let retired = search.finish();
+    drop(right);
     let reclaimed = retired.len();
     // SAFETY: No thread can use a retired object. User code runs only after
-    // all collector state and turn registry locks have been released.
-    // KANI: proof_actor_edges_pin_return
+    // the search has ended.
+    // KANI: proof_actor_search_group
     unsafe { release_group(retired) };
-    for obj in pins {
-        // SAFETY: Each surviving root still has one unconsumed temporary pin.
-        // KANI: proof_actor_edges_pin_return
-        unsafe { rt_rc_dec(obj) };
-    }
     reclaimed
 }
 

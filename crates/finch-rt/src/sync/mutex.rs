@@ -5,6 +5,7 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex as StdMutex, TryLockError};
 
 use finch_abi::CallStatus;
@@ -52,6 +53,9 @@ pub(crate) struct MutexQueueState {
     waiters: WaitList<(TaskId, &'static str)>,
     /// A copy of the owner for reports, made when a task first has to wait.
     record: Option<Arc<OwnerRecord>>,
+    /// The address of the object with this mutex, if the search for
+    /// unreachable actors reads the value. The next owner has to report it.
+    note: Option<NonZeroUsize>,
 }
 
 impl MutexQueueState {
@@ -60,6 +64,7 @@ impl MutexQueueState {
             owner,
             waiters: WaitList::new(),
             record: None,
+            note: None,
         }
     }
 
@@ -185,7 +190,12 @@ impl RawMutexCore {
                     site,
                     since_ns: self.now_ns(),
                 }));
+                let note = st.note.take();
                 drop(st);
+                // The search must know before the value changes.
+                if let Some(obj) = note {
+                    crate::arc::actors::report_note(obj.get());
+                }
                 on_after_uncontended_assign();
                 return Ok(());
             }
@@ -285,33 +295,35 @@ impl RawMutexCore {
     }
 }
 
-/// Keeps a free mutex free. A task that asks for it waits for the short queue
-/// lock and becomes the owner once this is dropped.
-pub(crate) struct Pause<'a>(#[allow(dead_code)] QueueGuard<'a, MutexQueueState>);
-
 impl RawMutexCore {
-    /// Pause this mutex, unless a task owns it. Never waits.
-    pub(crate) fn pause(&self) -> Option<Pause<'_>> {
-        let state = match self.queue.try_lock() {
+    /// Leaves a note on this mutex, unless a task owns it or is about to. The
+    /// next owner then reports `obj`. Never waits.
+    pub(crate) fn note_if_free(&self, obj: usize) -> bool {
+        let mut state = match self.queue.try_lock() {
             Ok(state) => state,
             Err(TryLockError::Poisoned(error)) => error.into_inner(),
-            Err(TryLockError::WouldBlock) => return None,
+            Err(TryLockError::WouldBlock) => return false,
         };
-        state.owner.is_none().then_some(Pause(state))
+        // An unlock makes the oldest waiter the owner, so nobody waits for a
+        // free mutex.
+        if state.owner.is_some() {
+            return false;
+        }
+        state.note = NonZeroUsize::new(obj);
+        true
     }
 }
 
-/// [`RawMutexCore::pause`] for the payload of a mutex box.
+/// [`RawMutexCore::note_if_free`] for the payload of a mutex box at `obj`.
 ///
 /// # Safety
-/// `payload` starts with the address of a live lock from `rt_mutex_new`. The
-/// lock must stay alive for as long as the result.
-// KANI: proof_mutex_pause
-pub(crate) unsafe fn pause_box<'a>(payload: *const *mut RtMutex) -> Option<Pause<'a>> {
+/// `payload` starts with the address of a live lock from `rt_mutex_new`.
+// KANI: proof_mutex_note
+pub(crate) unsafe fn note_if_free(payload: *const *mut RtMutex, obj: usize) -> bool {
     // SAFETY: The caller lends both the initialized word and the lock.
-    // KANI: proof_mutex_pause
+    // KANI: proof_mutex_note
     let lock = unsafe { &**payload };
-    lock.mutex.core().pause()
+    lock.mutex.core().note_if_free(obj)
 }
 
 /// RAII cleanup guard representing one committed mutex grant.
@@ -881,6 +893,13 @@ pub struct RtMutex {
     mutex: Mutex<usize>,
 }
 
+#[cfg(test)]
+impl RtMutex {
+    pub(crate) fn is_noted(&self) -> bool {
+        self.mutex.core().lock_queue().note.is_some()
+    }
+}
+
 #[cfg(any(kani, feature = "kani-check"))]
 impl RtMutex {
     pub(crate) fn with_owner(owner: Option<TaskId>) -> Self {
@@ -895,8 +914,13 @@ impl RtMutex {
         Self { mutex }
     }
 
-    pub(crate) fn hold_queue(&self) -> Option<Pause<'_>> {
-        self.mutex.core().queue.try_lock().ok().map(Pause)
+    pub(crate) fn hold_queue(&self) -> Option<impl Sized + '_> {
+        self.mutex.core().queue.try_lock().ok()
+    }
+
+    pub(crate) fn take_note(&self) -> Option<usize> {
+        let note = self.mutex.core().lock_queue().note.take();
+        note.map(NonZeroUsize::get)
     }
 }
 
