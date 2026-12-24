@@ -173,6 +173,7 @@ REQUIRED = {
         "kani_proofs::arc::proof_arc_weak_control_block_state_machine": 1,
         "kani_proofs::array_claims::proof_array_chunk_claims": 4,
         "kani_proofs::array_claims::proof_array_chunk_contract": 4,
+        "kani_proofs::array_claims::proof_array_shares_divide_exactly": 2,
         "kani_proofs::cycles::proof_cycle_purple_pass": 2,
         "kani_proofs::retire::proof_retire_variable_fields": 2,
         "kani_proofs::retire::proof_retire_in_steps": 2,

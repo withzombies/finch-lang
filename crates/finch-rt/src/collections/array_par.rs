@@ -4,15 +4,20 @@
 //! The calling task always participates; up to `workers - 1` helper tasks
 //! steal chunks from one atomic index cursor. Grain size is `1` for small
 //! arrays (`len <= 4 * workers`) and `(len / (8 * workers)).max(1)` otherwise.
+//! When no chunk is left, an idle worker takes half of the items that another
+//! one has not begun ([`shares`]).
 //! Helpers share any ambient [`crate::scope::pool::PoolInner`]: a caller that
 //! already owns a slot never waits for another (it keeps working inline), and
 //! helpers still waiting for a slot when the cursor is exhausted are
 //! interrupted so the call returns promptly.
 
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use finch_abi::{BufferHeader, CallStatus};
+
+use shares::Shares;
 
 use crate::collections::array::ElemOps;
 use crate::scope::Scope;
@@ -97,11 +102,30 @@ fn claim_wide(cursor: &AtomicUsize, grain: usize, len: usize) -> Option<(usize, 
 
 #[cfg(test)]
 mod claim_tests;
+pub(crate) mod shares;
 
 enum JobKind {
     Map { f: Closure, out_ops: ElemOps },
     Each { f: Closure },
     Reduce { red: Reducer },
+}
+
+/// Items that one worker processes in order.
+enum Run<'a> {
+    Whole(Range<usize>),
+    /// Other workers can take the last ones away.
+    Shared(&'a Shares, usize),
+}
+
+impl Iterator for Run<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        match self {
+            Run::Whole(items) => items.next(),
+            Run::Shared(shares, worker) => shares.next(*worker),
+        }
+    }
 }
 
 struct HelperReg {
@@ -114,6 +138,8 @@ struct Job {
     len: usize,
     grain: usize,
     cursor: AtomicUsize,
+    /// `None` if chunks stay whole.
+    shares: Option<Shares>,
     failed: AtomicBool,
     kind: JobKind,
     pool: Option<Arc<PoolInner>>,
@@ -128,12 +154,30 @@ impl Job {
         self.failed.store(true, Ordering::Release);
     }
 
-    /// Processes chunks until the cursor is exhausted or the job failed.
-    fn work(&self) {
+    /// Items for `worker`: a new chunk, or half of what another one has left.
+    fn claim(&self, worker: usize) -> Option<Run<'_>> {
+        let chunk = claim_chunk(&self.cursor, &self.failed, self.grain, self.len);
+        match (&self.shares, chunk) {
+            (None, chunk) => chunk.map(|(lo, hi)| Run::Whole(lo..hi)),
+            (Some(shares), Some((lo, hi))) => {
+                shares.put(worker, lo, hi);
+                Some(Run::Shared(shares, worker))
+            }
+            (Some(shares), None) => shares
+                .refill(worker, &self.failed)
+                .then_some(Run::Shared(shares, worker)),
+        }
+    }
+
+    /// Processes items until none is left to claim or the job failed. Whoever
+    /// takes items from a run takes its last ones, so a run has no gaps.
+    fn work(&self, worker: usize) {
         let mut acc: Option<ElemBox> = None;
-        while let Some((lo, hi)) = claim_chunk(&self.cursor, &self.failed, self.grain, self.len) {
+        while let Some(run) = self.claim(worker) {
+            let mut lo = None;
             let mut out = Vec::new();
-            for i in lo..hi {
+            for i in run {
+                lo.get_or_insert(i);
                 let x = self.src.get(i);
                 let ok = match &self.kind {
                     JobKind::Map { f, out_ops } => match f.call1(x, *out_ops) {
@@ -152,7 +196,7 @@ impl Job {
                     return;
                 }
             }
-            if matches!(self.kind, JobKind::Map { .. }) {
+            if let (JobKind::Map { .. }, Some(lo)) = (&self.kind, lo) {
                 self.chunks
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -166,7 +210,7 @@ impl Job {
     }
 
     /// Helper entry: optionally waits for a pool slot, then works.
-    fn help(&self, me: TaskId) {
+    fn help(&self, worker: usize, me: TaskId) {
         let slot: Option<PoolSlot> = match &self.pool {
             Some(p) if p.is_bounded() => {
                 {
@@ -191,7 +235,7 @@ impl Job {
             }
             _ => None,
         };
-        self.work();
+        self.work(worker);
         drop(slot);
     }
 
@@ -227,11 +271,13 @@ fn run_job(
     let (workers, _) = stage_sizing(limit, 0, pool_limit, default_limit());
     let grain = auto_grain(len, workers);
     let depth = current_depth();
+    let helpers = helper_count(len, grain, workers);
     let job = Arc::new(Job {
         src,
         len,
         grain,
         cursor: AtomicUsize::new(0),
+        shares: Shares::new(len, grain, helpers + 1),
         failed: AtomicBool::new(false),
         kind,
         pool: pool.clone(),
@@ -257,12 +303,11 @@ fn run_job(
     };
 
     let scope = Scope::begin(None);
-    let helpers = helper_count(len, grain, workers);
-    for _ in 0..helpers {
+    for worker in 1..=helpers {
         let j = Arc::clone(&job);
-        let _ = scope.spawn(move |cx| j.help(cx.task_id()));
+        let _ = scope.spawn(move |cx| j.help(worker, cx.task_id()));
     }
-    job.work();
+    job.work(0);
     job.finish_helpers();
     if scheduler_hooks().check_interruption().is_some() {
         job.fail();

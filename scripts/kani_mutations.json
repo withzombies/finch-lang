@@ -2705,6 +2705,14 @@
     ]
   },
   {
+    "id": "array-share-lost-middle",
+    "path": "crates/finch-rt/src/collections/array_par/shares.rs",
+    "before": "Some((pack(next, middle), pack(middle, end)))",
+    "after": "Some((pack(next, middle), pack(middle + 1, end)))",
+    "harness": "kani_proofs::array_claims::proof_array_shares_divide_exactly",
+    "expect": "the two halves meet and lose no item"
+  },
+  {
     "id": "array-claim-skip-one",
     "path": "crates/finch-rt/src/collections/array_par.rs",
     "before": "cursor.fetch_add(grain, Ordering::AcqRel)",

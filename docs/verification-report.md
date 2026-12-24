@@ -1155,6 +1155,7 @@ Command: `cargo kani -Z unstable-options -Z stubbing --ignore-global-asm -p finc
 | `proof_stream_merge_rotation` | `stream/merge_buf.rs` | PASS | 12.16s | `next_ready` totality, cyclic wrap fairness (no head-of-line blocking; caught & fixed `(start + k) % n` overflow) |
 | `proof_worklist_dedup_and_termination` | `stream/worklist.rs` | PASS | 0.28s | `shard_of` totality `< 32`, `worklist_finished` quiescence, bounded seed+push termination without underflow |
 | `proof_array_par_grain_and_cursor` | `collections/array_par.rs` | PASS | 1.10s | `auto_grain >= 1`, `chunk_range` disjoint gap-free partition of `0..len`, `helper_count < workers.max(1)` |
+| `proof_array_shares_divide_exactly` | `collections/array_par/shares.rs` | PASS | 0.1s | Both changes of a worker's word, for all `next <= end`: the first item leaves, or the larger half does, and no item is lost or doubled |
 | `proof_tasks_par_race_winner` | `scope/race.rs` | PASS | 0.07s | `race_claim` CAS: at most one caller wins across bounded sequences |
 | `proof_cancellation_c_abi_shims` | `scope/cancellation.rs` | PASS | 0.01s | `with_cancellation_code` precedence (ancestor > completed > handle-cancelled); live handle shims checked in Miri |
 

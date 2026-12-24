@@ -1,6 +1,7 @@
 //! The range contract covers the entire usize domain. The caller checks
 //! two consecutive claims from one shared cursor. Kani serializes atomics,
 //! so a native test also races two workers against that same implementation.
+use crate::collections::array_par::shares::{pack, take_first, take_half, unpack};
 use crate::collections::array_par::{chunk_range, claim_chunk};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -69,6 +70,65 @@ pub(super) fn proof_array_chunk_contract() {
                 check_range(start, grain, len);
             }
         }
+    }
+}
+
+fn check_shares(next: u32, end: u32) {
+    let word = pack(next, end);
+    assert!(unpack(word) == (next, end), "a word keeps both ends");
+    let first = take_first(word);
+    let half = take_half(word);
+    if next == end {
+        assert!(
+            first.is_none() && half.is_none(),
+            "an empty word has no item"
+        );
+        return;
+    }
+    assert!(
+        first == Some((next, pack(next + 1, end))),
+        "a worker takes the first item and leaves the others"
+    );
+    let Some((kept, taken)) = half else {
+        panic!("a word with items can be divided");
+    };
+    let ((from, middle), (start, to)) = (unpack(kept), unpack(taken));
+    assert!(
+        from == next && middle == start && to == end && from <= middle,
+        "the two halves meet and lose no item"
+    );
+    assert!(
+        start < to && to - start >= middle - from,
+        "the idle worker gets the larger half"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(from == middle, "the last item moves");
+        kani::cover!(end == u32::MAX && next == 0, "all indices of a word");
+    }
+}
+
+/// Both changes of a word, for all items that it can hold. Each is stored with
+/// one compare-exchange, so every item leaves the word once.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_array_shares_divide_exactly() {
+    #[cfg(kani)]
+    {
+        let end = kani::any();
+        let next = kani::any();
+        kani::assume(next <= end);
+        check_shares(next, end);
+    }
+    #[cfg(not(kani))]
+    for (next, end) in [
+        (0, 0),
+        (0, 1),
+        (3, 10),
+        (7, 7),
+        (0, u32::MAX),
+        (u32::MAX - 1, u32::MAX),
+    ] {
+        check_shares(next, end);
     }
 }
 
@@ -154,6 +214,7 @@ pub(super) fn proof_array_chunk_claims() {
 pub(super) fn smoke() {
     proof_array_chunk_contract();
     proof_array_chunk_claims();
+    proof_array_shares_divide_exactly();
 }
 
 #[test]

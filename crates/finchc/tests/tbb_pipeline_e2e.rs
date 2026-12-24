@@ -487,3 +487,61 @@ func main() {
     let (lines, _) = run_finch("slow_set_key", src);
     assert_eq!(lines, ["true"]);
 }
+
+/// The slow items lie next to each other, in one or two chunks. Each waits for
+/// seven others that run at the same time, so all eight workers have to help.
+#[test]
+fn idle_workers_of_an_array_call_take_over_slow_neighbors() {
+    let src = r#"import process
+import tasks
+
+class Seen {
+    let now: Atomic<Int> = Atomic(0)
+    let most: Mutex<Int> = Mutex(0)
+}
+
+func work(_ item: Int, _ slow: Range<Int>, _ seen: Seen) -> Int {
+    if !slow.contains(item) { return item }
+    let running = seen.now.add(1)
+    seen.most.withLock { most in (most.max(running), ()) }
+    let end = tasks.withTimeout(milliseconds: 1_000) { () -> Result<Void, Never> in
+        while seen.most.read() < 8 { tasks.yieldNow() }
+        return .ok(())
+    }
+    _ = seen.now.add(-1)
+    return if end.isOk { item } else { -1 }
+}
+
+func main() {
+    let items = (0..<2_000).stream().toArray()
+    for slow in [0..<40, 700..<740, 1_960..<2_000] {
+        let a = Seen()
+        precondition(items.parMapOrdered(limit: 8) { i in work(i, slow, a) } == items)
+        let b = Seen()
+        precondition(items.parMap(limit: 8) { i in work(i, slow, b) }.sorted() == items)
+        let c = Seen()
+        let sum = Atomic(0)
+        items.parEach(limit: 8) { i in _ = sum.add(work(i, slow, c)) }
+        let d = Seen()
+        let total = items.parReduce(
+            limit: 8, identity: { 0 }, fold: { s, i in s + work(i, slow, d) }, merge: { x, y in x + y })
+        precondition(sum.read() == 1_999_000 && total == 1_999_000)
+        print(f"{a.most.read()} {b.most.read()} {c.most.read()} {d.most.read()}")
+    }
+    // A time limit ends the call, and no item starts after it has returned.
+    let begun = Atomic(0)
+    let cut = tasks.withTimeout(milliseconds: 20) { () -> Result<[Int], Never> in
+        .ok(items.parMap(limit: 8) { i in
+            _ = begun.add(1)
+            if i >= 1_900 { tasks.sleep(milliseconds: 60_000) }
+            return i
+        })
+    }
+    let before = begun.read()
+    tasks.sleep(milliseconds: 5)
+    print(f"{cut.isErr} {begun.read() == before}")
+}
+"#;
+    let (lines, _) = run_finch("array_takeover", src);
+    assert_eq!(lines, ["8 8 8 8", "8 8 8 8", "8 8 8 8", "true true"]);
+}

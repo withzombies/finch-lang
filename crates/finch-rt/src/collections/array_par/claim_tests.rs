@@ -1,3 +1,4 @@
+use super::shares::Shares;
 use super::{AtomicBool, AtomicUsize, auto_grain, claim_chunk};
 use crate::collections::array::{array_elem_ops_copy, compute_array_layout};
 
@@ -71,4 +72,66 @@ fn ordinary_jobs_have_room_for_one_miss_per_worker() {
             assert!(maximum <= usize::MAX as u128);
         }
     }
+}
+
+/// Every worker takes items from its own word and then from the others.
+#[test]
+fn shared_chunks_hand_out_every_item_once() {
+    use std::sync::Barrier;
+    use std::thread;
+    const WORKERS: usize = 4;
+    let len = if cfg!(miri) { 60 } else { 20_000 };
+    for grain in [2, 7, len / 2, len] {
+        let shares = Shares::new(len, grain, WORKERS).expect("divisible chunks");
+        let cursor = AtomicUsize::new(0);
+        let failed = AtomicBool::new(false);
+        let ready = Barrier::new(WORKERS);
+        let work = |worker: usize| {
+            let mut items = Vec::new();
+            ready.wait();
+            loop {
+                if let Some((lo, hi)) = claim_chunk(&cursor, &failed, grain, len) {
+                    shares.put(worker, lo, hi);
+                } else if !shares.refill(worker, &failed) {
+                    return items;
+                }
+                let mut last = None;
+                while let Some(item) = shares.next(worker) {
+                    assert!(
+                        last.is_none_or(|last| item == last + 1),
+                        "a run has no gaps"
+                    );
+                    last = Some(item);
+                    items.push(item);
+                    if item % 3 == 0 {
+                        thread::yield_now();
+                    }
+                }
+            }
+        };
+        let work = &work;
+        let mut items: Vec<_> = thread::scope(|scope| {
+            let tasks: Vec<_> = (0..WORKERS).map(|w| scope.spawn(move || work(w))).collect();
+            let done = tasks.into_iter().map(|t| t.join().expect("a worker"));
+            done.flatten().collect()
+        });
+        items.sort_unstable();
+        assert!(items.iter().copied().eq(0..len), "grain {grain}");
+    }
+}
+
+#[test]
+fn chunks_stay_whole_if_their_items_cannot_be_named() {
+    assert!(Shares::new(10, 1, 4).is_none());
+    assert!(Shares::new(usize::MAX, 9, 4).is_none());
+    assert!(Shares::new(u32::MAX as usize, 9, 4).is_some());
+}
+
+#[test]
+fn a_failed_job_divides_nothing() {
+    let shares = Shares::new(100, 50, 2).expect("divisible chunks");
+    shares.put(0, 0, 50);
+    assert!(!shares.refill(1, &AtomicBool::new(true)));
+    assert!(shares.refill(1, &AtomicBool::new(false)));
+    assert_eq!((shares.next(0), shares.next(1)), (Some(0), Some(25)));
 }
