@@ -232,6 +232,11 @@ fn numeric_host_syntax_rejects_nul_legacy_spellings_and_bad_zones() {
         assert!(split_endpoint(s, false).is_none(), "{s}");
     }
     assert_eq!(
+        split_endpoint("127.0.0.1:8080", true).map(|(_, port)| port),
+        Some(8080)
+    );
+    assert!(split_endpoint("127.0.0.1", true).is_none());
+    assert_eq!(
         classify_host("xn--caf-dma.test."),
         Some(Host::Name("xn--caf-dma.test."))
     );

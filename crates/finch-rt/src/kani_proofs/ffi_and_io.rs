@@ -416,7 +416,7 @@ pub(super) fn proof_socket_sockaddr_in_and_errno_roundtrip() {
     assert!(io_err.to_neg_errno() < 0);
 }
 
-/// Proves socket/listener C ABI byte-slice guards and boxed handle lifecycle invariants.
+/// Proves how much of a socket one read asks for, and that a line ends at its first LF.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(16))]
 pub(super) fn proof_socket_c_abi_handle_and_slice_guards() {
@@ -443,12 +443,6 @@ pub(super) fn proof_socket_c_abi_handle_and_slice_guards() {
             assert_ne!(b, b'\n');
         }
     }
-
-    assert_eq!(
-        crate::io::address::split_endpoint("127.0.0.1:8080", true).map(|(_, port)| port),
-        Some(8080)
-    );
-    assert!(crate::io::address::split_endpoint("127.0.0.1", true).is_none());
 }
 
 /// Proves `finch_io` out-pointer write guard (`write_out_slot`), `io_error_status_code`
