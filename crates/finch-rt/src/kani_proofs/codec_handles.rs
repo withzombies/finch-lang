@@ -2,7 +2,7 @@
 //! The cache uses a small payload to bound drop glue. Native and Miri tests
 //! exercise full parser trees, record growth, mutex poisoning and concurrency.
 use crate::codec::{
-    CodecNode, Document, RtCodecHandle, cached_value, indexed, rt_codec_dec_boolean,
+    CodecNode, Document, RtCodecHandle, Tree, cached_value, indexed, rt_codec_dec_boolean,
     rt_codec_dec_check_unknown, rt_codec_dec_free, rt_codec_dec_integer, rt_codec_dec_is_null,
     rt_codec_dec_record, rt_codec_dec_string, rt_codec_parse_json, rt_codec_parse_tiny,
     rt_codec_rec_field_decoder,
@@ -95,7 +95,7 @@ pub(super) fn proof_codec_document_reads() {
 pub(super) fn proof_codec_borrowed_values() {
     let owner = Arc::new(17u8);
     let mut slots = [None];
-    let make = |index| Arc::new((Document::child(&owner), index));
+    let make = |index| -> Arc<[_]> { Arc::new([(Document::child(&owner), index)]) };
     let first = cached_value(&mut slots, 0, make);
     assert!(!first.is_null(), "a valid node receives a borrowed decoder");
     let again = cached_value(&mut slots, 0, make);
@@ -122,7 +122,13 @@ pub(super) fn proof_codec_borrowed_values() {
 }
 
 fn scalar(value: i64) {
-    let root = RtCodecHandle::parsed_fixture(vec![CodecNode::Int(i128::from(value))], 0);
+    let root = RtCodecHandle::parsed_fixture(
+        Tree {
+            nodes: vec![CodecNode::Int(value)],
+            ..Tree::default()
+        },
+        0,
+    );
     assert!(!root.is_null());
     let mut out = !value;
     // SAFETY: The parsed root is live for one scalar read and freed once.

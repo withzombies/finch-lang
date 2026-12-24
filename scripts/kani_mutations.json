@@ -3081,7 +3081,7 @@
   {
     "id": "codec-replace-active-alias",
     "path": "crates/finch-rt/src/codec.rs",
-    "before": "slot.get_or_insert_with(|| create(index))",
+    "before": "slot.get_or_insert_with(|| create(index - index % NEIGHBORS))",
     "after": "slot.insert(create(index))",
     "harness": "kani_proofs::codec_handles::proof_codec_borrowed_values",
     "expect": "the same value must reuse its original handle"
@@ -3089,7 +3089,7 @@
   {
     "id": "codec-child-wrong-node",
     "path": "crates/finch-rt/src/codec.rs",
-    "before": "create(index)",
+    "before": "create(index - index % NEIGHBORS)",
     "after": "create(index.saturating_add(1))",
     "harness": "kani_proofs::codec_handles::proof_codec_borrowed_values",
     "expect": "the original handle must name its own node"
@@ -3124,7 +3124,7 @@
   {
     "id": "codec-scalar-truncates",
     "path": "crates/finch-rt/src/codec.rs",
-    "before": "Some(CodecNode::Int(n)) => Some(*n),",
+    "before": "Some(CodecNode::Int(n)) => Some(i128::from(*n)),",
     "after": "Some(CodecNode::Int(n)) => Some(i128::from(*n as i32)),",
     "harness": "kani_proofs::codec_handles::proof_codec_integer_root",
     "expect": "the parsed integer must reach the output slot intact"
@@ -3748,9 +3748,9 @@
   },
   {
     "id": "codec-forgot-field-visit",
-    "path": "crates/finch-rt/src/codec.rs",
-    "before": "visited.insert(child);",
-    "after": "visited.remove(&child);",
+    "path": "crates/finch-rt/src/codec/tree.rs",
+    "before": "*word |= 1 << (field % 64);",
+    "after": "*word &= !(1 << (field % 64));",
     "harness": "kani_proofs::codec_handles::outputs::proof_codec_field_visit",
     "expect": "a field lookup records its node in the visit set"
   },

@@ -6,7 +6,7 @@
 #[cfg(kani)]
 use crate::kani_proofs::serial::Mutex;
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::mem::MaybeUninit;
 #[cfg(not(kani))]
 use std::sync::Mutex;
@@ -560,43 +560,27 @@ const DEC_ERR_INVALID_VALUE: i32 = 3;
 type HashSeed = std::hash::BuildHasherDefault<std::hash::DefaultHasher>;
 #[cfg(not(kani))]
 type HashSeed = std::hash::RandomState;
-type FieldMap = HashMap<String, usize, HashSeed>;
+pub(crate) mod tree;
 
-#[derive(Debug, Clone)]
-pub(crate) enum CodecNode {
-    Null,
-    Bool(bool),
-    // One exact representation for every signed and unsigned Finch integer.
-    Int(i128),
-    Float(f64),
-    Str(String),
-    Array(Vec<usize>),
-    Object {
-        /// Optional Tiny record tag name (`None` for JSON).
-        type_name: Option<String>,
-        /// Insertion-ordered keys for deterministic unknown-key reporting.
-        keys: Vec<String>,
-        /// Map from unescaped key to child node index.
-        entries: FieldMap,
-    },
-}
+pub(crate) use tree::{CodecNode, Tree};
 
 struct OpenedRecord {
     node_idx: usize,
     // Opening the same object again starts an independent visit set.
-    visited: HashSet<usize, HashSeed>,
+    visited: tree::Visited,
     _handle: Arc<RtCodecHandle>,
 }
 
 pub(crate) struct CodecDoc {
-    nodes: Vec<CodecNode>,
+    tree: Tree,
     arena: Mutex<DecoderArena>,
 }
 
 pub(crate) struct DecoderArena {
     // Parser indices are dense and stable. A field and a map entry that
-    // name the same node share its handle. Unvisited nodes need no handle.
-    values: Vec<Option<Arc<RtCodecHandle>>>,
+    // name the same node share its handle. Neighbors get their handles in one
+    // allocation, because a decoder mostly visits them too.
+    values: Vec<Option<Arc<[RtCodecHandle]>>>,
     opened_records: Vec<OpenedRecord>,
 }
 
@@ -624,18 +608,21 @@ impl<T> Document<T> {
 /// through the last call. No child can keep the document alive in return.
 pub struct RtCodecHandle {
     doc: Document<CodecDoc>,
-    /// Index in `nodes` for a value or in `opened_records` for a record.
+    /// Index in the tree for a value or in `opened_records` for a record.
     index: usize,
 }
 
+/// How many values share one allocation of handles.
+const NEIGHBORS: usize = 16;
+
 impl RtCodecHandle {
-    pub(crate) fn root(nodes: Vec<CodecNode>, index: usize) -> Self {
+    pub(crate) fn root(tree: Tree, index: usize) -> Self {
         let doc = CodecDoc {
             arena: Mutex::new(DecoderArena {
-                values: vec![None; nodes.len()],
+                values: vec![None; tree.nodes.len().div_ceil(NEIGHBORS)],
                 opened_records: Vec::new(),
             }),
-            nodes,
+            tree,
         };
         Self {
             doc: Document::Root(Arc::new(doc)),
@@ -643,11 +630,11 @@ impl RtCodecHandle {
         }
     }
 
-    fn child(doc: &Arc<CodecDoc>, index: usize) -> Arc<Self> {
-        Arc::new(Self {
+    fn child(doc: &Arc<CodecDoc>, index: usize) -> Self {
+        Self {
             doc: Document::child(doc),
             index,
-        })
+        }
     }
 }
 
@@ -655,28 +642,34 @@ impl RtCodecHandle {
 // arena goes away. Moving an Arc does not move or reborrow its pointee.
 // The ABI takes mutable pointers but every published handle is read-only.
 pub(crate) fn cached_value<T>(
-    slots: &mut [Option<Arc<T>>],
+    slots: &mut [Option<Arc<[T]>>],
     index: usize,
-    create: impl FnOnce(usize) -> Arc<T>,
+    create: impl FnOnce(usize) -> Arc<[T]>,
 ) -> *mut T {
-    let Some(slot) = slots.get_mut(index) else {
+    let Some(slot) = slots.get_mut(index / NEIGHBORS) else {
         return std::ptr::null_mut();
     };
-    let handle = slot.get_or_insert_with(|| create(index));
-    Arc::as_ptr(handle).cast_mut()
+    let handles = slot.get_or_insert_with(|| create(index - index % NEIGHBORS));
+    let handle = handles.get(index % NEIGHBORS);
+    handle.map_or(std::ptr::null_mut(), |handle| {
+        std::ptr::from_ref(handle).cast_mut()
+    })
 }
 
 impl DecoderArena {
     pub(crate) fn value(&mut self, doc: &Arc<CodecDoc>, index: usize) -> *mut RtCodecHandle {
-        cached_value(&mut self.values, index, |i| RtCodecHandle::child(doc, i))
+        cached_value(&mut self.values, index, |first| {
+            let end = doc.tree.nodes.len().min(first + NEIGHBORS);
+            (first..end).map(|i| RtCodecHandle::child(doc, i)).collect()
+        })
     }
 
     pub(crate) fn open(&mut self, doc: &Arc<CodecDoc>, node_idx: usize) -> *mut RtCodecHandle {
-        let handle = RtCodecHandle::child(doc, self.opened_records.len());
+        let handle = Arc::new(RtCodecHandle::child(doc, self.opened_records.len()));
         let borrowed = Arc::as_ptr(&handle).cast_mut();
         self.opened_records.push(OpenedRecord {
             node_idx,
-            visited: HashSet::default(),
+            visited: tree::Visited::default(),
             _handle: handle,
         });
         borrowed
@@ -697,20 +690,15 @@ impl CodecDoc {
     fn unknown_key(&self) -> Option<(usize, &str)> {
         self.with_arena(|arena| {
             for opened in &arena.opened_records {
-                let Some(CodecNode::Object { keys, entries, .. }) = self.nodes.get(opened.node_idx)
-                else {
+                let Some(fields) = self.tree.object(opened.node_idx) else {
                     continue;
                 };
-                if opened.visited.len() == keys.len() {
+                if opened.visited.count() == fields.len() {
                     continue;
                 }
-                for key in keys {
-                    if !entries
-                        .get(key)
-                        .is_some_and(|id| opened.visited.contains(id))
-                    {
-                        return Some((opened.node_idx, key.as_str()));
-                    }
+                let mut each = fields.iter().enumerate();
+                if let Some((_, field)) = each.find(|(at, _)| !opened.visited.contains(*at)) {
+                    return Some((opened.node_idx, self.tree.text(field.key)));
                 }
             }
             None
@@ -765,7 +753,7 @@ enum ParseErr {
 pub(crate) mod parser;
 pub(crate) mod place;
 
-type Parsed = Result<(Vec<CodecNode>, usize), ParseErr>;
+type Parsed = Result<(Tree, usize), ParseErr>;
 
 fn finish_parse(
     parsed: Parsed,
@@ -773,9 +761,9 @@ fn finish_parse(
     error: Option<&mut MaybeUninit<*mut BufferHeader>>,
 ) -> i32 {
     match parsed {
-        Ok((nodes, root_idx)) => {
+        Ok((tree, root_idx)) => {
             if let Some(slot) = decoder {
-                let root = RtCodecHandle::root(nodes, root_idx);
+                let root = RtCodecHandle::root(tree, root_idx);
                 slot.write(Box::into_raw(Box::new(root)));
             }
             PARSE_OK
@@ -890,7 +878,7 @@ pub unsafe extern "C" fn rt_codec_dec_record(
     // KANI: proof_codec_non_record
     unsafe {
         publish_record(
-            doc.nodes.get(node),
+            doc.tree.object(node).map(|_| doc.tree.name(node)),
             expected_name,
             out_rec,
             out_err_msg,
@@ -900,6 +888,7 @@ pub unsafe extern "C" fn rt_codec_dec_record(
 }
 
 /// Validate an object and its optional Tiny tag before opening the arena.
+/// `object` is `None` for any other value.
 /// Only a matching object may create a new record and publish its address.
 ///
 /// # Safety
@@ -908,18 +897,15 @@ pub unsafe extern "C" fn rt_codec_dec_record(
 // SAFETY: The caller supplies the opener and writable result slots.
 // KANI: proof_codec_record_output
 pub(crate) unsafe fn publish_record<T>(
-    node: Option<&CodecNode>,
+    object: Option<Option<&str>>,
     expected_name: &str,
     out_rec: *mut *mut T,
     out_err_msg: *mut *mut BufferHeader,
     open: impl FnOnce() -> *mut T,
 ) -> i32 {
-    let is_valid_obj = match node {
-        Some(CodecNode::Object { type_name, .. }) => {
-            !matches!(type_name, Some(actual) if !expected_name.is_empty() && actual != expected_name)
-        }
-        _ => false,
-    };
+    let is_valid_obj = object.is_some_and(|name| {
+        name.is_none_or(|actual| expected_name.is_empty() || actual == expected_name)
+    });
     if !is_valid_obj {
         // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
         // KANI: proof_codec_non_record
@@ -979,8 +965,9 @@ unsafe fn decode_integer<T: Copy + TryFrom<i128>>(
     // SAFETY: The caller keeps a non-null handle alive throughout this read.
     // KANI: proof_codec_decoder_null_guards_and_handle_ownership
     let handle = unsafe { decoder(&dec) };
-    let number = handle.and_then(|(doc, node)| match doc.nodes.get(node) {
-        Some(CodecNode::Int(n)) => Some(*n),
+    let number = handle.and_then(|(doc, node)| match doc.tree.nodes.get(node) {
+        Some(CodecNode::Int(n)) => Some(i128::from(*n)),
+        Some(CodecNode::Unsigned(n)) => Some(i128::from(*n)),
         _ => None,
     });
     // SAFETY: The output is null or a valid writable slot.
@@ -1022,7 +1009,13 @@ pub unsafe extern "C" fn rt_codec_dec_string(
     // SAFETY: This handle's root remains live during the string copy.
     // KANI: proof_codec_string_output
     let handle = unsafe { decoder(&dec) };
-    let Some(CodecNode::Str(text)) = handle.as_ref().and_then(|(doc, i)| doc.nodes.get(*i)) else {
+    let text = handle
+        .as_ref()
+        .and_then(|(doc, i)| match doc.tree.nodes.get(*i)? {
+            CodecNode::Str(span) => Some(doc.tree.text(*span)),
+            _ => None,
+        });
+    let Some(text) = text else {
         // SAFETY: The error slot accepts one owned string or is null.
         // KANI: proof_codec_string_output
         unsafe { write_err_msg(out_err_msg, "String") };
@@ -1052,7 +1045,7 @@ unsafe fn decode_scalar<T: Copy>(
     // SAFETY: The caller keeps this handle's root live for the read.
     // KANI: proof_codec_boolean_output
     let handle = unsafe { decoder(&dec) };
-    let node = handle.as_ref().and_then(|(doc, i)| doc.nodes.get(*i));
+    let node = handle.as_ref().and_then(|(doc, i)| doc.tree.nodes.get(*i));
     if let Some(value) = node.and_then(project) {
         // SAFETY: The result slot is writable or null.
         // KANI: proof_codec_boolean_output
@@ -1106,6 +1099,7 @@ pub unsafe extern "C" fn rt_codec_dec_float(
         decode_scalar(dec, out_val, out_err_msg, "Float64", |node| match node {
             CodecNode::Float(value) => Some(*value),
             CodecNode::Int(n) => Some(*n as f64),
+            CodecNode::Unsigned(n) => Some(*n as f64),
             _ => None,
         })
     }
@@ -1127,7 +1121,7 @@ pub unsafe extern "C" fn rt_codec_dec_list_len(
     // KANI: proof_codec_list_output
     unsafe {
         decode_scalar(dec, out_len, out_err_msg, "Array", |node| match node {
-            CodecNode::Array(items) => Some(items.len() as i64),
+            CodecNode::Array(items) => Some(items.len as i64),
             _ => None,
         })
     }
@@ -1155,11 +1149,8 @@ pub unsafe extern "C" fn rt_codec_dec_list_elem(
     let Some((doc, node)) = (unsafe { decoder(&dec) }) else {
         return std::ptr::null_mut();
     };
-    let child_idx = match doc.nodes.get(node) {
-        Some(CodecNode::Array(elems)) => indexed(elems, index).copied(),
-        _ => None,
-    };
-    doc.child(child_idx)
+    let items = doc.tree.items(node).unwrap_or_default();
+    doc.child(indexed(items, index).copied())
 }
 
 /// Returns the number of entries in a JSON/Tiny object node when decoding `[String: V]`,
@@ -1179,7 +1170,7 @@ pub unsafe extern "C" fn rt_codec_dec_map_len(
     // KANI: proof_codec_map_output
     unsafe {
         decode_scalar(dec, out_len, out_err_msg, "Dictionary", |node| match node {
-            CodecNode::Object { keys, .. } => Some(keys.len() as i64),
+            CodecNode::Object(fields) => Some(fields.len as i64),
             _ => None,
         })
     }
@@ -1200,12 +1191,10 @@ pub unsafe extern "C" fn rt_codec_dec_map_key(
     let Some((doc, node)) = (unsafe { decoder(&dec) }) else {
         return EMPTY_BUFFER_HANDLE;
     };
-    match doc.nodes.get(node) {
-        Some(CodecNode::Object { keys, .. }) => {
-            indexed(keys, index).map_or(EMPTY_BUFFER_HANDLE, |k| alloc_finch_str(k))
-        }
-        _ => EMPTY_BUFFER_HANDLE,
-    }
+    let fields = doc.tree.object(node).unwrap_or_default();
+    indexed(fields, index).map_or(EMPTY_BUFFER_HANDLE, |field| {
+        alloc_finch_str(doc.tree.text(field.key))
+    })
 }
 
 /// Returns an arena-owned child `Decoder` handle for the `index`-th entry's value in a
@@ -1224,13 +1213,8 @@ pub unsafe extern "C" fn rt_codec_dec_map_val(
     let Some((doc, node)) = (unsafe { decoder(&dec) }) else {
         return std::ptr::null_mut();
     };
-    let child_idx = match doc.nodes.get(node) {
-        Some(CodecNode::Object { keys, entries, .. }) => {
-            indexed(keys, index).and_then(|k| entries.get(k).copied())
-        }
-        _ => None,
-    };
-    doc.child(child_idx)
+    let fields = doc.tree.object(node).unwrap_or_default();
+    doc.child(indexed(fields, index).map(|field| field.value))
 }
 
 /// Returns `1` if `dec` currently points at JSON/Tiny `null`, `0` otherwise.
@@ -1245,19 +1229,7 @@ pub unsafe extern "C" fn rt_codec_dec_is_null(dec: *mut RtCodecHandle) -> u8 {
     let Some((doc, node)) = (unsafe { decoder(&dec) }) else {
         return 0;
     };
-    u8::from(matches!(doc.nodes.get(node), Some(CodecNode::Null)))
-}
-
-/// Record the selected node before handing it to the value cache. A
-/// missing field has no node and must leave the visit set unchanged.
-pub(crate) fn visit_field(
-    entries: &FieldMap,
-    visited: &mut HashSet<usize, HashSeed>,
-    key: &str,
-) -> Option<usize> {
-    let &child = entries.get(key)?;
-    visited.insert(child);
-    Some(child)
+    u8::from(matches!(doc.tree.nodes.get(node), Some(CodecNode::Null)))
 }
 
 /// Looks up `name` in `rec`, marks `name` as visited, and returns a child `Decoder` handle
@@ -1281,10 +1253,11 @@ pub unsafe extern "C" fn rt_codec_rec_field_decoder(
         let Some(opened) = arena.opened_records.get_mut(record) else {
             return std::ptr::null_mut();
         };
-        let Some(CodecNode::Object { entries, .. }) = doc.nodes.get(opened.node_idx) else {
+        let Some(fields) = doc.tree.object(opened.node_idx) else {
             return std::ptr::null_mut();
         };
-        let Some(child) = visit_field(entries, &mut opened.visited, key) else {
+        let Some(child) = tree::visit_field(&doc.tree.text, fields, &mut opened.visited, key)
+        else {
             return std::ptr::null_mut();
         };
         arena.value(&doc, child)
@@ -1364,13 +1337,12 @@ pub unsafe extern "C" fn rt_codec_dec_free(root_dec: *mut RtCodecHandle) {
 
 #[cfg(any(kani, feature = "kani-check"))]
 impl RtCodecHandle {
-    pub(crate) fn parsed_fixture(nodes: Vec<CodecNode>, root: usize) -> *mut Self {
+    pub(crate) fn parsed_fixture(tree: Tree, root: usize) -> *mut Self {
         let mut out = std::ptr::null_mut();
         // SAFETY: The selected decoder slot is writable and the caller
         // of this fixture frees the published root exactly once.
         // KANI: proof_codec_integer_root
-        let status =
-            unsafe { publish_parse(Ok((nodes, root)), &raw mut out, std::ptr::null_mut()) };
+        let status = unsafe { publish_parse(Ok((tree, root)), &raw mut out, std::ptr::null_mut()) };
         assert_eq!(status, PARSE_OK);
         out
     }

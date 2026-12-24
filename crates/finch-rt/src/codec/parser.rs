@@ -1,10 +1,12 @@
-//! Parse JSON and Tiny into the decoder's flat arena. Each open container
-//! holds only completed child indices. Nesting never grows the native call
-//! stack, even when dropping a partial document after a syntax error.
+//! Parse JSON and Tiny into the decoder's flat tree. The contents of all open
+//! containers lie on two stacks and move to the tree when their container
+//! ends. Nesting never grows the native call stack, even when dropping a
+//! partial document after a syntax error.
 
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE};
 
-use super::{CodecNode, FieldMap, ParseErr, place, too_deep};
+use super::tree::{Field, Keys, Span};
+use super::{CodecNode, ParseErr, Tree, place, too_deep};
 
 pub(crate) mod string;
 
@@ -23,21 +25,24 @@ struct Parser<'a> {
     format: Format,
     /// How many arrays and records may be open at once.
     max_depth: usize,
-    nodes: Vec<CodecNode>,
+    tree: Tree,
+    /// The finished elements of the open arrays, outermost first.
+    items: Vec<usize>,
+    /// The finished entries of the open records.
+    fields: Vec<Field>,
 }
 
-/// A field's name is pending until its value and separator have been read.
-/// Keep the larger record state out of the stack of array frames.
+/// An open container knows where its contents begin on their stack. A field's
+/// name is pending until its value and separator have been read.
 enum Parent {
-    Array(Vec<usize>),
-    Field(Box<Record>, String),
+    Array { first: usize },
+    Field { record: Record, key: Span },
 }
 
-#[derive(Default)]
 struct Record {
-    type_name: Option<String>,
-    keys: Vec<String>,
-    entries: FieldMap,
+    type_name: Option<Span>,
+    first: usize,
+    keys: Keys,
 }
 
 enum Step {
@@ -45,7 +50,7 @@ enum Step {
     Complete(usize),
 }
 
-pub(super) fn json(input: &str, max_depth: usize) -> Result<(Vec<CodecNode>, usize), ParseErr> {
+pub(super) fn json(input: &str, max_depth: usize) -> Result<(Tree, usize), ParseErr> {
     Parser::new(input, Format::Json, max_depth).parse_root()
 }
 
@@ -53,22 +58,31 @@ pub(super) fn json(input: &str, max_depth: usize) -> Result<(Vec<CodecNode>, usi
 pub(super) fn duplicate_path(input: &str) -> *mut BufferHeader {
     let mut open = Vec::new();
     // The first reading found a repeated key, so the depth was in order.
-    let parsed = Parser::new(input, Format::Json, usize::MAX).parse_document(&mut open);
+    let mut parser = Parser::new(input, Format::Json, usize::MAX);
+    let parsed = parser.parse_document(&mut open);
     // The object itself is closed by the error. The rest are around it.
     let (Err(ParseErr::DuplicateKey(_)), false) = (parsed, open.is_empty()) else {
         return EMPTY_BUFFER_HANDLE;
     };
-    let steps: Vec<_> = open
+    // The elements of an array end where those of the next one inside begin.
+    let mut end = parser.items.len();
+    let mut steps: Vec<_> = open
         .iter()
+        .rev()
         .map(|parent| match parent {
-            Parent::Array(items) => place::Step::Position(items.len()),
-            Parent::Field(_, key) => place::Step::Key(key),
+            Parent::Array { first } => {
+                let count = end - first;
+                end = *first;
+                place::Step::Position(count)
+            }
+            Parent::Field { key, .. } => place::Step::Key(parser.tree.text(*key)),
         })
         .collect();
+    steps.reverse();
     place::text(&steps)
 }
 
-pub(super) fn tiny(input: &str, max_depth: usize) -> Result<(Vec<CodecNode>, usize), ParseErr> {
+pub(super) fn tiny(input: &str, max_depth: usize) -> Result<(Tree, usize), ParseErr> {
     Parser::new(input, Format::Tiny, max_depth).parse_root()
 }
 
@@ -79,7 +93,13 @@ impl<'a> Parser<'a> {
             pos: 0,
             format,
             max_depth,
-            nodes: Vec::new(),
+            tree: Tree {
+                nodes: Vec::with_capacity(input.len().min(16)),
+                text: String::with_capacity(input.len().min(256)),
+                ..Tree::default()
+            },
+            items: Vec::new(),
+            fields: Vec::new(),
         }
     }
 
@@ -109,14 +129,14 @@ impl<'a> Parser<'a> {
     }
 
     fn push_node(&mut self, node: CodecNode) -> Step {
-        let index = self.nodes.len();
-        self.nodes.push(node);
+        let index = self.tree.nodes.len();
+        self.tree.nodes.push(node);
         Step::Complete(index)
     }
 
-    fn parse_root(mut self) -> Result<(Vec<CodecNode>, usize), ParseErr> {
+    fn parse_root(mut self) -> Result<(Tree, usize), ParseErr> {
         let root = self.parse_document(&mut Vec::new())?;
-        Ok((self.nodes, root))
+        Ok((self.tree, root))
     }
 
     /// `parents` holds the open containers, also after an error.
@@ -181,10 +201,11 @@ impl<'a> Parser<'a> {
                 self.check_depth(depth)?;
                 self.pos += 1;
                 self.skip_ws();
+                let first = self.items.len();
                 if self.consume(b']') {
-                    Ok(self.push_node(CodecNode::Array(Vec::new())))
+                    Ok(self.finish_array(first))
                 } else {
-                    Ok(Step::ReadChild(Parent::Array(Vec::new())))
+                    Ok(Step::ReadChild(Parent::Array { first }))
                 }
             }
             b't' => self.parse_literal(b"true", CodecNode::Bool(true)),
@@ -211,20 +232,21 @@ impl<'a> Parser<'a> {
         )))
     }
 
-    fn start_record(&mut self, type_name: Option<String>) -> Result<Step, ParseErr> {
+    fn start_record(&mut self, type_name: Option<Span>) -> Result<Step, ParseErr> {
         self.pos += 1; // '{'
         self.skip_ws();
         let record = Record {
             type_name,
-            ..Record::default()
+            first: self.fields.len(),
+            keys: Keys::default(),
         };
         if self.consume(b'}') {
             return Ok(self.finish_record(record));
         }
-        self.read_field(Box::new(record))
+        self.read_field(record)
     }
 
-    fn read_field(&mut self, record: Box<Record>) -> Result<Step, ParseErr> {
+    fn read_field(&mut self, record: Record) -> Result<Step, ParseErr> {
         self.skip_ws();
         let (key, delimiter) = match self.format {
             Format::Json => (self.parse_string()?, b':'),
@@ -232,32 +254,38 @@ impl<'a> Parser<'a> {
         };
         self.skip_ws();
         if !self.consume(delimiter) {
+            let key = self.tree.text(key);
             let msg = match self.format {
                 Format::Json => format!("expected ':' after key \"{key}\" at offset {}", self.pos),
                 Format::Tiny => format!("expected '=' after Tiny field `{key}`"),
             };
             return Err(ParseErr::Syntax(msg));
         }
-        Ok(Step::ReadChild(Parent::Field(record, key)))
+        Ok(Step::ReadChild(Parent::Field { record, key }))
     }
 
     fn finish_record(&mut self, record: Record) -> Step {
-        self.push_node(CodecNode::Object {
-            type_name: record.type_name,
-            keys: record.keys,
-            entries: record.entries,
-        })
+        if let Some(name) = record.type_name {
+            self.tree.names.push((self.tree.nodes.len(), name));
+        }
+        let fields = move_end(&mut self.fields, record.first, &mut self.tree.fields);
+        self.push_node(CodecNode::Object(fields))
+    }
+
+    fn finish_array(&mut self, first: usize) -> Step {
+        let items = move_end(&mut self.items, first, &mut self.tree.items);
+        self.push_node(CodecNode::Array(items))
     }
 
     fn attach(&mut self, parent: Parent, child: usize) -> Result<Step, ParseErr> {
         self.skip_ws();
         match parent {
-            Parent::Array(mut elements) => {
-                elements.push(child);
+            Parent::Array { first } => {
+                self.items.push(child);
                 if self.consume(b']') {
-                    Ok(self.push_node(CodecNode::Array(elements)))
+                    Ok(self.finish_array(first))
                 } else if self.consume(b',') {
-                    Ok(Step::ReadChild(Parent::Array(elements)))
+                    Ok(Step::ReadChild(Parent::Array { first }))
                 } else {
                     Err(ParseErr::Syntax(format!(
                         "expected ',' or ']' in array at offset {}",
@@ -265,22 +293,24 @@ impl<'a> Parser<'a> {
                     )))
                 }
             }
-            Parent::Field(mut record, key) => {
+            Parent::Field { mut record, key } => {
                 // Tiny terminates every field, JSON separates adjacent fields.
                 if self.format == Format::Tiny {
                     if !self.consume(b';') {
+                        let key = self.tree.text(key);
                         return Err(ParseErr::Syntax(format!(
                             "expected ';' after Tiny field `{key}`"
                         )));
                     }
                     self.skip_ws();
                 }
-                if record.entries.insert(key.clone(), child).is_some() {
-                    return Err(ParseErr::DuplicateKey(key));
+                let known = self.fields.get(record.first..).unwrap_or_default();
+                if record.keys.repeats(&self.tree.text, known, key) {
+                    return Err(ParseErr::DuplicateKey(self.tree.text(key).to_owned()));
                 }
-                record.keys.push(key);
+                self.fields.push(Field { key, value: child });
                 if self.consume(b'}') {
-                    Ok(self.finish_record(*record))
+                    Ok(self.finish_record(record))
                 } else if self.format == Format::Tiny || self.consume(b',') {
                     self.read_field(record)
                 } else {
@@ -293,7 +323,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_ident(&mut self) -> Result<String, ParseErr> {
+    fn parse_ident(&mut self) -> Result<Span, ParseErr> {
         let start = self.pos;
         let Some(&first) = self.bytes.get(self.pos) else {
             return Err(ParseErr::Syntax("expected identifier".to_owned()));
@@ -313,7 +343,12 @@ impl<'a> Parser<'a> {
         }
         let s = std::str::from_utf8(&self.bytes[start..self.pos])
             .map_err(|_| ParseErr::Syntax("invalid UTF-8 identifier".to_owned()))?;
-        Ok(s.to_owned())
+        let start = self.tree.text.len();
+        self.tree.text.push_str(s);
+        Ok(Span {
+            start,
+            len: s.len(),
+        })
     }
 
     fn tiny_value(&mut self, b: u8, depth: usize) -> Result<Step, ParseErr> {
@@ -331,7 +366,7 @@ impl<'a> Parser<'a> {
                 let n = text
                     .parse::<i128>()
                     .map_err(|_| ParseErr::Syntax(format!("invalid Tiny integer: {text}")))?;
-                Ok(self.push_node(CodecNode::Int(n)))
+                Ok(self.push_node(integer(n).unwrap_or(CodecNode::Float(n as f64))))
             }
             b'A'..=b'Z' | b'a'..=b'z' | b'_' => {
                 let ident = self.parse_ident()?;
@@ -340,11 +375,11 @@ impl<'a> Parser<'a> {
                     self.check_depth(depth)?;
                     self.start_record(Some(ident))
                 } else {
-                    match ident.as_str() {
+                    match self.tree.text(ident) {
                         "true" => Ok(self.push_node(CodecNode::Bool(true))),
                         "false" => Ok(self.push_node(CodecNode::Bool(false))),
                         "null" => Ok(self.push_node(CodecNode::Null)),
-                        _ => Err(ParseErr::Syntax(format!(
+                        ident => Err(ParseErr::Syntax(format!(
                             "unexpected Tiny identifier `{ident}`"
                         ))),
                     }
@@ -420,8 +455,8 @@ impl<'a> Parser<'a> {
         }
         let text = std::str::from_utf8(&self.bytes[start..self.pos])
             .map_err(|_| ParseErr::Syntax("invalid number bytes".to_owned()))?;
-        if !is_float && let Ok(i) = text.parse::<i128>() {
-            return Ok(self.push_node(CodecNode::Int(i)));
+        if !is_float && let Some(node) = text.parse().ok().and_then(integer) {
+            return Ok(self.push_node(node));
         }
         // Decimal overflow parses as infinity in Rust. Reject it here so
         // a decoded JSON number can also pass through the finite encoder.
@@ -431,5 +466,22 @@ impl<'a> Parser<'a> {
             .filter(|f| f.is_finite())
             .ok_or_else(|| ParseErr::Syntax(format!("number out of range at offset {start}")))?;
         Ok(self.push_node(CodecNode::Float(f)))
+    }
+}
+
+/// No Finch integer holds more than these two. A larger number still decodes
+/// as a `Float64`.
+fn integer(n: i128) -> Option<CodecNode> {
+    let signed = i64::try_from(n).ok().map(CodecNode::Int);
+    signed.or_else(|| u64::try_from(n).ok().map(CodecNode::Unsigned))
+}
+
+/// Move the contents of a finished container from their stack to the tree.
+fn move_end<T>(stack: &mut Vec<T>, first: usize, list: &mut Vec<T>) -> Span {
+    let start = list.len();
+    list.extend(stack.drain(first..));
+    Span {
+        start,
+        len: list.len() - start,
     }
 }

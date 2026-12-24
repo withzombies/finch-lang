@@ -1,10 +1,10 @@
-use super::{CodecNode, ParseErr};
+use super::{CodecNode, ParseErr, Tree};
 
-fn json(input: &str) -> Result<(Vec<CodecNode>, usize), ParseErr> {
+fn json(input: &str) -> Result<(Tree, usize), ParseErr> {
     super::json(input, usize::MAX)
 }
 
-fn tiny(input: &str) -> Result<(Vec<CodecNode>, usize), ParseErr> {
+fn tiny(input: &str) -> Result<(Tree, usize), ParseErr> {
     super::tiny(input, usize::MAX)
 }
 
@@ -18,20 +18,18 @@ fn json_closes_mixed_parents_and_drops_partial_documents_iteratively() {
     text.push_str("true");
     text.push_str(&"}]".repeat(DEPTH));
     let (tree, root) = json(&text).expect("complete JSON document");
-    assert_eq!(tree.len(), 2 * DEPTH + 1);
+    assert_eq!(tree.nodes.len(), 2 * DEPTH + 1);
     let mut node = root;
     for _ in 0..DEPTH {
-        let CodecNode::Array(items) = &tree[node] else {
-            panic!("expected an array")
-        };
+        let items = tree.items(node).expect("an array");
         assert_eq!(items.len(), 1);
-        let CodecNode::Object { keys, entries, .. } = &tree[items[0]] else {
-            panic!("expected an object")
+        let [field] = tree.object(items[0]).expect("an object") else {
+            panic!("expected one field")
         };
-        assert_eq!(keys, &["x"]);
-        node = entries["x"];
+        assert_eq!(tree.text(field.key), "x");
+        node = field.value;
     }
-    assert!(matches!(tree[node], CodecNode::Bool(true)));
+    assert!(matches!(tree.nodes[node], CodecNode::Bool(true)));
     text.pop();
     assert!(matches!(json(&text), Err(ParseErr::Syntax(_))));
 }
@@ -45,16 +43,14 @@ fn tiny_requires_the_last_separator_at_every_depth() {
     let (tree, root) = tiny(&text).expect("complete Tiny document");
     let mut node = root;
     for _ in 0..DEPTH {
-        let CodecNode::Object {
-            type_name, entries, ..
-        } = &tree[node]
-        else {
-            panic!("expected a Tiny record")
+        assert_eq!(tree.name(node), Some("Node"));
+        let [field] = tree.object(node).expect("a Tiny record") else {
+            panic!("expected one field")
         };
-        assert_eq!(type_name.as_deref(), Some("Node"));
-        node = entries["next"];
+        assert_eq!(tree.text(field.key), "next");
+        node = field.value;
     }
-    assert!(matches!(tree[node], CodecNode::Null));
+    assert!(matches!(tree.nodes[node], CodecNode::Null));
     text.truncate(text.len() - 2);
     text.push('}');
     assert!(matches!(tiny(&text), Err(ParseErr::Syntax(_))));
@@ -69,10 +65,10 @@ fn strict_escapes_and_utf8_runs_in_both_formats() {
         let prefix = "é🪶".repeat(DEPTH);
         let raw = format!(r#""{prefix}\n\uD83D\uDC26{prefix}""#);
         let (tree, root) = parse(&raw).expect("escaped scalar between ordinary runs");
-        let CodecNode::Str(s) = &tree[root] else {
+        let CodecNode::Str(s) = tree.nodes[root] else {
             panic!("expected a string")
         };
-        assert_eq!(s, &format!("{prefix}\n🐦{prefix}"));
+        assert_eq!(tree.text(s), format!("{prefix}\n🐦{prefix}"));
     }
 }
 

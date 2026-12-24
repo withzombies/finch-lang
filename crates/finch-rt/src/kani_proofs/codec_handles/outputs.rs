@@ -1,8 +1,9 @@
 //! Use the same document constructor as the parser. Scalar checks consume
 //! a published root. Collection reads borrow a stack-owned root so the
 //! solver can check the arena without another box or publication step.
+use crate::codec::tree::{Field, Span, Visited, visit_field};
 use crate::codec::{
-    CodecNode, RtCodecHandle, rt_codec_dec_boolean, rt_codec_dec_float, rt_codec_dec_free,
+    CodecNode, RtCodecHandle, Tree, rt_codec_dec_boolean, rt_codec_dec_float, rt_codec_dec_free,
     rt_codec_dec_list_elem, rt_codec_dec_list_len, rt_codec_dec_map_key, rt_codec_dec_map_len,
     rt_codec_dec_map_val, rt_codec_dec_record, rt_codec_dec_string,
 };
@@ -35,13 +36,20 @@ unsafe fn unexpected_error(_: *mut *mut finch_abi::BufferHeader, _: &str) {
     panic!("a valid object cannot report a record error")
 }
 
+fn tree(node: CodecNode) -> Tree {
+    Tree {
+        nodes: vec![node],
+        ..Tree::default()
+    }
+}
+
 fn boolean(accepted: bool, flag: bool) {
     let node = if accepted {
         CodecNode::Bool(flag)
     } else {
         CodecNode::Null
     };
-    let root = RtCodecHandle::parsed_fixture(vec![node], 0);
+    let root = RtCodecHandle::parsed_fixture(tree(node), 0);
     let mut byte = 7;
     // SAFETY: The root is live and the result is a local byte.
     let status = unsafe {
@@ -93,7 +101,7 @@ fn proof_codec_boolean_output() {
 )]
 #[cfg_attr(kani, kani::stub(crate::codec::DecoderArena::open, unexpected_record))]
 fn proof_codec_non_record() {
-    let mut root = RtCodecHandle::root(vec![CodecNode::Null], 0);
+    let mut root = RtCodecHandle::root(tree(CodecNode::Null), 0);
     let marker = core::ptr::dangling_mut();
     let mut record = marker;
     // SAFETY: The non-object root is live during the read. The sentinel in
@@ -123,7 +131,7 @@ fn float(integral: bool, accepted: bool) {
     } else {
         CodecNode::Float(-0.0)
     };
-    let root = RtCodecHandle::parsed_fixture(vec![node], 0);
+    let root = RtCodecHandle::parsed_fixture(tree(node), 0);
     let mut value = 3.5;
     // SAFETY: The single read precedes root teardown and writes a local f64.
     let status = unsafe {
@@ -171,11 +179,15 @@ fn proof_codec_float_output() {
 
 fn string(accepted: bool) {
     let node = if accepted {
-        CodecNode::Str("é\0".to_owned())
+        CodecNode::Str(Span { start: 0, len: 3 })
     } else {
         CodecNode::Null
     };
-    let root = RtCodecHandle::parsed_fixture(vec![node], 0);
+    let document = Tree {
+        text: "é\0".to_owned(),
+        ..tree(node)
+    };
+    let root = RtCodecHandle::parsed_fixture(document, 0);
     let mut text = EMPTY_BUFFER_HANDLE;
     let mut message = EMPTY_BUFFER_HANDLE;
     // SAFETY: Both output slots are exclusive. Only the selected string is
@@ -229,7 +241,7 @@ fn proof_codec_string_output() {
     kani::stub(crate::collections::string::string_from_str, super::no_string)
 )]
 fn proof_codec_list_output() {
-    let mut owner = RtCodecHandle::root(vec![CodecNode::Array(Vec::new())], 0);
+    let mut owner = RtCodecHandle::root(tree(CodecNode::Array(Span::default())), 0);
     let mut len = -1;
     // SAFETY: The live root is borrowed once and writes one local word.
     let status = unsafe { rt_codec_dec_list_len(&raw mut owner, &raw mut len, null_mut()) };
@@ -247,7 +259,7 @@ fn proof_codec_list_output() {
 #[cfg_attr(kani, kani::unwind(2))]
 #[cfg_attr(kani, kani::stub(crate::codec::DecoderArena::value, unexpected_value))]
 fn proof_codec_list_child() {
-    let mut owner = RtCodecHandle::root(vec![CodecNode::Array(Vec::new())], 0);
+    let mut owner = RtCodecHandle::root(tree(CodecNode::Array(Span::default())), 0);
     #[cfg(kani)]
     let index = kani::any();
     #[cfg(not(kani))]
@@ -263,23 +275,22 @@ fn proof_codec_list_child() {
 }
 
 fn empty_object() -> RtCodecHandle {
-    let object = CodecNode::Object {
-        type_name: None,
-        keys: Vec::new(),
-        entries: Default::default(),
-    };
-    RtCodecHandle::root(vec![object], 0)
+    RtCodecHandle::root(tree(CodecNode::Object(Span::default())), 0)
 }
 
 fn object_with_key(key: &str) -> RtCodecHandle {
-    let mut entries = std::collections::HashMap::with_capacity_and_hasher(1, Default::default());
-    entries.insert(key.to_owned(), 0);
-    let object = CodecNode::Object {
-        type_name: None,
-        keys: vec![key.to_owned()],
-        entries,
+    let all = Span {
+        start: 0,
+        len: key.len(),
     };
-    RtCodecHandle::root(vec![CodecNode::Null, object], 1)
+    let object = CodecNode::Object(Span { start: 0, len: 1 });
+    let document = Tree {
+        nodes: vec![CodecNode::Null, object],
+        fields: vec![Field { key: all, value: 0 }],
+        text: key.to_owned(),
+        ..Tree::default()
+    };
+    RtCodecHandle::root(document, 1)
 }
 
 #[cfg_attr(kani, kani::proof)]
@@ -343,11 +354,6 @@ fn proof_codec_map_child() {
 )]
 #[cfg_attr(kani, kani::stub(crate::codec::write_err_msg, unexpected_error))]
 fn proof_codec_record_output() {
-    let object = CodecNode::Object {
-        type_name: None,
-        keys: Vec::new(),
-        entries: Default::default(),
-    };
     // Keep a small, stack-owned payload behind the real selected pointer.
     // Full arena retention is checked by the native and Miri growth tests.
     let mut payload = 17u8;
@@ -356,9 +362,7 @@ fn proof_codec_record_output() {
     // SAFETY: The output is a local slot, and the opener lends a
     // pointer that remains live throughout the check.
     let status = unsafe {
-        crate::codec::publish_record(Some(&object), "User", &raw mut record, null_mut(), || {
-            borrowed
-        })
+        crate::codec::publish_record(Some(None), "User", &raw mut record, null_mut(), || borrowed)
     };
     assert!(
         status == -1 && record == borrowed,
@@ -416,36 +420,67 @@ fn proof_codec_unknown_field() {
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(2))]
 fn proof_codec_missing_field() {
-    let entries = Default::default();
-    let mut visited = Default::default();
-    let child = crate::codec::visit_field(&entries, &mut visited, "");
+    let mut visited = Visited::default();
+    let child = visit_field("", &[], &mut visited, "");
     assert!(
-        child.is_none() && visited.is_empty(),
+        child.is_none() && visited.count() == 0,
         "an absent field must not select or mark a node"
     );
     #[cfg(kani)]
     kani::cover!(
-        child.is_none() && visited.is_empty(),
+        child.is_none() && visited.count() == 0,
         "an empty record has no fields"
     );
 }
 
-// Use the production lookup and visit operation on real, preallocated
-// standard tables. The cache and the full record ABI have separate checks.
-#[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(3))]
-fn proof_codec_field_visit() {
-    use std::collections::{HashMap, HashSet};
-    let mut entries = HashMap::with_capacity_and_hasher(1, Default::default());
-    let mut visited = HashSet::with_capacity_and_hasher(1, Default::default());
-    entries.insert(String::new(), 17);
-    let node = crate::codec::visit_field(&entries, &mut visited, "");
+/// Two fields with empty and unequal keys, looked up in either order. The first
+/// lookup moves the place where the second one starts.
+fn field_visit(second_first: bool) {
+    let one = Span { start: 0, len: 1 };
+    let fields = [
+        Field {
+            key: Span::default(),
+            value: 17,
+        },
+        Field {
+            key: one,
+            value: 18,
+        },
+    ];
+    let mut visited = Visited::default();
+    let order = if second_first { ["x", ""] } else { ["", "x"] };
+    let nodes = order.map(|key| visit_field("x", &fields, &mut visited, key));
+    let expected = if second_first {
+        [Some(18), Some(17)]
+    } else {
+        [Some(17), Some(18)]
+    };
     assert!(
-        node == Some(17) && visited.len() == 1 && visited.contains(&17),
+        nodes == expected && visited.count() == 2 && visited.contains(0) && visited.contains(1),
         "a field lookup records its node in the visit set"
     );
+    let again = visit_field("x", &fields, &mut visited, order[0]);
+    assert!(
+        again == expected[0] && visited.count() == 2,
+        "a field counts once"
+    );
     #[cfg(kani)]
-    kani::cover!(node == Some(17), "visited a present empty key");
+    {
+        kani::cover!(second_first, "the search starts again at the front");
+        kani::cover!(!second_first, "the search goes on behind the last field");
+    }
+}
+
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+fn proof_codec_field_visit() {
+    #[cfg(kani)]
+    field_visit(kani::any());
+    #[cfg(not(kani))]
+    {
+        field_visit(true);
+        field_visit(false);
+    }
 }
 
 #[cfg(not(kani))]

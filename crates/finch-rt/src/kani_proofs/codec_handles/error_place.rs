@@ -1,5 +1,6 @@
 //! An error on its way out of a decoder keeps the place where it began.
-use crate::codec::{CodecNode, RtCodecHandle, place};
+use crate::codec::tree::Span;
+use crate::codec::{CodecNode, RtCodecHandle, Tree, place};
 use core::ptr::null_mut;
 use finch_abi::EMPTY_BUFFER_HANDLE;
 
@@ -16,12 +17,16 @@ pub(super) fn proof_codec_error_place() {
     let known: u32 = kani::any();
     #[cfg(not(kani))]
     let known = 0;
-    let nodes = vec![CodecNode::Null, CodecNode::Array(vec![0])];
+    let tree = Tree {
+        nodes: vec![CodecNode::Null, CodecNode::Array(Span { start: 0, len: 1 })],
+        items: vec![0],
+        ..Tree::default()
+    };
     assert!(
-        matches!(place::steps(&nodes, 0)[..], [place::Step::Position(0)]),
+        matches!(place::steps(&tree, 0)[..], [place::Step::Position(0)]),
         "an element is found at its position"
     );
-    let mut owner = RtCodecHandle::root(nodes, 1);
+    let mut owner = RtCodecHandle::root(tree, 1);
     let root = &raw mut owner;
     // SAFETY: The live root and the empty string are only read.
     unsafe {

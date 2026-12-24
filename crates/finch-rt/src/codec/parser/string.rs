@@ -1,6 +1,6 @@
 //! JSON and Tiny use the same quoted strings and Unicode escapes.
 
-use super::{ParseErr, Parser};
+use super::{ParseErr, Parser, Span};
 
 /// An escape has exactly four digits. `from_str_radix` alone also accepts
 /// a leading plus sign, which is outside both string grammars.
@@ -12,7 +12,7 @@ pub(crate) fn hex_quad(s: &str) -> Option<u16> {
 }
 
 impl Parser<'_> {
-    pub(super) fn parse_string(&mut self) -> Result<String, ParseErr> {
+    pub(super) fn parse_string(&mut self) -> Result<Span, ParseErr> {
         if self.peek() != Some(b'"') {
             return Err(ParseErr::Syntax(format!(
                 "expected '\"' at offset {}",
@@ -20,13 +20,14 @@ impl Parser<'_> {
             )));
         }
         self.pos += 1;
-        let mut out = String::new();
+        let start = self.tree.text.len();
         while self.pos < self.bytes.len() {
             let b = self.bytes[self.pos];
             match b {
                 b'"' => {
                     self.pos += 1;
-                    return Ok(out);
+                    let len = self.tree.text.len() - start;
+                    return Ok(Span { start, len });
                 }
                 b'\\' => {
                     self.pos += 1;
@@ -35,14 +36,14 @@ impl Parser<'_> {
                     };
                     self.pos += 1;
                     match esc {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\u{08}'),
-                        b'f' => out.push('\u{0C}'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
+                        b'"' => self.tree.text.push('"'),
+                        b'\\' => self.tree.text.push('\\'),
+                        b'/' => self.tree.text.push('/'),
+                        b'b' => self.tree.text.push('\u{08}'),
+                        b'f' => self.tree.text.push('\u{0C}'),
+                        b'n' => self.tree.text.push('\n'),
+                        b'r' => self.tree.text.push('\r'),
+                        b't' => self.tree.text.push('\t'),
                         b'u' => {
                             let code = self.parse_hex4()?;
                             if (0xD800..=0xDBFF).contains(&code) {
@@ -65,7 +66,7 @@ impl Parser<'_> {
                                 let ch = char::from_u32(combined).ok_or_else(|| {
                                     ParseErr::Syntax("invalid unicode scalar".to_owned())
                                 })?;
-                                out.push(ch);
+                                self.tree.text.push(ch);
                             } else if (0xDC00..=0xDFFF).contains(&code) {
                                 return Err(ParseErr::Syntax(
                                     "unexpected UTF-16 low surrogate".to_owned(),
@@ -74,7 +75,7 @@ impl Parser<'_> {
                                 let ch = char::from_u32(u32::from(code)).ok_or_else(|| {
                                     ParseErr::Syntax("invalid unicode scalar".to_owned())
                                 })?;
-                                out.push(ch);
+                                self.tree.text.push(ch);
                             }
                         }
                         _ => {
@@ -93,16 +94,16 @@ impl Parser<'_> {
                 _ => {
                     // Copy one ordinary run. Validating the entire remaining
                     // document for each scalar makes long strings quadratic.
-                    let start = self.pos;
+                    let from = self.pos;
                     while let Some(b) = self.peek() {
                         if matches!(b, b'"' | b'\\' | 0..=0x1f) {
                             break;
                         }
                         self.pos += 1;
                     }
-                    let chunk = std::str::from_utf8(&self.bytes[start..self.pos])
+                    let chunk = std::str::from_utf8(&self.bytes[from..self.pos])
                         .map_err(|_| ParseErr::Syntax("invalid UTF-8 in JSON string".to_owned()))?;
-                    out.push_str(chunk);
+                    self.tree.text.push_str(chunk);
                 }
             }
         }

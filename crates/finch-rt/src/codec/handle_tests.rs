@@ -53,7 +53,7 @@ fn borrowed_children_survive_growth_aliases_and_root_cleanup() {
                 (
                     arena.opened_records.capacity(),
                     Arc::downgrade(&arena.opened_records[0]._handle),
-                    Arc::downgrade(arena.values[(*value).index].as_ref().unwrap()),
+                    Arc::downgrade(arena.values[(*value).index / NEIGHBORS].as_ref().unwrap()),
                 )
             });
             // A second view of one node must start with no visited keys.
@@ -93,7 +93,7 @@ fn borrowed_children_survive_growth_aliases_and_root_cleanup() {
             assert_eq!(read, 17);
             assert_eq!(
                 doc.with_arena(|arena| arena.values.iter().flatten().count()),
-                3
+                1
             );
             drop(doc);
             rt_codec_dec_free(root);

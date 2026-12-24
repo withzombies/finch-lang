@@ -5,7 +5,7 @@
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE};
 
 use super::{
-    CodecNode, RtCodecHandle, alloc_finch_str, borrow_finch_string, decoder, parser,
+    CodecNode, RtCodecHandle, Tree, alloc_finch_str, borrow_finch_string, decoder, parser,
     push_json_string,
 };
 
@@ -17,15 +17,21 @@ pub(crate) enum Step<'a> {
 
 /// A container is always stored after its contents, so one pass from the
 /// node to the end of the document meets every container around it.
-pub(crate) fn steps(nodes: &[CodecNode], node: usize) -> Vec<Step<'_>> {
+pub(crate) fn steps(tree: &Tree, node: usize) -> Vec<Step<'_>> {
     let mut found = Vec::new();
     let mut inner = node;
-    for (index, outer) in nodes.iter().enumerate().skip(node.saturating_add(1)) {
+    for (index, outer) in tree.nodes.iter().enumerate().skip(node.saturating_add(1)) {
         let step = match outer {
-            CodecNode::Array(items) => items.binary_search(&inner).ok().map(Step::Position),
-            CodecNode::Object { entries, .. } => entries
+            CodecNode::Array(items) => items
+                .of(&tree.items)
+                .binary_search(&inner)
+                .ok()
+                .map(Step::Position),
+            CodecNode::Object(fields) => fields
+                .of(&tree.fields)
                 .iter()
-                .find_map(|(key, &child)| (child == inner).then_some(Step::Key(key))),
+                .find(|field| field.value == inner)
+                .map(|field| Step::Key(tree.text(field.key))),
             _ => None,
         };
         if let Some(step) = step {
@@ -93,7 +99,7 @@ pub unsafe extern "C" fn rt_codec_dec_path(
     let (Some((doc, _)), Some(node)) = (handle, place.checked_sub(1)) else {
         return EMPTY_BUFFER_HANDLE;
     };
-    text(&steps(&doc.nodes, node as usize))
+    text(&steps(&doc.tree, node as usize))
 }
 
 /// The path to the record with the key that `rt_codec_dec_check_unknown`
@@ -110,7 +116,7 @@ pub unsafe extern "C" fn rt_codec_dec_unknown_path(dec: *mut RtCodecHandle) -> *
         return EMPTY_BUFFER_HANDLE;
     };
     doc.unknown_key().map_or(EMPTY_BUFFER_HANDLE, |(node, _)| {
-        text(&steps(&doc.nodes, node))
+        text(&steps(&doc.tree, node))
     })
 }
 
@@ -147,15 +153,17 @@ mod tests {
     #[test]
     fn every_node_names_the_containers_around_it() {
         let input = r#"{"a":[7,{"b\"c":[8]}],"d":7}"#;
-        let (nodes, root) = parser::json(input, usize::MAX).unwrap();
-        let shown: Vec<_> = (0..nodes.len()).map(|node| steps(&nodes, node)).collect();
+        let (tree, root) = parser::json(input, usize::MAX).unwrap();
+        let shown: Vec<_> = (0..tree.nodes.len())
+            .map(|node| steps(&tree, node))
+            .collect();
         assert!(shown[root].is_empty());
         let at = |want: &[Step<'_>]| shown.iter().filter(|found| *found == want).count();
         use Step::{Key, Position};
         assert_eq!(at(&[Key("a"), Position(0)]), 1);
         assert_eq!(at(&[Key("a"), Position(1), Key("b\"c"), Position(0)]), 1);
         assert_eq!(at(&[Key("d")]), 1);
-        assert!(steps(&nodes, usize::MAX).is_empty());
+        assert!(steps(&tree, usize::MAX).is_empty());
     }
 
     #[test]

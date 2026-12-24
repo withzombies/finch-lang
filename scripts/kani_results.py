@@ -85,7 +85,7 @@ REQUIRED = {
         "kani_proofs::codec_handles::outputs::proof_codec_list_output": 1,
         "kani_proofs::codec_handles::outputs::proof_codec_list_child": 1,
         "kani_proofs::codec_handles::outputs::proof_codec_float_output": 3,
-        "kani_proofs::codec_handles::outputs::proof_codec_field_visit": 1,
+        "kani_proofs::codec_handles::outputs::proof_codec_field_visit": 2,
         "kani_proofs::codec_handles::error_place::proof_codec_error_place": 2,
         "kani_proofs::codec_handles::outputs::proof_codec_boolean_output": 3,
         "kani_proofs::codec_handles::encoding::proof_codec_tiny_rejection": 1,
