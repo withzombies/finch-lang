@@ -10,9 +10,10 @@ use std::collections::HashMap;
 use cranelift_codegen::binemit::Reloc;
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
-    AbiParam, InstBuilder, MemFlagsData, Signature, SourceLoc, StackSlotData, StackSlotKind, types,
+    AbiParam, ExternalName, InstBuilder, InstructionData, MemFlagsData, Signature, SourceLoc,
+    StackSlotData, StackSlotKind, types,
 };
-use cranelift_codegen::{Context, verify_function};
+use cranelift_codegen::{Context, FinalizedMachReloc as MachReloc, verify_function};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Linkage, Module, ModuleReloc, ModuleRelocTarget};
 use cranelift_object::ObjectModule;
@@ -108,8 +109,15 @@ impl FrameCosts {
     /// Account for every machine call, including ones introduced by the
     /// backend. On arm64 the BL relocation occupies the last four bytes
     /// before the return PC. On x64 this is the displacement of CALL rel32.
-    /// Other forms, including indirect calls, need a guard.
-    fn bound(&self, id: FuncId, ctx: &Context, frame: usize) -> Option<usize> {
+    /// Runtime routines are called through a register. All other forms,
+    /// including indirect calls, need a guard.
+    fn bound(
+        &self,
+        module: &ObjectModule,
+        id: FuncId,
+        ctx: &Context,
+        frame: usize,
+    ) -> Option<usize> {
         let code = ctx.compiled_code()?;
         let mut direct = code.buffer.relocs().iter().filter(|r| {
             matches!(
@@ -117,15 +125,20 @@ impl FrameCosts {
                 Reloc::Arm64Call | Reloc::X86CallPCRel4 | Reloc::X86CallPLTRel4
             )
         });
-        let mut deepest = 0;
+        let mut direct = direct.by_ref().peekable();
+        let (mut deepest, mut other) = (0, false);
         for call in code.buffer.call_sites() {
-            let reloc = direct.next()?;
+            let here = |reloc: &&MachReloc| reloc.offset.checked_add(4) == Some(call.ret_addr);
+            let Some(reloc) = direct.next_if(here) else {
+                other = true;
+                continue;
+            };
             let displacement = if reloc.kind == Reloc::Arm64Call {
                 0
             } else {
                 -4
             };
-            if reloc.offset.checked_add(4)? != call.ret_addr || reloc.addend != displacement {
+            if reloc.addend != displacement {
                 return None;
             }
             let target = ModuleReloc::from_mach_reloc(reloc, &ctx.func, id);
@@ -139,12 +152,58 @@ impl FrameCosts {
             let child = self.bounds.get(&FuncId::from_u32(index))?;
             deepest = deepest.max(*child);
         }
-        if direct.next().is_some() {
+        if direct.next().is_some() || (other && !calls_only_leaves(module, id, ctx)) {
             return None;
         }
         let total = frame.checked_add(deepest)?;
         (total <= STACK_ENTRY_RESERVE).then_some(total)
     }
+}
+
+/// Routines that never run Finch code, neither a callback nor a `Drop`. A
+/// bounded function can call them without a check: the runtime keeps 32 KiB
+/// for its own frames below the space for a bounded call tree. With a routine
+/// that calls back, two such functions could call each other without end.
+const LEAVES: [&str; 3] = [
+    symbols::RT_ARRAY_GET,
+    symbols::RT_STRING_BYTE_AT,
+    symbols::RT_RC_INC,
+];
+
+/// Whether each call through a register is to one of the [`LEAVES`]. The
+/// machine code no longer shows the target, so look at all of the calls that
+/// the function makes and at those that the backend added.
+fn calls_only_leaves(module: &ObjectModule, id: FuncId, ctx: &Context) -> bool {
+    let Some(code) = ctx.compiled_code() else {
+        return false;
+    };
+    let func = &ctx.func;
+    let added = code.buffer.relocs().iter().any(|reloc| {
+        let target = ModuleReloc::from_mach_reloc(reloc, func, id).name;
+        matches!(target, ModuleRelocTarget::LibCall(_))
+    });
+    let mut insts = func
+        .layout
+        .blocks()
+        .flat_map(|b| func.layout.block_insts(b));
+    !added
+        && insts.all(|inst| match func.dfg.insts[inst] {
+            InstructionData::Call { func_ref, .. } => {
+                let callee = &func.dfg.ext_funcs[func_ref];
+                let ExternalName::User(name) = callee.name else {
+                    return false;
+                };
+                let target = FuncId::from_u32(func.params.user_named_funcs()[name].index);
+                let target = module.declarations().get_function_decl(target);
+                // The loop above has measured the calls inside the module.
+                callee.colocated
+                    || target
+                        .name
+                        .as_deref()
+                        .is_some_and(|name| LEAVES.contains(&name))
+            }
+            data => !data.opcode().is_call(),
+        })
 }
 
 /// The public id remains the call target, including in witnesses, stored
@@ -162,7 +221,7 @@ pub(super) fn define(
         .compiled_code()
         .ok_or_else(|| error("missing compiled body"))?;
     let buffer = &code.buffer;
-    let body = if let Some(total) = costs.bound(entry, ctx, bytes) {
+    let body = if let Some(total) = costs.bound(module, entry, ctx, bytes) {
         costs.bounds.insert(entry, total);
         entry
     } else {

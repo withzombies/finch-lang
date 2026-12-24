@@ -116,6 +116,46 @@ fn recursive_unknown_indirect_and_oversized_calls_keep_a_checked_entry() {
     }
 }
 
+/// The runtime's reserve holds the frames of a routine that never runs Finch
+/// code. Any other routine could call back, and nothing would end that.
+#[test]
+fn only_runtime_routines_without_callbacks_are_called_without_a_check() {
+    for target in targets() {
+        for level in [OptLevel::None, OptLevel::Speed] {
+            let m = &mut build_object_module("leaves", target, level).unwrap();
+            let costs = &mut FrameCosts::default();
+            let import = |m: &mut ObjectModule, name| {
+                m.declare_function(name, Linkage::Import, &m.make_signature())
+                    .unwrap()
+            };
+            let [get, retain, release, own] = [
+                symbols::RT_ARRAY_GET,
+                symbols::RT_RC_INC,
+                symbols::RT_RC_DEC_CYCLIC,
+                "native",
+            ]
+            .map(|name| import(m, name));
+            let small = declare(m, "small");
+            let reads = declare(m, "reads");
+            let (_, small_size) = define_calls(m, costs, small, 1024, &[]);
+            let (body, size) = define_calls(m, costs, reads, 0, &[get, small, retain]);
+            assert_eq!(body, reads, "{target:?} {level:?}");
+            assert_eq!(costs.bounds[&reads], size + small_size);
+            for (name, callees) in [
+                ("releases", vec![get, release]),
+                ("native_code", vec![own]),
+                ("unknown", vec![get, declare(m, "later")]),
+            ] {
+                let id = declare(m, name);
+                assert_ne!(define_calls(m, costs, id, 0, &callees).0, id, "{name}");
+            }
+            let large = declare(m, "large");
+            let bytes = STACK_ENTRY_RESERVE as u32;
+            assert_ne!(define_calls(m, costs, large, bytes, &[get]).0, large);
+        }
+    }
+}
+
 /// A trap report looks up the address after the call that grows the stack.
 /// With a stop function the entry makes two more calls on its slow path.
 #[test]
