@@ -569,10 +569,10 @@ fn payments_at_the_same_time_add_up() {
 }
 
 /// Makes roots like a program does, and pays at once if one is due. Returns the
-/// number of searches and slices.
+/// number of searches in the program and of slices on this thread.
 #[cfg(not(miri))]
 fn paid_for(mut root: impl FnMut()) -> (usize, usize) {
-    let count = || [&SEARCHES, &SLICES].map(|n| n.load(Ordering::Relaxed));
+    let count = || [SEARCHES.load(Ordering::Relaxed), SLICES.get()];
     let before = count();
     for _ in 0..100_000 {
         root();

@@ -132,7 +132,10 @@ fn abandon(right: &mut Option<Box<Search>>) -> Vec<Retired> {
 }
 
 #[cfg(test)]
-static SLICES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    /// The slices of this thread. Tasks of other tests search at the same time.
+    static SLICES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 #[cfg(test)]
 static SEARCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -149,7 +152,7 @@ fn slice_until(
     stop: impl Fn() -> bool,
 ) -> Vec<Retired> {
     #[cfg(test)]
-    SLICES.fetch_add(1, Ordering::Relaxed);
+    SLICES.set(SLICES.get() + 1);
     let start = now_ns();
     let search = right.get_or_insert_with(|| Box::new(Search::everything()));
     while search.step() {
