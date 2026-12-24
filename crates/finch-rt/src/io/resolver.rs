@@ -3,6 +3,7 @@
 //! names and addresses cross its boundary. Nothing points to a task stack.
 
 use std::ffi::CString;
+use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::sync::OnceLock;
 
@@ -28,6 +29,24 @@ pub enum ResolveError {
     ResolverFailure(i32),
     Refused(i32),
     Cancelled,
+}
+
+impl fmt::Display for ResolveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidHost => f.write_str("the name is not valid"),
+            Self::InternationalName => f.write_str("the name is not ASCII"),
+            Self::NotFound => f.write_str("there is no such name"),
+            Self::NoAddresses => f.write_str("the name has no address"),
+            Self::TimedOut => f.write_str("no answer in time"),
+            Self::TemporaryFailure(code) => {
+                write!(f, "no name server answered, try again ({code})")
+            }
+            Self::ResolverFailure(code) => write!(f, "the system reported an error ({code})"),
+            Self::Refused(code) => write!(f, "the name server refused ({code})"),
+            Self::Cancelled => f.write_str("it was cancelled"),
+        }
+    }
 }
 
 impl From<IoError> for ResolveError {

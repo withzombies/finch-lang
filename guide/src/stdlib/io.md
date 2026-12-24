@@ -264,7 +264,7 @@ each child open its own file.
 | `peerEndpoint` | `func peerEndpoint() -> Result<String, IOError>` | No | Returns the numeric endpoint as text. |
 | `read` | `func read(maxBytes: Int) -> Result<[UInt8], IOError>` | No (parks) | Reads up to `maxBytes` raw bytes (empty array on clean peer EOF). |
 | `readByte` | `func readByte() -> Result<Int, IOError>` | No (parks) | Reads one byte (`0...255`). Returns `.err(.closed)` when the peer ends the stream. |
-| `readLine` | `func readLine() -> Result<String, IOError>` | No (parks) | Reads UTF-8 text without the LF or CRLF terminator. Returns a final unterminated line if present, then `.err(.closed)`. |
+| `readLine` | `func readLine() -> Result<String, IOError>` | No (parks) | Reads UTF-8 text without the LF or CRLF terminator. Returns a final unterminated line if present, then `.err(.closed)`. See [the limits](#lines-that-are-late-or-too-long). |
 | `writeAll` | `func writeAll(_ text: String) -> Result<Void, IOError>` | No (parks) | Writes all UTF-8 bytes of `text`, suspending as needed on socket backpressure. |
 | `writeBytes` | `func writeBytes(_ bytes: [UInt8]) -> Result<Void, IOError>` | No (parks) | Writes the entire byte array, waiting for the socket to accept more bytes as needed. |
 | `finish` | `func finish() -> Result<Void, IOError>` | No (parks) | Tells the peer that no more data follows. [Reading goes on](#ending-one-direction). |
@@ -312,6 +312,40 @@ func main() -> Result<Void, IOError> {
     }
 }
 ```
+
+### Lines that are late or too long
+
+A time limit can expire after a part of a line has arrived. That part is
+not lost. It stays with the socket, and the next `read`, `readByte` or
+`readLine` on any alias starts with it.
+
+```finch
+import io
+import tasks
+
+func main() -> Result<Void, IOError> {
+    io.withListener("127.0.0.1:0") { listener in
+        par let accepted = listener.accept()
+        let sender = io.Socket.connect(f"127.0.0.1:{listener.localPort()}")?
+        let receiver = accepted?
+        sender.writeAll("half a ")?
+        let early = tasks.withTimeout(milliseconds: 20) { receiver.readLine() }
+        precondition(early.isErr)
+        sender.writeAll("line\n")?
+        precondition(receiver.readLine() == .ok("half a line"))
+        return .ok(())
+    }
+}
+```
+
+A line can hold up to 1 MiB of text. A longer one returns
+`.err(.limitExceeded)`, so a peer that never sends a newline cannot fill
+the memory. Its bytes also stay. Take them with `read`, or close the
+connection. Another `readLine` returns the same error.
+
+`File.readLine`, `Reader.readLine` and the
+[byte transports](tls-and-http.md#reading-a-line-without-losing-its-bytes)
+follow the same rule. A file then keeps its position at the start of the line.
 
 ### Ending one direction
 

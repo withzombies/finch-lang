@@ -15,6 +15,7 @@
 //! - `1`: `IOError.unsupported`
 //! - `2`: `IOError.notFound`
 //! - `3`: `IOError.other(msg)` — newly owned Finch `String` handle written into `*out_err_msg`
+//! - `4`: `IOError.limitExceeded`
 
 use super::dial;
 
@@ -63,6 +64,7 @@ pub(crate) const IOERR_CLOSED: i32 = 0;
 pub(crate) const IOERR_UNSUPPORTED: i32 = 1;
 pub(crate) const IOERR_NOT_FOUND: i32 = 2;
 pub(crate) const IOERR_OTHER: i32 = 3;
+pub(crate) const IOERR_LIMIT_EXCEEDED: i32 = 4;
 
 /// Status code returned by the Finch I/O entry points.
 pub(crate) const fn io_error_status_code(err: IoError) -> i32 {
@@ -71,6 +73,7 @@ pub(crate) const fn io_error_status_code(err: IoError) -> i32 {
         IoError::Closed => IOERR_CLOSED,
         IoError::Unsupported => IOERR_UNSUPPORTED,
         IoError::Os(libc::ENOENT) => IOERR_NOT_FOUND,
+        IoError::LimitExceeded => IOERR_LIMIT_EXCEEDED,
         _ => IOERR_OTHER,
     }
 }
@@ -91,26 +94,20 @@ pub(crate) fn alloc_finch_u8_array(bytes: &[u8]) -> *mut BufferHeader {
 // Keep the raw output words behind one boundary. Borrow the argument
 // slots, not their contents. Only the chosen destination is accessed,
 // after I/O has completed and any borrowed input is no longer needed.
-mod call {
+pub(super) mod call {
     use super::*;
 
-    // A unit error already has a fixed spelling. Copy it directly
-    // into the owned Finch string instead of formatting and allocating
-    // a temporary Rust string. Preserve details for payload errors.
-    fn diagnostic(error: IoError) -> *mut BufferHeader {
-        let name = match error {
-            IoError::WouldBlock => "WouldBlock",
-            IoError::TimedOut => "TimedOut",
-            IoError::InvalidInput => "InvalidInput",
-            IoError::ConnectionRefused => "ConnectionRefused",
-            IoError::BrokenPipe => "BrokenPipe",
-            other => return dynamic_diagnostic(other),
-        };
-        alloc_finch_string(name)
+    // Copy a fixed text directly into the owned Finch string instead of
+    // formatting and allocating a temporary Rust string.
+    pub(in crate::io) fn diagnostic(error: IoError) -> *mut BufferHeader {
+        match error.fixed_text() {
+            Some(text) => alloc_finch_string(text),
+            None => dynamic_diagnostic(error),
+        }
     }
 
     fn dynamic_diagnostic(error: IoError) -> *mut BufferHeader {
-        alloc_finch_string(&format!("{error:?}"))
+        alloc_finch_string(&error.to_string())
     }
 
     pub(super) struct Reply<'a, T> {
@@ -240,7 +237,7 @@ mod call {
             unsafe {
                 assert_eq!(
                     crate::collections::string::string_as_str(text),
-                    format!("{error:?}")
+                    error.to_string()
                 );
                 crate::arc::rt_rc_dec(text.cast());
             }
@@ -474,6 +471,7 @@ pub unsafe extern "C" fn rt_finch_socket_read_byte(
 }
 
 /// Read a UTF-8 line without LF or CRLF. Keep a final lone CR at EOF.
+/// An interrupted or too long line stays with the socket for the next read.
 ///
 /// # Safety
 /// - `sock` must be null or a live handle returned by `rt_finch_socket_connect`/`accept`.
@@ -923,7 +921,7 @@ fn declined_socket_reads_consume_bytes_and_still_validate_lines() {
             rt_finch_socket_read_line(sock, null_mut(), &mut err),
             IOERR_OTHER
         );
-        assert_eq!(string_as_str(err), "InvalidInput");
+        assert!(string_as_str(err).starts_with("the input is not valid"));
         rt_rc_dec(err.cast());
         rt_rc_dec(sock);
     }

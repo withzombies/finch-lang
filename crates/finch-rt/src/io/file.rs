@@ -12,14 +12,16 @@
 
 use core::ffi::c_void;
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
 use crate::ffi::bridge::{call_blocking_owned, call_blocking_with};
 use crate::io::socket::IoError;
+use crate::io::socket::read::{MAX_LINE, take_first};
 use crate::sched::blocking_pool::BlockingError;
 #[cfg(all(target_os = "linux", not(any(miri, kani))))]
 use crate::sched::uring_fs;
@@ -46,6 +48,7 @@ const DEFAULT_READER_BUF_CAP: usize = 4096;
 /// A reader at an offset usually copies a part of a large file to a socket.
 const PART_READER_BUF_CAP: usize = 16 * 1024;
 
+mod handoff;
 pub(crate) mod lease;
 #[cfg(all(test, not(miri)))]
 mod lifetime_tests;
@@ -182,6 +185,27 @@ fn seek_relative(fd: RawFd, bytes: libc::off_t) -> Result<libc::off_t, IoError> 
     Ok(pos)
 }
 
+/// Read at the shared position. The caller holds the stream lease.
+fn read_stream(
+    fd: RawFd,
+    buf: &mut [u8],
+    deadline: Option<std::time::Instant>,
+) -> Result<usize, IoError> {
+    loop {
+        check_file_deadline(deadline)?;
+        // SAFETY: The lease keeps `fd` live and `buf` is writable for its length.
+        // KANI: proof_file_c_abi_slice_and_path_guards
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast::<c_void>(), buf.len()) };
+        if n >= 0 {
+            return Ok(n as usize);
+        }
+        let err = last_errno();
+        if err != libc::EINTR {
+            return Err(IoError::from_errno(err));
+        }
+    }
+}
+
 fn read_at(
     fd: RawFd,
     buf: &mut [u8],
@@ -214,6 +238,10 @@ struct FileInner {
     /// Only for sleeping and waking blocking workers contending for the cursor.
     stream_lock: Mutex<()>,
     stream_ready: Condvar,
+    /// Bytes of a pipe or a device that no caller has yet, because the line has
+    /// no end so far or its reader stopped waiting. Changed only with the stream
+    /// lease. Always empty for a regular file, whose position goes back instead.
+    unread: Mutex<VecDeque<u8>>,
 }
 
 impl FileInner {
@@ -227,6 +255,7 @@ impl FileInner {
             native_closes: AtomicUsize::new(0),
             stream_lock: Mutex::new(()),
             stream_ready: Condvar::new(),
+            unread: Mutex::new(VecDeque::new()),
         })
     }
 
@@ -252,6 +281,19 @@ impl FileInner {
         let offset = seek_relative(fd, 0)?;
         let _ = self.positional_kind.set(kind);
         Ok((kind, offset))
+    }
+
+    fn unread(&self) -> MutexGuard<'_, VecDeque<u8>> {
+        self.unread.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Undo a read whose caller stopped waiting. Needs the stream lease.
+    fn give_back(&self, fd: RawFd, data: &[u8]) {
+        let back = -(data.len() as libc::off_t);
+        let regular = matches!(self.position(fd), Ok((libc::S_IFREG, _)));
+        if !regular || seek_relative(fd, back).is_err() {
+            self.unread().extend(data);
+        }
     }
 }
 
@@ -340,6 +382,10 @@ impl File {
         }
         #[cfg(all(target_os = "linux", not(any(miri, kani))))]
         if let Some(lease) = self.try_stream()? {
+            match take_first(&mut self.inner.unread(), buf) {
+                0 => {}
+                n => return Ok(n),
+            }
             if current_task().is_some()
                 && let Some(rt) = active_runtime_inner()
                 && rt.poller.is_io_uring_active()
@@ -355,27 +401,27 @@ impl File {
         }
         let file = self.clone();
         let max_len = buf.len();
-        let data = call_blocking_owned(move || {
+        let data = handoff::call(move |handoff| {
             let lease = file.wait_for_stream()?;
-            let raw_fd = lease.as_raw_fd();
-            let mut tmp = vec![0u8; max_len];
-            loop {
-                check_file_deadline(deadline)?;
-                // SAFETY: `raw_fd` is guarded live and `tmp` has `max_len` writable bytes.
-                // KANI: proof_file_c_abi_slice_and_path_guards
-                let n = unsafe { libc::read(raw_fd, tmp.as_mut_ptr().cast::<c_void>(), max_len) };
-                if n >= 0 {
-                    tmp.truncate(n as usize);
-                    return Ok(tmp);
-                }
-                let err = last_errno();
-                if err == libc::EINTR {
-                    continue;
-                }
-                return Err(IoError::from_errno(err));
+            let held = file.inner.unread().len();
+            if held > 0 {
+                handoff.deliver(|| {
+                    let mut data = vec![0; held.min(max_len)];
+                    take_first(&mut file.inner.unread(), &mut data);
+                    Ok(data)
+                });
+                return Ok(());
             }
-        })
-        .map_err(map_blocking_err)??;
+            let mut data = vec![0u8; max_len];
+            let n = read_stream(lease.as_raw_fd(), &mut data, deadline)?;
+            data.truncate(n);
+            let mut data = Some(data);
+            handoff.deliver(|| Ok(data.take().unwrap_or_default()));
+            if let Some(data) = data {
+                file.inner.give_back(lease.as_raw_fd(), &data);
+            }
+            Ok(())
+        })?;
 
         let n = data.len();
         buf[..n].copy_from_slice(&data);
@@ -628,6 +674,12 @@ impl FileReader {
         self.file_offset - (self.len - self.pos) as u64
     }
 
+    fn go_to(&mut self, offset: u64) {
+        self.file_offset = offset;
+        self.pos = 0;
+        self.len = 0;
+    }
+
     fn refill(&mut self) -> Result<usize, IoError> {
         if self.file.is_closed() {
             return Err(IoError::Closed);
@@ -671,22 +723,38 @@ impl FileReader {
 
     /// A complete line in one buffer can go straight to the caller. Keep
     /// bytes across refills until the entire line is ready to validate.
+    /// Without the whole line, the reader stays at its start.
     pub(super) fn read_line_view(&mut self) -> Result<Option<Cow<'_, str>>, IoError> {
+        let start = self.logical_offset();
         let mut line = Vec::new();
         loop {
             if self.file.is_closed() {
                 return Err(IoError::Closed);
             }
-            if self.pos == self.len && self.refill()? == 0 {
-                if line.is_empty() {
-                    return Ok(None);
+            if self.pos == self.len {
+                let more = if line.len() > MAX_LINE {
+                    Err(IoError::LimitExceeded)
+                } else {
+                    self.refill()
+                };
+                match more {
+                    Ok(0) if line.is_empty() => return Ok(None),
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(error) => {
+                        self.go_to(start);
+                        return Err(error);
+                    }
                 }
-                break;
             }
             if let Some(rel_nl) = self.buf[self.pos..self.len]
                 .iter()
                 .position(|&b| b == b'\n')
             {
+                if line.len() + rel_nl > MAX_LINE {
+                    self.go_to(start);
+                    return Err(IoError::LimitExceeded);
+                }
                 let tail = &self.buf[self.pos..self.pos + rel_nl];
                 self.pos += rel_nl + 1;
                 if line.is_empty() {

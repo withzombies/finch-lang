@@ -70,6 +70,7 @@ Keep both ends alive while you are still sending data.
 ### Reading a line without losing its bytes
 
 The standard byte transports accept up to 1 MiB of text per line. A
+longer line returns `.limitExceeded` and its bytes stay readable. A
 newline can arrive in a different packet from the preceding text.
 `readLine()` removes LF or CRLF and returns a final unterminated line
 once. A lone CR at the end of the stream belongs to the text.

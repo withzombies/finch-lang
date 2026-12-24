@@ -333,7 +333,7 @@ fn unexpected_format(_: IoError) -> *mut finch_abi::BufferHeader {
 
 // A busy positive read in reader_limits already declines the message.
 // Here the caller asks for the diagnostic, with or without a line slot.
-const BUSY: &[u8] = b"WouldBlock";
+const BUSY: &[u8] = b"not ready";
 
 fn busy_reader_error(decline_line: bool, index: usize) {
     let reader = new_handle(&READER, ReaderSlot::new(None));

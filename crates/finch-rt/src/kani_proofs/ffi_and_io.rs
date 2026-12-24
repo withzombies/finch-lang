@@ -20,8 +20,8 @@ use crate::io::file::{
     checked_pread_offset, classify_fstat_mode_positional,
 };
 use crate::io::finch_io::{
-    IOERR_CLOSED, IOERR_NOT_FOUND, IOERR_OTHER, IOERR_UNSUPPORTED, STATUS_CANCEL,
-    clamp_finch_io_cap, io_error_status_code,
+    IOERR_CLOSED, IOERR_LIMIT_EXCEEDED, IOERR_NOT_FOUND, IOERR_OTHER, IOERR_UNSUPPORTED,
+    STATUS_CANCEL, clamp_finch_io_cap, io_error_status_code,
 };
 use crate::io::socket::{IoError, build_sockaddr_in, sockaddr_in_port};
 
@@ -591,7 +591,7 @@ pub(super) fn proof_finch_io_string_and_error_encoding() {
 
     // Error status encoding across all `IoError` variants.
     let variant: u8 = kani::any();
-    let cond = variant < 6;
+    let cond = variant < 7;
     kani::assume(cond);
     if !cond {
         return;
@@ -602,6 +602,7 @@ pub(super) fn proof_finch_io_string_and_error_encoding() {
         2 => (IoError::Unsupported, IOERR_UNSUPPORTED),
         3 => (IoError::Os(libc::ENOENT), IOERR_NOT_FOUND),
         4 => (IoError::InvalidInput, IOERR_OTHER),
+        5 => (IoError::LimitExceeded, IOERR_LIMIT_EXCEEDED),
         _ => (IoError::BrokenPipe, IOERR_OTHER),
     };
     assert_eq!(io_error_status_code(err), expected_code);

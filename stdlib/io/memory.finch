@@ -293,7 +293,7 @@ impl<Inner: ByteTransport> ByteTransport for RecordingTransport<Inner> {
 
     func readLine() -> Result<String, IOError> {
         self.reading.withPermit {
-            let raw = self.pending.lineBytes(chunk: 4096, name: "line", from: { n in self.inner.read(n) })?
+            let raw = self.pending.lineBytes(chunk: 4096, from: { n in self.inner.read(n) })?
             self.recordRead(raw)
             return lineText(raw, name: "line")
         }

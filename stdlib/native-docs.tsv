@@ -118,7 +118,7 @@ File.close	Closes the file for all aliases. Repeated closes are harmless.
 File.open	Opens an existing file. If write access is denied or the filesystem is read-only, retries with read access alone.
 File.openReadOnly	Opens an existing file for reading without requesting write access.
 File.readAll	Reads the remaining file contents as UTF-8 text from the shared position.
-File.readLine	Reads a line without its LF. A blank line and end of file can both return `.ok("")`.
+File.readLine	Reads a line without its LF. A blank line and end of file can both return `.ok("")`. A line over 1 MiB returns `.limitExceeded`. The next read still gets the bytes of such a line, or of one that a time limit interrupts.
 File.reader	Creates a reader with a position independent of the file and other readers. It starts at byte zero, or at the byte `at`. Past the end it reads nothing, and a negative `at` is an error.
 File.size	Returns the size in bytes at this moment. Only a regular file has one. For a folder or a pipe the error is `.unsupported`.
 File.writeAll	Writes every UTF-8 byte of the text at the shared file position.
@@ -203,7 +203,7 @@ Range.exactCount	Counts the integers before the upper bound. Returns `nil` if th
 Range.stream	Yields integers in order up to but excluding the upper bound.
 Reader	A task-local file reader whose byte offset advances independently of the original file. Its lines can go to other tasks.
 Reader.readBytes	Reads up to the byte limit and advances this reader's position. An empty array signals end of file for a positive limit.
-Reader.readLine	Reads a line at this reader's position. A blank line and end of file can both return `.ok("")`.
+Reader.readLine	Reads a line at this reader's position. A blank line and end of file can both return `.ok("")`. A line over 1 MiB returns `.limitExceeded`. The next read still gets the bytes of such a line, or of one that a time limit interrupts.
 RecordDecoder	Reads named fields while keeping a missing key distinct from an explicit null.
 RecordDecoder.field	Returns `.missing` for an absent key or `.present(value)` after decoding a present field.
 RecordDecoder.required	Decodes a named field, reporting a missing-key error when absent even if the value type is optional.
@@ -261,7 +261,7 @@ Socket.isQuiet	Whether the peer has neither closed the connection nor sent anyth
 Socket.peerEndpoint	Returns the connected peer's numeric address and port as text.
 Socket.read	Reads up to the byte limit. With a positive limit, an empty array signals end of stream. Tasks that read at once take turns.
 Socket.readByte	Returns one byte as an integer from 0 through 255, or `.err(.closed)` at end of stream.
-Socket.readLine	Removes the LF or CRLF terminator. Returns any final unterminated line, then `.err(.closed)`.
+Socket.readLine	Removes the LF or CRLF terminator. Returns any final unterminated line, then `.err(.closed)`. A line over 1 MiB returns `.limitExceeded`. The next read still gets the bytes of such a line, or of one that a time limit interrupts.
 Socket.reset	Closes the connection at once, so that the other side sees that it broke. Data that was not delivered yet is lost. Use it when the other side could take what it has for the whole. macOS can lose this signal if the other side has a full buffer, so prefer a format that marks its end.
 Socket.writeAll	Writes all UTF-8 bytes, waiting for socket capacity as needed.
 Socket.writeBytes	Writes the entire byte array, waiting for socket capacity as needed.

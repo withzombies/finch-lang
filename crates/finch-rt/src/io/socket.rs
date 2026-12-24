@@ -48,6 +48,8 @@ pub enum IoError {
     Unsupported,
     /// Invalid argument or malformed address/path.
     InvalidInput,
+    /// The input exceeds a fixed limit.
+    LimitExceeded,
     /// Peer refused the connection.
     ConnectionRefused,
     /// Broken pipe / connection reset.
@@ -85,6 +87,7 @@ impl IoError {
             Self::Cancelled => -libc::ECANCELED,
             Self::Unsupported => -libc::ENOTSUP,
             Self::InvalidInput => -libc::EINVAL,
+            Self::LimitExceeded => -libc::EMSGSIZE,
             Self::ConnectionRefused => -libc::ECONNREFUSED,
             Self::BrokenPipe => -libc::EPIPE,
             Self::Lookup(super::resolver::ResolveError::TimedOut) => -libc::ETIMEDOUT,
@@ -94,19 +97,33 @@ impl IoError {
     }
 }
 
+impl IoError {
+    /// What a program prints, except for the cases that carry a detail.
+    pub(crate) const fn fixed_text(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Closed => "the file or connection is closed",
+            Self::WouldBlock => "not ready",
+            Self::TimedOut => "the operation timed out",
+            Self::Cancelled => "the operation was cancelled",
+            Self::Unsupported => "the operation is not supported",
+            Self::InvalidInput => {
+                "the input is not valid, such as an address without a port or text that is not UTF-8"
+            }
+            Self::LimitExceeded => "the input exceeds a limit",
+            Self::ConnectionRefused => "the connection was refused",
+            Self::BrokenPipe => "the other side ended the connection",
+            Self::Lookup(_) | Self::Os(_) => return None,
+        })
+    }
+}
+
 impl fmt::Display for IoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Closed => write!(f, "resource closed"),
-            Self::WouldBlock => write!(f, "operation would block"),
-            Self::TimedOut => write!(f, "operation timed out"),
-            Self::Cancelled => write!(f, "operation cancelled"),
-            Self::Unsupported => write!(f, "operation unsupported"),
-            Self::InvalidInput => write!(f, "invalid input"),
-            Self::ConnectionRefused => write!(f, "connection refused"),
-            Self::BrokenPipe => write!(f, "broken pipe"),
-            Self::Lookup(error) => write!(f, "host lookup failed ({error:?})"),
-            Self::Os(code) => write!(f, "os error {code}"),
+            Self::Lookup(error) => write!(f, "the lookup of the host name failed: {error}"),
+            // The system's own text, with the number behind it.
+            Self::Os(code) => std::io::Error::from_raw_os_error(*code).fmt(f),
+            other => f.write_str(other.fixed_text().unwrap_or_default()),
         }
     }
 }
@@ -429,6 +446,9 @@ struct SocketInner<F: AsFd + AsRawFd = Native> {
     poller: Option<(Arc<KqueuePoller>, PollToken, EnqueueCallback)>,
     read_dir: Mutex<DirectionQueue>,
     write_dir: Mutex<DirectionQueue>,
+    /// The start of a line whose end has not arrived. Only the task with the
+    /// read turn touches it, and every read takes it first. Never holds an LF.
+    unfinished: Mutex<VecDeque<u8>>,
 }
 
 impl<F: AsFd + AsRawFd> SocketInner<F> {
@@ -445,6 +465,7 @@ impl<F: AsFd + AsRawFd> SocketInner<F> {
             poller,
             read_dir: Mutex::new(DirectionQueue::new()),
             write_dir: Mutex::new(DirectionQueue::new()),
+            unfinished: Mutex::new(VecDeque::new()),
         })
     }
 
@@ -755,6 +776,9 @@ impl Socket {
     /// Whether the peer has neither closed the connection nor sent anything
     /// that is still unread. This looks once and never waits.
     pub fn is_quiet(&self) -> bool {
+        if !self.unfinished().is_empty() {
+            return false;
+        }
         let guard = self.inner.fd.read().unwrap_or_else(|e| e.into_inner());
         guard.as_ref().is_some_and(|socket| {
             native::receive(socket, &mut [0], true) == Err(IoError::WouldBlock)

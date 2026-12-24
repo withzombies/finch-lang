@@ -133,6 +133,7 @@ impl WireStream {
     }
 
     /// Reads a line as lossy UTF-8 and strips CRLF or LF. At most 64 KiB may precede LF.
+    /// After `.limitExceeded` every byte is still there to read.
     pub func readLine() -> Result<String, IOError> {
         if let error = self.refusal() { return .err(error) }
         let limit = 65536
@@ -141,8 +142,9 @@ impl WireStream {
         // of the stream may use a different key for the unread suffix.
         let found = held.readThrough(UInt8(10) ^ self.xorKey, limit: limit + 1, chunk: 16384, from: { n in self.rawReadSome(n) })?
         guard let line = found else {
-            let rest = held.take(limit + 1)
-            return .err(if rest.count > limit { .other("line exceeds 64 KiB") } else { .closed })
+            if held.count() > limit { return .err(.limitExceeded) }
+            let _ = held.take(limit)
+            return .err(.closed)
         }
         let newline = line.count - 1
         let end = if newline > 0 && line[newline - 1] == (UInt8(13) ^ self.xorKey) { newline - 1 } else { newline }

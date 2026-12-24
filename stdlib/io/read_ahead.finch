@@ -56,11 +56,12 @@ impl ReadAhead {
     }
 
     /// Returns a UTF-8 line of up to 1 MiB without its LF or CRLF. The end of
-    /// input also ends a line, and a CR there is text. Errors refer to `name`.
+    /// input also ends a line, and a CR there is text.
+    /// A longer line returns `.limitExceeded` and stays here. Other errors refer to `name`.
     pub func readLine(
         chunk: Int = 4096, name: String = "line", from link: (Int) -> Result<[UInt8], IOError>
     ) -> Result<String, IOError> {
-        lineText(self.lineBytes(chunk: chunk, name: name, from: link)?, name: name)
+        lineText(self.lineBytes(chunk: chunk, from: link)?, name: name)
     }
 
     /// Returns the bytes through the first `byte`, which must be among the next
@@ -120,7 +121,7 @@ impl ReadAhead {
 
     // The line with its ending, exactly as received.
     func lineBytes(
-        chunk: Int, name: String, from link: (Int) -> Result<[UInt8], IOError>
+        chunk: Int, from link: (Int) -> Result<[UInt8], IOError>
     ) -> Result<[UInt8], IOError> {
         let limit = 1_048_576
         var line = self.readThrough(10, limit: limit + 1, chunk: chunk, from: link)?
@@ -129,7 +130,7 @@ impl ReadAhead {
             line = self.readThrough(10, limit: limit + 2, chunk: chunk, from: link)?
         }
         if let whole = line { return .ok(whole) }
-        if self.count() > limit { return .err(.other(f"{name} exceeds 1 MiB")) }
+        if self.count() > limit { return .err(.limitExceeded) }
         let last = self.take(limit)
         return if last.isEmpty { .err(.closed) } else { .ok(last) }
     }

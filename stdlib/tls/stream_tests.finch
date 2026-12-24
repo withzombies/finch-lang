@@ -51,7 +51,7 @@ func lineLimitAppliesBeforeConsumingACompleteTlsRecord() {
         for tail in ["x\n", "\r"] {
             let data = (payload + tail).utf8.toArray()
             stream.input.held.append(data)
-            guard stream.readLine() == .err(.other("TLS line exceeds 1 MiB")) else { return .ok(false) }
+            guard stream.readLine() == .err(.limitExceeded) else { return .ok(false) }
             guard stream.readExact(data.count) == .ok(data) else { return .ok(false) }
         }
         return .ok(true)

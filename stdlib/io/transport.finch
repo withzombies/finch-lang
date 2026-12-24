@@ -122,6 +122,8 @@ pub trait ByteTransport: ByteReader & ByteWriter {
     func readExact(_ count: Int) -> Result<[UInt8], IOError>
     /// Reads a UTF-8 line, stripping LF or CRLF. A final unterminated line
     /// keeps a lone CR. Standard transports allow up to 1 MiB of text per line.
+    /// A longer line returns `.limitExceeded`. Its bytes stay for the next read, and so do
+    /// those of a line that a time limit interrupts.
     func readLine() -> Result<String, IOError>
     /// Flushes buffered output (a no-op for unbuffered transports).
     func flush() -> Result<Void, IOError>

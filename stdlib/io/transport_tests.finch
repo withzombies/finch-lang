@@ -407,7 +407,7 @@ func lineLimitCountsPayloadAcrossChunkBoundaries() {
     let tooLong = tpBytes(payload + "x\n")
     #expect(writer.writeAll(tooLong).isOk)
     writer.close()
-    #expect(reader.readLine() == .err(.other("line exceeds 1 MiB")))
+    #expect(reader.readLine() == .err(.limitExceeded))
     #expect(reader.readExact(tooLong.count) == .ok(tooLong))
 }
 

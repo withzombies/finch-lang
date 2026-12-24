@@ -54,7 +54,7 @@ fn omitted_buffers_still_consume_input_and_report_failures() {
         std::fs::write(tmp.path(), [0xff, b'\n', 0xfe]).unwrap();
         assert_eq!(rt_finch_file_open_read_only(path, &mut file, &mut err), OK);
         assert_eq!(rt_finch_file_read_line(file, null_mut(), &mut err), OTHER);
-        assert_eq!(string_as_str(err), "InvalidInput");
+        assert!(string_as_str(err).starts_with("the input is not valid"));
         rt_rc_dec(err.cast());
         assert_eq!(rt_finch_file_read_all(file, null_mut(), null_mut()), OTHER);
         rt_rc_dec(file);

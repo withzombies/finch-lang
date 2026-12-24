@@ -56,7 +56,8 @@ result is `.ok(("robin", "finch"))`. No manual cleanup is needed.
 The function returns two strings. Neither keeps the file open.
 `File.readLine()` returns an empty string for both a blank line and
 end of file. If the distinction matters, read [bytes](stdlib/io.md#ioreader)
-and check for an empty byte array.
+and check for an empty byte array. A line over 1 MiB returns
+[`.limitExceeded`](stdlib/io.md#lines-that-are-late-or-too-long).
 
 ### When does the file close?
 
@@ -437,7 +438,7 @@ Common `Socket` methods:
 | --- | --- |
 | `io.Socket.connect(_ addr: String)` | Opens a non-blocking TCP connection to `"host:port"` |
 | `socket.writeAll(_ data: String)` | Writes all UTF-8 bytes, suspending if the kernel buffer is full |
-| `socket.readLine()` | Returns the next line without LF or CRLF, then `.err(.closed)` at EOF |
+| `socket.readLine()` | Returns the next line without LF or CRLF, then `.err(.closed)` at EOF. Up to 1 MiB |
 | `socket.readByte()` | Reads a single byte as an `Int` |
 | `socket.read(maxBytes: Int)` | Reads up to `maxBytes` bytes |
 | `socket.use { peer in … }` | Run the block and close the connection, even if the block returns early. |

@@ -1,7 +1,9 @@
 //! Typed UDP calls for the Finch `io` module. A receive returns both
 //! owned buffers together. Neither buffer escapes on failure.
 
-use super::finch_io::{IOERR_OTHER, STATUS_OK, alloc_finch_u8_array, io_error_status_code};
+use super::finch_io::{
+    IOERR_LIMIT_EXCEEDED, IOERR_OTHER, STATUS_OK, alloc_finch_u8_array, call, io_error_status_code,
+};
 use super::socket::udp::{BufferSide, buffer_request};
 use super::{IoError, UdpSocket, dial};
 use crate::arc::rt_handle::{HandleDesc, new_handle};
@@ -12,7 +14,6 @@ use finch_abi::{BufferHeader, ObjHeader};
 use std::net::SocketAddr;
 
 pub(crate) static UDP: HandleDesc<UdpSocket> = HandleDesc::new(0x4649_4E43_494F_0005);
-const IOERR_LIMIT_EXCEEDED: i32 = 4;
 
 type Text<'a> = Result<&'a str, std::str::Utf8Error>;
 type Buffer = *mut BufferHeader;
@@ -28,7 +29,7 @@ fn finish<T>(result: Result<T, IoError>, ok: &mut T, err: &mut Buffer) -> i32 {
         Err(error) => {
             let code = io_error_status_code(error);
             if code == IOERR_OTHER {
-                *err = string_from_str(&format!("{error:?}"));
+                *err = call::diagnostic(error);
             }
             code
         }

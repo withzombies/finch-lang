@@ -65,6 +65,7 @@ standard_modules! {
         "io/read_ahead",
         "io/socket",
         "io/shared_file",
+        "io/line_tests",
         "io/shared_file_tests",
         "io/udp",
         "io/udp_tests",

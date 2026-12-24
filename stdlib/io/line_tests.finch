@@ -1,0 +1,52 @@
+// Lines whose end is late or missing, over a loopback connection.
+
+@Test import tasks
+
+@Test
+func aLateLineAndATooLongLineKeepTheirBytes() {
+    let result: Result<Void, IOError> = withListener("127.0.0.1:0") { listener in
+        par let accepted = listener.accept()
+        let sender = Socket.connect(f"127.0.0.1:{listener.localPort()}")?
+        let receiver = accepted?
+        sender.writeAll("one two")?
+        #expect(tasks.withTimeout(milliseconds: 50) { receiver.readLine() }.isErr)
+        #expect(receiver.readByte() == .ok(111))
+        #expect(receiver.read(maxBytes: 3) == .ok("ne ".utf8.toArray()))
+        sender.writeAll(" three\r\nnext\n")?
+        #expect(receiver.readLine() == .ok("two three"))
+        #expect(receiver.readLine() == .ok("next"))
+
+        let limit = 1_048_576
+        par let sent = sender.writeAll("x".repeating(limit) + "\r\n" + "y".repeating(limit + 1) + "\nend\n")
+        #expect(receiver.readLine().map { line in line.count } == .ok(limit))
+        #expect(receiver.readLine() == .err(.limitExceeded))
+        #expect(receiver.readLine() == .err(.limitExceeded))
+        var left = limit + 1
+        while left > 0 {
+            let part = receiver.read(maxBytes: left)?
+            #expect(!part.isEmpty && part.allSatisfy { byte in byte == 121 })
+            left -= part.count
+        }
+        #expect(receiver.readLine() == .ok(""))
+        #expect(receiver.readLine() == .ok("end"))
+        sent?
+        sender.close()
+        receiver.close()
+        return .ok(())
+    }
+    #expect(result == .ok(()))
+}
+
+@Test
+func anErrorOfTheSystemSaysWhatIsWrong() {
+    let result: Result<Void, IOError> = withListener("127.0.0.1:0") { listener in
+        guard case let .err(.other(used)) = Listener.bind(f"127.0.0.1:{listener.localPort()}"),
+            case let .err(.other(noPort)) = Listener.bind("127.0.0.1") else {
+            return .err(.other("expected two errors with a text"))
+        }
+        #expect(used.lowercased().hasPrefix("address already in use (os error "))
+        #expect(noPort.hasPrefix("the input is not valid, such as an address without a port"))
+        return .ok(())
+    }
+    #expect(result == .ok(()))
+}

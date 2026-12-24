@@ -244,8 +244,8 @@ func wireBoundedLineAtLimitAndOnOverflow() {
     #expect(writer.writeText(payload + "\n" + payload + "x\nTAIL").isOk)
     writer.close()
     #expect(reader.readLine() == .ok(payload))
-    #expect(reader.readLine() == .err(.other("line exceeds 64 KiB")))
-    #expect(reader.readLine() == .ok(""))
+    #expect(reader.readLine() == .err(.limitExceeded))
+    #expect(reader.readExact(65538) == .ok((payload + "x\n").utf8.toArray()))
     #expect(reader.readExact(4) == .ok("TAIL".utf8.toArray()))
 }
 
