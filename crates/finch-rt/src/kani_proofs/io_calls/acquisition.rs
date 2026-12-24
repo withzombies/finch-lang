@@ -140,6 +140,11 @@ fn denied(path: impl AsRef<std::path::Path>, flags: i32, mode: u32) -> Result<Fi
     }
 }
 
+#[cfg(kani)]
+fn no_text(_: IoError) -> *mut finch_abi::BufferHeader {
+    panic!("a missing file has its own status and no text")
+}
+
 fn open_empty(omitted: bool) {
     let mut file = dangling_mut();
     let mut error = dangling_mut();
@@ -175,6 +180,10 @@ fn open_empty(omitted: bool) {
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(3))]
 #[cfg_attr(kani, kani::stub(crate::io::file::File::open, denied))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::io::finch_io::call::dynamic_diagnostic, no_text)
+)]
 pub(super) fn proof_io_file_open() {
     #[cfg(kani)]
     open_empty(kani::any());

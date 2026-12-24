@@ -3446,6 +3446,22 @@
     "expect": "a missing socket cannot be reset"
   },
   {
+    "id": "io-missing-socket-finish",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "let Some((resource, reply)) = (unsafe { call::request(&sock, &SOCKET, &out_ok, &out_err_msg) })\n    else {\n        return IOERR_CLOSED;\n    };\n    reply.finish(resource.finish()",
+    "after": "let Some((resource, reply)) = (unsafe { call::request(&sock, &SOCKET, &out_ok, &out_err_msg) })\n    else {\n        return IOERR_OTHER;\n    };\n    reply.finish(resource.finish()",
+    "harness": "kani_proofs::io_calls::proof_io_absent_socket",
+    "expect": "a missing socket has no direction to end"
+  },
+  {
+    "id": "io-missing-listener-endpoint",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "let Some((resource, reply)) = request else {\n        return IOERR_CLOSED;",
+    "after": "let Some((resource, reply)) = request else {\n        return IOERR_OTHER;",
+    "harness": "kani_proofs::io_calls::acquisition::proof_io_absent_listener",
+    "expect": "a missing listener has no address"
+  },
+  {
     "id": "io-wrong-offset-before-missing-file",
     "path": "crates/finch-rt/src/io/finch_io.rs",
     "before": "    offset: i64,\n    out_ok: *mut *mut ObjHeader,\n    out_err_msg: *mut *mut BufferHeader,\n) -> i32 {\n    // SAFETY: The caller holds the resource through this call and\n    // lends each selected output slot exclusively.\n    // KANI: proof_io_absent_file\n    let Some((resource, reply)) = (unsafe { call::request(&file, &FILE, &out_ok, &out_err_msg) })",
@@ -3519,9 +3535,9 @@
   },
   {
     "id": "io-wrong-reader-diagnostic",
-    "path": "crates/finch-rt/src/io/finch_io.rs",
-    "before": "IoError::WouldBlock => \"WouldBlock\",",
-    "after": "IoError::WouldBlock => \"BrokenPipe\",",
+    "path": "crates/finch-rt/src/io/socket.rs",
+    "before": "Self::WouldBlock => \"not ready\",",
+    "after": "Self::WouldBlock => \"not there\",",
     "harness": "kani_proofs::io_calls::proof_io_reader_error",
     "expect": "the diagnostic names the actual reader error"
   },

@@ -184,9 +184,9 @@ fn absent_socket(limit: i64) {
             rt_finch_socket_write_all(null_mut(), null(), &mut count, &mut error),
             IOERR_CLOSED
         );
-        assert_eq!(
-            rt_finch_socket_finish(null_mut(), &mut count, &mut error),
-            IOERR_CLOSED
+        assert!(
+            rt_finch_socket_finish(null_mut(), &mut count, &mut error) == IOERR_CLOSED,
+            "a missing socket has no direction to end"
         );
         assert_eq!(
             rt_finch_socket_peer_endpoint(null_mut(), &mut value, &mut error),

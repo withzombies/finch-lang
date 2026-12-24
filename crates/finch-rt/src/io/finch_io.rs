@@ -323,9 +323,8 @@ pub unsafe extern "C" fn rt_finch_listener_local_endpoint(
     // SAFETY: The caller holds the resource through this call and
     // lends each selected output slot exclusively.
     // KANI: proof_io_absent_listener
-    let Some((resource, reply)) =
-        (unsafe { call::request(&listener, &LISTENER, &out_ok, &out_err_msg) })
-    else {
+    let request = unsafe { call::request(&listener, &LISTENER, &out_ok, &out_err_msg) };
+    let Some((resource, reply)) = request else {
         return IOERR_CLOSED;
     };
     reply.finish(Ok(resource.local_addr()), |address| {

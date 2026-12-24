@@ -448,7 +448,8 @@
     "sdk-timer-swap-arguments"
   ],
   "kani_proofs::io_calls::acquisition::proof_io_absent_listener": [
-    "io-accept-validates-recipient-first"
+    "io-accept-validates-recipient-first",
+    "io-missing-listener-endpoint"
   ],
   "kani_proofs::io_calls::acquisition::proof_io_file_open": [
     "io-missing-open-recipient-misclassified"
@@ -476,6 +477,7 @@
   ],
   "kani_proofs::io_calls::proof_io_absent_socket": [
     "io-empty-socket-before-lookup",
+    "io-missing-socket-finish",
     "io-missing-socket-reset",
     "io-missing-socket-is-quiet"
   ],

@@ -605,7 +605,10 @@ pub(super) fn proof_finch_io_string_and_error_encoding() {
         5 => (IoError::LimitExceeded, IOERR_LIMIT_EXCEEDED),
         _ => (IoError::BrokenPipe, IOERR_OTHER),
     };
-    assert_eq!(io_error_status_code(err), expected_code);
+    assert!(
+        io_error_status_code(err) == expected_code,
+        "each kind of error keeps its own status"
+    );
 }
 
 /// Proves `finch_io` signed-capacity clamping (`clamp_finch_io_cap`), null-handle
