@@ -143,13 +143,34 @@ impl RecordDecoder for SqlRowRecordDecoder {
             return .ok(.missing)
         }
         let child = SqlValDecoder(target: .cell(raw))
-        let decoded: T = T.decode(from: child)?
-        return .ok(.present(decoded))
+        let decoded: Result<T, DecodeError> = T.decode(from: child)
+        return match decoded {
+            case let .ok(value) => .ok(.present(value))
+            // A row can have many columns, so say which one it was.
+            case let .err(.invalidValue(why)) => .err(.invalidValue(f"column '{name}': {why}"))
+            case let .err(error) => .err(error)
+        }
     }
 }
 
 class SqlValDecoder {
     let target: SqlDecodeTarget
+}
+
+impl SqlValDecoder {
+    // Names the kind of the value but not the value, which can be private.
+    func mismatch<T>(_ expected: String) -> Result<T, DecodeError> {
+        let found = match self.target {
+            case .row(_) => "a row"
+            case .cell(.nullValue) => "NULL"
+            case .cell(.bool(_)) => "Bool"
+            case .cell(.int(_)) => "Int"
+            case .cell(.float(_)) => "Float64"
+            case .cell(.text(_)) => "text"
+            case .cell(.blob(_)) => "bytes"
+        }
+        return .err(.invalidValue(f"expected {expected}, found {found}"))
+    }
 }
 
 impl Decoder for SqlValDecoder {
@@ -163,14 +184,14 @@ impl Decoder for SqlValDecoder {
     func integer() -> Result<Int, DecodeError> {
         match self.target {
             case let .cell(.int(n)) => .ok(n)
-            case _ => .err(.invalidValue("Int"))
+            case _ => self.mismatch("Int")
         }
     }
 
     func string() -> Result<String, DecodeError> {
         match self.target {
             case let .cell(.text(s)) => .ok(s)
-            case _ => .err(.invalidValue("String"))
+            case _ => self.mismatch("String")
         }
     }
 
@@ -179,7 +200,7 @@ impl Decoder for SqlValDecoder {
         match self.target {
             case let .cell(.float(x)) => .ok(x)
             case let .cell(.int(n)) => .ok(Float64(n))
-            case _ => .err(.invalidValue("Float64"))
+            case _ => self.mismatch("Float64")
         }
     }
 
@@ -187,7 +208,7 @@ impl Decoder for SqlValDecoder {
         match self.target {
             case let .cell(.bool(b)) => .ok(b)
             case let .cell(.int(n)) => .ok(n != 0)
-            case _ => .err(.invalidValue("Bool"))
+            case _ => self.mismatch("Bool")
         }
     }
 

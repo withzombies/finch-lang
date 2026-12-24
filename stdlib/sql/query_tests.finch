@@ -464,3 +464,26 @@ func decodedRowsReadFloatingPointColumns() {
     #expect(readings[1] == .ok(SqlReading(celsius: 3.0, offset: .some(0.25))))
     #expect(readings[2].isErr)
 }
+
+struct Weighed: Decode, Equatable, Debug {
+    let name: String
+    let bodyWeight: Int
+}
+
+@Test
+func sqlDecodeErrorNamesTheColumn() {
+    let decode = { (weight: SqlValue) -> Result<Weighed, SqlError> in
+        decodeRow(SqlRow(columns: ["name", "body_weight"], values: [.text("wren"), weight]))
+    }
+    #expect(decode(.nullValue) == .err(.decode("invalid value: column 'bodyWeight': expected Int, found NULL")))
+    // The value itself can be private.
+    #expect(decode(.text("secret")) == .err(.decode("invalid value: column 'bodyWeight': expected Int, found text")))
+}
+
+@Test
+func sqlEveryValueCanBeOptional() {
+    let weight: Float64? = .some(9.5)
+    let ringed: Bool? = nil
+    let photo: [UInt8]? = .some([1, 2])
+    #expect([sqlValue(weight), sqlValue(ringed), sqlValue(photo)] == [.float(9.5), .nullValue, .blob([1, 2])])
+}

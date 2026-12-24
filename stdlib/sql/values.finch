@@ -108,19 +108,11 @@ impl ToSqlValue for [UInt8] {
     }
 }
 
-impl ToSqlValue for Int? {
+/// `nil` is `NULL`.
+impl<T: ToSqlValue> ToSqlValue for T? {
     func toSqlValue() -> SqlValue {
         match self {
-            case let .some(v) => .int(v)
-            case nil => .nullValue
-        }
-    }
-}
-
-impl ToSqlValue for String? {
-    func toSqlValue() -> SqlValue {
-        match self {
-            case let .some(v) => .text(v)
+            case let .some(value) => value.toSqlValue()
             case nil => .nullValue
         }
     }
