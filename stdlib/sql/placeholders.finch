@@ -46,7 +46,7 @@ impl SqlDialect {
 
 /// A statement in the placeholders of one dialect. Reading a text is much more work than
 /// binding values to it, so keep this for the next execution. `StatementCache` does that.
-pub struct NativeStatement {
+pub struct NativeStatement: Debug {
     /// The text for the server.
     pub let text: String
     // The parameter for each native one.
