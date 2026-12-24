@@ -43,4 +43,27 @@ It would be `Send`, and `Answer.file` would take it too. Each reader has its own
 
 Recommendation: yes, as a small step of its own. `io.File` stays as it is.
 
-The next free number is 60.
+## The HTTP server
+
+**60. May a request cost about 4 microseconds more, so that a waiting server needs a third of the memory?**
+`http.Server` starts a task for every client it may ever serve, before the first one comes. A new version
+keeps 16 tasks waiting and starts more when clients come. Medians of 9 rounds on a Mac mini M4 with other
+work on it, for a handler that does almost nothing:
+
+| | today | 16 waiting |
+|---|---|---|
+| Memory of a waiting server | 27.7 MB | 8.8 MB |
+| CPU per request, 1 client | 39.4 us | 2.4% less |
+| 16 clients | 40.5 us | 11.9% more |
+| 256 clients | 41.0 us | 8.9% more |
+| Most of 50 clients on one thread | 8 to 11 | 6 to 7 |
+
+With `maxInFlight: 10_000` a waiting server takes 187 MB today. The goal was at most 5% more CPU, and two rounds of work
+did not reach it. Each accepted client wakes the next waiting task, and with few of them that one is more
+often on a sleeping thread. With 64 waiting tasks the cost is lower (4 to 6%), but clients gather on
+one thread again. Linux and the full tests are still to do.
+
+Recommendation: yes. A handler that does real work hardly notices 4 microseconds, and every server
+gains the memory and the even spread. The new version is on `wip/http-places`.
+
+The next free number is 61.
