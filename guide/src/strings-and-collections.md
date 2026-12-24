@@ -292,7 +292,8 @@ update. That happens in these cases:
   actor method or a function with a longer body. Update a local variable and
   store it afterwards.
 - The keys of a dictionary or set have a handwritten `Hashable` or
-  `Equatable`, and the collection is not simply a local variable. Keys that
+  `Equatable`, and the collection is neither a local variable nor the result of
+  a closure for `withLock` or `update`. Keys that
   request both in their header, as in `struct Key: Equatable, Hashable`, avoid
   the copy.
 - `merging` into a field, element or entry copies a dictionary whose values are,

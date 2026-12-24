@@ -4,7 +4,9 @@
 //! advance where each update starts, also inside calls that the caller
 //! evaluates itself. Analyze the whole expression once and keep the result.
 
-use finch_sema::updates::{Rebuild, Update, call_inputs, keeps_old, rebuild, source, update};
+use finch_sema::updates::{
+    KeepsOld, Rebuild, Update, call_inputs, keeps_old, rebuild, source, update,
+};
 use finch_sema::{HirExpr, LocalId as SemaLocalId};
 
 use super::fn_lower::FnLowerer;
@@ -58,6 +60,8 @@ impl Origin {
 
 /// The calls around an expression and how many more to look into.
 struct Limits {
+    /// Nothing that a key's own `==` or `hash` can reach holds the value.
+    keys_are_apart: bool,
     depth: usize,
     calls: usize,
 }
@@ -67,7 +71,26 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
     where
         'pkg: 'e,
     {
+        self.steps_with(expr, false)
+    }
+
+    /// The steps of a value that replaces the one under a lock. The method of
+    /// a key can run while the storage is empty. It cannot read the storage,
+    /// because its own task holds the lock, and it always returns, because a
+    /// cancellation from outside waits for it.
+    pub(super) fn steps_under_lock<'e>(&mut self, expr: &'e HirExpr) -> Step<'e>
+    where
+        'pkg: 'e,
+    {
+        self.steps_with(expr, true)
+    }
+
+    fn steps_with<'e>(&mut self, expr: &'e HirExpr, keys_are_apart: bool) -> Step<'e>
+    where
+        'pkg: 'e,
+    {
         let mut limits = Limits {
+            keys_are_apart,
             depth: 0,
             calls: MAX_CALLS,
         };
@@ -85,8 +108,10 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
         };
         if let Some(update) = update(expr) {
             let collection = self.resolve_ty(&update.receiver.ty);
-            if keeps_old(update.kind, &collection, &*self.ctx).is_some() {
-                return step(Vec::new(), Work::Value);
+            match keeps_old(update.kind, &collection, &*self.ctx) {
+                Some(KeepsOld::Key(_)) if limits.keys_are_apart => {}
+                Some(_) => return step(Vec::new(), Work::Value),
+                None => {}
             }
             let old = self.step(update.receiver, limits);
             let origins = if old.origins.is_empty() {

@@ -324,3 +324,71 @@ func main() {
         "21 0\n2 1 true\n0 2 true\n321\n[5, 6] [6, 0, 1]\n1 7 2\n",
     );
 }
+
+/// A handwritten `==` or `hash` runs while the value under the lock is being
+/// edited. Nothing it can reach reads that value, and a cancellation from
+/// outside waits for it. So the edit neither copies nor loses anything.
+#[test]
+fn keys_with_their_own_methods_let_an_edit_happen_in_place() {
+    let source = r#"import sync
+import tasks
+let started = Atomic(0)
+class Row { let n: Int }
+struct Key { let n: Int
+    let waits: Bool }
+impl Equatable for Key {
+    func equals(_ other: Key) -> Bool {
+        if self.waits && other.waits { pause() }
+        return self.n == other.n
+    }
+}
+impl Hashable for Key { func hash(into hasher: Hasher) { hasher.combine(self.n) } }
+func pause() {
+    _ = started.add(1)
+    for _ in 0..<20 { tasks.yieldNow() }
+}
+func key(_ n: Int) -> Key { Key(n: n, waits: false) }
+struct State { let rows: [Key: Row]
+    let seen: Set<Key>
+    let edits: Int }
+func main() {
+    let m = Mutex(State(rows: [:], seen: Set(), edits: 0))
+    for i in 0..<100_000 {
+        m.withLock { s in
+            (s.copy(rows: s.rows.inserting(Row(n: i), forKey: key(i)), seen: s.seen.inserting(key(i))), ())
+        }
+    }
+    let old = m.read()
+    for i in 0..<10_000 {
+        m.withLock { s in
+            if i % 2 == 0 { return (s.copy(rows: s.rows.removing(key(i)), edits: s.edits + 1), ()) }
+            return (State(rows: s.rows.inserting(Row(n: -i), forKey: key(i)),
+                seen: s.seen.removing(key(i)), edits: s.edits + 1), ())
+        }
+    }
+    let now = m.read()
+    print(f"{old.rows.count} {old.seen.count} {now.rows.count} {now.seen.count} {now.edits} {now.rows[key(7)]?.n ?? 0}")
+    // The limit ends while `==` waits, in the middle of the edit.
+    let slow = Key(n: 1, waits: true)
+    let small = Mutex([slow: 1, key(2): 2])
+    let stop = tasks.Cancellation()
+    withScope { scope in
+        scope.spawn {
+            let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(stop) {
+                small.withLock { s in (s.inserting(10, forKey: slow).removing(key(2)), ()) }
+                return .ok(())
+            }
+        }
+        while started.read() == 0 { tasks.yieldNow() }
+        stop.cancel()
+    }
+    let after = small.read()
+    print(f"{started.read() > 0} {after[slow] ?? 0} {(after[key(2)] ?? 0) + after.count}")
+}
+"#;
+    check_both(
+        "mutex_own_keys",
+        source,
+        "100000 100000 95000 95000 10000 -7\ntrue 10 1\n",
+    );
+}

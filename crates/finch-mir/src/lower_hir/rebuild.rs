@@ -150,7 +150,7 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
                 }
                 _ => {}
             }
-            let step = self.steps(expr);
+            let step = self.steps_under_lock(expr);
             if !step.origins.is_empty() {
                 let owners = self.result_owners.clone();
                 return self.lower_steps(&step, &owners, self.held_values.clone());
