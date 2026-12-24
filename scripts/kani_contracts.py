@@ -68,6 +68,8 @@ DIRECT = {
             "crate::ownership::single_use::limit",
     },
     "finch-syntax": {"lexer::contracts::proof_cursor_byte_offset": "super::cursor::Cursor::peek_byte_at"},
+    # Runs only in build scripts, has no unsafe code and is tested in full.
+    "finch-stamp": {},
     "finch-text": {"contracts::proof_grouped_len": "super::grouped_len"},
     "finchc": {"doctest::fence::proof_fence_end": "fence_end"},
 }
