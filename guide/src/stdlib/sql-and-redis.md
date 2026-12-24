@@ -32,7 +32,7 @@ Finch provides one **database-agnostic `SqlExecutor` trait** (`sql`) implemented
 | `sql.exec`, `sql.execBatch`, `sql.execBatchTransactional` | Single and batched statement execution on any `DB: sql.SqlExecutor`. `execBatch` and `execBatchTransactional` return `Result<Int, SqlError>` (total `rowsAffected`; `.ok(0)` without contacting `db` for an empty batch). |
 | `sql.queryAll`, `sql.queryOne`, `sql.queryOptional`, `sql.withTransaction` | Generic helpers that work unchanged on any `DB: sql.SqlExecutor` (automatically pinning a single pool connection across transactions). |
 | `withRows`, `sql.SqlRows` | Reads the rows while the database sends them. See [Read rows one at a time](#read-rows-one-at-a-time). |
-| `sql.decodeRow`, `SqlRow.decode()`, `sql.queryOneDecoded`, `sql.queryAllDecoded` | Synthesized `Decode` row mapping: matches exact column names first, then `camelCase` → `snake_case` (plus case-insensitive fallback), and accepts both SQL `Bool` and integer `0`/`1` (non-zero = `true`) for `Bool` fields, mapping `NULL` to `nil` for optionals and honoring declared field defaults. |
+| `sql.decodeRow`, `SqlRow.decode()`, `sql.queryOneDecoded`, `sql.queryAllDecoded` | Synthesized `Decode` row mapping: matches exact column names first, then `camelCase` → `snake_case` (plus case-insensitive fallback), and accepts both SQL `Bool` and the integers `0` and `1` for `Bool` fields (any other number is an error, as in `row.bool`), mapping `NULL` to `nil` for optionals and honoring declared field defaults. |
 | `connections.WireDialer`, `WireTlsPolicy` | How a driver reaches its server: `tcp`, `memory`, `socks5`, `httpConnect`, `withTls`. |
 
 ```finch

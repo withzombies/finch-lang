@@ -139,7 +139,7 @@ impl SqlRow {
         return .ok(.some(f))
     }
 
-    /// Reads a non-null `Bool` (accepting integer `0`/`1`) from column `name`.
+    /// Reads a non-null `Bool` (accepting only the integers `0` and `1`) from column `name`.
     pub func bool(_ name: String) -> Result<Bool, SqlError> {
         guard let idx = self.indexOf(name) else {
             return .err(.columnNotFound(name))
@@ -152,12 +152,9 @@ impl SqlRow {
         let v = self.getAt(index)?
         return match v {
             case let .bool(b) => .ok(b)
-            case let .int(i) => if i == 0 {
-                .ok(false)
-            } else if i == 1 {
-                .ok(true)
-            } else {
-                .err(.typeMismatch(self.columnLabel(index), "Bool"))
+            case let .int(n) => match storedBool(n) {
+                case let .some(b) => .ok(b)
+                case nil => .err(.typeMismatch(self.columnLabel(index), "Bool"))
             }
             case _ => .err(.typeMismatch(self.columnLabel(index), "Bool"))
         }

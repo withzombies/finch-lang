@@ -153,6 +153,16 @@ impl RecordDecoder for SqlRowRecordDecoder {
     }
 }
 
+// SQLite and MySQL store a Bool as 0 or 1. Any other number is a mistake in the data or in
+// the choice of the column, so it is no Bool.
+func storedBool(_ number: Int) -> Bool? {
+    match number {
+        case 0 => .some(false)
+        case 1 => .some(true)
+        case _ => nil
+    }
+}
+
 class SqlValDecoder {
     let target: SqlDecodeTarget
 }
@@ -207,7 +217,10 @@ impl Decoder for SqlValDecoder {
     func boolean() -> Result<Bool, DecodeError> {
         match self.target {
             case let .cell(.bool(b)) => .ok(b)
-            case let .cell(.int(n)) => .ok(n != 0)
+            case let .cell(.int(n)) => match storedBool(n) {
+                case let .some(b) => .ok(b)
+                case nil => .err(.invalidValue("expected Bool, found an Int other than 0 and 1"))
+            }
             case _ => self.mismatch("Bool")
         }
     }

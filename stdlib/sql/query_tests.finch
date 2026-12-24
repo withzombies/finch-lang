@@ -487,3 +487,24 @@ func sqlEveryValueCanBeOptional() {
     let photo: [UInt8]? = .some([1, 2])
     #expect([sqlValue(weight), sqlValue(ringed), sqlValue(photo)] == [.float(9.5), .nullValue, .blob([1, 2])])
 }
+
+struct Task: Decode {
+    let isDone: Bool
+}
+
+// 7 was an error for `bool` and `true` for `decode`.
+@Test
+func sqlBoolIsOnlyZeroOrOne() {
+    let cases: [(Int, Bool?)] = [(0, .some(false)), (1, .some(true)), (2, nil), (7, nil), (-1, nil)]
+    for (stored, expected) in cases {
+        let row = SqlRow(columns: ["is_done"], values: [.int(stored)])
+        let task: Result<Task, SqlError> = row.decode()
+        #expect(row.bool("is_done").ok() == expected)
+        #expect(row.optionalBool("is_done").ok() == expected.map { b in .some(b) })
+        #expect(task.ok().map { t in t.isDone } == expected)
+        if expected.isNone {
+            #expect(row.bool("is_done") == .err(.typeMismatch("is_done", "Bool")))
+            #expect(task.err() == .some(.decode("invalid value: column 'isDone': expected Bool, found an Int other than 0 and 1")))
+        }
+    }
+}
