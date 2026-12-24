@@ -148,6 +148,11 @@ func main() -> Result<Void, http.HttpError> {
         }
     }
     print(f"served at once: {inside.most.read()}")
+    // A client that has its answer uses one of the places to drop for a moment.
+    for _ in 0..<100 {
+        if openFiles() == listening { break }
+        tasks.sleep(milliseconds: 50)
+    }
     // Both places to drop are back.
     let one = refusedUpload(address)
     let two = refusedUpload(address)
@@ -179,5 +184,36 @@ fn every_place_and_descriptor_comes_back() {
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
         "served at once: 3\ndropped at once: true true\nleft open while serving: 0\nleft open at the end: 0\n"
+    );
+}
+
+const BAD_HEADER: &str = r#"
+import http
+import io
+
+func main() -> Result<Void, IOError> {
+    let router = http.Router.builder().get("/") { _ in
+        http.Response.statusOnly(302).withHeader("Location", "/a\r\nSet-Cookie: secret=1")
+    }.build().mapError { e in IOError.other(e.description()) }?
+    return io.withListener("127.0.0.1:0") { listener in
+        par let served = http.serveConcurrent(listener, maxRequests: 1, handler: router)
+        let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
+        print(f"{client.get(f"http://127.0.0.1:{listener.localPort()}/").map { r in r.status }!r}")
+        _ = served
+        return .ok(())
+    }
+}
+"#;
+
+/// The log names the header. The value can be a secret and can forge a line.
+#[test]
+fn a_header_that_is_not_valid_is_logged_without_its_value() {
+    let (_dir, binary) = common::build_finch_profile("http_bad_header", BAD_HEADER, true);
+    let run = common::run_bounded(&mut Command::new(&binary), Duration::from_secs(60));
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "ok(500)\n");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stderr),
+        "http: a reply was refused: http protocol error: invalid value for HTTP header Location\n"
     );
 }
