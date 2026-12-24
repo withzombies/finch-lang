@@ -64,15 +64,16 @@ pub(crate) fn require_entry(mut sema: SemaOutput) -> Result<SemaOutput, Lowering
     })
 }
 
-/// Lend arguments instead of counting a reference for each call: `1` for calls
-/// of a known function, `2` also for calls through a closure or a trait. This
-/// is a prototype and off by default. An environment variable reaches every
-/// command that compiles a program.
+/// Every call lends the arguments that the called function does not keep.
+/// `FINCH_BORROW_ARGUMENTS=0` turns that off, and `1` limits it to calls of a
+/// known function. It is there for one release, to find out whether a problem
+/// comes from lending. An environment variable reaches every command that
+/// compiles a program.
 pub(crate) fn borrows_arguments() -> Borrow {
     match std::env::var("FINCH_BORROW_ARGUMENTS").as_deref() {
+        Ok("0") => Borrow::Off,
         Ok("1") => Borrow::Known,
-        Ok("2") => Borrow::All,
-        _ => Borrow::Off,
+        _ => Borrow::All,
     }
 }
 

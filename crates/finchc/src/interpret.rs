@@ -129,10 +129,12 @@ pub fn execute(args: &InterpretArgs, color: ColorMode) -> Result<i32, DriverErro
         let mode = LowerOptions {
             debug_assertions: !args.release,
             optimize,
-            borrow: if optimize {
-                crate::backend::borrows_arguments()
-            } else {
+            // The baseline of a comparison counts every reference, so that a
+            // comparison checks lending too.
+            borrow: if args.compare && !optimize {
                 Borrow::Off
+            } else {
+                crate::backend::borrows_arguments()
             },
             test_mode: args.test,
         };

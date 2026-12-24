@@ -115,9 +115,10 @@ fn only_captured_objects_take_whole_lines_on_every_arm_target() {
         assert_eq!(of("_Large"), [(2 * line, line)], "{target:?} {found:?}");
         assert_eq!(of("Boxed"), [(line, line)], "{target:?} {found:?}");
         assert_eq!(of("Still"), [(24, 8)], "{target:?} {found:?}");
-        // One type and one kind of capture, but two descriptions.
+        // One type and one kind of capture, but two descriptions. Each has a
+        // header, the address of the code and one number.
         let closures = of("closure_env");
-        assert_eq!(closures, [(24, 8), (line, line)], "{target:?} {found:?}");
+        assert_eq!(closures, [(32, 8), (line, line)], "{target:?} {found:?}");
     }
 }
 

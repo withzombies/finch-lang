@@ -72,7 +72,7 @@ pub struct LowerOptions {
     /// Run MIR optimization passes (such as cursor SROA and last-use move elision).
     pub optimize: bool,
     /// Lend arguments to functions that do not keep them, instead of counting
-    /// a reference for each call. A prototype, so it is off by default.
+    /// a reference for each call.
     pub borrow: Borrow,
     /// Generate `@Test` harness entry point instead of user `main()`.
     pub test_mode: bool,
@@ -83,7 +83,7 @@ impl Default for LowerOptions {
         Self {
             debug_assertions: true,
             optimize: true,
-            borrow: Borrow::Off,
+            borrow: Borrow::All,
             test_mode: false,
         }
     }

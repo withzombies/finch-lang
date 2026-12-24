@@ -5,8 +5,8 @@
 //! functions that still call themselves to stop at their start.
 //! 1. [`cursor_sroa::run_cursor_sroa`] — scalar replacement of non-escaping
 //!    `Range` and `Array` cursors (before ARC expansion).
-//! 2. [`borrow`] — which calls and variables read without a claim. Off by
-//!    default, see [`PipelineOptions::borrow`].
+//! 2. [`borrow`] — which calls and variables read without a claim, see
+//!    [`PipelineOptions::borrow`].
 //! 3. [`arc_elaborate::run_arc_elaboration`] — last-use `Copy -> Move`,
 //!    `RcInc`/`RcDec`, drop flags, and strict replacement ordering.
 //! 4. [`handoff::run_handoff_lowering`] — pre-send alias retirement,
@@ -46,11 +46,11 @@ pub struct PipelineStats {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, PartialOrd, Ord)]
 pub enum Borrow {
     /// None. Every function owns its arguments.
-    #[default]
     Off,
     /// Calls of a known function that does not keep the argument.
     Known,
     /// Also the receiver of a trait method and the environment of a closure.
+    #[default]
     All,
 }
 
