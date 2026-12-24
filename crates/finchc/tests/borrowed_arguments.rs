@@ -87,7 +87,8 @@ fn interpreted(source: &str, expected: &str, level: &str) -> Counts {
 }
 
 /// Copying a collection allocates. A program that changes it in place makes
-/// the same number of objects in both cases.
+/// the same number of objects in both cases. It has no text literals: a
+/// borrowed one exists once, which would hide a copy.
 fn stays_in_place(source: &str, expected: &str) {
     let owned = interpreted(source, expected, "0");
     for level in ["1", "2"] {
@@ -164,7 +165,7 @@ func main() {
         r#"
 func put(_ all: [Int: String], _ key: Int) -> [Int: String] {
     var all = all
-    all[key] = f"n{key}"
+    all[key] = f"{key}"
     return all
 }
 func mark(_ seen: Set<Int>, _ key: Int) -> Set<Int> { seen.inserting(key) }
@@ -182,10 +183,12 @@ func main() {
         seen = mark(seen, i % 40)
         row = set(row, i % 4, i)
     }
-    print(f"{names.count} {seen.count} {row!r}")
+    print(names.count)
+    print(seen.count)
+    print(row[0] + row[3])
 }
 "#,
-        "50 40 [396, 397, 398, 399]\n",
+        "50\n40\n795\n",
     );
 }
 
