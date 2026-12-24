@@ -116,34 +116,26 @@ impl ProcessRunner for MockProcessRunner {
     func run(_ cmd: Command) -> Result<ProcessOutput, ProcessError> {
         validateStages([cmd])?
         return self.state.withLock { s in
-            let nextCmds = s.recordedCommands.appending(cmd)
-            if s.queuedReplies.isEmpty {
+            guard let reply = s.queuedReplies.first else {
                 let fallback: Result<ProcessOutput, ProcessError> = .err(.io("no mocked reply queued"))
-                return (s.copy(recordedCommands: nextCmds), fallback)
+                return (s.copy(recordedCommands: s.recordedCommands.appending(cmd)), fallback)
             }
-            let reply = s.queuedReplies[0]
-            let rest = s.queuedReplies.removingFirst()
-            return (s.copy(recordedCommands: nextCmds, queuedReplies: rest), reply)
+            return (s.copy(recordedCommands: s.recordedCommands.appending(cmd), queuedReplies: s.queuedReplies.removingFirst()), reply)
         }
     }
 
     func pipeline(_ stages: [Command]) -> Result<PipelineOutput, ProcessError> {
         validateStages(stages)?
         return self.state.withLock { s in
-            let next = s.copy(recordedPipelines: s.recordedPipelines.appending(stages))
-            if s.queuedPipelines.isEmpty {
+            guard let queued = s.queuedPipelines.first else {
                 let missing: Result<PipelineOutput, ProcessError> = .err(.io("no mocked pipeline queued"))
-                return (next, missing)
+                return (s.copy(recordedPipelines: s.recordedPipelines.appending(stages)), missing)
             }
-            let reply = s.queuedPipelines[0]
-            let consumed = next.copy(queuedPipelines: s.queuedPipelines.removingFirst())
-            if case let .ok(out) = reply {
-                if out.stages.count != stages.count {
-                    let wrong: Result<PipelineOutput, ProcessError> = .err(.io("wrong mock stage count"))
-                    return (consumed, wrong)
-                }
+            let reply: Result<PipelineOutput, ProcessError> = match queued {
+                case let .ok(out) if out.stages.count != stages.count => .err(.io("wrong mock stage count"))
+                case _ => queued
             }
-            return (consumed, reply)
+            return (s.copy(recordedPipelines: s.recordedPipelines.appending(stages), queuedPipelines: s.queuedPipelines.removingFirst()), reply)
         }
     }
 }

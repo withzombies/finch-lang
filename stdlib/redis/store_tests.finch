@@ -249,3 +249,17 @@ func testGenericKvStoreSuiteOnLoopbackTcpResp3() {
         }
     }
 }
+
+@Test
+func deletingKeysCountsEachOneOnce() {
+    let engine = KvEngine.create()
+    let run = { (args: [String]) -> RespValue in engine.execute(args, database: 0, protocolVersion: 2) }
+    for name in ["a", "b", "c"] { #expect(run(["SET", name, name]) == .simpleString("OK")) }
+    #expect(run(["EXISTS", "a", "a", "x"]) == .integer(2))
+    #expect(run(["DEL", "a", "a", "b", "x"]) == .integer(2))
+    #expect(run(["GET", "a"]) == .nullValue && run(["GET", "b"]) == .nullValue)
+    #expect(run(["GET", "c"]) == .bulkString("c"))
+    #expect(run(["DEL", "c"]) == .integer(1) && run(["DEL", "c"]) == .integer(0))
+    #expect(run(["RPUSH", "list", "1"]) == .integer(1) && run(["LPOP", "list"]) == .bulkString("1"))
+    #expect(run(["EXISTS", "list"]) == .integer(0))
+}
