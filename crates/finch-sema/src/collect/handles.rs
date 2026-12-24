@@ -307,6 +307,7 @@ impl SemaContext {
                 parks("Socket.io", waits);
             SocketIsQuietMethod "isQuiet"() -> Ty::Bool, exit_safe();
             SocketCloseMethod "close"() -> Ty::Void, exit_safe();
+            SocketResetMethod "reset"() -> Ty::Void, exit_safe();
         }
 
         declare! { self, Owner::Static(WellKnown::Listener);

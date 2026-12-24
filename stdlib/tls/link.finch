@@ -80,6 +80,13 @@ impl SocketLink {
         self.socket.close()
     }
 
+    /// As `abort`, but the other end sees that the connection broke. Use it when
+    /// the other end could take what it has for the whole.
+    pub func reset() {
+        self.socket.reset()
+        self.abort()
+    }
+
     func receive(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         guard let secure = self.secure else { return self.socket.read(maxBytes: maxBytes) }
         return secure.read(maxBytes)

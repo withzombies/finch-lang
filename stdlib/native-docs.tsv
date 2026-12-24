@@ -259,6 +259,7 @@ Socket.peerEndpoint	Returns the connected peer's numeric address and port as tex
 Socket.read	Reads up to the byte limit. With a positive limit, an empty array signals end of stream. Tasks that read at once take turns.
 Socket.readByte	Returns one byte as an integer from 0 through 255, or `.err(.closed)` at end of stream.
 Socket.readLine	Removes the LF or CRLF terminator. Returns any final unterminated line, then `.err(.closed)`.
+Socket.reset	Closes the connection at once, so that the other side sees that it broke. Data that was not delivered yet is lost. Use it when the other side could take what it has for the whole. macOS can lose this signal if the other side has a full buffer, so prefer a format that marks its end.
 Socket.writeAll	Writes all UTF-8 bytes, waiting for socket capacity as needed.
 Socket.writeBytes	Writes the entire byte array, waiting for socket capacity as needed.
 StartupError	Distinguishes failure to start a service from an error returned by its state factory.

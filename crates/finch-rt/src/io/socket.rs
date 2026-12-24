@@ -790,6 +790,19 @@ impl Socket {
         self.inner.close_once();
     }
 
+    /// As `close`, but the peer sees a broken connection instead of an end. The
+    /// system drops what it has not delivered yet.
+    pub fn reset(&self) {
+        {
+            let guard = self.inner.fd.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(socket) = guard.as_ref() {
+                // Without this option the connection still closes, only politely.
+                let _ = socket.set_linger(Some(std::time::Duration::ZERO));
+            }
+        }
+        self.close();
+    }
+
     /// Returns `true` if `close()` has been called.
     pub fn is_closed(&self) -> bool {
         self.inner.closed.load(Ordering::Acquire)

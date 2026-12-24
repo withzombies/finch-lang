@@ -552,6 +552,22 @@ pub unsafe extern "C" fn rt_finch_socket_close(sock: *mut ObjHeader) {
     resource.close()
 }
 
+/// Closes `sock` without delivering what is still queued, so that the peer sees a
+/// broken connection. Never parks (exit-action safe).
+///
+/// # Safety
+/// `sock` must be null or a live `Socket` handle.
+// KANI: proof_io_absent_socket
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_finch_socket_reset(sock: *mut ObjHeader) {
+    // SAFETY: A live handle stays borrowed through this call.
+    // KANI: proof_io_absent_socket
+    let Some(resource) = (unsafe { handle_ref(sock, &SOCKET) }) else {
+        return;
+    };
+    resource.reset()
+}
+
 /// Opens a file at `path` (tries `O_RDWR`, falling back to `O_RDONLY` on read-only files).
 ///
 /// # Safety

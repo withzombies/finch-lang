@@ -157,6 +157,24 @@ mod tests {
     }
 
     #[test]
+    fn a_reset_is_an_error_for_the_peer_and_not_the_end() {
+        let listener = Listener::bind_ipv4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, listener.local_port());
+        for broken in [false, true] {
+            let client = Socket::connect_ipv4(addr).unwrap();
+            let server = listener.accept().unwrap();
+            if broken {
+                server.reset();
+                server.reset();
+            }
+            server.close();
+            assert_eq!(server.native_close_count(), 1);
+            let end = client.read_byte();
+            assert_eq!(end == Err(IoError::Closed), !broken, "{end:?}");
+        }
+    }
+
+    #[test]
     fn listener_connect_accept_and_pair_keep_descriptor_flags_and_single_close() {
         let listener = Listener::bind_ipv4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
         assert_ready(&listener.inner);

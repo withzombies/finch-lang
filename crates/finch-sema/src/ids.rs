@@ -605,6 +605,7 @@ well_known! {
     UdpDropped = 496,
     RangePosition = 497,
     RangeValue = 498,
+    SocketResetMethod = 499,
 }
 
 impl WellKnown {
@@ -662,6 +663,7 @@ impl WellKnown {
                 | Self::IntMaxMethod
                 | Self::IntClampedToMethod
                 | Self::SocketCloseMethod
+                | Self::SocketResetMethod
                 | Self::SocketIsQuietMethod
                 | Self::UdpClose
                 | Self::FileCloseMethod

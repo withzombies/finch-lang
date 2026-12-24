@@ -381,6 +381,7 @@ runtime_symbols! {
     RT_FINCH_UDP_CLOSE(Ptr) = "rt_finch_udp_close";
     RT_FINCH_SOCKET_IS_QUIET(Ptr) -> I8 = "rt_finch_socket_is_quiet";
     RT_FINCH_SOCKET_CLOSE(Ptr) = "rt_finch_socket_close";
+    RT_FINCH_SOCKET_RESET(Ptr) = "rt_finch_socket_reset";
     RT_FINCH_FILE_CLOSE(Ptr) = "rt_finch_file_close";
 
     // Codecs

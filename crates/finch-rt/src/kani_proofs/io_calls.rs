@@ -131,6 +131,10 @@ fn no_look(_: &Socket) -> bool {
     panic!("absent socket look")
 }
 #[cfg(kani)]
+fn no_socket_reset(_: &Socket) {
+    panic!("absent socket reset")
+}
+#[cfg(kani)]
 fn no_socket_close(_: &Socket) {
     panic!("absent socket close")
 }
@@ -166,6 +170,7 @@ fn absent_socket(limit: i64) {
             "a missing socket is not ready for reuse"
         );
         rt_finch_socket_close(null_mut());
+        rt_finch_socket_reset(null_mut());
     }
     assert!(
         value == dangling_mut() && error == dangling_mut() && count == u64::MAX,
@@ -189,6 +194,7 @@ fn absent_socket(limit: i64) {
 #[cfg_attr(kani, kani::stub(crate::io::socket::Socket::peer_addr, no_peer))]
 #[cfg_attr(kani, kani::stub(crate::io::socket::Socket::is_quiet, no_look))]
 #[cfg_attr(kani, kani::stub(crate::io::socket::Socket::close, no_socket_close))]
+#[cfg_attr(kani, kani::stub(crate::io::socket::Socket::reset, no_socket_reset))]
 pub(super) fn proof_io_absent_socket() {
     #[cfg(kani)]
     absent_socket(kani::any());
