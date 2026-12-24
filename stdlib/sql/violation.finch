@@ -34,11 +34,13 @@ pub enum ViolationSort: Equatable, Debug {
 /// table made without a name has one that the database chose. In SQLite it is the condition.
 /// MariaDB does not say the table of a `unique` violation.
 pub struct Violation: Equatable, Debug {
+    /// What the constraint demands. Every database tells this.
     pub let sort: ViolationSort
+    /// The table that has the constraint.
     pub let table: String? = nil
     /// The name of the constraint or the index.
     pub let name: String? = nil
-    /// Empty if the database did not say.
+    /// The columns of the constraint. Empty if the database did not say.
     pub let columns: [String] = []
     /// The message of the database, for a log. It can hold values that somebody sent.
     pub let text: String
