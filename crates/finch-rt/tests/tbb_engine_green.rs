@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use finch_abi::{BufferHeader, CallStatus, OUTCOME_HEADER_SIZE, ObjHeader};
@@ -366,11 +366,18 @@ fn one_worker_can_consume_a_wide_window_and_expand_a_single_seed() {
 }
 
 static TOGETHER: AtomicUsize = AtomicUsize::new(0);
+/// This many calls return at once before the long ones begin.
+static LIGHT: AtomicI64 = AtomicI64::new(0);
 const CORES: usize = 4;
 
 /// Computes until every core is in a call, or for 3 ms. It never gives up its
 /// thread, so two workers on one thread cannot be in a call together.
 unsafe extern "C" fn green_compute(outcome: *mut u8, _env: *mut u8, arg: *mut u8) -> u8 {
+    let x = unsafe { arg.cast::<i64>().read() };
+    if x < LIGHT.load(Ordering::SeqCst) {
+        unsafe { put(outcome, x) };
+        return 0;
+    }
     tracked(|| {
         let start = std::time::Instant::now();
         while start.elapsed() < Duration::from_millis(3) {
@@ -382,17 +389,20 @@ unsafe extern "C" fn green_compute(outcome: *mut u8, _env: *mut u8, arg: *mut u8
             std::hint::spin_loop();
         }
     });
-    unsafe { put(outcome, arg.cast::<i64>().read()) };
+    unsafe { put(outcome, x) };
     0
 }
 
 /// A task cannot leave the thread that it started on. The feeder used to give
 /// its thread to each new worker, so they gathered there and left cores idle.
+/// While the calls are light the workers do start together, and then have to
+/// part when the calls become long.
 #[test]
 #[cfg_attr(miri, ignore)] // Real threads must compute at the same time.
 fn long_calls_of_a_stage_spread_over_every_core() {
     let _lock = RUNTIME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    for ordered in [true, false] {
+    for (ordered, light) in [(true, 0), (false, 0), (true, 20), (false, 20)] {
+        LIGHT.store(light, Ordering::SeqCst);
         CUR.store(0, Ordering::SeqCst);
         TOGETHER.store(0, Ordering::SeqCst);
         let rt = Runtime::with_config(RuntimeConfig {
