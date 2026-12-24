@@ -184,8 +184,9 @@ impl Recent {
     }
 
     /// The busy tasks, if `newest` is the last window in which any worker ran.
+    /// This one may have gone on to the next window in the meantime.
     pub(crate) fn busy(self, newest: u32) -> usize {
-        let busy = if self.window == newest {
+        let busy = if self.window >= newest {
             self.before.saturating_add(self.began)
         } else if Self::follows(self.window, newest) {
             self.now

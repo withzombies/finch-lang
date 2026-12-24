@@ -3967,10 +3967,7 @@
     "before": "    other.weight <= own.weight\n        && !(",
     "after": "    !(",
     "harness": "kani_proofs::task_contracts::proof_leave_task_contract",
-    "expect": "some worker takes the task",
-    "related": [
-      "|leaves: &bool| *leaves == (other.weight <= own.weight && !(may_start(own.weight, other.weight) && may_start(own.live, other.live)))"
-    ]
+    "expect": "|leaves: &bool| *leaves == (other.weight <= own.weight && !(may_start(own.weight, other.weight) && may_start(own.live, other.live)))"
   },
   {
     "id": "spread-ignore-live",
