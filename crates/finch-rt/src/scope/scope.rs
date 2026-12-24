@@ -273,6 +273,17 @@ type Start = Box<dyn FnOnce(TaskId) + Send + 'static>;
 struct Child {
     slot: ChildSlot,
     launch: Option<Launch>,
+    /// Somebody holds the ID, for example to join the child.
+    named: bool,
+    /// `queue` still has to record the task. It may come after the child's end.
+    unrecorded: bool,
+}
+
+impl Child {
+    /// Nobody will ask for this child again, so another can have its slot.
+    fn is_over(&self) -> bool {
+        self.slot.finished && !self.named && !self.unrecorded
+    }
 }
 
 // Both operations can run user code. Catch the call before releasing the
@@ -294,6 +305,9 @@ struct ScopeInner {
     /// That child, registered but not queued. The drain runs or queues it.
     held: Option<(u64, Start)>,
     children: Vec<Child>,
+    /// IDs of children that are over. An accept loop starts any number of
+    /// children in one scope, and only the live ones may cost memory.
+    vacant: Vec<u64>,
     first_error: Option<FirstErrorSlot>,
     secondary_errors: Vec<SecondaryErrorInfo>,
     drain_waiters: Vec<WaiterHandle>,
@@ -302,8 +316,8 @@ struct ScopeInner {
 }
 
 impl ScopeInner {
-    // The vector is append-only, including after join and cancellation.
-    // Child IDs are one-based. Zero identifies the parent at the ABI.
+    // A slot never moves. A named child keeps its own, including after join
+    // and cancellation. Child IDs are one-based. Zero identifies the parent at the ABI.
     fn child_index(id: u64) -> Option<usize> {
         usize::try_from(id.checked_sub(1)?).ok()
     }
@@ -318,6 +332,30 @@ impl ScopeInner {
 
     fn launched(&mut self, id: u64) -> Option<&mut Child> {
         self.children.get_mut(Self::child_index(id)?)
+    }
+
+    fn add(&mut self, child: Child) -> u64 {
+        if let Some(id) = self.vacant.pop()
+            && let Some(slot) = self.launched(id)
+        {
+            *slot = child;
+            return id;
+        }
+        self.children.push(child);
+        self.children.len() as u64
+    }
+
+    /// Let a later child have this slot if nobody refers to it any more.
+    ///
+    /// One reference is easy to miss: the queued entry of a child that its owner
+    /// claimed. It comes after the child's end and finds the slot by ID, so it must
+    /// not meet a new child there. It cannot. The owner claims an unnamed child only
+    /// at the drain, which has closed admission, and then no slot is given out
+    /// again. A child that a worker started has used up its entry.
+    fn vacate_if_over(&mut self, id: u64) {
+        if self.launched(id).is_some_and(|child| child.is_over()) {
+            self.vacant.push(id);
+        }
     }
 }
 
@@ -405,6 +443,7 @@ impl Scope {
                 hold_next: false,
                 held: None,
                 children: Vec::new(),
+                vacant: Vec::new(),
                 first_error: None,
                 secondary_errors: Vec::new(),
                 drain_waiters: Vec::new(),
@@ -582,6 +621,7 @@ impl Scope {
             propagates_err,
             Seat::Even,
             None,
+            true,
             move |child, _| work(child),
         )
     }
@@ -595,7 +635,7 @@ impl Scope {
         seat: Seat,
         work: impl FnOnce(&ChildContext) + Send + 'static,
     ) -> bool {
-        let child = self.spawn_work(false, true, seat, None, move |child, _| {
+        let child = self.spawn_work(false, true, seat, None, true, move |child, _| {
             work(child);
             ChildOutcome::Value(Payload::Empty)
         });
@@ -608,11 +648,26 @@ impl Scope {
         propagates_err: bool,
         work: Compiled,
     ) -> Option<ChildHandle> {
+        self.spawn_generated(propagates_err, true, work)
+    }
+
+    /// The same for a child that nobody can join. Its slot is used again.
+    pub(super) fn spawn_unnamed(self: &Arc<Self>, work: Compiled) -> bool {
+        self.spawn_generated(false, false, work).is_some()
+    }
+
+    fn spawn_generated(
+        self: &Arc<Self>,
+        propagates_err: bool,
+        named: bool,
+        work: Compiled,
+    ) -> Option<ChildHandle> {
         self.spawn_work(
             propagates_err,
             propagates_err,
             Seat::Even,
             Some(work),
+            named,
             |child, work| work.map_or(ChildOutcome::Cancelled, |work| work.run(child)),
         )
     }
@@ -623,6 +678,7 @@ impl Scope {
         stops_siblings: bool,
         seat: Seat,
         compiled: Option<Compiled>,
+        named: bool,
         work: F,
     ) -> Option<ChildHandle>
     where
@@ -642,21 +698,25 @@ impl Scope {
                 drop((compiled, work));
                 return None;
             }
-            let child_id = inner.children.len() as u64 + 1;
             inner.live_count += 1;
             // Anything that would refuse the claim at the drain queues now.
             let hold =
                 std::mem::take(&mut inner.hold_next) && admit(at) == Some(SiblingAdmission::Inline);
+            let child_id = inner.add(Child {
+                slot: ChildSlot::new(propagates_err),
+                launch: None,
+                named,
+                unrecorded: true,
+            });
             let source = stops_siblings
                 .then(|| waits::register_canceller(self.id, child_id, self.owner_task_id));
-            inner.children.push(Child {
-                slot: ChildSlot::new(propagates_err),
-                launch: Some(Launch {
+            if let Some(child) = inner.launched(child_id) {
+                child.launch = Some(Launch {
                     compiled,
                     place,
                     source,
-                }),
-            });
+                });
+            }
             (child_id, hold)
         };
 
@@ -721,9 +781,12 @@ impl Scope {
         let need_cancel_notify = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let admission = inner.admission;
-            inner
-                .child_mut(child_id)
-                .is_some_and(|slot| slot.publish_task(admission, task_id))
+            let notify = inner.launched(child_id).is_some_and(|child| {
+                child.unrecorded = false;
+                child.slot.publish_task(admission, task_id)
+            });
+            inner.vacate_if_over(child_id);
+            notify
         };
         if need_cancel_notify {
             scheduler_hooks().notify_task_interrupted(task_id, Interruption::Cancelled);
@@ -890,6 +953,7 @@ impl Scope {
             }
             if newly_finished {
                 inner.live_count = inner.live_count.saturating_sub(1);
+                inner.vacate_if_over(child_id);
             }
 
             // Deadlock detection tracks possible cancellation sources in
@@ -1624,10 +1688,8 @@ pub unsafe extern "C" fn rt_scope_spawn_closure_void(
     let Some(scope) = (unsafe { scope.as_ref() }) else {
         return CallStatus::Cancel.as_u8();
     };
-    let child = scope
-        .scope
-        .spawn_compiled(false, Compiled::Closure { entry: fn_ptr, env });
-    if child.is_some() {
+    let work = Compiled::Closure { entry: fn_ptr, env };
+    if scope.scope.spawn_unnamed(work) {
         CallStatus::Ok.as_u8()
     } else {
         CallStatus::Cancel.as_u8()
@@ -1726,6 +1788,37 @@ mod tests {
             }
         });
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn a_child_without_a_name_gives_its_slot_back() {
+        let child = |named| Child {
+            slot: ChildSlot::new(false),
+            launch: None,
+            named,
+            unrecorded: true,
+        };
+        let scope = Scope::begin(None);
+        let mut inner = scope.lock();
+        assert_eq!((inner.add(child(false)), inner.add(child(true))), (1, 2));
+        // The child ends first, and then the owner records its task.
+        for id in [1, 2] {
+            inner.child_mut(id).unwrap().finished = true;
+            inner.vacate_if_over(id);
+            assert!(!inner.vacant.contains(&id));
+            inner.launched(id).unwrap().unrecorded = false;
+            inner.vacate_if_over(id);
+        }
+        assert_eq!(inner.vacant, [1]);
+        assert_eq!((inner.add(child(false)), inner.add(child(false))), (1, 3));
+        assert!(!inner.child(1).unwrap().finished);
+        // Now the other way round.
+        inner.launched(3).unwrap().unrecorded = false;
+        inner.vacate_if_over(3);
+        assert!(inner.vacant.is_empty());
+        inner.child_mut(3).unwrap().finished = true;
+        inner.vacate_if_over(3);
+        assert_eq!(inner.vacant, [3]);
     }
 
     #[test]

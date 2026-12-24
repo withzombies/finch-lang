@@ -416,6 +416,54 @@ mod tests {
     }
 
     #[test]
+    fn the_entry_of_a_claimed_child_never_meets_another_child() {
+        static RUNS: AtomicUsize = AtomicUsize::new(0);
+        // SAFETY: The captureless test closure reads no pointers.
+        unsafe extern "C" fn work(_: *mut u8, _: *mut u8) -> u8 {
+            RUNS.fetch_add(1, Ordering::Relaxed);
+            CallStatus::Ok.as_u8()
+        }
+        on_one_worker(|| {
+            let mut scope = RtScope::from_arc(Scope::begin(None));
+            let spawn = |scope: &mut RtScope| {
+                // SAFETY: The live scope supervises a captureless closure.
+                unsafe { rt_scope_spawn_closure_void(scope, work, std::ptr::null_mut()) }
+            };
+            // A worker runs the first child, and the second takes over its slot.
+            spawn(&mut scope);
+            while scope.scope.live_count() > 0 {
+                crate::sched::worker::yield_current_task();
+            }
+            for _ in 0..4 {
+                assert_eq!(spawn(&mut scope), CallStatus::Ok.as_u8());
+            }
+            assert_eq!(RUNS.load(Ordering::Relaxed), 1);
+
+            // The owner takes two of the four, whose entries stay in the queue.
+            let hooks = scheduler_hooks();
+            for left in [3, 2] {
+                hooks.set_cancel_masked(true);
+                // SAFETY: The scope is live and the mask above is this drain's.
+                let claim = unsafe { rt_scope_claim_next(&raw mut scope) };
+                assert!(!claim.is_null());
+                // SAFETY: The child is the closure above, and this is its only finish.
+                unsafe { rt_claim_finish(claim, work(std::ptr::null_mut(), std::ptr::null_mut())) };
+                hooks.set_cancel_masked(false);
+                assert_eq!(scope.scope.live_count(), left);
+                assert_eq!(
+                    spawn(&mut scope),
+                    CallStatus::Cancel.as_u8(),
+                    "a drain admits nothing"
+                );
+            }
+            // All four entries run now: two find their child, and two find nothing.
+            drain(&scope.scope);
+            assert_eq!(scope.scope.live_count(), 0);
+        });
+        assert_eq!(RUNS.load(Ordering::Relaxed), 5);
+    }
+
+    #[test]
     fn cancelling_a_claimed_child_leaves_no_signal_on_its_owner() {
         // SAFETY: The captureless test closure reads no pointers.
         unsafe extern "C" fn stops(_: *mut u8, _: *mut u8) -> u8 {
