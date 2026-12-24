@@ -34,7 +34,7 @@ impl FuncLowering<'_, '_, '_> {
         ty: &MirType,
     ) -> Result<LoweredValue, CodegenError> {
         let value = self.element_in_place(fb, [array, index], layout, ty)?;
-        let (LoweredValue::Addr { addr, size, align }, false) = (value, self.is_counted(ty)) else {
+        let LoweredValue::Addr { addr, size, align } = value else {
             return Ok(value);
         };
         let copy = Self::alloc_temp_slot(fb, size, align).1;
@@ -55,11 +55,6 @@ impl FuncLowering<'_, '_, '_> {
         layout: &TypeLayout,
         ty: &MirType,
     ) -> Result<LoweredValue, CodegenError> {
-        if self.is_counted(ty) {
-            let copy = Self::alloc_temp_slot(fb, layout.size, layout.align).1;
-            self.call_runtime(fb, symbols::RT_ARRAY_GET, &[array, index, copy])?;
-            return Ok(LoweredValue::at(fb, copy, layout));
-        }
         self.check_index(fb, [array, index], |fl, fb| {
             // Nobody writes there, because the call does not return.
             let nowhere = fb.ins().iconst(PTR_CLIF_TYPE, 0);
@@ -69,11 +64,28 @@ impl FuncLowering<'_, '_, '_> {
         let start = field_addr(fb, array, array_data_offset(layout.align));
         let distance = fb.ins().imul_imm_s(index, layout.size as i64);
         let element = fb.ins().iadd(start, distance);
-        Ok(LoweredValue::at(fb, element, layout))
+        let value = LoweredValue::at(fb, element, layout);
+        self.retain(fb, value, ty)?;
+        Ok(value)
     }
 
-    fn is_counted(&self, ty: &MirType) -> bool {
-        ty.needs_arc(self.cg.mir)
+    /// Give the new copy of an element its own claims.
+    fn retain(
+        &mut self,
+        fb: &mut FunctionBuilder<'_>,
+        value: LoweredValue,
+        ty: &MirType,
+    ) -> Result<(), CodegenError> {
+        match value {
+            LoweredValue::Scalar(handle) if ty.needs_arc(self.cg.mir) => {
+                self.call_runtime(fb, symbols::RT_RC_INC, &[handle])?;
+                Ok(())
+            }
+            LoweredValue::Addr { addr, .. } => {
+                self.for_each_reference(fb, addr, ty, [symbols::RT_RC_INC; 2])
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The byte of a string at a UTF-8 index.
