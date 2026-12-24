@@ -74,3 +74,60 @@ fn io_uring_full_sq_and_interrupted_rearm_preserve_cqes() -> io::Result<()> {
     assert_eq!(fresh.len(), 1);
     Ok(())
 }
+
+/// A request that finds no room in the ring stays in the queue of the poller
+/// and its task stays parked. So a ring of two entries serves many tasks.
+#[test]
+fn io_uring_full_ring_keeps_file_calls_waiting_without_an_error() -> io::Result<()> {
+    use crate::sched::sysmon::RuntimeConfig;
+    use crate::sched::worker::Runtime;
+
+    const TASKS: usize = 300;
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("numbers");
+    let bytes: Vec<u8> = (0..TASKS).map(|n| (n % 251) as u8).collect();
+    std::fs::write(&path, &bytes)?;
+    let file = Arc::new(std::fs::File::open(&path)?);
+
+    let rt = Runtime::with_config(RuntimeConfig {
+        worker_permits: 2,
+        ..RuntimeConfig::default()
+    })?;
+    let ring = IoUringBackend::new(IoUring::new(2)?)?;
+    let poller = Arc::new(IoUringPoller::with_backend(Backend::IoUring(Box::new(
+        ring,
+    ))));
+    let Backend::IoUring(uring) = &poller.backend else {
+        return Err(io::Error::other("this test requires io_uring"));
+    };
+    let tasks = (0..TASKS)
+        .map(|n| {
+            let (poller, file) = (Arc::clone(&poller), Arc::clone(&file));
+            rt.spawn(move || {
+                let mut byte = [0];
+                let read = poller.uring_read_at(file.as_raw_fd(), &mut byte, n as u64);
+                assert_eq!(read.map_err(|e| e.to_string()), Ok(1));
+                assert_eq!(byte, [(n % 251) as u8]);
+            })
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    // Nobody drives the ring yet, so every request is in the queue.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while uring.pending_sqes.lock().expect("queue lock").len() < TASKS {
+        assert!(Instant::now() < deadline, "a task did not queue its read");
+        std::thread::yield_now();
+    }
+    while !uring.in_flight.lock().expect("map lock").is_empty() {
+        assert!(Instant::now() < deadline, "the full ring lost a read");
+        // A full completion queue is an error for this pass alone.
+        let _ = poller.poll_once(Some(Duration::from_millis(10)));
+    }
+    for task in tasks {
+        assert_eq!(
+            task.join_blocking(),
+            crate::sched::task::TaskTerminal::Completed
+        );
+    }
+    rt.shutdown();
+    Ok(())
+}

@@ -48,6 +48,6 @@ pub extern "C" fn rt_rust_submit(key: u64, run: Option<Notify>) -> i32 {
     match runtime.blocking_pool.submit(move || run(key)) {
         Ok(_) => 0,
         Err(BlockingError::QueueFull) => 1,
-        Err(BlockingError::ShutDown | BlockingError::Cancelled) => -1,
+        Err(_) => -1,
     }
 }

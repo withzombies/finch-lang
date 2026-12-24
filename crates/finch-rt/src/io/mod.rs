@@ -1,6 +1,9 @@
 //! Nonblocking TCP and UDP sockets and reference-counted files and readers.
 
 pub mod address;
+pub(crate) mod blocking_call;
+#[cfg(all(test, not(any(kani, miri))))]
+mod blocking_tests;
 pub(crate) mod deadline;
 pub(crate) mod descriptor;
 mod dial;

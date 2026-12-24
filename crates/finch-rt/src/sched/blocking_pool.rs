@@ -40,12 +40,19 @@ pub(crate) fn claim_pending(state: &AtomicU8, dispatch: bool) -> bool {
 /// Errors returned when submitting or awaiting a blocking pool job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockingError {
-    /// Bounded queue is full or pool is shutting down.
+    /// The bounded queue is full, or others already wait in line for a place.
+    /// Only a caller that cannot wait gets this answer.
     QueueFull,
     /// Pool has shut down.
     ShutDown,
     /// Calling task was cancelled while waiting for the blocking job.
     Cancelled,
+    /// The limit of the call passed first.
+    TimedOut,
+    /// The system started no thread and the pool has none that could do the job.
+    NoThread,
+    /// The job ended without a result, because it panicked.
+    Failed,
 }
 
 struct JobWaiter {
@@ -220,6 +227,18 @@ impl<W> Admissions<W> {
         ticket
     }
 
+    /// A new ticket stands at the end and a granted one at the front. Search
+    /// from both sides, so that a long line costs neither of them a full scan.
+    fn position(&self, ticket: &Arc<()>) -> Option<usize> {
+        let is = |i: &usize| {
+            self.0
+                .get(*i)
+                .is_some_and(|(key, _)| Arc::ptr_eq(key, ticket))
+        };
+        let last = self.0.len().checked_sub(1)?;
+        (0..=last / 2).find_map(|i| [i, last - i].into_iter().find(is))
+    }
+
     pub(crate) fn owns(&self, ticket: Option<&Arc<()>>) -> bool {
         match (ticket, self.0.front()) {
             (Some(key), Some((head, _))) => Arc::ptr_eq(key, head),
@@ -229,13 +248,13 @@ impl<W> Admissions<W> {
     }
 
     pub(crate) fn register(&mut self, ticket: &Arc<()>, waiter: Option<W>) {
-        if let Some((_, slot)) = self.0.iter_mut().find(|(key, _)| Arc::ptr_eq(key, ticket)) {
+        if let Some((_, slot)) = self.position(ticket).and_then(|i| self.0.get_mut(i)) {
             *slot = waiter;
         }
     }
 
     pub(crate) fn remove(&mut self, ticket: &Arc<()>) {
-        if let Some(i) = self.0.iter().position(|(key, _)| Arc::ptr_eq(key, ticket)) {
+        if let Some(i) = self.position(ticket) {
             self.0.remove(i);
         }
     }
@@ -383,8 +402,8 @@ impl BlockingPool {
         Admission { pool: self, ticket }
     }
 
-    /// Owned resolver jobs permit immediate cancellation. Unlike generic
-    /// FFI callers, their unopened arguments can be dropped on this task.
+    /// Drop a job that has not started on this task and give its place to the
+    /// next in line. The job must own everything that it uses.
     pub(crate) fn cancel_queued<T: Send + 'static>(&self, handle: &BlockingJobHandle<T>) {
         let Some(ticket) = &handle.ticket else { return };
         if !handle.try_cancel_before_start() {
@@ -479,7 +498,7 @@ impl BlockingPool {
                 // uses the native stack. No green-thread wait runs there.
                 match super::native::on_worker(|| self.spawn_worker(q.workers.len())) {
                     Ok(worker) => q.workers.push(worker),
-                    Err(_) if q.workers.is_empty() => return Err(BlockingError::QueueFull),
+                    Err(_) if q.workers.is_empty() => return Err(BlockingError::NoThread),
                     Err(_) => {} // The existing workers can still drain the queue.
                 }
             }
@@ -758,5 +777,120 @@ mod tests {
         assert_eq!(skipped_ran.load(Ordering::Acquire), 0);
         assert_eq!(pool.skipped_cancelled_jobs(), 1);
         assert_eq!(dropped_flag.load(Ordering::Acquire), 2);
+    }
+
+    unsafe extern "C" fn never(_: *mut std::ffi::c_void) -> ! {
+        std::process::abort()
+    }
+
+    /// Follow the parking protocol of the scheduler on an OS thread. Miri
+    /// cannot switch stacks, but the queue sees the same calls and wakes.
+    struct Parker(Arc<Task>);
+
+    impl Parker {
+        fn new() -> Self {
+            let task = Task::unstarted(
+                crate::sched::task::TaskId::next(),
+                Box::new(|| ()),
+                never,
+                false,
+            );
+            task.park.claim_runnable().unwrap();
+            Self(task)
+        }
+
+        fn wait(&self, register: impl FnOnce(Arc<Task>, u64, EnqueueCallback) -> bool) {
+            use crate::sched::park::ParkCommit;
+            let (send, woken) = std::sync::mpsc::channel();
+            let enqueue: EnqueueCallback = Arc::new(move |_| send.send(()).unwrap());
+            let generation = self.0.park.prepare_wait();
+            if register(self.0.clone(), generation, enqueue) {
+                self.0.park.abort_wait_before_switch(generation);
+                return;
+            }
+            if self.0.park.commit_park_after_switch(generation) == ParkCommit::Parked {
+                // Miri has no clock here and reports a lost wake as a deadlock.
+                let woke = if cfg!(miri) {
+                    woken.recv().is_ok()
+                } else {
+                    let limit = std::time::Duration::from_secs(60);
+                    woken.recv_timeout(limit).is_ok()
+                };
+                assert!(woke, "nobody woke the waiter");
+            }
+            self.0.park.claim_runnable().unwrap();
+            self.0.park.retire_after_resume(generation);
+        }
+    }
+
+    #[test]
+    fn a_crowded_queue_loses_no_wake_and_gives_every_place_back() {
+        let pool = Arc::new(BlockingPool::new(2, 1));
+        let ran = Arc::new(AtomicUsize::new(0));
+        let threads: Vec<_> = (0..4)
+            .map(|n| {
+                let (pool, ran) = (pool.clone(), ran.clone());
+                std::thread::spawn(move || {
+                    let parker = Parker::new();
+                    let mut expected = 0;
+                    for round in 0..3 {
+                        let ticket = pool.admission();
+                        while !ticket.ready() {
+                            parker.wait(|t, g, e| ticket.register_task_waiter(t, g, e));
+                        }
+                        // Some callers leave with the grant, some after they
+                        // submitted. Both must hand the place to the next one.
+                        if (n + round) % 4 == 0 {
+                            continue;
+                        }
+                        let ran = ran.clone();
+                        let input = Box::new(n);
+                        let job = ticket
+                            .submit(move || {
+                                ran.fetch_add(1, Ordering::Relaxed);
+                                *input
+                            })
+                            .unwrap();
+                        if (n + round) % 4 == 1 {
+                            pool.cancel_queued(&job);
+                        }
+                        let answer = loop {
+                            if let Some(answer) = job.try_take_completion() {
+                                break answer;
+                            }
+                            parker.wait(|t, g, e| job.register_task_waiter(t, g, e));
+                        };
+                        assert!(answer.is_none_or(|value| value == n));
+                        expected += usize::from(answer.is_some());
+                    }
+                    expected
+                })
+            })
+            .collect();
+        let expected: usize = threads.into_iter().map(|t| t.join().unwrap()).sum();
+        assert!(pool.queue.0.lock().unwrap().waiting.0.is_empty());
+        assert_eq!(pool.queued_jobs(), 0);
+        pool.shutdown();
+        assert_eq!(ran.load(Ordering::Relaxed), expected);
+    }
+
+    #[test]
+    fn a_ticket_is_found_anywhere_in_a_long_line() {
+        let mut line = Admissions::new();
+        let tickets: Vec<_> = (0..7).map(|_| line.push()).collect();
+        for (n, ticket) in tickets.iter().enumerate() {
+            assert_eq!(line.position(ticket), Some(n));
+            line.register(ticket, Some(n));
+        }
+        for gone in [3, 6, 0] {
+            line.remove(&tickets[gone]);
+            assert_eq!(line.position(&tickets[gone]), None);
+        }
+        for next in [1, 2, 4, 5] {
+            assert!(line.owns(Some(&tickets[next])));
+            assert_eq!(line.notify_head(true), Some(next));
+            line.remove(&tickets[next]);
+        }
+        assert_eq!(line.position(&tickets[1]), None);
     }
 }

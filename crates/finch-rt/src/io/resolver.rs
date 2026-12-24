@@ -14,6 +14,7 @@ use crate::sched::blocking_pool::{BlockingError, BlockingPool};
 
 use super::IoError;
 use super::address::{Host, classify_host};
+use super::blocking_call;
 use super::deadline::Deadline;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,33 +190,15 @@ pub(crate) fn resolve_with<F>(
 where
     F: FnOnce(String) -> Result<Vec<SocketAddr>, ResolveError> + Send + 'static,
 {
-    deadline.remaining()?;
-    let ticket = pool.admission();
-    while !ticket.ready() {
-        deadline.remaining()?;
-        deadline.wait_capacity(&ticket)?;
-    }
-    // The admission stays at the head until we submit or leave this
-    // scope, even if cancellation arrives after the grant.
-    deadline.remaining()?;
-    let name = host.to_owned();
-    let handle = ticket.submit(move || resolve(name)).map_err(|e| match e {
+    blocking_call::run(pool, Some(deadline), || {
+        let name = host.to_owned();
+        move || resolve(name)
+    })
+    .map_err(|error| match error {
         BlockingError::Cancelled => ResolveError::Cancelled,
-        BlockingError::QueueFull | BlockingError::ShutDown => {
-            ResolveError::ResolverFailure(libc::EIO)
-        }
-    })?;
-    let result = (|| loop {
-        deadline.remaining()?;
-        if let Some(result) = handle.try_take_completion() {
-            return result.unwrap_or(Err(ResolveError::ResolverFailure(libc::EIO)));
-        }
-        deadline.wait_job(&handle)?;
-    })();
-    if result.is_err() {
-        pool.cancel_queued(&handle);
-    }
-    result
+        BlockingError::TimedOut => ResolveError::TimedOut,
+        _ => ResolveError::ResolverFailure(libc::EIO),
+    })?
 }
 
 pub(crate) fn system(name: &str, deadline: Deadline) -> Result<Vec<SocketAddr>, ResolveError> {

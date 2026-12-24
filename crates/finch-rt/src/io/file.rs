@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
-use crate::ffi::bridge::call_blocking_owned;
+use crate::ffi::bridge::{call_blocking_owned, call_blocking_with};
 use crate::io::socket::IoError;
 use crate::sched::blocking_pool::BlockingError;
 #[cfg(all(target_os = "linux", not(any(miri, kani))))]
@@ -67,8 +67,11 @@ fn check_file_deadline(limit: Option<std::time::Instant>) -> Result<(), IoError>
 fn map_blocking_err(err: BlockingError) -> IoError {
     match err {
         BlockingError::Cancelled => IoError::Cancelled,
-        BlockingError::QueueFull => IoError::WouldBlock,
+        BlockingError::TimedOut => IoError::TimedOut,
         BlockingError::ShutDown => IoError::Closed,
+        BlockingError::Failed => IoError::Os(libc::EIO),
+        // A file call waits for a place, so only a missing thread remains.
+        BlockingError::QueueFull | BlockingError::NoThread => IoError::Os(libc::EAGAIN),
     }
 }
 
@@ -458,24 +461,28 @@ impl File {
             }
         }
         let file = self.clone();
-        let owned = buf.to_vec();
-        call_blocking_owned(move || {
-            let lease = file.wait_for_stream()?;
-            let raw_fd = lease.as_raw_fd();
-            loop {
-                check_file_deadline(deadline)?;
-                // SAFETY: `raw_fd` is guarded live and `owned` is a valid readable slice.
-                // KANI: proof_file_c_abi_slice_and_path_guards
-                let n =
-                    unsafe { libc::write(raw_fd, owned.as_ptr().cast::<c_void>(), owned.len()) };
-                if n >= 0 {
-                    return Ok(n as usize);
+        // A task that waits for a place does not hold a second copy.
+        call_blocking_with(|| {
+            let owned = buf.to_vec();
+            move || {
+                let lease = file.wait_for_stream()?;
+                let raw_fd = lease.as_raw_fd();
+                loop {
+                    check_file_deadline(deadline)?;
+                    // SAFETY: `raw_fd` is guarded live and `owned` is a valid readable slice.
+                    // KANI: proof_file_c_abi_slice_and_path_guards
+                    let n = unsafe {
+                        libc::write(raw_fd, owned.as_ptr().cast::<c_void>(), owned.len())
+                    };
+                    if n >= 0 {
+                        return Ok(n as usize);
+                    }
+                    let err = last_errno();
+                    if err == libc::EINTR {
+                        continue;
+                    }
+                    return Err(IoError::from_errno(err));
                 }
-                let err = last_errno();
-                if err == libc::EINTR {
-                    continue;
-                }
-                return Err(IoError::from_errno(err));
             }
         })
         .map_err(map_blocking_err)?

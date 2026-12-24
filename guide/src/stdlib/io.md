@@ -72,6 +72,11 @@ Each `file.reader()` gets an independent position at byte zero, or at the byte
 in `file.reader(at:)`, and retains the same open file. Closing the file also closes every reader, including
 one with buffered data. See [when a file closes](../files-and-networking.md#when-does-the-file-close).
 
+Any number of tasks can use files at once. The system works on a limited
+number of calls at a time, and the other tasks wait in line. A cancellation or
+the end of [`tasks.withTimeout`](tasks.md) ends that wait too. Closing a file
+never waits in line, so the last release of a file is always immediate.
+
 ### `io.File`
 
 | Member | Signature | Safe in `onExit` | Description |

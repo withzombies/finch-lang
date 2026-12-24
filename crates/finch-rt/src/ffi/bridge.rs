@@ -24,6 +24,7 @@ use core::ffi::c_void;
 use std::sync::Arc;
 
 pub use crate::collections::pin::FfiBorrowGuard;
+use crate::io::blocking_call;
 use crate::sched::blocking_pool::BlockingError;
 use crate::sched::context::{NativeThunkFn, call_on_native_stack};
 use crate::sched::worker::{
@@ -140,6 +141,7 @@ pub unsafe fn call_direct(thunk: NativeThunkFn, arg: *mut c_void) -> FfiCallOutc
 
 /// Runs an owned blocking closure on the active runtime's bounded `BlockingPool`,
 /// parking the current green thread cooperatively until completion or cancellation.
+/// If the queue of the pool is full, the task waits in line for a place.
 /// Outside a green thread, the calling OS thread runs the closure directly.
 ///
 /// If the calling green thread is cancelled *before* the pool dispatches the job, the job
@@ -150,58 +152,36 @@ where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
+    call_blocking_with(|| job)
+}
+
+/// Like [`call_blocking_owned`], but `prepare` builds the job when the pool has
+/// a place for it. Copy the caller's buffers there.
+pub(crate) fn call_blocking_with<T, F>(prepare: impl FnOnce() -> F) -> Result<T, BlockingError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
     // Only a Finch task can park. A host thread (including a pool worker
     // making a nested call) must not borrow a different runtime's pool.
     // That pool could be full, waiting on this very job, or shutting down.
-    let Some(task) = current_task() else {
-        return Ok(job());
-    };
-    let Some(rt) = active_runtime_inner() else {
-        return Ok(job());
+    let (Some(_), Some(rt)) = (current_task(), active_runtime_inner()) else {
+        return Ok(prepare()());
     };
     let deadline = crate::scope::deadline::current();
-    if task.park.is_cancel_active() || crate::scope::deadline::expired_at(deadline) {
+    if crate::scope::deadline::expired_at(deadline) {
         return Err(BlockingError::Cancelled);
     }
-
-    let handle = rt.blocking_pool.submit(move || {
-        if crate::scope::deadline::expired_at(deadline) {
-            Err(BlockingError::Cancelled)
-        } else {
-            Ok(job())
+    blocking_call::run(&rt.blocking_pool, None, || {
+        let job = prepare();
+        move || {
+            if crate::scope::deadline::expired_at(deadline) {
+                Err(BlockingError::Cancelled)
+            } else {
+                Ok(job())
+            }
         }
-    })?;
-    let wait_gen = task.park.prepare_wait();
-    let already_done =
-        handle.register_task_waiter(Arc::clone(&task), wait_gen, rt.enqueue_callback());
-    if already_done {
-        let _ = task.park.abort_wait_before_switch(wait_gen);
-        return handle
-            .take_result()
-            .unwrap_or(Err(BlockingError::Cancelled));
-    }
-
-    // Recheck cancellation after publishing waiter.
-    if task.park.is_cancel_active() {
-        handle.clear_task_waiter();
-        let _ = handle.try_cancel_before_start();
-        let _ = task.park.abort_wait_before_switch(wait_gen);
-        return Err(BlockingError::Cancelled);
-    }
-
-    let outcome = park_current_task(wait_gen);
-    handle.clear_task_waiter();
-    if let Some(result) = handle.take_result() {
-        // Preserve completed side effect even if cancellation raced at the end!
-        return result;
-    }
-    if outcome.cancel_requested {
-        let _ = handle.try_cancel_before_start();
-        return Err(BlockingError::Cancelled);
-    }
-    handle
-        .take_result()
-        .unwrap_or(Err(BlockingError::Cancelled))
+    })?
 }
 
 /// An opaque argument record transferred to one pool worker.
@@ -260,9 +240,17 @@ pub unsafe extern "C" fn rt_ffi_call_blocking(
         unsafe { invoke_native_thunk_checked(Some(thunk_fn), ptr.0) }
     }) {
         Ok(rc) => rc,
-        Err(BlockingError::Cancelled) => -libc::ECANCELED,
-        Err(BlockingError::QueueFull) => -libc::EAGAIN,
-        Err(BlockingError::ShutDown) => -libc::ESHUTDOWN,
+        Err(error) => refused(error),
+    }
+}
+
+const fn refused(error: BlockingError) -> i32 {
+    match error {
+        BlockingError::Cancelled => -libc::ECANCELED,
+        BlockingError::TimedOut => -libc::ETIMEDOUT,
+        BlockingError::QueueFull | BlockingError::NoThread => -libc::EAGAIN,
+        BlockingError::ShutDown => -libc::ESHUTDOWN,
+        BlockingError::Failed => -libc::EIO,
     }
 }
 
@@ -289,9 +277,7 @@ where
     }
     let handle = match ticket.submit(job) {
         Ok(handle) => handle,
-        Err(BlockingError::ShutDown) => return -libc::ESHUTDOWN,
-        Err(BlockingError::QueueFull) => return -libc::EAGAIN,
-        Err(BlockingError::Cancelled) => return -libc::ECANCELED,
+        Err(error) => return refused(error),
     };
     loop {
         // The completion mutex publishes all the worker's out-parameter writes.

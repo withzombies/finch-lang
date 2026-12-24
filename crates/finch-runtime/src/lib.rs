@@ -109,7 +109,8 @@ pub fn is_cancelled() -> bool {
 ///
 /// # Errors
 ///
-/// A full queue returns [`WouldBlock`](io::ErrorKind::WouldBlock) immediately.
+/// A full queue returns [`WouldBlock`](io::ErrorKind::WouldBlock) immediately,
+/// also when Finch tasks already wait in line for a place.
 /// Other errors come from registration, pool availability or the job itself.
 pub async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> io::Result<T> + Send + 'static,

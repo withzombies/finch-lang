@@ -174,7 +174,8 @@ invokes a callback on a separate worker needs a similar
 It does not extend the lifetime of the bytes. Rust rejects the escaping
 borrow when Cargo checks the adapter.
 
-The pool has bounded capacity. When its queue is full, submission returns
+The pool has bounded capacity. When its queue is full, or Finch tasks already
+wait in line for it, submission returns
 `io::ErrorKind::WouldBlock` immediately. Handle that case before converting
 the error to a string if callers need to retry. Bound demand at the
 source, for example with a [Finch worker quota](stdlib/tasks.md).

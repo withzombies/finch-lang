@@ -390,3 +390,21 @@ func lateStatements(_ path: String) -> Result<Void, sql.SqlError> {
     pool.close()
     return .ok(())
 }
+
+@Test
+func sqliteTwoThousandTasksShareAPool() {
+    let done = tempfile.withTempDir { (folder) -> Result<Void, fs.FsError> in
+        withCounter(folder.path()) { (_, pool) in
+            let good = Atomic(0)
+            withScope { scope in
+                for _ in 0..<2000 {
+                    scope.spawn { if counter(pool) == .ok(0) { _ = good.add(1) } }
+                }
+            }
+            #expect(good.read() == 2000)
+            return .ok(())
+        }
+        return .ok(())
+    }
+    #expect(done.isOk)
+}

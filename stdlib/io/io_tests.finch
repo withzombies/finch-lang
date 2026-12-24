@@ -460,3 +460,37 @@ func readsFromOffsets(_ folder: String) -> Result<Void, IOError> {
     #expect(file.size() == .err(.closed) && file.reader(at: 0).isErr && early.readLine() == .err(.closed))
     return .ok(())
 }
+
+// Each task opens, writes, measures and reads its own file object. Far more
+// calls arrive at once than there are threads for blocking calls.
+func useOwnFile(_ path: String) -> Result<Bool, IOError> {
+    let file = File.open(path)?
+    file.writeAll("robin\n")?
+    let size = file.size()?
+    let part = (file.reader(at: 6)?).readBytes(maxBytes: 100)?
+    return .ok(size == 12 && part.count == 6 && file.readLine()? == "finch")
+}
+
+@Test
+func twoThousandTasksUseFilesAtOnce() {
+    let done = tempfile.withTempDir { (dir) -> Result<Void, fs.FsError> in
+        let path = dir.childPath("birds.txt")
+        fs.writeString(path, "robin\nfinch\n")?
+        let good = Atomic(0)
+        let errors = Mutex<[String]>([])
+        withScope { scope in
+            for _ in 0..<2000 {
+                scope.spawn {
+                    match useOwnFile(path) {
+                        case .ok(true) => { _ = good.add(1) }
+                        case let other => { _ = errors.update { list in list.appending(f"{other!r}") } }
+                    }
+                }
+            }
+        }
+        #expect(errors.withLock { list in (list, list.prefix(3)) } == [])
+        #expect(good.read() == 2000)
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
