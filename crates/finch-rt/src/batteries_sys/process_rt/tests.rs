@@ -227,11 +227,19 @@ fn unrelated_child_does_not_hold_another_jobs_pipe_open() {
     child.stdin_mode = STDIN_MODE_INTERACTIVE;
     let held = Job::begin(child, Mode::Interactive).unwrap();
     drop(writer);
-    let eof = reader.read(&mut [0; 1]);
+    // A fork that becomes the program closes its descriptors one after another, and
+    // `begin` returns when one of them is closed. So this one can close a little
+    // later. If the program inherits it, it stays open as long as `held` lives.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut eof = reader.read(&mut [0; 1]);
+    while eof.is_err() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+        eof = reader.read(&mut [0; 1]);
+    }
     drop(held);
     assert!(
         matches!(eof, Ok(0)),
-        "unrelated writer delayed EOF: {eof:?}"
+        "an unrelated child holds the writer: {eof:?}"
     );
 
     let mut inherited = spec(script("read line && echo out-$line && echo err-$line >&2"));
