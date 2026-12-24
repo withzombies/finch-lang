@@ -261,6 +261,7 @@ standard_modules! {
         "sqlite/ended_transaction_tests",
         "sqlite/worker_tests",
         "sqlite/batch_tests",
+        "sqlite/insert_id_tests",
         "sqlite/writer_tests",
         "sqlite/kit_tests",
     ],

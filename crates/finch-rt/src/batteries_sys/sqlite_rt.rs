@@ -153,7 +153,7 @@ pub(crate) fn sqlite_busy_cap(local: i32, left_ms: Option<i64>, task_waits: bool
 
 #[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
 mod os_impl {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
     use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
@@ -163,6 +163,7 @@ mod os_impl {
         Api, Connection, End, Kept, OpenRows, OwnedStmt, SQLITE_DONE, SQLITE_OK, SQLITE_ROW,
         read_block, read_row,
     };
+    use crate::batteries_sys::sqlite_text::{insert_target, sql_tokens};
 
     use super::*;
 
@@ -242,6 +243,11 @@ mod os_impl {
         fn sqlite3_changes(db: *mut Sqlite3Db) -> c_int;
         fn sqlite3_total_changes(db: *mut Sqlite3Db) -> c_int;
         fn sqlite3_last_insert_rowid(db: *mut Sqlite3Db) -> i64;
+        fn sqlite3_update_hook(
+            db: *mut Sqlite3Db,
+            hook: extern "C" fn(*mut c_void, c_int, *const c_char, *const c_char, i64),
+            context: *mut c_void,
+        ) -> *mut c_void;
     }
 
     /// The real SQLite.
@@ -534,6 +540,50 @@ mod os_impl {
             .into_owned()
     }
 
+    /// What the statement that runs on this thread inserts.
+    #[derive(Default)]
+    struct Inserts {
+        table: Vec<u8>,
+        happened: bool,
+    }
+
+    thread_local! {
+        static INSERTS: RefCell<Inserts> = RefCell::default();
+    }
+
+    /// SQLite calls this for each row that a statement or its triggers change.
+    /// The row id of the last insert alone says nothing: it is still there
+    /// after an UPDATE, and an insert into another table can give the same one.
+    extern "C" fn note_change(
+        _: *mut c_void,
+        operation: c_int,
+        _: *const c_char,
+        table: *const c_char,
+        _: i64,
+    ) {
+        const SQLITE_INSERT: c_int = 18;
+        if operation != SQLITE_INSERT || table.is_null() {
+            return;
+        }
+        // SAFETY: SQLite passes NUL-terminated text that lives during the call.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        let table = unsafe { CStr::from_ptr(table) }.to_bytes();
+        let _ = INSERTS.try_with(|inserts| {
+            if let Ok(mut inserts) = inserts.try_borrow_mut() {
+                inserts.happened = inserts.happened || inserts.table.eq_ignore_ascii_case(table);
+            }
+        });
+    }
+
+    /// Notes the inserts into `table` from now on.
+    fn watch_inserts(table: &[u8]) {
+        INSERTS.with_borrow_mut(|inserts| {
+            inserts.happened = false;
+            inserts.table.clear();
+            inserts.table.extend_from_slice(table);
+        });
+    }
+
     pub(super) fn open_db(path: &str, open_flags: i32) -> Result<i64, (u8, String)> {
         let cpath = CString::new(path)
             .map_err(|_| (SQL_BRIDGE_INPUT, "sqlite path contains NUL".to_owned()))?;
@@ -556,6 +606,10 @@ mod os_impl {
             return Err((sqlite_rc_to_u8(rc), msg));
         }
 
+        // SAFETY: The database is open. The hook needs no context, and works
+        // on any thread.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        unsafe { sqlite3_update_hook(raw, note_change, core::ptr::null_mut()) };
         CONNECTIONS
             .open(Arc::new(Mutex::new(SqliteConn {
                 // SAFETY: The database is open, and only this value closes it.
@@ -665,47 +719,6 @@ mod os_impl {
             SQL_BRIDGE_STATEMENT,
             "expected one SQLite statement, use execBatch for multiple statements".to_owned(),
         )
-    }
-
-    /// Separate keywords, quoted tokens and punctuation, skipping SQLite
-    /// whitespace and comments. Doubled quote escapes form adjacent quoted
-    /// tokens, which also keeps every embedded semicolon inside a token.
-    fn sql_tokens(mut sql: &[u8]) -> impl Iterator<Item = &[u8]> {
-        std::iter::from_fn(move || {
-            loop {
-                sql = sql.trim_ascii_start();
-                if let Some(rest) = sql.strip_prefix(b"--") {
-                    sql = rest.splitn(2, |&b| b == b'\n').nth(1).unwrap_or_default();
-                    continue;
-                }
-                if let Some(rest) = sql.strip_prefix(b"/*") {
-                    let end = rest.windows(2).position(|w| w == b"*/")?;
-                    sql = &rest[end + 2..];
-                    continue;
-                }
-                if let Some(rest) = sql.strip_prefix(b"\xef\xbb\xbf") {
-                    sql = rest;
-                    continue;
-                }
-                let (&first, rest) = sql.split_first()?;
-                let len = match first {
-                    b'\'' | b'"' | b'`' | b'[' => {
-                        let quote = if first == b'[' { b']' } else { first };
-                        rest.iter()
-                            .position(|&b| b == quote)
-                            .map_or(sql.len(), |i| i + 2)
-                    }
-                    b'a'..=b'z' | b'A'..=b'Z' => sql
-                        .iter()
-                        .take_while(|b| b.is_ascii_alphabetic() || **b == b'_')
-                        .count(),
-                    _ => 1,
-                };
-                let (token, tail) = sql.split_at(len);
-                sql = tail;
-                return Some(token);
-            }
-        })
     }
 
     /// The tokens after the keyword, if the first statement is a PRAGMA.
@@ -882,7 +895,7 @@ mod os_impl {
     #[derive(Default)]
     struct Outcome {
         changes: i64,
-        last_rowid: i64,
+        last_rowid: Option<i64>,
         columns: Vec<String>,
         rows: Vec<Vec<SqlValue>>,
     }
@@ -898,8 +911,16 @@ mod os_impl {
             &mut self,
             db: *mut Sqlite3Db,
             stmt: *mut Sqlite3Stmt,
+            text: &[u8],
             budget: &mut StatementBudget,
         ) -> Result<(), (u8, String)> {
+            let target = insert_target(text);
+            if let Some(table) = target {
+                watch_inserts(table);
+            }
+            // SAFETY: `db` is live.
+            // KANI: proof_batt_sys_sqlite_tlv_and_flags
+            let rowid_before = unsafe { sqlite3_last_insert_rowid(db) };
             // SAFETY: `db` is live.
             // KANI: proof_batt_sys_sqlite_tlv_and_flags
             let changes_before = unsafe { sqlite3_total_changes(db) };
@@ -937,7 +958,14 @@ mod os_impl {
                 self.changes = self.changes.saturating_add(i64::from(ch));
                 // SAFETY: `db` is live.
                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                self.last_rowid = unsafe { sqlite3_last_insert_rowid(db) };
+                let rowid = unsafe { sqlite3_last_insert_rowid(db) };
+                // A virtual table does not call the hook, but its new row
+                // usually has another number.
+                if target.is_some()
+                    && (rowid != rowid_before || INSERTS.with_borrow(|inserts| inserts.happened))
+                {
+                    self.last_rowid = Some(rowid);
+                }
             }
             if let Some(cols) = cols.filter(|cols| !cols.is_empty()) {
                 self.columns = cols;
@@ -1033,7 +1061,7 @@ mod os_impl {
             // KANI: proof_batt_sys_sqlite_tlv_and_flags
             unsafe {
                 bind_params(db, stmt, values)?;
-                outcome.run(db, stmt, &mut budget)?;
+                outcome.run(db, stmt, text, &mut budget)?;
             }
         }
         if let Some(place) = place {
@@ -1065,7 +1093,7 @@ mod os_impl {
                 // SAFETY: Both are live. The statement ends after this block,
                 // and before the next one is prepared.
                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                unsafe { outcome.run(db, prepared.stmt, &mut budget)? };
+                unsafe { outcome.run(db, prepared.stmt, rem, &mut budget)? };
             }
             if next <= offset {
                 break;

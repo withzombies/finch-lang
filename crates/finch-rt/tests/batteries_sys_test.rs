@@ -227,6 +227,7 @@ fn miri_safe_watch_sqlite_http_c_abi_stubs_and_errors() {
         assert_eq!(qb[0], WIRE_OK);
         let mut r = WireReader::new(&qb[1..]);
         let _changes = r.read_i64_be().unwrap();
+        let _ = r.read_u8().unwrap();
         let _rowid = r.read_i64_be().unwrap();
         assert_eq!(r.read_u32_be().unwrap(), 1);
         assert_eq!(r.read_len_prefixed_str().unwrap(), "val");
@@ -862,6 +863,7 @@ fn native_sqlite_real_queries_tlv_and_readonly() {
     assert_eq!(batch_res[0], WIRE_OK);
     let mut br = WireReader::new(&batch_res[1..]);
     assert_eq!(br.read_i64_be().unwrap(), 1); // 1 row inserted
+    assert_eq!(br.read_u8().unwrap(), 1);
     assert_eq!(br.read_i64_be().unwrap(), 1); // last_insert_rowid == 1
 
     // Parameterized INSERT testing all 5 types + empty text & empty blob (must NOT become NULL!).
@@ -883,6 +885,7 @@ fn native_sqlite_real_queries_tlv_and_readonly() {
     assert_eq!(ins_res[0], WIRE_OK);
     let mut ir = WireReader::new(&ins_res[1..]);
     assert_eq!(ir.read_i64_be().unwrap(), 1);
+    assert_eq!(ir.read_u8().unwrap(), 1);
     assert_eq!(ir.read_i64_be().unwrap(), 2);
 
     // Parameterized empty text & empty blob insert
@@ -910,6 +913,7 @@ fn native_sqlite_real_queries_tlv_and_readonly() {
     assert_eq!(sel_res[0], WIRE_OK);
     let mut sr = WireReader::new(&sel_res[1..]);
     let _changes = sr.read_i64_be().unwrap();
+    let _ = sr.read_u8().unwrap();
     let _rowid = sr.read_i64_be().unwrap();
     let col_count = sr.read_u32_be().unwrap();
     assert_eq!(col_count, 6);
@@ -939,6 +943,7 @@ fn native_sqlite_real_queries_tlv_and_readonly() {
             .to_bytes();
     let mut sr3 = WireReader::new(&sel_res3[1..]);
     let _ = sr3.read_i64_be().unwrap();
+    let _ = sr3.read_u8().unwrap();
     let _ = sr3.read_i64_be().unwrap();
     for _ in 0..sr3.read_u32_be().unwrap() {
         let _ = sr3.read_len_prefixed_str().unwrap();

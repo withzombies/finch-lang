@@ -152,6 +152,7 @@ func decodeQueryResultWire(_ wire: [UInt8]) -> Result<sql.QueryResult, sql.SqlEr
     let r = bytes.ByteReader.fromBytes(wire)
     let _ = r.readU8()
     let changes = Int(mapPack(r.readI64BE(), "truncated sqlite changes")?)
+    let hasRowId = mapPack(r.readU8(), "truncated sqlite last_insert_rowid")? != 0
     let lastRowId = Int(mapPack(r.readI64BE(), "truncated sqlite last_insert_rowid")?)
     let colCount = Int(mapPack(r.readU32BE(), "truncated sqlite column count")?)
     var colNames: [String] = []
@@ -179,7 +180,7 @@ func decodeQueryResultWire(_ wire: [UInt8]) -> Result<sql.QueryResult, sql.SqlEr
         rows = rows.appending(sql.SqlRow(columns: colNames, values: vals))
         rowIdx += 1
     }
-    let lastId: Int? = if lastRowId > 0 { .some(lastRowId) } else { nil }
+    let lastId: Int? = if hasRowId { .some(lastRowId) } else { nil }
     return .ok(sql.QueryResult(columns: cols, rows: rows, rowsAffected: changes, lastInsertId: lastId))
 }
 

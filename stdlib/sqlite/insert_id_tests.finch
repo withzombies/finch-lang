@@ -1,0 +1,41 @@
+// The id of a new row belongs to the statement that inserted it, and to no later one.
+
+@Test
+func sqliteOnlyAnInsertReturnsAnId() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE birds (id INTEGER PRIMARY KEY, name TEXT UNIQUE); CREATE TABLE \"my log\" (id INTEGER PRIMARY KEY, what TEXT)")?
+    let id = { (text: String) -> Result<Int?, sql.SqlError> in sql.exec(db, text).map { done in done.lastInsertId } }
+    #expect(id("INSERT INTO birds VALUES (7, 'wren')") == .ok(.some(7)))
+    #expect(id("UPDATE birds SET name = 'robin'") == .ok(nil))
+    #expect(id("INSERT INTO birds VALUES (-5, 'finch')") == .ok(.some(-5)))
+    #expect(id("INSERT INTO birds VALUES (0, 'crow')") == .ok(.some(0)))
+    #expect(id("DELETE FROM birds WHERE id = -5") == .ok(nil))
+    // Nothing is inserted here.
+    #expect(id("INSERT OR IGNORE INTO birds VALUES (9, 'crow')") == .ok(nil))
+    #expect(id("INSERT INTO birds VALUES (9, 'crow') ON CONFLICT (name) DO UPDATE SET name = 'rook'") == .ok(nil))
+    #expect(id("INSERT INTO birds SELECT 10, 'owl' WHERE 0") == .ok(nil))
+    // Another table can give the same number again.
+    #expect(id("REPLACE INTO main.\"my log\" VALUES (0, 'a')") == .ok(.some(0)))
+    #expect(id("WITH n(i) AS (SELECT 20) INSERT INTO BIRDS SELECT i, 'owl' FROM n") == .ok(.some(20)))
+    #expect(id("CREATE TABLE plain (id INT PRIMARY KEY) WITHOUT ROWID") == .ok(nil))
+    #expect(id("INSERT INTO plain VALUES (20)") == .ok(nil))
+    // SQL can still ask for the last id of the connection.
+    #expect(id("INSERT INTO \"my log\" SELECT last_insert_rowid() + 1, 'b'") == .ok(.some(21)))
+    return .ok(())
+}
+
+@Test
+func sqliteTriggersDoNotChangeTheId() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch(
+        "CREATE TABLE birds (id INTEGER PRIMARY KEY, name TEXT); CREATE TABLE log (id INTEGER PRIMARY KEY, what TEXT);" +
+            "CREATE TRIGGER added AFTER INSERT ON birds BEGIN INSERT INTO log VALUES (NULL, 'added'); END;" +
+            "CREATE TRIGGER changed AFTER UPDATE ON birds BEGIN INSERT INTO log VALUES (NULL, 'changed'); END;"
+    )?
+    let insert = "INSERT INTO birds VALUES (?, 'wren') ON CONFLICT (id) DO UPDATE SET name = 'robin'"
+    #expect((sql.exec(db, insert, params: [.int(40)])?).lastInsertId == .some(40))
+    #expect((sql.exec(db, "UPDATE birds SET name = 'rook'")?).lastInsertId.isNone)
+    #expect((sql.exec(db, insert, params: [.int(40)])?).lastInsertId.isNone)
+    #expect((sql.exec(db, insert, params: [.int(41)])?).lastInsertId == .some(41))
+    return .ok(())
+}

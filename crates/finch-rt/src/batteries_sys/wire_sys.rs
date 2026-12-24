@@ -557,10 +557,10 @@ fn encode_sql_value(w: &mut WireWriter, val: &SqlValue) -> Result<(), &'static s
 }
 
 /// Encodes a successful SQLite query response:
-/// `[1u8, changes_i64_be, last_insert_rowid_i64_be, col_count_u32_be, ...(col_name_len_u32_be, col_name_utf8)..., row_count_u32_be, ...(for each row*col: tag_u8 + encoded_val)...]`.
+/// `[1u8, changes_i64_be, has_rowid_u8, last_insert_rowid_i64_be, col_count_u32_be, ...(col_name_len_u32_be, col_name_utf8)..., row_count_u32_be, ...(for each row*col: tag_u8 + encoded_val)...]`.
 pub fn encode_sql_result_wire(
     changes: i64,
-    last_insert_rowid: i64,
+    last_insert_rowid: Option<i64>,
     col_names: &[String],
     rows: &[Vec<SqlValue>],
 ) -> Result<Vec<u8>, &'static str> {
@@ -569,7 +569,8 @@ pub fn encode_sql_result_wire(
     let mut w = WireWriter::with_capacity(32);
     w.push_u8(WIRE_OK);
     w.push_i64_be(changes);
-    w.push_i64_be(last_insert_rowid);
+    w.push_u8(u8::from(last_insert_rowid.is_some()));
+    w.push_i64_be(last_insert_rowid.unwrap_or_default());
     w.push_u32_be(col_count);
     for name in col_names {
         w.push_len_prefixed_str(name)?;
