@@ -54,6 +54,48 @@ fn large_strings_and_arrays_keep_their_contents_when_they_grow() {
     assert_eq!(snap.delta_live(), 0);
 }
 
+/// Joining two arrays makes one array of the right size. Repeated joins to an
+/// array without another owner stay in place while there is room.
+#[test]
+fn a_whole_array_is_appended_with_one_allocation() {
+    let _guard = lock_telemetry();
+    let snap = TelemetrySnapshot::capture();
+    let ops = array_elem_ops_copy::<i64>();
+    let numbers = |from: i64, count: i64| {
+        (from..from + count).fold(EMPTY_BUFFER_HANDLE, |array, value| {
+            // SAFETY: The push consumes the only claim on the array.
+            unsafe { rt_array_push(array, (&raw const value).cast(), &ops) }
+        })
+    };
+    // SAFETY: Each append consumes a claim on its first operand. All other
+    // claims are released below.
+    unsafe {
+        let (head, body) = (numbers(0, 4), numbers(4, 1000));
+        rt_rc_inc(head.cast());
+        let joined = rt_array_append_all(head, body);
+        assert_eq!((rt_array_len(joined), (*joined).cap), (1004, 1004));
+        assert_eq!((rt_array_len(head), rt_array_len(body)), (4, 1000));
+        let mut grown = EMPTY_BUFFER_HANDLE;
+        let mut moves = 0;
+        for _ in 0..100 {
+            let next = rt_array_append_all(grown, body);
+            moves += usize::from(next != grown);
+            grown = next;
+        }
+        assert!(moves <= 9, "{moves} buffers for 100 joins");
+        assert_eq!(rt_array_len(grown), 100_000);
+        for (array, index) in [(joined, 0), (joined, 3), (joined, 4), (joined, 1003)] {
+            let mut value = -1_i64;
+            rt_array_get(array, index, (&raw mut value).cast());
+            assert_eq!(usize::try_from(value), Ok(index));
+        }
+        for array in [head, body, joined, grown] {
+            rt_rc_dec(array.cast());
+        }
+    }
+    assert_eq!(snap.delta_live(), 0);
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Edge {
     Slice,
@@ -236,6 +278,12 @@ fn visits_of_edits(size: usize, name: &str) -> usize {
             let row_slot = (&raw const row).cast();
             let new = match name {
                 "append" => rt_array_push(old, row_slot, &ops),
+                "append all" => {
+                    let rows = rt_array_push(EMPTY_BUFFER_HANDLE, row_slot, &ops);
+                    let new = rt_array_append_all(old, rows);
+                    rt_rc_dec(rows.cast());
+                    new
+                }
                 "insert" => rt_array_insert(old, row_slot, &ops, 1),
                 "set" => rt_array_set(old, index % size, row_slot),
                 "remove" => rt_array_remove(old, 1),
@@ -255,7 +303,7 @@ fn visits_of_edits(size: usize, name: &str) -> usize {
             new
         };
         let grow = match name {
-            "append" | "insert" | "set" | "remove" | "pop" => "append",
+            "append" | "append all" | "insert" | "set" | "remove" | "pop" => "append",
             "add entry" | "remove entry" => "add entry",
             _ => "add member",
         };
@@ -310,6 +358,7 @@ fn publishing_an_edited_collection_visits_only_the_new_elements() {
     // A new row is an array and its string. A new entry also has a key.
     for (name, added) in [
         ("append", 2),
+        ("append all", 2),
         ("insert", 2),
         ("set", 2),
         ("remove", 0),

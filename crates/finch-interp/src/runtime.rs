@@ -227,6 +227,11 @@ impl<'a> Runtime<'a> {
             (RT_ARRAY_PUSH, [a, value] | [a, value, Null]) => {
                 heap.update(a.clone(), None, value.clone())
             }
+            (RT_ARRAY_APPEND_ALL, [a, more]) => {
+                let added = heap.items(more)?.to_vec();
+                let mut items = added.into_iter();
+                items.try_fold(a.clone(), |array, item| heap.update(array, None, item))
+            }
             (RT_ARRAY_INSERT, [a, value, i]) => {
                 heap.insert(a.clone(), i.signed_word()?, value.clone())
             }

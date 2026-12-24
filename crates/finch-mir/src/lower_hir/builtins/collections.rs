@@ -32,15 +32,6 @@ impl FnLowerer<'_, '_> {
         buffer
     }
 
-    pub(in crate::lower_hir) fn begin_array_loop(
-        &mut self,
-        array: LocalId,
-        span: Span,
-    ) -> CountLoop {
-        let len = self.b.array_length(array, span);
-        self.b.count(Operand::const_i64(0), len, span)
-    }
-
     pub(in crate::lower_hir) fn finish_indexed_loop(&mut self, scan: CountLoop, span: Span) {
         self.b.advance(&scan, span);
         self.poll_loop_back_edge(scan.header, span);
@@ -225,8 +216,8 @@ impl FnLowerer<'_, '_> {
                 return Some(());
             }
             WellKnown::ArrayFlatMapMethod => {
-                let inner = self.begin_append(result, mapped, span)?;
-                self.finish_indexed_loop(inner, span);
+                let more = vec![Operand::move_local(mapped)];
+                self.insert_into(symbols::RT_ARRAY_APPEND_ALL, result, more, span);
                 return Some(());
             }
             WellKnown::ArrayFilterMethod => (self.b.fork(mapped, span), Operand::copy_local(item)),

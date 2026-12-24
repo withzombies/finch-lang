@@ -4715,5 +4715,40 @@
     "related": [
       "a turn waits behind a cancellation"
     ]
+  },
+  {
+    "id": "array-append-all-skips-retain",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "extend(buf, &meta.ops, from, count, Transfer::Copy)",
+    "after": "extend(buf, &meta.ops, from, count, Transfer::Move)",
+    "harness": "kani_proofs::array::edit::proof_array_append_all",
+    "expect": "append all retained wrong claims"
+  },
+  {
+    "id": "array-append-all-swaps-operands",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "        copy_slots(buf, meta, 0..len, next, 0);\n        copy_slots(more, added, 0..count, next, len);",
+    "after": "        copy_slots(more, added, 0..count, next, 0);\n        copy_slots(buf, meta, 0..len, next, count);",
+    "harness": "kani_proofs::array::edit::proof_array_append_all",
+    "expect": "append all retained wrong claims",
+    "related": [
+      "append all lost the order"
+    ]
+  },
+  {
+    "id": "array-append-all-keeps-children-private",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "            && (*more).header.count.load(Relaxed) > 0\n",
+    "after": "            && (*more).header.count.load(Relaxed) < 0\n",
+    "harness": "kani_proofs::array::edit::proof_array_append_shared",
+    "expect": "a shared array takes only shared elements"
+  },
+  {
+    "id": "array-append-nothing-without-claim",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "            rt_rc_inc(more.cast::<ObjHeader>());\n            return more;",
+    "after": "            let _ = rt_rc_inc;\n            return more;",
+    "harness": "kani_proofs::array::edit::proof_array_append_alias",
+    "expect": "an empty handle takes a claim on the operand"
   }
 ]

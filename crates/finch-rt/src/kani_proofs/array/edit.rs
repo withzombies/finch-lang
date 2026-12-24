@@ -8,7 +8,11 @@ use crate::collections::array::{
     compute_array_layout, enlarge, read_array_meta, rt_array_data_ptr, rt_array_len, rt_array_new,
     rt_array_push, rt_array_set,
 };
-use crate::collections::array_edit::{insertion_index, rt_array_insert, rt_array_remove};
+#[cfg(kani)]
+use crate::collections::array_edit::share_children;
+use crate::collections::array_edit::{
+    insertion_index, rt_array_append_all, rt_array_insert, rt_array_remove,
+};
 #[cfg(not(kani))]
 use crate::kani_proofs::kani;
 use crate::kani_proofs::table::{both_choices, no_leak};
@@ -20,6 +24,9 @@ pub(super) fn run_smoke_proofs() {
     proof_array_enlarge();
     proof_array_enlarge_large();
     proof_array_push_second();
+    proof_array_append_all();
+    proof_array_append_alias();
+    proof_array_append_shared();
     proof_array_insert_order();
     proof_array_insert_full();
     proof_array_insert_copy();
@@ -218,6 +225,270 @@ fn check_second(copy: bool, full: bool) {
         kani::cover!(!copy && full, "enlarge the array");
         kani::cover!(copy && !full, "copy a shared array");
         kani::cover!(copy && full, "copy a full shared array");
+    }
+}
+
+/// The whole of `more` lands behind the old elements, and each copy gets one
+/// claim. A unique array keeps its storage or is enlarged once. Otherwise the
+/// old elements are copied too, also if both operands are the same array.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        fixtures::reject_nested_drop
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::read_array_meta, fixtures::byte_meta)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::enlarge, fixtures::enlarge_bytes)
+)]
+pub(in crate::kani_proofs) fn proof_array_append_all() {
+    both_choices(|copy| both_choices(|full| check_append_all(kani::any(), copy, full)));
+}
+
+fn check_append_all(value: u8, copy: bool, full: bool) {
+    let first = value & 127;
+    // SAFETY: The fixture initializes the slot before publishing the length
+    // and keeps a claim on both operands of a copy.
+    unsafe {
+        let more = pair(first, false);
+        let old = rt_array_new(if full { 1 } else { 3 }, &BYTE_OPS);
+        let slot = rt_array_data_ptr(old).cast_mut();
+        slot.write(!first);
+        (*old).len = 1;
+        if copy {
+            (*old).header.count.store(2, Relaxed);
+        }
+        let next = rt_array_append_all(old, more);
+        assert!(
+            (next == old) != copy || (full && !copy),
+            "append all chose wrong storage"
+        );
+        assert!(
+            EVENTS.load(Relaxed) == if copy { 212 } else { 12 },
+            "append all retained wrong claims"
+        );
+        assert!(rt_array_len(next) == 3, "append all set a wrong length");
+        // One comparison of the whole would need another round of unwinding.
+        let [a, b, c] = rt_array_data_ptr(next).cast::<[u8; 3]>().read();
+        assert!(
+            a == !first && b == first && c == !first,
+            "append all lost the order"
+        );
+        retire(next);
+        retire_original(more, first);
+        if copy {
+            assert!(
+                rt_array_len(old) == 1 && slot.read() == !first,
+                "old snapshot changed"
+            );
+            retire(old);
+        }
+    }
+    no_leak();
+    #[cfg(kani)]
+    {
+        kani::cover!(!copy && !full, "append in place");
+        kani::cover!(!copy && full, "enlarge the array once");
+        kani::cover!(copy && !full, "copy a shared array");
+        kani::cover!(copy && full, "copy a full shared array");
+    }
+}
+
+/// The two cases in which one array serves twice. An operand that is also the
+/// old array is read to its end before a claim goes. An empty handle takes a
+/// claim on the operand and copies nothing.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        fixtures::reject_nested_drop
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::read_array_meta, fixtures::byte_meta)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::enlarge, fixtures::enlarge_bytes)
+)]
+pub(in crate::kani_proofs) fn proof_array_append_alias() {
+    both_choices(|nothing| {
+        if nothing {
+            check_append_to_nothing(kani::any());
+        } else {
+            check_append_itself(kani::any());
+        }
+    });
+}
+
+fn check_append_itself(value: u8) {
+    let first = value & 127;
+    let old = pair(first, true);
+    // SAFETY: One claim is consumed. The other one keeps the operand alive.
+    unsafe {
+        let next = rt_array_append_all(old, old);
+        assert!(next != old, "an array cannot grow while it is read");
+        let [a, b, c, d] = rt_array_data_ptr(next).cast::<[u8; 4]>().read();
+        assert!(
+            a == first && b == !first && c == first && d == !first,
+            "an array appended to itself lost an element"
+        );
+        assert!(
+            EVENTS.load(Relaxed) == 1212 && rt_array_len(next) == 4,
+            "each copy of an element has its own claim"
+        );
+        retire(next);
+        retire_original(old, first);
+    }
+    no_leak();
+    #[cfg(kani)]
+    kani::cover!(first == 1, "append an array to itself");
+}
+
+fn check_append_to_nothing(value: u8) {
+    let first = value & 127;
+    let more = pair(first, false);
+    // SAFETY: The result is a second claim on `more`.
+    unsafe {
+        assert!(rt_array_append_all(more, ptr::null_mut()) == more);
+        let next = rt_array_append_all(ptr::null_mut(), more);
+        assert!(
+            next == more && (*more).header.count.load(Relaxed) == 2,
+            "an empty handle takes a claim on the operand"
+        );
+        assert!(EVENTS.load(Relaxed) == 0, "no element was copied");
+        (*more).header.count.store(1, Relaxed);
+        retire_original(more, first);
+    }
+    no_leak();
+    #[cfg(kani)]
+    kani::cover!(first == 1, "append an array to nothing");
+}
+
+/// A shared array takes the children of a private one only after they are
+/// shared. Both arrays own a claim on the child afterwards.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        fixtures::reject_nested_drop
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::unlink_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::read_array_meta, fixtures::child_meta)
+)]
+pub(in crate::kani_proofs) fn proof_array_append_shared() {
+    #[cfg(kani)]
+    check_append_shared(kani::any());
+    #[cfg(not(kani))]
+    for private in [false, true] {
+        check_append_shared(private);
+    }
+}
+
+fn check_append_shared(private: bool) {
+    let mut first = ObjHeader::new_local(&LEAF);
+    let mut second = ObjHeader::new_local(&LEAF);
+    first.count.store(-2, Relaxed);
+    second.count.store(if private { 2 } else { -2 }, Relaxed);
+    // SAFETY: This frame keeps a claim on both children. Each array owns the
+    // second claim on one of them.
+    unsafe {
+        let array = rt_array_new(2, &OPS);
+        let slots = rt_array_data_ptr(array).cast_mut().cast::<*mut ObjHeader>();
+        slots.write(&raw mut first);
+        (*array).len = 1;
+        (*array).header.count.store(-1, Relaxed);
+        let more = rt_array_new(1, &OPS);
+        let child: *mut ObjHeader = &raw mut second;
+        rt_array_data_ptr(more)
+            .cast_mut()
+            .cast::<*mut ObjHeader>()
+            .write(child);
+        (*more).len = 1;
+        if !private {
+            (*more).header.count.store(-1, Relaxed);
+        }
+        // Kani takes the step that differs from other appends. The smoke test
+        // and Miri run the whole function.
+        #[cfg(kani)]
+        let next = {
+            share_children(array, more, &read_array_meta(more), 1);
+            assert!(
+                second.count.load(Relaxed) == -2,
+                "sharing a child changes no claim"
+            );
+            crate::arc::rt_rc_inc(child);
+            slots.add(1).write(child);
+            (*array).len = 2;
+            array
+        };
+        #[cfg(not(kani))]
+        let next = rt_array_append_all(array, more);
+        assert!(
+            next == array && (*next).header.count.load(Relaxed) == -1,
+            "the only claim on a shared array edits in place"
+        );
+        assert!(
+            second.count.load(Relaxed) == -3,
+            "an appended child is shared and has a new owner"
+        );
+        assert!(
+            first.count.load(Relaxed) == -2,
+            "the old child keeps its claims"
+        );
+        assert!(
+            (*next).len == 2 && slots.add(1).read() == child,
+            "store the new child"
+        );
+        retire(next);
+        retire(more);
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(private, "append a private child");
+        kani::cover!(!private, "append a shared child");
     }
 }
 

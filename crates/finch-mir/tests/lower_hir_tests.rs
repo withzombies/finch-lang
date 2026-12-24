@@ -1848,7 +1848,8 @@ fn source_and_generated_loops_poll_and_drain_active_children_on_cancellation() {
         ("_ = a.map { x in x + x }", 1),
         ("_ = a.filter { x in x == \"a\" }", 1),
         ("_ = a.compactMap { x in keep(x) }", 1),
-        ("_ = a.flatMap { x in [x, x] }", 2),
+        // The results are joined in one step each.
+        ("_ = a.flatMap { x in [x, x] }", 1),
         ("_ = a.reduce(\"\") { acc, x in acc + x }", 1),
         ("_ = a.enumerated()", 1),
         ("_ = a.allSatisfy { x in x == \"a\" }", 1),

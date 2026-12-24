@@ -1180,5 +1180,15 @@
   "kani_proofs::sched::proof_task_requests_are_never_lost": [
     "poll-looks-before-clearing",
     "poll-forgets-active-cancellation"
+  ],
+  "kani_proofs::array::edit::proof_array_append_all": [
+    "array-append-all-skips-retain",
+    "array-append-all-swaps-operands"
+  ],
+  "kani_proofs::array::edit::proof_array_append_shared": [
+    "array-append-all-keeps-children-private"
+  ],
+  "kani_proofs::array::edit::proof_array_append_alias": [
+    "array-append-nothing-without-claim"
   ]
 }

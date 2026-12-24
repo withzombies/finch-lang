@@ -25,16 +25,16 @@ use finch_rt::arc::{
     rt_weak_destroy, rt_weak_load, rt_weak_store,
 };
 use finch_rt::collections::{
-    array_elem_ops_copy, rt_array_get, rt_array_insert, rt_array_len, rt_array_new, rt_array_pop,
-    rt_array_push, rt_array_remove, rt_array_set, rt_array_slice, rt_buffer_borrow_pin,
-    rt_buffer_borrow_unpin, rt_dict_get, rt_dict_insert, rt_dict_len, rt_dict_merge, rt_dict_new,
-    rt_dict_remove, rt_set_contains, rt_set_insert, rt_set_intersection, rt_set_len, rt_set_new,
-    rt_set_remove, rt_set_subtracting, rt_set_symmetric_difference, rt_set_union,
-    rt_string_byte_len, rt_string_bytes_ptr, rt_string_cluster_count, rt_string_cmp,
-    rt_string_concat, rt_string_eq, rt_string_from_bool, rt_string_from_i64, rt_string_from_utf8,
-    rt_string_from_utf8_array, rt_string_from_utf8_lossy_array, rt_string_hash,
-    rt_string_normalize, rt_string_prefix, rt_string_slice_utf8, rt_string_suffix, string_as_str,
-    string_from_str,
+    array_elem_ops_copy, rt_array_append_all, rt_array_get, rt_array_insert, rt_array_len,
+    rt_array_new, rt_array_pop, rt_array_push, rt_array_remove, rt_array_set, rt_array_slice,
+    rt_buffer_borrow_pin, rt_buffer_borrow_unpin, rt_dict_get, rt_dict_insert, rt_dict_len,
+    rt_dict_merge, rt_dict_new, rt_dict_remove, rt_set_contains, rt_set_insert,
+    rt_set_intersection, rt_set_len, rt_set_new, rt_set_remove, rt_set_subtracting,
+    rt_set_symmetric_difference, rt_set_union, rt_string_byte_len, rt_string_bytes_ptr,
+    rt_string_cluster_count, rt_string_cmp, rt_string_concat, rt_string_eq, rt_string_from_bool,
+    rt_string_from_i64, rt_string_from_utf8, rt_string_from_utf8_array,
+    rt_string_from_utf8_lossy_array, rt_string_hash, rt_string_normalize, rt_string_prefix,
+    rt_string_slice_utf8, rt_string_suffix, string_as_str, string_from_str,
 };
 use finch_rt::core_io::{
     rt_assert_fail, rt_precondition_fail, rt_print_bool, rt_print_f64, rt_print_i64, rt_print_str,
@@ -355,6 +355,10 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
         (symbols::RT_ARRAY_GET, rt_array_get as *const () as usize),
         (symbols::RT_ARRAY_SET, rt_array_set as *const () as usize),
         (symbols::RT_ARRAY_PUSH, rt_array_push as *const () as usize),
+        (
+            symbols::RT_ARRAY_APPEND_ALL,
+            rt_array_append_all as *const () as usize,
+        ),
         (symbols::RT_ARRAY_POP, rt_array_pop as *const () as usize),
         (
             symbols::RT_ARRAY_INSERT,

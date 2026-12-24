@@ -55,7 +55,7 @@ pub(super) unsafe fn enlarge_bytes(
     // new one.
     unsafe {
         let len = (*buf).len;
-        assert!(len == (*buf).cap && needed == len + 1 && len <= 2);
+        assert!(needed > (*buf).cap && needed <= 4 && len <= 2);
         assert!(
             (*buf).header.strong_count(Relaxed) == 1,
             "enlarge a shared array"

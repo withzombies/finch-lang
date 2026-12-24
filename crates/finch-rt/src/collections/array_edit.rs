@@ -1,18 +1,21 @@
-//! Set, append, insert, pop or remove one array element. Each edit consumes
-//! the caller's claim and returns the claim on the result. A unique buffer
-//! keeps its storage or is enlarged. Any other owner forces a copy, which
-//! goes directly to the final places.
+//! Set, append, insert, pop or remove one array element, or append a whole
+//! array. Each edit consumes the caller's claim and returns the claim on the
+//! result. A unique buffer keeps its storage or is enlarged. Any other owner
+//! forces a copy, which goes directly to the final places.
 
 use core::ptr::copy;
+use core::sync::atomic::Ordering::Relaxed;
 
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader, buffer_len};
 
 use super::array::{
     ArrayMeta, ElemOps, alloc_array_buffer, array_elem_ptr, copy_range, copy_slots, enlarge,
-    next_growth_cap, read_array_meta, shared_cow_push_cap, with_aligned_temp,
+    extend, next_growth_cap, read_array_meta, shared_cow_push_cap, with_aligned_temp,
 };
 use super::elem::{self, Transfer, release, transfer};
-use crate::arc::header::{admits_child, rt_rc_dec, share_child, try_edit_unique_cow_buffer};
+use crate::arc::header::{
+    admits_child, rt_rc_dec, rt_rc_inc, share_child, try_edit_unique_cow_buffer,
+};
 
 /// Returns a CoW `Array` with `index` replaced by `*elem_ptr`.
 ///
@@ -139,6 +142,108 @@ pub unsafe extern "C" fn rt_array_push(
             }
         }
         insert_at(buf, len, elem_ptr)
+    }
+}
+
+/// Appends every element of `more` to `buf`, consuming one owned claim on
+/// `buf` and returning the resulting owned handle.
+///
+/// There is one allocation at most and one copy of the bytes. Only counted
+/// elements need more work. An empty handle has no room of its own, so the
+/// result is then `more` itself, as for a slice of a whole array.
+///
+/// # Safety
+/// - `buf` must be null or a live owned `Array` handle (1 claim transferred).
+/// - `more` must be null or a live `Array` of the same element type with a
+///   claim of its own during the call. It may be the same array as `buf`.
+#[unsafe(no_mangle)]
+// KANI: proof_array_append_all
+pub unsafe extern "C" fn rt_array_append_all(
+    buf: *mut BufferHeader,
+    more: *mut BufferHeader,
+) -> *mut BufferHeader {
+    // SAFETY: Both handles are null or live. A second claim on the same array
+    // makes `can_edit` refuse, so an edit in place reads from another array.
+    // Without the edit, every element is copied before the old claim goes.
+    // KANI: proof_array_append_all
+    unsafe {
+        let count = buffer_len(more);
+        if count == 0 {
+            return buf;
+        }
+        if buf.is_null() {
+            rt_rc_inc(more.cast::<ObjHeader>());
+            return more;
+        }
+        let (meta, added) = (read_array_meta(buf), read_array_meta(more));
+        if can_edit(buf, &meta) {
+            debug_assert!(buf != more);
+            share_children(buf, more, &added, count);
+            let from = array_elem_ptr(more, &added, 0);
+            return extend(buf, &meta.ops, from, count, Transfer::Copy);
+        }
+        join(buf, &meta, more, &added)
+    }
+}
+
+/// Copies both arrays into a new one of the right size and releases the claim
+/// on `buf`. As in `rt_array_push`, spare room of the old array is kept.
+///
+/// # Safety
+/// `buf` and `more` must be live arrays for the same elements with matching
+/// `meta` and `added`, each with a claim during the call. The one on `buf`
+/// belongs to the caller. Both may be the same array.
+// KANI: proof_array_append_all
+unsafe fn join(
+    buf: *mut BufferHeader,
+    meta: &ArrayMeta,
+    more: *mut BufferHeader,
+    added: &ArrayMeta,
+) -> *mut BufferHeader {
+    // SAFETY: The claims keep every source element alive until the end. The
+    // new length covers its elements only after each owns its own claim.
+    // KANI: proof_array_append_all
+    unsafe {
+        let (len, count) = ((*buf).len, (*more).len);
+        let needed = len.saturating_add(count);
+        let next = alloc_array_buffer(needed.max((*buf).cap), meta.ops);
+        copy_slots(buf, meta, 0..len, next, 0);
+        copy_slots(more, added, 0..count, next, len);
+        (*next).len = needed;
+        rt_rc_dec(buf.cast::<ObjHeader>());
+        next
+    }
+}
+
+/// Shares the elements of `more` that are about to be written into `buf`, if
+/// `buf` is shared. A shared `more` has only shared elements already.
+///
+/// # Safety
+/// `buf` must be a live buffer that only the caller can reach, and `more` a
+/// live array with matching `meta` and `count` elements.
+// KANI: proof_array_append_shared
+pub(crate) unsafe fn share_children(
+    buf: *mut BufferHeader,
+    more: *mut BufferHeader,
+    meta: &ArrayMeta,
+    count: usize,
+) {
+    // SAFETY: The elements are initialized. What is private in them belongs
+    // to the current task, because `more` is private too.
+    // KANI: proof_array_append_shared
+    unsafe {
+        if meta.ops.retain.is_some()
+            && (*buf).header.count.load(Relaxed) < 0
+            && (*more).header.count.load(Relaxed) > 0
+        {
+            for i in 0..count {
+                share_child(buf, array_elem_ptr(more, meta, i), &meta.ops);
+            }
+        }
+        debug_assert!(
+            (0..count).all(|i| admits_child(buf, array_elem_ptr(more, meta, i), &meta.ops)),
+            "a shared array takes only shared elements"
+        );
     }
 }
 

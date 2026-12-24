@@ -184,6 +184,7 @@ runtime_symbols! {
     RT_ARRAY_GET(Ptr, I64, Ptr) = "rt_array_get";
     RT_ARRAY_SET(Ptr, I64, Ptr) -> Ptr = "rt_array_set", takes(0);
     RT_ARRAY_PUSH(Ptr, Ptr, Ptr) -> Ptr = "rt_array_push", takes(0);
+    RT_ARRAY_APPEND_ALL(Ptr, Ptr) -> Ptr = "rt_array_append_all", takes(0);
     RT_ARRAY_POP = "rt_array_pop", takes(0);
     RT_ARRAY_INSERT(Ptr, Ptr, Ptr, I64) -> Ptr = "rt_array_insert", takes(0);
     RT_ARRAY_REMOVE(Ptr, I64) -> Ptr = "rt_array_remove", takes(0);

@@ -12,7 +12,6 @@ use finch_sema::hir::HirStringPart;
 use finch_sema::updates::{Operands, UpdateKind};
 
 use super::fn_lower::FnLowerer;
-use crate::emit::CountLoop;
 use crate::ir::{BinaryOp, LocalId, MirType, Operand, Place, Rvalue};
 
 impl FnLowerer<'_, '_> {
@@ -154,16 +153,7 @@ impl FnLowerer<'_, '_> {
                 (symbols::RT_ARRAY_PUSH, vec![taken(element), descriptor])
             }
             (UpdateKind::ArrayAppendAll, &[more]) => {
-                let result = self.reopen(old, span);
-                if let Some(scan) = self.begin_append(result, more, span) {
-                    // Do not check for cancellation. The variable that held
-                    // the array can be empty until the result is stored, and
-                    // leaving early would lose its elements.
-                    self.b.advance(&scan, span);
-                    self.b.goto(scan.header, span);
-                    self.b.switch_to_block(scan.done);
-                }
-                return result;
+                (symbols::RT_ARRAY_APPEND_ALL, vec![taken(more)])
             }
             (UpdateKind::ArrayReplace, &[at, element]) => {
                 let result = self.reopen(old, span);
@@ -227,25 +217,6 @@ impl FnLowerer<'_, '_> {
         let result = self.b.new_local(ty, true, None, span);
         self.b.set(result, Operand::move_local(old), span);
         result
-    }
-
-    /// Open a loop that appends each element of `source` to `dest`. The
-    /// caller closes it.
-    pub(super) fn begin_append(
-        &mut self,
-        dest: LocalId,
-        source: LocalId,
-        span: Span,
-    ) -> Option<CountLoop> {
-        let MirType::Array(element) = &self.b.func().locals[source.index()].ty else {
-            self.emit_internal_error("expected an array to append", span);
-            return None;
-        };
-        let element = (**element).clone();
-        let scan = self.begin_array_loop(source, span);
-        let item = self.b.array_item(source, scan.index, element, span);
-        self.push_array_item(dest, Operand::move_local(item), span);
-        Some(scan)
     }
 
     /// The index of the first or the last element. The runtime ignores the

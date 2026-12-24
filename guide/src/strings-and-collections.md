@@ -303,7 +303,8 @@ update. That happens in these cases:
 value is in a field. It does not report array elements or dictionary entries.
 
 Use `appending(contentsOf:)` to combine two arrays. The order within
-each array stays the same.
+each array stays the same. Finch reserves the space once and copies the
+elements as one block.
 
 ```finch
 let header: [UInt8] = [0x01, 0x02]
