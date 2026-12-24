@@ -15,7 +15,6 @@ right where an old RFC differs.
 | [Letting a waiting task resume on another worker](open/task-migration.md) | Paused | Put aside by Ryan on 23 December 2026. The unfinished work is saved. |
 | [Finding unreachable actors without slowing every task](open/unreachable-actors.md) | Being built | Step 1, the divided counter, is on `main`. Step 2, a search that holds up no calls, is built and also frees groups of mutexes. |
 | [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Being built | The divided counter and borrowing are in. Wisp answers 14.5% more requests with 8 tasks. One question about closures is open. |
-| [Return a value where an optional is expected](open/optional-values.md) | Accepted in part, being built | Tuples in conditions are accepted (24 December 2026). Values stay explicit, and `finch lint --fix` will add the `.some`. |
 | [Defaults and constants that hold whole values](open/declaration-values.md) | Being built | Accepted on 24 December 2026. Defaults and `static let` first, then one object for each large constant. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
@@ -42,6 +41,7 @@ All of these are implemented, except the ones under *Turned down*.
 - [Iterables and cursors in Finch](closed/cursors.md)
 - [Python-style f-strings for Finch](closed/f-strings.md)
 - [Remove `"\(value)"` and keep f-strings](closed/one-string-interpolation.md)
+- [Name the parts of an optional tuple in a condition](closed/tuple-conditions.md)
 - [Floor division, modular arithmetic and saturation](closed/floor-division.md)
 - [Imports used only by inline tests](closed/test-only-imports.md)
 - [Who can call a Finch runtime builtin?](closed/runtime-builtins.md)
@@ -66,6 +66,7 @@ All of these are implemented, except the ones under *Turned down*.
 ### Turned down
 
 - [Values that a block must give back](closed/lent-values.md)
+- [Values where an optional is expected, without `.some`](closed/tuple-conditions.md#turned-down-values-without-some)
 
 ## Adding and closing an RFC
 
