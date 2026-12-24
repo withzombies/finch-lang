@@ -6,15 +6,16 @@
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{InstBuilder, MemFlagsData, TrapCode, Value, types};
 use cranelift_frontend::FunctionBuilder;
-use finch_abi::{OBJ_HEADER_SIZE, ObjHeader, symbols};
+use finch_abi::{BufferHeader, OBJ_HEADER_SIZE, ObjHeader, symbols};
 use finch_diagnostics::Span;
 use finch_mir::{AggregateKind, BinaryOp, MirType, Operand, Place, Rvalue, UnaryOp};
 
 use crate::error::CodegenError;
 use crate::layout::{ClassLayout, FieldLayout, PTR_CLIF_TYPE, PTR_SIZE};
+use crate::lower::elements::element_addr;
 use crate::lower::emit::{field_addr, load, store, store_const};
 use crate::lower::func::{FuncLowering, LoweredValue, ResolvedPlace, emit_memcpy};
-use crate::lower::stmt::{RELEASE, store_weak};
+use crate::lower::stmt::store_weak;
 
 /// A helper takes the same closure ABI for borrowed and escaping callers.
 /// Keep its ordinary retains and releases balanced with the MIR claim.
@@ -552,16 +553,16 @@ fn lower_array(
     let layout = fl.type_layout(elem_ty);
     let ops = fl.elem_ops(fb, elem_ty, span)?;
     let capacity = fb.ins().iconst(types::I64, operands.len() as i64);
-    let mut array = fl.runtime_value(fb, symbols::RT_ARRAY_NEW, &[capacity, ops])?;
-    let (_, element) = FuncLowering::alloc_temp_slot(fb, layout.size, layout.align);
-    for operand in operands {
+    let array = fl.runtime_value(fb, symbols::RT_ARRAY_NEW, &[capacity, ops])?;
+    // Nobody else knows the new array. MIR aggregate operands are owned, so
+    // each element takes its claims along.
+    for (index, operand) in operands.iter().enumerate() {
         let (value, _) = fl.eval_operand(fb, operand, span)?;
-        store_value_at(fb, element, value, layout.size, layout.align);
-        array = fl.runtime_value(fb, symbols::RT_ARRAY_PUSH, &[array, element, ops])?;
-        // MIR aggregate operands are owned. rt_array_push borrows the
-        // slot and retains its own copy, so drop our claim once.
-        fl.for_each_reference(fb, element, elem_ty, RELEASE)?;
+        let index = fb.ins().iconst(types::I64, index as i64);
+        let slot = element_addr(fb, [array, index], &layout);
+        store_value_at(fb, slot, value, layout.size, layout.align);
     }
+    store(fb, capacity, array, std::mem::offset_of!(BufferHeader, len));
     fl.write_place(fb, dest, LoweredValue::Scalar(array), span)
 }
 

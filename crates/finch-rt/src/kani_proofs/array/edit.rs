@@ -27,6 +27,7 @@ pub(super) fn run_smoke_proofs() {
     proof_array_enlarge_large();
     proof_array_push_second();
     proof_array_direct_read();
+    proof_array_direct_edit();
     proof_array_append_all();
     proof_array_append_alias();
     proof_array_append_shared();
@@ -262,6 +263,92 @@ fn check_direct_read<T: Copy + PartialEq>(first: T, second: T) {
     }
     #[cfg(kani)]
     kani::cover!(first != second, "two different elements");
+}
+
+/// Compiled code edits an array of plain values itself if its count is one
+/// and nothing borrows it. The runtime has to come to the same decision and
+/// the same array.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        fixtures::reject_nested_drop
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::read_array_meta, fixtures::plain_meta)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::collections::array::with_aligned_temp,
+        crate::kani_proofs::table::byte_temp
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::enlarge, fixtures::enlarge_bytes)
+)]
+#[cfg_attr(kani, kani::stub(crate::trap::at_caller, super::reject_bounds))]
+pub(in crate::kani_proofs) fn proof_array_direct_edit() {
+    both_choices(|push| check_direct_edit(push, kani::any()));
+}
+
+fn check_direct_edit(push: bool, value: u8) {
+    let ops = array_elem_ops_copy::<u8>();
+    // SAFETY: Both arrays have room for two bytes and one owner. The first
+    // byte is initialized before the length covers it.
+    unsafe {
+        let [compiled, runtime] = [(); 2].map(|()| {
+            let array = alloc_array_buffer(2, ops);
+            rt_array_data_ptr(array).cast_mut().write(7);
+            (*array).len = 1;
+            array
+        });
+        let private = (*compiled).header.count.load(Relaxed) == 1
+            && (*compiled).foreign_borrows.load(Relaxed) == 0;
+        assert!(private, "a new array belongs to one task");
+        // The steps of `lower/elements.rs` in finch-codegen.
+        let index = usize::from(push);
+        let start = compiled.cast::<u8>().add(array_data_offset(1));
+        start.add(index).write(value);
+        if push {
+            (*compiled).len += 1;
+        }
+        let edited = if push {
+            rt_array_push(runtime, &raw const value, &raw const ops)
+        } else {
+            rt_array_set(runtime, 0, &raw const value)
+        };
+        assert!(
+            edited == runtime,
+            "the runtime edits in place where compiled code does"
+        );
+        assert!(
+            (*edited).len == (*compiled).len
+                && (*edited).header.count.load(Relaxed) == 1
+                && rt_array_data_ptr(edited).add(index).read() == start.add(index).read()
+                && rt_array_data_ptr(edited).read() == start.read(),
+            "both edits leave the same array"
+        );
+        array_free_storage_only(compiled.cast());
+        array_free_storage_only(edited.cast());
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(push, "append in place");
+        kani::cover!(!push, "replace in place");
+    }
 }
 
 /// The whole of `more` lands behind the old elements, and each copy gets one

@@ -355,6 +355,22 @@ pub(super) fn lower(
             let byte = fl.read_byte(fb, byte)?;
             call.finish(fl, fb, LoweredValue::Scalar(byte))?;
         }
+        RT_ARRAY_PUSH => {
+            if let MirType::Array(item) = &call.ty
+                && let Some((value, _)) = call.args.get(1)
+                && let layout = fl.type_layout(item)
+                && fl.is_plain(item, &layout, *value)
+            {
+                let array = call.word(fl, 0)?;
+                let runtime = FuncLowering::push_in_place(fb, array, &layout, *value);
+                call.finish(fl, fb, LoweredValue::Scalar(array))?;
+                fb.switch_to_block(runtime);
+            }
+            let Some((args, reply)) = plan(name, call.args.len()) else {
+                return Ok(false);
+            };
+            planned(fl, fb, name, args, reply, call)?;
+        }
         RT_ARRAY_LEN | RT_DICT_LEN | RT_SET_LEN => length(fl, fb, call)?,
         RT_SCOPE_DRAIN => tasks::drain(fl, fb, call)?,
         RT_UNPACK_PAR_ERR => tasks::take_error(fl, fb, call)?,

@@ -116,6 +116,13 @@ pub(super) unsafe fn u32_meta(buf: *mut BufferHeader) -> crate::collections::arr
 
 #[cfg(kani)]
 // SAFETY: This specialized reader has the same contract as `read_array_meta`.
+pub(super) unsafe fn plain_meta(buf: *mut BufferHeader) -> crate::collections::array::ArrayMeta {
+    // SAFETY: Both arrays of the proof hold bytes without callbacks.
+    unsafe { specialize(buf, crate::collections::array::array_elem_ops_copy::<u8>()) }
+}
+
+#[cfg(kani)]
+// SAFETY: This specialized reader has the same contract as `read_array_meta`.
 pub(super) unsafe fn byte_meta(buf: *mut BufferHeader) -> crate::collections::array::ArrayMeta {
     // SAFETY: Every live input or replacement throughout this proof holds bytes.
     unsafe { specialize(buf, BYTE_OPS) }

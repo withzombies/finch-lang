@@ -781,7 +781,8 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
         val: LoweredValue,
         span: Span,
     ) -> Result<(), CodegenError> {
-        match self.resolve_place(fb, place, span)?.0 {
+        let (resolved, ty) = self.resolve_place(fb, place, span)?;
+        match resolved {
             ResolvedPlace::ZeroSized => {}
             ResolvedPlace::Var { var, clif_ty } => {
                 let value = match val {
@@ -816,8 +817,15 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
                 elem_size,
                 elem_align,
                 owner,
-                ..
             } => {
+                let layout = self.type_layout(&ty);
+                let done = fb.create_block();
+                if self.is_plain(&ty, &layout, val) && !layout.is_zero_sized() {
+                    let at = [arr_handle, index_val];
+                    let runtime = Self::set_in_place(fb, at, &layout, val);
+                    fb.ins().jump(done, &[]);
+                    fb.switch_to_block(runtime);
+                }
                 let source = match val {
                     LoweredValue::ZeroSized => return Ok(()),
                     LoweredValue::Addr { addr, .. } => addr,
@@ -833,6 +841,8 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
                     ArrayOwner::Var(var) => fb.def_var(var, array),
                     ArrayOwner::Addr(addr) => store(fb, array, addr, 0),
                 }
+                fb.ins().jump(done, &[]);
+                fb.switch_to_block(done);
             }
         }
         Ok(())

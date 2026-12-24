@@ -4838,5 +4838,13 @@
     "after": "let data_offset = array_data_offset(ops.elem_align) + ops.elem_align;",
     "harness": "kani_proofs::array::edit::proof_array_direct_read",
     "expect": "compiled code reads what the runtime stored"
+  },
+  {
+    "id": "array-private-edit-copies",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "    if word == 1 {\n        return true;\n    }\n    if word == -1 {\n        // Acquire load of `-1`",
+    "after": "    if word == 1 {\n        return false;\n    }\n    if word == -1 {\n        // Acquire load of `-1`",
+    "harness": "kani_proofs::array::edit::proof_array_direct_edit",
+    "expect": "lost the external owner"
   }
 ]

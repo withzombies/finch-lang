@@ -267,3 +267,100 @@ item 1|item 2|item 3|
         );
     }
 }
+
+/// Compiled code edits an array of plain values itself while nobody else has
+/// it. A second owner keeps the old values.
+const EDITS: &str = r#"import process
+
+struct Point { let x: Int
+    let flag: Bool }
+
+class Grid { var cells: [Int]
+    var marks: [UInt8] }
+
+func fill(_ grid: Grid) {
+    for i in 0..<4 { grid.cells[i] = i * i }
+    for i in 0..<20 { grid.marks = grid.marks.appending(UInt8(i)) }
+}
+
+func main() {
+    var numbers = [1, 2, 3]
+    let old = numbers
+    numbers[1] = 20
+    numbers[2] = numbers[1]
+    let middle = numbers
+    numbers = numbers.appending(4)
+    numbers[0] = 10
+    print(f"{old!r} {middle!r} {numbers!r}")
+
+    var empty: [Int] = []
+    for i in 0..<9 { empty = empty.appending(i) }
+    print(f"{empty!r}")
+
+    var points = [Point(x: 1, flag: false), Point(x: 2, flag: true)]
+    let before = points
+    points[0] = points[1]
+    points = points.appending(Point(x: 3, flag: false))
+    points[2] = Point(x: 4, flag: points[2].flag)
+    print(f"{before[0].x} {points[0].x} {points[0].flag} {points[2].x} {points.count}")
+
+    let grid = Grid(cells: [0, 0, 0, 0], marks: [])
+    fill(grid)
+    let cells = grid.cells
+    grid.cells[0] = 9
+    print(f"{cells!r} {grid.cells!r} {grid.marks.count} {grid.marks[19]}")
+
+    // Another task had this one. Its last claim comes back to this task.
+    var shared = [1, 2, 3]
+    let sum = Atomic(0)
+    let lent = shared
+    withScope { scope in scope.spawn { for n in lent { _ = sum.add(n) } } }
+    shared[0] = 5
+    shared = shared.appending(6)
+    print(f"{lent!r} {shared!r} {sum.read()}")
+
+    var texts = ["a", f"b{sum.read()}"]
+    let first = texts
+    texts[0] = texts[1]
+    print(f"{first!r} {texts!r}")
+
+    match process.args().last ?? "" {
+        case "set" => { numbers[numbers.count] = 1 }
+        case "none" => { var none: [Int] = []
+            none[0] = 1 }
+        case _ => print("done")
+    }
+}
+"#;
+
+#[test]
+fn an_edit_changes_only_an_array_that_nobody_else_has() {
+    for release in [false, true] {
+        let (_dir, exe) = common::build_finch_profile("edits", EDITS, release);
+        let run = |how: &str| {
+            let out = common::run_bounded(Command::new(&exe).arg(how), Duration::from_secs(30));
+            let text = |bytes| String::from_utf8(bytes).expect("UTF-8 output");
+            (out.status.success(), text(out.stdout), text(out.stderr))
+        };
+        let (ok, text, _) = run("");
+        assert!(ok);
+        assert_eq!(
+            text,
+            "[1, 2, 3] [1, 20, 20] [10, 20, 20, 4]
+[0, 1, 2, 3, 4, 5, 6, 7, 8]
+1 2 true 4 3
+[0, 1, 4, 9] [9, 1, 4, 9] 20 19
+[1, 2, 3] [5, 2, 3, 6] 6
+[\"a\", \"b6\"] [\"b6\", \"b6\"]
+done
+"
+        );
+        for (how, message) in [
+            ("set", "array index 4 out of bounds for length 4 at "),
+            ("none", "array index 0 out of bounds for length 0 at "),
+        ] {
+            let (ok, _, error) = run(how);
+            assert!(!ok && error.contains(message), "{how}: {error}");
+        }
+    }
+}

@@ -212,6 +212,7 @@ REQUIRED = {
         "kani_proofs::array::edit::proof_array_enlarge_large": 1,
         "kani_proofs::array::edit::proof_array_push_second": 4,
         "kani_proofs::array::edit::proof_array_direct_read": 3,
+        "kani_proofs::array::edit::proof_array_direct_edit": 2,
         "kani_proofs::array::edit::proof_array_append_all": 4,
         "kani_proofs::array::edit::proof_array_append_alias": 2,
         "kani_proofs::array::edit::proof_array_append_shared": 2,
