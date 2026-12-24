@@ -262,7 +262,7 @@ and gives such an object 128 bytes with a matching alignment. It marks a
 class as a whole. It follows a closure or a boxed trait value back to the
 code that makes it, so other closures of the same type stay small. Elements
 of a captured array and messages to an actor also stay small. A captured
-actor is such an object too.
+actor or mutex is such an object too, but not a mutex in a field of one.
 
 A `Mutex` is one object as well. The lock lies between the header and the
 value, so a task that has the object has the lock with it. The runtime makes

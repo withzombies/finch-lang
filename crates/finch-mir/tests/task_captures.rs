@@ -231,3 +231,28 @@ func main() {
 }";
     assert_eq!(marked(source), set(&["Counter"]));
 }
+
+/// A task that captures a mutex takes and releases the lock in it. A mutex
+/// behind another captured object is not marked.
+#[test]
+fn a_captured_mutex_is_marked_and_one_in_a_field_is_not() {
+    let captured = "
+func main() {
+    let gate = Mutex(1)
+    withScope { scope in
+        scope.spawn { gate.withLock { n in (n + 1, ()) } }
+    }
+    print(gate.read())
+}";
+    assert_eq!(marked(captured), set(&["MutexBox"]));
+    let field = "
+class Shard { let gate: Mutex<Int> }
+func main() {
+    let shard = Shard(gate: Mutex(1))
+    withScope { scope in
+        scope.spawn { shard.gate.withLock { n in (n + 1, ()) } }
+    }
+    print(shard.gate.read())
+}";
+    assert_eq!(marked(field), set(&["Shard"]));
+}

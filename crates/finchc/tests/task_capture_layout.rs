@@ -99,7 +99,7 @@ fn targets() -> &'static [SupportedTarget] {
     }
 }
 
-/// A local mutex of a task, another one, and one in a field.
+/// The task captures the mutex with a number. No task captures the other two.
 const MUTEXES: &str = r#"
 class Shard { let gate: Mutex<String> }
 func main() {
@@ -114,14 +114,16 @@ func main() {
 "#;
 
 #[test]
-fn a_mutex_is_one_object_with_its_lock() {
+fn a_mutex_is_one_object_and_takes_whole_lines_only_if_captured() {
     for &target in targets() {
         let found = layouts(MUTEXES, target);
         let mutexes = found.iter().filter(|(name, ..)| name.contains("MutexBox"));
         let mut all: Vec<_> = mutexes.map(|(_, size, align)| (*size, *align)).collect();
         all.sort_unstable();
         let small = MUTEX_VALUE_OFFSET + 8;
-        assert_eq!(all, [(small, 8); 3], "{target:?} {found:?}");
+        let line = CACHE_LINE_BYTES;
+        let expected = [(small, 8), (small, 8), (2 * line, line)];
+        assert_eq!(all, expected, "{target:?} {found:?}");
     }
 }
 

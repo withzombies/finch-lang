@@ -26,7 +26,7 @@ use crate::ir::{
 /// The objects that some task of a module captures itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TaskCaptures {
-    /// Ordinary classes and actors.
+    /// Ordinary classes, actors and mutexes.
     pub classes: HashSet<ClassId>,
     /// Closure literals, by the function that runs them.
     pub closures: HashSet<FuncId>,
@@ -159,9 +159,10 @@ impl Search<'_> {
             MirType::Class(id) => {
                 // Cells, cursors and join slots belong to one task at a time.
                 let class = self.module.class_def(*id);
-                if class
-                    .is_some_and(|class| matches!(class.kind, ClassKind::User | ClassKind::Actor))
-                {
+                if class.is_some_and(|class| {
+                    use ClassKind::{Actor, MutexStorage, User};
+                    matches!(class.kind, User | Actor | MutexStorage)
+                }) {
                     self.found.classes.insert(*id);
                 }
             }
