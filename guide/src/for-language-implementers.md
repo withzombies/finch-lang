@@ -217,6 +217,42 @@ retains and releases use atomic read-modify-write instructions.
 That extra synchronization protects the lifetime of the allocation.
 It provides no mutual exclusion for the seat count inside it.
 
+### Which calls change the count?
+
+A call that only reads its argument does not need a claim of its own. The caller already holds the
+object and waits until the call returns. So the compiler lends the argument, and eight tasks can read one
+object without meeting at its count:
+
+```finch
+class Settings { let name: String; let limit: Int }
+
+func allows(_ settings: Settings, _ size: Int) -> Bool { size <= settings.limit }
+
+func main() {
+    let settings = Settings(name: "birds", limit: 100)
+    precondition(allows(settings, 40))
+}
+```
+
+The compiler looks at every known function to find out what it keeps. A function that stores or returns its
+argument, or changes a buffer in place, takes a claim over. At a call through a closure or a trait
+the caller cannot see the function. It lends the closure's captured values or the receiver, which it holds
+anyway, and hands the arguments over.
+
+What if a function passes a large text on, and then waits for a client? If the text were lent, it would
+stay in memory for the whole wait. So a function also takes a claim over if a call, an allocation or a
+loop can follow the place where its parameter ends. Lending never keeps a value for the time of other work.
+
+An object with a [`drop` method](structs-and-classes.md#deterministic-final-cleanup-with-drop), or one
+that a `weak` field watches, is handed over whenever the function passes it on. A program sees when
+such an object ends, so its end does not move at all.
+
+The verifier checks the finished code. Each borrowed value needs a holder on every path, also on the way
+out after an error or a cancellation, and no work may follow the last use of a lent parameter.
+`FINCH_BORROW_ARGUMENTS=0` turns lending off, to find out whether a problem comes from it.
+
+### Which objects get a cache line?
+
 A processor changes a count in its own copy of a whole cache line. Suppose
 `first` and `second` are two small objects next to each other in memory, and
 one task uses each of them. The tasks share nothing, but every retain of

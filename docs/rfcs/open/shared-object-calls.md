@@ -1,9 +1,10 @@
 # RFC — Passing shared objects without waiting for other cores
 
-**Status** — Accepted in part. Step 2, [the divided counter](unreachable-actors.md), is on `main`.
-Ryan wants borrowing (step 3) as well. The prototype is built first. Then the
-builds with and without it are compared on a quiet machine, in alternating runs, and it stays if
-Wisp answers at least 10% more requests with 8 tasks. All questions are answered. *Today* describes the source at `f7fac2d7` (December 2026), before the repair.
+**Status** — Accepted and built. Step 2, [the divided counter](unreachable-actors.md), is on `main`.
+Borrowing (step 3) brings 14.5% more requests in Wisp with 8 tasks, where 10% was required, and is on by
+default. `FINCH_BORROW_ARGUMENTS=0` turns it off for one release. One program became slower alone, and not
+together with [cache lines of their own for captured objects](#one-program-became-slower). [What was built](#what-was-built) has the rules as they are
+now and the numbers. The rest of this text is the proposal. *Today* describes the source at `f7fac2d7` (December 2026), before the repair.
 Measurements used the compiler installed on 22 December, which is a few commits older.
 [What was checked](#what-was-checked) separates what we ran, what we read and what we guess.
 
@@ -319,10 +320,10 @@ path. The interpreter checks the same while it runs.
 | A field is replaced during the call | **Yes** | The table above: count a `var` field. Another task cannot do this to a shared class, but the called function can to a private one. |
 | The call waits, and the task moves to another worker | No | The caller's frame waits with it and keeps its reference |
 | Cancellation or an error leaves the call | **Yes** | The caller has to release on all three exits. `call_edge_actions` does it for built-ins. |
-| `Drop` runs at another time | **Slightly** | See [below](#when-drop-runs) |
+| `Drop` runs at another time | **Yes** | Such an object is not lent. See [below](#when-drop-runs) |
 | A buffer looks unique and is not | **Yes, one rule** | See [below](#changing-values-in-place) |
 | Changes in place are lost | **Yes** | The *kept* analysis and the rule by type. Without them this is 250 times slower. |
-| `weak` references | No | An upgrade makes a counted reference. It succeeds while the caller holds the object. |
+| `weak` references | **Yes** | An upgrade is safe, but it still succeeds after a call that would have ended the object. So an object that a `weak` field watches is not lent either. |
 | The cycle search of a task | No | It treats an object with more references than it found as alive. The caller's is such a reference. |
 | The search for actors | **Yes, for step 2** | The caller's reference counts here too. The gate has to keep its meaning. |
 | Actor methods | **Yes** | `emit_exit_cleanup` keeps the receiver until the next task is woken. If it is borrowed, the *caller* has to keep it that long. Leave it owned at first. |
@@ -348,7 +349,12 @@ parameters from last to first. So the order that a program sees can stay the sam
 conditions. The caller releases temporary arguments from last to first too, and nothing
 runs between the return and the release.
 
-One thing gets worse. A function that hands a large temporary value on can free it early
+**This was not enough.** A function can pass its argument on and then go on working. Today the
+object ends in the second call. If it is lent, it ends when the first one returns, and a
+program sees that. The guide promises when an object ends, so [the exact
+rule](#the-exact-rule-for-drop) replaces the two conditions.
+
+One thing would get worse. A function that hands a large temporary value on can free it early
 today. A borrowed one lives until the outermost call returns:
 
 ```finch,ignore
@@ -356,7 +362,8 @@ func report(_ text: String) { send(summary(text)) }   // `text` stays until `rep
 report(readAll(file)?)
 ```
 
-This cannot leak, but it can raise the peak use of memory. The gates below measure it.
+This cannot leak, but it can raise the peak use of memory. If the function then waits, it does so for
+each waiting task. [The rule for memory](#the-exact-rule-for-memory) prevents both.
 
 ### Changing values in place
 
@@ -475,6 +482,133 @@ Ryan decided on 24 December 2026 (question 58): no mimalloc. The runtime keeps t
 Swift, Lean and Koka reached the same place from different sides: *borrow what is only
 read, hand over what is kept or changed*. None of them counts on a shared gate.
 
+## What was built
+
+An argument is lent if the called function does not keep it, as proposed. A method in a
+trait table gets a small second entry if it decided otherwise. The verifier follows the holder of
+each borrowed value along every path and refuses the program with `MIR017` if one is missing. The
+interpreter runs the same checked code.
+
+### The exact rule for memory
+
+*A function owns a parameter if a call, an allocation or a loop can follow the place where the function
+would end it.* An owned parameter ends where the function passes it on for the last time, or with the
+variable that took it over. One path with such work is enough.
+
+A lent value therefore stays only for a few instructions after that place, and never for a wait. The
+rule knows nothing about sizes and makes no exception for small functions. The verifier searches forward from
+each last use of a lent parameter and refuses the program if it finds work.
+
+At a call through a closure or a trait the caller cannot know what follows. It lends only the captured
+values and the receiver, which it holds for the whole call without borrowing too. It hands all arguments over.
+The proposal lent objects there by their type. In Wisp that saved nothing more. This is decided for now, because
+a value must not stay in memory for work that the caller cannot see. [One case](#unresolved-questions) stays open.
+
+### The exact rule for `Drop`
+
+The time and order of every `Drop` stay as they were. The last release of an object can be seen if
+
+- it runs a `drop` method, or closes a native handle,
+- a `weak` field watches a class of its type, or
+- the value can hide such an object: a closure, an `any` value or a stream.
+
+A struct, collection or class counts if it holds one of these. If a program contains no `drop` method and
+no `weak` field at all, nothing can be seen and the rule does not apply.
+
+A function owns a parameter of such a type if it passes it on or moves it anywhere before its end, even if
+no work follows.
+
+The rule has a price. In Wisp, borrowing removed 29% of all references before it, on an older
+build, and removes 20% now. In a program that reaches any class with `drop`, a closure given as an
+*argument* is still counted. A call of a stored closure is not.
+
+A generator, [`test-drop-order.py`](../../../scripts/test-drop-order.py), found two faults that no written
+test had: a parameter that moves into a variable, and one value given twice in a call. It
+writes random programs that print which objects have ended after each step.
+
+### Results
+
+Wisp on Linux arm64 with 10 cores, 21 alternating rounds on 24 December 2026. Each number is the change of the
+requests per second with its 95% interval. *Control* is the build without borrowing, measured a second time.
+Two of the ten cores are slow, so the second half uses only the eight fast ones.
+
+| | Control | With borrowing |
+| --- | --- | --- |
+| One application, 1 task | +2.2% (-0.8 to +5.3) | +10.1% (+7.2 to +13.0) |
+| One application, 8 tasks | +1.8% (-0.9 to +4.6) | **+14.5%** (+11.9 to +17.2) |
+| One application, 16 tasks | +1.1% (-6.6 to +9.5) | +24.4% (+16.2 to +33.1) |
+| An application for each task, 8 tasks | +2.1% (-1.8 to +6.0) | +7.9% (+2.8 to +13.3) |
+| One application, 1 task, fast cores | +1.1% (-0.9 to +3.2) | +5.8% (+1.9 to +9.9) |
+| One application, 8 tasks, fast cores | +1.4% (-0.1 to +2.9) | **+15.3%** (+13.1 to +17.6) |
+
+The first version, without the rule for memory, brought 16.4% with 8 tasks in an earlier round.
+
+| 8 tasks against one, in `test-scaling.py`, fast cores | Off | On |
+| --- | --- | --- |
+| All pass one object | 89x | about 1.9x |
+| All call one stored closure | 142x | about 1.1x |
+| All call one trait object | 95x | about 1.0x |
+
+### One program became slower
+
+`actor_independent` has eight tasks that each call an actor of their own. On one core it is 1.0% faster (0.5 to
+1.4). In parallel it takes about 30% longer. Two measurements gave 35% (27 to 43) and 30% (27 to 34). In the first,
+the control was 9% slower too (5 to 13), so the second, which changes the order of the builds in each round, is the
+better one. Borrowing at known functions only is not slower.
+
+The environment of a closure is one word larger now, and we think that this moves the eight actors into shared cache
+lines. A test supports it. We gave each actor that a task captures lines of its own. Without borrowing this alone
+makes the program 5.1% faster (3.7 to 6.4), and with borrowing 6.2% (4.9 to 7.5). So the loss is gone, and the gain
+comes from the lines, not from borrowing. The compiler now gives captured actors such lines, for 96 bytes each.
+
+`sharedclosures` in `test-scaling.py` also became slower with 8 tasks. It was better in four runs with lines for
+captured closures, which is too few for a number. An allocator that keeps the tasks apart could help both
+([question 58](../questions.md)).
+
+`stream_drain --wide` takes 2.2% longer on one core (1.4 to 3.1), just over the limit. The loss is gone as soon as
+captured objects get their own lines. No other workload of `bench-finch.py` is slower on one core. A presorted sort
+is 13% faster.
+
+Counted on macOS arm64 with the rule for memory. These numbers do not depend on other work on the machine:
+
+| | Off | Known functions only | On |
+| --- | --- | --- | --- |
+| References taken and released for one Wisp request | 1,876 | 1,540 | 1,508 |
+| Instructions for one Wisp request | 293,000 | 281,000 (-3.9%) | 278,000 (-5.1%) |
+| Machine code of 62 examples and stress programs, without the runtime | 7.83 MB | 7.42 MB (-5.2%) | 7.33 MB (-6.4%) |
+
+No program became larger. In the 18 workloads of `scripts/bench-finch.py` that run a program, the
+instructions with one task changed by -16.4% to +0.3%.
+
+### Why a function that goes on working owns its parameter
+
+The first version lent these parameters too. This program shows what that costs:
+
+```finch,ignore
+func serve(_ body: String) {
+    deliver(body)                       // the last use of `body`
+    tasks.sleep(milliseconds: 3_000)    // wait for the client
+}
+```
+
+The body stayed for the whole wait, once for each client. The peak memory on macOS arm64:
+
+| Program | Without borrowing | First version | Now |
+| --- | --- | --- | --- |
+| 1,000 tasks hand on 1 MB each and then wait | 45 MiB | **999 MiB** | 45 MiB |
+| The same through a stored closure, with an object | 45 MiB | **1,003 MiB** | 45 MiB |
+| 1,200 tasks: a generic function, a trait, a method and a captured value | 622 MiB | **1,198 MiB** | 620 MiB |
+| One task hands on 200 MB and then builds as much | 384 MiB | **575 MiB** | 384 MiB |
+
+The rule costs little. It keeps 98% of the saved references:
+
+| | Off | First version | Now |
+| --- | --- | --- | --- |
+| References for one Wisp request | 1,876 | 1,502 | 1,508 |
+| Instructions for one Wisp request | | -4.9% | -5.1% |
+| Counted parameters in Wisp that are lent | 0 | 39% | 33% |
+| Machine code of 62 programs | 7.83 MB | 7.29 MB (-6.9%) | 7.33 MB (-6.4%) |
+
 ## Verification
 
 ### Tests that must exist first
@@ -530,7 +664,12 @@ x64. Atomic instructions behave differently on each.
 
 ## Unresolved questions
 
-None. The answers are below.
+- **One object that many tasks give to the same closure or trait method as an *argument*.** Such a call hands
+  the argument over, so all tasks meet at the count of this object, as before step 3. Objects behind the
+  closure or the receiver are not affected. Nobody has measured how common this is.
+
+**Decided for now on 24 December 2026:** a call through a closure or a trait hands its arguments over. This
+replaces decision 30 below.
 
 **Decided on 23 December 2026:**
 
@@ -600,6 +739,5 @@ import are counted more than once.
 - That x64 shows the same picture. On Linux arm64 only the
   [small program for the gate](../../global-retain-counter.md#reproduction) ran, with the
   same result.
-- The effect on code size and memory.
 - How much of the gain remains with a real network and with `main` as it is now.
 - That step 3 can reach half of its limit.
