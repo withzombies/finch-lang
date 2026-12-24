@@ -564,17 +564,22 @@ fn borrowed_string_literals_release_on_every_call_exit() {
     let module = MirModule::new("borrowed_literals");
     let mut b = MirBuilder::new_function(
         FuncId::new(0),
-        "compare",
+        "replace",
         vec![],
-        MirType::Bool,
+        MirType::String,
         Span::DUMMY,
     );
     let ok = b.new_block();
     let err = b.new_block();
     let cancel = b.new_block();
     b.call(
-        MirCallee::runtime(symbols::RT_STRING_EQ),
-        vec![Operand::const_str("owned"), Operand::const_str("")],
+        // A routine that can return its argument needs a string of its own.
+        MirCallee::runtime(symbols::RT_STRING_REPLACING),
+        vec![
+            Operand::const_str("owned"),
+            Operand::const_str(""),
+            Operand::const_str(""),
+        ],
         Some(Place::local(LocalId::RETURN_PLACE)),
         ok,
         Some(err),

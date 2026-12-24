@@ -491,8 +491,8 @@ impl Checker<'_, '_, '_> {
     fn borrow(&mut self, local: LocalId, value: &Rvalue) {
         let from = match value {
             Rvalue::Use(Operand::Copy(from)) => from,
-            Rvalue::Use(Operand::Const(value)) if !matches!(value, MirConst::String(text) if !text.is_empty()) =>
-            {
+            // The program holds a text literal until its end.
+            Rvalue::Use(Operand::Const(_)) => {
                 self.state.insert(local, BTreeSet::new());
                 return;
             }

@@ -1214,5 +1214,8 @@
   ],
   "kani_proofs::array::edit::proof_array_direct_edit": [
     "array-private-edit-copies"
+  ],
+  "kani_proofs::string::proof_string_concat_literal": [
+    "string-concat-counts-literal"
   ]
 }

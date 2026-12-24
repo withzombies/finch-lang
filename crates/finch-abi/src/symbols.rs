@@ -453,6 +453,22 @@ pub fn takes_argument(name: &str, index: usize) -> bool {
     lookup_runtime_symbol(name).is_some_and(|symbol| symbol.takes == Some(index))
 }
 
+/// The runtime descriptor of a string, which the text literals of a program
+/// name in their header.
+pub const STRING_DESCRIPTOR: &str = "rt_string_type_desc";
+
+/// Does this routine only read the string in this argument? It neither keeps
+/// it nor returns it, so a text literal can be passed without a claim. An
+/// append to an empty string returns a pinned text as a copy.
+pub fn only_reads_text(name: &str, index: usize) -> bool {
+    match name {
+        RT_STRING_EQ | RT_STRING_CMP | RT_STRING_HAS_PREFIX | RT_STRING_HAS_SUFFIX
+        | RT_STRING_CONTAINS | RT_STRING_BYTE_LEN | RT_PRINT_STR => true,
+        RT_STRING_CONCAT | RT_STRING_SPLIT | RT_DICT_GET | RT_DICT_CONTAINS_KEY => index == 1,
+        _ => false,
+    }
+}
+
 /// Does this call edit or release the collection or string in argument 0?
 pub fn consumes_first_argument(name: &str) -> bool {
     takes_argument(name, 0)

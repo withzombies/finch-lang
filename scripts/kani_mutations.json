@@ -4846,5 +4846,13 @@
     "after": "    if word == 1 {\n        return false;\n    }\n    if word == -1 {\n        // Acquire load of `-1`",
     "harness": "kani_proofs::array::edit::proof_array_direct_edit",
     "expect": "lost the external owner"
+  },
+  {
+    "id": "string-concat-counts-literal",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "            if (*rhs).foreign_borrows.load(AtomicOrdering::Acquire) != 0 {\n                return string_from_str(more);",
+    "after": "            if (*rhs).foreign_borrows.load(AtomicOrdering::Acquire) > 1 {\n                return string_from_str(more);",
+    "harness": "kani_proofs::string::proof_string_concat_literal",
+    "expect": "a literal stays with the program"
   }
 ]

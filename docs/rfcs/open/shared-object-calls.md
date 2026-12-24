@@ -700,8 +700,10 @@ replaces decision 30 below.
 
 ## Future possibilities
 
-- **Text in the source** could be one object that is never counted. Today each use of a
-  literal that is not empty makes a new string.
+- **Text in the source** is one object for the whole program. A routine that only reads it,
+  as for `==`, `match`, `+`, `print` or a dictionary lookup, uses that object and does not
+  count it. A use that keeps the text still makes a new string. With a mark that says "never
+  count this" it would not, but each release of a shared object would have to look for it.
 - **Smaller neighbors.** Objects of 24 bytes lie next to each other. Two tasks can wait
   because their *different* counts are in the same 128 bytes. In a single run this
   made 20 ns into 134 ns. Borrowing removes most of these changes.

@@ -39,7 +39,7 @@ use crate::descriptors::DescriptorTable;
 use crate::error::CodegenError;
 use crate::isa::{OptLevel, build_object_module, default_call_conv};
 use crate::layout::{LayoutCache, PTR_CLIF_TYPE, StorageRepr};
-use crate::lower::emit::{ClifOutput, constant};
+use crate::lower::emit::{ClifOutput, static_buffer};
 
 /// Configuration options controlling MIR-to-object compilation.
 #[derive(Debug, Clone)]
@@ -334,10 +334,18 @@ impl<'a> ModuleCodegen<'a> {
     }
 
     fn declare_string_literals(&mut self) -> Result<(), CodegenError> {
-        for (idx, text) in string_literals(self.mir).into_iter().enumerate() {
+        let literals = string_literals(self.mir);
+        if literals.is_empty() {
+            return Ok(());
+        }
+        let module = &mut self.object_module;
+        let kind = symbols::STRING_DESCRIPTOR;
+        let kind = module.declare_data(kind, Linkage::Import, false, false)?;
+        for (idx, text) in literals.into_iter().enumerate() {
             let symbol = format!("__finch_str_{idx}");
-            let bytes = text.as_bytes().to_vec();
-            let data_id = constant(&mut self.object_module, Some(&symbol), 1, bytes, &[], &[])?;
+            // Like every string, it ends with a zero byte behind its length.
+            let bytes = [text.as_bytes(), &[0]].concat();
+            let data_id = static_buffer(module, &symbol, kind, [text.len(), 1], &bytes)?;
             self.string_literals.insert(text.to_owned(), data_id);
         }
         Ok(())

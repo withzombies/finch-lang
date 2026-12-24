@@ -116,6 +116,7 @@ REQUIRED = {
         "kani_proofs::string::proof_string_concat_alias": 1,
         "kani_proofs::string::proof_string_concat_last_claim": 1,
         "kani_proofs::string::proof_string_concat_ownership": 5,
+        "kani_proofs::string::proof_string_concat_literal": 2,
         "kani_proofs::string::proof_string_growth_contract": 3,
         "kani_proofs::string::proof_string_lossy_decoding": 1,
         "kani_proofs::string::proof_string_array_decoding": 4,

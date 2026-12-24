@@ -8,7 +8,7 @@ use cranelift_codegen::ir::{InstBuilder, MemFlagsData, TrapCode, Value, types};
 use cranelift_frontend::FunctionBuilder;
 use finch_abi::{BufferHeader, OBJ_HEADER_SIZE, ObjHeader, symbols};
 use finch_diagnostics::Span;
-use finch_mir::{AggregateKind, BinaryOp, MirType, Operand, Place, Rvalue, UnaryOp};
+use finch_mir::{AggregateKind, BinaryOp, MirConst, MirType, Operand, Place, Rvalue, UnaryOp};
 
 use crate::error::CodegenError;
 use crate::layout::{ClassLayout, FieldLayout, PTR_CLIF_TYPE, PTR_SIZE};
@@ -58,6 +58,14 @@ pub fn lower_assign_rvalue(
                     // The array keeps an element alive for a borrower.
                     let owned = !dest.whole().is_some_and(|id| fl.mir_fn.is_borrowed(id));
                     fl.read_to_store(fb, place, owned, span)?
+                }
+                // A borrower reads a literal where the program keeps it.
+                Operand::Const(MirConst::String(text))
+                    if !text.is_empty()
+                        && dest.whole().is_some_and(|id| fl.mir_fn.is_borrowed(id)) =>
+                {
+                    let literal = fl.cg.string_literals[text];
+                    LoweredValue::Scalar(fl.data_addr(fb, literal))
                 }
                 _ => fl.eval_operand(fb, op, span)?.0,
             };

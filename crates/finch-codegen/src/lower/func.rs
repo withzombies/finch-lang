@@ -898,7 +898,9 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
                     LoweredValue::Scalar(fb.ins().iconst(PTR_CLIF_TYPE, 0))
                 } else {
                     let data_id = self.cg.string_literals[s];
-                    let bytes_ptr = self.data_addr(fb, data_id);
+                    let literal = self.data_addr(fb, data_id);
+                    let bytes_ptr =
+                        field_addr(fb, literal, finch_abi::BufferHeader::data_offset(1));
                     let byte_len = fb.ins().iconst(types::I64, s.len() as i64);
                     let (_, out) = Self::alloc_temp_slot(fb, 8, 8);
                     let args = [bytes_ptr, byte_len, out];

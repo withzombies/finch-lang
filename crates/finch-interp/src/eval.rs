@@ -145,6 +145,13 @@ impl<'m> Heap<'m> {
                     {
                         frame.read(self, from)?.clone()
                     }
+                    Rvalue::Use(Operand::Const(MirConst::String(text)))
+                        if dest
+                            .whole()
+                            .is_some_and(|id| frame.function.is_borrowed(id)) =>
+                    {
+                        self.literal(text)?
+                    }
                     _ => self.eval(frame, value, dest)?,
                 };
                 frame.write(self, dest, value)?;

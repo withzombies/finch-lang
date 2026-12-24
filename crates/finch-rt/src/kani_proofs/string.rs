@@ -113,6 +113,24 @@ pub(super) fn proof_string_concat_ownership() {
     }
 }
 
+/// A text literal is read or copied, never counted or changed.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(5))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::worklist::destroy_object_iterative, fixtures::reject_final)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+pub(super) fn proof_string_concat_literal() {
+    both_choices(check_literal);
+}
+
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(5))]
 #[cfg_attr(
@@ -578,6 +596,7 @@ pub(super) fn smoke() {
     proof_string_lossy_decoding();
     proof_string_concat_ownership();
     proof_string_concat_alias();
+    proof_string_concat_literal();
     proof_string_concat_last_claim();
     proof_string_append_in_place();
     proof_string_append_growth();

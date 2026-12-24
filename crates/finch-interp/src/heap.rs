@@ -71,6 +71,7 @@ pub(crate) struct Heap<'m> {
     pub retains: u64,
     dead: Vec<Id>,
     dropping: Option<Id>,
+    literals: BTreeMap<String, Value>,
 }
 
 impl<'m> Heap<'m> {
@@ -86,6 +87,7 @@ impl<'m> Heap<'m> {
             retains: 0,
             dead: Vec::new(),
             dropping: None,
+            literals: BTreeMap::new(),
         }
     }
 
@@ -148,6 +150,16 @@ impl<'m> Heap<'m> {
             return Ok(Value::Empty(MirType::String));
         }
         self.alloc(Data::Text(text))
+    }
+
+    /// A text that the program holds until its end.
+    pub fn literal(&mut self, text: &str) -> Eval<Value> {
+        if let Some(value) = self.literals.get(text) {
+            return Ok(value.clone());
+        }
+        let value = self.text(text.to_owned())?;
+        self.literals.insert(text.to_owned(), value.clone());
+        Ok(value)
     }
 
     pub fn string(&self, value: &Value) -> Eval<&str> {
@@ -403,6 +415,9 @@ impl<'m> Heap<'m> {
     }
 
     pub fn check_empty(&mut self) -> Eval<()> {
+        for text in std::mem::take(&mut self.literals).into_values() {
+            self.release(&text)?;
+        }
         if self.next_drop()?.is_some() {
             return Err(invalid("pending Drop hook after program exit"));
         }

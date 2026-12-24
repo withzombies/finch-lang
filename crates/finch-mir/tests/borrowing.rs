@@ -8,9 +8,9 @@
 use finch_abi::builtins::BuiltinId;
 use finch_diagnostics::Span;
 use finch_mir::{
-    Borrow, LocalDecl, LocalId, LocalKind, LowerOptions, MirCallee, MirConst, MirFunction,
-    MirModule, MirType, Operand, Place, Rvalue, ScopeId, Statement, StatementKind, TerminatorKind,
-    VerifyErrorKind, format_module, lower_typed_package, verify_module,
+    AggregateKind, Borrow, LocalDecl, LocalId, LocalKind, LowerOptions, MirCallee, MirConst,
+    MirFunction, MirModule, MirType, Operand, Place, Rvalue, ScopeId, Statement, StatementKind,
+    TerminatorKind, VerifyErrorKind, format_module, lower_typed_package, verify_module,
 };
 use finch_sema::check_source;
 
@@ -556,6 +556,77 @@ func main() {
 }
 
 #[test]
+fn a_literal_that_is_only_read_makes_no_string() {
+    let source = r#"
+class Box { var text: String }
+func same(_ k: String) -> Bool { k == "GET" }
+func which(_ k: String) -> Int { match k { case "GET" => 1
+    case "PUT" => 2
+    case _ => 3 } }
+func holds(_ k: String) -> Bool { k.contains("x") || k.hasPrefix("ab") }
+func glued(_ n: Int) -> String { f"item {n} of" }
+func looked(_ all: [String: Int]) -> Int { all["key"] ?? 0 }
+func kept() -> String { "kept" }
+func stored(_ box: Box) { box.text = "stored" }
+func both(_ k: String) -> String { let name = "both"
+    if k == name { return name }
+    return k }
+func main() {
+    let box = Box(text: "")
+    stored(box)
+    print(same("GET"))
+    print(which("PUT") + looked(["key": 1]))
+    print(holds(glued(1)))
+    print(f"{kept()} {both("a")} {box.text}")
+}
+"#;
+    let module = lower(source);
+    let strings = |name: &str| {
+        let func = &module.functions[index_of(&module, name)];
+        statements(func)
+            .filter(|stmt| {
+                matches!(stmt, StatementKind::Assign { dest, value: Rvalue::Use(Operand::Const(MirConst::String(text))) }
+                    if !text.is_empty() && !dest.whole().is_some_and(|id| func.is_borrowed(id)))
+            })
+            .count()
+    };
+    let names = [
+        "same", "which", "holds", "glued", "looked", "kept", "stored", "both",
+    ];
+    assert_eq!(names.map(strings), [0, 0, 0, 0, 0, 1, 1, 1]);
+    assert_eq!(counted(&module, "same"), 0);
+
+    // Nothing may release or hand out what belongs to the program.
+    refused(source, "kept", "move out of borrowed", |func| {
+        let text = LocalId::new(func.locals.len() as u32);
+        let mut decl = func.locals[0].clone();
+        decl.kind = LocalKind::Temp;
+        decl.is_borrowed = true;
+        func.locals.push(decl);
+        for block in &mut func.blocks {
+            let at = block.statements.iter().position(|stmt| {
+                matches!(
+                    &stmt.kind,
+                    StatementKind::Assign {
+                        value: Rvalue::Use(Operand::Const(MirConst::String(_))),
+                        ..
+                    }
+                )
+            });
+            let Some(at) = at else { continue };
+            let mut first = block.statements[at].clone();
+            if let StatementKind::Assign { dest, .. } = &mut first.kind {
+                *dest = Place::local(text);
+            }
+            if let StatementKind::Assign { value, .. } = &mut block.statements[at].kind {
+                *value = Rvalue::Use(Operand::Move(Place::local(text)));
+            }
+            block.statements.insert(at, first);
+        }
+    });
+}
+
+#[test]
 fn a_var_field_or_a_new_value_cannot_be_borrowed() {
     refused(RECORDS, "replaced", "which it borrows", |func| {
         let field = statements(func)
@@ -579,7 +650,10 @@ func main() { print(size(Named(name: "a"))) }
             let (b, s, local) = first_borrow(func);
             func.blocks[b].statements[s] = Statement::assign(
                 Place::local(local),
-                Rvalue::Use(Operand::Const(MirConst::String("new".into()))),
+                Rvalue::Aggregate {
+                    kind: AggregateKind::Tuple,
+                    operands: vec![Operand::Const(MirConst::String("new".into()))],
+                },
                 Span::DUMMY,
             );
         },

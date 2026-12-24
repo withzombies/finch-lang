@@ -423,6 +423,35 @@ pub(super) fn check_concat(left: bool, right: bool, shared: bool) {
     }
 }
 
+/// A pinned string on the right, as compiled code stores a text literal: the
+/// program has the one claim, which counts as shared.
+pub(super) fn check_literal(start: bool) {
+    let literal = string_from_str("\0");
+    // SAFETY: The literal lasts until its final release here. The operation
+    // consumes the claim on the left operand.
+    unsafe {
+        (*literal).header.count.store(-1, Relaxed);
+        (*literal).foreign_borrows.store(1, Relaxed);
+        let left = string_from_str(if start { "é" } else { "" });
+        let result = rt_string_concat(left, literal);
+        assert!(result != literal, "a literal stays with the program");
+        assert!(
+            (*literal).header.count.load(Relaxed) == -1,
+            "nobody counts a literal"
+        );
+        check_text(result, if start { "é\0" } else { "\0" }.as_bytes());
+        string_free_storage_only(result.cast());
+        check_text(literal, b"\0");
+        string_free_storage_only(literal.cast());
+        super::super::table::no_leak();
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(start, "append a literal in place");
+        kani::cover!(!start, "copy a literal");
+    }
+}
+
 /// A string joined with itself through a second claim.
 pub(super) fn check_double() {
     let text = string_from_str("é");

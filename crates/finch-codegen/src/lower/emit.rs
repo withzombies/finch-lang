@@ -3,6 +3,7 @@
 //! caller requests only native code.
 
 use std::fmt::Display;
+use std::mem::offset_of;
 
 use cranelift_codegen::ir::{
     AbiParam, ExternalName, InstBuilder, MemFlagsData, Signature, Type, Value,
@@ -12,6 +13,7 @@ use cranelift_codegen::{Context, verify_function};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
+use finch_abi::{BufferHeader, ObjHeader};
 
 use crate::error::CodegenError;
 use crate::layout::PTR_CLIF_TYPE;
@@ -104,6 +106,50 @@ pub(crate) fn constant(
         Some(symbol) => module.declare_data(symbol, Linkage::Local, false, false)?,
         None => module.declare_anonymous_data(false, false)?,
     };
+    define_data(module, id, align, bytes, functions, constants)?;
+    Ok(id)
+}
+
+/// A buffer that lasts as long as the program and that no task owns.
+///
+/// The program keeps the first claim on it. So a task that retains it can
+/// release it again, never sees a count of one and never changes or frees
+/// it. The count is shared from the start, like that of a buffer that several
+/// tasks have. The buffer also counts as pinned, which forbids an edit in
+/// place on its own. It is not in read-only memory, since a claim still
+/// changes the count.
+pub(crate) fn static_buffer(
+    module: &mut ObjectModule,
+    symbol: &str,
+    descriptor: DataId,
+    [length, align]: [usize; 2],
+    contents: &[u8],
+) -> Result<DataId, CodegenError> {
+    let align = align.max(align_of::<BufferHeader>());
+    let start = BufferHeader::data_offset(align);
+    let mut bytes = vec![0; start];
+    let mut word = |offset: usize, value: usize| {
+        bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    };
+    word(offset_of!(ObjHeader, count), usize::MAX);
+    word(offset_of!(BufferHeader, len), length);
+    word(offset_of!(BufferHeader, cap), length);
+    word(offset_of!(BufferHeader, foreign_borrows), 1);
+    bytes.extend_from_slice(contents);
+    let id = module.declare_data(symbol, Linkage::Local, true, false)?;
+    let descriptor = [(offset_of!(ObjHeader, tagged_desc), descriptor)];
+    define_data(module, id, align, bytes, &[], &descriptor)?;
+    Ok(id)
+}
+
+fn define_data(
+    module: &mut ObjectModule,
+    id: DataId,
+    align: usize,
+    bytes: Vec<u8>,
+    functions: &[(usize, FuncId)],
+    constants: &[(usize, DataId)],
+) -> Result<(), CodegenError> {
     let mut data = DataDescription::new();
     data.set_align(align as u64);
     // Zeroed bytes need this too. A Mach-O zero-fill section has no relocations.
@@ -117,7 +163,7 @@ pub(crate) fn constant(
         data.write_data_addr(offset as u32, reference, 0);
     }
     module.define_data(id, &data)?;
-    Ok(id)
+    Ok(())
 }
 
 /// The address of static data as a value.

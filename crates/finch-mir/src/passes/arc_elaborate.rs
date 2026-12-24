@@ -580,8 +580,14 @@ impl Elaborator<'_> {
             } else if let Some(ty) = fresh {
                 let local = self.temp(ty, false, "", span, ScopeId::ROOT);
                 let value = std::mem::replace(arg, Operand::copy_local(local));
+                // The program holds a literal for a routine that only reads.
+                let reads = matches!((&value, &*callee), (Operand::Const(_), MirCallee::Runtime(name))
+                    if symbols::only_reads_text(name, index));
+                self.func.locals[local.index()].is_borrowed = reads;
                 self.assign(local, Rvalue::Use(value), span);
-                borrowed.push((local, InitState::Init));
+                if !reads {
+                    borrowed.push((local, InitState::Init));
+                }
             } else if let Some(local) = arg.moved()
                 && self.func.owns_claim(self.module, local)
             {
