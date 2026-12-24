@@ -272,3 +272,56 @@ func main() {
 "#;
     check_both("mutex_drops", source, "1 1 2\n1 2\n2 4\n4 114 101\n");
 }
+
+/// Objects without a `drop` method let an `update` or a branch edit in place.
+/// One inside of such an object, an older copy and a weak reference must not
+/// notice that.
+#[test]
+fn edits_beside_objects_keep_older_copies_and_the_time_of_drop() {
+    let source = r#"import sync
+class Box { let n: Int }
+class Loud { let n: Int
+    let log: Log }
+impl Drop for Loud { func drop() { _ = self.log.seen.add(self.n) } }
+class Holder { let loud: Loud }
+class Watch { weak var box: Box? }
+class Shop { var boxes: [Box]
+    var louds: [Holder] }
+class Log { let seen: Atomic<Int> = Atomic(0) }
+func main() {
+    let log = Log()
+    let loud = { (n: Int) -> Holder in Holder(loud: Loud(n: n, log: log)) }
+    let m = Mutex([loud(1)])
+    m.update { v in v.removingFirst() }
+    m.update { v in [loud(20)] }
+    m.update { v in
+        let next = v.removingFirst()
+        return if log.seen.read() == 1 { next } else { v }
+    }
+    print(f"{log.seen.read()} {m.read().count}")
+    let shop = Shop(boxes: [Box(n: 1), Box(n: 2)], louds: [loud(300)])
+    let watch = Watch(box: .some(shop.boxes[0]))
+    let before = shop.boxes
+    shop.boxes = if before.count == 2 { shop.boxes.removingFirst() } else { [] }
+    print(f"{before.count} {shop.boxes.count} {watch.box.isSome}")
+    watch.box = .some(shop.boxes[0])
+    shop.boxes = if watch.box.isSome { shop.boxes.removingFirst() } else { shop.boxes }
+    print(f"{shop.boxes.count} {before[1].n} {watch.box.isSome}")
+    shop.louds = if shop.boxes.isEmpty { shop.louds.removingFirst() } else { shop.louds }
+    print(log.seen.read())
+    var local = [Box(n: 5), Box(n: 6)]
+    let kept = local
+    for i in 0..<3 { local = if i < 2 { local.appending(Box(n: i)) } else { local.removingFirst() } }
+    print(f"{kept.map { b in b.n }!r} {local.map { b in b.n }!r}")
+    let boxes = Mutex([1: Box(n: 1)])
+    let snapshot = boxes.read()
+    boxes.update { v in v.inserting(Box(n: 7), forKey: 1).inserting(Box(n: 8), forKey: 2) }
+    print(f"{snapshot[1]?.n ?? 0} {boxes.read()[1]?.n ?? 0} {boxes.read().count}")
+}
+"#;
+    check_both(
+        "edits_beside_objects",
+        source,
+        "21 0\n2 1 true\n0 2 true\n321\n[5, 6] [6, 0, 1]\n1 7 2\n",
+    );
+}

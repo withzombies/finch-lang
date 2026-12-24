@@ -233,7 +233,7 @@ impl FnLowerer<'_, '_> {
         // can use the mutex again. An update in place releases parts of it
         // earlier.
         let state = self.guarded_type(&ty);
-        if !state.needs_arc(&self.ctx.module) || state.release_is_observable(&self.ctx.module) {
+        if !state.needs_arc(&self.ctx.module) || state.release_runs_a_method(&self.ctx.module) {
             return false;
         }
         if let Some(value) = self.eval_before(receiver, args) {

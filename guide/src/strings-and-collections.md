@@ -266,15 +266,20 @@ update. That happens in these cases:
 
 - Another variable or a closure still holds the old value. A `match` holds the
   value it inspects until the arm ends, so use `if let` to update an optional.
-- The collection contains class instances and `if let` gave it a name. A name
-  keeps its instances until the end of its scope. Use `??` instead, as in
-  `draft = .some((draft ?? []).appending(item))`.
+- The collection contains class instances and `if let` or a `case` gave it a
+  name. A name keeps its instances until the end of its scope. Use `??` instead,
+  as in `draft = .some((draft ?? []).appending(item))`. For the same reason
+  `page = page.adding(item)` copies if `page` is a local variable with class
+  instances and the method has a longer body. A field or a `Mutex` with a
+  method of one expression does not copy.
 - An `if` or `match` expression chooses the new value of a field, element or
-  entry, and the value contains an instance with a `drop` method. Use an `if`
+  entry, and the value contains an instance with a `drop` method, a closure,
+  a trait object or a handle such as `Socket`. Use an `if`
   or `match` statement with an assignment in each branch that changes the value.
 - Something uses the result of `Mutex.update`, which is the previous value.
   `m.update { v in v.appending(1) }` as a statement updates in place, unless the
-  value contains an instance with a `drop` method.
+  value contains an instance with a `drop` method, a closure, a trait object or a
+  handle. Use `withLock`, which updates these in place too.
 - One assignment updates several places, as in
   `(shop.items, shop.names) = (…)`. Write one assignment for each.
 - The update is an argument of another update, as in

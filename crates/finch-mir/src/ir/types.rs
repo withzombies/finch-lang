@@ -9,6 +9,7 @@
 use core::fmt;
 use std::collections::HashSet;
 
+use crate::ir::layout::FieldDef;
 use crate::ir::module::MirModule;
 
 macro_rules! define_id {
@@ -208,6 +209,11 @@ pub enum MirType {
     RawPtr,
 }
 
+/// The types that end with their owner. A weak field owns nothing.
+fn strong_fields(fields: &[FieldDef]) -> impl Iterator<Item = &MirType> {
+    fields.iter().filter(|f| !f.is_weak).map(|f| &f.ty)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ArcQuery {
     Managed,
@@ -322,6 +328,46 @@ impl MirType {
             &mut HashSet::new(),
             &mut HashSet::new(),
         )
+    }
+
+    /// Whether the last release can run a `drop` method of the program or of
+    /// the library. An object without one ends unseen, except by a weak
+    /// reference. A closure, trait object, stream or handle can hide any type.
+    pub(crate) fn release_runs_a_method(&self, module: &MirModule) -> bool {
+        let mut open = vec![self];
+        let mut seen = HashSet::new();
+        while let Some(ty) = open.pop() {
+            match ty {
+                Self::Void
+                | Self::Bool
+                | Self::Int { .. }
+                | Self::Float64
+                | Self::FnPtr { .. }
+                | Self::RawPtr
+                | Self::String => {}
+                Self::Array(element) | Self::Set(element) => open.push(element),
+                Self::Dict(key, value) => open.extend([&**key, &**value]),
+                Self::Tuple(elements) => open.extend(elements),
+                Self::Struct(_) | Self::Enum(_) | Self::Class(_) if !seen.insert(ty) => {}
+                Self::Struct(id) => match module.struct_def(*id) {
+                    Some(def) => open.extend(strong_fields(&def.fields)),
+                    None => return true,
+                },
+                Self::Enum(id) => match module.enum_def(*id) {
+                    Some(def) => open.extend(def.variants.iter().flat_map(|v| &v.fields)),
+                    None => return true,
+                },
+                Self::Class(id) => match module.class_def(*id) {
+                    Some(def) if !def.has_drop => open.extend(strong_fields(&def.fields)),
+                    _ => return true,
+                },
+                Self::Closure { .. }
+                | Self::Existential { .. }
+                | Self::Stream(_)
+                | Self::OpaqueHandle(_) => return true,
+            }
+        }
+        false
     }
 
     /// A weak observer can see the end of a class lifetime even without

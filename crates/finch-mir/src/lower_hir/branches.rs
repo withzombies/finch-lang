@@ -277,13 +277,16 @@ impl FnLowerer<'_, '_> {
     }
 
     /// Whether an assignment of `value` stores in its branches. This only
-    /// pays off if one of them can reuse the storage of the old value. The
-    /// last use of a plain local already moves its value into the branch.
+    /// pays off if one of them can reuse the storage of the old value.
     /// Updating in place can delay the `drop` of an element that a branch
     /// removes, so a value that runs one is still built first.
     pub(super) fn stores_in_branches(&mut self, place: &Target, value: &HirExpr) -> bool {
+        let ty = self.lower_ty(&value.ty);
         match place {
-            Target::Store(place) if !place.is_local() => {}
+            // The last use of a plain local moves its value already, unless it
+            // contains objects.
+            Target::Store(place)
+                if !place.is_local() || ty.release_is_observable(&self.ctx.module) => {}
             Target::Dictionary { .. } => {}
             _ => return false,
         }
@@ -291,8 +294,7 @@ impl FnLowerer<'_, '_> {
             value.kind,
             HirExprKind::If { .. } | HirExprKind::Match { .. }
         );
-        let ty = self.lower_ty(&value.ty);
-        branches && !ty.release_is_observable(&self.ctx.module) && self.a_branch_updates(value)
+        branches && !ty.release_runs_a_method(&self.ctx.module) && self.a_branch_updates(value)
     }
 
     fn a_branch_updates(&mut self, value: &HirExpr) -> bool {
@@ -310,7 +312,7 @@ impl FnLowerer<'_, '_> {
                 // The subject ends after the branches. A user method that runs
                 // then must not find the new value yet.
                 let ty = self.lower_ty(&subject.ty);
-                !ty.release_is_observable(&self.ctx.module)
+                !ty.release_runs_a_method(&self.ctx.module)
                     && arms.iter().any(|arm| self.a_branch_updates(&arm.body))
             }
             HirExprKind::Block(block) => in_block(self, block),

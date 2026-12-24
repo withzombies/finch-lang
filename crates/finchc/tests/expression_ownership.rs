@@ -1530,8 +1530,8 @@ const PLACES: &[[&str; 4]] = &[
 /// large enough for a single form that copies to exceed the time limit.
 fn check_growth(ty: &str, seed: &str, (size, rounds): (i64, i64), updates: &[(&str, i64)]) {
     let empty = match ty {
-        "[Int]" => "[]",
-        "[Int: Int]" => "[:]",
+        "[Int]" | "[Item]" => "[]",
+        "[Int: Int]" | "[Int: Item]" => "[:]",
         "String" => "\"\"",
         _ => "Set()",
     };
@@ -1557,6 +1557,12 @@ fn check_growth(ty: &str, seed: &str, (size, rounds): (i64, i64), updates: &[(&s
             on_self = expr.replace("OLD", "self.v"),
         );
         for (place, template) in PLACES.iter().enumerate() {
+            // A name holds its objects until the end of its scope, where a
+            // weak reference can still find them.
+            let names_the_old_value = ["if let v = ", ".some(v)", "STATEMENTS"];
+            if ty.contains("Item") && names_the_old_value.iter().any(|n| template[2].contains(n)) {
+                continue;
+            }
             let [setup, _, step, result] = template.map(|text| {
                 text.replace("EXPR", &expr.replace("OLD", template[1]))
                     .replace("METHOD", &format!("with{update}"))
@@ -1572,7 +1578,7 @@ fn check_growth(ty: &str, seed: &str, (size, rounds): (i64, i64), updates: &[(&s
         }
     }
     let source = format!(
-        "import sync\ntypealias V = {ty}\n\
+        "import sync\nclass Item {{ let n: Int }}\ntypealias V = {ty}\n\
          class Field {{ var v: V }}\n\
          struct Part {{ let id: Int\n    let v: V }}\n\
          class Holder {{ var part: Part }}\n\
@@ -1614,6 +1620,29 @@ fn dictionary_updates_do_not_copy_in_any_place() {
             ("OLD.inserting(i, forKey: i + SIZE)", 1),
             ("OLD.removing(i)", -1),
             ("OLD.merging([i + SIZE: 1])", 1),
+        ],
+    );
+}
+
+#[test]
+fn updates_of_collections_of_objects_do_not_copy() {
+    check_growth(
+        "[Item]",
+        "for i in 0..<SIZE { v = v.appending(Item(n: i)) }",
+        (400_000, 5_000),
+        &[
+            ("OLD.appending(Item(n: i))", 1),
+            ("OLD.replacing(at: i, with: Item(n: i))", 0),
+            ("OLD.removingLast()", -1),
+        ],
+    );
+    check_growth(
+        "[Int: Item]",
+        "for i in 0..<SIZE { v[i] = Item(n: i) }",
+        (100_000, 5_000),
+        &[
+            ("OLD.inserting(Item(n: i), forKey: i + SIZE)", 1),
+            ("OLD.removing(i)", -1),
         ],
     );
 }
