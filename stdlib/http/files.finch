@@ -16,7 +16,7 @@
 //         let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
 //         let reply = client.get(f"http://127.0.0.1:{listener.localPort()}/list")
 //         _ = served
-//         precondition(reply.ok()?.status == 404)
+//         precondition(reply.ok()?.status == .some(404))
 //         return .ok(())
 //     }
 // }
