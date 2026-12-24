@@ -226,17 +226,16 @@ fn check_kept_statements(first_place: usize, second_place: usize, asked: usize, 
 /// A statement that is kept for its next execution ends exactly once and
 /// before its database, and only its own text reaches it.
 #[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(kani, kani::unwind(17))]
 pub fn proof_sqlite_kept_statement() {
     #[cfg(kani)]
-    {
-        let place = || {
-            if kani::any() { 0_usize } else { 1 }
-        };
-        check_kept_statements(place(), place(), place(), kani::any());
-    }
-    #[cfg(not(kani))]
+    let chosen: usize = kani::any();
     for bits in 0..16_usize {
+        // Fixed places in each branch keep the vectors and texts simple.
+        #[cfg(kani)]
+        if chosen != bits {
+            continue;
+        }
         check_kept_statements(bits & 1, bits >> 1 & 1, bits >> 2 & 1, bits & 8 > 0);
     }
 }
