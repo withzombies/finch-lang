@@ -38,15 +38,65 @@ pub(super) fn pair() -> Result<(Native, Native), IoError> {
     Ok((configured(a)?, configured(b)?))
 }
 
-pub(super) fn accept(listener: &Native) -> Result<Native, IoError> {
-    let (socket, _) = retry(|| {
+/// An attempt to accept that failed without saying anything about the listener.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Missed {
+    /// One client went away. The next one may be waiting already.
+    Client,
+    /// Something ran out, such as descriptors or memory. Clients stay in the
+    /// backlog of the system, so a later attempt can still get them.
+    Resources,
+}
+
+/// The one rule for everything that accepts clients. An outer error means
+/// that nobody waits, or that no later attempt can succeed either.
+fn missed(error: std::io::Error) -> Result<Missed, IoError> {
+    match error.raw_os_error() {
+        Some(libc::EAGAIN | libc::EBADF | libc::EINVAL | libc::ENOTSOCK | libc::EFAULT) => {
+            Err(io_error(error))
+        }
+        Some(libc::ECONNABORTED | libc::ECONNRESET | libc::EPROTO) => Ok(Missed::Client),
+        // Linux also reports other network errors of one client here. The
+        // pause keeps an error that we do not know from spinning.
+        _ => Ok(Missed::Resources),
+    }
+}
+
+pub(super) fn accept(listener: &Native) -> Result<Result<Native, Missed>, IoError> {
+    // Without a free descriptor, accept on macOS takes the next client and
+    // closes it. So find out first. Linux leaves the client in the backlog.
+    #[cfg(target_vendor = "apple")]
+    if let Err(e) = rustix::io::fcntl_dupfd_cloexec(listener, 0) {
+        return missed(e.into()).map(Err);
+    }
+    let socket = loop {
         #[cfg(target_os = "linux")]
-        return listener.accept4(libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC);
+        let next = listener.accept4(libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC);
         #[cfg(not(target_os = "linux"))]
-        listener.accept()
-    })?;
+        let next = listener.accept_raw();
+        match next {
+            Ok((socket, _)) => break socket,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return missed(e).map(Err),
+        }
+    };
+    // A client that is already gone can refuse these options. That says
+    // nothing about the listener.
+    #[cfg(not(target_os = "linux"))]
+    let Ok(socket) = accepted(socket) else {
+        return Ok(Err(Missed::Client));
+    };
     send_at_once(&socket);
-    configured(socket)
+    Ok(Ok(socket))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn accepted(socket: Native) -> std::io::Result<Native> {
+    socket.set_cloexec(true)?;
+    #[cfg(target_vendor = "apple")]
+    socket.set_nosigpipe(true)?;
+    socket.set_nonblocking(true)?;
+    Ok(socket)
 }
 
 pub(super) fn receive(socket: &Native, buf: &mut [u8], peek: bool) -> Result<usize, IoError> {
@@ -163,6 +213,24 @@ mod tests {
         });
         assert_eq!(result, Err(IoError::WouldBlock));
         assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn only_an_unusable_listener_ends_the_accepting() {
+        let rule = |code| missed(std::io::Error::from_raw_os_error(code));
+        for code in [
+            libc::EMFILE,
+            libc::ENFILE,
+            libc::ENOBUFS,
+            libc::ENOMEM,
+            libc::EPERM,
+        ] {
+            assert_eq!(rule(code), Ok(Missed::Resources));
+        }
+        assert_eq!(rule(libc::ECONNABORTED), Ok(Missed::Client));
+        assert_eq!(rule(libc::EAGAIN), Err(IoError::WouldBlock));
+        assert_eq!(rule(libc::EBADF), Err(IoError::Closed));
+        assert_eq!(rule(libc::EINVAL), Err(IoError::InvalidInput));
     }
 
     #[test]

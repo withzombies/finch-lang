@@ -62,46 +62,35 @@ pub func serveHttpConnectClient(_ client: WireStream, upstream: WireDialer) -> R
 }
 
 /// Accepts `count` clients on `listener`, serving each SOCKS5 session on its own green thread.
-pub func runSocks5Proxy(_ listener: WireListener, upstream: WireDialer, count: Int) {
-    withScope { scope in
-        var served = 0
-        while served < count {
-            match listener.accept() {
-                case let .ok(client) => {
-                    scope.spawn {
-                        let _ = serveSocks5Client(client, upstream: upstream, username: "", password: "")
-                    }
-                }
-                case .err(_) => {
-                    served = count
-                }
-            }
-            served += 1
-        }
+/// Returns early if the listener closes, or with the error if it cannot accept any more.
+pub func runSocks5Proxy(_ listener: WireListener, upstream: WireDialer, count: Int) -> Result<Void, IOError> {
+    acceptClients(listener, count) { client in
+        serveSocks5Client(client, upstream: upstream, username: "", password: "")
     }
 }
 
 /// Accepts `count` clients on `listener`, serving each HTTP `CONNECT` tunnel on its own green thread.
-pub func runHttpConnectProxy(_ listener: WireListener, upstream: WireDialer, count: Int) {
-    withScope { scope in
-        var served = 0
-        while served < count {
-            match listener.accept() {
-                case let .ok(client) => {
-                    scope.spawn {
-                        let _ = serveHttpConnectClient(client, upstream: upstream)
-                    }
-                }
-                case .err(_) => {
-                    served = count
-                }
-            }
-            served += 1
-        }
-    }
+/// Returns early if the listener closes, or with the error if it cannot accept any more.
+pub func runHttpConnectProxy(_ listener: WireListener, upstream: WireDialer, count: Int) -> Result<Void, IOError> {
+    acceptClients(listener, count) { client in serveHttpConnectClient(client, upstream: upstream) }
 }
 
 // Private helpers
+
+func acceptClients(
+    _ listener: WireListener, _ count: Int, _ serve: (WireStream) -> Result<Void, IOError>
+) -> Result<Void, IOError> {
+    withScope { scope in
+        for _ in 0..<count {
+            match listener.accept() {
+                case let .ok(client) => { scope.spawn { _ = serve(client) } }
+                case .err(.closed) => { return .ok(()) }
+                case let .err(error) => { return .err(error) }
+            }
+        }
+        return .ok(())
+    }
+}
 
 func pump(from source: WireStream, to sink: WireStream, _ moved: (Int) -> Void) {
     while case let .ok(chunk) = source.readBytes(maxBytes: 16384) {

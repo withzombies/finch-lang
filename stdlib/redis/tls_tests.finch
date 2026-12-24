@@ -46,8 +46,8 @@ func redisPoolRequiresAVerifiedServer() {
                 }
             }
         }
-        scope.spawn { connections.runHttpConnectProxy(.memory(web), upstream: plain, count: 1) }
-        scope.spawn { connections.runSocks5Proxy(.memory(socks), upstream: plain, count: 1) }
+        scope.spawn { _ = connections.runHttpConnectProxy(.memory(web), upstream: plain, count: 1) }
+        scope.spawn { _ = connections.runSocks5Proxy(.memory(socks), upstream: plain, count: 1) }
         redis.use { _ in
             let options = RedisOptions().withPassword("s3cret")
             let tunnel = connections.WireDialer.socks5(

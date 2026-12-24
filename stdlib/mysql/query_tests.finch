@@ -198,7 +198,7 @@ func mysqlCheckProxiedAddress(_ host: String, endpoint: String) {
             runMockMyServer(myListener, opts: opts, state: state, maxConns: 1)
         }
         scope.spawn {
-            connections.runSocks5Proxy(proxyListener, upstream: direct, count: 1)
+            _ = connections.runSocks5Proxy(proxyListener, upstream: direct, count: 1)
         }
         let pool = MySqlPool.create(cfg, maxConnections: 2)
         let owner = sql.queryOne(pool, "SELECT * FROM accounts WHERE id = $1", params: [.int(1)], decodeRow: { r in r.text("owner") })
@@ -224,7 +224,7 @@ func mysqlPoolThroughLiveHttpConnectProxy() {
             runMockMyServer(myListener, opts: opts, state: state, maxConns: 1)
         }
         scope.spawn {
-            connections.runHttpConnectProxy(proxyListener, upstream: direct, count: 1)
+            _ = connections.runHttpConnectProxy(proxyListener, upstream: direct, count: 1)
         }
         let pool = MySqlPool.create(cfg, maxConnections: 1)
         let bal = sql.queryOne(pool, "SELECT * FROM accounts WHERE id = $1", params: [.int(2)], decodeRow: { r in r.int("balance") })

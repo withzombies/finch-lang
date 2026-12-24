@@ -247,7 +247,7 @@ each child open its own file.
 | :--- | :--- | :---: | :--- |
 | `Listener.bind` | `static func bind(_ address: String) -> Result<Listener, IOError>` | No (parks) | Binds a TCP listener (e.g. `"127.0.0.1:8080"` or `"127.0.0.1:0"` for an ephemeral port). |
 | `Listener.bind` | `static func bind(address: SocketAddress) -> Result<Listener, IOError>` | No | Binds a numeric IPv4 or IPv6 endpoint. |
-| `accept` | `func accept() -> Result<Socket, IOError>` | No (parks) | Suspends until an incoming connection arrives and returns its `Socket`. |
+| `accept` | `func accept() -> Result<Socket, IOError>` | No (parks) | Suspends until an incoming connection arrives and returns its `Socket`. [Waits while descriptors are short](../files-and-networking.md#building-a-multi-client-tcp-server). |
 | `localPort` | `func localPort() -> Int` | **Yes** | Returns the bound local TCP port (useful after binding port `0`). |
 | `connections` | `func connections() -> Stream<Socket>` | Yes | Returns a lazy `Stream<Socket>` of accepted connections (composable with `.parEach(limit:)`). |
 | `use` | `func use<T>(_ body: (Listener) -> T) -> T` | No | Stops accepting new connections after the block. Existing clients stay connected. |

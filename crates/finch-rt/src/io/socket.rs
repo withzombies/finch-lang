@@ -26,6 +26,7 @@ use socket2::{Domain, Protocol, Socket as Native, Type};
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use crate::sched::park::{WakeDecision, WakeReason, WakeReasons};
 use crate::sched::poller_kqueue::{EnqueueCallback, KqueuePoller, PollDirection, PollToken};
@@ -140,6 +141,7 @@ pub(crate) fn sockaddr_in_port(sa: &libc::sockaddr_in) -> u16 {
 }
 
 pub(crate) mod native;
+use native::Missed;
 
 static NEXT_WAITER_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -474,6 +476,86 @@ impl<F: AsFd + AsRawFd> SocketInner<F> {
             drop(owner);
             self.native_closes.fetch_add(1, Ordering::AcqRel);
         }
+    }
+
+    /// Wait without looking at the descriptor. Close and cancellation end the
+    /// wait early. The caller holds the read turn of a listener, whose write
+    /// queue has no other use, so `close_once` finds the waiter there.
+    fn pause(&self, length: Duration) -> Result<(), IoError> {
+        let queue = |waiter: &Arc<DirWaiter>| {
+            let mut q = self.write_dir.lock().unwrap_or_else(|e| e.into_inner());
+            if !q.closed {
+                q.queue.push_back(Arc::clone(waiter));
+            }
+            !q.closed
+        };
+        let id = NEXT_WAITER_ID.fetch_add(1, Ordering::Relaxed);
+        let result =
+            if let (Some(task), Some((poller, _, on_enqueue))) = (current_task(), &self.poller) {
+                let wait_gen = task.park.prepare_wait();
+                let waiter = Arc::new(DirWaiter {
+                    id,
+                    notify: DirWaiterNotify::GreenTask {
+                        task: Arc::clone(&task),
+                        wait_gen,
+                        on_enqueue: Arc::clone(on_enqueue),
+                    },
+                });
+                // Publish the waiter before looking at close and cancellation.
+                let early = if !queue(&waiter) {
+                    Some(IoError::Closed)
+                } else if task.park.is_cancel_active() {
+                    Some(IoError::Cancelled)
+                } else {
+                    None
+                };
+                let timer = match early {
+                    Some(error) => Err(error),
+                    None => poller
+                        .schedule_timer(length, Arc::clone(&task), wait_gen, Arc::clone(on_enqueue))
+                        .map_err(|_| IoError::Closed),
+                };
+                match timer {
+                    Err(error) => {
+                        let _ = task.park.abort_wait_before_switch(wait_gen);
+                        Err(error)
+                    }
+                    Ok(timer) => {
+                        let outcome = park_current_task(wait_gen);
+                        poller.cancel_timer(timer);
+                        if outcome.cancel_requested {
+                            Err(IoError::Cancelled)
+                        } else {
+                            Ok(())
+                        }
+                    }
+                }
+            } else {
+                let os = Arc::new(OsDirWaiter {
+                    done: Mutex::new(None),
+                    cv: Condvar::new(),
+                });
+                let waiter = Arc::new(DirWaiter {
+                    id,
+                    notify: DirWaiterNotify::OsThread(Arc::clone(&os)),
+                });
+                if queue(&waiter) {
+                    let done = os.done.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = os
+                        .cv
+                        .wait_timeout_while(done, length, |done| done.is_none());
+                }
+                Ok(())
+            };
+        self.write_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .queue
+            .retain(|waiter| waiter.id != id);
+        if self.closed.load(Ordering::Acquire) {
+            return Err(IoError::Closed);
+        }
+        result
     }
 
     fn wait_for_readiness<T>(
@@ -831,6 +913,9 @@ impl Socket {
     }
 }
 
+const FIRST_PAUSE: Duration = Duration::from_millis(5);
+const LONGEST_PAUSE: Duration = Duration::from_secs(1);
+
 /// A listener shares the socket read queue, including close and cancellation.
 #[derive(Clone)]
 pub struct Listener {
@@ -871,13 +956,34 @@ impl Listener {
         self.local_port
     }
 
-    /// Cooperatively accept one connection, in order among live waiters.
+    /// Cooperatively accept one connection, in order among live waiters. A lost
+    /// client or a lack of descriptors only delays this. An error means that
+    /// the listener is closed or cannot accept any more.
     pub fn accept(&self) -> Result<Socket, IoError> {
+        self.accept_with(native::accept)
+    }
+
+    fn accept_with(
+        &self,
+        mut attempt: impl FnMut(&Native) -> Result<Result<Native, Missed>, IoError>,
+    ) -> Result<Socket, IoError> {
         let cb = self.inner.poller.as_ref().map(|(_, _, cb)| cb);
+        // The pauses keep the turn, so only one task at a time tries again.
         let _turn = acquire_direction_turn(&self.inner.read_dir, cb)?;
-        self.inner
-            .wait_for_readiness(PollDirection::Read, None, native::accept)
-            .map(Socket::configured)
+        let mut pause = FIRST_PAUSE;
+        loop {
+            match self
+                .inner
+                .wait_for_readiness(PollDirection::Read, None, &mut attempt)?
+            {
+                Ok(socket) => return Ok(Socket::configured(socket)),
+                Err(Missed::Client) => {}
+                Err(Missed::Resources) => {
+                    self.inner.pause(pause)?;
+                    pause = (pause * 2).min(LONGEST_PAUSE);
+                }
+            }
+        }
     }
 
     /// Closes this listener idempotently and wakes all parked acceptors with `IoError::Closed`.
@@ -1089,4 +1195,84 @@ pub unsafe extern "C" fn rt_listener_close(handle: *mut c_void) -> i32 {
     let listener = unsafe { Box::from_raw(handle.cast::<Listener>()) };
     listener.close();
     0
+}
+
+#[cfg(all(test, not(any(kani, miri))))]
+#[allow(clippy::unwrap_used)]
+mod accept_tests {
+    use super::*;
+    use crate::sched::{Runtime, TaskTerminal};
+    use std::sync::mpsc;
+
+    fn listener() -> Listener {
+        Listener::bind_ipv4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap()
+    }
+
+    fn pausing(listener: &Listener) -> bool {
+        !listener.inner.write_dir.lock().unwrap().queue.is_empty()
+    }
+
+    // The client waits in the backlog while the system refuses to accept it.
+    fn refused_twice_then_served(listener: &Listener) {
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, listener.local_port());
+        let _client = Socket::connect_ipv4(addr).unwrap();
+        let mut refusals = [Missed::Resources, Missed::Client].into_iter();
+        let accepted = listener.accept_with(|fd| match refusals.next() {
+            Some(missed) => Ok(Err(missed)),
+            None => native::accept(fd),
+        });
+        assert!(accepted.is_ok());
+        assert!(!pausing(listener));
+    }
+
+    #[test]
+    fn a_passing_error_delays_a_client_and_a_lasting_one_is_reported() {
+        let native = listener();
+        refused_twice_then_served(&native);
+        for lasting in [IoError::InvalidInput, IoError::Closed] {
+            let ended = native.accept_with(|_| Err(lasting));
+            assert_eq!(ended.err(), Some(lasting));
+        }
+        let runtime = Runtime::new().unwrap();
+        let task = runtime
+            .spawn(|| refused_twice_then_served(&listener()))
+            .unwrap();
+        assert_eq!(task.join_blocking(), TaskTerminal::Completed);
+    }
+
+    #[test]
+    fn close_and_cancellation_end_the_pause_and_the_turn_goes_on() {
+        let runtime = Runtime::new().unwrap();
+        for cancel in [true, false] {
+            let (send, receive) = mpsc::channel();
+            let (errors, error) = mpsc::channel();
+            let task = runtime
+                .spawn(move || {
+                    let listener = listener();
+                    let shared = listener.clone();
+                    send.send(listener).unwrap();
+                    let ended = shared.accept_with(|_| Ok(Err(Missed::Resources))).err();
+                    errors.send(ended).unwrap();
+                })
+                .unwrap();
+            let listener = receive.recv().unwrap();
+            while !pausing(&listener) {
+                std::thread::yield_now();
+            }
+            if cancel {
+                runtime.cancel(&task, 0);
+            } else {
+                listener.close();
+            }
+            task.join_blocking();
+            let expected = if cancel {
+                IoError::Cancelled
+            } else {
+                IoError::Closed
+            };
+            assert_eq!(error.recv().unwrap(), Some(expected));
+            assert!(!pausing(&listener));
+            assert_eq!(listener.inner.read_dir.lock().unwrap().active, None);
+        }
+    }
 }

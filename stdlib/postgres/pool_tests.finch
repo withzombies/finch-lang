@@ -25,7 +25,7 @@ func pgCheckProxiedAddress(_ host: String, endpoint: String) {
             runMockPgServer(pgListener, opts: opts, state: state, maxConns: 2)
         }
         scope.spawn {
-            connections.runSocks5Proxy(proxyListener, upstream: direct, count: 2)
+            _ = connections.runSocks5Proxy(proxyListener, upstream: direct, count: 2)
         }
         let pool = PostgresPool.create(cfg, maxConnections: 2)
         let r1 = sql.queryOne(pool, "SELECT * FROM users WHERE id = $1", params: [.int(1)], decodeRow: { r in r.text("name") })
@@ -56,7 +56,7 @@ func pgPoolThroughLiveHttpConnectProxy() {
             runMockPgServer(pgListener, opts: opts, state: state, maxConns: 1)
         }
         scope.spawn {
-            connections.runHttpConnectProxy(proxyListener, upstream: direct, count: 1)
+            _ = connections.runHttpConnectProxy(proxyListener, upstream: direct, count: 1)
         }
         let pool = PostgresPool.create(cfg, maxConnections: 1)
         let r = sql.queryOne(pool, "SELECT * FROM users WHERE id = $1", params: [.int(2)], decodeRow: { row in row.optionalText("note") })

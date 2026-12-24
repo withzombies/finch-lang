@@ -94,7 +94,7 @@ func socks5DialerTunnelsThroughProxy() {
             echoServer(v6, count: 1)
         }
         scope.spawn {
-            runSocks5Proxy(proxy, upstream: direct, count: 3)
+            _ = runSocks5Proxy(proxy, upstream: direct, count: 3)
         }
         let r = roundTrip(viaProxy, "10.0.0.7:5432", "hello")
         if r == .ok("echo:hello") {
@@ -159,7 +159,7 @@ func httpConnectDialerTunnelsThroughProxy() {
             echoServer(upstream, count: 1)
         }
         scope.spawn {
-            runHttpConnectProxy(proxy, upstream: direct, count: 2)
+            _ = runHttpConnectProxy(proxy, upstream: direct, count: 2)
         }
         if roundTrip(viaProxy, "cache:6379", "via-http") == .ok("echo:via-http") {
             _ = score.add(1)
@@ -182,7 +182,7 @@ func chainedProxiesAndUpgradeOnConnect() {
     let ok = Atomic(0)
     withScope { scope in
         scope.spawn {
-            runSocks5Proxy(proxy, upstream: direct, count: 1)
+            _ = runSocks5Proxy(proxy, upstream: direct, count: 1)
         }
         scope.spawn {
             let _ = handleTlsUpstream(upstream)

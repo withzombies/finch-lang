@@ -166,10 +166,10 @@ JsonError.case.invalidValue	The JSON value does not satisfy the requested type.
 JsonError.case.missingKey	The JSON object omits a required field.
 JsonError.case.unknownKey	The JSON object has a key the requested type does not declare.
 Listener	A shareable TCP listener. Accepted connections have their own sockets.
-Listener.accept	Waits for one incoming connection and returns its socket. Several tasks can wait at once, and each connection goes to one of them.
+Listener.accept	Waits for one incoming connection and returns its socket. Several tasks can wait at once, and each connection goes to one of them. While the program has no free descriptor or memory, clients wait in the system and this tries again. An error means that the listener is closed or cannot accept any more.
 Listener.bind	Starts listening at an address. Port zero asks the system to choose a free port.
 Listener.close	Stops accepting connections for every alias of this listener. Repeated closes are harmless.
-Listener.connections	Produces a lazy stream of accepted sockets.
+Listener.connections	Produces a lazy stream of accepted sockets. It goes on through the same delays as `accept`, and ends when the listener is closed or cannot accept any more.
 Listener.localPort	Returns the actual TCP port, including the one chosen when binding to port zero.
 Map	An alias for `Dictionary<K, V>`, also written `[K: V]`.
 Mutex	Protects a value with a lock. Use `withLock` to update it and compute a reply in one operation.

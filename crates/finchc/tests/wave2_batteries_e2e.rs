@@ -494,7 +494,7 @@ func runCrossDbShowcase() -> String {
     let pgPool = postgres.PostgresPool.create(pgCfg, maxConnections: 2)
     let pgName = withScope { scope in
         scope.spawn {
-            connections.runSocks5Proxy(socksListener, upstream: connections.WireDialer.memory(pgNet), count: 1)
+            _ = connections.runSocks5Proxy(socksListener, upstream: connections.WireDialer.memory(pgNet), count: 1)
         }
         scope.spawn {
             match pgUpstreamListener.accept() {

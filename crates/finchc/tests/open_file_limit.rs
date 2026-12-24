@@ -127,3 +127,46 @@ fn a_low_soft_limit_no_longer_holds_back_http_requests() {
     let out = run(&binary, "ulimit -Sn 256");
     assert_eq!(out, "800 replies, more than 32 at once: true\n");
 }
+
+const NO_DESCRIPTORS: &str = r#"
+import io
+import tasks
+
+func main() -> Result<Void, IOError> {
+    let listener = Listener.bind("127.0.0.1:0")?
+    let address = f"127.0.0.1:{listener.localPort()}"
+    var clients: [Socket] = []
+    for _ in 0..<4 { clients = clients.appending(Socket.connect(address)?) }
+    var held: [UdpSocket] = []
+    while case let .ok(s) = io.UdpSocket.bind("127.0.0.1:0") { held = held.appending(s) }
+    par let freed = later(held)
+    // Every loop that accepts starts without a free descriptor.
+    let first = listener.accept().isOk
+    var served = 0
+    let ended: Result<Void, tasks.TimeoutError<Never>> = tasks.withTimeout(milliseconds: 20_000) {
+        for client in listener.connections() {
+            client.close()
+            served += 1
+            if served == 3 { listener.close() }
+        }
+        return .ok(())
+    }
+    freed
+    print(f"accept {first}, then {served}, ended {ended.isOk}")
+    return .ok(())
+}
+
+func later(_ held: [UdpSocket]) {
+    tasks.sleep(milliseconds: 100)
+    for s in held { s.close() }
+}
+"#;
+
+#[test]
+fn a_moment_without_descriptors_delays_clients_and_ends_no_listener() {
+    for release in [false, true] {
+        let (_dir, binary) = common::build_finch_profile("no_descriptors", NO_DESCRIPTORS, release);
+        let out = run(&binary, "ulimit -n 64");
+        assert_eq!(out, "accept true, then 3, ended true\n");
+    }
+}

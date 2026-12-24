@@ -345,6 +345,22 @@ before the program opens its listener.
 - `connection.use` closes the accepted socket when the handler finishes or is cancelled. A saved alias cannot keep it open.
 - `withScope` drains all active client handlers before `io.withListener` closes the listener.
 
+**When a client cannot be accepted.** `accept` waits until it has a
+client or the listener is finished:
+
+- A client that has already gone is skipped.
+- Without a free descriptor or memory, new clients wait in the system.
+  `accept` tries again after 5 ms, then after longer pauses of up to a
+  second. Closing the listener or cancelling the task ends the pause.
+- After `close` it returns `.err(.closed)`. Any other error means that this
+  listener cannot accept again.
+
+`listener.connections()`, `http.Server` and the proxies in `connections`
+follow the same rule. The loop over `connections()` ends with the listener.
+Call `accept` after it if you need to know why. Limit how many clients you
+serve at once, and the program does not run out of descriptors in the first
+place.
+
 ### Bounded connection concurrency
 
 For long-running servers where you want an upper bound on simultaneous connections without writing a manual accept loop, stream accepted sockets directly with `listener.connections().parEach(limit:)`:

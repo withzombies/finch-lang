@@ -177,24 +177,18 @@ impl Server {
         return socket
     }
 
+    // `Listener.accept` waits while descriptors are short, so an error ends the server.
     func accept(_ run: ServerRun, _ stop: tasks.Cancellation) -> Socket? {
-        var retryMs = 5
-        while !stop.isCancelled() && !run.stopping.isCancelled() {
-            match self.listener.accept() {
-                case let .ok(socket) => { return .some(socket) }
-                case let .err(error) => {
-                    if stop.isCancelled() || run.stopping.isCancelled() { return nil }
-                    if httpListenerEnded(error) {
-                        recordServerError(run.error, .transport(io.errorMessage(error)))
-                        run.failed.cancel()
-                        return nil
-                    }
-                    httpPause(retryMs, unless: run.stopping)
-                    retryMs = if retryMs < 500 { retryMs * 2 } else { 1000 }
-                }
+        if stop.isCancelled() || run.stopping.isCancelled() { return nil }
+        match self.listener.accept() {
+            case let .ok(socket) => { return .some(socket) }
+            case let .err(error) => {
+                if stop.isCancelled() || run.stopping.isCancelled() { return nil }
+                recordServerError(run.error, .transport(io.errorMessage(error)))
+                run.failed.cancel()
+                return nil
             }
         }
-        return nil
     }
 
     // Starts with a place in `serving`. A refused client changes to one in `dropping`,
@@ -353,23 +347,6 @@ pub func serveConcurrent<H: HttpHandler>(
 // first ones never serve, so long connections cannot keep the server from accepting.
 let httpAcceptors = 16
 let httpReserve = 2
-
-// A listener that is closed or was never listening cannot recover. Other
-// errors describe one lost connection or a resource that can be freed.
-func httpListenerEnded(_ error: IOError) -> Bool {
-    match error {
-        case .closed | .unsupported => true
-        case let .other(message) => message == "InvalidInput"
-        case _ => false
-    }
-}
-
-func httpPause(_ milliseconds: Int, unless stopping: tasks.Cancellation) {
-    let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(stopping) {
-        tasks.sleep(milliseconds: milliseconds)
-        return .ok(())
-    }
-}
 
 func httpSocketReader(_ link: tls.SocketLink, _ clock: RequestClock) -> HttpBufReader {
     let reader = HttpBufReader.create({ n in clock.read(link, n) })
