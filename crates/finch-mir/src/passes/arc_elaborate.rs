@@ -857,9 +857,12 @@ pub(super) fn compute_init_states(
     }
     let mut init_in: Vec<Option<Vec<InitState>>> = vec![None; func.blocks.len()];
     init_in[BlockId::ENTRY.index()] = Some(entry);
+    let mut queued = vec![false; func.blocks.len()];
+    queued[BlockId::ENTRY.index()] = true;
     let mut worklist = VecDeque::from([BlockId::ENTRY]);
 
     while let Some(bb) = worklist.pop_front() {
+        queued[bb.index()] = false;
         let Some(mut state) = init_in[bb.index()].clone() else {
             continue;
         };
@@ -891,14 +894,19 @@ pub(super) fn compute_init_states(
                     true
                 }
                 Some(existing) => {
-                    let before = existing.clone();
+                    let mut changed = false;
                     for (slot, incoming) in existing.iter_mut().zip(state) {
-                        *slot = slot.join(incoming);
+                        let joined = slot.join(incoming);
+                        if joined != *slot {
+                            *slot = joined;
+                            changed = true;
+                        }
                     }
-                    *existing != before
+                    changed
                 }
             };
-            if changed {
+            if changed && !queued[successor.index()] {
+                queued[successor.index()] = true;
                 worklist.push_back(successor);
             }
         }

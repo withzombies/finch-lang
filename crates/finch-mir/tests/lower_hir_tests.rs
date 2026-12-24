@@ -21,6 +21,39 @@ fn lower_ok(source: &str) -> (MirModule, String) {
     lower_with_opts(source, LowerOptions::default())
 }
 
+fn lower_trusted_stdlib(source: &str) -> (MirModule, String) {
+    let input = PackageInput::single_file("stdlib_test.finch", source);
+    let mut bag = finch_sema::DiagnosticBag::new();
+    let mut loaded = finch_sema::module_loader::load_package(
+        &input,
+        finch_sema::target_env_for(SemaConfig::default().target),
+        &mut bag,
+    );
+    loaded
+        .modules
+        .get_mut(&loaded.root_module)
+        .unwrap()
+        .trusted_toolchain
+        .push(finch_sema::ModuleId::STD_STREAMS);
+    let package = finch_sema::analyze_loaded_package(&loaded, &mut bag).into_typed_package();
+    assert!(
+        !bag.has_errors(),
+        "expected valid trusted stdlib program, got:\n{:?}",
+        bag.diagnostics()
+    );
+    let module = lower_typed_package(&package, &LowerOptions::default())
+        .unwrap_or_else(|b| panic!("HIR -> MIR lowering failed:\n{:?}", b.diagnostics()))
+        .into_module();
+    verify_module(&module).unwrap_or_else(|errs| {
+        panic!(
+            "MIR verification failed:\n{errs:#?}\n\nMIR:\n{}",
+            format_module(&module)
+        )
+    });
+    let dump = format_module(&module);
+    (module, dump)
+}
+
 fn lower_with_opts(source: &str, opts: LowerOptions) -> (MirModule, String) {
     let sema = check_source("test.finch", source);
     assert!(
@@ -1511,7 +1544,11 @@ func submit(_ queue: Channel<String>) -> Result<Void, SendError> {
 }
 "#,
     ] {
-        let (m, dump) = lower_ok(source);
+        let (m, dump) = if source.contains("Channel<") {
+            lower_trusted_stdlib(source)
+        } else {
+            lower_ok(source)
+        };
         assert_eq!(publication_modes(&m), [HandoffMode::ShareCopy; 2], "{dump}");
         assert_eq!(dump.matches("MakeShared(").count(), 2, "{dump}");
     }
@@ -1519,7 +1556,7 @@ func submit(_ queue: Channel<String>) -> Result<Void, SendError> {
 
 #[test]
 fn explicit_move_can_transfer_a_shareable_value() {
-    let (m, dump) = lower_ok(
+    let (m, dump) = lower_trusted_stdlib(
         r#"
 func submit(_ queue: Channel<String>, _ message: String) -> Result<Void, SendError> {
     queue.send(message)?
@@ -1542,8 +1579,16 @@ func submit(_ queue: Channel<Job>, _ job: Job) -> Result<Void, SendError> {
     return queue.send(move job)
 }
 "#;
-    let (m, dump) = lower_ok(source);
+    let (m, dump) = lower_trusted_stdlib(source);
     assert_eq!(publication_modes(&m), [HandoffMode::Transfer], "{dump}");
+    let untrusted = check_source("untrusted.finch", source);
+    assert!(
+        untrusted
+            .diagnostics
+            .diagnostics()
+            .iter()
+            .any(|d| d.code.is_some_and(|code| code.as_str() == "E0216"))
+    );
     let invalid = check_source("no-move.finch", source.replace("move job", "job"));
     assert!(
         invalid
@@ -2970,4 +3015,182 @@ func main() {
             called.span
         );
     }
+}
+
+#[test]
+fn self_referential_func_ref_and_closure_capture_lower_and_verify() {
+    let src = r#"
+func apply(_ f: (Int) -> Int, _ n: Int) -> Int {
+    f(n)
+}
+
+func count(_ n: Int) -> Int {
+    if n <= 0 {
+        return 0
+    }
+    let direct = count
+    let nested = { (x: Int) -> Int in
+        let again = count
+        again(x)
+    }
+    apply(direct, n - 1) + nested(n - 1)
+}
+
+func main() {
+    print(count(2))
+}
+"#;
+    let (m, dump) = lower_ok(src);
+    let wrapper = m
+        .functions
+        .iter()
+        .find(|f| f.symbol.ends_with("$fnref_wrap"))
+        .expect("fnref wrapper");
+    assert_eq!(wrapper.params.len(), 2, "expected (_env, n):\n{dump}");
+    assert!(!wrapper.symbol.is_empty());
+}
+
+#[test]
+fn known_capacity_collections_preallocate_with_runtime_new() {
+    let src = r#"
+func build(_ xs: [Int]) -> (Int, Int, Int, Int, Int) {
+    let d = ["a": 1, "b": 2]
+    let m = xs.map { (x: Int) -> Int in x + 1 }
+    let e = xs.enumerated()
+    let r = xs.reversed()
+    let s = Set.from(xs)
+    (d.count, m.count, e.count, r.count, s.count)
+}
+
+func main() {
+    print(build([1, 2, 3]).0)
+}
+"#;
+    let (_, dump) = lower_ok(src);
+    let build = dump
+        .split("fn build")
+        .nth(1)
+        .expect("build function")
+        .split("\nfn ")
+        .next()
+        .expect("build body");
+    assert!(
+        build.contains("runtime::rt_dict_new("),
+        "DictLit must pre-allocate with rt_dict_new:\n{build}"
+    );
+    assert!(
+        build.matches("runtime::rt_array_new(").count() >= 3,
+        "map, enumerated, and reversed must pre-allocate with rt_array_new:\n{build}"
+    );
+    assert!(
+        build.contains("runtime::rt_set_new("),
+        "Set.from must pre-allocate with rt_set_new:\n{build}"
+    );
+}
+
+#[test]
+fn pure_scalar_loops_batch_poll_checks_and_comparator_sort_does_not() {
+    let src = r#"
+func rev_and_enum(_ xs: [Int]) -> Int {
+    let r = xs.reversed()
+    let e = xs.enumerated()
+    r.count + e.count
+}
+
+func sort_scalar(_ xs: [Int]) -> [Int] {
+    xs.sorted()
+}
+
+func sort_custom(_ xs: [Int]) -> [Int] {
+    xs.sorted(by: { (a: Int, b: Int) -> Bool in a < b })
+}
+
+func main() {
+    let xs = [3, 1, 2]
+    print(rev_and_enum(xs) + sort_scalar(xs).count + sort_custom(xs).count)
+}
+"#;
+    let (_, dump) = lower_ok(src);
+    let section = |name: &str| {
+        dump.split(&format!("fn {name}"))
+            .nth(1)
+            .expect(name)
+            .split("\nfn ")
+            .next()
+            .expect(name)
+    };
+    let rev_enum = section("rev_and_enum");
+    assert!(
+        rev_enum.matches(" & const 63_i64").count() >= 2,
+        "reversed and enumerated must batch poll checks with `& const 63_i64`:\n{rev_enum}"
+    );
+    let scalar_sort = section("sort_scalar");
+    assert!(
+        scalar_sort.contains(" & const 63_i64"),
+        "scalar merge_pass must batch poll checks:\n{scalar_sort}"
+    );
+    let custom_sort = section("sort_custom");
+    assert!(
+        !custom_sort.contains(" & const 63_i64"),
+        "comparator merge_pass must keep per-iteration poll checks:\n{custom_sort}"
+    );
+}
+
+#[test]
+fn debug_collection_uses_array_join_strings_and_loop_string_literals_hoist() {
+    let src = r#"
+let PREFIX = "item="
+
+func render_loop(_ n: Int) -> Int {
+    var total = 0
+    for i in 0..<n {
+        total += f"{PREFIX}{i}".utf8.count
+    }
+    return total
+}
+
+func show_dict(_ m: [String: Int]) -> String {
+    f"{m!r}"
+}
+
+func main() {
+    print(render_loop(4))
+    print(show_dict(["a": 1]))
+}
+"#;
+    let (_, dump) = lower_ok(src);
+    let section = |name: &str| {
+        dump.split(&format!("fn {name}"))
+            .nth(1)
+            .expect(name)
+            .split("\nfn ")
+            .next()
+            .expect(name)
+    };
+    let render = section("render_loop");
+    assert_eq!(
+        render.matches("const \"item=\"").count(),
+        1,
+        "module-let string constant inside loop must be hoisted once without redundant MakeShared:\n{render}"
+    );
+    assert!(
+        !render.contains("MakeShared"),
+        "local-only module-let string must not emit eager MakeShared:\n{render}"
+    );
+    // Preheader before loop header `bb2:` initializes `"item="` outside the loop.
+    let pre_loop = render.split("bb2:").next().expect("preheader");
+    assert!(
+        pre_loop.contains("const \"item=\""),
+        "hoisted literal must be initialized in loop preheader before bb2:\n{render}"
+    );
+
+    let show = section("show_dict");
+    assert!(
+        show.contains("rt_array_join_strings"),
+        "debug_collection must join rendered pieces with rt_array_join_strings:\n{show}"
+    );
+    assert!(
+        show.contains("const \"[]\""),
+        "debug_collection must fast-path empty collections to \"[]\":\n{show}"
+    );
 }

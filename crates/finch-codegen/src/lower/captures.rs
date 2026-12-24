@@ -275,6 +275,7 @@ impl Sites {
             }
         };
         let mut budget = MAX_CAPTURE_BYTES_PER_FRAME;
+        let mut loop_blocks: Option<Vec<bool>> = None;
         for block in &f.blocks {
             let mut once = None;
             for stmt in &block.statements {
@@ -314,7 +315,16 @@ impl Sites {
                     return Self::default();
                 };
                 budget = remaining;
-                if *once.get_or_insert_with(|| !reentered(f, block.id)) {
+                if *once.get_or_insert_with(|| {
+                    let looped = loop_blocks.get_or_insert_with(|| {
+                        if f.blocks.iter().any(|b| b.terminator.is_none()) {
+                            vec![true; f.blocks.len()]
+                        } else {
+                            f.loop_blocks()
+                        }
+                    });
+                    !looped[block.id.index()]
+                }) {
                     kind.insert(dest.local);
                 }
             }
@@ -386,25 +396,6 @@ impl Sites {
         // the same frame when none of its aliases escape.
         Some(((func, env), cells))
     }
-}
-
-fn reentered(f: &MirFunction, start: finch_mir::BlockId) -> bool {
-    let mut seen = HashSet::new();
-    let mut pending = vec![start];
-    while let Some(block) = pending.pop() {
-        let Some(term) = f.block(block).and_then(|b| b.terminator.as_ref()) else {
-            return true;
-        };
-        for target in term.kind.successors() {
-            if target == start {
-                return true;
-            }
-            if seen.insert(target) {
-                pending.push(target);
-            }
-        }
-    }
-    false
 }
 
 #[cfg(test)]

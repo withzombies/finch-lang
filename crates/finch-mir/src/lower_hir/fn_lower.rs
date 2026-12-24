@@ -13,8 +13,8 @@ use finch_sema::{
 
 use crate::builder::{MirBuilder, ParLetSlot};
 use crate::ir::{
-    AggregateKind, BlockId, ClassId, EnumId, FuncId, LocalId, MirCallee, MirType, Operand, Place,
-    Rvalue, TerminatorKind,
+    AggregateKind, BinaryOp, BlockId, ClassId, EnumId, FuncId, LocalId, MirCallee, MirType,
+    Operand, Place, Rvalue, StatementKind, TerminatorKind,
 };
 
 use super::LowerCtx;
@@ -386,6 +386,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         Some(target)
     }
 
+    /// Poll every 64 iterations for loops whose body runs no Finch callback.
+    pub(super) const SCALARS_PER_POLL: i64 = 64;
+
     /// Consume the status from the poll itself so a cancelled task runs its
     /// lexical cleanups even when no callback suspends. Drop cannot suspend.
     pub(super) fn poll_loop_back_edge(&mut self, header: BlockId, span: Span) {
@@ -396,6 +399,31 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             .then(|| self.cleanup_edge(span))
             .flatten();
         self.b.poll_or_cancel(header, cancel, span);
+    }
+
+    /// Batches cancellation polling on a non-callback loop whose `index` advances by 1.
+    pub(super) fn poll_scalar_loop_back_edge(
+        &mut self,
+        index: LocalId,
+        header: BlockId,
+        span: Span,
+    ) {
+        if self.b.func().is_cancellable {
+            let offset = self.b.compute(
+                MirType::i64(),
+                Rvalue::binary(
+                    BinaryOp::BitAnd,
+                    Operand::copy_local(index),
+                    Operand::const_i64(Self::SCALARS_PER_POLL - 1),
+                ),
+                span,
+            );
+            let poll = self.b.new_block();
+            self.b
+                .switch_int(Operand::move_local(offset), vec![(0, poll)], header, span);
+            self.b.switch_to_block(poll);
+        }
+        self.poll_loop_back_edge(header, span);
     }
 
     /// Creates a cancellation landing block that drains all active child scopes.
@@ -769,8 +797,22 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         else {
             return;
         };
-        let fields = field_locals.iter().copied().map(Operand::copy_local);
-        let fields = fields.collect();
+        let field_locals = field_locals.clone();
+        let mut fields = Vec::with_capacity(field_locals.len());
+        let mut weak_slots = Vec::new();
+        for slot in field_locals {
+            let decl = &self.b.func().locals[slot.index()];
+            if decl.is_weak {
+                let field_ty = decl.ty.clone();
+                let loaded = self
+                    .b
+                    .compute(field_ty, Rvalue::WeakLoad(Place::local(slot)), span);
+                fields.push(Operand::move_local(loaded));
+                weak_slots.push(slot);
+            } else {
+                fields.push(Operand::copy_local(slot));
+            }
+        }
         let value = match self.b.func().locals[whole.index()].ty {
             MirType::Class(class_id) => Rvalue::AllocClass { class_id, fields },
             MirType::Struct(id) => Rvalue::Aggregate {
@@ -783,6 +825,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             }
         };
         self.b.assign(whole, value, span);
+        for slot in weak_slots {
+            self.b
+                .emit(StatementKind::WeakClear(Place::local(slot)), span);
+        }
     }
 
     /// End the temporary ownership taken to inspect a value. A weak read
@@ -973,7 +1019,6 @@ impl<'pkg> LowerCtx<'pkg> {
         };
         let eff_owner = owner_ty.or_else(|| hf.owner_ty.clone());
         let subst = self.build_fn_subst(hf, eff_owner.as_ref(), &type_args);
-        let template = self.module.functions[func_id.index()].clone();
         let span = hf.span;
 
         let is_init = hf.kind == FuncKind::Init;
@@ -985,7 +1030,7 @@ impl<'pkg> LowerCtx<'pkg> {
             self.resolve_ty(&hf.ret_ty, &subst, eff_owner.as_ref())
         };
 
-        let mut b = MirBuilder::new(template);
+        let mut b = self.take_builder(func_id);
         let is_drop = hf.trait_def == Some(WellKnown::Drop.def_id());
         b.func_mut().is_exit_action = is_drop;
         b.func_mut().is_cancellable = !is_drop;
@@ -1103,11 +1148,24 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Some(format!("self_{}", field.name)),
                 field.span,
             );
+            if field.is_weak {
+                self.b.func_mut().locals[local.index()].is_weak = true;
+            }
             if let Some(op) = self.declared_default(field) {
                 if !self.is_live() {
                     return;
                 }
-                self.b.set(local, op, field.span);
+                if field.is_weak {
+                    self.b.emit(
+                        StatementKind::WeakStore {
+                            dest: Place::local(local),
+                            value: op,
+                        },
+                        field.span,
+                    );
+                } else {
+                    self.b.set(local, op, field.span);
+                }
             }
             field_locals.push(local);
         }

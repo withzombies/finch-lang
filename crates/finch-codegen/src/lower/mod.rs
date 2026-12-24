@@ -139,6 +139,11 @@ pub struct ModuleCodegen<'a> {
     // Cranelift owns the signature and checks redeclarations. Keep only
     // the ID needed to reference an import while emitting function bodies.
     extern_funcs: HashMap<String, ClifFuncId>,
+    /// Subset of `extern_funcs` whose names appear in `finch_abi::traps::CALLS`,
+    /// maintained incrementally so `emit_function` avoids rebuilding it per body.
+    checked_trap_funcs: Vec<ClifFuncId>,
+    /// `FuncId`s registered as class `Drop.drop(self)` hooks for O(1) lookup.
+    drop_fns: HashSet<FuncId>,
     /// One fixed-signature native trampoline per imported Rust symbol.
     rust_thunks: HashMap<String, ClifFuncId>,
     pub descriptors: DescriptorTable,
@@ -188,6 +193,8 @@ impl<'a> ModuleCodegen<'a> {
             traps: traps::TrapTable::default(),
             func_abis: HashMap::new(),
             extern_funcs: HashMap::new(),
+            checked_trap_funcs: Vec::new(),
+            drop_fns: mir.classes.iter().filter_map(|c| c.drop_fn).collect(),
             rust_thunks: HashMap::new(),
             descriptors: DescriptorTable::default(),
             string_literals: HashMap::new(),
@@ -402,6 +409,10 @@ impl<'a> ModuleCodegen<'a> {
                                 rust_bridge::declare(self, name, abi)?;
                                 continue;
                             }
+                            if runtime && name == finch_abi::symbols::RT_UNPACK_PAR_ERR {
+                                // Expanded inline into an outcome error load during terminator lowering.
+                                continue;
+                            }
                             let sig =
                                 match known_runtime_signature(name, default_call_conv(self.target))
                                 {
@@ -460,7 +471,16 @@ impl<'a> ModuleCodegen<'a> {
         let id = self
             .object_module
             .declare_function(name, Linkage::Import, sig)?;
-        self.extern_funcs.insert(name.to_owned(), id);
+        let old = self.extern_funcs.insert(name.to_owned(), id);
+        if finch_abi::traps::CALLS.contains(&name) {
+            if let Some(old_id) = old {
+                self.checked_trap_funcs
+                    .retain(|&existing| existing != old_id);
+            }
+            if !self.checked_trap_funcs.contains(&id) {
+                self.checked_trap_funcs.push(id);
+            }
+        }
         Ok(id)
     }
 

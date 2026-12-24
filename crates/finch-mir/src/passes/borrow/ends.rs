@@ -7,183 +7,119 @@
 use std::collections::BTreeSet;
 
 use crate::ir::{
-    AggregateKind, BasicBlock, LocalId, MirCallee, MirConst, MirFunction, Operand, Place, Rvalue,
-    Statement, StatementKind, TerminatorKind,
+    BasicBlock, LocalId, MirCallee, MirFunction, Operand, Place, Rvalue, StatementKind,
+    TerminatorKind,
 };
-use crate::passes::last_use::{compute_live_out, transfer_statement, transfer_terminator};
+#[cfg(test)]
+use crate::passes::last_use::compute_live_out;
+use crate::passes::last_use::{transfer_statement, transfer_terminator};
 
-/// What one function does after each of its blocks.
-pub(super) struct Ends<'a> {
-    func: &'a MirFunction,
-    live_out: Vec<BTreeSet<LocalId>>,
-    /// By block: work can follow its last instruction.
-    work_after: Vec<bool>,
+/// Precomputed reachability showing which locals end before work in a function.
+pub(super) struct Ends {
+    ended: Vec<bool>,
 }
 
-impl<'a> Ends<'a> {
-    pub(super) fn of(func: &'a MirFunction) -> Self {
-        Self {
-            func,
-            live_out: compute_live_out(func),
-            work_after: work_after(func),
+impl Ends {
+    #[cfg(test)]
+    pub(super) fn of(func: &MirFunction) -> Self {
+        let live_out = compute_live_out(func);
+        Self::with_live_out(func, &live_out)
+    }
+
+    /// Computes in a single linear pass over `func` and a single backward BFS
+    /// which locals (and therefore which candidate parameters) can end before
+    /// a call, allocation, or loop.
+    pub(super) fn with_live_out(func: &MirFunction, live_out: &[BTreeSet<LocalId>]) -> Self {
+        let n_locals = func.locals.len();
+        let mut ended = vec![false; n_locals];
+        let mut rev_transfers: Vec<Vec<LocalId>> = vec![Vec::new(); n_locals];
+        let work_after = func.work_after();
+
+        for ((block, live_ref), &work) in func.blocks.iter().zip(live_out).zip(&work_after) {
+            scan_block(
+                block,
+                live_ref.clone(),
+                work,
+                &mut ended,
+                &mut rev_transfers,
+            );
         }
+
+        let mut queue: Vec<usize> = (0..n_locals).filter(|&i| ended[i]).collect();
+        while let Some(to_idx) = queue.pop() {
+            for &from in &rev_transfers[to_idx] {
+                let from_idx = from.index();
+                if let Some(slot) = ended.get_mut(from_idx)
+                    && !*slot
+                {
+                    *slot = true;
+                    queue.push(from_idx);
+                }
+            }
+        }
+
+        Self { ended }
     }
 
     /// Would the function end this parameter before a call, an allocation or
     /// a loop? Follow it into the variables that take it over.
     pub(super) fn before_work(&self, param: LocalId) -> bool {
-        let mut names = BTreeSet::from([param]);
-        loop {
-            let count = names.len();
-            for ((block, live), &work) in self
-                .func
-                .blocks
-                .iter()
-                .zip(&self.live_out)
-                .zip(&self.work_after)
-            {
-                if ends_in(block, live.clone(), work, &mut names) {
-                    return true;
-                }
-            }
-            if names.len() == count {
-                return false;
-            }
-        }
+        self.ended.get(param.index()).copied().unwrap_or(false)
     }
 }
 
-/// Go through a block from its end. `live` and `work` say what follows.
-fn ends_in(
+/// Go through a block from its end once, recording locals that die while work
+/// follows and last-use assignment edges `from -> to` (`rev_transfers[to].push(from)`).
+fn scan_block(
     block: &BasicBlock,
     mut live: BTreeSet<LocalId>,
     mut work: bool,
-    names: &mut BTreeSet<LocalId>,
-) -> bool {
+    ended: &mut [bool],
+    rev_transfers: &mut [Vec<LocalId>],
+) {
     if let Some(term) = &block.terminator {
-        if let TerminatorKind::Call { callee, args, .. } = &term.kind {
-            let gives = |(index, arg): (usize, &Operand)| {
+        if let TerminatorKind::Call { callee, args, .. } = &term.kind
+            && work
+        {
+            for (index, arg) in args.iter().enumerate() {
                 let by_name = matches!(callee, MirCallee::Direct(_));
                 let receiver = index == 0 && matches!(callee, MirCallee::Witness { .. });
-                let local = arg.place().and_then(Place::whole);
-                (by_name || receiver)
-                    && local.is_some_and(|local| names.contains(&local) && !live.contains(&local))
-            };
-            if work && args.iter().enumerate().any(gives) {
-                return true;
+                if (by_name || receiver)
+                    && let Some(local) = arg.place().and_then(Place::whole)
+                    && !live.contains(&local)
+                    && let Some(slot) = ended.get_mut(local.index())
+                {
+                    *slot = true;
+                }
             }
         }
-        work |= terminator_works(&term.kind);
+        work |= term.kind.does_work();
         transfer_terminator(&term.kind, &mut live);
     }
     for stmt in block.statements.iter().rev() {
         match &stmt.kind {
-            StatementKind::StorageDead(local) if work && names.contains(local) => return true,
+            StatementKind::StorageDead(local) if work => {
+                if let Some(slot) = ended.get_mut(local.index()) {
+                    *slot = true;
+                }
+            }
             StatementKind::Assign {
                 dest,
                 value: Rvalue::Use(Operand::Copy(from) | Operand::Move(from)),
             } => {
                 if let (Some(to), Some(from)) = (dest.whole(), from.whole())
                     && to != LocalId::RETURN_PLACE
-                    && names.contains(&from)
                     && !live.contains(&from)
+                    && let Some(preds) = rev_transfers.get_mut(to.index())
                 {
-                    names.insert(to);
+                    preds.push(from);
                 }
             }
             _ => {}
         }
-        work |= statement_works(stmt);
+        work |= stmt.kind.does_work();
         transfer_statement(&stmt.kind, &mut live);
     }
-    false
-}
-
-/// Can a call, an allocation or a loop follow each block?
-fn work_after(func: &MirFunction) -> Vec<bool> {
-    let next: Vec<Vec<usize>> = func
-        .blocks
-        .iter()
-        .map(|block| {
-            let term = block.terminator.iter();
-            term.flat_map(|term| term.kind.successors())
-                .map(|id| id.index())
-                .collect()
-        })
-        .collect();
-    let mut works: Vec<bool> = func
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(at, block)| {
-            block.statements.iter().any(statement_works)
-                || block
-                    .terminator
-                    .as_ref()
-                    .is_some_and(|term| terminator_works(&term.kind))
-                || returns_to(at, &next)
-        })
-        .collect();
-    let follows = |works: &[bool], at: usize| {
-        next.get(at)
-            .is_some_and(|next| next.iter().any(|&b| works.get(b).copied().unwrap_or(true)))
-    };
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for at in (0..works.len()).rev() {
-            if !works[at] && follows(&works, at) {
-                works[at] = true;
-                changed = true;
-            }
-        }
-    }
-    (0..works.len()).map(|at| follows(&works, at)).collect()
-}
-
-/// Is this block part of a loop?
-fn returns_to(start: usize, next: &[Vec<usize>]) -> bool {
-    let mut seen = BTreeSet::new();
-    let mut pending = vec![start];
-    while let Some(at) = pending.pop() {
-        for &to in next.get(at).into_iter().flatten() {
-            if to == start {
-                return true;
-            }
-            if seen.insert(to) {
-                pending.push(to);
-            }
-        }
-    }
-    false
-}
-
-fn terminator_works(term: &TerminatorKind) -> bool {
-    let mut works = matches!(term, TerminatorKind::Call { .. });
-    term.for_each_operand(|op| works |= makes_string(op));
-    works
-}
-
-fn statement_works(stmt: &Statement) -> bool {
-    let mut works = match &stmt.kind {
-        StatementKind::Assign { value, .. } => matches!(
-            value,
-            Rvalue::AllocClass { .. }
-                | Rvalue::AllocClosure { .. }
-                | Rvalue::BoxExistential { .. }
-                | Rvalue::Aggregate {
-                    kind: AggregateKind::Array(_),
-                    ..
-                }
-        ),
-        _ => false,
-    };
-    stmt.kind.for_each_operand(|op| works |= makes_string(op));
-    works
-}
-
-fn makes_string(op: &Operand) -> bool {
-    matches!(op, Operand::Const(MirConst::String(text)) if !text.is_empty())
 }
 
 #[cfg(test)]

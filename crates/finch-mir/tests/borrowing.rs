@@ -15,7 +15,7 @@ use finch_mir::{
 use finch_sema::check_source;
 
 fn lower(source: &str) -> MirModule {
-    lower_at(source, Borrow::Known)
+    lower_at(source, Borrow::All)
 }
 
 fn lower_at(source: &str, borrow: Borrow) -> MirModule {
@@ -810,9 +810,9 @@ fn a_call_through_a_closure_or_a_trait_lends_only_what_its_caller_holds_anyway()
         assert_eq!(lent(&module, name), [true, false], "{name}\n{dump}");
         assert_eq!(counted(&module, name), 0, "{name}\n{dump}");
     }
-    let known = lower_at(UNNAMED, Borrow::Known);
-    assert_eq!(lent(&known, "called"), [true, false]);
-    verify_module(&known).unwrap();
+    let off = lower_at(UNNAMED, Borrow::Off);
+    assert_eq!(lent(&off, "called"), [false, false]);
+    verify_module(&off).unwrap();
 }
 
 #[test]

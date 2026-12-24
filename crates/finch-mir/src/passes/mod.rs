@@ -18,6 +18,7 @@ pub mod cursor_sroa;
 pub mod handoff;
 mod last_use;
 pub mod recursion;
+pub mod string_hoist;
 pub mod tail_loop;
 
 pub use arc_elaborate::{ArcElaborateStats, run_arc_elaboration};
@@ -47,9 +48,8 @@ pub struct PipelineStats {
 pub enum Borrow {
     /// None. Every function owns its arguments.
     Off,
-    /// Calls of a known function that does not keep the argument.
-    Known,
-    /// Also the receiver of a trait method and the environment of a closure.
+    /// Calls of a known function that does not keep the argument, the
+    /// receiver of a trait method, and the environment of a closure.
     #[default]
     All,
 }
@@ -146,8 +146,8 @@ pub fn run_module_passes(
             ..PipelineStats::default()
         });
     }
-    let borrows = options.borrow != Borrow::Off;
-    module.lends_receivers = options.borrow == Borrow::All;
+    let borrows = options.borrow == Borrow::All;
+    module.lends_receivers = borrows;
     if borrows {
         module.visible_releases = VisibleReleases::of(module, &functions);
         borrow::parameters(module, &mut functions, &mut stats.borrow);
@@ -172,7 +172,9 @@ pub fn run_module_passes(
 fn prepare(module: &MirModule, func: &mut MirFunction, optimize: bool) -> CursorSroaStats {
     handoff::publish_initial_state(module, func);
     if optimize {
-        run_cursor_sroa(module, func)
+        let stats = run_cursor_sroa(module, func);
+        string_hoist::run_string_hoist(module, func);
+        stats
     } else {
         CursorSroaStats::default()
     }

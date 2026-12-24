@@ -57,13 +57,14 @@ impl FieldOptions {
             Ty::Float64 => (BuiltinId::rt_format_float, value),
             _ => (BuiltinId::rt_format_text, value),
         };
+        let fill = builder.save(Operand::const_str(self.fill), MirType::String, span);
         let output = builder.new_temp(MirType::String, Some("formatted".into()), span);
         builder.call_next(
             MirCallee::Builtin(id),
             vec![
                 operand,
                 Operand::const_i64(self.flags.encode()),
-                Operand::const_str(self.fill),
+                Operand::move_local(fill),
                 self.width,
                 self.precision,
             ],
@@ -340,30 +341,84 @@ impl LowerCtx<'_> {
         let source = b.save(op, self.lower_ty(ty), span);
         let (items, values) = self.snapshot(b, source.into(), ty, span);
         let result = b.new_local(MirType::String, true, None, span);
-        b.set(result, Operand::const_str("["), span);
         let count = b.array_length(items.clone(), span);
+        let empty_bb = b.new_block();
+        let non_empty_bb = b.new_block();
+        let done_bb = b.new_block();
+        b.switch_int(
+            Operand::copy_local(count),
+            vec![(0, empty_bb)],
+            non_empty_bb,
+            span,
+        );
+
+        b.switch_to_block(empty_bb);
+        b.set(result, Operand::const_str("[]"), span);
+        b.goto(done_bb, span);
+
+        b.switch_to_block(non_empty_bb);
+        let parts_ty = MirType::array(MirType::String);
+        let parts = b.new_local(parts_ty.clone(), true, None, span);
+        let init_parts = b.runtime_value(
+            symbols::RT_ARRAY_NEW,
+            vec![Operand::copy_local(count)],
+            parts_ty.clone(),
+            span,
+        );
+        b.set(parts, Operand::move_local(init_parts), span);
+        let colon = matches!(ty, Ty::Dict(..))
+            .then(|| b.save(Operand::const_str(": "), MirType::String, span));
+
         let scan = b.count(Operand::const_i64(0), count, span);
-        let comma = b.new_block();
-        let element = b.new_block();
-        let index = Operand::copy_local(scan.index);
-        b.switch_int(index, vec![(0, element)], comma, span);
-        b.switch_to_block(comma);
-        self.append_str_const(b, result, ", ".to_owned(), span);
-        b.goto(element, span);
-        b.switch_to_block(element);
         let item_value = Operand::Copy(items.index(scan.index));
-        let rendered = self.emit_debug_with_cancel(b, item_value, item, cancel, span);
-        self.append_str_local(b, result, rendered, span);
-        if let (Some(values), Ty::Dict(_, value_ty)) = (values, ty) {
-            self.append_str_const(b, result, ": ".to_owned(), span);
+        let mut entry = self.emit_debug_with_cancel(b, item_value, item, cancel, span);
+        if let (Some(values), Some(colon), Ty::Dict(_, value_ty)) = (values, colon, ty) {
+            let with_colon = b.runtime_value(
+                symbols::RT_STRING_CONCAT,
+                vec![Operand::move_local(entry), Operand::copy_local(colon)],
+                MirType::String,
+                span,
+            );
             let value = Operand::Copy(values.index(scan.index));
-            let rendered = self.emit_debug_with_cancel(b, value, value_ty, cancel, span);
-            self.append_str_local(b, result, rendered, span);
+            let rendered_val = self.emit_debug_with_cancel(b, value, value_ty, cancel, span);
+            entry = b.runtime_value(
+                symbols::RT_STRING_CONCAT,
+                vec![
+                    Operand::move_local(with_colon),
+                    Operand::move_local(rendered_val),
+                ],
+                MirType::String,
+                span,
+            );
         }
+        let pushed = b.runtime_value(
+            symbols::RT_ARRAY_PUSH,
+            vec![
+                Operand::move_local(parts),
+                Operand::move_local(entry),
+                Operand::NULL,
+            ],
+            parts_ty,
+            span,
+        );
+        b.set(parts, Operand::move_local(pushed), span);
         b.advance(&scan, span);
         b.poll_or_cancel(scan.header, cancel, span);
+
         b.switch_to_block(scan.done);
+        let sep = b.save(Operand::const_str(", "), MirType::String, span);
+        let body = b.runtime_value(
+            symbols::RT_ARRAY_JOIN_STRINGS,
+            vec![Operand::move_local(parts), Operand::move_local(sep)],
+            MirType::String,
+            span,
+        );
+        b.set(result, Operand::const_str("["), span);
+        self.append_str_local(b, result, body, span);
         self.append_str_const(b, result, "]".to_owned(), span);
+        b.goto(done_bb, span);
+
+        b.switch_to_block(done_bb);
         result
     }
 

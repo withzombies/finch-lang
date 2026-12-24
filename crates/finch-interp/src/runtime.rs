@@ -219,7 +219,7 @@ impl<'a> Runtime<'a> {
             }
 
             // Room for more entries has no observable effect.
-            (RT_DICT_NEW, [_]) => match dest {
+            (RT_ARRAY_NEW | RT_SET_NEW | RT_DICT_NEW, [_]) => match dest {
                 Some(ty) => Ok(Value::Empty(ty.clone())),
                 None => Err(invalid("missing collection type")),
             },
@@ -380,9 +380,8 @@ impl<'a> Runtime<'a> {
                 release_consumed(heap, name, a)?;
                 Ok(joined)
             }
-            (RT_STRING_FROM_I64 | "rt_string_from_u64", [Int(i)]) => heap.text(i.value.to_string()),
+            (RT_STRING_FROM_I64, [Int(i)]) => heap.text(i.value.to_string()),
             (RT_STRING_FROM_BOOL, [Bool(b)]) => heap.text(b.to_string()),
-            ("rt_string_from_f64", [Float(f)]) => heap.text(f.to_string()),
             (RT_STRING_PREFIX | RT_STRING_SUFFIX, [s, n]) => {
                 let count = n.integer()?.max(0) as usize;
                 let text = heap.string(s)?;

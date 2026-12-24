@@ -150,7 +150,7 @@ impl FnLowerer<'_, '_> {
             | ClosedRangeStreamMethod
             | StreamStreamMethod => Some(self.open_stream(value, &ty, span)),
             ArrayParMapMethod | ArrayParMapOrderedMethod => {
-                let mut operands = self.eval_call(wk, vec![value], args)?;
+                let mut operands = self.eval_all(vec![value], args)?;
                 let ordered = wk == ArrayParMapOrderedMethod;
                 operands.insert(2, Operand::const_bool(ordered));
                 Some(self.call_runtime(RT_ARRAY_PAR_MAP, operands, ret_ty, span))
@@ -205,12 +205,6 @@ impl FnLowerer<'_, '_> {
                 Some(Operand::move_local(value))
             }
             Float64ToBitsMethod => Some(self.unary(UnaryOp::FloatToBits, value, ret_ty, span)),
-            Float64IsNaNMethod => Some(self.lower_float64_classify(value, "isNaN", span)),
-            Float64IsInfiniteMethod => Some(self.lower_float64_classify(value, "isInfinite", span)),
-            Float64IsFiniteMethod => Some(self.lower_float64_classify(value, "isFinite", span)),
-            Float64IsSignNegativeMethod => {
-                Some(self.lower_float64_classify(value, "isSignNegative", span))
-            }
             HasherCombineMethod => {
                 let input = args.first()?;
                 let item = self.eval(input)?;
@@ -307,7 +301,7 @@ impl FnLowerer<'_, '_> {
                     self.ctx.lower_key_type(&ret);
                 }
                 // The runtime takes the key function after both limits.
-                let mut operands = self.eval_call(wk, Vec::new(), args)?;
+                let mut operands = self.eval_all(Vec::new(), args)?;
                 operands.get_mut(1..4)?.rotate_left(1);
                 Some(self.call_runtime(RT_STREAM_WORKLIST, operands, ret_ty, span))
             }

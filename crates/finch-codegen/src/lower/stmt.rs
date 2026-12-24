@@ -40,18 +40,12 @@ pub fn lower_statement(
         StatementKind::RcInc(place) => lower_rc_op(fl, fb, place, [symbols::RT_RC_INC; 2], span),
 
         StatementKind::RcDec { place, cyclic } => {
-            // Inside a class `Drop.drop(self)` hook, `self` (`_1`) is already at
-            // refcount 0 (`Dead`) inside runtime destruction; elide any verifier-satisfying
-            // `RcDec(_1)` so we never double-release `self` in `finch-rt`.
-            if place.is_local()
-                && fl.mir_fn.params.first() == Some(&place.local)
-                && fl
-                    .cg
-                    .mir
-                    .classes
-                    .iter()
-                    .any(|c| c.drop_fn == Some(fl.mir_fn.id))
-            {
+            // Inside a class `Drop.drop(self)` hook, `Emitter::drop_hook` owns
+            // keeping `count` non-zero during the call (for any internal retains,
+            // field projections, or alias releases of `self`) and restoring
+            // `count = 0` (`Dead`) upon return before `destroy_fields` + dealloc.
+            // Elide direct `RcDec(_1)` on parameter 0 in O(1) via `fl.is_drop_fn`.
+            if fl.is_drop_fn && place.is_local() && fl.mir_fn.params.first() == Some(&place.local) {
                 return Ok(());
             }
             let release = if *cyclic {

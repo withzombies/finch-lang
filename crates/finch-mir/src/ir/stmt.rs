@@ -2,7 +2,7 @@
 
 use finch_diagnostics::Span;
 
-use crate::ir::place::{Operand, Place};
+use crate::ir::place::{MirConst, Operand, Place};
 use crate::ir::types::{
     ClassId, EnumId, ExitActionId, FuncId, LocalId, MirType, StructId, WitnessTableId,
 };
@@ -376,6 +376,30 @@ macro_rules! statement_visitors {
 impl StatementKind {
     statement_visitors!(for_each_operand, for_each_place, place);
     statement_visitors!(for_each_operand_mut, for_each_place_mut, place_mut, mut);
+
+    /// Returns `true` if executing this statement allocates or materializes a
+    /// non-empty string literal.
+    pub fn does_work(&self) -> bool {
+        let mut works = match self {
+            Self::Assign { value, .. } => matches!(
+                value,
+                Rvalue::AllocClass { .. }
+                    | Rvalue::AllocClosure { .. }
+                    | Rvalue::BoxExistential { .. }
+                    | Rvalue::Aggregate {
+                        kind: AggregateKind::Array(_),
+                        ..
+                    }
+            ),
+            _ => false,
+        };
+        self.for_each_operand(|op| works |= operand_makes_string(op));
+        works
+    }
+}
+
+pub(crate) fn operand_makes_string(op: &Operand) -> bool {
+    matches!(op, Operand::Const(MirConst::String(text)) if !text.is_empty())
 }
 
 /// A MIR statement paired with its source [`Span`].

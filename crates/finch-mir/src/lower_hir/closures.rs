@@ -14,7 +14,6 @@ use finch_sema::{
 };
 
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG};
-use crate::builder::MirBuilder;
 use crate::ir::{EnumId, FuncId, LocalId, MirType, Operand, Place, Rvalue, TrapReason};
 
 use super::LowerCtx;
@@ -146,8 +145,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let closure_fid = self.ctx.reserve_func(symbol, mir_params, mir_ret, span);
 
         // 4. Lower the closure body immediately using a nested `FnLowerer`.
-        let template = self.ctx.module.functions[closure_fid.index()].clone();
-        let cb = MirBuilder::new(template);
+        let cb = self.ctx.take_builder(closure_fid);
         let subst = self.subst.clone();
         let self_ty = self.self_ty.clone();
 
@@ -361,16 +359,9 @@ impl LowerCtx<'_> {
         params: Vec<Ty>,
         ret: Ty,
     ) {
-        let template = self.module.functions[id.index()].clone();
-        let span = template.span;
-        let mut fl = FnLowerer::new(
-            self,
-            MirBuilder::new(template),
-            Default::default(),
-            None,
-            ret.clone(),
-            false,
-        );
+        let b = self.take_builder(id);
+        let span = b.func().span;
+        let mut fl = FnLowerer::new(self, b, Default::default(), None, ret.clone(), false);
         fl.b.func_mut().is_cancellable = true;
         let recv = receiver.map(|ty| {
             let local = SemaLocalId::new(0);

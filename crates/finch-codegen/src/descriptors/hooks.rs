@@ -3,7 +3,7 @@
 //! existential.
 
 use cranelift_codegen::ir::{InstBuilder, Value, condcodes::IntCC, types};
-use cranelift_frontend::FunctionBuilder;
+use cranelift_frontend::{FunctionBuilder, Switch};
 use cranelift_module::FuncId as ClifFuncId;
 use finch_abi::{
     CallStatus, MUTEX_VALUE_OFFSET, OUTCOME_FLAG_PAYLOAD_INITIALIZED, OUTCOME_FLAGS_OFFSET,
@@ -112,12 +112,12 @@ impl Emitter<'_, '_> {
             |module, fb, params| {
                 let object = fb.ins().iadd_imm_s(params[0], -(payload_offset as i64));
                 // `rt_rc_dec` sets `ObjHeader.count = 0` (`Dead`) and invalidates weaks before
-                // invoking `drop_hook`. Compiled `Drop.drop(self)` follows owned-parameter ARC
-                // conventions and emits `RcDec(self)` on exit (and may retain/release `self`
-                // internally when projecting fields). Temporarily set `count = 2` so `drop_fn`'s
-                // exit `RcDec` decrements `2 -> 1` without triggering a recursive destruction or
-                // dead-object trap, then restore `0` (`Dead`) before returning to `rt_rc_dec` for
-                // `destroy_fields` + deallocation.
+                // invoking `drop_hook`. Direct `RcDec(self)` on param 0 is elided in `lower/stmt.rs`
+                // via `FuncLowering::is_drop_fn`, but `drop_fn` may still retain/release `self`
+                // through aliases or helpers. Temporarily set `count = 2` so any such release
+                // stays non-zero without triggering recursive destruction or a dead-object trap,
+                // then restore `0` (`Dead`) before returning to `rt_rc_dec` for `destroy_fields`
+                // + deallocation.
                 store_const(fb, types::I64, 2, object, 0);
                 match abi.mode {
                     FuncAbiMode::Direct => call(module, fb, function, &[object]),
@@ -306,19 +306,37 @@ pub fn emit_walk_arc_value<F>(
             }
             let tag = load(fb, types::I32, base_addr, 0);
             let done_bb = fb.create_block();
-            for v in arc_variants {
-                let is_tag = fb.ins().icmp_imm_s(IntCC::Equal, tag, v.tag as i64);
-                let match_bb = fb.create_block();
-                let next_bb = fb.create_block();
-                fb.ins().brif(is_tag, match_bb, &[], next_bb, &[]);
+            if arc_variants.len() > 2 {
+                let mut switch = Switch::new();
+                let arms: Vec<_> = arc_variants
+                    .into_iter()
+                    .map(|v| {
+                        let bb = fb.create_block();
+                        switch.set_entry(u128::from(v.tag), bb);
+                        (bb, v.fields)
+                    })
+                    .collect();
+                switch.emit(fb, tag, done_bb);
+                for (bb, fields) in arms {
+                    fb.switch_to_block(bb);
+                    walk_fields(fb, mir_module, layouts, base_addr, &fields, on_handle);
+                    fb.ins().jump(done_bb, &[]);
+                }
+            } else {
+                for v in arc_variants {
+                    let is_tag = fb.ins().icmp_imm_s(IntCC::Equal, tag, v.tag as i64);
+                    let match_bb = fb.create_block();
+                    let next_bb = fb.create_block();
+                    fb.ins().brif(is_tag, match_bb, &[], next_bb, &[]);
 
-                fb.switch_to_block(match_bb);
-                walk_fields(fb, mir_module, layouts, base_addr, &v.fields, on_handle);
+                    fb.switch_to_block(match_bb);
+                    walk_fields(fb, mir_module, layouts, base_addr, &v.fields, on_handle);
+                    fb.ins().jump(done_bb, &[]);
+
+                    fb.switch_to_block(next_bb);
+                }
                 fb.ins().jump(done_bb, &[]);
-
-                fb.switch_to_block(next_bb);
             }
-            fb.ins().jump(done_bb, &[]);
             fb.switch_to_block(done_bb);
         }
     }

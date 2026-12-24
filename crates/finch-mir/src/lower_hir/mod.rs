@@ -275,6 +275,15 @@ impl<'pkg> LowerCtx<'pkg> {
         self.module.add_function(f)
     }
 
+    /// Takes a reserved `MirFunction` out of `module.functions` without cloning
+    /// it, leaving a lightweight empty placeholder until the caller writes
+    /// `builder.finish()` back into `module.functions[id.index()]`.
+    pub fn take_builder(&mut self, id: FuncId) -> crate::builder::MirBuilder {
+        let placeholder = MirFunction::new(id, "", Vec::new(), MirType::Void, Span::DUMMY);
+        let func = std::mem::replace(&mut self.module.functions[id.index()], placeholder);
+        crate::builder::MirBuilder::new(func)
+    }
+
     fn conformances_for(
         &self,
         trait_def: DefId,

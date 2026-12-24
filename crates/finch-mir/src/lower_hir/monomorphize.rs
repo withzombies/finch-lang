@@ -10,8 +10,8 @@ use finch_sema::{DefId, FuncKind, HirFunction, Ty, TypeParamId, WellKnown};
 
 use crate::builder::MirBuilder;
 use crate::ir::{
-    BinaryOp, BlockId, ClassId, ClassKind, FuncId, LocalId, MirCallee, MirType, Operand, Place,
-    Rvalue,
+    BinaryOp, BlockId, ClassId, ClassKind, FuncId, LocalId, MirCallee, MirFunction, MirType,
+    Operand, Place, Rvalue,
 };
 
 use super::LowerCtx;
@@ -237,7 +237,7 @@ impl<'pkg> LowerCtx<'pkg> {
         let result_ty = self.module.functions[main.index()].return_ty.clone();
         let entry = self.reserve_func("finch_main", Vec::new(), MirType::i64(), span);
         self.module.entry_fn = Some(entry);
-        let mut b = MirBuilder::new(self.module.functions[entry.index()].clone());
+        let mut b = self.take_builder(entry);
         b.func_mut().is_cancellable = true;
         let result = b.new_temp(result_ty, Some("result".into()), span);
         let inspect = b.new_block();
@@ -635,28 +635,11 @@ impl<'pkg> LowerCtx<'pkg> {
         if let Some(&fid) = self.mono_funcs.get(&key) {
             return fid;
         }
-        let source = &self.module.functions[target.index()];
-        let span = actor_site.unwrap_or(source.span);
-        let env = receiver_env.map_or(MirType::RawPtr, MirType::Class);
-        let mut params = vec![(Some("_env".into()), env, span)];
-        for &p in source
-            .params
-            .iter()
-            .skip(usize::from(receiver_env.is_some()))
-        {
-            let decl = &source.locals[p.index()];
-            params.push((decl.name.clone(), decl.ty.clone(), decl.span));
-        }
-        let symbol = if receiver_env.is_some() {
-            format!(
-                "{}$bound_{}",
-                source.symbol,
-                self.module.next_func_id().index()
-            )
-        } else {
-            format!("{}$fnref_wrap", source.symbol)
-        };
-        let fid = self.reserve_func(symbol, params, source.return_ty.clone(), span);
+        // Defer reading `target`'s signature until `drain_worklist` runs
+        // `lower_forwarding_call`, because `target` may currently be swapped
+        // out by `take_builder` while lowering itself (or a nested closure).
+        let span = actor_site.unwrap_or(Span::DUMMY);
+        let fid = self.reserve_func("", Vec::new(), MirType::Void, span);
         self.mono_funcs.insert(key.clone(), fid);
         self.worklist.push_back(PendingMono { func_id: fid, key });
         fid
@@ -818,8 +801,10 @@ impl<'pkg> LowerCtx<'pkg> {
                 MonoKey::WitnessAdapter {
                     slot, requirement, ..
                 } => {
+                    let b = self.take_builder(item.func_id);
                     self.lower_forwarding_call(
                         item.func_id,
+                        b,
                         MirCallee::DynamicWitness { slot, requirement },
                         Receiver::Witness,
                     );
@@ -827,14 +812,43 @@ impl<'pkg> LowerCtx<'pkg> {
                 MonoKey::FuncRefWrapper {
                     target,
                     receiver_env,
-                    ..
+                    actor_site,
                 } => {
+                    let source = &self.module.functions[target.index()];
+                    let span = actor_site.unwrap_or(source.span);
+                    let env = receiver_env.map_or(MirType::RawPtr, MirType::Class);
+                    let mut params = vec![(Some("_env".into()), env, span)];
+                    for &p in source
+                        .params
+                        .iter()
+                        .skip(usize::from(receiver_env.is_some()))
+                    {
+                        let decl = &source.locals[p.index()];
+                        params.push((decl.name.clone(), decl.ty.clone(), decl.span));
+                    }
+                    let symbol = if receiver_env.is_some() {
+                        format!("{}$bound_{}", source.symbol, item.func_id.index())
+                    } else {
+                        format!("{}$fnref_wrap", source.symbol)
+                    };
+                    let b = MirBuilder::new(MirFunction::new(
+                        item.func_id,
+                        symbol,
+                        params,
+                        source.return_ty.clone(),
+                        span,
+                    ));
                     let receiver = if receiver_env.is_some() {
                         Receiver::Captured
                     } else {
                         Receiver::FreeFunction
                     };
-                    self.lower_forwarding_call(item.func_id, MirCallee::Direct(target), receiver);
+                    self.lower_forwarding_call(
+                        item.func_id,
+                        b,
+                        MirCallee::Direct(target),
+                        receiver,
+                    );
                 }
                 MonoKey::BuiltinRef {
                     builtin,
@@ -962,10 +976,14 @@ impl<'pkg> LowerCtx<'pkg> {
         (param_defs, mrty, hf.span)
     }
 
-    fn lower_forwarding_call(&mut self, wrap_fid: FuncId, callee: MirCallee, receiver: Receiver) {
-        let template = self.module.functions[wrap_fid.index()].clone();
-        let span = template.span;
-        let mut b = MirBuilder::new(template);
+    fn lower_forwarding_call(
+        &mut self,
+        wrap_fid: FuncId,
+        mut b: MirBuilder,
+        callee: MirCallee,
+        receiver: Receiver,
+    ) {
+        let span = b.func().span;
         b.func_mut().is_cancellable = true;
 
         // Witnesses receive self directly. Closures receive an environment
@@ -1019,9 +1037,8 @@ impl<'pkg> LowerCtx<'pkg> {
         method_def: DefId,
         type_args: Vec<Ty>,
     ) {
-        let template = self.module.functions[func_id.index()].clone();
-        let span = template.span;
-        let mut b = MirBuilder::new(template);
+        let mut b = self.take_builder(func_id);
+        let span = b.func().span;
         b.func_mut().is_cancellable = true;
 
         match WellKnown::from_def_id(trait_def) {

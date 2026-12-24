@@ -43,7 +43,7 @@ pub(super) fn lower(
 
     let mut args = Vec::with_capacity(params);
     let buffer = matches!(call.layout.repr, StorageRepr::Memory { .. }) && returns_nothing;
-    let buffer = buffer.then(|| FuncLowering::word_slot(fb, &call.layout));
+    let buffer = buffer.then(|| fl.call_result_word_slot(fb, &call.layout));
     args.extend(buffer);
     push_marshaled_args(fl, fb, call.args, &mut args);
     if args.len() != params {

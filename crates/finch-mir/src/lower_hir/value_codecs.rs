@@ -276,6 +276,24 @@ impl LowerCtx<'_> {
         let out_ty = self.lower_ty(ty);
         let out = b.new_local(out_ty.clone(), true, None, span);
         b.set(out, Operand::empty(out_ty.clone()), span);
+        let alloc = if is_map { RT_DICT_NEW } else { RT_ARRAY_NEW };
+        let positive = b.test(
+            BinaryOp::Gt,
+            Operand::copy_local(count),
+            Operand::const_i64(0),
+            span,
+        );
+        let (reserve, body) = b.fork(positive, span);
+        b.switch_to_block(reserve);
+        let made = b.runtime_value(
+            alloc,
+            vec![Operand::copy_local(count)],
+            out_ty.clone(),
+            span,
+        );
+        b.set(out, Operand::move_local(made), span);
+        b.goto(body, span);
+        b.switch_to_block(body);
         let scan = b.count(Operand::const_i64(0), count, span);
         let position = vec![
             Operand::copy_local(decoder),

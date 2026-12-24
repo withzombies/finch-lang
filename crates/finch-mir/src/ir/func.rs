@@ -428,6 +428,71 @@ impl MirFunction {
         id
     }
 
+    /// Returns a vector indexed by `BlockId` marking every block that can reach
+    /// itself along a non-empty path in the CFG (i.e. belongs to a loop).
+    ///
+    /// Runs in `O(V + E)` time using iterative Tarjan strongly connected
+    /// components so large CFGs cannot blow the stack or trigger quadratic DFS.
+    pub fn loop_blocks(&self) -> Vec<bool> {
+        let succs = self.successor_indices();
+        loop_blocks_from_succs(&succs)
+    }
+
+    /// Returns a vector indexed by `BlockId` indicating whether any call,
+    /// allocation, non-empty string literal, or loop is reachable via at least
+    /// one CFG edge from that block.
+    pub fn work_after(&self) -> Vec<bool> {
+        let succs = self.successor_indices();
+        let in_loop = loop_blocks_from_succs(&succs);
+        let mut works: Vec<bool> = self
+            .blocks
+            .iter()
+            .zip(in_loop)
+            .map(|(block, looped)| {
+                looped
+                    || block.statements.iter().any(|s| s.kind.does_work())
+                    || block
+                        .terminator
+                        .as_ref()
+                        .is_some_and(|t| t.kind.does_work())
+            })
+            .collect();
+        let follows = |works: &[bool], at: usize| {
+            succs
+                .get(at)
+                .is_some_and(|next| next.iter().any(|&b| works.get(b).copied().unwrap_or(true)))
+        };
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for at in (0..works.len()).rev() {
+                if !works[at] && follows(&works, at) {
+                    works[at] = true;
+                    changed = true;
+                }
+            }
+        }
+        (0..works.len()).map(|at| follows(&works, at)).collect()
+    }
+
+    fn successor_indices(&self) -> Vec<Vec<usize>> {
+        self.blocks
+            .iter()
+            .map(|b| {
+                b.terminator
+                    .as_ref()
+                    .map(|t| {
+                        t.kind
+                            .successors()
+                            .into_iter()
+                            .map(BlockId::index)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
     /// Registers a new `scoped` `onExit` obligation and attaches it to `scope`.
     pub fn add_exit_action(
         &mut self,
@@ -446,5 +511,108 @@ impl MirFunction {
             scope_data.exit_action = Some(id);
         }
         id
+    }
+}
+
+/// Iterative Tarjan SCC marking every node belonging to a self-loop or an SCC
+/// of size `>= 2`. Out-of-bounds successor indices are ignored.
+fn loop_blocks_from_succs(succs: &[Vec<usize>]) -> Vec<bool> {
+    let n = succs.len();
+    let mut in_loop = vec![false; n];
+    let mut indices = vec![u32::MAX; n];
+    let mut lowlink = vec![0u32; n];
+    let mut on_stack = vec![false; n];
+    let mut scc_stack: Vec<usize> = Vec::new();
+    let mut call_stack: Vec<(usize, usize)> = Vec::new();
+    let mut next_index = 0u32;
+
+    for root in 0..n {
+        if indices[root] != u32::MAX {
+            continue;
+        }
+        indices[root] = next_index;
+        lowlink[root] = next_index;
+        next_index += 1;
+        scc_stack.push(root);
+        on_stack[root] = true;
+        call_stack.push((root, 0));
+
+        while let Some((v, edge_idx)) = call_stack.pop() {
+            if let Some(&to) = succs[v].get(edge_idx) {
+                call_stack.push((v, edge_idx + 1));
+                if to >= n {
+                    continue;
+                }
+                if to == v {
+                    in_loop[v] = true;
+                }
+                if indices[to] == u32::MAX {
+                    indices[to] = next_index;
+                    lowlink[to] = next_index;
+                    next_index += 1;
+                    scc_stack.push(to);
+                    on_stack[to] = true;
+                    call_stack.push((to, 0));
+                } else if on_stack[to] {
+                    lowlink[v] = lowlink[v].min(indices[to]);
+                }
+            } else {
+                if lowlink[v] == indices[v]
+                    && let Some(pos) = scc_stack.iter().rposition(|&w| w == v)
+                {
+                    let slice = &scc_stack[pos..];
+                    let is_cycle = slice.len() >= 2;
+                    for &w in slice {
+                        on_stack[w] = false;
+                        if is_cycle {
+                            in_loop[w] = true;
+                        }
+                    }
+                    scc_stack.truncate(pos);
+                }
+                if let Some(&(parent, _)) = call_stack.last() {
+                    lowlink[parent] = lowlink[parent].min(lowlink[v]);
+                }
+            }
+        }
+    }
+    in_loop
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loop_blocks_handles_diamonds_self_loops_sccs_and_unreachable_cycles() {
+        // 0 -> 1, 0 -> 2 (diamond entry, acyclic)
+        // 1 -> 2, 2 -> 3 (acyclic)
+        // 3 -> 4, 4 -> 3, 4 -> 5 (2-node cycle reaching exit 5)
+        // 5 -> 5 (self-loop exit)
+        // 6 -> 7, 7 -> 6 (unreachable 2-node cycle)
+        let succs = vec![
+            vec![1, 2],
+            vec![2],
+            vec![3],
+            vec![4],
+            vec![3, 5],
+            vec![5],
+            vec![7],
+            vec![6],
+        ];
+        assert_eq!(
+            loop_blocks_from_succs(&succs),
+            vec![false, false, false, true, true, true, true, true]
+        );
+    }
+
+    #[test]
+    fn loop_blocks_does_not_mark_predecessors_or_successors_of_cycle() {
+        // 0 -> 1 -> 2 -> 1, 2 -> 3 -> 4
+        let succs = vec![vec![1], vec![2], vec![1, 3], vec![4], vec![]];
+        assert_eq!(
+            loop_blocks_from_succs(&succs),
+            vec![false, true, true, false, false]
+        );
     }
 }

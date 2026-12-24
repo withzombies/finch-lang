@@ -3,8 +3,9 @@
 Each program is random but valid. It makes objects with a `drop` method and
 objects that a weak reference watches, and passes them through functions,
 closures, trait objects, fields, early exits and tasks. After every step it
-prints which objects have ended and in which order. The output has to be the
-same with every level of FINCH_BORROW_ARGUMENTS.
+prints which objects have ended and in which order. In interpreter mode
+`finchc interpret --compare` compares `Borrow::Off` against `Borrow::All`;
+in `--native` mode debug and release builds are compared.
 """
 
 import argparse
@@ -17,7 +18,6 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-LEVELS = ("0", "1", "2")
 
 HEAD = """\
 let ended = Atomic(0)
@@ -421,36 +421,45 @@ class Program:
         return self.new(kind, scope, depth)
 
 
-def run(command, level, timeout=120):
-    env = dict(os.environ, FINCH_BORROW_ARGUMENTS=level, NO_COLOR="1")
+def run(command, timeout=120):
+    env = dict(os.environ, NO_COLOR="1")
     done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=timeout)
     return done.returncode, done.stdout, done.stderr
 
 
 def check(options, folder, seed):
-    """Nothing if all levels agree, or what went wrong."""
+    """Nothing if all profiles agree, or what went wrong."""
     source = folder / f"{seed}.finch"
     source.write_text(Program(seed, options.native).source(), encoding="utf-8")
-    seen, lines = {}, 0
-    for level in LEVELS:
-        if options.native:
-            binary = folder / f"{seed}-{level}"
+    if options.native:
+        profiles = ("debug",) if options.debug else ("debug", "release")
+        seen, lines = {}, 0
+        for profile in profiles:
+            binary = folder / f"{seed}-{profile}"
             build = [options.compiler, "build", source, "--no-cache", "-o", binary]
             build += ["--runtime-lib", options.runtime_lib]
-            code, out, err = run(build + ([] if options.debug else ["--release"]), level)
+            if profile == "release":
+                build.append("--release")
+            code, out, err = run(build)
             if code == 0:
-                code, out, err = run([binary], level)
+                code, out, err = run([binary])
                 binary.unlink()
-        else:
-            code, out, err = run([options.compiler, "interpret", source, "--release"], level)
-        if code != 0:
-            return "invalid" if level == "0" else "failed", f"level {level}: {err[:500] or out[-300:]}", 0
-        seen[level], lines = out, len(out.splitlines())
-    for level in LEVELS[1:]:
-        if seen[level] != seen["0"]:
-            pairs = zip(seen["0"].splitlines(), seen[level].splitlines())
+            if code != 0:
+                kind = "invalid" if profile == "debug" and "error[E" in err else "failed"
+                return kind, f"{profile}: {err[:500] or out[-300:]}", 0
+            seen[profile], lines = out, len(out.splitlines())
+        if len(seen) > 1 and seen["release"] != seen["debug"]:
+            pairs = zip(seen["debug"].splitlines(), seen["release"].splitlines())
             first = next((f"{a!r} became {b!r}" for a, b in pairs if a != b), "the length")
-            return "different", f"level {level}: {first}", 0
+            return "different", f"release: {first}", 0
+    else:
+        code, out, err = run([options.compiler, "interpret", source, "--compare", "--release"])
+        if code != 0:
+            if "MIR executions disagree" in err:
+                return "different", err[:500], 0
+            kind = "invalid" if "error[E" in err else "failed"
+            return kind, err[:500] or out[-300:], 0
+        lines = len(out.splitlines())
     source.unlink()
     return "same", "", lines
 

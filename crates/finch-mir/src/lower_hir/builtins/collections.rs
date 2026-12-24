@@ -32,9 +32,28 @@ impl FnLowerer<'_, '_> {
         buffer
     }
 
+    pub(super) fn buffer_with_capacity(
+        &mut self,
+        symbol: &str,
+        ty: MirType,
+        cap: Operand,
+        span: Span,
+    ) -> LocalId {
+        let buffer = self.b.new_local(ty.clone(), true, None, span);
+        let made = self.b.runtime_value(symbol, vec![cap], ty, span);
+        self.b.set(buffer, Operand::move_local(made), span);
+        buffer
+    }
+
     pub(in crate::lower_hir) fn finish_indexed_loop(&mut self, scan: CountLoop, span: Span) {
         self.b.advance(&scan, span);
         self.poll_loop_back_edge(scan.header, span);
+        self.b.switch_to_block(scan.done);
+    }
+
+    pub(in crate::lower_hir) fn finish_scalar_indexed_loop(&mut self, scan: CountLoop, span: Span) {
+        self.b.advance(&scan, span);
+        self.poll_scalar_loop_back_edge(scan.index, scan.header, span);
         self.b.switch_to_block(scan.done);
     }
 
@@ -115,7 +134,17 @@ impl FnLowerer<'_, '_> {
                 let callback = self.save_expr(args.first()?)?;
                 let result = (wk != ArrayForEachMethod).then(|| {
                     let ty = self.lower_ty(ret_ty);
-                    self.empty_buffer(ty, span)
+                    if wk == ArrayMapMethod {
+                        let len = self.b.array_length(array, span);
+                        self.buffer_with_capacity(
+                            symbols::RT_ARRAY_NEW,
+                            ty,
+                            Operand::move_local(len),
+                            span,
+                        )
+                    } else {
+                        self.empty_buffer(ty, span)
+                    }
                 });
                 self.each(array, item_ty, span, |f, _, item| {
                     f.transform_item(wk, callback, item, result, span)
@@ -144,23 +173,34 @@ impl FnLowerer<'_, '_> {
             }
             ArrayEnumeratedMethod => {
                 let ty = self.lower_ty(ret_ty);
-                let result = self.empty_buffer(ty, span);
+                let len = self.b.array_length(array, span);
+                let result = self.buffer_with_capacity(
+                    symbols::RT_ARRAY_NEW,
+                    ty,
+                    Operand::copy_local(len),
+                    span,
+                );
                 let pair = MirType::Tuple(vec![MirType::i64(), item_ty.clone()]);
-                self.each(array, item_ty, span, |f, scan, item| {
-                    let value = Rvalue::Aggregate {
-                        kind: AggregateKind::Tuple,
-                        operands: vec![Operand::copy_local(scan.index), Operand::move_local(item)],
-                    };
-                    let value = f.b.compute(pair, value, span);
-                    f.push_array_item(result, Operand::move_local(value), span);
-                    Some(())
-                })?;
+                let scan = self.b.count(Operand::const_i64(0), len, span);
+                let item = self.b.array_item(array, scan.index, item_ty, span);
+                let value = Rvalue::Aggregate {
+                    kind: AggregateKind::Tuple,
+                    operands: vec![Operand::copy_local(scan.index), Operand::move_local(item)],
+                };
+                let value = self.b.compute(pair, value, span);
+                self.push_array_item(result, Operand::move_local(value), span);
+                self.finish_scalar_indexed_loop(scan, span);
                 result
             }
             ArrayReversedMethod => {
                 let ty = self.lower_ty(ret_ty);
-                let result = self.empty_buffer(ty, span);
                 let len = self.b.array_length(array, span);
+                let result = self.buffer_with_capacity(
+                    symbols::RT_ARRAY_NEW,
+                    ty,
+                    Operand::copy_local(len),
+                    span,
+                );
                 let minus = |f: &mut Self, lhs, rhs| {
                     let value = Rvalue::binary(BinaryOp::WrapSub, Operand::copy_local(lhs), rhs);
                     f.b.compute(MirType::i64(), value, span)
@@ -170,7 +210,7 @@ impl FnLowerer<'_, '_> {
                 let index = minus(self, last, Operand::copy_local(scan.index));
                 let item = self.b.array_item(array, index, item_ty, span);
                 self.push_array_item(result, Operand::move_local(item), span);
-                self.finish_indexed_loop(scan, span);
+                self.finish_scalar_indexed_loop(scan, span);
                 result
             }
             ArraySortedMethod | ArraySortedByMethod => {
@@ -451,7 +491,9 @@ impl FnLowerer<'_, '_> {
             self.emit_internal_error("expected a set", span);
             return None;
         };
-        let result = self.empty_buffer(ty, span);
+        let len = self.b.array_length(array, span);
+        let result =
+            self.buffer_with_capacity(symbols::RT_SET_NEW, ty, Operand::move_local(len), span);
         self.each(array, *element, span, |f, _, item| {
             let item = vec![Operand::move_local(item)];
             f.insert_into(symbols::RT_SET_INSERT, result, item, span);

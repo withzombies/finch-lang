@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use cranelift_codegen::ir::{
-    Block as ClifBlock, Inst, InstBuilder, MemFlagsData, StackSlot, StackSlotData, StackSlotKind,
-    Value, types,
+    AbiParam, Block as ClifBlock, ExtFuncData, ExternalName, Inst, InstBuilder, LibCall,
+    MemFlagsData, Signature, StackSlot, StackSlotData, StackSlotKind, Value, types,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataId, FuncId as ClifFuncId, Module};
@@ -104,6 +104,35 @@ impl LoweredValue {
     }
 }
 
+/// Per-function reusable scratch stack slots with strictly non-overlapping lifetimes.
+#[derive(Default)]
+pub struct ScratchSlots {
+    /// 8-byte pointer out-slot for `eval_const(MirConst::String)` (`rt_string_from_utf8`),
+    /// loaded into an SSA register on the immediately following instruction.
+    const_string: Option<StackSlot>,
+    /// Call result / `OutcomeHeader` / `sret` / optional-or-checked assembly buffer.
+    /// Live only within a single MIR `Call` terminator after operand evaluation until
+    /// copied/loaded into `dest` (or forwarded to `fl.outcome_ptr`) before jumping out.
+    call_result: Option<StackSlot>,
+    /// Runtime `Arg::Out` (`Target::slot`), distinct from `call_result` so `write_optional`
+    /// and `write_checked` can read `out` while assembling `call_result`.
+    runtime_out: Option<StackSlot>,
+    /// Runtime `Arg::Found` word slot, distinct from `runtime_out`, `runtime_message`, and `call_result`.
+    runtime_found: Option<StackSlot>,
+    /// Runtime `Arg::Message` word slot, distinct from `runtime_out`, `runtime_found`, and `call_result`.
+    runtime_message: Option<StackSlot>,
+    /// Single-word out-slot for task runtime terminators (`drain`, `spawn_par`, `join`).
+    task_word: Option<StackSlot>,
+    /// Per-call by-address argument copy slots (`push_marshaled_args` and `runtime::spill`),
+    /// reset to index `0` at the start of each `lower_call`.
+    call_args: Vec<StackSlot>,
+    call_arg_cursor: usize,
+    /// Per-statement/terminator temporary expression slots (`read_element`, `spill`, `write_place`),
+    /// reset to index `0` before lowering each MIR statement and terminator.
+    expr_slots: Vec<StackSlot>,
+    expr_cursor: usize,
+}
+
 /// Active lowering context for a single [`MirFunction`].
 pub struct FuncLowering<'a, 'b, 'c> {
     pub cg: &'a mut ModuleCodegen<'b>,
@@ -119,6 +148,10 @@ pub struct FuncLowering<'a, 'b, 'c> {
     pub poll_word: Option<Value>,
     /// Cached `FuncRef`s imported into the current Cranelift function.
     pub imported_funcs: HashMap<ClifFuncId, cranelift_codegen::ir::FuncRef>,
+    /// `true` when lowering a class `Drop.drop(self)` hook (`cg.drop_fns`).
+    pub is_drop_fn: bool,
+    /// Reusable non-overlapping scratch stack slots.
+    pub scratch: ScratchSlots,
 }
 
 /// Lowers, verifies, and defines a single [`MirFunction`] in `cg.object_module`.
@@ -177,21 +210,35 @@ pub(super) fn emit_function(
         // 2. Allocate storage for every MIR local slot (`_0..`).
         let mut locals = Vec::with_capacity(mir_fn.locals.len());
         for local_decl in &mir_fn.locals {
-            let layout = cg.layouts.type_layout(cg.mir, &local_decl.ty);
-            let storage = match layout.repr {
-                StorageRepr::ZeroSized => LocalStorage::ZeroSized,
-                StorageRepr::Scalar(clif_ty) => {
-                    let var = fb.declare_var(clif_ty);
-                    LocalStorage::Var { var, clif_ty }
+            let storage = if local_decl.is_weak {
+                let align_shift = PTR_ALIGN.trailing_zeros() as u8;
+                let slot = fb.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    PTR_SIZE as u32,
+                    align_shift,
+                ));
+                LocalStorage::Slot {
+                    slot,
+                    size: PTR_SIZE,
+                    align: PTR_ALIGN,
                 }
-                StorageRepr::Memory { size, align } => {
-                    let align_shift = align.trailing_zeros() as u8;
-                    let slot = fb.create_sized_stack_slot(StackSlotData::new(
-                        StackSlotKind::ExplicitSlot,
-                        size as u32,
-                        align_shift,
-                    ));
-                    LocalStorage::Slot { slot, size, align }
+            } else {
+                let layout = cg.layouts.type_layout(cg.mir, &local_decl.ty);
+                match layout.repr {
+                    StorageRepr::ZeroSized => LocalStorage::ZeroSized,
+                    StorageRepr::Scalar(clif_ty) => {
+                        let var = fb.declare_var(clif_ty);
+                        LocalStorage::Var { var, clif_ty }
+                    }
+                    StorageRepr::Memory { size, align } => {
+                        let align_shift = align.trailing_zeros() as u8;
+                        let slot = fb.create_sized_stack_slot(StackSlotData::new(
+                            StackSlotKind::ExplicitSlot,
+                            size as u32,
+                            align_shift,
+                        ));
+                        LocalStorage::Slot { slot, size, align }
+                    }
                 }
             };
             locals.push(storage);
@@ -219,14 +266,26 @@ pub(super) fn emit_function(
         // Default-initialize scalar local variables to zero in the entry block so
         // Cranelift's SSA builder never observes an uninitialized `Variable` on dead
         // or conditionally-initialized drop-flag/cleanup paths.
+        let mut is_param = vec![false; locals.len()];
+        for &p in &mir_fn.params {
+            if let Some(slot) = is_param.get_mut(p.index()) {
+                *slot = true;
+            }
+        }
         for (idx, &storage) in locals.iter().enumerate() {
-            if let LocalStorage::Var { var, clif_ty } = storage {
-                // Skip incoming parameter locals; they will be bound immediately below.
-                let is_param = mir_fn.params.iter().any(|p| p.index() == idx);
-                if !is_param {
-                    let zero = zero_const(&mut fb, clif_ty);
-                    fb.def_var(var, zero);
+            match storage {
+                LocalStorage::Var { var, clif_ty } => {
+                    // Skip incoming parameter locals; they will be bound immediately below.
+                    if !is_param[idx] {
+                        let zero = zero_const(&mut fb, clif_ty);
+                        fb.def_var(var, zero);
+                    }
                 }
+                LocalStorage::Slot { slot, .. } if mir_fn.locals[idx].is_weak => {
+                    let addr = fb.ins().stack_addr(PTR_CLIF_TYPE, slot, 0);
+                    store_const(&mut fb, PTR_CLIF_TYPE, 0, addr, 0);
+                }
+                _ => {}
             }
         }
 
@@ -251,6 +310,7 @@ pub(super) fn emit_function(
             }
         }
 
+        let is_drop_fn = cg.drop_fns.contains(&mir_fn.id);
         let mut fl = FuncLowering {
             cg,
             mir_fn,
@@ -261,6 +321,8 @@ pub(super) fn emit_function(
             outcome_ptr,
             poll_word: None,
             imported_funcs: HashMap::new(),
+            is_drop_fn,
+            scratch: ScratchSlots::default(),
         };
         if mir_fn.blocks.iter().any(polls) {
             fl.poll_word = Some(fl.runtime_value(&mut fb, symbols::RT_POLL_WORD, &[])?);
@@ -277,6 +339,7 @@ pub(super) fn emit_function(
                 if fl.cg.source_map.is_some() {
                     locations.mark(&mut fb, s.span);
                 }
+                fl.reset_expr_scratch();
                 stmt::lower_statement(&mut fl, &mut fb, s)?;
             }
 
@@ -292,6 +355,7 @@ pub(super) fn emit_function(
             if fl.cg.source_map.is_some() {
                 locations.mark(&mut fb, mir_term.span);
             }
+            fl.reset_expr_scratch();
             term::lower_terminator(&mut fl, &mut fb, mir_term)?;
         }
 
@@ -317,10 +381,6 @@ pub(super) fn emit_function(
         debug.record(mir_fn, body, &ctx, &locations, cg.object_module.isa());
     }
     if let Some(sources) = cg.source_map {
-        let checked: Vec<_> = finch_abi::traps::CALLS
-            .iter()
-            .filter_map(|name| cg.extern_funcs.get(*name).copied())
-            .collect();
         let is_named = |function: &finch_mir::MirFunction| {
             sources.get(function.span.file).is_some_and(|source| {
                 let files = finch_abi::traps::NAMES_PROGRAM;
@@ -338,7 +398,7 @@ pub(super) fn emit_function(
             cg.mir.functions.get(callee.index()).is_some_and(is_named)
         });
         let named = super::traps::NamedCalls {
-            checked: &checked,
+            checked: &cg.checked_trap_funcs,
             all: calls_named || is_named(mir_fn),
         };
         cg.traps
@@ -531,11 +591,119 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
     pub fn zeroed_slot(fb: &mut FunctionBuilder<'_>, size: usize) -> Value {
         let size = align_up(size.max(PTR_SIZE), PTR_SIZE);
         let (_, addr) = Self::alloc_temp_slot(fb, size, PTR_ALIGN);
-        let zero = fb.ins().iconst(types::I64, 0);
-        for offset in (0..size).step_by(PTR_SIZE) {
-            store(fb, zero, addr, offset);
-        }
+        zero_words(fb, addr, size);
         addr
+    }
+
+    /// Resets per-call marshaled argument scratch cursor at the beginning of a `Call` terminator.
+    pub fn reset_call_scratch(&mut self) {
+        self.scratch.call_arg_cursor = 0;
+    }
+
+    /// Resets per-statement/terminator temporary expression scratch cursor.
+    pub fn reset_expr_scratch(&mut self) {
+        self.scratch.expr_cursor = 0;
+    }
+
+    /// Acquires the next distinct temporary expression stack slot for the active statement/terminator.
+    pub fn next_expr_slot(
+        &mut self,
+        fb: &mut FunctionBuilder<'_>,
+        size: usize,
+        align: usize,
+    ) -> Value {
+        let idx = self.scratch.expr_cursor;
+        self.scratch.expr_cursor += 1;
+        if let Some(&slot) = self.scratch.expr_slots.get(idx) {
+            grow_stack_slot(fb, slot, size, align);
+            fb.ins().stack_addr(PTR_CLIF_TYPE, slot, 0)
+        } else {
+            let (slot, addr) = Self::alloc_temp_slot(fb, size, align);
+            self.scratch.expr_slots.push(slot);
+            addr
+        }
+    }
+
+    /// Reusable 8-byte pointer out-slot for `eval_const(MirConst::String)`.
+    pub fn const_string_slot(&mut self, fb: &mut FunctionBuilder<'_>) -> Value {
+        reuse_or_alloc_slot(&mut self.scratch.const_string, fb, PTR_SIZE, PTR_ALIGN)
+    }
+
+    /// Reusable call return / `OutcomeHeader` buffer slot, grown to the maximum size/alignment needed.
+    pub fn call_result_slot(
+        &mut self,
+        fb: &mut FunctionBuilder<'_>,
+        size: usize,
+        align: usize,
+    ) -> Value {
+        reuse_or_alloc_slot(&mut self.scratch.call_result, fb, size, align)
+    }
+
+    /// Reusable word-aligned call return buffer for `layout`.
+    pub fn call_result_word_slot(
+        &mut self,
+        fb: &mut FunctionBuilder<'_>,
+        layout: &TypeLayout,
+    ) -> Value {
+        self.call_result_slot(fb, layout.size.max(PTR_SIZE), layout.align.max(PTR_ALIGN))
+    }
+
+    /// Reusable zeroed call return buffer for checked `Result` assembly.
+    pub fn call_result_zeroed_slot(&mut self, fb: &mut FunctionBuilder<'_>, size: usize) -> Value {
+        let size = align_up(size.max(PTR_SIZE), PTR_SIZE);
+        let addr = self.call_result_slot(fb, size, PTR_ALIGN);
+        zero_words(fb, addr, size);
+        addr
+    }
+
+    /// Reusable runtime `Arg::Out` slot (distinct from `call_result_slot`).
+    pub fn runtime_out_slot(
+        &mut self,
+        fb: &mut FunctionBuilder<'_>,
+        size: usize,
+        align: usize,
+    ) -> Value {
+        reuse_or_alloc_slot(&mut self.scratch.runtime_out, fb, size, align)
+    }
+
+    /// Reusable zeroed single-word slot for runtime `Arg::Found`.
+    pub fn runtime_found_slot(&mut self, fb: &mut FunctionBuilder<'_>) -> Value {
+        let addr = reuse_or_alloc_slot(&mut self.scratch.runtime_found, fb, PTR_SIZE, PTR_ALIGN);
+        store_const(fb, types::I64, 0, addr, 0);
+        addr
+    }
+
+    /// Reusable zeroed single-word slot for runtime `Arg::Message`.
+    pub fn runtime_message_slot(&mut self, fb: &mut FunctionBuilder<'_>) -> Value {
+        let addr = reuse_or_alloc_slot(&mut self.scratch.runtime_message, fb, PTR_SIZE, PTR_ALIGN);
+        store_const(fb, types::I64, 0, addr, 0);
+        addr
+    }
+
+    /// Reusable zeroed single-word slot for task runtime terminators (`drain`, `spawn_par`, `join`).
+    pub fn task_word_slot(&mut self, fb: &mut FunctionBuilder<'_>) -> Value {
+        let addr = reuse_or_alloc_slot(&mut self.scratch.task_word, fb, PTR_SIZE, PTR_ALIGN);
+        store_const(fb, types::I64, 0, addr, 0);
+        addr
+    }
+
+    /// Acquires the next distinct by-address argument copy slot for the active `Call` terminator.
+    pub fn next_call_arg_slot(
+        &mut self,
+        fb: &mut FunctionBuilder<'_>,
+        size: usize,
+        align: usize,
+    ) -> Value {
+        let idx = self.scratch.call_arg_cursor;
+        self.scratch.call_arg_cursor += 1;
+        if let Some(&slot) = self.scratch.call_args.get(idx) {
+            grow_stack_slot(fb, slot, size, align);
+            fb.ins().stack_addr(PTR_CLIF_TYPE, slot, 0)
+        } else {
+            let (slot, addr) = Self::alloc_temp_slot(fb, size, align);
+            self.scratch.call_args.push(slot);
+            addr
+        }
     }
 
     /// Resolves a MIR [`Place`] into a [`ResolvedPlace`] (variable, memory address, or array element).
@@ -642,7 +810,7 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
                     // The next projection needs an address. Copy the element.
                     let read = [arr_handle, index_val];
                     let copy = self.read_element(fb, read, &layout, &elem_ty)?;
-                    addr = Some(Self::spill(fb, copy, &layout));
+                    addr = Some(self.spill(fb, copy, &layout));
                     register = None;
                     ty = elem_ty;
                     is_weak = false;
@@ -830,7 +998,7 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
                     LoweredValue::ZeroSized => return Ok(()),
                     LoweredValue::Addr { addr, .. } => addr,
                     LoweredValue::Scalar(value) => {
-                        let copy = Self::alloc_temp_slot(fb, elem_size, elem_align).1;
+                        let copy = self.next_expr_slot(fb, elem_size, elem_align);
                         store(fb, value, copy, 0);
                         copy
                     }
@@ -902,7 +1070,7 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
                     let bytes_ptr =
                         field_addr(fb, literal, finch_abi::BufferHeader::data_offset(1));
                     let byte_len = fb.ins().iconst(types::I64, s.len() as i64);
-                    let (_, out) = Self::alloc_temp_slot(fb, 8, 8);
+                    let out = self.const_string_slot(fb);
                     let args = [bytes_ptr, byte_len, out];
                     self.call_runtime(fb, symbols::RT_STRING_FROM_UTF8, &args)?;
                     LoweredValue::Scalar(load_ptr(fb, out, 0))
@@ -935,7 +1103,50 @@ pub fn zero_const(fb: &mut FunctionBuilder<'_>, clif_ty: types::Type) -> Value {
     }
 }
 
-/// Copies `size` bytes from `src` to `dst` using aligned 8/4/2/1-byte loads and stores.
+fn zero_words(fb: &mut FunctionBuilder<'_>, addr: Value, size: usize) {
+    let zero = fb.ins().iconst(types::I64, 0);
+    for offset in (0..size).step_by(PTR_SIZE) {
+        store(fb, zero, addr, offset);
+    }
+}
+
+fn grow_stack_slot(fb: &mut FunctionBuilder<'_>, slot: StackSlot, size: usize, align: usize) {
+    let sz = size.max(1) as u32;
+    let align_shift = align.max(1).trailing_zeros() as u8;
+    if let Some(data) = fb.func.sized_stack_slots.get_mut(slot) {
+        if sz > data.size {
+            data.size = sz;
+        }
+        if align_shift > data.align_shift {
+            data.align_shift = align_shift;
+        }
+    }
+}
+
+fn reuse_or_alloc_slot(
+    cached: &mut Option<StackSlot>,
+    fb: &mut FunctionBuilder<'_>,
+    size: usize,
+    align: usize,
+) -> Value {
+    match *cached {
+        Some(slot) => {
+            grow_stack_slot(fb, slot, size, align);
+            fb.ins().stack_addr(PTR_CLIF_TYPE, slot, 0)
+        }
+        None => {
+            let (slot, addr) = FuncLowering::alloc_temp_slot(fb, size, align);
+            *cached = Some(slot);
+            addr
+        }
+    }
+}
+
+/// Maximum byte count copied inline via unrolled load/store pairs before delegating to `memmove`.
+const INLINE_MEMCPY_LIMIT: usize = 128;
+
+/// Copies `size` bytes from `src` to `dst` using aligned 8/4/2/1-byte loads and stores
+/// up to [`INLINE_MEMCPY_LIMIT`], and a `LibCall::Memmove` call for larger payloads.
 pub fn emit_memcpy(
     fb: &mut FunctionBuilder<'_>,
     dst: Value,
@@ -943,6 +1154,26 @@ pub fn emit_memcpy(
     size: usize,
     align: usize,
 ) {
+    if size == 0 {
+        return;
+    }
+    if size > INLINE_MEMCPY_LIMIT {
+        let mut sig = Signature::new(fb.func.signature.call_conv);
+        sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
+        sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
+        sig.params.push(AbiParam::new(PTR_CLIF_TYPE));
+        sig.returns.push(AbiParam::new(PTR_CLIF_TYPE));
+        let sig = fb.import_signature(sig);
+        let memmove = fb.import_function(ExtFuncData {
+            name: ExternalName::LibCall(LibCall::Memmove),
+            signature: sig,
+            colocated: false,
+            patchable: false,
+        });
+        let len = fb.ins().iconst(PTR_CLIF_TYPE, size as i64);
+        fb.ins().call(memmove, &[dst, src, len]);
+        return;
+    }
     let flags = MemFlagsData::trusted();
     let mut offset = 0usize;
     let step_max = align.clamp(1, 8);

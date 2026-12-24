@@ -180,7 +180,7 @@ fn candidates(module: &MirModule, func: &MirFunction) -> BTreeSet<LocalId> {
 ///
 /// Any other use could retain it. That would be correct, but tasks that share
 /// nothing would then meet at the count of one literal.
-fn literals(module: &MirModule, func: &MirFunction) -> Vec<LocalId> {
+pub(in crate::passes) fn literals(module: &MirModule, func: &MirFunction) -> Vec<LocalId> {
     let mut uses: BTreeMap<LocalId, [usize; 2]> = BTreeMap::new();
     let mut allowed = |local: LocalId| uses.entry(local).or_default()[0] += 1;
     for block in &func.blocks {
@@ -293,8 +293,11 @@ impl Holders<'_> {
         let func = self.func;
         let mut entries: Vec<Option<State>> = vec![None; func.blocks.len()];
         entries[BlockId::ENTRY.index()] = Some(State::new());
+        let mut queued = vec![false; func.blocks.len()];
+        queued[BlockId::ENTRY.index()] = true;
         let mut pending = VecDeque::from([BlockId::ENTRY]);
         while let Some(bb) = pending.pop_front() {
+            queued[bb.index()] = false;
             let Some(mut state) = entries[bb.index()].clone() else {
                 continue;
             };
@@ -309,7 +312,8 @@ impl Holders<'_> {
                     }
                     Some(entry) => join(entry, &state),
                 };
-                if changed && !pending.contains(&next) {
+                if changed && !queued[next.index()] {
+                    queued[next.index()] = true;
                     pending.push_back(next);
                 }
             }

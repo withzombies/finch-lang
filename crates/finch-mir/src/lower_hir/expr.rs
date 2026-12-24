@@ -136,9 +136,21 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     _ => (None, None),
                 };
                 let mty = self.ctx.lower_ty(&resolved);
-                let tmp =
-                    self.b
-                        .save_as("dict_lit", Operand::empty(mty.clone()), mty.clone(), span);
+                let tmp = self
+                    .b
+                    .new_local(mty.clone(), true, Some("dict_lit".into()), span);
+                let initial = if entries.is_empty() {
+                    Operand::empty(mty.clone())
+                } else {
+                    let made = self.b.runtime_value(
+                        symbols::RT_DICT_NEW,
+                        vec![Operand::const_i64(entries.len() as i64)],
+                        mty.clone(),
+                        span,
+                    );
+                    Operand::move_local(made)
+                };
+                self.b.set(tmp, initial, span);
                 for (k, v) in entries {
                     let kop = self.eval_before(k, std::slice::from_ref(v));
                     let (Some(kop), Some(vop)) = (kop, self.eval(v)) else {
@@ -367,25 +379,16 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 this.emit_runtime_call(symbol, args, Some(Place::local(value)), span);
                 Operand::move_local(value)
             };
-            let op = match &ml.const_val {
+            return match &ml.const_val {
                 Some(ConstValue::ModuleAtomic { init }) => {
-                    return module_value(self, symbols::RT_MODULE_ATOMIC, *init);
+                    module_value(self, symbols::RT_MODULE_ATOMIC, *init)
                 }
                 Some(ConstValue::ModuleService { .. }) => {
-                    return module_value(self, symbols::RT_MODULE_SERVICE, 64);
+                    module_value(self, symbols::RT_MODULE_SERVICE, 64)
                 }
                 Some(value) => self.lower_expr(&HirExpr::from_const(value, expr_ty.clone(), span)),
                 None => self.lower_expr(&ml.init),
             };
-            // Promote ARC-managed module `let` values (e.g. `String`, `[T]`, structs)
-            // to atomic RC mode immediately so concurrent green threads reading or
-            // sharing them never race on non-atomic local refcounts.
-            if self.is_live() && mty.needs_arc(&self.ctx.module) {
-                let tmp = self.b.save_as(&ml.name, op, mty, span);
-                self.b.make_shared(tmp, span);
-                return Operand::move_local(tmp);
-            }
-            return op;
         }
         self.internal_error_operand("missing module constant", expr_ty, span)
     }

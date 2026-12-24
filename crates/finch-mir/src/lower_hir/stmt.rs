@@ -375,8 +375,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             self.ctx.fresh_synthetic_id()
         );
         let fid = self.ctx.reserve_func(symbol, params, mty, span);
-        let mut builder =
-            crate::builder::MirBuilder::new(self.ctx.module.functions[fid.index()].clone());
+        let mut builder = self.ctx.take_builder(fid);
         builder.func_mut().is_cancellable = true;
         let mut child = FnLowerer::new(
             self.ctx,

@@ -89,10 +89,19 @@ impl Sort<'_, '_, '_> {
         self.compare_indices(BinaryOp::Lt, width, limit, more, scan.done);
         self.f.b.switch_to_block(more);
         self.calculate(width, BinaryOp::Add, width, Operand::copy_local(width));
-        // Each pass writes at least two elements and polls after each write.
-        self.f.b.goto(pass, span);
+        // Non-scalar or comparator passes poll after each write. Scalar passes
+        // batch polls inside `merge_pass` and still poll once between passes.
+        if self.is_scalar_sort() {
+            self.f.poll_loop_back_edge(pass, span);
+        } else {
+            self.f.b.goto(pass, span);
+        }
         self.f.b.switch_to_block(scan.done);
         Operand::move_local(self.source)
+    }
+
+    fn is_scalar_sort(&self) -> bool {
+        self.comparator.is_none() && self.element.has_scalar_equality()
     }
 
     fn merge_pass(&mut self, dest: LocalId, width: LocalId, limit: LocalId) {
@@ -145,7 +154,11 @@ impl Sort<'_, '_, '_> {
             Operand::move_local(item),
             span,
         );
-        self.f.finish_indexed_loop(output, span);
+        if self.is_scalar_sort() {
+            self.f.finish_scalar_indexed_loop(output, span);
+        } else {
+            self.f.finish_indexed_loop(output, span);
+        }
     }
 
     fn before(&mut self, a: LocalId, b: LocalId) -> LocalId {

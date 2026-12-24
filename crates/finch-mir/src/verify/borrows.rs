@@ -129,8 +129,11 @@ pub(super) fn check(module: &MirModule, func: &MirFunction, report: &mut Reporte
 
     let mut entries: Vec<Option<State>> = vec![None; func.blocks.len()];
     entries[BlockId::ENTRY.index()] = Some(State::new());
+    let mut queued = vec![false; func.blocks.len()];
+    queued[BlockId::ENTRY.index()] = true;
     let mut pending = VecDeque::from([BlockId::ENTRY]);
     while let Some(bb) = pending.pop_front() {
+        queued[bb.index()] = false;
         let Some(state) = &entries[bb.index()] else {
             continue;
         };
@@ -145,7 +148,8 @@ pub(super) fn check(module: &MirModule, func: &MirFunction, report: &mut Reporte
                 }
                 Some(entry) => join(entry, &checker.state),
             };
-            if changed && !pending.contains(&next) {
+            if changed && !queued[next.index()] {
+                queued[next.index()] = true;
                 pending.push_back(next);
             }
         }

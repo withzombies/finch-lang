@@ -340,12 +340,22 @@ fn discarded_aggregate_still_gets_a_full_result_slot() {
         let clif = dump_clif(&module).expect("discarded calls lower to valid CLIF");
         let caller = clif.split_once("; === discard ===").expect("caller").1;
         // Cancellable calls add the 16-byte outcome header and round up to 16.
+        // All four sequential calls reuse a single full-sized result slot (`ss1`).
         let slot = if cancellable {
             "explicit_slot 64"
         } else {
             "explicit_slot 40"
         };
-        assert_eq!(caller.matches(slot).count(), 4, "missing {slot}:\n{caller}");
+        assert_eq!(
+            caller.matches(slot).count(),
+            1,
+            "expected 1 reused {slot}:\n{caller}"
+        );
+        assert_eq!(
+            caller.matches("stack_addr.i64 ss1").count(),
+            4,
+            "all 4 discarded calls must pass full result slot ss1:\n{caller}"
+        );
     }
 }
 
@@ -799,4 +809,109 @@ fn capturing_clif_preserves_object_bytes_and_emission_order() {
             ]
         );
     }
+}
+
+#[test]
+fn clif_snapshot_string_slot_reuse_large_memmove_and_enum_walk_switch() {
+    let mut m = MirModule::new("codegen_wave3c");
+
+    // 1. Class + 4-ARC-variant enum inside a Holder class so generated `destroy_fields`
+    //    walks an enum with `arc_variants.len() == 4 > 2` via `Switch` (`br_table`).
+    let box_cid = m.add_class(
+        "Boxed",
+        vec![FieldDef::immutable("v", MirType::i64())],
+        false,
+        false,
+        false,
+        true,
+        ClassKind::User,
+        Span::DUMMY,
+    );
+    let quad_eid = m.add_enum(
+        "QuadArc",
+        vec![
+            finch_mir::EnumVariantDef::new(0, "a", vec![MirType::Class(box_cid)]),
+            finch_mir::EnumVariantDef::new(1, "b", vec![MirType::String]),
+            finch_mir::EnumVariantDef::new(2, "c", vec![MirType::Class(box_cid)]),
+            finch_mir::EnumVariantDef::new(3, "d", vec![MirType::String]),
+        ],
+        false,
+        false,
+        false,
+        Span::DUMMY,
+    );
+    m.add_class(
+        "QuadHolder",
+        vec![FieldDef::immutable("quad", MirType::Enum(quad_eid))],
+        false,
+        false,
+        false,
+        false,
+        ClassKind::User,
+        Span::DUMMY,
+    );
+
+    // 2. 200-byte struct (`25 * 8 > 128`) copied between locals -> must emit `Memmove` LibCall.
+    let big_sid = m.add_struct(
+        "Big200",
+        (0..25)
+            .map(|i| FieldDef::immutable(format!("f{i}"), MirType::i64()))
+            .collect(),
+        true,
+        false,
+        false,
+        Span::DUMMY,
+    );
+
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "exercise",
+        vec![(Some("in_big".into()), MirType::Struct(big_sid), Span::DUMMY)],
+        MirType::Struct(big_sid),
+        Span::DUMMY,
+    );
+    b.func_mut().is_cancellable = false;
+    // Evaluate 4 distinct string literals without MIR optimization so all 4 reach `eval_const`.
+    for lit in ["alpha", "beta", "gamma", "delta"] {
+        let s = b.new_temp(MirType::String, None, Span::DUMMY);
+        b.assign(s, Rvalue::Use(Operand::const_str(lit)), Span::DUMMY);
+        b.rc_dec(s, true, Span::DUMMY);
+    }
+    b.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Use(Operand::copy_local(LocalId::new(1))),
+        Span::DUMMY,
+    );
+    b.ret(Span::DUMMY);
+    m.add_function(b.finish());
+
+    let clif = dump_clif(&m).expect("wave3c CLIF should verify");
+    let quad_destroy = clif
+        .split("; === __finch_class_1_QuadHolder__destroy_fields ===")
+        .nth(1)
+        .unwrap()
+        .split("; ===")
+        .next()
+        .unwrap();
+    assert!(
+        quad_destroy.contains("br_table"),
+        "4-variant ARC enum walk must emit jump-table Switch (br_table):\n{quad_destroy}"
+    );
+
+    let exercise = clif
+        .split("; === exercise ===")
+        .nth(1)
+        .unwrap()
+        .split("; ===")
+        .next()
+        .unwrap();
+    assert_eq!(
+        exercise.matches("explicit_slot 8").count(),
+        1,
+        "all 4 MirConst::String evaluations must reuse a single 8-byte out slot:\n{exercise}"
+    );
+    assert!(
+        exercise.contains("%Memmove"),
+        ">128-byte struct copies must emit %Memmove libcall instead of unrolled loads/stores:\n{exercise}"
+    );
 }

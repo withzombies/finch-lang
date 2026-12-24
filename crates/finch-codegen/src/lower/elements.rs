@@ -45,7 +45,7 @@ impl FuncLowering<'_, '_, '_> {
         let LoweredValue::Addr { addr, size, align } = value else {
             return Ok(value);
         };
-        let copy = Self::alloc_temp_slot(fb, size, align).1;
+        let copy = self.next_expr_slot(fb, size, align);
         emit_memcpy(fb, copy, addr, size, align);
         Ok(LoweredValue::Addr {
             addr: copy,
@@ -177,6 +177,7 @@ impl FuncLowering<'_, '_, '_> {
 
     /// Put a value where a later step needs its address.
     pub(super) fn spill(
+        &mut self,
         fb: &mut FunctionBuilder<'_>,
         value: LoweredValue,
         layout: &TypeLayout,
@@ -184,7 +185,7 @@ impl FuncLowering<'_, '_, '_> {
         if let LoweredValue::Addr { addr, .. } = value {
             return addr;
         }
-        let addr = Self::alloc_temp_slot(fb, layout.size, layout.align).1;
+        let addr = self.next_expr_slot(fb, layout.size, layout.align);
         if let LoweredValue::Scalar(value) = value {
             store(fb, value, addr, 0);
         }

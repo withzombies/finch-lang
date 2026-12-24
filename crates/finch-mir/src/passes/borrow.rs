@@ -28,7 +28,7 @@ use finch_abi::builtins::Ownership;
 
 use crate::ir::{MirCallee, Place, Projection};
 
-pub(super) use locals::locals;
+pub(super) use locals::{literals as static_string_locals, locals};
 pub(super) use parameters::parameters;
 
 /// What [`parameters`] and [`locals`] decided.

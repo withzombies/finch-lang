@@ -131,28 +131,6 @@ fn takes_duration(wk: WellKnown) -> bool {
     )
 }
 
-/// The checker omits the default arguments of built-in functions. Return the
-/// number of parameters, how many callbacks follow the last default and its
-/// value.
-fn defaults(wk: WellKnown) -> Option<(usize, usize, i64)> {
-    use WellKnown::*;
-    Some(match wk {
-        StringDropFirstMethod | StringDropLastMethod => (1, 0, 1),
-        // The runtime reads a negative time as no limit.
-        StreamBatchedMethod => (2, 0, -1),
-        ArrayParMapMethod | ArrayParMapOrderedMethod => (2, 1, 0),
-        ArrayParEachMethod | StreamParEachMethod => (2, 1, 0),
-        ArrayParReduceMethod | StreamParReduceMethod => (4, 3, 0),
-        StreamParMapMethod
-        | StreamParMapOrderedMethod
-        | StreamTryParMapMethod
-        | StreamTryParMapOrderedMethod => (3, 1, 0),
-        StreamsWorklist => (4, 1, 0),
-        StreamsWorklistDedup => (5, 1, 0),
-        _ => return None,
-    })
-}
-
 impl FnLowerer<'_, '_> {
     /// Evaluate an expression. `None` means that it diverged.
     pub(in crate::lower_hir) fn eval(&mut self, expr: &HirExpr) -> Option<Operand> {
@@ -172,7 +150,7 @@ impl FnLowerer<'_, '_> {
         Some(operands)
     }
 
-    /// [`Self::eval_all`] with the omitted arguments of a call to `wk`.
+    /// [`Self::eval_all`] converting `time.Duration` parameters to milliseconds.
     pub(super) fn eval_call(
         &mut self,
         wk: WellKnown,
@@ -185,12 +163,6 @@ impl FnLowerer<'_, '_> {
             for (operand, arg) in operands[receivers..].iter_mut().zip(args) {
                 *operand = self.milliseconds(operand.clone(), arg);
             }
-        }
-        if let Some((parameters, callbacks, value)) = defaults(wk) {
-            let missing = parameters.saturating_sub(args.len());
-            let at = operands.len().saturating_sub(callbacks);
-            let value = std::iter::repeat_n(Operand::const_i64(value), missing);
-            operands.splice(at..at, value);
         }
         Some(operands)
     }
@@ -206,7 +178,6 @@ impl FnLowerer<'_, '_> {
         let duration = self.b.save(value, ty, arg.span);
         Operand::Copy(Place::local(duration).field(0))
     }
-
     /// Call a runtime function and return its result.
     pub(super) fn call_runtime(
         &mut self,

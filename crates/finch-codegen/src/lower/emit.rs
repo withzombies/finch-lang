@@ -110,14 +110,12 @@ pub(crate) fn constant(
     Ok(id)
 }
 
-/// A buffer that lasts as long as the program and that no task owns.
+/// A read-only buffer that lasts as long as the program and that no task owns.
 ///
-/// The program keeps the first claim on it. So a task that retains it can
-/// release it again, never sees a count of one and never changes or frees
-/// it. The count is shared from the start, like that of a buffer that several
-/// tasks have. The buffer also counts as pinned, which forbids an edit in
-/// place on its own. It is not in read-only memory, since a claim still
-/// changes the count.
+/// Only routines that read without taking or returning a claim (`only_reads_text`)
+/// receive this buffer; its count is shared (`-1`) and `foreign_borrows` is `1`
+/// (pinned), so it lives in read-only `.data.rel.ro` / `__DATA_CONST` and no
+/// task ever writes to or counts it.
 pub(crate) fn static_buffer(
     module: &mut ObjectModule,
     symbol: &str,
@@ -136,7 +134,7 @@ pub(crate) fn static_buffer(
     word(offset_of!(BufferHeader, cap), length);
     word(offset_of!(BufferHeader, foreign_borrows), 1);
     bytes.extend_from_slice(contents);
-    let id = module.declare_data(symbol, Linkage::Local, true, false)?;
+    let id = module.declare_data(symbol, Linkage::Local, false, false)?;
     let descriptor = [(offset_of!(ObjHeader, tagged_desc), descriptor)];
     define_data(module, id, align, bytes, &[], &descriptor)?;
     Ok(id)

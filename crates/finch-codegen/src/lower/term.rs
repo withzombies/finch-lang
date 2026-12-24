@@ -333,6 +333,7 @@ fn lower_call(
     callee: &MirCallee,
     call: Call<'_>,
 ) -> Result<(), CodegenError> {
+    fl.reset_call_scratch();
     let span = call.span;
     let conv = default_call_conv(fl.cg.target);
     match callee {
@@ -519,7 +520,7 @@ fn call_finch(
     let mut args = Vec::with_capacity(call.args.len() + 4);
     let buffer = match convention.mode {
         FuncAbiMode::Direct if convention.has_sret => {
-            Some(FuncLowering::word_slot(fb, &convention.layout))
+            Some(fl.call_result_word_slot(fb, &convention.layout))
         }
         FuncAbiMode::Direct => None,
         FuncAbiMode::ThreeExit => Some(new_outcome(fl, fb, convention.outcome)?),
@@ -559,7 +560,7 @@ fn push_marshaled_args(
         if let LoweredValue::Addr { addr, .. } = value {
             // The callee reads a copy that later writes cannot change.
             let layout = fl.type_layout(ty);
-            let (_, copy) = FuncLowering::alloc_temp_slot(fb, layout.size, layout.align);
+            let copy = fl.next_call_arg_slot(fb, layout.size, layout.align);
             emit_memcpy(fb, copy, *addr, layout.size, layout.align);
             out.push(copy);
         } else {
@@ -568,8 +569,12 @@ fn push_marshaled_args(
     }
 }
 
-fn stack_outcome(fb: &mut FunctionBuilder<'_>, (payload, total): (usize, usize)) -> Value {
-    let (_, addr) = FuncLowering::alloc_temp_slot(fb, total.max(OUTCOME_HEADER_SIZE), 16);
+fn stack_outcome(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    fb: &mut FunctionBuilder<'_>,
+    (payload, total): (usize, usize),
+) -> Value {
+    let addr = fl.call_result_slot(fb, total.max(OUTCOME_HEADER_SIZE), 16);
     let zero = fb.ins().iconst(types::I64, 0);
     store(fb, zero, addr, 0);
     store(fb, zero, addr, 8);
@@ -584,7 +589,7 @@ fn new_outcome(
     size: (usize, usize),
 ) -> Result<Value, CodegenError> {
     match fl.cg.outcome_allocation {
-        OutcomeAllocation::StackSlot => Ok(stack_outcome(fb, size)),
+        OutcomeAllocation::StackSlot => Ok(stack_outcome(fl, fb, size)),
         OutcomeAllocation::Heap => {
             let payload = fb.ins().iconst(types::I32, size.0 as i64);
             fl.runtime_value(fb, symbols::RT_OUTCOME_NEW, &[payload])

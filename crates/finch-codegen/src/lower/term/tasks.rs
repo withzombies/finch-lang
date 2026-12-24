@@ -80,7 +80,7 @@ pub(super) fn drain(
     fb.ins().jump(next, &[]);
     fb.switch_to_block(wait);
 
-    let failure = FuncLowering::zeroed_slot(fb, PTR_SIZE);
+    let failure = fl.task_word_slot(fb);
     let null = fb.ins().iconst(PTR_CLIF_TYPE, 0);
     // No consumer means the scope retains ownership of the
     // failure and invokes its type-specific destructor on drain.
@@ -244,7 +244,7 @@ fn spawn_par(
     // A child runs inline if its parent already owns a pool slot, or
     // if the parent would only wait for it. An interrupted
     // waiter must discard its captures without starting a child.
-    let token = FuncLowering::zeroed_slot(fb, PTR_SIZE);
+    let token = fl.task_word_slot(fb);
     let null = fb.ins().iconst(PTR_CLIF_TYPE, 0);
     let parent_waits = i64::from(definition.parent_waits);
     let parent_waits = fb.ins().iconst(types::I8, parent_waits);
@@ -326,7 +326,7 @@ pub(super) fn join(
     call: &Call<'_>,
 ) -> Result<(), CodegenError> {
     let task = call.word(fl, 0)?;
-    let slot = FuncLowering::zeroed_slot(fb, PTR_SIZE);
+    let slot = fl.task_word_slot(fb);
     // The child may still be queued. Run it here instead of waiting.
     let (run, read) = (fb.create_block(), fb.create_block());
     let claim = fl.runtime_value(fb, symbols::RT_PAR_CLAIM, &[task])?;

@@ -159,7 +159,7 @@ impl LowerCtx<'_> {
 
     fn key_body(&mut self, id: FuncId, ty: &Ty, zero: bool, hash: bool) {
         let span = Span::DUMMY;
-        let mut b = MirBuilder::new(self.module.functions[id.index()].clone());
+        let mut b = self.take_builder(id);
         b.func_mut().is_cancellable = false;
         // The runtime lends each slot for the call. Establish the ordinary
         // owned-parameter convention before generated ARC handles releases.

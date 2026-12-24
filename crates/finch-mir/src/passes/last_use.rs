@@ -19,18 +19,115 @@ pub(super) fn move_last_uses(
     func: &mut MirFunction,
     calls: &CallConventions,
 ) -> usize {
-    let promoted = promote(module, func, calls);
+    let live_out = compute_live_out(func);
+    let promoted = promote_with_live_out(module, func, calls, &live_out, None);
     promoted.saturating_sub(keep_replaced_until_written(module, func))
 }
 
+/// Recorded operand position promoted from `Copy` to `Move` during temporary analysis.
+pub(super) enum PromotedSite {
+    TermArg {
+        bb: usize,
+        arg_idx: usize,
+    },
+    TermError {
+        bb: usize,
+    },
+    Stmt {
+        bb: usize,
+        stmt_idx: usize,
+        op_ord: usize,
+    },
+}
+
+/// Temporarily applies default-convention last-use `Copy -> Move` promotion on `func`
+/// without cloning `MirFunction`, invokes `f(func, &live_out)`, and restores every
+/// promoted operand back to `Operand::Copy`.
+pub(super) fn with_temporary_last_use_moves<R>(
+    module: &MirModule,
+    func: &mut MirFunction,
+    calls: &CallConventions,
+    f: impl FnOnce(&MirFunction, &[BTreeSet<LocalId>]) -> R,
+) -> R {
+    let live_out = compute_live_out(func);
+    let mut sites = Vec::new();
+    promote_with_live_out(module, func, calls, &live_out, Some(&mut sites));
+    keep_replaced_until_written(module, func);
+    let result = f(func, &live_out);
+    for site in sites {
+        match site {
+            PromotedSite::TermArg { bb, arg_idx } => {
+                if let Some(TerminatorKind::Call { args, .. }) = func
+                    .blocks
+                    .get_mut(bb)
+                    .and_then(|b| b.terminator.as_mut())
+                    .map(|t| &mut t.kind)
+                    && let Some(op) = args.get_mut(arg_idx)
+                {
+                    restore_copy(op);
+                }
+            }
+            PromotedSite::TermError { bb } => {
+                if let Some(TerminatorKind::PropagateError { error: Some(op) }) = func
+                    .blocks
+                    .get_mut(bb)
+                    .and_then(|b| b.terminator.as_mut())
+                    .map(|t| &mut t.kind)
+                {
+                    restore_copy(op);
+                }
+            }
+            PromotedSite::Stmt {
+                bb,
+                stmt_idx,
+                op_ord,
+            } => {
+                if let Some(stmt) = func
+                    .blocks
+                    .get_mut(bb)
+                    .and_then(|b| b.statements.get_mut(stmt_idx))
+                {
+                    match &mut stmt.kind {
+                        StatementKind::Assign { value, .. } => {
+                            let mut cur = 0usize;
+                            value.for_each_operand_mut(|op| {
+                                if cur == op_ord {
+                                    restore_copy(op);
+                                }
+                                cur += 1;
+                            });
+                        }
+                        StatementKind::WeakStore { value, .. } if op_ord == 0 => {
+                            restore_copy(value);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    result
+}
+
+fn restore_copy(op: &mut Operand) {
+    if let Operand::Move(place) = op {
+        *op = Operand::Copy(place.clone());
+    }
+}
+
 /// Promote every last use in `func` and return how many there were.
-fn promote(module: &MirModule, func: &mut MirFunction, calls: &CallConventions) -> usize {
+fn promote_with_live_out(
+    module: &MirModule,
+    func: &mut MirFunction,
+    calls: &CallConventions,
+    live_out: &[BTreeSet<LocalId>],
+    mut recorded: Option<&mut Vec<PromotedSite>>,
+) -> usize {
     let mut last = LastUse {
         claims: func.locals.iter().map(|d| d.owns_claim(module)).collect(),
         pinned: pinned_locals(module, func),
         promoted: 0,
     };
-    let live_out = compute_live_out(func);
     let lent = func
         .blocks
         .iter()
@@ -43,7 +140,14 @@ fn promote(module: &MirModule, func: &mut MirFunction, calls: &CallConventions) 
     let lent: Vec<Vec<bool>> = lent.collect();
     // Reuse one live set per block. Replacing Copy with Move preserves the
     // place read, so both have the same backwards liveness transfer.
-    for ((block, mut live), lent) in func.blocks.iter_mut().zip(live_out).zip(lent) {
+    for (bb_idx, ((block, live_ref), lent)) in func
+        .blocks
+        .iter_mut()
+        .zip(live_out.iter())
+        .zip(lent)
+        .enumerate()
+    {
+        let mut live = live_ref.clone();
         if let Some(term) = &mut block.terminator {
             match &mut term.kind {
                 TerminatorKind::Call { callee, args, .. } => {
@@ -79,15 +183,30 @@ fn promote(module: &MirModule, func: &mut MirFunction, calls: &CallConventions) 
                         held.remove(&p.local);
                     }
                     for (index, arg) in args.iter_mut().enumerate() {
+                        let before = last.promoted;
                         if arg.place().and_then(|p| held.get(&p.local)) == Some(&index) {
                             last.operand(arg, &live, |_| false, &mut Uses::new());
                         } else {
                             last.operand(arg, &live, |local| kept.contains(&local), &mut uses);
                         }
+                        if last.promoted > before
+                            && let Some(sites) = recorded.as_deref_mut()
+                        {
+                            sites.push(PromotedSite::TermArg {
+                                bb: bb_idx,
+                                arg_idx: index,
+                            });
+                        }
                     }
                 }
                 TerminatorKind::PropagateError { error: Some(op) } => {
+                    let before = last.promoted;
                     last.operand(op, &live, |_| false, &mut Uses::new());
+                    if last.promoted > before
+                        && let Some(sites) = recorded.as_deref_mut()
+                    {
+                        sites.push(PromotedSite::TermError { bb: bb_idx });
+                    }
                 }
                 _ => {}
             }
@@ -98,7 +217,7 @@ fn promote(module: &MirModule, func: &mut MirFunction, calls: &CallConventions) 
         // in `x = x.copy(...)`. Moving x into it would release x before
         // installing its replacement. Keep a distinct claim for that read.
         let mut snapshots = BTreeSet::new();
-        for stmt in block.statements.iter_mut().rev() {
+        for (stmt_idx, stmt) in block.statements.iter_mut().enumerate().rev() {
             match &mut stmt.kind {
                 StatementKind::RcDec { place, .. } if place.is_local() => {
                     snapshots.insert(place.local);
@@ -113,13 +232,35 @@ fn promote(module: &MirModule, func: &mut MirFunction, calls: &CallConventions) 
                     // preserve the destination for projections and x = x.
                     let mut uses = Uses::new();
                     value.for_each_place(|p| *uses.entry(p.local).or_insert(0) += 1);
+                    let mut op_ord = 0usize;
                     value.for_each_operand_mut(|op| {
+                        let before = last.promoted;
                         last.operand(op, &live, |local| local == dest.local, &mut uses);
+                        if last.promoted > before
+                            && let Some(sites) = recorded.as_deref_mut()
+                        {
+                            sites.push(PromotedSite::Stmt {
+                                bb: bb_idx,
+                                stmt_idx,
+                                op_ord,
+                            });
+                        }
+                        op_ord += 1;
                     });
                 }
                 StatementKind::WeakStore { dest, value } => {
                     let keeps = |local| local == dest.local;
+                    let before = last.promoted;
                     last.operand(value, &live, keeps, &mut Uses::new());
+                    if last.promoted > before
+                        && let Some(sites) = recorded.as_deref_mut()
+                    {
+                        sites.push(PromotedSite::Stmt {
+                            bb: bb_idx,
+                            stmt_idx,
+                            op_ord: 0,
+                        });
+                    }
                 }
                 _ => {}
             }

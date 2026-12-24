@@ -175,7 +175,7 @@ pub(super) fn lower(
     let arg = fl.expect_scalar(arg.0, name, span)?;
     let size = fl.type_layout(ret).size;
     let (_, stride) = outcome_layout(size, 0);
-    let outcome = stack_outcome(fb, (size, stride));
+    let outcome = stack_outcome(fl, fb, (size, stride));
     let code = invoke(fl, fb, timeout, arg, *addr, outcome)?;
     let payload = payload_addr(fb, outcome);
     let status = load(fb, types::I8, outcome, OUTCOME_STATUS_OFFSET);

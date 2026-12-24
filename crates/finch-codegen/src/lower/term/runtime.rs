@@ -546,9 +546,9 @@ fn planned(
                 continue;
             }
             Arg::Null => fb.ins().iconst(PTR_CLIF_TYPE, 0),
-            Arg::Out => *out.insert(target.slot(fb)),
-            Arg::Found => *found.insert(FuncLowering::zeroed_slot(fb, PTR_SIZE)),
-            Arg::Message => *message.insert(FuncLowering::zeroed_slot(fb, PTR_SIZE)),
+            Arg::Out => *out.insert(target.slot(fl, fb)),
+            Arg::Found => *found.insert(fl.runtime_found_slot(fb)),
+            Arg::Message => *message.insert(fl.runtime_message_slot(fb)),
         };
         args.push(value);
     }
@@ -644,10 +644,14 @@ impl Target {
 
     /// Memory for the value. The first word is zero, because the runtime
     /// writes nothing when there is no value.
-    fn slot(&self, fb: &mut FunctionBuilder<'_>) -> Value {
+    fn slot(&self, fl: &mut FuncLowering<'_, '_, '_>, fb: &mut FunctionBuilder<'_>) -> Value {
         let slot = match &self.0 {
-            Some(layout) => FuncLowering::word_slot(fb, layout),
-            None => FuncLowering::alloc_temp_slot(fb, PTR_SIZE, PTR_SIZE).1,
+            Some(layout) => fl.runtime_out_slot(
+                fb,
+                layout.size.max(PTR_SIZE),
+                layout.align.max(crate::layout::PTR_ALIGN),
+            ),
+            None => fl.runtime_out_slot(fb, PTR_SIZE, PTR_SIZE),
         };
         store_const(fb, types::I64, 0, slot, 0);
         slot
@@ -665,7 +669,11 @@ pub(super) fn spill(
     if matches!(value, LoweredValue::ZeroSized) {
         return fb.ins().iconst(PTR_CLIF_TYPE, layout.align.max(1) as i64);
     }
-    let slot = FuncLowering::word_slot(fb, &layout);
+    let slot = fl.next_call_arg_slot(
+        fb,
+        layout.size.max(PTR_SIZE),
+        layout.align.max(crate::layout::PTR_ALIGN),
+    );
     store_value_at(fb, slot, value, layout.size, layout.align);
     slot
 }
@@ -685,7 +693,7 @@ fn write_optional(
     };
     let layout = fl.cg.layouts.enum_layout(fl.cg.mir, *id);
     let (tag_offset, payload_offset) = (layout.tag_offset, layout.payload_offset);
-    let result = FuncLowering::word_slot(fb, &call.layout);
+    let result = fl.call_result_word_slot(fb, &call.layout);
     // The tags are 0 for `nil` and 1 for `.some`.
     let tag = fb.ins().uextend(types::I32, found);
     store(fb, tag, result, tag_offset);
@@ -717,7 +725,7 @@ fn write_checked(
     };
     let layout = fl.cg.layouts.enum_layout(fl.cg.mir, id).clone();
     let field = |tag| layout.variant_by_tag(tag).and_then(|v| v.fields.first());
-    let result = FuncLowering::zeroed_slot(fb, call.layout.size);
+    let result = fl.call_result_zeroed_slot(fb, call.layout.size);
     let payload = fb.ins().iadd_imm_s(result, layout.payload_offset as i64);
 
     let [ok, err, write] = [(); 3].map(|()| fb.create_block());

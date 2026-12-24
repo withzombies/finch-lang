@@ -58,7 +58,7 @@ pub(in crate::passes) fn parameters(
 
     let mut flow = Flow::default();
     let mut candidates = Vec::new();
-    for func in functions.iter() {
+    for func in functions.iter_mut() {
         for (index, &param) in func.params.iter().enumerate() {
             if !func.owns_claim(module, param) || func.borrowed_params.contains(&param) {
                 continue;
@@ -125,7 +125,7 @@ impl Flow {
         }
     }
 
-    fn visit(&mut self, module: &MirModule, func: &MirFunction) {
+    fn visit(&mut self, module: &MirModule, func: &mut MirFunction) {
         let params: Vec<_> = (0..func.params.len())
             .filter(|&index| {
                 let param = func.params[index];
@@ -139,10 +139,17 @@ impl Flow {
         }
         // The usual convention shows where each claim would go. A claim that
         // a call could take but only copies is no reason to hand it over.
-        let mut owned = func.clone();
-        last_use::move_last_uses(module, &mut owned, &CallConventions::default());
-        let uses = Uses::of(module, &owned);
-        let ends = Ends::of(&owned);
+        let (uses, ends) = last_use::with_temporary_last_use_moves(
+            module,
+            func,
+            &CallConventions::default(),
+            |owned, live_out| {
+                (
+                    Uses::of(module, owned),
+                    Ends::with_live_out(owned, live_out),
+                )
+            },
+        );
         for &index in &params {
             let at = (func.id, index);
             if ends.before_work(func.params[index]) {

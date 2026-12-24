@@ -2653,3 +2653,263 @@ fn a_cancellation_in_code_that_holds_it_back_stops_with_a_message() {
         assert_eq!((code, stderr.as_str()), (Some(9), "held cancel\n"));
     }
 }
+
+#[test]
+fn native_reused_outcomes_large_struct_memmove_and_four_variant_arc_enum_switch() {
+    let rt_dir = TempDir::new().unwrap();
+    let mock_rt = build_mock_runtime_archive(rt_dir.path());
+    let mut m = MirModule::new("wave3c_native");
+
+    // 200-byte struct (`20 * 8 = 160 > 128`) passed by address and returned via ThreeExit outcome
+    // alongside smaller ThreeExit calls to prove growing `call_result` never clobbers live locals!
+    let big_sid = m.add_struct(
+        "Big160",
+        (0..20)
+            .map(|i| FieldDef::immutable(format!("f{i}"), MirType::i64()))
+            .collect(),
+        true,
+        false,
+        false,
+        Span::DUMMY,
+    );
+
+    // 4-ARC-variant enum owned by `Holder` to exercise `Switch` in `emit_walk_arc_value` natively.
+    let item_cid = m.add_class(
+        "Item",
+        vec![FieldDef::immutable("n", MirType::i64())],
+        false,
+        false,
+        false,
+        true,
+        ClassKind::User,
+        Span::DUMMY,
+    );
+    let quad_eid = m.add_enum(
+        "Quad",
+        vec![
+            EnumVariantDef::new(0, "v0", vec![MirType::Class(item_cid)]),
+            EnumVariantDef::new(1, "v1", vec![MirType::Class(item_cid)]),
+            EnumVariantDef::new(2, "v2", vec![MirType::Class(item_cid)]),
+            EnumVariantDef::new(3, "v3", vec![MirType::Class(item_cid)]),
+        ],
+        false,
+        false,
+        false,
+        Span::DUMMY,
+    );
+    let holder_cid = m.add_class(
+        "Holder",
+        vec![FieldDef::immutable("q", MirType::Enum(quad_eid))],
+        false,
+        false,
+        false,
+        false,
+        ClassKind::User,
+        Span::DUMMY,
+    );
+
+    // Callee 1 (small ThreeExit): `small_inc(x: Int) -> Int`
+    let mut b_small = MirBuilder::new_function(
+        FuncId::new(0),
+        "small_inc",
+        vec![(Some("x".into()), MirType::i64(), Span::DUMMY)],
+        MirType::i64(),
+        Span::DUMMY,
+    );
+    b_small.func_mut().is_cancellable = true;
+    b_small.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::BinaryOp {
+            op: BinaryOp::Add,
+            lhs: Operand::copy_local(LocalId::new(1)),
+            rhs: Operand::const_i64(7),
+        },
+        Span::DUMMY,
+    );
+    b_small.ret(Span::DUMMY);
+    let small_fid = m.add_function(b_small.finish());
+
+    // Callee 2 (160-byte ThreeExit): `echo_big(b: Big160) -> Big160`
+    let mut b_big = MirBuilder::new_function(
+        FuncId::new(1),
+        "echo_big",
+        vec![(Some("b".into()), MirType::Struct(big_sid), Span::DUMMY)],
+        MirType::Struct(big_sid),
+        Span::DUMMY,
+    );
+    b_big.func_mut().is_cancellable = true;
+    b_big.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Use(Operand::copy_local(LocalId::new(1))),
+        Span::DUMMY,
+    );
+    b_big.ret(Span::DUMMY);
+    let big_fid = m.add_function(b_big.finish());
+
+    // `finch_main`:
+    //   big1 = Big160(100, 101, ..., 119)
+    //   a = small_inc(35)         // 42 (uses shared outcome slot at size 16+8)
+    //   big2 = echo_big(big1)     // grows shared outcome slot to 16+160; copies via memmove
+    //   b = small_inc(a)          // 49 (reuses grown shared outcome slot without touching big1/big2!)
+    //   allocate & drop Holder(Quad::v2(Item(500))) -> live_allocs returns to 0!
+    let mut bm = MirBuilder::new_function(
+        FuncId::new(2),
+        "finch_main",
+        vec![],
+        MirType::Void,
+        Span::DUMMY,
+    );
+    bm.func_mut().is_cancellable = true;
+    let big1 = bm.new_local(MirType::Struct(big_sid), false, None, Span::DUMMY);
+    let big2 = bm.new_local(MirType::Struct(big_sid), false, None, Span::DUMMY);
+    let a = bm.new_temp(MirType::i64(), None, Span::DUMMY);
+    let b = bm.new_temp(MirType::i64(), None, Span::DUMMY);
+    let f0 = bm.new_temp(MirType::i64(), None, Span::DUMMY);
+    let f19 = bm.new_temp(MirType::i64(), None, Span::DUMMY);
+    let item = bm.new_local(MirType::Class(item_cid), false, None, Span::DUMMY);
+    let quad = bm.new_local(MirType::Enum(quad_eid), false, None, Span::DUMMY);
+    let holder = bm.new_local(MirType::Class(holder_cid), false, None, Span::DUMMY);
+
+    bm.assign(
+        big1,
+        Rvalue::Aggregate {
+            kind: AggregateKind::Struct(big_sid),
+            operands: (0..20).map(|i| Operand::const_i64(100 + i)).collect(),
+        },
+        Span::DUMMY,
+    );
+    let [bb1, bb2, bb3, bb4, bb5, bb6, bb7, bb_cancel] = [(); 8].map(|()| bm.new_block());
+    bm.call(
+        MirCallee::Direct(small_fid),
+        vec![Operand::const_i64(35)],
+        Some(Place::local(a)),
+        bb1,
+        None,
+        Some(bb_cancel),
+        false,
+        Span::DUMMY,
+    );
+    bm.switch_to_block(bb1);
+    bm.call(
+        MirCallee::Direct(big_fid),
+        vec![Operand::copy_local(big1)],
+        Some(Place::local(big2)),
+        bb2,
+        None,
+        Some(bb_cancel),
+        false,
+        Span::DUMMY,
+    );
+    bm.switch_to_block(bb2);
+    bm.call(
+        MirCallee::Direct(small_fid),
+        vec![Operand::move_local(a)],
+        Some(Place::local(b)),
+        bb3,
+        None,
+        Some(bb_cancel),
+        false,
+        Span::DUMMY,
+    );
+    bm.switch_to_block(bb3);
+    bm.assign(
+        f0,
+        Rvalue::Use(Operand::Copy(Place::local(big1).field(0))),
+        Span::DUMMY,
+    );
+    bm.assign(
+        f19,
+        Rvalue::Use(Operand::Copy(Place::local(big2).field(19))),
+        Span::DUMMY,
+    );
+
+    bm.assign(
+        item,
+        Rvalue::AllocClass {
+            class_id: item_cid,
+            fields: vec![Operand::const_i64(500)],
+        },
+        Span::DUMMY,
+    );
+    bm.assign(
+        quad,
+        Rvalue::Aggregate {
+            kind: AggregateKind::Enum {
+                enum_id: quad_eid,
+                tag: 2,
+            },
+            operands: vec![Operand::move_local(item)],
+        },
+        Span::DUMMY,
+    );
+    bm.assign(
+        holder,
+        Rvalue::AllocClass {
+            class_id: holder_cid,
+            fields: vec![Operand::move_local(quad)],
+        },
+        Span::DUMMY,
+    );
+    bm.rc_dec(holder, false, Span::DUMMY);
+
+    bm.call(
+        MirCallee::runtime(symbols::RT_PRINT_I64),
+        vec![Operand::move_local(b)],
+        None,
+        bb4,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    bm.switch_to_block(bb4);
+    bm.call(
+        MirCallee::runtime(symbols::RT_PRINT_I64),
+        vec![Operand::move_local(f0)],
+        None,
+        bb5,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    bm.switch_to_block(bb5);
+    bm.call(
+        MirCallee::runtime(symbols::RT_PRINT_I64),
+        vec![Operand::move_local(f19)],
+        None,
+        bb6,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    bm.switch_to_block(bb6);
+    bm.call(
+        MirCallee::foreign("rt_print_live_allocs"),
+        vec![],
+        None,
+        bb7,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    bm.switch_to_block(bb7);
+    bm.ret(Span::DUMMY);
+
+    bm.switch_to_block(bb_cancel);
+    bm.propagate_cancel(Span::DUMMY);
+
+    m.entry_fn = Some(m.add_function(bm.finish()));
+
+    let (code, stdout, stderr) = compile_link_and_run(
+        &m,
+        CodegenOptions::host()
+            .unwrap()
+            .with_entry_mode(EntryMode::RuntimeMain),
+        &mock_rt,
+    );
+    assert_eq!(code, Some(0), "stderr: {stderr}");
+    assert_eq!(stdout, "49\n100\n119\nlive=0\n");
+}

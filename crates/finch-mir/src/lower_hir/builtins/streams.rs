@@ -7,7 +7,6 @@ use finch_sema::{HirExpr, IntKind, Ty, WellKnown};
 use super::super::fn_lower::FnLowerer;
 use super::super::iteration::walked_range;
 use super::super::types::{RES_ERR_TAG, RES_OK_TAG, int_const};
-use crate::builder::MirBuilder;
 use crate::ir::{LocalId, MirCallee, MirType, Operand, Place, Rvalue};
 
 /// The runtime function behind an operation on a stream. Arrays, sets and
@@ -50,6 +49,9 @@ impl FnLowerer<'_, '_> {
     ) -> Option<Operand> {
         use WellKnown::*;
         let mut operands = self.eval_call(wk, Vec::new(), args)?;
+        if wk == StreamBatchedMethod {
+            operands.push(Operand::const_i64(-1));
+        }
         if matches!(
             wk,
             StreamTryMapMethod | StreamTryParMapMethod | StreamTryParMapOrderedMethod
@@ -171,7 +173,7 @@ impl FnLowerer<'_, '_> {
         ];
         let symbol = format!("$try_map_wrap_{}", self.ctx.fresh_synthetic_id());
         let func = self.ctx.reserve_func(symbol, params, output, span);
-        let mut b = MirBuilder::new(self.ctx.module.functions[func.index()].clone());
+        let mut b = self.ctx.take_builder(func);
         b.func_mut().is_cancellable = true;
         let env = LocalId::new(1);
         let item = LocalId::new(2);

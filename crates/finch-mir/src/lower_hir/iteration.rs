@@ -12,7 +12,6 @@ use finch_sema::{
 use super::LowerCtx;
 use super::fn_lower::{CleanupFrame, FnLowerer, LoopFrame};
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, int_const, int_kind_to_mir};
-use crate::builder::MirBuilder;
 use crate::ir::{
     AggregateKind, BinaryOp, BlockId, ClassKind, FieldDef, FuncId, LocalId, MirCallee, MirType,
     Operand, Place, Rvalue,
@@ -343,7 +342,7 @@ impl FnLowerer<'_, '_> {
         let ret = self.ctx.lower_ty(output);
         let symbol = format!("$stream_{name}_{}", self.ctx.fresh_synthetic_id());
         let func = self.ctx.reserve_func(symbol, params, ret, span);
-        let b = MirBuilder::new(self.ctx.module.functions[func.index()].clone());
+        let b = self.ctx.take_builder(func);
         let subst = self.subst.clone();
         let mut f = FnLowerer::new(self.ctx, b, subst, None, output.clone(), false);
         f.b.func_mut().is_cancellable = true;
