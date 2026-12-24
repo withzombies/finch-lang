@@ -259,6 +259,39 @@ assert(price(0) == 0 && price(4) == 14)
 **Reject** `let price: (Int) -> Int = { n in if n > 0 { return n } }`.
 A call with zero would finish without producing an `Int`.
 
+A closure that uses [`?`](error-handling.md#propagating-errors-with-postfix-)
+returns early with a `Result`. Write that type before `in`, unless the
+context already gives it:
+
+```finch
+func load(_ n: Int) -> Result<Int, String> {
+    if n < 0 { return .err("negative") }
+    return .ok(n)
+}
+
+func main() {
+    let next = [1, -1].map { n -> Result<Int, String> in
+        let value = load(n)?
+        return .ok(value + 1)
+    }
+    precondition(next == [.ok(2), .err("negative")])
+}
+```
+
+**Reject** the same closure without its result type. `E0361` points to
+`load(n)?` and shows the type to write.
+
+```finch,compile_fail
+func load(_ n: Int) -> Result<Int, String> { .ok(n) }
+
+func main() {
+    let next = [1, 2].map { n in
+        let value = load(n)?
+        return .ok(value + 1)
+    }
+}
+```
+
 ### Saving a method for later
 
 Use `listener.localPort()` to read the port now. Leave off the parentheses
@@ -294,6 +327,58 @@ func main() {
     let counter = Atomic<Int>(0)
     let read = counter.read
     print(read())
+}
+```
+
+### Passing a function by its name
+
+The name of a function is a value too. If several functions share the name,
+add the argument labels. This also works for `print`:
+
+```finch
+func double(_ n: Int) -> Int { n * 2 }
+func scale(_ n: Int) -> Int { n * 10 }
+func scale(_ n: Int, by factor: Int) -> Int { n * factor }
+
+func main() {
+    precondition([1, 2].map(double) == [2, 4])
+    precondition([1, 2].map(scale(_:)) == [10, 20])
+    [1, 2].forEach(print(_:))
+}
+```
+
+`module.name` is a value if the module has one function with that name. Write
+a closure for a name with several forms, for a static function, and for a
+method of a value that comes later:
+
+```finch
+import strings
+
+struct Order { let size: Int }
+
+impl Order {
+    static func parse(_ text: String) -> Order { Order(size: text.count) }
+}
+
+func main() {
+    let numbers = ["1", "2"].map { text in strings.parseInt(text) }
+    let orders = ["a", "bb"].map { text in Order.parse(text) }
+    precondition(numbers.count == 2 && orders[1].size == 2)
+}
+```
+
+**Reject** `Order.parse` as an argument. `E0357` points to it and shows the
+closure.
+
+```finch,compile_fail
+struct Order { let size: Int }
+
+impl Order {
+    static func parse(_ text: String) -> Order { Order(size: text.count) }
+}
+
+func main() {
+    let orders = ["a", "bb"].map(Order.parse)
 }
 ```
 

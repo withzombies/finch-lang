@@ -777,7 +777,7 @@ impl Ty {
                 format!("any {}", parts.join(" & "))
             }
             Self::SelfTy => "Self".to_string(),
-            Self::Infer(v) => format!("?T{v}"),
+            Self::Infer(_) => "_".to_string(),
             Self::Error => "<error>".to_string(),
         }
     }

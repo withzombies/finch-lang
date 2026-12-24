@@ -4,14 +4,15 @@
 
 use std::collections::HashMap;
 
-use finch_diagnostics::Span;
+use finch_diagnostics::{Diagnostic, Span};
 use finch_syntax::ast::{Block, CallArg, Expr, ExprKind};
 
 use crate::collect::{EnumInfo, SemaContext};
 use crate::hir::{
-    CallTarget, HirBlock, HirEnumCase, HirExpr, HirExprKind, HirStmt, HirStmtKind, bind_generics,
+    CallTarget, HirBlock, HirEnumCase, HirExpr, HirExprKind, HirGenericParam, HirStmt, HirStmtKind,
+    bind_generics,
 };
-use crate::ids::{TypeParamId, WellKnown};
+use crate::ids::{DefId, TypeParamId, WellKnown};
 use crate::ty::Ty;
 use crate::visit::mutable::{Visitor, visit_block};
 
@@ -172,21 +173,23 @@ impl FnChecker<'_> {
         span: Span,
     ) -> HirExpr {
         let tdef = einfo.def_id;
+        // An argument without a place in the case already has an error.
+        let extra = Ty::Error;
+        let fields = args
+            .iter()
+            .enumerate()
+            .map(|(i, arg)| (arg, case.payload.get(i).unwrap_or(&extra)));
+        let checked = self.infer_arguments(fields.clone(), &einfo.generics, &mut subst, None);
         let mut hargs = Vec::with_capacity(args.len());
-        for (i, a) in args.iter().enumerate() {
-            let p_exp = case.payload.get(i).map(|p| p.substitute(&subst, None));
-            let ha = self.check_call_arg(
-                a,
-                p_exp
-                    .as_ref()
-                    .filter(|t| !t.contains_infer() || self.has_optional_hint(t)),
-            );
-            if let Some(pt) = case.payload.get(i) {
-                self.unify_into_subst(pt, &ha.ty, &mut subst);
-                let resolved = pt.substitute(&subst, None);
-                self.check_argument_fits(&resolved, &ha, a, "enum payload");
-            }
-            hargs.push(ha);
+        for ((arg, field), value) in fields.zip(checked) {
+            let mut value = value.unwrap_or_else(|| HirExpr::error(arg.span));
+            let expected = field.substitute(&subst, None);
+            complete_argument(self.ctx, &mut value, &expected);
+            self.check_argument_fits(&expected, &value, arg, "enum payload");
+            hargs.push(value);
+        }
+        if case.payload.len() == args.len() && !hargs.iter().any(|a| a.ty.contains_error()) {
+            self.uninferred_case(&einfo.name, &einfo.generics, &subst, &case.name, span);
         }
         let final_args: Vec<Ty> = einfo
             .generics
@@ -194,28 +197,62 @@ impl FnChecker<'_> {
             .map(|gp| subst.get(&gp.id).cloned().unwrap_or(Ty::Error))
             .collect();
         self.check_generic_param_bounds(&einfo.name, &einfo.generics, &final_args, span);
-        let result_ty = if tdef == WellKnown::Result.def_id() {
-            Ty::result(
-                final_args.first().cloned().unwrap_or(Ty::Error),
-                final_args.get(1).cloned().unwrap_or(Ty::Error),
-            )
-        } else if tdef == WellKnown::Optional.def_id() {
-            Ty::optional(final_args.first().cloned().unwrap_or(Ty::Error))
-        } else {
-            Ty::Enum {
-                def: tdef,
-                args: final_args,
-            }
-        };
         HirExpr::call(
             CallTarget::EnumVariant {
                 enum_def: tdef,
                 tag: case.tag,
             },
             hargs,
-            result_ty,
+            enum_type(tdef, final_args),
             span,
         )
+    }
+
+    /// The type arguments that the context gives to a case of `def`.
+    pub(super) fn expected_arguments(&self, def: DefId, expected: Option<&Ty>) -> Option<Vec<Ty>> {
+        let expected = self.concrete_hint(expected)?;
+        if expected.nominal_def() != Some(def) {
+            return None;
+        }
+        Self::nominal_parts(expected.clone()).map(|(_, args)| args)
+    }
+
+    /// `Result.ok(1)` alone does not say which error type it has. Report the
+    /// first type parameter that neither a value nor the context has set.
+    pub(super) fn uninferred_case(
+        &mut self,
+        owner: &str,
+        generics: &[HirGenericParam],
+        known: &HashMap<TypeParamId, Ty>,
+        case: &str,
+        span: Span,
+    ) {
+        let Some(open) = generics.iter().find(|p| !known.contains_key(&p.id)) else {
+            return;
+        };
+        let shown: Vec<String> = generics
+            .iter()
+            .map(|p| match known.get(&p.id) {
+                Some(ty) => self.ctx.display_ty(ty),
+                None => p.name.clone(),
+            })
+            .collect();
+        self.bag.emit(
+            Diagnostic::error(format!(
+                "cannot infer type argument `{}` for `{owner}.{case}`",
+                open.name
+            ))
+            .with_code("E0367")
+            .with_primary_label(
+                span,
+                format!("nothing here gives a type for `{}`", open.name),
+            )
+            .with_help(format!(
+                "annotate the result, or write `{owner}<{}>.{case}` with a type in place of `{}`",
+                shown.join(", "),
+                open.name
+            )),
+        );
     }
 
     pub(super) fn check_closure_body(
@@ -267,6 +304,15 @@ impl FnChecker<'_> {
             complete_returns(self.ctx, &mut body, &result);
         }
         (body, result)
+    }
+}
+
+/// `T?` and `Result<T, E>` have their own representation.
+pub(super) fn enum_type(def: DefId, args: Vec<Ty>) -> Ty {
+    match args.as_slice() {
+        [ok, err] if def == WellKnown::Result.def_id() => Ty::result(ok.clone(), err.clone()),
+        [value] if def == WellKnown::Optional.def_id() => Ty::optional(value.clone()),
+        _ => Ty::Enum { def, args },
     }
 }
 

@@ -351,28 +351,9 @@ impl FnChecker<'_> {
                 return HirExpr::error(call.span);
             }
             let mut subst = bind_generics(&einfo.generics, recv_targs);
-            // Also seed from expected type if available!
-            if let Some(exp) = self.concrete_hint(call.expected) {
-                match exp {
-                    Ty::Result { ok, err } if tdef == WellKnown::Result.def_id() => {
-                        if let Some(g0) = einfo.generics.first() {
-                            subst.entry(g0.id).or_insert_with(|| (**ok).clone());
-                        }
-                        if let Some(g1) = einfo.generics.get(1) {
-                            subst.entry(g1.id).or_insert_with(|| (**err).clone());
-                        }
-                    }
-                    Ty::Optional(inner) if tdef == WellKnown::Optional.def_id() => {
-                        if let Some(g0) = einfo.generics.first() {
-                            subst.entry(g0.id).or_insert_with(|| (**inner).clone());
-                        }
-                    }
-                    Ty::Enum { def, args: eargs } if *def == tdef => {
-                        for (gp, a) in einfo.generics.iter().zip(eargs.iter()) {
-                            subst.entry(gp.id).or_insert_with(|| a.clone());
-                        }
-                    }
-                    _ => {}
+            if let Some(known) = self.expected_arguments(tdef, call.expected) {
+                for (param, ty) in einfo.generics.iter().zip(known) {
+                    subst.entry(param.id).or_insert(ty);
                 }
             }
             return self.check_enum_arguments(&einfo, c, subst, call.args, call.span);

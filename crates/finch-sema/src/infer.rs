@@ -40,6 +40,7 @@ use crate::ty::{IntKind, TupleFieldTy, Ty};
 
 mod conditions;
 mod constants;
+mod function_values;
 mod or_patterns;
 mod patterns;
 mod properties;
@@ -433,6 +434,8 @@ struct FnChecker<'a> {
     optional_hints: Vec<(Ty, Ty)>,
     next_closure: u32,
     in_loop: bool,
+    /// The parameters of the innermost closure as its header writes them.
+    closure_params: String,
     /// Nothing reads the value of the next block or expression.
     discards: bool,
     bag: &'a mut DiagnosticBag,
@@ -637,6 +640,7 @@ impl<'a> FnChecker<'a> {
             optional_hints: Vec::new(),
             next_closure: 0,
             in_loop: false,
+            closure_params: String::new(),
             discards: false,
             bag,
         }
@@ -922,7 +926,7 @@ impl<'a> FnChecker<'a> {
                 }
             }
             StmtKind::Return(opt_expr) => {
-                let expected = if self.ret_ty == Ty::Void || self.ret_ty.is_error() {
+                let expected = if self.ret_ty == Ty::Void {
                     None
                 } else {
                     Some(self.ret_ty.clone())
@@ -2098,32 +2102,32 @@ impl<'a> FnChecker<'a> {
                     let fdef = std_fn_refs[0];
                     return self.function_reference(fdef, None, expected, span);
                 }
-                self.bag.emit(
-                    self.ctx
-                        .test_import_error(self.module_id, &ident.name, ident.span)
-                        .or_else(|| {
-                            self.ctx.test_std_item_error(
-                                self.module_id,
-                                &ident.name,
-                                ident.span,
-                                false,
-                            )
-                        })
-                        .unwrap_or_else(|| {
-                            Diagnostic::error(format!(
-                                "cannot find value `{}` in this scope",
-                                ident.name
-                            ))
-                            .with_code("E0337")
-                            .with_primary_label(ident.span, "not found in scope")
-                            .with_hint(hints::value(&ident.name))
-                        }),
-                );
+                let error = self
+                    .ctx
+                    .test_import_error(self.module_id, &ident.name, ident.span)
+                    .or_else(|| {
+                        self.ctx
+                            .test_std_item_error(self.module_id, &ident.name, ident.span, false)
+                    })
+                    .or_else(|| self.unusable_name(ident, expected))
+                    .unwrap_or_else(|| {
+                        Diagnostic::error(format!(
+                            "cannot find value `{}` in this scope",
+                            ident.name
+                        ))
+                        .with_code("E0337")
+                        .with_primary_label(ident.span, "not found in scope")
+                        .with_hint(hints::value(&ident.name))
+                    });
+                self.bag.emit(error);
                 HirExpr::error(span)
             }
             ExprKind::ImplicitMember(member) => {
                 // Contextual unit enum case (e.g. `.none`, `.absent`, `.nfc`, `.granted`)!
                 let Some(exp) = expected.filter(|ty| self.has_hint(ty)) else {
+                    if self.ret_ty.is_error() && expected.is_some() {
+                        return HirExpr::error(span);
+                    }
                     self.bag.emit(
                         Diagnostic::error(format!(
                             "cannot infer enum type for `.{}` without contextual type",
@@ -2806,6 +2810,7 @@ impl<'a> FnChecker<'a> {
         &mut self,
         receiver: &Expr,
         field: &ast::Ident,
+        expected: Option<&Ty>,
         span: Span,
     ) -> Option<HirExpr> {
         let (base, type_args) = match &receiver.kind {
@@ -2858,25 +2863,27 @@ impl<'a> FnChecker<'a> {
             return Some(HirExpr::error(span));
         }
         self.check_enum_payload_arguments(field, payload_len, &[], None, span);
-        let args = self.resolve_types(type_args);
-        let ty = self
-            .call_alias_target(requested, &args, span)
-            .unwrap_or(Ty::Enum { def, args });
-        if ty.is_error() {
+        let mut args = self.resolve_types(type_args);
+        if let Some(target) = self.call_alias_target(requested, &args, span) {
+            let Some((_, fixed)) = Self::nominal_parts(target) else {
+                return Some(HirExpr::error(span));
+            };
+            args = fixed;
+        }
+        let name = self.ctx.def_name(def);
+        let params = self.ctx.nominal_generics(def).to_vec();
+        if !self.check_explicit_type_arg_arity(&name, params.len(), args.len(), span) {
             return Some(HirExpr::error(span));
         }
-        if let Ty::Enum { args, .. } = &ty {
-            let params = self.ctx.nominal_generics(def).to_vec();
-            if !self.check_explicit_type_arg_arity(
-                &self.ctx.def_name(def),
-                params.len(),
-                args.len(),
-                span,
-            ) {
+        if args.is_empty() && !params.is_empty() {
+            let Some(known) = self.expected_arguments(def, expected) else {
+                self.uninferred_case(&name, &params, &HashMap::new(), &field.name, span);
                 return Some(HirExpr::error(span));
-            }
-            self.check_generic_param_bounds(&self.ctx.def_name(def), &params, args, span);
+            };
+            args = known;
         }
+        self.check_generic_param_bounds(&name, &params, &args, span);
+        let ty = results::enum_type(def, args);
         Some(HirExpr {
             kind: HirExprKind::EnumUnit { enum_def: def, tag },
             ty,
@@ -2966,8 +2973,11 @@ impl<'a> FnChecker<'a> {
                 return self.function_reference(fdef, None, expected, span);
             }
         }
-        if let Some(case) = self.enum_unit_reference(receiver, field, span) {
+        if let Some(case) = self.enum_unit_reference(receiver, field, expected, span) {
             return case;
+        }
+        if let Some(error) = self.unusable_member(receiver, field, None, expected, span) {
+            return error;
         }
 
         let rec = self.check_expr(receiver, None);
@@ -3056,6 +3066,22 @@ impl<'a> FnChecker<'a> {
                         self.check_assignable(&exp_e, err, span, "propagated error");
                     }
                     Ty::Error => {}
+                    Ty::Infer(_) => {
+                        let result = self.ctx.display_ty(&norm);
+                        self.bag.emit(
+                            Diagnostic::error(
+                                "cannot use `?` in a closure whose result type is not known",
+                            )
+                            .with_code("E0361")
+                            .with_primary_label(span, "this returns early from the closure")
+                            .with_help(format!(
+                                "write the result type before `in`, as in `{{ {} -> {result} in ... }}`",
+                                self.closure_params
+                            )),
+                        );
+                        // The other returns of this closure have no context either.
+                        self.ret_ty = Ty::Error;
+                    }
                     other => {
                         self.bag.emit(
                             Diagnostic::error(format!(
@@ -3170,7 +3196,10 @@ impl<'a> FnChecker<'a> {
         }
 
         let explicit_ret = ret_ty_ast.map(|te| self.resolve_type(te));
+        let header = self.closure_header(params, &param_tys);
+        let outer_params = std::mem::replace(&mut self.closure_params, header);
         let (hbody, inferred_ret) = self.check_closure_body(body, explicit_ret, exp_ret);
+        self.closure_params = outer_params;
 
         self.scopes.pop();
         let (_, captures) = self
@@ -3199,6 +3228,25 @@ impl<'a> FnChecker<'a> {
             },
             ty: fn_ty,
             span,
+        }
+    }
+
+    /// Names alone, or names and types in parentheses.
+    fn closure_header(&self, params: &[ast::ClosureParam], types: &[Ty]) -> String {
+        let typed = params.iter().any(|p| p.ty.is_some());
+        let names: Vec<String> = params
+            .iter()
+            .zip(types)
+            .map(|(p, ty)| match p.ty {
+                Some(_) => format!("{}: {}", p.name.name, self.ctx.display_ty(ty)),
+                None => p.name.name.clone(),
+            })
+            .collect();
+        let names = names.join(", ");
+        if typed || params.is_empty() {
+            format!("({names})")
+        } else {
+            names
         }
     }
 
@@ -3278,6 +3326,11 @@ impl<'a> FnChecker<'a> {
             .collect();
 
         if let Some(rec_expr) = receiver {
+            if let Some(error) =
+                self.unusable_member(rec_expr, name, Some(&label_opts), expected, span)
+            {
+                return error;
+            }
             let hrec = self.check_expr(rec_expr, None);
             let rec_ty = self.where_env.normalize(self.ctx, &hrec.ty);
             if name.name == "drop"
@@ -3312,47 +3365,7 @@ impl<'a> FnChecker<'a> {
             }
         } else {
             // Unqualified function selector such as `scoped(_:onExit:)`!
-            let mut cands = Vec::new();
-            if let Some(defs) = self
-                .ctx
-                .modules
-                .get(&self.module_id)
-                .and_then(|m| m.funcs_by_base.get(&name.name))
-            {
-                cands.extend(defs.iter().copied());
-            }
-            if let Some(defs) = self
-                .ctx
-                .modules
-                .get(&ModuleId::PRELUDE)
-                .and_then(|m| m.funcs_by_base.get(&name.name))
-            {
-                cands.extend(defs.iter().copied());
-            }
-            if let Some(imports) = self
-                .ctx
-                .modules
-                .get(&self.module_id)
-                .map(|m| m.imports.clone())
-            {
-                for imp_mid in imports {
-                    if imp_mid == self.module_id || imp_mid == ModuleId::PRELUDE {
-                        continue;
-                    }
-                    if let Some(imp_scope) = self.ctx.modules.get(&imp_mid)
-                        && imp_scope.package_id == PackageId::STD
-                        && let Some(defs) = imp_scope.funcs_by_base.get(&name.name)
-                    {
-                        for &d in defs {
-                            if self.ctx.funcs.get(&d).is_some_and(|f| f.vis.is_pub())
-                                && !cands.contains(&d)
-                            {
-                                cands.push(d);
-                            }
-                        }
-                    }
-                }
-            }
+            let cands = self.functions_named(&name.name);
             if let Some(fdef) = resolve_selector_in_list(self.ctx, &cands, &label_opts) {
                 return self.function_reference(fdef, None, expected, span);
             }
@@ -3881,6 +3894,9 @@ impl<'a> FnChecker<'a> {
         span: Span,
     ) -> HirExpr {
         let Some(exp) = expected.filter(|ty| self.has_hint(ty)) else {
+            if self.ret_ty.is_error() && expected.is_some() {
+                return HirExpr::error(span);
+            }
             self.bag.emit(
                 Diagnostic::error(format!(
                     "cannot infer enum type for `.{}(...)` without a contextual type",
@@ -5653,7 +5669,7 @@ impl<'a> FnChecker<'a> {
             // still report an ambiguous result type in `build<T, E>(_: [T])`.
             if !sig.generics.is_empty()
                 && ha.ty.contains_error()
-                && (matches!(ha.kind, HirExprKind::Local(_))
+                && (matches!(ha.kind, HirExprKind::Local(_) | HirExprKind::Error)
                     || matches!(ha.kind, HirExprKind::ModuleLet(id)
                     if self.ctx.module_lets.get(&id).is_some_and(|ml| ml.failed_dependency()))
                     || self.bag.diagnostics().iter().any(|d| {
@@ -6187,7 +6203,8 @@ impl<'a> FnChecker<'a> {
             || actual.is_error()
             || actual.is_never()
             || matches!(expected, Ty::Infer(_))
-            || (expected.contains_infer() && ty_matches_with_infer(&expected, &actual))
+            || ((expected.contains_infer() || expected.contains_error() || actual.contains_error())
+                && ty_matches_with_infer(&expected, &actual))
             || self.where_env.are_equal(self.ctx, &expected, &actual)
     }
 

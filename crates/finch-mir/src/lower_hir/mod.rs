@@ -141,12 +141,19 @@ pub(crate) struct LowerCtx<'pkg> {
     pub next_synthetic_id: u32,
     /// `scope.spawn` calls that end the body of their `withScope`.
     pub last_spawns: HashSet<Span>,
+    /// The function being lowered, for errors that know no better place.
+    current_function: Span,
 }
 
 impl<'pkg> LowerCtx<'pkg> {
     /// Records an internal MIR lowering diagnostic instead of panicking on an unexpected HIR shape.
     pub(crate) fn emit_internal_error(&mut self, message: impl Into<String>, span: Span) {
         let msg = message.into();
+        let span = if span.is_dummy() {
+            self.current_function
+        } else {
+            span
+        };
         let mut diag =
             Diagnostic::error(format!("internal MIR lowering error: {msg}")).with_code("E9001");
         if !span.is_dummy() {
@@ -243,6 +250,7 @@ impl<'pkg> LowerCtx<'pkg> {
             witness_cache: HashMap::new(),
             next_synthetic_id: 0,
             last_spawns: HashSet::new(),
+            current_function: Span::DUMMY,
         }
     }
 

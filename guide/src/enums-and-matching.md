@@ -265,6 +265,28 @@ inside that block would leave `status` immediately. In the earlier
 `classify` example, `return .first` would exit `classify` before
 assigning `good`.
 
+A qualified case of a generic enum takes its type arguments from its payload
+and from the place that uses it. `Optional.some(3)` is an `Int?`. `Result.ok(3)`
+says nothing about the error, so the context has to:
+
+```finch
+func main() {
+    let count = Optional.some(3)
+    let saved: Result<Int, String> = Result.ok(3)
+    let other = Result<Int, String>.ok(4)
+    precondition(count == .some(3) && saved.isOk && other.isOk)
+}
+```
+
+**Reject** the binding below. `E0367` points to `Result.ok(3)`. Nothing gives
+a type for `E`.
+
+```finch,compile_fail
+func main() {
+    let saved = Result.ok(3)
+}
+```
+
 ### Why a guard still needs a fallback
 
 A guarded arm can fail. When Finch checks that a `match` covers all

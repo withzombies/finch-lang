@@ -792,6 +792,7 @@ impl<'pkg> LowerCtx<'pkg> {
     /// Drains the monomorphization worklist until all reachable functions are lowered.
     pub fn drain_worklist(&mut self) {
         while let Some(item) = self.worklist.pop_front() {
+            self.current_function = self.module.functions[item.func_id.index()].span;
             match item.key {
                 MonoKey::UserFunc {
                     def_id,
@@ -1059,12 +1060,7 @@ impl<'pkg> LowerCtx<'pkg> {
             }
             Some(codec @ (WellKnown::Encode | WellKnown::Decode)) => {
                 let [format] = type_args.as_slice() else {
-                    self.diagnostics.emit(
-                        finch_diagnostics::Diagnostic::error(
-                            "missing format for synthesized codec",
-                        )
-                        .with_code("E9001"),
-                    );
+                    self.emit_internal_error("missing format for synthesized codec", span);
                     return;
                 };
                 if matches!(target_ty, Ty::Struct { .. } | Ty::Enum { .. }) {
