@@ -379,6 +379,30 @@
     "expect": "cursor escape through a call must inspect every argument"
   },
   {
+    "id": "borrow-from-a-var-field",
+    "path": "crates/finch-mir/src/ir/layout.rs",
+    "before": ".is_some_and(|field| !field.is_mutable && !field.is_weak)",
+    "after": ".is_some_and(|field| !field.is_weak)",
+    "harness": "kani_proofs::proof_only_fixed_fields_can_be_borrowed",
+    "expect": "a field that can be replaced must not be borrowed"
+  },
+  {
+    "id": "borrow-from-a-weak-field",
+    "path": "crates/finch-mir/src/ir/layout.rs",
+    "before": ".is_some_and(|field| !field.is_mutable && !field.is_weak)",
+    "after": ".is_some_and(|field| !field.is_mutable)",
+    "harness": "kani_proofs::proof_only_fixed_fields_can_be_borrowed",
+    "expect": "a field that can be replaced must not be borrowed"
+  },
+  {
+    "id": "borrow-from-runtime-storage",
+    "path": "crates/finch-mir/src/ir/layout.rs",
+    "before": "ClassKind::User | ClassKind::Actor | ClassKind::ClosureEnv\n        ) && self",
+    "after": "ClassKind::User | ClassKind::Actor | ClassKind::ClosureEnv | ClassKind::MutexStorage\n        ) && self",
+    "harness": "kani_proofs::proof_only_fixed_fields_can_be_borrowed",
+    "expect": "a field that can be replaced must not be borrowed"
+  },
+  {
     "id": "cycle-no-teardown-pin",
     "path": "crates/finch-rt/src/arc/retire.rs",
     "before": "-((incoming + 1) as isize)",

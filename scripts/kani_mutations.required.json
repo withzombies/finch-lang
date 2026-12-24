@@ -594,6 +594,11 @@
     "abi-lose-buffered-on-recolor",
     "abi-lose-purple"
   ],
+  "kani_proofs::proof_only_fixed_fields_can_be_borrowed": [
+    "borrow-from-a-var-field",
+    "borrow-from-a-weak-field",
+    "borrow-from-runtime-storage"
+  ],
   "kani_proofs::proof_outcome_header_16b_payload_alignment": [
     "abi-ignore-cancel-status",
     "abi-payload-never-ready"

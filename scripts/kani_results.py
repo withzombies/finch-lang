@@ -368,6 +368,7 @@ REQUIRED = {
         "kani_proofs::handoff::proof_handoff_promotion_modes": 8,
         "kani_proofs::handoff::proof_handoff_barrier_order": 6,
         "kani_proofs::proof_cursor_call_escape": 5,
+        "kani_proofs::proof_only_fixed_fields_can_be_borrowed": 5,
     },
     "finch-sema": {
         "ownership::forwarding::proof_forwarded_moves": 6,

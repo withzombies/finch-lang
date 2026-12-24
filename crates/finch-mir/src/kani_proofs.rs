@@ -2076,3 +2076,49 @@ mod tests {
         }
     }
 }
+
+/// 39. Reading through a field needs no claim only if nothing can replace the
+///     field. A `weak` field and one that the runtime writes do not count.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+pub fn proof_only_fixed_fields_can_be_borrowed() {
+    use crate::ir::{ClassDef, ClassId};
+    let (mutable, weak) = (any_bool(), any_bool());
+    let kind = match any_range_usize(0, 4) {
+        0 => ClassKind::User,
+        1 => ClassKind::Actor,
+        2 => ClassKind::ClosureEnv,
+        3 => ClassKind::MutexStorage,
+        _ => ClassKind::StringCursor,
+    };
+    let runtime = matches!(kind, ClassKind::MutexStorage | ClassKind::StringCursor);
+    let mut field = FieldDef::immutable(String::new(), MirType::RawPtr);
+    (field.is_mutable, field.is_weak) = (mutable, weak);
+    let class = ClassDef {
+        id: ClassId::new(0),
+        name: String::new(),
+        fields: vec![field],
+        has_drop: false,
+        drop_fn: None,
+        can_cycle: false,
+        reaches_cycle: false,
+        is_send: false,
+        kind,
+        span: Span::DUMMY,
+    };
+    let index = any_range_usize(0, 1);
+    let fixed = class.is_fixed(index);
+    assert!(
+        fixed == (index == 0 && !mutable && !weak && !runtime),
+        "a field that can be replaced must not be borrowed"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(fixed);
+        kani::cover!(index == 0 && mutable && !weak && !runtime);
+        kani::cover!(index == 0 && !mutable && weak);
+        kani::cover!(index == 0 && !mutable && !weak && runtime);
+        kani::cover!(index == 1);
+    }
+    core::mem::forget(class);
+}

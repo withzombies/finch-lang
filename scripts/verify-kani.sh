@@ -125,6 +125,7 @@ if [[ "$group" == all || "$group" == compiler ]]; then
         verify::slot_contracts::proof_mir_predecessor_slot_update \
         kani_proofs::proof_cursor_result_slot_identity \
         kani_proofs::proof_cursor_call_escape \
+        kani_proofs::proof_only_fixed_fields_can_be_borrowed \
         kani_proofs::grants::proof_grant_before_poll_or_call \
         kani_proofs::grants::proof_grant_join \
         kani_proofs::grants::proof_grant_replacement \
