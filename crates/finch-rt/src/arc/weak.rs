@@ -20,6 +20,7 @@ use std::sync::{Mutex, OnceLock};
 use finch_abi::{CycleColor, ObjHeader};
 
 use crate::arc::header::try_inc_nonzero;
+use crate::sync::actor::registry::shard_of;
 
 // Only model the lock primitive. Both builds keep the same exclusive
 // access interval and execute the same target transitions.
@@ -52,11 +53,11 @@ pub fn live_weak_blocks() -> usize {
     COUNTS.blocks.load(Ordering::Acquire)
 }
 
-/// Computes the shard index in `0..NUM_SHARDS` for a target heap address.
+/// The part of the table for a target. The low bits of an address say little:
+/// an object that a task captures starts at a multiple of 128.
 #[inline]
-pub(crate) const fn weak_table_shard_index(addr: usize) -> usize {
-    let mixed = (addr >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as usize);
-    mixed & (NUM_SHARDS - 1)
+pub(crate) fn weak_table_shard_index(addr: usize) -> usize {
+    shard_of(addr as u64, NUM_SHARDS)
 }
 
 // Who else could use a slot? A `weak var` is a stored property of a class. The
@@ -568,4 +569,25 @@ pub(crate) fn note_some_actors(shard: usize) -> Option<Vec<*mut ObjHeader>> {
         }
     })
     .then_some(roots)
+}
+
+#[cfg(test)]
+mod tests {
+    use finch_abi::CACHE_LINE_BYTES;
+
+    use super::{NUM_SHARDS, weak_table_shard_index};
+
+    /// No part gets much more than its share, whether the objects are small
+    /// or have cache lines of their own.
+    #[test]
+    fn objects_of_every_size_spread_over_the_table() {
+        for size in [32, 48, CACHE_LINE_BYTES, 2 * CACHE_LINE_BYTES] {
+            let mut parts = [0; NUM_SHARDS];
+            for n in 0..100 * NUM_SHARDS {
+                parts[weak_table_shard_index(0x7f00_0000_0000 + n * size)] += 1;
+            }
+            let most = parts.iter().max();
+            assert!(most < Some(&150), "{size}: {parts:?}");
+        }
+    }
 }

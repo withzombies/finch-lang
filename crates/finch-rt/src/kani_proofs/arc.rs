@@ -167,6 +167,11 @@ pub(super) fn proof_arc_bimodal_inc_dec_and_alloc_conservation() {
 
 fn bimodal(desc: &'static TypeDesc) {
     let is_shared: bool = kani::any();
+    #[cfg(kani)]
+    kani::cover!(
+        is_shared && desc.align == CACHE_LINE_BYTES,
+        "a captured actor, which is shared from the start"
+    );
     let check_cyclic: bool = kani::any();
     let init_count: usize = kani::any();
     let ok = (1..=3).contains(&init_count);
@@ -390,7 +395,15 @@ pub(super) fn proof_arc_outcome_layout_and_lifecycle() {
 pub(super) fn proof_arc_weak_control_block_state_machine() {
     // Shard index is strictly in bounds `< 64` for every `usize` address.
     let addr: usize = kani::any();
-    assert!(weak_table_shard_index(addr) < 64);
+    assert!(
+        weak_table_shard_index(addr) < 64,
+        "every address has a part of the weak table"
+    );
+    #[cfg(kani)]
+    kani::cover!(
+        weak_table_shard_index(addr) == 63,
+        "the last part of the weak table"
+    );
 
     // `weak_slot_replace` null guard and atomic pointer replacement.
     let mut slot: *mut WeakControlBlock = core::ptr::null_mut();

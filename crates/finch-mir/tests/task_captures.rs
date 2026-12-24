@@ -206,12 +206,14 @@ func main() {
     assert_eq!(marked(source), set(&["Object", "box Object", "box Small"]));
 }
 
-/// There can be a million small messages, and an actor has its own mailbox.
+/// Eight actors of eight tasks can lie in one cache line like any object.
+/// There can be a million small messages, and those stay small.
 #[test]
-fn actors_and_their_messages_stay_small() {
+fn a_captured_actor_is_marked_and_its_messages_are_not() {
     let source = "
 class Message { let n: Int }
 actor Counter { var total: Int; var last: Message? }
+actor Quiet { var total: Int }
 impl Counter {
     func add(_ message: Message) -> Int {
         self.total += message.n
@@ -219,11 +221,13 @@ impl Counter {
         return self.total
     }
 }
+impl Quiet { func read() -> Int { self.total } }
 func send(_ counter: Counter) -> Int { counter.add(Message(n: 1)) }
 func main() {
     let counter = Counter(total: 0, last: nil)
+    let quiet = [Quiet(total: 1), Quiet(total: 2)]
     par let n = send(counter)
-    print(n)
+    print(n + quiet[0].read())
 }";
-    assert_eq!(marked(source), set(&[]));
+    assert_eq!(marked(source), set(&["Counter"]));
 }

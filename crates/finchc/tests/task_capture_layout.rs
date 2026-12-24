@@ -56,6 +56,10 @@ class Large {
     let a: (Int, Int, Int, Int, Int, Int, Int, Int)
     let b: (Int, Int, Int, Int, Int, Int, Int, Int)
 }
+actor Owner { var n: Int }
+impl Owner { func read() -> Int { self.n } }
+actor Lonely { var n: Int }
+impl Lonely { func read() -> Int { self.n } }
 trait Sized { func size() -> Int }
 struct Boxed { let n: Int }
 impl Sized for Boxed { func size() -> Int { self.n } }
@@ -65,10 +69,10 @@ impl Quiet for Still { func quiet() -> Int { self.n } }
 
 func total(
     _ captured: Captured, _ large: Large, _ boxed: any Sized & Send,
-    _ look: ((Int) -> Int) & Send,
+    _ look: ((Int) -> Int) & Send, _ owner: Owner,
 ) -> Int {
     let (a, _, _, _, _, _, _, _) = large.a
-    return captured.n + a + boxed.size() + look(1)
+    return captured.n + a + boxed.size() + look(1) + owner.read()
 }
 func shared(_ by: Int) -> ((Int) -> Int) & Send { { n in n + by } }
 func private(_ by: Int) -> ((Int) -> Int) & Send { { n in n - by } }
@@ -81,8 +85,10 @@ func main() {
     let boxed: any Sized & Send = Boxed(n: 3)
     let still: any Quiet & Send = Still(n: 4)
     let look = shared(5)
-    par let n = total(captured, large, boxed, look)
-    print(n + small.n + still.quiet() + private(6)(1))
+    let lonely = Lonely(n: 7)
+    let owner = Owner(n: 8)
+    par let n = total(captured, large, boxed, look, owner)
+    print(n + lonely.read() + small.n + still.quiet() + private(6)(1))
 }
 "#;
 
@@ -104,6 +110,8 @@ fn only_captured_objects_take_whole_lines_on_every_arm_target() {
         let line = CACHE_LINE_BYTES;
         assert_eq!(of("_Captured"), [(line, line)], "{target:?} {found:?}");
         assert_eq!(of("_Small"), [(24, 8)], "{target:?} {found:?}");
+        assert_eq!(of("_Owner"), [(line, line)], "{target:?} {found:?}");
+        assert_eq!(of("_Lonely"), [(24, 8)], "{target:?} {found:?}");
         assert_eq!(of("_Large"), [(2 * line, line)], "{target:?} {found:?}");
         assert_eq!(of("Boxed"), [(line, line)], "{target:?} {found:?}");
         assert_eq!(of("Still"), [(24, 8)], "{target:?} {found:?}");

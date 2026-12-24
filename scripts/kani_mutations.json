@@ -2740,6 +2740,14 @@
     "expect": "rollback must skip Drop and field destruction"
   },
   {
+    "id": "weak-table-shift",
+    "path": "crates/finch-rt/src/sync/actor/registry.rs",
+    "before": ">> (64 - shards.ilog2())) as usize",
+    "after": ">> (63 - shards.ilog2())) as usize",
+    "harness": "kani_proofs::arc::proof_arc_weak_control_block_state_machine",
+    "expect": "every address has a part of the weak table"
+  },
+  {
     "id": "arc-ignore-described-alignment",
     "path": "crates/finch-rt/src/arc/header.rs",
     "before": "let align = desc.align.max(OBJ_HEADER_ALIGN);",

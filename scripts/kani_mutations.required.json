@@ -95,6 +95,9 @@
     "cycle-retire-live",
     "cycle-retire-shared"
   ],
+  "kani_proofs::arc::proof_arc_weak_control_block_state_machine": [
+    "weak-table-shift"
+  ],
   "kani_proofs::array::edit::proof_array_enlarge": [
     "array-enlarge-stale-size"
   ],

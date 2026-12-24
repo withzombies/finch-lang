@@ -225,7 +225,8 @@ therefore looks at [what each new task captures](https://github.com/withzombies/
 and gives such an object 128 bytes with a matching alignment. It marks a
 class as a whole. It follows a closure or a boxed trait value back to the
 code that makes it, so other closures of the same type stay small. Elements
-of a captured array and messages to an actor also stay small.
+of a captured array and messages to an actor also stay small. A captured
+actor is such an object too.
 
 ### Who owes the next release?
 

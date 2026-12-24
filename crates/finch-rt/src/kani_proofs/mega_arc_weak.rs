@@ -879,9 +879,8 @@ pub fn proof_weak_control_block_dealloc_iff_strong_and_weak_zero() {
 #[cfg_attr(kani, kani::proof)]
 pub fn proof_weak_table_shard_index_in_bounds() {
     const NUM_SHARDS: usize = 64;
-    let addr = any_usize();
-    let mixed = (addr >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as usize);
-    let shard = mixed & (NUM_SHARDS - 1);
+    let mixed = (any_usize() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let shard = (mixed >> (64 - NUM_SHARDS.ilog2())) as usize;
     check(shard < NUM_SHARDS);
     check(NUM_SHARDS.is_power_of_two());
 }
