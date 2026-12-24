@@ -184,9 +184,9 @@ impl Headers {
     /// The transport checks request framing separately.
     pub func validate() -> Result<Void, HttpError> {
         for field in self.entries {
-            if !isToken(field.name) || !httpFieldValue(field.value) {
-                return .err(.protocolError("invalid HTTP header name or value"))
-            }
+            // The error names the header. Its value can be a secret.
+            if !isToken(field.name) { return .err(.protocolError(f"invalid HTTP header name {field.name!r}")) }
+            if !httpFieldValue(field.value) { return .err(.protocolError(f"invalid value for HTTP header {field.name}")) }
         }
         return .ok(())
     }

@@ -1,0 +1,89 @@
+// A header with a line break must not reach a client, whatever sends the reply.
+// The clients are raw sockets, so each test sees every byte.
+
+let hostileValue = "/a\r\nSet-Cookie: admin=1\r\n\r\n<script>"
+
+func hostileHeaders() -> [(String, String)] {
+    [("Location", hostileValue), ("X-A", "b\nc"), ("X-B", "b\rc"), ("X-C", "a\u{0}b"), ("X-D\r\nX-E", "f"), ("", "g")]
+}
+
+// A `500`, and nothing of the header.
+func isCleanFailure(_ reply: String) -> Bool {
+    reply.hasPrefix("HTTP/1.1 500 ") && !reply.contains("admin") && !reply.contains("script") && !reply.contains("X-")
+}
+
+@Test
+func aHeaderWithALineBreakBecomesAServerError() {
+    for (name, value) in hostileHeaders() {
+        let bad = Headers.empty().set(name, value)
+        let router = Router.builder()
+            .get("/whole") { _ in Response.statusOnly(302).copy(headers: bad) }
+            .get("/empty") { _ in Response.statusOnly(204).copy(headers: bad) }
+            .get("/same") { _ in Response.statusOnly(304).copy(headers: bad) }
+            .route(.head, "/whole") { _ in Response.statusOnly(200).copy(headers: bad) }
+            .answer(.get, "/pieces") { _ in
+                Answer.stream(contentType: "text/plain") { out in out.writeAll([97]) }.copy(headers: bad)
+            }
+            .answer(.get, "/sized") { _ in
+                Answer.stream(contentType: "text/plain", length: 1) { out in out.writeAll([97]) }.copy(headers: bad)
+            }
+            .answer(.get, "/events") { _ in Answer.events { events in events.send("a") }.withHeader(name, value) }
+            .upgrade("/refused") { _ in .refused(Response.statusOnly(403).copy(headers: bad)) }
+            .upgrade("/switched") { _ in .switching(bad.set("Upgrade", "birds"), { _ in }) }
+            .get("/fine") { _ in Response.ok("fine") }
+            .build()
+        guard let site = router.ok() else {
+            #expect(false)
+            return
+        }
+        let passed = withSite(Limits(), site) { site in
+            for path in ["/whole", "/empty", "/same", "/pieces", "/sized", "/events"] {
+                #expect(isCleanFailure(restOf(site.open(f"GET {path} HTTP/1.1\r\nHost: b\r\n\r\n")?)))
+            }
+            #expect(isCleanFailure(restOf(site.open("HEAD /whole HTTP/1.1\r\nHost: b\r\n\r\n")?)))
+            for path in ["/refused", "/switched"] {
+                let asked = f"GET {path} HTTP/1.1\r\nHost: b\r\nConnection: upgrade\r\nUpgrade: birds\r\n\r\n"
+                #expect(isCleanFailure(restOf(site.open(asked)?)))
+            }
+            #expect(restOf(site.open("GET /fine HTTP/1.1\r\nHost: b\r\n\r\n")?).hasSuffix("\r\n\r\nfine"))
+            return .ok(true)
+        }
+        #expect(passed)
+    }
+}
+
+@Test
+func theWritersWithoutAServerCheckHeadersToo() {
+    for (name, value) in hostileHeaders() {
+        let bad = Headers.empty().set(name, value)
+        let once: Result<String, IOError> = io.withListener("127.0.0.1:0") { listener in
+            par let served = serveOnce(listener) { _ in Response.ok("a").copy(headers: bad) }
+            let client = Socket.connect(f"127.0.0.1:{listener.localPort()}")?
+            client.writeBytes("GET / HTTP/1.1\r\nHost: b\r\n\r\n".utf8.toArray())?
+            let reply = restOf(tls.SocketLink.plain(client))
+            #expect(served.isErr)
+            return .ok(reply)
+        }
+        #expect(isCleanFailure(once.unwrapOr("")))
+        // The caller owns the socket and gets the error. Nothing was written.
+        let direct: Result<String, IOError> = io.withListener("127.0.0.1:0") { listener in
+            let client = Socket.connect(f"127.0.0.1:{listener.localPort()}")?
+            let server = listener.accept()?
+            #expect(writeHttp1Response(server, Response.ok("a").copy(headers: bad)).isErr)
+            #expect(writeHttp1Response(server, Response.ok("a").copy(headers: bad), chunked: true).isErr)
+            let head = ResponseHead(status: 200, headers: bad)
+            #expect(writeHttp1Body(server, head: head, body: BodyReader.over([97])).isErr)
+            server.close()
+            return .ok(restOf(tls.SocketLink.plain(client)))
+        }
+        #expect(direct == .ok(""))
+    }
+}
+
+@Test
+func theErrorNamesTheHeaderAndNotItsValue() {
+    let told = Headers.of([("X-Fine", "a"), ("Location", hostileValue)]).validate()
+    #expect(told == .err(.protocolError("invalid value for HTTP header Location")))
+    let name = Headers.of([("X\r\nY", "secret")]).validate().err().map { e in e.description() } ?? ""
+    #expect(name.contains("X") && !name.contains("\r") && !name.contains("\n") && !name.contains("secret"))
+}

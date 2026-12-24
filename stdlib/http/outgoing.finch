@@ -126,6 +126,27 @@ enum Sent {
     case broken(HttpError)
 }
 
+impl Sent {
+    // For a reply without a handler that could shape a refusal.
+    func orRefuse(on reply: ReplyLink, _ method: Method) -> Result<Void, HttpError> {
+        match self {
+            case .all => { return .ok(()) }
+            case let .broken(error) => { return .err(error) }
+            case let .nothing(error) => {
+                _ = http1WriteReply(reply, method: method, response: Response.text(500, "500 Internal Server Error"))
+                return .err(error)
+            }
+        }
+    }
+}
+
+// The client gets a `500` and learns nothing about the reason, so tell the operator.
+// The error names the header and leaves out its value.
+func httpBadHeader(_ error: HttpError) -> Sent {
+    _ = rt_term_write(f"http: a reply was refused: {error.description()}", true)
+    return .nothing(error)
+}
+
 func httpSendPieces(
     _ reply: ReplyLink, _ answer: Answer, length: Int?, http1_0: Bool, isHead: Bool,
     silenceMs: Int, stopping: tasks.Cancellation,
@@ -135,13 +156,16 @@ func httpSendPieces(
         return .nothing(.protocolError(f"status {answer.status} cannot carry a body"))
     }
     if (length ?? 0) < 0 { return .nothing(.protocolError("negative body length")) }
-    if case let .err(error) = answer.headers.validate() { return .nothing(error) }
     let framing: BodyFraming = if length.isSome { .length } else if http1_0 { .untilClose } else { .chunks }
     // The server owns these three.
     var headers = answer.headers.removing("content-length").removing("transfer-encoding").set("Connection", "close")
     if let count = length { headers = headers.set("Content-Length", f"{count}") }
     if framing == .chunks { headers = headers.set("Transfer-Encoding", "chunked") }
-    let head = http1ResponseHeader(answer.status, headers)
+    var head: [UInt8] = []
+    match http1ResponseHeader(answer.status, headers) {
+        case let .ok(made) => { head = made }
+        case let .err(error) => { return httpBadHeader(error) }
+    }
     if isHead {
         if case let .err(error) = reply.send(head) { return .broken(error) }
         return .all

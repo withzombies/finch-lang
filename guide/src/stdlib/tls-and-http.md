@@ -683,6 +683,23 @@ func invalid(_ file: io.File) {
 }
 ```
 
+### Headers that are not valid
+
+A line break in a header would end it early. If part of a value comes from a
+visitor, for example in a `Location`, that visitor could add headers and a body
+of their own. So the server never sends such a reply. The client gets `500`, and
+the server writes one line to standard error. The line names the header and
+leaves out its value:
+
+```text
+http: a reply was refused: http protocol error: invalid value for HTTP header Location
+```
+
+A name must be a token, such as `X-Tag`. A value must not contain control characters
+other than a tab. Encode text from outside before you put it in an address, for example with
+[`uri.percentEncode`](uri.md). `writeHttp1Response` and `writeHttp1Body` return the
+error and write nothing. `serveOnce` sends the `500` and returns the error too.
+
 ### A body limit for one route
 
 A handler gets the complete body. `atMost:` limits it for one route, in

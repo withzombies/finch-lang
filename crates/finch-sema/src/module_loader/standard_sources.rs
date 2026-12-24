@@ -312,6 +312,7 @@ standard_modules! {
         "http/events_tests",
         "http/files_tests",
         "http/upgrade_tests",
+        "http/replies_tests",
         "http/tls_tests",
         "http/http2_tests",
         "http/http3_tests",

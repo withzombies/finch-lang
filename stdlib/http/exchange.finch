@@ -276,10 +276,7 @@ impl<H: HttpHandler> Exchange<H> {
         match answer.body {
             case let .whole(bytes) => {
                 let response = Response(status: answer.status, version: .http1_1, headers: answer.headers, body: bytes)
-                if case let .err(error) = http1WriteReply(self.reply, method: method, response: response) {
-                    return .broken(error)
-                }
-                return .all
+                return http1WriteReply(self.reply, method: method, response: response)
             }
             case let .pieces(length, run) => {
                 return httpSendPieces(self.reply, answer, length: length, http1_0: self.reader.http1_0,

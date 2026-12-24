@@ -83,16 +83,18 @@ func switchProtocol(
     _ link: ReplyLink, _ reader: HttpBufReader, _ request: Request, _ reply: UpgradeReply, _ stopping: tasks.Cancellation
 ) -> Result<Void, HttpError> {
     match reply {
-        case let .refused(response) => { return http1WriteReply(link, method: request.method, response: response) }
+        case let .refused(response) => {
+            return http1WriteReply(link, method: request.method, response: response).orRefuse(on: link, request.method)
+        }
         case let .switching(headers, run) => {
             let head = headers.set("Connection", "Upgrade")
-            let valid = head.validate().isOk && hasUpgrade(head) &&
-                !head.contains("content-length") && !head.contains("transfer-encoding")
-            if !valid {
-                _ = http1WriteReply(link, method: request.method, response: Response.statusOnly(500))
-                return .err(.protocolError("invalid protocol switch headers"))
+            if !hasUpgrade(head) || head.contains("content-length") || head.contains("transfer-encoding") {
+                return Sent.nothing(.protocolError("invalid protocol switch headers")).orRefuse(on: link, request.method)
             }
-            link.send(http1ResponseHeader(101, head))?
+            match http1ResponseHeader(101, head) {
+                case let .err(error) => { return httpBadHeader(error).orRefuse(on: link, request.method) }
+                case let .ok(wire) => { link.send(wire)? }
+            }
             run(UpgradedSocket(socket: link.link, pending: reader.takePending(), stopping: stopping))
             return .ok(())
         }

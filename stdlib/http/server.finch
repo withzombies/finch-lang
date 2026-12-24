@@ -259,19 +259,21 @@ pub func readHttp1Request(_ socket: Socket) -> Result<Request, HttpError> {
 }
 
 /// Serializes and writes a single HTTP/1.1 response onto `socket` (using `Transfer-Encoding: chunked`
-/// when `chunked` is `true`, otherwise `Content-Length`).
+/// when `chunked` is `true`, otherwise `Content-Length`). A header that is not valid, for
+/// example with a line break in its value, is an error, and nothing is written.
 pub func writeHttp1Response(
     _ socket: Socket,
     _ response: Response,
     chunked: Bool = false
 ) -> Result<Void, HttpError> {
-    let wire = http1SerializeResponse(response, chunked: chunked)
+    let wire = http1SerializeResponse(response, chunked: chunked)?
     return socket.writeBytes(wire).mapError(httpLinkError)
 }
 
 /// Write a response as bounded HTTP/1.1 chunks. Each write must
 /// complete before reading again. The caller owns and closes the socket.
-/// A failed producer leaves the stream incomplete, never a false EOF.
+/// A failed producer leaves the stream incomplete, never a false EOF. Nothing is
+/// written if a header is not valid.
 pub func writeHttp1Body<R: io.ByteReader>(
     _ socket: Socket, head: ResponseHead, body: R
 ) -> Result<Void, HttpError> {
@@ -279,7 +281,7 @@ pub func writeHttp1Body<R: io.ByteReader>(
         return .err(.protocolError("status cannot carry a streaming body"))
     }
     let headers = head.headers.removing("content-length").set("Transfer-Encoding", "chunked")
-    socket.writeBytes(http1ResponseHeader(head.status, headers)).mapError(httpLinkError)?
+    socket.writeBytes(http1ResponseHeader(head.status, headers)?).mapError(httpLinkError)?
     while true {
         let data = body.read(16384).mapError(httpLinkError)?
         if data.isEmpty { break }
@@ -363,7 +365,7 @@ func serveAccepted(_ socket: Socket, _ handler: (Request) -> Response) -> Result
         }
         let parsed = request?
         let reply = ReplyLink(link: tls.SocketLink.plain(connection))
-        return http1WriteReply(reply, method: parsed.method, response: handler(parsed))
+        return http1WriteReply(reply, method: parsed.method, response: handler(parsed)).orRefuse(on: reply, parsed.method)
     }
 }
 
@@ -414,12 +416,16 @@ func httpWaitForSignal(_ token: tasks.Cancellation) {
     }
 }
 
-func http1WriteReply(
-    _ reply: ReplyLink, method: Method, response: Response
-) -> Result<Void, HttpError> {
+// `.nothing` if a header is not valid. The caller then sends another answer.
+func http1WriteReply(_ reply: ReplyLink, method: Method, response: Response) -> Sent {
     let chunked = response.headers.get("transfer-encoding").map { value in
         value.lowercased() == "chunked"
     }.unwrapOr(false)
-    let wire = http1SerializeResponse(response, chunked: chunked, isHead: method == .head)
-    return reply.send(wire)
+    match http1SerializeResponse(response, chunked: chunked, isHead: method == .head) {
+        case let .err(error) => { return httpBadHeader(error) }
+        case let .ok(wire) => {
+            if case let .err(error) = reply.send(wire) { return .broken(error) }
+            return .all
+        }
+    }
 }

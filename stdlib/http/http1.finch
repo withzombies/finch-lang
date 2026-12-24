@@ -342,16 +342,19 @@ func http1SerializeRequest(_ request: Request, _ url: Url) -> [UInt8] {
     return head.utf8.toArray().appending(contentsOf: request.body)
 }
 
-func http1ResponseHeader(_ status: Int, _ headers: Headers) -> [UInt8] {
+// Every reply of a server gets its headers here, so no way around the check exists.
+// A line break in a value would add headers and a body of somebody else's choice.
+func http1ResponseHeader(_ status: Int, _ headers: Headers) -> Result<[UInt8], HttpError> {
+    headers.validate()?
     var head = f"HTTP/1.1 {status} {httpReasonPhrase(status)}\r\n"
     if !headers.contains("connection") { head = head + "Connection: close\r\n" }
     for field in headers.entries {
         head = head + f"{field.name}: {field.value}\r\n"
     }
-    return (head + "\r\n").utf8.toArray()
+    return .ok((head + "\r\n").utf8.toArray())
 }
 
-func http1SerializeResponse(_ response: Response, chunked: Bool, isHead: Bool = false) -> [UInt8] {
+func http1SerializeResponse(_ response: Response, chunked: Bool, isHead: Bool = false) -> Result<[UInt8], HttpError> {
     var hdrs = response.headers
     // These messages end at the empty header line. In particular, a HEAD
     // response with chunked metadata must not include a final zero chunk.
@@ -369,8 +372,8 @@ func http1SerializeResponse(_ response: Response, chunked: Bool, isHead: Bool = 
             hdrs = hdrs.set("Content-Length", f"{response.body.count}")
         }
     }
-    var out = http1ResponseHeader(response.status, hdrs)
-    if isHead { return out }
+    var out = http1ResponseHeader(response.status, hdrs)?
+    if isHead { return .ok(out) }
     if chunked {
         if !response.body.isEmpty {
             let chunkSizeHex = httpFormatHex(response.body.count)
@@ -382,7 +385,7 @@ func http1SerializeResponse(_ response: Response, chunked: Bool, isHead: Bool = 
     } else {
         out = out.appending(contentsOf: response.body)
     }
-    return out
+    return .ok(out)
 }
 
 func http1ReadResponse(_ reader: HttpBufReader, isHead: Bool, limit: Int? = nil) -> Result<Response, HttpError> {

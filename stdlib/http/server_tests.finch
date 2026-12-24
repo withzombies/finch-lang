@@ -72,11 +72,11 @@ func httpStreamingRetryStopsAtHeadAndKeepsConsumerFailureSeparate() {
 @Test
 func httpServerFramingHonorsHeadAndRejectsMalformedLines() {
     let data = Response.ok("abcd")
-    let head = String.fromUtf8(http1SerializeResponse(data, chunked: false, isHead: true)) ?? ""
+    let head = String.fromUtf8(http1SerializeResponse(data, chunked: false, isHead: true).unwrapOr([])) ?? ""
     #expect(head.contains("Content-Length: 4\r\n") && head.hasSuffix("\r\n\r\n"))
-    let chunkedHead = String.fromUtf8(http1SerializeResponse(data, chunked: true, isHead: true)) ?? ""
+    let chunkedHead = String.fromUtf8(http1SerializeResponse(data, chunked: true, isHead: true).unwrapOr([])) ?? ""
     #expect(chunkedHead.contains("Transfer-Encoding: chunked\r\n") && chunkedHead.hasSuffix("\r\n\r\n"))
-    let noBody = String.fromUtf8(http1SerializeResponse(Response.text(204, "none"), chunked: true)) ?? ""
+    let noBody = String.fromUtf8(http1SerializeResponse(Response.text(204, "none"), chunked: true).unwrapOr([])) ?? ""
     #expect(!noBody.contains("Transfer-Encoding") && !noBody.contains("Content-Length"))
     #expect(noBody.hasSuffix("\r\n\r\n"))
     for message in [
