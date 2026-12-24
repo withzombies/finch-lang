@@ -98,7 +98,7 @@ fn enter(obj: Object) {
         if (*obj).desc().flags.is_actor() {
             open(obj);
         } else {
-            assert_eq!(rt_mutex_lock(obj.cast()), 0);
+            assert_eq!(rt_mutex_lock(obj.cast(), core::ptr::null(), 0), 0);
         }
     }
 }
