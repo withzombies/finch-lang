@@ -384,6 +384,12 @@ pub(crate) fn current_task_must_end() -> bool {
     current_task_cancelled() || crate::scope::deadline::expired()
 }
 
+/// Whether another task has started on this worker and has not ended. It can
+/// only go on here.
+pub(crate) fn worker_has_other_tasks() -> bool {
+    with_current_worker(|_, worker| worker.load.live() > 1).unwrap_or(false)
+}
+
 pub(crate) fn current_task_cancelled() -> bool {
     read_current_task(|task| task.park.is_cancel_active()).unwrap_or(false)
 }

@@ -45,9 +45,7 @@ func checkSqlite(_ report: Report, _ s: Settings) {
     report.check("types") { liteTypes() }
     report.check("cancel a running query") { liteCancel() }
     report.check("deadline while waiting for the connection") { liteWait() }
-    report.gap("a long query delays other tasks", because: "a task stays on the thread where it started, and the query blocks that thread") {
-        liteStarved()
-    }
+    report.check("a long query delays no other task") { liteStarved() }
     report.check("locked database") { liteLocked(file) }
     report.check("read only") { liteReadOnly(file) }
     report.check("savepoints") { liteSavepoints() }

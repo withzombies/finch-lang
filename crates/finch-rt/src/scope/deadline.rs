@@ -59,6 +59,10 @@ pub(crate) fn remaining_millis() -> Option<i64> {
     remaining().map(millis_ceil)
 }
 
+pub(crate) fn millis_until(limit: Instant) -> i64 {
+    millis_ceil(limit.saturating_duration_since(Instant::now()))
+}
+
 fn millis_ceil(duration: Duration) -> i64 {
     duration
         .as_nanos()

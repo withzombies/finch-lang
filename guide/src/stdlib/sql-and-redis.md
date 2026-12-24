@@ -599,18 +599,33 @@ Three kinds of work still wait inside SQLite, on a thread: `execBatch`, a statem
 after a `BEGIN` that you wrote yourself, and a savepoint outside a transaction.
 Do not hold the lock with these while you wait for something else.
 
-### A long SQLite query delays some other tasks
+### A long SQLite query does not delay other tasks
 
-SQLite runs inside your process, on the thread that the task is using. New
-tasks move to another thread at once. A task that has already run stays with
-its thread, so if it wakes there during the query, it continues only when the
-query ends. Usually this affects a few tasks. On a busy machine it can affect
-all of them. An HTTP request made with `http` has the same effect while it
-waits for the server. PostgreSQL, MySQL and Redis do not, because their
-connections wait without a thread. Until this changes, keep SQLite queries
-short in a program that must answer quickly: use an index or read a large
-table in pages. To stop a query that may take too long, use `tasks.withTimeout`. Another
-task that should cancel it could be one of those that cannot wake up.
+SQLite runs inside your process, and a statement keeps its thread until it ends. Tasks that
+have already run on that thread cannot move away from it. If there are any, a statement that
+writes, and a batch, run on a thread of their own. A read begins at once, because most reads
+are short. If it takes longer than one millisecond, it stops and begins again on another
+thread. You do not see any of this in the result.
+
+So a sibling that fails also stops a long statement, and `tasks.withTimeout` limits one:
+
+```finch
+import sql
+import sqlite
+import tasks
+
+func main() -> Result<Void, sql.SqlError> {
+    let db = sqlite.inMemory()?
+    let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) AS n FROM n"
+    let result = tasks.withTimeout(milliseconds: 50) {
+        sql.queryOne(db, endless) { row in row.int("n") }
+    }
+    guard case .err(.expired) = result else { return .err(.closed) }
+    return .ok(())
+}
+```
+
+Remember that a write that is stopped [ends its transaction](#the-database-can-end-a-transaction).
 
 ### One SQLite statement or a batch
 

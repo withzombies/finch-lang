@@ -35,6 +35,7 @@ pub mod http_rt;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux"), not(miri)))]
 mod http_tests;
 pub mod process_rt;
+pub(crate) mod sqlite_place;
 pub(crate) mod sqlite_rows;
 pub mod sqlite_rt;
 pub mod watch_rt;

@@ -260,6 +260,7 @@ standard_modules! {
         "sqlite/row_stream_tests",
         "sqlite/transaction_tests",
         "sqlite/ended_transaction_tests",
+        "sqlite/worker_tests",
         "sqlite/writer_tests",
         "sqlite/kit_tests",
     ],

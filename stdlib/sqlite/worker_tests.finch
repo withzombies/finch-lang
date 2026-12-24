@@ -1,0 +1,53 @@
+// A task that has started stays on its worker. A long statement on that worker must still let
+// it go on, because it may be the one that cancels the statement.
+
+@Test import tasks
+
+let numbers = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000000)"
+
+// Runs `statement` next to 64 tasks that have started before it on all workers. Only when they
+// all have woken up, the call fails and with that cancels the statement.
+func isStoppedBySibling(_ statement: () -> Result<Void, sql.SqlError>) -> Bool {
+    // A cancelled task does not go on after the statement.
+    let hasFinished = Atomic(0)
+    let result = { () -> Result<Void, String> in
+        par let slow = {
+            tasks.sleep(milliseconds: 10)
+            if statement().isOk { _ = hasFinished.add(1) }
+        }()
+        par let failed = { () -> Result<Void, String> in
+            withScope { scope in
+                for _ in 0..<64 { scope.spawn { tasks.sleep(milliseconds: 40) } }
+            }
+            return .err("mine")
+        }()?
+        _ = slow
+        return .ok(failed)
+    }()
+    return result == .err("mine") && hasFinished.read() == 0
+}
+
+@Test(arguments: [
+    "PLAIN SELECT count(*) AS n FROM n",
+    "PLAIN INSERT INTO birds SELECT i FROM n",
+    "PLAIN SELECT i FROM n WHERE i > 19999999",
+    "BATCH INSERT INTO birds SELECT i FROM n",
+    "LINES SELECT i FROM n WHERE i > 19999999",
+    "LINES SELECT i FROM n WHERE i < 1000 OR i > 19999999",
+])
+func aFailingSiblingStopsTheStatement(test: String) -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE birds (n INT)")?
+    let text = numbers + " " + test.dropFirst(6).trimmed()
+    let statement = { () -> Result<Void, sql.SqlError> in
+        if test.hasPrefix("PLAIN") { return db.query(text, params: []).map { _ in () } }
+        if test.hasPrefix("BATCH") { return db.execBatch(text).map { _ in () } }
+        return db.withRows(text, params: []) { rows in
+            for row in rows { _ = row? }
+            return .ok(())
+        }
+    }
+    #expect(isStoppedBySibling(statement))
+    #expect(sql.queryOne(db, "SELECT count(*) AS n FROM birds") { row in row.int("n") } == .ok(0))
+    return .ok(())
+}

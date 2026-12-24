@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 pub use crate::collections::pin::FfiBorrowGuard;
 use crate::io::blocking_call;
-use crate::sched::blocking_pool::BlockingError;
+use crate::sched::blocking_pool::{BlockingError, BlockingPool};
 use crate::sched::context::{NativeThunkFn, call_on_native_stack};
 use crate::sched::worker::{
     active_runtime_inner, current_task, enter_worker_foreign, exit_worker_foreign,
@@ -261,11 +261,28 @@ fn run_to_completion<F>(job: F) -> i32
 where
     F: FnOnce() -> i32 + Send + 'static,
 {
-    let (Some(rt), Some(task)) = (active_runtime_inner(), current_task()) else {
+    let Some(rt) = active_runtime_inner() else {
         // Standalone native entry points already have a full OS stack.
         return job();
     };
-    let ticket = rt.blocking_pool.admission();
+    match complete_on(&rt.blocking_pool, job) {
+        Ok(status) => status,
+        Err(error) => refused(error),
+    }
+}
+
+/// Runs the job on a thread of `pool` while this task sleeps until its end,
+/// also after a cancellation. A caller without a task runs it itself. For a
+/// job that owns everything it uses, `blocking_call::run` can end sooner.
+pub(crate) fn complete_on<T, F>(pool: &BlockingPool, job: F) -> Result<T, BlockingError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let (Some(rt), Some(task)) = (active_runtime_inner(), current_task()) else {
+        return Ok(job());
+    };
+    let ticket = pool.admission();
     while !ticket.ready() {
         let generation = task.park.prepare_wait_with_cancel_policy(false);
         if ticket.register_task_waiter(Arc::clone(&task), generation, rt.enqueue_callback()) {
@@ -275,14 +292,11 @@ where
             ticket.clear_task_waiter();
         }
     }
-    let handle = match ticket.submit(job) {
-        Ok(handle) => handle,
-        Err(error) => return refused(error),
-    };
+    let handle = ticket.submit(job)?;
     loop {
         // The completion mutex publishes all the worker's out-parameter writes.
         if let Some(result) = handle.try_take_completion() {
-            return result.unwrap_or(-libc::EIO);
+            return result.ok_or(BlockingError::Failed);
         }
         let generation = task.park.prepare_wait_with_cancel_policy(false);
         if handle.register_task_waiter(Arc::clone(&task), generation, rt.enqueue_callback()) {

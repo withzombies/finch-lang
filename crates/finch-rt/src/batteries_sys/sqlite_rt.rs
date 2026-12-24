@@ -13,6 +13,7 @@
 use crate::batteries::input::{Input, buffer_export};
 use finch_abi::ObjHeader;
 
+use crate::batteries_sys::sqlite_place;
 use crate::batteries_sys::wire_sys::{
     SqlValue, alloc_err_wire, alloc_ok_wire, alloc_u8_array_handle, parse_sql_params_wire,
     validate_no_nul,
@@ -25,6 +26,8 @@ use crate::batteries_sys::wire_sys::{
 // Keep bridge failures separate from SQLite primary result codes. In
 // particular the filesystem's 5 and 6 mean SQLITE_BUSY and SQLITE_LOCKED
 // here. Mirror these private wire tags in stdlib/sqlite/wire.finch.
+/// The statement has to begin again on another thread. Finch never sees this.
+pub(super) const SQL_BRIDGE_MOVE: u8 = 0xf9;
 /// The statement writes, and the caller allows only reading.
 pub const SQL_BRIDGE_WRITES: u8 = 0xfa;
 /// Another connection has the lock. The text is the time to wait in milliseconds.
@@ -59,7 +62,7 @@ pub(crate) const fn map_sqlite_open_flags(flags: i64) -> Result<i32, &'static st
 /// or reserved wire tag falls back to SQLITE_ERROR.
 pub(crate) const fn sqlite_rc_to_u8(rc: i32) -> u8 {
     let primary = (rc & 0xFF) as u8;
-    if primary == 0 || primary >= SQL_BRIDGE_WRITES {
+    if primary == 0 || primary >= SQL_BRIDGE_MOVE {
         1
     } else {
         primary
@@ -155,6 +158,7 @@ mod os_impl {
     use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
     use crate::batteries::registry::Registry;
+    use crate::batteries_sys::sqlite_place as place;
     use crate::batteries_sys::sqlite_rows::{
         Api, Connection, End, OpenRows, OwnedStmt, SQLITE_DONE, SQLITE_OK, SQLITE_ROW, read_block,
         read_row,
@@ -173,6 +177,7 @@ mod os_impl {
     }
 
     const SQLITE_BUSY: c_int = 5;
+    const SQLITE_INTERRUPT: c_int = 9;
     const SQLITE_TRANSIENT: isize = -1;
 
     #[link(name = "sqlite3")]
@@ -326,6 +331,10 @@ mod os_impl {
     // KANI: proof_batt_sys_sqlite_tlv_and_flags
     unsafe impl Send for SqliteConn {}
 
+    fn begin_again() -> (u8, String) {
+        (SQL_BRIDGE_MOVE, String::new())
+    }
+
     fn expired() -> (u8, String) {
         (
             SQL_BRIDGE_FAILURE,
@@ -336,9 +345,7 @@ mod os_impl {
     // SQLite invokes this synchronously on the calling thread. It observes
     // the time and the task's cancellation request, and never calls SQLite.
     extern "C" fn check_progress(_: *mut c_void) -> c_int {
-        c_int::from(
-            crate::scope::deadline::expired() || crate::io::deadline::check_cancellation().is_err(),
-        )
+        c_int::from(place::must_move() || place::is_stopped())
     }
 
     /// A statement can wait in preparation or execution. Scope every
@@ -364,7 +371,7 @@ mod os_impl {
             sql: &[u8],
             alone: bool,
         ) -> Result<Self, (u8, String)> {
-            if crate::scope::deadline::remaining().is_some_and(|left| left.is_zero()) {
+            if place::is_expired() {
                 return Err(expired());
             }
             // Preserve explicitly requested changes to the connection's busy policy.
@@ -437,7 +444,7 @@ mod os_impl {
         }
 
         fn refresh(&mut self) -> Result<(), (u8, String)> {
-            let left = crate::scope::deadline::remaining_millis();
+            let left = place::limit().map(crate::scope::deadline::millis_until);
             let cap = sqlite_busy_cap(self.original, left, self.task_waits).ok_or_else(expired)?;
             if cap != self.installed {
                 // SAFETY: The same locked live connection remains owned by the guard.
@@ -461,6 +468,9 @@ mod os_impl {
 
         /// The error for a statement that stopped with `rc`.
         fn failure(&self, rc: c_int) -> (u8, String) {
+            if rc & 0xFF == SQLITE_INTERRUPT && place::must_move() && !place::is_stopped() {
+                return begin_again();
+            }
             if self.task_waits && rc & 0xFF == SQLITE_BUSY {
                 return (SQL_BRIDGE_LOCKED, self.original.to_string());
             }
@@ -756,7 +766,7 @@ mod os_impl {
                 "sqlite connection lock poisoned".to_owned(),
             )
         };
-        let Some(deadline) = crate::scope::deadline::current() else {
+        let Some(deadline) = place::limit() else {
             return shared.lock().map_err(|_| poisoned());
         };
         loop {
@@ -890,6 +900,11 @@ mod os_impl {
                 continue;
             };
             let stmt = prepared.stmt;
+            // SAFETY: `stmt` is live.
+            // KANI: proof_batt_sys_sqlite_tlv_and_flags
+            if place::is_trial() && unsafe { sqlite3_stmt_readonly(stmt) } == 0 {
+                return Err(begin_again());
+            }
 
             // SAFETY: `db` is live.
             // KANI: proof_batt_sys_sqlite_tlv_and_flags
@@ -992,6 +1007,9 @@ mod os_impl {
         if writes && !may_write {
             return Err((SQL_BRIDGE_WRITES, String::new()));
         }
+        if writes && place::is_trial() {
+            return Err(begin_again());
+        }
         let mut columns = None;
         // SAFETY: `stmt` is live, and `guard` holds the mutex of its connection.
         // KANI: proof_sqlite_block_copies
@@ -1010,6 +1028,9 @@ mod os_impl {
             }
             end => budget.explain(end),
         };
+        if matches!(&end, End::Failed((SQL_BRIDGE_MOVE, _))) {
+            return Err(begin_again());
+        }
         let columns = columns.unwrap_or_default();
         let number = if end == End::Full {
             conn.keep(OpenRows {
@@ -1250,7 +1271,10 @@ buffer_export! {
 fn sqlite_query(db_id: i64, sql: Input<'_>, params_wire: Input<'_>) -> *mut ObjHeader {
     wire_of(|| {
         let (sql, params) = statement(sql, params_wire)?;
-        crate::sched::native::foreign(|| os_impl::query_db(db_id, &sql, params.as_deref()))
+        // A batch can write, so it never begins twice.
+        sqlite_place::run(params.is_some(), move || {
+            os_impl::query_db(db_id, &sql, params.as_deref())
+        })
     })
 }
 
@@ -1298,7 +1322,9 @@ fn sqlite_rows_open(
     wire_of(|| {
         let (sql, params) = statement(sql, params_wire)?;
         let params = params.unwrap_or_default();
-        crate::sched::native::foreign(|| os_impl::rows_open(db_id, &sql, &params, may_write != 0))
+        sqlite_place::run(true, move || {
+            os_impl::rows_open(db_id, &sql, &params, may_write != 0)
+        })
     })
 }
 
@@ -1309,7 +1335,7 @@ buffer_export! {
 }
 
 fn sqlite_rows_next(db_id: i64, number: i64, stop: u8) -> *mut ObjHeader {
-    wire_of(|| crate::sched::native::foreign(|| os_impl::rows_next(db_id, number, stop != 0)))
+    wire_of(|| sqlite_place::run(false, move || os_impl::rows_next(db_id, number, stop != 0)))
 }
 
 buffer_export! {
