@@ -10,6 +10,7 @@ pub mod kani_proofs;
 pub mod manifest;
 pub mod naming;
 mod registry;
+mod rust_dep;
 pub mod sema_bridge;
 pub mod shim_gen;
 pub mod summary;
@@ -28,12 +29,14 @@ pub use inventory::{
 pub use manifest::{
     AsyncRuntime, DependencySpec, DetailedDependency, ExportPolicy, FinchManifest, PackageSection,
     RustPackageConfig, WorkspaceSection, is_valid_package_name, is_workspace_only_manifest,
-    read_workspace_section_from_path, validate_rust_package_config, validate_target,
+    read_workspace_section_from_path, refuse_unused_dependency_keys, validate_rust_package_config,
+    validate_target,
 };
 pub use naming::{
     MappedFunction, MappedPackage, MappedParam, MappedType, MappedUnselectedItem, is_finch_keyword,
     map_package_names, snake_to_camel,
 };
+pub use rust_dep::{ResolvedRustDep, RustImport};
 pub use sema_bridge::{
     binding_summary_to_external_module, build_generated_wrapper_staticlib,
     build_rust_wrapper_staticlib, build_rust_wrapper_staticlib_with_options, finch_type_to_sema_ty,

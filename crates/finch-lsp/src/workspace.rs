@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use finch_abi::SupportedTarget;
 use finch_bindgen::{
-    BindingPackageSummary, DependencySpec, FinchManifest, RustPackageConfig, WorkspaceSection,
-    generate_rust_external_module, is_workspace_only_manifest, read_workspace_section_from_path,
+    BindingPackageSummary, DependencySpec, FinchManifest, ResolvedRustDep, RustImport,
+    RustPackageConfig, WorkspaceSection, is_workspace_only_manifest,
+    read_workspace_section_from_path,
 };
 use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, SourceMap, Span};
 use finch_sema::collect::SemaContext;
@@ -924,9 +925,12 @@ impl Workspace {
 pub struct PackageLoadExtras {
     /// Failed `[rust.<pkg>]` bindings (`rust_pkg -> diagnostic message`).
     pub rust_binding_errors: HashMap<String, String>,
-    /// Location of `[rust.<pkg>]` in `finch.toml` (`rust_pkg -> Location`).
+    /// The wrappers of the program. The names below are theirs, and two
+    /// packages can use one alias for different ones.
+    pub rust_bindings: Vec<ResolvedRustDep>,
+    /// Location of `[rust.<pkg>]` in `finch.toml` (`wrapper -> Location`).
     pub rust_module_locations: HashMap<String, Location>,
-    /// Exported opaque Rust type locations & docs (`(rust_pkg, finch_type_name) -> (Location, doc)`).
+    /// Exported opaque Rust type locations & docs (`(wrapper, finch_type_name) -> (Location, doc)`).
     pub rust_type_locations: HashMap<(String, String), (Location, Option<String>)>,
     /// Exported Rust function/method locations & docs keyed by unique C-ABI shim symbol.
     pub rust_func_locations: HashMap<String, (Location, Option<String>)>,
@@ -978,28 +982,31 @@ fn load_rust_bindings(
     extras: &mut PackageLoadExtras,
 ) {
     for (rust_pkg, rust_cfg) in &manifest.rust {
-        if let Some(existing) = external_modules
-            .iter_mut()
-            .find(|m| m.is_rust_binding && m.module_name == *rust_pkg)
-        {
-            existing.declare_rust_import(&manifest.package.name);
-            continue;
-        }
-        match generate_rust_external_module(manifest_dir, rust_pkg, rust_cfg, target) {
-            Ok((binding, mut external)) => {
-                external.declare_rust_import(&manifest.package.name);
+        let import = RustImport {
+            manifest_dir,
+            alias: rust_pkg,
+            config: rust_cfg,
+            target,
+        };
+        let known = extras.rust_bindings.len();
+        let registered = ResolvedRustDep::resolve(import).and_then(|dep| {
+            dep.register(
+                &manifest.package.name,
+                import,
+                &mut extras.rust_bindings,
+                external_modules,
+            )
+        });
+        match registered {
+            // Another package has the same binding.
+            Ok(_) if extras.rust_bindings.len() == known => {}
+            Ok(wrapper) => {
+                let summary = extras.rust_bindings[known].binding.summary.clone();
+                index_rust_binding_locations(manifest_dir, &wrapper, rust_cfg, &summary, extras);
                 extras.rust_module_locations.insert(
-                    rust_pkg.clone(),
+                    wrapper,
                     locate_manifest_rust_section(manifest_path, rust_pkg),
                 );
-                index_rust_binding_locations(
-                    manifest_dir,
-                    rust_pkg,
-                    rust_cfg,
-                    &binding.summary,
-                    extras,
-                );
-                external_modules.push(external);
             }
             Err(err) => {
                 extras.rust_binding_errors.insert(
@@ -1654,16 +1661,16 @@ fn run_full_analysis_with_extras_and_scope(
     let mut external_def_locations: HashMap<DefId, Location> = HashMap::new();
     let mut external_def_docs: HashMap<DefId, String> = HashMap::new();
 
-    for (&mid, scope) in &ctx.modules {
-        if let Some(loc) = extras.rust_module_locations.get(&scope.name) {
+    for (&mid, module) in &loaded.external_modules {
+        if let Some(loc) = extras.rust_module_locations.get(&module.package_name) {
             external_module_locations.insert(mid, loc.clone());
         }
     }
     for (&def_id, op) in &ctx.opaques {
-        if let Some(scope) = ctx.modules.get(&op.module_id)
+        if let Some(module) = loaded.external_modules.get(&op.module_id)
             && let Some((loc, doc)) = extras
                 .rust_type_locations
-                .get(&(scope.name.clone(), op.name.clone()))
+                .get(&(module.package_name.clone(), op.name.clone()))
         {
             external_def_locations.insert(def_id, loc.clone());
             if let Some(d) = doc {

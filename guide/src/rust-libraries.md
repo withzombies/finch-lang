@@ -157,8 +157,8 @@ console = { path = "console" }
 
 Its executable links the Rust code transitively. **Reject** `import native`
 in the application when only `console/finch.toml` declares `[rust.native]`. Each package
-chooses its own direct Rust imports. Two declarations that use the same
-alias in one executable must describe the same binding.
+chooses its own direct Rust imports. An alias belongs to the package that
+declares it, so two packages can both use `native` for different crates.
 
 ## How much should the wrapper do?
 

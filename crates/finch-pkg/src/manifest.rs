@@ -7,7 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use finch_abi::SupportedTarget;
-use finch_bindgen::{BindgenError, PackageSection, RustPackageConfig, validate_target};
+use finch_bindgen::{
+    BindgenError, PackageSection, RustPackageConfig, refuse_unused_dependency_keys, validate_target,
+};
 pub use finchc::scaffold::is_valid_package_name;
 use serde::{Deserialize, Serialize};
 
@@ -263,7 +265,16 @@ impl RawManifest {
                             version: d.version.clone().unwrap_or_else(|| "*".to_string()),
                         });
                     }
-                    WorkspaceDependencySpec::Detailed(_) => {}
+                    WorkspaceDependencySpec::Detailed(d) => {
+                        refuse_unused_dependency_keys(d.version.as_deref(), &d.features).map_err(
+                            |reason| ManifestError::InvalidDependencySpec {
+                                manifest_path: path.to_path_buf(),
+                                package: "[workspace.dependencies]".to_string(),
+                                dependency: dep_name.clone(),
+                                reason,
+                            },
+                        )?;
+                    }
                 }
             }
         }
@@ -330,6 +341,14 @@ fn validate_dep_table(
                         version: d.version.clone().unwrap_or_else(|| "*".to_string()),
                     });
                 }
+                refuse_unused_dependency_keys(d.version.as_deref(), &d.features).map_err(
+                    |reason| ManifestError::InvalidDependencySpec {
+                        manifest_path: manifest_path.to_path_buf(),
+                        package: pkg_name.to_string(),
+                        dependency: dep_name.clone(),
+                        reason,
+                    },
+                )?;
             }
         }
     }

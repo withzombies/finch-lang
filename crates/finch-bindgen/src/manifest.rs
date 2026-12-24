@@ -278,8 +278,45 @@ impl FinchManifest {
             validate_rust_package_config(pkg_name, cfg)?;
         }
 
+        let shared = self.workspace.iter().flat_map(|ws| &ws.dependencies);
+        for (name, spec) in self
+            .dependencies
+            .iter()
+            .chain(&self.dev_dependencies)
+            .chain(shared)
+        {
+            // An entry without a folder gets its own message later.
+            if let DependencySpec::Detailed(dep) = spec
+                && (dep.path.is_some() || dep.workspace == Some(true))
+            {
+                refuse_unused_dependency_keys(dep.version.as_deref(), &dep.features).map_err(
+                    |reason| BindgenError::ManifestValidation {
+                        package: None,
+                        message: format!("invalid dependency `{name}`: {reason}"),
+                    },
+                )?;
+            }
+        }
+
         Ok(())
     }
+}
+
+/// Refuses `version` and `features` in a dependency on a Finch package. Packages
+/// come from a folder and have no features, so these keys would do nothing.
+pub fn refuse_unused_dependency_keys(
+    version: Option<&str>,
+    features: &[String],
+) -> Result<(), String> {
+    if let Some(version) = version {
+        return Err(format!(
+            "`version = \"{version}\"` has no effect, because Finch uses the package in the folder as it is. Remove the key"
+        ));
+    }
+    if !features.is_empty() {
+        return Err("Finch packages have no features. Remove the key `features`".to_owned());
+    }
+    Ok(())
 }
 
 /// Returns `true` if `path` is a valid TOML `finch.toml` containing `[workspace]`
@@ -439,7 +476,7 @@ version = "0.1.0"
 
 [dependencies]
 http = "0.2"
-utils = { path = "../utils", features = ["fast"] }
+utils = { path = "../utils" }
 
 [rust.regex]
 crate = "regex"

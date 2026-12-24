@@ -132,7 +132,7 @@ can identify both unused and misplaced imports. An integration suite in `tests/`
 `finch check`, `finch build` and `finch run` skip development dependencies.
 Testing a package never loads its dependencies’ private test suites.
 
-> **Note:** Local `{ path = "..." }` and `{ workspace = true }` Finch dependencies and [Rust crate imports](rust-interop.md) are supported today. Remote third-party registry dependencies are not yet enabled; specifying a bare version string produces a diagnostic directing you to `{ path = "..." }` or `{ workspace = true }`.
+> **Note:** Local `{ path = "..." }` and `{ workspace = true }` Finch dependencies and [Rust crate imports](rust-interop.md) are supported today. Remote third-party registry dependencies are not yet enabled; specifying a bare version string produces a diagnostic directing you to `{ path = "..." }` or `{ workspace = true }`. A local dependency has no keys `version` and `features`. Finch uses the package in the folder as it is and refuses both.
 
 ## Multi-package workspaces
 

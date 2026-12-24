@@ -269,6 +269,9 @@ pub struct LoadedModule {
     pub resolved_imports: Vec<ModuleId>,
     /// Test edges are never merged into the production import table.
     pub resolved_test_imports: Vec<ModuleId>,
+    /// The module behind each imported name. Two packages can give the same
+    /// name to different Rust parts.
+    pub import_targets: HashMap<String, ModuleId>,
 }
 
 /// All parsed modules and source map ready for semantic collection.
@@ -607,6 +610,7 @@ fn load_package_input(
     let mut modules: BTreeMap<ModuleId, LoadedModule> = BTreeMap::new();
     let mut module_by_name: HashMap<String, ModuleId> = HashMap::new();
     let mut external_modules: HashMap<ModuleId, ExternalModuleSummary> = HashMap::new();
+    let mut rust_aliases: HashMap<&str, Vec<ModuleId>> = HashMap::new();
     let mut package_ids: HashMap<String, PackageId> = HashMap::new();
 
     package_ids.insert("std".to_string(), PackageId::STD);
@@ -633,6 +637,7 @@ fn load_package_input(
                 id
             });
         module_by_name.insert(ext.module_name.clone(), mid);
+        rust_aliases.entry(&ext.module_name).or_default().push(mid);
         external_modules.insert(mid, ext.clone());
     }
 
@@ -721,6 +726,7 @@ fn load_package_input(
                 raw_test_imports,
                 resolved_imports: Vec::new(),
                 resolved_test_imports: Vec::new(),
+                import_targets: HashMap::new(),
             },
         );
     }
@@ -738,15 +744,23 @@ fn load_package_input(
             .map(|edge| (edge, true));
         for ((imp_name, span), test_only) in ordinary.chain(tests) {
             let mut target = module_by_name.get(imp_name).copied();
-            if let Some(ext) = target.and_then(|id| external_modules.get(&id))
-                && ext.is_rust_binding
-                && let Some(abi) = &ext.rust_abi
-                && !abi.importers.is_empty()
-                && !abi.importers.contains(&loaded.package_name)
-            {
+            // The alias of a Rust part belongs to the package that declares it.
+            let is_private = |id: &ModuleId| {
+                external_modules.get(id).is_some_and(|ext| {
+                    ext.is_rust_binding
+                        && ext.rust_abi.as_ref().is_some_and(|abi| {
+                            !abi.importers.is_empty()
+                                && !abi.importers.contains(&loaded.package_name)
+                        })
+                })
+            };
+            if target.is_some_and(|id| is_private(&id)) {
                 // A dependency's private Rust alias must not shadow the
                 // standard library for any other package in this graph.
-                target = stdlib_module_id(imp_name);
+                target = rust_aliases
+                    .get(imp_name.as_str())
+                    .and_then(|ids| ids.iter().find(|id| !is_private(id)).copied())
+                    .or_else(|| stdlib_module_id(imp_name));
                 if target.is_none() {
                     bag.emit(
                         Diagnostic::error(format!("Rust module `{imp_name}` is private to another package"))
@@ -758,6 +772,7 @@ fn load_package_input(
                 }
             }
             if let Some(target_id) = target {
+                loaded.import_targets.insert(imp_name.clone(), target_id);
                 if target_id == loaded.id {
                     bag.emit(
                         Diagnostic::error(format!("module `{}` cannot import itself", loaded.name))
@@ -862,6 +877,7 @@ fn load_package_input(
                 raw_test_imports: Vec::new(),
                 resolved_imports,
                 resolved_test_imports: Vec::new(),
+                import_targets: HashMap::new(),
             },
         );
     }

@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use finch_abi::{ABI_VERSION, SupportedTarget};
-use finch_bindgen::{BindgenError, build_generated_wrapper_staticlib};
-use finch_codegen::{CodegenError, LinkError, LinkOptions, LinkedExecutable, link_executable};
+use finch_bindgen::{BindgenError, RustImport, build_generated_wrapper_staticlib};
+use finch_codegen::{CodegenError, LinkError, LinkOptions, LinkedExecutable, link_objects};
 use finch_diagnostics::ColorMode;
 use finch_sema::{
     ExternalModuleSummary, ImportGraph, ModuleInput, ModuleSummary, PackageInput, SemaConfig,
@@ -396,12 +396,10 @@ impl<'a> BuildSession<'a> {
             .native
             .link_options(self.ws, self.config, output, bindings)?;
         let fingerprint = fingerprint::binary(source_key, &options)?;
-        let options = if self.ws.target == SupportedTarget::MacOsArm64 && !self.config.release {
-            let name = output.file_name().unwrap_or_default().to_string_lossy();
-            options.with_keep_object(self.deps_dir().join(format!("{name}.finch.o")))
-        } else {
-            options
-        };
+        // The debugger on macOS reads this file. Everywhere, a build that finds
+        // only native code changed links it again.
+        let name = output.file_name().unwrap_or_default().to_string_lossy();
+        let options = options.with_keep_object(self.deps_dir().join(format!("{name}.finch.o")));
         Ok(BinaryLink {
             options,
             fingerprint,
@@ -577,24 +575,45 @@ impl<'a> BuildSession<'a> {
             });
         }
 
+        let object_key_path = deps_dir.join(format!("{}.object.key", bin.name));
+        let kept = candidate.as_ref().and_then(|link| {
+            let object = fs::read(link.options.keep_object.as_ref()?).ok()?;
+            let key = fs::read_to_string(&object_key_path).ok()?;
+            (key == fingerprint::object(&source_key, &object)).then_some(object)
+        });
+        let action = if kept.is_some() {
+            "  Linking"
+        } else {
+            "Compiling"
+        };
         self.status(format!(
-            "   Compiling {} v{} (bin `{}`)",
+            "   {action} {} v{} (bin `{}`)",
             pkg.name, pkg.version, bin.name
         ));
 
-        let sema = run_sema_reporting(&pkg_input, self.ws.target, ImportGraph::Production)?;
-        let compiled_obj = Product::Binary
-            .lower(sema, self.ws.target, self.config.release)?
-            .emit()?;
+        let object = match kept {
+            Some(object) => object,
+            None => {
+                let sema = run_sema_reporting(&pkg_input, self.ws.target, ImportGraph::Production)?;
+                Product::Binary
+                    .lower(sema, self.ws.target, self.config.release)?
+                    .emit()?
+                    .object_bytes
+            }
+        };
 
         let link = match candidate {
             Some(link) => link,
             None => self.prepare_binary_link(&binary_path, &rust_bindings, &source_key)?,
         };
-        let linked: LinkedExecutable = link_executable(&compiled_obj, &link.options)?;
+        let linked: LinkedExecutable = link_objects(&[&object], &link.options)?;
 
         fs::create_dir_all(&deps_dir)
             .map_err(DriverError::io("create deps directory", &deps_dir))?;
+        write_bytes_atomic(
+            &object_key_path,
+            fingerprint::object(&source_key, &object).as_bytes(),
+        )?;
         write_bytes_atomic(&fp_path, link.fingerprint.as_bytes())?;
 
         Ok(BuiltBinary {
@@ -758,16 +777,22 @@ impl<'a> DepCollector<'a> {
     ) -> Result<(), BuildError> {
         for (rust_alias, rust_cfg) in &pkg.rust_deps {
             let key = format!("{}:{rust_alias}", pkg.name);
+            let import = RustImport {
+                manifest_dir: &pkg.manifest_dir,
+                alias: rust_alias,
+                config: rust_cfg,
+                target,
+            };
             let resolved = if let Some(cached) = self.rust_cache.get(&key) {
                 cached.clone()
             } else {
-                let item =
-                    ResolvedRustBinding::resolve(&pkg.manifest_dir, rust_alias, rust_cfg, target)?;
+                let item = ResolvedRustBinding::resolve(import)?;
                 self.rust_cache.insert(key, item.clone());
                 item
             };
             resolved.register(
                 &pkg.name,
+                import,
                 &mut self.rust_bindings,
                 &mut self.external_modules,
             )?;

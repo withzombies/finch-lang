@@ -180,12 +180,13 @@ meter = { path = "../meter", version = "99.0.0" }
 # meter = { path = "../meter", features = ["does_not_exist"] }
 ```
 
-The [manifest parser](../crates/finch-pkg/src/manifest.rs) accepts the fields.
-The [workspace resolver](../crates/finch-pkg/src/workspace.rs) takes the path.
-The same problem occurred with an inherited workspace entry.
+The [manifest parser](../crates/finch-pkg/src/manifest.rs) accepted the fields and
+the [workspace resolver](../crates/finch-pkg/src/workspace.rs) took the path.
+The same problem occurred with an inherited workspace entry. **Repaired on 24 December 2026:**
+Finch now refuses both keys in a dependency on a Finch package.
 Cargo rejected a mismatched local version in the control, as its
 [path dependency rules](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html#multiple-locations)
-require. Finch could start by rejecting unsupported fields.
+require.
 
 ### What a clean Finch Agent build actually selected
 

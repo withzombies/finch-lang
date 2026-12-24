@@ -639,7 +639,7 @@ impl SemaContext {
                     crate::module_loader::stdlib_module_id(imp_name)
                         .or_else(|| loaded.module_by_name.get(imp_name).copied())
                 } else {
-                    loaded.module_by_name.get(imp_name).copied()
+                    lm.import_targets.get(imp_name).copied()
                 };
                 if let Some(target_id) = target_opt {
                     let short = imp_name.rsplit('.').next().unwrap_or(imp_name).to_string();
@@ -679,7 +679,7 @@ impl SemaContext {
                             .test_import_spans
                             .entry(key.to_owned())
                             .or_insert(*span);
-                        if let Some(&id) = loaded.module_by_name.get(name)
+                        if let Some(&id) = lm.import_targets.get(name)
                             && scope.test_imports.contains(&id)
                             && !scope.imported_names.contains_key(key)
                         {

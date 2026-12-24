@@ -9,77 +9,13 @@ use std::path::{Path, PathBuf};
 
 use finch_abi::{SupportedTarget, TargetError};
 use finch_bindgen::{
-    BindgenError, DependencySpec, FinchManifest, GeneratedPackageBinding, RustPackageConfig,
-    generate_rust_external_module, validate_target,
+    BindgenError, DependencySpec, FinchManifest, ResolvedRustDep, RustImport, validate_target,
 };
 use finch_sema::{
     ExternalModuleSummary, ImportGraph, ModuleInput, PackageInput, load_directory_input,
 };
 
 use crate::cache::DEFAULT_CACHE_DIR_NAME;
-
-/// A resolved `[rust.<pkg>]` dependency ready for semantic checking and
-/// post-sema `staticlib` archive compilation.
-#[derive(Debug, Clone)]
-pub struct ResolvedRustDep {
-    pub package_name: String,
-    pub binding: GeneratedPackageBinding,
-    pub external_module: ExternalModuleSummary,
-}
-
-impl ResolvedRustDep {
-    /// Link a wrapper once per program. Visibility follows the declaring
-    /// manifests, independently of which package was visited first.
-    pub fn register(
-        self,
-        importer: &str,
-        bindings: &mut Vec<Self>,
-        modules: &mut Vec<ExternalModuleSummary>,
-    ) -> Result<(), BindgenError> {
-        if let Some(other) = bindings
-            .iter()
-            .find(|d| d.package_name == self.package_name)
-        {
-            if self.binding != other.binding {
-                return Err(BindgenError::InvalidContract {
-                    package: self.package_name.clone(),
-                    message: format!(
-                        "conflicting `[rust.{}]` imports in one program. Use distinct aliases in finch.toml",
-                        self.package_name
-                    ),
-                });
-            }
-            if let Some(existing) = modules
-                .iter_mut()
-                .find(|m| m.is_rust_binding && m.module_name == self.package_name)
-            {
-                existing.declare_rust_import(importer);
-                return Ok(());
-            }
-        }
-        let mut module = self.external_module.clone();
-        module.declare_rust_import(importer);
-        modules.push(module);
-        bindings.push(self);
-        Ok(())
-    }
-
-    /// Resolve once for both semantic analysis and the eventual native link.
-    pub fn resolve(
-        manifest_dir: &Path,
-        package_name: &str,
-        config: &RustPackageConfig,
-        target: SupportedTarget,
-    ) -> Result<Self, BindgenError> {
-        let (binding, external_module) =
-            generate_rust_external_module(manifest_dir, package_name, config, target)?;
-        Ok(Self {
-            package_name: package_name.to_owned(),
-            binding,
-            external_module,
-        })
-    }
-}
 
 /// Mode under which a Finch input was loaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -434,10 +370,17 @@ fn collect_rust_deps(
     external_modules: &mut Vec<ExternalModuleSummary>,
     external_fingerprints: &mut BTreeMap<String, u64>,
 ) -> Result<(), ProjectError> {
-    for (pkg_name, rust_cfg) in &manifest.rust {
-        let dep = ResolvedRustDep::resolve(manifest_dir, pkg_name, rust_cfg, target)?;
-        external_fingerprints.insert(format!("rust:{pkg_name}"), dep.binding.summary.fingerprint);
-        dep.register(&manifest.package.name, rust_deps, external_modules)?;
+    for (alias, config) in &manifest.rust {
+        let import = RustImport {
+            manifest_dir,
+            alias,
+            config,
+            target,
+        };
+        let dep = ResolvedRustDep::resolve(import)?;
+        let fingerprint = dep.binding.summary.fingerprint;
+        let name = dep.register(&manifest.package.name, import, rust_deps, external_modules)?;
+        external_fingerprints.insert(format!("rust:{name}"), fingerprint);
     }
     Ok(())
 }

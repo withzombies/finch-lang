@@ -54,8 +54,9 @@ pub use driver::{
     test_interactive,
 };
 pub use finch_abi::SupportedTarget;
+pub use finch_bindgen::ResolvedRustDep;
 pub use finch_diagnostics::{ColorMode, DiagnosticBag, SourceMap};
-pub use project::{LoadedProject, ProjectError, ProjectKind, ResolvedRustDep, load_project};
+pub use project::{LoadedProject, ProjectError, ProjectKind, load_project};
 pub use runtime_locator::{
     FINCH_ALLOW_OTHER_RUNTIME_ENV, FINCH_RT_LIB_ENV, RUNTIME_LIB_NAME, RUNTIME_SOURCES,
     RuntimeLocateError, RuntimeSearchConfig, find_finch_workspace_root, locate_runtime_lib,

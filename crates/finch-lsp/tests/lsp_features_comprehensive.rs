@@ -1879,6 +1879,57 @@ func main() {
 }
 
 #[test]
+fn one_alias_in_two_packages_leads_to_the_rust_part_of_each() {
+    let tmp = TempDir::new().unwrap();
+    let source = "import dep\nimport native\n\nfunc main() {\n    let made = native.Handle.new()\n    print(made.get() + dep.number())\n}\n";
+    let dep_source = "import native\n\npub func number() -> Int { native.Handle.new().other() }\n";
+    for (name, method, dependencies, file, text) in [
+        (
+            "app",
+            "get",
+            "[dependencies]\ndep = { path = \"../dep\" }\n",
+            "main",
+            source,
+        ),
+        ("dep", "other", "", "lib", dep_source),
+    ] {
+        let dir = tmp.path().join(name);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(dir.join("rust/src")).unwrap();
+        let manifest = format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{dependencies}[rust.native]\ncrate = \"{name}_rs\"\npath = \"rust\"\nexports = \"*\"\n"
+        );
+        fs::write(dir.join("finch.toml"), manifest).unwrap();
+        fs::write(
+            dir.join("rust/Cargo.toml"),
+            format!("[package]\nname = \"{name}_rs\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("rust/src/lib.rs"),
+            format!(
+                "pub struct Handle {{ n: i64 }}\nimpl Handle {{\n    pub fn new() -> Self {{ Self {{ n: 1 }} }}\n    pub fn {method}(&self) -> i64 {{ self.n }}\n}}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(dir.join(format!("src/{file}.finch")), text).unwrap();
+    }
+    let app = tmp.path().join("app");
+    let uri = path_to_file_uri(&app.join("src/main.finch"));
+    let mut h = LspHarness::new(Some(path_to_file_uri(&app)));
+    h.open_clean(&uri, source);
+    for (place, file) in [
+        ("native\n", "app/finch.toml"),
+        ("Handle.new", "app/rust/src/lib.rs"),
+        ("new()", "app/rust/src/lib.rs"),
+        ("get()", "app/rust/src/lib.rs"),
+    ] {
+        let found = h.definition(&uri, find_pos(source, place)).expect(place);
+        assert!(found.uri.ends_with(file), "{place}: {}", found.uri);
+    }
+}
+
+#[test]
 fn document_highlight_and_refs_on_whitespace_return_empty() {
     let src = "func main() {\n    // comment\n    let x = 1\n    let _ = x\n}\n";
     let (_tmp, mut h, uri) = make_single_file_session(src);

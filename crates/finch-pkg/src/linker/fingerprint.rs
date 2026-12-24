@@ -106,6 +106,12 @@ pub(super) fn binary(source_key: &str, options: &LinkOptions) -> Result<String, 
     Ok(format!("{source_key} {}", hash.finish_hex()))
 }
 
+/// The contents belong to the key. A build that was stopped, or a second one at
+/// the same time, can leave the object of other sources behind.
+pub(super) fn object(source_key: &str, object: &[u8]) -> String {
+    format!("{source_key} {}", blake3::hash(object).to_hex())
+}
+
 /// Length-prefix variable-sized fields so two different sequences of
 /// paths and file contents cannot encode the same input.
 #[derive(Default)]

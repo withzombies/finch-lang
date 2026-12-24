@@ -886,7 +886,8 @@ fn warm_build_revalidates_the_runtime_at_the_same_path() {
     let replaced = run_finch(root, &args);
     assert_ok(&replaced, "relink with replacement runtime");
     let stderr = String::from_utf8_lossy(&replaced.stderr);
-    assert!(stderr.contains("Compiling sample"), "{stderr}");
+    assert!(stderr.contains("Linking sample"), "{stderr}");
+    assert!(!stderr.contains("Compiling sample"), "{stderr}");
     assert_fresh();
     let program = Command::new(root.join("target/debug/sample"))
         .current_dir(root)
@@ -907,6 +908,7 @@ fn warm_build_revalidates_the_runtime_at_the_same_path() {
     );
     assert!(!stderr.contains("Fresh sample"), "{stderr}");
     assert!(!stderr.contains("Compiling sample"), "{stderr}");
+    assert!(!stderr.contains("Linking sample"), "{stderr}");
     fs::remove_file(&archive).expect("remove runtime");
     let missing = run_finch(root, &args);
     assert!(!missing.status.success());
