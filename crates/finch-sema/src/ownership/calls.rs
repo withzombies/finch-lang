@@ -19,6 +19,15 @@ pub(super) fn target_def(target: &CallTarget) -> Option<DefId> {
 }
 
 impl<'a> Checker<'a> {
+    /// Whether every block that `callee` can hold was checked where it was made
+    /// to keep its reader. An unpacked enum case can hold one that was not.
+    fn is_checked_callback(&self, callee: &HirExpr) -> bool {
+        match callee.kind {
+            HirExprKind::Local(id) => self.local(id).is_some_and(|l| l.is_param && !l.is_var),
+            _ => true,
+        }
+    }
+
     pub(super) fn requires_ownership(
         &self,
         def: DefId,
@@ -271,10 +280,14 @@ impl<'a> Checker<'a> {
             let param = sig.and_then(|s| s.params.get(i));
             let cb = imported.and_then(|s| s.get(i));
             let moved = matches!(arg.kind, HirExprKind::Move { .. });
+            let in_case = matches!(target, CallTarget::EnumVariant { .. });
             let body_loans = response_body_loan_params(self.ctx, param.map_or(&arg.ty, |p| &p.ty));
-            let with_body =
-                !body_loans.is_empty() || !response_body_loan_params(self.ctx, &arg.ty).is_empty();
-            if with_cursor || with_body {
+            let with_body = !in_case
+                && (!body_loans.is_empty()
+                    || !response_body_loan_params(self.ctx, &arg.ty).is_empty());
+            if in_case {
+                self.callback = CallbackUse::EnumCase;
+            } else if with_cursor || with_body {
                 self.callback = if with_cursor {
                     CallbackUse::WithCursor
                 } else {
@@ -301,9 +314,7 @@ impl<'a> Checker<'a> {
                         HirExprKind::Closure { .. } | HirExprKind::FuncRef { .. } => true,
                         // Forwarding an immutable callback parameter is safe because every caller of
                         // the enclosing function is checked by the same parameter-type rule.
-                        HirExprKind::Local(local_id) => self
-                            .local(local_id)
-                            .is_some_and(|l| l.is_param && !l.is_var),
+                        HirExprKind::Local(_) => self.is_checked_callback(unwrapped),
                         _ => false,
                     }
                 };
@@ -459,6 +470,7 @@ impl<'a> Checker<'a> {
             // Every callback parameter carrying a scoped `BodyReader` is verified
             // at creation not to retain or return that borrowed reader.
             let indirect_lends_body = matches!(target, CallTarget::Indirect)
+                && callee.is_some_and(|c| self.is_checked_callback(c))
                 && callee
                     .and_then(|c| match &c.ty {
                         Ty::Fn { params, .. } => params.get(index),

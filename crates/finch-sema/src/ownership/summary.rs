@@ -256,32 +256,17 @@ pub(super) fn is_response_body(ctx: &SemaContext, ty: &Ty) -> bool {
     is_std_http_class(ctx, ty, "BodyReader")
 }
 
+/// Whether a callback that receives a `ty` borrows a body. A type of the program
+/// with a reader in one of its fields is an ordinary value: whoever puts a
+/// borrowed reader into one keeps the loan of that reader.
 pub(super) fn carries_response_body(ctx: &SemaContext, ty: &Ty) -> bool {
-    carries_response_body_in(ctx, ty, &mut StoredFields::default())
-}
-
-fn carries_response_body_in(ctx: &SemaContext, ty: &Ty, visiting: &mut StoredFields) -> bool {
-    if is_response_body(ctx, ty) {
-        return true;
-    }
-    if is_std_http_class(ctx, ty, "ResponseStream") {
-        // ResponseStream owns its internal BodyReader and lends it via `use`.
-        return false;
-    }
     match ty {
-        Ty::Optional(t) | Ty::Set(t) | Ty::Array(t) => carries_response_body_in(ctx, t, visiting),
+        Ty::Optional(t) | Ty::Set(t) | Ty::Array(t) => carries_response_body(ctx, t),
         Ty::Result { ok: k, err: v } | Ty::Dict(k, v) => {
-            carries_response_body_in(ctx, k, visiting) || carries_response_body_in(ctx, v, visiting)
+            carries_response_body(ctx, k) || carries_response_body(ctx, v)
         }
-        Ty::Tuple(fields) => fields
-            .iter()
-            .any(|f| carries_response_body_in(ctx, &f.ty, visiting)),
-        Ty::Class { .. } | Ty::Struct { .. } | Ty::Enum { .. } => {
-            visiting.any(ctx, ty, |field, path| {
-                carries_response_body_in(ctx, field, path)
-            })
-        }
-        _ => false,
+        Ty::Tuple(fields) => fields.iter().any(|f| carries_response_body(ctx, &f.ty)),
+        _ => is_response_body(ctx, ty),
     }
 }
 

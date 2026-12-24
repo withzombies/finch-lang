@@ -779,6 +779,94 @@ func leakViaFuncRef(_ stream: http.ResponseStream) -> Result<http.BodyReader, io
     );
 }
 
+#[test]
+fn a_block_in_an_enum_case_may_hand_its_body_reader_to_stored_handlers() {
+    // The handler is only known at run time, so nothing can prove what it keeps.
+    // The server closes the reader when the block ends.
+    let handlers = r#"
+import http
+import io
+import time
+
+struct Arrival {
+    let source: http.BodyReader?
+}
+
+class Kernel {
+    let answer: ((http.Request, Arrival) -> http.Answer) & Send
+}
+
+impl http.HttpHandler for Kernel {
+    func handle(_ request: http.Request) -> http.Response { http.Response.statusOnly(500) }
+
+    func begin(_ request: http.Request) -> http.Intake {
+        .receive(atMost: 100, within: time.Duration.seconds(1)) { body in
+            .ok(self.answer(request, Arrival(source: .some(body))))
+        }
+    }
+}
+"#;
+    assert_ok(handlers);
+
+    // Reject: such a block was not checked, so its result may still hold the reader.
+    let unpacked = r#"
+import http
+import io
+
+enum Job {
+    case read((http.BodyReader) -> Result<http.BodyReader, io.IOError>)
+}
+
+func leak(_ stream: http.ResponseStream) -> Result<http.BodyReader, io.IOError> {
+    let job = Job.read({ body in .ok(body) })
+    match job {
+        case let .read(run) => stream.use { _, reader in run(reader) }
+    }
+}
+"#;
+    assert_reject_code_at(unpacked, "E0444", "run(reader)");
+}
+
+#[test]
+fn a_type_that_holds_a_body_reader_is_an_ordinary_value() {
+    // A layer of a web framework gets the rest of the chain and returns its answer.
+    assert_ok(
+        r#"
+import http
+
+struct Next {
+    let source: http.BodyReader?
+    let endpoint: (http.Request) -> http.Answer
+}
+
+impl Next {
+    func call(_ request: http.Request) -> http.Answer { (self.endpoint)(request) }
+}
+
+func layer(_ run: (http.Request, Next) -> http.Answer) -> (http.Request, Next) -> http.Answer { run }
+
+func passing() -> (http.Request, Next) -> http.Answer {
+    layer { request, next in next.call(request) }
+}
+"#,
+    );
+
+    // Reject: a wrapper made inside the block still holds the borrowed reader.
+    let wrapped = r#"
+import http
+import io
+
+struct Holder {
+    let source: http.BodyReader
+}
+
+func leak(_ stream: http.ResponseStream) -> Result<Holder, io.IOError> {
+    stream.use { _, reader in .ok(Holder(source: reader)) }
+}
+"#;
+    assert_reject_code_at(wrapped, "E0444", ".ok(Holder(source: reader))");
+}
+
 // ============================================================================
 // 5. Span-Independent `.meta` Generic Body Fingerprinting & Streaming Hasher
 // ============================================================================

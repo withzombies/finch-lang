@@ -375,7 +375,7 @@ impl<'a> Checker<'a> {
                                 "call the response method directly so the callback can be checked",
                             ),
                     );
-                } else {
+                } else if callback != CallbackUse::EnumCase {
                     let body_loans = response_body_loan_params(self.ctx, &expr.ty);
                     if !body_loans.is_empty() {
                         let safe = self.summary(*def_id).is_some_and(|s| {
@@ -461,9 +461,9 @@ impl<'a> Checker<'a> {
                 let mut roots = Roots::new();
                 let saved_captures = self.borrowed_captures.clone();
                 let saved_outer = self.outer_captures.clone();
-                let lends_body = params
-                    .iter()
-                    .any(|p| carries_response_body(self.ctx, &p.ty));
+                let is_loan =
+                    |ty| callback != CallbackUse::EnumCase && carries_response_body(self.ctx, ty);
+                let lends_body = params.iter().any(|p| is_loan(&p.ty));
                 let lends = matches!(
                     callback,
                     CallbackUse::WithCursor | CallbackUse::WithResponseBody
@@ -496,7 +496,7 @@ impl<'a> Checker<'a> {
                         if !cap.is_consumed {
                             self.borrowed_captures.insert(cap.local);
                         }
-                        if callback == CallbackUse::Stored
+                        if matches!(callback, CallbackUse::Stored | CallbackUse::EnumCase)
                             || (callback != CallbackUse::Spawn && *escapes)
                         {
                             self.emit(
@@ -541,9 +541,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 for param in params {
-                    let root = if callback == CallbackUse::WithCursor
-                        || carries_response_body(self.ctx, &param.ty)
-                    {
+                    let root = if callback == CallbackUse::WithCursor || is_loan(&param.ty) {
                         Origin::Borrow(BorrowKind::Traversal, param.local_id)
                     } else {
                         Origin::parameter(param.local_id, &param.ty)
@@ -584,7 +582,7 @@ impl<'a> Checker<'a> {
                 }
                 self.closure_returns = outer_returns;
                 self.turn = outer_turn;
-                if !*escapes && callback != CallbackUse::Stored {
+                if !*escapes && !matches!(callback, CallbackUse::Stored | CallbackUse::EnumCase) {
                     roots.retain(|r| {
                         !matches!(r, Origin::Borrow(..)) || returned_from_closure.contains(r)
                     });

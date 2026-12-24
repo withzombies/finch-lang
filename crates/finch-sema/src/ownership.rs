@@ -386,6 +386,11 @@ struct LoopFlow {
 enum CallbackUse {
     #[default]
     Stored,
+    /// Kept in an enum case, such as `http.Intake.receive`. A server runs such a
+    /// block and closes its reader at the end, so the reader may go to handlers
+    /// that are only known at run time. Code that unpacks the case must not rely
+    /// on this block: see `Checker::is_checked_callback`.
+    EnumCase,
     Immediate,
     Spawn,
     WithCursor,
