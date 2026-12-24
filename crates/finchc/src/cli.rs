@@ -39,8 +39,8 @@ pub enum Command {
     DumpMir(DumpMirArgs),
     /// `finchc dump-clif <path> [--release] [--target <name>]`
     DumpClif(DumpMirArgs),
-    /// `finchc --version` / `-V`
-    Version,
+    /// `finchc --version [--verbose]` / `-V`
+    Version { verbose: bool },
     /// `finchc --help` / `-h` (optionally for a specific subcommand)
     Help(Option<String>),
 }
@@ -177,12 +177,13 @@ where
     let rest = &items[1..];
     match first {
         "--version" | "-V" => {
-            if let Some(extra) = rest.first() {
+            let verbose = matches!(rest.first().map(String::as_str), Some("-v" | "--verbose"));
+            if let Some(extra) = rest.get(usize::from(verbose)) {
                 return Err(CliError::new(format!(
                     "unexpected argument `{extra}` after `{first}`"
                 )));
             }
-            Ok(Command::Version)
+            Ok(Command::Version { verbose })
         }
         "--help" | "-h" | "help" => Ok(Command::Help(rest.first().cloned())),
         "build" => finish(first, parse_build(rest), Command::Build),
@@ -541,7 +542,7 @@ Commands:
   dump-clif <path>     Print verified Cranelift IR for inspection
 
 Global options:
-  -V, --version        Print version information
+  -V, --version        Print version information (`--verbose` adds the runtime sources)
   -h, --help           Print help information",
             crate::version_string()
         ),
@@ -678,7 +679,15 @@ mod tests {
                 target: None,
             })
         );
-        assert_eq!(parse_args(["--version"]).unwrap(), Command::Version);
+        assert_eq!(
+            parse_args(["--version"]).unwrap(),
+            Command::Version { verbose: false }
+        );
+        assert_eq!(
+            parse_args(["-V", "--verbose"]).unwrap(),
+            Command::Version { verbose: true }
+        );
+        parse_args(["--version", "--verbose", "extra"]).unwrap_err();
         assert_eq!(parse_args(["--help"]).unwrap(), Command::Help(None));
         assert_eq!(
             parse_args(["build", "--help"]).unwrap(),

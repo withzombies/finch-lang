@@ -1008,7 +1008,11 @@ fn cli_help_version_and_archive_meta_verification() {
 
     let ver = run_finch(tmp.path(), &["--version"]);
     assert_ok(&ver, "finch --version");
-    assert!(String::from_utf8_lossy(&ver.stdout).starts_with("finch "));
+    let banner = String::from_utf8_lossy(&ver.stdout).into_owned();
+    assert!(banner.starts_with("finch ") && banner.lines().count() == 1);
+    let ver = run_finch(tmp.path(), &["--version", "--verbose"]);
+    let sources = format!("runtime sources: {}\n", finchc::RUNTIME_SOURCES);
+    assert_eq!(String::from_utf8_lossy(&ver.stdout), banner + &sources);
 
     let help = run_finch(tmp.path(), &["help", "build"]);
     assert_ok(&help, "finch help build");

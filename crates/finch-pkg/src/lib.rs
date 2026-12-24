@@ -116,8 +116,11 @@ impl std::error::Error for AppError {}
 /// Executes a parsed [`Command`] from `cwd`, returning the process exit code.
 pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32, AppError> {
     match cmd {
-        Command::Version => {
+        Command::Version { verbose } => {
             println!("{}", version_string());
+            if verbose {
+                println!("runtime sources: {}", finchc::RUNTIME_SOURCES);
+            }
             Ok(0)
         }
         Command::Help(topic) => {

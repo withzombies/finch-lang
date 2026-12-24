@@ -79,6 +79,14 @@ fn version_and_help_flags_succeed() {
     assert!(ver.status.success());
     let stdout = String::from_utf8_lossy(&ver.stdout);
     assert!(stdout.starts_with("finchc "), "got: {stdout}");
+    assert_eq!(stdout.lines().count(), 1, "scripts read this line");
+
+    let ver = run_finchc(&["--version", "--verbose"], None);
+    let sources = format!("runtime sources: {}\n", finchc::RUNTIME_SOURCES);
+    assert_eq!(
+        String::from_utf8_lossy(&ver.stdout),
+        stdout + sources.as_str()
+    );
 
     let help = run_finchc(&["--help"], None);
     assert!(help.status.success());

@@ -37,8 +37,11 @@ fn main() -> ExitCode {
 
 fn dispatch(cmd: Command, color: ColorMode) -> Result<u8, DriverError> {
     match cmd {
-        Command::Version => {
+        Command::Version { verbose } => {
             println!("{}", version_string());
+            if verbose {
+                println!("runtime sources: {}", finchc::RUNTIME_SOURCES);
+            }
             Ok(0)
         }
         Command::Help(topic) => {

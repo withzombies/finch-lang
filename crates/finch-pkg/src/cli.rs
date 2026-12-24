@@ -24,7 +24,7 @@ pub enum Command {
     Tree(TreeArgs),
     Clean(CleanArgs),
     Lsp(LspArgs),
-    Version,
+    Version { verbose: bool },
     Help(Option<String>),
 }
 
@@ -230,7 +230,9 @@ where
     match first.as_str() {
         "-h" | "--help" => Ok(Command::Help(None)),
         "help" => Ok(Command::Help(rest.first().cloned())),
-        "-V" | "--version" | "version" => Ok(Command::Version),
+        "-V" | "--version" | "version" => Ok(Command::Version {
+            verbose: rest.iter().any(|arg| arg == "-v" || arg == "--verbose"),
+        }),
         "new" => finish("new", parse_new(rest), Command::New),
         "init" => finish("init", parse_init(rest), Command::Init),
         "check" => finish("check", parse_check(rest), Command::Check),
@@ -293,7 +295,7 @@ pub fn render_help(topic: Option<&str>) -> String {
             "  lsp      Start the `finch-lsp` language server\n",
             "  help     Print help for `finch` or a subcommand\n\n",
             "Options:\n",
-            "  -V, --version    Print version information\n",
+            "  -V, --version    Print version information (`--verbose` adds the runtime sources)\n",
             "  -h, --help       Print help information\n",
         )
         .to_string(),
