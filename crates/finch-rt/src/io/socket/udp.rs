@@ -8,6 +8,7 @@ use rustix::buffer::spare_capacity;
 use rustix::net::{RecvFlags, recvfrom};
 use socket2::SockRef;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket as Native};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// A standard UDP datagram fits in the 16-bit IP payload length, minus
@@ -180,9 +181,14 @@ impl UdpSocket {
         self.send_packet(bytes, Some(destination))
     }
 
+    /// A packet leaves in one system call, so tasks that share a socket do not
+    /// wait for each other. Only a full socket needs the turn, since the poller
+    /// keeps one waiter for each direction.
     fn send_packet(&self, bytes: &[u8], destination: Option<SocketAddr>) -> Result<(), IoError> {
-        let cb = self.inner.poller.as_ref().map(|(_, _, cb)| cb);
-        let _turn = acquire_direction_turn(&self.inner.write_dir, cb)?;
+        crate::io::deadline::check_cancellation()?;
+        if self.inner.closed.load(Ordering::Acquire) {
+            return Err(IoError::Closed);
+        }
         // Never let send_to bypass connected-socket peer filtering. Some
         // kernels honor a different destination and others silently ignore it.
         match (self.peer, destination) {
@@ -193,18 +199,25 @@ impl UdpSocket {
         if bytes.len() > MAX_DATAGRAM {
             return Err(IoError::Os(libc::EMSGSIZE));
         }
+        let attempt = |socket: &Native| {
+            let sent = retry(|| match destination {
+                Some(address) => socket.send_to(bytes, address),
+                None => socket.send(bytes),
+            })?;
+            if sent == bytes.len() {
+                Ok(())
+            } else {
+                Err(IoError::Os(libc::EIO))
+            }
+        };
+        match self.with_native(attempt) {
+            Err(IoError::WouldBlock) => {}
+            done => return done,
+        }
+        let cb = self.inner.poller.as_ref().map(|(_, _, cb)| cb);
+        let _turn = acquire_direction_turn(&self.inner.write_dir, cb)?;
         self.inner
-            .wait_for_readiness(PollDirection::Write, None, |socket| {
-                let sent = retry(|| match destination {
-                    Some(address) => socket.send_to(bytes, address),
-                    None => socket.send(bytes),
-                })?;
-                if sent == bytes.len() {
-                    Ok(())
-                } else {
-                    Err(IoError::Os(libc::EIO))
-                }
-            })
+            .wait_for_readiness(PollDirection::Write, None, attempt)
     }
 
     /// An oversized packet is consumed and reported as a size error. Reading
@@ -318,5 +331,36 @@ fn retry<T>(mut operation: impl FnMut() -> std::io::Result<T>) -> Result<T, IoEr
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             result => return result.map_err(dial::io_error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// One task that waits for room must not hold up a packet that fits.
+    #[test]
+    fn a_send_does_not_wait_for_the_turn_of_another() {
+        let here = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let receiver = UdpSocket::bind(here).expect("bind receiver");
+        let sender = UdpSocket::bind(here).expect("bind sender");
+        let to = receiver.local_addr().expect("address");
+        let turn = acquire_direction_turn(&sender.inner.write_dir, None).expect("turn");
+        let (tell, told) = mpsc::channel();
+        let other = sender.clone();
+        let task = std::thread::spawn(move || tell.send(other.send_to(b"hello", to)));
+        let sent = told.recv_timeout(Duration::from_secs(5));
+        drop(turn);
+        task.join().expect("join").expect("tell");
+        assert_eq!(sent, Ok(Ok(())), "the packet waited for the turn");
+        assert_eq!(
+            receiver.receive(16).map(|(bytes, _)| bytes),
+            Ok(b"hello".to_vec())
+        );
+
+        sender.close();
+        assert_eq!(sender.send_to(b"late", to), Err(IoError::Closed));
     }
 }

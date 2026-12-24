@@ -376,9 +376,12 @@ func main() {
 
 A read and a write can proceed at the same time. Two readers take
 turns, each receiving its own packet. Cancelling a waiting reader lets
-another reader proceed. `withUdpSocket` closes the socket when its
-block exits, including on error or cancellation. If you already have a
-bound or connected socket, `socket.use { peer in … }` does the same. See the
+another reader proceed. Tasks that share a socket do not wait for each
+other when they send. A send waits only while the system has no room for
+another packet, and the packets of one task leave in order.
+`withUdpSocket` closes the socket when its block exits, including on error
+or cancellation. If you already have a bound or connected socket,
+`socket.use { peer in … }` does the same. See the
 [UDP echo example](../files-and-networking.md#sending-a-udp-datagram)
 for a client and a server.
 
