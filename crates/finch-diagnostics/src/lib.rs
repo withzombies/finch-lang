@@ -10,7 +10,7 @@ pub mod source_map;
 pub mod span;
 
 pub use diagnostic::{
-    Diagnostic, DiagnosticBag, DiagnosticCode, Label, LabelStyle, Severity, Suggestion,
+    Diagnostic, DiagnosticBag, DiagnosticCode, Label, LabelStyle, Severity, Suggestion, TextEdit,
 };
 pub use emitter::{
     ColorMode, DiagnosticEmitter, render_ansi, render_bag_ansi, render_bag_plain, render_plain,

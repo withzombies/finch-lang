@@ -1,6 +1,7 @@
-//! Offer lint edits for the current document revision. The editor owns
+//! Offer lint edits and safe repairs for the current document revision. The editor owns
 //! version checks, applying edits, undo and saving the document.
 
+use finch_diagnostics::TextEdit;
 use serde_json::{Value, json};
 
 use crate::position::span_to_range;
@@ -36,11 +37,54 @@ pub fn quick_fixes(
     else {
         return Vec::new();
     };
-    if file.source() != doc.text || snap.diagnostics.has_errors() {
+    if file.source() != doc.text {
         return Vec::new();
     }
+    let action = |title: String, diagnostic: Value, edits: Vec<Value>| {
+        let edit = if document_changes {
+            json!({"documentChanges": [{
+                "textDocument": {"uri": uri, "version": doc.version},
+                "edits": edits,
+            }]})
+        } else {
+            json!({"changes": {(uri): edits}})
+        };
+        json!({
+            "title": title,
+            "kind": "quickfix",
+            "diagnostics": [diagnostic],
+            "edit": edit,
+        })
+    };
+    let change = |span, text: &str| json!({"range": span_to_range(file, span), "newText": text});
 
     let mut actions = Vec::new();
+    // The rules wait until the errors are gone. Offer the repairs of errors.
+    for error in snap
+        .diagnostics
+        .diagnostics()
+        .iter()
+        .filter(|d| d.is_error())
+    {
+        let (Some(edits), Some(primary)) = (error.safe_edits(), error.primary_span()) else {
+            continue;
+        };
+        if primary.file != file.id() || edits.iter().any(|edit| edit.span.file != file.id()) {
+            continue;
+        }
+        let range = span_to_range(file, primary);
+        if !intersects(params.range, range) {
+            continue;
+        }
+        actions.push(action(
+            repair_title(file.source(), edits),
+            json!(diagnostic_for_span(&snap, error, primary, range, "finch")),
+            edits.iter().map(|e| change(e.span, &e.text)).collect(),
+        ));
+    }
+    if snap.diagnostics.has_errors() {
+        return actions;
+    }
     for fix in snap
         .lints
         .fixes
@@ -59,26 +103,44 @@ pub fn quick_fixes(
         }) else {
             continue;
         };
-        let change = json!({
-            "range": span_to_range(file, fix.span),
-            "newText": fix.replacement,
-        });
-        let edit = if document_changes {
-            json!({"documentChanges": [{
-                "textDocument": {"uri": uri, "version": doc.version},
-                "edits": [change],
-            }]})
-        } else {
-            json!({"changes": {(uri): [change]}})
-        };
-        actions.push(json!({
-            "title": format!("{} ({})", fix.code.summary().trim_end_matches('.'), fix.code),
-            "kind": "quickfix",
-            "diagnostics": [diagnostic_for_span(&snap, diagnostic, fix.primary, range, "finch-lint")],
-            "edit": edit,
-        }));
+        actions.push(action(
+            format!(
+                "{} ({})",
+                fix.code.summary().trim_end_matches('.'),
+                fix.code
+            ),
+            json!(diagnostic_for_span(
+                &snap,
+                diagnostic,
+                fix.primary,
+                range,
+                "finch-lint"
+            )),
+            vec![change(fix.span, &fix.replacement)],
+        ));
     }
     actions
+}
+
+/// Show a short result, as in "Write `.some(n)`".
+fn repair_title(source: &str, edits: &[TextEdit]) -> String {
+    let mut text = String::new();
+    let mut at = None;
+    for edit in edits {
+        let range = edit.span.range();
+        if let Some(at) = at {
+            text.push_str(source.get(at..range.start).unwrap_or_default());
+        }
+        text.push_str(&edit.text);
+        at = Some(range.end);
+    }
+    if text.len() <= 48 && !text.contains('\n') {
+        format!("Write `{text}`")
+    } else {
+        let first = edits.first().map_or("", |edit| edit.text.as_str());
+        let last = edits.last().map_or("", |edit| edit.text.as_str());
+        format!("Write `{first}...{last}`")
+    }
 }
 
 fn intersects(selection: Range, warning: Range) -> bool {

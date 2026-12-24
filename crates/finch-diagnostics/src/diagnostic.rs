@@ -122,6 +122,13 @@ impl Label {
     }
 }
 
+/// Replace the text at `span`, or insert before it when the span is empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextEdit {
+    pub span: Span,
+    pub text: String,
+}
+
 /// Actionable fix-it or help suggestion attached to a [`Diagnostic`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Suggestion {
@@ -131,6 +138,10 @@ pub struct Suggestion {
     pub span: Option<Span>,
     /// Optional replacement source text.
     pub replacement: Option<String>,
+    /// Changes in source order that a tool may make without asking. Only
+    /// [`Suggestion::safe_fix`] fills this in, for an error that has exactly
+    /// one repair with exactly one meaning. A `replacement` is just advice.
+    pub edits: Vec<TextEdit>,
 }
 
 impl Suggestion {
@@ -140,6 +151,15 @@ impl Suggestion {
             message: message.into(),
             span: None,
             replacement: None,
+            edits: Vec::new(),
+        }
+    }
+
+    /// Creates a suggestion that `finch lint --fix` and the editor may apply.
+    pub fn safe_fix(message: impl Into<String>, edits: Vec<TextEdit>) -> Self {
+        Self {
+            edits,
+            ..Self::help(message)
         }
     }
 
@@ -149,6 +169,7 @@ impl Suggestion {
             message: message.into(),
             span: Some(span),
             replacement: Some(replacement.into()),
+            edits: Vec::new(),
         }
     }
 }
@@ -243,6 +264,14 @@ impl Diagnostic {
     pub fn with_help(mut self, message: impl Into<String>) -> Self {
         self.suggestions.push(Suggestion::help(message));
         self
+    }
+
+    /// The repair that a tool may make without asking, if there is one.
+    pub fn safe_edits(&self) -> Option<&[TextEdit]> {
+        self.suggestions
+            .iter()
+            .map(|s| s.edits.as_slice())
+            .find(|edits| !edits.is_empty())
     }
 
     /// Returns the first primary span, or falls back to the first label span.

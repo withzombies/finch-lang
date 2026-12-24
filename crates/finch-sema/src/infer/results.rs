@@ -184,7 +184,7 @@ impl FnChecker<'_> {
             if let Some(pt) = case.payload.get(i) {
                 self.unify_into_subst(pt, &ha.ty, &mut subst);
                 let resolved = pt.substitute(&subst, None);
-                self.check_assignable(&resolved, &ha.ty, a.span, "enum payload");
+                self.check_argument_fits(&resolved, &ha, a, "enum payload");
             }
             hargs.push(ha);
         }
@@ -249,9 +249,8 @@ impl FnChecker<'_> {
             && let Some(tail) = &body.tail_expr
             && !tail.ty.is_never()
         {
-            let span = tail.span;
             complete_block(self.ctx, &mut body, &returned);
-            self.check_assignable(&returned, &body.ty, span, "return value");
+            self.check_body_fits(&returned, &body);
         }
         let result = if let Some(ty) = explicit {
             ty

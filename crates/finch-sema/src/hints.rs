@@ -141,11 +141,18 @@ pub(crate) fn property(receiver: &Ty, name: &str) -> Option<&'static str> {
     }
 }
 
+pub(crate) const WRAP: &str = "Finch does not wrap values for you. Write `.some(value)`";
+
 /// `payload` is true when the value could fill the expected optional, and
-/// `optional` when the found optional holds the expected type.
-pub(crate) fn wrapping(payload: bool, optional: bool) -> Option<&'static str> {
-    if payload {
-        Some("Finch does not wrap values for you. Write `.some(value)`")
+/// `optional` when the found optional holds the expected type. In a `nested`
+/// optional such as `Int??` the outer and the inner `nil` mean different things.
+pub(crate) fn wrapping(payload: bool, optional: bool, nested: bool) -> Option<&'static str> {
+    if payload && nested {
+        Some(
+            "this is an optional already. `.some(value)` says that there is an entry, even if `value` is `nil`. To pass on a missing entry, unwrap it and return `nil`",
+        )
+    } else if payload {
+        Some(WRAP)
     } else if optional {
         Some("unwrap it with `guard let`, `if let` or a `??` fallback")
     } else {

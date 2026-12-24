@@ -244,13 +244,11 @@ pub fn lint(args: &LintArgs) -> Result<LintOutcome, DriverError> {
         let plan =
             finch_lint::fixes::FixPlan::prepare([(&project.package_input, &user_files)], &config)
                 .map_err(DriverError::LintFix)?;
-        if args.dry_run {
-            plan.preview()
-        } else {
-            let report = plan.write().map_err(DriverError::LintFix)?;
+        let report = plan.finish(args.dry_run).map_err(DriverError::LintFix)?;
+        if plan.checks_edited_text(args.dry_run) {
             plan.overlay(&mut project.package_input);
-            report
         }
+        report
     } else {
         String::new()
     };

@@ -111,6 +111,9 @@ impl Projection {
             }
             for suggestion in &mut diagnostic.suggestions {
                 suggestion.span = suggestion.span.map(project);
+                for edit in &mut suggestion.edits {
+                    edit.span = project(edit.span);
+                }
             }
             sorted.emit(diagnostic);
         }

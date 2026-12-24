@@ -111,3 +111,33 @@ fn extended_design_advice_has_no_editor_rewrite() {
         assert_eq!(find_response(&frames, 2)["result"], json!([]));
     }
 }
+
+#[test]
+fn a_missing_some_is_offered_while_the_file_has_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let uri = path_to_file_uri(&tmp.path().join("demo.finch"));
+    let src = "func one() -> Int? {\n    return 1\n}\nfunc main() {\n    let x = one()\n    print(x == 1)\n    print(missing)\n}\n";
+    let (_, frames) = drive_lsp(&[
+        init_msg(tmp.path()),
+        did_open_msg(&uri, src),
+        request(&uri, 2, find_position(src, "1\n}"), "quickfix"),
+        request(&uri, 3, find_position(src, "1)"), "quickfix"),
+        request(&uri, 4, find_position(src, "missing"), "quickfix"),
+    ]);
+    let actions = find_response(&frames, 2)["result"].as_array().unwrap();
+    assert_eq!(actions.len(), 1, "{actions:#?}");
+    assert_eq!(actions[0]["title"], "Write `.some(1)`");
+    let at = |needle| find_position(src, needle);
+    let (start, end) = (at("1\n}"), find_position_after(src, "return 1"));
+    assert_eq!(
+        actions[0]["edit"]["changes"][&uri],
+        json!([
+            {"range": {"start": start, "end": start}, "newText": ".some("},
+            {"range": {"start": end, "end": end}, "newText": ")"},
+        ])
+    );
+    // A comparison and an unknown name get an explanation only.
+    for id in [3, 4] {
+        assert_eq!(find_response(&frames, id)["result"], json!([]));
+    }
+}

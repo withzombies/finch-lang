@@ -238,10 +238,8 @@ fn lint_targets(
         };
         let plan = FixPlan::prepare(targets.iter().map(|(input, files)| (input, files)), config)
             .map_err(error)?;
-        if options.dry_run {
-            rendered = plan.preview();
-        } else {
-            rendered = plan.write().map_err(error)?;
+        rendered = plan.finish(options.dry_run).map_err(error)?;
+        if plan.checks_edited_text(options.dry_run) {
             for (input, _) in &mut targets {
                 plan.overlay(input);
             }

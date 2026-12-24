@@ -8,10 +8,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use finch_diagnostics::{ColorMode, DiagnosticBag, DiagnosticEmitter, SourceMap, Span};
-use finch_sema::{
-    PackageInput, SemaConfig, SemaOutput, analyze_loaded_package, check_package, module_loader,
-    target_env_for,
-};
+use finch_sema::{PackageInput, SemaOutput, analyze_loaded_package, module_loader, target_env_for};
 use tempfile::NamedTempFile;
 
 use crate::{LintCode, LintConfig, analyze_checked_package};
@@ -75,6 +72,7 @@ fn has_comment(span: Span, text: &str) -> bool {
 
 #[cfg(any(kani, test))]
 mod contracts;
+mod repairs;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum EditAction {
@@ -98,12 +96,17 @@ fn classify_edit(text: &str, cursor: usize, start: usize, end: usize) -> EditAct
 
 /// A source snapshot can be shared by a library and several binaries. Only
 /// files selected by the driver are eligible, never generated dependencies.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct FixPlan {
     files: BTreeMap<String, Change>,
     count: usize,
+    /// The input has errors, and safe edits remove at least one.
+    repaired: bool,
+    /// Errors that remain after every safe repair.
+    unresolved: Option<String>,
 }
 
+#[derive(Clone)]
 struct Change {
     original: String,
     edited: String,
@@ -121,27 +124,21 @@ impl FixPlan {
         let mut plan = Self::default();
         // Bound the cost even for generated input with deep nested simplifications.
         const MAX_PASSES: usize = 12;
+        plan.unresolved = plan.repair(&targets, config, MAX_PASSES)?;
+        plan.repaired = plan.count != 0;
+        if plan.unresolved.is_some() {
+            return Ok(plan);
+        }
         for pass in 0..=MAX_PASSES {
             let mut pending = BTreeMap::<String, (String, Vec<LintFix>)>::new();
             for &(original, selected) in &targets {
                 let mut input = original.clone();
                 plan.overlay(&mut input);
-                let sema = if pass == 0 {
-                    check_package(
-                        &input,
-                        SemaConfig {
-                            target: config.target,
-                        },
-                    )
-                } else {
-                    check_overlay(&input, config)
-                };
+                let sema = plan.check(&input, config);
                 if !sema.is_ok() {
-                    let details = DiagnosticEmitter::new(&sema.source_map, ColorMode::Plain)
-                        .render_bag(&sema.diagnostics);
+                    let details = render(&sema);
                     return Err(format!(
-                        "{details}No fixes written. The {} failed to type-check.",
-                        if pass == 0 { "input" } else { "proposed edit" }
+                        "{details}No fixes written. The proposed edit failed to type-check."
                     ));
                 }
                 if pass == MAX_PASSES {
@@ -177,8 +174,10 @@ impl FixPlan {
                 }
             }
             let before = plan.count;
-            for (name, (source, edits)) in pending {
-                plan.rewrite(name, source, edits)?;
+            for (name, (source, mut edits)) in pending {
+                edits.sort_by_key(|fix| fix.code);
+                let edits = edits.into_iter().map(|fix| (fix.span, fix.replacement));
+                plan.rewrite(name, source, edits.collect())?;
             }
             if plan.count == before {
                 break;
@@ -191,13 +190,13 @@ impl FixPlan {
         &mut self,
         name: String,
         source: String,
-        mut edits: Vec<LintFix>,
+        mut edits: Vec<(Span, String)>,
     ) -> Result<(), String> {
-        edits.sort_by_key(|fix| (fix.span.end, std::cmp::Reverse(fix.span.start), fix.code));
+        edits.sort_by_key(|(span, _)| (span.end, std::cmp::Reverse(span.start)));
         let mut end = 0;
         let mut text = String::with_capacity(source.len());
-        for edit in edits {
-            let range = edit.span.range();
+        for (span, replacement) in edits {
+            let range = span.range();
             match classify_edit(&source, end, range.start, range.end) {
                 EditAction::SkipOverlap => continue,
                 EditAction::Invalid => {
@@ -207,7 +206,7 @@ impl FixPlan {
             }
             let prefix = &source[end..range.start];
             text.push_str(prefix);
-            text.push_str(&edit.replacement);
+            text.push_str(&replacement);
             end = range.end;
             self.count += 1;
         }
@@ -234,6 +233,28 @@ impl FixPlan {
 
     pub fn count(&self) -> usize {
         self.count
+    }
+
+    /// Check the edited text for the warnings that remain. A preview shows
+    /// those of the text on disk, unless that text has errors.
+    pub fn checks_edited_text(&self, dry_run: bool) -> bool {
+        !dry_run || self.repaired
+    }
+
+    /// Write or preview the plan and return the text for the user. If some
+    /// errors have no safe repair, the rules did not run, and that is an error.
+    pub fn finish(&self, dry_run: bool) -> Result<String, String> {
+        let report = if dry_run {
+            self.preview()
+        } else {
+            self.write()?
+        };
+        match &self.unresolved {
+            Some(errors) => Err(format!(
+                "these errors remain after the fixes:\n{errors}{report}"
+            )),
+            None => Ok(report),
+        }
     }
 
     fn summary(&self) -> String {
@@ -294,6 +315,10 @@ impl FixPlan {
         }
         Ok(format!("Applied {}.\n", self.summary()))
     }
+}
+
+fn render(sema: &SemaOutput) -> String {
+    DiagnosticEmitter::new(&sema.source_map, ColorMode::Plain).render_bag(&sema.diagnostics)
 }
 
 fn checked_siblings(name: &str, input: &PackageInput) -> bool {

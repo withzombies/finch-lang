@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, TextEdit};
 use finch_syntax::ast::{
     self, AssignTarget, BinaryOp, Block, CallArg, Expr, ExprKind, IfCondition, OptionalMember,
     PatLiteral, Pattern, PatternKind, SelectorLabel, Stmt, StmtKind, StringPart, UnaryOp,
@@ -45,6 +45,7 @@ mod patterns;
 mod properties;
 mod results;
 mod static_calls;
+mod wrapping;
 
 pub use constants::eval_const_expr;
 use constants::{eval_all_module_lets_and_defaults, integer_literal};
@@ -448,7 +449,7 @@ fn check_standalone_expr(
     let value = checker.check_expr(expr, expected);
     let value = checker.convert_function(value, expected);
     if let Some(ty) = expected {
-        checker.check_assignable(ty, &value.ty, expr.span, "initializer");
+        checker.check_fits(ty, &value, expr.span, "initializer");
     }
     value
 }
@@ -585,7 +586,7 @@ fn check_callable(
             && !tail.ty.is_error()
             && !tail.ty.is_never()
         {
-            checker.check_assignable(&sig.ret_ty, &tail.ty, tail.span, "return value");
+            checker.check_body_fits(&sig.ret_ty, &checked);
         }
         checked
     });
@@ -911,7 +912,7 @@ impl<'a> FnChecker<'a> {
                     {
                         self.bag.emit(error);
                     } else {
-                        self.check_assignable(&target_ty, &hir_val.ty, value.span, "assignment");
+                        self.check_fits(&target_ty, &hir_val, value.span, "assignment");
                     }
                 }
                 HirStmtKind::Assign {
@@ -970,7 +971,7 @@ impl<'a> FnChecker<'a> {
                     }
                     (Some(e), ty) if !ty.is_error() && !e.ty.is_error() && !e.ty.is_never() => {
                         let expected_ty = ty.clone();
-                        self.check_assignable(&expected_ty, &e.ty, e.span, "return value");
+                        self.check_fits(&expected_ty, e, e.span, "return value");
                         // In an inferred closure the first complete return also
                         // supplies the context for later returns on other paths.
                         if self.ret_ty.contains_infer() {
@@ -1203,7 +1204,7 @@ impl<'a> FnChecker<'a> {
             .map(|init| self.check_expr(init, declared.as_ref()))
             .map(|init| self.convert_function(init, declared.as_ref()));
         if let (Some(ty), Some(init)) = (&declared, &init) {
-            self.check_assignable(ty, &init.ty, init.span, "initializer");
+            self.check_fits(ty, init, init.span, "initializer");
         }
         let ty = declared.or_else(|| Some(init.as_ref()?.ty.clone()));
         let ty = ty.unwrap_or_else(|| {
@@ -1842,7 +1843,7 @@ impl<'a> FnChecker<'a> {
         let item = self.check_expr(expr, hint);
         let item = self.convert_function(item, ty.as_ref());
         if let Some(expected) = ty {
-            self.check_assignable(expected, &item.ty, expr.span, context);
+            self.check_fits(expected, &item, expr.span, context);
             if results::refine(expected, &item.ty) {
                 for earlier in previous {
                     results::complete_argument(self.ctx, earlier, expected);
@@ -2136,15 +2137,17 @@ impl<'a> FnChecker<'a> {
                         span,
                     };
                 }
-                self.bag.emit(
-                    Diagnostic::error(format!(
-                        "type `{}` has no member `.{}`",
-                        self.ctx.display_ty(exp),
-                        member.name
-                    ))
-                    .with_code("E0352")
-                    .with_primary_label(span, "unknown enum case"),
-                );
+                let mut error = Diagnostic::error(format!(
+                    "type `{}` has no member `.{}`",
+                    self.ctx.display_ty(exp),
+                    member.name
+                ))
+                .with_code("E0352")
+                .with_primary_label(span, "unknown enum case");
+                if let Some(fix) = self.wrap_case(exp, member, span) {
+                    error = error.with_suggestion(fix);
+                }
+                self.bag.emit(error);
                 HirExpr::error(span)
             }
             ExprKind::Tuple(elems) => {
@@ -2419,7 +2422,7 @@ impl<'a> FnChecker<'a> {
                                 ignore_block(&mut hthen);
                                 ignore_value(eb);
                             }
-                            self.check_assignable(&hthen.ty, &eb.ty, eb.span, "`else` branch");
+                            self.check_fits(&hthen.ty, eb, eb.span, "`else` branch");
                         }
                         if hthen.ty.is_never() {
                             eb.ty.clone()
@@ -2481,7 +2484,7 @@ impl<'a> FnChecker<'a> {
                     {
                         differ = true;
                     } else if let Some(at) = &mut arm_ty {
-                        self.check_assignable(at, &hbody.ty, arm.body.span, "match arm");
+                        self.check_fits(at, &hbody, arm.body.span, "match arm");
                         if results::refine(at, &hbody.ty) {
                             for previous in &mut harms {
                                 results::complete_expr(self.ctx, &mut previous.body, at);
@@ -2591,11 +2594,19 @@ impl<'a> FnChecker<'a> {
             (self.check_expr(lhs, Some(&right.ty)), right)
         } else {
             let left = self.check_expr(lhs, None);
-            let right = self.check_expr(rhs, Some(&left.ty));
+            let right = if equality && self.refuse_optional_case(op, (lhs, &left.ty), rhs) {
+                HirExpr::error(rhs.span)
+            } else {
+                self.check_expr(rhs, Some(&left.ty))
+            };
             (left, right)
         };
         if !left.ty.is_error() && !right.ty.is_error() {
-            self.check_assignable(&left.ty, &right.ty, rhs.span, "comparison operand");
+            let refused =
+                equality && self.refuse_optional_operand(op, (lhs, &left.ty), (rhs, &right.ty));
+            if !refused {
+                self.check_assignable(&left.ty, &right.ty, rhs.span, "comparison operand");
+            }
             // Testing for absence never calls equality on the wrapped value.
             // The same HIR as .isNone/.isSome also preserves short lifetimes.
             if equality && matches!(left.ty, Ty::Optional(_)) {
@@ -3918,7 +3929,7 @@ impl<'a> FnChecker<'a> {
                 let p_exp = payload_tys.get(i).filter(|t| self.has_hint(t));
                 let ha = self.check_call_arg(a, p_exp);
                 if let Some(pt) = payload_tys.get(i) {
-                    self.check_assignable(pt, &ha.ty, a.span, "enum payload");
+                    self.check_argument_fits(pt, &ha, a, "enum payload");
                     if let Some(slot) = results::payload(&mut resolved_exp, tag) {
                         results::refine(slot, &ha.ty);
                     }
@@ -3937,6 +3948,9 @@ impl<'a> FnChecker<'a> {
         let mut error = Diagnostic::error(format!("type `{shown}` has no case `.{}`", member.name))
             .with_code("E0352")
             .with_primary_label(span, "unknown enum case");
+        if let Some(fix) = self.wrap_case(exp, member, span) {
+            error = error.with_suggestion(fix);
+        }
         // A leading dot selects only cases, so name the type instead.
         if let Some(methods) = exp
             .nominal_def()
@@ -4324,7 +4338,7 @@ impl<'a> FnChecker<'a> {
             let arguments = fields
                 .map(|(arg, field)| {
                     let value = self.check_call_arg(arg, Some(field));
-                    self.check_assignable(field, &value.ty, arg.span, "field value");
+                    self.check_argument_fits(field, &value, arg, "field value");
                     value
                 })
                 .collect();
@@ -4365,7 +4379,7 @@ impl<'a> FnChecker<'a> {
             let mut value = value?;
             let expected = field.substitute(&subst, None);
             results::complete_argument(self.ctx, &mut value, &expected);
-            self.check_assignable(&expected, &value.ty, arg.span, "field value");
+            self.check_argument_fits(&expected, &value, arg, "field value");
             arguments.push(value);
         }
         Some((types, arguments))
@@ -5272,7 +5286,7 @@ impl<'a> FnChecker<'a> {
             supplied_fields.push(finfo.index);
             let fty = finfo.ty.substitute(&subst, None);
             let ha = self.check_call_arg(arg, Some(&fty));
-            self.check_assignable(&fty, &ha.ty, arg.span, "copy field argument");
+            self.check_argument_fits(&fty, &ha, arg, "copy field argument");
             hargs.push(ha);
         }
 
@@ -5751,7 +5765,7 @@ impl<'a> FnChecker<'a> {
                         )),
                     );
                 } else if !mentions_unbound_param(&expected_elem, &sig.generics) {
-                    self.check_assignable(&expected_elem, &ha.ty, args[ai].span, "argument");
+                    self.check_argument_fits(&expected_elem, &ha, &args[ai], "argument");
                 } else if matches!(expected_elem, Ty::Fn { .. })
                     && !matches!(ha.ty, Ty::Fn { .. } | Ty::Error | Ty::Never)
                 {
@@ -6091,7 +6105,7 @@ impl<'a> FnChecker<'a> {
                     let exp = params.get(i);
                     let ha = self.check_call_arg(a, exp);
                     if let Some(pt) = exp {
-                        self.check_assignable(pt, &ha.ty, a.span, "argument");
+                        self.check_argument_fits(pt, &ha, a, "argument");
                     }
                     hargs.push(ha);
                 }
@@ -6170,6 +6184,18 @@ impl<'a> FnChecker<'a> {
     }
 
     fn check_assignable(&mut self, expected: &Ty, actual: &Ty, span: Span, context: &str) {
+        self.check_assignable_or(expected, actual, span, context, Vec::new());
+    }
+
+    /// `edits` would repair a mismatch between `T?` and `T`.
+    fn check_assignable_or(
+        &mut self,
+        expected: &Ty,
+        actual: &Ty,
+        span: Span,
+        context: &str,
+        edits: Vec<TextEdit>,
+    ) {
         let ne = self.where_env.normalize(self.ctx, expected);
         let na = self.where_env.normalize(self.ctx, actual);
         if self.is_assignable(&ne, &na) {
@@ -6247,12 +6273,11 @@ impl<'a> FnChecker<'a> {
             self.ctx.display_ty(expected),
             self.ctx.display_ty(actual)
         );
-        self.bag.emit(
-            Diagnostic::error(format!("type mismatch in {context}: {detail}"))
-                .with_code("E0371")
-                .with_primary_label(span, detail)
-                .with_hint(hints::wrapping(payload, optional)),
-        );
+        let error = Diagnostic::error(format!("type mismatch in {context}: {detail}"))
+            .with_code("E0371")
+            .with_primary_label(span, detail);
+        self.bag
+            .emit(wrapping::explain(error, &ne, payload, optional, edits));
     }
 }
 

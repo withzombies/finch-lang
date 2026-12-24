@@ -119,16 +119,11 @@ fn check_after_prefix(start: usize, end: usize) {
 #[cfg(all(test, not(kani)))]
 #[test]
 fn adjacent_fixes_and_rejected_partial_scalars() {
-    use super::{FixPlan, LintCode, LintFix, Span};
+    use super::{FixPlan, Span};
     use finch_diagnostics::FileId;
     let edit = |start, end, value: &str| {
         let span = Span::from_offsets(FileId::DUMMY, start, end);
-        LintFix {
-            code: LintCode::L0001,
-            primary: span,
-            span,
-            replacement: value.into(),
-        }
+        (span, value.to_string())
     };
     let mut plan = FixPlan::default();
     let changes = vec![edit(1, 4, "b"), edit(0, 1, "a"), edit(0, 8, "outer")];
