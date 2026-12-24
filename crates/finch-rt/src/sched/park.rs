@@ -21,7 +21,7 @@
 
 use crate::sched::requests::Requests;
 use crate::scope::deadline::Deadline;
-use crate::sync::bridge::{Interruption, ScopeId};
+use crate::sync::bridge::{Interruption, PendingWait, ScopeId};
 use crate::sync::hold::Hold;
 use crate::sync::interruptions::PendingInterruptions;
 use std::sync::Mutex;
@@ -511,6 +511,17 @@ impl ParkStateMachine {
         let limit = self.lock().end_callback();
         self.raise_if_active();
         limit
+    }
+
+    pub(crate) fn hold_mark(&self) -> Option<ScopeId> {
+        self.lock().hold.mark()
+    }
+
+    /// The current wait, unless a signal ends it. The hold belongs to the same
+    /// moment.
+    pub(crate) fn pending_wait(&self) -> Option<PendingWait> {
+        let inner = self.lock();
+        inner.hold.pending_wait(&inner.signals)
     }
 
     /// Returns `true` if unconditional (ancestor/task) cancellation has been requested.

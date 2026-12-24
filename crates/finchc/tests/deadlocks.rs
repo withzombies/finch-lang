@@ -299,3 +299,315 @@ func main() {
         assert!(stderr.ends_with("Further warnings of this kind are not printed.\n"));
     });
 }
+
+/// An update of a `Combinable` and the `==` of a key finish although their task
+/// is cancelled. `inTurn` is such an update. `inKey` is such an `==`, or a `hash`. Each one
+/// has its first lock and then waits for the next.
+const HELD: &str = r#"
+class Slot { let value: Mutex<Int> }
+
+class Ring {
+    let turns: [tasks.Combinable<Int>]
+    let locks: [Slot]
+    let ready: Atomic<Int> = Atomic(0)
+    let size: Int
+}
+
+func ring(_ size: Int) -> Ring {
+    var turns: [tasks.Combinable<Int>] = []
+    var locks: [Slot] = []
+    for _ in 0..<size {
+        turns = turns.appending(tasks.Combinable.of(0))
+        locks = locks.appending(Slot(value: Mutex(0)))
+    }
+    return Ring(turns: turns, locks: locks, size: size)
+}
+
+impl Ring {
+    func meet() {
+        _ = self.ready.add(1)
+        while self.ready.read() < self.size { tasks.yieldNow() }
+    }
+    func next(_ n: Int) -> Int { (n + 1) % self.size }
+}
+
+func inTurn(_ r: Ring, _ n: Int, then work: () -> Void) {
+    r.turns[n].recordAt(0) { v in
+        r.meet()
+        work()
+        return v + 1
+    }
+}
+
+func takeTurn(_ r: Ring, _ n: Int) { r.turns[n].recordAt(0) { v in v + 1 } }
+
+struct Key { let n: Int
+    let work: (() -> Void) & Send
+    let inHash: Bool = false }
+impl Equatable for Key {
+    func equals(_ other: Key) -> Bool {
+        if !self.inHash { (self.work)() }
+        return self.n == other.n
+    }
+}
+impl Hashable for Key {
+    func hash(into hasher: Hasher) {
+        if self.inHash { (self.work)() }
+        hasher.combine(1)
+    }
+}
+
+func inKey(_ r: Ring, _ n: Int, hash: Bool = false) {
+    r.locks[n].value.withLock { v in
+        r.meet()
+        let wait: (() -> Void) & Send = { r.locks[r.next(n)].value.withLock { w in (w + 1, ()) } }
+        let one = Set<Key>().inserting(Key(n: 1, work: wait, inHash: hash))
+        let two = one.inserting(Key(n: 2, work: wait, inHash: hash))
+        return (v + two.count, ())
+    }
+}
+
+// Every task holds its own turn and waits for the next one.
+func allHeld(_ size: Int) {
+    let r = ring(size)
+    withScope { scope in
+        for n in 0..<size { scope.spawn { inTurn(r, n) { takeTurn(r, r.next(n)) } } }
+    }
+}
+
+func limited(_ ms: Int, _ work: () -> Void) -> Bool {
+    let late = tasks.withTimeout(milliseconds: ms) { () -> Result<Void, Stop> in
+        work()
+        return .ok(())
+    }
+    return late.isErr
+}
+"#;
+
+#[test]
+fn a_cycle_that_holds_every_cancellation_back_stops_the_program() {
+    let source = r#"
+// The child has its own task, because its parent waits until it has begun.
+func byChild(_ work: (() -> Void) & Send) {
+    let began = Atomic(0)
+    withScope { scope in
+        scope.spawn { _ = began.add(1); work() }
+        while began.read() == 0 { tasks.yieldNow() }
+    }
+}
+
+// The failure of a sibling is outside of both updates.
+func siblingFails() -> Result<Int, Stop> {
+    let r = ring(2)
+    par let n = { () -> Result<Int, Stop> in
+        while r.ready.read() < 2 { tasks.yieldNow() }
+        tasks.sleep(milliseconds: 50)
+        return .err(.early)
+    }()?
+    par let x = { inTurn(r, 0) { takeTurn(r, 1) }; return 1 }()
+    par let y = { inTurn(r, 1) { takeTurn(r, 0) }; return 1 }()
+    return .ok(n + x + y)
+}
+
+func main() {
+    let which = process.args().last ?? ""
+    if which == "limit" { _ = limited(200) { allHeld(2) } }
+    if which == "three" { _ = limited(200) { allHeld(3) } }
+    if which == "expired" {
+        // The signal is there before the tasks wait for each other.
+        let r = ring(2)
+        _ = limited(20) {
+            withScope { scope in
+                for n in 0..<2 {
+                    scope.spawn { inTurn(r, n) { tasks.sleep(milliseconds: 80); takeTurn(r, r.next(n)) } }
+                }
+            }
+        }
+    }
+    if which == "cancelled" {
+        let stop = tasks.Cancellation()
+        withScope { scope in
+            scope.spawn { tasks.sleep(milliseconds: 100); stop.cancel() }
+            let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(stop) {
+                allHeld(2)
+                return .ok(())
+            }
+        }
+    }
+    if which == "sibling" { _ = siblingFails() }
+    if which == "keys" || which == "hash" {
+        let r = ring(2)
+        _ = limited(200) {
+            withScope { scope in
+                for n in 0..<2 { scope.spawn { inKey(r, n, hash: which == "hash") } }
+            }
+        }
+    }
+    if which == "children" {
+        // The update waits for a child, which began inside of it.
+        let r = ring(2)
+        _ = limited(200) {
+            withScope { scope in
+                for n in 0..<2 {
+                    scope.spawn { inTurn(r, n) { byChild { takeTurn(r, r.next(n)) } } }
+                }
+            }
+        }
+    }
+    print("went on")
+}
+"#;
+    let cases = [
+        "limit",
+        "three",
+        "expired",
+        "cancelled",
+        "sibling",
+        "keys",
+        "hash",
+        "children",
+    ];
+    let source = [HELD, source].concat();
+    check("held_cycles", &source, &cases, |case, output, stderr| {
+        assert_eq!(
+            output.status.signal(),
+            Some(nix::libc::SIGABRT),
+            "{case}: {output:?}"
+        );
+        assert!(output.stdout.is_empty(), "{case}: {output:?}");
+        let (before, trap) = stderr.split_once(TRAP).expect("a trap");
+        let tasks = if case == "three" { 3 } else { 2 };
+        assert!(trap.matches("waiting for").count() >= tasks, "{stderr}");
+        // A child may close the cycle while its sibling still starts.
+        assert!(before.matches(WARNING).count() <= 1, "{case}: {stderr}");
+    });
+}
+
+#[test]
+fn a_cycle_goes_on_if_a_cancellation_reaches_one_of_its_tasks() {
+    let source = r#"
+func waitForLock(_ r: Ring, _ n: Int) { r.locks[n].value.withLock { v in (v + 1, ()) } }
+
+// Holds a lock and waits for a turn, outside of any update.
+func freeTask(_ r: Ring, _ lock: Int, _ turn: Int) {
+    r.locks[lock].value.withLock { v in
+        r.meet()
+        takeTurn(r, turn)
+        return (v, ())
+    }
+}
+
+// The child began before the update of its parent, so the failure reaches it.
+func olderChild() -> Result<Int, Stop> {
+    let r = ring(2)
+    par let n = { () -> Result<Int, Stop> in
+        while r.ready.read() < 2 { tasks.yieldNow() }
+        tasks.sleep(milliseconds: 50)
+        return .err(.early)
+    }()?
+    par let x = { freeTask(r, 1, 0); return 1 }()
+    inTurn(r, 0) { waitForLock(r, 1) }
+    precondition(r.turns[0].values() == [1])
+    return .ok(n + x)
+}
+
+func main() {
+    let which = process.args().last ?? ""
+    if which == "inner" {
+        let r = ring(2)
+        withScope { scope in
+            scope.spawn {
+                inTurn(r, 0) { precondition(limited(100) { takeTurn(r, 1) }) }
+            }
+            scope.spawn { inTurn(r, 1) { takeTurn(r, 0) } }
+        }
+        precondition(r.turns[0].values() == [2])
+        precondition(r.turns[1].values() == [1])
+    }
+    if which == "mixed" {
+        let r = ring(2)
+        precondition(limited(100) {
+            withScope { scope in
+                scope.spawn { inTurn(r, 0) { waitForLock(r, 1) } }
+                scope.spawn { freeTask(r, 1, 0) }
+            }
+        })
+        precondition(r.turns[0].values() == [1])
+    }
+    if which == "three" {
+        let r = ring(3)
+        precondition(limited(100) {
+            withScope { scope in
+                scope.spawn { inTurn(r, 0) { takeTurn(r, 1) } }
+                scope.spawn { inTurn(r, 1) { waitForLock(r, 2) } }
+                scope.spawn { freeTask(r, 2, 0) }
+            }
+        })
+        precondition(r.turns[0].values() == [1])
+        precondition(r.turns[1].values() == [2] || r.turns[1].values() == [1])
+    }
+    if which == "older" { precondition(olderChild().isErr) }
+    if which == "innerkey" {
+        let r = ring(2)
+        withScope { scope in
+            scope.spawn {
+                r.locks[0].value.withLock { v in
+                    r.meet()
+                    let wait: (() -> Void) & Send = {
+                        precondition(limited(100) { waitForLock(r, 1) })
+                    }
+                    let two = Set<Key>().inserting(Key(n: 1, work: wait)).inserting(Key(n: 2, work: wait))
+                    return (two.count, ())
+                }
+            }
+            scope.spawn { inKey(r, 1) }
+        }
+        precondition(r.locks[0].value.read() >= 2)
+    }
+    print("done")
+}
+"#;
+    let cases = ["inner", "mixed", "three", "older", "innerkey"];
+    let source = [HELD, source].concat();
+    check("reached_cycles", &source, &cases, |case, output, stderr| {
+        assert!(output.status.success(), "{case}: {output:?}");
+        assert_eq!(output.stdout, b"done\n", "{case}");
+        assert!(stderr.starts_with(WARNING), "{case}: {stderr}");
+        assert!(!stderr.contains(TRAP), "{case}: {stderr}");
+    });
+}
+
+/// Updates begin and end while other tasks search. Each cycle has a limit that
+/// began inside of an update, so a stop would be wrong every time.
+#[test]
+fn updates_that_come_and_go_never_stop_the_program() {
+    let source = r#"
+func main() {
+    let turns = ring(3).turns
+    let rounds = 400
+    withScope { scope in
+        for task in 0..<12 {
+            scope.spawn {
+                for round in 0..<rounds {
+                    let n = (task + round) % 3
+                    // Outside of the update, so it reaches nobody in there.
+                    _ = limited(1 + round % 3) {
+                        turns[n].recordAt(0) { v in
+                            _ = limited(1) { turns[(n + 1) % 3].recordAt(0) { w in w + 1 } }
+                            return v + 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+    print("done")
+}
+"#;
+    let source = [HELD, source].concat();
+    check("passing_updates", &source, &["run"], |_, output, stderr| {
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"done\n");
+        assert!(!stderr.contains(TRAP), "{stderr}");
+    });
+}

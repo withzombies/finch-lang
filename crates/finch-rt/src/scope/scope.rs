@@ -744,7 +744,12 @@ impl Scope {
             let Launch {
                 compiled, source, ..
             } = launch;
-            let _task = waits::child_started(scope_for_child.owner_task_id, tid, source.as_ref());
+            let _task = waits::child_started(
+                scope_for_child.owner_task_id,
+                scope_for_child.id,
+                tid,
+                source.as_ref(),
+            );
             let _external_wake = interruptible.then(waits::interruptible);
             if !enter {
                 drop((compiled, work));

@@ -14,10 +14,24 @@
 //! socket, a timer or a stream are not in the graph. A task in such a wait
 //! counts as able to run.
 //!
+//! The `==` or `hash` of a key and an update of a `tasks.Combinable` hold back
+//! what began outside of them, see [`crate::sync::hold`]. A task that waits in
+//! there is reached only by a limit, a parent or a child whose scope began
+//! inside. A signal from outside has no effect on its wait. The children that
+//! it started before the hold are still reached from everywhere.
+//!
 //! No lock covers all the records. The search notes every wait that it relies
 //! on and reads all of them again at the end. If none has changed, they were
 //! in force together in between, and a waiting task starts no children and
 //! enters no timeout.
+//!
+//! Only the task itself begins or ends a hold, and it has to run for that. Its
+//! wait is over then. So the hold is read together with the wait, and it is
+//! the right one as long as that wait is in force. If the task has gone on, the
+//! last reading finds another wait or none, and the search starts again: a
+//! hold that has ended never stops the program. If a hold begins during the
+//! search, the task was running, which counts as a way out. Its next wait
+//! searches by itself, so no cycle is missed.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -25,7 +39,9 @@ use std::fmt;
 
 use super::{Join, Source, links};
 use crate::sync::actor::{ActorId, Mailbox, Request, TaskId, WaiterHandle, scheduler_hooks};
+use crate::sync::bridge::ScopeId;
 use crate::sync::diagnostics::{MutexWait, global_lock_diagnostics};
+use crate::sync::hold::reaches;
 
 /// The parts of the turn registry that a search reads. Its lock is held.
 #[derive(Clone, Copy)]
@@ -184,7 +200,34 @@ pub(super) struct Cycle {
 
 struct Node {
     wait: Option<Wait>,
-    interruptible: bool,
+    /// The newest limit or other boundary around the task.
+    boundary: Option<ScopeId>,
+    /// The hold that the task waits in.
+    hold: Option<ScopeId>,
+}
+
+impl Node {
+    fn interruptible(&self) -> bool {
+        self.boundary.is_some_and(|began| reaches(began, self.hold))
+    }
+}
+
+/// A task that could end the cycle or that the cycle depends on.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Visit {
+    task: TaskId,
+    /// Asked for a child that began before the hold of this task. The hold
+    /// does not protect that child.
+    past_hold: bool,
+}
+
+impl Visit {
+    fn to(task: TaskId) -> Self {
+        Self {
+            task,
+            past_hold: false,
+        }
+    }
 }
 
 /// One reading of the tasks around a cycle.
@@ -235,13 +278,17 @@ impl<'a> Search<'a> {
             .or_else(|| global_lock_diagnostics().mutex_wait(task).map(Wait::Mutex));
         let links = links(task);
         let wait = wait.or_else(|| links.joins.get(&task).cloned().map(Wait::Children));
-        let interruptible = links.interruptible.contains_key(&task);
+        let boundary = links.interruptible.get(&task).copied();
         drop(links);
-        // A task that was woken or cancelled no longer waits.
-        let wait = wait.filter(|wait| scheduler_hooks().wait_is_pending(wait.waiter()));
+        // A task that was woken or cancelled no longer waits. The answer has
+        // the hold of this very wait.
+        let pending = wait
+            .as_ref()
+            .and_then(|wait| scheduler_hooks().pending_wait(wait.waiter()));
         Node {
-            wait,
-            interruptible,
+            wait: wait.filter(|_| pending.is_some()),
+            boundary,
+            hold: pending.and_then(|pending| pending.hold),
         }
     }
 
@@ -260,7 +307,7 @@ impl<'a> Search<'a> {
 
     /// Who the task depends on, unless something else can end its wait.
     fn must_wait_for(&mut self, task: TaskId) -> Vec<TaskId> {
-        if self.node(task).interruptible {
+        if self.node(task).interruptible() {
             return Vec::new();
         }
         self.needs(task)
@@ -273,18 +320,22 @@ impl<'a> Search<'a> {
         answer
     }
 
-    fn sources(&mut self, owner: TaskId) -> Vec<Option<TaskId>> {
+    fn sources(&mut self, owner: TaskId) -> Vec<(ScopeId, Option<TaskId>)> {
         let found = self
             .sources
             .entry(owner)
             .or_insert_with(|| links(owner).sources_of(owner));
-        found.values().copied().collect()
+        let found = found.iter();
+        found
+            .map(|(source, child)| (source.scope, *child))
+            .collect()
     }
 
     fn is_current(&self, task: TaskId) -> bool {
         let now = self.read(task);
         let node = self.nodes.get(&task).is_none_or(|before| {
-            before.interruptible == now.interruptible
+            before.boundary == now.boundary
+                && before.hold == now.hold
                 && match (&before.wait, &now.wait) {
                     (Some(before), Some(now)) => before.is_same(now),
                     (None, None) => true,
@@ -325,26 +376,46 @@ impl<'a> Search<'a> {
     /// Whether no task is left that could cancel one of these. A stuck task
     /// may depend on another cycle, which must be final as well.
     fn is_final(&mut self, cycle: &[TaskId], visited: &mut HashSet<TaskId>) -> bool {
-        let mut stack = cycle.to_vec();
-        while let Some(task) = stack.pop() {
-            if !visited.insert(task) {
+        let mut stack: Vec<Visit> = cycle.iter().copied().map(Visit::to).collect();
+        let mut seen = HashSet::new();
+        while let Some(visit) = stack.pop() {
+            let task = visit.task;
+            if !seen.insert(visit) {
                 continue;
             }
+            visited.insert(task);
             if !self.is_stuck(task) {
                 return false;
             }
-            stack.extend(links(task).parents.get(&task));
-            for next in self.needs(task) {
-                if self.is_stuck(next) {
-                    stack.push(next);
+            let mut hold = self.node(task).hold;
+            if visit.past_hold {
+                hold = None;
+                // A limit around the hold does not free this task, but its child.
+                if self.node(task).boundary.is_some() {
+                    return false;
                 }
             }
-            for source in self.sources(task) {
+            let parent = links(task).parents.get(&task).copied();
+            if let Some(parent) = parent.filter(|_| hold.is_none()) {
+                stack.push(Visit {
+                    task: parent.task,
+                    past_hold: !reaches(parent.scope, self.node(parent.task).hold),
+                });
+            }
+            for next in self.needs(task) {
+                if self.is_stuck(next) {
+                    stack.push(Visit::to(next));
+                }
+            }
+            for (scope, source) in self.sources(task) {
+                if !reaches(scope, hold) {
+                    continue;
+                }
                 // A child without a task has not started. It still can.
                 let Some(child) = source else {
                     return false;
                 };
-                stack.push(child);
+                stack.push(Visit::to(child));
             }
         }
         true

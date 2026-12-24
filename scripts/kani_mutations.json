@@ -3967,6 +3967,38 @@
     "expect": "the outer mark applies again"
   },
   {
+    "id": "hold-lets-outside-in",
+    "path": "crates/finch-rt/src/sync/hold.rs",
+    "before": "hold.is_none_or(|mark| scope.0 > mark.0)",
+    "after": "hold.is_none_or(|mark| scope.0 >= mark.0)",
+    "harness": "kani_proofs::task_contracts::proof_hold_reach_contract",
+    "expect": "|found: &bool| match hold { None => *found, Some(mark) => *found == (scope.0 > mark.0), }"
+  },
+  {
+    "id": "hold-forgets-inside",
+    "path": "crates/finch-rt/src/sync/hold.rs",
+    "before": "hold.is_none_or(|mark| scope.0 > mark.0)",
+    "after": "hold.is_none()",
+    "harness": "kani_proofs::task_contracts::proof_hold_reach_contract",
+    "expect": "|found: &bool| match hold { None => *found, Some(mark) => *found == (scope.0 > mark.0), }"
+  },
+  {
+    "id": "held-signal-ends-wait",
+    "path": "crates/finch-rt/src/sync/hold.rs",
+    "before": "ends.is_none().then(|| PendingWait { hold: self.mark() })",
+    "after": "(ends.is_none() && !signals.any()).then(|| PendingWait { hold: self.mark() })",
+    "harness": "kani_proofs::task_contracts::proof_held_wait_goes_on",
+    "expect": "only a signal that is held back leaves the wait in force"
+  },
+  {
+    "id": "held-wait-without-its-hold",
+    "path": "crates/finch-rt/src/sync/hold.rs",
+    "before": "ends.is_none().then(|| PendingWait { hold: self.mark() })",
+    "after": "ends.is_none().then(|| PendingWait { hold: None })",
+    "harness": "kani_proofs::task_contracts::proof_held_wait_goes_on",
+    "expect": "a wait without a signal has the hold of its task"
+  },
+  {
     "id": "cycle-warning-traps",
     "path": "crates/finch-rt/src/sync/actor/waits/verdict.rs",
     "before": "} else if !at.way_out {",

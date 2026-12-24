@@ -684,9 +684,10 @@ func main() {
 }
 ```
 
-Scopes and time limits inside the update work as usual. Do not update two
-accumulators inside each other in opposite orders. The two updates would
-wait for each other, and a time limit around them cannot end that.
+Scopes and time limits inside the update work as usual. Two tasks that update
+two accumulators inside each other in opposite orders wait for each other.
+Nothing outside can end that, so the program stops with a
+[deadlock report](../actors-locks-and-cleanup.md#when-tasks-wait-for-each-other).
 
 Use the partial value passed to the callback. The callback must not use the
 same accumulator, and neither may a child task that it starts. Such a call

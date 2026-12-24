@@ -294,6 +294,12 @@ For a mutex, `at` names the call that waits and `held at` the call that took it.
 A parent that waits for one of the stuck tasks cannot cancel it. The same
 is true of a `fetch` that needs something the stuck tasks hold.
 
+An update of a [`tasks.Combinable`](stdlib/tasks.md#low-contention-parallel-accumulators-taskscombinablet)
+and the `==` or `hash` of a key run to their end, even if their task is
+cancelled. A task that waits inside one of them can only be cancelled from a
+scope or a time limit that began in there as well. If all tasks of a cycle wait
+like that, a `withTimeout` around them does not help and the program stops.
+
 **If something still can,** Finch prints the same lines once as a warning
 and the program goes on:
 

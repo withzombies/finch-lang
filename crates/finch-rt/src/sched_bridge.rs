@@ -32,8 +32,9 @@ use crate::sched::worker::{
 };
 use crate::sync::actor::registry::{SHARDS, Shard, shard_of};
 use crate::sync::bridge::{
-    Interruption, SchedulerHooks, ScopeId, Seat, TaskId as SyncTaskId, TimerHandle, WaitResult,
-    WaiterHandle, default_scheduler_hooks, register_scheduler_hooks, run_timer_callback,
+    Interruption, PendingWait, SchedulerHooks, ScopeId, Seat, TaskId as SyncTaskId, TimerHandle,
+    WaitResult, WaiterHandle, default_scheduler_hooks, register_scheduler_hooks,
+    run_timer_callback,
 };
 use crate::sync::ids::{Block, Ids};
 
@@ -418,20 +419,21 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
         }
     }
 
-    fn wait_is_pending(&self, waiter: WaiterHandle) -> bool {
+    fn pending_wait(&self, waiter: WaiterHandle) -> Option<PendingWait> {
         if !is_green_task_id(waiter.task_id) {
-            return default_scheduler_hooks().wait_is_pending(waiter);
+            return default_scheduler_hooks().pending_wait(waiter);
         }
-        let Some(slot) = self.lookup_green_slot(waiter.task_id) else {
-            return false;
-        };
-        let Some(task) = slot.task.upgrade() else {
-            return false;
-        };
+        let slot = self.lookup_green_slot(waiter.task_id)?;
+        let task = slot.task.upgrade()?;
         let state = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.active_waiter_gen == Some(waiter.generation)
-            && state.woken_waiter_gen != Some(waiter.generation)
-            && !task.park.is_cancel_sticky()
+        let same = state.active_waiter_gen == Some(waiter.generation)
+            && state.woken_waiter_gen != Some(waiter.generation);
+        same.then(|| task.park.pending_wait())?
+    }
+
+    fn current_hold(&self) -> Option<ScopeId> {
+        read_current_task(|task| task.park.hold_mark())
+            .unwrap_or_else(|| default_scheduler_hooks().current_hold())
     }
 
     fn check_interruption(&self) -> Option<Interruption> {

@@ -1023,6 +1023,14 @@
   "kani_proofs::task_contracts::proof_first_dispatch_contract": [
     "stack-replace-on-dispatch"
   ],
+  "kani_proofs::task_contracts::proof_hold_reach_contract": [
+    "hold-lets-outside-in",
+    "hold-forgets-inside"
+  ],
+  "kani_proofs::task_contracts::proof_held_wait_goes_on": [
+    "held-signal-ends-wait",
+    "held-wait-without-its-hold"
+  ],
   "kani_proofs::task_contracts::proof_held_signal_contract": [
     "callback-sees-outer-cancel"
   ],

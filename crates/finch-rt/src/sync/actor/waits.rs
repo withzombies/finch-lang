@@ -23,6 +23,7 @@ use super::registry::{SHARDS, Shard, shard_of};
 use super::{ActorId, Request, TaskId, Turns, WaiterHandle, scheduler_hooks, turns};
 use crate::sync::bridge::ScopeId;
 use crate::sync::diagnostics::global_lock_diagnostics;
+use crate::sync::hold::reaches;
 use crate::sync::release_empty_map;
 
 /// Whether any task waits for an actor. While there is none, the other waits
@@ -48,9 +49,10 @@ static WARNED: AtomicUsize = AtomicUsize::new(0);
 #[derive(Default)]
 struct Links {
     joins: HashMap<TaskId, Join>,
-    interruptible: HashMap<TaskId, usize>,
+    // When the newest boundary of the task began that something can cancel.
+    interruptible: HashMap<TaskId, ScopeId>,
     // An owner can leave the scope that contains a child and its descendants.
-    parents: HashMap<TaskId, TaskId>,
+    parents: HashMap<TaskId, Parent>,
     // Children that can stop their siblings, in the shard of their owner.
     // The task is unknown until the child starts.
     sources: HashMap<Source, Option<TaskId>>,
@@ -94,6 +96,12 @@ pub(super) struct Dependencies {
     open: HashMap<TaskId, HashSet<TaskId>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Parent {
+    task: TaskId,
+    scope: ScopeId,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Source {
     owner: TaskId,
@@ -134,8 +142,14 @@ impl Drop for Canceller {
 
 pub(crate) struct ChildTask(TaskId);
 
-pub(crate) fn child_started(owner: TaskId, task: TaskId, source: Option<&Canceller>) -> ChildTask {
-    links(task).parents.insert(task, owner);
+pub(crate) fn child_started(
+    owner: TaskId,
+    scope: ScopeId,
+    task: TaskId,
+    source: Option<&Canceller>,
+) -> ChildTask {
+    let parent = Parent { task: owner, scope };
+    links(task).parents.insert(task, parent);
     if let Some(Canceller(key)) = source
         && let Some(known) = links(key.owner).sources.get_mut(key)
     {
@@ -194,28 +208,34 @@ pub(crate) fn waiting_for_children(
 
 /// An explicit cancellation source (timeout, shared cancellation, race or the
 /// close of a service) can end a wait although no task in the graph can run.
-pub(crate) struct Interruptible(TaskId);
+/// Boundaries of one task end in the opposite order. So the newest one says
+/// whether any of them began inside a key callback.
+pub(crate) struct Interruptible {
+    task: TaskId,
+    before: Option<ScopeId>,
+}
 
 pub(crate) fn interruptible() -> Interruptible {
     let task = scheduler_hooks().current_task_id();
-    *links(task).interruptible.entry(task).or_default() += 1;
-    Interruptible(task)
+    let began = crate::scope::scope::mark();
+    let before = links(task).interruptible.insert(task, began);
+    Interruptible { task, before }
 }
 
+/// Whether such a source reaches the current task, and so its new children.
 pub(crate) fn can_be_interrupted() -> bool {
     let task = scheduler_hooks().current_task_id();
-    links(task).interruptible.contains_key(&task)
+    let newest = links(task).interruptible.get(&task).copied();
+    newest.is_some_and(|began| reaches(began, scheduler_hooks().current_hold()))
 }
 
 impl Drop for Interruptible {
     fn drop(&mut self) {
-        let counts = &mut links(self.0).interruptible;
-        if let Some(n) = counts.get_mut(&self.0) {
-            *n -= 1;
-            if *n == 0 {
-                counts.remove(&self.0);
-            }
-        }
+        let newest = &mut links(self.task).interruptible;
+        match self.before {
+            Some(began) => newest.insert(self.task, began),
+            None => newest.remove(&self.task),
+        };
     }
 }
 
@@ -389,12 +409,31 @@ mod tests {
         let mut state = Links::default();
         state.joins.reserve(256);
         state.interruptible.reserve(256);
-        state.parents.insert(TaskId(2), TaskId(1));
+        let parent = Parent {
+            task: TaskId(1),
+            scope: ScopeId(1),
+        };
+        state.parents.insert(TaskId(2), parent);
         state.release_idle_storage();
         assert_eq!(state.joins.capacity(), 0);
         assert_eq!(state.interruptible.capacity(), 0);
-        assert_eq!(state.parents.remove(&TaskId(2)), Some(TaskId(1)));
+        assert!(state.parents.remove(&TaskId(2)) == Some(parent));
         state.release_idle_storage();
         assert_eq!(state.parents.capacity(), 0);
+    }
+
+    #[test]
+    fn the_end_of_a_boundary_brings_back_the_one_around_it() {
+        let task = scheduler_hooks().current_task_id();
+        let newest = || links(task).interruptible.get(&task).copied();
+        assert!(newest().is_none() && !can_be_interrupted());
+        let outer = interruptible();
+        let first = newest();
+        let inner = interruptible();
+        assert!(newest() > first && can_be_interrupted());
+        drop(inner);
+        assert_eq!(newest(), first);
+        drop(outer);
+        assert!(newest().is_none() && !can_be_interrupted());
     }
 }

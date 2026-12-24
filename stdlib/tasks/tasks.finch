@@ -166,8 +166,8 @@ pub func parFilter<T: Send>(
 ///
 /// An update that has begun runs to its end, even if its task is cancelled or its time is
 /// up. The cancellation acts right after it. So do slow work, such as a request, before
-/// `record` and only add its result in the update. Do not update two accumulators inside
-/// each other in opposite orders: a time limit cannot end that.
+/// `record` and only add its result in the update. Two updates that wait for each
+/// other stop the program with a deadlock report, also under a time limit.
 pub class Combinable<T: Send> {
     let slots: [AccumulatorSlot<T>]
     let initial: T

@@ -595,6 +595,12 @@ wait and poll. Its contract covers all signals, policies and marks, and
 proofs do not cover the deadline, which a callback takes off the task and puts
 back. A runtime test and [this program](../stress/key_callbacks.finch) do.
 
+The search for deadlocks asks the same rule through `reaches`, whose contract
+`proof_hold_reach_contract` checks against `acts`. `proof_held_wait_goes_on`
+checks that a signal which is held back does not end a wait. The walk over
+parents, children and limits is not proved. [Its tests](../crates/finchc/tests/deadlocks.rs)
+run cycles with every task held, with some of them held and with an older child.
+
 ### A cancelled retry ran all 1,000 attempts
 
 [The retry test](../stdlib/tasks/tasks_tests.finch) counts calls as well

@@ -8,7 +8,7 @@
 //! Both live here, so that every wait asks one question. Green tasks keep this
 //! under the park lock. Host threads keep it under the waiter lock.
 
-use super::bridge::{Interruption, ScopeId};
+use super::bridge::{Interruption, PendingWait, ScopeId};
 use super::interruptions::PendingInterruptions;
 use crate::sched::park::WaitPolicy;
 use crate::scope::deadline::Deadline;
@@ -21,10 +21,20 @@ pub(crate) struct Held {
     pub(crate) callback: Option<ScopeId>,
 }
 
-/// Whether a pending signal may act now. A task that has started stays on its
-/// OS thread, and one thread hands out increasing IDs. So a scope of this task
-/// with an ID above the mark began inside the callback. A signal to the whole
-/// task always comes from the scope that started it, which is outside.
+/// Whether something that belongs to `scope` can reach a task with this hold.
+/// The mark is the one of its innermost key callback. A task that has started
+/// stays on its OS thread, and one thread hands out increasing IDs. So a scope
+/// of this task with an ID above the mark began inside the callback.
+#[cfg_attr(kani, kani::ensures(|found: &bool| match hold {
+    None => *found,
+    Some(mark) => *found == (scope.0 > mark.0),
+}))]
+pub(crate) fn reaches(scope: ScopeId, hold: Option<ScopeId>) -> bool {
+    hold.is_none_or(|mark| scope.0 > mark.0)
+}
+
+/// Whether a pending signal may act now. A signal to the whole task always
+/// comes from the scope that started it, which is outside of a callback.
 #[cfg_attr(kani, kani::ensures(|acts: &bool| {
     let outside = held.callback.is_some_and(|mark| match cause {
         Interruption::Cancelled => true,
@@ -39,9 +49,9 @@ pub(crate) struct Held {
 pub(crate) fn acts(cause: Interruption, held: Held, policy: WaitPolicy) -> bool {
     policy.wakes_on_cancel(held.cleanup)
         && match (held.callback, cause) {
-            (None, _) => true,
+            (None, Interruption::Cancelled) => true,
             (Some(_), Interruption::Cancelled) => false,
-            (Some(mark), Interruption::Targeted(scope)) => scope.0 > mark.0,
+            (mark, Interruption::Targeted(scope)) => reaches(scope, mark),
         }
 }
 
@@ -62,7 +72,7 @@ impl Hold {
     pub(crate) fn state(&self) -> Held {
         Held {
             cleanup: self.in_cleanup(),
-            callback: self.callbacks.last().map(|callback| callback.mark),
+            callback: self.mark(),
         }
     }
 
@@ -101,6 +111,18 @@ impl Hold {
     ) -> Option<Interruption> {
         let held = self.state();
         signals.pending(local, |cause| acts(cause, held, policy))
+    }
+
+    pub(crate) fn mark(&self) -> Option<ScopeId> {
+        self.callbacks.last().map(|callback| callback.mark)
+    }
+
+    /// The wait of this task, unless a signal ends it. One that a callback
+    /// holds back does not. One that a cleanup holds back counts as an end,
+    /// because the cleanup finishes by itself.
+    pub(crate) fn pending_wait(&self, signals: &PendingInterruptions) -> Option<PendingWait> {
+        let ends = self.pending(signals, WaitPolicy::ForwardToChildren, None);
+        ends.is_none().then(|| PendingWait { hold: self.mark() })
     }
 }
 

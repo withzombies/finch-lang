@@ -12,7 +12,7 @@ use crate::scope::claim::{Runner, take_child};
 use crate::scope::nesting::{DEEP, step};
 use crate::sync::actor::waits::verdict::{Found, Verdict, decide};
 use crate::sync::bridge::{Interruption, ScopeId};
-use crate::sync::hold::{Held, Hold, acts};
+use crate::sync::hold::{Held, Hold, acts, reaches};
 use crate::sync::interruptions::PendingInterruptions;
 use finch_abi::tbb::SiblingAdmission;
 
@@ -292,6 +292,69 @@ pub(super) fn proof_held_signal_contract() {
     }
 }
 
+/// A limit, a parent and a child of the search for deadlocks ask this.
+#[cfg_attr(kani, kani::proof_for_contract(crate::sync::hold::reaches))]
+pub(super) fn proof_hold_reach_contract() {
+    let scope = ScopeId(kani::any());
+    let hold = if kani::any() {
+        Some(ScopeId(kani::any()))
+    } else {
+        None
+    };
+    let found = reaches(scope, hold);
+    assert!(
+        found || hold.is_some(),
+        "everything reaches a task without a hold"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(found && hold.is_some(), "it began inside");
+        kani::cover!(!found, "it began outside");
+    }
+}
+
+/// One signal from anywhere arrives for a task that waits, perhaps in a
+/// callback. The wait goes on exactly if the signal is held back.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+pub(super) fn proof_held_wait_goes_on() {
+    let mark = ScopeId(kani::any());
+    let held: bool = kani::any();
+    let cause = any_cause();
+    let mut hold = Hold::default();
+    let mut signals = PendingInterruptions::default();
+    if held {
+        hold.begin_callback(mark, None);
+    }
+    let hold_of_wait = held.then_some(mark);
+    assert!(
+        hold.pending_wait(&signals).map(|wait| wait.hold) == Some(hold_of_wait),
+        "a wait without a signal has the hold of its task"
+    );
+    signals.record(cause);
+    let ends = match cause {
+        Interruption::Cancelled => !held,
+        Interruption::Targeted(scope) => !held || scope.0 > mark.0,
+    };
+    let after = hold.pending_wait(&signals);
+    if let Interruption::Targeted(scope) = cause {
+        assert!(
+            ends == reaches(scope, hold_of_wait),
+            "a source reaches a task exactly if its signal ends the wait"
+        );
+    }
+    assert!(
+        after.map(|wait| wait.hold) == (!ends).then_some(hold_of_wait),
+        "only a signal that is held back leaves the wait in force"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(held && !ends, "held back");
+        kani::cover!(held && ends, "from inside");
+        kani::cover!(!held, "without a hold");
+    }
+}
+
 /// Two nested callbacks and one signal from anywhere. The end of the inner
 /// callback brings back the outer mark, and the end of both brings the signal.
 #[cfg_attr(kani, kani::proof)]
@@ -368,6 +431,8 @@ pub(super) fn proof_wait_cycle_verdict_contract() {
 pub(super) fn run_smoke_proofs() {
     proof_held_signal_contract();
     proof_key_callbacks_restore_the_outer_mark();
+    proof_hold_reach_contract();
+    proof_held_wait_goes_on();
     proof_wait_cycle_verdict_contract();
     proof_task_nesting_contract();
     proof_child_claim_contract();

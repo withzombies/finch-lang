@@ -75,6 +75,14 @@ pub enum Seat {
     Away,
 }
 
+/// A wait that has not ended, at the moment of the question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingWait {
+    /// The mark of the key callback that the task is in. Only what began after
+    /// it can end the wait with a cancellation.
+    pub hold: Option<ScopeId>,
+}
+
 /// Pluggable scheduler interface used by `scope` and `sync`.
 ///
 /// `rt-sched` implements this trait and registers it via
@@ -130,8 +138,18 @@ pub trait SchedulerHooks: Send + Sync + 'static {
 
     /// Can a mandatory dependency still be proved for this exact generation?
     /// Unknown scheduler implementations conservatively decline the proof.
-    fn wait_is_pending(&self, _waiter: WaiterHandle) -> bool {
-        false
+    fn pending_wait(&self, _waiter: WaiterHandle) -> Option<PendingWait> {
+        None
+    }
+
+    fn wait_is_pending(&self, waiter: WaiterHandle) -> bool {
+        self.pending_wait(waiter).is_some()
+    }
+
+    /// The mark of the current task's innermost key callback, which holds back
+    /// what began before it.
+    fn current_hold(&self) -> Option<ScopeId> {
+        None
     }
 
     /// Checks whether the current task has an observable interruption.
@@ -640,14 +658,18 @@ impl SchedulerHooks for DefaultSchedulerHooks {
         }
     }
 
-    fn wait_is_pending(&self, waiter: WaiterHandle) -> bool {
-        let Some(tcb) = self.lookup_tcb(waiter.task_id) else {
-            return false;
-        };
+    fn pending_wait(&self, waiter: WaiterHandle) -> Option<PendingWait> {
+        let tcb = self.lookup_tcb(waiter.task_id)?;
         let state = tcb.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.active_waiter_gen == Some(waiter.generation)
-            && state.woken_gen != Some(waiter.generation)
-            && !state.signals.any()
+        let same = state.active_waiter_gen == Some(waiter.generation)
+            && state.woken_gen != Some(waiter.generation);
+        same.then(|| state.hold.pending_wait(&state.signals))?
+    }
+
+    fn current_hold(&self) -> Option<ScopeId> {
+        let (_, tcb) = self.current_tcb();
+        let state = tcb.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.hold.mark()
     }
 
     fn check_interruption(&self) -> Option<Interruption> {
