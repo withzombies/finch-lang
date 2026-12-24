@@ -2,16 +2,20 @@
 //! native profiles. In particular no optional reader may retain its input
 //! after securing an independent claim on its result.
 
+use std::path::PathBuf;
 use std::process::Command;
-use std::time::Duration;
 
 #[allow(clippy::expect_used, clippy::panic)]
 pub mod common;
 
 fn check_both(name: &str, source: &str, expected: &str) {
+    check_runs(name, source, expected, Command::new);
+}
+
+fn check_runs(name: &str, source: &str, expected: &str, command: impl Fn(PathBuf) -> Command) {
     for release in [false, true] {
         let (_directory, binary) = common::build_finch_profile(name, source, release);
-        let out = common::run_bounded(&mut Command::new(binary), Duration::from_secs(15));
+        let out = common::run_bounded(&mut command(binary), common::PROGRAM_LIMIT);
         assert!(
             out.status.success() && out.stderr.is_empty(),
             "{name} release={release}: {out:?}"
@@ -1527,7 +1531,8 @@ const PLACES: &[[&str; 4]] = &[
 /// Repeat each update in each place. `updates` pairs an expression on `OLD`
 /// with the number of elements that one round adds. `seed` adds elements to
 /// `v` until it has `size` of them. `size` and `rounds` are
-/// large enough for a single form that copies to exceed the time limit.
+/// large enough for a single form that copies to exceed the limit. The limit is
+/// processor time, because a busy machine makes a correct program wait.
 fn check_growth(ty: &str, seed: &str, (size, rounds): (i64, i64), updates: &[(&str, i64)]) {
     let empty = match ty {
         "[Int]" | "[Item]" => "[]",
@@ -1590,7 +1595,13 @@ fn check_growth(ty: &str, seed: &str, (size, rounds): (i64, i64), updates: &[(&s
     )
     .replace("SIZE", &size.to_string())
     .replace("EMPTY", empty);
-    check_both("growth", &source, &expected);
+    check_runs("growth", &source, &expected, |binary| {
+        let mut limited = Command::new("sh");
+        limited
+            .args(["-c", "ulimit -t 15 && exec \"$0\""])
+            .arg(binary);
+        limited
+    });
 }
 
 #[test]
@@ -1668,7 +1679,7 @@ fn text_updates_do_not_copy_in_any_place() {
     check_growth(
         "String",
         "v = \"x\"\n    while v.utf8.count < SIZE { v = v + v }",
-        (1 << 25, 10_000),
+        (1 << 25, 40_000),
         &[("OLD + \"x\"", 1), ("f\"{OLD}{i % 10}!\"", 2)],
     );
 }
