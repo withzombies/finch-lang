@@ -1,0 +1,247 @@
+// Event streams. Most of them are silent, since that is when a client that left
+// would hold a place, a task and a descriptor.
+
+func eventRouter(_ ends: Ends, _ go: tasks.Cancellation) -> Result<Router, HttpError> {
+    let silent = { (route: RoutedRequest) -> Answer in
+        Answer.events { events in
+            scoped {
+                _ = ends.bytes.add(1)
+                if route.pathParam("kind") == .some("greets") { events.send("hello")? }
+                while !go.isCancelled() { tasks.sleep(milliseconds: 60_000) }
+                return .ok(())
+            } onExit: { _ = ends.count.add(1) }
+        }
+    }
+    return Router.builder()
+        .get("/quick") { _ in Response.ok("quick") }
+        .answer(.get, "/silent/{kind}", handler: silent)
+        .answer(.get, "/zipped") { route in silent(route).withHeader("Content-Encoding", "gzip") }
+        .answer(.get, "/wrapped") { route in
+            let inner = silent(route).withHeader("X-A", "1")
+            guard case let .pieces(length, run) = inner.body else { return inner }
+            return inner.copy(body: .pieces(length: length, { out in run(out) }))
+        }
+        .answer(.get, "/lines") { route in
+            let last = route.request.headers.get("last-event-id") ?? "none"
+            return Answer.events { events in
+                events.retry(after: Duration.seconds(3))?
+                events.send("a\nb\r\nc\rd\n", event: "bird", id: "é 1")?
+                events.send("")?
+                events.send(" x: y", id: last)?
+                for bad in ["1\ndata: evil", "1\r", "1\r\n\r\n", "\n"] {
+                    #expect(events.send("no", event: bad).isErr && events.send("no", id: bad).isErr)
+                }
+                #expect(events.send("no", id: "a\u{0}b").isErr)
+                return .ok(())
+            }
+        }
+        .answer(.get, "/slow") { _ in
+            Answer.events { events in
+                // One event is larger than a piece, and lasts longer than a silence.
+                scoped {
+                    let text = "x".repeating(100_000)
+                    while true {
+                        events.send(text)?
+                        _ = ends.bytes.add(100_000)
+                    }
+                    return .ok(())
+                } onExit: { _ = ends.count.add(1) }
+            }
+        }
+        .answer(.get, "/brief") { _ in
+            Answer.events { events in
+                events.send("one")?
+                // Ends when a comment is on its way.
+                tasks.sleep(milliseconds: 2)
+                return .ok(())
+            }
+        }
+        .answer(.get, "/busy") { _ in
+            // Many small events with pauses around the length of a silence.
+            Answer.events { events in
+                for n in 0..<60 {
+                    events.send("y".repeating(20_000 * (n % 2) + 1), id: f"{n}")?
+                    tasks.sleep(milliseconds: 1 + n % 5)
+                }
+                return .ok(())
+            }
+        }
+        .build()
+}
+
+impl Ends {
+    // Before a block runs, there is nothing to clean up.
+    func began(_ count: Int) -> Bool {
+        for _ in 0..<500 {
+            if self.bytes.read() == count { return true }
+            tasks.sleep(milliseconds: 10)
+        }
+        return false
+    }
+}
+
+func withEvents(_ limits: Limits, _ body: (Site, Ends, tasks.Cancellation) -> Result<Bool, IOError>) -> Bool {
+    let (ends, go) = (Ends(), tasks.Cancellation())
+    guard let router = eventRouter(ends, go).ok() else { return false }
+    return withSite(limits, router) { site in body(site, ends, go) }
+}
+
+// The body without its chunks.
+func unchunked(_ text: String) -> String {
+    let data = text.utf8.toArray()
+    var at = httpBodyStart(data)
+    var out: [UInt8] = []
+    while at < data.count {
+        let from = at
+        while data[at] != 13 { at += 1 }
+        let size = httpParseHexInt(String.fromUtf8(data.slice(from..<at)) ?? "") ?? 0
+        if size == 0 || at + 2 + size > data.count { break }
+        out = out.appending(contentsOf: data.slice((at + 2)..<(at + 2 + size)))
+        at += size + 4
+    }
+    return String.fromUtf8(out) ?? "not text"
+}
+
+@Test
+func eventsFollowTheStandard() {
+    for secure in [false, true] {
+        let passed = withEvents(Limits(secure: secure)) { site, _, _ in
+            let got = site.fetch("GET /lines HTTP/1.1\r\nHost: b\r\nLast-Event-ID: é 7\r\n\r\n")?
+            #expect(got.clean && got.complete())
+            #expect(got.text.contains("Content-Type: text/event-stream\r\n") && got.text.contains("Cache-Control: no-cache\r\n"))
+            #expect(unchunked(got.text) == "retry: 3000\n\n"
+                + "event: bird\nid: é 1\ndata: a\ndata: b\ndata: c\ndata: d\ndata: \n\n"
+                + "data: \n\n" + "id: é 7\ndata:  x: y\n\n")
+            return .ok(true)
+        }
+        #expect(passed)
+    }
+}
+
+@Test
+func aSilentClientThatLeavesIsNoticed() {
+    // The comments come far too late to help.
+    for secure in [false, true] {
+        for path in ["/silent/greets", "/silent/quiet", "/wrapped", "/zipped"] {
+            let passed = withEvents(Limits(secure: secure)) { site, ends, _ in
+                let link = site.open(ask(path))?
+                // The headers are there before the first event.
+                #expect((textFrom(link)?).hasPrefix("HTTP/1.1 200 OK\r\n") && ends.began(1) && ends.count.read() == 0)
+                link.close()
+                #expect(ends.reached(1) && site.serves())
+                return .ok(true)
+            }
+            #expect(passed)
+        }
+    }
+}
+
+@Test
+func aHundredClientsLeaveASilentStream() {
+    let passed = withEvents(Limits(places: 100)) { site, ends, _ in
+        for round in 1...2 {
+            var links: [tls.SocketLink] = []
+            for _ in 0..<100 { links = links.appending(site.open(ask("/silent/quiet"))?) }
+            // Every place is taken.
+            #expect(ends.began(100 * round) && ends.count.read() == 100 * (round - 1))
+            for link in links { link.close() }
+            #expect(ends.reached(100 * round))
+        }
+        return .ok(site.serves())
+    }
+    #expect(passed)
+}
+
+@Test
+func aSilentStreamSendsComments() {
+    for (path, version, comments) in [
+        ("/silent/quiet", "1.1", true), ("/wrapped", "1.1", true), ("/silent/quiet", "1.0", true), ("/zipped", "1.1", false)
+    ] {
+        let passed = withEvents(Limits(graceMs: 5_000, silenceMs: 50)) { site, ends, _ in
+            let link = site.open(ask(path, "GET", version))?
+            tasks.sleep(milliseconds: 300)
+            #expect(ends.count.read() == 0)
+            site.stop.cancel()
+            let text = restOf(link)
+            #expect(text.contains(if version == "1.0" { "\r\n\r\n:\n\n:\n\n" } else { "\r\n\r\n3\r\n:\n\n\r\n3\r\n:\n\n\r\n" }) == comments)
+            return .ok(true)
+        }
+        #expect(passed)
+    }
+}
+
+@Test
+func aCommentNeverSplitsAnEvent() {
+    for secure in [false, true] {
+        let passed = withEvents(Limits(secure: secure, silenceMs: 2)) { site, _, _ in
+            let got = site.fetch(ask("/busy"))?
+            #expect(got.complete())
+            var expected = ""
+            for n in 0..<60 { expected = expected + f"id: {n}\ndata: " + "y".repeating(20_000 * (n % 2) + 1) + "\n\n" }
+            let body = unchunked(got.text)
+            #expect(body.contains(":\n\n") && body.split(separator: ":\n\n").join("") == expected)
+            return .ok(true)
+        }
+        #expect(passed)
+    }
+}
+
+@Test
+func aServerWithOpenStreamsStopsAtOnce() {
+    let passed = withEvents(Limits(places: 20, graceMs: 10_000)) { site, ends, _ in
+        var links: [tls.SocketLink] = []
+        for _ in 0..<20 { links = links.appending(site.open(ask("/silent/greets"))?) }
+        #expect(ends.began(20))
+        let begun = httpNowMs()
+        site.stop.cancel()
+        #expect(ends.reached(20) && httpNowMs() - begun < 3_000)
+        // It breaks off, and the browsers connect to the next server.
+        for link in links { #expect(neverComplete(link, "1.1")) }
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+@Test
+func aSlowClientOfAStreamLosesItsPlace() {
+    for silence in [15_000, 20] {
+        let passed = withEvents(Limits(writeMs: 300, silenceMs: silence)) { site, ends, _ in
+            let link = site.open(ask("/slow"))?
+            #expect(ends.reached(1) && ends.bytes.read() < 30_000_000 && site.serves())
+            #expect(neverComplete(link, "1.1"))
+            return .ok(true)
+        }
+        #expect(passed)
+    }
+}
+
+@Test
+func aStreamThatEndsLeavesNothingBehind() {
+    // The watcher ends with the block, so the one place is free again.
+    let passed = withEvents(Limits(silenceMs: 20)) { site, _, go in
+        go.cancel()
+        for _ in 0..<20 { #expect((site.fetch(ask("/silent/greets"))?).complete()) }
+        return .ok(site.serves())
+    }
+    #expect(passed)
+}
+
+@Test
+func aStreamMayEndWhileACommentIsSent() {
+    let passed = withEvents(Limits(places: 16, secure: true, silenceMs: 2)) { site, _, _ in
+        let broken: Atomic<Int> = Atomic(0)
+        withScope { scope in
+            for _ in 0..<16 {
+                scope.spawn {
+                    for _ in 0..<40 {
+                        if case let .ok(got) = site.fetch(ask("/brief")), got.complete() { continue }
+                        _ = broken.add(1)
+                    }
+                }
+            }
+        }
+        #expect(broken.read() == 0)
+        return .ok(true)
+    }
+    #expect(passed)
+}

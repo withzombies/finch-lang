@@ -208,7 +208,7 @@ codecs are separate from connection negotiation.
 | `HttpTransport: Send` | Pluggable transport trait implemented by `NativeHttpTransport` (`libcurl` HTTPS/H1.1/H2/H3), `GreenHttp1Transport` (pure-Finch H1.1 with chunked transfer, automatic `compress.gunzip`, redirects, SOCKS5 & HTTP `CONNECT` proxies), and `MockHttpTransport`. |
 | `Client<T>` & top-level helpers | `defaultClient()`, `resilientClient(...)`, `bearerClient(token:...)`, `mockClient(...)`, `clientWithTransport`, `clientWithBaseUrl`, `get`, `postText`, `postJson`, `getJson`, `send`. |
 | Client aliases & fluent builders | `NativeClient`, `ResilientClient`, `AuthenticatedClient`, `MockClient`, plus `.withBaseUrl`, `.withDefaultHeaders`, `.withDefaultHeader`, `.withUserAgent`, `.withBearerAuth`, `.withRetries`. |
-| Server | `Router`, `HttpHandler`, `Intake`, `Answer`, [`BodyWriter`](#sending-a-reply-in-pieces), `Refusal`, `UpgradeReply`, `Server.bind(_:maxInFlight:)`, `serve(_:until:)` and the fixed-count helpers `serveOnce`, `serveN` and `serveConcurrent`. |
+| Server | `Router`, `HttpHandler`, `Intake`, `Answer`, [`BodyWriter`](#sending-a-reply-in-pieces), [`EventWriter`](#sending-events-as-they-happen), `Refusal`, `UpgradeReply`, `Server.bind(_:maxInFlight:)`, `serve(_:until:)` and the fixed-count helpers `serveOnce`, `serveN` and `serveConcurrent`. |
 | Streaming | `StreamingTransport`, `Client.withResponseBody`, `BodyReader` and `writeHttp1Body`. |
 | Files | `uploadFile`, `MultipartForm`, `UploadRequest`, `UploadProgress`, `UploadTransport` and `download`. |
 | Forms | [`MultipartReader`, `Part`](#reading-a-form-with-files) and `BodyReader.over` for a body in memory. |
@@ -846,6 +846,74 @@ func invalid() {
     }
 }
 ```
+
+### Sending events as they happen
+
+`Answer.events` keeps the connection open and sends *server-sent events*. A
+page reads them with `new EventSource("/sightings")`. Use it when only the
+server has news. For both directions, use a WebSocket.
+
+```finch
+import http
+import tasks
+
+func sightings(_ next: ((String) -> (String, String)?) & Send) -> Result<http.Router, http.HttpError> {
+    http.Router.builder()
+        .answer(.get, "/sightings") { route in
+            var last = route.request.headers.get("last-event-id") ?? ""
+            return http.Answer.events { events in
+                while true {
+                    if case let .some((id, bird)) = next(last) {
+                        events.send(bird, event: "sighting", id: id)?
+                        last = id
+                    } else {
+                        tasks.sleep(milliseconds: 1000)
+                    }
+                }
+                return .ok(())
+            }
+        }
+        .build()
+}
+```
+
+Each `send` leaves at once. Line breaks in the text arrive as `"\n"`. The
+page listens for the name in `event:`, or for `"message"` without one.
+
+A browser connects again by itself when the stream ends or breaks. It then
+sends the last `id` as `Last-Event-ID`, so you can go on from there.
+`events.retry(after:)` sets how long it waits before that.
+
+**Reject** a line break in `event` or `id`, and a zero character in `id`. Such a
+`send` returns an error and sends nothing. Otherwise a name from a user could
+add events of its own.
+
+The headers go out before your block runs. So check what can fail first, and
+return another answer, such as `Answer.text(404, ...)`. A browser does not
+connect again after an error status.
+
+An open stream holds a place, so `maxInFlight` must be larger than the
+number of viewers. The place is free again in these cases:
+
+| What happens | When the server ends the stream |
+| --- | --- |
+| The client closes the connection | At once, also while the stream is silent |
+| The client does not read | After [`writeTimeoutMs`](#clients-that-read-slowly) for a piece. Until then `send` waits, so the memory stays the same. |
+| The client vanishes without closing, for example without a network | When the operating system gives up on a comment or an event. On Linux that takes about 15 minutes by default. |
+| The server begins to stop | At once. It does not wait for `graceMs`. |
+
+The server cancels your block for the first and the last case, and when a comment
+cannot be sent. The block ends at its next wait. Only exit actions run then, such
+as `scoped` or a `Drop`. A block that never waits goes on.
+
+After 15 seconds of silence the server sends a comment, which browsers
+ignore. It finds clients that vanished and keeps proxies from closing the
+connection. A stream with a `Content-Encoding` gets no comments, because they
+would damage it. Do not compress events. A wrapper must keep the answer with
+`copy` or `withHeader`. If it builds a new `Answer`, nobody watches the
+client. A time limit around the reply also ends the stream.
+
+A client that closes only its sending side counts as gone.
 
 ### Deciding before the body arrives
 

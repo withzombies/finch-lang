@@ -15,7 +15,7 @@ right where an old RFC differs.
 | [Letting a waiting task resume on another worker](open/task-migration.md) | Paused | Put aside by Ryan on 23 December 2026. The unfinished work is saved. |
 | [Finding unreachable actors without slowing every task](open/unreachable-actors.md) | Being built | Step 1, the divided counter, is on `main`. Step 2, a search that holds up no calls, has started. |
 | [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Being built | The divided counter is on `main`. A prototype of borrowing has started, and stays if Wisp gains at least 10% on a quiet machine. |
-| [HTTP bodies in pieces](open/http-bodies.md) | Being built | Steps 1 to 3 are done: the repairs, request bodies in pieces and the reader for forms. Streamed replies are being built. |
+| [HTTP bodies in pieces](open/http-bodies.md) | Being built | Steps 1 to 5 are done: the repairs, bodies in pieces in both directions, forms and event streams. Files and ranges are open. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 

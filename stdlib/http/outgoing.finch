@@ -46,11 +46,13 @@ class OutgoingBody {
     var held: [UInt8] = []
     // The first failure stays, so a block cannot overlook it and go on.
     var failure: IOError? = nil
+    let beat: Heartbeat? = nil
 }
 
 impl OutgoingBody {
     func write(_ data: [UInt8]) -> Result<Void, IOError> {
         if let error = self.failure { return .err(error) }
+        if let beat = self.beat { beat.eventBegins() }
         if self.framing == .length {
             if data.count > self.left { return .err(self.fail(.other("the body is longer than its announced length"))) }
             self.left -= data.count
@@ -71,8 +73,9 @@ impl OutgoingBody {
 
     func flush() -> Result<Void, IOError> {
         if let error = self.failure { return .err(error) }
-        if self.held.isEmpty && self.started { return .ok(()) }
-        return self.send(self.takeHeld(), last: false)
+        if !self.held.isEmpty || !self.started { self.send(self.takeHeld(), last: false)? }
+        if let beat = self.beat { beat.eventEnded() }
+        return .ok(())
     }
 
     func finish() -> Result<Void, IOError> {
@@ -125,6 +128,7 @@ enum Sent {
 
 func httpSendPieces(
     _ reply: ReplyLink, _ answer: Answer, length: Int?, http1_0: Bool, isHead: Bool,
+    silenceMs: Int, stopping: tasks.Cancellation,
     _ run: (BodyWriter) -> Result<Void, IOError>
 ) -> Sent {
     if answer.status < 200 || answer.status == 204 || answer.status == 304 {
@@ -142,11 +146,16 @@ func httpSendPieces(
         if case let .err(error) = reply.send(head) { return .broken(error) }
         return .all
     }
-    let body = OutgoingBody(reply: reply, framing: framing, left: length ?? 0, head: head)
+    var beat: Heartbeat? = nil
+    if answer.isWatched {
+        let text = if headers.contains("content-encoding") || length.isSome { "" } else if framing == .chunks { "3\r\n:\n\n\r\n" } else { ":\n\n" }
+        beat = .some(Heartbeat(silenceMs: silenceMs, comment: text.utf8.toArray()))
+    }
+    let body = OutgoingBody(reply: reply, framing: framing, left: length ?? 0, head: head, beat: beat)
     let out = BodyWriter(send: { data in body.write(data) }, push: { body.flush() })
     var whole = false
     let made: Result<Void, IOError> = scoped {
-        run(out)?
+        if let watch = beat { httpWatch(body, watch, stopping) { run(out) }? } else { run(out)? }
         body.finish()?
         whole = true
         return .ok(())

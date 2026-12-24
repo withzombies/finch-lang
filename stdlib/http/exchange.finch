@@ -163,6 +163,7 @@ struct Exchange<H: HttpHandler> {
     let handler: H
     let stopping: tasks.Cancellation
     let refusedMs: Int = httpRefusedTimeoutMs
+    let silenceMs: Int = httpSilenceMs
 }
 
 // Anybody can cause a refusal, so a handler must not take long to shape one.
@@ -282,7 +283,7 @@ impl<H: HttpHandler> Exchange<H> {
             }
             case let .pieces(length, run) => {
                 return httpSendPieces(self.reply, answer, length: length, http1_0: self.reader.http1_0,
-                    isHead: method == .head, run)
+                    isHead: method == .head, silenceMs: self.silenceMs, stopping: self.stopping, run)
             }
         }
     }

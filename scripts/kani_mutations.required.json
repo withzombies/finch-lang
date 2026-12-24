@@ -435,6 +435,7 @@
   ],
   "kani_proofs::io_calls::proof_io_absent_socket": [
     "io-empty-socket-before-lookup",
+    "io-missing-socket-reset",
     "io-missing-socket-is-quiet"
   ],
   "kani_proofs::io_calls::proof_io_reader_error": [

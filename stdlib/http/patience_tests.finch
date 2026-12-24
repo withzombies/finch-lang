@@ -13,6 +13,7 @@ struct Limits {
     let dropping: Int = 4
     let secure: Bool = false
     let refusedMs: Int = 5_000
+    let silenceMs: Int = 15_000
 }
 
 struct Site {
@@ -76,7 +77,7 @@ func withSite<H: HttpHandler>(_ limits: Limits, _ handler: H, _ body: (Site) -> 
     let server = Server(listener: listener, maxInFlight: limits.places, maxHeaderBytes: 65536, maxBodyBytes: limits.bodyBytes,
         graceMs: limits.graceMs, readTimeoutMs: limits.readMs, bodyTimeoutMs: limits.bodyMs, writeTimeoutMs: limits.writeMs,
         dropWithinMs: limits.dropMs, maxDropping: limits.dropping, dropIdleMs: limits.idleMs,
-        refusedMs: limits.refusedMs, identity: identity)
+        refusedMs: limits.refusedMs, silenceMs: limits.silenceMs, identity: identity)
     let stop = tasks.Cancellation()
     let site = Site(address: f"127.0.0.1:{listener.localPort()}", trust: trust, stop: stop)
     par let serving = server.serve(handler, until: stop)

@@ -1,8 +1,8 @@
 # RFC — HTTP bodies in pieces
 
-**Status** — Accepted on 23 December 2026, being built. Steps 1 to 3 of the [plan](#plan) are done:
-the repairs of today's server, `begin` with whole and piecewise bodies, and the reader for forms.
-Step 4, streamed replies, is being built on `wip/server-repairs`. The rules in force are in
+**Status** — Accepted on 23 December 2026, being built. Steps 1 to 5 of the [plan](#plan) are done:
+the repairs of today's server, `begin` with whole and piecewise bodies, the reader for forms,
+replies in pieces and event streams. Step 6, files and ranges, is open. The rules in force are in
 [the HTTP chapter](../../../guide/src/stdlib/tls-and-http.md). *Today* describes the compiler and
 library at `86aa7140` (December 2026). Examples marked `ignore` show the proposed API and do not compile. The main parts
 ran in a [prototype](#what-was-checked) written in Finch.
@@ -549,11 +549,13 @@ requests in progress and an access log:
 - After a cancellation only an exit action runs, and it must not wait. It can count, but not write a line.
 - A time limit around the reply also ends event streams. A framework has to leave them out.
 
-**If the block fails after the status**, the server resets the connection, without the last chunk.
+**If the block fails after the status**, the server ends the connection without the last chunk.
+*As built,* it closes when the reply has chunks or a length, and resets only when the end of the
+connection would mark the end of the body. macOS can lose a reset when the client's buffer is full.
 We tried replies that break off. With chunks or a length, `fetch` failed in all three browsers while
 reading the body, and `curl` exited with 18 or 56. A body that ends by closing was taken
-as **complete** by all four, unless the connection was reset. That is why the server resets, and
-never uses that form when it has a choice.
+as **complete** by all four, unless the connection was reset. That is why the server resets
+in that form, and never uses it when it has a choice.
 
 The error itself is not reported anywhere else. Log it in the block, as with `websocket.accept`.
 
@@ -564,6 +566,11 @@ The error itself is not reported anywhere else. Log it in the block, as with `we
 which keeps proxies from closing the connection and shows when the client has left. When the server
 begins to stop, it cancels the block at once, since browsers connect again by themselves. An open
 stream holds one place in `maxInFlight`, as a WebSocket does.
+
+*As built:* the server also watches the connection and cancels the block when the client closes it, even
+while the stream is silent. So the access log above gets no "broken" line for an event stream.
+A client that vanishes without closing is found through the comments, once the system gives up on
+them. A compressed stream gets no comments, because they would damage it.
 
 ### Files and ranges
 

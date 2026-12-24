@@ -337,7 +337,8 @@ func aWriterEndsWithItsBlock() {
         }
         let reply = ReplyLink(link: tls.SocketLink.plain(near), limitMs: 1000)
         guard case let .pieces(length, run) = answer.body else { return .err(.closed) }
-        let sent = httpSendPieces(reply, answer, length: length, http1_0: false, isHead: false, run)
+        let sent = httpSendPieces(reply, answer, length: length, http1_0: false, isHead: false,
+            silenceMs: 0, stopping: tasks.Cancellation(), run)
         if case .all = sent {} else { #expect(false) }
         near.close()
         #expect(ending(tls.SocketLink.plain(far)).complete())

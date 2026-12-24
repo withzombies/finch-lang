@@ -61,6 +61,8 @@ pub struct Answer {
     pub let headers: Headers
     /// The body, complete or in pieces.
     pub let body: AnswerBody
+    // An event stream. A wrapper keeps this with `copy`.
+    let isWatched: Bool = false
 }
 
 /// The body of an `Answer`.
@@ -163,6 +165,8 @@ impl Answer {
         Answer(status: 200, headers: Headers.empty().set("Content-Type", contentType),
             body: .pieces(length: .some(length), write))
     }
+
+    func watched() -> Answer { self.copy(isWatched: true) }
 
     /// Returns a copy with header `name` set to `value`.
     pub func withHeader(_ name: String, _ value: String) -> Answer {

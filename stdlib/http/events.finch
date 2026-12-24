@@ -1,0 +1,194 @@
+// Server-sent events. The connection stays open, and a browser gets each event
+// when it happens. The server watches the client while the stream is silent.
+
+// ```finch
+// import http
+// import io
+// func main() -> Result<Void, IOError> {
+//     let router = http.Router.builder().answer(.get, "/birds") { route in
+//         let seen = route.request.headers.get("last-event-id") ?? "none"
+//         return http.Answer.events { events in
+//             events.send(f"wren\nafter {seen}", event: "sighting", id: "8")
+//         }
+//     }.build().mapError { e in IOError.other(e.description()) }?
+//     return io.withListener("127.0.0.1:0") { listener in
+//         par let served = http.serveConcurrent(listener, maxRequests: 1, handler: router)
+//         let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
+//         let request = http.Request.get(f"http://127.0.0.1:{listener.localPort()}/birds")
+//         let reply = client.send(request.withHeader("Last-Event-ID", "7"))
+//         _ = served
+//         precondition(reply.ok()?.text() == .some(.ok("event: sighting\nid: 8\ndata: wren\ndata: after 7\n\n")))
+//         return .ok(())
+//     }
+// }
+// ```
+
+import time
+
+/// Where the block of `Answer.events` sends its events. Each one leaves at once.
+/// Task-local, because the events have one order. It ends with its block.
+pub class EventWriter {
+    let out: BodyWriter
+}
+
+impl EventWriter {
+    /// Sends one event. A line break in `text` stays one for the browser. `event`
+    /// is the name that a listener asks for, "message" if it is empty. The browser
+    /// sends the last `id` as `Last-Event-ID` when it connects again. An empty one
+    /// is left out. A line break in `event` or `id`, or a zero character in `id`,
+    /// is an error, and nothing is sent.
+    pub func send(_ text: String, event: String = "", id: String = "") -> Result<Void, IOError> {
+        if httpHasLineBreak(event) { return .err(.other("an event name cannot contain a line break")) }
+        // A browser ignores an id with a zero character.
+        if httpHasLineBreak(id) || id.utf8.toArray().contains(0) {
+            return .err(.other("an event id cannot contain a line break or a zero character"))
+        }
+        var wire: [UInt8] = []
+        if !event.isEmpty { wire = httpEventLine(wire, "event: ", event.utf8.toArray()) }
+        if !id.isEmpty { wire = httpEventLine(wire, "id: ", id.utf8.toArray()) }
+        let data = text.utf8.toArray()
+        var from = 0
+        var i = 0
+        while i < data.count {
+            if data[i] == 10 || data[i] == 13 {
+                wire = httpEventLine(wire, "data: ", data.slice(from..<i))
+                // Both bytes of "\r\n" are one line break.
+                if data[i] == 13 && i + 1 < data.count && data[i + 1] == 10 { i += 1 }
+                from = i + 1
+            }
+            i += 1
+        }
+        wire = httpEventLine(wire, "data: ", data.slice(from..<data.count)).appending(10)
+        self.out.writeAll(wire)?
+        return self.out.flush()
+    }
+
+    /// Tells the browser how long to wait before it connects again. Without this
+    /// it takes a few seconds.
+    pub func retry(after: time.Duration) -> Result<Void, IOError> {
+        self.out.writeAll(f"retry: {after.asMilliseconds()}\n\n".utf8.toArray())?
+        return self.out.flush()
+    }
+}
+
+impl Answer {
+    /// An open stream of server-sent events, for `EventSource` in a browser. The
+    /// status goes out at once, so answer `404` and the like before you call this.
+    /// After 15 seconds of silence the server sends a comment, which browsers
+    /// ignore. The block is cancelled at its next wait when the client closes the
+    /// connection or the server begins to stop. The stream holds one place of the
+    /// server until then.
+    pub static func events(write: (EventWriter) -> Result<Void, IOError>) -> Answer {
+        let headers = Headers.empty().set("Content-Type", "text/event-stream").set("Cache-Control", "no-cache")
+        return Answer(status: 200, headers: headers, body: .pieces(length: nil, { out in
+            // A browser reports the open connection when it has the headers.
+            out.flush()?
+            return write(EventWriter(out: out))
+        })).watched()
+    }
+}
+
+// Private helpers
+
+func httpHasLineBreak(_ text: String) -> Bool {
+    for byte in text.utf8.toArray() { if byte == 10 || byte == 13 { return true } }
+    return false
+}
+
+func httpEventLine(_ wire: [UInt8], _ field: String, _ value: [UInt8]) -> [UInt8] {
+    wire.appending(contentsOf: field.utf8.toArray()).appending(contentsOf: value).appending(10)
+}
+
+let httpSilenceMs = 15_000
+
+// The comments of a silent stream. Another task sends them, so a comment may go
+// out only between two events and never inside one.
+class Heartbeat {
+    let silenceMs: Int
+    // Empty if the body is compressed. Then a comment would damage it.
+    let comment: [UInt8]
+    let turn: Semaphore = Semaphore(1)
+    // When the last event was complete. Nil inside an event.
+    let quietSince: Mutex<Int?> = Mutex(nil)
+}
+
+impl Heartbeat {
+    // Waits for a comment that is on its way.
+    func eventBegins() { self.turn.withPermit { self.setQuiet(nil) } }
+
+    func eventEnded() { self.setQuiet(.some(httpNowMs())) }
+
+    func setQuiet(_ since: Int?) { self.quietSince.withLock { _ in (since, ()) } }
+
+    // Nil when a comment is due.
+    func waitMs() -> Int? {
+        guard let since = self.quietSince.read() else { return .some(self.silenceMs) }
+        let left = since + self.silenceMs - httpNowMs()
+        return if left > 0 { .some(left) } else { nil }
+    }
+
+    func send(_ reply: ReplyLink) -> Result<Void, HttpError> {
+        self.turn.withPermit {
+            // An event may have started since.
+            if self.waitMs().isSome { return .ok(()) }
+            let sent: Result<Void, HttpError> = if self.comment.isEmpty { .ok(()) } else { reply.send(self.comment) }
+            if sent.isOk { self.eventEnded() }
+            return sent
+        }
+    }
+}
+
+// Runs the block of an event stream until the client leaves or the server begins
+// to stop. A client that sends its end has left, as for a browser.
+func httpWatch(
+    _ body: OutgoingBody, _ beat: Heartbeat, _ stopping: tasks.Cancellation,
+    _ run: () -> Result<Void, IOError>
+) -> Result<Void, IOError> {
+    let (gone, done) = (tasks.Cancellation(), tasks.Cancellation())
+    let reply = body.reply
+    var made: Result<Void, IOError> = .err(.closed)
+    withScope { scope in
+        scope.spawn {
+            let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(done) {
+                httpAwaitEnd(reply, beat)
+                gone.cancel()
+                return .ok(())
+            }
+        }
+        scoped {
+            let ended: Result<Void, CancellationError<CancellationError<IOError>>> = tasks.withCancellation(stopping) {
+                tasks.withCancellation(gone) { run() }
+            }
+            match ended {
+                case .ok(_) => {
+                    // Cancelling a write breaks a TLS connection, so let a comment
+                    // finish. After this no other one begins.
+                    beat.eventBegins()
+                    made = .ok(())
+                }
+                case let .err(.operation(.operation(error))) => { made = .err(error) }
+                // Never a `500`. A browser does not connect again after one.
+                case .err(_) => { body.started = true }
+            }
+        } onExit: { done.cancel() }
+    }
+    return made
+}
+
+// Returns when the client is gone. What it still sends is dropped.
+func httpAwaitEnd(_ reply: ReplyLink, _ beat: Heartbeat) {
+    while true {
+        guard let left = beat.waitMs() else {
+            if beat.send(reply).isErr { return }
+            continue
+        }
+        let read: Result<[UInt8], TimeoutError<IOError>> = tasks.withTimeout(milliseconds: left) {
+            reply.link.read(maxBytes: 4096)
+        }
+        match read {
+            case let .ok(bytes) => { if bytes.isEmpty { return } }
+            case .err(.operation(_)) => { return }
+            case .err(.expired) => {}
+        }
+    }
+}

@@ -32,6 +32,8 @@ pub class Server {
     let dropIdleMs: Int = 5000
     // The time a handler has to shape a refusal. Tests shorten it.
     let refusedMs: Int = httpRefusedTimeoutMs
+    // The silence of an event stream before a comment. Tests shorten it.
+    let silenceMs: Int = httpSilenceMs
     let identity: tls.TlsServerConfig?
     let started: Atomic<Int> = Atomic(0)
 }
@@ -196,7 +198,7 @@ impl Server {
         reader.maxBodyBytes = self.maxBodyBytes
         reader.reply = .some(reply)
         let ended = Exchange(reply: reply, reader: reader, clock: clock, handler: handler, stopping: stopping,
-            refusedMs: self.refusedMs).run()
+            refusedMs: self.refusedMs, silenceMs: self.silenceMs).run()
         if ended.rest.isNone { reply.close() }
         return ended.rest
     }

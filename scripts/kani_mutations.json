@@ -3238,6 +3238,14 @@
     "expect": "a missing socket is not ready for reuse"
   },
   {
+    "id": "io-missing-socket-reset",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "handle_ref(sock, &SOCKET) }) else {\n        return;\n    };\n    resource.reset()",
+    "after": "handle_ref(sock, &SOCKET) }) else {\n        panic!(\"a missing socket cannot be reset\");\n    };\n    resource.reset()",
+    "harness": "kani_proofs::io_calls::proof_io_absent_socket",
+    "expect": "a missing socket cannot be reset"
+  },
+  {
     "id": "io-reader-created-from-missing-file",
     "path": "crates/finch-rt/src/io/finch_io.rs",
     "before": "return IOERR_CLOSED;\n    };\n    if !reply.requested() {\n        return IOERR_OTHER;\n    }\n    reply.finish(resource.reader(),",
