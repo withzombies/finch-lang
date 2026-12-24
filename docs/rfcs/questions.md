@@ -4,9 +4,11 @@ Written on 22 December 2026. Each has a recommendation, so "yes" is enough, for 
 "1 to 4 yes, 5 no". Remove a question here when it is answered and record the answer in
 its RFC. The numbers do not change when others are removed.
 
-## [Change a stored collection through a variable without a copy](open/updates-through-a-variable.md)
+## [Everything in a `*_tests.finch` file is test code](open/test-files.md)
 
-- **74.** Should dictionaries and fields get an operation `take` that moves a value out?
-  *Recommendation: decide from the code that the lint `L0030` finds.*
+- **75.** Should every file in `src/` whose name ends in `_tests.finch` count as test code?
+  *Recommendation: yes.*
+- **76.** Should an ordinary `import` in such a file count as an import for tests?
+  *Recommendation: yes. The file already says it.*
 
-The next free number is 75.
+The next free number is 77.

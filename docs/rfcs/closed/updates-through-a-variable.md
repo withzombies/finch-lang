@@ -1,8 +1,8 @@
 # RFC — Change a stored collection through a variable without a copy
 
-**Status** — Accepted in part on 2026-12-24: step 1 of the plan, a corrected guide and a
-lint, is built. The compiler does not change for now. *Today* describes the compiler before
-step 1 (December 2026). Question 74 waits for a decision.
+**Status** — Implemented as decided on 2026-12-24: a corrected guide and the lint `L0030`. See
+[Strings and collections](../../../guide/src/strings-and-collections.md). The compiler change and
+a `take` operation were turned down. *Today* describes the compiler before that.
 
 ## Summary
 
@@ -144,5 +144,6 @@ away first.
 
 - **73.** Is step 1 enough for now? **Yes** (2026-12-24). Steps 2 to 4 are not planned. They
   need a program that follows the lint and is still hard to write.
-- **74.** Should dictionaries and fields get `take`? *Recommendation: decide after step 1, from
-  the code that the lint finds.*
+- **74.** Should dictionaries and fields get `take`? **No** (2026-12-24). The lint found one place
+  in Wisps and none in the library, the examples and the stress programs. Storing an empty
+  collection first does the same.
