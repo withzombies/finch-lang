@@ -87,6 +87,9 @@
   "kani_proofs::arc::proof_actor_graph_lifetime": [
     "actor-pin-acyclic"
   ],
+  "kani_proofs::arc::proof_arc_bimodal_inc_dec_and_alloc_conservation": [
+    "arc-ignore-described-alignment"
+  ],
   "kani_proofs::arc::proof_arc_cycle_collector_transitions_and_traversability": [
     "cycle-no-teardown-pin",
     "cycle-retire-live",

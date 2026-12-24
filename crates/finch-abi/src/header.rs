@@ -31,6 +31,15 @@ pub const OBJ_HEADER_SIZE: usize = size_of::<ObjHeader>();
 /// Alignment in bytes of `ObjHeader` (8 bytes on 64-bit targets).
 pub const OBJ_HEADER_ALIGN: usize = align_of::<ObjHeader>();
 
+/// Bytes that two processors should not write at the same time.
+///
+/// Memory moves between processors in cache lines. Two counters in one line
+/// slow each other down although nobody shares them. A line is 128 bytes on
+/// Apple processors, also where Linux on them reports 64. On x64 a line has
+/// 64 bytes and the processor fetches it together with its neighbor. One
+/// value for every target keeps the layout of an object the same everywhere.
+pub const CACHE_LINE_BYTES: usize = 128;
+
 /// Size in bytes of `BufferHeader` (40 bytes on 64-bit targets).
 pub const BUFFER_HEADER_SIZE: usize = size_of::<BufferHeader>();
 

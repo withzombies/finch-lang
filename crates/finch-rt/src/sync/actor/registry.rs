@@ -30,6 +30,8 @@ fn shard(key: u64) -> usize {
 #[repr(align(128))]
 pub(crate) struct Shard<T>(LazyLock<Mutex<T>>);
 
+const _: () = assert!(align_of::<Shard<()>>() == finch_abi::CACHE_LINE_BYTES);
+
 impl<T: Default> Shard<T> {
     pub(crate) const fn new() -> Self {
         Self(LazyLock::new(Mutex::default))

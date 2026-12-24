@@ -12,7 +12,7 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use finch_abi::{
-    BufferHeader, CycleColor, DESC_TAG_MASK, MAX_STRONG_COUNT, OBJ_HEADER_SIZE,
+    BufferHeader, CACHE_LINE_BYTES, CycleColor, DESC_TAG_MASK, MAX_STRONG_COUNT, OBJ_HEADER_SIZE,
     OUTCOME_HEADER_SIZE, ObjHeader, STACK_ALIGNMENT_BYTES, TypeDesc, TypeFlags, pack_tagged_desc,
     unpack_buffered, unpack_cycle_color, unpack_desc_ptr,
 };
@@ -40,6 +40,19 @@ static KANI_PLAIN_DESC: TypeDesc = TypeDesc {
     type_id: 0x4B41_4E49_0000_0001,
     size: OBJ_HEADER_SIZE + 8,
     align: 8,
+    payload_offset: OBJ_HEADER_SIZE,
+    flags: TypeFlags::SHAREABLE,
+    drop_hook: None,
+    destroy_fields: None,
+    visit_strong: None,
+    promote_children: None,
+};
+
+/// The compiler describes an object like this when a new task captures it.
+static KANI_CAPTURED_DESC: TypeDesc = TypeDesc {
+    type_id: 0x4B41_4E49_0000_0004,
+    size: CACHE_LINE_BYTES,
+    align: CACHE_LINE_BYTES,
     payload_offset: OBJ_HEADER_SIZE,
     flags: TypeFlags::SHAREABLE,
     drop_hook: None,
@@ -135,6 +148,24 @@ pub(super) fn proof_arc_header_tag_and_mode_invariants() {
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(8))]
 pub(super) fn proof_arc_bimodal_inc_dec_and_alloc_conservation() {
+    #[cfg(kani)]
+    {
+        let captured: bool = kani::any();
+        kani::cover!(captured, "an object that a task captures");
+        kani::cover!(!captured, "an ordinary object");
+        bimodal(if captured {
+            &KANI_CAPTURED_DESC
+        } else {
+            &KANI_PLAIN_DESC
+        });
+    }
+    #[cfg(not(kani))]
+    for desc in [&KANI_PLAIN_DESC, &KANI_CAPTURED_DESC] {
+        bimodal(desc);
+    }
+}
+
+fn bimodal(desc: &'static TypeDesc) {
     let is_shared: bool = kani::any();
     let check_cyclic: bool = kani::any();
     let init_count: usize = kani::any();
@@ -144,9 +175,11 @@ pub(super) fn proof_arc_bimodal_inc_dec_and_alloc_conservation() {
         return;
     }
 
-    let layout = fixed_object_layout(&KANI_PLAIN_DESC);
-    assert_eq!(layout.size(), OBJ_HEADER_SIZE + 8);
-    assert!(layout.align() >= 8);
+    let layout = fixed_object_layout(desc);
+    assert!(
+        layout.size() == desc.size && layout.align() == desc.align,
+        "an object is allocated and freed as its description says"
+    );
 
     // SAFETY: Null pointers are explicitly documented as safe no-ops.
     unsafe {
@@ -161,11 +194,14 @@ pub(super) fn proof_arc_bimodal_inc_dec_and_alloc_conservation() {
     // SAFETY: `KANI_PLAIN_DESC` is a valid static descriptor; allocation is freed once.
     unsafe {
         let obj = if is_shared {
-            alloc_obj_shared(&KANI_PLAIN_DESC)
+            alloc_obj_shared(desc)
         } else {
-            alloc_obj_local(&KANI_PLAIN_DESC)
+            alloc_obj_local(desc)
         };
         assert!(!obj.is_null());
+        // The model of the allocator in Kani knows sizes and not addresses.
+        #[cfg(not(kani))]
+        assert!(obj.addr().is_multiple_of(desc.align));
         assert!(rt_rc_is_unique(obj));
         assert_eq!((*obj).strong_count(Ordering::Acquire), 1);
 
@@ -181,6 +217,11 @@ pub(super) fn proof_arc_bimodal_inc_dec_and_alloc_conservation() {
         if !is_shared && init_count > 1 {
             assert_eq!((*obj).cycle_color(), CycleColor::Black);
         }
+
+        // The whole object belongs to it, up to its last byte.
+        let last = obj.cast::<u8>().add(desc.size - 1);
+        last.write(7);
+        assert_eq!(last.read(), 7);
 
         // `try_inc_nonzero` increments magnitude by 1 while preserving sign/mode.
         let upgraded = try_inc_nonzero(obj);
@@ -206,7 +247,7 @@ pub(super) fn proof_arc_bimodal_inc_dec_and_alloc_conservation() {
         assert!(try_inc_nonzero(obj).is_none());
         assert_eq!((*obj).raw_count_word(Ordering::Acquire), 0);
 
-        dealloc_fixed_object(obj, &KANI_PLAIN_DESC);
+        dealloc_fixed_object(obj, desc);
     }
 
     assert!(MAX_STRONG_COUNT < (isize::MAX as usize));

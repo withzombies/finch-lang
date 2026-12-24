@@ -178,6 +178,8 @@ struct View {
 #[derive(Default)]
 struct Shard(Mutex<HashMap<TaskId, Wait>>);
 
+const _: () = assert!(align_of::<Shard>() == finch_abi::CACHE_LINE_BYTES);
+
 /// The tasks that wait, for reports. A task that finds its mutex free never
 /// comes here. Tasks that wait for different things use different shards.
 ///

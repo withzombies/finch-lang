@@ -51,6 +51,8 @@ struct Desk {
     state: Mutex<State>,
 }
 
+const _: () = assert!(align_of::<Desk>() == finch_abi::CACHE_LINE_BYTES);
+
 static DESK: Desk = Desk {
     open: AtomicBool::new(false),
     waiting: AtomicUsize::new(0),

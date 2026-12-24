@@ -100,6 +100,8 @@ use super::desk;
 #[repr(align(128))]
 pub(crate) struct Part(AtomicUsize);
 
+const _: () = assert!(align_of::<Part>() == finch_abi::CACHE_LINE_BYTES);
+
 /// Nobody may enter. The search waits until the retains inside have left.
 const CLOSED: usize = 1 << (usize::BITS - 1);
 /// A task that takes a reference has to report it.
@@ -119,6 +121,8 @@ const TRIES: usize = if cfg!(kani) { 1 } else { 200 };
 /// change away from it.
 #[repr(align(128))]
 struct Members(AtomicPtr<List>);
+
+const _: () = assert!(align_of::<Members>() == finch_abi::CACHE_LINE_BYTES);
 
 // Keep all of this in one object. In Kani 0.68 on macOS an isolated atomic
 // with the value zero was reused as RawVec's immutable zero-capacity constant

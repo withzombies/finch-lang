@@ -2740,6 +2740,14 @@
     "expect": "rollback must skip Drop and field destruction"
   },
   {
+    "id": "arc-ignore-described-alignment",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "let align = desc.align.max(OBJ_HEADER_ALIGN);",
+    "after": "let align = OBJ_HEADER_ALIGN;",
+    "harness": "kani_proofs::arc::proof_arc_bimodal_inc_dec_and_alloc_conservation",
+    "expect": "an object is allocated and freed as its description says"
+  },
+  {
     "id": "arc-cycle-release-not-queued",
     "path": "crates/finch-rt/src/arc/header.rs",
     "before": "if desc.flags.can_cycle() {",
