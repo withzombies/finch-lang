@@ -4,7 +4,6 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 use std::process::Command;
-use std::time::Duration;
 
 #[allow(dead_code)]
 mod common;
@@ -12,7 +11,7 @@ mod common;
 fn check_both(name: &str, source: &str, expected: &str) {
     for release in [false, true] {
         let (_directory, binary) = common::build_finch_profile(name, source, release);
-        let out = common::run_bounded(&mut Command::new(binary), Duration::from_secs(30));
+        let out = common::run_bounded(&mut Command::new(binary), common::PROGRAM_LIMIT);
         assert!(
             out.status.success() && out.stderr.is_empty(),
             "{name} release={release}: {out:?}"

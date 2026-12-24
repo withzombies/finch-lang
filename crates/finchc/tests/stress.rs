@@ -70,7 +70,11 @@ fn check_leaks(binary: &std::path::Path, summary: &str, case: &str, heavy: bool)
             .arg(binary)
             .args(heavy.then_some("--heavy"))
             .current_dir(binary.parent().expect("build directory")),
-        Duration::from_secs(if heavy { 180 } else { 30 }),
+        if heavy {
+            Duration::from_secs(180)
+        } else {
+            common::PROGRAM_LIMIT
+        },
     )
     .unwrap_or_else(|message| panic!("{case} leak scan: {message}"));
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -119,7 +123,7 @@ fn compare_profiles(name: &str, source: &str, suite: Suite, runs: usize) {
                 Command::new(&binary)
                     .args(heavy.then_some("--heavy"))
                     .current_dir(dir.path()),
-                Duration::from_secs(if heavy { 120 } else { 30 }),
+                common::PROGRAM_LIMIT,
             )
             .unwrap_or_else(|message| panic!("{case}: {message}"));
             let elapsed = start.elapsed();

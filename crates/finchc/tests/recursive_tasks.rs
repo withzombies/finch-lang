@@ -217,7 +217,7 @@ fn a_last_spawn_keeps_its_scope_semantics() {
     for release in [false, true] {
         let (_dir, binary) = common::build_finch_profile("last_spawn", LAST_SPAWN, release);
         for _ in 0..10 {
-            let out = common::run_bounded(&mut Command::new(&binary), Duration::from_secs(30));
+            let out = common::run_bounded(&mut Command::new(&binary), common::PROGRAM_LIMIT);
             assert!(out.status.success(), "{out:?}");
             assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
         }

@@ -175,7 +175,7 @@ fn ranges_of_every_integer_type_are_walked_up_to_their_limits() {
         let (dir, bin) = common::build_finch_profile("range_walks", &source, release);
         let output = common::run_bounded(
             Command::new(bin).current_dir(dir.path()),
-            Duration::from_secs(30),
+            common::PROGRAM_LIMIT,
         );
         assert!(output.status.success(), "release={release}, {output:?}");
         let text = String::from_utf8(output.stdout).expect("UTF-8 output");

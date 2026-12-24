@@ -13,12 +13,12 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 pub mod common;
-use common::{build_finch_profile, run_bounded};
+use common::{PROGRAM_LIMIT, build_finch_profile, run_bounded};
 
 fn run_finch(name: &str, src: &str) -> (Vec<String>, Duration) {
     let (_dir, binary) = build_finch_profile(name, src, false);
     let t0 = Instant::now();
-    let out = run_bounded(&mut Command::new(binary), Duration::from_secs(30));
+    let out = run_bounded(&mut Command::new(binary), PROGRAM_LIMIT);
     let elapsed = t0.elapsed();
     assert!(
         out.status.success(),

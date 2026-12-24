@@ -8,7 +8,6 @@
 
 use std::fs;
 use std::process::{Command, Output};
-use std::time::Duration;
 
 #[allow(clippy::panic)]
 pub mod common;
@@ -28,7 +27,7 @@ fn finchc(level: &str) -> Command {
 }
 
 fn output(command: &mut Command, expected: &str) -> Output {
-    let out = common::run_bounded(command, Duration::from_secs(120));
+    let out = common::run_bounded(command, common::PROGRAM_LIMIT);
     assert!(out.status.success(), "{command:?}: {out:?}");
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
@@ -49,7 +48,7 @@ fn native(source: &str, expected: &str) {
         build.arg("build").arg(&input).arg("-o").arg(&binary);
         build.arg("--runtime-lib").arg(common::runtime_lib());
         build.arg("--no-cache").args(release.then_some("--release"));
-        let built = common::run_bounded(&mut build, Duration::from_secs(120));
+        let built = common::run_bounded(&mut build, common::PROGRAM_LIMIT);
         assert!(built.status.success(), "{built:?}");
         output(Command::new(&binary).env(SWITCH, level), expected);
     }

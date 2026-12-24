@@ -80,6 +80,14 @@ fn capture_tail(file: &mut fs::File) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// How long a test program may run before the test stops it and fails.
+///
+/// Such a program takes about a second on an idle machine. On a busy one the
+/// system can keep it from the processor for much longer. We saw correct runs
+/// that had used less than a second of CPU time after 20 seconds. A program
+/// that hangs still fails, only later.
+pub const PROGRAM_LIMIT: Duration = Duration::from_secs(120);
+
 /// Capture both streams in files so a verbose child cannot stall on a full
 /// pipe while the test waits for it to exit. A timeout stops the command's
 /// own process group, including the application started by `finchc run`.

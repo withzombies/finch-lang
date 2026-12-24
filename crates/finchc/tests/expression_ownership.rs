@@ -67,7 +67,7 @@ func main() -> Result<Void, IOError> {
                 .args(["-c", r#"ulimit -n 64 && exec "$1""#, "file_lifetime"])
                 .arg(binary)
                 .current_dir(dir.path()),
-            Duration::from_secs(30),
+            common::PROGRAM_LIMIT,
         );
         assert!(output.status.success(), "release={release}: {output:?}");
         assert_eq!(output.stdout, b"ok\n");

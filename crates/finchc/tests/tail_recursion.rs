@@ -288,7 +288,7 @@ fn a_call_that_only_forwards_its_result_becomes_a_loop() {
             let body = function(name);
             assert!(body.contains(&format!("call {name}$")), "{body}");
         }
-        let out = common::run_bounded(&mut Command::new(exe), Duration::from_secs(30));
+        let out = common::run_bounded(&mut Command::new(exe), common::PROGRAM_LIMIT);
         assert!(out.status.success(), "{out:?}");
         assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
     }

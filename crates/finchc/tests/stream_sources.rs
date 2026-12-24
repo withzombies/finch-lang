@@ -9,7 +9,6 @@
 use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::process::Command;
-use std::time::Duration;
 
 use finch_sema::traits::builtin_iterable_item;
 use finch_sema::{DefId, DiagnosticBag, IntKind, PackageInput, Ty, WellKnown, module_loader};
@@ -252,7 +251,7 @@ fn every_builtin_reads_every_item_of_every_source() {
         let (dir, bin) = common::build_finch_profile("stream_sources", &program, release);
         let output = common::run_bounded(
             Command::new(bin).current_dir(dir.path()),
-            Duration::from_secs(30),
+            common::PROGRAM_LIMIT,
         );
         assert!(output.status.success(), "release={release}, {output:?}");
         let text = String::from_utf8(output.stdout).expect("UTF-8 output");
@@ -317,7 +316,7 @@ func main() {
             common::build_finch_profile("joined_cursors", &format!("{TYPES}{main}"), release);
         let output = common::run_bounded(
             Command::new(bin).current_dir(dir.path()),
-            Duration::from_secs(30),
+            common::PROGRAM_LIMIT,
         );
         assert!(output.status.success(), "release={release}, {output:?}");
         assert_eq!(
