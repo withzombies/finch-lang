@@ -14,7 +14,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::ffi::bridge::complete_on;
-use crate::sched::blocking_pool::BlockingPool;
+use crate::sched::blocking_pool::{BlockingError, BlockingPool};
 use crate::sched::native::foreign;
 use crate::sched::worker::{current_task, worker_has_other_tasks};
 use crate::sched::{Task, worker};
@@ -116,5 +116,11 @@ where
         CALLER.with_borrow_mut(|slot| *slot = Some(caller));
         work()
     })
-    .unwrap_or_else(|_| Err((SQL_BRIDGE_FAILURE, "no thread for SQLite".to_owned())))
+    .unwrap_or_else(|error| {
+        let why = match error {
+            BlockingError::Failed => "the SQLite call failed inside the runtime",
+            _ => "no thread for SQLite",
+        };
+        Err((SQL_BRIDGE_FAILURE, why.to_owned()))
+    })
 }
