@@ -1,0 +1,81 @@
+// Conditions that name the parts of an optional tuple. Weak references show
+// when each part ends: a part named `_` with the condition, a kept one later.
+
+class Bird { let name: String }
+class Watch { weak var bird: Bird? = nil }
+
+func pair(_ n: Int) -> (Int, String)? { if n > 0 { .some((n, f"n{n}")) } else { nil } }
+func nested(_ n: Int) -> (Int, (String, [Int]))? { if n > 0 { .some((n, (f"s{n}", [n, n]))) } else { nil } }
+func rings() -> (Int?, Int?)? { .some((.some(1), nil)) }
+func birds(_ a: String, _ b: String) -> (Bird, Bird)? { .some((Bird(name: a), Bird(name: b))) }
+
+func watched(_ a: Watch, _ b: Watch) -> (Bird, Bird)? {
+    let both = birds("wren", "crow")
+    if let (first, second) = both { a.bird = .some(first)
+        b.bird = .some(second) }
+    return both
+}
+func keeping(_ a: Watch, _ b: Watch) -> Bird? {
+    guard let (keep, _) = watched(a, b) else { return nil }
+    return .some(keep)
+}
+
+func early(_ n: Int) -> String {
+    guard let (count, text) = pair(n) else { return "none" }
+    return f"{count} {text}"
+}
+
+func first(_ a: Int, _ b: Int) -> String {
+    if let (x, _) = pair(a), x > 1, let (_, (s, list)) = nested(b), list.count == 2 {
+        return f"{x} {s} {list!r}"
+    } else if let (x, y): (Int, String) = pair(b) {
+        return f"else {x} {y}"
+    }
+    return "neither"
+}
+
+func tasks(_ n: Int) -> Int {
+    guard let (count, text) = pair(n) else { return 0 }
+    par let size = text.count + count
+    return size
+}
+
+func main() {
+    precondition(early(3) == "3 n3" && early(0) == "none")
+    precondition(first(2, 5) == "2 s5 [5, 5]")
+    precondition(first(1, 5) == "else 5 n5" && first(1, 0) == "neither")
+
+    // The parts stay optional.
+    var seen = 0
+    if let (left, right) = rings() { seen = (left ?? 0) + (right ?? 10) }
+    precondition(seen == 11)
+
+    for n in 1...2_000 {
+        let (one, two) = (Watch(), Watch())
+        if let (keep, _) = watched(one, two) {
+            precondition(keep.name == "wren" && one.bird.isSome)
+        }
+        precondition(one.bird.isNone && two.bird.isNone)
+        let kept = keeping(one, two)
+        precondition(kept.isSome && one.bird.isSome && two.bird.isNone)
+        if n % 100 == 0 { precondition(tasks(n) == n + f"n{n}".count) }
+    }
+
+    var text = ""
+    let items = ["a", "b", "c"].enumerated().iter()
+    while let (i, item) = items.next() {
+        if i == 1 { continue }
+        text = text + f"{i}{item}"
+    }
+    precondition(text == "0a2c")
+
+    let name = "outer"
+    if let (name, _) = pair(7) { precondition(name == 7) }
+    precondition(name == "outer")
+    let run = { (n: Int) -> Int in
+        guard let (count, _) = pair(n) else { return 0 }
+        return count
+    }
+    precondition(run(4) + run(0) == 4)
+    print(f"ok tuple_conditions pairs={2 * 2_000}")
+}

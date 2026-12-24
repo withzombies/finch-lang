@@ -273,11 +273,9 @@ fn count_block_assigns(block: &Block, name: &str) -> usize {
 fn count_cond_assigns(cond: &IfCondition, name: &str, shadowed: &mut bool) -> usize {
     match cond {
         IfCondition::Expr(e) => count_expr_assigns(e, name),
-        IfCondition::Let {
-            name: id, value, ..
-        } => {
+        IfCondition::Let { pattern, value, .. } => {
             let c = value.as_ref().map_or(0, |e| count_expr_assigns(e, name));
-            if id.name == name {
+            if pattern_binds(pattern, name) {
                 *shadowed = true;
             }
             c

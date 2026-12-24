@@ -77,3 +77,28 @@ fn single_position_whole_value_mutation_and_shadowing_are_quiet() {
         assert_eq!(n, 0, "{body}\n{msg}");
     }
 }
+
+#[test]
+fn a_condition_can_name_the_elements() {
+    let source = r#"func next() -> (String, Int)? { nil }
+func main() {
+    if let bird = next() { print(f"{bird.0} {bird.1}") }
+    while let bird = next() { print(f"{bird.0} {bird.1}") }
+    guard let bird = next() else { return }
+    print(f"{bird.0} {bird.1}")
+}"#;
+    let (count, output) = lint(source);
+    assert_eq!(count, 3, "{output}");
+    assert!(
+        output.contains("try `let (first, second) = next()`"),
+        "{output}"
+    );
+    let named = r#"func next() -> (String, Int)? { nil }
+func main() {
+    if let (name, weight) = next() { print(f"{name} {weight}") }
+    while let (name, _) = next() { print(name) }
+    guard let bird = next() else { return }
+    print(f"{bird.0}")
+}"#;
+    assert_eq!(lint(named).0, 0);
+}

@@ -1,5 +1,6 @@
 //! Recursive-descent and Pratt parser for Finch.
 
+mod conditions;
 pub mod decl;
 pub mod expr;
 mod fields;

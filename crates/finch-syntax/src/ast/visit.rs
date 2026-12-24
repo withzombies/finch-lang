@@ -36,6 +36,10 @@ pub trait Visitor<'ast>: Sized {
         walk_pattern(self, pat);
     }
 
+    fn visit_condition(&mut self, condition: &'ast IfCondition) {
+        walk_condition(self, condition);
+    }
+
     fn visit_type(&mut self, ty: &'ast TypeExpr) {
         walk_type(self, ty);
     }
@@ -264,20 +268,27 @@ pub fn walk_block<'ast, V: Visitor<'ast>>(v: &mut V, block: &'ast Block) {
 
 pub fn walk_conditions<'ast, V: Visitor<'ast>>(v: &mut V, conds: &'ast [IfCondition]) {
     for cond in conds {
-        match cond {
-            IfCondition::Expr(e) => v.visit_expr(e),
-            IfCondition::Let { ty, value, .. } => {
-                if let Some(t) = ty {
-                    v.visit_type(t);
-                }
-                if let Some(e) = value {
-                    v.visit_expr(e);
-                }
+        v.visit_condition(cond);
+    }
+}
+
+pub fn walk_condition<'ast, V: Visitor<'ast>>(v: &mut V, cond: &'ast IfCondition) {
+    match cond {
+        IfCondition::Expr(e) => v.visit_expr(e),
+        IfCondition::Let {
+            pattern, ty, value, ..
+        } => {
+            v.visit_pattern(pattern);
+            if let Some(t) = ty {
+                v.visit_type(t);
             }
-            IfCondition::Case { pattern, value, .. } => {
-                v.visit_pattern(pattern);
-                v.visit_expr(value);
+            if let Some(e) = value {
+                v.visit_expr(e);
             }
+        }
+        IfCondition::Case { pattern, value, .. } => {
+            v.visit_pattern(pattern);
+            v.visit_expr(value);
         }
     }
 }

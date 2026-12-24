@@ -24,14 +24,6 @@ impl Bindings {
             self.0.insert(span, name.span);
         }
     }
-
-    fn conditions(&mut self, conditions: &[IfCondition]) {
-        for condition in conditions {
-            if let IfCondition::Let { name, ty: None, .. } = condition {
-                self.record(name.span, name);
-            }
-        }
-    }
 }
 
 impl<'ast> Visitor<'ast> for Bindings {
@@ -60,12 +52,22 @@ impl<'ast> Visitor<'ast> for Bindings {
                 return;
             }
             StmtKind::ParLet { name, ty: None, .. } => self.record(name.span, name),
-            StmtKind::Guard { conditions, .. } | StmtKind::While { conditions, .. } => {
-                self.conditions(conditions);
-            }
             _ => {}
         }
         ast::visit::walk_stmt(self, stmt);
+    }
+
+    fn visit_condition(&mut self, condition: &'ast IfCondition) {
+        if let IfCondition::Let {
+            ty: Some(_), value, ..
+        } = condition
+        {
+            if let Some(value) = value {
+                self.visit_expr(value);
+            }
+            return;
+        }
+        ast::visit::walk_condition(self, condition);
     }
 
     fn visit_pattern(&mut self, pattern: &'ast ast::Pattern) {
@@ -76,14 +78,10 @@ impl<'ast> Visitor<'ast> for Bindings {
     }
 
     fn visit_expr(&mut self, expr: &'ast ast::Expr) {
-        match &expr.kind {
-            ExprKind::If { conditions, .. } => self.conditions(conditions),
-            ExprKind::Closure { params, .. } => {
-                for param in params.iter().filter(|p| p.ty.is_none()) {
-                    self.record(param.span, &param.name);
-                }
+        if let ExprKind::Closure { params, .. } = &expr.kind {
+            for param in params.iter().filter(|p| p.ty.is_none()) {
+                self.record(param.span, &param.name);
             }
-            _ => {}
         }
         ast::visit::walk_expr(self, expr);
     }

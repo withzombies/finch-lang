@@ -191,10 +191,36 @@ const BODIES: &[(&str, &str, &str)] = &[
         "let a = \"x\".length",
         "let a = \"x\".count + \"x\".utf8.count",
     ),
+    // `let` in a condition takes only names, `_` and tuples of them.
     (
-        "case let .some((a, b)) = value",
-        "guard let (a, b) = pair() else { return }\nprint(a + b)",
-        "guard case let .some((a, b)) = pair() else { return }\nprint(a + b)",
+        "write `case let .some((1, name)) = value`",
+        "if let (1, b) = pair() { print(b) }",
+        "if case let .some((1, b)) = pair() { print(b) }",
+    ),
+    (
+        "write `case let .ok(item) = value`",
+        "let r: Result<Int, String> = .ok(1)\nif let .ok(a) = r { print(a) }",
+        "let r: Result<Int, String> = .ok(1)\nif case let .ok(a) = r { print(a) }",
+    ),
+    (
+        "write `value != nil`",
+        "if let _ = pair() { print(1) }",
+        "if pair() != nil { print(1) }",
+    ),
+    (
+        "write `let (a, b) = value`",
+        "if let (a, b) { print(1) }",
+        "if let (a, b) = pair() { print(a + b) }",
+    ),
+    (
+        "as in `let a = x, let b = y`",
+        "let x: Int? = nil\nlet y: Int? = nil\nif let (a, b) = (x, y) { print(1) }",
+        "let x: Int? = nil\nlet y: Int? = nil\nif let a = x, let b = y { print(a + b) }",
+    ),
+    (
+        "Use a `let` statement",
+        "if let (a, b) = (1, 2) { print(1) }",
+        "let (a, b) = (1, 2)\nprint(a + b)",
     ),
 ];
 
@@ -214,6 +240,11 @@ const DECLARATIONS: &[(&str, &str, &str)] = &[
         "self.copy(field: value)",
         "struct P { let field: Int }\nimpl P { mutating func inc() -> Int { 1 } }",
         "struct P { let field: Int }\nimpl P { func inc() -> P { self.copy(field: 1) } }",
+    ),
+    (
+        "read its fields",
+        "struct P { let x: Int }\nfunc f(_ p: P?) { if let P(x: a) = p { print(1) } }",
+        "struct P { let x: Int }\nfunc f(_ p: P?) { if let p { print(p.x) } }",
     ),
     (
         "outside the `impl`",
@@ -307,7 +338,20 @@ fn a_familiar_marker_reports_one_error() {
         "func f(_ x: Int?) -> Int { match x { case .some(n) => return n case nil => 0 } }\nfunc main() { print(f(nil)) }",
         "func load() async -> Int { 1 }\nfunc main() { print(load()) }",
         "struct P { let x: Int }\nimpl P { mutating func y() -> Int { self.x } }\nfunc main() { print(P(x: 1).y()) }",
-        "func pair() -> (Int, Int)? { .some((1, 2)) }\nfunc main() { if let (a, b) = pair() { print(a + b) } }",
+        "func pair() -> (Int, Int)? { nil }\nfunc main() { if let (a, 2) = pair() { print(a) } }",
+        "func pair() -> (Int, Int)? { nil }\nfunc main() { if let (a, 1 | 2) = pair() { print(a) } }",
+        "func pair() -> (Int, Int)? { nil }\nfunc main() { guard let _ = pair() else { return } }",
+        "func pair() -> (Int, Int)? { nil }\nfunc main() { while let (a, b) { print(a) } }",
+        "func pair() -> (Int, Int)? { nil }\nfunc main() { while let (a, b): (Int, Int) { print(a) } }",
+        "func f(_ r: Result<Int, String>) { if let .ok(a) = r { print(a) } }\nfunc main() { }",
+        "enum Way { case left(Int) }\nfunc f(_ w: Way) { if let Way.left(a) = w { print(a) } }\nfunc main() { }",
+        "struct P { let x: Int? }\nfunc f(_ p: P) { if let p.x { print(1) } }\nfunc main() { }",
+        "struct P { let x: Int }\nfunc f(_ p: P?) { if let P(x: a) = p { print(1) } }\nfunc main() { }",
+        "func f(_ x: Int?, _ y: Int?) { if let (a, b) = (x, y) { print(1) } }\nfunc main() { }",
+        "func pair() -> (Int, Int)? { nil }\nfunc main() { if let (a, b, c) = pair() { print(a) } }",
+        "func pair() -> (Int, Int)? { nil }\nfunc main() { if let (a, a) = pair() { print(a) } }",
+        "func pair() -> (Int, Int)? { nil }\nfunc main() { if let (a, b): (Int, String) = pair() { print(a) } }",
+        "func one() -> Int? { nil }\nfunc main() { if let (a, b) = one() { print(a) } }",
     ] {
         let output = check_source("markers.finch", source);
         assert_eq!(

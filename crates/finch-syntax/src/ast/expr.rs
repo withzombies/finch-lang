@@ -214,9 +214,10 @@ pub struct MatchArm {
 pub enum IfCondition {
     /// Ordinary boolean expression.
     Expr(Expr),
-    /// Optional unwrapping binding (`if let x = expr` or shorthand `if let x`).
+    /// Optional unwrapping binding (`if let x = expr`, `if let (a, _) = expr`
+    /// or shorthand `if let x`). The pattern holds only names, `_` and tuples.
     Let {
-        name: Ident,
+        pattern: Pattern,
         ty: Option<TypeExpr>,
         /// `None` for shorthand `guard let score else` / `if let score`.
         value: Option<Expr>,

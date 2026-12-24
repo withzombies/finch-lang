@@ -61,6 +61,7 @@ trait Desk {
     func hold(_ w: Watch, _ p: Pair) -> Ticket
 }
 
+func both(_ t: Ticket, _ n: Node) -> (Ticket, Node)? { .some((t, n)) }
 func through<T>(_ value: T) -> T { value }
 func forget<T>(_ value: T) {}
 func look<T>(_ w: Watch, _ value: T, _ read: (T) -> Int) -> Int {
@@ -312,6 +313,12 @@ class Program:
                 inside = [*scope, (turn, "Int", False)]
                 body = self.block(inside, depth - 1, result, fails, True)
                 return [f"for {turn} in 0..<2 {{", *body, f'if {turn} > 5 {{ print("") }}', "}"]
+            case "iflet" if rng.random() < 0.3:
+                parts = [(rng.choice([self.fresh("v"), "_"]), kind, False) for kind in ("Ticket", "Node")]
+                names = ", ".join(name for name, _, _ in parts)
+                value = f"both({self.value('Ticket', scope, 1)}, {self.value('Node', scope, 1)})"
+                inside = [*scope, *(part for part in parts if part[0] != "_")]
+                return [f"if let ({names}) = {value} {{", *self.block(inside, depth - 1, result, fails, looped), "}"]
             case "iflet":
                 kind, name = rng.choice(["Ticket", "Node"]), self.fresh("v")
                 value = self.value(kind + "?", scope)

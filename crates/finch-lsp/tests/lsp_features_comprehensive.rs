@@ -872,6 +872,27 @@ func greeting(_ user: User?) -> String {
 }
 
 #[test]
+fn names_in_a_tuple_condition_have_types_and_references() {
+    let src = r#"struct User { let name: String }
+func find() -> (Int, User)? { nil }
+func main() {
+    guard let (count, user) = find() else { return }
+    print(count + count)
+    print(user.name)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+    let hover = h.hover(&uri, find_pos(src, "count, user")).unwrap();
+    assert!(hover.contents.value.contains("count: Int"));
+    let use_pos = find_pos(src, "count + count");
+    let declared = find_pos(src, "count, user");
+    assert_eq!(h.definition(&uri, use_pos).unwrap().range.start, declared);
+    assert_eq!(h.references(&uri, use_pos, true).len(), 3);
+    let items = h.completion(&uri, find_pos_after(src, "user.")).items;
+    assert!(items.iter().any(|item| item.label == "name"));
+}
+
+#[test]
 fn hover_if_let_and_match_case_let_bindings() {
     let src = r#"func inspect(_ maybeName: String?, _ outcome: Result<Int, String>) -> Int {
     if let name = maybeName {

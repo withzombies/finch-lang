@@ -1,0 +1,8 @@
+func pair(_ n: Int) -> (Int, (String, Int))? { if n > 0 { .some((n, ("wren", n))) } else { nil } }
+
+func main() {
+    if let (count, (name, _)) = pair(1), count == 1 { print(name) }
+    guard let (total, _): (Int, (String, Int)) = pair(2) else { return }
+    var left = total
+    while let (_, (_, step)) = pair(left) { left = left - step }
+}

@@ -69,6 +69,7 @@ func main() {
     let bird: String? = .some("bird")
     if let bird { print(bird) }
     guard let bird else { return }
+    if let (size, _) = nums.enumerated().first { print(size) }
     let pile = match pair {
         case let (m, _) => m
     }
@@ -93,6 +94,7 @@ func main() {
         ("for value", "Int"),
         ("if let bird", "String"),
         ("guard let bird", "String"),
+        ("if let (size", "Int"),
         ("let pile", "Int"),
         ("case let (m", "Int"),
     ]

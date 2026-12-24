@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use finch_diagnostics::Span;
+use finch_sema::hir::{HirCondition, HirLocal};
 use finch_sema::visit::{self, Visitor};
 use finch_sema::{HirExpr, HirExprKind, HirPatternKind, HirStmt, HirStmtKind, LocalId, Ty};
 
@@ -14,8 +15,11 @@ pub fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
     if ctx.config.is_allowed(LintCode::L0016) {
         return;
     }
-    ctx.for_each_body(modules, |_, body, ctx| {
-        let mut uses = TupleUses::default();
+    ctx.for_each_body(modules, |func, body, ctx| {
+        let mut uses = TupleUses {
+            names: &func.locals,
+            locals: BTreeMap::new(),
+        };
         visit::visit_block(body, &mut uses);
         for binding in uses.locals.into_values() {
             binding.warn(ctx);
@@ -23,8 +27,8 @@ pub fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
     });
 }
 
-#[derive(Default)]
-struct TupleUses {
+struct TupleUses<'a> {
+    names: &'a [HirLocal],
     locals: BTreeMap<LocalId, Binding>,
 }
 
@@ -51,8 +55,47 @@ fn projection(expr: &HirExpr) -> Option<(LocalId, u32)> {
     None
 }
 
-impl Visitor<'_> for TupleUses {
+impl TupleUses<'_> {
+    fn declare(&mut self, id: LocalId, ty: &Ty, name: Span, declaration: Span) {
+        if let Ty::Tuple(fields) = ty
+            && fields.len() >= 2
+            && fields.iter().all(|f| f.label.is_none())
+            && !name.is_dummy()
+        {
+            self.locals.insert(
+                id,
+                Binding {
+                    name,
+                    declaration,
+                    read_count: 0,
+                    width: fields.len(),
+                    reads: BTreeMap::new(),
+                    aliases: BTreeMap::new(),
+                },
+            );
+        }
+    }
+
+    /// `if let pair = value` takes a tuple pattern as well.
+    fn conditions(&mut self, conditions: &[HirCondition]) {
+        for condition in conditions {
+            if let HirCondition::Let { local, value } = condition
+                && let Some(info) = self.names.get(local.index())
+            {
+                let declaration = info.span.merge_or_self(value.span);
+                self.declare(*local, &info.ty, info.span, declaration);
+            }
+        }
+    }
+}
+
+impl Visitor<'_> for TupleUses<'_> {
     fn statement(&mut self, stmt: &HirStmt) {
+        if let HirStmtKind::Guard { conditions, .. } | HirStmtKind::While { conditions, .. } =
+            &stmt.kind
+        {
+            self.conditions(conditions);
+        }
         let HirStmtKind::Let {
             pattern,
             init: Some(init),
@@ -71,26 +114,13 @@ impl Visitor<'_> for TupleUses {
                 statement: stmt.span,
             });
         }
-        if let Ty::Tuple(fields) = &pattern.ty
-            && fields.len() >= 2
-            && fields.iter().all(|f| f.label.is_none())
-            && !pattern.span.is_dummy()
-        {
-            self.locals.insert(
-                id,
-                Binding {
-                    name: pattern.span,
-                    declaration: stmt.span,
-                    read_count: 0,
-                    width: fields.len(),
-                    reads: BTreeMap::new(),
-                    aliases: BTreeMap::new(),
-                },
-            );
-        }
+        self.declare(id, &pattern.ty, pattern.span, stmt.span);
     }
 
     fn expression(&mut self, expr: &HirExpr) -> bool {
+        if let HirExprKind::If { conditions, .. } = &expr.kind {
+            self.conditions(conditions);
+        }
         if let Some((id, index)) = projection(expr) {
             if let Some(binding) = self.locals.get_mut(&id) {
                 binding.read_count += 1;
@@ -173,7 +203,7 @@ impl Binding {
         }
         let suffix = self
             .suffix(ctx)
-            .filter(|s| s.len() <= 96 && !s.contains('\n'))
+            .filter(|s| !s.is_empty() && s.len() <= 96 && !s.contains('\n'))
             .unwrap_or(" = …");
         format!("try `let ({}){suffix}`", names.join(", "))
     }

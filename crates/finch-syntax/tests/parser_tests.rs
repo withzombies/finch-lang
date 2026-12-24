@@ -938,7 +938,7 @@ func controlFlow(_ score: Int?, _ scores: [String: Int]) -> String {
     assert!(matches!(
         &stmts[0].kind,
         StmtKind::Guard { conditions, .. }
-            if matches!(&conditions[0], IfCondition::Let { name, value: None, .. } if name.name == "score")
+            if matches!(&conditions[0], IfCondition::Let { pattern, value: None, .. } if matches!(&pattern.kind, PatternKind::Binding { name, .. } if name.name == "score"))
     ));
     assert!(matches!(
         &stmts[1].kind,

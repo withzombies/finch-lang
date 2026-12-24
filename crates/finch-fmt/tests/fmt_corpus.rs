@@ -43,6 +43,13 @@ fn tuple_projections_attach_subscripts_and_calls() {
 }
 
 #[test]
+fn tuple_conditions_look_like_tuple_statements() {
+    let src = "func f() {\nif let( a,_ )=pair() ,let (b,( c , _ )):(Int,(Int,Int))=more(){ g() }\nwhile let(i ,x)=it.next(){ }\n}\n";
+    let expected = "func f() {\n    if let (a, _) = pair(), let (b, (c, _)): (Int, (Int, Int)) = more() { g() }\n    while let (i, x) = it.next() {}\n}\n";
+    assert_eq!(fmt_default(src), expected);
+}
+
+#[test]
 fn separated_tuple_indices_cannot_be_merged_into_a_float() {
     let src = "\
 let a = rows . 0 . 1

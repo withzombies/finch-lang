@@ -38,6 +38,7 @@ use crate::traits::{
 };
 use crate::ty::{IntKind, TupleFieldTy, Ty};
 
+mod conditions;
 mod constants;
 mod or_patterns;
 mod patterns;
@@ -1228,14 +1229,14 @@ impl<'a> FnChecker<'a> {
                     out.push(HirCondition::Expr(he));
                 }
                 IfCondition::Let {
-                    name,
+                    pattern,
                     ty,
                     value,
                     span,
                 } => {
-                    let hv = match value {
-                        Some(v) => self.check_expr(v, None),
-                        None => {
+                    let hv = match (value, &pattern.kind) {
+                        (Some(v), _) => self.check_expr(v, None),
+                        (None, ast::PatternKind::Binding { name, .. }) => {
                             let ident_expr = Expr {
                                 id: ast::NodeId::DUMMY,
                                 kind: ExprKind::Ident(name.clone()),
@@ -1243,8 +1244,10 @@ impl<'a> FnChecker<'a> {
                             };
                             self.check_expr(&ident_expr, None)
                         }
+                        // The parser has reported the missing value.
+                        (None, _) => HirExpr::error(*span),
                     };
-                    let unwrapped = self.unwrap_optional_ty(&hv.ty, *span);
+                    let unwrapped = self.unwrap_condition(&hv.ty, *span);
                     let final_ty = if let Some(te) = ty {
                         let a = self.resolve_type(te);
                         self.check_assignable(&a, &unwrapped, *span, "`if let` binding");
@@ -1252,11 +1255,7 @@ impl<'a> FnChecker<'a> {
                     } else {
                         unwrapped
                     };
-                    let loc = self.declare(&name.name, final_ty, name.span).id;
-                    out.push(HirCondition::Let {
-                        local: loc,
-                        value: hv,
-                    });
+                    out.push(self.bind_condition(pattern, &final_ty, hv));
                 }
                 IfCondition::Case { pattern, value, .. } => {
                     let hv = self.check_expr(value, None);
@@ -1326,6 +1325,11 @@ impl<'a> FnChecker<'a> {
     }
 
     fn unwrap_optional_ty(&mut self, ty: &Ty, span: Span) -> Ty {
+        self.unwrap_optional_or(ty, span, None)
+    }
+
+    /// `hint` explains what to write when the type is no optional.
+    fn unwrap_optional_or(&mut self, ty: &Ty, span: Span, hint: Option<&str>) -> Ty {
         let norm = self.where_env.normalize(self.ctx, ty);
         match norm {
             Ty::Optional(inner) => *inner,
@@ -1337,7 +1341,8 @@ impl<'a> FnChecker<'a> {
                         self.ctx.display_ty(&other)
                     ))
                     .with_code("E0335")
-                    .with_primary_label(span, "expected an optional type"),
+                    .with_primary_label(span, "expected an optional type")
+                    .with_hint(hint),
                 );
                 Ty::Error
             }
