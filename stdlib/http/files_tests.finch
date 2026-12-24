@@ -289,6 +289,28 @@ func aFileThatChangesWhileItIsSentKeepsItsPromise() {
     #expect(passed == .ok(true))
 }
 
+// The server also counts the bytes. A wrapper sees only the result of the block.
+@Test
+func aFileThatShrinksIsAnErrorForWrappers() {
+    let passed: Result<Bool, fs.FsError> = tempfile.withTempDir { dir in
+        let name = dir.childPath("film")
+        fs.writeString(name, numbered(1000))?
+        let answer = File.openReadOnly(name).map { file in
+            Answer.file(file, for: Request.get("/film"), contentType: "a/b")
+        }
+        fs.writeString(name, "short")?
+        guard case let .ok(film) = answer, case let .pieces(length, run) = film.body else { return .ok(false) }
+        return .ok(length == .some(1000) && run(BodyWriter.over(Ignoring())).isErr)
+    }
+    #expect(passed == .ok(true))
+}
+
+struct Ignoring {}
+
+impl io.ByteWriter for Ignoring {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> { .ok(()) }
+}
+
 @Test
 func aFileEndsWithItsClient() {
     for (writeMs, leaves) in [(300, false), (20_000, true)] {
