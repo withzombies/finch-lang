@@ -4590,6 +4590,14 @@
     "expect": "SQLite does not wait if the task does"
   },
   {
+    "id": "sqlite-constraint-without-its-sort",
+    "path": "crates/finch-rt/src/batteries_sys/sqlite_rt.rs",
+    "before": "return SQL_CONSTRAINT + sort as u8;",
+    "after": "return primary;",
+    "harness": "kani_proofs::batteries_sys::proof_batt_sys_sqlite_tlv_and_flags",
+    "expect": "a violated constraint keeps its sort"
+  },
+  {
     "id": "sqlite-text-lossy",
     "path": "crates/finch-rt/src/batteries_sys/sqlite_rt.rs",
     "before": "let text = core::str::from_utf8(bytes).ok()?;",

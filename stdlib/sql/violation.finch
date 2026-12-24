@@ -1,0 +1,45 @@
+// Say which constraint refused a row, as far as the database tells.
+// ```finch
+// import sql
+// let error = sql.SqlError.constraint(sql.Violation(
+//     sort: .unique, table: .some("birds"), columns: ["name"], text: "UNIQUE constraint failed: birds.name"))
+// guard case let .constraint(violation) = error else { return }
+// precondition(violation.sort == .unique && violation.columns == ["name"])
+// ```
+
+/// What a constraint demands.
+pub enum ViolationSort: Equatable, Debug {
+    /// Another row has the same values. A primary key is of this sort too.
+    case unique
+    /// The row refers to one that is missing, or another row refers to it.
+    case foreignKey
+    /// The column needs a value.
+    case notNull
+    /// A `CHECK` was false.
+    case check
+    /// Another rule, for example of a trigger, or the database did not say which.
+    case other
+}
+
+/// A constraint that refused a statement. Every database tells a different part of this.
+///
+/// | | SQLite | PostgreSQL | MySQL |
+/// | --- | --- | --- | --- |
+/// | `unique` | table and columns | table and name | table and name |
+/// | `notNull` | table and column | table and column | column |
+/// | `check` | name | table and name | name |
+/// | `foreignKey` | nothing | table and name | table, name and columns |
+///
+/// SQLite gives the name of a unique index on an expression, and no columns. A constraint of a
+/// table made without a name has one that the database chose. In SQLite it is the condition.
+/// MariaDB does not say the table of a `unique` violation.
+pub struct Violation: Equatable, Debug {
+    pub let sort: ViolationSort
+    pub let table: String? = nil
+    /// The name of the constraint or the index.
+    pub let name: String? = nil
+    /// Empty if the database did not say.
+    pub let columns: [String] = []
+    /// The message of the database, for a log. It can hold values that somebody sent.
+    pub let text: String
+}

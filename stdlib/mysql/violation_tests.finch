@@ -1,0 +1,58 @@
+// The texts are those of MySQL 8.4 and MariaDB 11.
+
+func myViolation(_ code: Int, _ text: String, state: String = "23000") -> sql.Violation {
+    match classifyMySqlErr(code, state, text) {
+        case let .constraint(violation) => {
+            #expect(violation.text == f"{text} ({code}, SQLSTATE {state})")
+            return violation
+        }
+        case _ => {
+            #expect(false)
+            return sql.Violation(sort: .other, text: "")
+        }
+    }
+}
+
+@Test
+func myDuplicateNamesTableAndIndexInEveryLanguage() {
+    for text in [
+        "Duplicate entry 'ada' for key 'accounts.name_index'",
+        "Doppelter Eintrag 'ada' für Schlüssel 'accounts.name_index'",
+        "Duplicate entry 'O'Brien' for key 'accounts.name_index'",
+        "Duplicate entry 'a' for key 'x.y'' for key 'accounts.name_index'",
+        "Duplicate entry '' for key 'accounts.name_index'"
+    ] {
+        let found = myViolation(1062, text)
+        #expect(found.sort == .unique && found.columns.isEmpty)
+        #expect(found.table == .some("accounts") && found.name == .some("name_index"))
+    }
+    let maria = myViolation(1062, "Duplicate entry 'a.b' for key 'name_index'")
+    #expect(maria.table.isNone && maria.name == .some("name_index"))
+    #expect(myViolation(1062, "Duplicate entry").name.isNone)
+}
+
+@Test
+func myOtherViolationsSayWhatTheServerTells() {
+    let null = myViolation(1048, "Column 'name' cannot be null")
+    #expect(null.sort == .notNull && null.columns == ["name"] && null.table.isNone)
+    let missing = myViolation(1364, "Field 'name' doesn't have a default value", state: "HY000")
+    #expect(missing.sort == .notNull && missing.columns == ["name"])
+    let check = myViolation(3819, "Check constraint 'positive' is violated.", state: "HY000")
+    #expect(check.sort == .check && check.name == .some("positive"))
+    let maria = myViolation(4025, "CONSTRAINT `positive` failed for `shop`.`orders`")
+    #expect(maria.sort == .check && maria.name == .some("positive") && maria.table == .some("orders"))
+    let key = "(`shop`.`orders`, CONSTRAINT `buyer` FOREIGN KEY (`a`, `b`) REFERENCES `accounts` (`x`, `y`) ON DELETE CASCADE)"
+    for (code, start) in [
+        (1452, "Cannot add or update a child row: a foreign key constraint fails"),
+        (1451, "Cannot delete or update a parent row: a foreign key constraint fails")
+    ] {
+        let found = myViolation(code, f"{start} {key}")
+        #expect(found.sort == .foreignKey && found.table == .some("orders") && found.name == .some("buyer"))
+        #expect(found.columns == ["a", "b"])
+    }
+    // An account without rights on the other table learns only this much.
+    let hidden = myViolation(1216, "Cannot add or update a child row: a foreign key constraint fails")
+    #expect(hidden.sort == .foreignKey && hidden.table.isNone && hidden.columns.isEmpty)
+    #expect(myViolation(1557, "something new").sort == .other)
+    #expect(classifyMySqlErr(1052, "23000", "ambiguous") == .syntax("ambiguous (1052, SQLSTATE 23000)"))
+}

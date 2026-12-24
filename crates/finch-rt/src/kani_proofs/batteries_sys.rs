@@ -392,19 +392,27 @@ pub(super) fn proof_batt_sys_sqlite_tlv_and_flags() {
     assert!(map_sqlite_open_flags(3).is_err());
     assert!(map_sqlite_open_flags(-1).is_err());
 
-    // Every extended SQLite error keeps its primary code. None of these
+    // Every extended SQLite error keeps its primary code, and a violated
+    // constraint keeps its sort instead. None of these
     // results can impersonate a bridge validation or transport error.
     let rc: i32 = kani::any();
     let primary = rc as u8;
     let encoded = sqlite_rc_to_u8(rc);
     assert!(encoded > 0 && encoded < 0xf9);
-    if primary > 0 && primary < 0xf9 {
+    let sort = (rc >> 8) as u8;
+    if primary == 19 && sort > 0 && sort < 49 {
+        assert!(
+            encoded == 200 + sort,
+            "a violated constraint keeps its sort"
+        );
+    } else if primary > 0 && primary < 0xf9 {
         assert_eq!(encoded, primary);
     }
     #[cfg(kani)]
     {
         kani::cover!(rc > 0xff && encoded == 5, "extended SQLITE_BUSY");
         kani::cover!(primary >= 0xf9, "SQLite code in the reserved range");
+        kani::cover!(encoded == 208, "SQLITE_CONSTRAINT_UNIQUE");
     }
 
     assert_eq!(resolve_sqlite_open_path("", 2), Ok(":memory:"));

@@ -161,14 +161,14 @@ func classifyMySqlErr(_ code: Int, _ state: String, _ text: String) -> sql.SqlEr
         case 1044 | 1045 | 1130 | 1862 | 3118 | 4151 => { return .auth(msg) }
         // A missing permission has the state of a syntax error.
         case 1142 | 1143 | 1227 | 1370 => { return .server(msg) }
-        // CHECK in MySQL and in MariaDB.
-        case 3819 | 4025 => { return .constraint(msg) }
+        // An ambiguous column has the state of a constraint.
+        case 1052 => { return .syntax(msg) }
         // A lock did not become free in time.
         case 1205 => { return .transaction(msg) }
         case _ => {}
     }
+    if let violation = violationOf(code, state, text, msg) { return .constraint(violation) }
     if state.hasPrefix("08") { return .connection(msg) }
-    if state.hasPrefix("23") { return .constraint(msg) }
     if state.hasPrefix("25") || state.hasPrefix("40") { return .transaction(msg) }
     if state.hasPrefix("28") { return .auth(msg) }
     if state.hasPrefix("42") { return .syntax(msg) }

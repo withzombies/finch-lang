@@ -282,7 +282,7 @@ REQUIRED = {
         "kani_proofs::batteries_crypto_regex::proof_batteries_mem_secret_bytes_copy": 1,
         "kani_proofs::batteries_crypto_regex::proof_endian_word_offset": 7,
         "kani_proofs::batteries_sys::proof_batt_sys_http_wire_and_headers": 1,
-        "kani_proofs::batteries_sys::proof_batt_sys_sqlite_tlv_and_flags": 2,
+        "kani_proofs::batteries_sys::proof_batt_sys_sqlite_tlv_and_flags": 3,
         "kani_proofs::batteries_sys::proof_sqlite_wait_budget": 2,
         "kani_proofs::open_files::proof_open_files_soft_limit": 3,
         "kani_proofs::open_files::proof_open_files_for_child": 2,

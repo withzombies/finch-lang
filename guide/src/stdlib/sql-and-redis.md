@@ -27,7 +27,7 @@ Finch provides one **database-agnostic `SqlExecutor` trait** (`sql`) implemented
 | :--- | :--- |
 | `SqlExecutor` | Core trait implemented by `SqliteDb`, `SqlitePool`, `PostgresConn`, `PostgresPool`, `MySqlConn`, `MySqlPool`, and `MockSqlDb`. |
 | `SqlPool<D>`, `SqlDriver` | The pool behind `PostgresPool` and `MySqlPool`, and what a driver tells it. See [Writing a driver](writing-a-driver.md#drivers-for-sql). |
-| `SqlValue`, `ToSqlValue`, `SqlRow`, `QueryResult`, `ExecOutcome`, `SqlError` | Typed SQL values, named/indexed row getters (`row.int("id")`, `row.text("name")`), and normalized errors (`.constraint`, `.syntax`, `.transaction`, `.server`, `.connection`). |
+| `SqlValue`, `ToSqlValue`, `SqlRow`, `QueryResult`, `ExecOutcome`, `SqlError`, `Violation` | Typed SQL values, named/indexed row getters (`row.int("id")`, `row.text("name")`), and normalized errors (`.constraint`, `.syntax`, `.transaction`, `.server`, `.connection`). |
 | `SqlDialect` & `rewritePlaceholders` | Quote- and comment-aware placeholder rewriting between `$1, $2` and `?` across PostgreSQL, MySQL, and SQLite. |
 | `sql.exec`, `sql.execBatch`, `sql.execBatchTransactional` | Single and batched statement execution on any `DB: sql.SqlExecutor`. `execBatch` and `execBatchTransactional` return `Result<Int, SqlError>` (total `rowsAffected`; `.ok(0)` without contacting `db` for an empty batch). |
 | `sql.queryAll`, `sql.queryOne`, `sql.queryOptional`, `sql.withTransaction` | Generic helpers that work unchanged on any `DB: sql.SqlExecutor` (automatically pinning a single pool connection across transactions). |
@@ -386,6 +386,51 @@ covers everything without a case of its own, such as a division by zero, a
 missing permission or a statement timeout. After `.connection`,
 `.protocolError` or `.closed` the session is gone. A pool opens a new one for
 the next caller.
+
+`.constraint` holds a `Violation` that says which rule refused the row. Decide
+with its `sort` and its names, never with the text. The server may translate
+that, and it can contain a value that somebody sent:
+
+```finch
+import sql
+import sqlite
+
+enum SignUpError: Equatable, Debug {
+    case nameTaken
+    case database(sql.SqlError)
+}
+
+func signUp(_ db: sqlite.SqliteDb, name: String) -> Result<Void, SignUpError> {
+    match sql.exec(db, "INSERT INTO accounts (name) VALUES ($1)", params: [.text(name)]) {
+        case .ok(_) => .ok(())
+        case let .err(.constraint(broken)) if broken.sort == .unique && broken.columns == ["name"] => .err(.nameTaken)
+        case let .err(other) => .err(.database(other))
+    }
+}
+
+func main() -> Result<Void, sql.SqlError> {
+    let db = sqlite.inMemory()?
+    _ = sql.exec(db, "CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)")?
+    precondition(signUp(db, name: "ada") == .ok(()))
+    precondition(signUp(db, name: "ada") == .err(.nameTaken))
+    return .ok(())
+}
+```
+
+Each database tells a different part, and the rest is `nil` or empty:
+
+| `sort` | SQLite | PostgreSQL | MySQL |
+| --- | --- | --- | --- |
+| `.unique` | `table`, `columns` | `table`, `name` | `table`, `name` |
+| `.notNull` | `table`, `columns` | `table`, `columns` | `columns` |
+| `.check` | `name` | `table`, `name` | `name` |
+| `.foreignKey` | nothing more | `table`, `name` | `table`, `name`, `columns` |
+
+A primary key counts as `.unique`. For a unique index on an expression SQLite
+gives the `name` and no columns. MariaDB leaves out the table of a `.unique`.
+Everything else, such as a trigger that refuses a row, is `.other`. If your own
+code refuses something inside a transaction, return an error type of your own
+through `mapError:` instead of a `.constraint`.
 
 Write parameters as `$1` or as `?`. The drivers know the quotes and comments
 of their own server and leave them alone, so `'really?'` stays text. Some

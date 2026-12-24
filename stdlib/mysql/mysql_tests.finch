@@ -34,7 +34,7 @@ impl<DB: sql.SqlExecutor> AccountRepo<DB> {
                 params: [.int(amount), .int(from)]
             )?
             if debit.rowsAffected != 1 {
-                return .err(.constraint("insufficient funds"))
+                return .err(.server("insufficient funds"))
             }
             let _ = tx.execute(
                 "UPDATE accounts SET balance = balance + $1 WHERE id = $2",
@@ -68,12 +68,12 @@ func mysqlLengthEncodedIntAndErrClassification() {
     #expect(readLenEncInt(r) == .ok(300))
     #expect(readLenEncInt(r) == .ok(70000))
     #expect(readLenEncInt(r) == .ok(20000000))
-    #expect(classifyMySqlErr(1062, "23000", "dup") == .constraint("dup (1062, SQLSTATE 23000)"))
+    #expect(classifyMySqlErr(1062, "23000", "dup") == .constraint(sql.Violation(sort: .unique, text: "dup (1062, SQLSTATE 23000)")))
     #expect(classifyMySqlErr(1045, "28000", "denied") == .auth("denied (1045, SQLSTATE 28000)"))
     #expect(classifyMySqlErr(1064, "42000", "syn") == .syntax("syn (1064, SQLSTATE 42000)"))
     #expect(classifyMySqlErr(1213, "40001", "deadlock") == .transaction("deadlock (1213, SQLSTATE 40001)"))
     #expect(classifyMySqlErr(1365, "22012", "zero") == .server("zero (1365, SQLSTATE 22012)"))
-    #expect(classifyMySqlErr(3819, "HY000", "check") == .constraint("check (3819, SQLSTATE HY000)"))
+    #expect(classifyMySqlErr(3819, "HY000", "check") == .constraint(sql.Violation(sort: .check, text: "check (3819, SQLSTATE HY000)")))
     #expect(classifyMySqlErr(1142, "42000", "denied") == .server("denied (1142, SQLSTATE 42000)"))
     #expect(classifyMySqlErr(1203, "42000", "full") == .connection("full (1203, SQLSTATE 42000)"))
     #expect(classifyMySqlErr(1927, "70100", "killed") == .connection("killed (1927, SQLSTATE 70100)"))

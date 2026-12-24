@@ -1,0 +1,72 @@
+// Read from a server's error which constraint refused a row. The server can translate its
+// messages, so only numbers and quoted names count. This file is internal to `mysql`.
+// ```finch
+// import sql
+// func main() {
+//     // `text` comes from the server, `sort` from its error number.
+//     let taken = sql.Violation(sort: .unique, name: .some("PRIMARY"), text: "Duplicate entry '1' for key 'PRIMARY'")
+//     precondition(taken.sort == .unique)
+// }
+// ```
+
+import strings
+
+// Private helpers
+
+// `nil` for an error of another kind. `msg` is `text` with the numbers.
+func violationOf(_ code: Int, _ state: String, _ text: String, _ msg: String) -> sql.Violation? {
+    match code {
+        // Duplicate entry '%s' for key '%s'
+        case 1062 | 1586 => .some(duplicate(lastQuoted(text), msg))
+        case 1022 | 1169 => .some(sql.Violation(sort: .unique, text: msg))
+        // Column '%s' cannot be null, and Field '%s' doesn't have a default value.
+        case 1048 | 1364 => .some(sql.Violation(sort: .notNull, columns: parts(text, mark: "'").prefix(1), text: msg))
+        // Check constraint '%s' is violated.
+        case 3819 => .some(sql.Violation(sort: .check, name: parts(text, mark: "'").first, text: msg))
+        // MariaDB: CONSTRAINT `name` failed for `database`.`table`
+        case 4025 => {
+            let names = parts(text, mark: "`")
+            let table = if names.count == 3 { names.last } else { nil }
+            return .some(sql.Violation(sort: .check, table: table, name: names.first, text: msg))
+        }
+        case 1216 | 1217 | 1451 | 1452 => .some(foreignKey(text, msg))
+        case _ => if state.hasPrefix("23") { .some(sql.Violation(sort: .other, text: msg)) } else { nil }
+    }
+}
+
+// MySQL 8 writes the table before the index, and MariaDB does not.
+func duplicate(_ key: String?, _ msg: String) -> sql.Violation {
+    guard let key = key, let (table, name) = strings.splitOnce(key, separator: ".") else {
+        return sql.Violation(sort: .unique, name: key, text: msg)
+    }
+    return sql.Violation(sort: .unique, table: .some(table), name: .some(name), text: msg)
+}
+
+// ... fails (`database`.`table`, CONSTRAINT `name` FOREIGN KEY (`column`, ...) REFERENCES ...)
+// The server leaves the names out if the account may not see the other table.
+func foreignKey(_ text: String, _ msg: String) -> sql.Violation {
+    guard let (head, tail) = strings.splitOnce(text, separator: " FOREIGN KEY ("),
+        let (columns, _) = strings.splitOnce(tail, separator: ") REFERENCES ")
+    else { return sql.Violation(sort: .foreignKey, text: msg) }
+    let names = parts(head, mark: "`")
+    guard names.count == 3 else { return sql.Violation(sort: .foreignKey, text: msg) }
+    return sql.Violation(
+        sort: .foreignKey, table: .some(names[1]), name: .some(names[2]), columns: parts(columns, mark: "`"), text: msg)
+}
+
+// The value before it comes from somebody and can contain quotes itself.
+func lastQuoted(_ text: String) -> String? {
+    guard let (head, _) = strings.splitLast(text, separator: "'"), let (_, last) = strings.splitLast(head, separator: "'") else {
+        return nil
+    }
+    return .some(last)
+}
+
+// Every second part is between two marks.
+func parts(_ text: String, mark: String) -> [String] {
+    var found: [String] = []
+    for (i, part) in text.split(separator: mark).enumerated() {
+        if i % 2 == 1 { found = found.appending(part) }
+    }
+    return found
+}

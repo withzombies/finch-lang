@@ -27,7 +27,7 @@ impl<DB: SqlExecutor> TestAccountRepo<DB> {
         withTransaction(self.db, body: { tx in
             let debit = tx.execute("UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1", params: [.int(amount), .int(from)])?
             if debit.rowsAffected != 1 {
-                return .err(.constraint("insufficient funds"))
+                return .err(.server("insufficient funds"))
             }
             let _ = tx.execute("UPDATE accounts SET balance = balance + $1 WHERE id = $2", params: [.int(amount), .int(to)])?
             return .ok(amount)
@@ -62,7 +62,7 @@ func sqlErrorDisplayAndBrokenClassification() {
     #expect(isConnectionBroken(.connection("reset")))
     #expect(isConnectionBroken(.protocolError("bad tag")))
     #expect(isConnectionBroken(.closed))
-    #expect(!isConnectionBroken(.constraint("dup")))
+    #expect(!isConnectionBroken(.constraint(Violation(sort: .unique, text: "dup"))))
     #expect(sqlErrorFromIO(.closed) == .connection("connection closed by peer"))
 }
 
@@ -220,12 +220,12 @@ func sqlMockDbScriptsRepliesAndRecordsHistory() {
     let db = MockSqlDb.create()
     db.expectQuery("FROM accounts", columns: ["id", "owner", "balance"], rows: [[.int(1), .text("ada"), .int(100)]])
     db.expectExec("INSERT", rowsAffected: 1, lastInsertId: .some(5))
-    db.expectError("DELETE", error: .constraint("fk"))
+    db.expectError("DELETE", error: .constraint(Violation(sort: .foreignKey, text: "fk")))
     let found = queryOne(db, "SELECT id, owner, balance FROM accounts WHERE id = $1", params: [.int(1)], decodeRow: decodeTestAccount)
     #expect(found == .ok(TestAccount(id: 1, owner: "ada", balance: 100)))
     let ins = exec(db, "INSERT INTO accounts VALUES ($1)", params: [.text("bob")])
     #expect(ins == .ok(ExecOutcome(rowsAffected: 1, lastInsertId: .some(5))))
-    #expect(exec(db, "DELETE FROM accounts") == .err(.constraint("fk")))
+    #expect(exec(db, "DELETE FROM accounts") == .err(.constraint(Violation(sort: .foreignKey, text: "fk"))))
     #expect(exec(db, "DROP TABLE x").isErr)
     #expect(db.pendingExpectations() == 0)
     #expect(db.calls().count == 4)
@@ -266,7 +266,7 @@ func sqlWithTransactionCommitsAndRollsBack() {
     let db2 = MockSqlDb.create(dialect: .mysql)
     db2.expectExec("balance - $1", rowsAffected: 0, lastInsertId: nil)
     let repo2 = TestAccountRepo(db: db2)
-    #expect(repo2.transfer(from: 1, to: 2, amount: 999) == .err(.constraint("insufficient funds")))
+    #expect(repo2.transfer(from: 1, to: 2, amount: 999) == .err(.server("insufficient funds")))
     let log = db2.executedSql()
     #expect(log[0] == "START TRANSACTION")
     #expect(log[log.count - 1] == "ROLLBACK")
@@ -345,9 +345,9 @@ func sqlExecBatchAndTransactional() {
 
     let failDb = MockSqlDb.create()
     failDb.expectExec("INSERT INTO t", rowsAffected: 1, lastInsertId: nil)
-    failDb.expectError("INSERT INTO t", error: .constraint("unique"))
+    failDb.expectError("INSERT INTO t", error: .constraint(Violation(sort: .unique, text: "unique")))
     let failRes = execBatchTransactional(failDb, "INSERT INTO t VALUES ($1)", batch: [[.int(1)], [.int(1)]])
-    #expect(failRes == .err(.constraint("unique")))
+    #expect(failRes == .err(.constraint(Violation(sort: .unique, text: "unique"))))
     #expect(failDb.executedSql() == ["BEGIN", "INSERT INTO t VALUES ($1)", "INSERT INTO t VALUES ($1)", "ROLLBACK"])
 }
 

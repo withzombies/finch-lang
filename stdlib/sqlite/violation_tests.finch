@@ -1,0 +1,80 @@
+// Every sort of constraint in a real database.
+
+func slViolation(_ db: SqliteDb, _ text: String) -> sql.Violation {
+    match sql.exec(db, text) {
+        case let .err(.constraint(violation)) => {
+            #expect(violation.text.hasSuffix(" (SQLite error 19)"))
+            return violation
+        }
+        case _ => {
+            #expect(false)
+            return sql.Violation(sort: .other, text: "")
+        }
+    }
+}
+
+@Test
+func sqliteViolationSaysWhichConstraint() {
+    guard case let .ok(db) = inMemory() else {
+        #expect(false)
+        return
+    }
+    let made = db.execBatch("""
+        CREATE TABLE birds (id INTEGER PRIMARY KEY, name TEXT NOT NULL, place TEXT, n INT CONSTRAINT positive CHECK (n > 0),
+            UNIQUE (name, place));
+        CREATE TABLE eggs (bird INT REFERENCES birds (id));
+        CREATE TABLE "a.b" (x INT UNIQUE);
+        CREATE TABLE exact (n INT) STRICT;
+        CREATE TRIGGER no_nine BEFORE INSERT ON birds WHEN new.id = 9 BEGIN SELECT RAISE(ABORT, 'not nine'); END;
+        INSERT INTO birds VALUES (1, 'finch', 'Oak', 1), (2, 'robin', 'Elm', 1);
+        INSERT INTO eggs VALUES (1);
+        INSERT INTO "a.b" VALUES (1);
+        """)
+    #expect(made.isOk)
+    let key = slViolation(db, "INSERT INTO birds VALUES (1, 'x', 'y', 1)")
+    #expect(key.sort == .unique && key.table == .some("birds") && key.columns == ["id"] && key.name.isNone)
+    let pair = slViolation(db, "UPDATE birds SET name = 'finch', place = 'Oak' WHERE id = 2")
+    #expect(pair.sort == .unique && pair.columns == ["name", "place"])
+    #expect(db.execBatch("CREATE UNIQUE INDEX by_lower ON birds (lower(place))").isOk)
+    let index = slViolation(db, "INSERT INTO birds VALUES (3, 'x', 'OAK', 1)")
+    #expect(index.sort == .unique && index.name == .some("by_lower") && index.columns.isEmpty)
+    let null = slViolation(db, "UPDATE birds SET name = NULL")
+    #expect(null.sort == .notNull && null.table == .some("birds") && null.columns == ["name"])
+    let check = slViolation(db, "UPDATE birds SET n = 0")
+    #expect(check.sort == .check && check.name == .some("positive"))
+    for text in ["INSERT INTO eggs VALUES (7)", "DELETE FROM birds WHERE id = 1"] {
+        let foreign = slViolation(db, text)
+        #expect(foreign.sort == .foreignKey && foreign.table.isNone && foreign.columns.isEmpty)
+    }
+    let trigger = slViolation(db, "INSERT INTO birds VALUES (9, 'x', 'y', 1)")
+    #expect(trigger.sort == .other && trigger.text.hasPrefix("not nine"))
+    // Nobody can tell where the name of this table ends.
+    let dotted = slViolation(db, "INSERT INTO \"a.b\" VALUES (1)")
+    #expect(dotted.sort == .unique && dotted.table.isNone && dotted.columns.isEmpty)
+    #expect(slViolation(db, "INSERT INTO exact VALUES ('word')").sort == .other)
+    db.close()
+}
+
+@Test
+func sqliteViolationFromABatchAndADeferredKey() {
+    guard case let .ok(db) = inMemory() else {
+        #expect(false)
+        return
+    }
+    #expect(db.execBatch("""
+        CREATE TABLE birds (id INTEGER PRIMARY KEY);
+        CREATE TABLE eggs (bird INT REFERENCES birds (id) DEFERRABLE INITIALLY DEFERRED)
+        """).isOk)
+    guard case let .err(.constraint(twice)) = sql.execBatch(db, "INSERT INTO birds VALUES ($1)", batch: [[.int(1)], [.int(1)]]) else {
+        #expect(false)
+        return
+    }
+    #expect(twice.sort == .unique && twice.columns == ["id"])
+    let late = sql.withTransaction(db) { tx in sql.exec(tx, "INSERT INTO eggs VALUES (7)") }
+    guard case let .err(.constraint(violation)) = late else {
+        #expect(false)
+        return
+    }
+    #expect(violation.sort == .foreignKey)
+    db.close()
+}

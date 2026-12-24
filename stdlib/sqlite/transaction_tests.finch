@@ -28,9 +28,9 @@ func sqliteWithTransactionRollsBackOnError() {
             #expect(db.execBatch("CREATE TABLE ledger (id INT PRIMARY KEY, bal INT); INSERT INTO ledger VALUES (1, 100);").isOk)
             let res: Result<Int, sql.SqlError> = sql.withTransaction(db, body: { tx in
                 let _ = tx.execute("UPDATE ledger SET bal = 0 WHERE id = 1", params: [])?
-                return .err(.constraint("abort transfer"))
+                return .err(.server("abort transfer"))
             })
-            #expect(res == .err(.constraint("abort transfer")))
+            #expect(res == .err(.server("abort transfer")))
             let b1 = sql.queryOne(db, "SELECT bal FROM ledger WHERE id = 1", decodeRow: { r in r.int("bal") })
             #expect(b1 == .ok(100))
             db.close()
@@ -48,7 +48,7 @@ func sqliteSavepointNestedCommitAndRollback() {
                 let _ = tx.execute("INSERT INTO notes VALUES ('outer')", params: [])?
                 let innerFail: Result<Int, sql.SqlError> = tx.withSavepoint("sp_abort", body: { sp in
                     let _ = sp.execute("INSERT INTO notes VALUES ('rolled_back')", params: [])?
-                    return .err(.constraint("nope"))
+                    return .err(.server("nope"))
                 })
                 #expect(innerFail.isErr)
                 let innerOk = tx.withSavepoint("sp_keep", body: { sp in
@@ -305,7 +305,7 @@ func repositoryAndRollback(_ path: String) {
             #expect(repo.increment("jobs", by: 9) == .ok(10))
             let aborted: Result<Int, sql.SqlError> = sql.withTransaction(pool, body: { tx in
                 let _ = tx.execute("UPDATE counters SET val = 999 WHERE k = 'jobs'", params: [])?
-                return .err(.constraint("rollback pool tx"))
+                return .err(.server("rollback pool tx"))
             })
             #expect(aborted.isErr)
             let still = sql.queryOne(pool, "SELECT val FROM counters WHERE k = 'jobs'", decodeRow: { r in r.int("val") })

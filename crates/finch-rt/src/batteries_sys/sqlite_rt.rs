@@ -58,10 +58,20 @@ pub(crate) const fn map_sqlite_open_flags(flags: i64) -> Result<i32, &'static st
     }
 }
 
-/// Keep the primary code of an extended SQLite error. An unexpected success
-/// or reserved wire tag falls back to SQLITE_ERROR.
+/// A violated constraint keeps its sort: the second byte of the extended code
+/// is added to this. SQLite has no primary code nearby.
+pub(crate) const SQL_CONSTRAINT: u8 = 200;
+
+/// Keep the primary code of an extended SQLite error, or the sort of a violated
+/// constraint. An unexpected success or reserved wire tag falls back to
+/// SQLITE_ERROR.
 pub(crate) const fn sqlite_rc_to_u8(rc: i32) -> u8 {
+    const VIOLATION: u8 = 19;
     let primary = (rc & 0xFF) as u8;
+    let sort = (rc >> 8) & 0xFF;
+    if primary == VIOLATION && sort > 0 && sort < (SQL_BRIDGE_MOVE - SQL_CONSTRAINT) as i32 {
+        return SQL_CONSTRAINT + sort as u8;
+    }
     if primary == 0 || primary >= SQL_BRIDGE_MOVE {
         1
     } else {
@@ -194,6 +204,7 @@ mod os_impl {
         fn sqlite3_close_v2(db: *mut Sqlite3Db) -> c_int;
         fn sqlite3_errmsg(db: *mut Sqlite3Db) -> *const c_char;
         fn sqlite3_errstr(rc: c_int) -> *const c_char;
+        fn sqlite3_extended_errcode(db: *mut Sqlite3Db) -> c_int;
         fn sqlite3_prepare_v2(
             db: *mut Sqlite3Db,
             z_sql: *const c_char,
@@ -495,7 +506,7 @@ mod os_impl {
             }
             // SAFETY: the connection's mutex is held and its handle is live.
             // KANI: proof_batt_sys_sqlite_tlv_and_flags
-            (sqlite_rc_to_u8(rc), unsafe { read_db_errmsg(self.db, rc) })
+            unsafe { last_error(self.db, rc) }
         }
     }
 
@@ -514,6 +525,25 @@ mod os_impl {
     }
 
     static CONNECTIONS: Registry<Arc<Mutex<SqliteConn>>> = Registry::new();
+
+    /// The latest error of `db`, which a call has just reported as `rc`.
+    ///
+    /// # Safety
+    /// `db` must be null or a valid live `sqlite3*`.
+    // KANI: proof_batt_sys_sqlite_tlv_and_flags
+    unsafe fn last_error(db: *mut Sqlite3Db, rc: c_int) -> (u8, String) {
+        let exact = if db.is_null() {
+            rc
+        } else {
+            // SAFETY: The caller supplies a live database.
+            // KANI: proof_batt_sys_sqlite_tlv_and_flags
+            unsafe { sqlite3_extended_errcode(db) }
+        };
+        let code = if exact & 0xFF == rc & 0xFF { exact } else { rc };
+        // SAFETY: The caller supplies null or a live database.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        (sqlite_rc_to_u8(code), unsafe { read_db_errmsg(db, rc) })
+    }
 
     /// Reads the latest error message for `db`, falling back to `sqlite3_errstr(rc)`.
     ///
@@ -595,7 +625,7 @@ mod os_impl {
         if rc != SQLITE_OK || raw.is_null() {
             // SAFETY: `raw` may be non-null even on failure; read error before closing.
             // KANI: proof_batt_sys_sqlite_tlv_and_flags
-            let msg = unsafe { read_db_errmsg(raw, rc) };
+            let error = unsafe { last_error(raw, rc) };
             if !raw.is_null() {
                 // SAFETY: Failed `sqlite3_open_v2` handle must still be closed to prevent leaks.
                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
@@ -603,7 +633,7 @@ mod os_impl {
                     let _ = sqlite3_close_v2(raw);
                 }
             }
-            return Err((sqlite_rc_to_u8(rc), msg));
+            return Err(error);
         }
 
         // SAFETY: The database is open. The hook needs no context, and works
@@ -698,8 +728,8 @@ mod os_impl {
             if rc != SQLITE_OK {
                 // SAFETY: `db` is live.
                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                let msg = unsafe { read_db_errmsg(db, rc) };
-                return Err((sqlite_rc_to_u8(rc), msg));
+                let error = unsafe { last_error(db, rc) };
+                return Err(error);
             }
         }
         Ok(())
@@ -1208,7 +1238,7 @@ mod os_impl {
             if rc != SQLITE_OK {
                 // SAFETY: `db` is live, and `guard` holds its mutex.
                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                return Err((sqlite_rc_to_u8(rc), unsafe { read_db_errmsg(db, rc) }));
+                return Err(unsafe { last_error(db, rc) });
             }
             return encoded(Ok(vec![1]), &[], &End::Done);
         }
@@ -1238,7 +1268,7 @@ mod os_impl {
             (End::Stopped(rc), None) => {
                 // SAFETY: `db` is live, and `guard` holds its mutex.
                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                End::Failed((sqlite_rc_to_u8(rc), unsafe { read_db_errmsg(db, rc) }))
+                End::Failed(unsafe { last_error(db, rc) })
             }
             (end, Some(budget)) => budget.explain(end),
             (end, None) => end,

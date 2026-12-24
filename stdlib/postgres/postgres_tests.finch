@@ -11,8 +11,8 @@ func pgPbkdf2HmacSha256MatchesRfcVector() {
 
 @Test
 func pgSqlStateErrorClassification() {
-    #expect(classifySqlState("23505", "dup") == .constraint("dup (SQLSTATE 23505)"))
-    #expect(classifySqlState("23503", "fk") == .constraint("fk (SQLSTATE 23503)"))
+    #expect(classifySqlState("23505", "dup") == .constraint(sql.Violation(sort: .unique, text: "dup (SQLSTATE 23505)")))
+    #expect(classifySqlState("23503", "fk") == .constraint(sql.Violation(sort: .foreignKey, text: "fk (SQLSTATE 23503)")))
     #expect(classifySqlState("42601", "syn") == .syntax("syn (SQLSTATE 42601)"))
     #expect(classifySqlState("28P01", "pw") == .auth("pw (SQLSTATE 28P01)"))
     #expect(classifySqlState("40001", "ser") == .transaction("ser (SQLSTATE 40001)"))

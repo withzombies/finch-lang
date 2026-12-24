@@ -1,0 +1,51 @@
+// Read from an error of SQLite which constraint refused a row. SQLite never translates its
+// messages. This file is internal to `sqlite`.
+// ```finch
+// import sql
+// import sqlite
+// func main() -> Result<Void, sql.SqlError> {
+//     let db = sqlite.inMemory()?
+//     _ = db.execBatch("CREATE TABLE birds (name TEXT UNIQUE); INSERT INTO birds VALUES ('finch')")?
+//     guard case let .err(.constraint(violation)) = sql.exec(db, "INSERT INTO birds VALUES ('finch')") else {
+//         return .err(.closed)
+//     }
+//     precondition(violation.sort == .unique && violation.columns == ["name"])
+//     return .ok(())
+// }
+// ```
+
+import strings
+
+// Private helpers
+
+// `sort` is the second byte of SQLite's extended error number.
+func violationOf(_ sort: Int, _ text: String) -> sql.Violation {
+    let msg = f"{text} (SQLite error 19)"
+    // UNIQUE constraint failed: birds.name, birds.place
+    let detail = strings.splitOnce(text, separator: " constraint failed: ").map { pair in pair.1 }
+    return match sort {
+        case 1 => sql.Violation(sort: .check, name: detail, text: msg)
+        case 3 => sql.Violation(sort: .foreignKey, text: msg)
+        case 5 => ofColumns(.notNull, detail ?? "", msg)
+        // A primary key, a unique index and the row id.
+        case 6 | 8 | 10 => ofColumns(.unique, detail ?? "", msg)
+        case _ => sql.Violation(sort: .other, text: msg)
+    }
+}
+
+func ofColumns(_ sort: sql.ViolationSort, _ detail: String, _ msg: String) -> sql.Violation {
+    // An index on an expression has no columns to name.
+    if detail.hasPrefix("index '") && detail.hasSuffix("'") {
+        return sql.Violation(sort: sort, name: .some(detail.dropFirst(7).dropLast()), text: msg)
+    }
+    var table: String? = nil
+    var columns: [String] = []
+    for part in detail.split(separator: ", ") {
+        let names = part.split(separator: ".")
+        // SQLite quotes nothing, so a name with a dot or a comma has no clear end.
+        if names.count != 2 { return sql.Violation(sort: sort, text: msg) }
+        table = .some(names[0])
+        columns = columns.appending(names[1])
+    }
+    return sql.Violation(sort: sort, table: table, columns: columns, text: msg)
+}

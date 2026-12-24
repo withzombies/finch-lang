@@ -1,6 +1,6 @@
 # RFC — Transactions inside transactions, and the causes of SQL errors
 
-**Status** — Accepted by Ryan on 24 December 2026 with the recommended answers, in the session that works on `wisp_orm`. Its authors wrote this RFC. Nothing is built yet. *Today* describes Finch at `925013a7`. The two repairs that the text counts as given are on `main`: a block refuses to go on after the database has ended its transaction, and a savepoint has the connection to itself.
+**Status** — Accepted by Ryan on 24 December 2026 with the recommended answers, in the session that works on `wisp_orm`. Its authors wrote this RFC. Step 1, `.constraint(Violation)`, is built. The rest is not. *Today* describes Finch at `925013a7`. The two repairs that the text counts as given are on `main`: a block refuses to go on after the database has ended its transaction, and a savepoint has the connection to itself.
 
 **Changed since it was written:** a second `beginTransaction()` returns `.transaction` on SQLite too. `wisp_orm` has its own part of this work, which is in `crates/wisp_orm/rfcs/0004-transactions-and-errors.md` of `finch-wisps`. Links to `finch-wisps` are given as paths there.
 

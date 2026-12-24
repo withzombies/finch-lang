@@ -40,9 +40,10 @@ func lockLimit(_ wire: [UInt8]) -> Int? {
     return strings.parseInt(String.fromUtf8Lossy(wire.slice(2..<wire.count))).ok()
 }
 
-// The low byte of SQLite's error number, and the codes 250 to 255 which
-// sqlite_rt.rs in finch-rt uses for errors of its own.
+// The low byte of SQLite's error number, 200 and the sort of a violated constraint, and the
+// codes 249 to 255 which sqlite_rt.rs in finch-rt uses for errors of its own.
 func classifySqliteError(_ code: Int, _ text: String) -> sql.SqlError {
+    if code == 19 || (code > 200 && code < 249) { return .constraint(violationOf(code - 200, text)) }
     let msg = f"{text} (SQLite error {code})"
     return match code {
         case 250 => sql.writesNeedTransaction()
@@ -52,7 +53,6 @@ func classifySqliteError(_ code: Int, _ text: String) -> sql.SqlError {
         case 255 => .syntax(text)
         case 1 => .syntax(msg)
         case 14 | 26 => .connection(msg) // The file cannot be opened or is no database.
-        case 19 => .constraint(msg)
         case 23 => .auth(msg)
         case _ => .server(msg)
     }

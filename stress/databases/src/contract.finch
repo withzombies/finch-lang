@@ -71,6 +71,7 @@ func contract<DB: sql.SqlExecutor & Send>(
     report.check(label + " batches") { batches(done(open(), "connect")?, w, prefix + "_batches") }
     report.check(label + " decoding") { decoding(done(open(), "connect")?, w, prefix + "_birds") }
     report.check(label + " statement errors") { statementErrors(done(open(), "connect")?, w, prefix + "_errors") }
+    report.check(label + " violations") { violations(done(open(), "connect")?, w, prefix + "_broken") }
     report.check(label + " transactions") { transactions(done(open(), "connect")?, w, prefix + "_tx") }
     report.check(label + " nested transaction") { nestedTransaction(done(open(), "connect")?, w, prefix + "_nested") }
     report.check(label + " ignored error in a transaction") { ignoredError(done(open(), "connect")?, w, prefix + "_ignored") }
@@ -348,6 +349,60 @@ func statementErrors<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String)
     }
     _ = fails(twice, "constraint", "a unique key in a transaction")?
     same(one(db, f"SELECT COUNT(*) FROM {table}")?, .int(1), "rows after the errors")?
+    _ = run(db, f"DROP TABLE {table}_child")?
+    _ = run(db, f"DROP TABLE {table}")?
+    return .ok(())
+}
+
+func violated<T>(_ result: Result<T, sql.SqlError>, _ what: String) -> Result<sql.Violation, String> {
+    guard case let .err(.constraint(violation)) = result else { return .err(f"{what}: no violation") }
+    that(!violation.text.isEmpty, f"{what}: no text")?
+    return .ok(violation)
+}
+
+/// What each server tells about a constraint, as the table in the documentation of `sql.Violation` says.
+func violations<DB: sql.SqlExecutor>(_ db: DB, _ w: Words, _ table: String) -> Result<Void, String> {
+    _ = run(db, f"DROP TABLE IF EXISTS {table}_child")?
+    _ = run(db, f"DROP TABLE IF EXISTS {table}")?
+    _ = run(db, f"CREATE TABLE {table} (id {w.key}, name VARCHAR(80) NOT NULL, n INT, CONSTRAINT {table}_small CHECK (n < 100))")?
+    _ = run(db, f"CREATE UNIQUE INDEX {table}_name ON {table} (name)")?
+    _ = run(db, f"CREATE TABLE {table}_child (parent INT, CONSTRAINT {table}_link FOREIGN KEY (parent) REFERENCES {table} (id))")?
+    let trap = "it's ' for key 'x.y'"
+    let add = f"INSERT INTO {table} VALUES ($1, $2, $3)"
+    _ = done(sql.exec(db, add, params: [.int(1), .text(trap), .int(1)]), "insert")?
+    _ = done(sql.exec(db, add, params: [.int(2), .text("robin"), .int(1)]), "insert")?
+    _ = run(db, f"INSERT INTO {table}_child VALUES (1)")?
+    let isLite = db.dialect() == .sqlite
+    let isMy = db.dialect() == .mysql
+    for (result, what) in [
+        (sql.exec(db, add, params: [.int(3), .text(trap), .int(1)]), "insert"),
+        (sql.exec(db, f"UPDATE {table} SET name = $1 WHERE id = 2", params: [.text(trap)]), "update"),
+        (sql.execBatch(db, add, batch: [[.int(3), .text(trap), .int(1)]]).map { _ in sql.ExecOutcome(rowsAffected: 0, lastInsertId: nil) }, "batch"),
+    ] {
+        let unique = violated(result, what)?
+        same(unique.sort, .unique, what)?
+        same(unique.name, if isLite { nil } else { .some(table + "_name") }, what + " name")?
+        same(unique.columns, if isLite { ["name"] } else { [] }, what + " columns")?
+        // MariaDB does not say the table.
+        if !(isMy && unique.table.isNone) { same(unique.table, .some(table), what + " table")? }
+    }
+    let null = violated(sql.exec(db, f"UPDATE {table} SET name = NULL WHERE id = 2"), "null")?
+    same(null.sort, .notNull, "null")?
+    same(null.columns, ["name"], "null columns")?
+    same(null.table, if isMy { nil } else { .some(table) }, "null table")?
+    let missing = violated(sql.exec(db, f"INSERT INTO {table} (id) VALUES (4)"), "no value")?
+    same(missing.sort, .notNull, "no value")?
+    same(missing.columns, ["name"], "no value columns")?
+    let check = violated(sql.exec(db, f"UPDATE {table} SET n = 100 WHERE id = 2"), "check")?
+    same(check.sort, .check, "check")?
+    same(check.name, .some(table + "_small"), "check name")?
+    for text in [f"INSERT INTO {table}_child VALUES (77)", f"DELETE FROM {table} WHERE id = 1"] {
+        let foreign = violated(sql.exec(db, text), text)?
+        same(foreign.sort, .foreignKey, text)?
+        same(foreign.name, if isLite { nil } else { .some(table + "_link") }, text)?
+        same(foreign.table, if isLite { nil } else { .some(table + "_child") }, text)?
+        same(foreign.columns, if isMy { ["parent"] } else { [] }, text)?
+    }
     _ = run(db, f"DROP TABLE {table}_child")?
     _ = run(db, f"DROP TABLE {table}")?
     return .ok(())

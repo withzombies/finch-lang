@@ -256,8 +256,8 @@ pub enum SqlError: Equatable, Debug {
     case auth(String)
     /// The statement could not be parsed or referenced unknown objects.
     case syntax(String)
-    /// A unique, foreign-key, not-null, or check constraint was violated.
-    case constraint(String)
+    /// A constraint refused the row. The violation says which one, as far as the database tells.
+    case constraint(Violation)
     /// Column `name` held a value that is not convertible to `expected`.
     case typeMismatch(String, String)
     /// No column with the given name exists in the row.
@@ -309,7 +309,7 @@ impl Display for SqlError {
             case let .connection(msg) => f"connection error: {msg}"
             case let .auth(msg) => f"authentication failed: {msg}"
             case let .syntax(msg) => f"syntax error: {msg}"
-            case let .constraint(msg) => f"constraint violation: {msg}"
+            case let .constraint(violation) => f"constraint violation: {violation.text}"
             case let .typeMismatch(column, expected) => f"column '{column}' is not convertible to {expected}"
             case let .columnNotFound(column) => f"column '{column}' not found"
             case let .unexpectedRowCount(count) => f"expected exactly one row, got {count}"

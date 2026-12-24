@@ -66,6 +66,13 @@ func checkMySql(_ report: Report, _ s: Settings) {
     }
     report.check("driver kit") { kitPassed(connections.checkDriver(MyTested(server: mysql.MySqlServer.create(myConfig(s))))) }
     report.check("types") { myTypes(s) }
+    report.check("violations in German") {
+        let db = done(kit.connect(), "connect")?
+        _ = run(db, "SET lc_messages = 'de_DE'")?
+        let refused = fails(sql.exec(db, "SELECT * FROM no_such_table"), "syntax", "a missing table")?
+        that(!refused.contains("doesn't exist"), f"not German: {refused}")?
+        return violations(db, words(.mysql), "german")
+    }
     report.check("time values") { myTimes(s) }
     report.check("comments and quotes") { myQuotes(s) }
     report.check("server errors") { myErrors(s) }

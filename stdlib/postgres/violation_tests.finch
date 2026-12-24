@@ -1,0 +1,33 @@
+// PostgreSQL sends the names in fields of their own. Only the message is translated.
+
+func pgViolation(_ code: String, _ named: [String]) -> sql.Violation {
+    let parts = ["SFEHLER", "VERROR", f"C{code}", "MSchlüssel »a« verletzt"].appending(contentsOf: named)
+    var body: [UInt8] = []
+    for part in parts { body = body.appending(contentsOf: part.utf8.toArray()).appending(0) }
+    match parseErrorResponse(body.appending(0)) {
+        case let .constraint(violation) => {
+            #expect(violation.text == f"Schlüssel »a« verletzt (SQLSTATE {code})")
+            return violation
+        }
+        case _ => {
+            #expect(false)
+            return sql.Violation(sort: .other, text: "")
+        }
+    }
+}
+
+@Test
+func pgViolationHasTheNamesOfItsFields() {
+    let unique = pgViolation("23505", ["DKey (name)=(ada) already exists.", "spublic", "taccounts", "nname_index"])
+    #expect(unique.sort == .unique && unique.table == .some("accounts") && unique.name == .some("name_index"))
+    #expect(unique.columns.isEmpty)
+    let null = pgViolation("23502", ["taccounts", "cname"])
+    #expect(null.sort == .notNull && null.table == .some("accounts") && null.columns == ["name"] && null.name.isNone)
+    #expect(pgViolation("23514", ["taccounts", "npositive"]).sort == .check)
+    #expect(pgViolation("23503", ["torders", "nbuyer"]).sort == .foreignKey)
+    #expect(pgViolation("23001", ["torders", "nbuyer"]).sort == .foreignKey)
+    // Two ranges that overlap.
+    let overlap = pgViolation("23P01", ["tstays", "nno_overlap"])
+    #expect(overlap.sort == .other && overlap.name == .some("no_overlap"))
+    #expect(pgViolation("23000", []).table.isNone)
+}

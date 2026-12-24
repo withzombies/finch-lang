@@ -167,7 +167,7 @@ func mysqlTransactionCommitAndRollbackWithRepeatedPlaceholders() {
         #expect(repo.findById(1) == .ok(.some(PortableAccount(id: 1, owner: "Ada", balance: 70))))
         #expect(repo.findById(2) == .ok(.some(PortableAccount(id: 2, owner: "Grace", balance: 80))))
         // Insufficient funds triggers automatic ROLLBACK
-        #expect(repo.transfer(from: 1, to: 2, amount: 999) == .err(.constraint("insufficient funds")))
+        #expect(repo.transfer(from: 1, to: 2, amount: 999) == .err(.server("insufficient funds")))
         pool.close()
     }
     #expect(state.txCommits.read() == 1)
