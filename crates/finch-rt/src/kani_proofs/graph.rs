@@ -73,6 +73,10 @@ impl Graph {
         node
     }
 
+    /// This graph never grows.
+    #[cfg(kani)]
+    pub(crate) fn make_room(&mut self, _next: usize, _more: usize) {}
+
     pub(crate) fn at(&self, index: usize) -> Option<Object> {
         let obj = match index {
             0 => self.first.obj,

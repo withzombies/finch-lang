@@ -169,9 +169,13 @@ impl Search {
     }
 
     fn read(&mut self) -> bool {
+        // The last object of a piece may exceed it by its own fields.
+        self.graph.make_room(self.at, 2 * PIECE);
         let desk = self
             .session
             .listen(|reports| self.graph.keep_reported(reports));
+        #[cfg(test)]
+        let capacity = self.graph.capacity();
         let mut room = PIECE;
         let mut edges = list();
         while room >= OBJECT {
@@ -198,6 +202,12 @@ impl Search {
             }
             self.at += 1;
         }
+        #[cfg(test)]
+        assert_eq!(
+            self.graph.capacity(),
+            capacity,
+            "grew while holding the desk"
+        );
         drop(desk);
         true
     }

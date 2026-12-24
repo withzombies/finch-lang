@@ -62,6 +62,22 @@ impl Graph {
         })
     }
 
+    /// Makes room for `more` fields. A table that grows moves all its entries,
+    /// which must not happen while a task waits for the desk.
+    pub(crate) fn make_room(&mut self, next: usize, more: usize) {
+        self.nodes.reserve(more);
+        self.order.reserve(more);
+        // A large array adds to the same list in every piece.
+        if let Some(node) = self.at(next).and_then(|obj| self.nodes.get_mut(&obj)) {
+            node.edges.reserve(more);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn capacity(&self) -> (usize, usize) {
+        (self.nodes.capacity(), self.order.capacity())
+    }
+
     pub(crate) fn at(&self, index: usize) -> Option<Object> {
         self.order.get(index).copied()
     }
