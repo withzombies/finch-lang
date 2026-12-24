@@ -655,7 +655,7 @@ The sizes are guesses from reading the code.
 | --- | --- | --- |
 | 1. Constants in defaults | Lists, dictionaries, structs and enum cases as defaults of struct fields and parameters. Better reasons in `E0301`. Correct the guide about classes, and refuse a class default that makes its own class. About a week. | The shared list of expressions passes. The nine functions that add only `Limits()` and the like can go. |
 | 2. Enum defaults | Parser, matcher, `Decode`, package data and tools. A few days after step 1. | Old messages decode, and every pattern error points at its pattern. |
-| 3. One object for each constant | The mark in the object header, for text first, since every program has it. One to two weeks with the proofs. | Ordinary programs are not slower, and reads with 8 tasks are as fast for each task as with one. |
+| 3. One object for each constant | The mark in the object header, for text first, since every program has it. The repair of text literals, which has started on its own, may bring the part for text earlier. One to two weeks with the proofs. | Ordinary programs are not slower, and reads with 8 tasks are as fast for each task as with one. |
 | 4. Module tables and `static let` | Both together, with one evaluator. A few days. | `asn1` and `encoding` read better with it. Then decide which functions of the library change. |
 
 `static let` with numbers, text and small structs does not need step 3 and can move to step 2,

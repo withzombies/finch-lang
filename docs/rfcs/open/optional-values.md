@@ -1,6 +1,7 @@
 # RFC — Return a value where an optional is expected
 
-**Status** — Proposed, not implemented. *Today* describes the compiler at `70462fb6`
+**Status** — Accepted in part on 24 December 2026: tuples in conditions (question 67). Turned down: wrapping
+values (68), `x == 3` for an optional (69) and a lint that removes `.some` (70). Not implemented yet. *Today* describes the compiler at `70462fb6`
 (December 2026). Examples marked `ignore` show the proposed syntax and do not compile.
 Those marked `compile_fail` are refused today.
 
