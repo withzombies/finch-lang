@@ -623,20 +623,31 @@ fn duration_round_trip_and_ordinary_consumer_in_both_profiles() {
         assert_ok(&out, "time consumer");
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2000");
     }
-    let duration = include_str!("../../../stdlib/time/duration.finch");
-    fs::write(dir.join("src/main.finch"), duration).expect("duration tests");
+    fs::write(
+        dir.join("src/main.finch"),
+        r#"@Test import json
+@Test import time
+
+@Test
+func durationRoundTrip() {
+    let original = Duration.milliseconds(4500)
+    let text = json.encode(original).ok() ?? ""
+    #expect(text == "{\"millis\":4500}")
+    let decoded: Result<Duration, JsonError> = json.decode(text)
+    #expect(decoded.ok() == .some(original))
+}
+"#,
+    )
+    .expect("duration test");
     for release in [false, true] {
         let args: &[&str] = if release {
-            &["test", "--release", "durationJsonEncodeDecodeRoundTrip"]
+            &["test", "--release"]
         } else {
-            &["test", "durationJsonEncodeDecodeRoundTrip"]
+            &["test"]
         };
         let out = run_finch(dir, args);
         assert_ok(&out, "duration JSON round trip");
-        assert!(
-            String::from_utf8_lossy(&out.stdout)
-                .contains("test durationJsonEncodeDecodeRoundTrip ... ok")
-        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("test durationRoundTrip ... ok"));
     }
 }
 

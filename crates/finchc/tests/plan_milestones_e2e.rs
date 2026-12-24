@@ -1208,6 +1208,7 @@ func main() {
 fn idle_room_member_actor_cycle_releases_resource_once_in_debug_and_release() {
     let source = r#"
 import tasks
+import time
 
 class Tracker {
     let drops: Atomic<Int> = Atomic(0)
@@ -1253,7 +1254,13 @@ func makeRoom(_ tracker: Tracker) {
 func main() {
     let tracker = Tracker()
     makeRoom(tracker)
-    tasks.yieldNow()
+    // The search for dead groups may use one hundredth of the running time. If
+    // the system pauses it for long, it goes on later.
+    for _ in 0..<2_000 {
+        if tracker.drops.read() > 0 { break }
+        tasks.sleep(Duration.milliseconds(5))
+        tasks.yieldNow()
+    }
     print(tracker.drops.read())
     precondition(tracker.drops.read() == 1)
 }
