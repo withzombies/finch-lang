@@ -51,7 +51,9 @@ impl connections.Driver for PostgresServer {
     func lend<T>(
         _ connection: PostgresConn, _ body: (PostgresConn) -> Result<T, sql.SqlError>
     ) -> Result<T, sql.SqlError> {
-        connection.link.lend { link in body(PostgresConn(wire: connection.wire, link: link)) }
+        connection.link.lend { link in
+            body(PostgresConn(wire: connection.wire, link: link, needsTransaction: connection.needsTransaction))
+        }
     }
 
     func skip(_ connection: PostgresConn, from stream: connections.WireStream) -> Result<Void, sql.SqlError> {

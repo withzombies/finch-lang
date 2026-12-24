@@ -1,0 +1,131 @@
+// Error 1213 rolls back the whole transaction, and error 1205 usually only the statement. An
+// error packet does not say so, and the status flags of the next ping do.
+
+@Test import tasks
+
+// Answers like InnoDB and keeps the texts that it received, and those that it stored.
+class MyLedger {
+    let seen: Mutex<[String]> = Mutex([])
+    let stored: Mutex<[String]> = Mutex([])
+}
+
+impl MyLedger {
+    func serve(_ stream: connections.WireStream) {
+        var open: [String]? = nil
+        while case let .ok((_, packet)) = readPacket(stream) {
+            let text = if packet[0] == COM_PING { "ping" } else { String.fromUtf8Lossy(packet.dropFirst(1)) }
+            _ = self.seen.update { old in old.appending(text) }
+            var failure: [UInt8]? = nil
+            if text == "START TRANSACTION" {
+                open = .some([])
+            } else if text == "COMMIT" || text.hasPrefix("CREATE") {
+                self.store(open ?? [])
+                open = nil
+            } else if text == "ROLLBACK" {
+                open = nil
+            } else if text.contains("deadlock") {
+                open = nil
+                failure = .some(myBuildErrPacket(code: 1213, state: "40001", msg: "Deadlock found"))
+            } else if text.contains("too slow") {
+                failure = .some(myBuildErrPacket(code: 1205, state: "HY000", msg: "Lock wait timeout exceeded"))
+            } else if text != "ping" {
+                if let work = open { open = .some(work.appending(text)) } else { self.store([text]) }
+            }
+            _ = writePacket(stream, seq: 1, payload: failure ?? [0, 1, 0, if open.isSome { 3 } else { 2 }, 0, 0, 0])
+        }
+    }
+
+    func store(_ work: [String]) { _ = self.stored.update { old in old.appending(contentsOf: work) } }
+}
+
+func onMyLedger(_ body: (MySqlConn, MyLedger) -> Void) {
+    let (client, server) = connections.WireStream.memoryPair()
+    let ledger = MyLedger()
+    withScope { scope in
+        scope.spawn { ledger.serve(server) }
+        let db = sharedMyConn(client)
+        body(db, ledger)
+        db.close()
+    }
+}
+
+func isMyOver<T>(_ result: Result<T, sql.SqlError>, _ cause: String) -> Bool {
+    if case let .err(.transaction(text)) = result { text.contains("is over") && text.contains(cause) } else { false }
+}
+
+@Test
+func mysqlDeadlockEndsTheBlock() {
+    onMyLedger { db, ledger in
+        let retried = sql.withTransaction(db) { tx in
+            _ = sql.exec(tx, "UPDATE a")?
+            #expect(sql.exec(tx, "UPDATE b /* deadlock */").isErr)
+            #expect(isMyOver(sql.exec(tx, "UPDATE b"), "UPDATE b /* deadlock */: transaction error: Deadlock found"))
+            #expect(isMyOver(tx.query("UPDATE b", params: [.int(1)]), "1213"))
+            #expect(isMyOver(tx.withRows("SELECT b", params: []) { _ in .ok(1) }, "1213"))
+            #expect(isMyOver(tx.pinned { inner in sql.exec(inner, "UPDATE c") }, "1213"))
+            return .ok("done")
+        }
+        #expect(isMyOver(retried, "COMMIT failed") && ledger.stored.read().isEmpty)
+        // Only one question about the state, and no COMMIT.
+        #expect(ledger.seen.read() == ["START TRANSACTION", "UPDATE a", "UPDATE b /* deadlock */", "ping", "ROLLBACK"])
+        // The next transaction works.
+        #expect(sql.withTransaction(db) { tx in sql.exec(tx, "UPDATE d") }.isOk && ledger.stored.read() == ["UPDATE d"])
+    }
+}
+
+@Test
+func mysqlLockTimeoutKeepsTheTransactionIfTheServerDoes() {
+    onMyLedger { db, ledger in
+        let kept = sql.withTransaction(db) { tx in
+            _ = sql.exec(tx, "UPDATE a")?
+            #expect(sql.exec(tx, "UPDATE b /* too slow */").isErr)
+            return sql.exec(tx, "UPDATE b")
+        }
+        #expect(kept.isOk && ledger.stored.read() == ["UPDATE a", "UPDATE b"])
+    }
+}
+
+@Test
+func mysqlImplicitCommitEndsTheBlockButLosesNothing() {
+    onMyLedger { db, ledger in
+        // Everything is stored, so this is no failure.
+        let last = sql.withTransaction(db) { tx in
+            _ = sql.exec(tx, "UPDATE a")?
+            return sql.exec(tx, "CREATE TABLE t (id INT)")
+        }
+        #expect(last.isOk && ledger.stored.read() == ["UPDATE a"])
+        // A later statement would not be part of any transaction.
+        let more = sql.withTransaction(db) { tx in
+            _ = sql.exec(tx, "CREATE TABLE u (id INT)")?
+            #expect(isMyOver(sql.exec(tx, "UPDATE b"), "this statement has ended it: CREATE TABLE u"))
+            return .ok(1)
+        }
+        #expect(isMyOver(more, "CREATE TABLE u") && ledger.stored.read() == ["UPDATE a"])
+    }
+}
+
+@Test
+func mysqlBlockIsNotMarkedByTheTransactionOfAnotherTask() {
+    onMyLedger { db, ledger in
+        let isOpen = Atomic(0)
+        let isAsking = Atomic(0)
+        withScope { scope in
+            scope.spawn {
+                let first = sql.withTransaction(db) { tx in
+                    _ = isOpen.add(1)
+                    while isAsking.read() == 0 { tasks.yieldNow() }
+                    // Time for the other task to reach the queue.
+                    tasks.sleep(milliseconds: 20)
+                    return sql.exec(tx, "UPDATE a")
+                }
+                #expect(first.isOk)
+            }
+            scope.spawn {
+                while isOpen.read() == 0 { tasks.yieldNow() }
+                _ = isAsking.add(1)
+                #expect(db.pinned { held in sql.exec(held, "UPDATE b") }.isOk)
+            }
+        }
+        #expect(ledger.stored.read() == ["UPDATE a", "UPDATE b"])
+    }
+}

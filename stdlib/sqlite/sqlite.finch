@@ -36,12 +36,15 @@ pub func openPool(_ path: String, maxConnections: Int) -> Result<SqlitePool, sql
 pub class SqliteDb {
     let handle: SqliteHandle
     let turns: connections.Turns<sql.SqlError>
+    // Whether this belongs to a block inside a transaction or a savepoint.
+    let needsTransaction: Bool = false
 }
 
 // Shared by a connection and those that its blocks receive. The last one closes it.
 class SqliteHandle {
     let dbId: Int
     let closedFlag: Atomic<Int> = Atomic(0)
+    let watch: sql.TransactionWatch = sql.TransactionWatch.create()
 }
 
 impl Drop for SqliteHandle {
@@ -56,6 +59,7 @@ impl SqliteHandle {
 
     // Rolls back a transaction that nothing would end. The caller has the turn.
     func undo() -> String? {
+        self.watch.isOver()
         if !self.inTransaction() { return nil }
         _ = rt_sqlite_query(self.dbId, "ROLLBACK", [])
         return .some("a transaction")
@@ -116,8 +120,37 @@ impl SqliteDb {
     // Gives a block its own connection, which stops working when the block ends.
     func block<T>(_ body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
         self.turns.hold { held in
-            SqliteDb(handle: self.handle, turns: held).withLifetime(closeOnReturn: false, body)
+            let isOpen = held.run { .ok(self.handle.inTransaction()) }?
+            if isOpen && !self.needsTransaction { self.handle.watch.begins() }
+            let inner = SqliteDb(handle: self.handle, turns: held, needsTransaction: self.needsTransaction || isOpen)
+            return inner.withLifetime(closeOnReturn: false, body)
         }
+    }
+
+    // Does the work of one statement in one turn. If it needs a transaction, SQLite has to say
+    // in the same turn that this is still open.
+    func statement<T>(
+        _ sqlText: String, refusing: connections.Problem? = nil, _ work: () -> Result<T, sql.SqlError>
+    ) -> Result<T, sql.SqlError> {
+        self.turns.run(refusing: refusing) {
+            // Another task can close the connection while this one waits.
+            if self.isClosed() { return .err(.closed) }
+            if !self.needsTransaction { return work() }
+            if !self.handle.inTransaction() { return .err(self.handle.watch.refusal()) }
+            self.handle.watch.starts(sqlText)
+            return work()
+        }
+    }
+
+    // The same connection with turns for a loan.
+    func copyFor(_ turns: connections.Turns<sql.SqlError>) -> SqliteDb {
+        SqliteDb(handle: self.handle, turns: turns, needsTransaction: self.needsTransaction)
+    }
+
+    // Notes how the statement ended. Only its own error can end the transaction.
+    func noting<T>(_ result: Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+        if self.needsTransaction { self.handle.watch.ends(result.err()) }
+        return result
     }
 
     /// Closes this SQLite3 connection idempotently. One that was made for a block does
@@ -165,8 +198,8 @@ impl SqliteDb {
     // The task sleeps while another connection has the lock. A wait inside SQLite
     // would block a thread, which the owner of the lock may need to finish.
     func send(_ sqlText: String, params: [UInt8]) -> Result<sql.QueryResult, sql.SqlError> {
-        self.turns.run {
-            decodeQueryResultWire(self.untilUnlocked { rt_sqlite_query(self.handle.dbId, sqlText, params) }?)
+        self.statement(sqlText) {
+            self.noting(self.untilUnlocked { rt_sqlite_query(self.handle.dbId, sqlText, params) }.andThen(decodeQueryResultWire))
         }
     }
 
@@ -202,10 +235,11 @@ impl SqliteDb {
             case .ok(_) => {}
             case let .err(e) => { return .err(.transaction(f"SAVEPOINT failed: {e}")) }
         }
-        let result = body(self)
+        // `body` gets a connection that stops working before the savepoint ends.
+        let result = self.block(body)
         match result {
             case let .ok(v) => {
-                match self.execute(f"RELEASE SAVEPOINT {quoted}", params: empty) {
+                match self.ending(f"RELEASE SAVEPOINT {quoted}") {
                     case .ok(_) => { return .ok(v) }
                     case let .err(e) => {
                         let _ = self.execute(f"ROLLBACK TO SAVEPOINT {quoted}", params: empty)
@@ -223,7 +257,21 @@ impl SqliteDb {
     }
 }
 
+impl SqliteDb {
+    // Ends a transaction or savepoint, or says why there is none any more.
+    func ending(_ sqlText: String) -> Result<Void, sql.SqlError> {
+        let bound = self.bind(sqlText, [])?
+        return self.turns.run {
+            if self.isClosed() { return .err(.closed) }
+            if !self.handle.inTransaction() { return .err(self.handle.watch.refusal()) }
+            return decodeQueryResultWire(self.untilUnlocked { rt_sqlite_query(self.handle.dbId, bound.0, bound.1) }?).map { _ in () }
+        }
+    }
+}
+
 impl sql.SqlExecutor for SqliteDb {
+    func commitTransaction() -> Result<Void, sql.SqlError> { self.ending("COMMIT") }
+
     func withRows<T, E>(
         _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,
         _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>

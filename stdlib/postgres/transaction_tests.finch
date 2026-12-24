@@ -100,3 +100,40 @@ func pgOtherTasksWaitForATransactionToEnd() {
         db.close()
     }
 }
+
+@Test
+func pgBlockNamesTheStatementThatLostItsTransaction() {
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = sharedPgConn(client)
+    // The answers to BEGIN, a failure, ROLLBACK, BEGIN, COMMIT as text, and ROLLBACK.
+    let answer = { (status: UInt8) -> Void in
+        pgSendCmdComplete(server, "DONE")
+        pgSendReady(server, status: status)
+    }
+    withScope { scope in
+        scope.spawn {
+            for status in [84, 0, 73, 84, 73, 73] {
+                _ = readBackendMessage(server)
+                if status == 0 {
+                    pgSendError(server, code: "40P01", msg: "deadlock detected")
+                    pgSendReady(server, status: 69)
+                } else {
+                    answer(UInt8(status))
+                }
+            }
+        }
+        let aborted = sql.withTransaction(db) { tx in
+            #expect(sql.exec(tx, "UPDATE a").isErr)
+            return .ok(1)
+        }
+        let why = "COMMIT failed: the transaction of this block is over, so nothing was sent; it ended when this statement failed: " +
+            "UPDATE a: transaction error: deadlock detected (SQLSTATE 40P01)"
+        #expect(aborted == .err(.transaction(why)))
+        let ended = sql.withTransaction(db) { tx in
+            _ = sql.exec(tx, "COMMIT")?
+            return sql.exec(tx, "UPDATE b")
+        }
+        #expect(isTransactionError(ended))
+        db.close()
+    }
+}

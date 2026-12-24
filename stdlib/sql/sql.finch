@@ -59,7 +59,8 @@ pub trait SqlExecutor {
     func beginTransaction() -> Result<Void, SqlError> {
         self.execute(self.dialect().beginStatement(), params: []).map { _ in () }
     }
-    /// Commits the open transaction. `.ok` means that the server stored the work.
+    /// Commits the open transaction. `.ok` means that the server stored the work. A driver
+    /// returns `.transaction` if none is open any more. See `TransactionWatch`.
     func commitTransaction() -> Result<Void, SqlError> {
         self.execute("COMMIT", params: []).map { _ in () }
     }
@@ -177,6 +178,9 @@ pub func queryOptional<DB: SqlExecutor, T>(
 ///
 /// Use the argument of `body` for every statement, also in child tasks. Inside the block
 /// `db` returns `.transaction`, and so does the argument once the block has ended.
+///
+/// A database can end a transaction by itself, for example after a deadlock. The argument
+/// then refuses every later statement with `.transaction`, and so does the commit.
 pub func withTransaction<DB: SqlExecutor, T>(_ db: DB, body: (DB) -> Result<T, SqlError>) -> Result<T, SqlError> {
     withTransaction(db, mapError: { e in e }, body: body)
 }
@@ -203,7 +207,8 @@ pub func withTransaction<DB: SqlExecutor, T, E>(
                         let _ = conn.execute("ROLLBACK", params: empty)
                         // A deferred constraint is checked only here.
                         if case .constraint(_) = e { return .err(mapError(e)) }
-                        return .err(mapError(.transaction(f"COMMIT failed: {e}")))
+                        let why = if case let .transaction(text) = e { text } else { f"{e}" }
+                        return .err(mapError(.transaction(f"COMMIT failed: {why}")))
                     }
                 }
             }

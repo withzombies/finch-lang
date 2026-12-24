@@ -47,9 +47,10 @@ impl SqliteDb {
     ) -> Result<T, E> {
         let bound = self.bind(sqlText, params).mapError(mapError)?
         var own: E? = nil
-        let result = self.turns.run(refusing: .some(sql.stillReading())) {
-            let wire = self.untilUnlocked { rt_sqlite_rows_open(self.handle.dbId, bound.0, bound.1, session == .kept) }?
-            let rows = SqliteRows.over(self.handle.dbId, wire)?
+        let result = self.statement(sqlText, refusing: .some(sql.stillReading())) {
+            // A write has made all its changes when this returns.
+            let opened = self.untilUnlocked { rt_sqlite_rows_open(self.handle.dbId, bound.0, bound.1, session == .kept) }
+            let rows = self.noting(opened.andThen { wire in SqliteRows.over(self.handle.dbId, wire) })?
             return scoped {
                 sql.lendRows(rows, for: session, mapError: mapError, body).mapError { error -> sql.SqlError in
                     own = .some(error)

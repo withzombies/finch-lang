@@ -1,0 +1,91 @@
+// Notice in a driver that the database has ended a transaction. SQLite does that when a write
+// is stopped, and MySQL after a deadlock. Later statements would then be stored one by one.
+// ```finch
+// import sql
+// let watch = sql.TransactionWatch.create()
+// watch.starts("UPDATE birds SET weight = 9")
+// watch.ends(.some(.transaction("deadlock")))
+// // The database says that no transaction is open. Refuse the next statement.
+// guard case let .transaction(why) = watch.refusal() else { return }
+// precondition(why.contains("UPDATE birds SET weight = 9") && why.contains("deadlock"))
+// ```
+
+import connections
+
+/// Remembers the last statement of a transaction, to explain why it is over. A driver has one
+/// for each connection and uses it in the turn of a statement.
+///
+/// Only the database knows whether a transaction is open. So ask it, or read the status that
+/// came with its last answer. If a block needs a transaction and none is open, send nothing
+/// and return `refusal()`. Do the same for `SqlExecutor.commitTransaction`.
+pub class TransactionWatch {
+    let last: Mutex<LastStatement> = Mutex(.nothing)
+    let begun: Atomic<Int> = Atomic(0)
+}
+
+enum LastStatement {
+    case nothing
+    case running(String)
+    case succeeded(String)
+    case failed(String, SqlError)
+    // The next one was refused, because this one had ended the transaction.
+    case refused(String)
+}
+
+impl TransactionWatch {
+    /// Creates the watch of a new connection.
+    pub static func create() -> TransactionWatch { TransactionWatch() }
+
+    /// Call this after the statement that begins a transaction.
+    pub func begins() {
+        self.set(.nothing)
+        if self.begun.read() == 0 { _ = self.begun.add(1) }
+    }
+
+    /// Call this after a commit, and before the connection goes to somebody else.
+    pub func isOver() {
+        self.set(.nothing)
+        _ = self.begun.add(-self.begun.read())
+    }
+
+    /// Whether `begins` was called and `isOver` was not.
+    pub func hasBegun() -> Bool { self.begun.read() > 0 }
+
+    /// Call this before a statement. If its task is cancelled, `ends` does not follow.
+    pub func starts(_ sqlText: String) { self.set(.running(connections.beginning(sqlText))) }
+
+    /// Call this after the statement, with its error if it had one.
+    pub func ends(_ error: SqlError?) {
+        self.last.withLock { last in
+            let text = match last {
+                case let .running(text) => text
+                case let .succeeded(text) => text
+                // The first error is the cause of the others.
+                case _ => { return (last, ()) }
+            }
+            return (if let error = error { .failed(text, error) } else { .succeeded(text) }, ())
+        }
+    }
+
+    /// Whether the last statement succeeded and nothing was refused after it. If no transaction
+    /// is open then, that statement has committed it, as `CREATE TABLE` does in MySQL.
+    pub func lastSucceeded() -> Bool { match self.last.read() { case .succeeded(_) => true case _ => false } }
+
+    /// The error for a statement or a commit without the transaction that it belongs to.
+    pub func refusal() -> SqlError {
+        let last = self.last.withLock { last -> (LastStatement, LastStatement) in
+            let now: LastStatement = match last { case let .succeeded(text) => .refused(text) case let other => other }
+            return (now, now)
+        }
+        let cause = match last {
+            case .nothing => { return .transaction("no transaction is open on this connection") }
+            case let .running(text) => f"it ended when this statement was stopped: {text}"
+            case let .succeeded(text) => f"this statement has ended it: {text}"
+            case let .refused(text) => f"this statement has ended it: {text}"
+            case let .failed(text, error) => f"it ended when this statement failed: {text}: {error}"
+        }
+        return .transaction(f"the transaction of this block is over, so nothing was sent; {cause}")
+    }
+
+    func set(_ now: LastStatement) { _ = self.last.update { _ in now } }
+}

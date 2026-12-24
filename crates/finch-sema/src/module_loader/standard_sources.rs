@@ -259,6 +259,7 @@ standard_modules! {
         "sqlite/sqlite_tests",
         "sqlite/row_stream_tests",
         "sqlite/transaction_tests",
+        "sqlite/ended_transaction_tests",
         "sqlite/writer_tests",
         "sqlite/kit_tests",
     ],
@@ -371,6 +372,7 @@ standard_modules! {
     "sql" => STD_SQL [
         "sql/sql",
         "sql/pool",
+        "sql/transactions",
         "sql/values",
         "sql/rows",
         "sql/row_stream",
@@ -400,6 +402,7 @@ standard_modules! {
         "mysql/key_exchange_tests",
         "mysql/sharing_tests",
         "mysql/transaction_tests",
+        "mysql/ended_transaction_tests",
         "mysql/kit_tests",
     ],
     "tls" => STD_TLS [

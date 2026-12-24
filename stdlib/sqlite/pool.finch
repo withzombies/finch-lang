@@ -139,7 +139,7 @@ impl connections.Driver for SqliteFile {
     func lend<T>(
         _ connection: SqliteDb, _ body: (SqliteDb) -> Result<T, sql.SqlError>
     ) -> Result<T, sql.SqlError> {
-        connection.turns.lend { turns in body(SqliteDb(handle: connection.handle, turns: turns)) }
+        connection.turns.lend { turns in body(connection.copyFor(turns)) }
     }
 }
 

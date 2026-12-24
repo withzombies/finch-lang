@@ -531,9 +531,44 @@ func birds(_ config: postgres.PostgresConfig) -> postgres.PostgresPool {
 
 A second `sql.withTransaction` on a connection that
 already has one returns `.err(.transaction(...))`, because its `COMMIT` would
-end the outer one. Use `withSavepoint` for that in SQLite. In
-PostgreSQL a transaction with a failed statement cannot commit, so
-`withTransaction` reports an error even if the block ignored that failure.
+end the outer one. Use `withSavepoint` for that in SQLite.
+
+### The database can end a transaction
+
+Some errors end the whole transaction and not only the statement: a deadlock in MySQL
+(error 1213), `INSERT OR ROLLBACK` or a stopped write in SQLite, and any error in PostgreSQL.
+A block that ignores such an error can store nothing any more. Each later statement and the
+commit return `.err(.transaction(...))`, and the text names the statement that ended the
+transaction. If the block returns an error of its own, you get that one. To try again, run
+the whole block again:
+
+```finch
+import sql
+import sqlite
+
+func main() -> Result<Void, sql.SqlError> {
+    let db = sqlite.inMemory()?
+    _ = db.execBatch("CREATE TABLE birds (name TEXT UNIQUE); INSERT INTO birds VALUES ('wren')")?
+    let result = sql.withTransaction(db) { tx in
+        // This error rolls everything back.
+        _ = sql.exec(tx, "INSERT OR ROLLBACK INTO birds VALUES ('wren')")
+        return sql.exec(tx, "INSERT INTO birds VALUES ('robin')")
+    }
+    guard case let .err(.transaction(why)) = result else { return .err(.closed) }
+    precondition(why.contains("it ended when this statement failed: INSERT OR ROLLBACK"))
+    precondition(sql.queryOne(db, "SELECT count(*) AS n FROM birds") { row in row.int("n") } == .ok(1))
+    return .ok(())
+}
+```
+
+A lock timeout in MySQL (error 1205) ends only the statement, unless the server has
+`innodb_rollback_on_timeout`. The driver does not guess. After an error in a transaction it
+asks the server with one `COM_PING` before the next statement.
+
+`CREATE TABLE` and similar statements commit the transaction in MySQL and MariaDB. As the
+last statement of a block that is no error, because everything is stored. A statement after
+it is refused, since nothing could undo it. The same rule holds if the block sends `COMMIT`
+or `ROLLBACK` as text.
 
 `sql.withTransaction` commits a successful block and attempts a rollback
 if the block returns an error. Cancelling a running transaction or SQLite

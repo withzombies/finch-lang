@@ -50,6 +50,7 @@ impl MySqlConn {
                 case let .ok(bound) => bound
                 case let .err(refused) => { return .ok(.refused(refused)) }
             }
+            if let refusal = self.starts(sqlText, on: wire)? { return .ok(.refused(refusal)) }
             if session == .once, case let .refused(error) = wire.exchangeText("START TRANSACTION READ ONLY")? {
                 return .ok(.refused(error))
             }
@@ -58,6 +59,7 @@ impl MySqlConn {
                 _ = wire.exchangeText("ROLLBACK")?
                 return .ok(.refused(sql.explainRefusedWrite(error)))
             }
+            if case .answer(_) = started { wire.state.watch.ends(nil) }
             return .ok(started)
         }, body)
     }
@@ -154,7 +156,7 @@ impl MySqlRows {
     }
 
     func note(_ packet: [UInt8]) -> Result<Void, sql.SqlError> {
-        match checkReply(packet)? {
+        match self.wire.check(packet)? {
             case .ok(_) => { self.wire.remember(statusFlags(packet, okLayout: self.wire.deprecateEof)?) }
             // The server can also give up between two rows.
             case let .err(error) => { _ = self.failure.update { _ in .some(error) } }

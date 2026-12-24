@@ -49,8 +49,11 @@ impl PostgresConn {
                 case let .ok(messages) => messages
                 case let .err(refused) => { return .ok(.refused(refused)) }
             }
+            if let refusal = self.starts(sqlText) { return .ok(.refused(refusal)) }
             stream.writeAll(messages).mapError { e in sql.sqlErrorFromIO(e) }?
-            return self.wire.copy(stream: stream).startRows(session)
+            let started = self.wire.copy(stream: stream).startRows(session)?
+            self.wire.ends(match started { case .answer(_) => nil case let .refused(error) => .some(error) })
+            return .ok(started)
         }, body)
     }
 }
@@ -159,6 +162,7 @@ impl PostgresRows {
         } else if tag == 69 {
             // 'E' ErrorResponse
             _ = self.failure.update { _ in .some(payload) }
+            self.wire.ends(.some(parseErrorResponse(payload)))
         } else if tag == 83 {
             // 'S' ParameterStatus
             return self.wire.rememberSetting(payload)

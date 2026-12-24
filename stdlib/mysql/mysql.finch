@@ -26,6 +26,8 @@ pub class MySqlConn {
     pub let connectionId: Int
     let wire: MySqlWire
     let link: connections.Link<sql.SqlError>
+    // Whether this belongs to a block inside a transaction.
+    let needsTransaction: Bool = false
 }
 
 // The packets of one connection. Whoever has the turn uses them.
@@ -39,6 +41,9 @@ struct MySqlWire {
 class MySqlState {
     // The status flags of the last OK or EOF packet.
     let status: Atomic<Int> = Atomic(0)
+    // 1 after an error, because an error packet has no flags. It can have ended the transaction.
+    let isStale: Atomic<Int> = Atomic(0)
+    let watch: sql.TransactionWatch = sql.TransactionWatch.create()
 }
 
 impl MySqlConn {
@@ -80,13 +85,7 @@ impl MySqlConn {
 
     /// Sends `COM_PING (0x0E)` and checks for `OK_Packet`.
     pub func ping() -> Result<Void, sql.SqlError> {
-        self.link.withTurn { stream in
-            writePacket(stream, seq: 0, payload: [COM_PING])?
-            return .ok(match self.wire.copy(stream: stream).readReply()? {
-                case .ok(_) => .answer(())
-                case let .err(refused) => .refused(refused)
-            })
-        }
+        self.link.withTurn { stream in self.wire.copy(stream: stream).ping() }
     }
 
     /// Sends `COM_QUIT (0x01)` and closes the stream idempotently.
@@ -96,7 +95,7 @@ impl MySqlConn {
 
     /// Runs a statement via the MySQL text protocol (`COM_QUERY 0x03`).
     pub func textQuery(_ sqlText: String) -> Result<sql.QueryResult, sql.SqlError> {
-        self.link.withTurn { stream in self.wire.copy(stream: stream).exchangeText(sqlText) }
+        self.statement(sqlText) { wire in wire.exchangeText(sqlText) }
     }
 
     /// Runs a parameterized statement via `COM_STMT_PREPARE` / `COM_STMT_EXECUTE` /
@@ -104,17 +103,43 @@ impl MySqlConn {
     pub func executePrepared(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
         // One turn covers all three steps, and the text is read by the rules
         // that the session has in this turn.
-        self.link.withTurn { stream in
-            return match self.wire.bind(sqlText, params) {
-                case let .ok((nativeSql, boundParams)) => self.wire.copy(stream: stream).prepareAndRun(nativeSql, boundParams)
+        self.statement(sqlText) { wire in
+            return match wire.bind(sqlText, params) {
+                case let .ok((nativeSql, boundParams)) => wire.prepareAndRun(nativeSql, boundParams)
                 case let .err(refused) => .ok(.refused(refused))
             }
         }
     }
 
-    // The same connection for a loan or a block.
-    func over(_ link: connections.Link<sql.SqlError>) -> MySqlConn {
-        MySqlConn(serverVersion: self.serverVersion, connectionId: self.connectionId, wire: self.wire, link: link)
+    // The same connection for a loan.
+    func over(_ link: connections.Link<sql.SqlError>) -> MySqlConn { self.over(link, needsTransaction: self.needsTransaction) }
+
+    func over(_ link: connections.Link<sql.SqlError>, needsTransaction: Bool) -> MySqlConn {
+        MySqlConn(
+            serverVersion: self.serverVersion, connectionId: self.connectionId, wire: self.wire, link: link,
+            needsTransaction: needsTransaction
+        )
+    }
+
+    // Does the work of one statement in one turn, but only with the transaction that it needs.
+    func statement<T>(
+        _ sqlText: String, _ work: (MySqlWire) -> Result<connections.Reply<T, sql.SqlError>, sql.SqlError>
+    ) -> Result<T, sql.SqlError> {
+        self.link.withTurn { stream in
+            let wire = self.wire.copy(stream: stream)
+            if let refusal = self.starts(sqlText, on: wire)? { return .ok(.refused(refusal)) }
+            let reply = work(wire)?
+            if case .answer(_) = reply { wire.state.watch.ends(nil) }
+            return .ok(reply)
+        }
+    }
+
+    // Returns why the statement must not run, or nil.
+    func starts(_ sqlText: String, on wire: MySqlWire) -> Result<sql.SqlError?, sql.SqlError> {
+        let watch = wire.state.watch
+        if self.needsTransaction && !(wire.confirmTransaction()?) { return .ok(.some(watch.refusal())) }
+        if self.needsTransaction || wire.inTransaction() { watch.starts(sqlText) } else { watch.isOver() }
+        return .ok(nil)
     }
 }
 
@@ -231,7 +256,7 @@ impl MySqlWire {
             }
             let body = batch[next]
             next += 1
-            let packet = match checkReply(body)? {
+            let packet = match self.check(body)? {
                 case let .ok(body) => body
                 // The server can also give up between two rows.
                 case let .err(refused) => { return .ok(.refused(refused)) }
@@ -261,6 +286,7 @@ impl MySqlWire {
     // Rolls back a transaction that nothing would end. With autocommit off, every statement
     // leaves one open, and the program ends it.
     func undo() -> Result<String?, sql.SqlError> {
+        self.state.watch.isOver()
         if !self.inTransaction() || !self.autocommits() { return .ok(nil) }
         _ = self.exchangeText("ROLLBACK")?
         return .ok(.some("a transaction"))
@@ -272,7 +298,29 @@ impl MySqlWire {
     }
 
     // Only the task whose turn it is writes the flags.
-    func remember(_ flags: Int) { _ = self.state.status.add(flags - self.state.status.read()) }
+    func remember(_ flags: Int) {
+        _ = self.state.status.add(flags - self.state.status.read())
+        _ = self.state.isStale.add(-self.state.isStale.read())
+    }
+
+    // Whether a transaction is open. After an error it asks, since the server rolls back a
+    // whole transaction for some errors, depending on its settings, and only a statement for others.
+    func confirmTransaction() -> Result<Bool, sql.SqlError> {
+        if self.state.isStale.read() > 0 { _ = self.ping()? }
+        return .ok(self.inTransaction())
+    }
+
+    // The reply to a ping has the flags too.
+    func ping() -> Result<connections.Reply<Void, sql.SqlError>, sql.SqlError> {
+        writePacket(self.stream, seq: 0, payload: [COM_PING])?
+        match self.readReply()? {
+            case let .ok(body) => {
+                self.remember(statusFlags(body, okLayout: true)?)
+                return .ok(.answer(()))
+            }
+            case let .err(refused) => { return .ok(.refused(refused)) }
+        }
+    }
 
     func autocommits() -> Bool { (self.state.status.read() & SERVER_STATUS_AUTOCOMMIT) != 0 }
 
@@ -282,22 +330,24 @@ impl MySqlWire {
     // says that the server is about to hang up.
     func readReply() -> Result<Result<[UInt8], sql.SqlError>, sql.SqlError> {
         let (_, body) = readPacket(self.stream)?
-        return checkReply(body)
+        return self.check(body)
+    }
+
+    // The packet, the error that it holds, or an outer error if the session is over.
+    func check(_ body: [UInt8]) -> Result<Result<[UInt8], sql.SqlError>, sql.SqlError> {
+        if body.isEmpty { return .err(.protocolError("empty mysql packet")) }
+        if body[0] != 0xff { return .ok(.ok(body)) }
+        let error = parseErrPacket(body)
+        if case .connection(_) = error { return .err(error) }
+        if self.state.isStale.read() == 0 { _ = self.state.isStale.add(1) }
+        self.state.watch.ends(.some(error))
+        return .ok(.err(error))
     }
 
     // A packet in the middle of a reply, where an error packet has no place.
     func readResultPacket() -> Result<[UInt8], sql.SqlError> {
         self.readReply()?
     }
-}
-
-// The packet, the error that it holds, or an outer error if the session is over.
-func checkReply(_ body: [UInt8]) -> Result<Result<[UInt8], sql.SqlError>, sql.SqlError> {
-    if body.isEmpty { return .err(.protocolError("empty mysql packet")) }
-    if body[0] != 0xff { return .ok(.ok(body)) }
-    let error = parseErrPacket(body)
-    if case .connection(_) = error { return .err(error) }
-    return .ok(.err(error))
 }
 
 // The start of the reply to a statement.
@@ -321,7 +371,10 @@ impl sql.SqlExecutor for MySqlConn {
     func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (MySqlConn) -> Result<T, E>) -> Result<T, E> {
         var own: E? = nil
         let result = self.link.hold { held in
-            body(self.over(held)).mapError { error -> sql.SqlError in
+            // Asked while this block has the connection, because another task can have a transaction
+            // before that. Without autocommit, one is open after every statement.
+            let isOpen = self.wire.inTransaction() && (self.wire.autocommits() || self.wire.state.watch.hasBegun())
+            return body(self.over(held, needsTransaction: self.needsTransaction || isOpen)).mapError { error -> sql.SqlError in
                 own = .some(error)
                 return .closed
             }
@@ -350,13 +403,28 @@ impl sql.SqlExecutor for MySqlConn {
     // send in one turn, so that no other task can begin one in between.
     func beginTransaction() -> Result<Void, sql.SqlError> {
         self.link.withTurn { stream in
-            if self.wire.inTransaction() {
+            let wire = self.wire.copy(stream: stream)
+            if wire.confirmTransaction()? {
                 return .ok(.refused(.transaction("a transaction is already open on this connection")))
             }
-            return .ok(match self.wire.copy(stream: stream).exchangeText(self.dialect().beginStatement())? {
-                case .answer(_) => .answer(())
-                case let .refused(error) => .refused(error)
-            })
+            if case let .refused(error) = wire.exchangeText(self.dialect().beginStatement())? { return .ok(.refused(error)) }
+            wire.state.watch.begins()
+            return .ok(.answer(()))
+        }
+    }
+
+    // The server accepts COMMIT without a transaction, also after it has rolled one back.
+    func commitTransaction() -> Result<Void, sql.SqlError> {
+        self.link.withTurn { stream in
+            let wire = self.wire.copy(stream: stream)
+            if wire.confirmTransaction()? {
+                if case let .refused(error) = wire.exchangeText("COMMIT")? { return .ok(.refused(error)) }
+            } else if !wire.state.watch.lastSucceeded() {
+                return .ok(.refused(wire.state.watch.refusal()))
+            }
+            // Otherwise the last statement has committed the transaction, such as CREATE TABLE.
+            wire.state.watch.isOver()
+            return .ok(.answer(()))
         }
     }
 }

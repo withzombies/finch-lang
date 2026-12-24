@@ -65,6 +65,8 @@ func checkPostgres(_ report: Report, _ s: Settings) {
     report.check("server errors") { pgErrors(s) }
     report.check("deferred constraint at commit") { pgDeferred(s) }
     report.check("deadlock and serialization failure") { pgConflicts(s) }
+    report.check("ignored deadlock") { deadlock(.postgres, "") { kit.connect() } }
+    report.check("ignored deadlock on a pool") { deadlock(.postgres, "") { .ok(kit.make(1)) } }
     report.check("simple protocol") { pgSimple(s) }
     report.check("last of several results") { pgLastResult(s) }
     report.check("notifications") { pgNotifications(s) }

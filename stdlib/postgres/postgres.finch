@@ -83,6 +83,8 @@ impl PostgresConfig {
 pub class PostgresConn {
     let wire: PostgresWire
     let link: connections.Link<sql.SqlError>
+    // Whether this belongs to a block inside a transaction.
+    let needsTransaction: Bool = false
 }
 
 // The messages of one connection. Whoever has the turn uses them.
@@ -95,6 +97,7 @@ struct PostgresWire {
 class PostgresState {
     let serverParams: Mutex<[String: String]>
     let txStatus: Atomic<Int>
+    let watch: sql.TransactionWatch = sql.TransactionWatch.create()
 }
 
 impl PostgresConn {
@@ -245,23 +248,45 @@ impl PostgresConn {
             return .err(.syntax(f"a PostgreSQL statement is limited to 1 GiB, not {sqlText.utf8.count} bytes"))
         }
         refuseNul(sqlText, "statement")?
-        let w = bytes.ByteWriter.empty()
-        writeCString(w, sqlText)
-        return self.link.request(writeFramed(81, w.toBytes())) { stream in self.wire.copy(stream: stream).readQueryCycle() }
+        return self.statement(sqlText) { wire in wire.exchangeText(sqlText) }
     }
 
     /// Runs a parameterized statement via pipelined `Parse` / `Bind` / `Describe` / `Execute` / `Sync`.
     pub func runExtended(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
         // The text is read in the same turn, because another task can change
         // the settings of the session before that.
-        self.link.withTurn { stream in
+        self.statement(sqlText) { wire in
             let messages = match self.extendedMessages(sqlText, params) {
                 case let .ok(messages) => messages
                 case let .err(refused) => { return .ok(.refused(refused)) }
             }
-            stream.writeAll(messages).mapError { e in sql.sqlErrorFromIO(e) }?
-            return self.wire.copy(stream: stream).readQueryCycle()
+            wire.stream.writeAll(messages).mapError { e in sql.sqlErrorFromIO(e) }?
+            return wire.readQueryCycle()
         }
+    }
+
+    // Does the work of one statement in one turn, but only with the transaction that it needs.
+    func statement<T>(
+        _ sqlText: String, _ work: (PostgresWire) -> Result<connections.Reply<T, sql.SqlError>, sql.SqlError>
+    ) -> Result<T, sql.SqlError> {
+        self.link.withTurn { stream in
+            if let refusal = self.starts(sqlText) { return .ok(.refused(refusal)) }
+            let reply = work(self.wire.copy(stream: stream))?
+            self.wire.ends(match reply { case .answer(_) => nil case let .refused(error) => .some(error) })
+            return .ok(reply)
+        }
+    }
+
+    // Returns why the statement must not run, or nil. After an error the server refuses each
+    // statement itself, except for `ROLLBACK TO`.
+    func starts(_ sqlText: String) -> sql.SqlError? {
+        if self.needsTransaction && !self.wire.inTransaction() { return .some(self.wire.state.watch.refusal()) }
+        match self.wire.state.txStatus.read() {
+            case 84 => self.wire.state.watch.starts(sqlText)
+            case 73 => self.wire.state.watch.isOver()
+            case _ => {}
+        }
+        return nil
     }
 
     // For `.once` the statement runs in a transaction that only reads. All messages go
@@ -294,9 +319,9 @@ impl PostgresConn {
 
     // Check the state and send the statement in one turn, so that no other
     // task can change the state in between.
-    func control(_ sqlText: String, refuse: (Int) -> String?) -> Result<Void, sql.SqlError> {
+    func control(_ sqlText: String, refuse: (Int) -> sql.SqlError?) -> Result<Void, sql.SqlError> {
         self.link.withTurn { stream in
-            if let why = refuse(self.wire.state.txStatus.read()) { return .ok(.refused(.transaction(why))) }
+            if let refusal = refuse(self.wire.state.txStatus.read()) { return .ok(.refused(refusal)) }
             return .ok(match self.wire.copy(stream: stream).exchangeText(sqlText)? {
                 case .answer(_) => .answer(())
                 case let .refused(error) => .refused(error)
@@ -311,10 +336,13 @@ impl PostgresWire {
 
     // Rolls back a transaction that nothing would end.
     func undo() -> Result<String?, sql.SqlError> {
+        self.state.watch.isOver()
         if !self.inTransaction() { return .ok(nil) }
         _ = self.exchangeText("ROLLBACK")?
         return .ok(.some("a transaction"))
     }
+
+    func ends(_ error: sql.SqlError?) { self.state.watch.ends(error) }
 
     func exchangeText(_ sqlText: String) -> Result<connections.Reply<sql.QueryResult, sql.SqlError>, sql.SqlError> {
         let w = bytes.ByteWriter.empty()
@@ -437,7 +465,9 @@ impl sql.SqlExecutor for PostgresConn {
     func pinned<T, E>(mapError: ((sql.SqlError) -> E) & Send, _ body: (PostgresConn) -> Result<T, E>) -> Result<T, E> {
         var own: E? = nil
         let result = self.link.hold { held in
-            body(PostgresConn(wire: self.wire, link: held)).mapError { error -> sql.SqlError in
+            // Another task can have a transaction before this block has the connection.
+            let needs = self.needsTransaction || self.wire.inTransaction()
+            return body(PostgresConn(wire: self.wire, link: held, needsTransaction: needs)).mapError { error -> sql.SqlError in
                 own = .some(error)
                 return .closed
             }
@@ -464,15 +494,14 @@ impl sql.SqlExecutor for PostgresConn {
 
     func beginTransaction() -> Result<Void, sql.SqlError> {
         self.control(self.dialect().beginStatement()) { status in
-            if status == 73 { nil } else { .some("a transaction is already open on this connection") }
+            if status == 73 { nil } else { .some(.transaction("a transaction is already open on this connection")) }
         }
     }
 
     // After a failed statement the server would answer COMMIT with ROLLBACK
-    // and no error, although it stored nothing.
+    // and no error, although it stored nothing. Without a transaction it only warns.
     func commitTransaction() -> Result<Void, sql.SqlError> {
-        self.control("COMMIT") { status in
-            if status == 69 { .some("an earlier statement failed, so nothing can be stored") } else { nil }
-        }
+        let watch = self.wire.state.watch
+        return self.control("COMMIT") { status in if status == 84 { nil } else { .some(watch.refusal()) } }
     }
 }

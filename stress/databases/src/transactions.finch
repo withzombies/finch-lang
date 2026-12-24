@@ -1,0 +1,114 @@
+// Transactions that the database ends by itself. Nothing that the block does afterwards may be
+// stored, and the call must not return `.ok`.
+
+func isLost<T>(_ result: Result<T, sql.SqlError>, _ cause: String, _ what: String) -> Result<Void, String> {
+    let text = fails(result, "transaction", what)?
+    return that(text.contains("is over") && text.contains(cause), f"{what}: {text}")
+}
+
+class Crossing { let arrived: Atomic<Int> = Atomic(0) }
+
+func cross<DB: sql.SqlExecutor>(_ db: DB, _ crossing: Crossing, _ first: Int, _ second: Int) -> Result<Bool, sql.SqlError> {
+    sql.withTransaction(db) { tx in
+        let add = "UPDATE deadlocked SET n = n + 1 WHERE id = "
+        _ = sql.exec(tx, f"{add}{first}")?
+        _ = crossing.arrived.add(1)
+        while crossing.arrived.read() < 2 { tasks.sleep(milliseconds: 1) }
+        let isVictim = sql.exec(tx, f"{add}{second}").isErr
+        // The database would store this at once.
+        if isVictim { _ = sql.exec(tx, f"{add}3") }
+        return .ok(isVictim)
+    }
+}
+
+/// Two transactions that each want the row of the other. The server ends one of them. That one
+/// ignores the error and goes on, as a program does that tries the statement again.
+func deadlock<DB: sql.SqlExecutor & Send>(
+    _ dialect: sql.SqlDialect, _ setup: String, open: () -> Result<DB, sql.SqlError>
+) -> Result<Void, String> {
+    let admin = done(open(), "connect")?
+    _ = run(admin, "DROP TABLE IF EXISTS deadlocked")?
+    _ = run(admin, "CREATE TABLE deadlocked (id INT PRIMARY KEY, n INT)")?
+    _ = run(admin, "INSERT INTO deadlocked VALUES (1, 0), (2, 0), (3, 0)")?
+    let crossing = Crossing()
+    let one = done(open(), "connect")?
+    let two = done(open(), "connect")?
+    if !setup.isEmpty {
+        _ = run(one, setup)?
+        _ = run(two, setup)?
+    }
+    par let left = cross(one, crossing, 1, 2)
+    par let right = cross(two, crossing, 2, 1)
+    let results = [left, right]
+    let won = results.filter { result in result == .ok(false) }.count
+    that(won == 1, f"one transaction wins: {results!r}")?
+    for result in results {
+        if result.isOk { continue }
+        isLost(result, if dialect == .mysql { "1213" } else { "40P01" }, "the victim")?
+    }
+    let stored = done(sql.queryAll(admin, "SELECT n FROM deadlocked ORDER BY id") { row in row.int("n") }, "stored")?
+    same(stored, [1, 1, 0], "stored by the winner only")?
+    _ = run(admin, "DROP TABLE deadlocked")?
+    alive(one, "a deadlock")?
+    return alive(two, "a deadlock")
+}
+
+/// Error 1205 ends only the statement, unless the server has `innodb_rollback_on_timeout`.
+func myLockTimeout(_ kit: MyKit) -> Result<Void, String> {
+    let holder = done(kit.connect(), "connect")?
+    let db = done(kit.connect(), "connect")?
+    _ = run(db, "DROP TABLE IF EXISTS slow_lock")?
+    _ = run(db, "CREATE TABLE slow_lock (id INT PRIMARY KEY, n INT)")?
+    _ = run(db, "INSERT INTO slow_lock VALUES (1, 0), (2, 0), (3, 0)")?
+    _ = run(db, "SET SESSION innodb_lock_wait_timeout = 1")?
+    let endsAll = one(db, "SELECT @@innodb_rollback_on_timeout")? == .int(1)
+    print(f"rollback on timeout: {endsAll}")
+    let outcome = Mutex<Result<Void, String>>(.ok(()))
+    let held = sql.withTransaction(holder) { other in
+        _ = sql.exec(other, "UPDATE slow_lock SET n = 9 WHERE id = 1")?
+        let result = sql.withTransaction(db) { tx in
+            _ = sql.exec(tx, "UPDATE slow_lock SET n = 1 WHERE id = 2")?
+            let refused = sql.exec(tx, "UPDATE slow_lock SET n = 1 WHERE id = 1")
+            guard case let .err(.transaction(text)) = refused, text.contains("1205") else { return .err(.decode(f"{refused!r}")) }
+            _ = sql.exec(tx, "UPDATE slow_lock SET n = 1 WHERE id = 3")
+            return .ok(1)
+        }
+        let checked = if endsAll { isLost(result, "1205", "after a lock timeout") } else { same(result, .ok(1), "after a lock timeout") }
+        _ = outcome.update { _ in checked }
+        return .ok(())
+    }
+    that(held.isOk, f"the holder: {held!r}")?
+    outcome.read()?
+    let stored = done(sql.queryAll(db, "SELECT n FROM slow_lock ORDER BY id") { row in row.int("n") }, "stored")?
+    same(stored, if endsAll { [9, 0, 0] } else { [9, 1, 1] }, "stored")?
+    _ = run(db, "DROP TABLE slow_lock")?
+    return .ok(())
+}
+
+/// `CREATE TABLE` commits the transaction around it.
+func myImplicitCommit(_ kit: MyKit) -> Result<Void, String> {
+    let db = done(kit.connect(), "connect")?
+    for table in ["implicit_a", "implicit_b"] { _ = run(db, f"DROP TABLE IF EXISTS {table}")? }
+    _ = run(db, "CREATE TABLE implicit_a (id INT PRIMARY KEY)")?
+    let last = sql.withTransaction(db) { tx in
+        _ = sql.exec(tx, "INSERT INTO implicit_a VALUES (1)")?
+        return sql.exec(tx, "CREATE TABLE implicit_b (id INT)")
+    }
+    that(last.isOk, f"a table at the end: {last!r}")?
+    let more = sql.withTransaction(db) { tx in
+        _ = sql.exec(tx, "DROP TABLE implicit_b")?
+        return sql.exec(tx, "INSERT INTO implicit_a VALUES (2)")
+    }
+    isLost(more, "DROP TABLE implicit_b", "an INSERT after DROP TABLE")?
+    // This one commits first and then fails.
+    let failed = sql.withTransaction(db) { tx in
+        _ = sql.exec(tx, "INSERT INTO implicit_a VALUES (3)")?
+        that(sql.exec(tx, "CREATE TABLE implicit_a (id INT)").isErr, "a second table").mapError { text in sql.SqlError.decode(text) }?
+        return sql.exec(tx, "INSERT INTO implicit_a VALUES (4)")
+    }
+    isLost(failed, "CREATE TABLE implicit_a", "an INSERT after a failed CREATE TABLE")?
+    let stored = done(sql.queryAll(db, "SELECT id FROM implicit_a ORDER BY id") { row in row.int("id") }, "stored")?
+    same(stored, [1, 3], "stored")?
+    _ = run(db, "DROP TABLE implicit_a")?
+    return alive(db, "implicit commits")
+}

@@ -69,6 +69,11 @@ func checkMySql(_ report: Report, _ s: Settings) {
     report.check("comments and quotes") { myQuotes(s) }
     report.check("server errors") { myErrors(s) }
     report.check("deadlock and lock timeout") { myConflicts(s) }
+    report.check("ignored deadlock") { deadlock(.mysql, "") { kit.connect() } }
+    report.check("ignored deadlock on a pool") { deadlock(.mysql, "") { .ok(kit.make(1)) } }
+    report.check("ignored deadlock without autocommit") { deadlock(.mysql, "SET autocommit = 0") { kit.connect() } }
+    report.check("ignored lock timeout") { myLockTimeout(kit) }
+    report.check("implicit commit") { myImplicitCommit(kit) }
     report.check("several statements in one text") { mySeveral(s) }
     report.check("procedures") { myProcedures(s) }
     if s.prepared.isEmpty {

@@ -1,0 +1,127 @@
+// SQLite rolls back a whole transaction for `OR ROLLBACK` and when a write is stopped. Nothing
+// that the block does afterwards may be stored.
+
+@Test import tasks
+@Test import tempfile
+
+let endlessInsert = "INSERT INTO birds WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT 'x' || i FROM n"
+
+func birdsOf<DB: sql.SqlExecutor>(_ db: DB) -> Result<[String], sql.SqlError> {
+    sql.queryAll(db, "SELECT name FROM birds ORDER BY name") { row in row.text("name") }
+}
+
+func insertBird<DB: sql.SqlExecutor>(_ db: DB, _ name: String) -> Result<sql.ExecOutcome, sql.SqlError> {
+    sql.exec(db, "INSERT INTO birds VALUES (?)", params: [.text(name)])
+}
+
+// Whether this is a `.transaction` error that names what ended the transaction.
+func isOver<T>(_ result: Result<T, sql.SqlError>, _ cause: String) -> Bool {
+    if case let .err(.transaction(text)) = result { text.contains("is over") && text.contains(cause) } else { false }
+}
+
+func endsByConflict<DB: sql.SqlExecutor>(_ tx: DB) {
+    let refused = sql.exec(tx, "INSERT OR ROLLBACK INTO birds VALUES ('old')")
+    guard case .err(.constraint(_)) = refused else {
+        #expect(false)
+        return
+    }
+}
+
+func endsByTimeLimit<DB: sql.SqlExecutor>(_ tx: DB) {
+    #expect(tasks.withTimeout(milliseconds: 30) { sql.exec(tx, endlessInsert) }.isErr)
+}
+
+// Everything that a block can still try, after `end` has lost its transaction.
+func checkEnded<DB: sql.SqlExecutor>(_ db: DB, _ cause: String, _ end: (DB) -> Void) -> Result<Void, sql.SqlError> {
+    _ = sql.exec(db, "CREATE TABLE birds (name TEXT UNIQUE)")?
+    _ = insertBird(db, "old")?
+    let ignored = sql.withTransaction(db) { tx in
+        _ = insertBird(tx, "first")?
+        end(tx)
+        #expect(isOver(insertBird(tx, "second"), cause))
+        #expect(isOver(birdsOf(tx), cause))
+        #expect(isOver(tx.withRows("INSERT INTO birds VALUES ('rows') RETURNING name", params: []) { rows in
+            for row in rows { _ = row? }
+            return .ok(1)
+        }, cause))
+        #expect(isOver(tx.pinned { inner in insertBird(inner, "inner") }, cause))
+        #expect(isOver(sql.exec(tx, "BEGIN"), cause))
+        return .ok(1)
+    }
+    #expect(isOver(ignored, cause) && birdsOf(db) == .ok(["old"]))
+    let ownError: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
+        end(tx)
+        _ = insertBird(tx, "second")
+        return .err(.decode("mine"))
+    }
+    #expect(ownError == .err(.decode("mine")) && birdsOf(db) == .ok(["old"]))
+    // The connection works again.
+    #expect(sql.withTransaction(db) { tx in insertBird(tx, "third") }.isOk && birdsOf(db) == .ok(["old", "third"]))
+    return .ok(())
+}
+
+@Test
+func sqliteRefusesStatementsAfterTheDatabaseEndedTheTransaction() -> Result<Void, sql.SqlError> {
+    checkEnded(inMemory()?, "UNIQUE constraint failed") { tx in endsByConflict(tx) }?
+    checkEnded(inMemory()?, "WITH RECURSIVE") { tx in endsByTimeLimit(tx) }?
+    checkEnded(openPool(":memory:", maxConnections: 1)?, "UNIQUE constraint failed") { tx in endsByConflict(tx) }?
+    let onFile = tempfile.withTempDir { dir in
+        .ok({ () -> Result<Void, sql.SqlError> in
+            let pool = openPool(f"{dir.path()}/ended.db", maxConnections: 2)?
+            checkEnded(pool, "WITH RECURSIVE") { tx in endsByTimeLimit(tx) }?
+            pool.close()
+            return .ok(())
+        }())
+    }
+    #expect(onFile == .ok(.ok(())))
+    return .ok(())
+}
+
+@Test
+func sqliteSavepointFollowsTheSameRule() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE birds (name TEXT UNIQUE); INSERT INTO birds VALUES ('old')")?
+    // A savepoint outside a transaction begins one.
+    let alone = db.withSavepoint("s") { held in
+        _ = insertBird(held, "first")?
+        endsByConflict(held)
+        #expect(isOver(insertBird(held, "second"), "UNIQUE"))
+        #expect(isOver(held.withSavepoint("t") { inner in insertBird(inner, "inner") }, "UNIQUE"))
+        #expect(isOver(held.execBatch("INSERT INTO birds VALUES ('batch')"), "UNIQUE"))
+        return .ok(1)
+    }
+    #expect(isOver(alone, "UNIQUE") && birdsOf(db) == .ok(["old"]))
+    // Inside a transaction it takes the whole transaction with it.
+    let inside = sql.withTransaction(db) { tx in
+        let lost = tx.withSavepoint("s") { held in
+            endsByConflict(held)
+            return .ok(1)
+        }
+        #expect(isOver(lost, "UNIQUE") && isOver(insertBird(tx, "second"), "UNIQUE"))
+        return .ok(1)
+    }
+    #expect(isOver(inside, "UNIQUE") && birdsOf(db) == .ok(["old"]))
+    return .ok(())
+}
+
+@Test
+func sqliteStatementsThatOnlyFailKeepTheTransaction() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE birds (name TEXT UNIQUE); INSERT INTO birds VALUES ('old')")?
+    let kept = sql.withTransaction(db) { tx in
+        #expect(insertBird(tx, "old").isErr)
+        // A read that is stopped loses nothing.
+        let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n"
+        #expect(tasks.withTimeout(milliseconds: 30) { tx.query(endless, params: []) }.isErr)
+        return insertBird(tx, "new")
+    }
+    #expect(kept.isOk && birdsOf(db) == .ok(["new", "old"]))
+    // A block that ends the transaction as text gets the same answer.
+    let ended = sql.withTransaction(db) { tx in
+        _ = sql.exec(tx, "COMMIT")?
+        return insertBird(tx, "late")
+    }
+    #expect(isOver(ended, "COMMIT") && birdsOf(db) == .ok(["new", "old"]))
+    #expect(db.pinned { held in held.commitTransaction() } == .err(.transaction("no transaction is open on this connection")))
+    return .ok(())
+}

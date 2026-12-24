@@ -20,8 +20,8 @@ func myBuildErrPacket(code: Int, state: String, msg: String) -> [UInt8] {
     return w.toBytes()
 }
 
-func myBuildEofPacket() -> [UInt8] {
-    [254, 0, 0, 2, 0]
+func myBuildEofPacket(status: UInt16 = 2) -> [UInt8] {
+    [254, 0, 0, UInt8(status), 0]
 }
 
 func myBuildColDef(_ name: String, colType: UInt8, charset: UInt16 = 45) -> [UInt8] {

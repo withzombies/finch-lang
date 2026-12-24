@@ -568,6 +568,12 @@ on a connection. A pool calls `SqlDriver.withRows(on:)`, which passes `.once`. R
 there in a transaction that only reads, and return `sql.writesNeedTransaction()` if the server
 refuses a write. `skipRows` then stops after 1 MiB. If it returns `false`, close the connection.
 
+A database can end a transaction by itself. If later statements were sent anyway, it would
+store each one at once. So give the connection of a block inside a transaction a mark, check
+before each statement whether the database still has the transaction open, and otherwise send
+nothing. Implement `commitTransaction` with the same check. `sql.TransactionWatch` remembers
+the last statement and writes the error.
+
 An executor must implement `withRows` and `pinned` with `mapError:`. The short forms forward to
 them. Without your implementation both return an error, because reading everything first or
 changing the connection in a transaction would surprise the caller. In `pinned`,

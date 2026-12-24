@@ -19,6 +19,18 @@ class MyMockState {
     let txRollbacks: Atomic<Int>
 }
 
+// The status flags of one connection.
+class MyMockSession { let flags: Atomic<Int> = Atomic(2) }
+
+impl MyMockSession {
+    func status() -> UInt16 { UInt16(self.flags.read()) }
+
+    func now(_ flags: Int) -> UInt16 {
+        _ = self.flags.add(flags - self.flags.read())
+        return self.status()
+    }
+}
+
 func makeMyMockState() -> MyMockState {
     let initial: [MyMockAccount] = [
         MyMockAccount(id: 1, owner: "Ada", balance: 100, rate: 1.75, active: true, tag: [0x00, 0xAB, 0xFF], note: .some("vip")),
@@ -159,21 +171,21 @@ func myParamText(_ p: sql.SqlValue) -> String {
     }
 }
 
-func myHandleTextQuery(_ stream: connections.WireStream, _ q: String, _ state: MyMockState) {
+func myHandleTextQuery(_ stream: connections.WireStream, _ q: String, _ state: MyMockState, _ session: MyMockSession) {
     _ = state.queriesServed.add(1)
     let upper = q.uppercased()
     if upper == "START TRANSACTION" || upper == "BEGIN" {
-        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0, status: 3))
+        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0, status: session.now(3)))
         return
     }
     if upper == "COMMIT" {
         _ = state.txCommits.add(1)
-        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0))
+        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0, status: session.now(2)))
         return
     }
     if upper == "ROLLBACK" {
         _ = state.txRollbacks.add(1)
-        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0))
+        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0, status: session.now(2)))
         return
     }
     if upper.contains("FORCE_SYNTAX") {
@@ -192,13 +204,13 @@ func myHandleTextQuery(_ stream: connections.WireStream, _ q: String, _ state: M
             let _ = writePacket(stream, seq: seq, payload: rw.toBytes())
             seq = UInt8((Int(seq) + 1) & 255)
         }
-        let _ = writePacket(stream, seq: seq, payload: myBuildEofPacket())
+        let _ = writePacket(stream, seq: seq, payload: myBuildEofPacket(status: session.status()))
         return
     }
-    let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 1, lastId: 0))
+    let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 1, lastId: 0, status: session.status()))
 }
 
-func myHandleStmtExecute(_ stream: connections.WireStream, _ q: String, _ params: [sql.SqlValue], _ state: MyMockState) {
+func myHandleStmtExecute(_ stream: connections.WireStream, _ q: String, _ params: [sql.SqlValue], _ state: MyMockState, _ session: MyMockSession) {
     _ = state.queriesServed.add(1)
     let upper = q.uppercased()
     if upper.contains("FORCE_DUP") {
@@ -223,7 +235,7 @@ func myHandleStmtExecute(_ stream: connections.WireStream, _ q: String, _ params
             if params.count > 5 { params[5] } else { .nullValue },
         ]
         let _ = writePacket(stream, seq: 8, payload: myBuildBinaryRow(colTypes, rowVals))
-        let _ = writePacket(stream, seq: 9, payload: myBuildEofPacket())
+        let _ = writePacket(stream, seq: 9, payload: myBuildEofPacket(status: session.status()))
         return
     }
     if upper.hasPrefix("INSERT INTO ACCOUNTS") {
@@ -242,7 +254,7 @@ func myHandleStmtExecute(_ stream: connections.WireStream, _ q: String, _ params
         let newId = state.nextId.fetchAdd(1)
         let acc = MyMockAccount(id: newId, owner: owner, balance: bal, rate: 1.0, active: true, tag: [], note: nil)
         _ = state.accounts.update { items in items.appending(acc) }
-        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 1, lastId: newId))
+        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 1, lastId: newId, status: session.status()))
         return
     }
     if upper.hasPrefix("UPDATE ACCOUNTS SET BALANCE = BALANCE -") {
@@ -262,7 +274,7 @@ func myHandleStmtExecute(_ stream: connections.WireStream, _ q: String, _ params
             }
             return (next, cnt)
         }
-        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: changed, lastId: 0))
+        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: changed, lastId: 0, status: session.status()))
         return
     }
     if upper.hasPrefix("UPDATE ACCOUNTS SET BALANCE = BALANCE +") {
@@ -281,7 +293,7 @@ func myHandleStmtExecute(_ stream: connections.WireStream, _ q: String, _ params
             }
             return (next, cnt)
         }
-        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: changed, lastId: 0))
+        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: changed, lastId: 0, status: session.status()))
         return
     }
     if upper.hasPrefix("SELECT") {
@@ -311,10 +323,10 @@ func myHandleStmtExecute(_ stream: connections.WireStream, _ q: String, _ params
                 seq = UInt8((Int(seq) + 1) & 255)
             }
         }
-        let _ = writePacket(stream, seq: seq, payload: myBuildEofPacket())
+        let _ = writePacket(stream, seq: seq, payload: myBuildEofPacket(status: session.status()))
         return
     }
-    let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0))
+    let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0, status: session.status()))
 }
 
 func serveMyConnection(_ rawStream: connections.WireStream, _ opts: MyServerOptions, _ state: MyMockState) {
@@ -326,6 +338,7 @@ func serveMyConnection(_ rawStream: connections.WireStream, _ opts: MyServerOpti
     guard let stream = streamOpt else {
         return
     }
+    let session = MyMockSession()
     var stmtSql: [Int: String] = [:]
     var stmtParamCount: [Int: Int] = [:]
     var nextStmtId = 1
@@ -340,10 +353,10 @@ func serveMyConnection(_ rawStream: connections.WireStream, _ opts: MyServerOpti
                     if cmd == COM_QUIT {
                         running = false
                     } else if cmd == COM_PING {
-                        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0))
+                        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0, status: session.status()))
                     } else if cmd == COM_QUERY {
                         let q = String.fromUtf8Lossy(pkt.1.slice(1..<pkt.1.count)).trimmed()
-                        myHandleTextQuery(stream, q, state)
+                        myHandleTextQuery(stream, q, state, session)
                     } else if cmd == COM_STMT_PREPARE {
                         let q = String.fromUtf8Lossy(pkt.1.slice(1..<pkt.1.count)).trimmed()
                         if q.uppercased().contains("FORCE_SYNTAX") {
@@ -384,7 +397,7 @@ func serveMyConnection(_ rawStream: connections.WireStream, _ opts: MyServerOpti
                             case let .ok(ps) => ps
                             case .err(_) => []
                         }
-                        myHandleStmtExecute(stream, q, params, state)
+                        myHandleStmtExecute(stream, q, params, state, session)
                     } else {
                         running = false
                     }
