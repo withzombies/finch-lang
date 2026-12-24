@@ -233,7 +233,8 @@ finch build --release
 ./target/release/hello_finch
 ```
 
-The produced binary links the Finch runtime statically and has no dependency on `finch`, `finchc`, or `cargo` at runtime.
+The produced binary links the Finch runtime statically and has no dependency on `finch`, `finchc`, or `cargo` at runtime. It contains
+only the parts of the runtime that the program can reach.
 
 ## Adding a quick test and formatting
 

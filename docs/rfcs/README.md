@@ -16,7 +16,7 @@ right where an old RFC differs.
 | [Finding unreachable actors without slowing every task](open/unreachable-actors.md) | Being built | Step 1, the divided counter, is on `main`. Step 2, a search that holds up no calls, is built and also frees groups of mutexes. |
 | [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Being built | The divided counter and borrowing are in. Wisp answers 14.5% more requests with 8 tasks. One question about closures is open. |
 | [Defaults and constants that hold whole values](open/declaration-values.md) | Being built | Accepted on 24 December 2026. Defaults and `static let` first, then one object for each large constant. |
-| [Dates, numbers and texts in the language of the reader](open/localization.md) | Proposed | Questions 77, 78 and 80 to 85. A module `intl` and a command `finch texts`, from Wisps. The linker has to drop unused code first. |
+| [Dates, numbers and texts in the language of the reader](open/localization.md) | Stage 0 accepted and built | Questions 78 and 80 to 85. A module `intl` and a command `finch texts`, from Wisps. Built: the linker drops unused code. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 

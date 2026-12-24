@@ -1,12 +1,13 @@
 # RFC — Dates, numbers and texts in the language of the reader
 
-**Status** — Proposed, not implemented. *Today* describes the compiler at `925013a7` (December 2026). With the installed `6ca47d3d` the program under *Motivation* prints the same, and `print("hi")` takes 11.5 MB. `link.rs` at `327dec1d` still passes neither linker flag. Code marked `ignore` shows the proposal. A prototype of stages 1 to 3 was run, see [What was checked](#what-was-checked). The proposal comes from the authors of `wisp`, a web framework written in Finch.
+**Status** — Proposed. Stage 0, the linker, is accepted and implemented. The rest is not. *Today* describes the compiler at `925013a7` (December 2026). With the installed `6ca47d3d` the program under *Motivation* prints the same, and `print("hi")` takes 11.5 MB. Code marked `ignore` shows the proposal. A prototype of stages 1 to 3 was run, see [What was checked](#what-was-checked). The proposal comes from the authors of `wisp`, a web framework written in Finch.
 
 **Decided by Ryan on 24 December 2026**, in the session that works on `wisp`, while the rest stays proposed:
 
 - **Nothing that Finch has today changes with a locale.** f-strings, `fmt`, `sorted()`, `uppercased()` and the names of months do the same on every machine, whatever its language is.
 - **The default is `en-US`.** Another language is only used where a program asks for it.
 - **Sorting by the rules of a language belongs in `intl`**, not in `sorted()`.
+- **The linker part, stage 0, is built** without waiting for the rest.
 
 ## Summary
 
@@ -25,7 +26,7 @@ let words = texts.De.new()
 words.seen(birds: 1, day: day)       // Ein Vogel am 24. Dezember 2026
 ```
 
-**One thing has to come first: the linker must drop unused code.** Today any use of ICU4X adds 8.2 MB to a program. With one more linker flag, plurals add 0.2 MB, and `print("hi")` shrinks from 11.3 to 1.1 MB.
+**One thing had to come first, and is done: the linker drops unused code.** Before that, any use of ICU4X adds 8.2 MB to a program. With it, plurals add 0.2 MB, and `print("hi")` shrinks from 11.3 to 1.1 MB.
 
 ## Motivation
 
@@ -188,7 +189,7 @@ Release builds on macOS arm64. Each program calls one function of the prototype:
 | Sorting | 19.44 | 2.52 |
 | All of these | 19.51 | 3.84 |
 
-[`link.rs`](../../../crates/finch-codegen/src/link.rs) passes no `-dead_strip` on macOS and no `--gc-sections` on Linux. So "hi" carries 1,916 symbols of rustls, and the flag removes all of them. **What does `intl` add to a program that does not use it?** With the flag it should be nothing. Without it, expect up to 8.2 MB, since the runtime links other unused parts in the same way. `intl` inside the runtime was not tried.
+[`link.rs`](../../../crates/finch-codegen/src/link.rs) passed no `-dead_strip` on macOS and no `--gc-sections` on Linux. So "hi" carried 1,916 symbols of rustls, and the flag removed all of them. **What does `intl` add to a program that does not use it?** With the flag it should be nothing. Without it, expect up to 8.2 MB, since the runtime links other unused parts in the same way. `intl` inside the runtime was not tried.
 
 **All languages of ICU4X are in these numbers.** So stages 1 to 3 need no way to choose languages. The rest of CLDR is different:
 
@@ -298,7 +299,7 @@ A site in two languages, written by people who know Finch, can stay with the tra
 
 | Stage | Work | Useful alone because |
 | --- | --- | --- |
-| **0. The linker** | `-dead_strip` and `--gc-sections` in release builds | Every program gets smaller, "hi" by a factor of ten |
+| **0. The linker** (done) | `-dead_strip` and `--gc-sections` in both profiles | Every program gets smaller, "hi" by a factor of ten |
 | **1. `intl`** | `Locale`, `ofUser`, `wishes`, `best`, `plural`, `whole`, `number`, `date`, `time`, `list`, direction | A tool can print for its user, and a hand-written trait gets its plurals |
 | **2. `finch texts`** | The files, the checks, the written functions, `--check` | Translations without Finch |
 | **3. Sorting and case** | `isBefore`, `uppercased`, `lowercased` | A list of names. Can come before 2 |
@@ -307,11 +308,11 @@ A site in two languages, written by people who know Finch, can stay with the tra
 
 The smallest useful first stage is `Locale`, `plural`, `whole` and `date`. The prototype has them, in 66 lines of Finch and 23 of Rust.
 
-**The flag cannot be used alone.** The Finch team tried it: with `-dead_strip` a trap no longer says in which line it happened. They will keep that table first, and test for it.
+**The flag could not be used alone.** With `-dead_strip` a trap no longer said in which line it happened, because nothing refers to that table. It now has the section attribute `S_ATTR_LIVE_SUPPORT`, so it stays as long as the functions do. On Linux `--gc-sections` keeps the table already. There `print("hi")` went from 17.7 to 6.0 MB. About 4.8 MB of the rest is debug information of Rust's own library, which is not loaded when the program runs. Linking got faster, for "hi" from 314 to 166 ms on Linux and from 48 to 38 ms on macOS, so debug builds do it too.
 
 ## Unresolved questions
 
-- **77.** **Does the linker drop unused code in release builds?** *Recommendation:* yes, first, and also without the rest of this RFC.
+- **77.** **Does the linker drop unused code in release builds?** **Answered** on 24 December 2026: yes, without waiting for the rest. Debug builds do it too, because they link faster that way.
 - **78.** **ICU4X, or tables of our own?** *Recommendation:* ICU4X, only its stable crates.
 - **79.** **Is there no current locale at all, also not for a command line program?** **Answered** on 24 December 2026: there is none. The default is `en-US`, and `ofUser` is one line in `main`.
 - **80.** **Texts in files with generated functions, or sentences in the code as in Swift?** *Recommendation:* files. The language does not have to change.

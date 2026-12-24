@@ -610,6 +610,20 @@ object file asking for a different entry symbol. This costs no extra
 instructions when the program runs. An embedder that bypasses the
 Finch entry point must keep the object files and runtime in sync.
 
+### How does a small program stay small?
+
+The runtime archive holds the native part of the whole standard library,
+such as TLS and compression. The linker drops what the program cannot
+reach, in both profiles. On macOS arm64 that takes a program that prints
+one line from 11.5 to 1.2 MB, and linking it takes less time too.
+
+One table has no visible user. For each instruction that can trap, the
+compiler records the source line, and the runtime searches for that table
+only when a program is about to stop. Left alone, the macOS linker drops it,
+and every trap loses its line. So on macOS the table carries a mark saying
+that it lives as long as the functions it describes. On Linux the runtime names the
+start and the end of the table, and that keeps it.
+
 ## What moves between workers?
 
 A task is the unit of work a Finch programmer starts. A worker is an

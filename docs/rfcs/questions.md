@@ -6,7 +6,6 @@ its RFC. The numbers do not change when others are removed.
 
 ## [Dates, numbers and texts in the language of the reader](open/localization.md)
 
-- **77.** **Does the linker drop unused code in release builds?** *Recommendation:* yes, first, and also without the rest of this RFC.
 - **78.** **ICU4X, or tables of our own?** *Recommendation:* ICU4X, only its stable crates.
 - **80.** **Texts in files with generated functions, or sentences in the code as in Swift?** *Recommendation:* files. The language does not have to change.
 - **81.** **MessageFormat 2, although translation tools do not read it yet?** *Recommendation:* yes, with PO for the exchange.

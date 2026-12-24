@@ -159,6 +159,21 @@ fn a_trap_names_its_cause_and_source_line_in_both_profiles() {
     }
 }
 
+/// The runtime archive holds TLS, HTTP and more. A program pays for what it uses.
+#[test]
+fn an_executable_leaves_out_the_runtime_that_it_cannot_reach() {
+    let uses_tls = |name: &str, source: &str| {
+        let (_dir, bin) = common::build_finch_profile(name, source, true);
+        let out = Command::new("nm").arg(&bin).output().expect("nm");
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).contains("rustls")
+    };
+    let connect =
+        "import tls\n\nfunc main() {\n    print(tls.connect(\"127.0.0.1\", port: 1).isErr)\n}\n";
+    assert!(uses_tls("with_tls", connect));
+    assert!(!uses_tls("without_tls", "func main() { print(\"hi\") }\n"));
+}
+
 const OWN_KEY: &str = r#"import process
 import sync
 

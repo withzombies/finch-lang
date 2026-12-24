@@ -274,6 +274,12 @@ pub fn link_objects(
             }
         }
     }
+    // The runtime holds the whole standard library's native part. Keep only what
+    // the program can reach, as Cargo does.
+    cmd.arg(match options.target {
+        SupportedTarget::MacOsArm64 => "-Wl,-dead_strip",
+        SupportedTarget::LinuxArm64 | SupportedTarget::LinuxX64 => "-Wl,--gc-sections",
+    });
     cmd.arg("-o").arg(&staged.path);
 
     let output = cmd.output().map_err(|source| LinkError::SpawnDriver {

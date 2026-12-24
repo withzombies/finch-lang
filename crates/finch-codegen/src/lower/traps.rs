@@ -3,7 +3,10 @@
 //!
 //! Cranelift knows the final offset of each trap after it compiles a body.
 //! The rows go in one named section, which the linker joins across objects.
-//! `finch-rt` reads it when a program stops. No generated code refers to it.
+//! `finch-rt` reads it when a program stops. No generated code refers to it, so
+//! the linker needs a reason to keep it. On Linux that is the runtime's use of
+//! `__start_finch_traps`. On macOS the section says that it
+//! lives as long as the functions in it.
 
 use cranelift_codegen::{Context, ir::TrapCode};
 use cranelift_module::{FuncId, ModuleReloc, ModuleRelocTarget};
@@ -12,8 +15,8 @@ use finch_abi::traps;
 use finch_diagnostics::SourceMap;
 use finch_mir::MirFunction;
 use object::{
-    BinaryFormat, RelocationEncoding, RelocationFlags, RelocationKind, SectionKind, SymbolFlags,
-    SymbolKind, SymbolScope,
+    BinaryFormat, RelocationEncoding, RelocationFlags, RelocationKind, SectionFlags, SectionKind,
+    SymbolFlags, SymbolKind, SymbolScope, macho,
     write::{Relocation, StandardSection, Symbol, SymbolSection},
 };
 
@@ -165,13 +168,19 @@ impl TrapTable {
             section: SymbolSection::Section(read_only),
             flags: SymbolFlags::None,
         });
-        let (segment, name) = if object.format() == BinaryFormat::MachO {
+        let is_macho = object.format() == BinaryFormat::MachO;
+        let (segment, name) = if is_macho {
             ("__DATA", traps::MACHO_SECTION)
         } else {
             ("", traps::ELF_SECTION)
         };
         let table = object.add_section(segment.into(), name.into(), SectionKind::Data);
         object.append_section_data(table, &vec![0; self.rows.len() * 16], 8);
+        if is_macho {
+            *object.section_flags_mut(table) = SectionFlags::MachO {
+                flags: macho::S_REGULAR | macho::S_ATTR_LIVE_SUPPORT,
+            };
+        }
         for (index, (function, (_, record))) in functions.into_iter().zip(self.rows).enumerate() {
             let row = index as u64 * 16;
             for (offset, symbol, addend) in [(row, function, 0), (row + 8, records, record as i64)]
