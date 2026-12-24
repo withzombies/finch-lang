@@ -116,12 +116,11 @@ impl FnLowerer<'_, '_> {
     /// itself. Every other source supplies a cursor.
     pub(super) fn open_stream(&mut self, value: Operand, ty: &Ty, span: Span) -> Operand {
         let ty = self.resolve_ty(ty);
-        let (symbol, element, operands) = match &ty {
-            Ty::Array(element) => (RT_STREAM_FROM_ARRAY, element.as_ref(), vec![value]),
-            Ty::Set(element) => (RT_STREAM_FROM_SET, element.as_ref(), vec![value]),
-            _ if let Some((closed, kind)) = walked_range(&ty)
-                && let Some(element) = ty.range_element() =>
-            {
+        let range = walked_range(&ty).zip(ty.range_element());
+        let (symbol, element, operands) = match (&ty, range) {
+            (Ty::Array(element), _) => (RT_STREAM_FROM_ARRAY, element.as_ref(), vec![value]),
+            (Ty::Set(element), _) => (RT_STREAM_FROM_SET, element.as_ref(), vec![value]),
+            (_, Some(((closed, kind), element))) => {
                 let range = self.ctx.lower_ty(&ty);
                 let range = self.b.save(value, range, span);
                 let [low, high] = [0, 1].map(|end| {
