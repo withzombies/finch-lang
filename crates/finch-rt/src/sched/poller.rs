@@ -261,6 +261,14 @@ impl<W> SlotTable<W> {
     }
 }
 
+// io_uring keeps its own table of requests.
+#[cfg(any(
+    not(target_os = "linux"),
+    test,
+    kani,
+    feature = "kani-check",
+    feature = "telemetry"
+))]
 impl SlotTable {
     pub(crate) fn disarm_matching(
         &mut self,

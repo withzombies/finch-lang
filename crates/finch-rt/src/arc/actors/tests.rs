@@ -633,8 +633,10 @@ fn a_call_to_another_actor_does_not_wait_for_a_search() {
         rt_rc_dec(obj);
         handle
     };
+    // The clock of Miri counts steps, and 100 calls take five seconds of it.
+    let calls = if cfg!(miri) { 20 } else { 100 };
     assert!(finishes_during_a_search(|| {
-        for _ in 0..100 {
+        for _ in 0..calls {
             open(counter.as_ptr());
             rt_actor_exit(counter.as_ptr());
         }
