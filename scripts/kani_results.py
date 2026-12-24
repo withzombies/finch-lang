@@ -61,6 +61,7 @@ REQUIRED = {
     "runtime": {
         "kani_proofs::task_contracts::proof_first_dispatch_contract": 2,
         "kani_proofs::task_contracts::proof_child_claim_contract": 3,
+        "kani_proofs::task_contracts::proof_new_task_worker_contract": 3,
         "kani_proofs::task_contracts::proof_held_signal_contract": 3,
         "kani_proofs::task_contracts::proof_key_callbacks_restore_the_outer_mark": 3,
         "kani_proofs::task_contracts::proof_stack_extension_contract": 3,

@@ -19,8 +19,8 @@ use finch_abi::tbb::SiblingAdmission;
 use crate::sched::park::WaitPolicy;
 use crate::sync::actor::waits;
 use crate::sync::bridge::{
-    CancelMaskGuard, Interruption, ScopeId, TaskId, WaitResult, WaiterHandle, scheduler_hooks,
-    try_callback,
+    CancelMaskGuard, Interruption, ScopeId, Seat, TaskId, WaitResult, WaiterHandle,
+    scheduler_hooks, try_callback,
 };
 use crate::sync::ids::{Block, Ids};
 
@@ -539,13 +539,12 @@ impl Scope {
         })
     }
 
-    /// Like [`Self::spawn`], but an idle thread should run the child, because
-    /// this one has other tasks that cannot leave it.
-    pub(crate) fn offer<F>(self: &Arc<Self>, work: F) -> Option<ChildHandle>
+    /// Like [`Self::spawn`], with a wish where the child starts.
+    pub(crate) fn spawn_at<F>(self: &Arc<Self>, seat: Seat, work: F) -> Option<ChildHandle>
     where
         F: FnOnce(&ChildContext) + Send + 'static,
     {
-        self.spawn_work(false, true, None, move |ctx, _| {
+        self.spawn_work(false, seat, None, move |ctx, _| {
             work(ctx);
             ChildOutcome::Value(Payload::Empty)
         })
@@ -589,7 +588,9 @@ impl Scope {
     where
         F: FnOnce(&ChildContext) -> ChildOutcome + Send + 'static,
     {
-        self.spawn_work(propagates_err, false, None, move |child, _| work(child))
+        self.spawn_work(propagates_err, Seat::Even, None, move |child, _| {
+            work(child)
+        })
     }
 
     /// Spawns generated code that the owner may run itself while it waits.
@@ -598,7 +599,7 @@ impl Scope {
         propagates_err: bool,
         work: Compiled,
     ) -> Option<ChildHandle> {
-        self.spawn_work(propagates_err, false, Some(work), |child, work| {
+        self.spawn_work(propagates_err, Seat::Even, Some(work), |child, work| {
             work.map_or(ChildOutcome::Cancelled, |work| work.run(child))
         })
     }
@@ -606,7 +607,7 @@ impl Scope {
     fn spawn_work<F>(
         self: &Arc<Self>,
         propagates_err: bool,
-        shared: bool,
+        seat: Seat,
         compiled: Option<Compiled>,
         work: F,
     ) -> Option<ChildHandle>
@@ -690,7 +691,7 @@ impl Scope {
         if hold {
             self.lock().held = Some((child_id, start));
         } else {
-            self.queue(child_id, start, shared);
+            self.queue(child_id, start, seat);
         }
 
         Some(ChildHandle {
@@ -699,14 +700,9 @@ impl Scope {
         })
     }
 
-    fn queue(&self, child_id: u64, start: Start, shared: bool) {
+    fn queue(&self, child_id: u64, start: Start, seat: Seat) {
         super::nesting::check();
-        let hooks = scheduler_hooks();
-        let task_id = if shared {
-            hooks.offer_child_task(start)
-        } else {
-            hooks.spawn_child_task(start)
-        };
+        let task_id = scheduler_hooks().seat_child_task(start, seat);
         // Record task_id and catch any cancellation that raced with spawning.
         let need_cancel_notify = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -733,7 +729,7 @@ impl Scope {
         let (child_id, start) = self.lock().held.take()?;
         let claimed = self.claim(Some(child_id));
         if claimed.is_none() {
-            self.queue(child_id, start, false);
+            self.queue(child_id, start, Seat::Even);
         }
         claimed
     }
@@ -741,7 +737,7 @@ impl Scope {
     fn queue_held(&self) {
         let held = self.lock().held.take();
         if let Some((child_id, start)) = held {
-            self.queue(child_id, start, false);
+            self.queue(child_id, start, Seat::Even);
         }
     }
 

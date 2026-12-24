@@ -75,6 +75,8 @@ pub struct Task {
     pub(crate) deadline: Mutex<Option<crate::scope::deadline::Deadline>>,
     /// Parents above this task, including those that share its stack.
     pub(crate) nesting: AtomicU32,
+    /// Its parent wants it on the same worker. See [`Seat::Near`].
+    pub(super) near: bool,
     /// Worker index once started (`UNPINNED_WORKER` while unstarted and stealable).
     pinned_worker: AtomicUsize,
     /// Monotonic dispatch epoch incremented each time a worker begins running this task.
@@ -154,7 +156,7 @@ impl Task {
         entry: Box<dyn FnOnce() + Send + 'static>,
         trampoline_entry: TaskEntryFn,
     ) -> std::io::Result<Arc<Self>> {
-        Ok(Self::unstarted(id, entry, trampoline_entry))
+        Ok(Self::unstarted(id, entry, trampoline_entry, false))
     }
 
     /// Registers, completion, park state, entry and task identity are
@@ -163,6 +165,7 @@ impl Task {
         id: TaskId,
         entry: Box<dyn FnOnce() + Send + 'static>,
         trampoline_entry: TaskEntryFn,
+        near: bool,
     ) -> Arc<Self> {
         Arc::new(Self {
             id,
@@ -171,6 +174,7 @@ impl Task {
             bindings: Mutex::new(crate::scope::context::Snapshot::capture()),
             nesting: AtomicU32::new(crate::scope::nesting::below_current()),
             deadline: Mutex::new(crate::scope::deadline::snapshot()),
+            near,
             pinned_worker: AtomicUsize::new(UNPINNED_WORKER),
             dispatch_epoch: AtomicU64::new(0),
             yield_requested_epoch: AtomicU64::new(0),

@@ -42,11 +42,17 @@ impl<T> LocalQueues<T> {
     }
 
     /// Alternate priority so a polling parent and its children both progress.
-    pub(crate) fn pop_local(&mut self, tick: usize) -> Option<Dispatch<T>> {
-        if !self.pinned.is_empty() && (tick.is_multiple_of(2) || self.stealable.is_empty()) {
-            return self.pinned.pop_front().map(Dispatch::Pinned);
+    /// A new task stays in its lane if `may_start` leaves it to another worker.
+    pub(crate) fn pop_local(
+        &mut self,
+        tick: usize,
+        may_start: impl FnOnce(&T) -> bool,
+    ) -> Option<Dispatch<T>> {
+        let turn = self.pinned.is_empty() || !tick.is_multiple_of(2);
+        if turn && self.stealable.front().is_some_and(may_start) {
+            return self.stealable.pop_front().map(Dispatch::Fresh);
         }
-        self.stealable.pop_front().map(Dispatch::Fresh)
+        self.pinned.pop_front().map(Dispatch::Pinned)
     }
 
     /// Take half the fresh lane from the back, rounded up and capped.

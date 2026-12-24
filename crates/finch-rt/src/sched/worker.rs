@@ -6,6 +6,8 @@
 //!   - `stealable`: never-started tasks eligible for work stealing and `sysmon` rescue.
 //!   - `pinned`: active suspended stack continuations pinned to their starting OS worker
 //!     (stack migration remains OFF until proven safe).
+//! - A worker with more live tasks than a free one leaves it the next new task
+//!   (`spread`).
 //! - Dedicated `kqueue` reactor thread keeps socket readiness and timers independent of
 //!   any worker blocked in foreign code.
 //! - Background `sysmon` thread drives cooperative fairness yields and `InForeign(g) ->
@@ -35,9 +37,12 @@ use crate::sched::sysmon::{
     WorkerState,
 };
 use crate::sched::task::{Task, TaskHandle, TaskId, TaskTerminal};
+use crate::sync::bridge::Seat;
 
 pub(crate) mod queues;
+pub(crate) mod spread;
 use queues::{Dispatch, LocalQueues, peer_order};
+use spread::{Load, Phase, may_start};
 
 const STEAL_BATCH_LIMIT: usize = 16;
 const GLOBAL_POLL_CADENCE: usize = 8;
@@ -59,6 +64,10 @@ pub(crate) struct WorkerSlot {
     /// The length of the stealable lane when its lock was last released.
     /// Thieves pass over a worker with nothing to take.
     fresh: AtomicUsize,
+    load: Load,
+    /// How often another thread had to wake this one.
+    #[cfg(test)]
+    wakes: AtomicUsize,
     pub(crate) control: Mutex<WorkerControl>,
     sleeping: Mutex<bool>,
     /// True from before the last look at the queues until the wake.
@@ -76,6 +85,9 @@ impl WorkerSlot {
             runtime,
             local: Mutex::new(LocalQueues::new()),
             fresh: AtomicUsize::new(0),
+            load: Load::new(),
+            #[cfg(test)]
+            wakes: AtomicUsize::new(0),
             control: Mutex::new(WorkerControl::new()),
             sleeping: Mutex::new(false),
             asleep: AtomicBool::new(false),
@@ -117,21 +129,35 @@ impl WorkerSlot {
         self.asleep.store(false, Ordering::SeqCst);
         self.searches.store(search, Ordering::Relaxed);
         self.wake_cv.notify_one();
+        #[cfg(test)]
+        self.wakes.fetch_add(1, Ordering::Relaxed);
         true
     }
 
     /// Recheck the queues and permit after announcing the sleep. Either
     /// we see a new arrival or the sender sees a sleeping worker. Pinned
     /// work always joins the fair permit queue, even with no free permit.
-    fn wait_if_idle(&self, runtime: &RuntimeInner) {
+    /// New work that belongs on another worker does not keep this one awake,
+    /// but that worker may be asleep and must hear of it.
+    fn wait_if_idle(&self, runtime: &Arc<RuntimeInner>) {
         runtime.end_search(self);
         let mut sleeping = self.sleeping.lock().unwrap_or_else(|e| e.into_inner());
         self.asleep.store(true, Ordering::SeqCst);
-        if runtime.shutdown.load(Ordering::SeqCst) || self.has_pinned() || runtime.has_startable() {
+        let startable = runtime.has_startable();
+        if runtime.shutdown.load(Ordering::SeqCst)
+            || self.has_pinned()
+            || (startable && runtime.may_start_on(self))
+        {
             self.asleep.store(false, Ordering::SeqCst);
             return;
         }
         *sleeping = true;
+        if startable {
+            // Two workers that wake each other must not hold their own locks.
+            drop(sleeping);
+            runtime.wake_idle_worker(Some(self.index));
+            sleeping = self.sleeping.lock().unwrap_or_else(|e| e.into_inner());
+        }
         while *sleeping {
             sleeping = self
                 .wake_cv
@@ -616,6 +642,33 @@ impl RuntimeInner {
         self.has_stealable() && self.permits.available() > 0
     }
 
+    /// Whether this worker should start a new task, or leave it to one that
+    /// owns fewer and can take it now. The worker with the fewest always may.
+    fn may_start_on(&self, worker: &WorkerSlot) -> bool {
+        let own = worker.load.live();
+        // Most parents with short children end here and look at nobody else.
+        if may_start(own, 0) {
+            return true;
+        }
+        let permit_is_free = self.permits.available() > 0;
+        // Read the tasks after the phase, so that they are at least as recent.
+        // Two workers could otherwise each think that the other owns fewer.
+        self.workers().all(|other| {
+            other.index == worker.index
+                || !other.load.can_take(permit_is_free)
+                || may_start(own, other.load.live())
+        })
+    }
+
+    /// The sleeping worker that should start the next task. There is none if
+    /// one that is awake should, because it looks before it sleeps.
+    fn next_to_wake(&self, avoid: Option<usize>) -> Option<&Arc<WorkerSlot>> {
+        self.workers()
+            .filter(|w| w.is_asleep())
+            .min_by_key(|w| (w.load.live(), Some(w.index) == avoid))
+            .filter(|w| self.may_start_on(w))
+    }
+
     /// Give up the place as searcher. The caller must then look for
     /// startable work once more, because others relied on this worker.
     fn end_search(&self, worker: &WorkerSlot) {
@@ -633,19 +686,18 @@ impl RuntimeInner {
         }
     }
 
-    /// Call after publishing a task or a permit. Every check below is
+    /// Call after publishing a task or a permit. Wakes the worker with the
+    /// fewest live tasks, and `avoid` only if no other has as few. Every check below is
     /// sequentially consistent with those of a worker that falls asleep.
-    fn wake_idle_worker(self: &Arc<Self>, skip_worker: Option<usize>) {
-        while self.workers().any(|w| w.is_asleep()) {
+    fn wake_idle_worker(self: &Arc<Self>, avoid: Option<usize>) {
+        while let Some(next) = self.next_to_wake(avoid) {
             let place = self
                 .searching
                 .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst);
             if place.is_err() {
                 return;
             }
-            let others = self.workers().filter(|w| Some(w.index) != skip_worker);
-            let own = skip_worker.and_then(|index| self.worker(index));
-            if others.chain(own).any(|w| w.wake_for(true)) {
+            if next.wake_for(true) {
                 return;
             }
             // Someone may have counted on this search and then found that
@@ -690,13 +742,20 @@ impl RuntimeInner {
     }
 
     fn next_task_for_worker(&self, worker: &WorkerSlot, tick: usize) -> Option<Arc<Task>> {
+        let may_start = || self.may_start_on(worker);
         // Periodically give global work priority over both local lanes.
         let dispatch = if tick.is_multiple_of(GLOBAL_POLL_CADENCE)
+            && self.global_fresh.load(Ordering::Relaxed) != 0
+            && may_start()
             && let Some(task) = self.pop_global_batch(worker)
         {
             task
         } else {
-            let local = worker.with_queues(|queues| queues.pop_local(tick));
+            let local = worker
+                .with_queues(|queues| queues.pop_local(tick, |task| task.near || may_start()));
+            if local.is_none() && !(self.has_stealable() && may_start()) {
+                return None;
+            }
             local
                 .or_else(|| self.pop_global_batch(worker))
                 .or_else(|| self.steal_from_peer(worker, tick))?
@@ -745,28 +804,29 @@ impl RuntimeInner {
     where
         F: FnOnce() + Send + 'static,
     {
-        self.spawn_task_with_id(TaskId::next(), f, |_| {}, false)
+        self.spawn_task_with_id(TaskId::next(), f, |_| {}, Seat::Even)
     }
 
     /// Allocates a new green thread with `id`, invokes `before_enqueue(&task)` while
-    /// the task is not yet runnable, and enqueues it onto the scheduler. A
-    /// `shared` task goes to the global queue, after the tasks of this worker.
+    /// the task is not yet runnable, and enqueues it onto the scheduler. A task
+    /// placed away goes to the global queue, after the tasks of this worker.
     pub(crate) fn spawn_task_with_id<F, R>(
         self: &Arc<Self>,
         id: TaskId,
         f: F,
         before_enqueue: R,
-        shared: bool,
+        seat: Seat,
     ) -> io::Result<TaskHandle>
     where
         F: FnOnce() + Send + 'static,
         R: FnOnce(&Arc<Task>),
     {
-        let task = Task::unstarted(id, Box::new(f), finch_task_entry_trampoline);
+        let near = seat == Seat::Near;
+        let task = Task::unstarted(id, Box::new(f), finch_task_entry_trampoline, near);
         before_enqueue(&task);
         self.live_tasks.fetch_add(1, Ordering::AcqRel);
         let handle = TaskHandle::new(Arc::clone(&task));
-        if shared {
+        if seat == Seat::Away {
             self.offer_stealable(None, task);
             self.wake_idle_worker(current_worker_index());
         } else {
@@ -783,7 +843,12 @@ impl RuntimeInner {
     where
         F: FnOnce() + Send + 'static,
     {
-        let task = Task::unstarted(TaskId::next(), Box::new(f), finch_task_entry_trampoline);
+        let task = Task::unstarted(
+            TaskId::next(),
+            Box::new(f),
+            finch_task_entry_trampoline,
+            false,
+        );
         self.live_tasks.fetch_add(1, Ordering::AcqRel);
         let handle = TaskHandle::new(Arc::clone(&task));
         self.enqueue_local_stealable(worker_idx, task);
@@ -1379,6 +1444,7 @@ fn worker_thread_main(
         // We hold 1 execution permit! Run tasks until queue is empty, shutdown, or a
         // returning pinned worker is waiting fairly for a permit.
         tls.holds_permit = true;
+        worker.load.enter(Phase::Looking);
         let mut released_to_waiter = false;
         while !runtime.shutdown.load(Ordering::Acquire) {
             // A fair grant buys at least one dispatch. Returning immediately
@@ -1386,6 +1452,7 @@ fn worker_thread_main(
             // indefinitely without resuming any of their tasks.
             if !owed_dispatch && runtime.permits.has_waiters() {
                 if tls.holds_permit {
+                    worker.load.enter(Phase::Resting);
                     runtime.permits.release();
                     tls.holds_permit = false;
                 }
@@ -1410,6 +1477,10 @@ fn worker_thread_main(
                 worker.index, pinned_idx
             );
             let epoch = task.begin_execution();
+            if epoch == 1 {
+                worker.load.task_started();
+            }
+            worker.load.enter(Phase::Running);
             // SAFETY: claim_runnable and begin_execution above make this
             // worker the only one that can touch the suspended task.
             // KANI: proof_task_take_once_slot_and_context_ptr
@@ -1483,12 +1554,15 @@ fn worker_thread_main(
                         drop(spare_roots.put(stack));
                     }
                     drop(task);
+                    worker.load.task_ended();
                     runtime.mark_task_finished();
                 }
             }
+            worker.load.enter(Phase::Looking);
         }
 
         if !released_to_waiter {
+            worker.load.enter(Phase::Resting);
             if tls.holds_permit {
                 tls.holds_permit = false;
                 let transferred = runtime.permits.release();
@@ -1815,6 +1889,8 @@ pub unsafe extern "C" fn rt_cancel_is_requested(_task: *mut c_void) -> u8 {
 
 #[cfg(test)]
 mod idle_tests;
+#[cfg(all(test, not(any(miri, kani))))]
+mod spread_tests;
 
 #[cfg(test)]
 mod tests {

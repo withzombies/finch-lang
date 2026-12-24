@@ -6,6 +6,7 @@ use super::kani;
 use crate::sched::park::WaitPolicy;
 use crate::sched::segments::{RESERVE, SEGMENT_BYTES, TASK_LIMIT, extend, segment_size};
 use crate::sched::task::fill_once;
+use crate::sched::worker::spread::may_start;
 use crate::scope::admission::{Launch, admit};
 use crate::scope::claim::{Runner, take_child};
 use crate::scope::nesting::{DEEP, step};
@@ -166,6 +167,30 @@ pub(super) fn proof_first_dispatch_contract() {
     }
 }
 
+/// Every start of a task asks this question once for each other worker.
+#[cfg_attr(
+    kani,
+    kani::proof_for_contract(crate::sched::worker::spread::may_start)
+)]
+pub(super) fn proof_new_task_worker_contract() {
+    let own: usize = kani::any();
+    let other: usize = kani::any();
+    let may = may_start(own, other);
+    // So two workers never leave a task to each other, and some worker takes it.
+    assert!(may || own > other, "the emptiest worker takes the task");
+    #[cfg(kani)]
+    {
+        kani::cover!(may && own > other, "a little ahead");
+        kani::cover!(!may, "left to the other worker");
+        kani::cover!(may && own == usize::MAX, "no overflow");
+    }
+    #[cfg(not(kani))]
+    {
+        assert!(may_start(1, 0) && !may_start(2, 0));
+        assert!(may_start(57, 50) && !may_start(58, 50));
+    }
+}
+
 /// The race proof composes this decision for two attempts in either order.
 #[cfg_attr(kani, kani::proof_for_contract(crate::scope::claim::take_child))]
 pub(super) fn proof_child_claim_contract() {
@@ -284,6 +309,7 @@ pub(super) fn run_smoke_proofs() {
     proof_task_nesting_contract();
     proof_child_claim_contract();
     proof_first_dispatch_contract();
+    proof_new_task_worker_contract();
     proof_stack_extension_contract();
     proof_segment_size_contract();
     proof_child_admission_contract();

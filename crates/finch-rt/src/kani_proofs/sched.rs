@@ -1007,9 +1007,10 @@ pub(super) fn proof_worker_local_dispatch_and_stealing() {
     owner.stealable.push_back(5);
     let unstarted = AtomicUsize::new(3);
     let run = |next: Option<Dispatch<u8>>| next.map(|d| d.into_task(&unstarted));
+    let open = |_: &u8| true;
     let pinned_first = tick & 1 == 0;
     assert_eq!(
-        run(owner.pop_local(tick)),
+        run(owner.pop_local(tick, open)),
         Some(if pinned_first { 1 } else { 3 })
     );
     assert_eq!(
@@ -1030,7 +1031,7 @@ pub(super) fn proof_worker_local_dispatch_and_stealing() {
         if pinned_first { 2 } else { 1 }
     );
     assert_eq!(
-        run(owner.pop_local(tick.wrapping_add(1))),
+        run(owner.pop_local(tick.wrapping_add(1), open)),
         Some(if pinned_first { 3 } else { 1 })
     );
     assert_eq!(unstarted.load(Ordering::Acquire), 1);
@@ -1038,16 +1039,29 @@ pub(super) fn proof_worker_local_dispatch_and_stealing() {
     if pinned_first {
         assert!(owner.steal_batch().is_none());
         // Odd ticks must still resume a pinned task if no fresh work remains.
-        assert_eq!(run(owner.pop_local(1)), Some(2));
+        assert_eq!(run(owner.pop_local(1, open)), Some(2));
     } else {
-        assert_eq!(run(owner.pop_local(0)), Some(2));
+        assert_eq!(run(owner.pop_local(0, open)), Some(2));
     }
     assert_eq!(unstarted.load(Ordering::Acquire), 1);
-    assert_eq!(run(peer.pop_local(0)), pinned_first.then_some(4));
-    assert_eq!(run(owner.pop_local(0)), (!pinned_first).then_some(4));
+    assert_eq!(run(peer.pop_local(0, open)), pinned_first.then_some(4));
+    assert_eq!(run(owner.pop_local(0, open)), (!pinned_first).then_some(4));
     assert_eq!(unstarted.load(Ordering::Acquire), 0);
-    assert!(owner.pop_local(1).is_none());
-    assert!(peer.pop_local(1).is_none());
+    assert!(owner.pop_local(1, open).is_none());
+    assert!(peer.pop_local(1, open).is_none());
+
+    // A task that belongs on another worker stays, and hides no pinned one.
+    peer.stealable.push_back(6);
+    assert!(
+        peer.pop_local(tick, |_| false).is_none(),
+        "leave the task to another worker"
+    );
+    peer.pinned.push_back(7);
+    assert!(
+        matches!(peer.pop_local(tick, |_| false), Some(Dispatch::Pinned(7))),
+        "run the pinned task meanwhile"
+    );
+    assert_eq!(peer.stealable.len(), 1);
 
     #[cfg(kani)]
     {

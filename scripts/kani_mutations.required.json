@@ -680,6 +680,7 @@
     "pin-wrong-store"
   ],
   "kani_proofs::sched::proof_worker_local_dispatch_and_stealing": [
+    "queue-ignore-refusal",
     "queue-lost-batch",
     "queue-no-alternation",
     "queue-no-rotation",
@@ -938,6 +939,10 @@
   ],
   "kani_proofs::task_contracts::proof_key_callbacks_restore_the_outer_mark": [
     "callback-end-drops-outer-mark"
+  ],
+  "kani_proofs::task_contracts::proof_new_task_worker_contract": [
+    "spread-no-limit",
+    "spread-no-margin"
   ],
   "kani_proofs::task_contracts::proof_segment_size_contract": [
     "contract-segment-reserve"

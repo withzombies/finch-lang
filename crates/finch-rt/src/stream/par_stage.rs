@@ -19,14 +19,14 @@ use crate::scope::pool::{PoolInner, acquire_slot, current_pool};
 use crate::stream::demand::{Jobs, Moves, worker_ceiling};
 use crate::stream::elem_box::{ElemBox, UNIT_OPS, read_ops};
 use crate::stream::pipe::{
-    ArrayBuilder, Pipe, Pull, StageCtl, TimedPull, WriterGuard, offer_stage_worker,
-    spawn_stage_worker,
+    ArrayBuilder, Pipe, Pull, StageCtl, TimedPull, WriterGuard, spawn_stage_worker,
+    spawn_stage_worker_at,
 };
 use crate::stream::thunk::Closure;
 use crate::stream::{
     Cursor, OpenCtx, Source, SourceRef, new_stream, source_of, with_internal_scope,
 };
-use crate::sync::bridge::scheduler_hooks;
+use crate::sync::bridge::{Seat, scheduler_hooks};
 use crate::sync::monitor::Monitor;
 
 /// Default worker count when neither a stage limit nor a bounded pool applies.
@@ -610,7 +610,8 @@ impl ParMapWorker {
         let scope = Arc::clone(&self.writer.ctx.scope);
         let control = Arc::clone(&self.control);
         let depth = self.depth;
-        spawn_stage_worker(&scope, &control, depth, move || {
+        let seat = self.writer.shared.input.seat();
+        spawn_stage_worker_at(seat, &scope, &control, depth, move || {
             self.work(Moves::default());
         })
     }
@@ -622,9 +623,15 @@ impl ParMapWorker {
         }
         let writer = Arc::clone(&self.writer);
         let control = Arc::clone(&self.control);
-        if !offer_stage_worker(&writer.ctx.scope, &control, self.depth, move || {
-            self.work(moves);
-        }) {
+        if !spawn_stage_worker_at(
+            Seat::Away,
+            &writer.ctx.scope,
+            &control,
+            self.depth,
+            move || {
+                self.work(moves);
+            },
+        ) {
             writer.shared.out.cancel();
         }
     }
@@ -938,7 +945,8 @@ impl ReduceWorker {
         let scope = Arc::clone(&self.scope);
         let control = Arc::clone(&self.control);
         let depth = self.depth;
-        spawn_stage_worker(&scope, &control, depth, move || {
+        let seat = self.input.seat();
+        spawn_stage_worker_at(seat, &scope, &control, depth, move || {
             self.work(Moves::default(), None);
         })
     }
@@ -959,7 +967,7 @@ impl ReduceWorker {
         }
         let scope = Arc::clone(&self.scope);
         let control = Arc::clone(&self.control);
-        if !offer_stage_worker(&scope, &control, self.depth, move || {
+        if !spawn_stage_worker_at(Seat::Away, &scope, &control, self.depth, move || {
             self.work(moves, acc);
         }) {
             writer.pipe().cancel();

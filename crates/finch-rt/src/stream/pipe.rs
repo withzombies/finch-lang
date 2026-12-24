@@ -17,7 +17,7 @@ use crate::collections::elem::Transfer;
 use crate::scope::pool::enter_stage_depth;
 use crate::scope::{ChildContext, Scope};
 use crate::stream::elem_box::ElemBox;
-use crate::sync::bridge::{Interruption, TaskId, scheduler_hooks};
+use crate::sync::bridge::{Interruption, Seat, TaskId, scheduler_hooks};
 use crate::sync::monitor::{Monitor, WaitError};
 
 /// Result of pulling one value from a cursor or pipe.
@@ -233,6 +233,9 @@ impl Drop for CtlGuard {
 /// Spawns a stage worker as a child of `scope`, registered with `ctl` and
 /// running at pipeline `depth`. Returns `false` if the scope refused admission
 /// (the closure — and every guard it owns — is dropped immediately).
+///
+/// The tasks of one stream hand every item to each other. On different threads
+/// each item can cost a wake, so they start next to each other.
 pub(crate) fn spawn_stage_worker<F>(
     scope: &Arc<Scope>,
     ctl: &Arc<StageCtl>,
@@ -242,12 +245,12 @@ pub(crate) fn spawn_stage_worker<F>(
 where
     F: FnOnce() + Send + 'static,
 {
-    let ctl = Arc::clone(ctl);
-    scope.spawn(stage_work(ctl, depth, f)).is_some()
+    spawn_stage_worker_at(Seat::Near, scope, ctl, depth, f)
 }
 
-/// Like [`spawn_stage_worker`], but preferably on another thread.
-pub(crate) fn offer_stage_worker<F>(
+/// Like [`spawn_stage_worker`], for a worker whose calls may be long.
+pub(crate) fn spawn_stage_worker_at<F>(
+    seat: Seat,
     scope: &Arc<Scope>,
     ctl: &Arc<StageCtl>,
     depth: u32,
@@ -257,7 +260,7 @@ where
     F: FnOnce() + Send + 'static,
 {
     let ctl = Arc::clone(ctl);
-    scope.offer(stage_work(ctl, depth, f)).is_some()
+    scope.spawn_at(seat, stage_work(ctl, depth, f)).is_some()
 }
 
 fn stage_work<F>(ctl: Arc<StageCtl>, depth: u32, f: F) -> impl FnOnce(&ChildContext) + Send

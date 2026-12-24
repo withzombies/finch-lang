@@ -1,6 +1,7 @@
 //! Worker demand for parallel stream stages.
 
 use super::pipe::Pipe;
+use crate::sync::bridge::Seat;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -31,7 +32,8 @@ pub(crate) const TURN_INTERVAL: usize = 64;
 /// one, costs a few microseconds, so only calls longer than this are worth it.
 const LONG_CALL: Duration = Duration::from_micros(100);
 
-/// When a worker should leave a thread that has other tasks to run. It cannot
+/// Workers start next to the feeder while the calls are light. When the calls
+/// become long, this says when a worker should leave its crowded thread. It cannot
 /// take its stack along, but between two calls it can hand its place to a new
 /// task, which any idle thread may take. The scope keeps a small record of each
 /// task until it ends. So the `n`th move needs `n` more long calls, and an
@@ -83,6 +85,16 @@ impl<T: Send> Jobs<T> {
             self.long.store(true, Ordering::Relaxed);
         }
         (result, long)
+    }
+
+    /// Where the next worker starts. Long calls need a thread each. Light ones
+    /// run fastest next to the task that reads the source.
+    pub(super) fn seat(&self) -> Seat {
+        if self.long.load(Ordering::Relaxed) {
+            Seat::Even
+        } else {
+            Seat::Near
+        }
     }
 
     pub(super) fn sender(&self, limit: usize) -> JobSender<'_, T> {

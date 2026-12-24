@@ -33,7 +33,7 @@ use crate::sched::worker::{
 };
 use crate::sync::actor::registry::{SHARDS, Shard, shard_of};
 use crate::sync::bridge::{
-    Interruption, SchedulerHooks, ScopeId, TaskId as SyncTaskId, TimerHandle, WaitResult,
+    Interruption, SchedulerHooks, ScopeId, Seat, TaskId as SyncTaskId, TimerHandle, WaitResult,
     WaiterHandle, default_scheduler_hooks, register_scheduler_hooks, run_timer_callback,
 };
 
@@ -146,11 +146,11 @@ impl GreenThreadSchedulerHooks {
         }
     }
 
-    /// Starts a child on this runtime. `shared` puts it in the global queue.
+    /// Starts a child on this runtime.
     fn spawn_green(
         &self,
         work: Box<dyn FnOnce(SyncTaskId) + Send + 'static>,
-        shared: bool,
+        seat: Seat,
     ) -> SyncTaskId {
         let mut work = Some(work);
         let spawned = with_current_worker(|runtime, worker| {
@@ -162,8 +162,7 @@ impl GreenThreadSchedulerHooks {
             let register = |task: &Arc<Task>| {
                 self.register_green_task(task, worker);
             };
-            if let Err(err) =
-                runtime.spawn_task_with_id(sched_id, move || work(id), register, shared)
+            if let Err(err) = runtime.spawn_task_with_id(sched_id, move || work(id), register, seat)
             {
                 eprintln!("finch runtime fatal: failed to spawn green-thread child task: {err}");
                 std::process::abort();
@@ -265,15 +264,19 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
     }
 
     fn spawn_child_task(&self, work: Box<dyn FnOnce(SyncTaskId) + Send + 'static>) -> SyncTaskId {
-        self.spawn_green(work, false)
+        self.spawn_green(work, Seat::Even)
     }
 
     fn is_crowded(&self) -> bool {
         with_current_worker(|_, worker| worker.has_pinned()).unwrap_or(false)
     }
 
-    fn offer_child_task(&self, work: Box<dyn FnOnce(SyncTaskId) + Send + 'static>) -> SyncTaskId {
-        self.spawn_green(work, true)
+    fn seat_child_task(
+        &self,
+        work: Box<dyn FnOnce(SyncTaskId) + Send + 'static>,
+        seat: Seat,
+    ) -> SyncTaskId {
+        self.spawn_green(work, seat)
     }
 
     fn create_waiter(&self) -> WaiterHandle {

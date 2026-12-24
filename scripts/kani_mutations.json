@@ -147,17 +147,17 @@
     "before": "self.stealable.extend(rest);",
     "after": "drop(rest);",
     "harness": "kani_proofs::sched::proof_worker_local_dispatch_and_stealing",
-    "expect": "assertion failed: run(peer.pop_local(0)) == pinned_first.then_some(4)"
+    "expect": "assertion failed: run(peer.pop_local(0, open)) == pinned_first.then_some(4)"
   },
   {
     "id": "queue-no-alternation",
     "path": "crates/finch-rt/src/sched/worker/queues.rs",
-    "before": "if !self.pinned.is_empty() && (tick.is_multiple_of(2) || self.stealable.is_empty()) {",
-    "after": "if !self.pinned.is_empty() {",
+    "before": "let turn = self.pinned.is_empty() || !tick.is_multiple_of(2);",
+    "after": "let turn = self.pinned.is_empty();",
     "harness": "kani_proofs::sched::proof_worker_local_dispatch_and_stealing",
-    "expect": "assertion failed: run(owner.pop_local(tick)) == Some(if pinned_first { 1 } else { 3 })",
+    "expect": "assertion failed: run(owner.pop_local(tick, open)) == Some(if pinned_first { 1 } else { 3 })",
     "related": [
-      "assertion failed: run(owner.pop_local(tick.wrapping_add(1))) == Some(if pinned_first { 3 } else { 1 })"
+      "assertion failed: run(owner.pop_local(tick.wrapping_add(1), open)) == Some(if pinned_first { 3 } else { 1 })"
     ]
   },
   {
@@ -169,10 +169,18 @@
     "expect": "assertion failed: order.next() == Some(if far_first { far } else { near })"
   },
   {
+    "id": "queue-ignore-refusal",
+    "path": "crates/finch-rt/src/sched/worker/queues.rs",
+    "before": "self.stealable.front().is_some_and(may_start)",
+    "after": "self.stealable.front().is_some_and(|task| may_start(task) || true)",
+    "harness": "kani_proofs::sched::proof_worker_local_dispatch_and_stealing",
+    "expect": "leave the task to another worker"
+  },
+  {
     "id": "queue-pinned-debit",
     "path": "crates/finch-rt/src/sched/worker/queues.rs",
-    "before": "return self.pinned.pop_front().map(Dispatch::Pinned);",
-    "after": "return self.pinned.pop_front().map(Dispatch::Fresh);",
+    "before": "self.pinned.pop_front().map(Dispatch::Pinned)",
+    "after": "self.pinned.pop_front().map(Dispatch::Fresh)",
     "harness": "kani_proofs::sched::proof_worker_local_dispatch_and_stealing",
     "expect": "assertion failed: unstarted.load(Ordering::Acquire) == if pinned_first { 3 } else { 2 }",
     "related": [
@@ -3776,6 +3784,22 @@
     "after": "    let empty = true;\n",
     "harness": "kani_proofs::task_contracts::proof_first_dispatch_contract",
     "expect": "|made: &bool| slot.is_some() && *made == old(slot.is_none())"
+  },
+  {
+    "id": "spread-no-margin",
+    "path": "crates/finch-rt/src/sched/worker/spread.rs",
+    "before": "other.saturating_add(other / 8).saturating_add(1)",
+    "after": "other.saturating_add(other / 8)",
+    "harness": "kani_proofs::task_contracts::proof_new_task_worker_contract",
+    "expect": "|may: &bool| *may == (own as u128 <= other as u128 + other as u128 / 8 + 1)"
+  },
+  {
+    "id": "spread-no-limit",
+    "path": "crates/finch-rt/src/sched/worker/spread.rs",
+    "before": "own <= other.saturating_add(other / 8).saturating_add(1)",
+    "after": "own <= other.saturating_add(other).saturating_add(1)",
+    "harness": "kani_proofs::task_contracts::proof_new_task_worker_contract",
+    "expect": "|may: &bool| *may == (own as u128 <= other as u128 + other as u128 / 8 + 1)"
   },
   {
     "id": "nesting-count-wraps",

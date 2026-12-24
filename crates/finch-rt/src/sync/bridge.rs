@@ -62,6 +62,19 @@ pub enum WaitResult {
     Interrupted(Interruption),
 }
 
+/// Where a new task should start. A started task never leaves its thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seat {
+    /// On the thread that comes first, unless a free one has fewer tasks.
+    Even,
+    /// Next to its parent if possible, however many tasks are there. This is
+    /// for short work that hands every result to a task on the same thread.
+    Near,
+    /// Behind the tasks that wait for this thread, so that an idle one comes
+    /// first.
+    Away,
+}
+
 /// Pluggable scheduler interface used by `scope` and `sync`.
 ///
 /// `rt-sched` implements this trait and registers it via
@@ -74,9 +87,12 @@ pub trait SchedulerHooks: Send + Sync + 'static {
     /// before or as the child becomes runnable.
     fn spawn_child_task(&self, work: Box<dyn FnOnce(TaskId) + Send + 'static>) -> TaskId;
 
-    /// Like [`Self::spawn_child_task`], but the calling thread first runs what
-    /// only it can run, so that an idle thread takes the new task.
-    fn offer_child_task(&self, work: Box<dyn FnOnce(TaskId) + Send + 'static>) -> TaskId {
+    /// Like [`Self::spawn_child_task`], with a wish where the child starts.
+    fn seat_child_task(
+        &self,
+        work: Box<dyn FnOnce(TaskId) + Send + 'static>,
+        _seat: Seat,
+    ) -> TaskId {
         self.spawn_child_task(work)
     }
 
