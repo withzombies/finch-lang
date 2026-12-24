@@ -22,4 +22,10 @@ mod trap;
 #[cfg(any(kani, feature = "kani-check"))]
 pub mod kani_proofs;
 
+/// Exists for its name, which holds a stamp of the runtime's sources. The
+/// compiler reads the name in the archive's index and refuses another stamp.
+// SAFETY: No other symbol has this prefix. Nothing reads the value.
+#[unsafe(export_name = env!("FINCH_RUNTIME_SOURCES_SYMBOL"))]
+pub static RUNTIME_SOURCES: u8 = 0;
+
 pub use finch_abi::{ABI_VERSION, CallStatus, ObjHeader, SupportedTarget, TypeDesc};

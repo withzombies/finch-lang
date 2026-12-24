@@ -1,0 +1,13 @@
+[package]
+name = "finch-stamp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Identify the sources that a Finch runtime and compiler were built from."
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

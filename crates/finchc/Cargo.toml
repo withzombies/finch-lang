@@ -21,10 +21,14 @@ finch-interp.workspace = true
 finch-codegen.workspace = true
 finch-bindgen.workspace = true
 finch-lint.workspace = true
+finch-stamp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 tempfile.workspace = true
+
+[build-dependencies]
+finch-stamp.workspace = true
 
 [dev-dependencies]
 nix = { workspace = true, features = ["term", "fs", "signal"] }

@@ -12,16 +12,29 @@
 //!    Linux cross builds add `--target <triple>` and search `target/<triple>/<profile>/`.
 //! 5. After `cargo install`, which copies executables only: the checkout that
 //!    built this compiler. Reuses or builds its release archive as in step 4.
+//!
+//! Every archive names the sources it was built from, and so does this
+//! compiler. A named file with other sources is an error. The search skips
+//! such a file and goes on. See the `finch-stamp` crate.
 
 mod archive;
+mod repair;
 
 use core::fmt;
 use finch_abi::SupportedTarget;
+use repair::Choice;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Environment variable overriding the default `libfinch_rt.a` search path.
 pub const FINCH_RT_LIB_ENV: &str = "FINCH_RT_LIB";
+
+/// Set to `1` to link a runtime from other sources. This covers only a file
+/// named by `--runtime-lib` or `FINCH_RT_LIB`. It is for comparing versions.
+pub const FINCH_ALLOW_OTHER_RUNTIME_ENV: &str = "FINCH_ALLOW_OTHER_RUNTIME";
+
+/// Stamp of the runtime sources in the checkout that built this compiler.
+pub const RUNTIME_SOURCES: &str = env!("FINCH_RUNTIME_SOURCES");
 
 /// Canonical static archive filename for `finch-rt`.
 pub const RUNTIME_LIB_NAME: &str = "libfinch_rt.a";
@@ -42,6 +55,10 @@ pub struct RuntimeSearchConfig {
     pub workspace_search_start: Option<PathBuf>,
     /// Override for the checkout that built this compiler (for unit testing).
     pub source_checkout_override: Option<PathBuf>,
+    /// Override for [`RUNTIME_SOURCES`] (for unit testing).
+    pub sources_override: Option<String>,
+    /// Override for `FINCH_ALLOW_OTHER_RUNTIME` (when `None`, reads process env).
+    pub allow_other_sources: Option<bool>,
     /// Prefer release profile (`target/release/libfinch_rt.a`).
     pub release: bool,
     /// Allow invoking `cargo build -p finch-rt` when inside the Finch workspace.
@@ -63,6 +80,16 @@ pub enum RuntimeLocateError {
     },
     /// The archive predates a required runtime helper or has no readable index.
     Incompatible { path: PathBuf, reason: String },
+    /// The archive was built from other sources than this compiler.
+    OtherSources {
+        path: PathBuf,
+        /// The stamp in the archive. Older runtimes have none.
+        found: Option<String>,
+        expected: String,
+        advice: String,
+    },
+    /// The checkout has changed, so building it cannot give a matching runtime.
+    CheckoutChanged { root: PathBuf, advice: String },
     /// Exhausted all search locations without finding `libfinch_rt.a`.
     NotFound { searched: Vec<PathBuf> },
 }
@@ -96,6 +123,22 @@ impl fmt::Display for RuntimeLocateError {
                 "incompatible Finch runtime `{}` ({reason}). Rebuild `finch-rt` with this compiler's sources and update `FINCH_RT_LIB` or reinstall the toolchain",
                 path.display()
             ),
+            Self::OtherSources {
+                path,
+                found,
+                expected,
+                advice,
+            } => write!(
+                f,
+                "Finch runtime `{}` was built from other sources than this compiler (runtime: {}, compiler: {expected}). {advice}. To mix versions on purpose, set `{FINCH_ALLOW_OTHER_RUNTIME_ENV}=1` and name the file",
+                path.display(),
+                found.as_deref().unwrap_or("not recorded"),
+            ),
+            Self::CheckoutChanged { root, advice } => write!(
+                f,
+                "no matching Finch runtime, and the checkout `{}` no longer has the sources to build one. {advice}",
+                root.display()
+            ),
             Self::NotFound { searched } => {
                 writeln!(
                     f,
@@ -118,21 +161,70 @@ impl fmt::Display for RuntimeLocateError {
 
 impl std::error::Error for RuntimeLocateError {}
 
-fn checked(path: &Path, target: Option<SupportedTarget>) -> Result<PathBuf, RuntimeLocateError> {
-    archive::check(path, target).map_err(|reason| RuntimeLocateError::Incompatible {
+fn expected_sources(config: &RuntimeSearchConfig) -> &str {
+    config
+        .sources_override
+        .as_deref()
+        .unwrap_or(RUNTIME_SOURCES)
+}
+
+fn checked(
+    config: &RuntimeSearchConfig,
+    exe: Option<&Path>,
+    path: &Path,
+    choice: Choice,
+) -> Result<PathBuf, RuntimeLocateError> {
+    let incompatible = |reason| RuntimeLocateError::Incompatible {
         path: path.to_owned(),
         reason,
-    })?;
+    };
+    let contents = archive::read(path, config.target).map_err(incompatible)?;
+    let expected = expected_sources(config);
+    // Report this before a missing symbol, which is only a consequence.
+    if contents.sources.as_deref() != Some(expected) {
+        let allowed = choice != Choice::Search
+            && config.allow_other_sources.unwrap_or_else(|| {
+                std::env::var_os(FINCH_ALLOW_OTHER_RUNTIME_ENV).is_some_and(|value| value == "1")
+            });
+        if !allowed {
+            return Err(RuntimeLocateError::OtherSources {
+                path: path.to_owned(),
+                found: contents.sources,
+                expected: expected.to_owned(),
+                advice: repair::advice(config, exe, path, choice),
+            });
+        }
+        eprintln!(
+            "warning: `{}` was built from other sources than this compiler ({FINCH_ALLOW_OTHER_RUNTIME_ENV}=1)",
+            path.display()
+        );
+    }
+    contents.usable.map_err(incompatible)?;
     Ok(path.to_owned())
+}
+
+/// Host and target archives export identical C names. A Linux cross
+/// build must never borrow an adjacent native archive or build one.
+fn cross_triple(config: &RuntimeSearchConfig) -> Option<&'static str> {
+    config
+        .target
+        .filter(|&target| {
+            target != SupportedTarget::MacOsArm64 && SupportedTarget::host().ok() != Some(target)
+        })
+        .map(SupportedTarget::canonical_triple)
 }
 
 /// Locates `libfinch_rt.a` using the given [`RuntimeSearchConfig`].
 pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, RuntimeLocateError> {
-    let checked = |path: &Path| checked(path, config.target);
+    let exe_path = config
+        .exe_path_override
+        .clone()
+        .or_else(|| std::env::current_exe().ok());
+    let checked = |path: &Path, choice: Choice| checked(config, exe_path.as_deref(), path, choice);
     // 1. Explicit `--runtime-lib <path>` takes absolute priority and NEVER silently falls back.
     if let Some(explicit) = &config.explicit_path {
         if explicit.is_file() {
-            return checked(explicit);
+            return checked(explicit, Choice::Option);
         }
         return Err(RuntimeLocateError::ExplicitMissing {
             path: explicit.clone(),
@@ -148,7 +240,7 @@ pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, Runti
     };
     if let Some(env_path) = env_val {
         if env_path.is_file() {
-            return checked(&env_path);
+            return checked(&env_path, Choice::Environment);
         }
         return Err(RuntimeLocateError::EnvMissing { path: env_path });
     }
@@ -159,7 +251,7 @@ pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, Runti
         if !candidate.is_file() {
             return false;
         }
-        match checked(candidate) {
+        match checked(candidate, Choice::Search) {
             Ok(_) => true,
             Err(error) => {
                 stale.get_or_insert(error);
@@ -167,23 +259,29 @@ pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, Runti
             }
         }
     };
+    // A changed checkout can only build another runtime that does not match.
+    let mut changed = None;
+    let mut can_build = |root: &Path| {
+        let matches = repair::builds_a_match(config, root);
+        if !matches {
+            changed.get_or_insert_with(|| RuntimeLocateError::CheckoutChanged {
+                root: root.to_owned(),
+                advice: repair::advice(
+                    config,
+                    exe_path.as_deref(),
+                    &root.join("target"),
+                    Choice::Search,
+                ),
+            });
+        }
+        matches
+    };
     let profile = if config.release { "release" } else { "debug" };
     let fallback_profile = if config.release { "debug" } else { "release" };
 
-    // Host and target archives export identical C names. A Linux cross
-    // build must never borrow an adjacent native archive or build one.
-    let cross = config
-        .target
-        .filter(|&target| {
-            target != SupportedTarget::MacOsArm64 && SupportedTarget::host().ok() != Some(target)
-        })
-        .map(SupportedTarget::canonical_triple);
+    let cross = cross_triple(config);
 
     // 3. Sibling `libfinch_rt.a` next to `finchc` executable.
-    let exe_path = config
-        .exe_path_override
-        .clone()
-        .or_else(|| std::env::current_exe().ok());
     if let Some(exe) = &exe_path
         && let Some(exe_dir) = exe.parent()
     {
@@ -258,10 +356,10 @@ pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, Runti
             return Ok(secondary);
         }
 
-        if config.allow_cargo_build {
+        if config.allow_cargo_build && can_build(root) {
             build_runtime(root, cross, config.release)?;
             if primary.is_file() {
-                return checked(&primary);
+                return checked(&primary, Choice::Search);
             }
         }
     }
@@ -280,16 +378,18 @@ pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, Runti
             return Ok(archive);
         }
         searched.push(archive.clone());
-        if config.allow_cargo_build {
+        if config.allow_cargo_build && can_build(&root) {
             eprintln!("    Building the Finch runtime in {}", root.display());
             build_runtime(&root, cross, true)?;
             if archive.is_file() {
-                return checked(&archive);
+                return checked(&archive, Choice::Search);
             }
         }
     }
 
-    Err(stale.unwrap_or(RuntimeLocateError::NotFound { searched }))
+    Err(stale
+        .or(changed)
+        .unwrap_or(RuntimeLocateError::NotFound { searched }))
 }
 
 fn workspace_target_dir(root: &Path, cross: Option<&str>) -> PathBuf {
@@ -393,6 +493,8 @@ mod tests {
             exe_path_override: Some(sibling_dir.join("finchc")),
             workspace_search_start: None,
             source_checkout_override: None,
+            sources_override: None,
+            allow_other_sources: None,
             release: false,
             allow_cargo_build: false,
         })
@@ -452,6 +554,8 @@ mod tests {
             exe_path_override: Some(bin_dir.join("finchc")),
             workspace_search_start: Some(tmp.path().to_path_buf()),
             source_checkout_override: None,
+            sources_override: None,
+            allow_other_sources: None,
             release: false,
             allow_cargo_build: false,
         })
@@ -469,6 +573,8 @@ mod tests {
             exe_path_override: Some(tmp.path().join("bin/finchc")),
             workspace_search_start: Some(tmp.path().to_path_buf()),
             source_checkout_override: None,
+            sources_override: None,
+            allow_other_sources: None,
             release: false,
             allow_cargo_build: false,
         })
@@ -493,11 +599,10 @@ mod tests {
         fs::create_dir_all(built.parent().unwrap()).unwrap();
         fs::write(&built, archive::test_archive("", "")).unwrap();
 
-        // The library left by an older install lacks a symbol.
+        // An older install left a library.
         let prefix = tmp.path().join("cargo");
         let old = prefix.join("lib").join(RUNTIME_LIB_NAME);
         fs::create_dir_all(old.parent().unwrap()).unwrap();
-        fs::write(&old, b"!<arch>\n").unwrap();
         let config = RuntimeSearchConfig {
             env_override: Some(None),
             exe_path_override: Some(prefix.join("bin/finch")),
@@ -506,16 +611,202 @@ mod tests {
             ..Default::default()
         };
 
+        // Every name is there, but the sources differ.
+        let other = archive::test_archive_from(Some("0123456789abcdef"));
+        fs::write(&old, other).unwrap();
+
         // Without Cargo's record this is a packaged toolchain. Name its file.
         let error = locate_runtime_lib(&config).expect_err("packaged toolchain");
-        assert!(matches!(&error, RuntimeLocateError::Incompatible { path, .. } if *path == old));
+        assert!(matches!(&error, RuntimeLocateError::OtherSources { path, .. } if *path == old));
 
         fs::write(prefix.join(".crates.toml"), "[v1]\n").unwrap();
         assert_eq!(locate_runtime_lib(&config).as_ref(), Ok(&built));
 
+        // The checkout went on without this compiler.
+        fs::write(&built, archive::test_archive_from(None)).unwrap();
+        let text = locate_runtime_lib(&config).unwrap_err().to_string();
+        let command = format!("scripts/install-finch.sh {}`", prefix.display());
+        assert!(text.contains(&command), "{text}");
+        fs::write(&built, archive::test_archive("", "")).unwrap();
+
         // A matching installed library still comes first.
         fs::write(&old, archive::test_archive("", "")).unwrap();
         assert_eq!(locate_runtime_lib(&config).as_ref(), Ok(&old));
+    }
+
+    /// A package layout with every runtime symbol from the given sources.
+    fn install(prefix: &Path, sources: Option<&str>) -> (PathBuf, PathBuf) {
+        let lib = prefix.join("lib").join(RUNTIME_LIB_NAME);
+        fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        fs::write(&lib, archive::test_archive_from(sources)).unwrap();
+        (prefix.join("bin/finchc"), lib)
+    }
+
+    #[test]
+    fn a_runtime_from_other_sources_is_refused_wherever_it_is_named() {
+        for found in [Some("0123456789abcdef"), None] {
+            let tmp = TempDir::new().expect("tempdir");
+            let (exe, lib) = install(tmp.path(), found);
+            let search = RuntimeSearchConfig {
+                env_override: Some(None),
+                exe_path_override: Some(exe),
+                workspace_search_start: Some(tmp.path().to_owned()),
+                allow_other_sources: Some(false),
+                ..Default::default()
+            };
+            let option = RuntimeSearchConfig {
+                explicit_path: Some(lib.clone()),
+                ..search.clone()
+            };
+            let environment = RuntimeSearchConfig {
+                env_override: Some(Some(lib.clone())),
+                ..search.clone()
+            };
+            for (config, repair) in [
+                (&option, "Leave out `--runtime-lib`"),
+                (&environment, "`unset FINCH_RT_LIB`"),
+                (&search, "Unpack the Finch package again"),
+            ] {
+                let error = locate_runtime_lib(config).expect_err("other sources");
+                let text = error.to_string();
+                for part in [
+                    repair,
+                    lib.to_str().unwrap(),
+                    "built from other sources than this compiler",
+                    found.unwrap_or("not recorded"),
+                    RUNTIME_SOURCES,
+                    "FINCH_ALLOW_OTHER_RUNTIME=1",
+                ] {
+                    assert!(text.contains(part), "{part}: {text}");
+                }
+            }
+
+            // The switch covers a named file and never the search.
+            let allowed = |config: &RuntimeSearchConfig| {
+                locate_runtime_lib(&RuntimeSearchConfig {
+                    allow_other_sources: Some(true),
+                    ..config.clone()
+                })
+            };
+            assert_eq!(allowed(&option).as_ref(), Ok(&lib));
+            assert_eq!(allowed(&environment).as_ref(), Ok(&lib));
+            allowed(&search).expect_err("search with the switch");
+
+            // The search goes on to the next place.
+            let next = tmp.path().join("debug").join(RUNTIME_LIB_NAME);
+            fs::create_dir(next.parent().unwrap()).unwrap();
+            fs::write(&next, archive::test_archive("", "")).unwrap();
+            assert_eq!(locate_runtime_lib(&search).as_ref(), Ok(&next));
+        }
+    }
+
+    #[test]
+    fn the_switch_does_not_allow_a_missing_symbol() {
+        let tmp = TempDir::new().expect("tempdir");
+        let path = tmp.path().join(RUNTIME_LIB_NAME);
+        fs::write(&path, archive::test_archive("", "rt_endian_read_u16")).unwrap();
+        let error = locate_runtime_lib(&RuntimeSearchConfig {
+            explicit_path: Some(path),
+            sources_override: Some("0123456789abcdef".into()),
+            allow_other_sources: Some(true),
+            ..Default::default()
+        })
+        .expect_err("missing symbol");
+        assert!(error.to_string().contains("rt_endian_read_u16"), "{error}");
+    }
+
+    /// A small checkout whose runtime Cargo can build in a second. It
+    /// exports every name that a compiler with its sources requires.
+    fn small_checkout(root: &Path) -> String {
+        let write = |name: &str, text: &str| {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let package = |name: &str, more: &str| {
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{more}")
+        };
+        write(
+            "Cargo.toml",
+            "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
+        );
+        write(
+            "Cargo.lock",
+            "version = 4\n\n[[package]]\nname = \"finch-abi\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"finch-rt\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"finch-text\"\nversion = \"0.1.0\"\n",
+        );
+        for name in ["finch-abi", "finch-text"] {
+            write(&format!("crates/{name}/Cargo.toml"), &package(name, ""));
+            write(&format!("crates/{name}/src/lib.rs"), "");
+        }
+        write(
+            "crates/finch-rt/Cargo.toml",
+            &package("finch-rt", "[lib]\ncrate-type = [\"staticlib\"]\n"),
+        );
+        let mut code =
+            String::from("#[unsafe(export_name = env!(\"STAMP\"))]\npub static STAMP: u8 = 0;\n");
+        for name in archive::required_symbols().collect::<std::collections::BTreeSet<_>>() {
+            code += &format!("#[unsafe(no_mangle)]\npub extern \"C\" fn {name}() {{}}\n");
+        }
+        write("crates/finch-rt/src/lib.rs", &code);
+        // The stamp includes this file, so it cannot name the stamp itself.
+        write(
+            "crates/finch-rt/build.rs",
+            "fn main() {\n    let stamp = std::fs::read_to_string(\"../../stamp\").unwrap();\n    println!(\"cargo::rerun-if-changed=../../stamp\");\n    println!(\"cargo::rustc-env=STAMP={stamp}\");\n}\n",
+        );
+        let sources = finch_stamp::of(root).unwrap();
+        write("stamp", &format!("{}{sources}", finch_stamp::SYMBOL_PREFIX));
+        sources
+    }
+
+    #[test]
+    fn a_checkout_with_an_old_archive_builds_a_new_one() {
+        let tmp = TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        let sources = small_checkout(root);
+        let built = root.join("target/debug").join(RUNTIME_LIB_NAME);
+        fs::create_dir_all(built.parent().unwrap()).unwrap();
+        fs::write(&built, archive::test_archive_from(Some("0123456789abcdef"))).unwrap();
+        let config = RuntimeSearchConfig {
+            env_override: Some(None),
+            // A test program, as in `cargo test`.
+            exe_path_override: Some(root.join("target/debug/deps/finchc-1234")),
+            sources_override: Some(sources.clone()),
+            allow_other_sources: Some(false),
+            ..Default::default()
+        };
+        // Naming the old file never builds. It says how to replace it.
+        let named = RuntimeSearchConfig {
+            explicit_path: Some(built.clone()),
+            ..config.clone()
+        };
+        let text = locate_runtime_lib(&named).unwrap_err().to_string();
+        assert!(
+            text.contains("Run `cargo build --locked -p finch-rt` in"),
+            "{text}"
+        );
+
+        let builds = RuntimeSearchConfig {
+            allow_cargo_build: true,
+            ..config
+        };
+        assert_eq!(locate_runtime_lib(&builds).as_ref(), Ok(&built));
+        assert_eq!(archive::read(&built, None).unwrap().sources, Some(sources));
+
+        // After another edit no build in this checkout can match.
+        fs::write(root.join("crates/finch-text/src/lib.rs"), "// edit").unwrap();
+        fs::remove_file(&built).unwrap();
+        let error = locate_runtime_lib(&builds).unwrap_err();
+        assert!(
+            matches!(error, RuntimeLocateError::CheckoutChanged { .. }),
+            "{error}"
+        );
+        assert!(!built.exists());
+        assert!(
+            error
+                .to_string()
+                .contains("-p finchc -p finch-lsp -p finch-rt"),
+            "{error}"
+        );
     }
 
     #[test]

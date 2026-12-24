@@ -892,12 +892,9 @@ pub fn run_doctests(opts: &DoctestOptions, color: ColorMode) -> Result<DoctestRe
         Some(locate_runtime_lib(&RuntimeSearchConfig {
             target: Some(target),
             explicit_path: opts.runtime_lib.clone(),
-            env_override: None,
-            exe_path_override: None,
-            workspace_search_start: None,
-            source_checkout_override: None,
             release: opts.release,
             allow_cargo_build: true,
+            ..Default::default()
         })?)
     } else {
         None

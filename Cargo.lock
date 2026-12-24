@@ -747,6 +747,7 @@ dependencies = [
  "finch-abi",
  "finch-rt",
  "finch-runtime",
+ "finch-stamp",
  "finch-text",
  "flate2",
  "getrandom 0.4.4",
@@ -793,6 +794,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "finch-stamp"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "finch-syntax"
 version = "0.1.0"
 dependencies = [
@@ -820,6 +828,7 @@ dependencies = [
  "finch-lint",
  "finch-mir",
  "finch-sema",
+ "finch-stamp",
  "finch-syntax",
  "nix",
  "object",

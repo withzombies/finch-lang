@@ -4,11 +4,14 @@
 //! run nm or load the entire static library into memory.
 
 use finch_abi::{ALL_RUNTIME_SYMBOLS, SupportedTarget, builtins, symbols::RT_RUNTIME_MAIN};
-use object::read::{ReadCache, archive::ArchiveFile};
+use object::read::{
+    ReadCache,
+    archive::{ArchiveFile, ArchiveOffset},
+};
 use object::{LittleEndian, elf, read::elf::FileHeader};
 use std::{collections::HashSet, fs::File, path::Path};
 
-fn required_symbols() -> impl Iterator<Item = &'static str> {
+pub(super) fn required_symbols() -> impl Iterator<Item = &'static str> {
     ALL_RUNTIME_SYMBOLS.iter().map(|s| s.name).chain(
         builtins::ALL
             .iter()
@@ -17,7 +20,14 @@ fn required_symbols() -> impl Iterator<Item = &'static str> {
     )
 }
 
-pub(super) fn check(path: &Path, target: Option<SupportedTarget>) -> Result<(), String> {
+pub(super) struct Contents {
+    /// The stamp of the sources. A runtime from before the stamp has none.
+    pub(super) sources: Option<String>,
+    /// The reason why no program can link this archive, whatever its sources.
+    pub(super) usable: Result<(), String>,
+}
+
+pub(super) fn read(path: &Path, target: Option<SupportedTarget>) -> Result<Contents, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
     let data = ReadCache::new(file);
     let file = ArchiveFile::parse(&data).map_err(|e| e.to_string())?;
@@ -27,6 +37,7 @@ pub(super) fn check(path: &Path, target: Option<SupportedTarget>) -> Result<(), 
         .ok_or("missing archive symbol index")?;
     let mut entry_object = None;
     let mut exports = HashSet::new();
+    let mut sources = None;
     for entry in symbols {
         let symbol = entry.map_err(|e| e.to_string())?;
         // Mach-O adds one leading underscore to C names.
@@ -37,7 +48,23 @@ pub(super) fn check(path: &Path, target: Option<SupportedTarget>) -> Result<(), 
         if name.starts_with(b"rt_") {
             exports.insert(name);
         }
+        if let Some(stamp) = name.strip_prefix(finch_stamp::SYMBOL_PREFIX.as_bytes()) {
+            sources = Some(String::from_utf8_lossy(stamp).into_owned());
+        }
     }
+    Ok(Contents {
+        sources,
+        usable: check(&data, &file, &exports, entry_object, target),
+    })
+}
+
+fn check<'a>(
+    data: &'a ReadCache<File>,
+    file: &ArchiveFile<'a, &'a ReadCache<File>>,
+    exports: &HashSet<&[u8]>,
+    entry_object: Option<ArchiveOffset>,
+    target: Option<SupportedTarget>,
+) -> Result<(), String> {
     if let Some(missing) = required_symbols().find(|name| !exports.contains(name.as_bytes())) {
         return Err(format!("missing runtime symbol `{missing}`"));
     }
@@ -82,7 +109,9 @@ fn runtime_abi_entry_is_required() -> Result<(), Box<dyn std::error::Error>> {
     let entry = format!("rt_runtime_main_abi_{}", finch_abi::ABI_VERSION);
     for prefix in ["", "_"] {
         std::fs::write(&path, test_archive(prefix, &entry))?;
-        let reason = check(&path, None).expect_err("missing ABI entry");
+        let contents = read(&path, None)?;
+        assert_eq!(contents.sources.as_deref(), Some(super::RUNTIME_SOURCES));
+        let reason = contents.usable.expect_err("missing ABI entry");
         assert!(reason.contains(&entry), "{reason}");
     }
     Ok(())
@@ -90,7 +119,13 @@ fn runtime_abi_entry_is_required() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 pub(super) fn test_archive(prefix: &str, omit: &str) -> Vec<u8> {
-    test_archive_with_member(prefix, omit, &[])
+    test_archive_with_member(prefix, omit, Some(super::RUNTIME_SOURCES), &[])
+}
+
+/// Every required name, built from the given sources.
+#[cfg(test)]
+pub(super) fn test_archive_from(sources: Option<&str>) -> Vec<u8> {
+    test_archive_with_member("_", "", sources, &[])
 }
 
 #[cfg(test)]
@@ -99,14 +134,21 @@ pub(super) fn test_elf_archive(arch: object::Architecture) -> Vec<u8> {
         object::write::Object::new(object::BinaryFormat::Elf, arch, object::Endianness::Little)
             .write()
             .expect("test object");
-    test_archive_with_member("", "", &elf)
+    test_archive_with_member("", "", Some(super::RUNTIME_SOURCES), &elf)
 }
 
 #[cfg(test)]
-fn test_archive_with_member(prefix: &str, omit: &str, member: &[u8]) -> Vec<u8> {
+fn test_archive_with_member(
+    prefix: &str,
+    omit: &str,
+    sources: Option<&str>,
+    member: &[u8],
+) -> Vec<u8> {
     // GNU ar indexes store a big-endian offset to the member header
     // for each symbol. All of our test symbols share one ELF object.
-    let names: Vec<_> = required_symbols().filter(|&name| name != omit).collect();
+    let stamp = sources.map(|sources| format!("{}{sources}", finch_stamp::SYMBOL_PREFIX));
+    let mut names: Vec<&str> = required_symbols().filter(|&name| name != omit).collect();
+    names.extend(stamp.as_deref());
     let mut index = (names.len() as u32).to_be_bytes().to_vec();
     index.resize(4 + 4 * names.len(), 0);
     for name in &names {

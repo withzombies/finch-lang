@@ -324,12 +324,9 @@ impl NativeLibraries {
                 .insert(locate_runtime_lib(&RuntimeSearchConfig {
                     target: Some(ws.target),
                     explicit_path: config.runtime_lib.clone(),
-                    env_override: None,
-                    exe_path_override: None,
-                    workspace_search_start: None,
-                    source_checkout_override: None,
                     release: config.release,
                     allow_cargo_build: true,
+                    ..Default::default()
                 })?),
         };
         let mut options = LinkOptions::new(ws.target, output).with_runtime_lib(runtime);

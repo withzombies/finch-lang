@@ -325,6 +325,8 @@ def main():
     if args.runs < 1:
         parser.error("runs must be positive")
     baseline = args.baseline.resolve(strict=True)
+    # A saved compiler or runtime comes from other sources on purpose.
+    os.environ["FINCH_ALLOW_OTHER_RUNTIME"] = "1"
     signal.signal(signal.SIGALRM, deadline)
     print(f"Medians over {args.runs} runs per executable. MAD is median absolute deviation in ms. "
           "Peak RSS from wait4 can include a child's peak, such as the linker.")

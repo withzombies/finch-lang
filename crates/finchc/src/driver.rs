@@ -337,12 +337,9 @@ fn build_filtered(
     let runtime_lib = locate_runtime_lib(&RuntimeSearchConfig {
         target: Some(project.target),
         explicit_path: args.runtime_lib.clone(),
-        env_override: None,
-        exe_path_override: None,
-        workspace_search_start: None,
-        source_checkout_override: None,
         release: args.release,
         allow_cargo_build: true,
+        ..Default::default()
     })?;
 
     // Compile any `[rust.*]` companion wrapper `staticlib` crates in `.finch-cache/`.

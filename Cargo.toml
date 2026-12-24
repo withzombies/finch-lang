@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/finch-abi",
     "crates/finch-text",
+    "crates/finch-stamp",
     "crates/finch-diagnostics",
     "crates/finch-syntax",
     "crates/finch-sema",
@@ -41,6 +42,7 @@ unreachable = "deny"
 # Internal workspace crates
 finch-abi = { path = "crates/finch-abi" }
 finch-text = { path = "crates/finch-text" }
+finch-stamp = { path = "crates/finch-stamp" }
 finch-diagnostics = { path = "crates/finch-diagnostics" }
 finch-syntax = { path = "crates/finch-syntax" }
 finch-sema = { path = "crates/finch-sema" }

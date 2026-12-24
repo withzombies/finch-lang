@@ -26,6 +26,9 @@ use finchc::driver::{DriverError, build, check, dump_ast, dump_clif, dump_hir, d
 use finchc::runtime_locator::RuntimeLocateError;
 use tempfile::TempDir;
 
+#[allow(dead_code)]
+mod common;
+
 fn run_finchc(args: &[&str], cwd: Option<&Path>) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_finchc"));
     cmd.args(args);
@@ -500,6 +503,67 @@ fn missing_explicit_runtime_lib_returns_clean_diagnostic_without_panicking() {
     );
     assert!(!stderr.contains("panicked"), "must never panic:\n{stderr}");
     assert!(!out_bin.exists());
+}
+
+/// The other runtime is the current one with another stamp in its names, so
+/// nothing but the stamp can stop the link.
+#[test]
+fn a_working_runtime_from_other_sources_links_only_with_the_switch() {
+    let tmp = TempDir::new().expect("tempdir");
+    let file = tmp.path().join("hello.finch");
+    fs::write(&file, "func main() { print(42) }\n").unwrap();
+    let mut archive = fs::read(common::runtime_lib()).unwrap();
+    let stamp = finchc::RUNTIME_SOURCES.as_bytes();
+    let places: Vec<_> = archive
+        .windows(stamp.len())
+        .enumerate()
+        .filter_map(|(at, bytes)| (bytes == stamp).then_some(at))
+        .collect();
+    assert!(!places.is_empty(), "the archive has the compiler's stamp");
+    for at in places {
+        archive[at..at + stamp.len()].copy_from_slice(b"0123456789abcdef");
+    }
+    let other = tmp.path().join("other.a");
+    fs::write(&other, archive).unwrap();
+
+    let program = tmp.path().join("hello");
+    let compile = |option: bool, switch: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_finchc"));
+        command
+            .args(["build", "--no-cache", "-o"])
+            .args([&program, &file])
+            .env_remove("FINCH_RT_LIB")
+            .env_remove("FINCH_ALLOW_OTHER_RUNTIME");
+        if option {
+            command.arg("--runtime-lib").arg(&other);
+        } else {
+            command.env("FINCH_RT_LIB", &other);
+        }
+        if let Some(value) = switch {
+            command.env("FINCH_ALLOW_OTHER_RUNTIME", value);
+        }
+        let output = command.output().unwrap();
+        (
+            output.status.success(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    for option in [true, false] {
+        for switch in [None, Some(""), Some("0")] {
+            let (built, text) = compile(option, switch);
+            assert!(!built && !program.exists(), "{text}");
+            assert!(
+                text.contains(other.to_str().unwrap())
+                    && text.contains("built from other sources than this compiler"),
+                "{text}"
+            );
+        }
+        let (built, text) = compile(option, Some("1"));
+        assert!(built && text.contains("warning: "), "{text}");
+        let run = Command::new(&program).output().unwrap();
+        assert_eq!(run.stdout, b"42\n", "{run:?}");
+        fs::remove_file(&program).unwrap();
+    }
 }
 
 #[test]

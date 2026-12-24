@@ -57,8 +57,8 @@ pub use finch_abi::SupportedTarget;
 pub use finch_diagnostics::{ColorMode, DiagnosticBag, SourceMap};
 pub use project::{LoadedProject, ProjectError, ProjectKind, ResolvedRustDep, load_project};
 pub use runtime_locator::{
-    FINCH_RT_LIB_ENV, RUNTIME_LIB_NAME, RuntimeLocateError, RuntimeSearchConfig,
-    find_finch_workspace_root, locate_runtime_lib,
+    FINCH_ALLOW_OTHER_RUNTIME_ENV, FINCH_RT_LIB_ENV, RUNTIME_LIB_NAME, RUNTIME_SOURCES,
+    RuntimeLocateError, RuntimeSearchConfig, find_finch_workspace_root, locate_runtime_lib,
 };
 pub use scaffold::{ScaffoldError, ScaffoldOutcome, create_new_package, init_existing_package};
 
