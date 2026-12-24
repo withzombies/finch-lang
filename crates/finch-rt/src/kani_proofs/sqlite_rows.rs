@@ -5,8 +5,8 @@ use core::cell::{Cell, UnsafeCell};
 use core::ffi::{c_int, c_void};
 
 use crate::batteries_sys::sqlite_rows::{
-    Api, Connection, End, OpenRows, OwnedStmt, SQLITE_BLOB, SQLITE_DONE, SQLITE_INTEGER, SQLITE_OK,
-    SQLITE_ROW, SQLITE_TEXT, read_block,
+    Api, Connection, End, Kept, OpenRows, OwnedStmt, SQLITE_BLOB, SQLITE_DONE, SQLITE_INTEGER,
+    SQLITE_OK, SQLITE_ROW, SQLITE_TEXT, read_block,
 };
 use crate::batteries_sys::wire_sys::SqlValue;
 
@@ -25,6 +25,7 @@ struct Db {
 struct Stmt<'a> {
     db: &'a Db,
     ends: Cell<u8>,
+    resets: Cell<u8>,
     kind: c_int,
     results: [c_int; 3],
     steps: Cell<usize>,
@@ -37,6 +38,7 @@ impl<'a> Stmt<'a> {
         Self {
             db,
             ends: Cell::new(0),
+            resets: Cell::new(0),
             kind,
             results,
             steps: Cell::new(0),
@@ -75,6 +77,10 @@ unsafe impl<'a> Api for Model<'a> {
     }
     unsafe fn close(db: Self::Db) {
         db.closed.set(db.closed.get() + 1);
+    }
+    unsafe fn reset(stmt: Self::Stmt) {
+        assert_eq!(stmt.ends.get(), 0, "only a live statement is reset");
+        stmt.resets.set(stmt.resets.get() + 1);
     }
     unsafe fn step(stmt: Self::Stmt) -> c_int {
         let at = stmt.steps.get();
@@ -173,6 +179,68 @@ pub fn proof_sqlite_open_statement() {
     }
 }
 
+fn kept<'a>(stmt: &'a Stmt<'a>, text: &str) -> Kept<Model<'a>> {
+    Kept {
+        text: text.to_owned(),
+        // SAFETY: Only this value ends the statement of the model.
+        stmt: unsafe { OwnedStmt::new(stmt) },
+        wanted: 0,
+    }
+}
+
+fn check_kept_statements(first_place: usize, second_place: usize, asked: usize, same: bool) {
+    let db = Db::default();
+    let [first, second] = [(), ()].map(|()| Stmt::new(&db, SQLITE_INTEGER, [SQLITE_DONE; 3]));
+    {
+        // SAFETY: Only this value closes the database of the model.
+        let mut conn = unsafe { Connection::<Model<'_>>::new(&db) };
+        conn.retain(first_place, kept(&first, "a"));
+        conn.retain(second_place, kept(&second, "b"));
+        let replaced = first_place == second_place;
+        assert_eq!(first.ends.get() == 1, replaced, "one statement at a place");
+        let found = conn.reuse(asked, if same { "b" } else { "a" });
+        let is_there = if same {
+            asked == second_place
+        } else {
+            asked == first_place && !replaced
+        };
+        assert_eq!(found.is_some(), is_there, "only the same text is found");
+        if let Some(found) = found {
+            let stmt = if same { &second } else { &first };
+            assert_eq!(stmt.resets.get(), 1, "a kept statement is not running");
+            assert!(
+                conn.reuse(asked, &found.text).is_none(),
+                "a statement in use is not found again"
+            );
+        }
+        #[cfg(kani)]
+        {
+            kani::cover!(is_there && !replaced, "found");
+            kani::cover!(!same && replaced && asked == first_place, "replaced");
+        }
+    }
+    assert_eq!(db.finalized.get(), 2, "no statement is left");
+    assert_eq!(db.closed.get(), 1, "the database closes once");
+}
+
+/// A statement that is kept for its next execution ends exactly once and
+/// before its database, and only its own text reaches it.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+pub fn proof_sqlite_kept_statement() {
+    #[cfg(kani)]
+    {
+        let place = || {
+            if kani::any() { 0_usize } else { 1 }
+        };
+        check_kept_statements(place(), place(), place(), kani::any());
+    }
+    #[cfg(not(kani))]
+    for bits in 0..16_usize {
+        check_kept_statements(bits & 1, bits >> 1 & 1, bits >> 2 & 1, bits & 8 > 0);
+    }
+}
+
 fn check_block_copies(kind: c_int, end: c_int, stops_at: usize) {
     let db = Db::default();
     let stmt = Stmt::new(&db, kind, [SQLITE_ROW, SQLITE_ROW, end]);
@@ -256,5 +324,6 @@ pub fn proof_sqlite_block_copies() {
 #[test]
 fn sqlite_rows_native_and_miri() {
     proof_sqlite_open_statement();
+    proof_sqlite_kept_statement();
     proof_sqlite_block_copies();
 }

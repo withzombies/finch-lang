@@ -1,0 +1,65 @@
+// Run one statement for many lists of values. The server prepares it once for each group and
+// then needs one round trip for each list.
+// ```finch
+// import mysql
+// import sql
+//
+// func plant(_ db: mysql.MySqlPool, _ trees: [String]) -> Result<Int, sql.SqlError> {
+//     sql.execBatchTransactional(db, "INSERT INTO trees (name) VALUES (?)", batch: trees.map { name in [.text(name)] })
+// }
+// ```
+
+// The other tasks of a shared connection wait for one group.
+let myGroupLists: Int = 256
+
+impl MySqlConn {
+    func runEach(_ sqlText: String, _ batch: [[sql.SqlValue]]) -> Result<Int, sql.SqlError> {
+        var total = 0
+        var at = 0
+        while at < batch.count {
+            let end = if batch.count - at > myGroupLists { at + myGroupLists } else { batch.count }
+            let group = batch.slice(at..<end)
+            total += self.statement(sqlText) { wire in
+                wire.runGroup(sqlText, group) { self.starts(sqlText, on: wire) }
+            }?
+            at = end
+        }
+        return .ok(total)
+    }
+}
+
+impl MySqlWire {
+    // `refuse` says before each list whether the statement still has its transaction. Some
+    // statements commit it.
+    func runGroup(
+        _ sqlText: String, _ lists: [[sql.SqlValue]], refuse: () -> Result<sql.SqlError?, sql.SqlError>
+    ) -> Result<connections.Reply<Int, sql.SqlError>, sql.SqlError> {
+        let (native, first) = match self.bind(sqlText, lists[0]) {
+            case let .ok(bound) => bound
+            case let .err(refused) => { return .ok(.refused(refused)) }
+        }
+        let statement = match self.prepare(native, first)? {
+            case let .answer(statement) => statement
+            case let .refused(error) => { return .ok(.refused(error)) }
+        }
+        var total = 0
+        var refusal: sql.SqlError? = nil
+        for list in lists {
+            refusal = refuse()?
+            if refusal.isSome { break }
+            match self.bind(sqlText, list) {
+                case let .ok((_, values)) => {
+                    writePacket(self.stream, seq: 0, payload: buildStmtExecutePayload(statement, values))?
+                    match self.readQueryResult(.binary)? {
+                        case let .answer(result) => { total += result.rowsAffected }
+                        case let .refused(error) => { refusal = .some(error) }
+                    }
+                }
+                case let .err(error) => { refusal = .some(error) }
+            }
+            if refusal.isSome { break }
+        }
+        self.closeStatement(statement)?
+        return .ok(if let error = refusal { .refused(error) } else { .answer(total) })
+    }
+}

@@ -474,13 +474,28 @@ pub enum SqlValue {
     Blob(Vec<u8>),
 }
 
-/// Parses `params_wire` (`param_count_u32_be` followed by tagged values).
-/// Empty `wire` is accepted as zero parameters.
-pub fn parse_sql_params_wire(wire: &[u8]) -> Result<Vec<SqlValue>, &'static str> {
-    if wire.is_empty() {
-        return Ok(Vec::new());
-    }
+/// Values for one statement.
+#[derive(Debug, PartialEq)]
+pub struct SqlBindings {
+    /// Where the connection keeps the prepared statement, if it does.
+    pub place: Option<usize>,
+    /// The statement runs once for each list. There is at least one.
+    pub lists: Vec<Vec<SqlValue>>,
+}
+
+/// Parses the place of the statement, or -1, as an `i32`, and then the lists
+/// of its values. Each list has a `u32` count followed by tagged values.
+pub fn parse_sql_bindings(wire: &[u8]) -> Result<SqlBindings, &'static str> {
     let mut r = WireReader::new(wire);
+    let place = usize::try_from(r.read_u32_be()?.cast_signed()).ok();
+    let mut lists = vec![parse_sql_values(&mut r)?];
+    while r.remaining() != 0 {
+        lists.push(parse_sql_values(&mut r)?);
+    }
+    Ok(SqlBindings { place, lists })
+}
+
+fn parse_sql_values(r: &mut WireReader<'_>) -> Result<Vec<SqlValue>, &'static str> {
     let count = r.read_u32_be()? as usize;
     if count > MAX_WIRE_ITEMS {
         return Err("sql parameter count exceeds maximum");
@@ -498,17 +513,15 @@ pub fn parse_sql_params_wire(wire: &[u8]) -> Result<Vec<SqlValue>, &'static str>
         };
         params.push(val);
     }
-    if r.remaining() != 0 {
-        return Err("trailing bytes in sql params wire");
-    }
     Ok(params)
 }
 
-/// Encodes a slice of `SqlValue` bind parameters into `params_wire`.
+/// Encodes one list of values for a statement without a place.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn encode_sql_params_wire(params: &[SqlValue]) -> Result<Vec<u8>, &'static str> {
     let count = u32::try_from(params.len()).map_err(|_| "sql parameter count exceeds u32")?;
-    let mut w = WireWriter::with_capacity(params.len().saturating_mul(12).saturating_add(4));
+    let mut w = WireWriter::with_capacity(params.len().saturating_mul(12).saturating_add(8));
+    w.push_u32_be(u32::MAX);
     w.push_u32_be(count);
     for val in params {
         encode_sql_value(&mut w, val)?;

@@ -1,0 +1,82 @@
+// A batch sends its text once for each group, and in a transaction many lists at once. These
+// tests count the messages.
+
+class PgBatchServer { let tags: Mutex<[Int]> = Mutex([]) }
+
+impl PgBatchServer {
+    // Answers in a transaction or outside. The list with the number `failsAt` fails.
+    func serve(_ stream: connections.WireStream, failsAt: Int) {
+        var status: UInt8 = 73
+        var runs = 0
+        var skips = false
+        while case let .ok((tag, payload)) = readBackendMessage(stream) {
+            _ = self.tags.update { old in old.appending(Int(tag)) }
+            if tag == 81 {
+                let text = String.fromUtf8Lossy(payload)
+                status = if text.hasPrefix("BEGIN") { 84 } else { 73 }
+                pgSendCmdComplete(stream, "DONE")
+                pgSendReady(stream, status: status)
+            } else if tag == 69 && !skips {
+                runs += 1
+                skips = runs == failsAt
+                if skips { pgSendError(stream, code: "23505", msg: "duplicate key") } else { pgSendCmdComplete(stream, "INSERT 0 1") }
+            } else if tag == 83 {
+                if skips && status == 84 { status = 69 }
+                skips = false
+                pgSendReady(stream, status: status)
+            }
+        }
+    }
+
+    func count(_ tag: Int) -> Int { self.tags.read().filter { seen in seen == tag }.count }
+}
+
+func onPgBatchServer(failsAt: Int = 0, _ body: (PostgresConn, PgBatchServer) -> Void) {
+    let (client, peer) = connections.WireStream.memoryPair()
+    let server = PgBatchServer()
+    withScope { scope in
+        scope.spawn { server.serve(peer, failsAt: failsAt) }
+        let db = sharedPgConn(client)
+        body(db, server)
+        db.close()
+    }
+}
+
+func pgLists(_ count: Int) -> [[sql.SqlValue]] { (0..<count).stream().map { i -> [sql.SqlValue] in [.int(i)] }.toArray() }
+
+@Test
+func pgBatchNeedsFewRoundTripsInATransaction() {
+    let insert = "INSERT INTO birds VALUES ($1)"
+    onPgBatchServer { db, server in
+        #expect(sql.execBatchTransactional(db, insert, batch: pgLists(300)) == .ok(300))
+        // Two groups. The first list of each travels alone.
+        #expect([server.count(80), server.count(66), server.count(83)] == [2, 300, 4])
+    }
+    onPgBatchServer { db, server in
+        #expect(sql.execBatch(db, insert, batch: pgLists(300)) == .ok(300))
+        #expect([server.count(80), server.count(66), server.count(83)] == [2, 300, 300])
+    }
+    // Another type needs the text again.
+    onPgBatchServer { db, server in
+        #expect(sql.execBatch(db, insert, batch: [[.int(1)], [.text("2")], [.text("3")]]) == .ok(3))
+        #expect(server.count(80) == 2)
+    }
+}
+
+@Test
+func pgBatchStopsAtTheFirstError() {
+    let insert = "INSERT INTO birds VALUES ($1)"
+    onPgBatchServer(failsAt: 3) { db, server in
+        guard case .err(.constraint(_)) = sql.execBatch(db, insert, batch: pgLists(9)) else {
+            #expect(false)
+            return
+        }
+        // Without a transaction the later lists would be stored.
+        #expect(server.count(66) == 3)
+    }
+    onPgBatchServer(failsAt: 3) { db, server in
+        #expect(sql.execBatchTransactional(db, insert, batch: pgLists(9)).isErr && server.count(83) == 2)
+        // The connection has read the whole answer.
+        #expect(sql.execBatch(db, insert, batch: pgLists(1)) == .ok(1))
+    }
+}

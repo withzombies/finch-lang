@@ -15,8 +15,8 @@ use finch_abi::ObjHeader;
 
 use crate::batteries_sys::sqlite_place;
 use crate::batteries_sys::wire_sys::{
-    SqlValue, alloc_err_wire, alloc_ok_wire, alloc_u8_array_handle, parse_sql_params_wire,
-    validate_no_nul,
+    SqlBindings, SqlValue, alloc_err_wire, alloc_ok_wire, alloc_u8_array_handle,
+    parse_sql_bindings, validate_no_nul,
 };
 #[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
 use crate::batteries_sys::wire_sys::{
@@ -160,8 +160,8 @@ mod os_impl {
     use crate::batteries::registry::Registry;
     use crate::batteries_sys::sqlite_place as place;
     use crate::batteries_sys::sqlite_rows::{
-        Api, Connection, End, OpenRows, OwnedStmt, SQLITE_DONE, SQLITE_OK, SQLITE_ROW, read_block,
-        read_row,
+        Api, Connection, End, Kept, OpenRows, OwnedStmt, SQLITE_DONE, SQLITE_OK, SQLITE_ROW,
+        read_block, read_row,
     };
 
     use super::*;
@@ -201,6 +201,8 @@ mod os_impl {
             pz_tail: *mut *const c_char,
         ) -> c_int;
         fn sqlite3_finalize(stmt: *mut Sqlite3Stmt) -> c_int;
+        fn sqlite3_reset(stmt: *mut Sqlite3Stmt) -> c_int;
+        fn sqlite3_clear_bindings(stmt: *mut Sqlite3Stmt) -> c_int;
         fn sqlite3_step(stmt: *mut Sqlite3Stmt) -> c_int;
         fn sqlite3_busy_timeout(db: *mut Sqlite3Db, millis: c_int) -> c_int;
         fn sqlite3_progress_handler(
@@ -265,6 +267,17 @@ mod os_impl {
             // SAFETY: As in `Api`.
             // KANI: proof_sqlite_open_statement
             let _ = unsafe { sqlite3_close_v2(db) };
+        }
+        // SAFETY: `stmt` is live, and no other thread uses its connection.
+        // KANI: proof_sqlite_kept_statement
+        unsafe fn reset(stmt: Self::Stmt) {
+            // The result repeats the error of the last step.
+            // SAFETY: As in `Api`.
+            // KANI: proof_sqlite_kept_statement
+            unsafe {
+                let _ = sqlite3_reset(stmt);
+                let _ = sqlite3_clear_bindings(stmt);
+            }
         }
         // SAFETY: `stmt` is live, and no other thread uses its connection.
         // KANI: proof_sqlite_block_copies
@@ -784,8 +797,9 @@ mod os_impl {
         }
     }
 
-    /// Prepares the statement at `offset` and binds `params`. Returns it, or
-    /// None for a comment or an empty statement, and the offset of the next.
+    /// Prepares the statement at `offset` for `given` values, or as a part of a
+    /// batch. Returns it, or None for a comment or an empty statement, and the
+    /// offset of the next.
     ///
     /// # Safety
     /// `db` is live, and the caller holds the mutex of its connection for as
@@ -796,8 +810,10 @@ mod os_impl {
         budget: &StatementBudget,
         sql: &[u8],
         offset: usize,
-        params: Option<&[SqlValue]>,
+        given: Option<usize>,
     ) -> Result<(Option<Prepared>, usize), (u8, String)> {
+        #[cfg(test)]
+        tests::PREPARED.set(tests::PREPARED.get() + 1);
         let rem = sql.get(offset..).unwrap_or_default();
         let n_byte = c_int::try_from(rem.len())
             .map_err(|_| (SQL_BRIDGE_INPUT, "SQL text exceeds c_int length".to_owned()))?;
@@ -821,91 +837,69 @@ mod os_impl {
         if raw_stmt.is_null() {
             return Ok((None, next));
         }
-        let prepared = Prepared {
-            // SAFETY: SQLite just made this statement, and nobody else has it.
-            // KANI: proof_sqlite_open_statement
-            _owner: unsafe { OwnedStmt::new(raw_stmt) },
-            stmt: raw_stmt,
-        };
+        // SAFETY: SQLite just made this statement, and nobody else has it.
+        // KANI: proof_sqlite_open_statement
+        let owner = unsafe { OwnedStmt::new(raw_stmt) };
         // SQLite reads a parameter without a value as NULL, such as `:id`,
         // which Finch has no way to bind.
         // SAFETY: `raw_stmt` is a live prepared statement.
         // KANI: proof_batt_sys_sqlite_tlv_and_flags
         let wanted = unsafe { sqlite3_bind_parameter_count(raw_stmt) };
-        let given = params.map_or(0, <[SqlValue]>::len);
-        if usize::try_from(wanted).unwrap_or(0) > given {
-            return Err((
-                SQL_BRIDGE_STATEMENT,
-                format!(
-                    "the statement has {wanted} parameters and {given} values were given; write parameters as $1 or ?"
-                ),
-            ));
+        let wanted = usize::try_from(wanted).unwrap_or(0);
+        check_count(wanted, given.unwrap_or(0))?;
+        // SQLite finds the boundary even for triggers with semicolons
+        // inside their body. Reject another statement before stepping.
+        if given.is_some() && sql_tokens(sql.get(next..).unwrap_or_default()).any(|t| t != b";") {
+            return Err(extra_statement());
         }
-        if let Some(bindings) = params {
-            // SQLite finds the boundary even for triggers with semicolons
-            // inside their body. Reject another statement before stepping.
-            if sql_tokens(sql.get(next..).unwrap_or_default()).any(|t| t != b";") {
-                return Err(extra_statement());
-            }
-            // SAFETY: `db` and `raw_stmt` are live.
-            // KANI: proof_batt_sys_sqlite_tlv_and_flags
-            unsafe { bind_params(db, raw_stmt, bindings)? };
-        }
+        let prepared = Prepared {
+            owner,
+            stmt: raw_stmt,
+            wanted,
+        };
         Ok((Some(prepared), next))
     }
 
     struct Prepared {
-        _owner: OwnedStmt<System>,
+        owner: OwnedStmt<System>,
         stmt: *mut Sqlite3Stmt,
+        wanted: usize,
     }
 
-    pub(super) fn query_db(
-        db_id: i64,
-        sql: &str,
-        params: Option<&[SqlValue]>,
-    ) -> Result<Vec<u8>, (u8, String)> {
-        let shared = CONNECTIONS.get(db_id).ok_or_else(|| unknown(db_id))?;
-        let mut guard = lock(&shared)?;
-        let SqliteConn { conn, busy_ms } = &mut *guard;
-        conn.clear();
-        let db = conn.db();
-
-        let sql_bytes = sql.as_bytes();
-        if params.is_some() && pragma_has_tail(sql_bytes) {
-            return Err(extra_statement());
+    fn check_count(wanted: usize, given: usize) -> Result<(), (u8, String)> {
+        if wanted <= given {
+            return Ok(());
         }
-        let mut offset: usize = 0;
-        let mut total_changes: i64 = 0;
-        let mut last_rowid: i64 = 0;
-        let mut final_cols: Vec<String> = Vec::new();
-        let mut final_rows: Vec<Vec<SqlValue>> = Vec::new();
+        Err((
+            SQL_BRIDGE_STATEMENT,
+            format!(
+                "the statement has {wanted} parameters and {given} values were given; write parameters as $1 or ?"
+            ),
+        ))
+    }
 
-        while let Some(rem) = sql_bytes.get(offset..) {
-            if rem.iter().all(|b| b.is_ascii_whitespace()) {
-                break;
-            }
-            // SAFETY: `db` is live, and `guard` holds its mutex until the end.
-            // KANI: proof_sqlite_wait_budget
-            let mut budget =
-                unsafe { StatementBudget::install(db, busy_ms, rem, params.is_some()) }?;
-            // SAFETY: As above.
-            // KANI: proof_batt_sys_sqlite_tlv_and_flags
-            let (prepared, next_offset) =
-                unsafe { prepare(db, &budget, sql_bytes, offset, params) }?;
-            let Some(prepared) = prepared else {
-                if next_offset <= offset {
-                    break;
-                }
-                offset = next_offset;
-                continue;
-            };
-            let stmt = prepared.stmt;
-            // SAFETY: `stmt` is live.
-            // KANI: proof_batt_sys_sqlite_tlv_and_flags
-            if place::is_trial() && unsafe { sqlite3_stmt_readonly(stmt) } == 0 {
-                return Err(begin_again());
-            }
+    /// What the statements of one call did.
+    #[derive(Default)]
+    struct Outcome {
+        changes: i64,
+        last_rowid: i64,
+        columns: Vec<String>,
+        rows: Vec<Vec<SqlValue>>,
+    }
 
+    impl Outcome {
+        /// Runs a statement to its end. It must be ready to start.
+        ///
+        /// # Safety
+        /// `stmt` and `db` are live, and the caller holds the mutex of the
+        /// connection.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        unsafe fn run(
+            &mut self,
+            db: *mut Sqlite3Db,
+            stmt: *mut Sqlite3Stmt,
+            budget: &mut StatementBudget,
+        ) -> Result<(), (u8, String)> {
             // SAFETY: `db` is live.
             // KANI: proof_batt_sys_sqlite_tlv_and_flags
             let changes_before = unsafe { sqlite3_total_changes(db) };
@@ -932,10 +926,6 @@ mod os_impl {
                 // KANI: proof_sqlite_block_copies
                 rows.push(unsafe { read_row::<System>(stmt, cols) }?);
             }
-
-            // Finalize statement before reading `changes` / `last_insert_rowid` or preparing next.
-            drop(prepared);
-
             // `changes` keeps the count of an earlier INSERT, UPDATE or DELETE
             // after any other statement. The total tells whether this one counts.
             // SAFETY: `db` is live.
@@ -944,24 +934,145 @@ mod os_impl {
                 // SAFETY: `db` is live.
                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
                 let ch = unsafe { sqlite3_changes(db) };
-                total_changes = total_changes.saturating_add(i64::from(ch));
+                self.changes = self.changes.saturating_add(i64::from(ch));
                 // SAFETY: `db` is live.
                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                last_rowid = unsafe { sqlite3_last_insert_rowid(db) };
+                self.last_rowid = unsafe { sqlite3_last_insert_rowid(db) };
             }
             if let Some(cols) = cols.filter(|cols| !cols.is_empty()) {
-                final_cols = cols;
-                final_rows = rows;
+                self.columns = cols;
+                self.rows = rows;
             }
-
-            if params.is_some() || next_offset <= offset {
-                break;
-            }
-            offset = next_offset;
+            Ok(())
         }
 
-        encode_sql_result_wire(total_changes, last_rowid, &final_cols, &final_rows)
-            .map_err(|m| (SQL_BRIDGE_FAILURE, m.to_owned()))
+        fn encoded(&self) -> Result<Vec<u8>, (u8, String)> {
+            encode_sql_result_wire(self.changes, self.last_rowid, &self.columns, &self.rows)
+                .map_err(|m| (SQL_BRIDGE_FAILURE, m.to_owned()))
+        }
+    }
+
+    pub(super) fn query_db(
+        db_id: i64,
+        sql: &str,
+        bindings: Option<&SqlBindings>,
+    ) -> Result<Vec<u8>, (u8, String)> {
+        let shared = CONNECTIONS.get(db_id).ok_or_else(|| unknown(db_id))?;
+        let mut guard = lock(&shared)?;
+        let SqliteConn { conn, busy_ms } = &mut *guard;
+        conn.clear();
+        match bindings {
+            Some(bindings) => query_one(conn, busy_ms, sql, bindings),
+            None => query_batch(conn.db(), busy_ms, sql),
+        }
+    }
+
+    /// Runs one statement for each list of values. A lock that another
+    /// connection holds is reported only for a single list, because the caller
+    /// then tries again from the start.
+    fn query_one(
+        conn: &mut Connection<System>,
+        busy_ms: &Cell<Option<c_int>>,
+        sql: &str,
+        bindings: &SqlBindings,
+    ) -> Result<Vec<u8>, (u8, String)> {
+        let db = conn.db();
+        let text = sql.as_bytes();
+        if pragma_has_tail(text) {
+            return Err(extra_statement());
+        }
+        let found = bindings.place.and_then(|place| conn.reuse(place, sql));
+        // SAFETY: `db` is live, and the caller holds its mutex until the end.
+        // KANI: proof_sqlite_wait_budget
+        let mut budget =
+            unsafe { StatementBudget::install(db, busy_ms, text, bindings.lists.len() == 1) }?;
+        let given = bindings.lists.iter().map(Vec::len).min().unwrap_or(0);
+        let mut offset = 0;
+        let kept = match found {
+            Some(kept) => Some(kept),
+            None => loop {
+                // SAFETY: As above.
+                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                let (prepared, next) = unsafe { prepare(db, &budget, text, offset, Some(given)) }?;
+                if let Some(Prepared { owner, wanted, .. }) = prepared {
+                    break Some(Kept {
+                        text: sql.to_owned(),
+                        stmt: owner,
+                        wanted,
+                    });
+                }
+                if next <= offset || next >= text.len() {
+                    break None;
+                }
+                offset = next;
+            },
+        };
+        let mut outcome = Outcome::default();
+        let Some(kept) = kept else {
+            return outcome.encoded();
+        };
+        let Some(stmt) = kept.stmt.get() else {
+            return outcome.encoded();
+        };
+        check_count(kept.wanted, given)?;
+        // A PRAGMA can do its work while it is prepared.
+        let place = bindings.place.filter(|_| pragma_tokens(text).is_none());
+        // SAFETY: `stmt` is live.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        if place::is_trial() && unsafe { sqlite3_stmt_readonly(stmt) } == 0 {
+            if let Some(place) = place {
+                conn.retain(place, kept);
+            }
+            return Err(begin_again());
+        }
+        for (at, values) in bindings.lists.iter().enumerate() {
+            if at > 0 {
+                kept.stmt.reset();
+            }
+            // SAFETY: `db` and `stmt` are live, and the statement is not running.
+            // KANI: proof_batt_sys_sqlite_tlv_and_flags
+            unsafe {
+                bind_params(db, stmt, values)?;
+                outcome.run(db, stmt, &mut budget)?;
+            }
+        }
+        if let Some(place) = place {
+            conn.retain(place, kept);
+        }
+        outcome.encoded()
+    }
+
+    /// Runs every statement of the text.
+    fn query_batch(
+        db: *mut Sqlite3Db,
+        busy_ms: &Cell<Option<c_int>>,
+        sql: &str,
+    ) -> Result<Vec<u8>, (u8, String)> {
+        let text = sql.as_bytes();
+        let mut outcome = Outcome::default();
+        let mut offset: usize = 0;
+        while let Some(rem) = text.get(offset..) {
+            if rem.iter().all(|b| b.is_ascii_whitespace()) {
+                break;
+            }
+            // SAFETY: `db` is live, and the caller holds its mutex until the end.
+            // KANI: proof_sqlite_wait_budget
+            let mut budget = unsafe { StatementBudget::install(db, busy_ms, rem, false) }?;
+            // SAFETY: As above.
+            // KANI: proof_batt_sys_sqlite_tlv_and_flags
+            let (prepared, next) = unsafe { prepare(db, &budget, text, offset, None) }?;
+            if let Some(prepared) = prepared {
+                // SAFETY: Both are live. The statement ends after this block,
+                // and before the next one is prepared.
+                // KANI: proof_batt_sys_sqlite_tlv_and_flags
+                unsafe { outcome.run(db, prepared.stmt, &mut budget)? };
+            }
+            if next <= offset {
+                break;
+            }
+            offset = next;
+        }
+        outcome.encoded()
     }
 
     /// Starts one statement and reads its first rows. A lock that another
@@ -988,19 +1099,18 @@ mod os_impl {
         let prepared = loop {
             // SAFETY: As above.
             // KANI: proof_batt_sys_sqlite_tlv_and_flags
-            let (found, next) = unsafe { prepare(db, &budget, text, offset, Some(params)) }?;
+            let (found, next) = unsafe { prepare(db, &budget, text, offset, Some(params.len())) }?;
             if found.is_some() || next <= offset || next >= text.len() {
                 break found;
             }
             offset = next;
         };
-        let Some(Prepared {
-            _owner: owner,
-            stmt,
-        }) = prepared
-        else {
+        let Some(Prepared { owner, stmt, .. }) = prepared else {
             return encoded(encode_sql_columns(0, &[]), &[], &End::Done);
         };
+        // SAFETY: `db` and `stmt` are live, and the statement is not running.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        unsafe { bind_params(db, stmt, params) }?;
         // SAFETY: `stmt` is live.
         // KANI: proof_batt_sys_sqlite_tlv_and_flags
         let writes = unsafe { sqlite3_stmt_readonly(stmt) } == 0;
@@ -1136,6 +1246,40 @@ mod os_impl {
         head.and_then(|head| encode_sql_block(head, rows, *end == End::Full, failure))
             .map_err(|m| (SQL_BRIDGE_FAILURE, m.to_owned()))
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        thread_local! {
+            /// How many statements this thread has prepared.
+            pub(super) static PREPARED: Cell<usize> = const { Cell::new(0) };
+        }
+
+        #[test]
+        fn a_statement_with_a_place_is_prepared_once() -> Result<(), (u8, String)> {
+            let id = open_db(":memory:", map_sqlite_open_flags(2).unwrap_or(0))?;
+            query_db(id, "CREATE TABLE birds (n INT)", None)?;
+            let run = |text: &str, place, lists: &[i64]| {
+                let before = PREPARED.get();
+                let lists = lists.iter().map(|&n| vec![SqlValue::Int(n)]).collect();
+                query_db(id, text, Some(&SqlBindings { place, lists }))
+                    .map(|_| PREPARED.get() - before)
+            };
+            let insert = "INSERT INTO birds VALUES (?1)";
+            assert_eq!(run(insert, Some(0), &[1, 2, 3])?, 1);
+            assert_eq!(run(insert, Some(0), &[4])?, 0);
+            // Another text at the same place, and a statement without one.
+            assert_eq!(run("DELETE FROM birds WHERE n = ?1", Some(0), &[4])?, 1);
+            assert_eq!(run(insert, Some(0), &[5])?, 1);
+            assert_eq!(run(insert, None, &[6])?, 1);
+            assert_eq!(run(insert, Some(0), &[7])?, 0);
+            // An error ends the statement.
+            assert!(run("INSERT INTO birds VALUES (abs(?1))", Some(1), &[i64::MIN]).is_err());
+            assert_eq!(run("INSERT INTO birds VALUES (abs(?1))", Some(1), &[8])?, 1);
+            close_db(id)
+        }
+    }
 }
 
 #[cfg(any(not(any(target_os = "macos", target_os = "linux")), miri, kani))]
@@ -1186,7 +1330,7 @@ mod os_impl {
     pub(super) fn query_db(
         db_id: i64,
         _sql: &str,
-        _params: Option<&[SqlValue]>,
+        _bindings: Option<&SqlBindings>,
     ) -> Result<Vec<u8>, (u8, String)> {
         if db_id <= 0 {
             return Err((SQL_BRIDGE_INPUT, "invalid sqlite db_id".to_owned()));
@@ -1259,8 +1403,9 @@ fn dispose_db(db_id: i64) -> i64 {
 }
 
 buffer_export! {
-    /// An empty wire selects `execBatch`. A 32-bit count followed by bindings
-    /// selects one statement, including when the count is zero.
+    /// An empty wire selects `execBatch`. Otherwise it is one statement. Its
+    /// wire has a place for the prepared statement and one or more lists of
+    /// values, as in `parse_sql_bindings`.
     fn rt_sqlite_query(
         db_id: i64,
         sql: input,
@@ -1270,26 +1415,26 @@ buffer_export! {
 
 fn sqlite_query(db_id: i64, sql: Input<'_>, params_wire: Input<'_>) -> *mut ObjHeader {
     wire_of(|| {
-        let (sql, params) = statement(sql, params_wire)?;
+        let (sql, bindings) = statement(sql, params_wire)?;
         // A batch can write, so it never begins twice.
-        sqlite_place::run(params.is_some(), move || {
-            os_impl::query_db(db_id, &sql, params.as_deref())
+        sqlite_place::run(bindings.is_some(), move || {
+            os_impl::query_db(db_id, &sql, bindings.as_ref())
         })
     })
 }
 
 /// The checked text and the bindings, or None for a batch.
-type Statement = (String, Option<Vec<SqlValue>>);
+type Statement = (String, Option<SqlBindings>);
 
 fn statement(sql: Input<'_>, params_wire: Input<'_>) -> Result<Statement, (u8, String)> {
     let input = |message: &str| (SQL_BRIDGE_INPUT, message.to_owned());
     let sql = sql.owned_text().map_err(input)?;
     validate_no_nul(&sql).map_err(|message| (SQL_BRIDGE_STATEMENT, message.to_owned()))?;
-    let params = match params_wire.bytes() {
+    let bindings = match params_wire.bytes() {
         [] => None,
-        bytes => Some(parse_sql_params_wire(bytes).map_err(input)?),
+        bytes => Some(parse_sql_bindings(bytes).map_err(input)?),
     };
-    Ok((sql, params))
+    Ok((sql, bindings))
 }
 
 fn wire_of(answer: impl FnOnce() -> Result<Vec<u8>, (u8, String)>) -> *mut ObjHeader {
@@ -1320,7 +1465,8 @@ fn sqlite_rows_open(
     may_write: u8,
 ) -> *mut ObjHeader {
     wire_of(|| {
-        let (sql, params) = statement(sql, params_wire)?;
+        let (sql, bindings) = statement(sql, params_wire)?;
+        let params = bindings.and_then(|b| b.lists.into_iter().next());
         let params = params.unwrap_or_default();
         sqlite_place::run(true, move || {
             os_impl::rows_open(db_id, &sql, &params, may_write != 0)

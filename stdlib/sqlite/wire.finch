@@ -67,10 +67,15 @@ func decodeWireError(_ wire: [UInt8]) -> sql.SqlError {
     return classifySqliteError(code, String.fromUtf8Lossy(msgBytes))
 }
 
-func encodeParamsWire(_ params: [sql.SqlValue]) -> [UInt8] {
-    // A single statement always carries a 32-bit count, even when zero.
-    // Only execBatch passes an empty buffer to rt_sqlite_query.
+// The place of a statement in the cache of its connection, or -1, and then one or more lists of
+// values. Only execBatch passes an empty buffer to rt_sqlite_query.
+func startBindings(_ place: Int) -> bytes.ByteWriter {
     let w = bytes.ByteWriter.empty()
+    w.writeI32BE(Int32(place))
+    return w
+}
+
+func writeValues(_ w: bytes.ByteWriter, _ params: [sql.SqlValue]) {
     w.writeU32BE(UInt32(params.count))
     for param in params {
         match param {
@@ -102,7 +107,6 @@ func encodeParamsWire(_ params: [sql.SqlValue]) -> [UInt8] {
             }
         }
     }
-    return w.toBytes()
 }
 
 func mapPack<T>(_ res: Result<T, bytes.PackError>, _ msg: String) -> Result<T, sql.SqlError> {

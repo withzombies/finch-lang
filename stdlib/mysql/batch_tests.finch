@@ -1,0 +1,63 @@
+// A batch prepares its statement once for each group. These tests count the commands.
+
+class MyBatchServer {
+    let commands: Mutex<[Int]> = Mutex([])
+    let runs: Atomic<Int> = Atomic(0)
+}
+
+impl MyBatchServer {
+    // Fails at the execution with the number `failsAt`.
+    func serve(_ stream: connections.WireStream, failsAt: Int) {
+        while case let .ok((_, packet)) = readPacket(stream) {
+            let command = packet[0]
+            _ = self.commands.update { old in old.appending(Int(command)) }
+            if command == COM_STMT_PREPARE {
+                // One parameter and no column.
+                _ = writePacket(stream, seq: 1, payload: [0, 7, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0])
+                _ = writePacket(stream, seq: 2, payload: myBuildColDef("?", colType: MYSQL_TYPE_VAR_STRING))
+            } else if command == COM_PING {
+                _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0))
+            } else if command == COM_STMT_EXECUTE {
+                let isBad = self.runs.add(1) == failsAt
+                _ = writePacket(stream, seq: 1, payload: if isBad {
+                    myBuildErrPacket(code: 1062, state: "23000", msg: "Duplicate entry")
+                } else {
+                    myBuildOkPacket(affected: 1, lastId: 0)
+                })
+            }
+        }
+    }
+
+    func count(_ command: UInt8) -> Int { self.commands.read().filter { seen in seen == Int(command) }.count }
+}
+
+func onMyBatchServer(failsAt: Int = 0, _ body: (MySqlConn, MyBatchServer) -> Void) {
+    let (client, peer) = connections.WireStream.memoryPair()
+    let server = MyBatchServer()
+    withScope { scope in
+        scope.spawn { server.serve(peer, failsAt: failsAt) }
+        let db = sharedMyConn(client)
+        body(db, server)
+        db.close()
+    }
+}
+
+@Test
+func mysqlBatchPreparesOncePerGroup() {
+    onMyBatchServer { db, server in
+        let lists = (0..<300).stream().map { i -> [sql.SqlValue] in [.int(i)] }.toArray()
+        #expect(sql.execBatch(db, "INSERT INTO birds VALUES ($1)", batch: lists) == .ok(300))
+        // The server does not answer the last command, so ask for an answer after it.
+        #expect(db.ping().isOk)
+        #expect([server.count(COM_STMT_PREPARE), server.count(COM_STMT_EXECUTE), server.count(COM_STMT_CLOSE)] == [2, 300, 2])
+    }
+    // The lists before an error have run, and those after it have not.
+    onMyBatchServer(failsAt: 3) { db, server in
+        let lists = (0..<9).stream().map { i -> [sql.SqlValue] in [.int(i)] }.toArray()
+        guard case .err(.constraint(_)) = sql.execBatch(db, "INSERT INTO birds VALUES (?)", batch: lists) else {
+            #expect(false)
+            return
+        }
+        #expect(db.ping().isOk && server.count(COM_STMT_EXECUTE) == 3 && server.count(COM_STMT_CLOSE) == 1)
+    }
+}

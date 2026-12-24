@@ -1,0 +1,131 @@
+// Run one statement for many lists of values. The server reads its text once for each group. In
+// a transaction the lists of a group travel together, so a batch needs few round trips.
+// ```finch
+// import postgres
+// import sql
+//
+// func plant(_ db: postgres.PostgresPool, _ trees: [String]) -> Result<Int, sql.SqlError> {
+//     sql.execBatchTransactional(db, "INSERT INTO trees (name) VALUES ($1)", batch: trees.map { name in [.text(name)] })
+// }
+// ```
+
+// The other tasks of a shared connection wait for one group.
+let pgGroupLists: Int = 256
+
+// The server answers while it reads. So many bytes and the short answers to them always fit
+// between the two, and none of them waits for the other.
+let pgGroupBytes: Int = 32_768
+
+impl PostgresConn {
+    func runEach(_ sqlText: String, _ batch: [[sql.SqlValue]]) -> Result<Int, sql.SqlError> {
+        var total = 0
+        var at = 0
+        while at < batch.count {
+            let end = if batch.count - at > pgGroupLists { at + pgGroupLists } else { batch.count }
+            let group = batch.slice(at..<end)
+            total += self.statement(sqlText) { wire in
+                match self.nativeStatement(sqlText) {
+                    case let .ok(native) => wire.runGroup(native, group, together: self.needsTransaction)
+                    case let .err(refused) => .ok(.refused(refused))
+                }
+            }?
+            at = end
+        }
+        return .ok(total)
+    }
+}
+
+impl PostgresWire {
+    // An error undoes a transaction anyway, so there the lists after it can be on their way.
+    // Elsewhere the lists before an error are stored and those after it must not run.
+    func runGroup(
+        _ native: sql.NativeStatement, _ lists: [[sql.SqlValue]], together: Bool
+    ) -> Result<connections.Reply<Int, sql.SqlError>, sql.SqlError> {
+        var total = 0
+        var at = 0
+        var parsed: [Int]? = nil
+        // The answer to the first list tells. Rows could fill the way back.
+        var returnsRows = true
+        while at < lists.count {
+            let most = if together && !returnsRows { lists.count - at } else { 1 }
+            let out = bytes.ByteWriter.empty()
+            var size = 0
+            var refusal: sql.SqlError? = nil
+            while size < most && out.count() < pgGroupBytes {
+                match pgBind(native, lists[at + size]) {
+                    case let .ok((oids, cells)) => {
+                        // The types come from the values, and a text belongs to its types.
+                        if parsed != .some(oids) { writeParse(out, native.text, oids: oids) }
+                        parsed = .some(oids)
+                        writeRun(out, cells: cells, describe: at == 0)
+                        size += 1
+                    }
+                    case let .err(error) => { refusal = .some(error) }
+                }
+                if refusal.isSome { break }
+            }
+            if size > 0 {
+                out.writeBytes(writeFramed(83, []))
+                self.stream.writeAll(out.toBytes()).mapError { e in sql.sqlErrorFromIO(e) }?
+                match self.readCounts()? {
+                    case let .answer((count, hasRows)) => {
+                        total += count
+                        if at == 0 { returnsRows = hasRows }
+                    }
+                    case let .refused(error) => { return .ok(.refused(error)) }
+                }
+            }
+            if let error = refusal { return .ok(.refused(error)) }
+            at += size
+        }
+        return .ok(.answer(total))
+    }
+
+    // Reads up to the end of the reply. Returns the affected rows of all statements in it, and
+    // whether the server described rows.
+    func readCounts() -> Result<connections.Reply<(Int, Bool), sql.SqlError>, sql.SqlError> {
+        var total = 0
+        var hasRows = false
+        var failure: sql.SqlError? = nil
+        while true {
+            let arrived = readBackendMessages(self.stream)
+            // A server that ends the session says why before it hangs up.
+            if arrived.isErr, let reason = failure { return .err(reason) }
+            for (tag, payload) in arrived? {
+                match tag {
+                    case 67 => {
+                        // 'C' CommandComplete
+                        let text = readNullTermString(payload, at: 0).map { pair in pair.0 }.unwrapOr("")
+                        total += parseCommandCompleteRows(text)
+                    }
+                    case 69 => { if failure.isNone { failure = .some(parseErrorResponse(payload)) } }
+                    case 83 => { self.rememberSetting(payload)? }
+                    case 84 => { hasRows = true }
+                    case 90 => {
+                        // 'Z' ReadyForQuery
+                        self.rememberStatus(payload)
+                        return .ok(if let error = failure { .refused(error) } else { .answer((total, hasRows)) })
+                    }
+                    // The same messages without a result as in `readQueryCycle`, and rows.
+                    case 49 | 50 | 65 | 68 | 73 | 78 | 110 => {}
+                    case _ => { return .err(.protocolError(f"unexpected postgres message tag {Int(tag)}")) }
+                }
+            }
+        }
+        return .err(.closed)
+    }
+}
+
+// The types and the texts of the values.
+func pgBind(_ native: sql.NativeStatement, _ params: [sql.SqlValue]) -> Result<([Int], [[UInt8]?]), sql.SqlError> {
+    let values = native.bind(params)?
+    // The protocol counts parameters in 16 bits and the server refuses a message of 1 GiB.
+    if values.count > 65535 {
+        return .err(.syntax(f"PostgreSQL allows 65535 parameters in one statement, not {values.count}"))
+    }
+    let cells = values.map(pgEncodeParamText)
+    var size = native.text.utf8.count + 6 * values.count
+    for cell in cells { size += cell?.count ?? 0 }
+    if size > PG_MAX_MESSAGE { return .err(.syntax(f"a PostgreSQL statement with its parameters is limited to 1 GiB, not {size} bytes")) }
+    return .ok((values.map(pgParamOid), cells))
+}

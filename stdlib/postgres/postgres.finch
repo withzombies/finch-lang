@@ -98,6 +98,7 @@ class PostgresState {
     let serverParams: Mutex<[String: String]>
     let txStatus: Atomic<Int>
     let watch: sql.TransactionWatch = sql.TransactionWatch.create()
+    let statements: sql.StatementCache = sql.StatementCache.create(atMost: 32)
 }
 
 impl PostgresConn {
@@ -225,27 +226,24 @@ impl PostgresConn {
     func extendedMessages(
         _ sqlText: String, _ params: [sql.SqlValue], for session: sql.RowSession = .kept
     ) -> Result<[UInt8], sql.SqlError> {
-        // The server reports this setting at login and after each change.
-        let escapes = self.parameter("standard_conforming_strings") == .some("off")
-        let (queryText, values) = sql.bindPlaceholders(sqlText, params: params, for: .postgres, backslashEscapes: .some(escapes))?
-        refuseNul(queryText, "statement")?
-        // The protocol counts parameters in 16 bits and the server refuses a
-        // message of 1 GiB.
-        if values.count > 65535 {
-            return .err(.syntax(f"PostgreSQL allows 65535 parameters in one statement, not {values.count}"))
-        }
-        let cells = values.map(pgEncodeParamText)
-        var size = queryText.utf8.count + 6 * values.count
-        for cell in cells { size += cell?.count ?? 0 }
-        if size > PG_MAX_MESSAGE { return .err(.syntax(f"a PostgreSQL statement with its parameters is limited to 1 GiB, not {size} bytes")) }
-
+        let native = self.nativeStatement(sqlText)?
+        let (oids, cells) = pgBind(native, params)?
         let batch = bytes.ByteWriter.empty()
         if session == .once { writeStatement(batch, "BEGIN READ ONLY", oids: [], cells: [], describe: false) }
-        writeStatement(batch, queryText, oids: values.map(pgParamOid), cells: cells, describe: true)
+        writeStatement(batch, native.text, oids: oids, cells: cells, describe: true)
         if session == .once { writeStatement(batch, "COMMIT", oids: [], cells: [], describe: false) }
         // Sync ('S')
         batch.writeBytes(writeFramed(83, []))
         return .ok(batch.toBytes())
+    }
+
+    // The caller has the turn, because another task can change the setting before that.
+    func nativeStatement(_ sqlText: String) -> Result<sql.NativeStatement, sql.SqlError> {
+        // The server reports this setting at login and after each change.
+        let escapes = self.parameter("standard_conforming_strings") == .some("off")
+        let (native, _) = self.wire.state.statements.find(sqlText, for: .postgres, backslashEscapes: .some(escapes))?
+        refuseNul(native.text, "statement")?
+        return .ok(native)
     }
 
     // Check the state and send the statement in one turn, so that no other
@@ -388,6 +386,8 @@ impl PostgresWire {
 }
 
 impl sql.SqlExecutor for PostgresConn {
+    func executeEach(_ sqlText: String, batch: [[sql.SqlValue]]) -> Result<Int, sql.SqlError> { self.runEach(sqlText, batch) }
+
     func withRows<T, E>(
         _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,
         _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>

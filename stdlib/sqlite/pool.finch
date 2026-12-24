@@ -180,6 +180,16 @@ impl sql.SqlExecutor for SqlitePool {
         self.writing(sqlText) { limit in self.lend(for: sqlText, limit) { conn in conn.execute(sqlText, params: params) } }
     }
 
+    // Outside a transaction each list is stored on its own, and other writers can come between.
+    func executeEach(_ sqlText: String, batch: [[sql.SqlValue]]) -> Result<Int, sql.SqlError> {
+        if self.pool.isLending() {
+            return self.lend(for: sqlText, self.pool.waitLimit) { conn in conn.executeEach(sqlText, batch: batch) }
+        }
+        var total = 0
+        for params in batch { total += (self.execute(sqlText, params: params)?).rowsAffected }
+        return .ok(total)
+    }
+
     func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
         if !self.pool.isLending() {
             // A read never waits for a writer. `INSERT ... RETURNING` can find the file

@@ -68,6 +68,7 @@ func contract<DB: sql.SqlExecutor & Send>(
     report.check(label + " affected rows") { affectedRows(done(open(), "connect")?, w, prefix + "_counts") }
     report.check(label + " placeholders") { placeholders(done(open(), "connect")?) }
     report.check(label + " many parameters") { manyParameters(done(open(), "connect")?) }
+    report.check(label + " batches") { batches(done(open(), "connect")?, w, prefix + "_batches") }
     report.check(label + " decoding") { decoding(done(open(), "connect")?, w, prefix + "_birds") }
     report.check(label + " statement errors") { statementErrors(done(open(), "connect")?, w, prefix + "_errors") }
     report.check(label + " transactions") { transactions(done(open(), "connect")?, w, prefix + "_tx") }

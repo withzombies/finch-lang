@@ -44,6 +44,18 @@ impl SqlDialect {
     }
 }
 
+/// A statement in the placeholders of one dialect. Reading a text is much more work than
+/// binding values to it, so keep this for the next execution. `StatementCache` does that.
+pub struct NativeStatement {
+    /// The text for the server.
+    pub let text: String
+    // The parameter for each native one.
+    let order: [Int]
+    // How many values it takes.
+    let used: Int
+    let isInOrder: Bool
+}
+
 /// Rewrites portable `$1, $2` (repeats allowed) or positional `?` placeholders into
 /// `target`'s native syntax. Returns the rewritten SQL plus the zero-based source
 /// parameter index for each native parameter slot, in the order the driver must bind
@@ -58,22 +70,81 @@ impl SqlDialect {
 pub func rewritePlaceholders(
     _ query: String, to target: SqlDialect, backslashEscapes: Bool? = nil
 ) -> Result<(String, [Int]), SqlError> {
-    let raw = query.utf8.toArray()
-    let escapes = backslashEscapes ?? (target == .mysql)
-    // Each entry is the start and end of a placeholder and its number, or 0 for `?`.
+    let native = NativeStatement.parse(query, for: target, backslashEscapes: backslashEscapes)?
+    return .ok((native.text, native.order))
+}
+
+impl NativeStatement {
+    /// Reads `query` once and rewrites its placeholders. See `rewritePlaceholders`.
+    pub static func parse(
+        _ query: String, for target: SqlDialect, backslashEscapes: Bool? = nil
+    ) -> Result<NativeStatement, SqlError> {
+        let raw = query.utf8.toArray()
+        let marks = placeholders(in: raw, target, escapes: backslashEscapes ?? (target == .mysql))?
+        var parts: [String] = []
+        var order: [Int] = []
+        var start = 0
+        var count = 0
+        var used = 0
+        for (from, to, number) in marks {
+            if number == 0 && isDigitByte(byteAt(raw, to)) {
+                return .err(.syntax("numbered ?N placeholders are not portable; use $N"))
+            }
+            count += 1
+            let source = if number == 0 { count } else { number }
+            if source > used { used = source }
+            if number == 0 || target == .mysql { order = order.appending(source - 1) }
+            // What stands there can already be right.
+            if if number == 0 { target == .mysql } else { target == .postgres } { continue }
+            parts = parts.appending(query.slice(utf8: start..<from) ?? "").appending(target.placeholder(source))
+            start = to
+        }
+        // Numbered slots can repeat or leave out a parameter. Bind each one once.
+        if order.isEmpty { for index in 0..<used { order = order.appending(index) } }
+        var isInOrder = order.count == used
+        for (at, source) in order.enumerated() { if at != source { isInOrder = false } }
+        let text = if parts.isEmpty { query } else { parts.appending(query.slice(utf8: start..<raw.count) ?? "").join("") }
+        return .ok(NativeStatement(text: text, order: order, used: used, isInOrder: isInOrder))
+    }
+
+    /// The values in the order of the native parameters. Too few or too many are a `.syntax` error.
+    pub func bind(_ params: [SqlValue]) -> Result<[SqlValue], SqlError> {
+        if params.count > self.used {
+            let uses = if self.used == 1 { "1 parameter" } else { f"{self.used} parameters" }
+            let given = if params.count == 1 { "1 value was" } else { f"{params.count} values were" }
+            return .err(.syntax(f"the statement uses {uses} but {given} given"))
+        }
+        if self.isInOrder && params.count == self.used { return .ok(params) }
+        for index in self.order {
+            if index >= params.count {
+                return .err(.syntax(f"statement references parameter {index + 1} but only {params.count} supplied"))
+            }
+        }
+        return .ok(self.order.map { index in params[index] })
+    }
+}
+
+// The start and end of each placeholder and its number, or 0 for `?`.
+func placeholders(in raw: [UInt8], _ target: SqlDialect, escapes: Bool) -> Result<[(Int, Int, Int)], SqlError> {
     var marks: [(Int, Int, Int)] = []
     var highest = 0
     var questions = 0
     var i = 0
     while i < raw.count {
+        let byte = raw[i]
+        // Nearly every byte is a letter, a space or a digit, and begins nothing.
+        if byte > 96 || (byte > 63 && byte < 91) || byte == 32 || (byte > 47 && byte < 63) {
+            i += 1
+            continue
+        }
         let next = skipQuoted(raw, at: i, target: target, escapes: escapes)?
         if next > i {
             i = next
-        } else if raw[i] == 63 {
+        } else if byte == 63 {
             marks = marks.appending((i, i + 1, 0))
             questions += 1
             i += 1
-        } else if raw[i] == 36 && isDigitByte(byteAt(raw, i + 1)) && !isNameByte(byteAt(raw, i - 1)) {
+        } else if byte == 36 && isDigitByte(byteAt(raw, i + 1)) && !isNameByte(byteAt(raw, i - 1)) {
             var end = i + 1
             var number = 0
             while isDigitByte(byteAt(raw, end)) {
@@ -93,25 +164,7 @@ pub func rewritePlaceholders(
         if target != .postgres { return .err(.syntax("cannot mix $n and ? placeholders")) }
         marks = marks.filter { mark in mark.2 > 0 }
     }
-
-    var parts: [String] = []
-    var order: [Int] = []
-    var start = 0
-    var count = 0
-    for (from, to, number) in marks {
-        if number == 0 && isDigitByte(byteAt(raw, to)) {
-            return .err(.syntax("numbered ?N placeholders are not portable; use $N"))
-        }
-        count += 1
-        let source = if number == 0 { count } else { number }
-        parts = parts.appending(query.slice(utf8: start..<from) ?? "").appending(target.placeholder(source))
-        if number == 0 || target == .mysql { order = order.appending(source - 1) }
-        start = to
-    }
-    parts = parts.appending(query.slice(utf8: start..<raw.count) ?? "")
-    // Numbered slots can repeat or leave out a parameter. Bind each one once.
-    if order.isEmpty { for index in 0..<highest { order = order.appending(index) } }
-    return .ok((parts.join(""), order))
+    return .ok(marks)
 }
 
 /// Counts the native parameter slots `query` expects after rewriting for `target`.
@@ -126,8 +179,8 @@ pub func placeholderCount(_ query: String, for target: SqlDialect) -> Result<Int
 pub func bindPlaceholders(
     _ query: String, params: [SqlValue], for target: SqlDialect, backslashEscapes: Bool? = nil
 ) -> Result<(String, [SqlValue]), SqlError> {
-    let rewritten = rewritePlaceholders(query, to: target, backslashEscapes: backslashEscapes)?
-    return .ok((rewritten.0, orderedParameters(params, by: rewritten.1)?))
+    let native = NativeStatement.parse(query, for: target, backslashEscapes: backslashEscapes)?
+    return .ok((native.text, native.bind(params)?))
 }
 
 impl Display for SqlDialect {
@@ -141,23 +194,6 @@ impl Display for SqlDialect {
 }
 
 // Private helpers
-
-// The values in the order of the native parameters.
-func orderedParameters(_ params: [SqlValue], by order: [Int]) -> Result<[SqlValue], SqlError> {
-    var used = 0
-    for index in order {
-        if index >= params.count {
-            return .err(.syntax(f"statement references parameter {index + 1} but only {params.count} supplied"))
-        }
-        if index >= used { used = index + 1 }
-    }
-    if params.count > used {
-        let uses = if used == 1 { "1 parameter" } else { f"{used} parameters" }
-        let given = if params.count == 1 { "1 value was" } else { f"{params.count} values were" }
-        return .err(.syntax(f"the statement uses {uses} but {given} given"))
-    }
-    return .ok(order.map { index in params[index] })
-}
 
 func isDigitByte(_ b: Int) -> Bool { b >= 48 && b <= 57 }
 

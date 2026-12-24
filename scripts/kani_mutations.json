@@ -4617,6 +4617,14 @@
     ]
   },
   {
+    "id": "sqlite-reuse-another-text",
+    "path": "crates/finch-rt/src/batteries_sys/sqlite_rows.rs",
+    "before": "slot.take_if(|kept| kept.text == text)",
+    "after": "slot.take_if(|_| !text.is_empty())",
+    "harness": "kani_proofs::sqlite_rows::proof_sqlite_kept_statement",
+    "expect": "only the same text is found"
+  },
+  {
     "id": "sqlite-error-drops-rows",
     "path": "crates/finch-rt/src/batteries_sys/sqlite_rows.rs",
     "before": "            break End::Stopped(rc);",

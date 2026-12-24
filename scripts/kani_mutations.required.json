@@ -893,6 +893,9 @@
   "kani_proofs::sqlite_rows::proof_sqlite_block_copies": [
     "sqlite-error-drops-rows"
   ],
+  "kani_proofs::sqlite_rows::proof_sqlite_kept_statement": [
+    "sqlite-reuse-another-text"
+  ],
   "kani_proofs::sqlite_rows::proof_sqlite_open_statement": [
     "sqlite-late-call-ends-new-statement"
   ],

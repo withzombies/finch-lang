@@ -141,6 +141,18 @@ func main() {
 }
 ```
 
+`execBatch` stops at the first error. Without a transaction the lists before it stay stored.
+With `execBatchTransactional` nothing stays, and it is faster too:
+
+| Driver | `execBatch` | In a transaction |
+| --- | --- | --- |
+| SQLite | prepares once, one call for each list | one call for up to 256 lists |
+| PostgreSQL | prepares once for 256 lists, one round trip for each | one round trip for up to 256 lists |
+| MySQL | prepares once for 256 lists, one round trip for each | the same |
+
+Each connection also remembers its last 32 statements of up to 16 KiB. SQLite keeps them
+prepared. So write a statement once with placeholders, and do not put values into its text.
+
 ### Read rows one at a time
 
 `query` and its helpers build the whole result before you see the first row. For a large

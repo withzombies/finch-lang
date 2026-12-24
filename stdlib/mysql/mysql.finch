@@ -44,6 +44,7 @@ class MySqlState {
     // 1 after an error, because an error packet has no flags. It can have ended the transaction.
     let isStale: Atomic<Int> = Atomic(0)
     let watch: sql.TransactionWatch = sql.TransactionWatch.create()
+    let statements: sql.StatementCache = sql.StatementCache.create(atMost: 32)
 }
 
 impl MySqlConn {
@@ -146,7 +147,8 @@ impl MySqlConn {
 impl MySqlWire {
     func bind(_ sqlText: String, _ params: [sql.SqlValue]) -> Result<(String, [sql.SqlValue]), sql.SqlError> {
         let escapes = (self.state.status.read() & SERVER_STATUS_NO_BACKSLASH_ESCAPES) == 0
-        return sql.bindPlaceholders(sqlText, params: params, for: .mysql, backslashEscapes: .some(escapes))
+        let (native, _) = self.state.statements.find(sqlText, for: .mysql, backslashEscapes: .some(escapes))?
+        return .ok((native.text, native.bind(params)?))
     }
 
     func prepareAndRun(
@@ -363,6 +365,8 @@ enum MySqlRowFormat {
 }
 
 impl sql.SqlExecutor for MySqlConn {
+    func executeEach(_ sqlText: String, batch: [[sql.SqlValue]]) -> Result<Int, sql.SqlError> { self.runEach(sqlText, batch) }
+
     func withRows<T, E>(
         _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,
         _ body: (sql.SqlRows<sql.SqlRow, E>) -> Result<T, E>

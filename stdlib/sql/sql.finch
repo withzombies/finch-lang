@@ -18,6 +18,16 @@ pub trait SqlExecutor {
     func dialect() -> SqlDialect
     /// Runs a statement that does not return rows.
     func execute(_ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError>
+    /// Runs a statement once for each list of values, in order, and returns the sum of the
+    /// affected rows. It stops at the first error. What ran before it stays, unless a
+    /// transaction takes it back.
+    ///
+    /// A driver can implement this to prepare the statement only once.
+    func executeEach(_ sqlText: String, batch: [[SqlValue]]) -> Result<Int, SqlError> {
+        var total = 0
+        for params in batch { total += (self.execute(sqlText, params: params)?).rowsAffected }
+        return .ok(total)
+    }
     /// Runs a statement and collects every returned row.
     func query(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError>
     /// Runs one statement and lends its rows to `body`. They arrive as `body` asks for them,
@@ -79,16 +89,9 @@ pub func exec<DB: SqlExecutor>(_ db: DB, _ sqlText: String, params: [SqlValue]) 
 
 /// Executes `query` once for each parameter list in `paramsList`, returning the total
 /// `rowsAffected`. Returns `.ok(0)` without contacting `db` when `paramsList` is empty.
+/// The drivers prepare the statement once. In a transaction they also send many lists at once.
 pub func execBatch<DB: SqlExecutor>(_ db: DB, _ query: String, batch paramsList: [[SqlValue]]) -> Result<Int, SqlError> {
-    if paramsList.isEmpty {
-        return .ok(0)
-    }
-    var total = 0
-    for params in paramsList {
-        let outcome = exec(db, query, params: params)?
-        total += outcome.rowsAffected
-    }
-    return .ok(total)
+    if paramsList.isEmpty { .ok(0) } else { db.executeEach(query, batch: paramsList) }
 }
 
 /// Executes `execBatch` inside a single `withTransaction`, rolling back on failure.

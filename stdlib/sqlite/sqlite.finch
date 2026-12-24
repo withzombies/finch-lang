@@ -45,6 +45,8 @@ class SqliteHandle {
     let dbId: Int
     let closedFlag: Atomic<Int> = Atomic(0)
     let watch: sql.TransactionWatch = sql.TransactionWatch.create()
+    // SQLite's prepared statements are at the same places. See KEPT in sqlite_rows.rs.
+    let statements: sql.StatementCache = sql.StatementCache.create(atMost: 32)
 }
 
 impl Drop for SqliteHandle {
@@ -191,8 +193,10 @@ impl SqliteDb {
 
     func bind(_ sqlText: String, _ params: [sql.SqlValue]) -> Result<(String, [UInt8]), sql.SqlError> {
         if self.isClosed() { return .err(.closed) }
-        let bound = sql.bindPlaceholders(sqlText, params: params, for: .sqlite)?
-        return .ok((bound.0, encodeParamsWire(bound.1)))
+        let (native, place) = self.handle.statements.find(sqlText, for: .sqlite)?
+        let wire = startBindings(place)
+        writeValues(wire, native.bind(params)?)
+        return .ok((native.text, wire.toBytes()))
     }
 
     // The task sleeps while another connection has the lock. A wait inside SQLite
@@ -271,6 +275,34 @@ impl SqliteDb {
 
 impl sql.SqlExecutor for SqliteDb {
     func commitTransaction() -> Result<Void, sql.SqlError> { self.ending("COMMIT") }
+
+    // In a transaction many lists go to SQLite in one call. Elsewhere each one is stored on its
+    // own, and a call that finds the file locked must not repeat those before it.
+    func executeEach(_ sqlText: String, batch: [[sql.SqlValue]]) -> Result<Int, sql.SqlError> {
+        if self.isClosed() { return .err(.closed) }
+        let (native, place) = self.handle.statements.find(sqlText, for: .sqlite)?
+        let most = if self.needsTransaction { 256 } else { 1 }
+        var total = 0
+        var at = 0
+        while at < batch.count {
+            let wire = startBindings(place)
+            var size = 0
+            var refusal: sql.SqlError? = nil
+            while size < most && at + size < batch.count && wire.count() < 65536 {
+                match native.bind(batch[at + size]) {
+                    case let .ok(values) => writeValues(wire, values)
+                    case let .err(error) => { refusal = .some(error) }
+                }
+                if refusal.isSome { break }
+                size += 1
+            }
+            if size > 0 { total += (self.send(native.text, params: wire.toBytes())?).rowsAffected }
+            // The lists before it have run, as if each had come alone.
+            if let error = refusal { return .err(error) }
+            at += size
+        }
+        return .ok(total)
+    }
 
     func withRows<T, E>(
         _ sqlText: String, params: [sql.SqlValue], mapError: ((sql.SqlError) -> E) & Send,

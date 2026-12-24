@@ -1,0 +1,71 @@
+// A connection keeps its prepared statements. Nothing of an earlier execution may show.
+
+@Test import tempfile
+
+@Test
+func sqliteBatchStopsAtTheFirstErrorAndKeepsWhatRanBefore() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE birds (id INT UNIQUE, name TEXT)")?
+    let insert = "INSERT INTO birds VALUES ($1, $2)"
+    // More than one group, and a list that does not fit in the middle.
+    let lists = (0..<600).stream().map { i -> [sql.SqlValue] in [.int(i), .text(f"bird {i}")] }.toArray()
+    #expect(sql.execBatch(db, insert, batch: lists) == .ok(600))
+    let more: [[sql.SqlValue]] = [[.int(1000), .nullValue], [.int(5), .nullValue], [.int(1001), .nullValue]]
+    let count = { () -> Result<Int, sql.SqlError> in sql.queryOne(db, "SELECT count(*) AS n FROM birds") { row in row.int("n") } }
+    #expect(sql.execBatch(db, insert, batch: more).isErr && count() == .ok(601))
+    #expect(sql.execBatchTransactional(db, insert, batch: more).isErr && count() == .ok(601))
+    let short: [[sql.SqlValue]] = [[.int(2000), .nullValue], [.int(2001)]]
+    #expect(sql.execBatch(db, insert, batch: short).err() == .some(.syntax("statement references parameter 2 but only 1 supplied")))
+    #expect(count() == .ok(602))
+    let kept = sql.withTransaction(db) { tx in
+        #expect(sql.execBatch(tx, insert, batch: [[.int(2002), .nullValue], [.int(2003)]]).isErr)
+        return .ok(1)
+    }
+    #expect(kept == .ok(1) && count() == .ok(603))
+    // Rows of a statement in a batch are not an error.
+    let returning = sql.execBatchTransactional(db, "DELETE FROM birds WHERE id = ? RETURNING id", batch: [[.int(1)], [.int(2)], [.int(-1)]])
+    #expect(returning == .ok(2))
+    return .ok(())
+}
+
+@Test
+func sqliteKeptStatementsForgetTheirValuesAndSeeChanges() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE birds (name TEXT); INSERT INTO birds VALUES ('wren'), ('robin')")?
+    let all = "SELECT * FROM birds WHERE name <> ? ORDER BY name"
+    #expect((db.query(all, params: [.text("x")])?).columns.map { column in column.name } == ["name"])
+    // Only a statement that is not running lets the table change.
+    _ = db.execBatch("ALTER TABLE birds ADD COLUMN weight INT DEFAULT 9")?
+    let after = db.query(all, params: [.text("wren")])?
+    #expect(after.columns.map { column in column.name } == ["name", "weight"] && after.rows.count == 1)
+    _ = db.execBatch("DROP TABLE birds")?
+    #expect(db.query(all, params: [.text("x")]).isErr)
+    _ = db.execBatch("CREATE TABLE birds (name TEXT); INSERT INTO birds VALUES ('finch')")?
+    #expect((db.query(all, params: [.text("x")])?).rows.count == 1)
+    // More texts than a connection keeps, twice.
+    for round in 0..<2 {
+        for n in 0..<50 {
+            #expect(sql.queryOne(db, f"SELECT {n} + ? AS n", params: [.int(round)]) { row in row.int("n") } == .ok(n + round))
+        }
+    }
+    return .ok(())
+}
+
+@Test
+func sqliteKeptStatementHoldsNoLock() -> Result<Void, sql.SqlError> {
+    let result = tempfile.withTempDir { dir in
+        .ok({ () -> Result<Void, sql.SqlError> in
+            let path = f"{dir.path()}/kept.db"
+            let reader = open(path)?
+            let writer = open(path)?
+            _ = writer.execBatch("CREATE TABLE birds (name TEXT); INSERT INTO birds VALUES ('wren'), ('robin')")?
+            #expect((reader.query("SELECT name FROM birds WHERE name <> ?", params: [.text("x")])?).rows.count == 2)
+            // Without WAL a reader that has not ended would keep the file locked.
+            #expect(writer.execute("INSERT INTO birds VALUES (?)", params: [.text("finch")]).isOk)
+            #expect((reader.query("SELECT name FROM birds WHERE name <> ?", params: [.text("x")])?).rows.count == 3)
+            return .ok(())
+        }())
+    }
+    #expect(result == .ok(.ok(())))
+    return .ok(())
+}

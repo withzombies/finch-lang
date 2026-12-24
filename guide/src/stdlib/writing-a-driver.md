@@ -492,6 +492,25 @@ pub typealias PostgresPool = sql.SqlPool<PostgresServer>
 [stdlib/postgres/pool.finch](https://github.com/withzombies/finch-lang/blob/main/stdlib/postgres/pool.finch)
 is the rest of that file. Use `sql.SqlError` as the error type.
 
+People write `?` or `$1`, and your server reads one of them. `sql.StatementCache` translates
+a text once and remembers the result. Give each connection one cache. If your server has
+prepared statements, keep each one under the place that `find` returns, and compare its text:
+
+```finch
+import sql
+
+func main() -> Result<Void, sql.SqlError> {
+    let statements = sql.StatementCache.create(atMost: 32)
+    let (statement, place) = statements.find("SELECT name FROM birds WHERE id = ?", for: .postgres)?
+    precondition(statement.text == "SELECT name FROM birds WHERE id = $1" && place == 0)
+    precondition(statement.bind([.int(7)]) == .ok([.int(7)]))
+    return .ok(())
+}
+```
+
+`sql.execBatch` calls `executeEach`, which runs `execute` for each list of values. Write your
+own `executeEach` if the server can take many lists at once.
+
 ### Rows in parts
 
 `withRows` reads one reply in parts. Everything about tasks, turns, blocks and errors is in

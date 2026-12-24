@@ -41,6 +41,11 @@ pub(crate) unsafe trait Api {
     /// See the trait. The handle is dead afterwards.
     // KANI: proof_sqlite_open_statement
     unsafe fn close(db: Self::Db);
+    /// Ends the current run and drops its values, so that it can run again.
+    /// # Safety
+    /// See the trait.
+    // KANI: proof_sqlite_kept_statement
+    unsafe fn reset(stmt: Self::Stmt);
     /// # Safety
     /// See the trait.
     // KANI: proof_sqlite_block_copies
@@ -88,6 +93,15 @@ impl<A: Api> OwnedStmt<A> {
         self.0
     }
 
+    /// Ends the current run. It then has no lock and no values any more.
+    pub(crate) fn reset(&self) {
+        if let Some(stmt) = self.0 {
+            // SAFETY: `new` got a live handle, and only `finalize` takes it.
+            // KANI: proof_sqlite_kept_statement
+            unsafe { A::reset(stmt) }
+        }
+    }
+
     /// Finalizes and returns the result, which can be an error of the commit.
     pub(crate) fn finish(mut self) -> c_int {
         self.finalize()
@@ -116,9 +130,23 @@ pub(crate) struct OpenRows<A: Api> {
     pub(crate) writes: bool,
 }
 
-/// A connection with room for one open statement.
+/// The most prepared statements of one connection.
+pub(crate) const KEPT: usize = 32;
+
+/// A prepared statement for the next execution of the same text.
+pub(crate) struct Kept<A: Api> {
+    pub(crate) text: String,
+    pub(crate) stmt: OwnedStmt<A>,
+    /// How many values it takes.
+    pub(crate) wanted: usize,
+}
+
+/// A connection with room for one open statement, and for prepared ones that
+/// are not running.
 pub(crate) struct Connection<A: Api> {
     rows: Option<OpenRows<A>>,
+    // At the places that `sql.StatementCache` gives them.
+    kept: Vec<Option<Kept<A>>>,
     // Of the statement that was opened last. Numbers are never used again, so
     // a late call cannot reach the statement of somebody else.
     number: i64,
@@ -132,6 +160,7 @@ impl<A: Api> Connection<A> {
     pub(crate) unsafe fn new(db: A::Db) -> Self {
         Self {
             rows: None,
+            kept: Vec::new(),
             number: 0,
             db,
         }
@@ -139,6 +168,28 @@ impl<A: Api> Connection<A> {
 
     pub(crate) fn db(&self) -> A::Db {
         self.db
+    }
+
+    /// Takes out the prepared statement at `place`, if it is for this text.
+    pub(crate) fn reuse(&mut self, place: usize, text: &str) -> Option<Kept<A>> {
+        self.kept
+            .get_mut(place)
+            .and_then(|slot| slot.take_if(|kept| kept.text == text))
+    }
+
+    /// Resets a prepared statement and keeps it at `place`, instead of the one
+    /// that was there.
+    pub(crate) fn retain(&mut self, place: usize, kept: Kept<A>) {
+        if place >= KEPT {
+            return;
+        }
+        kept.stmt.reset();
+        if self.kept.len() <= place {
+            self.kept.resize_with(place + 1, || None);
+        }
+        if let Some(slot) = self.kept.get_mut(place) {
+            *slot = Some(kept);
+        }
     }
 
     /// Keeps a statement for the next block and returns its number.
@@ -171,6 +222,7 @@ impl<A: Api> Connection<A> {
 impl<A: Api> Drop for Connection<A> {
     fn drop(&mut self) {
         self.clear();
+        self.kept.clear();
         // SAFETY: `new` got a live handle, and no statement of it is left.
         // KANI: proof_sqlite_open_statement
         unsafe { A::close(self.db) };

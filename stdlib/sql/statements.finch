@@ -1,0 +1,82 @@
+// Keep the statements of one connection, so that a text is read only once.
+// ```finch
+// import sql
+// let cache = sql.StatementCache.create(atMost: 32)
+// let first = cache.find("SELECT name FROM birds WHERE id = ?", for: .postgres)
+// guard case let .ok((statement, place)) = first else { return }
+// precondition(statement.text == "SELECT name FROM birds WHERE id = $1" && place == 0)
+// guard case let .ok(values) = statement.bind([.int(7)]) else { return }
+// precondition(values == [.int(7)])
+// ```
+
+/// The statements that one connection has used. A program sends few different texts, and
+/// each has its place here. A driver can keep the prepared statement of the server at the same
+/// place and needs no second cache. A new text can take the place of an older one, so compare
+/// the text too.
+pub class StatementCache {
+    let atMost: Int
+    let kept: Mutex<KeptStatements>
+}
+
+struct KeptStatements {
+    let places: [String: Int]
+    let statements: [KeptStatement]
+    // The place that is given away next.
+    let next: Int
+}
+
+struct KeptStatement {
+    let source: String
+    let native: NativeStatement
+    let target: SqlDialect
+    let escapes: Bool?
+}
+
+// A longer text was probably built for one use, and would only fill the memory.
+let longestKeptStatement: Int = 16_384
+
+impl StatementCache {
+    /// Creates a cache for `atMost` statements, or for one if that is less.
+    pub static func create(atMost: Int) -> StatementCache {
+        StatementCache(
+            atMost: if atMost < 1 { 1 } else { atMost },
+            kept: Mutex(KeptStatements(places: [:], statements: [], next: 0))
+        )
+    }
+
+    /// Returns the statement for `query` and its place, or -1 if it has none.
+    pub func find(
+        _ query: String, for target: SqlDialect, backslashEscapes: Bool? = nil
+    ) -> Result<(NativeStatement, Int), SqlError> {
+        let kept = self.kept.read()
+        if let place = kept.places[query] {
+            let known = kept.statements[place]
+            // The session can have changed how it reads a backslash.
+            if known.target == target && known.escapes == backslashEscapes { return .ok((known.native, place)) }
+        }
+        let native = NativeStatement.parse(query, for: target, backslashEscapes: backslashEscapes)?
+        if query.utf8.count > longestKeptStatement { return .ok((native, -1)) }
+        let new = KeptStatement(source: query, native: native, target: target, escapes: backslashEscapes)
+        let place = self.kept.withLock { kept in kept.keeping(new, atMost: self.atMost) }
+        return .ok((native, place))
+    }
+}
+
+impl KeptStatements {
+    func keeping(_ new: KeptStatement, atMost: Int) -> (KeptStatements, Int) {
+        var places = self.places
+        var statements = self.statements
+        var next = self.next
+        let place = places[new.source] ?? next
+        if place == statements.count {
+            statements = statements.appending(new)
+        } else {
+            let old = statements[place].source
+            if old != new.source { places = places.removing(old) }
+            statements[place] = new
+        }
+        if place == next { next = (next + 1) % atMost }
+        places[new.source] = place
+        return (KeptStatements(places: places, statements: statements, next: next), place)
+    }
+}

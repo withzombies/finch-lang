@@ -55,7 +55,7 @@ func sqliteRowsEndTheStatementOnEveryExit() {
 func sqliteALateEndDoesNotTouchTheNextStatement() {
     let done = inMemory().andThen { db -> Result<Void, sql.SqlError> in
         let id = db.handle.dbId
-        let noValues: [UInt8] = [0, 0, 0, 0]
+        let noValues: [UInt8] = [255, 255, 255, 255, 0, 0, 0, 0]
         let old = SqliteRows.over(id, rt_sqlite_rows_open(id, endless, noValues, true))?
         let new = SqliteRows.over(id, rt_sqlite_rows_open(id, endless, noValues, true))?
         #expect(old.number != new.number)

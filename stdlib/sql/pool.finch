@@ -107,6 +107,19 @@ impl<D: SqlDriver & Send> SqlExecutor for SqlPool<D> where D.Connection: SqlExec
         self.pool.withConnection(for: sqlText) { conn in conn.execute(sqlText, params: params) }
     }
 
+    // Other tasks can have the connection between two groups.
+    func executeEach(_ sqlText: String, batch: [[SqlValue]]) -> Result<Int, SqlError> {
+        var total = 0
+        var at = 0
+        while at < batch.count {
+            let end = if batch.count - at > 256 { at + 256 } else { batch.count }
+            let group = batch.slice(at..<end)
+            total += self.pool.withConnection(for: sqlText) { conn in conn.executeEach(sqlText, batch: group) }?
+            at = end
+        }
+        return .ok(total)
+    }
+
     func query(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError> {
         self.pool.withConnection(for: sqlText) { conn in conn.query(sqlText, params: params) }
     }

@@ -48,16 +48,24 @@ func writeFramed(_ tag: UInt8, _ payload: [UInt8]) -> [UInt8] {
     return w.toBytes()
 }
 
-// Parse ('P'), Bind ('B') and Execute ('E') of an unnamed statement, with parameters and
-// results as text and no limit on the rows. A limit would rule out a parallel plan.
 func writeStatement(_ out: bytes.ByteWriter, _ text: String, oids: [Int], cells: [[UInt8]?], describe: Bool) {
+    writeParse(out, text, oids: oids)
+    writeRun(out, cells: cells, describe: describe)
+}
+
+// Parse ('P') of the unnamed statement. The server keeps it until the next one.
+func writeParse(_ out: bytes.ByteWriter, _ text: String, oids: [Int]) {
     let parse = bytes.ByteWriter.empty()
     parse.writeU8(0)
     writeCString(parse, text)
     parse.writeU16BE(UInt16(oids.count))
     for oid in oids { parse.writeI32BE(Int32(oid)) }
     out.writeBytes(writeFramed(80, parse.toBytes()))
+}
 
+// Bind ('B') and Execute ('E') of the unnamed statement, with parameters and results as text
+// and no limit on the rows. A limit would rule out a parallel plan.
+func writeRun(_ out: bytes.ByteWriter, cells: [[UInt8]?], describe: Bool) {
     let bind = bytes.ByteWriter.empty()
     bind.writeU8(0)
     bind.writeU8(0)
