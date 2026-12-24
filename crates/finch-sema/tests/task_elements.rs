@@ -60,7 +60,7 @@ const STAGES: &[&str] = &[
     "items.stream().buffer(capacity: 1)",
     "items.stream().latest()",
     "items.stream().batched(size: 2, flushAfter: time.Duration.milliseconds(5))",
-    "items.stream().batched(size: 2, flushAfter: time.Duration.zero())",
+    "items.stream().batched(size: 2, flushAfter: time.Duration.zero)",
     "streams.merge(items, items)",
     "streams.merge([items, items])",
 ];

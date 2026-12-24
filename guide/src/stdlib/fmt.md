@@ -52,7 +52,7 @@ pub enum Alignment: Equatable, Debug {
 | Function | Signature | Description |
 | :--- | :--- | :--- |
 | `bytes` | `pub func bytes(_ n: Int) -> String` | Formats a byte count using binary 1024-based units (`B`, `KB`, `MB`, `GB`, `TB`). |
-| `durationMs` | `pub func durationMs(_ ms: Int) -> String` | Formats milliseconds (`"42ms"`, `"1.85s"`, `"2m 04s"`). |
+| `duration` | `pub func duration(_ value: time.Duration) -> String` | Formats a duration (`"42ms"`, `"1.85s"`, `"2m 04s"`). |
 | `ratio` | `pub func ratio(_ numerator: Int, _ denominator: Int, decimals: Int = 2) -> String` | Formats `numerator / denominator` rounded to `decimals` digits; returns zero when `denominator == 0`. |
 | `percent` | `pub func percent(_ part: Int, _ total: Int, decimals: Int = 0) -> String` | Formats `(part / total) * 100` with a trailing `%`; returns `"0%"` (or `"0.0%"`) when `total == 0`. |
 | `intWithCommas` | `pub func intWithCommas(_ n: Int) -> String` | Formats an integer with ASCII comma thousands separators (`"1,234,567"`, `"-42,000"`). |

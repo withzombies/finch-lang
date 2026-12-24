@@ -1,7 +1,8 @@
 # RFC — What a timeout promises
 
-**Status** — Accepted on 23 December 2026, being built. The [plan](#plan) has the steps. Steps 1 and
-2, step 6 and the HTTP half of step 3 are done. Step 4 waits on `wip/duration-limits`. Today's rules stay in force until each step lands. *Today*
+**Status** — Accepted on 23 December 2026, being built. The [plan](#plan) has the steps. Steps 1, 2,
+4 and 6 and the HTTP half of step 3 are done. [What became a `Duration`](#what-became-a-duration)
+has the inventory of step 4. Today's rules stay in force until each step lands. *Today*
 describes the compiler at `cc1fe49` (December 2026). *Proposed* describes a possible change. The rules in force are in
 [the tasks chapter](../../../guide/src/stdlib/tasks.md#taskswithtimeout).
 
@@ -242,8 +243,8 @@ A block that cannot fail still needs `() -> Result<Int, Never> in`. Guessing
 `Duration` in one separate change before 1.0.
 
 *Done in step 1:* a negative limit leaves no time in `tasks.withTimeout` and in `http`
-`withTimeoutMs`, where the request returns `.timeout` and sends nothing. There, 0 still
-means *no limit* until step 4. The table shows the state before.
+`withTimeoutMs`, where the request returns `.timeout` and sends nothing. There, 0
+meant *no limit* until step 4. The table shows the state before both steps.
 
 The labels do name their unit, so the unit is rarely the problem. The meaning
 of zero and below is:
@@ -277,6 +278,47 @@ limit time in `finch-lang`, and 62 in 16 files in `finch-wisps`. There are 154
 and 26 calls to `sleep`. Other `…Ms:` arguments, such as retry delays, add about
 235. Some of those are points in time and would stay. The edit is mechanical,
 except where 0 means *no limit*.
+
+#### What became a `Duration`
+
+Step 4 found these public operations that took or returned a time as a number. In the last
+column, *none* means the old and the new form agree about 0. A negative number was an error,
+0 or no limit, depending on the operation. It can no longer be written.
+
+| Module | Operations | What 0 meant, if it changed |
+| --- | --- | --- |
+| `tasks` | `sleep`, `withTimeout`, `remainingMilliseconds`, `retry`, `RetryPolicy` | none |
+| built in | `Semaphore.withPermit`, `Socket.connect`, `Stream.batched` | `batched`: no limit |
+| `connections`, `sql`, `sqlite`, `redis` | `waitingAtMost`, `openingAtMost`, `replacingAfter`, `pingingAfterIdle`, `waitLimit`, `stillBusy`, the two default limits, `checkDriver` | none |
+| `redis` | `setEx`, `advanceClock`, in seconds | none |
+| `http` | `Request`, `Server.bind` with its five limits, `withRetries`, `resilientClient`, `RetryingTransport` | request, `readTimeout`, `bodyTimeout` and `writeTimeout`: no limit |
+| `websocket` | `Options`, `AcceptOptions` | `pingInterval`: no pings |
+| `process` | `Command.timeoutMs`, `pipeline`, `waitWithTimeout`, `ProcessError.timedOut` | the first two: no limit |
+| `dns` | `lookup`, `HostResolver`, `DnsClient.query` | none |
+| `watch` | `watchOnce`, `poll`, `batches`, `eventStream`, `watchPull` | none |
+| `fmt`, `log`, `trace` | `durationMs`, `elapsedMillis`, `durationMillis` | none |
+
+[The table for users](../../durations.md) has the old and the new form of each call. A test,
+`public_times_are_durations_or_have_a_reason`, fails when a public name says a time and its
+type is a number. It lists the exceptions with their reasons: points in time and calendar
+steps, measurements in microseconds and the `ttl` of a DNS record.
+
+**The resolution stays 1 ms.** The runtime takes milliseconds everywhere, so no limit, pause
+or interval loses anything. Only the microseconds that `log` and `trace` record would. They
+stay numbers. A finer `Duration` can come later without changing a call.
+
+**`Duration` needs `import time`.** The prelude stays small, and `time` imports no other
+module outside its tests, so every module can import it without a cycle. Adding the type to
+the prelude later breaks nothing.
+
+**A constant `Duration` is a constant.** Defaults of arguments and fields and a module `let`
+must be known to the compiler, and `time.Duration.seconds(30)` was not. The compiler now
+evaluates the five factories when their argument is a constant.
+
+**The numbers under the library did not change.** The runtime still reads 0 as *no limit* for
+a process and a buffered HTTP request. The library answers a limit of zero itself and never
+sends it. `rt_stream_batched` now takes a negative number for *no limit*, so 0 can mean *flush
+at once*.
 
 ### 5. One deadline for several operations
 
@@ -552,7 +594,7 @@ Each step can land alone.
 | 1 | Write the contract, add the missing tests, treat a negative limit as 0. In `http`, where 0 is *no limit*, a negative one is a timeout. *Done.* | The tests pass on both systems. They do, on macOS and Linux arm64. |
 | 2 | `flattened`, used in the nine calls that need it. *Done here:* five in `http`, `dns` and `websocket`. The other four are in `finch-wisps`. The new pool in `connections` can use it too. | |
 | 3 | SQLite and HTTP notice a cancelled token. *Done for HTTP.* SQLite is on `wip/faster-locks-and-deadlock-check`. | A server stops while a handler is in a query. It does while a handler is in an HTTP request: [`aServerStopsWhileAHandlerWaitsForARequest`](../../../stdlib/http/cancel_tests.finch). |
-| 4 | `Duration` for every limit, wait, pause and delay, with `nil` for *no limit*. One cutover on `wip/duration-limits`, without a time in which both forms exist. A script makes the mechanical edits, and runs again over the other branches at the merge. | No call takes a plain number of milliseconds, and none reads 0 as *no limit* |
+| 4 | `Duration` for every limit, wait, pause and delay, with `nil` for *no limit*. One cutover, without a time in which both forms exist. [A script](../../../scripts/migrate-durations.py) makes the mechanical edits. *Done.* | No call takes a plain number of milliseconds, and none reads 0 as *no limit* |
 | 5 | PostgreSQL: keep the secret and send the request | A test sees the query disappear on a real server, and 1,000 cancelled queries at once stay within the limit |
 | 6 | The stack check for recursion. *Done.* | It stays within the limits in [section 8](#8-a-recursion-without-a-loop) |
 

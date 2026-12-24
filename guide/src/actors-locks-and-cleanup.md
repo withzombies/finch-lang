@@ -741,7 +741,7 @@ Streams are **pull-based** by default: producers only advance when the consumer 
 - **`.buffer(capacity: n)`** — bounded prefetch queue that applies backpressure (waits for room) when full.
 - **`.latest()`** — keeps only the newest snapshot, replacing unconsumed older readings for UI or telemetry consumers.
 - **`.parMap(limit:maxInFlight:)`**, **`.parMapOrdered(limit:maxInFlight:)`**, **`.parReduce(...)`**, and **`.parEach(limit:)`** — run concurrent workers across stream items (bounded by `limit:` and/or an enclosing `tasks.withPool(limit:)`).
-- **`.batched(size:flushAfterMs:)`** — groups items into chunks for bulk consumers (such as SQLite transactions), flushing early when the timeout elapses.
+- **`.batched(size:flushAfter:)`** — groups items into chunks for bulk consumers (such as SQLite transactions), flushing early when the timeout elapses.
 - **`streams.worklist(seeds:dedupBy:limit:maxInFlight:)`** — turns a dynamically growing, self-feeding frontier into a `Stream`.
 
 Breaking early out of any `for ... in` loop over a stream cancels and drains upstream producers cleanly before leaving the loop.

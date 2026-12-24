@@ -57,7 +57,7 @@ func nilWaitsForASlowClientAndZeroIsRefused() {
         return readUntilClosed(slow)
     }
     #expect(reply.map { text in text.hasPrefix("HTTP/1.1 200") } == .ok(true))
-    let none: time.Duration? = .some(time.Duration.zero())
+    let none: time.Duration? = .some(time.Duration.zero)
     #expect(Server.bind("127.0.0.1:0", maxInFlight: 1, readTimeout: none).isErr)
     #expect(Server.bind("127.0.0.1:0", maxInFlight: 1, bodyTimeout: none).isErr)
     #expect(Server.bind("127.0.0.1:0", maxInFlight: 1, writeTimeout: none).isErr)

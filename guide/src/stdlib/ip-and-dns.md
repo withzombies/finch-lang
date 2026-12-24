@@ -88,7 +88,7 @@ struct LocalBirds {
 
 impl HostResolver for LocalBirds {
     func lookup(_ host: String, timeout: time.Duration) -> Result<[IpAddress], ResolveError> {
-        if timeoutMs <= 0 { return .err(.timedOut) }
+        if timeout.isZero() { return .err(.timedOut) }
         if host == "birds.test" { return .ok([self.address]) }
         return .err(.notFound(host))
     }
@@ -127,7 +127,7 @@ files, and three rules keep them apart from each other:
   threads. So slow names do not hold back the database that your service
   connects to all the time.
 
-[Socket.connect(host:port:timeoutMs:)](io.md#iosocket) spends a single
+[Socket.connect(host:port:timeout:)](io.md#iosocket) spends a single
 budget on lookup and TCP. It alternates families, keeping their internal
 order, and starts another attempt on failure or after 250 ms. At most
 two sockets compete. The first usable socket wins and the others close.

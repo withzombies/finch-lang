@@ -268,7 +268,7 @@ that.
 | :--- | :--- | :---: | :--- |
 | `Socket.connect` | `static func connect(_ address: String) -> Result<Socket, IOError>` | No (parks) | Connects to a checked host and port, including `"[::1]:443"`. |
 | `Socket.connect` | `static func connect(address: SocketAddress) -> Result<Socket, IOError>` | No | Connects to a numeric peer without name lookup. |
-| `Socket.connect` | `static func connect(host: String, port: Int, timeoutMs: Int) -> Result<Socket, IOError>` | No | Uses one monotonic deadline across lookup and connection attempts. |
+| `Socket.connect` | `static func connect(host: String, port: Int, timeout: time.Duration) -> Result<Socket, IOError>` | No | Uses one monotonic deadline across lookup and connection attempts. |
 | `peerAddress` | `func peerAddress() -> Result<SocketAddress, IOError>` | No | Returns the selected peer address and port. |
 | `peerEndpoint` | `func peerEndpoint() -> Result<String, IOError>` | No | Returns the numeric endpoint as text. |
 | `read` | `func read(maxBytes: Int) -> Result<[UInt8], IOError>` | No (parks) | Reads up to `maxBytes` raw bytes (empty array on clean peer EOF). |

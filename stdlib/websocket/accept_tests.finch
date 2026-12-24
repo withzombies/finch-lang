@@ -14,7 +14,7 @@ func withServer<T: Send>(
     let stop = tasks.Cancellation()
     let port = server.localPort()
     par let serving = server.serve(router, until: stop)
-    let result = tasks.withTimeout(time.Duration.milliseconds(limitMs)) { () -> Result<T, Never> in .ok(body(port, stop)) }
+    let result = tasks.withTimeout(limit) { () -> Result<T, Never> in .ok(body(port, stop)) }
     stop.cancel()
     if serving.isErr { return nil }
     return result.ok()
@@ -311,7 +311,7 @@ func openingRequestsAreCheckedBeforeTheHandlerRuns() {
     #expect(opening([("Sec-WebSocket-Protocol", "a, b c")]) == 400)
     #expect(opening([("Sec-WebSocket-Protocol", "a,b")]) == 101)
     #expect(opening([], options: .some(AcceptOptions(protocols: ["a", "a"]))) == 500)
-    #expect(opening([], options: .some(AcceptOptions(pingInterval: .some(time.Duration.zero())))) == 500)
+    #expect(opening([], options: .some(AcceptOptions(pingInterval: .some(time.Duration.zero)))) == 500)
     #expect(opening([], options: .some(AcceptOptions(pingInterval: nil))) == 101)
 }
 

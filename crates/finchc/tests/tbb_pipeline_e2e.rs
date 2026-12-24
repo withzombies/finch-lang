@@ -79,7 +79,7 @@ func slowly() -> Stream<Int> {
 }
 
 func main() {
-    print(slowly().batched(size: 100, flushAfter: time.Duration.zero()).toArray().count)
+    print(slowly().batched(size: 100, flushAfter: time.Duration.zero).toArray().count)
     print(slowly().batched(size: 100).toArray().count)
 }
 "#;

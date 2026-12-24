@@ -84,7 +84,7 @@ new jobs and rewrites its page after the turn ends.
 | `sync` | `Atomic<Int>` and `Mutex<Int>` track active and peak fetches. |
 | `hash` & `compress` | Stream a binary asset into `Sha256.streaming()` and `compress.gzipWriter`. Hash rewritten pages after editing their links. |
 | `datetime` & `json` | Physical UTC wall-clock timestamps (`Instant.now().toRfc3339()` / `.toEpochMillis()`) and direct synthesized `json.encode(manifest)`. |
-| `fmt` & `term` | Format sizes and durations with `fmt.bytes` and `fmt.durationMs`. Render logs and timing charts with `term.badgeSpan`, `term.LineBuilder` and `term.bar`. |
+| `fmt` & `term` | Format sizes and durations with `fmt.bytes` and `fmt.duration`. Render logs and timing charts with `term.badgeSpan`, `term.LineBuilder` and `term.bar`. |
 | `log` & `trace` | Custom `LogFormatter`, `FanoutSink`, `Attr.secret`, `InMemoryExporter`, W3C `traceparent`, and span waterfall rendering. |
 
 The complete, runnable package lives in `examples/web_archiver/`, alongside a compact standalone companion script (`examples/doh_dns_racer.finch`) that races Cloudflare and Google DNS-over-HTTPS resolvers with `par let`.
@@ -259,11 +259,11 @@ import time
 
 func withArchiverMiddleware<T: http.HttpTransport>(
     _ transport: T,
-    delayMs: Int
+    delay: time.Duration
 ) -> http.Client<http.RetryingTransport<http.DefaultHeadersTransport<T>>> {
     return http.clientWithTransport(transport)
         .withUserAgent("finch-web-archiver/0.1")
-        .withRetries(maxAttempts: 3, delay: time.Duration.milliseconds(delayMs))
+        .withRetries(maxAttempts: 3, delay: delay)
 }
 
 func fetchStatus<T: http.HttpTransport>(_ client: http.Client<T>, url: String) -> Result<Int, http.HttpError> {
@@ -274,7 +274,7 @@ func fetchStatus<T: http.HttpTransport>(_ client: http.Client<T>, url: String) -
 #     let mock = http.MockHttpTransport.create()
 #     mock.enqueue(.get, "https://example.test/", outcome: .respond(http.Response.text(503, "busy")))
 #     mock.enqueue(.get, "https://example.test/", outcome: .respond(http.Response.ok("recovered")))
-#     let client = withArchiverMiddleware(mock, delayMs: 0)
+#     let client = withArchiverMiddleware(mock, delay: time.Duration.zero)
 #     assert(fetchStatus(client, url: "https://example.test/") == .ok(200))
 #     assert(mock.requestCount() == 2)
 #     assert(mock.recordedRequests()[0].headers.get("User-Agent") == .some("finch-web-archiver/0.1"))

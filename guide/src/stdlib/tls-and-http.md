@@ -318,10 +318,10 @@ returns a plain `String`, which prints like any other.
 
 ### Limit the response before reading it
 
-Use `withTimeoutMs` to bound the wait and `withResponseLimit` to bound
+Use `withTimeout` to bound the wait and `withResponseLimit` to bound
 the body. A response limit of zero permits an empty reply. An exact fit
-succeeds. A timeout of zero means no timeout. A negative one, such as the
-rest of a budget that has run out, returns `.timeout` and sends nothing.
+succeeds. A timeout of zero, such as the rest of a budget that has run out,
+returns `.timeout` and sends nothing. `withoutTimeout()` removes the limit.
 A request also stops when its task is cancelled. While it waits for the
 server it occupies no thread, so other tasks go on.
 
@@ -823,7 +823,7 @@ func backups(_ isAdmin: ((http.Request) -> Bool) & Send) -> Result<http.Router, 
 
 You must give both limits. `atMost` counts the bytes of the body. `within`
 is the whole time from the headers to the end of the body.
-[`bodyTimeoutMs`](#clients-that-send-slowly) applies too, but only while a
+[`bodyTimeout`](#clients-that-send-slowly) applies too, but only while a
 read waits. A slow database is not the client's fault.
 
 Your block runs even if the announced size is above `atMost`. So a stranger
@@ -891,7 +891,7 @@ func reports() -> Result<http.Router, http.HttpError> {
 `out` is a `BodyWriter`. It collects about 16 KiB and then sends them, so
 small writes cost little. `out.flush()` sends at once. A write waits while
 the client is not ready, so the memory stays the same for every size, and
-[`writeTimeoutMs`](#clients-that-read-slowly) applies to each piece.
+[`writeTimeout`](#clients-that-read-slowly) applies to each piece.
 
 If you know the size, pass `length:`, and a browser can show progress. You
 must then write exactly that many bytes. For another status, use
@@ -912,7 +912,7 @@ server does not report the error anywhere, so log it in the block.
 
 When the client leaves, the next write fails and your block ends through
 `?`. A block that only computes or waits goes on until it writes. When the
-server stops, it cancels blocks that still run after `graceMs`. Put
+server stops, it cancels blocks that still run after `grace`. Put
 cleanup into `scoped` or a `Drop`, which run in each case.
 
 A `HEAD` request needs a route of its own, `answer(.head, ...)`, as every
@@ -1071,9 +1071,9 @@ number of viewers. The place is free again in these cases:
 | What happens | When the server ends the stream |
 | --- | --- |
 | The client closes the connection | At once, also while the stream is silent |
-| The client does not read | After [`writeTimeoutMs`](#clients-that-read-slowly) for a piece. Until then `send` waits, so the memory stays the same. |
+| The client does not read | After [`writeTimeout`](#clients-that-read-slowly) for a piece. Until then `send` waits, so the memory stays the same. |
 | The client vanishes without closing, for example without a network | When the operating system gives up on a comment or an event. On Linux that takes about 15 minutes by default. |
-| The server begins to stop | At once. It does not wait for `graceMs`. |
+| The server begins to stop | At once. It does not wait for `grace`. |
 
 The server cancels your block for the first and the last case, and when a comment
 cannot be sent. The block ends at its next wait. Only exit actions run then, such
@@ -1259,32 +1259,32 @@ because writing fails, and [event streams](#sending-events-as-they-happen) also
 end while they are silent.
 
 Stopping closes the listener and wakes blocked accepts. Active requests
-have `graceMs` to finish, by default 5 seconds. The server then cancels
+have `grace` to finish, by default 5 seconds. The server then cancels
 remaining work and waits for all its tasks. A handler that waits for a request
 of its own stops too. An unexpected listener failure
 reaches the caller after cleanup. A server can start only once.
 
-A client has `readTimeoutMs` to send its headers, by default 30 seconds. With
+A client has `readTimeout` to send its headers, by default 30 seconds. With
 HTTPS, the handshake has to fit in as well. This limit does not apply to the
 body. A client that runs out of time gets `408` and gives up its place.
 
 #### Clients that send slowly
 
-A client has `bodyTimeoutMs`, by default 60 seconds, to send each 16 KiB of its
+A client has `bodyTimeout`, by default 60 seconds, to send each 16 KiB of its
 body. The time counts only while the server waits for data. **A client that
 sent a lot quickly gets no extra time for it.** If it goes silent, it gets
 `408` after 60 seconds. A steady upload may take as long as it needs, so the
 slowest possible one sends 16 KiB a minute. The limit ends with the body and
-never applies to an upgraded connection. Pass zero to wait without a limit.
+never applies to an upgraded connection. Pass `nil` to wait without a limit.
 
 Older versions had one limit for the whole request, `readTimeoutMs`, and each
-500 bytes bought another second. If you set `readTimeoutMs` to give uploads
-more time, set `bodyTimeoutMs` now.
+500 bytes bought another second. If you raised it to give uploads more
+time, set `bodyTimeout` now.
 
 #### Clients that read slowly
 
 **This can cut off clients that worked before.** The server sends a reply
-in pieces of 16 KiB. A client has `writeTimeoutMs`, by default 60 seconds,
+in pieces of 16 KiB. A client has `writeTimeout`, by default 60 seconds,
 to take each piece. If it takes longer, the server closes the connection
 in the middle of the reply and serves somebody else. Before, a client that
 never read its reply kept its place for ever.
@@ -1293,7 +1293,7 @@ The time counts only while the server waits to send. It does not matter how
 long your handler takes, or how long the whole reply takes. The operating
 system reports progress in large steps, so a client that reads fewer than
 about 3,000 bytes a second can be cut off as well. Raise the limit if you
-serve large files over very slow links, or pass zero to wait without one.
+serve large files over very slow links, or pass `nil` to wait without one.
 After an upgrade, for example to a WebSocket, the limit no longer applies.
 
 #### How a connection ends
@@ -1312,7 +1312,7 @@ closes at once.
 
 The server answers a body that is too large, or a request that it cannot
 read, before everything has arrived. It then reads the rest and throws it
-away, up to `dropWithinMs`, by default 30 seconds, and never longer than 5
+away, up to `dropWithin`, by default 30 seconds, and never longer than 5
 seconds without data. Only then does it close. If it closed at once,
 Firefox would show its own error page instead of the `413`, and some
 browsers would send the request again.
@@ -1323,7 +1323,7 @@ When the server stops, it closes these connections at once.
 These clients do not count toward `maxInFlight`. They have `maxDropping`
 places, 64 by default. When all are taken, the server closes
 the connection right after the answer. A place that is in use costs a task, a
-descriptor and one small buffer. If you pass zero for `maxDropping` or `dropWithinMs`,
+descriptor and one small buffer. If you pass zero for `maxDropping` or `dropWithin`,
 the server always closes at once.
 
 Some clients ask before they send a body, with `Expect: 100-continue`.
@@ -1358,7 +1358,7 @@ func bindSecure(certPem: String, keyPem: String) -> Result<http.Server, http.Htt
 }
 ```
 
-The handshake counts toward `readTimeoutMs`. The server reads the certificate
+The handshake counts toward `readTimeout`. The server reads the certificate
 once, so restart it after a renewal. It speaks HTTP/1.1.
 
 ### Switching protocols on a server

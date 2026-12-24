@@ -42,6 +42,48 @@ import time
 let delay = Duration(millis: -1)
 ```
 
+### Limits, pauses and intervals
+
+Every time limit, pause and interval in the library is a `Duration`, so a
+call names its unit. Zero means that no time is left. It never means that
+there is no limit. Where a limit is optional, its type is `Duration?` and
+`nil` means no limit.
+
+```finch
+import tasks
+import time
+
+let longest = time.Duration.seconds(2)
+
+func answer(within limit: time.Duration = time.Duration.milliseconds(500)) -> Int? {
+    tasks.withTimeout(limit) { () -> Result<Int, Never> in
+        tasks.sleep(time.Duration.milliseconds(5))
+        return .ok(42)
+    }.ok()
+}
+
+func main() {
+    precondition(answer() == .some(42))
+    precondition(answer(within: longest) == .some(42))
+    precondition(answer(within: time.Duration.zero) == nil)
+}
+```
+
+`zero`, `milliseconds`, `seconds`, `minutes` and `hours` with constant
+arguments are constants themselves. Use them for a module `let`, a field
+default or a default argument, as above. A constant that does not fit in
+`Int` milliseconds is an error there.
+
+**Reject** a plain number. The error suggests a unit.
+
+```finch,compile_fail
+import tasks
+func main() { tasks.sleep(250) }
+```
+
+[Moving from numbers to durations](https://github.com/withzombies/finch-lang/blob/main/docs/durations.md)
+lists what each older call became.
+
 ### Constructors
 
 | Member | Signature | Description |
@@ -57,7 +99,7 @@ let delay = Duration(millis: -1)
 | Method | Signature | Description |
 | :--- | :--- | :--- |
 | `isZero` | `pub func isZero() -> Bool` | `true` when the duration is zero. |
-| `asMilliseconds` | `pub func asMilliseconds() -> Int` | Total duration in whole milliseconds (ready to pass to [`tasks.sleep(_:)`](tasks.md#taskssleep) or [`tasks.withTimeout(_:_:)`](tasks.md#taskswithtimeout)). |
+| `asMilliseconds` | `pub func asMilliseconds() -> Int` | Total duration in whole milliseconds for a protocol or a file format that counts them. |
 | `asSeconds` | `pub func asSeconds() -> Int` | Whole seconds component (truncated toward zero). |
 | `adding` | `pub func adding(_ other: Duration) -> Duration` | Sum of two durations. |
 | `subtractingClamped` | `pub func subtractingClamped(_ other: Duration) -> Duration` | Difference clamped at `Duration.zero` (never negative). |
@@ -104,7 +146,7 @@ import json
 func main() {
     let budget = Duration.seconds(5)
     let backoff = Duration.milliseconds(2).scaled(by: 4)
-    tasks.sleep(time.Duration.milliseconds(backoff.asMilliseconds()))
+    tasks.sleep(backoff)
     precondition(budget.subtractingClamped(backoff).millis == 4_992)
 
     let valid: Result<Duration, JsonError> = json.decode("{\"millis\":5000}")

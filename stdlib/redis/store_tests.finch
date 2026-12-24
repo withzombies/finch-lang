@@ -163,7 +163,7 @@ func testInMemoryKvStoreExpiryAndErrors() {
     #expect(store.get("brief") == .ok(.some("v2")))
     store.advanceClock(by: time.Duration.milliseconds(1))
     #expect(store.get("brief") == .ok(nil))
-    #expect(store.setEx("brief", value: "v3", expiringAfter: time.Duration.zero()).isErr)
+    #expect(store.setEx("brief", value: "v3", expiringAfter: time.Duration.zero).isErr)
     store.advanceClock(by: time.Duration.milliseconds(7500))
     #expect(store.get("temp") == .ok(.some("v1")))
 

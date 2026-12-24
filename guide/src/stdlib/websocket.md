@@ -273,7 +273,7 @@ host through. If it rewrites `Host`, add the public origin to `allowedOrigins`.
 
 The server pings a quiet client every 30 seconds. If a pending `receive`
 hears nothing for a whole interval after a ping, the connection ends. Set
-`pingIntervalMs` to change the interval or to zero to turn pings off.
+`pingInterval` to change the interval or to `nil` to turn pings off.
 Pongs arrive through `receive`, so keep reading while you wait for work.
 
 A client on a slow line gets more time. A ping waits behind the messages that you sent
@@ -290,7 +290,7 @@ Choose a longer interval for such clients.
 
 When the server's stop signal fires, each client gets close status 1001.
 The block sees `.closed` at its next `receive` and has the server's
-`graceMs` to finish. Its task is cancelled after that.
+`grace` to finish. Its task is cancelled after that.
 
 ## Limits
 

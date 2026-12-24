@@ -141,14 +141,16 @@ For a `pub struct`, when are the generated memberwise initializer and `.copy(...
 - **Any private field has no default:** The generated initializer and `.copy(...)` remain **module-private** so external callers cannot supply invalid internal state.
 
 ```finch
+import time
+
 pub struct RequestConfig {
     pub let host: String
-    pub let timeoutMs: Int = 5000
+    pub let timeout: time.Duration = time.Duration.seconds(5)
     let internalRevision: Int = 1   // private with default -> hidden from callers
 }
 ```
 
-Callers in another module can write `RequestConfig(host: "api.example.com")` and `cfg.copy(timeoutMs: 1000)` without ever seeing `internalRevision`.
+Callers in another module can write `RequestConfig(host: "api.example.com")` and `cfg.copy(timeout: time.Duration.seconds(1))` without ever seeing `internalRevision`.
 
 ## Constants of a type with `static let`
 

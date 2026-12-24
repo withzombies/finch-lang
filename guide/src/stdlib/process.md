@@ -273,9 +273,10 @@ func main() -> Result<Void, process.ProcessError> {
 }
 ```
 
-The earliest positive `.timeout(time.Duration.milliseconds(n))` among stages, `pipeline(..., timeout: .some(time.Duration.milliseconds(n)))`
-or the [enclosing deadline](tasks.md) limits the whole job. Zero sets
-no local deadline. Timeout or cancellation starts cleanup. Finch closes
+The shortest `.timeout(limit)` among stages, `pipeline(..., timeout: .some(limit))`
+or the [enclosing deadline](tasks.md) limits the whole job. `nil` sets
+no local deadline. With zero, nothing starts and the result is
+`.err(.timedOut(limit))`. Timeout or cancellation starts cleanup. Finch closes
 its pipes, requests termination, gives direct children up to 250 ms to
 exit, kills survivors and reaps each child. Cleanup may finish after the
 deadline. Independently started grandchildren can outlive the job.
@@ -332,7 +333,7 @@ the child available for your next call.
 
 **When a child ends.** `withChild` and `child.use` end it when their block
 ends, also on an error or a cancellation. After a bare `spawn`, the final
-release of the `Child` does that. The limit from `.timeout(time.Duration.milliseconds(n))` ends it too,
+release of the `Child` does that. The limit from `.timeout(limit)` ends it too,
 and so does a [deadline](tasks.md) that was already around the call that
 started it. A `withTimeout` around other work in the same task does not
 touch the child. `run`, `runCommand` and `pipeline` wait for their children,

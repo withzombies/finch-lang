@@ -18,7 +18,7 @@ func slowStep(_ value: Int, delay: time.Duration) -> Result<Int, TaskStepError> 
 
 func runParLetPropagating(_ a: Int, _ b: Int) -> Result<Int, TaskStepError> {
     par let left = slowStep(a, delay: time.Duration.milliseconds(8))?
-    par let right = slowStep(b, delay: time.Duration.zero())?
+    par let right = slowStep(b, delay: time.Duration.zero)?
     return .ok(left + right)
 }
 

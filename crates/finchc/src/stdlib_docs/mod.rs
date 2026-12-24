@@ -5,6 +5,8 @@
 #[cfg(test)]
 mod audit;
 mod collect;
+#[cfg(test)]
+mod durations;
 mod native;
 #[cfg(test)]
 mod printable;

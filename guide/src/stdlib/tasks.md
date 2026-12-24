@@ -277,7 +277,7 @@ as [shown below](#taskswithtimeout).
 
 ```finch,ignore
 pub func withTimeout<T, E>(
-    milliseconds: Int,
+    _ limit: time.Duration,
     _ work: () -> Result<T, E>
 ) -> Result<T, TimeoutError<E>>
 ```
@@ -474,12 +474,12 @@ import time
 
 func main() {
     assert(tasks.remainingTime() == nil)
-    let result = tasks.withTimeout(time.Duration.seconds(10)) { () -> Result<Int, String> in
-        par let child = tasks.remainingTime().map({ left in left.asMilliseconds() })
-        return .ok(child ?? -1)
+    let result = tasks.withTimeout(time.Duration.seconds(10)) { () -> Result<time.Duration, String> in
+        par let child = tasks.remainingTime()
+        return .ok(child ?? time.Duration.zero)
     }
-    let remaining = result.unwrapOr(-1)
-    assert(remaining > 0 && remaining <= 10000)
+    let remaining = result.unwrapOr(time.Duration.zero)
+    assert(!remaining.isZero() && remaining.asSeconds() <= 10)
     assert(tasks.remainingTime() == nil)
 }
 ```
@@ -633,10 +633,10 @@ func main() {
 ### `tasks.sleep`
 
 ```finch,ignore
-pub func sleep(milliseconds: Int) -> Void
+pub func sleep(_ pause: time.Duration) -> Void
 ```
 
-Suspends the current green thread for at least `milliseconds` without blocking its OS worker thread. Responds promptly to task cancellation.
+Suspends the current green thread for at least `pause` without blocking its OS worker thread. Responds promptly to task cancellation.
 
 - **`onExit` safety**: **Not allowed** (parks).
 
@@ -753,9 +753,10 @@ The `tasks` module also includes bounded retry policies and fallible parallel co
 ### `RetryPolicy`
 
 ```finch
+# import time
 pub struct RetryPolicy: Equatable, Debug, Encode, Decode {
     pub let maxAttempts: Int
-    pub let delayMs: Int
+    pub let delay: time.Duration
 }
 ```
 
@@ -763,16 +764,16 @@ Value `struct` (`Send`) describing bounded retry behavior:
 
 | Member | Signature | Description |
 | :--- | :--- | :--- |
-| `immediate` | `pub static func immediate(attempts: Int) -> RetryPolicy` | Creates a policy with `delayMs: 0`. |
-| `fixed` | `pub static func fixed(attempts: Int, delayMs: Int) -> RetryPolicy` | Creates a policy with a fixed delay between retries. |
-| `isValid` | `pub func isValid() -> Bool` | `true` when `maxAttempts > 0` and `delayMs >= 0`. |
+| `immediate` | `pub static func immediate(attempts: Int) -> RetryPolicy` | Creates a policy that retries at once. |
+| `fixed` | `pub static func fixed(attempts: Int, delay: time.Duration) -> RetryPolicy` | Creates a policy with a fixed delay between retries. |
+| `isValid` | `pub func isValid() -> Bool` | `true` when `maxAttempts > 0`. |
 
 ### Helper Functions
 
 | Function | Signature | Description |
 | :--- | :--- | :--- |
-| `retry` | `pub func retry<T, E>(attempts: Int, delayMs: Int, operation: () -> Result<T, E>) -> Result<T, E>` | Runs `operation` up to `attempts` times, sleeping `delayMs` between failed attempts; returns the first `.ok` or the final `.err`. |
-| `retryWithPolicy` | `pub func retryWithPolicy<T, E>(_ policy: RetryPolicy, operation: () -> Result<T, E>) -> Result<T, E>` | Executes `operation` using `policy.maxAttempts` and `policy.delayMs`. |
+| `retry` | `pub func retry<T, E>(attempts: Int, delay: time.Duration, operation: () -> Result<T, E>) -> Result<T, E>` | Runs `operation` up to `attempts` times, sleeping `delay` between failed attempts; returns the first `.ok` or the final `.err`. |
+| `retryWithPolicy` | `pub func retryWithPolicy<T, E>(_ policy: RetryPolicy, operation: () -> Result<T, E>) -> Result<T, E>` | Executes `operation` using `policy.maxAttempts` and `policy.delay`. |
 | `parMapFallible` | `pub func parMapFallible<T: Send, U: Send, E: Send>(_ items: [T], limit: Int, transform: (T) -> Result<U, E>) -> Result<[U], E>` | Waits for every transform. Returns the first error in completion order or the successful values in completion order. |
 | `parFilter` | `pub func parFilter<T: Send>(_ items: [T], limit: Int, predicate: (T) -> Bool) -> [T]` | Evaluates `predicate` concurrently across `items` (bounded by `limit`) and returns matches in input order. |
 

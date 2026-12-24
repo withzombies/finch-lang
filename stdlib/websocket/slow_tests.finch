@@ -33,7 +33,7 @@ func flood(
             return .ok(())
         }
     }
-    let ran = withServer(route, limitMs: 40_000) { port, _ in client(port, ended) }
+    let ran = withServer(route, limit: time.Duration.seconds(40)) { port, _ in client(port, ended) }
     return if ran == .some(true) { seen.flood.read() } else { nil }
 }
 

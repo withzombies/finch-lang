@@ -159,7 +159,7 @@ only the stages and captures that no other owner needs.
 
 An input can still start workers or wait for data. `buffer`, `latest`,
 the parallel operations, `streams.worklist` and `streams.merge` use
-scoped tasks. A positive `flushAfterMs` also gives `batched` a producer
+scoped tasks. `flushAfter:` also gives `batched` a producer
 so a deadline can flush a partial batch while the next read waits.
 [Their elements must be `Send`](#elements-that-cross-to-another-task).
 Keep these operations out of `onExit` and `Drop.drop()`.
@@ -198,7 +198,7 @@ func main() {
 | `parReduce` | `func parReduce<Acc: Send>(limit: Int = 0, identity: () -> Acc, fold: (Acc, T) -> Acc, merge: (Acc, Acc) -> Acc) -> Acc` | No (spawns) | Consumes the stream concurrently across worker partitions initialized with `identity()`, folded with `fold`, and combined via `merge`. Requires `T: Send`. |
 | `parEach` | `func parEach(limit: Int = 0, _ body: (T) -> Void)` | No (spawns) | Consumes the entire stream concurrently across up to `limit` workers, draining all workers before returning. Requires `T: Send`. |
 | `batched` | `func batched(size: Int) -> Stream<[T]>` | No (parks) | Groups incoming items into arrays of up to `size` on the consumer's task. Flushes any remaining partial batch at end of stream. |
-| `batched` | `func batched(size: Int, flushAfterMs: Int) -> Stream<[T]>` | No (spawns) | Also flushes a non-empty partial batch if `flushAfterMs` milliseconds pass before it reaches `size`. Zero or less sets no time limit. Requires `T: Send`, whatever the time. |
+| `batched` | `func batched(size: Int, flushAfter: time.Duration) -> Stream<[T]>` | No (spawns) | Also flushes a non-empty partial batch if `flushAfter` passes before it reaches `size`. Zero never waits for another item. Without this argument there is no time limit. Requires `T: Send`, whatever the time. |
 | `toArray` | `func toArray() -> [T]` | Yes | Drains the stream into an `[T]` array. |
 
 > **Collection bridges**: `Array<T>` also exposes `.buffer(capacity:)` and `.latest()` directly alongside `.stream()`.
@@ -207,7 +207,7 @@ func main() {
 
 `buffer`, `latest`, `parMap`, `parMapOrdered`, `tryParMap`,
 `tryParMapOrdered`, `parEach`, `parReduce`, `streams.merge`,
-`streams.worklist` and `batched` with `flushAfterMs:` give each element
+`streams.worklist` and `batched` with `flushAfter:` give each element
 to another task. You may still hold the same element at that moment, so
 its type must be [`Send`](../isolation-and-sending.md#value-sharing-with-send).
 The same rule applies to the source and to every earlier closure, because
@@ -286,7 +286,7 @@ func main() {
     )
     assert(total == 55)
 
-    // Size-bounded batching (and optional timeout flushing via flushAfterMs:).
+    // Size-bounded batching (and optional timeout flushing via flushAfter:).
     let chunks = (0..<7).stream().batched(size: 3, flushAfter: time.Duration.milliseconds(100)).toArray()
     assert(chunks.count == 3 && chunks[0].count == 3 && chunks[2].count == 1)
 }

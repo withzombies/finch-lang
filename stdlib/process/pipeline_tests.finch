@@ -239,7 +239,7 @@ func checkProcessModes(
 // The runtime reads 0 as no limit, so a limit of zero must never reach it.
 @Test
 func processZeroIsNoTimeAndNilIsNoLimit() {
-    let zero = time.Duration.zero()
+    let zero = time.Duration.zero
     let quick = Command.new("true")
     #expect(runCommand(quick.timeout(zero)) == .err(.timedOut(zero)))
     #expect(pipeline([quick, quick], timeout: .some(zero)) == .err(.timedOut(zero)))

@@ -293,7 +293,7 @@ pub enum PermitAttempt {
 | Method | Signature | Safe in `onExit` | Description |
 | :--- | :--- | :---: | :--- |
 | `withPermit` | `func withPermit<T>(_ work: () -> T) -> T` | No (parks) | Waits for a permit, runs `work()`, and releases the permit on every exit path. |
-| `withPermit(waitingAtMost:)` | `func withPermit<T>(waitingAtMost: Int, _ work: () -> T) -> T?` | No (parks) | Waits at most this many milliseconds for a permit. Returns `nil` if none was free in time, and then never starts `work()`. The limit does not apply to the work. |
+| `withPermit(waitingAtMost:)` | `func withPermit<T>(waitingAtMost: time.Duration, _ work: () -> T) -> T?` | No (parks) | Waits at most this long for a permit. Zero does not wait. Returns `nil` if none was free in time, and then never starts `work()`. The limit does not apply to the work. |
 | `tryWithPermit` | `func tryWithPermit<T>(_ work: () -> T) -> T?` | Conditional | Non-blocking attempt: runs `work()` and returns `.some(result)` if a permit was immediately available, or `nil` if busy. |
 | `acquire` | `func acquire() -> Void` | No (parks) | Acquires one permit, suspending until available. |
 | `tryAcquire` | `func tryAcquire() -> PermitAttempt` | **Yes** | Non-blocking acquisition returning `.granted` or `.busy`. |
