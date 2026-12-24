@@ -174,6 +174,23 @@ cases require a diagnostic, a normal error exit and no output file.
 These cases draw on the [Go tar reader tests](https://go.dev/src/archive/tar/reader_test.go)
 and [CPython ZIP tests](https://github.com/python/cpython/blob/3.14/Lib/test/test_zipfile/test_core.py).
 
+## When objects end
+
+A call borrows an argument that the called function does not keep. That must
+never move the end of an object that a program can see. The [order
+check](../scripts/test-drop-order.py) writes random programs that pass objects
+through functions, closures, trait objects, fields and early exits. After each
+step they print which objects have ended, in which order, and which ones a weak
+reference still finds. The output has to be the same with and without borrowing.
+The native programs also use tasks, `par let`, `move` and cancellation.
+
+```sh
+cargo build --release --locked -p finchc -p finch-rt
+python3 -I scripts/test-drop-order.py --count 300
+python3 -I scripts/test-drop-order.py --native --count 40
+python3 -I scripts/test-drop-order.py --first 121 --count 1 --keep /tmp/order
+```
+
 ## Incomplete editor input
 
 The [edit suite](../scripts/test-compiler.py) starts with [small, valid
