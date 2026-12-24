@@ -1067,7 +1067,15 @@ impl<'a> FnChecker<'a> {
                 let he = self.check_expr(expr, None);
                 HirStmtKind::Expr(he)
             }
-            StmtKind::Decl(_) | StmtKind::Error => return None,
+            StmtKind::Decl(decl) => {
+                // The parser has reported it. A use of the name is not a
+                // second error, and it must not find another declaration.
+                if let Some(name) = decl.kind.name() {
+                    self.declare(&name.name, Ty::Error, name.span);
+                }
+                return None;
+            }
+            StmtKind::Error => return None,
         };
 
         Some(HirStmt {

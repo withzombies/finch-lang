@@ -35,7 +35,8 @@ impl<'src> Parser<'src> {
         lbrace_span: Span,
         bag: &mut DiagnosticBag,
     ) -> Block {
-        let (stmts, end) = self.finish_braces(bag, |this, bag| {
+        let local_decls = self.local_decls.len();
+        let ((stmts, closed), end) = self.finish_braces(bag, |this, bag| {
             let mut stmts = Vec::new();
             while !this.at(&TokenKind::RBrace) && !this.at_eof() {
                 this.eat_separators();
@@ -49,8 +50,13 @@ impl<'src> Parser<'src> {
                     this.bump();
                 }
             }
-            stmts
+            (stmts, this.at(&TokenKind::RBrace))
         });
+        // Without its closing brace a block swallows the declarations after
+        // it. They are not local. The missing brace is the only error.
+        if !closed {
+            self.local_decls.truncate(local_decls);
+        }
         Block {
             id: self.next_id(),
             stmts,
@@ -152,15 +158,6 @@ impl<'src> Parser<'src> {
                 self.parse_decl_stmt(bag)
             }
             _ => self.parse_expr_or_assign_stmt(start, bag),
-        }
-    }
-
-    fn parse_decl_stmt(&mut self, bag: &mut DiagnosticBag) -> Stmt {
-        let decl = self.parse_decl(bag);
-        Stmt {
-            id: self.next_id(),
-            span: decl.span,
-            kind: StmtKind::Decl(Box::new(decl)),
         }
     }
 

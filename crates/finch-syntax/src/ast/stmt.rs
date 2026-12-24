@@ -104,7 +104,7 @@ pub enum StmtKind {
     Break,
     /// `continue`.
     Continue,
-    /// Nested local declaration.
+    /// A declaration inside a function. The parser has reported an error.
     Decl(Box<Decl>),
     /// Expression statement.
     Expr { expr: Expr, has_semi: bool },

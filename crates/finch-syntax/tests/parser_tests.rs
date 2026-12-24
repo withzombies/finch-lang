@@ -1637,3 +1637,95 @@ fn a_function_type_takes_a_bound_after_its_parentheses() {
         TypeKind::Func { ret, bounds, .. } if bounds.is_empty()
             && matches!(&ret.kind, TypeKind::Existential(b) if b.len() == 2)));
 }
+
+/// The marked text and the help of each error for a local declaration.
+fn local_declarations(src: &str) -> Vec<(String, String)> {
+    let bag = parse_err(src);
+    bag.diagnostics()
+        .iter()
+        .map(|d| {
+            assert_eq!(d.code.map(|c| c.0), Some("E0129"), "{d:?}\n{src}");
+            let place = &src[d.primary_span().unwrap().range()];
+            (place.to_string(), format!("{:?}", d.suggestions))
+        })
+        .collect()
+}
+
+#[test]
+fn declarations_inside_a_function_are_refused_at_their_names() {
+    let src = "func main() {
+    func add(_ a: Int, to b: [Int]) -> Int { a }
+    func hello() {}
+    func same<T>(_ v: T) -> T { v }
+    if true { struct Point { let x: Int } }
+    let f = { (n: Int) -> Int in
+        class Node { let next: Int }
+        return n
+    }
+    enum Color { case red }
+    actor Bank { var n: Int = 0 }
+    trait Named { func name() -> String }
+    typealias Id = Int
+    impl Named for Int { func name() -> String { \"\" } }
+}
+";
+    let found = local_declarations(src);
+    let places: Vec<_> = found.iter().map(|(place, _)| place.as_str()).collect();
+    assert_eq!(
+        places,
+        [
+            "func add",
+            "func hello",
+            "func same",
+            "struct Point",
+            "class Node",
+            "enum Color",
+            "actor Bank",
+            "trait Named",
+            "typealias Id",
+            "impl Named for Int",
+        ]
+    );
+    assert!(
+        found[0]
+            .1
+            .contains("`let add = { (a: Int, b: [Int]) -> Int in ... }`")
+    );
+    assert!(found[1].1.contains("`let hello = { ... }`"));
+    // A closure has no type parameters.
+    assert!(!found[2].1.contains("closure"));
+
+    parse_ok(
+        "typealias Id = Int
+func add(_ a: Int, to b: [Int]) -> Int { a }
+func main() {
+    let add = { (a: Int, b: [Int]) -> Int in a }
+    let actor = 1
+    print(add(actor, []))
+}
+",
+    );
+}
+
+#[test]
+fn a_syntax_error_is_the_only_error_about_a_local_declaration() {
+    for src in [
+        // The brace of `first` is missing, so the rest seems to be inside it.
+        "func first(_ n: Int) -> Int {
+    if n > 1 { return 2
+    return 1
+}
+func second() -> Int { 2 }
+struct Third { let x: Int }
+",
+        "func main() { func twice(_ n Int) -> Int { n * 2 } }",
+    ] {
+        let bag = parse_err(src);
+        let codes: Vec<_> = bag
+            .diagnostics()
+            .iter()
+            .map(|d| d.code.map(|c| c.0))
+            .collect();
+        assert_eq!(codes, [Some("E0100")], "{src}");
+    }
+}

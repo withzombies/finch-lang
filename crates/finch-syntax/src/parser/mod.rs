@@ -4,6 +4,7 @@ mod conditions;
 pub mod decl;
 pub mod expr;
 mod fields;
+mod local_decl;
 pub mod pat;
 pub mod stmt;
 pub mod trailing_closure;
@@ -58,6 +59,8 @@ pub struct Parser<'src> {
     nesting: Nesting,
     // Number of diagnostics to keep when unwinding a truncated declaration.
     overflow: Option<usize>,
+    /// Errors for declarations inside functions, reported after the file.
+    local_decls: Vec<Diagnostic>,
 }
 
 /// Snapshot of parser position used for bounded speculative lookahead (e.g. generic call `<T>(...)`
@@ -100,6 +103,7 @@ impl<'src> Parser<'src> {
             eof_token,
             nesting: Nesting::default(),
             overflow: None,
+            local_decls: Vec::new(),
         }
     }
 
@@ -125,6 +129,12 @@ impl<'src> Parser<'src> {
             // Guarantee forward progress on error recovery
             if self.pos == before && !self.at_eof() {
                 self.bump();
+            }
+        }
+
+        if self.overflow.is_none() {
+            for diagnostic in self.local_decls.drain(..) {
+                bag.emit(diagnostic);
             }
         }
 

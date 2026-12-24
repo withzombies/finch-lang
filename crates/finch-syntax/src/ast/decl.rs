@@ -30,6 +30,21 @@ pub enum DeclKind {
     Error,
 }
 
+impl DeclKind {
+    /// The name that a function or a type adds to its module.
+    pub fn name(&self) -> Option<&Ident> {
+        match self {
+            Self::Func(d) => Some(&d.name),
+            Self::Struct(d) => Some(&d.name),
+            Self::Class(d) => Some(&d.name),
+            Self::Enum(d) => Some(&d.name),
+            Self::Trait(d) => Some(&d.name),
+            Self::TypeAlias(d) => Some(&d.name),
+            Self::Import(_) | Self::Impl(_) | Self::ModuleLet(_) | Self::Error => None,
+        }
+    }
+}
+
 /// Module import declaration (`import scores`, `@Test import a.b`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportDecl {

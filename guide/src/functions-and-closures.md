@@ -23,6 +23,30 @@ Nobody gets that value, so Finch releases it before the function returns.
 
 By default, every parameter's name is also its **caller-side argument label**. You must pass arguments in their declared order with their labels: `greet(person: "Ada", times: 2)`.
 
+### Where can a declaration stand?
+
+Functions and types belong to a module. Declare them at the top level of a
+file. Methods stand in an `impl` block. For a helper that only one function
+needs, write a closure:
+
+```finch
+func main() {
+    let twice = { (n: Int) -> Int in n * 2 }
+    precondition(twice(21) == 42)
+}
+```
+
+**Reject** `func twice` below. `E0129` points to the declaration and shows
+the closure. The same error stands at a `struct`, `class`, `enum`, `actor`,
+`trait`, `impl` or `typealias` inside a function.
+
+```finch,compile_fail
+func main() {
+    func twice(_ n: Int) -> Int { n * 2 }
+    print(twice(21))
+}
+```
+
 ### How many parameters can a function take?
 
 Finch allows up to **32 parameters** in a function, method, initializer,
