@@ -16,6 +16,7 @@ right where an old RFC differs.
 | [Finding unreachable actors without slowing every task](open/unreachable-actors.md) | Being built | Step 1, the divided counter, is on `main`. Step 2, a search that holds up no calls, is built and also frees groups of mutexes. |
 | [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Being built | The divided counter and borrowing are in. Wisp answers 14.5% more requests with 8 tasks. One question about closures is open. |
 | [Defaults and constants that hold whole values](open/declaration-values.md) | Being built | Accepted on 24 December 2026. Defaults and `static let` first, then one object for each large constant. |
+| [Change a stored collection through a variable without a copy](open/updates-through-a-variable.md) | Proposed | Questions 73 and 74. The first step is a correction of the guide and a lint. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 
