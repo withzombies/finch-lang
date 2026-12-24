@@ -231,7 +231,7 @@ func aHandlerShapesEveryRefusal() {
         return
     }
     let calls = Calls()
-    let passed = withSite(Limits(readMs: 500, bodyMs: 500, refusedMs: 300), Noting(inner: router, calls: calls)) { site in
+    let passed = withSite(Limits(readMs: .some(500), bodyMs: 500, refusedMs: 300), Noting(inner: router, calls: calls)) { site in
         for (request, line) in [
             (post("/notes", "Content-Length: 6"), "413 /notes"),
             (post("/plain", "Content-Length: 1001"), "413 /plain"),

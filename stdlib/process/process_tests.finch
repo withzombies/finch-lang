@@ -223,10 +223,7 @@ func processNativeThreeStagePipelineWithoutShell() {
 @Test
 func processTimeoutKillsRunawaySleepCleanly() {
     let cmd = Command.new("sleep").arg("10").timeout(time.Duration.milliseconds(50))
-    match runCommand(cmd) {
-        case .err(.timedOut(50)) => #expect(true)
-        case _ => #expect(false)
-    }
+    #expect(runCommand(cmd) == .err(.timedOut(time.Duration.milliseconds(50))))
 }
 
 @Test

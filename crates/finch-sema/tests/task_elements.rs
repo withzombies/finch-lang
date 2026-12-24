@@ -7,6 +7,7 @@ use finch_diagnostics::render_plain;
 use finch_sema::check_source;
 
 const TYPES: &str = r#"import streams
+import time
 class Box { var text: String }
 struct Label { let text: String }
 actor Counter { var n: Int }
@@ -59,7 +60,7 @@ const STAGES: &[&str] = &[
     "items.stream().buffer(capacity: 1)",
     "items.stream().latest()",
     "items.stream().batched(size: 2, flushAfter: time.Duration.milliseconds(5))",
-    "items.stream().batched(size: 2, flushAfterMs: 0)",
+    "items.stream().batched(size: 2, flushAfter: time.Duration.zero())",
     "streams.merge(items, items)",
     "streams.merge([items, items])",
 ];

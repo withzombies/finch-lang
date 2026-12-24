@@ -6,7 +6,7 @@ struct ShellInput: Decode {
     let background: Bool
 }
 
-let shellTimeoutMs: Int = 60_000
+let shellTimeout = time.Duration.minutes(1)
 let shellOutputBytes: Int = 32 * 1024
 
 func approveShell<V: console.Console>(
@@ -60,7 +60,7 @@ func approveInvocation<V: console.Console>(
     // Start empty so the agent's OpenRouter credentials are never inherited.
     var ready = command.cwd(directory)
         .stdinNull()
-        .timeout(time.Duration.milliseconds(shellTimeoutMs))
+        .timeout(shellTimeout)
         .clearEnv()
     for key in ["PATH", "HOME", "TMPDIR", "LANG"] {
         if let value = process.envVar(key) { ready = ready.env(key, value) }
@@ -94,7 +94,7 @@ func reviewableText(_ text: String) -> Bool {
 // command text and captured bytes out of the error.
 func shellFailure(_ error: process.ProcessError) -> String {
     match error {
-        case let .timedOut(ms) => f"Command timed out after {ms} ms."
+        case let .timedOut(limit) => f"Command timed out after {limit.asMilliseconds()} ms."
         case .outputLimitExceeded(_) => "Command exceeded 32 KiB of combined stdout and stderr."
         case .incompleteOutput => "An output pipe remained open after the command exited."
         case .notFound(_) => "Program or working directory not found."

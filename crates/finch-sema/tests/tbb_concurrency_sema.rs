@@ -249,6 +249,7 @@ func feederIsSendWhenElemIsSend(_ f: streams.Feeder<Int>) {
 fn par_map_variants_par_reduce_and_batched_typecheck() {
     assert_ok(
         r#"
+import time
 func check(_ arr: [Int]) {
     let s = arr.stream()
     let m0: Stream<Int> = s.parMap { x in x + 1 }
@@ -511,6 +512,7 @@ func bad() {
 
     assert_reject(
         r#"
+import time
 func bad(_ s: Stream<Int>) {
     scoped {
         ()

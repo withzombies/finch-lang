@@ -8,7 +8,7 @@
 /// - `tasks.withPool(limit: 4)` scoped worker pool
 /// - `streams.worklist(..., dedupBy:)` concurrent DAG/graph discovery
 /// - `.tryParMap`, `.parMapOrdered` (exact order) vs `.parMap` (completion order)
-/// - `.parReduce`, `.batched(size:flushAfterMs:)`, `.buffer(capacity:)`, and `.latest()`
+/// - `.parReduce`, `.batched(size:flushAfter:)`, `.buffer(capacity:)`, and `.latest()`
 
 import fmt
 import streams
@@ -74,7 +74,7 @@ func verifyAdvancedPipelines() {
         }
         assert(fallibleOutcomes.count == 3 && fallibleSum == 120)
 
-        // 4. `.batched(size:flushAfterMs:)` collects chunks with bounded flush latency.
+        // 4. `.batched(size:flushAfter:)` collects chunks with bounded flush latency.
         let batches = (1...7)
             .stream()
             .batched(size: 3, flushAfter: time.Duration.milliseconds(50))

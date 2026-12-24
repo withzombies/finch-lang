@@ -41,7 +41,7 @@ func dnsOverHttpsUsesBinaryPostAndChecksTheQuestion() {
     #expect(request.body == birdQuestion())
     #expect(request.headers.contentType() == .some("application/dns-message"))
     #expect(request.headers.get("accept") == .some("application/dns-message"))
-    #expect(!request.followRedirects && request.timeoutMs == 2000 && request.maxResponseBytes == .some(65_535))
+    #expect(!request.followRedirects && request.timeout == .some(time.Duration.seconds(2)) && request.maxResponseBytes == .some(65_535))
     #expect(client.query("birds.test", type: .aaaa, timeout: time.Duration.seconds(2)) == .err(.protocolError))
     #expect(client.query("other.test", type: .a, timeout: time.Duration.seconds(2)) == .err(.protocolError))
 }

@@ -64,9 +64,34 @@ func main() {
     assert_eq!(lines, ["bounded prefixes drained"]);
 }
 
+/// Zero is no time to wait. Leaving the argument out is no limit.
+#[test]
+fn a_batch_flushed_after_zero_holds_no_item_back() {
+    let src = r#"
+import tasks
+import time
+
+func slowly() -> Stream<Int> {
+    (0..<4).stream().map { n in
+        tasks.sleep(time.Duration.milliseconds(40))
+        return n
+    }
+}
+
+func main() {
+    print(slowly().batched(size: 100, flushAfter: time.Duration.zero()).toArray().count)
+    print(slowly().batched(size: 100).toArray().count)
+}
+"#;
+    let (lines, _) = run_finch("flushed_at_once", src);
+    assert_eq!(lines, ["4", "1"]);
+}
+
 #[test]
 fn a_batch_size_is_a_ceiling_even_for_elements_that_can_hold_cycles() {
     let src = r#"
+import time
+
 class Link {
     let number: Int
     let tail: Link? = nil
@@ -75,10 +100,9 @@ class Link {
 func main() {
     let first = Link(number: 1)
     let values = [first, Link(number: 2, tail: .some(first))]
-    for timeout in [0, 1_000] {
-        let batches = values.stream()
-            .batched(size: Int.max, flushAfter: time.Duration.milliseconds(timeout))
-            .toArray()
+    let untimed = values.stream().batched(size: Int.max).toArray()
+    let timed = values.stream().batched(size: Int.max, flushAfter: time.Duration.seconds(10)).toArray()
+    for batches in [untimed, timed] {
         precondition(batches.count == 1)
         precondition(batches[0].count == 2)
         precondition(batches[0][1].tail?.number == .some(1))
@@ -215,7 +239,7 @@ func main() {
     print(batches[0].count)
     print(batches[2].count)
 
-    // Batched with flushAfterMs timeout flushes partial chunks before size is reached.
+    // Batched with `flushAfter:` flushes partial chunks before size is reached.
     let slowBatchSrc = (0..<4).stream().map { x in
         tasks.sleep(time.Duration.milliseconds(35))
         return x

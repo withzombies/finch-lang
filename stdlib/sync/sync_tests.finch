@@ -289,7 +289,7 @@ func permitsSurviveLimitsAndCancellation() {
             scope.spawn {
                 for _ in 0..<40 {
                     let got = tasks.withTimeout(time.Duration.milliseconds(1 + task % 3)) { () -> Result<Int?, Never> in
-                        .ok(gate.withPermit(waitingAtMost: 1 + task % 2) {
+                        .ok(gate.withPermit(waitingAtMost: time.Duration.milliseconds(1 + task % 2)) {
                             tasks.sleep(time.Duration.milliseconds(1))
                             return ran.add(1)
                         })

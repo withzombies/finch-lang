@@ -38,8 +38,7 @@ func processRejectedTextNeverConsumesTheMockReply() {
     let bad = Command.new("x").arg("a\u{0}b")
     for cmd in [bad, Command.new(""), Command.new("x").env("", "v"),
         Command.new("x").env("a=b", "v"), Command.new("x").envRemove("a=b"),
-        Command.new("x").env("k", "a\u{0}b"), Command.new("x").cwd("a\u{0}b"),
-        Command.new("x").timeoutMs(-1)] {
+        Command.new("x").env("k", "a\u{0}b"), Command.new("x").cwd("a\u{0}b")] {
             #expect(runner.run(cmd).isErr)
         }
     let cat = Command.new("cat")
@@ -126,7 +125,6 @@ func processCaptureLimitsCountOnlyOwnedBytes() {
     let delay = Command.new("sleep").arg("2")
     #expect(pipeline([delay.timeout(time.Duration.seconds(2)), cat.timeout(time.Duration.milliseconds(25))]) == .err(.timedOut(time.Duration.milliseconds(25))))
     #expect(pipeline([delay.timeout(time.Duration.seconds(2)), cat], timeout: .some(time.Duration.milliseconds(15))) == .err(.timedOut(time.Duration.milliseconds(15))))
-    #expect(pipeline([cat], timeoutMs: -1).isErr)
 }
 
 @Test
@@ -222,7 +220,7 @@ func processFieldLengthIsCheckedBeforeNarrowing() {
 func checkProcessModes(
     _ cmd: Command, interactive: Bool, stdin: UInt8, payload: [UInt8], stdout: UInt8, stderr: UInt8
 ) {
-    let spec = encodePipelineSpecWire([cmd], interactive: interactive, timeoutMs: 12, maxOutputBytes: 34)
+    let spec = encodePipelineSpecWire([cmd], interactive: interactive, timeout: .some(time.Duration.milliseconds(12)), maxOutputBytes: 34)
     guard let wire = spec.ok() else {
         #expect(false)
         return
@@ -236,6 +234,17 @@ func checkProcessModes(
     #expect(input.readLengthPrefixedU32BE() == .ok(payload))
     #expect(input.readU8() == .ok(stdout))
     #expect(input.readU8() == .ok(stderr))
+}
+
+// The runtime reads 0 as no limit, so a limit of zero must never reach it.
+@Test
+func processZeroIsNoTimeAndNilIsNoLimit() {
+    let zero = time.Duration.zero()
+    let quick = Command.new("true")
+    #expect(runCommand(quick.timeout(zero)) == .err(.timedOut(zero)))
+    #expect(pipeline([quick, quick], timeout: .some(zero)) == .err(.timedOut(zero)))
+    #expect(pipeline([quick, quick.timeout(zero)], timeout: .some(time.Duration.minutes(1))) == .err(.timedOut(zero)))
+    #expect(runCommand(quick).isOk && pipeline([quick, quick], timeout: nil).isOk)
 }
 
 @Test

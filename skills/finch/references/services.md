@@ -66,9 +66,9 @@ func countsVisits() {
 - `route.request.peer` is the client's address. Behind a proxy it is the
   proxy, so trust `X-Forwarded-For` only from a peer you run.
 - `maxInFlight` bounds open connections. Keep it well below `ulimit -n`.
-  A client has `readTimeoutMs` to send its headers, 30 seconds by default,
-  and `bodyTimeoutMs` for each 16 KiB of its body, 60 seconds by default.
-  Requests get `graceMs` to finish
+  A client has `readTimeout` to send its headers, 30 seconds by default,
+  and `bodyTimeout` for each 16 KiB of its body, 60 seconds by default.
+  Requests get `grace` to finish
   after a stop, 5 seconds by default.
 - For `https://` and `wss://`, pass `tls: .some(tls.TlsServerConfig.fromPem(certPem: cert, keyPem: key))`
   to `http.Server.bind`, or put a proxy in front.

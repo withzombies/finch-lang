@@ -2,13 +2,14 @@
 // wire bytes separately from this module's own client.
 
 func withServer<T: Send>(
-    _ route: (http.RoutedRequest) -> http.UpgradeReply, graceMs: Int = 3000, limitMs: Int = 8000,
+    _ route: (http.RoutedRequest) -> http.UpgradeReply, grace: time.Duration = time.Duration.seconds(3),
+    limit: time.Duration = time.Duration.seconds(8),
     _ body: (Int, tasks.Cancellation) -> T
 ) -> T? {
     let builder = http.Router.builder().upgrade("/live/{room}", handler: route)
         .get("/health") { _ in http.Response.ok("ready") }
     guard let router = builder.build().ok(),
-    let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4, grace: time.Duration.milliseconds(graceMs))
+    let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4, grace: grace)
         .ok() else { return nil }
     let stop = tasks.Cancellation()
     let port = server.localPort()
@@ -310,7 +311,8 @@ func openingRequestsAreCheckedBeforeTheHandlerRuns() {
     #expect(opening([("Sec-WebSocket-Protocol", "a, b c")]) == 400)
     #expect(opening([("Sec-WebSocket-Protocol", "a,b")]) == 101)
     #expect(opening([], options: .some(AcceptOptions(protocols: ["a", "a"]))) == 500)
-    #expect(opening([], options: .some(AcceptOptions(pingIntervalMs: -1))) == 500)
+    #expect(opening([], options: .some(AcceptOptions(pingInterval: .some(time.Duration.zero())))) == 500)
+    #expect(opening([], options: .some(AcceptOptions(pingInterval: nil))) == 101)
 }
 
 @Test

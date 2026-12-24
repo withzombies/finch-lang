@@ -6,9 +6,9 @@ enum TaskStepError: Equatable, Debug {
     case rejected(String)
 }
 
-func slowStep(_ value: Int, delayMs: Int) -> Result<Int, TaskStepError> {
-    if delayMs > 0 {
-        tasks.sleep(time.Duration.milliseconds(delayMs))
+func slowStep(_ value: Int, delay: time.Duration) -> Result<Int, TaskStepError> {
+    if !delay.isZero() {
+        tasks.sleep(delay)
     }
     if value < 0 {
         return .err(.rejected("neg"))
@@ -17,14 +17,14 @@ func slowStep(_ value: Int, delayMs: Int) -> Result<Int, TaskStepError> {
 }
 
 func runParLetPropagating(_ a: Int, _ b: Int) -> Result<Int, TaskStepError> {
-    par let left = slowStep(a, delayMs: 8)?
-    par let right = slowStep(b, delayMs: 0)?
+    par let left = slowStep(a, delay: time.Duration.milliseconds(8))?
+    par let right = slowStep(b, delay: time.Duration.zero())?
     return .ok(left + right)
 }
 
 func runParLetData(_ a: Int, _ b: Int) -> (Result<Int, TaskStepError>, Result<Int, TaskStepError>) {
-    par let left = slowStep(a, delayMs: 2)
-    par let right = slowStep(b, delayMs: 2)
+    par let left = slowStep(a, delay: time.Duration.milliseconds(2))
+    par let right = slowStep(b, delay: time.Duration.milliseconds(2))
     return (left, right)
 }
 
@@ -235,7 +235,7 @@ func tasksRetrySucceedsAfterTransientFailures() {
 func tasksRetryPolicyExhaustedReturnsLastError() {
     let policy = RetryPolicy.fixed(attempts: 3, delay: time.Duration.zero)
     #expect(policy.isValid())
-    #expect(RetryPolicy.immediate(attempts: 2).delayMs == 0)
+    #expect(RetryPolicy.immediate(attempts: 2).delay.isZero())
     #expect(!RetryPolicy(maxAttempts: 0, delay: time.Duration.milliseconds(10)).isValid())
 
     let attempts = Atomic(0)

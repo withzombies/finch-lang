@@ -7,6 +7,7 @@ use finch_sema::{SemaOutput, check_source};
 
 const COMMON: &str = r#"
 import tasks
+import time
 class Box { var n: Int }
 func spin(_ box: Box) -> Int { box.n += 1
     return box.n }

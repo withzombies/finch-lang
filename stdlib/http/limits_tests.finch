@@ -120,13 +120,14 @@ func retryDelayCountsAgainstTheRequestDeadline() {
     #expect(mock.requestCount() == 1)
 }
 
+// The native transport reads 0 as no limit, so a request without time left must not reach it.
 @Test
-func aNegativeTimeoutSendsNothingAndZeroHasNoLimit() {
+func aRequestWithoutTimeLeftIsNotSentAndNilHasNoLimit() {
     let mock = MockHttpTransport.create()
     mock.onAny("*", outcome: .respond(Response.ok("ready")))
     let client = clientWithTransport(mock)
     let request = Request.get("https://test/late")
-    for late in [request.withTimeoutMs(-30), request.copy(timeoutMs: Int.min)] {
+    for late in [request.withTimeout(time.Duration.zero()), request.withTimeout(time.Duration.milliseconds(-30))] {
         #expect(client.send(late) == .err(.timeout))
         let streamed: Result<Int, BodyError<IOError>> = client.withResponseBody(late) { head, _ in
             .ok(head.status)
@@ -137,6 +138,7 @@ func aNegativeTimeoutSendsNothingAndZeroHasNoLimit() {
         }
         #expect(expired)
         #expect(NativeHttpTransport().send(late) == .err(.timeout))
+        #expect(GreenHttp1Transport.direct().send(late) == .err(.timeout))
     }
     #expect(mock.requestCount() == 0)
     #expect(client.send(request.withoutTimeout()).isOk)
@@ -170,9 +172,9 @@ func checkRefusedBeforeSend(_ client: MockClient, _ bad: Request) {
 @Test
 func retryAfterIsAMinimumAndInvalidAdviceStopsReplay() {
     let empty = Headers.empty()
-    #expect(retryDelay(429, empty.set("Retry-After", " 2 "), minimum: 50) == .some(2000))
-    #expect(retryDelay(503, empty.set("Retry-After", "0"), minimum: 100) == .some(100))
-    #expect(retryDelay(503, empty.append("Retry-After", "0").append("retry-after", "5"), minimum: 0).isNone)
+    #expect(retryDelay(429, empty.set("Retry-After", " 2 "), minimum: time.Duration.milliseconds(50)) == .some(time.Duration.seconds(2)))
+    #expect(retryDelay(503, empty.set("Retry-After", "0"), minimum: time.Duration.milliseconds(100)) == .some(time.Duration.milliseconds(100)))
+    #expect(retryDelay(503, empty.append("Retry-After", "0").append("retry-after", "5"), minimum: time.Duration.zero()).isNone)
     let mock = MockHttpTransport.create()
     mock.onGet("/busy", respond: Response.statusOnly(429).withHeader("Retry-After", "3"))
     mock.onGet("/later", respond: Response.statusOnly(503).withHeader("Retry-After", "tomorrow"))

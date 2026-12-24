@@ -29,7 +29,7 @@ func redirectStatusDeterminesTheNextMethod() {
             }
             #expect(next.method == expected[i])
             #expect(next.url == "https://example.test/status?show=1")
-            #expect(next.timeoutMs == 500 && next.maxResponseBytes == .some(1024))
+            #expect(next.timeout == .some(time.Duration.milliseconds(500)) && next.maxResponseBytes == .some(1024))
             if expected[i] == .get {
                 #expect(next.body.isEmpty && !next.headers.contains("content-length"))
             } else {

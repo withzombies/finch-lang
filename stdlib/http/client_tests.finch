@@ -183,7 +183,7 @@ func httpRequestFluentBuildersAndWireEncode() {
     #expect(req.headers.contentType() == .some("application/x-www-form-urlencoded"))
     #expect(req.bodyText() == .ok("k=v+1"))
     #expect(req.version == .http2)
-    #expect(req.timeoutMs == 5000)
+    #expect(req.timeout == .some(time.Duration.seconds(5)))
     #expect(!req.followRedirects)
 
     let wire = req.encodeNativeWire()
@@ -205,15 +205,15 @@ func requestBuildersKeepTheOriginalAndRespectExistingHeaders() {
     let updated = original.withText("a,b")
         .withQueryParam("name", "red & gold")
         .addingHeader("X-Tag", "two")
-        .withTimeoutMs(-5)
+        .withoutTimeout()
     #expect(original.url == "/search?lang=en" && original.body.isEmpty)
-    #expect(original.headers.getAll("X-Tag") == ["one"] && original.timeoutMs == 30_000)
+    #expect(original.headers.getAll("X-Tag") == ["one"] && original.timeout == .some(time.Duration.seconds(30)))
     #expect(updated.url == "/search?lang=en&name=red+%26+gold")
     #expect(updated.headers.getAll("X-Tag") == ["one", "two"])
     #expect(updated.headers.contentType() == .some("text/csv"))
     #expect(updated.bodyText() == .ok("a,b"))
     #expect(updated.method == .post && updated.version == .http2)
-    #expect(updated.timeoutMs == -5 && !updated.followRedirects)
+    #expect(updated.timeout == nil && !updated.followRedirects)
 }
 
 @Test
@@ -403,14 +403,14 @@ func httpErgonomicTypealiasesFactoriesAndFluentBuilders() {
     #expect(native.baseUrl == "")
     let r1: ResilientClient = resilientClient()
     #expect(r1.transport.maxAttempts == 3)
-    #expect(r1.transport.delayMs == 150)
+    #expect(r1.transport.delay == time.Duration.milliseconds(150))
     #expect(r1.transport.inner.defaults.get("User-Agent") == .some("finch-http/0.1"))
     let r2: ResilientClient = resilientClient(userAgent: "custom/2.0")
     #expect(r2.transport.maxAttempts == 3)
     #expect(r2.transport.inner.defaults.get("User-Agent") == .some("custom/2.0"))
     let r3: ResilientClient = resilientClient(userAgent: "custom/3.0", maxAttempts: 5, delay: time.Duration.milliseconds(25))
     #expect(r3.transport.maxAttempts == 5)
-    #expect(r3.transport.delayMs == 25)
+    #expect(r3.transport.delay == time.Duration.milliseconds(25))
 
     let a1: AuthenticatedClient = bearerClient(token: "tok-1")
     #expect(a1.transport.token == "tok-1")
@@ -475,5 +475,5 @@ func httpErgonomicTypealiasesFactoriesAndFluentBuilders() {
     // Default withRetries() parameters
     let defaultRetried: Client<RetryingTransport<MockHttpTransport>> = mockClient().withRetries()
     #expect(defaultRetried.transport.maxAttempts == 3)
-    #expect(defaultRetried.transport.delayMs == 150)
+    #expect(defaultRetried.transport.delay == time.Duration.milliseconds(150))
 }

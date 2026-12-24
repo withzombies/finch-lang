@@ -6,7 +6,7 @@ struct SecureSite {
     let certPem: String
 }
 
-func withSecureServer<T: Send>(readTimeoutMs: Int = 5000, _ body: (SecureSite) -> T) -> T? {
+func withSecureServer<T: Send>(readTimeout: time.Duration = time.Duration.seconds(5), _ body: (SecureSite) -> T) -> T? {
     guard let id = tls.SelfSignedIdentity.generate(["127.0.0.1"]).ok() else { return nil }
     let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
     let router = Router.builder()
@@ -14,7 +14,7 @@ func withSecureServer<T: Send>(readTimeoutMs: Int = 5000, _ body: (SecureSite) -
         .post("/size") { route in Response.ok(f"{route.request.body.count}") }
         .build()
     guard let site = router.ok(),
-    let server = Server.bind("127.0.0.1:0", maxInFlight: 2, grace: time.Duration.milliseconds(500), readTimeout: .some(time.Duration.milliseconds(readTimeoutMs)),
+    let server = Server.bind("127.0.0.1:0", maxInFlight: 2, grace: time.Duration.milliseconds(500), readTimeout: .some(readTimeout),
         tls: .some(tls.TlsServerConfig.fromIdentity(id))).ok() else { return nil }
     let stop = tasks.Cancellation()
     let port = server.localPort()
@@ -47,7 +47,7 @@ func secureServerAnswersOnlyVerifiedTls() {
 
 @Test
 func stalledHandshakeGivesUpItsWorker() {
-    let passed = withSecureServer(readTimeoutMs: 200) { site in
+    let passed = withSecureServer(readTimeout: time.Duration.milliseconds(200)) { site in
         let address = f"127.0.0.1:{site.port}"
         guard let first = io.Socket.connect(address).ok(), let second = io.Socket.connect(address).ok() else { return false }
         // Both workers are waiting for a handshake that never comes.

@@ -1,10 +1,13 @@
 // Clients that ask first, send too much, or do not take their reply. They are
 // raw sockets, so each test controls what is on the wire and when.
 
+func ms(_ count: Int) -> time.Duration { time.Duration.milliseconds(count) }
+
+// In milliseconds. Without `readMs` there is no limit for the headers.
 struct Limits {
     let places: Int = 1
     let graceMs: Int = 200
-    let readMs: Int = 20_000
+    let readMs: Int? = .some(20_000)
     let bodyMs: Int = 20_000
     let bodyBytes: Int = 1_000
     let writeMs: Int = 20_000
@@ -75,9 +78,10 @@ func withSite<H: HttpHandler>(_ limits: Limits, _ handler: H, _ body: (Site) -> 
     }
     guard let listener = Listener.bind("127.0.0.1:0").ok() else { return false }
     let server = Server(listener: listener, maxInFlight: limits.places, maxHeaderBytes: 65536, maxBodyBytes: limits.bodyBytes,
-        graceMs: limits.graceMs, readTimeoutMs: limits.readMs, bodyTimeoutMs: limits.bodyMs, writeTimeoutMs: limits.writeMs,
-        dropWithinMs: limits.dropMs, maxDropping: limits.dropping, dropIdleMs: limits.idleMs,
-        refusedMs: limits.refusedMs, silenceMs: limits.silenceMs, identity: identity)
+        grace: ms(limits.graceMs), readTimeout: limits.readMs.map { n in ms(n) },
+        bodyTimeout: .some(ms(limits.bodyMs)), writeTimeout: .some(ms(limits.writeMs)),
+        dropWithin: ms(limits.dropMs), maxDropping: limits.dropping, dropIdle: ms(limits.idleMs),
+        refusedLimit: ms(limits.refusedMs), silence: ms(limits.silenceMs), identity: identity)
     let stop = tasks.Cancellation()
     let site = Site(address: f"127.0.0.1:{listener.localPort()}", trust: trust, stop: stop)
     par let serving = server.serve(handler, until: stop)
@@ -339,7 +343,7 @@ func theClosingAlertOfTlsHasALimitToo() {
                 let piece = "x".repeating(size).utf8.toArray()
                 while tasks.withTimeout(time.Duration.milliseconds(100), { raw.writeBytes(piece) }).isOk {}
             }
-            ReplyLink(link: link, limitMs: 100).close()
+            ReplyLink(link: link, limit: .some(ms(100))).close()
             #expect(raw.peerAddress() == .err(.closed))
             client.close()
             return .ok(())
@@ -385,7 +389,7 @@ func bytesThatCameEarlierBuyNoTime() {
 @Test
 func eachPieceOfABodyHasItsOwnTime() {
     // No header limit, so it cannot be the one that ends a body.
-    let passed = withPatientServer(Limits(readMs: 0, bodyMs: 500, bodyBytes: 1_000_000)) { site in
+    let passed = withPatientServer(Limits(readMs: nil, bodyMs: 500, bodyBytes: 1_000_000)) { site in
         // The whole body takes longer than the limit, and no piece does.
         let steady = site.open(postHead("Content-Length: 245760"))?
         let piece = "x".repeating(16_384).utf8.toArray()
@@ -415,7 +419,7 @@ func eachPieceOfABodyHasItsOwnTime() {
 
 @Test
 func headersHaveOneLimitForAllOfThem() {
-    let passed = withPatientServer(Limits(readMs: 500)) { site in
+    let passed = withPatientServer(Limits(readMs: .some(500))) { site in
         let quick = site.open("GET /quick HTTP/1.1\r\nHost: b\r\nA: " + "a".repeating(40_000))?
         #expect((textFrom(quick)?).hasPrefix(late) && site.serves())
         quick.close()
