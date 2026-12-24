@@ -231,34 +231,45 @@ fn a_path_that_sets_the_fields_later_is_refused_where_self_is_used() {
     }
 }
 
+/// The slot of a weak field is weak before the object exists too. A read finds
+/// the value while something else holds it, and nothing after that.
 #[test]
 fn a_weak_field_assigned_in_init_does_not_keep_its_referent_alive() {
-    // `self` is never named as a whole value, yet the weak field must not
-    // behave as a strong slot: `temp` drops at the end of the inner block.
-    let source = r#"class Tag { let id: Int }
+    let source = r#"let ended = Atomic(0)
+class Tag { let id: Int }
 impl Tag { init(_ id: Int) { self.id = id } }
-impl Drop for Tag { func drop() { print("drop \(id)") } }
+impl Drop for Tag { func drop() { _ = ended.add(1) } }
 
-class Holder { weak var tag: Tag?
+class Holder { weak var tag: Tag? = nil
+    weak var other: Tag?
+    let seen: Int
     let n: Int }
 impl Holder {
-    init(_ n: Int) {
-        self.n = n
+    init(_ n: Int, _ other: Tag) {
+        self.other = .some(other)
         if n > 0 {
             let temp = Tag(n)
-            self.tag = temp
+            self.tag = .some(temp)
+            self.seen = self.tag?.id ?? 0
+        } else {
+            self.seen = 0
         }
-        print("after block")
+        print(f"{ended.read()} {self.tag.isNone} {self.other.isNone}")
+        self.n = n
     }
 }
 
 func main() {
-    let holder = Holder(7)
-    print(holder.tag == nil)
+    let other = Tag(1)
+    for n in [7, 0] {
+        let holder = Holder(n, other)
+        print(f"{holder.seen} {holder.tag.isNone} {holder.other?.id ?? 0}")
+    }
 }
 "#;
-    let source = source
-        .replace("\\(id)", "{id}")
-        .replace("print(\"drop {id}\")", "print(f\"drop {id}\")");
-    check_both("weak_field_init", &source, "drop 7\nafter block\ntrue\n");
+    check_both(
+        "weak_field_init",
+        source,
+        "1 true false\n7 true 1\n1 true false\n0 true 1\n",
+    );
 }

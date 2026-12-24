@@ -788,6 +788,12 @@ impl Elaborator<'_> {
             }
             self.release(local, state, Storage::End, span);
         }
+        for index in 0..self.func.locals.len() {
+            if self.func.locals[index].is_weak {
+                let slot = Place::local(LocalId::new(index as u32));
+                self.emit(Statement::new(StatementKind::WeakClear(slot), span));
+            }
+        }
     }
 
     /// Release a binding only on paths where it has a claim.

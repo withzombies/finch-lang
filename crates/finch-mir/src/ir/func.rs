@@ -51,6 +51,9 @@ pub struct LocalDecl {
     /// `true` if the binding may be reassigned (`var` or mutable temporary).
     pub is_mutable: bool,
     /// `true` for weak reference slots (primarily class properties; locals are strong).
+    ///
+    /// The slot is empty when the function starts and can always be read. ARC
+    /// elaboration clears it on every exit.
     pub is_weak: bool,
     /// The slot reads a value that another owner keeps alive. It holds no
     /// claim, so nothing may release it or move out of it.

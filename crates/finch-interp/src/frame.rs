@@ -1,8 +1,8 @@
 //! One Finch activation. Slots are distinct from the heap objects they
 //! refer to. Moving one name invalidates only that slot.
 use finch_mir::{
-    BlockId, ExitActionId, LocalId, MirFunction, MirModule, MirType, Place, Projection, Span,
-    Terminator, format_place, format_statement, format_terminator,
+    BlockId, ExitActionId, LocalDecl, LocalId, MirFunction, MirModule, MirType, Place, Projection,
+    Span, Terminator, format_place, format_statement, format_terminator,
 };
 use std::collections::BTreeSet;
 
@@ -72,6 +72,15 @@ impl Position<'_> {
     }
 }
 
+/// A weak slot starts empty. Every other one needs a write first.
+fn first_slot(decl: &LocalDecl) -> Slot {
+    if decl.is_weak {
+        Slot::Live(Value::Weak(None))
+    } else {
+        Slot::Uninitialized
+    }
+}
+
 pub(crate) struct Frame<'m> {
     pub function: &'m MirFunction,
     pub bb: BlockId,
@@ -106,7 +115,7 @@ impl<'m> Frame<'m> {
             function,
             bb: BlockId::ENTRY,
             pc: 0,
-            slots: vec![Slot::Uninitialized; function.locals.len()],
+            slots: function.locals.iter().map(first_slot).collect(),
             armed: BTreeSet::new(),
             grant: false,
             masked: function.is_exit_action,

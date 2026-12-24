@@ -211,7 +211,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 is_weak,
             } => {
                 if let Some(field) = self.init_field_slot(receiver, *field_index) {
-                    return Operand::copy_local(field);
+                    if !*is_weak {
+                        return Operand::copy_local(field);
+                    }
+                    let ty = self.lower_ty(&expr.ty);
+                    let load = Rvalue::WeakLoad(Place::local(field));
+                    return Operand::move_local(self.b.compute(ty, load, span));
                 }
                 if !*is_weak && let Some(place) = self.stored_place(expr) {
                     let ty = self.lower_ty(&expr.ty);

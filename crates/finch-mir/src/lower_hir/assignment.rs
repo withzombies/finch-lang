@@ -171,9 +171,9 @@ impl FnLowerer<'_, '_> {
                 ..
             } => {
                 let place = self.field_path(receiver, *field_index, *is_class_field, receivers)?;
-                // A weak field has ordinary strong storage in an initializer
-                // until the class instance is actually allocated.
-                if *is_weak && !place.is_local() {
+                // This also holds for the slot of a weak field in an
+                // initializer, before the object exists.
+                if *is_weak {
                     Target::Weak(place)
                 } else {
                     Target::Store(place)

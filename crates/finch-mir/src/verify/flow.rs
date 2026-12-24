@@ -133,6 +133,10 @@ impl Checker<'_, '_, '_> {
     }
 
     fn initialized(&mut self, local: LocalId) {
+        // A weak slot starts empty, which is a value.
+        if self.func.local_decl(local).is_some_and(|d| d.is_weak) {
+            return;
+        }
         match self.state.slots[local.index()] {
             SlotState::Init => {}
             SlotState::Moved => self.error(VerifyErrorKind::PostMoveUse { local }, || {

@@ -799,7 +799,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         };
         let field_locals = field_locals.clone();
         let mut fields = Vec::with_capacity(field_locals.len());
-        let mut weak_slots = Vec::new();
         for slot in field_locals {
             let decl = &self.b.func().locals[slot.index()];
             if decl.is_weak {
@@ -808,7 +807,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     .b
                     .compute(field_ty, Rvalue::WeakLoad(Place::local(slot)), span);
                 fields.push(Operand::move_local(loaded));
-                weak_slots.push(slot);
             } else {
                 fields.push(Operand::copy_local(slot));
             }
@@ -825,10 +823,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             }
         };
         self.b.assign(whole, value, span);
-        for slot in weak_slots {
-            self.b
-                .emit(StatementKind::WeakClear(Place::local(slot)), span);
-        }
     }
 
     /// End the temporary ownership taken to inspect a value. A weak read
