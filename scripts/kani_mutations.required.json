@@ -684,7 +684,6 @@
     "pin-wrong-store"
   ],
   "kani_proofs::sched::proof_worker_local_dispatch_and_stealing": [
-    "queue-ignore-refusal",
     "queue-lost-batch",
     "queue-no-alternation",
     "queue-no-rotation",
@@ -1091,5 +1090,8 @@
   "workspace::contracts::proof_directory_scope_contract": [
     "pkg-include-target",
     "pkg-skip-nested-bin"
+  ],
+  "kani_proofs::sched::proof_refused_task_stays_queued": [
+    "queue-ignore-refusal"
   ]
 }

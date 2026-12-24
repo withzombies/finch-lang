@@ -289,6 +289,7 @@ REQUIRED = {
         "kani_proofs::scope_and_sync::proof_par_result_ownership": 10,
         "kani_proofs::mega_sync_protocols::proof_real_semaphore_try_acquire_release_conservation": 2,
         "kani_proofs::sched::proof_worker_local_dispatch_and_stealing": 3,
+        "kani_proofs::sched::proof_refused_task_stays_queued": 2,
         "kani_proofs::mega_sched_arm64::proof_scope_cancel_mask_depth_nesting": 2,
         "kani_proofs::sched::proof_guarded_stack_layout_and_alignment": 2,
         "kani_proofs::sched::proof_poller_kqueue_timer_and_slot_recycling": 4,

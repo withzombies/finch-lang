@@ -1050,19 +1050,6 @@ pub(super) fn proof_worker_local_dispatch_and_stealing() {
     assert!(owner.pop_local(1, open).is_none());
     assert!(peer.pop_local(1, open).is_none());
 
-    // A task that belongs on another worker stays, and hides no pinned one.
-    peer.stealable.push_back(6);
-    assert!(
-        peer.pop_local(tick, |_| false).is_none(),
-        "leave the task to another worker"
-    );
-    peer.pinned.push_back(7);
-    assert!(
-        matches!(peer.pop_local(tick, |_| false), Some(Dispatch::Pinned(7))),
-        "run the pinned task meanwhile"
-    );
-    assert_eq!(peer.stealable.len(), 1);
-
     #[cfg(kani)]
     {
         kani::cover!(
@@ -1077,6 +1064,37 @@ pub(super) fn proof_worker_local_dispatch_and_stealing() {
             thief == 2 && far_first,
             "start at the far peer after rotating past the thief"
         );
+    }
+}
+
+/// A task that belongs on another worker stays in the queue, at every tick. It does
+/// not hide a pinned task behind it.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(2))]
+pub(super) fn proof_refused_task_stays_queued() {
+    use crate::sched::worker::queues::{Dispatch, LocalQueues};
+
+    let tick: usize = kani::any();
+    let mut queues = LocalQueues::<u8>::new();
+    queues.stealable.push_back(6);
+    let has_pinned: bool = kani::any();
+    if has_pinned {
+        queues.pinned.push_back(7);
+    }
+    let next = queues.pop_local(tick, |_| false);
+    assert!(
+        queues.stealable.len() == 1,
+        "leave the task to another worker"
+    );
+    assert!(
+        matches!(next, Some(Dispatch::Pinned(7))) == has_pinned && next.is_some() == has_pinned,
+        "run the pinned task meanwhile"
+    );
+
+    #[cfg(kani)]
+    {
+        kani::cover!(!has_pinned, "refuse the only task");
+        kani::cover!(has_pinned && tick % 2 == 1, "refuse a task on its turn");
     }
 }
 
@@ -1444,6 +1462,7 @@ pub(super) fn run_smoke_proofs() {
     proof_worker_tls_null_and_field_access_safety();
     proof_sleep_millis_conversion();
     proof_worker_local_dispatch_and_stealing();
+    proof_refused_task_stays_queued();
     proof_worker_context_switch_and_stack_reclaim_state();
     proof_worker_c_abi_entry_and_poll_guards();
 }

@@ -172,8 +172,8 @@
     "id": "queue-ignore-refusal",
     "path": "crates/finch-rt/src/sched/worker/queues.rs",
     "before": "self.stealable.front().is_some_and(may_start)",
-    "after": "self.stealable.front().is_some_and(|task| may_start(task) || true)",
-    "harness": "kani_proofs::sched::proof_worker_local_dispatch_and_stealing",
+    "after": "self.stealable.front().is_some_and(|_| true)",
+    "harness": "kani_proofs::sched::proof_refused_task_stays_queued",
     "expect": "leave the task to another worker"
   },
   {
