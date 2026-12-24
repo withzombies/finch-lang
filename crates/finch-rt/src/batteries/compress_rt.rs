@@ -11,8 +11,8 @@ use flate2::read::{DeflateDecoder, MultiGzDecoder, ZlibDecoder};
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 
 use crate::batteries::wire::{
-    ERR_INTERNAL, ERR_INVALID_INPUT, ERR_LIMIT_EXCEEDED, exceeds_max_out, validate_compress_alg,
-    validate_compress_level, validate_decompress_max_out, wire_err, wire_ok,
+    ERR_INTERNAL, ERR_INVALID_INPUT, ERR_LIMIT_EXCEEDED, U8ArrayBuilder, WIRE_OK, exceeds_max_out,
+    validate_compress_alg, validate_compress_level, validate_decompress_max_out, wire_err,
 };
 
 buffer_export! {
@@ -38,23 +38,25 @@ fn compress(alg: i64, level: i64, bytes: &[u8]) -> *mut ObjHeader {
     };
     let comp = Compression::new(level_u32);
 
+    let mut out = U8ArrayBuilder::with_capacity(bytes.len().min(64 * 1024).saturating_add(1));
+    out.extend_from_slice(&[WIRE_OK]);
     let compressed = match alg_id {
         0 => {
-            let mut enc = GzEncoder::new(Vec::new(), comp);
-            enc.write_all(bytes).and_then(|()| enc.finish())
+            let mut enc = GzEncoder::new(&mut out, comp);
+            enc.write_all(bytes).and_then(|()| enc.finish()).map(|_| ())
         }
         1 => {
-            let mut enc = ZlibEncoder::new(Vec::new(), comp);
-            enc.write_all(bytes).and_then(|()| enc.finish())
+            let mut enc = ZlibEncoder::new(&mut out, comp);
+            enc.write_all(bytes).and_then(|()| enc.finish()).map(|_| ())
         }
         _ => {
-            let mut enc = DeflateEncoder::new(Vec::new(), comp);
-            enc.write_all(bytes).and_then(|()| enc.finish())
+            let mut enc = DeflateEncoder::new(&mut out, comp);
+            enc.write_all(bytes).and_then(|()| enc.finish()).map(|_| ())
         }
     };
 
     match compressed {
-        Ok(out) => wire_ok(&out),
+        Ok(()) => out.finish(),
         Err(_) => wire_err(ERR_INTERNAL, "compression failed"),
     }
 }
@@ -63,22 +65,23 @@ fn read_bounded<R: Read>(
     decoder: R,
     max_out: u64,
     take_limit: u64,
-) -> Result<Vec<u8>, (u8, &'static str)> {
-    let mut out = Vec::new();
+) -> Result<*mut ObjHeader, (u8, &'static str)> {
+    let mut out = U8ArrayBuilder::with_capacity(64);
+    out.extend_from_slice(&[WIRE_OK]);
     let mut limited = decoder.take(take_limit);
-    limited.read_to_end(&mut out).map_err(|_| {
+    std::io::copy(&mut limited, &mut out).map_err(|_| {
         (
             ERR_INVALID_INPUT,
             "decompression failed: invalid or corrupt stream",
         )
     })?;
-    if exceeds_max_out(out.len(), max_out) {
+    if exceeds_max_out(out.len().saturating_sub(1), max_out) {
         return Err((
             ERR_LIMIT_EXCEEDED,
             "decompressed output exceeds max_out limit",
         ));
     }
-    Ok(out)
+    Ok(out.finish())
 }
 
 buffer_export! {
@@ -112,7 +115,7 @@ fn decompress(alg: i64, max_out: i64, bytes: &[u8]) -> *mut ObjHeader {
     };
 
     match res {
-        Ok(out) => wire_ok(&out),
+        Ok(handle) => handle,
         Err((code, msg)) => wire_err(code, msg),
     }
 }

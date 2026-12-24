@@ -12,18 +12,7 @@ use std::path::Path;
 #[cfg(not(any(miri, kani)))]
 use super::distinct_files;
 
-pub(super) fn check_cancel() -> io::Result<()> {
-    if crate::scope::deadline::current().is_some_and(|limit| std::time::Instant::now() >= limit) {
-        return Err(io::ErrorKind::TimedOut.into());
-    }
-    if crate::sched::worker::current_task().is_some_and(|task| task.park.is_cancel_active()) {
-        return Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "operation cancelled",
-        ));
-    }
-    Ok(())
-}
+pub(super) use crate::batteries_sys::wire_sys::check_cancel;
 
 pub(super) fn finish(file: File) -> io::Result<()> {
     // Consume the descriptor exactly once. A failed close must not be

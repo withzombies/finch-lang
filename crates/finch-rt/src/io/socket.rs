@@ -12,10 +12,9 @@
 //! - `close()` is idempotent, wakes all active & queued waiters with `IoError::Closed`,
 //!   and closes the native OS file descriptor exactly once after in-flight syscalls finish.
 
-use core::ffi::c_void;
 use std::collections::VecDeque;
 use std::fmt;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{SocketAddr, SocketAddrV4};
 use std::os::fd::{AsFd, AsRawFd};
 
 use super::dial::io_error;
@@ -29,7 +28,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use crate::sched::park::{WakeDecision, WakeReason, WakeReasons};
-use crate::sched::poller_kqueue::{EnqueueCallback, KqueuePoller, PollDirection, PollToken};
+use crate::sched::poller::{EnqueueCallback, PlatformPoller, PollDirection, PollToken};
 use crate::sched::task::Task;
 use crate::sched::worker::{active_runtime_inner, current_task, park_current_task};
 
@@ -442,7 +441,7 @@ struct SocketInner<F: AsFd + AsRawFd = Native> {
     fd: RwLock<Option<F>>,
     closed: AtomicBool,
     native_closes: AtomicUsize,
-    poller: Option<(Arc<KqueuePoller>, PollToken, EnqueueCallback)>,
+    poller: Option<(Arc<PlatformPoller>, PollToken, EnqueueCallback)>,
     read_dir: Mutex<DirectionQueue>,
     write_dir: Mutex<DirectionQueue>,
     /// The start of a line whose end has not arrived. Only the task with the
@@ -1041,211 +1040,12 @@ impl Listener {
     }
 }
 
-/// Parse a numeric host and port for the low-level C ABI.
-///
-/// # Safety
-/// If `host` is non-null and `host_len > 0`, `host` must point to `host_len` readable bytes.
-// KANI: proof_socket_c_abi_handle_and_slice_guards
-pub(crate) unsafe fn parse_host_ptr(
-    host: *const u8,
-    host_len: usize,
-    port: u16,
-) -> Result<SocketAddr, IoError> {
-    if host.is_null() || host_len == 0 {
-        return Ok((Ipv4Addr::LOCALHOST, port).into());
-    }
-    // SAFETY: Caller guarantees `host` points to `host_len` readable bytes.
-    // KANI: proof_socket_c_abi_handle_and_slice_guards
-    let bytes = unsafe { std::slice::from_raw_parts(host, host_len) };
-    let text = std::str::from_utf8(bytes).map_err(|_| IoError::InvalidInput)?;
-    if let Some(host) = super::address::classify_host(text) {
-        return super::dial::numeric(host, port);
-    }
-    let (host, port) = super::address::split_endpoint(text, true).ok_or(IoError::InvalidInput)?;
-    super::dial::numeric(host, port)
-}
-
-// ---------------------------------------------------------------------------
-// C ABI Exports matching `finch_abi::symbols`
-// ---------------------------------------------------------------------------
-
-/// Connects a non-blocking TCP socket to `(host, host_len, port)` (`RT_SOCKET_CONNECT`).
-///
-/// Returns an opaque heap-allocated `*mut c_void` handle on success, or null on error.
-///
-/// # Safety
-/// - If `host_len > 0`, `host` must point to `host_len` valid UTF-8 bytes.
-// KANI: proof_socket_c_abi_handle_and_slice_guards
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_socket_connect(
-    host: *const u8,
-    host_len: usize,
-    port: u16,
-) -> *mut c_void {
-    // SAFETY: Caller guarantees `host` covers `host_len` readable bytes when non-null.
-    // KANI: proof_socket_c_abi_handle_and_slice_guards
-    let Ok(addr) = (unsafe { parse_host_ptr(host, host_len, port) }) else {
-        return std::ptr::null_mut();
-    };
-    match Socket::connect(addr) {
-        Ok(sock) => Box::into_raw(Box::new(sock)).cast::<c_void>(),
-        Err(_) => std::ptr::null_mut(),
-    }
-}
-
-/// Reads up to `len` bytes from a `Socket` handle (`RT_SOCKET_READ`).
-///
-/// Returns bytes read (`>= 0`) on success, or a negative `errno` code on error.
-///
-/// # Safety
-/// - `handle` must be a valid pointer returned by `rt_socket_connect` or `rt_listener_accept`.
-/// - If `len > 0`, `buf` must be valid for writes of `len` bytes.
-// KANI: proof_socket_c_abi_handle_and_slice_guards
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_socket_read(handle: *mut c_void, buf: *mut u8, len: usize) -> isize {
-    if handle.is_null() {
-        return IoError::InvalidInput.to_neg_errno() as isize;
-    }
-    // SAFETY: Caller guarantees `buf` is valid for `len` writable bytes when `len > 0`.
-    // KANI: proof_file_c_abi_slice_and_path_guards
-    let Ok(slice) = (unsafe { crate::io::file::c_buf_as_slice_mut(buf, len) }) else {
-        return IoError::InvalidInput.to_neg_errno() as isize;
-    };
-    // SAFETY: Caller guarantees `handle` is a live boxed `Socket`.
-    // KANI: proof_socket_c_abi_handle_and_slice_guards
-    let sock = unsafe { &*handle.cast::<Socket>() };
-    match sock.read(slice) {
-        Ok(n) => n as isize,
-        Err(err) => err.to_neg_errno() as isize,
-    }
-}
-
-/// Writes up to `len` bytes to a `Socket` handle (`RT_SOCKET_WRITE`).
-///
-/// Returns bytes written (`>= 0`) on success, or a negative `errno` code on error.
-///
-/// # Safety
-/// - `handle` must be a valid pointer returned by `rt_socket_connect` or `rt_listener_accept`.
-/// - If `len > 0`, `buf` must be valid for reads of `len` bytes.
-// KANI: proof_socket_c_abi_handle_and_slice_guards
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_socket_write(handle: *mut c_void, buf: *const u8, len: usize) -> isize {
-    if handle.is_null() {
-        return IoError::InvalidInput.to_neg_errno() as isize;
-    }
-    // SAFETY: Caller guarantees `buf` is valid for `len` readable bytes when `len > 0`.
-    // KANI: proof_file_c_abi_slice_and_path_guards
-    let Ok(slice) = (unsafe { crate::io::file::c_buf_as_slice(buf, len) }) else {
-        return IoError::InvalidInput.to_neg_errno() as isize;
-    };
-    // SAFETY: Caller guarantees `handle` is a live boxed `Socket`.
-    // KANI: proof_socket_c_abi_handle_and_slice_guards
-    let sock = unsafe { &*handle.cast::<Socket>() };
-    match sock.write(slice) {
-        Ok(n) => n as isize,
-        Err(err) => err.to_neg_errno() as isize,
-    }
-}
-
-/// Closes and releases a boxed `Socket` C ABI handle (`RT_SOCKET_CLOSE`).
-///
-/// # Safety
-/// - `handle` must be null or a valid pointer previously returned by `rt_socket_connect` /
-///   `rt_listener_accept` that has not already been freed.
-// KANI: proof_socket_c_abi_handle_and_slice_guards
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_socket_close(handle: *mut c_void) -> i32 {
-    if handle.is_null() {
-        return 0;
-    }
-    // SAFETY: Caller transfers ownership of the boxed `Socket` handle for close & drop.
-    // KANI: proof_socket_c_abi_handle_and_slice_guards
-    let sock = unsafe { Box::from_raw(handle.cast::<Socket>()) };
-    sock.close();
-    0
-}
-
-/// Binds a non-blocking TCP `Listener` on `(host, host_len, port)` (`RT_LISTENER_BIND`).
-///
-/// # Safety
-/// - If `host_len > 0`, `host` must point to `host_len` valid UTF-8 bytes.
-// KANI: proof_socket_c_abi_handle_and_slice_guards
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_listener_bind(
-    host: *const u8,
-    host_len: usize,
-    port: u16,
-) -> *mut c_void {
-    // SAFETY: Caller guarantees `host` covers `host_len` readable bytes when non-null.
-    // KANI: proof_socket_c_abi_handle_and_slice_guards
-    let Ok(addr) = (unsafe { parse_host_ptr(host, host_len, port) }) else {
-        return std::ptr::null_mut();
-    };
-    match Listener::bind(addr) {
-        Ok(listener) => Box::into_raw(Box::new(listener)).cast::<c_void>(),
-        Err(_) => std::ptr::null_mut(),
-    }
-}
-
-/// Accepts one incoming `Socket` connection from a `Listener` handle (`RT_LISTENER_ACCEPT`).
-///
-/// # Safety
-/// - `handle` must be a valid pointer returned by `rt_listener_bind`.
-// KANI: proof_socket_c_abi_handle_and_slice_guards
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_listener_accept(handle: *mut c_void) -> *mut c_void {
-    if handle.is_null() {
-        return std::ptr::null_mut();
-    }
-    // SAFETY: Caller guarantees `handle` is a live boxed `Listener`.
-    // KANI: proof_socket_c_abi_handle_and_slice_guards
-    let listener = unsafe { &*handle.cast::<Listener>() };
-    match listener.accept() {
-        Ok(sock) => Box::into_raw(Box::new(sock)).cast::<c_void>(),
-        Err(_) => std::ptr::null_mut(),
-    }
-}
-
-/// Returns the local TCP port bound by a `Listener` handle (`RT_LISTENER_LOCAL_PORT`),
-/// or `0` if `handle` is null.
-///
-/// # Safety
-/// - `handle` must be null or a valid pointer returned by `rt_listener_bind`.
-// KANI: proof_socket_c_abi_handle_and_slice_guards
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_listener_local_port(handle: *mut c_void) -> u16 {
-    if handle.is_null() {
-        return 0;
-    }
-    // SAFETY: Caller guarantees `handle` is a live boxed `Listener`.
-    // KANI: proof_socket_c_abi_handle_and_slice_guards
-    let listener = unsafe { &*handle.cast::<Listener>() };
-    listener.local_port()
-}
-
-/// Closes and releases a boxed `Listener` C ABI handle (`RT_LISTENER_CLOSE`).
-///
-/// # Safety
-/// - `handle` must be null or a valid pointer previously returned by `rt_listener_bind`
-///   that has not already been freed.
-// KANI: proof_socket_c_abi_handle_and_slice_guards
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_listener_close(handle: *mut c_void) -> i32 {
-    if handle.is_null() {
-        return 0;
-    }
-    // SAFETY: Caller transfers ownership of the boxed `Listener` handle for close & drop.
-    // KANI: proof_socket_c_abi_handle_and_slice_guards
-    let listener = unsafe { Box::from_raw(handle.cast::<Listener>()) };
-    listener.close();
-    0
-}
-
 #[cfg(all(test, not(any(kani, miri))))]
 #[allow(clippy::unwrap_used)]
 mod accept_tests {
     use super::*;
     use crate::sched::{Runtime, TaskTerminal};
+    use std::net::Ipv4Addr;
     use std::sync::mpsc;
 
     fn listener() -> Listener {

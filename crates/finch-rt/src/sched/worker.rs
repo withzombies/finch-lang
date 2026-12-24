@@ -29,19 +29,25 @@ use crate::sched::blocking_pool::BlockingPool;
 use crate::sched::cli_flags::{parse_c_argv, set_par_map_default};
 use crate::sched::context::{CpuContext, context_switch};
 use crate::sched::park::{ParkCommit, WaitOutcome, WakeDecision, WakeReasons};
-use crate::sched::poller_kqueue::EnqueueCallback;
+use crate::sched::poller::EnqueueCallback;
 use crate::sched::requests::Poll;
 use crate::sched::segments::SparePool;
 use crate::sched::stack::GuardedStack;
 use crate::sched::sysmon::{
-    Monitor, PermitPool, PermitStats, RuntimeConfig, RuntimeDump, WorkerControl, WorkerDump,
-    WorkerState,
+    Monitor, PermitPool, RuntimeConfig, RuntimeDump, WorkerControl, WorkerDump, WorkerState,
 };
 use crate::sched::task::{Task, TaskHandle, TaskId, TaskTerminal};
+use crate::sharded::Padded;
 use crate::sync::bridge::Seat;
 
+mod foreign;
+mod lifecycle;
 pub(crate) mod queues;
 pub(crate) mod spread;
+pub(crate) use foreign::{
+    WorkerForeignGuard, enter_worker_foreign, exit_worker_foreign, with_worker_native_stack,
+};
+pub use lifecycle::Runtime;
 use queues::{Dispatch, LocalQueues, peer_order};
 use spread::{Load, Phase, Windows, leaves_to, may_start};
 
@@ -57,19 +63,23 @@ enum TaskExitAction {
 }
 
 /// Shared worker metadata accessible from peer workers, poller, and `sysmon`.
+#[repr(align(128))]
 pub(crate) struct WorkerSlot {
     pub(crate) index: usize,
     /// For wakes of tasks that were registered on this worker.
     pub(crate) runtime: Weak<RuntimeInner>,
+    enqueue_cb: EnqueueCallback,
     local: Mutex<LocalQueues<Arc<Task>>>,
     /// The length of the stealable lane when its lock was last released.
     /// Thieves pass over a worker with nothing to take.
     fresh: AtomicUsize,
+    /// The length of the pinned lane when its lock was last released.
+    pinned_fresh: AtomicUsize,
     load: Load,
     /// How often another thread had to wake this one.
     #[cfg(test)]
     wakes: AtomicUsize,
-    pub(crate) control: Mutex<WorkerControl>,
+    pub(crate) control: Padded<Mutex<WorkerControl>>,
     sleeping: Mutex<bool>,
     /// True from before the last look at the queues until the wake.
     asleep: AtomicBool,
@@ -80,27 +90,53 @@ pub(crate) struct WorkerSlot {
 }
 
 impl WorkerSlot {
-    fn new(index: usize, runtime: Weak<RuntimeInner>) -> Self {
-        Self {
-            index,
-            runtime,
-            local: Mutex::new(LocalQueues::new()),
-            fresh: AtomicUsize::new(0),
-            load: Load::new(),
-            #[cfg(test)]
-            wakes: AtomicUsize::new(0),
-            control: Mutex::new(WorkerControl::new()),
-            sleeping: Mutex::new(false),
-            asleep: AtomicBool::new(false),
-            searches: AtomicBool::new(false),
-            wake_cv: Condvar::new(),
-        }
+    fn new(index: usize, runtime: Weak<RuntimeInner>) -> Arc<Self> {
+        Arc::new_cyclic(|weak_self: &Weak<Self>| {
+            let weak_slot = Weak::clone(weak_self);
+            let weak_rt = Weak::clone(&runtime);
+            let enqueue_cb: EnqueueCallback = Arc::new(move |task: Arc<Task>| {
+                if task.pinned_worker() == Some(index)
+                    && weak_rt.strong_count() > 0
+                    && let Some(slot) = weak_slot.upgrade()
+                {
+                    slot.with_queues(|queues| queues.pinned.push_back(task));
+                    slot.wake();
+                    return;
+                }
+                if let Some(rt) = weak_rt.upgrade() {
+                    rt.enqueue_task(task);
+                }
+            });
+            Self {
+                index,
+                runtime,
+                enqueue_cb,
+                local: Mutex::new(LocalQueues::new()),
+                fresh: AtomicUsize::new(0),
+                pinned_fresh: AtomicUsize::new(0),
+                load: Load::new(),
+                #[cfg(test)]
+                wakes: AtomicUsize::new(0),
+                control: Padded(Mutex::new(WorkerControl::new())),
+                sleeping: Mutex::new(false),
+                asleep: AtomicBool::new(false),
+                searches: AtomicBool::new(false),
+                wake_cv: Condvar::new(),
+            }
+        })
     }
 
-    fn with_queues<R>(&self, f: impl FnOnce(&mut LocalQueues<Arc<Task>>) -> R) -> R {
+    #[inline]
+    pub(crate) fn enqueue_callback(&self) -> EnqueueCallback {
+        Arc::clone(&self.enqueue_cb)
+    }
+
+    pub(crate) fn with_queues<R>(&self, f: impl FnOnce(&mut LocalQueues<Arc<Task>>) -> R) -> R {
         let mut queues = self.local.lock().unwrap_or_else(|e| e.into_inner());
         let result = f(&mut queues);
         self.fresh.store(queues.stealable.len(), Ordering::Relaxed);
+        self.pinned_fresh
+            .store(queues.pinned.len(), Ordering::Relaxed);
         result
     }
 
@@ -108,7 +144,7 @@ impl WorkerSlot {
     /// record can also mean the worker has claimed a task but has yet to
     /// publish Running. A wake sent to that worker could strand a second
     /// task indefinitely if the first waits for it at a native barrier.
-    fn wake(&self) -> bool {
+    pub(crate) fn wake(&self) -> bool {
         self.wake_for(false)
     }
 
@@ -169,6 +205,12 @@ impl WorkerSlot {
 
     pub(crate) fn has_pinned(&self) -> bool {
         self.with_queues(|queues| !queues.pinned.is_empty())
+    }
+
+    /// Lock-free hint of whether another pinned continuation is queued here.
+    #[inline]
+    pub(crate) fn has_pinned_hint(&self) -> bool {
+        self.pinned_fresh.load(Ordering::Relaxed) != 0
     }
 }
 
@@ -412,34 +454,35 @@ pub fn current_worker_index() -> Option<usize> {
 pub(crate) struct RuntimeInner {
     began: Instant,
     pub(crate) config: RuntimeConfig,
-    pub(crate) permits: PermitPool,
+    enqueue_cb: EnqueueCallback,
+    pub(crate) permits: Padded<PermitPool>,
     global_stealable: Mutex<VecDeque<Arc<Task>>>,
     /// The length of the global queue when its lock was last released.
-    global_fresh: AtomicUsize,
+    global_fresh: Padded<AtomicUsize>,
     // Includes unstarted tasks in flight between queues during a batch
     // steal or foreign handoff. Moving a batch never changes this count.
-    unstarted: AtomicUsize,
+    unstarted: Padded<AtomicUsize>,
     /// One place for each worker that may ever start, filled in order and
     /// read without a lock at every spawn and steal.
     workers: Box<[OnceLock<Arc<WorkerSlot>>]>,
     /// The filled places in `workers`. A new worker is counted before it can
     /// fall asleep, in the same global order as the sleep itself.
-    started: AtomicUsize,
+    started: Padded<AtomicUsize>,
     /// Workers are added one at a time. A new thread and a shutdown both
     /// wait for this, so that neither can miss a half registered worker.
     adding_worker: Mutex<()>,
     /// Zero or one worker that was woken and has not found work yet. While
     /// there is one, a new task wakes nobody else. A searcher that finds
     /// work wakes the next one if more is left.
-    searching: AtomicUsize,
+    searching: Padded<AtomicUsize>,
     worker_threads: Mutex<Vec<JoinHandle<()>>>,
     pub(crate) poller: Arc<OsPoller>,
     pub(crate) blocking_pool: Arc<BlockingPool>,
-    live_tasks: AtomicUsize,
+    live_tasks: Padded<AtomicUsize>,
     all_done_lock: Mutex<()>,
     all_done_cv: Condvar,
-    shutdown: AtomicBool,
-    monitor: Monitor,
+    shutdown: Padded<AtomicBool>,
+    monitor: Padded<Monitor>,
     poller_thread: Mutex<Option<JoinHandle<()>>>,
     sysmon_thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -454,32 +497,41 @@ impl RuntimeInner {
             config.blocking_pool_threads,
             config.blocking_pool_queue,
         ));
-        let permits = PermitPool::new(config.worker_permits);
+        let permits = Padded(PermitPool::new(config.worker_permits));
         let most = config
             .worker_permits
             .saturating_add(config.max_spare_workers);
         let workers = (0..most).map(|_| OnceLock::new()).collect();
-        Ok(Arc::new(Self {
-            began: Instant::now(),
-            config,
-            permits,
-            global_stealable: Mutex::new(VecDeque::new()),
-            global_fresh: AtomicUsize::new(0),
-            unstarted: AtomicUsize::new(0),
-            workers,
-            started: AtomicUsize::new(0),
-            adding_worker: Mutex::new(()),
-            searching: AtomicUsize::new(0),
-            worker_threads: Mutex::new(Vec::new()),
-            poller,
-            blocking_pool,
-            live_tasks: AtomicUsize::new(0),
-            all_done_lock: Mutex::new(()),
-            all_done_cv: Condvar::new(),
-            shutdown: AtomicBool::new(false),
-            monitor: Monitor::default(),
-            poller_thread: Mutex::new(None),
-            sysmon_thread: Mutex::new(None),
+        Ok(Arc::new_cyclic(|weak_rt: &Weak<Self>| {
+            let weak = Weak::clone(weak_rt);
+            let enqueue_cb: EnqueueCallback = Arc::new(move |task: Arc<Task>| {
+                if let Some(rt) = weak.upgrade() {
+                    rt.enqueue_task(task);
+                }
+            });
+            Self {
+                began: Instant::now(),
+                config,
+                enqueue_cb,
+                permits,
+                global_stealable: Mutex::new(VecDeque::new()),
+                global_fresh: Padded(AtomicUsize::new(0)),
+                unstarted: Padded(AtomicUsize::new(0)),
+                workers,
+                started: Padded(AtomicUsize::new(0)),
+                adding_worker: Mutex::new(()),
+                searching: Padded(AtomicUsize::new(0)),
+                worker_threads: Mutex::new(Vec::new()),
+                poller,
+                blocking_pool,
+                live_tasks: Padded(AtomicUsize::new(0)),
+                all_done_lock: Mutex::new(()),
+                all_done_cv: Condvar::new(),
+                shutdown: Padded(AtomicBool::new(false)),
+                monitor: Padded(Monitor::default()),
+                poller_thread: Mutex::new(None),
+                sysmon_thread: Mutex::new(None),
+            }
         }))
     }
 
@@ -512,14 +564,26 @@ impl RuntimeInner {
         let sysmon_handle = thread::Builder::new()
             .name("finch-sysmon".to_owned())
             .spawn(move || {
-                sysmon_loop(&rt_sysmon);
+                super::sysmon::sysmon_loop(&rt_sysmon);
             })?;
         *self.sysmon_thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(sysmon_handle);
 
         Ok(())
     }
 
-    fn workers(&self) -> impl Iterator<Item = &Arc<WorkerSlot>> {
+    pub(super) fn is_shutdown(&self) -> bool {
+        self.shutdown.load(Ordering::Acquire)
+    }
+
+    pub(super) fn monitor(&self) -> &Monitor {
+        &self.monitor
+    }
+
+    pub(super) fn wait_monitor(&self, active: bool, tick: Duration) {
+        self.monitor.wait(active, tick, &self.shutdown);
+    }
+
+    pub(super) fn workers(&self) -> impl Iterator<Item = &Arc<WorkerSlot>> {
         let started = self.started.load(Ordering::SeqCst);
         self.workers.iter().take(started).filter_map(OnceLock::get)
     }
@@ -554,7 +618,7 @@ impl RuntimeInner {
         }
         let native_call_stack = GuardedStack::allocate_native_call_stack()?;
         let idx = count;
-        let slot = Arc::new(WorkerSlot::new(idx, Arc::downgrade(self)));
+        let slot = WorkerSlot::new(idx, Arc::downgrade(self));
         // Do not advertise an idle worker if the OS refused the thread.
         // Keep registration and saving the join handle together, so a
         // concurrent shutdown sees both or prevents this spawn.
@@ -576,12 +640,21 @@ impl RuntimeInner {
         Ok(Some(idx))
     }
 
-    /// Returns a reusable `EnqueueCallback` that schedules a woken task back onto this runtime.
-    pub(crate) fn enqueue_callback(self: &Arc<Self>) -> EnqueueCallback {
-        let rt = Arc::clone(self);
-        Arc::new(move |task: Arc<Task>| {
-            rt.enqueue_task(task);
-        })
+    /// Returns a reusable `EnqueueCallback` that schedules a woken task back onto this runtime
+    /// without allocating or touching `RuntimeInner`'s strong reference count.
+    pub(crate) fn enqueue_callback(&self) -> EnqueueCallback {
+        ACTIVE_WORKER_TLS
+            .with(|cell| {
+                let ptr = cell.get();
+                if ptr.is_null() {
+                    return None;
+                }
+                // SAFETY: `ptr` points to this worker thread's live `WorkerTls`.
+                // KANI: proof_worker_tls_null_and_field_access_safety
+                let (runtime, worker) = unsafe { (&(*ptr).runtime, &(*ptr).worker) };
+                std::ptr::eq(Arc::as_ptr(runtime), self).then(|| worker.enqueue_callback())
+            })
+            .unwrap_or_else(|| Arc::clone(&self.enqueue_cb))
     }
 
     /// Enqueues a `Runnable` task into its pinned worker's lane (if already started) or
@@ -643,7 +716,7 @@ impl RuntimeInner {
         }
     }
 
-    fn with_global<R>(&self, f: impl FnOnce(&mut VecDeque<Arc<Task>>) -> R) -> R {
+    pub(super) fn with_global<R>(&self, f: impl FnOnce(&mut VecDeque<Arc<Task>>) -> R) -> R {
         let mut queue = self
             .global_stealable
             .lock()
@@ -763,7 +836,7 @@ impl RuntimeInner {
     }
 
     /// A handoff can leave multiple permits available at the same time.
-    fn wake_or_spawn_for_handoff(self: &Arc<Self>) {
+    pub(super) fn wake_or_spawn_for_handoff(self: &Arc<Self>) {
         if self.workers().any(|w| w.wake()) {
             return;
         }
@@ -992,100 +1065,6 @@ impl RuntimeInner {
     }
 }
 
-/// Public handle to a running Finch M:N green-thread runtime.
-pub struct Runtime {
-    inner: Arc<RuntimeInner>,
-}
-
-impl Runtime {
-    /// Boots a new M:N runtime with the given configuration.
-    pub fn with_config(config: RuntimeConfig) -> io::Result<Self> {
-        crate::sched_bridge::install_green_thread_hooks();
-        // On partial startup failure Runtime::drop stops any threads
-        // already running before returning the error to the host.
-        let runtime = Self {
-            inner: RuntimeInner::new(config)?,
-        };
-        runtime.inner.start_background_threads()?;
-        install_default_runtime(&runtime.inner);
-        Ok(runtime)
-    }
-
-    /// Boots a new M:N runtime with default configuration.
-    pub fn new() -> io::Result<Self> {
-        Self::with_config(RuntimeConfig::default())
-    }
-
-    /// Spawns a new stealable green thread onto the runtime.
-    pub fn spawn<F>(&self, f: F) -> io::Result<TaskHandle>
-    where
-        F: FnOnce() + Send + 'static,
-    {
-        self.inner.spawn_task(f)
-    }
-
-    /// Spawns a stealable green thread directly onto a specific worker's local stealable lane.
-    pub fn spawn_on_worker_stealable<F>(&self, worker_idx: usize, f: F) -> io::Result<TaskHandle>
-    where
-        F: FnOnce() + Send + 'static,
-    {
-        self.inner.spawn_task_on_worker_stealable(worker_idx, f)
-    }
-
-    /// Requests sticky cancellation on `handle` (`scope_id == 0` for untargeted cancellation).
-    pub fn cancel(&self, handle: &TaskHandle, scope_id: u64) {
-        self.inner.cancel_task(handle.task(), scope_id);
-    }
-
-    /// Blocks the calling OS thread until all currently live green threads finish.
-    pub fn wait_idle(&self) {
-        self.inner.wait_all_tasks_idle();
-    }
-
-    /// Returns a snapshot of execution permit conservation and handoff counters.
-    pub fn permit_stats(&self) -> PermitStats {
-        self.inner.permits.stats()
-    }
-
-    /// Returns a diagnostic snapshot of workers, queues, permits, and foreign-call states.
-    pub fn dump(&self) -> RuntimeDump {
-        self.inner.dump()
-    }
-
-    /// Returns a shared handle to this runtime's OS reactor (`KqueuePoller` / `IoUringPoller`).
-    pub fn poller(&self) -> Arc<OsPoller> {
-        Arc::clone(&self.inner.poller)
-    }
-
-    /// Returns a shared handle to this runtime's bounded `BlockingPool`.
-    pub fn blocking_pool(&self) -> Arc<BlockingPool> {
-        Arc::clone(&self.inner.blocking_pool)
-    }
-
-    /// Returns the total number of spawned OS workers (initial + spare).
-    pub fn worker_count(&self) -> usize {
-        self.inner.started.load(Ordering::SeqCst)
-    }
-
-    /// Cleanly shuts down background threads, workers, and the blocking pool.
-    pub fn shutdown(self) {
-        self.inner.shutdown();
-    }
-
-    /// Cleanly shuts down all threads and returns final execution permit statistics
-    /// (guaranteeing `available_permits == total_permits` and `in_use_permits == 0`).
-    pub fn shutdown_with_stats(self) -> PermitStats {
-        self.inner.shutdown();
-        self.inner.permits.stats()
-    }
-}
-
-impl Drop for Runtime {
-    fn drop(&mut self) {
-        self.inner.shutdown();
-    }
-}
-
 /// Rust `extern "C"` task entry invoked by `_finch_task_trampoline` on the task's guarded stack.
 ///
 /// # Safety
@@ -1251,179 +1230,56 @@ pub fn sleep_current_task(duration: Duration) -> bool {
         thread::sleep(duration);
         return true;
     };
-    let Some(rt) = active_runtime_inner() else {
-        thread::sleep(duration);
-        return !task.park.is_cancel_active();
-    };
-
     if task.park.is_cancel_active() {
         return false;
     }
 
     let wait_gen = task.park.prepare_wait();
-    let timer_res =
-        rt.poller
-            .schedule_timer(duration, Arc::clone(&task), wait_gen, rt.enqueue_callback());
+    let timer_res = with_current_worker(|rt, worker| {
+        Some(rt.poller.schedule_timer(
+            duration,
+            Arc::clone(&task),
+            wait_gen,
+            worker.enqueue_callback(),
+        ))
+    })
+    .flatten()
+    .or_else(|| {
+        active_runtime_inner().map(|rt| {
+            rt.poller
+                .schedule_timer(duration, Arc::clone(&task), wait_gen, rt.enqueue_callback())
+        })
+    });
+    let Some(timer_res) = timer_res else {
+        let _ = task.park.abort_wait_before_switch(wait_gen);
+        thread::sleep(duration);
+        return !task.park.is_cancel_active();
+    };
     let Ok(timer_token) = timer_res else {
         let _ = task.park.abort_wait_before_switch(wait_gen);
         return false;
     };
 
+    let cancel_timer = |token| {
+        if with_current_worker(|rt, _| rt.poller.cancel_timer(token)).is_none()
+            && let Some(rt) = active_runtime_inner()
+        {
+            rt.poller.cancel_timer(token);
+        }
+    };
+
     // Recheck cancellation after publishing timer interest (`guide/src/green-threads.md`).
     if task.park.is_cancel_active() {
-        rt.poller.cancel_timer(timer_token);
+        cancel_timer(timer_token);
         let _ = task.park.abort_wait_before_switch(wait_gen);
         return false;
     }
 
     let outcome = park_current_task(wait_gen);
-    rt.poller.cancel_timer(timer_token);
+    cancel_timer(timer_token);
     !outcome.cancel_requested
         && outcome.reasons.contains(WakeReasons::TIMED_OUT)
         && !crate::scope::deadline::expired_at(limit)
-}
-
-/// RAII guard bracketing a blocking C/OS call with `enter_worker_foreign()` /
-/// `exit_worker_foreign()` so `sysmon` can transition the worker from
-/// `InForeign(g)` to `HandedOff(g)` and release its execution permit while the
-/// OS thread is blocked.
-///
-/// Acts as a no-op when called outside a Finch worker OS thread (or when the
-/// worker is not currently in `WorkerState::Running`). Callers must not hold
-/// any scheduler lock across `enter()` or `drop()`.
-pub(crate) struct WorkerForeignGuard {
-    entry: Option<(Arc<WorkerSlot>, u64)>,
-}
-
-impl WorkerForeignGuard {
-    /// Enters the current worker's `InForeign(g)` boundary if executing on a Finch worker thread.
-    pub(crate) fn enter() -> Self {
-        Self {
-            entry: enter_worker_foreign(),
-        }
-    }
-}
-
-impl Drop for WorkerForeignGuard {
-    fn drop(&mut self) {
-        if let Some((worker, foreign_gen)) = self.entry.take() {
-            exit_worker_foreign(&worker, foreign_gen);
-        }
-    }
-}
-
-/// Enters the direct foreign-call boundary on the current worker (`Running -> InForeign(g)`),
-/// returning `(worker_slot, foreign_gen)` if running on a Finch worker thread.
-pub(crate) fn enter_worker_foreign() -> Option<(Arc<WorkerSlot>, u64)> {
-    ACTIVE_WORKER_TLS.with(|cell| {
-        let ptr = cell.get();
-        if ptr.is_null() {
-            return None;
-        }
-        // SAFETY: `ptr` points to this worker thread's live `WorkerTls`.
-        // KANI: proof_worker_tls_null_and_field_access_safety
-        let worker = unsafe { Arc::clone(&(*ptr).worker) };
-        let mut ctrl = worker.control.lock().unwrap_or_else(|e| e.into_inner());
-        let task_id = match ctrl.state {
-            WorkerState::Running { task_id, .. } => task_id,
-            _ => return None,
-        };
-        ctrl.foreign_gen = ctrl.foreign_gen.wrapping_add(1).max(1);
-        let gen_id = ctrl.foreign_gen;
-        ctrl.state = WorkerState::InForeign {
-            foreign_gen: gen_id,
-            task_id,
-            entered_at: Instant::now(),
-        };
-        drop(ctrl);
-        Some((worker, gen_id))
-    })
-}
-
-/// Exits the direct foreign-call boundary (`InForeign(g) -> Running` or
-/// `HandedOff(g) -> WaitingForPermit -> Running` acquiring a permit fairly).
-pub(crate) fn exit_worker_foreign(worker: &Arc<WorkerSlot>, expected_gen: u64) {
-    let Some(rt) = active_runtime_inner() else {
-        return;
-    };
-    let need_permit = {
-        let mut ctrl = worker.control.lock().unwrap_or_else(|e| e.into_inner());
-        let task_epoch = ctrl.current_task.as_ref().map_or(0, |t| t.dispatch_epoch());
-        match ctrl.state {
-            WorkerState::InForeign {
-                foreign_gen,
-                task_id,
-                entered_at,
-            } if foreign_gen == expected_gen => {
-                ctrl.total_foreign_time += entered_at.elapsed();
-                ctrl.state = WorkerState::Running {
-                    task_id,
-                    task_epoch,
-                    started_at: Instant::now(),
-                };
-                None
-            }
-            WorkerState::HandedOff {
-                foreign_gen,
-                task_id,
-            } if foreign_gen == expected_gen => {
-                ctrl.state = WorkerState::WaitingForPermit {
-                    foreign_gen,
-                    task_id,
-                };
-                Some((task_id, task_epoch))
-            }
-            _ => return,
-        }
-    };
-
-    if let Some((task_id, task_epoch)) = need_permit {
-        // `sysmon` already released our previous permit when transitioning `InForeign -> HandedOff`.
-        ACTIVE_WORKER_TLS.with(|cell| {
-            let ptr = cell.get();
-            // SAFETY: `ptr` is null or points to this worker thread's exclusively owned `WorkerTls`.
-            // KANI: proof_worker_tls_null_and_field_access_safety
-            let _ = unsafe { set_tls_holds_permit(ptr, false) };
-        });
-
-        let acquired = rt.permits.acquire_fair(&rt.shutdown);
-        ACTIVE_WORKER_TLS.with(|cell| {
-            let ptr = cell.get();
-            // SAFETY: `ptr` is null or points to this worker thread's exclusively owned `WorkerTls`.
-            // KANI: proof_worker_tls_null_and_field_access_safety
-            let _ = unsafe { set_tls_holds_permit(ptr, acquired) };
-        });
-
-        let mut ctrl = worker.control.lock().unwrap_or_else(|e| e.into_inner());
-        ctrl.state = WorkerState::Running {
-            task_id,
-            task_epoch,
-            started_at: Instant::now(),
-        };
-        drop(ctrl);
-        rt.monitor.worker_started();
-    }
-}
-
-/// A nested call already on the native stack must continue from the current
-/// stack pointer. Switching back to the top would overwrite its caller.
-pub(crate) fn with_worker_native_stack<R>(f: impl FnOnce(Option<&GuardedStack>) -> R) -> R {
-    ACTIVE_WORKER_TLS.with(|cell| {
-        let ptr = cell.get();
-        if ptr.is_null() {
-            return f(None);
-        }
-        NATIVE_STACK_BUSY.with(|busy| {
-            let Some(_lease) = super::native::claim(busy) else {
-                return f(None);
-            };
-            // SAFETY: `ptr` points to this worker thread's live `WorkerTls` and `native_call_stack`
-            // is exclusively owned by this OS worker thread for the lifetime of the lease.
-            // KANI: proof_worker_tls_null_and_field_access_safety
-            let stack_ref = unsafe { &(*ptr).native_call_stack };
-            super::segments::without_floor(|| f(Some(stack_ref)))
-        })
-    })
 }
 
 /// A task that never starts never needs a stack. The first worker to run it
@@ -1628,87 +1484,6 @@ fn worker_thread_main(
     ACTIVE_WORKER_TLS.with(|cell| cell.set(std::ptr::null_mut()));
 }
 
-fn sysmon_loop(runtime: &Arc<RuntimeInner>) {
-    let tick = runtime.config.sysmon_tick;
-    let fairness_quantum = runtime.config.fairness_quantum;
-    let handoff_threshold = runtime.config.foreign_handoff_threshold;
-
-    while !runtime.shutdown.load(Ordering::Acquire) {
-        runtime.monitor.begin_scan();
-        let mut active = false;
-        for worker in runtime.workers() {
-            enum MonitorAction {
-                None,
-                RequestYield { task: Arc<Task>, epoch: u64 },
-                HandedOff,
-            }
-
-            let action = {
-                let mut ctrl = worker.control.lock().unwrap_or_else(|e| e.into_inner());
-                active |= matches!(
-                    ctrl.state,
-                    WorkerState::Running { .. } | WorkerState::InForeign { .. }
-                );
-                match ctrl.state {
-                    WorkerState::Running {
-                        task_epoch,
-                        started_at,
-                        ..
-                    } if started_at.elapsed() >= fairness_quantum => {
-                        if let Some(task) = ctrl.current_task.clone() {
-                            MonitorAction::RequestYield {
-                                task,
-                                epoch: task_epoch,
-                            }
-                        } else {
-                            MonitorAction::None
-                        }
-                    }
-                    WorkerState::InForeign {
-                        foreign_gen,
-                        task_id,
-                        entered_at,
-                    } if entered_at.elapsed() >= handoff_threshold => {
-                        // Atomically transition InForeign(g) -> HandedOff(g)!
-                        ctrl.state = WorkerState::HandedOff {
-                            foreign_gen,
-                            task_id,
-                        };
-                        ctrl.handoff_count += 1;
-                        MonitorAction::HandedOff
-                    }
-                    _ => MonitorAction::None,
-                }
-            };
-
-            match action {
-                MonitorAction::None => {}
-                MonitorAction::RequestYield { task, epoch } => {
-                    task.request_yield_for_epoch(epoch);
-                }
-                MonitorAction::HandedOff => {
-                    // Drain eligible unstarted tasks from the stuck worker's stealable lane
-                    // into the global ready queue; pinned continuations remain explicitly tracked.
-                    let rescued: Vec<Arc<Task>> =
-                        worker.with_queues(|queues| queues.stealable.drain(..).collect());
-                    if !rescued.is_empty() {
-                        runtime.with_global(|queue| queue.extend(rescued));
-                    }
-
-                    // Transfer the worker's execution permit once and wake/spawn a spare worker.
-                    let transferred = runtime.permits.release_from_handoff();
-                    if !transferred {
-                        runtime.wake_or_spawn_for_handoff();
-                    }
-                    // Ensure timers and `kqueue` sockets stay active independently of the stuck worker.
-                    runtime.poller.wake();
-                }
-            }
-        }
-        runtime.monitor.wait(active, tick, &runtime.shutdown);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // C ABI Exports matching `finch_abi::symbols`
 // ---------------------------------------------------------------------------
@@ -1819,7 +1594,7 @@ pub unsafe extern "C" fn rt_poll_check(_task: *mut c_void) -> u8 {
     use crate::sched::requests::Requests;
     let due = |task: &Task| task.park.requests.take(Requests::COLLECT) != 0;
     if read_current_task(due).unwrap_or(true) {
-        if crate::arc::worklist::is_destroying() {
+        if crate::arc::destroy::is_destroying() {
             // The outer release finishes first. Look again after it.
             read_current_task(|task| task.park.requests.raise(Requests::COLLECT));
         }
@@ -2024,8 +1799,8 @@ mod tests {
     #[test]
     fn a_worker_between_claim_and_dispatch_cannot_swallow_a_peers_wake() -> io::Result<()> {
         let runtime = RuntimeInner::new(RuntimeConfig::default())?;
-        let claiming = Arc::new(WorkerSlot::new(0, Weak::new()));
-        let idle = Arc::new(WorkerSlot::new(1, Weak::new()));
+        let claiming = WorkerSlot::new(0, Weak::new());
+        let idle = WorkerSlot::new(1, Weak::new());
         fall_asleep(&idle);
         add_workers(&runtime, [Arc::clone(&claiming), Arc::clone(&idle)]);
         // Both control records still say Idle. Only the peer is asleep.
@@ -2091,8 +1866,8 @@ mod tests {
     #[test]
     fn stealing_considers_every_peer_on_each_dispatch() -> io::Result<()> {
         let runtime = RuntimeInner::new(RuntimeConfig::default())?;
-        let thief = Arc::new(WorkerSlot::new(0, Weak::new()));
-        let peer = Arc::new(WorkerSlot::new(1, Weak::new()));
+        let thief = WorkerSlot::new(0, Weak::new());
+        let peer = WorkerSlot::new(1, Weak::new());
         add_workers(&runtime, [Arc::clone(&thief), Arc::clone(&peer)]);
         for seed in [0, 1, 2, usize::MAX] {
             let task = Task::new(Box::new(|| {}), finch_task_entry_trampoline)?;
@@ -2112,8 +1887,8 @@ mod tests {
     #[test]
     fn global_poll_precedes_both_local_lanes_and_batches_stay_counted() -> io::Result<()> {
         let runtime = RuntimeInner::new(RuntimeConfig::default())?;
-        let owner = Arc::new(WorkerSlot::new(0, Weak::new()));
-        let peer = Arc::new(WorkerSlot::new(1, Weak::new()));
+        let owner = WorkerSlot::new(0, Weak::new());
+        let peer = WorkerSlot::new(1, Weak::new());
         add_workers(&runtime, [Arc::clone(&owner), Arc::clone(&peer)]);
         let make = || Task::new(Box::new(|| {}), finch_task_entry_trampoline);
         let pinned = make()?;

@@ -33,8 +33,8 @@ use super::array::{
 };
 use super::buffer;
 use super::elem::Transfer;
-use crate::arc::claim::Claim;
 use crate::arc::header::{rt_rc_inc, try_demote_unique_cow_buffer};
+use crate::arc::obj_claim::Claim;
 
 /// Unique static `TypeDesc::type_id` for Finch UTF-8 `String` CoW buffers.
 pub const STRING_TYPE_ID: u64 = 0x4649_4E43_485F_5354; // "FINCH_ST"
@@ -1023,7 +1023,8 @@ pub unsafe extern "C" fn rt_string_normalize(
 /// Formats a signed 64-bit integer as a newly owned Finch `String`.
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_string_from_i64(val: i64) -> *mut BufferHeader {
-    string_from_str(&val.to_string())
+    let mut buf = [0u8; 20];
+    string_from_str(crate::core_io::format_i64_stack(val, &mut buf))
 }
 
 /// Formats a boolean as a newly owned Finch `String` (`"true"` or `"false"`).
@@ -1250,7 +1251,7 @@ pub(crate) fn string_array<'a>(parts: impl Iterator<Item = &'a str>) -> *mut Buf
 
 /// Copies the two parts of each item into a new `[UInt8]` that the array owns.
 pub(crate) fn byte_arrays<'a>(items: impl Iterator<Item = [&'a [u8]; 2]>) -> *mut BufferHeader {
-    leaf_array(items.map(|[a, b]| crate::batteries::wire::alloc_u8_array_from_parts(a, b).cast()))
+    leaf_array(items.map(|[a, b]| super::array::alloc_u8_array_from_parts(a, b).cast()))
 }
 
 /// Every element is a new string or byte array that nobody else owns. The
@@ -1277,7 +1278,7 @@ pub unsafe extern "C" fn rt_string_utf8_to_array(handle: *const BufferHeader) ->
     // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
     // KANI: proof_string_units
     let bytes = unsafe { string_as_bytes(handle) };
-    crate::batteries::wire::alloc_u8_array(bytes).cast()
+    super::array::alloc_u8_array(bytes).cast()
 }
 
 /// Copies the Unicode scalar values of `handle` into a newly owned Finch `Array<UInt32>`.

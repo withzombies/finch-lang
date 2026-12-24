@@ -3,8 +3,8 @@
 //! so final release inside the bounded fixture would be premature. Native
 //! tests also exercise final destruction with actual reference elements.
 
-use crate::arc::claim::Claim;
 use crate::arc::header::{rt_rc_dec, rt_rc_inc};
+use crate::arc::obj_claim::Claim;
 use crate::collections::array::{
     ARRAY_ACYCLIC_DESC, ArrayMeta, array_elem_ops_copy, array_elem_ops_rc, array_free_storage_only,
     rt_array_get, rt_array_len,
@@ -125,7 +125,7 @@ fn check_slot(empty: bool, cancelled: bool) {
 #[cfg_attr(kani, kani::unwind(2))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, reject_drop)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, reject_drop)
 )]
 #[cfg_attr(
     kani,
@@ -224,7 +224,7 @@ fn publish(value: u8, cancelled: bool, omitted: bool) {
 #[cfg_attr(kani, kani::unwind(2))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, reject_drop)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, reject_drop)
 )]
 #[cfg_attr(
     kani,
@@ -253,7 +253,7 @@ pub(super) fn proof_array_builder_publication() {
 #[cfg_attr(kani, kani::unwind(2))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, reject_drop)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, reject_drop)
 )]
 #[cfg_attr(
     kani,

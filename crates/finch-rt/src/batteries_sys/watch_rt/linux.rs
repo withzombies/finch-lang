@@ -40,7 +40,7 @@ impl Backend {
             | Flags::IN_MOVE_SELF;
         let mut names: BTreeMap<WatchDescriptor, BTreeSet<String>> = BTreeMap::new();
         for path in paths {
-            Subscription::check_cancel()?;
+            crate::batteries_sys::wire_sys::check_cancel()?;
             let descriptor = queue.add_watch(path.as_str(), flags)?;
             names.entry(descriptor).or_default().insert(path.clone());
         }

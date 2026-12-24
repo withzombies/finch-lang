@@ -5,8 +5,11 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use finch_abi::CallStatus;
+use finch_abi::{CallStatus, ObjHeader};
 
+use crate::arc::header::rt_rc_dec_acyclic;
+use crate::arc::rt_handle::{HandleDesc, handle_ref, new_handle};
+use crate::scope::scope::{RawPayload, write_opt_usize};
 use crate::sync::bridge::{Interruption, WaiterHandle, scheduler_hooks};
 use crate::sync::wait_list::{WaitList, Woken};
 
@@ -76,7 +79,11 @@ impl<T: Send> Channel<T> {
             inner: Arc::new(Mutex::new(ChannelState {
                 capacity,
                 closed: false,
-                buffer: VecDeque::with_capacity(capacity),
+                buffer: if capacity == 0 {
+                    VecDeque::new()
+                } else {
+                    VecDeque::with_capacity(capacity)
+                },
                 senders: WaitList::new(),
                 receivers: WaitList::new(),
             })),
@@ -245,25 +252,22 @@ impl<T> ChannelState<T> {
 // C ABI exports matching `finch_abi::symbols`
 // ---------------------------------------------------------------------------
 
-pub(crate) struct RawChannelItem {
-    pub(crate) word: usize,
-    pub(crate) drop_fn: Option<unsafe extern "C" fn(usize)>,
-}
+/// ARC runtime handle for an internal bounded/rendezvous `Channel`.
+pub type RtChannel = ObjHeader;
 
-impl Drop for RawChannelItem {
-    fn drop(&mut self) {
-        if let Some(f) = self.drop_fn.take() {
-            // SAFETY: Caller supplied `drop_fn` to destroy undelivered/rejected
-            // `word` exactly once.
-            // KANI: proof_channel_raw_item_single_drop_and_c_abi_lifecycle
-            unsafe { f(self.word) };
-        }
-    }
-}
+static CHANNEL_DESC: HandleDesc<Channel<RawPayload>> = HandleDesc::new(0x4649_4E43_485F_4348);
 
-/// Opaque C ABI handle for an internal bounded/rendezvous `Channel`.
-pub struct RtChannel {
-    channel: Channel<RawChannelItem>,
+/// Borrows the [`Channel`] inside a live [`RtChannel`] handle.
+///
+/// # Safety
+/// `channel` must be null or a live handle allocated by [`rt_channel_new`].
+// SAFETY: HandleDesc ties the descriptor pointer to `Channel<RawPayload>`.
+// KANI: proof_channel_raw_item_single_drop_and_c_abi_lifecycle
+#[inline]
+pub(crate) unsafe fn channel_ref<'a>(channel: *const RtChannel) -> Option<&'a Channel<RawPayload>> {
+    // SAFETY: Caller guarantees `channel` is null or a live `RtChannel` claim.
+    // KANI: proof_channel_raw_item_single_drop_and_c_abi_lifecycle
+    unsafe { handle_ref::<Channel<RawPayload>>(channel, &CHANNEL_DESC) }
 }
 
 /// Allocates a new internal `Channel` with `capacity` slots (`0` = rendezvous)
@@ -271,9 +275,7 @@ pub struct RtChannel {
 // KANI: proof_channel_raw_item_single_drop_and_c_abi_lifecycle
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_channel_new(capacity: usize) -> *mut RtChannel {
-    Box::into_raw(Box::new(RtChannel {
-        channel: Channel::new(capacity),
-    }))
+    new_handle(&CHANNEL_DESC, Channel::new(capacity))
 }
 
 /// Consuming send on `channel` (`finch_abi::symbols::RT_CHANNEL_SEND`).
@@ -284,7 +286,8 @@ pub extern "C" fn rt_channel_new(capacity: usize) -> *mut RtChannel {
 /// (interrupted). Returns `CallStatus::Ok` (0) on commitment.
 ///
 /// # Safety
-/// `channel` must be a valid live pointer returned by `rt_channel_new`.
+/// `channel` must be null or a valid live pointer returned by `rt_channel_new`,
+/// and `drop_fn` (when `Some`) must release `word` once if undelivered.
 // KANI: proof_channel_raw_item_single_drop_and_c_abi_lifecycle
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_channel_send(
@@ -292,18 +295,15 @@ pub unsafe extern "C" fn rt_channel_send(
     word: usize,
     drop_fn: Option<unsafe extern "C" fn(usize)>,
 ) -> u8 {
-    if channel.is_null() {
-        if let Some(f) = drop_fn {
-            // SAFETY: Caller provided `drop_fn` to release `word`.
-            // KANI: proof_channel_raw_item_single_drop_and_c_abi_lifecycle
-            unsafe { f(word) };
-        }
-        return CallStatus::Err.as_u8();
-    }
-    // SAFETY: Caller guarantees `channel` is a valid live `RtChannel` pointer.
+    // SAFETY: Caller transfers `word` paired with its single-use `drop_fn`.
     // KANI: proof_channel_raw_item_single_drop_and_c_abi_lifecycle
-    let chan_ref = unsafe { &(*channel).channel };
-    let item = RawChannelItem { word, drop_fn };
+    let item = unsafe { RawPayload::from_unsafe(word, drop_fn) };
+    // SAFETY: Caller guarantees `channel` is null or a live `RtChannel` handle.
+    // KANI: proof_channel_raw_item_single_drop_and_c_abi_lifecycle
+    let Some(chan_ref) = (unsafe { channel_ref(channel) }) else {
+        drop(item);
+        return CallStatus::Err.as_u8();
+    };
     match chan_ref.send(item) {
         Ok(()) => CallStatus::Ok.as_u8(),
         Err(ChannelSendError::Closed(rejected)) => {
@@ -324,27 +324,22 @@ pub unsafe extern "C" fn rt_channel_send(
 /// and empty, or `CallStatus::Cancel` (2) when interrupted.
 ///
 /// # Safety
-/// - `channel` must be a valid live pointer returned by `rt_channel_new`.
+/// - `channel` must be null or a valid live pointer returned by `rt_channel_new`.
 /// - `out_word`, if non-null, must point to writable aligned `usize` storage.
 // KANI: proof_channel_raw_item_single_drop_and_c_abi_lifecycle
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_channel_recv(channel: *mut RtChannel, out_word: *mut usize) -> u8 {
-    if channel.is_null() {
-        return CallStatus::Err.as_u8();
-    }
-    // SAFETY: Caller guarantees `channel` is a valid live `RtChannel` pointer.
+    // SAFETY: Caller guarantees `channel` is null or a live `RtChannel` handle.
     // KANI: proof_channel_raw_item_single_drop_and_c_abi_lifecycle
-    let chan_ref = unsafe { &(*channel).channel };
+    let Some(chan_ref) = (unsafe { channel_ref(channel) }) else {
+        return CallStatus::Err.as_u8();
+    };
     match chan_ref.recv() {
-        Ok(mut item) => {
-            let word = item.word;
-            // Ownership transfers to caller; suppress automatic drop.
-            item.drop_fn = None;
-            if !out_word.is_null() {
-                // SAFETY: Caller guarantees `out_word` is writable.
-                // KANI: proof_channel_raw_item_single_drop_and_c_abi_lifecycle
-                unsafe { *out_word = word };
-            }
+        Ok(item) => {
+            let word = item.into_word();
+            // SAFETY: Caller guarantees `out_word` is writable when non-null.
+            // KANI: proof_channel_raw_item_single_drop_and_c_abi_lifecycle
+            unsafe { write_opt_usize(out_word, word) };
             CallStatus::Ok.as_u8()
         }
         Err(ChannelRecvError::Closed) => CallStatus::Err.as_u8(),
@@ -356,30 +351,26 @@ pub unsafe extern "C" fn rt_channel_recv(channel: *mut RtChannel, out_word: *mut
 /// (`finch_abi::symbols::RT_CHANNEL_CLOSE`).
 ///
 /// # Safety
-/// `channel` must be a valid live pointer returned by `rt_channel_new`.
+/// `channel` must be null or a valid live pointer returned by `rt_channel_new`.
 // KANI: proof_channel_raw_item_single_drop_and_c_abi_lifecycle
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_channel_close(channel: *mut RtChannel) {
-    if channel.is_null() {
-        return;
-    }
-    // SAFETY: Caller guarantees `channel` is a valid live `RtChannel` pointer.
+    // SAFETY: Caller guarantees `channel` is null or a live `RtChannel` handle.
     // KANI: proof_channel_raw_item_single_drop_and_c_abi_lifecycle
-    let chan_ref = unsafe { &(*channel).channel };
-    chan_ref.close();
+    if let Some(chan_ref) = unsafe { channel_ref(channel) } {
+        chan_ref.close();
+    }
 }
 
-/// Frees a C ABI `RtChannel` allocated by `rt_channel_new`.
+/// Releases one claim on a C ABI `RtChannel` allocated by `rt_channel_new`.
 ///
 /// # Safety
-/// `channel` must be null or a valid pointer from `rt_channel_new` not yet freed.
+/// `channel` must be null or a live handle with one claim transferred here.
 // KANI: proof_channel_raw_item_single_drop_and_c_abi_lifecycle
 pub unsafe fn rt_channel_free(channel: *mut RtChannel) {
-    if !channel.is_null() {
-        // SAFETY: Caller transfers ownership from `rt_channel_new`.
-        // KANI: proof_channel_raw_item_single_drop_and_c_abi_lifecycle
-        unsafe { drop(Box::from_raw(channel)) };
-    }
+    // SAFETY: Caller transfers one live claim or null.
+    // KANI: proof_channel_raw_item_single_drop_and_c_abi_lifecycle
+    unsafe { rt_rc_dec_acyclic(channel) };
 }
 
 #[cfg(test)]

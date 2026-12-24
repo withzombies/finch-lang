@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use core::mem::MaybeUninit;
 use finch_abi::{BufferHeader, CallStatus};
 
-use crate::arc::claim::Claim;
+use crate::arc::obj_claim::Claim;
 
 use crate::collections::array::{
     ElemOps, array_elem_ops_rc, array_new_cyclic, extend, next_growth_cap,

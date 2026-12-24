@@ -19,9 +19,9 @@ use rustls_pki_types::pem::{self, PemObject};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 
 use crate::batteries::wire::{
-    ERR_INTERNAL, ERR_INVALID_INPUT, Fault, encode_len_prefixed_pair, encode_tls_io_step_payload,
-    encode_tls_session_info_payload, parse_tls_alpn_wire, parse_tls_client_config_wire, wire_ok,
-    wire_reply,
+    ERR_INTERNAL, ERR_INVALID_INPUT, ERR_LIMIT_EXCEEDED, Fault, WIRE_OK, alloc_u8_array_parts,
+    alloc_u8_array_slices, encode_len_prefixed_pair, encode_tls_session_info_payload,
+    parse_tls_alpn_wire, parse_tls_client_config_wire, wire_ok, wire_reply,
 };
 
 struct TlsSession {
@@ -127,17 +127,16 @@ fn parse_identity(
     Ok((chain, parse_pem_private_key(key).map_err(invalid)?))
 }
 
-fn drain_outbound_tls(conn: &mut Connection) -> Result<Vec<u8>, Fault> {
-    let mut out = Vec::new();
+fn drain_outbound_tls(conn: &mut Connection, out: &mut Vec<u8>) -> Result<(), Fault> {
     while conn.wants_write() {
         let n = conn
-            .write_tls(&mut out)
+            .write_tls(out)
             .map_err(|e| (ERR_INTERNAL, format!("tls write_tls failed: {e}")))?;
         if n == 0 {
             break;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 fn drain_inbound_plaintext(
@@ -234,9 +233,10 @@ fn tls_client_new(
         let mut conn = ClientConnection::new(Arc::new(config), server_name)
             .map(Connection::Client)
             .map_err(|e| (ERR_INTERNAL, format!("tls client init failed: {e}")))?;
-        let hello = drain_outbound_tls(&mut conn)?;
+        let mut hello = Vec::new();
+        drain_outbound_tls(&mut conn, &mut hello)?;
         let id = open_session(conn)?.to_be_bytes();
-        Ok(wire_ok(&[&id, hello.as_slice()].concat()))
+        Ok(alloc_u8_array_parts([&[WIRE_OK], &id, hello.as_slice()]))
     })
 }
 
@@ -327,7 +327,7 @@ fn feed_ciphertext(id: i64, in_bytes: &[u8], hold: i64) -> *mut ObjHeader {
             }
 
             if hold == 0 {
-                out_cipher.extend_from_slice(&drain_outbound_tls(&mut session.conn)?);
+                drain_outbound_tls(&mut session.conn, &mut out_cipher)?;
             }
 
             if remaining.is_empty() {
@@ -344,8 +344,26 @@ fn feed_ciphertext(id: i64, in_bytes: &[u8], hold: i64) -> *mut ObjHeader {
         } else {
             1u8
         };
-        let payload = encode_tls_io_step_payload(state_u8 | owes, &out_cipher, &plain)?;
-        Ok(wire_ok(&payload))
+        let c_len = u32::try_from(out_cipher.len())
+            .map_err(|_| (ERR_LIMIT_EXCEEDED, "tls ciphertext exceeds u32::MAX"))?
+            .to_be_bytes();
+        let p_len = u32::try_from(plain.len())
+            .map_err(|_| (ERR_LIMIT_EXCEEDED, "tls plaintext exceeds u32::MAX"))?
+            .to_be_bytes();
+        let header = [
+            WIRE_OK,
+            state_u8 | owes,
+            c_len[0],
+            c_len[1],
+            c_len[2],
+            c_len[3],
+        ];
+        Ok(alloc_u8_array_slices(&[
+            &header,
+            &out_cipher,
+            &p_len,
+            &plain,
+        ]))
     })
 }
 
@@ -366,7 +384,7 @@ fn write_plaintext(id: i64, in_bytes: &[u8]) -> *mut ObjHeader {
                 .writer()
                 .write_all(part)
                 .map_err(|e| (ERR_INTERNAL, format!("tls write plaintext failed: {e}")))?;
-            out_cipher.extend_from_slice(&drain_outbound_tls(&mut session.conn)?);
+            drain_outbound_tls(&mut session.conn, &mut out_cipher)?;
             if later.is_empty() {
                 return Ok(wire_ok(&out_cipher));
             }
@@ -382,7 +400,9 @@ buffer_export! {
 fn send_close_notify(id: i64) -> *mut ObjHeader {
     with_session(id, |session| {
         session.conn.send_close_notify();
-        Ok(wire_ok(&drain_outbound_tls(&mut session.conn)?))
+        let mut out = Vec::new();
+        drain_outbound_tls(&mut session.conn, &mut out)?;
+        Ok(wire_ok(&out))
     })
 }
 

@@ -29,16 +29,56 @@ thread_local! {
 }
 static NEXT_SCOPE_ID: Ids = Ids::new(&SCOPE_IDS);
 
-/// Owned raw C ABI payload with an optional destructor run on drop.
+/// Owned raw C ABI payload word with an optional single-run destructor.
+///
+/// Shared kernel across `Scope` outcomes, `RtChannel` items, and `RtService`
+/// scalar states/replies.
 pub struct RawPayload {
     pub word: usize,
-    pub drop_fn: Option<extern "C" fn(usize)>,
+    drop_fn: Option<unsafe extern "C" fn(usize)>,
+}
+
+impl RawPayload {
+    /// Wraps a raw C ABI word with an optional safe destructor.
+    #[inline]
+    pub const fn from_safe(word: usize, drop_fn: Option<extern "C" fn(usize)>) -> Self {
+        let drop_fn = match drop_fn {
+            Some(f) => Some(f as unsafe extern "C" fn(usize)),
+            None => None,
+        };
+        Self { word, drop_fn }
+    }
+
+    /// Wraps a raw C ABI word with an optional `unsafe extern "C"` destructor.
+    ///
+    /// # Safety
+    /// When `drop_fn` is `Some(f)`, `f(word)` must be valid to invoke once if
+    /// this `RawPayload` is dropped without [`Self::into_word`].
+    // SAFETY: Callers pair an owned C-ABI word with its single-use destructor.
+    // KANI: proof_channel_raw_item_single_drop_and_c_abi_lifecycle, proof_service_raw_state_and_owned_env_lifecycle
+    #[inline]
+    pub(crate) const unsafe fn from_unsafe(
+        word: usize,
+        drop_fn: Option<unsafe extern "C" fn(usize)>,
+    ) -> Self {
+        Self { word, drop_fn }
+    }
+
+    /// Transfers ownership of `word` to the caller, disarming any destructor.
+    #[inline]
+    pub fn into_word(mut self) -> usize {
+        self.drop_fn = None;
+        self.word
+    }
 }
 
 impl Drop for RawPayload {
     fn drop(&mut self) {
         if let Some(f) = self.drop_fn.take() {
-            f(self.word);
+            // SAFETY: `from_safe` stores safe functions and `from_unsafe`
+            // requires `f(self.word)` to be valid for one teardown on drop.
+            // KANI: proof_par_result_ownership, proof_channel_raw_item_single_drop_and_c_abi_lifecycle, proof_service_raw_state_and_owned_env_lifecycle
+            unsafe { f(self.word) };
         }
     }
 }
@@ -71,7 +111,7 @@ impl Payload {
 
     /// Wraps a raw C ABI word with optional destructor.
     pub fn raw(word: usize, drop_fn: Option<extern "C" fn(usize)>) -> Self {
-        Self::Raw(RawPayload { word, drop_fn })
+        Self::Raw(RawPayload::from_safe(word, drop_fn))
     }
 
     /// Downcasts and extracts a typed Rust value.
@@ -1386,42 +1426,30 @@ pub unsafe extern "C" fn rt_scope_spawn(
     // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
     let scope_arc = Arc::clone(unsafe { &(*scope).scope });
 
-    struct SendCtx {
-        ptr: *mut u8,
-        drop_fn: Option<unsafe extern "C" fn(*mut u8)>,
-    }
     // SAFETY: Finch handoff rules guarantee `ctx` captures are `Send` or
-    // exclusively transferred before `rt_scope_spawn`.
+    // exclusively transferred before `rt_scope_spawn`, and `drop_ctx` (when
+    // `Some`) releases `ctx` once after `entry` or on admission refusal.
     // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
-    unsafe impl Send for SendCtx {}
-    impl Drop for SendCtx {
-        fn drop(&mut self) {
-            if let Some(f) = self.drop_fn.take() {
-                // SAFETY: Caller provided `drop_ctx` to release `ctx` once.
-                // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
-                unsafe { f(self.ptr) };
-            }
-        }
-    }
-
-    let send_ctx = SendCtx {
-        ptr: ctx,
-        drop_fn: drop_ctx,
-    };
+    let send_ctx = unsafe { super::owned_par::Pack::from_optional(ctx, drop_ctx) };
 
     let scope_for_raw = Arc::clone(&scope_arc);
     let handle = scope_arc.spawn_internal(propagates_err != 0, move |child_ctx| {
-        let raw_scope = Box::into_raw(Box::new(RtScope::from_arc(Arc::clone(&scope_for_raw))));
+        let mut stack_scope = RtScope::from_arc(Arc::clone(&scope_for_raw));
         let mut out_payload: usize = 0;
-        let ptr = send_ctx.ptr;
-        // Take drop responsibility out before calling entry if entry consumes it;
-        // if entry finishes, Drop on `send_ctx` releases `ctx` once.
-        // SAFETY: Caller guarantees `entry` and `ptr` satisfy the C ABI contract.
+        let ptr = send_ctx.as_ptr();
+        // If `entry` finishes, `Drop` on `send_ctx` releases `ctx` once.
+        // SAFETY: Caller guarantees `entry` and `ptr` satisfy the C ABI contract,
+        // and `stack_scope` remains live on this frame until `entry` returns.
         // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
-        let status_raw = unsafe { entry(ptr, raw_scope, child_ctx.child_id(), &mut out_payload) };
-        // SAFETY: `raw_scope` was allocated by `Box::into_raw` above.
-        // KANI: proof_scope_spawn_ctx_single_drop_and_par_task
-        unsafe { drop(Box::from_raw(raw_scope)) };
+        let status_raw = unsafe {
+            entry(
+                ptr,
+                &raw mut stack_scope,
+                child_ctx.child_id(),
+                &mut out_payload,
+            )
+        };
+        drop(stack_scope);
         // Ensure `send_ctx` is dropped before returning outcome.
         drop(send_ctx);
 

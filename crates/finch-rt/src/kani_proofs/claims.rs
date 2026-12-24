@@ -4,7 +4,7 @@
 use core::sync::atomic::Ordering;
 use finch_abi::{BufferHeader, ObjHeader, TypeDesc, TypeFlags};
 
-use crate::arc::claim::Claim;
+use crate::arc::obj_claim::Claim;
 use crate::collections::string::{STRING_TYPE_DESC, StringGraphemeCursor};
 
 #[cfg(all(feature = "kani-check", not(kani)))]
@@ -31,7 +31,7 @@ unsafe fn unexpected_final(_: *mut ObjHeader) {
 #[cfg_attr(kani, kani::unwind(5))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, unexpected_final)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, unexpected_final)
 )]
 #[cfg_attr(
     kani,
@@ -126,7 +126,7 @@ fn round_trip<const LEAF: bool>(present: bool, shared: bool, transfer_first: boo
 #[cfg_attr(kani, kani::unwind(5))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, unexpected_final)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, unexpected_final)
 )]
 #[cfg_attr(
     kani,

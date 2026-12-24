@@ -2,18 +2,18 @@
 //! - `core_io.rs`: raw diagnostic slices, boolean text, the empty string
 //!   handle and exact trap output across optional message and location fields.
 //!   Native and Miri tests exercise the output sink and numeric printing.
-//! - `codec.rs`: `borrow_finch_string`, `escape_json_string`, `is_valid_tiny_ident`,
+//! - `codec.rs`: `borrow_finch_string`, `escape_json_string`,
 //!   `write_out_slot`, `rt_codec_enc_*` encoder lifecycle & null guards, and
 //!   `rt_codec_dec_*` null-handle safety
 
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
 
 use crate::codec::{
-    RtCodecEncoder, encoder_buffer, escape_json_string, is_valid_tiny_ident, rt_codec_dec_float,
-    rt_codec_dec_list_elem, rt_codec_dec_list_len, rt_codec_dec_map_key, rt_codec_dec_map_len,
-    rt_codec_dec_map_val, rt_codec_enc_begin_list, rt_codec_enc_boolean, rt_codec_enc_end_list,
-    rt_codec_enc_field_end, rt_codec_enc_float, rt_codec_enc_free, rt_codec_enc_list_elem,
-    rt_codec_enc_new, rt_codec_enc_null,
+    RtCodecEncoder, encoder_buffer, escape_json_string, rt_codec_dec_float, rt_codec_dec_list_elem,
+    rt_codec_dec_list_len, rt_codec_dec_map_key, rt_codec_dec_map_len, rt_codec_dec_map_val,
+    rt_codec_enc_begin_list, rt_codec_enc_boolean, rt_codec_enc_end_list, rt_codec_enc_field_end,
+    rt_codec_enc_float, rt_codec_enc_free, rt_codec_enc_list_elem, rt_codec_enc_new,
+    rt_codec_enc_null,
 };
 use crate::collections::string::{string_free_storage_only, string_from_str};
 use crate::core_io::decode_diag_str;
@@ -156,11 +156,10 @@ pub(super) fn proof_codec_string_helpers_and_null_guards() {
     }
 }
 
-/// Proves `is_valid_tiny_ident` across all symbolic ASCII bytes and
-/// `escape_json_string` framing/escaping on normal, quote, and backslash inputs.
+/// Proves `escape_json_string` framing/escaping across symbolic ASCII bytes `< 0x80`.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(8))]
-pub(super) fn proof_codec_tiny_ident_and_json_escape() {
+pub(super) fn proof_codec_json_escape_framing() {
     let b: u8 = kani::any();
     let ascii_ok = b < 0x80;
     kani::assume(ascii_ok);
@@ -169,14 +168,16 @@ pub(super) fn proof_codec_tiny_ident_and_json_escape() {
     }
     let raw = [b];
     if let Ok(s) = core::str::from_utf8(&raw) {
-        let first_ok = b.is_ascii_alphabetic() || b == b'_';
-        assert_eq!(is_valid_tiny_ident(s), first_ok);
+        let escaped = escape_json_string(s);
+        let bytes = escaped.as_bytes();
+        assert!(bytes.len() >= 3 && bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"');
+        if b < 0x20 || b == b'"' || b == b'\\' {
+            assert!(bytes.len() >= 4 && bytes[1] == b'\\');
+        } else {
+            assert_eq!(bytes.len(), 3);
+        }
     }
-    assert!(!is_valid_tiny_ident(""));
-
-    assert_eq!(escape_json_string("a").len(), 3);
-    assert_eq!(escape_json_string("\"").len(), 4);
-    assert_eq!(escape_json_string("\\").len(), 4);
+    assert_eq!(escape_json_string("").as_bytes(), b"\"\"");
 }
 
 // A missing output slot never needs an owned Finch string. Make that
@@ -193,8 +194,7 @@ fn unexpected_string_output(_: &str) -> *mut BufferHeader {
 }
 
 /// Proves `rt_codec_enc_*` C-ABI entrypoints guard null encoder handles safely
-/// and manage `Box::into_raw` / `Box::from_raw` lifecycle cleanly across both
-/// JSON (`is_tiny == 0`) and Tiny (`is_tiny == 1`) modes.
+/// and manage `Box::into_raw` / `Box::from_raw` lifecycle cleanly.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(12))]
 #[cfg_attr(
@@ -202,12 +202,6 @@ fn unexpected_string_output(_: &str) -> *mut BufferHeader {
     kani::stub(crate::collections::string::string_from_str, unexpected_string_output)
 )]
 pub(super) fn proof_codec_encoder_lifecycle_and_null_guards() {
-    let is_tiny: u8 = kani::any();
-    let mode_ok = is_tiny <= 1;
-    kani::assume(mode_ok);
-    if !mode_ok {
-        return;
-    }
     let flag: u8 = kani::any();
 
     // SAFETY: Null encoder handles are explicitly guarded; live encoder is freed once.
@@ -233,12 +227,12 @@ pub(super) fn proof_codec_encoder_lifecycle_and_null_guards() {
         assert_eq!(rt_codec_enc_float(null_enc, 1.0, core::ptr::null_mut()), 0);
         rt_codec_enc_free(null_enc);
 
-        let enc = rt_codec_enc_new(is_tiny, 1);
+        let enc = rt_codec_enc_new(0, 1);
         assert!(!enc.is_null());
         assert_eq!(rt_codec_enc_boolean(enc, flag, core::ptr::null_mut()), -1);
         assert_eq!(rt_codec_enc_null(enc, core::ptr::null_mut()), -1);
         rt_codec_enc_field_end(enc);
-        let expected_len = (if flag != 0 { 4 } else { 5 }) + 4 + usize::from(is_tiny != 0);
+        let expected_len = (if flag != 0 { 4 } else { 5 }) + 4;
         assert_eq!(encoder_buffer(&*enc).len(), expected_len);
         // Exercise both phases on one allocation under native tests and Miri.
         // CBMC checks the list calls separately to bound heap growth.
@@ -256,7 +250,7 @@ pub(super) fn proof_codec_encoder_lifecycle_and_null_guards() {
     kani::stub(crate::collections::string::string_from_str, unexpected_string_output)
 )]
 pub(super) fn proof_codec_encoder_list_fields() {
-    let mut enc = RtCodecEncoder::with_capacity(false, 11);
+    let mut enc = RtCodecEncoder::with_capacity(11);
     enc.max_depth = 1;
     // SAFETY: The encoder is exclusively borrowed until the trace returns.
     unsafe { check_list_fields(&raw mut enc, 0) };
@@ -449,7 +443,7 @@ pub(super) fn run_smoke_proofs() {
     proof_core_io_decode_diag_str_null_and_bounds();
     proof_core_io_print_c_abi_null_and_primitives();
     proof_codec_string_helpers_and_null_guards();
-    proof_codec_tiny_ident_and_json_escape();
+    proof_codec_json_escape_framing();
     proof_codec_encoder_lifecycle_and_null_guards();
     proof_codec_encoder_list_fields();
     proof_codec_encoder_float();

@@ -177,8 +177,24 @@ runtime_symbols! {
     RT_STRING_NORMALIZE(Ptr, I8) -> Ptr = "rt_string_normalize";
     RT_STRING_FROM_I64(I64) -> Ptr = "rt_string_from_i64";
     RT_STRING_FROM_BOOL(I8) -> Ptr = "rt_string_from_bool";
+    RT_STRING_SCALAR_COUNT(Ptr) -> I64 = "rt_string_scalar_count";
+    RT_STRING_HAS_PREFIX(Ptr, Ptr) -> I8 = "rt_string_has_prefix";
+    RT_STRING_HAS_SUFFIX(Ptr, Ptr) -> I8 = "rt_string_has_suffix";
+    RT_STRING_CONTAINS(Ptr, Ptr) -> I8 = "rt_string_contains";
+    RT_STRING_BYTE_OFFSET_OF(Ptr, Ptr, Ptr) -> I8 = "rt_string_byte_offset_of";
+    RT_STRING_TRIMMED(Ptr) -> Ptr = "rt_string_trimmed";
+    RT_STRING_LOWERCASED(Ptr) -> Ptr = "rt_string_lowercased";
+    RT_STRING_UPPERCASED(Ptr) -> Ptr = "rt_string_uppercased";
+    RT_STRING_LINES(Ptr) -> Ptr = "rt_string_lines";
+    RT_STRING_UTF8_TO_ARRAY(Ptr) -> Ptr = "rt_string_utf8_to_array";
+    RT_STRING_SCALARS_TO_ARRAY(Ptr) -> Ptr = "rt_string_scalars_to_array";
+    RT_STRING_REPLACING(Ptr, Ptr, Ptr) -> Ptr = "rt_string_replacing";
+    RT_STRING_DROP_FIRST(Ptr, I64) -> Ptr = "rt_string_drop_first";
+    RT_STRING_DROP_LAST(Ptr, I64) -> Ptr = "rt_string_drop_last";
+    RT_STRING_REPEATING(Ptr, I64) -> Ptr = "rt_string_repeating";
+    RT_STRING_SPLIT(Ptr, Ptr) -> Ptr = "rt_string_split";
 
-    // Collections (Array, Dictionary, Set)
+    // Collections (Array, Dictionary, Set, Key Callbacks)
     RT_ARRAY_NEW(I64, Ptr) -> Ptr = "rt_array_new";
     RT_ARRAY_LEN(Ptr) -> I64 = "rt_array_len";
     RT_ARRAY_GET(Ptr, I64, Ptr) = "rt_array_get";
@@ -189,12 +205,17 @@ runtime_symbols! {
     RT_ARRAY_INSERT(Ptr, Ptr, Ptr, I64) -> Ptr = "rt_array_insert", takes(0);
     RT_ARRAY_REMOVE(Ptr, I64) -> Ptr = "rt_array_remove", takes(0);
     RT_ARRAY_SLICE(Ptr, I64, I64) -> Ptr = "rt_array_slice";
+    RT_ARRAY_JOIN_STRINGS(Ptr, Ptr) -> Ptr = "rt_array_join_strings";
+    RT_ARRAY_DATA_PTR(Ptr) -> Ptr = "rt_array_data_ptr";
     RT_DICT_NEW(I64, Ptr) -> Ptr = "rt_dict_new";
     RT_DICT_LEN(Ptr) -> I64 = "rt_dict_len";
     RT_DICT_GET(Ptr, Ptr, Ptr) -> I8 = "rt_dict_get";
     RT_DICT_INSERT(Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_dict_insert", takes(0);
     RT_DICT_REMOVE(Ptr, Ptr) -> Ptr = "rt_dict_remove", takes(0);
     RT_DICT_MERGE(Ptr, Ptr) -> Ptr = "rt_dict_merge", takes(0);
+    RT_DICT_CONTAINS_KEY(Ptr, Ptr) -> I8 = "rt_dict_contains_key";
+    RT_DICT_KEYS_ARRAY(Ptr) -> Ptr = "rt_dict_keys_array";
+    RT_DICT_VALUES_ARRAY(Ptr) -> Ptr = "rt_dict_values_array";
     RT_SET_NEW(I64, Ptr) -> Ptr = "rt_set_new";
     RT_SET_LEN(Ptr) -> I64 = "rt_set_len";
     RT_SET_CONTAINS(Ptr, Ptr) -> I8 = "rt_set_contains";
@@ -204,8 +225,19 @@ runtime_symbols! {
     RT_SET_INTERSECTION(Ptr, Ptr) -> Ptr = "rt_set_intersection";
     RT_SET_SUBTRACTING(Ptr, Ptr) -> Ptr = "rt_set_subtracting", takes(0);
     RT_SET_SYMMETRIC_DIFFERENCE(Ptr, Ptr) -> Ptr = "rt_set_symmetric_difference", takes(0);
+    RT_SET_TO_ARRAY(Ptr) -> Ptr = "rt_set_to_array";
+    RT_SET_IS_SUBSET(Ptr, Ptr) -> I8 = "rt_set_is_subset";
+    RT_SET_IS_DISJOINT(Ptr, Ptr) -> I8 = "rt_set_is_disjoint";
+    RT_KEY_HASH_STRING(Ptr, I64, I64) -> I64 = "rt_key_hash_string";
+    RT_KEY_EQ_STRING(Ptr, Ptr) -> I8 = "rt_key_eq_string";
+    RT_KEY_HASH_U8(Ptr, I64, I64) -> I64 = "rt_key_hash_u8";
+    RT_KEY_EQ_U8(Ptr, Ptr) -> I8 = "rt_key_eq_u8";
+    RT_KEY_HASH_U32(Ptr, I64, I64) -> I64 = "rt_key_hash_u32";
+    RT_KEY_EQ_U32(Ptr, Ptr) -> I8 = "rt_key_eq_u32";
+    RT_KEY_HASH_I64(Ptr, I64, I64) -> I64 = "rt_key_hash_i64";
+    RT_KEY_EQ_I64(Ptr, Ptr) -> I8 = "rt_key_eq_i64";
 
-    // Sync / Atomics / Mutex / Semaphore / Service / Internal Channel
+    // Sync / Atomics / Mutex / Semaphore / Service / Internal Channel / Par Tasks
     RT_ATOMIC_NEW(I64) -> Ptr = "rt_atomic_new";
     RT_MODULE_ATOMIC(Ptr, I64) -> Ptr = "rt_module_atomic";
     RT_ATOMIC_READ(Ptr) -> I64 = "rt_atomic_read";
@@ -233,109 +265,12 @@ runtime_symbols! {
     RT_SERVICE_SERVE = "rt_service_serve", parks;
     RT_SERVICE_CALL = "rt_service_call", parks;
     RT_SERVICE_CLOSE = "rt_service_close";
+    RT_SERVICE_SERVE_CLOSURE(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_service_serve_closure", parks;
+    RT_SERVICE_CALL_CLOSURE(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_service_call_closure", parks;
     RT_CHANNEL_NEW = "rt_channel_new";
     RT_CHANNEL_SEND = "rt_channel_send", parks;
     RT_CHANNEL_RECV = "rt_channel_recv", parks;
     RT_CHANNEL_CLOSE = "rt_channel_close";
-
-    // I/O (File, Socket, Listener)
-    RT_FILE_OPEN = "rt_file_open", parks;
-    RT_FILE_READ = "rt_file_read", parks;
-    RT_FILE_PREAD = "rt_file_pread", parks;
-    RT_FILE_WRITE = "rt_file_write", parks;
-    RT_FILE_CLOSE = "rt_file_close";
-    RT_SOCKET_CONNECT = "rt_socket_connect", parks;
-    RT_SOCKET_READ = "rt_socket_read", parks;
-    RT_SOCKET_WRITE = "rt_socket_write", parks;
-    RT_SOCKET_CLOSE = "rt_socket_close";
-    RT_LISTENER_BIND = "rt_listener_bind";
-    RT_LISTENER_ACCEPT = "rt_listener_accept", parks;
-    RT_LISTENER_LOCAL_PORT = "rt_listener_local_port";
-    RT_LISTENER_CLOSE = "rt_listener_close";
-
-    // TBB-inspired parallel engine: pools, streams, worklists, kernels, races
-    // (`crate::tbb` documents handle type IDs, thunk ABIs, and `+0`/`+1` rules)
-    RT_POOL_NEW(I64) -> Ptr = "rt_pool_new";
-    RT_POOL_LIMIT(Ptr) -> I64 = "rt_pool_limit";
-    RT_POOL_CURRENT() -> Ptr = "rt_pool_current";
-    RT_POOL_PUSH_AMBIENT(Ptr) -> Ptr = "rt_pool_push_ambient";
-    RT_POOL_POP_AMBIENT(Ptr) = "rt_pool_pop_ambient";
-    RT_POOL_ADMIT_SIBLING(Ptr, I8) -> I8 = "rt_pool_admit_sibling", parks;
-    RT_POOL_TRY_ACQUIRE_SIBLING() -> Ptr = "rt_pool_try_acquire_sibling", parks;
-    RT_POOL_SIBLING_ENTER(Ptr) = "rt_pool_sibling_enter";
-    RT_POOL_RELEASE_SIBLING(Ptr) = "rt_pool_release_sibling";
-    RT_POOL_ABANDON_SIBLING(Ptr) = "rt_pool_abandon_sibling";
-    RT_STREAM_OPEN_CURSOR(Ptr, Ptr) -> Ptr = "rt_stream_open_cursor";
-    RT_STREAM_CURSOR_NEXT(Ptr, Ptr, Ptr) -> I8 = "rt_stream_cursor_next", parks;
-    RT_STREAM_CURSOR_CLOSE(Ptr) = "rt_stream_cursor_close";
-    RT_STREAM_EMPTY() -> Ptr = "rt_stream_empty";
-    RT_STREAM_FROM_ARRAY(Ptr, Ptr) -> Ptr = "rt_stream_from_array";
-    RT_STREAM_FROM_SET(Ptr, Ptr, Ptr) -> Ptr = "rt_stream_from_set";
-    RT_STREAM_FROM_RANGE(I64, I64, I8, I8, I8) -> Ptr = "rt_stream_from_range";
-    RT_STREAM_FROM_PULL(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_from_pull";
-    RT_STREAM_MAP(Ptr, Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_map";
-    RT_STREAM_FILTER(Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_filter";
-    RT_STREAM_CHAIN(Ptr, Ptr, Ptr) -> Ptr = "rt_stream_chain";
-    RT_STREAM_ZIP(Ptr, Ptr, Ptr, Ptr, Ptr, I64) -> Ptr = "rt_stream_zip";
-    RT_STREAM_BATCHED(Ptr, I64, I64, Ptr, I8) -> Ptr = "rt_stream_batched";
-    RT_LISTENER_CONNECTIONS_STREAM(Ptr, Ptr, Ptr) -> Ptr = "rt_listener_connections_stream";
-    RT_STREAM_BUFFER(Ptr, I64, Ptr) -> Ptr = "rt_stream_buffer";
-    RT_STREAM_LATEST(Ptr, Ptr) -> Ptr = "rt_stream_latest";
-    RT_STREAM_MERGE_TWO(Ptr, Ptr, Ptr) -> Ptr = "rt_stream_merge_two";
-    RT_STREAM_MERGE_ARRAY(Ptr, Ptr) -> Ptr = "rt_stream_merge_array";
-    RT_STREAM_PAR_MAP(Ptr, I64, I64, I8, Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_par_map";
-    RT_STREAM_TO_ARRAY(Ptr, Ptr, I8, Ptr) -> I8 = "rt_stream_to_array", parks;
-    RT_STREAM_PAR_EACH(Ptr, I64, Ptr, Ptr, Ptr) -> I8 = "rt_stream_par_each", parks;
-    RT_STREAM_PAR_REDUCE(Ptr, I64, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_stream_par_reduce", parks;
-    RT_STREAM_WORKLIST(Ptr, I64, I64, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_worklist";
-    RT_FEEDER_PUSH(Ptr, Ptr) -> I8 = "rt_feeder_push", parks, refuses;
-    RT_FEEDER_PUSH_ALL(Ptr, Ptr) = "rt_feeder_push_all", parks, refuses;
-    RT_FEEDER_CLOSE(Ptr) = "rt_feeder_close";
-    RT_ARRAY_PAR_MAP(Ptr, I64, I8, Ptr, Ptr, Ptr, Ptr, I8, Ptr) -> I8 = "rt_array_par_map", parks;
-    RT_ARRAY_PAR_EACH(Ptr, I64, Ptr, Ptr, Ptr) -> I8 = "rt_array_par_each", parks;
-    RT_ARRAY_PAR_REDUCE(Ptr, I64, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_array_par_reduce", parks;
-    RT_TASKS_PAR_RACE(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_tasks_par_race", parks;
-    RT_CANCELLATION_NEW() -> Ptr = "rt_cancellation_new";
-    RT_CANCELLATION_CANCEL(Ptr) = "rt_cancellation_cancel";
-    RT_CANCELLATION_IS_CANCELLED(Ptr) -> I8 = "rt_cancellation_is_cancelled";
-    RT_TASKS_WITH_CANCELLATION_RUN(Ptr, Ptr, Ptr) -> I8 = "rt_tasks_with_cancellation_run", parks;
-}
-
-runtime_symbols! {
-    /// More functions that codegen calls. The archive check does not cover them.
-    HELPER_SYMBOLS, helper;
-
-    // Strings
-    RT_STRING_SCALAR_COUNT(Ptr) -> I64 = "rt_string_scalar_count";
-    RT_STRING_HAS_PREFIX(Ptr, Ptr) -> I8 = "rt_string_has_prefix";
-    RT_STRING_HAS_SUFFIX(Ptr, Ptr) -> I8 = "rt_string_has_suffix";
-    RT_STRING_CONTAINS(Ptr, Ptr) -> I8 = "rt_string_contains";
-    RT_STRING_BYTE_OFFSET_OF(Ptr, Ptr, Ptr) -> I8 = "rt_string_byte_offset_of";
-    RT_STRING_TRIMMED(Ptr) -> Ptr = "rt_string_trimmed";
-    RT_STRING_LOWERCASED(Ptr) -> Ptr = "rt_string_lowercased";
-    RT_STRING_UPPERCASED(Ptr) -> Ptr = "rt_string_uppercased";
-    RT_STRING_LINES(Ptr) -> Ptr = "rt_string_lines";
-    RT_STRING_UTF8_TO_ARRAY(Ptr) -> Ptr = "rt_string_utf8_to_array";
-    RT_STRING_SCALARS_TO_ARRAY(Ptr) -> Ptr = "rt_string_scalars_to_array";
-    RT_STRING_REPLACING(Ptr, Ptr, Ptr) -> Ptr = "rt_string_replacing";
-    RT_STRING_DROP_FIRST(Ptr, I64) -> Ptr = "rt_string_drop_first";
-    RT_STRING_DROP_LAST(Ptr, I64) -> Ptr = "rt_string_drop_last";
-    RT_STRING_REPEATING(Ptr, I64) -> Ptr = "rt_string_repeating";
-    RT_STRING_SPLIT(Ptr, Ptr) -> Ptr = "rt_string_split";
-
-    // Collections
-    RT_ARRAY_JOIN_STRINGS(Ptr, Ptr) -> Ptr = "rt_array_join_strings";
-    RT_ARRAY_DATA_PTR(Ptr) -> Ptr = "rt_array_data_ptr";
-    RT_DICT_CONTAINS_KEY(Ptr, Ptr) -> I8 = "rt_dict_contains_key";
-    RT_DICT_KEYS_ARRAY(Ptr) -> Ptr = "rt_dict_keys_array";
-    RT_DICT_VALUES_ARRAY(Ptr) -> Ptr = "rt_dict_values_array";
-    RT_SET_TO_ARRAY(Ptr) -> Ptr = "rt_set_to_array";
-    RT_SET_IS_SUBSET(Ptr, Ptr) -> I8 = "rt_set_is_subset";
-    RT_SET_IS_DISJOINT(Ptr, Ptr) -> I8 = "rt_set_is_disjoint";
-
-    // Tasks and services
-    RT_SERVICE_SERVE_CLOSURE(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_service_serve_closure", parks;
-    RT_SERVICE_CALL_CLOSURE(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_service_call_closure", parks;
     RT_ALLOC_RAW(I64) -> Ptr = "rt_alloc_raw";
     RT_FREE_RAW(Ptr, I64) = "rt_free_raw";
     RT_SCOPE_SPAWN_CLOSURE_VOID(Ptr, Ptr, Ptr) -> I8 = "rt_scope_spawn_closure_void";
@@ -345,14 +280,12 @@ runtime_symbols! {
     RT_SCOPE_CLAIM_NEXT(Ptr) -> Ptr = "rt_scope_claim_next";
     RT_PAR_CLAIM(Ptr) -> Ptr = "rt_par_claim";
     RT_CLAIM_FINISH(Ptr, I8) = "rt_claim_finish";
-    /// Codegen expands this into a read of the boxed error.
-    RT_UNPACK_PAR_ERR = "rt_unpack_par_err";
     RT_SCOPE_SIGNAL_OWNED_ERR(Ptr, Ptr, Ptr) = "rt_scope_signal_owned_err";
     RT_PAR_JOIN_OWNED(Ptr, Ptr) -> I8 = "rt_par_join_owned", parks;
     RT_PAR_JOIN_RAW(Ptr, Ptr) -> I8 = "rt_par_join_raw", parks;
     RT_TIMEOUT_CALL_THREE_EXIT(I64, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_timeout_call_three_exit", parks;
 
-    // Files and sockets
+    // ARC-managed Files and Sockets (`rt_finch_*`)
     RT_FINCH_LISTENER_BIND(Ptr, Ptr, Ptr) -> I32 = "rt_finch_listener_bind", parks;
     RT_FINCH_LISTENER_ACCEPT(Ptr, Ptr, Ptr) -> I32 = "rt_finch_listener_accept", parks;
     RT_FINCH_UDP_BIND(Ptr, Ptr, Ptr) -> I32 = "rt_finch_udp_bind", parks;
@@ -396,7 +329,7 @@ runtime_symbols! {
     RT_FINCH_SOCKET_RESET(Ptr) = "rt_finch_socket_reset";
     RT_FINCH_FILE_CLOSE(Ptr) = "rt_finch_file_close";
 
-    // Codecs
+    // Codecs (JSON)
     RT_CODEC_JSON_QUOTE(Ptr) -> Ptr = "rt_codec_json_quote";
     RT_CODEC_ENC_FINISH(Ptr) -> Ptr = "rt_codec_enc_finish";
     RT_CODEC_ENC_NEW(I8, I64) -> Ptr = "rt_codec_enc_new";
@@ -416,9 +349,9 @@ runtime_symbols! {
     RT_CODEC_ENC_BEGIN_RECORD(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_begin_record";
     RT_CODEC_ENC_FIELD_KEY(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_field_key";
     RT_CODEC_ENC_STRING(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_string";
-    RT_CODEC_ENC_END_RECORD(Ptr, Ptr) -> I32 = "rt_codec_enc_end_record";
-    RT_CODEC_ENC_BEGIN_LIST(Ptr, Ptr) -> I32 = "rt_codec_enc_begin_list";
-    RT_CODEC_ENC_END_LIST(Ptr, Ptr) -> I32 = "rt_codec_enc_end_list";
+    RT_CODEC_ENC_END_RECORD(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_end_record";
+    RT_CODEC_ENC_BEGIN_LIST(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_begin_list";
+    RT_CODEC_ENC_END_LIST(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_end_list";
     RT_CODEC_ENC_NULL(Ptr, Ptr) -> I32 = "rt_codec_enc_null";
     RT_CODEC_DEC_CHECK_UNKNOWN(Ptr, Ptr) -> I32 = "rt_codec_dec_check_unknown";
     RT_CODEC_ENC_INTEGER(Ptr, I64, Ptr) -> I32 = "rt_codec_enc_integer";
@@ -426,7 +359,6 @@ runtime_symbols! {
     RT_CODEC_ENC_FLOAT(Ptr, F64, Ptr) -> I32 = "rt_codec_enc_float";
     RT_CODEC_ENC_BOOLEAN(Ptr, I8, Ptr) -> I32 = "rt_codec_enc_boolean";
     RT_CODEC_PARSE_JSON(Ptr, I64, Ptr, Ptr) -> I32 = "rt_codec_parse_json";
-    RT_CODEC_PARSE_TINY(Ptr, I64, Ptr, Ptr) -> I32 = "rt_codec_parse_tiny";
     RT_CODEC_DEC_INTEGER(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_integer";
     RT_CODEC_DEC_UNSIGNED(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_unsigned";
     RT_CODEC_DEC_FLOAT(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_float";
@@ -435,7 +367,66 @@ runtime_symbols! {
     RT_CODEC_DEC_LIST_LEN(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_list_len";
     RT_CODEC_DEC_MAP_LEN(Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_map_len";
     RT_CODEC_DEC_RECORD(Ptr, Ptr, Ptr, Ptr) -> I32 = "rt_codec_dec_record";
+
+    // TBB-inspired parallel engine: pools, streams, worklists, kernels, races
+    // (`crate::tbb` documents handle type IDs, thunk ABIs, and `+0`/`+1` rules)
+    RT_POOL_NEW(I64) -> Ptr = "rt_pool_new";
+    RT_POOL_LIMIT(Ptr) -> I64 = "rt_pool_limit";
+    RT_POOL_CURRENT() -> Ptr = "rt_pool_current";
+    RT_POOL_PUSH_AMBIENT(Ptr) -> Ptr = "rt_pool_push_ambient";
+    RT_POOL_POP_AMBIENT(Ptr) = "rt_pool_pop_ambient";
+    RT_POOL_ADMIT_SIBLING(Ptr, I8) -> I8 = "rt_pool_admit_sibling", parks;
+    RT_POOL_TRY_ACQUIRE_SIBLING() -> Ptr = "rt_pool_try_acquire_sibling", parks;
+    RT_POOL_SIBLING_ENTER(Ptr) = "rt_pool_sibling_enter";
+    RT_POOL_RELEASE_SIBLING(Ptr) = "rt_pool_release_sibling";
+    RT_POOL_ABANDON_SIBLING(Ptr) = "rt_pool_abandon_sibling";
+    RT_STREAM_OPEN_CURSOR(Ptr, Ptr) -> Ptr = "rt_stream_open_cursor";
+    RT_STREAM_CURSOR_NEXT(Ptr, Ptr, Ptr) -> I8 = "rt_stream_cursor_next", parks;
+    RT_STREAM_CURSOR_CLOSE(Ptr) = "rt_stream_cursor_close";
+    RT_STREAM_EMPTY() -> Ptr = "rt_stream_empty";
+    RT_STREAM_FROM_ARRAY(Ptr, Ptr) -> Ptr = "rt_stream_from_array";
+    RT_STREAM_FROM_SET(Ptr, Ptr, Ptr) -> Ptr = "rt_stream_from_set";
+    RT_STREAM_FROM_RANGE(I64, I64, I8, I8, I8) -> Ptr = "rt_stream_from_range";
+    RT_STREAM_FROM_PULL(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_from_pull";
+    RT_STREAM_MAP(Ptr, Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_map";
+    RT_STREAM_FILTER(Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_filter";
+    RT_STREAM_CHAIN(Ptr, Ptr, Ptr) -> Ptr = "rt_stream_chain";
+    RT_STREAM_ZIP(Ptr, Ptr, Ptr, Ptr, Ptr, I64) -> Ptr = "rt_stream_zip";
+    RT_STREAM_BATCHED(Ptr, I64, I64, Ptr, I8) -> Ptr = "rt_stream_batched";
+    RT_LISTENER_CONNECTIONS_STREAM(Ptr, Ptr, Ptr) -> Ptr = "rt_listener_connections_stream";
+    RT_STREAM_BUFFER(Ptr, I64, Ptr) -> Ptr = "rt_stream_buffer";
+    RT_STREAM_LATEST(Ptr, Ptr) -> Ptr = "rt_stream_latest";
+    RT_STREAM_MERGE_TWO(Ptr, Ptr, Ptr) -> Ptr = "rt_stream_merge_two";
+    RT_STREAM_MERGE_ARRAY(Ptr, Ptr, Ptr) -> Ptr = "rt_stream_merge_array";
+    RT_STREAM_PAR_MAP(Ptr, I64, I64, I8, Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_par_map";
+    RT_STREAM_TO_ARRAY(Ptr, Ptr, I8, Ptr) -> I8 = "rt_stream_to_array", parks;
+    RT_STREAM_PAR_EACH(Ptr, I64, Ptr, Ptr, Ptr) -> I8 = "rt_stream_par_each", parks;
+    RT_STREAM_PAR_REDUCE(Ptr, I64, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_stream_par_reduce", parks;
+    RT_STREAM_WORKLIST(Ptr, I64, I64, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_worklist";
+    RT_FEEDER_PUSH(Ptr, Ptr) -> I8 = "rt_feeder_push", parks, refuses;
+    RT_FEEDER_PUSH_ALL(Ptr, Ptr) = "rt_feeder_push_all", parks, refuses;
+    RT_FEEDER_CLOSE(Ptr) = "rt_feeder_close";
+    RT_ARRAY_PAR_MAP(Ptr, I64, I8, Ptr, Ptr, Ptr, Ptr, I8, Ptr) -> I8 = "rt_array_par_map", parks;
+    RT_ARRAY_PAR_EACH(Ptr, I64, Ptr, Ptr, Ptr) -> I8 = "rt_array_par_each", parks;
+    RT_ARRAY_PAR_REDUCE(Ptr, I64, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_array_par_reduce", parks;
+    RT_TASKS_PAR_RACE(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_tasks_par_race", parks;
+    RT_CANCELLATION_NEW() -> Ptr = "rt_cancellation_new";
+    RT_CANCELLATION_CANCEL(Ptr) = "rt_cancellation_cancel";
+    RT_CANCELLATION_IS_CANCELLED(Ptr) -> I8 = "rt_cancellation_is_cancelled";
+    RT_TASKS_WITH_CANCELLATION_RUN(Ptr, Ptr, Ptr) -> I8 = "rt_tasks_with_cancellation_run", parks;
 }
+
+runtime_symbols! {
+    /// Pseudo-operations emitted as MIR runtime calls and expanded inline by codegen
+    /// (not linkable C functions in `libfinch_rt.a`).
+    INLINE_RUNTIME_SYMBOLS, inline;
+
+    /// Codegen expands this into a read of the boxed error.
+    RT_UNPACK_PAR_ERR = "rt_unpack_par_err";
+}
+
+/// Retired legacy Tiny parser symbol name (excluded from `ALL_RUNTIME_SYMBOLS`).
+pub const RT_CODEC_PARSE_TINY: &str = "rt_codec_parse_tiny";
 
 /// Private append-only progress log for serial test subprocesses. Each
 /// entry holds a zero-based case index encoded as a little-endian i64.
@@ -443,9 +434,9 @@ pub const TEST_CASE_PROGRESS_ENV: &str = "FINCH_INTERNAL_TEST_CASE_PROGRESS";
 /// Private child-process selector. Zero executes the whole suite in one process.
 pub const TEST_CASE_INDEX_ENV: &str = "FINCH_INTERNAL_TEST_CASE_INDEX";
 
-/// The declaration of a runtime function.
+/// The declaration of a runtime function or inline pseudo-operation.
 pub fn lookup_runtime_symbol(name: &str) -> Option<&'static RuntimeSymbol> {
-    exported(name).or_else(|| helper(name))
+    exported(name).or_else(|| inline(name))
 }
 
 /// Does the claim on this argument pass to the runtime?
@@ -463,8 +454,31 @@ pub const STRING_DESCRIPTOR: &str = "rt_string_type_desc";
 pub fn only_reads_text(name: &str, index: usize) -> bool {
     match name {
         RT_STRING_EQ | RT_STRING_CMP | RT_STRING_HAS_PREFIX | RT_STRING_HAS_SUFFIX
-        | RT_STRING_CONTAINS | RT_STRING_BYTE_LEN | RT_PRINT_STR => true,
-        RT_STRING_CONCAT | RT_STRING_SPLIT | RT_DICT_GET | RT_DICT_CONTAINS_KEY => index == 1,
+        | RT_STRING_CONTAINS | RT_STRING_REPLACING | RT_STRING_BYTE_LEN | RT_PRINT_STR => true,
+        RT_STRING_BYTE_OFFSET_OF => index <= 1,
+        RT_STRING_HASH
+        | RT_STRING_CLUSTER_COUNT
+        | RT_STRING_SCALAR_COUNT
+        | RT_STRING_LINES
+        | RT_STRING_UTF8_TO_ARRAY
+        | RT_STRING_SCALARS_TO_ARRAY
+        | RT_STRING_SLICE_UTF8
+        | RT_STRING_REPEATING
+        | RT_CODEC_JSON_QUOTE
+        | RT_CODEC_PARSE_JSON => index == 0,
+        RT_STRING_CONCAT
+        | RT_STRING_SPLIT
+        | RT_ARRAY_JOIN_STRINGS
+        | RT_DICT_GET
+        | RT_DICT_CONTAINS_KEY
+        | RT_DICT_REMOVE
+        | RT_SET_CONTAINS
+        | RT_SET_REMOVE
+        | RT_CODEC_ENC_BEGIN_RECORD
+        | RT_CODEC_ENC_FIELD_KEY
+        | RT_CODEC_ENC_STRING
+        | RT_CODEC_DEC_RECORD
+        | RT_CODEC_REC_FIELD_DECODER => index == 1,
         _ => false,
     }
 }
@@ -483,7 +497,7 @@ mod tests {
     #[test]
     fn all_runtime_symbols_are_unique_and_well_formed() {
         let mut seen = HashSet::new();
-        for sym in ALL_RUNTIME_SYMBOLS.iter().chain(HELPER_SYMBOLS) {
+        for sym in ALL_RUNTIME_SYMBOLS.iter().chain(INLINE_RUNTIME_SYMBOLS) {
             assert!(
                 sym.name.starts_with("rt_"),
                 "symbol `{}` must start with `rt_`",
@@ -501,6 +515,66 @@ mod tests {
                 "duplicate runtime symbol `{}`",
                 sym.name
             );
+        }
+        assert!(
+            ALL_RUNTIME_SYMBOLS
+                .iter()
+                .all(|sym| sym.name != RT_UNPACK_PAR_ERR)
+        );
+        assert!(lookup_runtime_symbol(RT_UNPACK_PAR_ERR).is_some());
+        assert!(lookup_runtime_symbol(RT_CODEC_PARSE_TINY).is_none());
+        assert!(lookup_runtime_symbol("rt_file_open").is_none());
+    }
+
+    #[test]
+    fn pure_text_readers_are_marked_only_on_borrowed_string_indices() {
+        assert!(only_reads_text(RT_STRING_REPLACING, 0));
+        assert!(only_reads_text(RT_STRING_REPLACING, 1));
+        assert!(only_reads_text(RT_STRING_REPLACING, 2));
+        assert!(only_reads_text(RT_STRING_BYTE_OFFSET_OF, 0));
+        assert!(only_reads_text(RT_STRING_BYTE_OFFSET_OF, 1));
+        assert!(!only_reads_text(RT_STRING_BYTE_OFFSET_OF, 2));
+        for sym in [
+            RT_STRING_HASH,
+            RT_STRING_CLUSTER_COUNT,
+            RT_STRING_SCALAR_COUNT,
+            RT_STRING_LINES,
+            RT_STRING_UTF8_TO_ARRAY,
+            RT_STRING_SCALARS_TO_ARRAY,
+            RT_STRING_SLICE_UTF8,
+            RT_STRING_REPEATING,
+            RT_CODEC_JSON_QUOTE,
+            RT_CODEC_PARSE_JSON,
+        ] {
+            assert!(only_reads_text(sym, 0), "{sym}[0]");
+            assert!(!only_reads_text(sym, 1), "{sym}[1]");
+        }
+        for sym in [
+            RT_STRING_CONCAT,
+            RT_STRING_SPLIT,
+            RT_ARRAY_JOIN_STRINGS,
+            RT_DICT_GET,
+            RT_DICT_CONTAINS_KEY,
+            RT_DICT_REMOVE,
+            RT_SET_CONTAINS,
+            RT_SET_REMOVE,
+            RT_CODEC_ENC_BEGIN_RECORD,
+            RT_CODEC_ENC_FIELD_KEY,
+            RT_CODEC_ENC_STRING,
+            RT_CODEC_DEC_RECORD,
+            RT_CODEC_REC_FIELD_DECODER,
+        ] {
+            assert!(!only_reads_text(sym, 0), "{sym}[0]");
+            assert!(only_reads_text(sym, 1), "{sym}[1]");
+        }
+        for sym in [
+            RT_STRING_TRIMMED,
+            RT_STRING_PREFIX,
+            RT_STRING_SUFFIX,
+            RT_STRING_DROP_FIRST,
+            RT_STRING_DROP_LAST,
+        ] {
+            assert!(!only_reads_text(sym, 0), "{sym}");
         }
     }
 
@@ -539,6 +613,10 @@ mod tests {
             RT_RUST_TIMER_CANCEL,
             RT_RUST_SUBMIT,
             RT_FFI_CALL_JOINED,
+            RT_KEY_HASH_STRING,
+            RT_KEY_EQ_STRING,
+            RT_FINCH_FILE_OPEN,
+            RT_CODEC_PARSE_JSON,
         ];
         for name in required {
             assert!(
@@ -558,6 +636,6 @@ mod tests {
         assert!(lookup_runtime_symbol(RT_TASK_JOIN).unwrap().parks);
         assert!(lookup_runtime_symbol(RT_SCOPE_DRAIN).unwrap().parks);
         assert!(lookup_runtime_symbol(RT_MUTEX_LOCK).unwrap().parks);
-        assert!(lookup_runtime_symbol(RT_SOCKET_READ).unwrap().parks);
+        assert!(lookup_runtime_symbol(RT_FINCH_SOCKET_READ).unwrap().parks);
     }
 }

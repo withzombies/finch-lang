@@ -390,7 +390,7 @@ fn check_pair<O: TableOps, V: Copy + PartialEq>(ops: O, k1: i64, k2: i64, val: V
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         super::table::unexpected_final_release
     )
 )]
@@ -427,7 +427,7 @@ pub(super) fn proof_dict_two_keys() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         super::table::unexpected_final_release
     )
 )]

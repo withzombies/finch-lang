@@ -204,14 +204,13 @@ pub unsafe extern "C" fn rt_scope_with_timeout(
     };
 
     let outcome = with_timeout(duration_ms, parent_arc, |boundary| {
-        let raw_scope = Box::into_raw(Box::new(RtScope::from_arc(Arc::clone(boundary))));
+        let mut stack_scope = RtScope::from_arc(Arc::clone(boundary));
         let mut payload: usize = 0;
-        // SAFETY: Caller guarantees `body` and `ctx` follow the C ABI contract.
+        // SAFETY: Caller guarantees `body` and `ctx` follow the C ABI contract,
+        // and `stack_scope` remains live on this stack frame until `body` returns.
         // KANI: proof_timeout_c_abi_outputs_and_status_mapping
-        let status = unsafe { body(ctx, raw_scope, &mut payload) };
-        // SAFETY: `raw_scope` was allocated by `Box::into_raw` above.
-        // KANI: proof_timeout_c_abi_outputs_and_status_mapping
-        unsafe { drop(Box::from_raw(raw_scope)) };
+        let status = unsafe { body(ctx, &raw mut stack_scope, &mut payload) };
+        drop(stack_scope);
 
         map_timeout_body_status(status, payload, boundary.id())
     });

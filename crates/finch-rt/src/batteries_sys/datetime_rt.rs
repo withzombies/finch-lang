@@ -58,7 +58,7 @@ mod os_impl {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
-    use crate::batteries_sys::wire_sys::fs_error_code;
+    use crate::batteries_sys::wire_sys::map_fs_io_error;
 
     pub(super) fn now_utc_parts() -> (i64, u32) {
         let now = SystemTime::now();
@@ -102,7 +102,7 @@ mod os_impl {
 
     pub(super) fn read_tzif_file(validated_tz_name: &str) -> Result<Vec<u8>, (u8, String)> {
         let full_path = format!("/usr/share/zoneinfo/{validated_tz_name}");
-        fs::read(&full_path).map_err(|e| (fs_error_code(e.kind(), e.raw_os_error()), e.to_string()))
+        fs::read(&full_path).map_err(map_fs_io_error)
     }
 }
 

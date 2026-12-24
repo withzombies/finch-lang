@@ -63,29 +63,43 @@ const REGEX_CACHE_CAPACITY: usize = 256;
 
 #[derive(Default)]
 struct RegexCache {
-    map: HashMap<(String, u8), Arc<Regex>>,
-    order: VecDeque<(String, u8)>,
+    /// One map per `RegexFlags::bits()` value (`0..=7`) so lookups take `&str`
+    /// with zero allocation and `Arc<str>` is shared with `order`.
+    maps: [HashMap<Arc<str>, Arc<Regex>>; 8],
+    order: VecDeque<(Arc<str>, u8)>,
+    len: usize,
 }
 
 impl RegexCache {
-    fn get(&self, key: &(String, u8)) -> Option<Arc<Regex>> {
-        self.map.get(key).cloned()
+    fn get(&self, pattern: &str, flags: u8) -> Option<Arc<Regex>> {
+        self.maps[usize::from(flags) & 7].get(pattern).cloned()
     }
 
-    fn insert(&mut self, key: (String, u8), re: Arc<Regex>) {
-        if self.map.contains_key(&key) {
+    fn insert(&mut self, pattern: &str, flags: u8, re: Arc<Regex>) {
+        let bucket = usize::from(flags) & 7;
+        if self.maps[bucket].contains_key(pattern) {
             return;
         }
-        while self.map.len() >= REGEX_CACHE_CAPACITY {
-            if let Some(oldest) = self.order.pop_front() {
-                self.map.remove(&oldest);
+        while self.len >= REGEX_CACHE_CAPACITY {
+            if let Some((old_pat, old_flags)) = self.order.pop_front() {
+                if self.maps[usize::from(old_flags) & 7]
+                    .remove(old_pat.as_ref())
+                    .is_some()
+                {
+                    self.len = self.len.saturating_sub(1);
+                }
             } else {
-                self.map.clear();
+                for m in &mut self.maps {
+                    m.clear();
+                }
+                self.len = 0;
                 break;
             }
         }
-        self.order.push_back(key.clone());
-        self.map.insert(key, re);
+        let shared: Arc<str> = Arc::from(pattern);
+        self.order.push_back((Arc::clone(&shared), flags));
+        self.maps[bucket].insert(shared, re);
+        self.len = self.len.saturating_add(1);
     }
 }
 
@@ -100,9 +114,9 @@ fn utf8<'a>(input: &'a Input<'_>, message: &'static str) -> Result<&'a str, Faul
 }
 
 fn compile_cached(pattern: &str, flags: RegexFlags) -> Result<Arc<Regex>, Fault> {
-    let key = (pattern.to_owned(), flags.bits());
+    let bits = flags.bits();
     if let Ok(guard) = regex_cache().lock()
-        && let Some(cached) = guard.get(&key)
+        && let Some(cached) = guard.get(pattern, bits)
     {
         return Ok(cached);
     }
@@ -118,7 +132,7 @@ fn compile_cached(pattern: &str, flags: RegexFlags) -> Result<Arc<Regex>, Fault>
     let arc = Arc::new(compiled);
 
     if let Ok(mut guard) = regex_cache().lock() {
-        guard.insert(key, Arc::clone(&arc));
+        guard.insert(pattern, bits, Arc::clone(&arc));
     }
     Ok(arc)
 }

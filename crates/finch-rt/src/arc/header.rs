@@ -12,8 +12,8 @@ use finch_abi::{
 
 use crate::arc::actors::roots;
 use crate::arc::cycles::{record_suspect_current, unlink_suspect_current};
+use crate::arc::destroy::destroy_object_iterative;
 use crate::arc::weak::invalidate_weak_for;
-use crate::arc::worklist::destroy_object_iterative;
 use crate::collections::array::ElemOps;
 use crate::stream::elem_box::elem_promote;
 
@@ -330,6 +330,15 @@ pub unsafe extern "C" fn rt_alloc_obj(desc: *const TypeDesc) -> *mut ObjHeader {
     // SAFETY: The caller supplies an aligned static fixed-layout descriptor.
     // KANI: proof_arc_object_rollback
     unsafe {
+        if !desc.is_null() {
+            let d = &*desc;
+            if (d.flags.is_actor() || d.flags.is_mutex())
+                && d.flags.can_cycle()
+                && d.visit_strong.is_some()
+            {
+                super::actors::gate::enable();
+            }
+        }
         if !desc.is_null() && (*desc).flags.is_actor() {
             alloc_obj_shared(desc)
         } else {
@@ -489,27 +498,13 @@ pub unsafe extern "C" fn rt_rc_inc(obj: *mut ObjHeader) {
         // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
         let retain = unsafe { hdr.desc() }
             .visit_strong
-            .map(|_| super::actors::retain_guard());
-        // Shared mode: checked atomic increment (more negative = higher count).
-        let updated = hdr
-            .count
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
-                if cur == 0 {
-                    eprintln!("finch runtime trap: attempted to resurrect dead ARC object");
-                    std::process::abort();
-                }
-                let mag = cur.unsigned_abs();
-                if mag >= MAX_STRONG_COUNT {
-                    eprintln!("finch runtime trap: ARC shared strong reference count overflow");
-                    std::process::abort();
-                }
-                if cur < 0 {
-                    Some(cur - 1)
-                } else {
-                    Some(cur + 1)
-                }
-            });
-        debug_assert!(updated.is_ok());
+            .and_then(|_| super::actors::retain_guard_if_enabled());
+        // Shared mode: atomic increment (more negative = higher count).
+        let prev = hdr.count.fetch_sub(1, Ordering::Relaxed);
+        if prev >= 0 || prev <= -(MAX_STRONG_COUNT as isize) {
+            eprintln!("finch runtime trap: ARC shared strong reference count invalid or overflow");
+            std::process::abort();
+        }
         if let Some(retain) = retain {
             retain.report(obj.addr());
         }

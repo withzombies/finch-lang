@@ -98,7 +98,13 @@ fn inline_builtins_are_not_linker_requirements() {
     // that name in the archive prevented even a hello-world program linking.
     let required: HashSet<_> = required_symbols().collect();
     assert!(required.contains("rt_endian_read_u32"));
+    assert!(required.contains("rt_finch_file_open"));
+    assert!(required.contains("rt_codec_parse_json"));
+    assert!(required.contains("rt_key_hash_string"));
     assert!(!required.contains("countOnes"));
+    assert!(!required.contains("rt_unpack_par_err"));
+    assert!(!required.contains("rt_codec_parse_tiny"));
+    assert!(!required.contains("rt_file_open"));
     assert!(required.iter().all(|symbol| symbol.starts_with("rt_")));
 }
 

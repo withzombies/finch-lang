@@ -1,7 +1,7 @@
 //! Worker demand for parallel stream stages.
 
 use super::pipe::Pipe;
-use crate::sync::bridge::Seat;
+use crate::sync::bridge::{Seat, scheduler_hooks};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -78,10 +78,14 @@ impl<T: Send> Jobs<T> {
 
     /// Runs the call of one job. Also returns whether it took long.
     pub(super) fn time<R>(&self, call: impl FnOnce() -> R) -> (R, bool) {
+        let already_long = self.long.load(Ordering::Relaxed);
+        if already_long && !scheduler_hooks().is_crowded() {
+            return (call(), false);
+        }
         let start = Instant::now();
         let result = call();
         let long = start.elapsed() > LONG_CALL;
-        if long && !self.long.load(Ordering::Relaxed) {
+        if long && !already_long {
             self.long.store(true, Ordering::Relaxed);
         }
         (result, long)

@@ -33,7 +33,7 @@ use finch_rt::codec::{
     rt_codec_dec_unsigned, rt_codec_enc_begin_record, rt_codec_enc_boolean,
     rt_codec_enc_end_record, rt_codec_enc_field_end, rt_codec_enc_field_key, rt_codec_enc_finish,
     rt_codec_enc_integer, rt_codec_enc_new, rt_codec_enc_null, rt_codec_enc_string,
-    rt_codec_enc_unsigned, rt_codec_parse_json, rt_codec_parse_tiny, rt_codec_rec_field_decoder,
+    rt_codec_enc_unsigned, rt_codec_parse_json, rt_codec_rec_field_decoder,
 };
 use finch_rt::collections::array::array_new_cyclic;
 use finch_rt::collections::{
@@ -47,7 +47,7 @@ use finch_rt::collections::{
 use finch_rt::sched::park::{
     ParkCommit, ParkState, ParkStateMachine, WakeDecision, WakeReason, WakeReasons,
 };
-use finch_rt::sched::poller_kqueue::{FakePoller, PollDirection};
+use finch_rt::sched::poller::{FakePoller, PollDirection};
 use finch_rt::scope::{rt_scope_begin, rt_scope_cancel, rt_scope_drain, rt_scope_end, with_scope};
 use finch_rt::sync::{
     AtomicInt, Channel, Interruption, Mutex, PermitAttempt, RtMutex, Semaphore, Service,
@@ -943,22 +943,17 @@ fn miri_collections_nested_arc_cow_and_codec_zero_leaks() {
         rt_rc_dec(s2.cast::<ObjHeader>());
         rt_rc_dec(s1.cast::<ObjHeader>());
 
-        // --- Codec (Json & Tiny) encode + decode arena roundtrip (verifies zero leaks!) ---
-        for is_tiny in [0u8, 1u8] {
-            // Exercise the full unsigned range with both parsers. Reject
-            // signed narrowing without writing the destination or leaking.
-            let numbers = rt_codec_enc_new(is_tiny, 1);
+        // --- Codec (Json) encode + decode arena roundtrip (verifies zero leaks!) ---
+        {
+            // Exercise the full unsigned range. Reject signed narrowing
+            // without writing the destination or leaking.
+            let numbers = rt_codec_enc_new(0, 1);
             let mut err = EMPTY_BUFFER_HANDLE;
             assert_eq!(rt_codec_enc_unsigned(numbers, u64::MAX, &mut err), -1);
             let text = rt_codec_enc_finish(numbers);
             assert_eq!(string_as_str(text), "18446744073709551615");
             let mut number = core::ptr::null_mut();
-            let parse = if is_tiny == 0 {
-                rt_codec_parse_json
-            } else {
-                rt_codec_parse_tiny
-            };
-            assert_eq!(parse(text, 9, &mut number, &mut err), -1);
+            assert_eq!(rt_codec_parse_json(text, 9, &mut number, &mut err), -1);
             let mut unsigned = 0;
             let mut signed = 42;
             assert_eq!(rt_codec_dec_unsigned(number, &mut unsigned, &mut err), -1);
@@ -977,7 +972,7 @@ fn miri_collections_nested_arc_cow_and_codec_zero_leaks() {
             let k_opt = string_from_str("opt");
             let v_name = string_from_str("finch");
 
-            let enc = rt_codec_enc_new(is_tiny, 1);
+            let enc = rt_codec_enc_new(0, 1);
             let mut enc_err: *mut BufferHeader = EMPTY_BUFFER_HANDLE;
             assert_eq!(rt_codec_enc_begin_record(enc, rec_name, &mut enc_err), -1);
             assert_eq!(rt_codec_enc_field_key(enc, k_id, &mut enc_err), -1);
@@ -998,11 +993,7 @@ fn miri_collections_nested_arc_cow_and_codec_zero_leaks() {
 
             let mut root: *mut RtCodecHandle = core::ptr::null_mut();
             let mut err: *mut BufferHeader = EMPTY_BUFFER_HANDLE;
-            let parse_res = if is_tiny == 0 {
-                rt_codec_parse_json(encoded, 9, &mut root, &mut err)
-            } else {
-                rt_codec_parse_tiny(encoded, 9, &mut root, &mut err)
-            };
+            let parse_res = rt_codec_parse_json(encoded, 9, &mut root, &mut err);
             assert_eq!(parse_res, -1);
             assert!(err.is_null());
 

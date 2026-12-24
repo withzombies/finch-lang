@@ -462,7 +462,7 @@ fn one_member(variable: bool, pinned: bool) {
 #[cfg_attr(kani, kani::stub(crate::arc::weak::invalidate_weak_for, invalidate))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, unexpected_final)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, unexpected_final)
 )]
 #[cfg_attr(
     kani,
@@ -493,7 +493,7 @@ pub(super) fn proof_retire_group_fields() {
 #[cfg_attr(kani, kani::stub(crate::arc::weak::invalidate_weak_for, invalidate))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, unexpected_final)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, unexpected_final)
 )]
 #[cfg_attr(
     kani,
@@ -554,7 +554,7 @@ fn check_steps(pinned: bool) {
 #[cfg_attr(kani, kani::stub(crate::arc::header::dealloc_raw_storage_only, free))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, unexpected_final)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, unexpected_final)
 )]
 #[cfg_attr(
     kani,

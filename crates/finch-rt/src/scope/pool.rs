@@ -38,6 +38,7 @@ use finch_abi::tbb::SiblingAdmission;
 use finch_abi::{ObjHeader, POOL_TYPE_ID};
 
 use crate::arc::rt_handle::{HandleDesc, OwnedHandle, handle_ref, new_handle};
+use crate::sharded::{Padded, shard_of};
 use crate::sync::bridge::{Interruption, WaitResult, WaiterHandle, scheduler_hooks};
 
 static NEXT_POOL_ID: AtomicU64 = AtomicU64::new(1);
@@ -287,14 +288,14 @@ impl TaskLocal {
 }
 
 const TLS_SHARDS: usize = 64;
+type TaskLocalShard = Padded<Mutex<Option<HashMap<u64, TaskLocal>>>>;
 
 #[allow(clippy::declare_interior_mutable_const)]
-const EMPTY_SHARD: Mutex<Option<HashMap<u64, TaskLocal>>> = Mutex::new(None);
-static TASK_LOCALS: [Mutex<Option<HashMap<u64, TaskLocal>>>; TLS_SHARDS] =
-    [EMPTY_SHARD; TLS_SHARDS];
+const EMPTY_SHARD: TaskLocalShard = Padded(Mutex::new(None));
+static TASK_LOCALS: [TaskLocalShard; TLS_SHARDS] = [EMPTY_SHARD; TLS_SHARDS];
 
 fn with_task_local_of<R>(task: u64, f: impl FnOnce(&mut TaskLocal) -> R) -> (R, Vec<OwnedHandle>) {
-    let shard = &TASK_LOCALS[(task as usize) % TLS_SHARDS];
+    let shard = &TASK_LOCALS[shard_of(task, TLS_SHARDS)];
     let mut guard = shard.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
     let entry = map.entry(task).or_default();
@@ -318,7 +319,7 @@ fn with_task_local<R>(f: impl FnOnce(&mut TaskLocal) -> R) -> R {
 
 fn peek_task_local<R>(f: impl FnOnce(Option<&TaskLocal>) -> R) -> R {
     let task = scheduler_hooks().current_task_id().0;
-    let shard = &TASK_LOCALS[(task as usize) % TLS_SHARDS];
+    let shard = &TASK_LOCALS[shard_of(task, TLS_SHARDS)];
     let guard = shard.lock().unwrap_or_else(|e| e.into_inner());
     f(guard.as_ref().and_then(|m| m.get(&task)))
 }

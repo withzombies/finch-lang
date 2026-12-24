@@ -8,9 +8,9 @@ use core::{cell::Cell, ptr};
 use finch_abi::{OBJ_HEADER_SIZE, ObjHeader, TypeDesc, TypeFlags, VisitCallbackFn};
 
 #[cfg(not(kani))]
-use crate::arc::rt_rc_dec;
+use crate::arc::destroy::is_destroying;
 #[cfg(not(kani))]
-use crate::arc::worklist::is_destroying;
+use crate::arc::rt_rc_dec;
 #[cfg(not(kani))]
 use crate::arc::{alloc_obj_local, alloc_obj_shared};
 
@@ -98,7 +98,7 @@ extern "C" fn child_drop(payload: *mut u8) {
 #[cfg(kani)]
 mod boundary {
     use super::Fields;
-    use crate::arc::worklist::DestroyWorklist;
+    use crate::arc::destroy::DestroyWorklist;
     use core::{
         cell::RefCell,
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -246,7 +246,7 @@ unsafe fn finish(obj: *mut ObjHeader, events: &Events, child: *mut ObjHeader) {
     unsafe {
         obj.add(1).cast::<Fields>().write(Fields { events, child });
         assert!(rc_dec_step_kernel(obj, true) == RcDecStep::DestroyNow);
-        crate::arc::worklist::destroy_single_object(obj);
+        crate::arc::destroy::destroy_single_object(obj);
     }
     assert!(
         events.freed.get(),
@@ -258,7 +258,7 @@ unsafe fn finish(obj: *mut ObjHeader, events: &Events, child: *mut ObjHeader) {
 #[cfg_attr(kani, kani::unwind(2))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::with_worklist, boundary::with_queue)
+    kani::stub(crate::arc::destroy::with_worklist, boundary::with_queue)
 )]
 #[cfg_attr(
     kani,
@@ -293,7 +293,7 @@ pub(super) fn proof_worklist_queue_drain() {
                 child: ptr::null_mut(),
             });
             assert!(rc_dec_step_kernel(obj, true) == RcDecStep::DestroyNow);
-            crate::arc::worklist::destroy_object_iterative(obj);
+            crate::arc::destroy::destroy_object_iterative(obj);
         }
         assert!(events.freed.get(), "hand off the last claim exactly once");
         assert!(events.order.get() == 3 && events.weak_was_dead.get());

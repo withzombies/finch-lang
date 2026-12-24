@@ -42,7 +42,7 @@ use crate::sync::actor::is_waited_for;
 use crate::sync::bridge::{Seat, TaskId, scheduler_hooks};
 use crate::sync::global_lock_diagnostics;
 pub(crate) use desk::report_note;
-pub(crate) use gate::retain_guard;
+pub(crate) use gate::{retain_guard, retain_guard_if_enabled};
 use search::Search;
 
 type Object = *mut ObjHeader;

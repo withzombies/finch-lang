@@ -15,15 +15,15 @@
 
 use finch_abi::ObjHeader;
 
-use crate::batteries::{input::Input, wire::alloc_u8_array_from_parts};
+use crate::batteries::input::Input;
+use crate::batteries::wire::try_alloc_u8_array_with;
+pub use crate::batteries::wire::{
+    WIRE_ERR, WIRE_OK, alloc_err_wire, alloc_ok_wire, alloc_u8_array_handle,
+};
 
 /// Maximum number of elements/entries accepted in a single wire message
 /// to guard against malformed huge length prefixes.
 pub const MAX_WIRE_ITEMS: usize = 1 << 20;
-
-/// Wire response status tags.
-pub const WIRE_ERR: u8 = 0;
-pub const WIRE_OK: u8 = 1;
 
 /// Filesystem error codes returned in `[0u8, err_code_u8, ...utf8_err_msg...]`.
 pub const FS_ERR_NOT_FOUND: u8 = 1;
@@ -222,21 +222,8 @@ pub fn encode_err_wire(err_code: u8, msg: &str) -> Vec<u8> {
 // Finch `[UInt8]` & `String` C-ABI Handle Conversion
 // ---------------------------------------------------------------------------
 
-/// Allocates a new RC=1 Finch `[UInt8]` (`BufferHeader`, `elem_size = 1`)
-/// containing exact `bytes`. Returns `EMPTY_OBJ_HANDLE` (`null`) when empty.
-pub fn alloc_u8_array_handle(bytes: &[u8]) -> *mut ObjHeader {
-    alloc_u8_array_from_parts(&[], bytes)
-}
-
-/// Allocates an Ok response with one prefix byte and the payload.
-pub fn alloc_ok_wire(payload: &[u8]) -> *mut ObjHeader {
-    alloc_u8_array_from_parts(&[WIRE_OK], payload)
-}
-
-/// Allocates an Err response with the error code and UTF-8 message.
-pub fn alloc_err_wire(err_code: u8, msg: &str) -> *mut ObjHeader {
-    alloc_u8_array_from_parts(&[WIRE_ERR, err_code], msg.as_bytes())
-}
+// Wire handle allocation helpers (`alloc_u8_array_handle`, `alloc_ok_wire`,
+// `alloc_err_wire`) are re-exported from `crate::batteries::wire`.
 
 /// Reads raw bytes from a borrowed Finch `[UInt8]` or `String` `*const ObjHeader` handle.
 ///
@@ -271,6 +258,21 @@ pub unsafe fn read_string_handle(handle: *const ObjHeader) -> Result<String, &'s
 // Pure Filesystem Wire Helpers
 // ---------------------------------------------------------------------------
 
+/// Checks whether the current scope deadline has expired or active task
+/// cancellation is pending before starting or continuing a blocking OS step.
+pub(crate) fn check_cancel() -> std::io::Result<()> {
+    if crate::scope::deadline::expired() {
+        return Err(std::io::ErrorKind::TimedOut.into());
+    }
+    if crate::sched::worker::current_task().is_some_and(|task| task.park.is_cancel_active()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "operation cancelled",
+        ));
+    }
+    Ok(())
+}
+
 /// Maps a `std::io::ErrorKind` + optional raw OS errno into the wire `err_code_u8`.
 pub const fn fs_error_code(kind: std::io::ErrorKind, raw_os_error: Option<i32>) -> u8 {
     match raw_os_error {
@@ -292,6 +294,24 @@ pub const fn fs_error_code(kind: std::io::ErrorKind, raw_os_error: Option<i32>) 
         std::io::ErrorKind::Unsupported => FS_ERR_UNSUPPORTED,
         _ => FS_ERR_OTHER,
     }
+}
+
+/// Maps a `std::io::Error` into the `(err_code_u8, message)` wire tuple used by `fs` and `datetime`.
+pub fn map_fs_io_error(error: impl std::borrow::Borrow<std::io::Error>) -> (u8, String) {
+    let err = error.borrow();
+    (
+        fs_error_code(err.kind(), err.raw_os_error()),
+        err.to_string(),
+    )
+}
+
+/// Allocates an `[0u8, err_code_u8, ...utf8_err_msg...]` wire handle from a `std::io::Error`.
+pub fn alloc_fs_io_err_wire(error: impl std::borrow::Borrow<std::io::Error>) -> *mut ObjHeader {
+    let err = error.borrow();
+    alloc_err_wire(
+        fs_error_code(err.kind(), err.raw_os_error()),
+        &err.to_string(),
+    )
 }
 
 /// Encodes an absent-path (`ENOENT`) `metadata` response:
@@ -801,6 +821,63 @@ pub fn parse_http_header_line(raw: &[u8]) -> Result<Option<(String, String)>, &'
             .map_err(|_| "a response header is not valid UTF-8")
     };
     Ok(Some((text(name_bytes)?, text(val_bytes)?)))
+}
+
+/// Encodes a successful HTTP exchange response directly into one RC=1 Finch
+/// `[UInt8]` buffer without allocating an intermediate `Vec<u8>`.
+#[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
+pub fn encode_http_response_wire_handle(
+    status: u16,
+    negotiated_ver: u8,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> Result<*mut ObjHeader, &'static str> {
+    let hdr_count =
+        u32::try_from(headers.len()).map_err(|_| "HTTP response header count overflow")?;
+    let body_len = u32::try_from(body.len()).map_err(|_| "wire payload exceeds u32 length")?;
+    let mut total: usize = 1 + 2 + 1 + 4 + 4;
+    for (k, v) in headers {
+        let k_len = u32::try_from(k.len()).map_err(|_| "wire payload exceeds u32 length")?;
+        let v_len = u32::try_from(v.len()).map_err(|_| "wire payload exceeds u32 length")?;
+        total = total
+            .checked_add(4usize.saturating_add(k_len as usize))
+            .and_then(|n| n.checked_add(4usize.saturating_add(v_len as usize)))
+            .ok_or("HTTP response wire length overflow")?;
+    }
+    total = total
+        .checked_add(body_len as usize)
+        .ok_or("HTTP response wire length overflow")?;
+
+    try_alloc_u8_array_with(total, |out| {
+        let mut pos = 0usize;
+        let write_slice =
+            |dst: &mut [u8], pos: &mut usize, src: &[u8]| -> Result<(), &'static str> {
+                let end = pos
+                    .checked_add(src.len())
+                    .ok_or("HTTP response wire offset overflow")?;
+                let slot = dst
+                    .get_mut(*pos..end)
+                    .ok_or("HTTP response wire buffer overflow")?;
+                slot.copy_from_slice(src);
+                *pos = end;
+                Ok(())
+            };
+        write_slice(out, &mut pos, &[WIRE_OK])?;
+        write_slice(out, &mut pos, &status.to_be_bytes())?;
+        write_slice(out, &mut pos, &[negotiated_ver])?;
+        write_slice(out, &mut pos, &hdr_count.to_be_bytes())?;
+        for (k, v) in headers {
+            let k_len = u32::try_from(k.len()).map_err(|_| "wire payload exceeds u32 length")?;
+            write_slice(out, &mut pos, &k_len.to_be_bytes())?;
+            write_slice(out, &mut pos, k.as_bytes())?;
+            let v_len = u32::try_from(v.len()).map_err(|_| "wire payload exceeds u32 length")?;
+            write_slice(out, &mut pos, &v_len.to_be_bytes())?;
+            write_slice(out, &mut pos, v.as_bytes())?;
+        }
+        write_slice(out, &mut pos, &body_len.to_be_bytes())?;
+        write_slice(out, &mut pos, body)?;
+        Ok(())
+    })
 }
 
 /// Encodes a successful HTTP exchange response:

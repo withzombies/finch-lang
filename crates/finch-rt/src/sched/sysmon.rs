@@ -417,6 +417,89 @@ pub struct RuntimeDump {
     pub workers: Vec<WorkerDump>,
 }
 
+/// Background monitor thread driving cooperative fairness yields and
+/// `InForeign(g) -> HandedOff(g)` execution-permit recovery.
+pub(super) fn sysmon_loop(runtime: &Arc<crate::sched::worker::RuntimeInner>) {
+    let tick = runtime.config.sysmon_tick;
+    let fairness_quantum = runtime.config.fairness_quantum;
+    let handoff_threshold = runtime.config.foreign_handoff_threshold;
+
+    while !runtime.is_shutdown() {
+        runtime.monitor().begin_scan();
+        let mut active = false;
+        for worker in runtime.workers() {
+            enum MonitorAction {
+                None,
+                RequestYield { task: Arc<Task>, epoch: u64 },
+                HandedOff,
+            }
+
+            let action = {
+                let mut ctrl = worker.control.lock().unwrap_or_else(|e| e.into_inner());
+                active |= matches!(
+                    ctrl.state,
+                    WorkerState::Running { .. } | WorkerState::InForeign { .. }
+                );
+                match ctrl.state {
+                    WorkerState::Running {
+                        task_epoch,
+                        started_at,
+                        ..
+                    } if started_at.elapsed() >= fairness_quantum => {
+                        if let Some(task) = ctrl.current_task.clone() {
+                            MonitorAction::RequestYield {
+                                task,
+                                epoch: task_epoch,
+                            }
+                        } else {
+                            MonitorAction::None
+                        }
+                    }
+                    WorkerState::InForeign {
+                        foreign_gen,
+                        task_id,
+                        entered_at,
+                    } if entered_at.elapsed() >= handoff_threshold => {
+                        // Atomically transition InForeign(g) -> HandedOff(g)!
+                        ctrl.state = WorkerState::HandedOff {
+                            foreign_gen,
+                            task_id,
+                        };
+                        ctrl.handoff_count += 1;
+                        MonitorAction::HandedOff
+                    }
+                    _ => MonitorAction::None,
+                }
+            };
+
+            match action {
+                MonitorAction::None => {}
+                MonitorAction::RequestYield { task, epoch } => {
+                    task.request_yield_for_epoch(epoch);
+                }
+                MonitorAction::HandedOff => {
+                    // Drain eligible unstarted tasks from the stuck worker's stealable lane
+                    // into the global ready queue; pinned continuations remain explicitly tracked.
+                    let rescued: Vec<Arc<Task>> =
+                        worker.with_queues(|queues| queues.stealable.drain(..).collect());
+                    if !rescued.is_empty() {
+                        runtime.with_global(|queue| queue.extend(rescued));
+                    }
+
+                    // Transfer the worker's execution permit once and wake/spawn a spare worker.
+                    let transferred = runtime.permits.release_from_handoff();
+                    if !transferred {
+                        runtime.wake_or_spawn_for_handoff();
+                    }
+                    // Ensure timers and reactor sockets stay active independently of the stuck worker.
+                    runtime.poller.wake();
+                }
+            }
+        }
+        runtime.wait_monitor(active, tick);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

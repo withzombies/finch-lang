@@ -1,14 +1,17 @@
 //! One task-local raw DEFLATE member at a time. The same single-chunk input
 //! and cleanup registry serve gzip streams. ZIP provides its own CRC and
 //! expected size, and requires exact consumption of the compressed bytes.
-use super::codec_input::{Feed, read_size};
-use super::codec_stream::{Codec, insert, register, take};
+use super::codec_input::Feed;
+use super::codec_stream::{
+    Codec, StreamDecoder, StreamEncoder, decode_step, encode_step, feed_step, finish_step,
+    register, wire_ok_builder,
+};
+use super::input::buffer_export;
+use super::wire::U8ArrayBuilder;
 use super::zip_step::advance;
-use crate::batteries::input::buffer_export;
-use crate::batteries::wire::{alloc_u8_array, wire_ok};
 use crate::sched::native::on_worker;
 use finch_abi::ObjHeader;
-use flate2::{Decompress, FlushDecompress, Status};
+use flate2::{Compression, Decompress, FlushDecompress, Status, write::DeflateEncoder};
 use std::io::{self, BufRead};
 
 pub(super) struct Decoder {
@@ -49,6 +52,26 @@ impl Decoder {
     }
 }
 
+impl StreamDecoder for Decoder {
+    fn offer_chunk(&mut self, chunk: &[u8]) -> bool {
+        !self.finished && self.feed.offer(chunk)
+    }
+
+    fn read_chunk(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        self.read(output)
+    }
+}
+
+impl StreamEncoder for DeflateEncoder<U8ArrayBuilder> {
+    fn output_buf(&mut self) -> &mut U8ArrayBuilder {
+        self.get_mut()
+    }
+
+    fn finish_into_handle(self: Box<Self>) -> io::Result<*mut ObjHeader> {
+        (*self).finish().map(U8ArrayBuilder::finish)
+    }
+}
+
 buffer_export! { fn rt_zip_inflate_new() -> i64 => create; }
 buffer_export! { fn rt_zip_inflate_feed(id: i64, chunk: bytes) -> i64 => feed; }
 buffer_export! { fn rt_zip_inflate_read(id: i64, max: i64) -> *mut ObjHeader => decode; }
@@ -58,34 +81,27 @@ fn create() -> i64 {
 }
 
 fn feed(id: i64, chunk: &[u8]) -> i64 {
-    let Some(Codec::Zip(mut decoder)) = take(id) else {
-        return 0;
-    };
-    if decoder.finished || !decoder.feed.offer(chunk) {
-        return 0;
-    }
-    insert(id, Codec::Zip(decoder));
-    1
+    feed_step(
+        id,
+        chunk,
+        |c| match c {
+            Codec::Zip(dec) => Some(dec),
+            _ => None,
+        },
+        Codec::Zip,
+    )
 }
 
-// Tag 0 is terminal corruption. Tag 1 carries bytes or the verified EOF.
-// Tag 2 requests input. No Finch pointers survive this call.
 fn decode(id: i64, max: i64) -> *mut ObjHeader {
-    let Some(size) = read_size(max) else {
-        return alloc_u8_array(&[0]);
-    };
-    let Some(Codec::Zip(mut decoder)) = take(id) else {
-        return alloc_u8_array(&[0]);
-    };
-    let mut output = vec![0; size];
-    let result = match on_worker(|| decoder.read(&mut output)) {
-        Ok(0) => return wire_ok(&[]),
-        Ok(n) => wire_ok(&output[..n]),
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => alloc_u8_array(&[2]),
-        Err(_) => return alloc_u8_array(&[0]),
-    };
-    insert(id, Codec::Zip(decoder));
-    result
+    decode_step(
+        id,
+        max,
+        |c| match c {
+            Codec::Zip(dec) => Some(dec),
+            _ => None,
+        },
+        Codec::Zip,
+    )
 }
 
 buffer_export! { fn rt_zip_deflate_new() -> i64 => encoder_start; }
@@ -94,41 +110,35 @@ buffer_export! { fn rt_zip_deflate_finish(id: i64) -> *mut ObjHeader => finish; 
 
 fn encoder_start() -> i64 {
     register(on_worker(|| {
-        Codec::Deflate(Box::new(flate2::write::DeflateEncoder::new(
-            Vec::new(),
-            flate2::Compression::default(),
+        Codec::Deflate(Box::new(DeflateEncoder::new(
+            wire_ok_builder(),
+            Compression::default(),
         )))
     }))
 }
 
 fn encode(id: i64, chunk: &[u8]) -> *mut ObjHeader {
-    use std::io::Write;
-    let Some(Codec::Deflate(mut encoder)) = take(id) else {
-        return alloc_u8_array(&[0]);
-    };
-    if chunk.len() > super::codec_input::WINDOW || on_worker(|| encoder.write_all(chunk)).is_err() {
-        return alloc_u8_array(&[0]);
-    }
-    let result = wire_ok(encoder.get_ref());
-    encoder.get_mut().clear();
-    insert(id, Codec::Deflate(encoder));
-    result
+    encode_step(
+        id,
+        chunk,
+        |c| match c {
+            Codec::Deflate(enc) => Some(enc),
+            _ => None,
+        },
+        Codec::Deflate,
+    )
 }
 
 fn finish(id: i64) -> *mut ObjHeader {
-    let Some(Codec::Deflate(encoder)) = take(id) else {
-        return alloc_u8_array(&[0]);
-    };
-    match on_worker(|| encoder.finish()) {
-        Ok(output) => wire_ok(&output),
-        Err(_) => alloc_u8_array(&[0]),
-    }
+    finish_step(id, |c| match c {
+        Codec::Deflate(enc) => Some(enc),
+        _ => None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flate2::{Compression, write::DeflateEncoder};
     use std::io::Write;
 
     fn inflate(input: &[u8], step: usize, output_size: usize) -> io::Result<Vec<u8>> {

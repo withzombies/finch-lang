@@ -3,7 +3,9 @@
 
 #[cfg(finch_sanitize = "address")]
 mod asan;
+#[cfg(any(test, kani, feature = "kani-check"))]
 pub(crate) mod asm_memory;
+#[cfg(any(test, kani, feature = "kani-check"))]
 pub mod asm_verify_arm64;
 #[cfg(any(test, kani, feature = "kani-check"))]
 pub(crate) mod asm_verify_x64;
@@ -22,9 +24,10 @@ pub use context_arm64 as context;
 pub use context_x64 as context;
 #[cfg(any(target_os = "linux", test, kani, feature = "kani-check"))]
 pub(crate) mod file_completion;
-pub(crate) mod padded;
 pub mod park;
+pub mod poller;
 pub mod poller_io_uring;
+#[cfg(target_os = "macos")]
 pub mod poller_kqueue;
 pub(crate) mod requests;
 pub(crate) mod segments;
@@ -46,17 +49,17 @@ pub use context::{CpuContext, NativeThunkFn, TaskEntryFn};
 pub use park::{
     ParkCommit, ParkState, ParkStateMachine, WaitOutcome, WakeDecision, WakeReason, WakeReasons,
 };
+#[cfg(any(test, kani, feature = "kani-check", feature = "telemetry"))]
+pub use poller::FakePoller;
 /// Active OS reactor type (`KqueuePoller` on macOS, `IoUringPoller` on Linux).
-#[cfg(target_os = "macos")]
-pub type OsPoller = poller_kqueue::KqueuePoller;
-/// Active OS reactor type (`KqueuePoller` on macOS, `IoUringPoller` on Linux).
-#[cfg(target_os = "linux")]
-pub type OsPoller = poller_io_uring::IoUringPoller;
+pub use poller::PlatformPoller as OsPoller;
+pub use poller::{
+    EnqueueCallback, PlatformPoller, PollDirection, PollError, PollToken, TimerToken,
+};
 #[cfg(target_os = "linux")]
 pub use poller_io_uring::IoUringPoller;
-pub use poller_kqueue::{
-    EnqueueCallback, FakePoller, KqueuePoller, PollDirection, PollError, PollToken, TimerToken,
-};
+#[cfg(target_os = "macos")]
+pub use poller_kqueue::KqueuePoller;
 pub use requests::rt_poll_word;
 pub use segments::{rt_stack_call, rt_stack_remaining, rt_stack_stops};
 pub use stack::{GuardedStack, live_stack_count};

@@ -411,7 +411,7 @@ fn a_new_worker_cannot_sleep_before_it_is_registered() -> std::io::Result<()> {
     use super::*;
 
     let runtime = RuntimeInner::new(RuntimeConfig::default())?;
-    let slot = Arc::new(WorkerSlot::new(0, Arc::downgrade(&runtime)));
+    let slot = WorkerSlot::new(0, Arc::downgrade(&runtime));
     let stack = GuardedStack::allocate_native_call_stack()?;
     // Stop where `spawn_worker_thread` has started the thread and has not
     // filled its place yet.

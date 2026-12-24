@@ -57,7 +57,7 @@ pub(super) type Status = (u8, i32);
 
 #[derive(Default)]
 pub(super) struct State {
-    pub waiters: Vec<crate::sched::poller_kqueue::RegisteredWaiter>,
+    pub waiters: Vec<crate::sched::poller::RegisteredWaiter>,
     pub interactive: Option<Arc<File>>,
     pub stdout: VecDeque<u8>,
     pub stderr: VecDeque<u8>,

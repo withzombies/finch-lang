@@ -11,7 +11,8 @@ use finch_abi::{CallStatus, ObjHeader};
 
 use crate::arc::header::rt_rc_dec_acyclic;
 use crate::arc::rt_handle::{HandleDesc, handle_ref, module_handle, new_handle};
-use crate::scope::scope::{RtScope, Scope};
+use crate::scope::owned_par::Pack;
+use crate::scope::scope::{RawPayload, RtScope, Scope};
 use crate::stream::elem_box::ElemBox;
 
 #[cfg(test)]
@@ -870,25 +871,8 @@ pub(crate) unsafe fn write_opt_u8(out: *mut u8, val: u8) {
 /// The low-level word ABI and compiled Finch closures use separate state
 /// representations. The owner task constructs and destroys both locally.
 pub(crate) enum RawState {
-    Scalar(OwnedWord),
+    Scalar(RawPayload),
     Finch(ElemBox),
-}
-
-/// A scalar state or reply in the low-level callback ABI. A late reply
-/// still owns its cleanup hook when the waiting client has already left.
-pub(crate) struct OwnedWord {
-    pub(crate) word: usize,
-    pub(crate) drop_fn: Option<unsafe extern "C" fn(usize)>,
-}
-
-impl Drop for OwnedWord {
-    fn drop(&mut self) {
-        if let Some(f) = self.drop_fn.take() {
-            // SAFETY: The callback ABI pairs each owned word with its destructor.
-            // KANI: proof_service_raw_state_and_owned_env_lifecycle
-            unsafe { f(self.word) };
-        }
-    }
 }
 
 /// Client references share a handle. The owner task and its cancellation hook
@@ -988,23 +972,23 @@ pub unsafe extern "C" fn rt_service_serve(
     // KANI: proof_service_c_abi_null_and_lifecycle_guards
     let scope_arc = unsafe { &(*scope).scope };
 
-    struct SendPtr(*mut u8);
     // SAFETY: Finch handoff rules guarantee factory captures are `Send`.
     // KANI: proof_service_raw_state_and_owned_env_lifecycle
-    unsafe impl Send for SendPtr {}
-    let ctx_send = SendPtr(ctx);
+    let ctx_send = unsafe { Pack::from_optional(ctx, None) };
 
     let res = svc_ref.serve(scope_arc, move || {
         let mut state_word: usize = 0;
         let mut err_word: usize = 0;
-        let raw_ctx = ctx_send;
-        // SAFETY: Caller guarantees `factory` and `ctx` satisfy the C ABI.
-        // KANI: proof_service_c_abi_null_and_lifecycle_guards
-        let status = unsafe { factory(raw_ctx.0, &mut state_word, &mut err_word) };
+        let raw_ctx = ctx_send.take();
+        // SAFETY: Caller guarantees `factory` and `ctx` satisfy the C ABI, and
+        // `drop_state` (when `Some`) releases `state_word` once on owner exit.
+        // KANI: proof_service_c_abi_null_and_lifecycle_guards, proof_service_raw_state_and_owned_env_lifecycle
+        let status = unsafe { factory(raw_ctx, &mut state_word, &mut err_word) };
         if status == CallStatus::Ok.as_u8() {
-            Ok(RawState::Scalar(OwnedWord {
-                word: state_word,
-                drop_fn: drop_state,
+            // SAFETY: `state_word` was initialized by `factory` and paired with `drop_state`.
+            // KANI: proof_service_raw_state_and_owned_env_lifecycle
+            Ok(RawState::Scalar(unsafe {
+                RawPayload::from_unsafe(state_word, drop_state)
             }))
         } else {
             Err(err_word)
@@ -1073,32 +1057,29 @@ pub unsafe extern "C" fn rt_service_call(
     // KANI: proof_service_c_abi_null_and_lifecycle_guards
     let svc_ref = unsafe { service_ref(service) };
 
-    struct SendPtr(*mut u8);
     // SAFETY: Finch handoff rules guarantee call captures are `Send`.
     // KANI: proof_service_raw_state_and_owned_env_lifecycle
-    unsafe impl Send for SendPtr {}
-    let ctx_send = SendPtr(ctx);
+    let ctx_send = unsafe { Pack::from_optional(ctx, None) };
 
     let res = svc_ref.call(move |state: &mut RawState| {
         let RawState::Scalar(state) = state else {
             return None;
         };
         let mut reply_word: usize = 0;
-        let raw_ctx = ctx_send;
-        // SAFETY: Caller guarantees `work` and `ctx` satisfy the C ABI.
-        // KANI: proof_service_c_abi_null_and_lifecycle_guards
-        let _ = unsafe { work(state.word, raw_ctx.0, &mut reply_word) };
-        Some(OwnedWord {
-            word: reply_word,
-            drop_fn: drop_reply,
-        })
+        let raw_ctx = ctx_send.take();
+        // SAFETY: Caller guarantees `work` and `ctx` satisfy the C ABI, and
+        // `drop_reply` (when `Some`) releases an unclaimed `reply_word` once.
+        // KANI: proof_service_c_abi_null_and_lifecycle_guards, proof_service_raw_state_and_owned_env_lifecycle
+        let _ = unsafe { work(state.word, raw_ctx, &mut reply_word) };
+        // SAFETY: `reply_word` is owned until delivered to caller or dropped.
+        // KANI: proof_service_raw_state_and_owned_env_lifecycle
+        Some(unsafe { RawPayload::from_unsafe(reply_word, drop_reply) })
     });
 
     match res {
-        Ok(Some(mut reply)) => {
+        Ok(Some(reply)) => {
             if !out_reply.is_null() {
-                let word = reply.word;
-                reply.drop_fn = None;
+                let word = reply.into_word();
                 // SAFETY: Caller guarantees `out_reply` is writable.
                 // KANI: proof_service_outcome_buffer_and_out_ptr_bounds
                 unsafe { *out_reply = word };

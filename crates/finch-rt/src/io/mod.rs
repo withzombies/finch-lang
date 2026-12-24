@@ -13,14 +13,9 @@ pub mod resolver;
 pub mod socket;
 pub(crate) mod udp_bridge;
 
-pub use file::{
-    File, FileReader, rt_file_close, rt_file_open, rt_file_pread, rt_file_read, rt_file_write,
-};
+pub use file::{File, FileReader};
 pub use finch_io::*;
-pub use socket::{
-    IoError, Listener, Socket, UdpSocket, rt_listener_accept, rt_listener_bind, rt_listener_close,
-    rt_listener_local_port, rt_socket_close, rt_socket_connect, rt_socket_read, rt_socket_write,
-};
+pub use socket::{IoError, Listener, Socket, UdpSocket};
 pub use udp_bridge::*;
 
 #[cfg(all(test, not(any(kani, miri))))]

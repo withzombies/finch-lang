@@ -26,7 +26,7 @@ pub(super) struct Backend {
 fn names(path: &str) -> io::Result<BTreeSet<String>> {
     let mut result = BTreeSet::new();
     for child in fs::read_dir(path)? {
-        Subscription::check_cancel()?;
+        crate::batteries_sys::wire_sys::check_cancel()?;
         let name = child?.file_name().into_string().map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -67,7 +67,7 @@ impl Backend {
     }
 
     fn attach(&mut self, path: &str, parent: Option<&str>) -> io::Result<bool> {
-        Subscription::check_cancel()?;
+        crate::batteries_sys::wire_sys::check_cancel()?;
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_EVTONLY | libc::O_CLOEXEC)

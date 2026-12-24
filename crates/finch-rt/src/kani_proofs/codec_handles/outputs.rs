@@ -362,7 +362,7 @@ fn proof_codec_record_output() {
     // SAFETY: The output is a local slot, and the opener lends a
     // pointer that remains live throughout the check.
     let status = unsafe {
-        crate::codec::publish_record(Some(None), "User", &raw mut record, null_mut(), || borrowed)
+        crate::codec::publish_record(true, "User", &raw mut record, null_mut(), || borrowed)
     };
     assert!(
         status == -1 && record == borrowed,

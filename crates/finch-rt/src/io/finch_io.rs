@@ -26,7 +26,7 @@ use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
 #[cfg(not(kani))]
 use std::sync::Mutex;
 
-use crate::batteries::wire::alloc_u8_array;
+use crate::collections::array::alloc_u8_array;
 use crate::collections::string::string_from_str as alloc_finch_string;
 use crate::ffi::{Input, borrow_finch_string, write_out_slot, write_out_slot_with};
 use crate::io::file::{File, FileReader};
@@ -58,8 +58,8 @@ fn with_reader<T>(
     result
 }
 
-pub(crate) const STATUS_OK: i32 = -1;
-pub(crate) const STATUS_CANCEL: i32 = -2;
+pub(crate) const STATUS_OK: i32 = finch_abi::CHECKED_CALL_OK;
+pub(crate) const STATUS_CANCEL: i32 = finch_abi::CHECKED_CALL_CANCELLED;
 pub(crate) const IOERR_CLOSED: i32 = 0;
 pub(crate) const IOERR_UNSUPPORTED: i32 = 1;
 pub(crate) const IOERR_NOT_FOUND: i32 = 2;
@@ -716,12 +716,20 @@ pub unsafe extern "C" fn rt_finch_file_read_all(
     else {
         return IOERR_CLOSED;
     };
+    const READ_ALL_CHUNK: usize = 65_536;
     let mut all = Vec::new();
-    let mut chunk = [0u8; 4096];
     loop {
-        match resource.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => all.extend_from_slice(&chunk[..n]),
+        let filled = all.len();
+        all.resize(filled.saturating_add(READ_ALL_CHUNK), 0);
+        let Some(dst) = all.get_mut(filled..) else {
+            break;
+        };
+        match resource.read(dst) {
+            Ok(0) => {
+                all.truncate(filled);
+                break;
+            }
+            Ok(n) => all.truncate(filled.saturating_add(n)),
             Err(error) => return reply.failure(error),
         }
     }

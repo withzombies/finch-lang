@@ -23,6 +23,7 @@ pub mod future;
 pub mod header;
 #[cfg(any(kani, feature = "kani-check"))]
 pub mod kani_proofs;
+pub mod shim_desc;
 pub mod status;
 pub mod symbols;
 pub mod target;
@@ -42,13 +43,16 @@ pub use header::{
     pack_tagged_desc, unpack_buffered, unpack_cycle_color, unpack_desc_ptr,
 };
 pub use status::{
-    ABI_VERSION, CallStatus, DEFAULT_TASK_STACK_BYTES, GUARD_PAGE_BYTES_LINUX,
+    ABI_VERSION, BUILTIN_SUSPEND_CANCELLED, CHECKED_CALL_CANCELLED, CHECKED_CALL_OK,
+    CODEC_PARSE_DUPLICATE_KEY, CallStatus, DEFAULT_TASK_STACK_BYTES, GUARD_PAGE_BYTES_LINUX,
     GUARD_PAGE_BYTES_MACOS_ARM64, OUTCOME_FLAG_PAYLOAD_INITIALIZED, OUTCOME_FLAG_TARGETED_CANCEL,
     OUTCOME_FLAGS_OFFSET, OUTCOME_HEADER_SIZE, OUTCOME_PAYLOAD_SIZE_OFFSET,
     OUTCOME_SCOPE_ID_OFFSET, OUTCOME_STATUS_OFFSET, OutcomeHeader, REGISTER_PAYLOAD_MAX_BYTES,
     STACK_ALIGNMENT_BYTES,
 };
-pub use symbols::{ALL_RUNTIME_SYMBOLS, RuntimeSymbol, lookup_runtime_symbol};
+pub use symbols::{
+    ALL_RUNTIME_SYMBOLS, INLINE_RUNTIME_SYMBOLS, RuntimeSymbol, lookup_runtime_symbol,
+};
 pub use target::{ObjectFormat, PollerKind, SupportedTarget, TargetError};
 pub use tbb::{
     CANCELLATION_TYPE_ID, FEEDER_TYPE_ID, POOL_TYPE_ID, RtAcceptThunk, RtBinaryThunk, RtBodyThunk,

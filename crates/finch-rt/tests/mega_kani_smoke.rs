@@ -567,7 +567,7 @@ fn mega_sched_arm64_all_26_harnesses() {
 
 #[test]
 fn mega_utf8_codec_all_26_harnesses() {
-    let harnesses: [(&str, fn()); 27] = [
+    let harnesses: [(&str, fn()); 26] = [
         (
             "proof_utf8_byte_classification_exhaustive_partition",
             mega_utf8_codec::proof_utf8_byte_classification_exhaustive_partition,
@@ -663,10 +663,6 @@ fn mega_utf8_codec_all_26_harnesses() {
         (
             "proof_codec_json_strict_int_syntax",
             mega_utf8_codec::proof_codec_json_strict_int_syntax,
-        ),
-        (
-            "proof_codec_tiny_ident_grammar_exact",
-            mega_utf8_codec::proof_codec_tiny_ident_grammar_exact,
         ),
         (
             "proof_codec_rfc8259_whitespace_exact",

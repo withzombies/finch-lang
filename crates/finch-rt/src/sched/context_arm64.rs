@@ -154,149 +154,139 @@ impl CpuContext {
     }
 }
 
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    target_arch = "aarch64",
+    not(miri),
+    not(kani)
+))]
+macro_rules! arm64_context_asm {
+    (
+        switch = $switch:literal,
+        trampoline = $trampoline:literal,
+        call = $call:literal,
+        switch_type = $switch_type:literal,
+        switch_size = $switch_size:literal,
+        trampoline_type = $trampoline_type:literal,
+        trampoline_size = $trampoline_size:literal,
+        call_type = $call_type:literal,
+        call_size = $call_size:literal,
+        trailer = $trailer:literal $(,)?
+    ) => {
+        core::arch::global_asm!(
+            ".text",
+            concat!(".globl ", $switch),
+            $switch_type,
+            ".p2align 2",
+            concat!($switch, ":"),
+            // x0 = from (*mut CpuContext), x1 = to (*const CpuContext)
+            "mov x2, sp",
+            "str x2, [x0, #{sp}]",
+            "stp x19, x20, [x0, #{x19}]",
+            "stp x21, x22, [x0, #{x21}]",
+            "stp x23, x24, [x0, #{x23}]",
+            "stp x25, x26, [x0, #{x25}]",
+            "stp x27, x28, [x0, #{x27}]",
+            "stp x29, x30, [x0, #{x29}]",
+            "stp d8,  d9,  [x0, #{d8}]",
+            "stp d10, d11, [x0, #{d10}]",
+            "stp d12, d13, [x0, #{d12}]",
+            "stp d14, d15, [x0, #{d14}]",
+            // Restore target context
+            "ldr x2, [x1, #{sp}]",
+            "mov sp, x2",
+            "ldp x19, x20, [x1, #{x19}]",
+            "ldp x21, x22, [x1, #{x21}]",
+            "ldp x23, x24, [x1, #{x23}]",
+            "ldp x25, x26, [x1, #{x25}]",
+            "ldp x27, x28, [x1, #{x27}]",
+            "ldp x29, x30, [x1, #{x29}]",
+            "ldp d8,  d9,  [x1, #{d8}]",
+            "ldp d10, d11, [x1, #{d10}]",
+            "ldp d12, d13, [x1, #{d12}]",
+            "ldp d14, d15, [x1, #{d14}]",
+            "ret",
+            $switch_size,
+            "",
+            concat!(".globl ", $trampoline),
+            $trampoline_type,
+            ".p2align 2",
+            concat!($trampoline, ":"),
+            // Entered via `ret` from `finch_context_switch`:
+            //   sp  = 16-byte aligned top of guarded task stack
+            //   x19 = TaskEntryFn (`extern "C" fn(*mut c_void) -> !`)
+            //   x20 = arg (`*mut c_void`)
+            //   x29 = 0 (root frame sentinel)
+            "mov x0, x20",
+            "blr x19",
+            // Safety trap: TaskEntryFn is diverging (`-> !`) and must never return.
+            "brk #1",
+            $trampoline_size,
+            "",
+            concat!(".globl ", $call),
+            $call_type,
+            ".p2align 2",
+            concat!($call, ":"),
+            // x0 = native_stack_top (*mut u8), x1 = thunk (NativeThunkFn), x2 = arg (*mut c_void)
+            // Preserve fp, lr, and callee-saved x19 on the caller's Finch stack.
+            "stp x29, x30, [sp, #-32]!",
+            "str x19, [sp, #16]",
+            "mov x29, sp",
+            // Save caller's Finch sp in x19, then switch to 16-byte aligned native stack.
+            "mov x19, sp",
+            "and x0, x0, #-16",
+            "mov sp, x0",
+            // Invoke thunk(arg); return value arrives in w0/x0.
+            "mov x0, x2",
+            "blr x1",
+            // Restore caller's Finch sp and saved registers.
+            "mov sp, x19",
+            "ldr x19, [sp, #16]",
+            "ldp x29, x30, [sp], #32",
+            "ret",
+            $call_size,
+            $trailer,
+            sp = const offset_of!(CpuContext, sp),
+            x19 = const offset_of!(CpuContext, x19),
+            x21 = const offset_of!(CpuContext, x21),
+            x23 = const offset_of!(CpuContext, x23),
+            x25 = const offset_of!(CpuContext, x25),
+            x27 = const offset_of!(CpuContext, x27),
+            x29 = const offset_of!(CpuContext, x29),
+            d8 = const offset_of!(CpuContext, d8),
+            d10 = const offset_of!(CpuContext, d10),
+            d12 = const offset_of!(CpuContext, d12),
+            d14 = const offset_of!(CpuContext, d14),
+        );
+    };
+}
+
 #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri), not(kani)))]
-core::arch::global_asm!(
-    ".text",
-    ".globl _finch_context_switch",
-    ".p2align 2",
-    "_finch_context_switch:",
-    // x0 = from (*mut CpuContext), x1 = to (*const CpuContext)
-    "mov x2, sp",
-    "str x2, [x0, #0]",
-    "stp x19, x20, [x0, #8]",
-    "stp x21, x22, [x0, #24]",
-    "stp x23, x24, [x0, #40]",
-    "stp x25, x26, [x0, #56]",
-    "stp x27, x28, [x0, #72]",
-    "stp x29, x30, [x0, #88]",
-    "stp d8,  d9,  [x0, #104]",
-    "stp d10, d11, [x0, #120]",
-    "stp d12, d13, [x0, #136]",
-    "stp d14, d15, [x0, #152]",
-    // Restore target context
-    "ldr x2, [x1, #0]",
-    "mov sp, x2",
-    "ldp x19, x20, [x1, #8]",
-    "ldp x21, x22, [x1, #24]",
-    "ldp x23, x24, [x1, #40]",
-    "ldp x25, x26, [x1, #56]",
-    "ldp x27, x28, [x1, #72]",
-    "ldp x29, x30, [x1, #88]",
-    "ldp d8,  d9,  [x1, #104]",
-    "ldp d10, d11, [x1, #120]",
-    "ldp d12, d13, [x1, #136]",
-    "ldp d14, d15, [x1, #152]",
-    "ret",
-    "",
-    ".globl _finch_task_trampoline",
-    ".p2align 2",
-    "_finch_task_trampoline:",
-    // Entered via `ret` from `_finch_context_switch`:
-    //   sp  = 16-byte aligned top of guarded task stack
-    //   x19 = TaskEntryFn (`extern "C" fn(*mut c_void) -> !`)
-    //   x20 = arg (`*mut c_void`)
-    //   x29 = 0 (root frame sentinel)
-    "mov x0, x20",
-    "blr x19",
-    // Safety trap: TaskEntryFn is diverging (`-> !`) and must never return.
-    "brk #1",
-    "",
-    ".globl _finch_call_on_stack",
-    ".p2align 2",
-    "_finch_call_on_stack:",
-    // x0 = native_stack_top (*mut u8), x1 = thunk (NativeThunkFn), x2 = arg (*mut c_void)
-    // Preserve fp, lr, and callee-saved x19 on the caller's Finch stack.
-    "stp x29, x30, [sp, #-32]!",
-    "str x19, [sp, #16]",
-    "mov x29, sp",
-    // Save caller's Finch sp in x19, then switch to 16-byte aligned native stack.
-    "mov x19, sp",
-    "and x0, x0, #-16",
-    "mov sp, x0",
-    // Invoke thunk(arg); return value arrives in w0/x0.
-    "mov x0, x2",
-    "blr x1",
-    // Restore caller's Finch sp and saved registers.
-    "mov sp, x19",
-    "ldr x19, [sp, #16]",
-    "ldp x29, x30, [sp], #32",
-    "ret",
+arm64_context_asm!(
+    switch = "_finch_context_switch",
+    trampoline = "_finch_task_trampoline",
+    call = "_finch_call_on_stack",
+    switch_type = "",
+    switch_size = "",
+    trampoline_type = "",
+    trampoline_size = "",
+    call_type = "",
+    call_size = "",
+    trailer = "",
 );
 
 #[cfg(all(target_os = "linux", target_arch = "aarch64", not(miri), not(kani)))]
-core::arch::global_asm!(
-    ".text",
-    ".globl finch_context_switch",
-    ".type finch_context_switch, %function",
-    ".p2align 2",
-    "finch_context_switch:",
-    // x0 = from (*mut CpuContext), x1 = to (*const CpuContext)
-    "mov x2, sp",
-    "str x2, [x0, #0]",
-    "stp x19, x20, [x0, #8]",
-    "stp x21, x22, [x0, #24]",
-    "stp x23, x24, [x0, #40]",
-    "stp x25, x26, [x0, #56]",
-    "stp x27, x28, [x0, #72]",
-    "stp x29, x30, [x0, #88]",
-    "stp d8,  d9,  [x0, #104]",
-    "stp d10, d11, [x0, #120]",
-    "stp d12, d13, [x0, #136]",
-    "stp d14, d15, [x0, #152]",
-    // Restore target context
-    "ldr x2, [x1, #0]",
-    "mov sp, x2",
-    "ldp x19, x20, [x1, #8]",
-    "ldp x21, x22, [x1, #24]",
-    "ldp x23, x24, [x1, #40]",
-    "ldp x25, x26, [x1, #56]",
-    "ldp x27, x28, [x1, #72]",
-    "ldp x29, x30, [x1, #88]",
-    "ldp d8,  d9,  [x1, #104]",
-    "ldp d10, d11, [x1, #120]",
-    "ldp d12, d13, [x1, #136]",
-    "ldp d14, d15, [x1, #152]",
-    "ret",
-    ".size finch_context_switch, . - finch_context_switch",
-    "",
-    ".globl finch_task_trampoline",
-    ".type finch_task_trampoline, %function",
-    ".p2align 2",
-    "finch_task_trampoline:",
-    // Entered via `ret` from `finch_context_switch`:
-    //   sp  = 16-byte aligned top of guarded task stack
-    //   x19 = TaskEntryFn (`extern "C" fn(*mut c_void) -> !`)
-    //   x20 = arg (`*mut c_void`)
-    //   x29 = 0 (root frame sentinel)
-    "mov x0, x20",
-    "blr x19",
-    // Safety trap: TaskEntryFn is diverging (`-> !`) and must never return.
-    "brk #1",
-    ".size finch_task_trampoline, . - finch_task_trampoline",
-    "",
-    ".globl finch_call_on_stack",
-    ".type finch_call_on_stack, %function",
-    ".p2align 2",
-    "finch_call_on_stack:",
-    // x0 = native_stack_top (*mut u8), x1 = thunk (NativeThunkFn), x2 = arg (*mut c_void)
-    // Preserve fp, lr, and callee-saved x19 on the caller's Finch stack.
-    "stp x29, x30, [sp, #-32]!",
-    "str x19, [sp, #16]",
-    "mov x29, sp",
-    // Save caller's Finch sp in x19, then switch to 16-byte aligned native stack.
-    "mov x19, sp",
-    "and x0, x0, #-16",
-    "mov sp, x0",
-    // Invoke thunk(arg); return value arrives in w0/x0.
-    "mov x0, x2",
-    "blr x1",
-    // Restore caller's Finch sp and saved registers.
-    "mov sp, x19",
-    "ldr x19, [sp, #16]",
-    "ldp x29, x30, [sp], #32",
-    "ret",
-    ".size finch_call_on_stack, . - finch_call_on_stack",
-    ".section .note.GNU-stack,\"\",%progbits",
+arm64_context_asm!(
+    switch = "finch_context_switch",
+    trampoline = "finch_task_trampoline",
+    call = "finch_call_on_stack",
+    switch_type = ".type finch_context_switch, %function",
+    switch_size = ".size finch_context_switch, . - finch_context_switch",
+    trampoline_type = ".type finch_task_trampoline, %function",
+    trampoline_size = ".size finch_task_trampoline, . - finch_task_trampoline",
+    call_type = ".type finch_call_on_stack, %function",
+    call_size = ".size finch_call_on_stack, . - finch_call_on_stack",
+    trailer = ".section .note.GNU-stack,\"\",%progbits",
 );
 
 // SAFETY: Assembly symbols `finch_context_switch`, `finch_task_trampoline`, and

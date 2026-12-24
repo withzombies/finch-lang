@@ -4,8 +4,7 @@
 use crate::codec::{
     CodecNode, Document, RtCodecHandle, Tree, cached_value, indexed, rt_codec_dec_boolean,
     rt_codec_dec_check_unknown, rt_codec_dec_free, rt_codec_dec_integer, rt_codec_dec_is_null,
-    rt_codec_dec_record, rt_codec_dec_string, rt_codec_parse_json, rt_codec_parse_tiny,
-    rt_codec_rec_field_decoder,
+    rt_codec_dec_record, rt_codec_dec_string, rt_codec_parse_json, rt_codec_rec_field_decoder,
 };
 use core::ptr::null_mut;
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE};
@@ -297,14 +296,9 @@ pub(super) fn proof_codec_empty_input() {
                 && decoder == marker,
             "empty JSON must leave the decoder slot untouched"
         );
-        assert!(
-            rt_codec_parse_tiny(EMPTY_BUFFER_HANDLE, 1, &raw mut decoder, null_mut()) == 0
-                && decoder == marker,
-            "empty Tiny input must leave the decoder slot untouched"
-        );
     }
     #[cfg(kani)]
-    kani::cover!(decoder == marker, "both parsers declined the input");
+    kani::cover!(decoder == marker, "parser declined empty input");
 }
 
 #[cfg(not(kani))]

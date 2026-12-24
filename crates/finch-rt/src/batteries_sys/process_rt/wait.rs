@@ -8,7 +8,7 @@ use std::time::Instant;
 use super::Fault;
 use super::owner::{Shared, State};
 use crate::sched::park::WakeReason;
-use crate::sched::poller_kqueue::RegisteredWaiter;
+use crate::sched::poller::RegisteredWaiter;
 use crate::sched::worker::{active_runtime_inner, current_task, park_current_task};
 
 impl Shared {
@@ -110,7 +110,7 @@ pub(super) fn check_writer() -> Result<(), Fault> {
 /// when descendants still hold an end of the pipe.
 pub(super) fn pipes(fds: &mut [nix::poll::PollFd<'_>], ms: u16) -> Result<(), Fault> {
     use crate::io::{IoError, deadline::Deadline};
-    use crate::sched::poller_kqueue::PollDirection;
+    use crate::sched::poller::PollDirection;
     use nix::poll::{PollFlags, poll};
     use std::os::fd::{AsFd, AsRawFd};
 

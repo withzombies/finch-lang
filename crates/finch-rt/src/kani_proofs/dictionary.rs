@@ -193,7 +193,7 @@ pub(super) fn proof_dict_allocation_wrappers() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -233,7 +233,7 @@ pub(super) fn proof_dict_insert_in_place() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -307,7 +307,7 @@ pub(super) fn proof_dict_live_entries() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -356,7 +356,7 @@ pub(super) fn proof_dict_shared_singleton() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -414,7 +414,7 @@ pub(super) fn proof_dict_shared_remove() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -477,7 +477,7 @@ pub(super) fn proof_dict_shared_insert() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -526,7 +526,7 @@ pub(super) fn proof_dict_merge_right_wins() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -584,7 +584,7 @@ pub(super) fn proof_dict_projection_arrays() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -642,7 +642,7 @@ pub(super) fn proof_dict_visit_children() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -704,7 +704,7 @@ pub(super) fn proof_dict_visit_in_pieces() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -752,7 +752,7 @@ pub(super) fn proof_dict_release_children() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -815,7 +815,7 @@ pub(super) fn proof_dict_retained_lookup() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]

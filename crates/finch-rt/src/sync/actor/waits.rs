@@ -14,35 +14,29 @@ mod search;
 pub(crate) mod verdict;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::MutexGuard;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
-use self::search::{Actors, Search, leads_to_cycle, may_lead_to_cycle};
+use self::search::{Search, leads_to_cycle, may_lead_to_cycle};
 use self::verdict::{Found, Verdict, decide};
-use super::registry::{SHARDS, Shard, shard_of};
-use super::{ActorId, Request, TaskId, Turns, WaiterHandle, scheduler_hooks, turns};
+use super::{ActorId, Request, TaskId, WaiterHandle, scheduler_hooks};
+use crate::sharded::{Padded, SHARDS, Shard, shard_of};
 use crate::sync::bridge::ScopeId;
 use crate::sync::diagnostics::global_lock_diagnostics;
 use crate::sync::hold::reaches;
 use crate::sync::release_empty_map;
 
-/// Whether any task waits for an actor. While there is none, the other waits
-/// can search without the lock of the turn registry.
-///
-/// Written under that lock, before the search of that request. A task that
-/// starts another kind of wait publishes it under the lock of its record and
-/// then reads this. If the search came too early to see the record, the same
-/// lock makes the new value visible, and the task searches with the registry.
-static ACTOR_WAITS: AtomicBool = AtomicBool::new(false);
+/// Number of tasks currently waiting on contended actor mailboxes across all
+/// shards. While zero, pure mutex/join waits can search without reading actor
+/// request shards.
+static ACTOR_WAITS: Padded<AtomicUsize> = Padded(AtomicUsize::new(0));
 
-/// Whether a cycle is known that is not final. Written under the lock of the
-/// turn registry, before the search that decides to keep it. A task that this
-/// search still saw running therefore finds it set when it starts to wait.
-static OPEN_CYCLES: AtomicBool = AtomicBool::new(false);
+/// Whether a cycle is known that is not final.
+static OPEN_CYCLES: Padded<AtomicBool> = Padded(AtomicBool::new(false));
 
 /// A server may deadlock again and again. The first cycles tell the story.
 const WARNINGS: usize = 16;
-static WARNED: AtomicUsize = AtomicUsize::new(0);
+static WARNED: Padded<AtomicUsize> = Padded(AtomicUsize::new(0));
 
 /// What tasks publish about their own waits and children. Independent tasks
 /// use different shards. No other lock is taken while one of these is held.
@@ -87,13 +81,52 @@ impl Links {
     }
 }
 
-/// Requests for actors, under the lock of the turn registry.
+/// Active actor requests sharded by waiting task ID, plus rare open-cycle
+/// tracking under its own lock when an interruptible cycle is active.
+static REQUESTS: [Shard<HashMap<TaskId, (ActorId, Request)>>; SHARDS] =
+    [const { Shard::new() }; SHARDS];
+static OPEN_REGISTRY: LazyLock<Mutex<OpenCycles>> = LazyLock::new(Mutex::default);
+
+fn requests(task: TaskId) -> MutexGuard<'static, HashMap<TaskId, (ActorId, Request)>> {
+    REQUESTS[shard_of(task.0, SHARDS)].lock()
+}
+
+pub(super) fn current_request(task: TaskId) -> Option<(ActorId, Request)> {
+    requests(task).get(&task).copied()
+}
+
+/// Inserts or refreshes `task`'s actor wait entry. Returns `true` iff `task`
+/// was newly inserted (so the caller must increment `ACTOR_WAITS` once).
+pub(super) fn insert_request_entry(task: TaskId, actor: ActorId, request: Request) -> bool {
+    requests(task).insert(task, (actor, request)).is_none()
+}
+
+/// Removes `task`'s actor wait entry. Returns `true` iff an entry was present.
+pub(super) fn remove_request_entry(task: TaskId) -> bool {
+    requests(task).remove(&task).is_some()
+}
+
+/// Publishes a newly added actor wait after its mailbox and request shard
+/// locks have been released, ordering concurrent cycle checks across shards.
+pub(super) fn note_actor_wait_added() {
+    ACTOR_WAITS.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Completes teardown of a removed actor wait outside mailbox locks.
+pub(super) fn finish_removed_request(task: TaskId) {
+    ACTOR_WAITS.fetch_sub(1, Ordering::SeqCst);
+    wait_is_over(task);
+}
+
 #[derive(Default)]
-pub(super) struct Dependencies {
-    requests: HashMap<TaskId, (ActorId, Request)>,
+struct OpenCycles {
     /// Cycles that are not final, by the task whose wait closed them, with
     /// its keys in `watched`.
     open: HashMap<TaskId, HashSet<TaskId>>,
+}
+
+fn open_cycles() -> MutexGuard<'static, OpenCycles> {
+    OPEN_REGISTRY.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -134,7 +167,7 @@ impl Drop for Canceller {
             links.watchers(owner)
         };
         if !watchers.is_empty() {
-            let warnings = turns().search_all(&watchers);
+            let warnings = open_cycles().search_all(&watchers);
             warnings.print();
         }
     }
@@ -241,9 +274,8 @@ impl Drop for Interruptible {
 
 /// The caller has already recorded its wait and holds no lock.
 fn check_wait(task: TaskId) {
-    if ACTOR_WAITS.load(Ordering::Relaxed) || leads_to_cycle(None, task) {
-        let warnings = turns().check_wait_cycle(task);
-        warnings.print();
+    if ACTOR_WAITS.load(Ordering::SeqCst) != 0 || leads_to_cycle(false, task) {
+        check_actor_wait_cycle(task).print();
     }
 }
 
@@ -256,33 +288,32 @@ pub(crate) fn check_mutex_wait(task: TaskId, owner: Option<TaskId>) {
         return;
     };
     crate::arc::actors::hurry(owner);
-    if ACTOR_WAITS.load(Ordering::Relaxed) || may_lead_to_cycle(task, owner) {
+    if ACTOR_WAITS.load(Ordering::SeqCst) != 0 || may_lead_to_cycle(task, owner) {
         check_wait(task);
     }
 }
 
 /// The wait that this task had recorded has ended. The caller holds no lock.
 pub(crate) fn wait_is_over(task: TaskId) {
-    if OPEN_CYCLES.load(Ordering::Relaxed) && links(task).watchers(task).contains(&task) {
-        turns().dependencies.forget(task);
+    if OPEN_CYCLES.load(Ordering::Acquire) && links(task).watchers(task).contains(&task) {
+        open_cycles().forget(task);
     }
 }
 
-impl Dependencies {
-    pub(super) fn add_request(&mut self, task: TaskId, actor: ActorId, request: Request) {
-        self.requests.insert(task, (actor, request));
-        ACTOR_WAITS.store(true, Ordering::Relaxed);
+/// Search for the new wait without locking `OPEN_REGISTRY` unless a cycle is
+/// actually present or an open cycle already exists.
+#[inline(never)]
+pub(super) fn check_actor_wait_cycle(start: TaskId) -> Warnings {
+    if !OPEN_CYCLES.load(Ordering::Acquire) && !leads_to_cycle(true, start) {
+        return Warnings(Vec::new());
     }
+    open_cycles().check_wait_cycle(start)
+}
 
-    pub(super) fn remove_request(&mut self, task: TaskId) {
-        self.requests.remove(&task);
-        ACTOR_WAITS.store(!self.requests.is_empty(), Ordering::Relaxed);
-        self.forget(task);
-    }
-
+impl OpenCycles {
     /// Returns false if all of these were watched before.
     fn watch(&mut self, start: TaskId, owners: &[TaskId]) -> bool {
-        OPEN_CYCLES.store(true, Ordering::Relaxed);
+        OPEN_CYCLES.store(true, Ordering::Release);
         let known = self.open.entry(start).or_default();
         let mut added = false;
         for &task in owners.iter().chain([&start]) {
@@ -305,52 +336,25 @@ impl Dependencies {
             }
         }
         if self.open.is_empty() {
-            OPEN_CYCLES.store(false, Ordering::Relaxed);
+            OPEN_CYCLES.store(false, Ordering::Release);
         }
     }
-}
 
-/// Reports to print once the turn registry is free again.
-#[must_use]
-pub(super) struct Warnings(Vec<Vec<String>>);
-
-impl Warnings {
-    pub(super) fn print(self) {
-        for report in self.0 {
-            let number = WARNED.fetch_add(1, Ordering::Relaxed) + 1;
-            if number <= WARNINGS {
-                crate::trap::warn_wait_cycle(&report, number == WARNINGS);
-            }
-        }
-    }
-}
-
-impl Turns {
     fn release_idle_storage(&mut self) {
-        release_empty_map(&mut self.queued);
-        release_empty_map(&mut self.dependencies.requests);
-        release_empty_map(&mut self.dependencies.open);
+        release_empty_map(&mut self.open);
     }
 
     /// Search for the new wait, and again for every open cycle if the task is
     /// now stuck itself.
-    // Its maps read thread-locals, and callers park next. Keep them apart.
     #[inline(never)]
-    pub(super) fn check_wait_cycle(&mut self, start: TaskId) -> Warnings {
-        if !leads_to_cycle(Some(self.actors()), start) {
+    fn check_wait_cycle(&mut self, start: TaskId) -> Warnings {
+        if !leads_to_cycle(true, start) {
             return Warnings(Vec::new());
         }
-        let known = self.dependencies.open.keys().copied();
+        let known = self.open.keys().copied();
         let mut starts: Vec<TaskId> = known.filter(|task| *task != start).collect();
         starts.push(start);
         self.search_all(&starts)
-    }
-
-    fn actors(&self) -> Actors<'_> {
-        Actors {
-            queued: &self.queued,
-            requests: &self.dependencies.requests,
-        }
     }
 
     fn search_all(&mut self, starts: &[TaskId]) -> Warnings {
@@ -366,11 +370,10 @@ impl Turns {
     fn search(&mut self, start: TaskId) -> Option<Vec<String>> {
         let mut new = None;
         // The wait may continue without a cycle. Only its end forgets one.
-        while let Some(cycle) = Search::new(self.actors()).run(start) {
-            let open = &self.dependencies.open;
-            let mine = open.contains_key(&start);
+        while let Some(cycle) = Search::new().run(start) {
+            let mine = self.open.contains_key(&start);
             // Two tasks can start to wait at once and both find the cycle.
-            let reported = mine || cycle.tasks.iter().any(|task| open.contains_key(task));
+            let reported = mine || cycle.tasks.iter().any(|task| self.open.contains_key(task));
             match decide(Found {
                 changed: cycle.changed,
                 way_out: cycle.way_out,
@@ -384,7 +387,7 @@ impl Turns {
             }
             // From here on every change leads to another search. Look again
             // for one that came before.
-            if !self.dependencies.watch(start, &cycle.owners) {
+            if !self.watch(start, &cycle.owners) {
                 break;
             }
         }
@@ -392,8 +395,27 @@ impl Turns {
     }
 }
 
+/// Reports to print once the cycle registry is free again.
+#[must_use]
+pub(super) struct Warnings(Vec<Vec<String>>);
+
+impl Warnings {
+    pub(super) fn print(self) {
+        for report in self.0 {
+            let number = WARNED.fetch_add(1, Ordering::Relaxed) + 1;
+            if number <= WARNINGS {
+                crate::trap::warn_wait_cycle(&report, number == WARNINGS);
+            }
+        }
+    }
+}
+
 pub(crate) fn release_idle_storage() {
-    turns().release_idle_storage();
+    super::registry::release_idle_storage();
+    for shard in &REQUESTS {
+        release_empty_map(&mut shard.lock());
+    }
+    open_cycles().release_idle_storage();
     for shard in &LINKS {
         shard.lock().release_idle_storage();
     }

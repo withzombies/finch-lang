@@ -135,3 +135,33 @@ fn a_failed_job_divides_nothing() {
     assert!(shares.refill(1, &AtomicBool::new(false)));
     assert_eq!((shares.next(0), shares.next(1)), (Some(0), Some(25)));
 }
+
+#[test]
+fn sole_item_never_ping_pongs_and_open_never_drops_to_zero_early() {
+    let failed = AtomicBool::new(false);
+    let shares = Shares::new(10, 2, 3).expect("divisible chunks");
+
+    // 1. A 1-item slot is never stolen and `open` stays 1 until its owner drains it.
+    shares.put(0, 5, 6);
+    assert_eq!(shares.open_count(), 1);
+    assert!(!shares.refill(1, &failed));
+    assert_eq!(shares.open_count(), 1);
+    assert_eq!(shares.next(0), Some(5));
+    assert_eq!(shares.open_count(), 0);
+
+    // 2. A 2-item slot splits cleanly (1 kept, 1 stolen), keeping `open` > 0
+    // even after the victim finishes its sole remaining item first.
+    shares.put(0, 2, 4);
+    assert_eq!(shares.open_count(), 1);
+    assert!(shares.refill(1, &failed));
+    assert_eq!(shares.open_count(), 2);
+    // Neither 1-item slot can be stolen by worker 2, while `open` stays 2.
+    assert!(!shares.refill(2, &failed));
+    assert_eq!(shares.open_count(), 2);
+    assert_eq!(shares.next(0), Some(2));
+    assert_eq!(shares.next(0), None);
+    assert_eq!(shares.open_count(), 1);
+    assert_eq!(shares.next(1), Some(3));
+    assert_eq!(shares.next(1), None);
+    assert_eq!(shares.open_count(), 0);
+}

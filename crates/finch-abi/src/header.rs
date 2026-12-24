@@ -248,15 +248,14 @@ impl ObjHeader {
         unpack_cycle_color(self.tagged_desc.load(Ordering::Relaxed))
     }
 
-    /// Updates the 2-bit cycle collector color while preserving the `TypeDesc`
-    /// pointer provenance and the `buffered` flag.
+    /// Updates the 2-bit cycle collector color in one non-RMW store while
+    /// preserving `TypeDesc` pointer provenance and the `buffered` flag.
+    ///
+    /// Cycle colors are mutated exclusively on task-local (`count > 0`) objects.
     pub fn set_cycle_color(&self, color: CycleColor) {
-        let _ = self
-            .tagged_desc
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
-                let updated = cur.map_addr(|addr| (addr & !DESC_COLOR_MASK) | color.as_bits());
-                Some(updated)
-            });
+        let cur = self.tagged_desc.load(Ordering::Relaxed);
+        let updated = cur.map_addr(|addr| (addr & !DESC_COLOR_MASK) | color.as_bits());
+        self.tagged_desc.store(updated, Ordering::Relaxed);
     }
 
     /// Reads the `buffered` suspect-list bit.
@@ -264,21 +263,32 @@ impl ObjHeader {
         unpack_buffered(self.tagged_desc.load(Ordering::Relaxed))
     }
 
-    /// Updates the `buffered` suspect-list bit while preserving the `TypeDesc`
-    /// pointer provenance and cycle color.
+    /// Updates the `buffered` suspect-list bit in one non-RMW store while
+    /// preserving `TypeDesc` pointer provenance and cycle color.
+    ///
+    /// Suspect buffering is mutated exclusively on task-local (`count > 0`) objects.
     pub fn set_buffered(&self, buffered: bool) {
-        let _ = self
-            .tagged_desc
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
-                let updated = cur.map_addr(|addr| {
-                    if buffered {
-                        addr | DESC_BUFFERED_BIT
-                    } else {
-                        addr & !DESC_BUFFERED_BIT
-                    }
-                });
-                Some(updated)
-            });
+        let cur = self.tagged_desc.load(Ordering::Relaxed);
+        let updated = cur.map_addr(|addr| {
+            if buffered {
+                addr | DESC_BUFFERED_BIT
+            } else {
+                addr & !DESC_BUFFERED_BIT
+            }
+        });
+        self.tagged_desc.store(updated, Ordering::Relaxed);
+    }
+
+    /// Updates both the 2-bit cycle collector color and the `buffered`
+    /// suspect-list bit in one non-RMW store while preserving `TypeDesc`
+    /// pointer provenance.
+    ///
+    /// Mutated exclusively on task-local (`count > 0`) objects.
+    pub fn set_color_and_buffered(&self, color: CycleColor, buffered: bool) {
+        let cur = self.tagged_desc.load(Ordering::Relaxed);
+        let tag = color.as_bits() | if buffered { DESC_BUFFERED_BIT } else { 0 };
+        let updated = cur.map_addr(|addr| (addr & !DESC_TAG_MASK) | tag);
+        self.tagged_desc.store(updated, Ordering::Relaxed);
     }
 }
 
@@ -514,6 +524,7 @@ mod tests {
         assert!(!header.is_buffered());
         assert_eq!(header.tag_bits(), 0);
 
+        let combined = ObjHeader::new_local(&SAMPLE_DESC);
         for color in [
             CycleColor::Black,
             CycleColor::Gray,
@@ -523,10 +534,14 @@ mod tests {
             for buffered in [false, true] {
                 header.set_cycle_color(color);
                 header.set_buffered(buffered);
+                combined.set_color_and_buffered(color, buffered);
 
                 assert_eq!(header.cycle_color(), color);
                 assert_eq!(header.is_buffered(), buffered);
                 assert_eq!(header.desc_ptr(), &SAMPLE_DESC as *const TypeDesc);
+                assert_eq!(combined.cycle_color(), color);
+                assert_eq!(combined.is_buffered(), buffered);
+                assert_eq!(combined.desc_ptr(), &SAMPLE_DESC as *const TypeDesc);
 
                 // SAFETY: `header` was initialized with `&SAMPLE_DESC`, which is `'static`.
                 let desc = unsafe { header.desc() };

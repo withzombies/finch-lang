@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::call_abi::WrapperParams;
 use crate::error::BindgenError;
-use crate::inventory::{ReceiverKind, RustType};
+use crate::inventory::{ReceiverKind, RustType, read_cargo_package_metadata};
 use crate::manifest::RustPackageConfig;
 use crate::naming::MappedPackage;
 use crate::summary::{
@@ -126,7 +126,10 @@ pub(crate) fn dependency_fields(
     let mut dep_fields: Vec<String> = Vec::new();
     if let Some(adapter_path) = &config.adapter {
         let resolved = options.resolve_dep_path(adapter_path)?;
-        let adapter_pkg = read_package_name_from_dir(&resolved);
+        let adapter_pkg = read_cargo_package_metadata(&resolved)
+            .ok()
+            .flatten()
+            .and_then(|meta| meta.name);
         if let Some(pkg) = adapter_pkg {
             dep_fields.push(format!("package = \"{}\"", toml_escape(&pkg)));
         }
@@ -331,9 +334,14 @@ fn emit_lib_rs(
         emit_owned_buf_helpers(&mut out, free_sym);
     }
 
-    // Emit fallback ABI-identical TypeDesc struct if `finch-abi` crate is not linked.
+    // Emit fallback ABI-identical TypeDesc module shared from `finch-abi` if `finch-abi` crate is not linked.
     if !use_finch_abi && !summary.types.is_empty() {
-        emit_standalone_type_desc_def(&mut out);
+        emit_kernel(
+            &mut out,
+            "__finch_desc_abi",
+            include_str!("../../finch-abi/src/shim_desc.rs"),
+        );
+        let _ = writeln!(out, "pub use __finch_desc_abi::FinchTypeDesc;\n");
     }
 
     // Emit Send + Sync compile-time assertions (ONLY for `send_types`), drop shims,
@@ -445,8 +453,13 @@ fn emit_lib_rs(
                 ),
             )
         } else {
-            let flags: u32 = (1 << 4) | (1 << 5) | u32::from(ty.is_send);
-            ("FinchTypeDesc", "16", "8", "16", flags.to_string())
+            (
+                "FinchTypeDesc",
+                "__finch_desc_abi::OBJ_HEADER_SIZE",
+                "__finch_desc_abi::OBJ_HEADER_ALIGN",
+                "__finch_desc_abi::OBJ_HEADER_SIZE",
+                format!("__finch_desc_abi::opaque_handle_flags({})", ty.is_send),
+            )
         };
         let (builder, symbol, type_id) = (
             &ty.type_desc_builder_fn,
@@ -546,39 +559,6 @@ pub unsafe extern "C" fn {free_sym}(ptr: *mut u8, len: usize, cap: usize) {{
 }}
 "#
     );
-}
-
-fn emit_standalone_type_desc_def(out: &mut String) {
-    let _ = writeln!(
-        out,
-        "/// ABI-compatible layout matching `finch_abi::TypeDesc`."
-    );
-    let _ = writeln!(out, "#[repr(C, align(8))]");
-    let _ = writeln!(out, "#[derive(Debug, Clone, Copy)]");
-    let _ = writeln!(out, "pub struct FinchTypeDesc {{");
-    let _ = writeln!(out, "    pub type_id: u64,");
-    let _ = writeln!(out, "    pub size: usize,");
-    let _ = writeln!(out, "    pub align: usize,");
-    let _ = writeln!(out, "    pub payload_offset: usize,");
-    let _ = writeln!(out, "    pub flags: u32,");
-    let _ = writeln!(
-        out,
-        "    pub drop_hook: ::core::option::Option<extern \"C\" fn(*mut u8)>,"
-    );
-    let _ = writeln!(
-        out,
-        "    pub destroy_fields: ::core::option::Option<extern \"C\" fn(*mut u8)>,"
-    );
-    let _ = writeln!(
-        out,
-        "    pub visit_strong: ::core::option::Option<extern \"C\" fn(*mut u8, extern \"C\" fn(*mut u8, *mut u8), *mut u8)>,"
-    );
-    let _ = writeln!(
-        out,
-        "    pub promote_children: ::core::option::Option<extern \"C\" fn(*mut u8)>,"
-    );
-    let _ = writeln!(out, "}}");
-    let _ = writeln!(out);
 }
 
 // Select the entry contract from the ABI. Each operation in the body names
@@ -1080,15 +1060,6 @@ fn param_uses_bytes_or_str(ty: &RustType) -> bool {
         RustType::Option(inner) => param_uses_bytes_or_str(inner),
         _ => false,
     }
-}
-
-fn read_package_name_from_dir(dir: &Path) -> Option<String> {
-    let content = fs::read_to_string(dir.join("Cargo.toml")).ok()?;
-    let val: toml::Value = toml::from_str(&content).ok()?;
-    val.get("package")?
-        .get("name")?
-        .as_str()
-        .map(ToString::to_string)
 }
 
 fn toml_escape(s: &str) -> String {

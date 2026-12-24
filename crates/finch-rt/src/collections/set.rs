@@ -330,11 +330,11 @@ pub unsafe extern "C" fn rt_set_subtracting(
     // then releases the claim it was given.
     // KANI: proof_set_subtracting
     unsafe {
-        if rt_set_is_disjoint(lhs, rhs) {
-            return lhs;
-        }
         if buffer_len(rhs) <= buffer_len(lhs) && edits_in_turn(lhs, rhs) {
             return compact(fold(rhs, lhs, |out, key, _| rt_set_remove(out, key)));
+        }
+        if rt_set_is_disjoint(lhs, rhs) {
+            return lhs;
         }
         let rest = select([[lhs, rhs]], false);
         rt_rc_dec(lhs.cast());
@@ -361,11 +361,8 @@ pub unsafe extern "C" fn rt_set_symmetric_difference(
     unsafe {
         if edits_in_turn(lhs, rhs) {
             return compact(fold(rhs, lhs, |out, key, ops| {
-                if rt_set_contains(out, key) {
-                    rt_set_remove(out, key)
-                } else {
-                    rt_set_insert(out, key, ops)
-                }
+                let entry = Entry::borrowed(key, core::ptr::dangling());
+                table::toggle(out, ops, entry)
             }));
         }
         let out = select([[lhs, rhs], [rhs, lhs]], false);

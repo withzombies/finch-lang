@@ -241,12 +241,14 @@ impl Clock for RuntimeClock {
     }
 }
 
+#[cfg(any(test, kani, feature = "kani-check", feature = "telemetry"))]
 struct FakeTimerEntry {
     id: TimerHandle,
     deadline_ns: u64,
     callback: Option<Box<dyn FnOnce() + Send + 'static>>,
 }
 
+#[cfg(any(test, kani, feature = "kani-check", feature = "telemetry"))]
 struct FakeClockState {
     now_ns: u64,
     next_timer_id: u64,
@@ -259,10 +261,12 @@ struct FakeClockState {
 /// thread; tests advance time with [`Self::advance_ms`] / [`Self::advance_ns`]
 /// and explicitly deliver due callbacks with [`Self::fire_due_timers`] (or
 /// [`Self::advance_and_fire_ms`]) to force exact interleavings.
+#[cfg(any(test, kani, feature = "kani-check", feature = "telemetry"))]
 pub struct FakeClock {
     state: Mutex<FakeClockState>,
 }
 
+#[cfg(any(test, kani, feature = "kani-check", feature = "telemetry"))]
 impl FakeClock {
     /// Creates a new fake clock initialized to `start_ms` milliseconds.
     pub fn new(start_ms: u64) -> Self {
@@ -341,6 +345,7 @@ impl FakeClock {
     }
 }
 
+#[cfg(any(test, kani, feature = "kani-check", feature = "telemetry"))]
 impl Clock for FakeClock {
     fn now_ns(&self) -> u64 {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());

@@ -6,14 +6,13 @@
 //! actor also uses the wait-graph lock to publish its payload to the next
 //! owner. No user code, parking or waking runs under a metadata lock.
 
-use std::collections::{HashMap, VecDeque, hash_map::Entry};
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::collections::{VecDeque, hash_map::Entry};
 
 use finch_abi::ObjHeader;
 
 use crate::arc::actors::roots;
 
-use super::bridge::{TaskId, WaiterHandle, scheduler_hooks};
+use super::bridge::{SchedulerHooks, TaskId, WaiterHandle, scheduler_hooks};
 use super::service::DEFAULT_MAILBOX_CAPACITY;
 
 pub(crate) mod registry;
@@ -23,7 +22,7 @@ pub(crate) mod waits;
 pub(crate) use registry::hold_turn;
 #[cfg(test)]
 pub(crate) use registry::is_idle;
-use registry::{Owner, frames, owners};
+use registry::{Owner, frames, mailboxes, owners};
 pub(crate) use registry::{forget_note, note_if_idle};
 
 type ActorId = usize;
@@ -110,20 +109,6 @@ impl Mailbox {
     }
 }
 
-/// Only contended actors need a mailbox and participate in wait cycles.
-/// Mailbox changes and dependency changes remain one atomic transition.
-#[derive(Default)]
-struct Turns {
-    queued: HashMap<ActorId, Mailbox>,
-    dependencies: waits::Dependencies,
-}
-
-static TURNS: LazyLock<Mutex<Turns>> = LazyLock::new(Mutex::default);
-
-fn turns() -> MutexGuard<'static, Turns> {
-    TURNS.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 /// Read compiler-emitted, process-lifetime diagnostic text.
 ///
 /// # Safety
@@ -158,6 +143,19 @@ pub unsafe extern "C" fn rt_actor_enter(
     if actor.is_null() {
         crate::trap::actor_invariant("null receiver");
     }
+    let hooks = scheduler_hooks();
+    if hooks.check_interruption().is_some() {
+        return 0;
+    }
+    let task = hooks.current_task_id();
+    let actor_id = actor.addr();
+    {
+        let mut task_frames = frames(task);
+        if task_frames.current(task) == Some(actor_id) {
+            task_frames.push(task, Some(actor_id));
+            return 1;
+        }
+    }
     // SAFETY: The generated activation keeps this initialized receiver live.
     // KANI: proof_actor_graph_lifetime
     unsafe {
@@ -169,21 +167,14 @@ pub unsafe extern "C" fn rt_actor_enter(
     // SAFETY: The compiler supplies static diagnostic text as documented above.
     // KANI: proof_actor_static_site_and_mailbox
     let site = unsafe { static_site(site, site_len) };
-    u8::from(enter(actor.addr(), site))
+    u8::from(enter(actor_id, task, site, hooks))
 }
 
-fn enter(actor: ActorId, site: &'static str) -> bool {
-    let hooks = scheduler_hooks();
-    let task = hooks.current_task_id();
+fn enter(actor: ActorId, task: TaskId, site: &'static str, hooks: &dyn SchedulerHooks) -> bool {
     let mut waiter = {
         let mut active = owners(actor);
         if hooks.check_interruption().is_some() {
             return false;
-        }
-        let mut task_frames = frames(task);
-        if task_frames.current(task) == Some(actor) {
-            task_frames.push(task, Some(actor));
-            return true;
         }
         let slot = match active.entry(actor) {
             Entry::Occupied(e) if !matches!(e.get(), Owner::Noted) => e.into_mut(),
@@ -196,8 +187,7 @@ fn enter(actor: ActorId, site: &'static str) -> bool {
                     },
                     site,
                 }));
-                task_frames.push(task, Some(actor));
-                drop(task_frames);
+                frames(task).push(task, Some(actor));
                 drop(active);
                 // The search must know before the method changes a field.
                 if noted {
@@ -206,35 +196,36 @@ fn enter(actor: ActorId, site: &'static str) -> bool {
                 return true;
             }
         };
-        drop(task_frames);
 
         // The owner cannot leave during promotion. Once queued, every change
-        // of owner and every wait edge is serialized by the same graph lock.
-        let mut state = turns();
+        // of owner for this actor is serialized by its mailbox shard lock.
+        let mut queued = mailboxes(actor);
         if let Some(owner) = slot.begin_queue() {
-            state.queued.insert(actor, Mailbox::new(owner));
+            queued.insert(actor, Mailbox::new(owner));
         }
         drop(active);
-        let Some(mailbox) = state.queued.get_mut(&actor) else {
+        let Some(mailbox) = queued.get_mut(&actor) else {
             crate::trap::actor_invariant("missing actor mailbox");
         };
         let waiter = hooks.create_waiter();
         let request = Request { waiter, site };
         mailbox.submit(request, DEFAULT_MAILBOX_CAPACITY);
         let owner = mailbox.owner.waiter.task_id;
-        state.dependencies.add_request(task, actor, request);
-        let warnings = state.check_wait_cycle(task);
-        drop(state);
+        let added = waits::insert_request_entry(task, actor, request);
+        drop(queued);
+        if added {
+            waits::note_actor_wait_added();
+        }
         crate::arc::actors::hurry(owner);
-        warnings.print();
+        waits::check_actor_wait_cycle(task).print();
         waiter
     };
 
     loop {
         let _ = hooks.park_waiter(&waiter, true);
         hooks.retire_waiter(&waiter);
-        let mut state = turns();
-        let Some(mailbox) = state.queued.get_mut(&actor) else {
+        let mut queued = mailboxes(actor);
+        let Some(mailbox) = queued.get_mut(&actor) else {
             crate::trap::actor_invariant("lost actor request");
         };
         match resume_decision(
@@ -243,7 +234,7 @@ fn enter(actor: ActorId, site: &'static str) -> bool {
             hooks.check_interruption().is_some(),
         ) {
             Resume::Run => {
-                drop(state);
+                drop(queued);
                 frames(task).push(task, Some(actor));
                 return true;
             }
@@ -251,7 +242,11 @@ fn enter(actor: ActorId, site: &'static str) -> bool {
                 if !mailbox.withdraw(waiter) {
                     crate::trap::actor_invariant("lost cancelled request");
                 }
-                state.dependencies.remove_request(task);
+                let removed = waits::remove_request_entry(task);
+                drop(queued);
+                if removed {
+                    waits::finish_removed_request(task);
+                }
                 return false;
             }
             Resume::Retry => {}
@@ -268,10 +263,12 @@ fn enter(actor: ActorId, site: &'static str) -> bool {
         waiter = hooks.create_waiter();
         request.waiter = waiter;
         let refreshed = *request;
-        state.dependencies.add_request(task, actor, refreshed);
-        let warnings = state.check_wait_cycle(task);
-        drop(state);
-        warnings.print();
+        let added = waits::insert_request_entry(task, actor, refreshed);
+        drop(queued);
+        if added {
+            waits::note_actor_wait_added();
+        }
+        waits::check_actor_wait_cycle(task).print();
     }
 }
 
@@ -281,9 +278,8 @@ pub(crate) fn is_waited_for(task: TaskId) -> bool {
     if turns_of_task.is_empty() {
         return false;
     }
-    let state = turns();
-    turns_of_task.iter().any(|actor| {
-        state.queued.get(actor).is_some_and(|mailbox| {
+    turns_of_task.into_iter().any(|actor| {
+        mailboxes(actor).get(&actor).is_some_and(|mailbox| {
             mailbox.owner.waiter.task_id == task
                 && !(mailbox.admitted.is_empty() && mailbox.waiting.is_empty())
         })
@@ -298,15 +294,15 @@ pub extern "C" fn rt_actor_exit(actor: *mut ObjHeader) {
     let hooks = scheduler_hooks();
     let task = hooks.current_task_id();
     let actor = actor.addr();
+    if frames(task).pop(task, Some(actor)) == Some(actor) {
+        return;
+    }
     // The next owner may execute on a different worker. A buffered local
     // cycle candidate must never remain in the previous worker's list.
     // SAFETY: This task still has sole access to the entire private graph.
     // KANI: proof_arc_cycle_collector_transitions_and_traversability
     unsafe { crate::arc::flush_suspects_current() };
-    if frames(task).pop(task, Some(actor)) == Some(actor) {
-        return;
-    }
-    let next = {
+    let (next, removed_req) = {
         let mut active = owners(actor);
         let Entry::Occupied(slot) = active.entry(actor) else {
             crate::trap::actor_invariant("exit of idle actor");
@@ -318,23 +314,27 @@ pub extern "C" fn rt_actor_exit(actor: *mut ObjHeader) {
             slot.remove();
             return;
         }
-        let mut state = turns();
-        let Some(mailbox) = state.queued.get_mut(&actor) else {
+        let mut queued = mailboxes(actor);
+        let Some(mailbox) = queued.get_mut(&actor) else {
             crate::trap::actor_invariant("missing actor mailbox");
         };
         if mailbox.owner.waiter.task_id != task {
             crate::trap::actor_invariant("exit by a different task");
         }
         let next = mailbox.dispatch();
-        if let Some(dispatched) = next {
-            state.dependencies.remove_request(dispatched.waiter.task_id);
+        let removed_req = if let Some(dispatched) = next {
+            waits::remove_request_entry(dispatched.waiter.task_id)
         } else {
-            state.queued.remove(&actor);
+            queued.remove(&actor);
             slot.remove();
-        }
-        next
+            false
+        };
+        (next, removed_req)
     };
     if let Some(next) = next {
+        if removed_req {
+            waits::finish_removed_request(next.waiter.task_id);
+        }
         hooks.wake_waiter(&next.waiter);
     }
 }
@@ -497,8 +497,7 @@ mod tests {
 
     fn await_request(id: ActorId, position: usize, old: Option<WaiterHandle>) -> WaiterHandle {
         for _ in 0..100_000 {
-            if let Some(request) = turns()
-                .queued
+            if let Some(request) = mailboxes(id)
                 .get(&id)
                 .and_then(|m| m.admitted.get(position))
                 && Some(request.waiter) != old
@@ -542,7 +541,7 @@ mod tests {
         }
         drop(send);
         assert_eq!(receive.into_iter().collect::<Vec<_>>(), [0, 1, 2]);
-        assert!(!turns().queued.contains_key(&id));
+        assert!(!mailboxes(id).contains_key(&id));
         assert!(is_idle(id));
     }
 
@@ -589,7 +588,7 @@ mod tests {
         let waiter = await_request(id, 0, None);
         scheduler_hooks().notify_task_interrupted(waiter.task_id, Interruption::Cancelled);
         worker.join().unwrap();
-        assert!(turns().queued[&id].admitted.is_empty());
+        assert!(mailboxes(id)[&id].admitted.is_empty());
         assert!(!is_idle(id));
         rt_actor_exit(obj.as_ptr());
         assert!(reserve(&obj, || {}));
@@ -673,6 +672,42 @@ mod tests {
             if case != "inline" {
                 assert!(err.contains(case), "{case}: {err}");
             }
+        }
+    }
+
+    #[test]
+    fn contended_actors_across_shards_and_reentrant_turns_stay_isolated() {
+        let actors: Vec<_> = (0..8).map(|_| flight()).collect();
+        // Verify we span multiple distinct mailbox shards.
+        let distinct_shards: std::collections::BTreeSet<_> = actors
+            .iter()
+            .map(|a| crate::sharded::shard_of(a.as_ptr().addr() as u64, crate::sharded::SHARDS))
+            .collect();
+        assert!(distinct_shards.len() >= 2);
+
+        std::thread::scope(|s| {
+            for actor in &actors {
+                for _ in 0..3 {
+                    let obj = actor.clone();
+                    s.spawn(move || {
+                        run_in_fresh_task(|_| {
+                            for _ in 0..8 {
+                                assert!(request(&obj, "outer"));
+                                assert!(request(&obj, "inner_reentrant"));
+                                rt_actor_exit(obj.as_ptr());
+                                std::thread::yield_now();
+                                rt_actor_exit(obj.as_ptr());
+                            }
+                        });
+                    });
+                }
+            }
+        });
+
+        for actor in &actors {
+            let id = actor.as_ptr().addr();
+            assert!(!mailboxes(id).contains_key(&id));
+            assert!(is_idle(id));
         }
     }
 }

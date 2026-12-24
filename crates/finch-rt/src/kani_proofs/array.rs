@@ -89,7 +89,7 @@ extern "C" fn record(child: *mut ObjHeader, ctx: *mut u8) {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
 )]
@@ -155,7 +155,7 @@ fn check_edges(present: bool) {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
 )]
@@ -281,7 +281,7 @@ pub(super) unsafe fn only_collections(
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
 )]
@@ -353,7 +353,7 @@ fn check_pieces(cut: usize) {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
 )]
@@ -397,7 +397,7 @@ pub(super) fn proof_array_push_first() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
 )]
@@ -458,7 +458,7 @@ fn check_pop(value: u8, copy: bool) {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
 )]

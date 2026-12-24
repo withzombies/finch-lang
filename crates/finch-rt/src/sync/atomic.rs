@@ -8,6 +8,7 @@
 
 use crate::arc::header::rt_rc_dec_acyclic;
 use crate::arc::rt_handle::{HandleDesc, handle_ref, module_handle, new_handle};
+use crate::sharded::Padded;
 use finch_abi::ObjHeader;
 use std::sync::Arc;
 use std::sync::atomic::AtomicPtr;
@@ -21,97 +22,36 @@ pub struct AtomicOverflowError {
     pub delta: i64,
 }
 
-/// Shareable handle to a sequentially consistent checked `Int` (`i64`) counter.
-///
-/// Cloning the handle produces an alias pointing to the same underlying atomic
-/// counter (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`).
-#[derive(Clone, Debug)]
-pub struct AtomicInt {
-    inner: Arc<AtomicI64>,
-}
+/// Cache-line-isolated `AtomicI64` kernel shared by both [`AtomicInt`] and
+/// single-box C ABI [`RtAtomic`] handles.
+#[derive(Debug)]
+struct AtomicSlot(Padded<AtomicI64>);
 
-impl AtomicInt {
-    /// Creates a fresh counter initialized to `initial`.
-    pub fn new(initial: i64) -> Self {
-        Self {
-            inner: Arc::new(AtomicI64::new(initial)),
-        }
+impl AtomicSlot {
+    const fn new(initial: i64) -> Self {
+        Self(Padded(AtomicI64::new(initial)))
     }
 
-    /// Reads the current value with `Ordering::SeqCst`.
-    pub fn read(&self) -> i64 {
-        self.inner.load(Ordering::SeqCst)
+    #[inline]
+    fn read(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
     }
 
-    /// Stores `value` with `Ordering::SeqCst`.
-    pub fn store(&self, value: i64) {
-        self.inner.store(value, Ordering::SeqCst);
+    #[inline]
+    fn store(&self, value: i64) {
+        self.0.store(value, Ordering::SeqCst);
     }
 
-    /// Atomically adds `delta`, checking signed overflow before storing, and
-    /// returns the **new** value (`guide/src/stdlib/sync.md#atomicint`).
-    ///
-    /// Panics on signed `i64` overflow without storing a wrapped value.
-    pub fn add(&self, delta: i64) -> i64 {
-        match self.checked_add_impl(delta, |_, _| {}, |_, _| {}) {
-            Ok((_, next)) => next,
-            Err(err) => crate::trap::trap_atomic_overflow("add", err.current, err.delta),
-        }
-    }
-
-    /// Atomically adds `delta`, checking signed overflow before storing, and
-    /// returns the **previous** value (`guide/src/stdlib/sync.md#atomicint`).
-    ///
-    /// Panics on signed `i64` overflow without storing a wrapped value.
-    pub fn fetch_add(&self, delta: i64) -> i64 {
-        match self.checked_add_impl(delta, |_, _| {}, |_, _| {}) {
-            Ok((prev, _)) => prev,
-            Err(err) => crate::trap::trap_atomic_overflow("fetchAdd", err.current, err.delta),
-        }
-    }
-
-    /// Fallible variant of [`Self::add`] returning `Err(AtomicOverflowError)`
-    /// without modifying the stored value if `current + delta` overflows `i64`.
-    pub fn try_add(&self, delta: i64) -> Result<i64, AtomicOverflowError> {
+    #[inline]
+    fn try_add(&self, delta: i64) -> Result<i64, AtomicOverflowError> {
         self.checked_add_impl(delta, |_, _| {}, |_, _| {})
             .map(|(_, next)| next)
     }
 
-    /// Fallible variant of [`Self::fetch_add`] returning
-    /// `Err(AtomicOverflowError)` without modifying the stored value if
-    /// `current + delta` overflows `i64`.
-    pub fn try_fetch_add(&self, delta: i64) -> Result<i64, AtomicOverflowError> {
+    #[inline]
+    fn try_fetch_add(&self, delta: i64) -> Result<i64, AtomicOverflowError> {
         self.checked_add_impl(delta, |_, _| {}, |_, _| {})
             .map(|(prev, _)| prev)
-    }
-
-    /// Deterministic test hook for forcing CAS retries and post-CAS pauses
-    /// (historical design archive: `book/plan.md` lines 508–512).
-    ///
-    /// `before_cas(attempt_index, observed_current)` runs right before each
-    /// `compare_exchange` attempt; `after_cas(prev, next)` runs immediately
-    /// after the winning CAS succeeds and before returning to the caller.
-    pub fn add_with_hooks<B, A>(&self, delta: i64, before_cas: B, after_cas: A) -> i64
-    where
-        B: FnMut(usize, i64),
-        A: FnOnce(i64, i64),
-    {
-        match self.checked_add_impl(delta, before_cas, after_cas) {
-            Ok((_, next)) => next,
-            Err(err) => crate::trap::trap_atomic_overflow("add", err.current, err.delta),
-        }
-    }
-
-    /// Deterministic test hook variant of [`Self::fetch_add`].
-    pub fn fetch_add_with_hooks<B, A>(&self, delta: i64, before_cas: B, after_cas: A) -> i64
-    where
-        B: FnMut(usize, i64),
-        A: FnOnce(i64, i64),
-    {
-        match self.checked_add_impl(delta, before_cas, after_cas) {
-            Ok((prev, _)) => prev,
-            Err(err) => crate::trap::trap_atomic_overflow("fetchAdd", err.current, err.delta),
-        }
     }
 
     fn checked_add_impl<B, A>(
@@ -125,7 +65,7 @@ impl AtomicInt {
         A: FnOnce(i64, i64),
     {
         let mut attempt = 0usize;
-        let mut current = self.inner.load(Ordering::SeqCst);
+        let mut current = self.0.load(Ordering::SeqCst);
         loop {
             let Some(next) = current.checked_add(delta) else {
                 return Err(AtomicOverflowError { current, delta });
@@ -133,7 +73,7 @@ impl AtomicInt {
             before_cas(attempt, current);
             attempt += 1;
             match self
-                .inner
+                .0
                 .compare_exchange(current, next, Ordering::SeqCst, Ordering::SeqCst)
             {
                 Ok(prev) => {
@@ -148,6 +88,98 @@ impl AtomicInt {
     }
 }
 
+/// Shareable handle to a sequentially consistent checked `Int` (`i64`) counter.
+///
+/// Cloning the handle produces an alias pointing to the same underlying atomic
+/// counter (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`).
+#[derive(Clone, Debug)]
+pub struct AtomicInt {
+    inner: Arc<AtomicSlot>,
+}
+
+impl AtomicInt {
+    /// Creates a fresh counter initialized to `initial`.
+    pub fn new(initial: i64) -> Self {
+        Self {
+            inner: Arc::new(AtomicSlot::new(initial)),
+        }
+    }
+
+    /// Reads the current value with `Ordering::SeqCst`.
+    pub fn read(&self) -> i64 {
+        self.inner.read()
+    }
+
+    /// Stores `value` with `Ordering::SeqCst`.
+    pub fn store(&self, value: i64) {
+        self.inner.store(value);
+    }
+
+    /// Atomically adds `delta`, checking signed overflow before storing, and
+    /// returns the **new** value (`guide/src/stdlib/sync.md#atomicint`).
+    ///
+    /// Panics on signed `i64` overflow without storing a wrapped value.
+    pub fn add(&self, delta: i64) -> i64 {
+        match self.inner.try_add(delta) {
+            Ok(next) => next,
+            Err(err) => crate::trap::trap_atomic_overflow("add", err.current, err.delta),
+        }
+    }
+
+    /// Atomically adds `delta`, checking signed overflow before storing, and
+    /// returns the **previous** value (`guide/src/stdlib/sync.md#atomicint`).
+    ///
+    /// Panics on signed `i64` overflow without storing a wrapped value.
+    pub fn fetch_add(&self, delta: i64) -> i64 {
+        match self.inner.try_fetch_add(delta) {
+            Ok(prev) => prev,
+            Err(err) => crate::trap::trap_atomic_overflow("fetchAdd", err.current, err.delta),
+        }
+    }
+
+    /// Fallible variant of [`Self::add`] returning `Err(AtomicOverflowError)`
+    /// without modifying the stored value if `current + delta` overflows `i64`.
+    pub fn try_add(&self, delta: i64) -> Result<i64, AtomicOverflowError> {
+        self.inner.try_add(delta)
+    }
+
+    /// Fallible variant of [`Self::fetch_add`] returning
+    /// `Err(AtomicOverflowError)` without modifying the stored value if
+    /// `current + delta` overflows `i64`.
+    pub fn try_fetch_add(&self, delta: i64) -> Result<i64, AtomicOverflowError> {
+        self.inner.try_fetch_add(delta)
+    }
+
+    /// Deterministic test hook for forcing CAS retries and post-CAS pauses
+    /// (historical design archive: `book/plan.md` lines 508–512).
+    ///
+    /// `before_cas(attempt_index, observed_current)` runs right before each
+    /// `compare_exchange` attempt; `after_cas(prev, next)` runs immediately
+    /// after the winning CAS succeeds and before returning to the caller.
+    pub fn add_with_hooks<B, A>(&self, delta: i64, before_cas: B, after_cas: A) -> i64
+    where
+        B: FnMut(usize, i64),
+        A: FnOnce(i64, i64),
+    {
+        match self.inner.checked_add_impl(delta, before_cas, after_cas) {
+            Ok((_, next)) => next,
+            Err(err) => crate::trap::trap_atomic_overflow("add", err.current, err.delta),
+        }
+    }
+
+    /// Deterministic test hook variant of [`Self::fetch_add`].
+    pub fn fetch_add_with_hooks<B, A>(&self, delta: i64, before_cas: B, after_cas: A) -> i64
+    where
+        B: FnMut(usize, i64),
+        A: FnOnce(i64, i64),
+    {
+        match self.inner.checked_add_impl(delta, before_cas, after_cas) {
+            Ok((prev, _)) => prev,
+            Err(err) => crate::trap::trap_atomic_overflow("fetchAdd", err.current, err.delta),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // C ABI exports matching `finch_abi::symbols`
 // ---------------------------------------------------------------------------
@@ -156,21 +188,22 @@ impl AtomicInt {
 /// single stable object. The last release destroys the payload once.
 pub type RtAtomic = ObjHeader;
 
-static ATOMIC_DESC: HandleDesc<AtomicInt> = HandleDesc::new(0x4649_4E43_485F_4154);
+static ATOMIC_DESC: HandleDesc<AtomicSlot> = HandleDesc::new(0x4649_4E43_485F_4154);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_atomic_new(initial: i64) -> *mut RtAtomic {
-    new_handle(&ATOMIC_DESC, AtomicInt::new(initial))
+    new_handle(&ATOMIC_DESC, AtomicSlot::new(initial))
 }
 
 /// # Safety
 /// The caller holds a live counter for the duration of the returned borrow.
 // SAFETY: Callers hold a pin on a counter created by rt_atomic_new.
 // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
-unsafe fn counter<'a>(atomic: *const RtAtomic) -> &'a AtomicInt {
+#[inline]
+unsafe fn counter<'a>(atomic: *const RtAtomic) -> &'a AtomicSlot {
     // SAFETY: The caller holds the allocation alive, including its payload.
     // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
-    match unsafe { handle_ref::<AtomicInt>(atomic, &ATOMIC_DESC) } {
+    match unsafe { handle_ref::<AtomicSlot>(atomic, &ATOMIC_DESC) } {
         Some(counter) => counter,
         None => std::process::abort(),
     }

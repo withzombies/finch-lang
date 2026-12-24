@@ -16,15 +16,15 @@ macro_rules! acquire_final_release {
 }
 
 pub(crate) mod actors;
-pub(crate) mod claim;
 pub mod cycles;
+pub mod destroy;
 pub mod header;
+pub(crate) mod obj_claim;
 pub mod outcome;
 pub(crate) mod publication;
 pub(crate) mod retire;
 pub mod rt_handle;
 pub mod weak;
-pub mod worklist;
 
 pub use cycles::{
     DEFAULT_CYCLE_THRESHOLD, TaskSuspectList, collect_cycles_current, flush_suspects_current,

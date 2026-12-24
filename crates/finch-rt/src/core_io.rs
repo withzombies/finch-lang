@@ -117,6 +117,17 @@ fn trap_message_keeps_unicode_and_full_line_numbers() {
     );
 }
 
+#[test]
+fn stack_integer_formatters_match_display() {
+    let mut buf = [0u8; 20];
+    for val in [0i64, 1, -1, 42, -42, i64::MIN, i64::MAX] {
+        assert_eq!(format_i64_stack(val, &mut buf), val.to_string());
+    }
+    for val in [0u64, 1, 42, u64::MAX] {
+        assert_eq!(format_u64_stack(val, &mut buf), val.to_string());
+    }
+}
+
 /// Decodes an optional `(ptr, len)` UTF-8 byte pair for trap diagnostics.
 /// A null pointer always denotes an absent diagnostic.
 ///
@@ -134,6 +145,52 @@ pub(crate) unsafe fn decode_diag_str<'a>(ptr: *const u8, len: usize) -> &'a str 
     core::str::from_utf8(bytes).unwrap_or("<non-utf8>")
 }
 
+/// Formats `val` in base 10 into a stack buffer with zero heap allocation.
+#[inline]
+pub(crate) fn format_u64_stack(mut val: u64, buf: &mut [u8; 20]) -> &str {
+    let mut pos = buf.len();
+    loop {
+        pos = pos.saturating_sub(1);
+        if let Some(slot) = buf.get_mut(pos) {
+            *slot = b'0' + (val % 10) as u8;
+        }
+        val /= 10;
+        if val == 0 {
+            break;
+        }
+    }
+    buf.get(pos..)
+        .and_then(|s| core::str::from_utf8(s).ok())
+        .unwrap_or("0")
+}
+
+/// Formats `val` in base 10 into a stack buffer with zero heap allocation.
+#[inline]
+pub(crate) fn format_i64_stack(val: i64, buf: &mut [u8; 20]) -> &str {
+    let neg = val < 0;
+    let mut mag = val.unsigned_abs();
+    let mut pos = buf.len();
+    loop {
+        pos = pos.saturating_sub(1);
+        if let Some(slot) = buf.get_mut(pos) {
+            *slot = b'0' + (mag % 10) as u8;
+        }
+        mag /= 10;
+        if mag == 0 {
+            break;
+        }
+    }
+    if neg {
+        pos = pos.saturating_sub(1);
+        if let Some(slot) = buf.get_mut(pos) {
+            *slot = b'-';
+        }
+    }
+    buf.get(pos..)
+        .and_then(|s| core::str::from_utf8(s).ok())
+        .unwrap_or("0")
+}
+
 /// Prints a signed 64-bit integer followed by `\n`.
 ///
 /// # Safety
@@ -141,7 +198,8 @@ pub(crate) unsafe fn decode_diag_str<'a>(ptr: *const u8, len: usize) -> &'a str 
 #[unsafe(no_mangle)]
 // KANI: proof_core_io_print_c_abi_null_and_primitives
 pub unsafe extern "C" fn rt_print_i64(val: i64) {
-    write_line(&val.to_string());
+    let mut buf = [0u8; 20];
+    write_line(format_i64_stack(val, &mut buf));
 }
 
 /// Prints an unsigned 64-bit integer followed by `\n`.
@@ -151,7 +209,8 @@ pub unsafe extern "C" fn rt_print_i64(val: i64) {
 #[unsafe(no_mangle)]
 // KANI: proof_core_io_print_c_abi_null_and_primitives
 pub unsafe extern "C" fn rt_print_u64(val: u64) {
-    write_line(&val.to_string());
+    let mut buf = [0u8; 20];
+    write_line(format_u64_stack(val, &mut buf));
 }
 
 /// Prints an IEEE-754 64-bit floating-point value followed by `\n`.

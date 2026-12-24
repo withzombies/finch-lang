@@ -332,6 +332,55 @@ pub(super) fn proof_batteries_wire_read_and_alloc_u8_array() {
         assert_eq!(result[2], b1);
         array_free_storage_only(replacement);
 
+        // 3b. Exercise `alloc_u8_array_slices`, `try_alloc_u8_array_with`,
+        // `try_alloc_u8_array_truncating`, `wire_ok_try_with`, and `U8ArrayBuilder`.
+        let sliced =
+            crate::batteries::wire::alloc_u8_array_slices(&[&prefix, &payload[..1], &payload[1..]]);
+        assert!(!sliced.is_null());
+        assert_eq!(
+            Input::from_slot(&sliced.cast_const()).bytes(),
+            &[p0, b0, b1]
+        );
+        array_free_storage_only(sliced);
+
+        let filled = crate::batteries::wire::try_alloc_u8_array_with::<()>(2, |buf| {
+            buf[0] = b0;
+            buf[1] = b1;
+            Ok(())
+        });
+        assert!(filled.is_ok());
+        if let Ok(obj) = filled {
+            assert_eq!(Input::from_slot(&obj.cast_const()).bytes(), &[b0, b1]);
+            array_free_storage_only(obj);
+        }
+
+        let err_alloc = crate::batteries::wire::try_alloc_u8_array_truncating::<u8>(2, |_| Err(7));
+        assert_eq!(err_alloc, Err(7));
+
+        let ok_empty = crate::batteries::wire::try_alloc_u8_array_truncating::<()>(2, |_| Ok(0));
+        assert!(matches!(ok_empty, Ok(p) if p.is_null()));
+
+        let wire = crate::batteries::wire::wire_ok_try_with::<()>(2, |buf| {
+            buf[0] = b0;
+            buf[1] = b1;
+            Ok(())
+        });
+        if let Ok(obj) = wire {
+            assert_eq!(Input::from_slot(&obj.cast_const()).bytes(), &[1, b0, b1]);
+            array_free_storage_only(obj);
+        }
+
+        let mut builder = crate::batteries::wire::U8ArrayBuilder::with_capacity(2);
+        builder.extend_from_slice(&prefix);
+        builder.extend_from_slice(&payload);
+        assert_eq!(builder.len(), 3);
+        let built = builder.finish();
+        assert_eq!(Input::from_slot(&built.cast_const()).bytes(), &[p0, b0, b1]);
+        array_free_storage_only(built);
+        let mut dropped = crate::batteries::wire::U8ArrayBuilder::with_capacity(2);
+        dropped.extend_from_slice(&prefix);
+        drop(dropped);
+
         // 4. Non-u8 array (`elem_size == 8`) must safely return empty slice, never OOB.
         let i64_ops = array_elem_ops_copy::<i64>();
         let i64_arr = alloc_array_buffer(2, i64_ops);

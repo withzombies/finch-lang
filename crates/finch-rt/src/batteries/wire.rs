@@ -7,13 +7,20 @@
 //! operation and wire encoding invariant is verified directly by Kani (CBMC)
 //! and Miri (Stacked + Tree Borrows).
 
-use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
+use finch_abi::{BufferHeader, ObjHeader};
 
 use crate::collections::array::{
-    ARRAY_ACYCLIC_TYPE_ID, ARRAY_CYCLIC_TYPE_ID, alloc_array_buffer, array_elem_ops_copy,
-    array_elem_ptr, array_meta_ptr, fill,
+    ARRAY_ACYCLIC_TYPE_ID, ARRAY_CYCLIC_TYPE_ID, array_elem_ptr, array_meta_ptr,
 };
-use crate::collections::elem::Transfer;
+pub(crate) use crate::collections::array::{
+    U8ArrayBuilder, alloc_u8_array, alloc_u8_array_from_parts, alloc_u8_array_parts,
+    alloc_u8_array_slices, try_alloc_u8_array_truncating, try_alloc_u8_array_with,
+};
+
+/// Wire response status tag for errors (`[0u8, err_code_u8, ..utf8_msg]`).
+pub const WIRE_ERR: u8 = 0;
+/// Wire response status tag for success (`[1u8, ..payload]`).
+pub const WIRE_OK: u8 = 1;
 
 /// Error code for AEAD authentication failure (`[0, 1, .."authentication failed"]`).
 pub const ERR_AUTH_FAILED: u8 = 1;
@@ -63,51 +70,52 @@ impl RegexFlags {
 // Buffer Allocation Kernels (Verified Directly by Kani & Miri)
 // ---------------------------------------------------------------------------
 
-fn array_len(parts: &[&[u8]; 3]) -> Option<usize> {
-    let total = parts[0]
-        .len()
-        .checked_add(parts[1].len())?
-        .checked_add(parts[2].len())?;
-    (total != 0).then_some(total)
-}
-
-/// Copy up to three slices into a new Finch byte array without an
-/// intermediate vector. An append needs two slices. A replacement within a
-/// value also keeps a suffix.
-pub(crate) fn alloc_u8_array_parts(parts: [&[u8]; 3]) -> *mut ObjHeader {
-    let Some(total) = array_len(&parts) else {
-        return EMPTY_BUFFER_HANDLE.cast();
-    };
-    let ops = array_elem_ops_copy::<u8>();
-    let bytes = alloc_array_buffer(total, ops);
-    for part in parts.iter().filter(|part| !part.is_empty()) {
-        // SAFETY: The new byte array has no other owner and room for each
-        // part, which is initialized and lies outside it.
-        // KANI: proof_batteries_wire_read_and_alloc_u8_array
-        unsafe { fill(bytes, &ops, part.as_ptr(), part.len(), Transfer::Copy) };
-    }
-    bytes.cast()
-}
-
-pub(crate) fn alloc_u8_array_from_parts(prefix: &[u8], payload: &[u8]) -> *mut ObjHeader {
-    alloc_u8_array_parts([prefix, payload, &[]])
-}
-
-/// Allocate a Finch byte array by copying a single slice.
-pub(crate) fn alloc_u8_array(bytes: &[u8]) -> *mut ObjHeader {
+/// Allocates a new RC=1 Finch `[UInt8]` (`BufferHeader`, `elem_size = 1`)
+/// containing exact `bytes`. Returns `EMPTY_BUFFER_HANDLE` (`null`) when empty.
+pub fn alloc_u8_array_handle(bytes: &[u8]) -> *mut ObjHeader {
     alloc_u8_array_from_parts(&[], bytes)
 }
 
-/// Allocates a wire success response `[1u8, ..payload]` as an RC=1 Finch `[UInt8]`.
-#[cfg(any(kani, feature = "kani-check", feature = "batteries", test))]
-pub(crate) fn wire_ok(payload: &[u8]) -> *mut ObjHeader {
-    alloc_u8_array_from_parts(&[1u8], payload)
+/// Allocates a wire success response `[WIRE_OK, ..payload]` as an RC=1 Finch `[UInt8]`.
+pub fn alloc_ok_wire(payload: &[u8]) -> *mut ObjHeader {
+    alloc_u8_array_from_parts(&[WIRE_OK], payload)
 }
 
-/// Allocates a wire error response `[0u8, err_code, ..utf8_msg]` as an RC=1 Finch `[UInt8]`.
+/// Allocates a wire error response `[WIRE_ERR, err_code, ..utf8_msg]` as an RC=1 Finch `[UInt8]`.
+pub fn alloc_err_wire(err_code: u8, msg: &str) -> *mut ObjHeader {
+    alloc_u8_array_from_parts(&[WIRE_ERR, err_code], msg.as_bytes())
+}
+
+/// Allocates a wire success response `[WIRE_OK, ..payload]` as an RC=1 Finch `[UInt8]`.
+#[cfg(any(kani, feature = "kani-check", feature = "batteries", test))]
+pub(crate) fn wire_ok(payload: &[u8]) -> *mut ObjHeader {
+    alloc_ok_wire(payload)
+}
+
+/// Allocates a wire success response `[WIRE_OK, ..filled]` directly inside one
+/// `BufferHeader` and lets `fill_fn` write the payload slice in place.
+#[cfg(any(kani, feature = "kani-check", feature = "batteries", test))]
+pub(crate) fn wire_ok_try_with<E>(
+    payload_len: usize,
+    fill_fn: impl FnOnce(&mut [u8]) -> Result<(), E>,
+) -> Result<*mut ObjHeader, E> {
+    let Some(total) = 1usize.checked_add(payload_len) else {
+        fill_fn(&mut [])?;
+        return Ok(alloc_ok_wire(&[]));
+    };
+    try_alloc_u8_array_with(total, |buf| {
+        if let Some((tag, payload)) = buf.split_first_mut() {
+            *tag = WIRE_OK;
+            fill_fn(payload)?;
+        }
+        Ok(())
+    })
+}
+
+/// Allocates a wire error response `[WIRE_ERR, err_code, ..utf8_msg]` as an RC=1 Finch `[UInt8]`.
 #[cfg(any(kani, feature = "kani-check", feature = "batteries", test))]
 pub(crate) fn wire_err(err_code: u8, msg: &str) -> *mut ObjHeader {
-    alloc_u8_array_from_parts(&[0u8, err_code], msg.as_bytes())
+    alloc_err_wire(err_code, msg)
 }
 
 /// Why a request failed, as [`wire_err`] reports it.
@@ -661,6 +669,7 @@ pub(crate) fn parse_tls_client_config_wire(
 
 /// Encodes `rt_tls_feed_ciphertext` payload:
 /// `[state_u8, out_cipher_len_u32_be, ..out_cipher, plain_len_u32_be, ..plain]`.
+#[cfg(any(kani, feature = "kani-check"))]
 pub(crate) fn encode_tls_io_step_payload(
     state: u8,
     out_cipher: &[u8],
@@ -734,6 +743,44 @@ mod tests {
             rt_rc_dec(ok);
             rt_rc_dec(err);
             rt_rc_dec(s);
+        }
+    }
+
+    #[test]
+    fn miri_single_alloc_wire_builders() {
+        let sliced = alloc_u8_array_slices(&[b"a", b"", b"bc", b"def"]);
+        let ok = wire_ok_try_with::<()>(3, |out| {
+            out.copy_from_slice(b"xyz");
+            Ok(())
+        })
+        .unwrap();
+        let err: Result<*mut ObjHeader, u8> = wire_ok_try_with(4, |_| Err(9));
+        assert_eq!(err, Err(9));
+        let empty = try_alloc_u8_array_truncating::<()>(8, |_| Ok(0)).unwrap();
+        assert!(empty.is_null());
+        let trunc = try_alloc_u8_array_truncating::<()>(8, |out| {
+            out[..3].copy_from_slice(b"123");
+            Ok(3)
+        })
+        .unwrap();
+        let mut builder = U8ArrayBuilder::with_capacity(1);
+        builder.extend_from_slice(b"hello ");
+        builder.extend_from_slice(b"world");
+        assert_eq!(builder.len(), 11);
+        let built = builder.finish();
+        // SAFETY: Each allocated handle is live RC=1 and released once below.
+        unsafe {
+            assert_eq!(Input::from_slot(&sliced.cast_const()).bytes(), b"abcdef");
+            assert_eq!(Input::from_slot(&ok.cast_const()).bytes(), b"\x01xyz");
+            assert_eq!(Input::from_slot(&trunc.cast_const()).bytes(), b"123");
+            assert_eq!(
+                Input::from_slot(&built.cast_const()).bytes(),
+                b"hello world"
+            );
+            rt_rc_dec(sliced);
+            rt_rc_dec(ok);
+            rt_rc_dec(trunc);
+            rt_rc_dec(built);
         }
     }
 }

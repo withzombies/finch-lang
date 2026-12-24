@@ -79,6 +79,17 @@ pub(super) fn tags(raw: usize, next: usize, count: isize) {
         "buffer updates preserve the color"
     );
     assert_eq!(header.tag_bits(), next & 7, "read all three tag bits");
+    let combined = ObjHeader::new_local(selected);
+    combined
+        .tagged_desc
+        .store(pack_tagged_desc(selected, initial, buffered), Relaxed);
+    combined.set_color_and_buffered(color(next), next & 4 != 0);
+    assert_eq!(
+        combined.tag_bits(),
+        next & 7,
+        "combined tag store writes color and buffered together"
+    );
+    assert_eq!(combined.desc_ptr(), selected as *const _);
     assert_eq!(
         header.count.load(Acquire),
         count,

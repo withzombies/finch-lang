@@ -25,6 +25,7 @@ use crate::collections::array::{ElemOps, array_elem_ops_rc, rt_array_get, rt_arr
 use crate::collections::dict::{DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1};
 use crate::collections::set::SetOps;
 use crate::scope::pool::{PoolInner, acquire_slot, current_pool};
+use crate::sharded::Padded;
 use crate::stream::demand::{TURN_INTERVAL, worker_ceiling, worklist_demand};
 use crate::stream::elem_box::{ElemBox, read_ops};
 use crate::stream::lazy::ArraySource;
@@ -66,11 +67,13 @@ pub(crate) fn admit_or_compare<K>(
     Err((key, unseen))
 }
 
+type DedupShard = Padded<Mutex<HashMap<u64, Vec<ElemBox>>>>;
+
 /// 32-shard hash-striped set of owned keys.
 struct DedupSet {
     key_fn: Arc<Closure>,
     set_ops: SetOps,
-    shards: Vec<Mutex<HashMap<u64, Vec<ElemBox>>>>,
+    shards: Vec<DedupShard>,
 }
 
 impl DedupSet {
@@ -391,7 +394,7 @@ impl Source for WorklistSource {
             key_fn: Arc::clone(k),
             set_ops: *set_ops,
             shards: (0..DEDUP_SHARDS)
-                .map(|_| Mutex::new(HashMap::new()))
+                .map(|_| Padded(Mutex::new(HashMap::new())))
                 .collect(),
         });
         let shared = Arc::new(WorklistShared {
@@ -636,7 +639,7 @@ mod tests {
                 eq: eq_with_company,
             },
             shards: (0..DEDUP_SHARDS)
-                .map(|_| Mutex::new(HashMap::new()))
+                .map(|_| Padded(Mutex::new(HashMap::new())))
                 .collect(),
         };
         assert_eq!(set.admit(&ElemBox::scalar(1_i64)), Ok(true));

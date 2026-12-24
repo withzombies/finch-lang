@@ -364,6 +364,31 @@ pub(crate) unsafe fn insert<O: TableOps>(
     }
 }
 
+/// Inserts `entry` if absent or removes it if present using a single hash probe.
+/// Consumes one claim on `buf` and returns the resulting owned handle.
+///
+/// # Safety
+/// The caller transfers its claim on `buf` and supplies an initialized `entry`
+/// matching `ops`.
+// KANI: proof_set_symmetric_difference
+pub(crate) unsafe fn toggle<O: TableOps>(
+    buf: *mut BufferHeader,
+    ops: &O,
+    entry: Entry,
+) -> *mut BufferHeader {
+    // SAFETY: The caller transfers its claim and supplies a matching entry.
+    // KANI: proof_set_symmetric_difference
+    unsafe {
+        let Some(table) = Table::<O>::open(buf) else {
+            return Table::singleton(*ops, entry);
+        };
+        match table.find(entry.key) {
+            Ok(found) => table.remove_at(found),
+            Err(vacant) => table.insert(vacant, entry, 0),
+        }
+    }
+}
+
 /// Adds the entries of `rhs` to `lhs`, consuming one claim on `lhs` and
 /// borrowing `rhs`. The result keeps the storage of a unique `lhs`. An empty
 /// `lhs` takes a claim on `rhs` instead.

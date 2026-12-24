@@ -255,7 +255,7 @@ fn partial(generic: bool) {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         boundary::unexpected_final
     )
 )]
@@ -330,7 +330,7 @@ fn release(shared: bool, generic: bool) {
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, boundary::destroy_leaf)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, boundary::destroy_leaf)
 )]
 pub(super) fn proof_arc_release_dispatch() {
     #[cfg(kani)]

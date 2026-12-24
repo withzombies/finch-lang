@@ -15,7 +15,7 @@ use crate::batteries_sys::fs_rt::{distinct_files, permissions, validate_temp_aff
 /// slice or stall indefinitely. A completed ZIP stream consumes every byte.
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_zip_inflate_progress() {
-    use crate::batteries_sys::zip_step::advance;
+    use crate::batteries::zip_step::advance;
     let available = kani::any::<usize>();
     let capacity = kani::any::<usize>();
     let before = (kani::any::<u64>(), kani::any::<u64>());
@@ -306,7 +306,7 @@ pub(super) fn proof_batt_sys_datetime_and_tz_validation() {
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(8))]
 pub(super) fn proof_streaming_codec_window() {
-    use crate::batteries_sys::codec_input::{Feed, WINDOW, read_size};
+    use crate::batteries::codec_input::{Feed, WINDOW, read_size};
     use std::io::BufRead;
     let input: [u8; 3] = kani::any();
     let consumed: usize = kani::any();

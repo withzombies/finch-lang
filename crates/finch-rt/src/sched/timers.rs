@@ -2,12 +2,13 @@
 //! Inserting or cancelling a later timer needs no kernel registration.
 //! Timer callbacks may themselves add or cancel timers.
 
-use super::padded::Padded;
 use super::park::WakeReason;
-use super::poller_kqueue::{PollError, TimerAction, TimerToken};
+use super::poller::{EnqueueCallback, PollError, RegisteredWaiter, TimerAction, TimerToken};
+use crate::sched::task::Task;
+use crate::sharded::Padded;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Darwin rejects `kevent` waits above signed 32-bit seconds even
@@ -238,6 +239,31 @@ impl TimerQueue {
             }
         }
         Ok(TimerToken { id })
+    }
+
+    pub(super) fn schedule_callback(
+        &self,
+        duration: Duration,
+        callback: Box<dyn FnOnce() + Send + 'static>,
+        wake: impl FnOnce(),
+    ) -> Result<TimerToken, PollError> {
+        self.schedule(duration, TimerAction::Callback(callback), wake)
+    }
+
+    pub(super) fn schedule_waiter(
+        &self,
+        duration: Duration,
+        task: Arc<Task>,
+        wait_gen: u64,
+        on_enqueue: EnqueueCallback,
+        wake: impl FnOnce(),
+    ) -> Result<TimerToken, PollError> {
+        let waiter = RegisteredWaiter {
+            task,
+            wait_gen,
+            on_enqueue,
+        };
+        self.schedule(duration, TimerAction::Wake(waiter), wake)
     }
 
     pub(super) fn cancel(&self, token: TimerToken) {
@@ -501,7 +527,7 @@ pub(super) mod tests {
     // must now interrupt either the system call or its preparation.
     #[cfg(not(miri))]
     pub(crate) fn check_timer_handoff(
-        poller: &crate::sched::poller_kqueue::KqueuePoller,
+        poller: &crate::sched::poller::PlatformPoller,
         queue: &TimerQueue,
     ) {
         use std::sync::Arc;

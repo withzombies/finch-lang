@@ -14,11 +14,11 @@ use crate::batteries::input::{Input, buffer_export};
 use finch_abi::ObjHeader;
 
 #[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
-use crate::batteries_sys::wire_sys::encode_http_response_wire;
+use crate::batteries_sys::wire_sys::encode_http_response_wire_handle;
 use crate::batteries_sys::wire_sys::{
     FS_ERR_INVALID_INPUT, FS_ERR_OTHER, HTTP_VER_1_1, HTTP_VER_2, HTTP_VER_3, HTTP_VER_AUTO,
-    HttpRequestSpec, alloc_err_wire, alloc_u8_array_handle, parse_http_request_wire,
-    validate_http_method, validate_http_url,
+    HttpRequestSpec, alloc_err_wire, parse_http_request_wire, validate_http_method,
+    validate_http_url,
 };
 
 /// libcurl `CURL_HTTP_VERSION_*` constants matching `<curl/curl.h>`.
@@ -244,7 +244,7 @@ mod os_impl {
     use crate::batteries_sys::http_idle::{IdlePool, origin_key};
     use crate::io::deadline::Deadline;
     use crate::sched::native::foreign;
-    use crate::sched::poller_kqueue::PollDirection;
+    use crate::sched::poller::PollDirection;
     use crate::sched::worker::{current_task, yield_current_task};
     use crate::sync::semaphore::{NoPermit, PermitGuard, Semaphore};
 
@@ -706,7 +706,7 @@ mod os_impl {
         method: &str,
         url: &str,
         spec: &HttpRequestSpec<'_>,
-    ) -> Result<Vec<u8>, (u8, String)> {
+    ) -> Result<*mut ObjHeader, (u8, String)> {
         // Released after the session is idle again, so the next request can take it.
         let (_permit, timeout_ms) = permit(spec.timeout_ms)?;
         // Curl writes here through pointers until the exchange is dropped. The
@@ -733,7 +733,7 @@ mod os_impl {
                     return Err((FS_ERR_OTHER, why.to_owned()));
                 }
                 foreign(|| {
-                    encode_http_response_wire(status, version, &headers.headers, &body.bytes)
+                    encode_http_response_wire_handle(status, version, &headers.headers, &body.bytes)
                 })
                 .map_err(|m| (FS_ERR_OTHER, m.to_owned()))
             }
@@ -868,7 +868,7 @@ mod os_impl {
         _method: &str,
         _url: &str,
         _spec: &HttpRequestSpec<'_>,
-    ) -> Result<Vec<u8>, (u8, String)> {
+    ) -> Result<*mut ObjHeader, (u8, String)> {
         Err((
             FS_ERR_OTHER,
             "http libcurl C FFI unavailable under Miri/Kani".to_owned(),
@@ -937,7 +937,7 @@ fn http_exchange(method: Input<'_>, url: Input<'_>, req_wire: Input<'_>) -> *mut
     };
     spec.timeout_ms = limit;
     match os_impl::perform_http_exchange(valid_method, valid_url, &spec) {
-        Ok(wire) => alloc_u8_array_handle(&wire),
+        Ok(handle) => handle,
         Err((code, msg)) => alloc_err_wire(code, &msg),
     }
 }

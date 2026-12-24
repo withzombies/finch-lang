@@ -43,7 +43,7 @@ class Site:
 ARC = Path("crates/finch-rt/src/arc")
 REQUIRED_RUNTIME = {
     "crates/finch-rt/src/arc/actors.rs",
-    "crates/finch-rt/src/arc/claim.rs",
+    "crates/finch-rt/src/arc/obj_claim.rs",
     "crates/finch-rt/src/arc/cycles.rs",
     "crates/finch-rt/src/arc/cycles/current.rs",
     "crates/finch-rt/src/arc/cycles/trial.rs",
@@ -53,7 +53,7 @@ REQUIRED_RUNTIME = {
     "crates/finch-rt/src/arc/retire.rs",
     "crates/finch-rt/src/arc/rt_handle.rs",
     "crates/finch-rt/src/arc/weak.rs",
-    "crates/finch-rt/src/arc/worklist.rs",
+    "crates/finch-rt/src/arc/destroy.rs",
     "crates/finch-rt/src/collections/array.rs",
     "crates/finch-rt/src/collections/array_edit.rs",
     "crates/finch-rt/src/collections/buffer.rs",

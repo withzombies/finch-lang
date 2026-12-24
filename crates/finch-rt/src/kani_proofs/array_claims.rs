@@ -1,7 +1,7 @@
 //! The range contract covers the entire usize domain. The caller checks
 //! two consecutive claims from one shared cursor. Kani serializes atomics,
 //! so a native test also races two workers against that same implementation.
-use crate::collections::array_par::shares::{pack, take_first, take_half, unpack};
+use crate::collections::array_par::shares::{Shares, pack, take_first, take_half, unpack};
 use crate::collections::array_par::{chunk_range, claim_chunk};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -89,12 +89,22 @@ fn check_shares(next: u32, end: u32) {
         first == Some((next, pack(next + 1, end))),
         "a worker takes the first item and leaves the others"
     );
+    if end - next == 1 {
+        assert!(half.is_none(), "a sole remaining item stays with its owner");
+        #[cfg(kani)]
+        kani::cover!(true, "sole item stays with its owner");
+        return;
+    }
     let Some((kept, taken)) = half else {
-        panic!("a word with items can be divided");
+        assert!(
+            half.is_some(),
+            "a word with at least two items can be divided"
+        );
+        return;
     };
     let ((from, middle), (start, to)) = (unpack(kept), unpack(taken));
     assert!(
-        from == next && middle == start && to == end && from <= middle,
+        from == next && middle == start && to == end && from < middle,
         "the two halves meet and lose no item"
     );
     assert!(
@@ -103,7 +113,7 @@ fn check_shares(next: u32, end: u32) {
     );
     #[cfg(kani)]
     {
-        kani::cover!(from == middle, "the last item moves");
+        kani::cover!(middle - from == 1, "one item stays with the owner");
         kani::cover!(end == u32::MAX && next == 0, "all indices of a word");
     }
 }
@@ -123,12 +133,70 @@ pub(super) fn proof_array_shares_divide_exactly() {
     for (next, end) in [
         (0, 0),
         (0, 1),
+        (0, 2),
         (3, 10),
         (7, 7),
         (0, u32::MAX),
         (u32::MAX - 1, u32::MAX),
     ] {
         check_shares(next, end);
+    }
+}
+
+fn check_refill_open(lo: usize, count: usize) {
+    let hi = lo + count;
+    let failed = AtomicBool::new(false);
+    let Some(shares) = Shares::new(hi.max(2), 2, 2) else {
+        assert!(hi <= u32::MAX as usize, "bounded indices fit in Shares");
+        return;
+    };
+    shares.put(0, lo, hi);
+    assert_eq!(shares.open_count(), usize::from(count > 0));
+    let stole = shares.refill(1, &failed);
+    assert_eq!(
+        stole,
+        count >= 2,
+        "thieves divide only words with at least two remaining items"
+    );
+    if count == 0 {
+        assert_eq!(shares.open_count(), 0);
+        return;
+    }
+    if count == 1 {
+        assert_eq!(shares.open_count(), 1);
+        assert_eq!(shares.next(0), Some(lo));
+        assert_eq!(shares.open_count(), 0);
+        return;
+    }
+    assert_eq!(shares.open_count(), 2);
+    let mut seen = 0usize;
+    while shares.next(0).is_some() {
+        seen += 1;
+    }
+    assert_eq!(
+        shares.open_count(),
+        1,
+        "open count must stay positive while stolen items remain"
+    );
+    while shares.next(1).is_some() {
+        seen += 1;
+    }
+    assert_eq!(seen, count);
+    assert_eq!(shares.open_count(), 0);
+}
+
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(5))]
+pub(super) fn proof_array_shares_refill_preserves_open_count() {
+    #[cfg(kani)]
+    {
+        let lo: usize = kani::any::<u8>() as usize;
+        let count: usize = kani::any::<usize>() % 4;
+        check_refill_open(lo, count);
+    }
+    #[cfg(not(kani))]
+    for count in 0..=3 {
+        check_refill_open(4, count);
     }
 }
 
@@ -215,6 +283,7 @@ pub(super) fn smoke() {
     proof_array_chunk_contract();
     proof_array_chunk_claims();
     proof_array_shares_divide_exactly();
+    proof_array_shares_refill_preserves_open_count();
 }
 
 #[test]

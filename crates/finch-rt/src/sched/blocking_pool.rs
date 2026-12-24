@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
 use crate::sched::park::{WakeDecision, WakeReason};
-use crate::sched::poller_kqueue::EnqueueCallback;
+use crate::sched::poller::EnqueueCallback;
 use crate::sched::task::Task;
 use crate::sync::bridge::try_callback;
 
@@ -77,14 +77,14 @@ struct JobCompletion<T> {
 
 /// Shared handle to an in-flight or queued blocking job.
 pub struct BlockingJobHandle<T: Send + 'static> {
-    ticket: Option<Arc<()>>,
+    ticket: Option<u64>,
     state: AtomicU8,
     completion: Mutex<JobCompletion<T>>,
     cv: Condvar,
 }
 
 impl<T: Send + 'static> BlockingJobHandle<T> {
-    pub(crate) fn new(ticket: Option<Arc<()>>) -> Arc<Self> {
+    pub(crate) fn new(ticket: Option<u64>) -> Arc<Self> {
         Arc::new(Self {
             ticket,
             state: AtomicU8::new(JOB_QUEUED),
@@ -207,55 +207,63 @@ pub(crate) fn needs_worker(workers: usize, active: usize, queued: usize, limit: 
 type BoxedJob = Box<dyn FnOnce(Option<Dispatch<'_>>) + Send + 'static>;
 
 struct QueuedJob {
-    ticket: Option<Arc<()>>,
+    ticket: Option<u64>,
     run: BoxedJob,
 }
 
 // Only stack-independent wait registrations live here. Jobs and input
 // buffers are built after admission. The head owns the next vacancy,
 // including while resuming from a wake. Abandonment hands it forward.
-pub(crate) struct Admissions<W>(VecDeque<(Arc<()>, Option<W>)>);
+pub(crate) struct Admissions<W> {
+    next_ticket: u64,
+    entries: VecDeque<(u64, Option<W>)>,
+}
 
 impl<W> Admissions<W> {
     pub(crate) fn new() -> Self {
-        Self(VecDeque::new())
+        Self {
+            next_ticket: 1,
+            entries: VecDeque::new(),
+        }
     }
 
-    pub(crate) fn push(&mut self) -> Arc<()> {
-        let ticket = Arc::new(());
-        self.0.push_back((ticket.clone(), None));
+    pub(crate) fn allocate_ticket(&mut self) -> u64 {
+        let ticket = self.next_ticket;
+        self.next_ticket = self.next_ticket.wrapping_add(1);
+        ticket
+    }
+
+    pub(crate) fn push(&mut self) -> u64 {
+        let ticket = self.allocate_ticket();
+        self.entries.push_back((ticket, None));
         ticket
     }
 
     /// A new ticket stands at the end and a granted one at the front. Search
     /// from both sides, so that a long line costs neither of them a full scan.
-    fn position(&self, ticket: &Arc<()>) -> Option<usize> {
-        let is = |i: &usize| {
-            self.0
-                .get(*i)
-                .is_some_and(|(key, _)| Arc::ptr_eq(key, ticket))
-        };
-        let last = self.0.len().checked_sub(1)?;
+    fn position(&self, ticket: &u64) -> Option<usize> {
+        let is = |i: &usize| self.entries.get(*i).is_some_and(|(key, _)| *key == *ticket);
+        let last = self.entries.len().checked_sub(1)?;
         (0..=last / 2).find_map(|i| [i, last - i].into_iter().find(is))
     }
 
-    pub(crate) fn owns(&self, ticket: Option<&Arc<()>>) -> bool {
-        match (ticket, self.0.front()) {
-            (Some(key), Some((head, _))) => Arc::ptr_eq(key, head),
+    pub(crate) fn owns(&self, ticket: Option<&u64>) -> bool {
+        match (ticket, self.entries.front()) {
+            (Some(key), Some((head, _))) => *key == *head,
             (None, None) => true,
             _ => false,
         }
     }
 
-    pub(crate) fn register(&mut self, ticket: &Arc<()>, waiter: Option<W>) {
-        if let Some((_, slot)) = self.position(ticket).and_then(|i| self.0.get_mut(i)) {
+    pub(crate) fn register(&mut self, ticket: &u64, waiter: Option<W>) {
+        if let Some((_, slot)) = self.position(ticket).and_then(|i| self.entries.get_mut(i)) {
             *slot = waiter;
         }
     }
 
-    pub(crate) fn remove(&mut self, ticket: &Arc<()>) {
+    pub(crate) fn remove(&mut self, ticket: &u64) {
         if let Some(i) = self.position(ticket) {
-            self.0.remove(i);
+            self.entries.remove(i);
         }
     }
 
@@ -263,7 +271,9 @@ impl<W> Admissions<W> {
         if !available {
             return None;
         }
-        self.0.front_mut().and_then(|(_, waiter)| waiter.take())
+        self.entries
+            .front_mut()
+            .and_then(|(_, waiter)| waiter.take())
     }
 }
 
@@ -285,7 +295,7 @@ impl PoolQueue {
 /// cancellation after a grant and errors from timer registration.
 pub(crate) struct Admission<'a> {
     pool: &'a BlockingPool,
-    ticket: Arc<()>,
+    ticket: u64,
 }
 
 impl Admission<'_> {
@@ -325,7 +335,7 @@ impl Admission<'_> {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        self.pool.submit_inner(job, Some(self.ticket.clone()), true)
+        self.pool.submit_inner(job, Some(self.ticket), true)
     }
 }
 
@@ -400,7 +410,14 @@ impl BlockingPool {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        self.submit_inner(job, Some(Arc::new(())), false)
+        let ticket = self
+            .queue
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .waiting
+            .allocate_ticket();
+        self.submit_inner(job, Some(ticket), false)
     }
 
     pub(crate) fn admission(&self) -> Admission<'_> {
@@ -424,15 +441,10 @@ impl BlockingPool {
 
     /// The second half of `cancel_queued`, after the caller cancelled the job.
     pub(crate) fn remove_cancelled<T: Send + 'static>(&self, handle: &BlockingJobHandle<T>) {
-        let Some(ticket) = &handle.ticket else { return };
+        let Some(ticket) = handle.ticket else { return };
         let (cancelled, wake) = {
             let mut q = self.queue.0.lock().unwrap_or_else(|e| e.into_inner());
-            let index = q.jobs.iter().position(|entry| {
-                entry
-                    .ticket
-                    .as_ref()
-                    .is_some_and(|key| Arc::ptr_eq(key, ticket))
-            });
+            let index = q.jobs.iter().position(|entry| entry.ticket == Some(ticket));
             (index.and_then(|i| q.jobs.remove(i)), q.next_waiter())
         };
         if let Some(waiter) = wake {
@@ -449,14 +461,14 @@ impl BlockingPool {
     fn submit_inner<T, F>(
         &self,
         job: F,
-        ticket: Option<Arc<()>>,
+        ticket: Option<u64>,
         in_line: bool,
     ) -> Result<Arc<BlockingJobHandle<T>>, BlockingError>
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        let handle = BlockingJobHandle::<T>::new(ticket.clone());
+        let handle = BlockingJobHandle::<T>::new(ticket);
         let handle_for_worker = Arc::clone(&handle);
         let completed_counter = Arc::clone(&self.completed_jobs);
         let skipped_counter = Arc::clone(&self.skipped_cancelled_jobs);
@@ -559,7 +571,7 @@ impl BlockingPool {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .waiting
-            .0
+            .entries
             .len()
     }
 
@@ -596,7 +608,7 @@ impl BlockingPool {
             q.shutdown = true;
             cv.notify_all();
             (
-                std::mem::take(&mut q.waiting.0),
+                std::mem::take(&mut q.waiting.entries),
                 std::mem::take(&mut q.workers),
             )
         };
@@ -885,7 +897,7 @@ mod tests {
             })
             .collect();
         let expected: usize = threads.into_iter().map(|t| t.join().unwrap()).sum();
-        assert!(pool.queue.0.lock().unwrap().waiting.0.is_empty());
+        assert!(pool.queue.0.lock().unwrap().waiting.entries.is_empty());
         assert_eq!(pool.queued_jobs(), 0);
         pool.shutdown();
         assert_eq!(ran.load(Ordering::Relaxed), expected);

@@ -257,15 +257,29 @@ impl<O: TableOps> Table<O> {
     /// may point into this table.
     // KANI: proof_table_edit_claims
     pub(crate) unsafe fn remove(self, key: *const u8) -> *mut BufferHeader {
+        // SAFETY: The caller owns the claim and supplies an initialized key.
+        // KANI: proof_table_edit_claims
+        unsafe {
+            let Ok(found) = self.find(key) else {
+                return self.buf;
+            };
+            self.remove_at(found)
+        }
+    }
+
+    /// Removes the occupied bucket `found`, consuming one claim on this table.
+    /// If it was the last entry, the result is null.
+    ///
+    /// # Safety
+    /// The caller owns the claim and `found` must be an occupied bucket in this table.
+    // KANI: proof_table_edit_claims
+    pub(crate) unsafe fn remove_at(self, found: usize) -> *mut BufferHeader {
         let last = self.len() == 1;
         // SAFETY: Only a table without other owners is changed or freed.
         // Otherwise the remaining entries are copied before the claim that
         // keeps their source alive is released.
         // KANI: proof_table_edit_claims
         unsafe {
-            let Ok(found) = self.find(key) else {
-                return self.buf;
-            };
             if self.can_edit() {
                 self.take_out(found);
                 if !last {

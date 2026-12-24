@@ -356,7 +356,7 @@ const COUNTED_OPS: DictOps = DictOps {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -404,7 +404,7 @@ pub(super) fn proof_table_first_entry() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -463,7 +463,7 @@ pub(super) fn proof_table_growth() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -527,7 +527,7 @@ fn check_edit_claims(shared: bool, removes: bool) {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -586,7 +586,7 @@ pub(super) fn proof_table_copy_one_counted_column() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -659,7 +659,7 @@ unsafe extern "C" fn same_low_bits(lhs: *const u8, rhs: *const u8) -> bool {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]

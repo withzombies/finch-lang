@@ -11,6 +11,7 @@ pub(crate) mod hold;
 pub(crate) mod ids;
 pub(crate) mod interruptions;
 pub(crate) mod monitor;
+pub mod multi_lock;
 pub mod mutex;
 pub mod semaphore;
 pub mod service;
@@ -32,10 +33,12 @@ pub use atomic::{
     AtomicInt, AtomicOverflowError, RtAtomic, rt_atomic_add, rt_atomic_fetch_add, rt_atomic_free,
     rt_atomic_new, rt_atomic_read, rt_atomic_store, rt_module_atomic,
 };
+#[cfg(any(test, kani, feature = "kani-check", feature = "telemetry"))]
+pub use bridge::FakeClock;
 pub use bridge::{
-    CancelMaskGuard, Clock, DefaultSchedulerHooks, FakeClock, Interruption, RuntimeClock,
-    SchedulerHooks, ScopeId, TaskId, TimerHandle, WaitResult, WaiterHandle,
-    register_scheduler_hooks, run_in_fresh_task, scheduler_hooks,
+    CancelMaskGuard, Clock, DefaultSchedulerHooks, Interruption, RuntimeClock, SchedulerHooks,
+    ScopeId, TaskId, TimerHandle, WaitResult, WaiterHandle, register_scheduler_hooks,
+    run_in_fresh_task, scheduler_hooks,
 };
 pub use channel::{
     Channel, ChannelRecvError, ChannelSendError, RtChannel, rt_channel_close, rt_channel_free,

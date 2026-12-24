@@ -270,7 +270,7 @@ pub(super) fn proof_cycle_root_survives() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         crate::kani_proofs::retire::unexpected_final
     )
 )]
@@ -443,7 +443,7 @@ fn task_barriers(due: bool, busy: bool) {
     if busy {
         // Exercise the real worklist guard from inside a final-release hook.
         extern "C" fn poll(_: *mut u8) {
-            assert!(crate::arc::worklist::is_destroying());
+            assert!(crate::arc::destroy::is_destroying());
             collect_if_due();
         }
         static RESOURCE: TypeDesc = TypeDesc {
@@ -480,7 +480,7 @@ fn task_barriers(due: bool, busy: bool) {
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(2))]
 #[cfg_attr(kani, kani::stub(crate::sched::worker::current_task_id, owner))]
-#[cfg_attr(kani, kani::stub(crate::arc::worklist::is_destroying, destroying))]
+#[cfg_attr(kani, kani::stub(crate::arc::destroy::is_destroying, destroying))]
 // Only the canceled (Black) header remains in the list. Entering graph
 // traversal or releasing a nonempty group violates this scenario.
 #[cfg_attr(kani, kani::stub(crate::arc::cycles::Trial::trace, reject_walk))]

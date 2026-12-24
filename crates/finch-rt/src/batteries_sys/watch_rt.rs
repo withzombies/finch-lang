@@ -185,7 +185,7 @@ impl Backend {
     }
 }
 
-use crate::batteries_sys::wire_sys::{WATCH_KIND_RESCAN, fs_error_code};
+use crate::batteries_sys::wire_sys::{WATCH_KIND_RESCAN, alloc_fs_io_err_wire, check_cancel};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -209,26 +209,13 @@ impl Subscription {
                 "expected at least one path and a capacity between 1 and 65536",
             ));
         }
-        Self::check_cancel()?;
+        check_cancel()?;
         let backend = Mutex::new(Backend::open(paths)?);
         Ok(Self {
             backend,
             capacity: capacity as usize,
             closed: AtomicBool::new(false),
         })
-    }
-
-    fn check_cancel() -> io::Result<()> {
-        if crate::scope::deadline::expired() {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        if crate::sched::current_task().is_some_and(|t| t.park.is_cancel_active()) {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "watch cancelled",
-            ));
-        }
-        Ok(())
     }
 
     fn poll(&self, timeout_ms: i64) -> io::Result<Vec<WatchEventRecord>> {
@@ -240,7 +227,7 @@ impl Subscription {
         let started = Instant::now();
         let mut batch = Batch::new(self.capacity);
         loop {
-            Self::check_cancel()?;
+            check_cancel()?;
             if self.closed.load(Ordering::Acquire) {
                 return Err(io::Error::other("closed watch"));
             }
@@ -281,15 +268,8 @@ fn encode_result(result: io::Result<Vec<WatchEventRecord>>) -> *mut ObjHeader {
             Ok(encoded) => alloc_u8_array_handle(&encoded),
             Err(msg) => alloc_err_wire(FS_ERR_OTHER, msg),
         },
-        Err(error) => fs_error(error),
+        Err(error) => alloc_fs_io_err_wire(error),
     }
-}
-
-fn fs_error(error: io::Error) -> *mut ObjHeader {
-    alloc_err_wire(
-        fs_error_code(error.kind(), error.raw_os_error()),
-        &error.to_string(),
-    )
 }
 
 buffer_export! {
@@ -327,7 +307,7 @@ fn watch_open(paths_wire: Input<'_>, capacity: i64) -> *mut ObjHeader {
             wire[1..].copy_from_slice(&id.to_be_bytes());
             alloc_u8_array_handle(&wire)
         }
-        Err(error) => fs_error(error),
+        Err(error) => alloc_fs_io_err_wire(error),
     }
 }
 

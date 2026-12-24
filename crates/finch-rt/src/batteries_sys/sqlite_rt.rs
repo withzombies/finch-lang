@@ -165,7 +165,7 @@ pub(crate) fn sqlite_busy_cap(local: i32, left_ms: Option<i64>, task_waits: bool
 mod os_impl {
     use std::cell::{Cell, RefCell};
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
-    use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+    use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
     use crate::batteries::registry::Registry;
     use crate::batteries_sys::sqlite_place as place;
@@ -524,7 +524,79 @@ mod os_impl {
         }
     }
 
-    static CONNECTIONS: Registry<Arc<Mutex<SqliteConn>>> = Registry::new();
+    struct SharedConn {
+        busy: Mutex<bool>,
+        released: Condvar,
+        conn: Mutex<SqliteConn>,
+    }
+
+    struct BusyGuard<'a>(&'a SharedConn);
+
+    impl Drop for BusyGuard<'_> {
+        fn drop(&mut self) {
+            let mut busy = self.0.busy.lock().unwrap_or_else(|e| e.into_inner());
+            *busy = false;
+            self.0.released.notify_one();
+        }
+    }
+
+    struct ConnGuard<'a> {
+        // Declared before `_busy` so the inner mutex unlocks before signaling waiters.
+        guard: MutexGuard<'a, SqliteConn>,
+        _busy: BusyGuard<'a>,
+    }
+
+    impl core::ops::Deref for ConnGuard<'_> {
+        type Target = SqliteConn;
+
+        fn deref(&self) -> &SqliteConn {
+            &self.guard
+        }
+    }
+
+    impl core::ops::DerefMut for ConnGuard<'_> {
+        fn deref_mut(&mut self) -> &mut SqliteConn {
+            &mut self.guard
+        }
+    }
+
+    impl SharedConn {
+        fn new(conn: SqliteConn) -> Self {
+            Self {
+                busy: Mutex::new(false),
+                released: Condvar::new(),
+                conn: Mutex::new(conn),
+            }
+        }
+
+        fn lock_unbounded(&self) -> Result<ConnGuard<'_>, (u8, String)> {
+            let mut busy = self.busy.lock().map_err(|_| lock_poisoned())?;
+            while *busy {
+                busy = self.released.wait(busy).map_err(|_| lock_poisoned())?;
+            }
+            *busy = true;
+            drop(busy);
+            let _busy = BusyGuard(self);
+            let guard = self.conn.lock().map_err(|_| lock_poisoned())?;
+            Ok(ConnGuard { guard, _busy })
+        }
+    }
+
+    fn lock_poisoned() -> (u8, String) {
+        (
+            SQL_BRIDGE_FAILURE,
+            "sqlite connection lock poisoned".to_owned(),
+        )
+    }
+
+    fn cancelled() -> (u8, String) {
+        // SAFETY: `sqlite3_errstr` returns a static NUL-terminated string.
+        // KANI: proof_batt_sys_sqlite_tlv_and_flags
+        let msg = unsafe { read_db_errmsg(core::ptr::null_mut(), SQLITE_INTERRUPT) };
+        (sqlite_rc_to_u8(SQLITE_INTERRUPT), msg)
+    }
+
+    static CONNECTIONS: Registry<Arc<SharedConn>> = Registry::new();
 
     /// The latest error of `db`, which a call has just reported as `rc`.
     ///
@@ -641,7 +713,7 @@ mod os_impl {
         // KANI: proof_batt_sys_sqlite_tlv_and_flags
         unsafe { sqlite3_update_hook(raw, note_change, core::ptr::null_mut()) };
         CONNECTIONS
-            .open(Arc::new(Mutex::new(SqliteConn {
+            .open(Arc::new(SharedConn::new(SqliteConn {
                 // SAFETY: The database is open, and only this value closes it.
                 // KANI: proof_sqlite_open_statement
                 conn: unsafe { Connection::new(raw) },
@@ -738,7 +810,7 @@ mod os_impl {
     /// SQLite leaves autocommit mode for as long as a transaction is open.
     pub(super) fn in_transaction(db_id: i64) -> Option<bool> {
         let conn_arc = CONNECTIONS.get(db_id)?;
-        let conn = conn_arc.lock().ok()?;
+        let conn = conn_arc.lock_unbounded().ok()?;
         // SAFETY: The registry entry keeps the handle open and its mutex is held.
         // KANI: proof_batt_sys_sqlite_tlv_and_flags
         Some(unsafe { sqlite3_get_autocommit(conn.conn.db()) } == 0)
@@ -812,32 +884,56 @@ mod os_impl {
             .collect()
     }
 
-    /// Waits for the connection, at most until the task's deadline. Nobody
+    /// Waits for the connection via `Condvar::wait_timeout`, honoring the
+    /// task's deadline, cancellation, and the 1ms worker trial budget. Nobody
     /// reads a statement that is still open here, because the task whose turn
     /// it is has the connection to itself.
-    fn lock(shared: &Mutex<SqliteConn>) -> Result<MutexGuard<'_, SqliteConn>, (u8, String)> {
-        let poisoned = || {
-            (
-                SQL_BRIDGE_FAILURE,
-                "sqlite connection lock poisoned".to_owned(),
-            )
-        };
-        let Some(deadline) = place::limit() else {
-            return shared.lock().map_err(|_| poisoned());
-        };
-        loop {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            if left.is_zero() {
+    fn lock(shared: &SharedConn) -> Result<ConnGuard<'_>, (u8, String)> {
+        const CANCEL_POLL: std::time::Duration = std::time::Duration::from_millis(2);
+        let mut busy = shared.busy.lock().map_err(|_| lock_poisoned())?;
+        while *busy {
+            if place::is_expired() {
                 return Err(expired());
             }
-            match shared.try_lock() {
-                Ok(conn) => return Ok(conn),
-                Err(TryLockError::Poisoned(_)) => return Err(poisoned()),
-                Err(TryLockError::WouldBlock) => {
-                    std::thread::sleep(left.min(std::time::Duration::from_millis(1)));
-                }
+            if place::is_stopped() {
+                return Err(cancelled());
             }
+            if place::must_move() {
+                return Err(begin_again());
+            }
+            let now = std::time::Instant::now();
+            let mut wait = CANCEL_POLL;
+            if let Some(deadline) = place::limit() {
+                let left = deadline.saturating_duration_since(now);
+                if left.is_zero() {
+                    return Err(expired());
+                }
+                wait = wait.min(left);
+            }
+            if let Some(move_at) = place::moves_at() {
+                let left = move_at.saturating_duration_since(now);
+                if left.is_zero() {
+                    return Err(begin_again());
+                }
+                wait = wait.min(left);
+            }
+            let (next_busy, _) = shared
+                .released
+                .wait_timeout(busy, wait)
+                .map_err(|_| lock_poisoned())?;
+            busy = next_busy;
         }
+        if place::is_expired() {
+            return Err(expired());
+        }
+        if place::is_stopped() {
+            return Err(cancelled());
+        }
+        *busy = true;
+        drop(busy);
+        let _busy = BusyGuard(shared);
+        let guard = shared.conn.lock().map_err(|_| lock_poisoned())?;
+        Ok(ConnGuard { guard, _busy })
     }
 
     /// Prepares the statement at `offset` for `given` values, or as a part of a
@@ -1286,7 +1382,7 @@ mod os_impl {
     /// Ends the statement of a cancelled reader, unless another one is open now.
     pub(super) fn rows_end(db_id: i64, number: i64) {
         if let Some(shared) = CONNECTIONS.get(db_id)
-            && let Ok(mut conn) = shared.lock()
+            && let Ok(mut conn) = shared.lock_unbounded()
         {
             drop(conn.conn.take(number));
         }
@@ -1336,6 +1432,109 @@ mod os_impl {
             assert!(run("INSERT INTO birds VALUES (abs(?1))", Some(1), &[i64::MIN]).is_err());
             assert_eq!(run("INSERT INTO birds VALUES (abs(?1))", Some(1), &[8])?, 1);
             close_db(id)
+        }
+
+        #[test]
+        fn contended_lock_relocates_worker_trial_and_honors_cancellation_without_deadline() {
+            use crate::sched::task::{Task, TaskId};
+            use std::time::{Duration, Instant};
+
+            let id = open_db(":memory:", map_sqlite_open_flags(2).unwrap_or(0)).unwrap();
+            let shared = CONNECTIONS.get(id).unwrap();
+
+            // Hold the connection on this thread while testing trial relocation
+            // and cancellation on a waiter thread WITHOUT any scope deadline.
+            let held = lock(&shared).unwrap();
+
+            // 1. Worker trial budget expires -> `Err((SQL_BRIDGE_MOVE, _))` within ~1ms
+            // instead of blocking the Finch worker OS thread.
+            let shared_for_trial = Arc::clone(&shared);
+            let start = Instant::now();
+            let trial_err = std::thread::spawn(move || {
+                place::with_test_trial(Duration::from_millis(1), || lock(&shared_for_trial).err())
+            })
+            .join()
+            .unwrap();
+            assert_eq!(trial_err.map(|(c, _)| c), Some(SQL_BRIDGE_MOVE));
+            assert!(start.elapsed() < Duration::from_secs(2));
+
+            // 2. Cancelled task without a deadline aborts the connection wait promptly.
+            extern "C" fn noop_trampoline(_: *mut c_void) -> ! {
+                std::process::abort()
+            }
+            let task = Task::new_with_id(TaskId(9001), Box::new(|| {}), noop_trampoline).unwrap();
+            let task_for_cancel = Arc::clone(&task);
+            let shared_for_cancel = Arc::clone(&shared);
+            let waiter = std::thread::spawn(move || {
+                place::with_test_caller(task_for_cancel, None, || lock(&shared_for_cancel).err())
+            });
+            std::thread::sleep(Duration::from_millis(5));
+            let _ = task.park.request_cancel(0);
+            let cancel_err = waiter.join().unwrap();
+            assert_eq!(
+                cancel_err.map(|(c, _)| c),
+                Some(sqlite_rc_to_u8(SQLITE_INTERRUPT))
+            );
+
+            // 3. Releasing `held` wakes a queued `lock` waiter immediately via Condvar.
+            let shared_for_wake = Arc::clone(&shared);
+            let woke = std::thread::spawn(move || lock(&shared_for_wake).is_ok());
+            std::thread::sleep(Duration::from_millis(5));
+            drop(held);
+            assert!(woke.join().unwrap());
+
+            // 4. On a 1-worker runtime with an active sibling task pinned to that worker,
+            // a contended `place::run(true, ...)` read without a deadline relocates to the
+            // blocking pool after its 1ms trial instead of starving the worker.
+            let cfg = crate::sched::RuntimeConfig {
+                worker_permits: 1,
+                max_spare_workers: 0,
+                ..Default::default()
+            };
+            let rt = crate::sched::Runtime::with_config(cfg).unwrap();
+            let held_again = lock(&shared).unwrap();
+            let (sibling_ready_tx, sibling_ready_rx) = std::sync::mpsc::channel();
+            let (reader_go_tx, reader_go_rx) = std::sync::mpsc::channel();
+            let (sibling_done_tx, sibling_done_rx) = std::sync::mpsc::channel();
+            let (query_done_tx, query_done_rx) = std::sync::mpsc::channel();
+            let sibling = rt
+                .spawn(move || {
+                    // Start on the sole worker so `worker.load.live() > 1`, then yield to reader.
+                    let _ = sibling_ready_tx.send(());
+                    while reader_go_rx.try_recv().is_err() {
+                        crate::sched::yield_current_task();
+                    }
+                    let _ = sibling_done_tx.send(());
+                })
+                .unwrap();
+            sibling_ready_rx
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap();
+            let reader = rt
+                .spawn(move || {
+                    let _ = reader_go_tx.send(());
+                    let res = place::run(true, move || {
+                        let bindings = SqlBindings {
+                            place: None,
+                            lists: vec![Vec::new()],
+                        };
+                        query_db(id, "SELECT 1", Some(&bindings))
+                    });
+                    let _ = query_done_tx.send(res.is_ok());
+                })
+                .unwrap();
+            // Sibling task pinned to the same 1-worker runtime must resume and complete
+            // while `held_again` is STILL locked!
+            sibling_done_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("contended sqlite lock must not starve the 1-worker scheduler");
+            drop(held_again);
+            assert_eq!(query_done_rx.recv_timeout(Duration::from_secs(2)), Ok(true));
+            let _ = reader.join_blocking();
+            let _ = sibling.join_blocking();
+            rt.shutdown();
+
+            close_db(id).unwrap();
         }
     }
 }

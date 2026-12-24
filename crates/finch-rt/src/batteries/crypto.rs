@@ -13,7 +13,7 @@ use aes_gcm::Aes256Gcm;
 use argon2::password_hash::Error as PasswordHashError;
 use argon2::{Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version};
 use chacha20poly1305::ChaCha20Poly1305;
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use finch_abi::{EMPTY_BUFFER_HANDLE, ObjHeader};
 use hkdf::Hkdf;
@@ -23,9 +23,10 @@ use sha3::{Sha3_256, Sha3_384, Sha3_512};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::batteries::wire::{
-    ERR_AUTH_FAILED, ERR_INTERNAL, ERR_INVALID_INPUT, Fault, alloc_u8_array, is_all_zero_32,
-    validate_aead_inputs, validate_argon2_params, validate_hkdf_out_len,
-    validate_random_bytes_count, wire_err, wire_ok, wire_reply,
+    ERR_AUTH_FAILED, ERR_INTERNAL, ERR_INVALID_INPUT, ERR_LIMIT_EXCEEDED, Fault, alloc_u8_array,
+    is_all_zero_32, validate_aead_inputs, validate_argon2_params, validate_hkdf_out_len,
+    validate_random_bytes_count, volatile_zero_bytes, wire_err, wire_ok, wire_ok_try_with,
+    wire_reply,
 };
 
 type HmacSha256 = Hmac<Sha256>;
@@ -48,11 +49,10 @@ pub unsafe extern "C" fn rt_crypto_random_bytes(count: i64) -> *mut ObjHeader {
     if len == 0 {
         return wire_ok(&[]);
     }
-    let mut buf = vec![0u8; len];
-    if getrandom::fill(&mut buf).is_err() {
-        return wire_err(ERR_INTERNAL, "os csprng failed");
+    match wire_ok_try_with(len, getrandom::fill) {
+        Ok(handle) => handle,
+        Err(_) => wire_err(ERR_INTERNAL, "os csprng failed"),
     }
-    wire_ok(&buf)
 }
 
 // The dependency's stack use varies by target, build and input length.
@@ -169,11 +169,10 @@ fn crypto_hkdf_sha256(
         Some(salt_bytes)
     };
     let hk = Hkdf::<Sha256>::new(salt_opt, ikm_bytes);
-    let mut okm = vec![0u8; len];
-    if hk.expand(info_bytes, &mut okm).is_err() {
-        return wire_err(ERR_INVALID_INPUT, "hkdf expand failed");
+    match wire_ok_try_with(len, |okm| hk.expand(info_bytes, okm)) {
+        Ok(handle) => handle,
+        Err(_) => wire_err(ERR_INVALID_INPUT, "hkdf expand failed"),
     }
-    wire_ok(&okm)
 }
 
 /// The checked algorithm, key and nonce of an AEAD call.
@@ -212,22 +211,27 @@ fn crypto_aead_seal(
 ) -> *mut ObjHeader {
     wire_reply(|| {
         let (alg_id, key_arr, nonce_arr) = aead_inputs(alg, key_bytes, nonce_bytes)?;
-        let payload = Payload {
-            msg: pt_bytes,
-            aad: aad_bytes,
-        };
-        let encrypted = match alg_id {
-            0 => {
-                let cipher = ChaCha20Poly1305::new((&key_arr).into());
-                cipher.encrypt((&nonce_arr).into(), payload)
+        let out_len = pt_bytes
+            .len()
+            .checked_add(16)
+            .ok_or((ERR_LIMIT_EXCEEDED, "aead output length overflow"))?;
+        wire_ok_try_with(out_len, |out| {
+            let (body, tag_slot) = out.split_at_mut(pt_bytes.len());
+            body.copy_from_slice(pt_bytes);
+            let tag = match alg_id {
+                0 => {
+                    let cipher = ChaCha20Poly1305::new((&key_arr).into());
+                    cipher.encrypt_inout_detached((&nonce_arr).into(), aad_bytes, body.into())
+                }
+                _ => {
+                    let cipher = Aes256Gcm::new((&key_arr).into());
+                    cipher.encrypt_inout_detached((&nonce_arr).into(), aad_bytes, body.into())
+                }
             }
-            _ => {
-                let cipher = Aes256Gcm::new((&key_arr).into());
-                cipher.encrypt((&nonce_arr).into(), payload)
-            }
-        };
-        let sealed = encrypted.map_err(|_| (ERR_INTERNAL, "aead encryption failed"))?;
-        Ok(wire_ok(&sealed))
+            .map_err(|_| Fault::from((ERR_INTERNAL, "aead encryption failed")))?;
+            tag_slot.copy_from_slice(tag.as_slice());
+            Ok(())
+        })
     })
 }
 
@@ -255,22 +259,43 @@ fn crypto_aead_open(
 ) -> *mut ObjHeader {
     wire_reply(|| {
         let (alg_id, key_arr, nonce_arr) = aead_inputs(alg, key_bytes, nonce_bytes)?;
-        let payload = Payload {
-            msg: ct_bytes,
-            aad: aad_bytes,
+        let Some(split) = ct_bytes.len().checked_sub(16) else {
+            return Err((ERR_AUTH_FAILED, "authentication failed").into());
         };
-        let decrypted = match alg_id {
-            0 => {
-                let cipher = ChaCha20Poly1305::new((&key_arr).into());
-                cipher.decrypt((&nonce_arr).into(), payload)
+        let (ct_body, tag_bytes) = ct_bytes.split_at(split);
+        let tag_arr: [u8; 16] = tag_bytes
+            .try_into()
+            .map_err(|_| Fault::from((ERR_AUTH_FAILED, "authentication failed")))?;
+        wire_ok_try_with(ct_body.len(), |out| {
+            out.copy_from_slice(ct_body);
+            let decrypted = match alg_id {
+                0 => {
+                    let cipher = ChaCha20Poly1305::new((&key_arr).into());
+                    cipher.decrypt_inout_detached(
+                        (&nonce_arr).into(),
+                        aad_bytes,
+                        out.into(),
+                        (&tag_arr).into(),
+                    )
+                }
+                _ => {
+                    let cipher = Aes256Gcm::new((&key_arr).into());
+                    cipher.decrypt_inout_detached(
+                        (&nonce_arr).into(),
+                        aad_bytes,
+                        out.into(),
+                        (&tag_arr).into(),
+                    )
+                }
+            };
+            if decrypted.is_err() {
+                // SAFETY: `out` is a valid, exclusively borrowed mutable slice.
+                // KANI: proof_batteries_mem_ct_eq_and_volatile_wipe
+                unsafe { volatile_zero_bytes(out.as_mut_ptr(), out.len()) };
+                return Err((ERR_AUTH_FAILED, "authentication failed").into());
             }
-            _ => {
-                let cipher = Aes256Gcm::new((&key_arr).into());
-                cipher.decrypt((&nonce_arr).into(), payload)
-            }
-        };
-        let opened = decrypted.map_err(|_| (ERR_AUTH_FAILED, "authentication failed"))?;
-        Ok(wire_ok(&opened))
+            Ok(())
+        })
     })
 }
 

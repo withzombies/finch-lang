@@ -15,6 +15,7 @@
 //! and closure-env arguments are borrowed (`+0`); returned handles and
 //! out-parameter elements are `+1` owned.
 
+pub mod buffered;
 pub(crate) mod demand;
 pub(crate) mod elem_box;
 pub(crate) mod inline;

@@ -155,7 +155,7 @@ pub(in crate::kani_proofs) fn proof_array_enlarge_large() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
 )]
@@ -273,7 +273,7 @@ fn check_direct_read<T: Copy + PartialEq>(first: T, second: T) {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
 )]
@@ -359,7 +359,7 @@ fn check_direct_edit(push: bool, value: u8) {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
 )]
@@ -439,7 +439,7 @@ fn check_append_all(value: u8, copy: bool, full: bool) {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
 )]
@@ -519,7 +519,7 @@ fn check_append_to_nothing(value: u8) {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
 )]
@@ -623,7 +623,7 @@ fn check_append_shared(private: bool) {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
 )]
@@ -668,7 +668,7 @@ pub(in crate::kani_proofs) fn proof_array_insert_order() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
 )]
@@ -713,7 +713,7 @@ pub(in crate::kani_proofs) fn proof_array_insert_full() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
 )]
@@ -822,7 +822,7 @@ fn check_insert(values: [u8; 2], index: isize, full: bool) {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
 )]
@@ -924,7 +924,7 @@ unsafe fn reject_insert(
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
 )]
@@ -966,7 +966,7 @@ pub(in crate::kani_proofs) fn proof_array_shared_edit() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
 )]

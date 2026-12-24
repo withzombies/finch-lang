@@ -1,18 +1,19 @@
-//! Native runtime `Json` (strict RFC 8259) and `Tiny` (`Name{k=v;}`) encoder,
-//! parser, and `Decoder`/`RecordDecoder` arena supporting both synthesized and
+//! Native runtime `Json` (strict RFC 8259) encoder, parser, and
+//! `Decoder`/`RecordDecoder` arena supporting both synthesized and
 //! handwritten `Encode`/`Decode` implementations (`guide/src/stdlib/codecs.md#encode-and-decode`,
 //! `guide/src/stdlib/codecs.md#decoder-and-recorddecoder`, `guide/src/json-and-rust-interop.md#synthesizing-encode-decode-and-debug`).
 
 #[cfg(kani)]
 use crate::kani_proofs::serial::Mutex;
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::mem::MaybeUninit;
 #[cfg(not(kani))]
 use std::sync::Mutex;
 use std::sync::{Arc, Weak};
 
-use finch_abi::{BufferHeader, CODEC_MAX_DEPTH, EMPTY_BUFFER_HANDLE};
+use finch_abi::{
+    BufferHeader, CHECKED_CALL_OK, CODEC_MAX_DEPTH, CODEC_PARSE_DUPLICATE_KEY, EMPTY_BUFFER_HANDLE,
+};
 
 use crate::collections::string::string_from_str as alloc_finch_str;
 use crate::ffi::{borrow_finch_string, output_slot, write_out_slot, write_out_slot_with};
@@ -40,40 +41,50 @@ pub(crate) fn escape_json_string(input: &str) -> String {
     out
 }
 
-// Encode field names and values directly into the encoder's existing buffer.
+// Encode field names and values directly into the encoder's existing buffer,
+// copying unescaped spans in bulk rather than pushing one char at a time.
 fn push_json_string(out: &mut String, input: &str) {
     out.push('"');
-    for ch in input.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0C}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
+    let bytes = input.as_bytes();
+    let mut start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        let escaped = match b {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            0x08 => "\\b",
+            0x0C => "\\f",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            0..0x20 => {
+                if start < i
+                    && let Some(chunk) = input.get(start..i)
+                {
+                    out.push_str(chunk);
+                }
                 const HEX: [u8; 16] = *b"0123456789abcdef";
-                let v = c as usize;
                 out.push_str("\\u00");
-                out.push(HEX[(v >> 4) & 0xF] as char);
-                out.push(HEX[v & 0xF] as char);
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0xF) as usize] as char);
+                start = i + 1;
+                continue;
             }
-            c => out.push(c),
+            _ => continue,
+        };
+        if start < i
+            && let Some(chunk) = input.get(start..i)
+        {
+            out.push_str(chunk);
         }
+        out.push_str(escaped);
+        start = i + 1;
+    }
+    if start < bytes.len()
+        && let Some(tail) = input.get(start..)
+    {
+        out.push_str(tail);
     }
     out.push('"');
-}
-
-pub(crate) fn is_valid_tiny_ident(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !(first.is_ascii_alphabetic() || first == '_') {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Escapes `s` as a valid RFC 8259 JSON string literal (`Json.quote`).
@@ -91,17 +102,14 @@ pub unsafe extern "C" fn rt_codec_json_quote(s: *const BufferHeader) -> *mut Buf
 }
 
 // ---------------------------------------------------------------------------
-// Runtime Encoder (`Json` and `Tiny`)
+// Runtime JSON Encoder (`Json.encode`)
 // ---------------------------------------------------------------------------
 
-const ENC_OK: i32 = -1;
+const ENC_OK: i32 = CHECKED_CALL_OK;
 const ENC_ERR_FAILED: i32 = 0;
-const ENC_ERR_UNSUPPORTED_NAME: i32 = 2;
 
-/// Mutable runtime encoder backing `Json.encode` (`is_tiny == false`) and
-/// `Tiny.encode` (`is_tiny == true`).
+/// Mutable runtime encoder backing `Json.encode`.
 pub struct RtCodecEncoder {
-    is_tiny: bool,
     buf: String,
     /// Per-open-record stack of `is_first_field` flags.
     record_stack: Vec<bool>,
@@ -121,9 +129,8 @@ fn too_deep(max_depth: usize) -> String {
 }
 
 impl RtCodecEncoder {
-    pub(crate) fn with_capacity(is_tiny: bool, bytes: usize) -> Self {
+    pub(crate) fn with_capacity(bytes: usize) -> Self {
         Self {
-            is_tiny,
             buf: String::with_capacity(bytes),
             record_stack: Vec::new(),
             list_stack: Vec::new(),
@@ -137,16 +144,9 @@ impl RtCodecEncoder {
         self.record_stack.len() + self.list_stack.len() < self.max_depth
     }
 
-    pub(crate) fn begin_record(&mut self, name: &str) -> bool {
-        if self.is_tiny {
-            if !is_valid_tiny_ident(name) {
-                return false;
-            }
-            self.buf.push_str(name);
-        }
+    pub(crate) fn begin_record(&mut self) {
         self.buf.push('{');
         self.record_stack.push(true);
-        true
     }
 }
 
@@ -167,11 +167,11 @@ unsafe fn refuse_depth(max_depth: usize, out_err_msg: *mut *mut BufferHeader) ->
     ENC_ERR_FAILED
 }
 
-/// Allocates a new runtime encoder (`is_tiny == 0` for JSON, `1` for Tiny).
+/// Allocates a new runtime JSON encoder.
 /// It refuses to open more than `max_depth` records and lists at once.
 #[unsafe(no_mangle)]
-pub extern "C" fn rt_codec_enc_new(is_tiny: u8, max_depth: i64) -> *mut RtCodecEncoder {
-    let mut encoder = RtCodecEncoder::with_capacity(is_tiny != 0, FIRST_CAPACITY);
+pub extern "C" fn rt_codec_enc_new(_unused: u8, max_depth: i64) -> *mut RtCodecEncoder {
+    let mut encoder = RtCodecEncoder::with_capacity(FIRST_CAPACITY);
     encoder.max_depth = depth_limit(max_depth);
     Box::into_raw(Box::new(encoder))
 }
@@ -180,13 +180,12 @@ pub extern "C" fn rt_codec_enc_new(is_tiny: u8, max_depth: i64) -> *mut RtCodecE
 ///
 /// # Safety
 /// - `enc` must be null or a live, exclusively borrowed codec encoder.
-/// - `name` must be null or a valid Finch `String` handle.
 /// - `out_err_msg`, if non-null, must point to writable storage.
 #[unsafe(no_mangle)]
 // KANI: proof_codec_json_record
 pub unsafe extern "C" fn rt_codec_enc_begin_record(
     enc: *mut RtCodecEncoder,
-    name: *const BufferHeader,
+    _name: *const BufferHeader,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if enc.is_null() {
@@ -195,21 +194,13 @@ pub unsafe extern "C" fn rt_codec_enc_begin_record(
     // SAFETY: Caller guarantees `enc` is a live `RtCodecEncoder` pointer.
     // KANI: proof_codec_json_record
     let e = unsafe { &mut *enc };
-    // SAFETY: Caller guarantees `name` is a valid Finch `String` handle.
-    // KANI: proof_codec_json_record
-    let rec_name = unsafe { borrow_finch_string(&name) };
     if !e.has_room() {
         // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
         // KANI: proof_codec_encoder_list_fields
         return unsafe { refuse_depth(e.max_depth, out_err_msg) };
     }
-    if e.begin_record(rec_name) {
-        return ENC_OK;
-    }
-    // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
-    // KANI: proof_codec_tiny_rejection
-    unsafe { write_err_msg(out_err_msg, rec_name) };
-    ENC_ERR_UNSUPPORTED_NAME
+    e.begin_record();
+    ENC_OK
 }
 
 /// Writes the field key prefix before encoding a field's value (`Encoder.field`).
@@ -217,13 +208,12 @@ pub unsafe extern "C" fn rt_codec_enc_begin_record(
 /// # Safety
 /// - `enc` must be null or a live, exclusively borrowed codec encoder.
 /// - `name` must be null or a valid Finch `String` handle.
-/// - `out_err_msg`, if non-null, must point to writable storage.
 #[unsafe(no_mangle)]
 // KANI: proof_codec_json_key
 pub unsafe extern "C" fn rt_codec_enc_field_key(
     enc: *mut RtCodecEncoder,
     name: *const BufferHeader,
-    out_err_msg: *mut *mut BufferHeader,
+    _out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if enc.is_null() {
         return 0;
@@ -234,48 +224,24 @@ pub unsafe extern "C" fn rt_codec_enc_field_key(
     // SAFETY: Caller guarantees `name` is a valid Finch `String` handle.
     // KANI: proof_codec_json_key
     let field_name = unsafe { borrow_finch_string(&name) };
-    if e.is_tiny {
-        if !is_valid_tiny_ident(field_name) {
-            // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
-            // KANI: proof_codec_tiny_field_rejection
-            unsafe { write_err_msg(out_err_msg, field_name) };
-            return ENC_ERR_UNSUPPORTED_NAME;
+    if let Some(first) = e.record_stack.last_mut() {
+        if !*first {
+            e.buf.push(',');
         }
-        if let Some(first) = e.record_stack.last_mut() {
-            *first = false;
-        }
-        e.buf.push_str(field_name);
-        e.buf.push('=');
-    } else {
-        if let Some(first) = e.record_stack.last_mut() {
-            if !*first {
-                e.buf.push(',');
-            }
-            *first = false;
-        }
-        push_json_string(&mut e.buf, field_name);
-        e.buf.push(':');
+        *first = false;
     }
+    push_json_string(&mut e.buf, field_name);
+    e.buf.push(':');
     ENC_OK
 }
 
-/// Writes the field terminator suffix (`;` for Tiny, nothing for JSON).
+/// No-op field terminator hook preserved for the `Encoder` C ABI.
 ///
 /// # Safety
 /// `enc` must be null or a live, exclusively borrowed codec encoder.
 #[unsafe(no_mangle)]
 // KANI: proof_codec_encoder_lifecycle_and_null_guards
-pub unsafe extern "C" fn rt_codec_enc_field_end(enc: *mut RtCodecEncoder) {
-    if enc.is_null() {
-        return;
-    }
-    // SAFETY: Caller guarantees `enc` is a live `RtCodecEncoder` pointer.
-    // KANI: proof_codec_encoder_lifecycle_and_null_guards
-    let e = unsafe { &mut *enc };
-    if e.is_tiny {
-        e.buf.push(';');
-    }
-}
+pub unsafe extern "C" fn rt_codec_enc_field_end(_enc: *mut RtCodecEncoder) {}
 
 /// Ends encoding the current record (`Encoder.endRecord`).
 ///
@@ -309,9 +275,10 @@ pub unsafe extern "C" fn rt_codec_enc_integer(
     value: i64,
     _out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
+    let mut buf = [0u8; 20];
     // SAFETY: The encoder is null or exclusively borrowed through this call.
     // KANI: proof_codec_integer_text
-    unsafe { encode_integer(enc, value) }
+    unsafe { encode_integer_text(enc, crate::core_io::format_i64_stack(value, &mut buf)) }
 }
 
 /// Encode a nonnegative integer without passing its high bit through `i64`.
@@ -325,22 +292,23 @@ pub unsafe extern "C" fn rt_codec_enc_unsigned(
     value: u64,
     _out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
+    let mut buf = [0u8; 20];
     // SAFETY: The encoder is null or exclusively borrowed through this call.
     // KANI: proof_codec_integer_text
-    unsafe { encode_integer(enc, value) }
+    unsafe { encode_integer_text(enc, crate::core_io::format_u64_stack(value, &mut buf)) }
 }
 
 /// # Safety
 /// `enc` must be null or a live, exclusively borrowed codec encoder.
 // KANI: proof_codec_integer_text
-unsafe fn encode_integer(enc: *mut RtCodecEncoder, value: impl ToString) -> i32 {
+unsafe fn encode_integer_text(enc: *mut RtCodecEncoder, text: &str) -> i32 {
     if enc.is_null() {
         return 0;
     }
     // SAFETY: Caller guarantees `enc` is a live `RtCodecEncoder` pointer.
     // KANI: proof_codec_integer_text
     let e = unsafe { &mut *enc };
-    e.buf.push_str(&value.to_string());
+    e.buf.push_str(text);
     ENC_OK
 }
 
@@ -437,7 +405,8 @@ pub unsafe extern "C" fn rt_codec_enc_float(
     if value == 0.0 {
         e.buf.push_str("0.0");
     } else {
-        e.buf.push_str(&value.to_string());
+        use core::fmt::Write as _;
+        let _ = write!(&mut e.buf, "{value}");
     }
     ENC_OK
 }
@@ -543,14 +512,14 @@ pub unsafe extern "C" fn rt_codec_enc_free(enc: *mut RtCodecEncoder) {
 }
 
 // ---------------------------------------------------------------------------
-// Strict RFC 8259 JSON & Tiny Parsers + Arena-Backed Decoder/RecordDecoder
+// Strict RFC 8259 JSON Parser + Arena-Backed Decoder/RecordDecoder
 // ---------------------------------------------------------------------------
 
-const PARSE_OK: i32 = -1;
+const PARSE_OK: i32 = CHECKED_CALL_OK;
 const PARSE_ERR_SYNTAX: i32 = 0;
-const PARSE_ERR_DUPLICATE_KEY: i32 = 3;
+const PARSE_ERR_DUPLICATE_KEY: i32 = CODEC_PARSE_DUPLICATE_KEY;
 
-const DEC_OK: i32 = -1;
+const DEC_OK: i32 = CHECKED_CALL_OK;
 const DEC_ERR_UNKNOWN_KEY: i32 = 1;
 const DEC_ERR_INVALID_VALUE: i32 = 3;
 
@@ -752,6 +721,9 @@ enum ParseErr {
 
 pub(crate) mod parser;
 pub(crate) mod place;
+pub use place::{
+    rt_codec_dec_path, rt_codec_dec_place, rt_codec_dec_unknown_path, rt_codec_json_duplicate_path,
+};
 
 type Parsed = Result<(Tree, usize), ParseErr>;
 
@@ -828,29 +800,6 @@ pub unsafe extern "C" fn rt_codec_parse_json(
     unsafe { publish_parse(parsed, out_dec, out_err_msg) }
 }
 
-/// Strictly parses a `Tiny` (`Name{k=v;}`) string into a runtime decoder handle.
-/// More than `max_depth` arrays and records inside each other are an error.
-///
-/// # Safety
-/// - `input` must be null or a valid live Finch `String` handle.
-/// - `out_dec` and `out_err_msg`, if non-null, must point to writable storage.
-#[unsafe(no_mangle)]
-// KANI: proof_codec_empty_input
-pub unsafe extern "C" fn rt_codec_parse_tiny(
-    input: *const BufferHeader,
-    max_depth: i64,
-    out_dec: *mut *mut RtCodecHandle,
-    out_err_msg: *mut *mut BufferHeader,
-) -> i32 {
-    // SAFETY: The optional string is live until the parse is complete.
-    // KANI: proof_codec_empty_input
-    let input = unsafe { borrow_finch_string(&input) };
-    let parsed = parser::tiny(input, depth_limit(max_depth));
-    // SAFETY: The ABI provides writable optional output slots.
-    // KANI: proof_codec_empty_input
-    unsafe { publish_parse(parsed, out_dec, out_err_msg) }
-}
-
 /// Opens a record decoder on `dec` (`Decoder.record`).
 ///
 /// # Safety
@@ -878,7 +827,7 @@ pub unsafe extern "C" fn rt_codec_dec_record(
     // KANI: proof_codec_non_record
     unsafe {
         publish_record(
-            doc.tree.object(node).map(|_| doc.tree.name(node)),
+            doc.tree.object(node).is_some(),
             expected_name,
             out_rec,
             out_err_msg,
@@ -887,9 +836,8 @@ pub unsafe extern "C" fn rt_codec_dec_record(
     }
 }
 
-/// Validate an object and its optional Tiny tag before opening the arena.
-/// `object` is `None` for any other value.
-/// Only a matching object may create a new record and publish its address.
+/// Validate an object before opening the arena.
+/// Only a JSON object may create a new record and publish its address.
 ///
 /// # Safety
 /// Each supplied output is writable for one pointer. The opener returns
@@ -897,16 +845,13 @@ pub unsafe extern "C" fn rt_codec_dec_record(
 // SAFETY: The caller supplies the opener and writable result slots.
 // KANI: proof_codec_record_output
 pub(crate) unsafe fn publish_record<T>(
-    object: Option<Option<&str>>,
+    is_object: bool,
     expected_name: &str,
     out_rec: *mut *mut T,
     out_err_msg: *mut *mut BufferHeader,
     open: impl FnOnce() -> *mut T,
 ) -> i32 {
-    let is_valid_obj = object.is_some_and(|name| {
-        name.is_none_or(|actual| expected_name.is_empty() || actual == expected_name)
-    });
-    if !is_valid_obj {
+    if !is_object {
         // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
         // KANI: proof_codec_non_record
         unsafe { write_err_msg(out_err_msg, expected_name) };
@@ -1437,39 +1382,6 @@ mod tests {
                 DEC_OK
             );
             rt_codec_dec_free(std::ptr::null_mut());
-        }
-    }
-
-    #[test]
-    fn wrong_tiny_tag_leaves_no_record_or_unread_field() {
-        use crate::arc::rt_rc_dec;
-        use std::ptr::{dangling_mut, null_mut};
-
-        let input = string_from_str("Point{x=17;}");
-        let expected = string_from_str("Other");
-        let mut root = null_mut();
-        let marker = dangling_mut();
-        let mut record = marker;
-        let mut error = EMPTY_BUFFER_HANDLE;
-        // SAFETY: The local slots are writable. The sentinel is only compared.
-        // Input strings and the parsed root outlive both decoder operations.
-        unsafe {
-            assert_eq!(
-                rt_codec_parse_tiny(input, CODEC_MAX_DEPTH, &raw mut root, null_mut()),
-                PARSE_OK
-            );
-            assert_eq!(
-                rt_codec_dec_record(root, expected, &raw mut record, &raw mut error),
-                DEC_ERR_INVALID_VALUE
-            );
-            assert_eq!(record, marker);
-            // Opening the wrong record would leave its field x unvisited.
-            assert_eq!(rt_codec_dec_check_unknown(root, null_mut()), DEC_OK);
-            rt_codec_dec_free(root);
-            rt_rc_dec(input.cast());
-            rt_rc_dec(expected.cast());
-            assert_eq!(string_as_str(error), "Other");
-            rt_rc_dec(error.cast());
         }
     }
 

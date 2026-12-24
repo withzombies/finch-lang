@@ -117,6 +117,15 @@ enum Run<'a> {
     Shared(&'a Shares, usize),
 }
 
+impl Run<'_> {
+    fn remaining(&self) -> usize {
+        match self {
+            Run::Whole(items) => items.len(),
+            Run::Shared(shares, worker) => shares.remaining(*worker),
+        }
+    }
+}
+
 impl Iterator for Run<'_> {
     type Item = usize;
 
@@ -173,9 +182,15 @@ impl Job {
     /// takes items from a run takes its last ones, so a run has no gaps.
     fn work(&self, worker: usize) {
         let mut acc: Option<ElemBox> = None;
+        let is_map = matches!(self.kind, JobKind::Map { .. });
+        let mut local_chunks: Vec<(usize, Vec<ElemBox>)> = Vec::new();
         while let Some(run) = self.claim(worker) {
             let mut lo = None;
-            let mut out = Vec::new();
+            let mut out = if is_map {
+                Vec::with_capacity(run.remaining())
+            } else {
+                Vec::new()
+            };
             for i in run {
                 lo.get_or_insert(i);
                 let x = self.src.get(i);
@@ -196,12 +211,15 @@ impl Job {
                     return;
                 }
             }
-            if let (JobKind::Map { .. }, Some(lo)) = (&self.kind, lo) {
-                self.chunks
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push((lo, out));
+            if is_map && let Some(lo) = lo {
+                local_chunks.push((lo, out));
             }
+        }
+        if !local_chunks.is_empty() {
+            self.chunks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .append(&mut local_chunks);
         }
         if let Some(mut a) = acc {
             a.promote();

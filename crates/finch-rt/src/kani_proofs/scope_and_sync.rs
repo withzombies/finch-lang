@@ -11,8 +11,9 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use finch_abi::{CallStatus, OBJ_HEADER_SIZE, ObjHeader, TypeDesc, TypeFlags};
 
 use crate::scope::cancellation::BodyOutcome;
+use crate::scope::owned_par::Pack;
 use crate::scope::scope::{
-    invoke_opt_drop_u8, raw_alloc_layout, rt_alloc_raw, rt_free_raw, write_opt_usize,
+    RawPayload, invoke_opt_drop_u8, raw_alloc_layout, rt_alloc_raw, rt_free_raw, write_opt_usize,
 };
 use crate::scope::timeout::{
     map_timeout_body_status, run_timeout_closure, should_release_uninvoked_env,
@@ -23,12 +24,12 @@ use crate::sync::atomic::{
     rt_atomic_new, rt_atomic_read, rt_atomic_store,
 };
 use crate::sync::bridge::{Interruption, ScopeId};
-use crate::sync::channel::RawChannelItem;
+use crate::sync::channel::{channel_ref, rt_channel_free, rt_channel_new};
 use crate::sync::semaphore::{
     PermitAttempt, PermitCounts, rt_semaphore_free, rt_semaphore_new, semaphore,
 };
 use crate::sync::service::{
-    OwnedWord, ServiceError, service_error_kind_code, take_factory_payload, write_opt_u8,
+    ServiceError, service_error_kind_code, take_factory_payload, write_opt_u8,
 };
 
 static SCOPE_DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -507,6 +508,20 @@ pub(super) fn proof_scope_spawn_ctx_single_drop_and_par_task() {
         SCOPE_DROP_COUNT.load(Ordering::Relaxed),
         usize::from(has_drop)
     );
+
+    let consumed: bool = kani::any();
+    // SAFETY: `count_scope_ctx_drop` accepts null `ctx` and runs at most once.
+    let pack = unsafe { Pack::from_optional(core::ptr::null_mut(), drop_fn) };
+    assert!(pack.as_ptr().is_null());
+    if consumed {
+        assert!(pack.take().is_null());
+    } else {
+        drop(pack);
+    }
+    assert_eq!(
+        SCOPE_DROP_COUNT.load(Ordering::Relaxed),
+        usize::from(has_drop) + usize::from(has_drop && !consumed)
+    );
 }
 
 /// Proves `write_timeout_outputs` null/non-null writes and `map_timeout_body_status`
@@ -569,7 +584,7 @@ pub(super) fn proof_timeout_c_abi_outputs_and_status_mapping() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_timeout_destroy
     )
 )]
@@ -687,7 +702,7 @@ fn check_timeout_closure(enter: bool, has_env: bool, cancelled: bool, body_faile
 #[cfg_attr(kani, kani::unwind(3))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, destroy_handle_leaf)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, destroy_handle_leaf)
 )]
 #[cfg_attr(
     kani,
@@ -743,9 +758,26 @@ pub(super) fn proof_atomic_c_abi_lifecycle_and_checked_overflow() {
     }
 }
 
-/// Proves `RawChannelItem` single-drop semantics (drops once when rejected/undelivered,
-/// zero times when ownership transfers on recv) and `write_opt_usize` recv output write.
+#[cfg(kani)]
+unsafe fn unexpected_channel_destruction(_: *mut ObjHeader) {
+    panic!("discarding a non-final claim destroyed the channel handle");
+}
+
+/// Proves `RawPayload` single-drop semantics across `RtChannel` (`HandleDesc` +
+/// `rt_handle`), null handles, and ownership transfer on `rt_channel_recv`.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::destroy::destroy_object_iterative,
+        unexpected_channel_destruction
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, unexpected_handle_suspect)
+)]
 pub(super) fn proof_channel_raw_item_single_drop_and_c_abi_lifecycle() {
     CHANNEL_DROP_COUNT.store(0, Ordering::Relaxed);
     let transferred: bool = kani::any();
@@ -753,15 +785,14 @@ pub(super) fn proof_channel_raw_item_single_drop_and_c_abi_lifecycle() {
     let mut out_word = 0usize;
 
     {
-        let mut item = RawChannelItem {
-            word,
-            drop_fn: Some(count_channel_word_drop),
-        };
+        // SAFETY: `count_channel_word_drop` accepts any `word` once.
+        let item = unsafe { RawPayload::from_unsafe(word, Some(count_channel_word_drop)) };
         if transferred {
-            let w = item.word;
-            item.drop_fn = None;
+            let w = item.into_word();
             // SAFETY: `&mut out_word` is a valid stack pointer.
             unsafe { write_opt_usize(&mut out_word, w) };
+        } else {
+            drop(item);
         }
     }
     assert_eq!(
@@ -770,6 +801,31 @@ pub(super) fn proof_channel_raw_item_single_drop_and_c_abi_lifecycle() {
     );
     if transferred {
         assert_eq!(out_word, word);
+    }
+
+    // Verify ARC-backed `RtChannel` handle lifecycle, descriptor borrow, and null guards.
+    let ch = rt_channel_new(0);
+    assert!(!ch.is_null());
+    // SAFETY: `ch` is a live `RtChannel` handle; null is explicitly handled.
+    unsafe {
+        use crate::arc::header::{rt_rc_inc, rt_rc_is_unique};
+        assert!(channel_ref(core::ptr::null()).is_none());
+        rt_rc_inc(ch);
+        assert!(!rt_rc_is_unique(ch));
+        let first = channel_ref(ch).map(core::ptr::from_ref);
+        assert!(first.is_some());
+        rt_channel_free(ch);
+        assert!(rt_rc_is_unique(ch));
+        assert_eq!(channel_ref(ch).map(core::ptr::from_ref), first);
+        rt_channel_free(core::ptr::null_mut());
+
+        #[cfg(kani)]
+        assert_eq!(
+            crate::arc::header::rc_dec_step_kernel(ch, false),
+            crate::arc::header::RcDecStep::DestroyNow
+        );
+        #[cfg(not(kani))]
+        rt_channel_free(ch);
     }
 }
 
@@ -885,7 +941,7 @@ fn unexpected_semaphore_trap() -> ! {
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, destroy_handle_leaf)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, destroy_handle_leaf)
 )]
 #[cfg_attr(
     kani,
@@ -1004,7 +1060,7 @@ pub(super) fn proof_service_outcome_buffer_and_out_ptr_bounds() {
 #[cfg_attr(kani, kani::unwind(3))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, destroy_handle_leaf)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, destroy_handle_leaf)
 )]
 #[cfg_attr(
     kani,
@@ -1017,13 +1073,16 @@ pub(super) fn proof_service_raw_state_and_owned_env_lifecycle() {
     }
     SERVICE_STATE_DROP_COUNT.store(0, Ordering::Relaxed);
     let has_drop = kani::any::<bool>();
-    drop(OwnedWord {
-        word: kani::any(),
-        drop_fn: if has_drop {
-            Some(count_service_state_drop)
-        } else {
-            None
-        },
+    // SAFETY: `count_service_state_drop` accepts any `word` once.
+    drop(unsafe {
+        RawPayload::from_unsafe(
+            kani::any(),
+            if has_drop {
+                Some(count_service_state_drop)
+            } else {
+                None
+            },
+        )
     });
     assert_eq!(
         SERVICE_STATE_DROP_COUNT.load(Ordering::Relaxed),
@@ -1054,7 +1113,7 @@ pub(super) fn proof_service_raw_state_and_owned_env_lifecycle() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_service_destruction
     )
 )]
@@ -1231,7 +1290,7 @@ pub(super) fn proof_actor_static_site_and_mailbox() {
 #[cfg_attr(kani, kani::unwind(4))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, destroy_handle_leaf)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, destroy_handle_leaf)
 )]
 #[cfg_attr(
     kani,

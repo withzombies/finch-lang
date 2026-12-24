@@ -32,7 +32,7 @@
 
 use std::cell::Cell;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
 /// The addresses that tasks report. A tree never moves all its entries, and an
 /// empty one can be a constant.
@@ -124,18 +124,25 @@ struct Members(AtomicPtr<List>);
 
 const _: () = assert!(align_of::<Members>() == finch_abi::CACHE_LINE_BYTES);
 
+#[repr(align(128))]
+struct Enabled(AtomicBool);
+
+const _: () = assert!(align_of::<Enabled>() == finch_abi::CACHE_LINE_BYTES);
+
 // Keep all of this in one object. In Kani 0.68 on macOS an isolated atomic
 // with the value zero was reused as RawVec's immutable zero-capacity constant
 // in the CBMC model.
 struct Gate {
     // The number of threads that have a part.
     entrants: AtomicUsize,
+    enabled: Enabled,
     parts: [Part; MAX_PARTS],
     members: Members,
 }
 
 static GATE: Gate = Gate {
     entrants: AtomicUsize::new(0),
+    enabled: Enabled(AtomicBool::new(false)),
     parts: [const { Part(AtomicUsize::new(0)) }; MAX_PARTS],
     members: Members(AtomicPtr::new(core::ptr::null_mut())),
 };
@@ -247,8 +254,27 @@ pub(crate) struct RetainGuard {
     checking: bool,
 }
 
+/// Enables the shared retain gate once a cyclic actor or cyclic mutex can
+/// exist or an explicit validation check begins.
+#[inline]
+pub(crate) fn enable() {
+    if !GATE.enabled.0.load(Ordering::Relaxed) {
+        GATE.enabled.0.store(true, Ordering::Release);
+    }
+}
+
 pub(crate) fn retain_guard() -> RetainGuard {
     own_part().enter()
+}
+
+/// Enters a retain gate part only after cyclic actor collection becomes
+/// possible, avoiding TLS lookups and atomic RMWs on `GATE.parts` otherwise.
+#[inline]
+pub(crate) fn retain_guard_if_enabled() -> Option<RetainGuard> {
+    if !GATE.enabled.0.load(Ordering::Acquire) {
+        return None;
+    }
+    Some(retain_guard())
 }
 
 impl Part {
@@ -343,6 +369,7 @@ pub(crate) struct Check {
 impl Check {
     /// Returns nothing if a thread stays inside one of the parts.
     pub(crate) fn begin(members: impl Into<List>) -> Option<Self> {
+        enable();
         if !GATE.members.publish(members.into()) {
             return None;
         }

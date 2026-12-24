@@ -29,6 +29,21 @@ pub const ABI_VERSION: u32 = crate::runtime_abi!(version);
 /// payload. Nonzero codes are the one-based ServiceError cases.
 pub const SERVICE_FACTORY_ERROR: u8 = 0;
 
+/// Status returned in the first `Int` word of an `Effects::Suspend` builtin
+/// when the parked task was cancelled before completion.
+pub const BUILTIN_SUSPEND_CANCELLED: i64 = -1;
+
+/// Return code of a checked runtime C-ABI call (`rt_finch_*`, `rt_codec_*`)
+/// when the operation succeeded and wrote its `.ok` result slot.
+pub const CHECKED_CALL_OK: i32 = -1;
+
+/// Return code of a checked runtime I/O C-ABI call (`rt_finch_*`) when the
+/// task was cancelled.
+pub const CHECKED_CALL_CANCELLED: i32 = -2;
+
+/// Return code of `rt_codec_parse_json` when an object repeats a key.
+pub const CODEC_PARSE_DUPLICATE_KEY: i32 = 3;
+
 /// Maximum payload size (in bytes) returned directly in registers alongside
 /// `CallStatus` before spilling to a heap/caller outcome record.
 pub const REGISTER_PAYLOAD_MAX_BYTES: usize = 16;

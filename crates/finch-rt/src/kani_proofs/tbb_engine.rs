@@ -278,7 +278,7 @@ fn array_i64_at(arr: *const BufferHeader, i: usize) -> i64 {
 unsafe fn kani_destroy_object_model(obj: *mut ObjHeader) {
     if !obj.is_null() {
         // SAFETY: Forwarded from `destroy_object_iterative`'s contract.
-        unsafe { crate::arc::worklist::destroy_object_hooks_and_free(obj) };
+        unsafe { crate::arc::destroy::destroy_object_hooks_and_free(obj) };
     }
 }
 
@@ -307,7 +307,7 @@ unsafe extern "C" fn kani_make_shared_model(root: *mut ObjHeader) {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         kani_destroy_object_model
     )
 )]
@@ -388,7 +388,7 @@ fn check_publication(overtaken: bool) {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         kani_destroy_object_model
     )
 )]
@@ -535,7 +535,7 @@ pub(super) fn proof_rt_handle_payload_roundtrip() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         kani_destroy_object_model
     )
 )]
@@ -723,7 +723,7 @@ pub(super) fn proof_stream_elem_box_kernels() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         kani_destroy_object_model
     )
 )]
@@ -828,7 +828,7 @@ unsafe extern "C" fn predicate(out: *mut u8, _: *mut u8, arg: *mut u8) -> u8 {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         kani_destroy_object_model
     )
 )]
@@ -984,7 +984,7 @@ fn reject_slot_release(_: &crate::scope::pool::PoolInner) {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         kani_destroy_object_model
     )
 )]
@@ -1113,7 +1113,7 @@ pub(super) fn proof_cursor_cancel_during_pull() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         kani_destroy_object_model
     )
 )]
@@ -1205,7 +1205,7 @@ pub(super) fn proof_stream_wrong_handle_traps() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         kani_destroy_object_model
     )
 )]
@@ -1265,10 +1265,7 @@ unsafe fn reject_snapshot_destroy(_: *mut ObjHeader) {
 #[cfg_attr(kani, kani::unwind(3))]
 #[cfg_attr(
     kani,
-    kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
-        reject_snapshot_destroy
-    )
+    kani::stub(crate::arc::destroy::destroy_object_iterative, reject_snapshot_destroy)
 )]
 #[cfg_attr(
     kani,
@@ -1344,7 +1341,7 @@ fn check_array_capture(shared: bool, value: i64) {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         kani_destroy_object_model
     )
 )]
@@ -1455,7 +1452,7 @@ pub(super) fn proof_stream_lazy_sources() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         kani_destroy_object_model
     )
 )]
@@ -1540,7 +1537,7 @@ pub(super) fn proof_stream_par_stage_sizing() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         kani_destroy_object_model
     )
 )]
@@ -1605,7 +1602,7 @@ pub(super) fn proof_stream_merge_rotation() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         kani_destroy_object_model
     )
 )]
@@ -1724,7 +1721,7 @@ pub(super) fn proof_worklist_keys_admitted_once() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         kani_destroy_object_model
     )
 )]
@@ -1790,7 +1787,7 @@ pub(super) fn proof_array_par_grain_and_cursor() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         kani_destroy_object_model
     )
 )]
@@ -1833,7 +1830,7 @@ pub(super) fn proof_tasks_par_race_winner() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         kani_destroy_object_model
     )
 )]

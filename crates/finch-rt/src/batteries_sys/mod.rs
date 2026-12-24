@@ -14,18 +14,6 @@
     clippy::unreachable
 )]
 
-#[cfg(any(feature = "batteries", feature = "kani-check", test, kani))]
-pub(crate) mod codec_input;
-#[cfg(feature = "batteries")]
-pub mod codec_stream;
-#[cfg(feature = "batteries")]
-pub use codec_stream::*;
-#[cfg(any(feature = "batteries", feature = "kani-check", test, kani))]
-pub(crate) mod zip_step;
-#[cfg(feature = "batteries")]
-pub mod zip_stream;
-#[cfg(feature = "batteries")]
-pub use zip_stream::*;
 pub mod datetime_rt;
 pub(crate) mod dispose;
 pub mod fs_rt;

@@ -180,7 +180,10 @@ pub(super) fn proof_mutex_c_abi_single() {
     kani::stub(crate::sync::diagnostics::global_lock_diagnostics, unexpected_record)
 )]
 #[cfg_attr(kani, kani::stub(crate::trap::mutex, unexpected_trap))]
-#[cfg_attr(kani, kani::stub(crate::sync::mutex::acquire_multi_cores, acquire))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::sync::multi_lock::acquire_multi_cores, acquire)
+)]
 pub(super) fn proof_mutex_c_abi_multi() {
     let mut objects = objects::<3>();
     let [first, second, other] = objects.each_mut().map(MaybeUninit::as_mut_ptr);

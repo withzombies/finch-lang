@@ -9,7 +9,7 @@
 #![allow(dead_code)]
 //! Exhaustive symbolic Kani proof harnesses for `finch-rt` UTF-8 string
 //! classification, boundary slicing, exact byte equality, FNV-1a / SipHash-1-3
-//! hashing, and strict `Json` & `Tiny` codec invariants (26 harnesses).
+//! hashing, and strict `Json` codec invariants (25 harnesses).
 
 #[cfg(not(kani))]
 use core::cell::Cell;
@@ -353,24 +353,6 @@ fn decode_strict_record(
     Ok(out)
 }
 
-const fn is_valid_tiny_ident_bytes(b: &[u8]) -> bool {
-    if b.is_empty() {
-        return false;
-    }
-    let first = b[0];
-    if !(first.is_ascii_alphabetic() || first == b'_') {
-        return false;
-    }
-    let mut i = 1;
-    while i < b.len() {
-        if !(b[i].is_ascii_alphanumeric() || b[i] == b'_') {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
-
 const fn is_rfc8259_ws(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\r')
 }
@@ -522,7 +504,7 @@ pub fn proof_utf8_checked_slice_soundness() {
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, super::leaf::destroy)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, super::leaf::destroy)
 )]
 #[cfg_attr(kani, kani::unwind(8))]
 pub fn proof_utf8_real_rt_string_slice_utf8_soundness() {
@@ -648,7 +630,7 @@ pub fn proof_utf8_real_rt_string_from_utf8_array_soundness() {
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, super::leaf::destroy)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, super::leaf::destroy)
 )]
 #[cfg_attr(kani, kani::unwind(3))]
 pub fn proof_utf8_exact_byte_equality_non_normalizing() {
@@ -741,7 +723,7 @@ pub fn proof_utf8_normalization_form_u8_bijection() {
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, super::leaf::destroy)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, super::leaf::destroy)
 )]
 #[cfg_attr(kani, kani::unwind(4))]
 pub fn proof_utf8_real_string_from_utf8_roundtrip_zero_leak() {
@@ -1040,26 +1022,7 @@ pub fn proof_codec_json_strict_int_syntax() {
     check(is_valid_json_int_syntax(&two_digits) == (d1 != b'0'));
 }
 
-/// 24. `Tiny` format identifier rule accepts `[A-Za-z_][A-Za-z0-9_]*` and rejects digits/punctuation.
-#[cfg_attr(kani, kani::proof)]
-pub fn proof_codec_tiny_ident_grammar_exact() {
-    check(!is_valid_tiny_ident_bytes(b""));
-    let c0 = any_u8_range(0x20, 0x7E);
-    let c1 = any_u8_range(0x20, 0x7E);
-    let pair = [c0, c1];
-
-    let first_ok = c0.is_ascii_alphabetic() || c0 == b'_';
-    let second_ok = c1.is_ascii_alphanumeric() || c1 == b'_';
-    check(is_valid_tiny_ident_bytes(&pair) == (first_ok && second_ok));
-
-    // Structural Tiny delimiters are NEVER valid identifier characters.
-    check(!is_valid_tiny_ident_bytes(b"{"));
-    check(!is_valid_tiny_ident_bytes(b"}"));
-    check(!is_valid_tiny_ident_bytes(b"="));
-    check(!is_valid_tiny_ident_bytes(b";"));
-}
-
-/// 25. RFC 8259 whitespace predicate accepts ONLY `0x20`, `0x09`, `0x0A`, `0x0D` across all 256 bytes.
+/// 24. RFC 8259 whitespace predicate accepts ONLY `0x20`, `0x09`, `0x0A`, `0x0D` across all 256 bytes.
 #[cfg_attr(kani, kani::proof)]
 pub fn proof_codec_rfc8259_whitespace_exact() {
     let b = any_u8();

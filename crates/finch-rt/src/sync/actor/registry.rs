@@ -11,35 +11,13 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::MutexGuard;
 
-use super::{ActorId, Request, TaskId};
-
-pub(crate) const SHARDS: usize = 64;
-
-// Mix the high bits as well. Heap addresses are aligned and many actors have
-// the same allocation size. Consecutive task IDs must spread out too.
-pub(crate) fn shard_of(key: u64, shards: usize) -> usize {
-    (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - shards.ilog2())) as usize
-}
+use super::{ActorId, Mailbox, Request, TaskId};
+use crate::sharded::{SHARDS, Shard, shard_of};
 
 fn shard(key: u64) -> usize {
     shard_of(key, SHARDS)
-}
-
-#[repr(align(128))]
-pub(crate) struct Shard<T>(LazyLock<Mutex<T>>);
-
-const _: () = assert!(align_of::<Shard<()>>() == finch_abi::CACHE_LINE_BYTES);
-
-impl<T: Default> Shard<T> {
-    pub(crate) const fn new() -> Self {
-        Self(LazyLock::new(Mutex::default))
-    }
-
-    pub(crate) fn lock(&self) -> MutexGuard<'_, T> {
-        self.0.lock().unwrap_or_else(|err| err.into_inner())
-    }
 }
 
 pub(crate) enum Owner {
@@ -63,18 +41,36 @@ impl Owner {
 }
 
 type Owners = HashMap<ActorId, Owner>;
+type Mailboxes = HashMap<ActorId, Mailbox>;
 
 // Initialize each bucket in place on first use. Building either full
 // array by value can exhaust a small green stack in an unoptimized build.
 static OWNERS: [Shard<Owners>; SHARDS] = [const { Shard::new() }; SHARDS];
+static MAILBOXES: [Shard<Mailboxes>; SHARDS] = [const { Shard::new() }; SHARDS];
 static TASKS: [Shard<Frames>; SHARDS] = [const { Shard::new() }; SHARDS];
 
 pub(super) fn owners(actor: ActorId) -> MutexGuard<'static, Owners> {
     OWNERS[shard(actor as u64)].lock()
 }
 
+pub(super) fn mailboxes(actor: ActorId) -> MutexGuard<'static, Mailboxes> {
+    MAILBOXES[shard(actor as u64)].lock()
+}
+
 pub(super) fn frames(task: TaskId) -> MutexGuard<'static, Frames> {
     TASKS[shard(task.0)].lock()
+}
+
+pub(super) fn release_idle_storage() {
+    for shard in &OWNERS {
+        crate::sync::release_empty_map(&mut shard.lock());
+    }
+    for shard in &MAILBOXES {
+        crate::sync::release_empty_map(&mut shard.lock());
+    }
+    for shard in &TASKS {
+        crate::sync::release_empty_map(&mut shard.lock().0);
+    }
 }
 
 /// Leaves a note on an actor that has no turn. A turn begins only with an

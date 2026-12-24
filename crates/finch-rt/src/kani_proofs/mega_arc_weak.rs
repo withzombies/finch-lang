@@ -694,7 +694,7 @@ pub fn proof_arc_rc_mode_classification_exhaustive() {
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, super::leaf::destroy)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, super::leaf::destroy)
 )]
 #[cfg_attr(
     kani,
@@ -757,7 +757,7 @@ pub fn proof_arc_real_local_shared_lifecycle_zero_leak() {
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, super::leaf::destroy)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, super::leaf::destroy)
 )]
 #[cfg_attr(kani, kani::unwind(5))]
 pub fn proof_arc_real_alloc_shared_starts_negative_one() {

@@ -37,30 +37,27 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use super::{Join, Source, links};
-use crate::sync::actor::{ActorId, Mailbox, Request, TaskId, WaiterHandle, scheduler_hooks};
+use super::{Join, Source, current_request, links};
+use crate::sync::actor::registry::mailboxes;
+use crate::sync::actor::{ActorId, Request, TaskId, WaiterHandle, scheduler_hooks};
 use crate::sync::bridge::ScopeId;
 use crate::sync::diagnostics::{MutexWait, global_lock_diagnostics};
 use crate::sync::hold::reaches;
 
-/// The parts of the turn registry that a search reads. Its lock is held.
-#[derive(Clone, Copy)]
-pub(super) struct Actors<'a> {
-    pub(super) queued: &'a HashMap<ActorId, Mailbox>,
-    pub(super) requests: &'a HashMap<TaskId, (ActorId, Request)>,
-}
-
-impl Actors<'_> {
-    fn wait(&self, task: TaskId) -> Option<Wait> {
-        let &(actor, request) = self.requests.get(&task)?;
-        let mailbox = self.queued.get(&actor)?;
-        Some(Wait::Actor {
-            actor,
-            request,
-            owner: mailbox.owner,
-            admitted: mailbox.admitted.contains(&request),
-        })
+fn actor_wait(task: TaskId) -> Option<Wait> {
+    let (actor, request) = current_request(task)?;
+    let queued = mailboxes(actor);
+    let mailbox = queued.get(&actor)?;
+    let admitted = mailbox.admitted.contains(&request);
+    if !admitted && !mailbox.waiting.contains(&request) {
+        return None;
     }
+    Some(Wait::Actor {
+        actor,
+        request,
+        owner: mailbox.owner,
+        admitted,
+    })
 }
 
 #[derive(Clone)]
@@ -173,9 +170,9 @@ pub(super) fn may_lead_to_cycle(start: TaskId, first: TaskId) -> bool {
 /// Whether this new wait leads into a cycle, by the waits as they are now.
 /// The last task to close a cycle meets every other wait of that cycle here.
 /// Most walks end at a running task after one or two steps.
-pub(super) fn leads_to_cycle(actors: Option<Actors<'_>>, start: TaskId) -> bool {
+pub(super) fn leads_to_cycle(include_actors: bool, start: TaskId) -> bool {
     Stuck::default().check(start, |task| {
-        if let Some(wait) = actors.and_then(|actors| actors.wait(task)) {
+        if include_actors && let Some(wait) = actor_wait(task) {
             return wait.needs();
         }
         let join = links(task).joins.get(&task).map(|j| j.children.clone());
@@ -231,17 +228,15 @@ impl Visit {
 }
 
 /// One reading of the tasks around a cycle.
-pub(super) struct Search<'a> {
-    actors: Actors<'a>,
+pub(super) struct Search {
     nodes: HashMap<TaskId, Node>,
     sources: HashMap<TaskId, HashMap<Source, Option<TaskId>>>,
     stuck: Stuck,
 }
 
-impl<'a> Search<'a> {
-    pub(super) fn new(actors: Actors<'a>) -> Self {
+impl Search {
+    pub(super) fn new() -> Self {
         Self {
-            actors,
             nodes: HashMap::new(),
             sources: HashMap::new(),
             stuck: Stuck::default(),
@@ -272,9 +267,7 @@ impl<'a> Search<'a> {
 
     /// Read the wait first. The task cannot have entered a timeout since.
     fn read(&self, task: TaskId) -> Node {
-        let wait = self
-            .actors
-            .wait(task)
+        let wait = actor_wait(task)
             .or_else(|| global_lock_diagnostics().mutex_wait(task).map(Wait::Mutex));
         let links = links(task);
         let wait = wait.or_else(|| links.joins.get(&task).cloned().map(Wait::Children));

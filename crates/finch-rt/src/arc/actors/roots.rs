@@ -47,7 +47,7 @@ use std::{
 };
 
 use super::Object;
-use crate::sync::actor::registry::shard_of;
+use crate::sharded::shard_of;
 use crate::sync::ids::block_of;
 use crate::sync::mutex;
 
@@ -231,6 +231,7 @@ pub(crate) unsafe fn add(obj: Object) -> bool {
         }
         part.entries.insert(obj, false);
         header.set_buffered(true);
+        super::gate::enable();
         if !SIZE.used.load(Ordering::Relaxed) {
             SIZE.used.store(true, Ordering::Relaxed);
         }

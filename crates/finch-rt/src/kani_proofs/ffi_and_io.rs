@@ -15,10 +15,7 @@ use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, OBJ_HEADER_SIZE, TypeDesc, Ty
 
 use crate::ffi::bridge::{FfiBorrowGuard, SendRawPtr, invoke_native_thunk_checked};
 use crate::ffi::{borrow_finch_string, write_out_slot};
-use crate::io::file::{
-    c_buf_as_slice, c_buf_as_slice_mut, c_path_bytes_to_str, checked_line_advance,
-    checked_pread_offset, classify_fstat_mode_positional,
-};
+use crate::io::file::{checked_line_advance, checked_pread_offset, classify_fstat_mode_positional};
 use crate::io::finch_io::{
     IOERR_CLOSED, IOERR_LIMIT_EXCEEDED, IOERR_NOT_FOUND, IOERR_OTHER, IOERR_UNSUPPORTED,
     STATUS_CANCEL, clamp_finch_io_cap, io_error_status_code,
@@ -244,76 +241,28 @@ pub(super) fn proof_ffi_joined_record() {
     assert_eq!(output, value.wrapping_add(7));
 }
 
-/// Proves C ABI file path & byte-slice validation kernels handle null pointers,
-/// zero-length slices, valid slices, and invalid UTF-8 cleanly without UB.
+/// Proves `File::open` CString NUL-byte validation and byte-slice buffer bounds
+/// handle empty, valid, and interior-NUL inputs cleanly without UB.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(10))]
 pub(super) fn proof_file_c_abi_slice_and_path_guards() {
+    let bytes: [u8; 4] = kani::any();
     let len: usize = kani::any();
     let cond = len <= 4;
     kani::assume(cond);
     if !cond {
         return;
     }
-
-    // Null or zero-length path must return `None` without dereferencing.
-    // SAFETY: `c_path_bytes_to_str` guards null and zero-length before `from_raw_parts`.
-    assert_eq!(unsafe { c_path_bytes_to_str(core::ptr::null(), len) }, None);
-    let valid_path = *b"a/bc";
-    // SAFETY: `valid_path` has 4 readable bytes and `len <= 4`.
-    let parsed = unsafe { c_path_bytes_to_str(valid_path.as_ptr(), len) };
-    if len == 0 {
-        assert_eq!(parsed, None);
-    } else {
-        assert_eq!(parsed, Some(&"a/bc"[..len]));
-    }
-
-    let bad_utf8: [u8; 2] = [0xFF, 0xFE];
-    // SAFETY: `bad_utf8` has 2 readable bytes.
-    assert_eq!(unsafe { c_path_bytes_to_str(bad_utf8.as_ptr(), 2) }, None);
-
-    // Zero-length slice with null pointer MUST succeed as empty slice (no null `from_raw_parts`!).
-    // SAFETY: Zero length never dereferences pointer.
-    assert_eq!(unsafe { c_buf_as_slice(core::ptr::null(), 0) }, Ok(&[][..]));
-    // SAFETY: Zero length never dereferences pointer.
-    assert_eq!(
-        unsafe { c_buf_as_slice_mut(core::ptr::null_mut(), 0) },
-        Ok(&mut [][..])
-    );
-
-    // Non-zero length with null pointer MUST return `Err(IoError::InvalidInput)`.
-    if len > 0 {
-        // SAFETY: Null pointer is rejected when `len > 0`.
-        assert_eq!(
-            unsafe { c_buf_as_slice(core::ptr::null(), len) },
-            Err(IoError::InvalidInput)
-        );
-        // SAFETY: Null pointer is rejected when `len > 0`.
-        assert_eq!(
-            unsafe { c_buf_as_slice_mut(core::ptr::null_mut(), len) },
-            Err(IoError::InvalidInput)
-        );
-    }
-
-    // Valid mutable and immutable slices preserve exact length and contents.
-    let mut buf = [1u8, 2, 3, 4];
-    // SAFETY: `buf` covers `len <= 4` writable bytes.
-    let mut_slice = unsafe { c_buf_as_slice_mut(buf.as_mut_ptr(), len) };
-    assert!(mut_slice.is_ok());
-    if let Ok(s) = mut_slice {
-        assert_eq!(s.len(), len);
-        if !s.is_empty() {
-            s[0] = 99;
+    let slice = &bytes[..len];
+    let has_nul = slice.contains(&0);
+    match std::ffi::CString::new(slice) {
+        Ok(cstr) => {
+            assert!(!has_nul);
+            assert_eq!(cstr.as_bytes().len(), len);
+            // SAFETY: `cstr.as_ptr()` points to `len + 1` initialized bytes ending in NUL.
+            assert_eq!(unsafe { *cstr.as_ptr().add(len) }, 0);
         }
-    }
-    // SAFETY: `buf` covers `len <= 4` readable bytes.
-    let ro_slice = unsafe { c_buf_as_slice(buf.as_ptr(), len) };
-    assert!(ro_slice.is_ok());
-    if let Ok(s) = ro_slice {
-        assert_eq!(s.len(), len);
-        if !s.is_empty() {
-            assert_eq!(s[0], 99);
-        }
+        Err(_) => assert!(has_nul),
     }
 }
 
@@ -495,58 +444,11 @@ pub(super) fn proof_socket_c_abi_handle_and_slice_guards() {
         }
     }
 
-    let len: usize = kani::any();
-    let cond = len <= 4;
-    kani::assume(cond);
-    if !cond {
-        return;
-    }
-
-    // Zero-length slice with null pointer returns empty slice; non-zero with null fails.
-    // SAFETY: `c_buf_as_slice` and `c_buf_as_slice_mut` guard null pointers before `from_raw_parts`.
-    unsafe {
-        if len == 0 {
-            assert_eq!(c_buf_as_slice(core::ptr::null(), 0), Ok(&[][..]));
-            assert_eq!(
-                c_buf_as_slice_mut(core::ptr::null_mut(), 0),
-                Ok(&mut [][..])
-            );
-        } else {
-            assert_eq!(
-                c_buf_as_slice(core::ptr::null(), len),
-                Err(IoError::InvalidInput)
-            );
-            assert_eq!(
-                c_buf_as_slice_mut(core::ptr::null_mut(), len),
-                Err(IoError::InvalidInput)
-            );
-        }
-    }
-
-    // Validate host-buffer UTF-8 parsing guard via `c_path_bytes_to_str`.
-    let host_ip = b"127.0.0.1";
-    // SAFETY: `host_ip` is a valid 9-byte UTF-8 slice.
     assert_eq!(
-        unsafe { c_path_bytes_to_str(host_ip.as_ptr(), host_ip.len()) },
-        Some("127.0.0.1")
+        crate::io::address::split_endpoint("127.0.0.1:8080", true).map(|(_, port)| port),
+        Some(8080)
     );
-    let bad_utf8: [u8; 2] = [0xFF, 0x80];
-    // SAFETY: `bad_utf8` is a valid 2-byte readable slice.
-    assert_eq!(
-        unsafe { c_path_bytes_to_str(bad_utf8.as_ptr(), bad_utf8.len()) },
-        None
-    );
-
-    // Boxed handle alignment & single-reclaim lifecycle (mirrors `rt_socket_*` / `rt_listener_*`).
-    let port: u16 = kani::any();
-    let raw = Box::into_raw(Box::new(port));
-    assert!(!raw.is_null());
-    assert!(raw.is_aligned());
-    // SAFETY: `raw` was created by `Box::into_raw` above.
-    unsafe {
-        assert_eq!(*raw, port);
-        drop(Box::from_raw(raw));
-    }
+    assert!(crate::io::address::split_endpoint("127.0.0.1", true).is_none());
 }
 
 /// Proves `finch_io` out-pointer write guard (`write_out_slot`), `io_error_status_code`

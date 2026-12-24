@@ -310,7 +310,7 @@
   },
   {
     "id": "poller-wraps-generation",
-    "path": "crates/finch-rt/src/sched/poller_kqueue.rs",
+    "path": "crates/finch-rt/src/sched/poller.rs",
     "before": "if slot.open_gen < u32::MAX - 1 {\n            slot.open_gen += 1;\n            self.free_list.push(token.slot_index);\n        }",
     "after": "slot.open_gen = if slot.open_gen == u32::MAX - 1 { 1 } else { slot.open_gen + 1 };\n        self.free_list.push(token.slot_index);",
     "harness": "kani_proofs::sched::proof_poller_kqueue_timer_and_slot_recycling",
@@ -318,7 +318,7 @@
   },
   {
     "id": "poller-recycles-twice",
-    "path": "crates/finch-rt/src/sched/poller_kqueue.rs",
+    "path": "crates/finch-rt/src/sched/poller.rs",
     "before": "self.free_list.push(token.slot_index);",
     "after": "self.free_list.push(token.slot_index);\n            self.free_list.push(token.slot_index);",
     "harness": "kani_proofs::sched::proof_poller_kqueue_timer_and_slot_recycling",
@@ -326,7 +326,7 @@
   },
   {
     "id": "poller-reuses-descriptor",
-    "path": "crates/finch-rt/src/sched/poller_kqueue.rs",
+    "path": "crates/finch-rt/src/sched/poller.rs",
     "before": "slot.fd = fd;",
     "after": "// Keep the old descriptor on reuse.",
     "harness": "kani_proofs::sched::proof_poller_kqueue_timer_and_slot_recycling",
@@ -334,7 +334,7 @@
   },
   {
     "id": "poller-swaps-waiters",
-    "path": "crates/finch-rt/src/sched/poller_kqueue.rs",
+    "path": "crates/finch-rt/src/sched/poller.rs",
     "before": "Some((fd, read_w, write_w))\n    }\n\n    fn active_waiter_count",
     "after": "Some((fd, write_w, read_w))\n    }\n\n    fn active_waiter_count",
     "harness": "kani_proofs::sched::proof_poller_kqueue_timer_and_slot_recycling",
@@ -345,7 +345,7 @@
   },
   {
     "id": "poller-accepts-stale",
-    "path": "crates/finch-rt/src/sched/poller_kqueue.rs",
+    "path": "crates/finch-rt/src/sched/poller.rs",
     "before": "if slot.open_gen == token.open_gen && !slot.closing {",
     "after": "if !slot.closing {",
     "harness": "kani_proofs::sched::proof_poller_kqueue_timer_and_slot_recycling",
@@ -353,7 +353,7 @@
   },
   {
     "id": "poller-advances-twice",
-    "path": "crates/finch-rt/src/sched/poller_kqueue.rs",
+    "path": "crates/finch-rt/src/sched/poller.rs",
     "before": "slot.open_gen += 1;",
     "after": "slot.open_gen += 2;",
     "harness": "kani_proofs::sched::proof_poller_kqueue_timer_and_slot_recycling",
@@ -364,7 +364,7 @@
   },
   {
     "id": "poller-all-ones-generation",
-    "path": "crates/finch-rt/src/sched/poller_kqueue.rs",
+    "path": "crates/finch-rt/src/sched/poller.rs",
     "before": "if slot.open_gen < u32::MAX - 1 {",
     "after": "if slot.open_gen < u32::MAX {",
     "harness": "kani_proofs::sched::proof_poller_kqueue_timer_and_slot_recycling",
@@ -589,8 +589,8 @@
   {
     "id": "result-forget-zero",
     "path": "crates/finch-rt/src/scope/scope.rs",
-    "before": "if let Some(f) = self.drop_fn.take() {\n            f(self.word);",
-    "after": "if let Some(f) = self.drop_fn.take() && self.word != 0 {\n            f(self.word);",
+    "before": "if let Some(f) = self.drop_fn.take() {\n            // SAFETY: `from_safe` stores safe functions and `from_unsafe`\n            // requires `f(self.word)` to be valid for one teardown on drop.\n            // KANI: proof_par_result_ownership, proof_channel_raw_item_single_drop_and_c_abi_lifecycle, proof_service_raw_state_and_owned_env_lifecycle\n            unsafe { f(self.word) };",
+    "after": "if let Some(f) = self.drop_fn.take() && self.word != 0 {\n            unsafe { f(self.word) };",
     "harness": "kani_proofs::scope_and_sync::proof_par_result_ownership",
     "expect": "a result remains owned until delivered or rejected",
     "related": [
@@ -1861,9 +1861,9 @@
   },
   {
     "id": "set-keep-common-members",
-    "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "if rt_set_contains(out, key) {\n                    rt_set_remove(out, key)",
-    "after": "if rt_set_contains(out, key) {\n                    out",
+    "path": "crates/finch-rt/src/collections/table.rs",
+    "before": "match table.find(entry.key) {\n            Ok(found) => table.remove_at(found),",
+    "after": "match table.find(entry.key) {\n            Ok(_) => table.buf,",
     "harness": "kani_proofs::set::algebra::proof_set_symmetric_difference",
     "expect": "the result has exactly its elements",
     "related": [
@@ -2073,7 +2073,7 @@
   },
   {
     "id": "claim-zero-before-retain",
-    "path": "crates/finch-rt/src/arc/claim.rs",
+    "path": "crates/finch-rt/src/arc/obj_claim.rs",
     "before": "unsafe { rt_rc_inc(obj) };",
     "after": "unsafe { (*obj).count.store(0, core::sync::atomic::Ordering::Relaxed); rt_rc_inc(obj) };",
     "harness": "kani_proofs::tbb_engine::proof_rt_handle_payload_roundtrip",
@@ -2081,7 +2081,7 @@
   },
   {
     "id": "claim-adopt-retains",
-    "path": "crates/finch-rt/src/arc/claim.rs",
+    "path": "crates/finch-rt/src/arc/obj_claim.rs",
     "before": "pub(crate) unsafe fn take(obj: *mut ObjHeader) -> Self {\n        Self(obj)",
     "after": "pub(crate) unsafe fn take(obj: *mut ObjHeader) -> Self {\n        unsafe { Self::retain(obj) }",
     "harness": "kani_proofs::claims::proof_arc_claim_handoffs",
@@ -2092,7 +2092,7 @@
   },
   {
     "id": "claim-export-drops",
-    "path": "crates/finch-rt/src/arc/claim.rs",
+    "path": "crates/finch-rt/src/arc/obj_claim.rs",
     "before": "core::mem::forget(self);",
     "after": "drop(self);",
     "harness": "kani_proofs::claims::proof_arc_claim_handoffs",
@@ -2476,7 +2476,7 @@
   },
   {
     "id": "worklist-leak-visited-child",
-    "path": "crates/finch-rt/src/arc/worklist.rs",
+    "path": "crates/finch-rt/src/arc/destroy.rs",
     "before": "rt_rc_dec(child);",
     "after": "let _ = child;",
     "harness": "kani_proofs::worklist::proof_worklist_visitor_release",
@@ -2484,7 +2484,7 @@
   },
   {
     "id": "worklist-skip-buffered-unlink",
-    "path": "crates/finch-rt/src/arc/worklist.rs",
+    "path": "crates/finch-rt/src/arc/destroy.rs",
     "before": "unlink_buffered(obj);",
     "after": "let _ = obj;",
     "harness": "kani_proofs::worklist::proof_worklist_visitor_release",
@@ -2492,7 +2492,7 @@
   },
   {
     "id": "worklist-omit-weak-invalidation",
-    "path": "crates/finch-rt/src/arc/worklist.rs",
+    "path": "crates/finch-rt/src/arc/destroy.rs",
     "before": "invalidate_weak_for(obj);",
     "after": "let _ = obj;",
     "harness": "kani_proofs::worklist::proof_worklist_leaf_drop",
@@ -2500,7 +2500,7 @@
   },
   {
     "id": "worklist-omit-outer-flush",
-    "path": "crates/finch-rt/src/arc/worklist.rs",
+    "path": "crates/finch-rt/src/arc/destroy.rs",
     "before": "if drained {",
     "after": "if !drained {",
     "harness": "kani_proofs::worklist::proof_worklist_queue_drain",
@@ -2605,7 +2605,7 @@
   {
     "id": "cycle-ignore-destructor",
     "path": "crates/finch-rt/src/arc/cycles/current.rs",
-    "before": "    }) && !crate::arc::worklist::is_destroying()",
+    "before": "    }) && !crate::arc::destroy::is_destroying()",
     "after": "    })",
     "harness": "kani_proofs::cycles::proof_cycle_task_barriers",
     "expect": "only a due poll outside destruction may collect"
@@ -2729,6 +2729,14 @@
     "expect": "the two halves meet and lose no item"
   },
   {
+    "id": "array-share-steal-sole-item",
+    "path": "crates/finch-rt/src/collections/array_par/shares.rs",
+    "before": "if next >= end || end - next < 2 {",
+    "after": "if next >= end {",
+    "harness": "kani_proofs::array_claims::proof_array_shares_divide_exactly",
+    "expect": "a sole remaining item stays with its owner"
+  },
+  {
     "id": "array-claim-skip-one",
     "path": "crates/finch-rt/src/collections/array_par.rs",
     "before": "cursor.fetch_add(grain, Ordering::AcqRel)",
@@ -2805,7 +2813,7 @@
   },
   {
     "id": "weak-table-shift",
-    "path": "crates/finch-rt/src/sync/actor/registry.rs",
+    "path": "crates/finch-rt/src/sharded.rs",
     "before": ">> (64 - shards.ilog2())) as usize",
     "after": ">> (63 - shards.ilog2())) as usize",
     "harness": "kani_proofs::arc::proof_arc_weak_control_block_state_machine",
@@ -3722,8 +3730,8 @@
   {
     "id": "string-drop-continuation",
     "path": "crates/finch-rt/src/collections/string.rs",
-    "before": "crate::batteries::wire::alloc_u8_array(bytes).cast()",
-    "after": "crate::batteries::wire::alloc_u8_array(bytes.get(..1).unwrap_or_default()).cast()",
+    "before": "super::array::alloc_u8_array(bytes).cast()",
+    "after": "super::array::alloc_u8_array(bytes.get(..1).unwrap_or_default()).cast()",
     "harness": "kani_proofs::string::proof_string_units",
     "expect": "UTF-8 array keeps the byte length"
   },

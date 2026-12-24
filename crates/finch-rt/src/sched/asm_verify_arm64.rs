@@ -140,6 +140,43 @@ pub fn decode_bitmask_imm64(n: u32, immr: u32, imms: u32) -> Option<u64> {
     Some(result)
 }
 
+struct DecodedPair {
+    is_load: bool,
+    r1: u8,
+    r2: u8,
+    rn: u8,
+    offset: i32,
+    mode: PairAddrMode,
+    base_is_sp: bool,
+}
+
+fn decode_pair(word: u32) -> Result<DecodedPair, DecodeError> {
+    let mode_bits = (word >> 23) & 0x3;
+    let mode = match mode_bits {
+        1 => PairAddrMode::PostIndex,
+        2 => PairAddrMode::SignedOffset,
+        3 => PairAddrMode::PreIndex,
+        _ => return Err(DecodeError::UnknownOpcode(word)),
+    };
+    let is_load = ((word >> 22) & 1) != 0;
+    let raw_imm7 = ((word >> 15) & 0x7F) as i32;
+    let simm7 = if (raw_imm7 & 0x40) != 0 {
+        raw_imm7 - 128
+    } else {
+        raw_imm7
+    };
+    let rn = ((word >> 5) & 0x1F) as u8;
+    Ok(DecodedPair {
+        is_load,
+        r1: (word & 0x1F) as u8,
+        r2: ((word >> 10) & 0x1F) as u8,
+        rn,
+        offset: simm7 * 8,
+        mode,
+        base_is_sp: rn == 31,
+    })
+}
+
 /// Decodes one 32-bit ARMv8-A machine-code instruction word.
 pub fn decode_arm64_insn(word: u32) -> Result<Arm64Insn, DecodeError> {
     // 1. `ADD (immediate)` 64-bit with `imm12 == 0, sh == 0`: `mov Xd, sp` / `mov sp, Xn`.
@@ -194,84 +231,48 @@ pub fn decode_arm64_insn(word: u32) -> Result<Arm64Insn, DecodeError> {
 
     // 4. 64-bit GP `STP` / `LDP` (post-index, signed-offset, pre-index).
     if (word & 0xFE00_0000) == 0xA800_0000 {
-        let mode_bits = (word >> 23) & 0x3;
-        let mode = match mode_bits {
-            1 => PairAddrMode::PostIndex,
-            2 => PairAddrMode::SignedOffset,
-            3 => PairAddrMode::PreIndex,
-            _ => return Err(DecodeError::UnknownOpcode(word)),
-        };
-        let is_load = ((word >> 22) & 1) != 0;
-        let raw_imm7 = ((word >> 15) & 0x7F) as i32;
-        let simm7 = if (raw_imm7 & 0x40) != 0 {
-            raw_imm7 - 128
-        } else {
-            raw_imm7
-        };
-        let offset = simm7 * 8;
-        let rt2 = ((word >> 10) & 0x1F) as u8;
-        let rn = ((word >> 5) & 0x1F) as u8;
-        let rt1 = (word & 0x1F) as u8;
-        let base_is_sp = rn == 31;
-        return Ok(if is_load {
+        let p = decode_pair(word)?;
+        return Ok(if p.is_load {
             Arm64Insn::Ldp64 {
-                rt1,
-                rt2,
-                rn,
-                offset,
-                mode,
-                base_is_sp,
+                rt1: p.r1,
+                rt2: p.r2,
+                rn: p.rn,
+                offset: p.offset,
+                mode: p.mode,
+                base_is_sp: p.base_is_sp,
             }
         } else {
             Arm64Insn::Stp64 {
-                rt1,
-                rt2,
-                rn,
-                offset,
-                mode,
-                base_is_sp,
+                rt1: p.r1,
+                rt2: p.r2,
+                rn: p.rn,
+                offset: p.offset,
+                mode: p.mode,
+                base_is_sp: p.base_is_sp,
             }
         });
     }
 
     // 5. 64-bit SIMD/FP `STP` / `LDP` (`d0..=d31`).
     if (word & 0xFE00_0000) == 0x6C00_0000 {
-        let mode_bits = (word >> 23) & 0x3;
-        let mode = match mode_bits {
-            1 => PairAddrMode::PostIndex,
-            2 => PairAddrMode::SignedOffset,
-            3 => PairAddrMode::PreIndex,
-            _ => return Err(DecodeError::UnknownOpcode(word)),
-        };
-        let is_load = ((word >> 22) & 1) != 0;
-        let raw_imm7 = ((word >> 15) & 0x7F) as i32;
-        let simm7 = if (raw_imm7 & 0x40) != 0 {
-            raw_imm7 - 128
-        } else {
-            raw_imm7
-        };
-        let offset = simm7 * 8;
-        let dt2 = ((word >> 10) & 0x1F) as u8;
-        let rn = ((word >> 5) & 0x1F) as u8;
-        let dt1 = (word & 0x1F) as u8;
-        let base_is_sp = rn == 31;
-        return Ok(if is_load {
+        let p = decode_pair(word)?;
+        return Ok(if p.is_load {
             Arm64Insn::LdpD64 {
-                dt1,
-                dt2,
-                rn,
-                offset,
-                mode,
-                base_is_sp,
+                dt1: p.r1,
+                dt2: p.r2,
+                rn: p.rn,
+                offset: p.offset,
+                mode: p.mode,
+                base_is_sp: p.base_is_sp,
             }
         } else {
             Arm64Insn::StpD64 {
-                dt1,
-                dt2,
-                rn,
-                offset,
-                mode,
-                base_is_sp,
+                dt1: p.r1,
+                dt2: p.r2,
+                rn: p.rn,
+                offset: p.offset,
+                mode: p.mode,
+                base_is_sp: p.base_is_sp,
             }
         });
     }
@@ -622,6 +623,64 @@ fn checked_offset(base: u64, offset: i32) -> Result<u64, ExecFault> {
     }
 }
 
+fn resolve_base(cpu: &Arm64CpuState, rn: u8, base_is_sp: bool) -> Result<u64, ExecFault> {
+    if base_is_sp {
+        if (cpu.sp & 15) != 0 {
+            return Err(ExecFault::UnalignedStackPointer(cpu.sp));
+        }
+        Ok(cpu.sp)
+    } else {
+        Ok(cpu.read_x(rn))
+    }
+}
+
+fn step_pair<M: CheckedMemory>(
+    cpu: &mut Arm64CpuState,
+    mem: &mut M,
+    op: DecodedPair,
+    is_simd: bool,
+    next_pc: u64,
+) -> Result<StepOutcome, ExecFault> {
+    let base = resolve_base(cpu, op.rn, op.base_is_sp)?;
+    let eff_addr = match op.mode {
+        PairAddrMode::SignedOffset | PairAddrMode::PreIndex => checked_offset(base, op.offset)?,
+        PairAddrMode::PostIndex => base,
+    };
+    let second_addr = eff_addr.checked_add(8).ok_or(ExecFault::AddressOverflow)?;
+    match (op.is_load, is_simd) {
+        (false, false) => {
+            mem.write_u64(eff_addr, cpu.read_x(op.r1))?;
+            mem.write_u64(second_addr, cpu.read_x(op.r2))?;
+        }
+        (true, false) => {
+            let v1 = mem.read_u64(eff_addr)?;
+            let v2 = mem.read_u64(second_addr)?;
+            cpu.write_x(op.r1, v1);
+            cpu.write_x(op.r2, v2);
+        }
+        (false, true) => {
+            mem.write_u64(eff_addr, cpu.read_d(op.r1))?;
+            mem.write_u64(second_addr, cpu.read_d(op.r2))?;
+        }
+        (true, true) => {
+            let v1 = mem.read_u64(eff_addr)?;
+            let v2 = mem.read_u64(second_addr)?;
+            cpu.write_d(op.r1, v1);
+            cpu.write_d(op.r2, v2);
+        }
+    }
+    if matches!(op.mode, PairAddrMode::PreIndex | PairAddrMode::PostIndex) {
+        let updated = checked_offset(base, op.offset)?;
+        if op.base_is_sp {
+            cpu.sp = updated;
+        } else {
+            cpu.write_x(op.rn, updated);
+        }
+    }
+    cpu.pc = next_pc;
+    Ok(StepOutcome::Continue)
+}
+
 /// Executes a single decoded [`Arm64Insn`] against `cpu` and `mem`.
 pub fn step_arm64_insn<M: CheckedMemory>(
     cpu: &mut Arm64CpuState,
@@ -653,14 +712,7 @@ pub fn step_arm64_insn<M: CheckedMemory>(
             offset,
             base_is_sp,
         } => {
-            let base = if base_is_sp {
-                if (cpu.sp & 15) != 0 {
-                    return Err(ExecFault::UnalignedStackPointer(cpu.sp));
-                }
-                cpu.sp
-            } else {
-                cpu.read_x(rn)
-            };
+            let base = resolve_base(cpu, rn, base_is_sp)?;
             let addr = checked_offset(base, offset)?;
             mem.write_u64(addr, cpu.read_x(rt))?;
             cpu.pc = next_pc;
@@ -672,14 +724,7 @@ pub fn step_arm64_insn<M: CheckedMemory>(
             offset,
             base_is_sp,
         } => {
-            let base = if base_is_sp {
-                if (cpu.sp & 15) != 0 {
-                    return Err(ExecFault::UnalignedStackPointer(cpu.sp));
-                }
-                cpu.sp
-            } else {
-                cpu.read_x(rn)
-            };
+            let base = resolve_base(cpu, rn, base_is_sp)?;
             let addr = checked_offset(base, offset)?;
             let val = mem.read_u64(addr)?;
             cpu.write_x(rt, val);
@@ -693,35 +738,21 @@ pub fn step_arm64_insn<M: CheckedMemory>(
             offset,
             mode,
             base_is_sp,
-        } => {
-            let base = if base_is_sp {
-                if (cpu.sp & 15) != 0 {
-                    return Err(ExecFault::UnalignedStackPointer(cpu.sp));
-                }
-                cpu.sp
-            } else {
-                cpu.read_x(rn)
-            };
-            let eff_addr = match mode {
-                PairAddrMode::SignedOffset | PairAddrMode::PreIndex => {
-                    checked_offset(base, offset)?
-                }
-                PairAddrMode::PostIndex => base,
-            };
-            let second_addr = eff_addr.checked_add(8).ok_or(ExecFault::AddressOverflow)?;
-            mem.write_u64(eff_addr, cpu.read_x(rt1))?;
-            mem.write_u64(second_addr, cpu.read_x(rt2))?;
-            if matches!(mode, PairAddrMode::PreIndex | PairAddrMode::PostIndex) {
-                let updated = checked_offset(base, offset)?;
-                if base_is_sp {
-                    cpu.sp = updated;
-                } else {
-                    cpu.write_x(rn, updated);
-                }
-            }
-            cpu.pc = next_pc;
-            Ok(StepOutcome::Continue)
-        }
+        } => step_pair(
+            cpu,
+            mem,
+            DecodedPair {
+                is_load: false,
+                r1: rt1,
+                r2: rt2,
+                rn,
+                offset,
+                mode,
+                base_is_sp,
+            },
+            false,
+            next_pc,
+        ),
         Arm64Insn::Ldp64 {
             rt1,
             rt2,
@@ -729,37 +760,21 @@ pub fn step_arm64_insn<M: CheckedMemory>(
             offset,
             mode,
             base_is_sp,
-        } => {
-            let base = if base_is_sp {
-                if (cpu.sp & 15) != 0 {
-                    return Err(ExecFault::UnalignedStackPointer(cpu.sp));
-                }
-                cpu.sp
-            } else {
-                cpu.read_x(rn)
-            };
-            let eff_addr = match mode {
-                PairAddrMode::SignedOffset | PairAddrMode::PreIndex => {
-                    checked_offset(base, offset)?
-                }
-                PairAddrMode::PostIndex => base,
-            };
-            let second_addr = eff_addr.checked_add(8).ok_or(ExecFault::AddressOverflow)?;
-            let v1 = mem.read_u64(eff_addr)?;
-            let v2 = mem.read_u64(second_addr)?;
-            cpu.write_x(rt1, v1);
-            cpu.write_x(rt2, v2);
-            if matches!(mode, PairAddrMode::PreIndex | PairAddrMode::PostIndex) {
-                let updated = checked_offset(base, offset)?;
-                if base_is_sp {
-                    cpu.sp = updated;
-                } else {
-                    cpu.write_x(rn, updated);
-                }
-            }
-            cpu.pc = next_pc;
-            Ok(StepOutcome::Continue)
-        }
+        } => step_pair(
+            cpu,
+            mem,
+            DecodedPair {
+                is_load: true,
+                r1: rt1,
+                r2: rt2,
+                rn,
+                offset,
+                mode,
+                base_is_sp,
+            },
+            false,
+            next_pc,
+        ),
         Arm64Insn::StpD64 {
             dt1,
             dt2,
@@ -767,35 +782,21 @@ pub fn step_arm64_insn<M: CheckedMemory>(
             offset,
             mode,
             base_is_sp,
-        } => {
-            let base = if base_is_sp {
-                if (cpu.sp & 15) != 0 {
-                    return Err(ExecFault::UnalignedStackPointer(cpu.sp));
-                }
-                cpu.sp
-            } else {
-                cpu.read_x(rn)
-            };
-            let eff_addr = match mode {
-                PairAddrMode::SignedOffset | PairAddrMode::PreIndex => {
-                    checked_offset(base, offset)?
-                }
-                PairAddrMode::PostIndex => base,
-            };
-            let second_addr = eff_addr.checked_add(8).ok_or(ExecFault::AddressOverflow)?;
-            mem.write_u64(eff_addr, cpu.read_d(dt1))?;
-            mem.write_u64(second_addr, cpu.read_d(dt2))?;
-            if matches!(mode, PairAddrMode::PreIndex | PairAddrMode::PostIndex) {
-                let updated = checked_offset(base, offset)?;
-                if base_is_sp {
-                    cpu.sp = updated;
-                } else {
-                    cpu.write_x(rn, updated);
-                }
-            }
-            cpu.pc = next_pc;
-            Ok(StepOutcome::Continue)
-        }
+        } => step_pair(
+            cpu,
+            mem,
+            DecodedPair {
+                is_load: false,
+                r1: dt1,
+                r2: dt2,
+                rn,
+                offset,
+                mode,
+                base_is_sp,
+            },
+            true,
+            next_pc,
+        ),
         Arm64Insn::LdpD64 {
             dt1,
             dt2,
@@ -803,37 +804,21 @@ pub fn step_arm64_insn<M: CheckedMemory>(
             offset,
             mode,
             base_is_sp,
-        } => {
-            let base = if base_is_sp {
-                if (cpu.sp & 15) != 0 {
-                    return Err(ExecFault::UnalignedStackPointer(cpu.sp));
-                }
-                cpu.sp
-            } else {
-                cpu.read_x(rn)
-            };
-            let eff_addr = match mode {
-                PairAddrMode::SignedOffset | PairAddrMode::PreIndex => {
-                    checked_offset(base, offset)?
-                }
-                PairAddrMode::PostIndex => base,
-            };
-            let second_addr = eff_addr.checked_add(8).ok_or(ExecFault::AddressOverflow)?;
-            let v1 = mem.read_u64(eff_addr)?;
-            let v2 = mem.read_u64(second_addr)?;
-            cpu.write_d(dt1, v1);
-            cpu.write_d(dt2, v2);
-            if matches!(mode, PairAddrMode::PreIndex | PairAddrMode::PostIndex) {
-                let updated = checked_offset(base, offset)?;
-                if base_is_sp {
-                    cpu.sp = updated;
-                } else {
-                    cpu.write_x(rn, updated);
-                }
-            }
-            cpu.pc = next_pc;
-            Ok(StepOutcome::Continue)
-        }
+        } => step_pair(
+            cpu,
+            mem,
+            DecodedPair {
+                is_load: true,
+                r1: dt1,
+                r2: dt2,
+                rn,
+                offset,
+                mode,
+                base_is_sp,
+            },
+            true,
+            next_pc,
+        ),
         Arm64Insn::AndImm64 {
             dst,
             src,

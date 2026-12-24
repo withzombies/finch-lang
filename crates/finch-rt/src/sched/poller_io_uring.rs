@@ -363,9 +363,9 @@ mod linux_impl {
         transition_inflight_on_cqe, transition_inflight_on_waiter_resume, unpack_user_data,
     };
     use crate::sched::park::WakeReason;
-    use crate::sched::poller_kqueue::{
+    use crate::sched::poller::{
         DescriptorSlot, EnqueueCallback, PollDirection, PollError, PollToken, RegisteredWaiter,
-        SlotTable, TimerAction, TimerToken,
+        SlotTable, TimerToken, deliver_closed_waiters,
     };
     use crate::sched::task::Task;
     use crate::sched::worker::{active_runtime_inner, current_task, park_current_task};
@@ -1146,9 +1146,7 @@ mod linux_impl {
                     });
                 }
             }
-            for waiter in [read_w, write_w].into_iter().flatten() {
-                waiter.deliver(WakeReason::Closed);
-            }
+            deliver_closed_waiters(read_w, write_w);
         }
 
         /// Registers a oneshot timer invoking `callback` when `duration` elapses.
@@ -1157,7 +1155,8 @@ mod linux_impl {
             duration: Duration,
             callback: Box<dyn FnOnce() + Send + 'static>,
         ) -> Result<TimerToken, PollError> {
-            self.schedule_timer_action(duration, TimerAction::Callback(callback))
+            self.deadlines
+                .schedule_callback(duration, callback, || self.wake())
         }
 
         /// Schedules a oneshot timer waking `task` with `WakeReason::TimedOut` after `duration`.
@@ -1168,20 +1167,8 @@ mod linux_impl {
             wait_gen: u64,
             on_enqueue: EnqueueCallback,
         ) -> Result<TimerToken, PollError> {
-            let waiter = RegisteredWaiter {
-                task,
-                wait_gen,
-                on_enqueue,
-            };
-            self.schedule_timer_action(duration, TimerAction::Wake(waiter))
-        }
-
-        fn schedule_timer_action(
-            &self,
-            duration: Duration,
-            action: TimerAction,
-        ) -> Result<TimerToken, PollError> {
-            self.deadlines.schedule(duration, action, || self.wake())
+            self.deadlines
+                .schedule_waiter(duration, task, wait_gen, on_enqueue, || self.wake())
         }
 
         /// Cancels a previously scheduled timer (harmless if it already fired).

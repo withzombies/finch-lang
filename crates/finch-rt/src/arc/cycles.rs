@@ -43,13 +43,9 @@ pub(crate) unsafe fn suspect_mark_purple_if_local(obj: *mut ObjHeader) -> bool {
     if hdr.count.load(Ordering::Relaxed) <= 0 {
         return false;
     }
-    hdr.set_cycle_color(CycleColor::Purple);
-    if !hdr.is_buffered() {
-        hdr.set_buffered(true);
-        true
-    } else {
-        false
-    }
+    let already_buffered = hdr.is_buffered();
+    hdr.set_color_and_buffered(CycleColor::Purple, true);
+    !already_buffered
 }
 
 /// Pure kernel: clears `buffered = false` and resets `Purple -> Black` on an
@@ -65,10 +61,11 @@ pub(crate) unsafe fn suspect_clear_unlinked_header(obj: *mut ObjHeader) {
     // SAFETY: Caller guarantees `obj` header is still valid.
     // KANI: proof_arc_cycle_collector_transitions_and_traversability
     let hdr = unsafe { &*obj };
-    hdr.set_buffered(false);
-    if hdr.cycle_color() == CycleColor::Purple {
-        hdr.set_cycle_color(CycleColor::Black);
-    }
+    let next_color = match hdr.cycle_color() {
+        CycleColor::Purple => CycleColor::Black,
+        other => other,
+    };
+    hdr.set_color_and_buffered(next_color, false);
 }
 
 /// Mark an unreachable local node white and return the number of internal
@@ -85,8 +82,7 @@ pub(crate) unsafe fn suspect_classify_white_header(obj: *mut ObjHeader) -> Optio
     if count <= 0 || hdr.cycle_color() == CycleColor::Black {
         return None;
     }
-    hdr.set_cycle_color(CycleColor::White);
-    hdr.set_buffered(false);
+    hdr.set_color_and_buffered(CycleColor::White, false);
     Some(count as usize)
 }
 

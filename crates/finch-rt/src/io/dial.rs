@@ -11,7 +11,7 @@ use super::address::{Host, classify_host, split_endpoint};
 use super::deadline::Deadline;
 use super::resolver::{self, ResolveError};
 use super::{IoError, Socket};
-use crate::sched::poller_kqueue::PollDirection;
+use crate::sched::poller::PollDirection;
 
 pub(crate) const DEFAULT_TIMEOUT_MS: i64 = 30_000;
 const FALLBACK: Duration = Duration::from_millis(250);

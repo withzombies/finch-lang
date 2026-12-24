@@ -37,6 +37,24 @@ impl Pack {
         }
     }
 
+    /// Wraps a transferable C-ABI pointer with an optional single-run teardown
+    /// callback.
+    ///
+    /// # Safety
+    /// `ptr` must be safe to transfer across tasks (`Send` or exclusively
+    /// transferred) and, when `abandon` is `Some(free)`, valid for one call to
+    /// `free(ptr)` if dropped before [`Self::take`].
+    // SAFETY: Callers supply sendable or exclusively transferred C-ABI contexts.
+    // KANI: proof_par_result_ownership, proof_scope_spawn_ctx_single_drop_and_par_task, proof_service_raw_state_and_owned_env_lifecycle
+    pub(crate) const unsafe fn from_optional(ptr: *mut u8, abandon: Option<Abandon>) -> Self {
+        Self { ptr, abandon }
+    }
+
+    #[inline]
+    pub(crate) const fn as_ptr(&self) -> *mut u8 {
+        self.ptr
+    }
+
     pub(crate) fn take(mut self) -> *mut u8 {
         self.abandon = None;
         self.ptr
@@ -92,10 +110,7 @@ fn track(scope: &RtScope, slot: Pending) -> *const RtOwnedParTask {
 }
 
 fn outcome(word: usize, discard: Discard) -> RawPayload {
-    RawPayload {
-        word,
-        drop_fn: Some(discard),
-    }
+    RawPayload::from_safe(word, Some(discard))
 }
 
 /// The result record and the error slot have separate owners. A child

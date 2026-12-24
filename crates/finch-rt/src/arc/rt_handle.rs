@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 
 use finch_abi::{OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE, ObjHeader, TypeDesc, TypeFlags};
 
-use crate::arc::claim::Claim;
 use crate::arc::header::{alloc_obj_shared, rt_rc_dec_acyclic, rt_rc_inc};
+use crate::arc::obj_claim::Claim;
 
 /// Total fixed allocation size of a boxed-payload runtime handle.
 pub(crate) const HANDLE_OBJ_SIZE: usize = OBJ_HEADER_SIZE + core::mem::size_of::<usize>();

@@ -35,11 +35,7 @@ use finch_rt::ffi::{
     FfiBorrowGuard, call_blocking_owned, call_direct, rt_ffi_call, rt_ffi_call_blocking,
     rt_ffi_call_joined,
 };
-use finch_rt::io::{
-    File, IoError, Listener, Socket, rt_file_close, rt_file_open, rt_file_pread, rt_file_read,
-    rt_file_write, rt_listener_accept, rt_listener_bind, rt_listener_close, rt_listener_local_port,
-    rt_socket_close, rt_socket_connect, rt_socket_read, rt_socket_write,
-};
+use finch_rt::io::{File, IoError, Listener, Socket};
 use finch_rt::sched::{
     BlockingError, EnqueueCallback, FakePoller, ParkCommit, ParkState, PollDirection, Runtime,
     RuntimeConfig, Task, TaskTerminal, WakeDecision, WakeReason, WakeReasons, WorkerState,
@@ -1596,31 +1592,6 @@ fn shared_socket_competing_one_byte_reads_and_cancelled_waiter_handoff() {
     assert_eq!(*res_closed.lock().unwrap(), Some(Err(IoError::Closed)));
     assert_eq!(sock.native_close_count(), 1);
 
-    // Part D: C ABI `rt_listener_*` & `rt_socket_*` round-trip.
-    let host = b"127.0.0.1";
-    // SAFETY: `host` points to 9 valid UTF-8 bytes; handles are closed before return.
-    unsafe {
-        let l = rt_listener_bind(host.as_ptr(), host.len(), 0);
-        assert!(!l.is_null());
-        let port = rt_listener_local_port(l);
-        assert_ne!(port, 0);
-
-        let c = rt_socket_connect(host.as_ptr(), host.len(), port);
-        assert!(!c.is_null());
-        let s = rt_listener_accept(l);
-        assert!(!s.is_null());
-
-        let msg = b"hi";
-        assert_eq!(rt_socket_write(c, msg.as_ptr(), msg.len()), 2);
-        let mut buf = [0u8; 2];
-        assert_eq!(rt_socket_read(s, buf.as_mut_ptr(), buf.len()), 2);
-        assert_eq!(&buf, b"hi");
-
-        assert_eq!(rt_socket_close(c), 0);
-        assert_eq!(rt_socket_close(s), 0);
-        assert_eq!(rt_listener_close(l), 0);
-    }
-
     rt.shutdown();
 }
 
@@ -1715,23 +1686,6 @@ fn file_shared_offset_independent_pread_readers_close_invalidation_and_pipe_reje
     assert_eq!(&pbuf, b"abc");
     assert_eq!(pipe_read.read_line(), Ok(None));
     pipe_read.close();
-
-    // C ABI `rt_file_*` smoke test.
-    let path_str = path.to_str().unwrap();
-    // SAFETY: Valid UTF-8 path slice and writable buffers; handle closed once via `rt_file_close`.
-    unsafe {
-        let fh = rt_file_open(path_str.as_ptr(), path_str.len(), libc::O_RDONLY, 0);
-        assert!(!fh.is_null());
-        let mut head = [0u8; 8];
-        assert_eq!(rt_file_read(fh, head.as_mut_ptr(), head.len()), 8);
-        assert_eq!(&head, b"line-one");
-        let mut mid = [0u8; 8];
-        assert_eq!(rt_file_pread(fh, 9, mid.as_mut_ptr(), mid.len()), 8);
-        assert_eq!(&mid, b"line-two");
-        // Verify write on read-only FD returns negative errno.
-        assert!(rt_file_write(fh, head.as_ptr(), head.len()) < 0);
-        assert_eq!(rt_file_close(fh), 0);
-    }
 
     rt.shutdown();
 }
@@ -1883,4 +1837,89 @@ fn file_aliases_race_from_the_inherited_descriptor_position() {
         observer.stream_position().unwrap(),
         observer.metadata().unwrap().len()
     );
+}
+
+#[test]
+fn joined_ffi_waits_for_admission_and_completion_despite_pending_cancellation() {
+    use finch_rt::ffi::rt_ffi_call_joined;
+    use finch_rt::sched::sleep_current_task;
+
+    let _guard = test_serial_lock();
+    let rt = Runtime::with_config(RuntimeConfig {
+        worker_permits: 2,
+        max_spare_workers: 0,
+        blocking_pool_threads: 1,
+        blocking_pool_queue: 1,
+        ..RuntimeConfig::default()
+    })
+    .unwrap();
+
+    // Occupy the sole blocking worker and the sole queue slot so the third
+    // caller (`rt_ffi_call_joined`) must wait on `Admission` before submitting.
+    let (started1, ready1) = std::sync::mpsc::channel();
+    let (release1, wait1) = std::sync::mpsc::channel();
+    let h1 = rt
+        .spawn(move || {
+            call_blocking_owned(move || {
+                started1.send(()).unwrap();
+                wait1.recv_timeout(Duration::from_secs(5)).unwrap();
+            })
+            .unwrap();
+        })
+        .unwrap();
+    ready1.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let h2 = rt
+        .spawn(move || {
+            let _ = call_blocking_owned(|| 7i32);
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rt.blocking_pool().active_jobs() < 1 {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    std::thread::sleep(Duration::from_millis(10));
+
+    unsafe extern "C" fn mutate_borrowed_stack_word(arg: *mut c_void) -> i32 {
+        // SAFETY: `rt_ffi_call_joined` holds the caller's stack frame alive
+        // until this thunk returns, even when cancellation is pending.
+        unsafe {
+            let slot = arg.cast::<u64>();
+            *slot = (*slot).wrapping_add(100);
+        }
+        42
+    }
+
+    let (result_tx, result_rx) = std::sync::mpsc::channel();
+    let joined_task = rt
+        .spawn(move || {
+            let mut stack_slot: u64 = 23;
+            let _ = sleep_current_task(Duration::from_millis(1));
+            // SAFETY: `stack_slot` lives on this task's suspended stack frame
+            // until `rt_ffi_call_joined` returns.
+            let rc = unsafe {
+                rt_ffi_call_joined(
+                    Some(mutate_borrowed_stack_word),
+                    core::ptr::addr_of_mut!(stack_slot).cast::<c_void>(),
+                )
+            };
+            let interrupted_after = !sleep_current_task(Duration::from_millis(50));
+            result_tx.send((rc, stack_slot, interrupted_after)).unwrap();
+        })
+        .unwrap();
+
+    // Cancel `joined_task` while it waits for pool admission/completion.
+    std::thread::sleep(Duration::from_millis(10));
+    rt.cancel(&joined_task, 0);
+    release1.send(()).unwrap();
+
+    assert_eq!(h1.join_blocking(), TaskTerminal::Completed);
+    assert_eq!(h2.join_blocking(), TaskTerminal::Completed);
+    assert_eq!(joined_task.join_blocking(), TaskTerminal::Completed);
+    assert_eq!(
+        result_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        (42, 123, true)
+    );
+    rt.shutdown();
 }

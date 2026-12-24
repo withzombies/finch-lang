@@ -7,7 +7,7 @@
 
 use finch_abi::{CallStatus, OUTCOME_HEADER_SIZE, RtBinaryThunk, RtNullaryThunk, RtUnaryThunk};
 
-use crate::arc::claim::Claim;
+use crate::arc::obj_claim::Claim;
 use crate::collections::array::ElemOps;
 use crate::stream::elem_box::{BOOL_OPS, ElemBox};
 

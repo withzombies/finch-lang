@@ -101,7 +101,7 @@ fn check_operands(operation: Operation, oracle: Oracle, shared: bool, subset: bo
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -135,7 +135,7 @@ pub(in crate::kani_proofs) fn proof_set_union() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -164,7 +164,7 @@ pub(in crate::kani_proofs) fn proof_set_union_shared() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -199,7 +199,7 @@ pub(in crate::kani_proofs) fn proof_set_subtracting() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -246,7 +246,7 @@ pub(in crate::kani_proofs) fn proof_set_subtract_last() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -280,7 +280,7 @@ pub(in crate::kani_proofs) fn proof_set_symmetric_difference() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -332,7 +332,7 @@ pub(in crate::kani_proofs) fn proof_set_intersection() {
 #[cfg_attr(kani, kani::unwind(9))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, dispose_byte_set)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, dispose_byte_set)
 )]
 #[cfg_attr(
     kani,
@@ -410,7 +410,7 @@ fn check_larger(left: ByteSet, mut right: ByteSet, shared: bool, [before, other]
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -447,7 +447,7 @@ pub(in crate::kani_proofs) fn proof_set_subtract_disjoint() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]

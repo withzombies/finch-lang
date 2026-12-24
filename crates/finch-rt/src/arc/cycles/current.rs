@@ -131,7 +131,7 @@ pub unsafe fn flush_suspects_current() -> usize {
 pub(crate) fn collect_if_due() {
     if inspect(false, |list| {
         list.is_some_and(TaskSuspectList::should_collect)
-    }) && !crate::arc::worklist::is_destroying()
+    }) && !crate::arc::destroy::is_destroying()
     {
         // SAFETY: The active task owns these candidates at a Finch poll.
         // KANI: proof_cycle_task_barriers

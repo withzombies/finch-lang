@@ -1,9 +1,9 @@
-//! JSON and Tiny use the same quoted strings and Unicode escapes.
+//! Strict RFC 8259 JSON quoted strings and Unicode escapes.
 
 use super::{ParseErr, Parser, Span};
 
 /// An escape has exactly four digits. `from_str_radix` alone also accepts
-/// a leading plus sign, which is outside both string grammars.
+/// a leading plus sign, which is outside the JSON string grammar.
 pub(crate) fn hex_quad(s: &str) -> Option<u16> {
     if s.len() != 4 || s.starts_with('+') {
         return None;

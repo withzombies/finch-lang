@@ -25,8 +25,10 @@ use crate::sched::cli_flags::{c_argv_entry, parse_runtime_args};
 use crate::sched::context_arm64::{CpuContext, init_cpu_context_from_sp};
 use crate::sched::park::{ParkInner, ParkState};
 #[cfg(target_os = "macos")]
-use crate::sched::poller_kqueue::{PollDirection, build_kevent_fd_deletes, build_kevent_io_arm};
-use crate::sched::poller_kqueue::{PollToken, SlotTable};
+use crate::sched::poller::PollDirection;
+use crate::sched::poller::{PollToken, SlotTable};
+#[cfg(target_os = "macos")]
+use crate::sched::poller_kqueue::{build_kevent_fd_deletes, build_kevent_io_arm};
 use crate::sched::stack::{checked_align_up, compute_guarded_stack_layout, stack_bounds_from_base};
 use crate::sched::task::{UNPINNED_WORKER, claim_worker, take_once_slot};
 use crate::sched::worker::{

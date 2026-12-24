@@ -28,8 +28,8 @@ use crate::io::blocking_call;
 use crate::sched::blocking_pool::{BlockingError, BlockingPool};
 use crate::sched::context::{NativeThunkFn, call_on_native_stack};
 use crate::sched::worker::{
-    active_runtime_inner, current_task, enter_worker_foreign, exit_worker_foreign,
-    park_current_task, with_worker_native_stack,
+    active_runtime_inner, current_task, current_task_cancelled, enter_worker_foreign,
+    exit_worker_foreign, with_current_worker, with_worker_native_stack,
 };
 
 /// Result of a direct native call executed through `call_direct`.
@@ -130,7 +130,7 @@ pub unsafe fn call_direct(thunk: NativeThunkFn, arg: *mut c_void) -> FfiCallOutc
     }
 
     // Observe pending cancellation ONLY after restoring worker & permit invariants.
-    let cancelled = current_task().is_some_and(|t| t.park.is_cancel_active());
+    let cancelled = current_task_cancelled();
 
     FfiCallOutcome {
         status,
@@ -155,6 +155,12 @@ where
     call_blocking_with(|| job)
 }
 
+fn active_blocking_pool() -> Option<Arc<BlockingPool>> {
+    with_current_worker(|rt, _| Arc::clone(&rt.blocking_pool)).or_else(|| {
+        current_task().and_then(|_| active_runtime_inner().map(|rt| Arc::clone(&rt.blocking_pool)))
+    })
+}
+
 /// Like [`call_blocking_owned`], but `prepare` builds the job when the pool has
 /// a place for it. Copy the caller's buffers there.
 pub(crate) fn call_blocking_with<T, F>(prepare: impl FnOnce() -> F) -> Result<T, BlockingError>
@@ -165,14 +171,14 @@ where
     // Only a Finch task can park. A host thread (including a pool worker
     // making a nested call) must not borrow a different runtime's pool.
     // That pool could be full, waiting on this very job, or shutting down.
-    let (Some(_), Some(rt)) = (current_task(), active_runtime_inner()) else {
+    let Some(pool) = active_blocking_pool() else {
         return Ok(prepare()());
     };
     let deadline = crate::scope::deadline::current();
     if crate::scope::deadline::expired_at(deadline) {
         return Err(BlockingError::Cancelled);
     }
-    blocking_call::run(&rt.blocking_pool, None, || {
+    blocking_call::run(&pool, None, || {
         let job = prepare();
         move || {
             if crate::scope::deadline::expired_at(deadline) {
@@ -261,14 +267,11 @@ fn run_to_completion<F>(job: F) -> i32
 where
     F: FnOnce() -> i32 + Send + 'static,
 {
-    let Some(rt) = active_runtime_inner() else {
+    let Some(pool) = active_blocking_pool() else {
         // Standalone native entry points already have a full OS stack.
         return job();
     };
-    match complete_on(&rt.blocking_pool, job) {
-        Ok(status) => status,
-        Err(error) => refused(error),
-    }
+    complete_on(&pool, job).unwrap_or_else(refused)
 }
 
 /// Runs the job on a thread of `pool` while this task sleeps until its end,
@@ -279,33 +282,10 @@ where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
-    let (Some(rt), Some(task)) = (active_runtime_inner(), current_task()) else {
+    if current_task().is_none() || active_blocking_pool().is_none() {
         return Ok(job());
-    };
-    let ticket = pool.admission();
-    while !ticket.ready() {
-        let generation = task.park.prepare_wait_with_cancel_policy(false);
-        if ticket.register_task_waiter(Arc::clone(&task), generation, rt.enqueue_callback()) {
-            let _ = task.park.abort_wait_before_switch(generation);
-        } else {
-            park_current_task(generation);
-            ticket.clear_task_waiter();
-        }
     }
-    let handle = ticket.submit(job)?;
-    loop {
-        // The completion mutex publishes all the worker's out-parameter writes.
-        if let Some(result) = handle.try_take_completion() {
-            return result.ok_or(BlockingError::Failed);
-        }
-        let generation = task.park.prepare_wait_with_cancel_policy(false);
-        if handle.register_task_waiter(Arc::clone(&task), generation, rt.enqueue_callback()) {
-            let _ = task.park.abort_wait_before_switch(generation);
-        } else {
-            park_current_task(generation);
-            handle.clear_task_waiter();
-        }
-    }
+    blocking_call::run_to_completion(pool, job)
 }
 
 /// Dispatch one generated Rust binding with borrowed inputs or outputs.

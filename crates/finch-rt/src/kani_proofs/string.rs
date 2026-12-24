@@ -95,7 +95,7 @@ pub(super) fn proof_string_lossy_decoding() {
 #[cfg_attr(kani, kani::unwind(5))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, fixtures::reject_final)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, fixtures::reject_final)
 )]
 #[cfg_attr(
     kani,
@@ -118,7 +118,7 @@ pub(super) fn proof_string_concat_ownership() {
 #[cfg_attr(kani, kani::unwind(5))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, fixtures::reject_final)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, fixtures::reject_final)
 )]
 #[cfg_attr(
     kani,
@@ -135,7 +135,7 @@ pub(super) fn proof_string_concat_literal() {
 #[cfg_attr(kani, kani::unwind(5))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, fixtures::reject_final)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, fixtures::reject_final)
 )]
 #[cfg_attr(
     kani,
@@ -155,7 +155,7 @@ pub(super) fn proof_string_concat_alias() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         fixtures::dispose_string
     )
 )]
@@ -235,7 +235,7 @@ pub(super) fn proof_string_growth_contract() {
 #[cfg_attr(kani, kani::unwind(5))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, fixtures::reject_final)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, fixtures::reject_final)
 )]
 #[cfg_attr(
     kani,
@@ -455,7 +455,7 @@ pub(super) fn proof_string_units() {
 #[cfg_attr(kani, kani::unwind(4))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, fixtures::reject_final)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, fixtures::reject_final)
 )]
 #[cfg_attr(
     kani,
@@ -484,7 +484,7 @@ pub(super) fn proof_string_scalar_units() {
 #[cfg_attr(kani, kani::unwind(4))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, fixtures::reject_final)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, fixtures::reject_final)
 )]
 #[cfg_attr(
     kani,
@@ -522,7 +522,7 @@ pub(super) fn proof_string_parts() {
 #[cfg_attr(kani, kani::unwind(4))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, fixtures::reject_final)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, fixtures::reject_final)
 )]
 #[cfg_attr(
     kani,
@@ -552,7 +552,7 @@ pub(super) fn proof_string_split() {
 #[cfg_attr(kani, kani::unwind(4))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, fixtures::reject_final)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, fixtures::reject_final)
 )]
 #[cfg_attr(
     kani,

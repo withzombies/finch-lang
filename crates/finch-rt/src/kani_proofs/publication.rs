@@ -337,7 +337,7 @@ fn share_before_write(buffer_word: isize, child_word: isize) {
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, never_buffered)
+    kani::stub(crate::arc::destroy::destroy_object_iterative, never_buffered)
 )]
 #[cfg_attr(
     kani,

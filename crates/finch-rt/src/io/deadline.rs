@@ -2,11 +2,15 @@
 //! transport. Owned descriptors live until after all registrations retire.
 
 use std::os::fd::RawFd;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::sched::blocking_pool::{Admission, BlockingJobHandle};
-use crate::sched::poller_kqueue::{PollDirection, PollToken};
-use crate::sched::worker::{active_runtime_inner, current_task, park_current_task};
+use crate::sched::poller::{PollDirection, PollToken};
+use crate::sched::worker::{
+    active_runtime_inner, current_task, current_task_cancelled, park_current_task,
+    read_current_task, with_current_worker,
+};
 
 use super::IoError;
 
@@ -65,25 +69,34 @@ pub(super) fn park<T: Send + 'static>(
     if left.is_some_and(|left| left.is_zero()) {
         return Ok(());
     }
-    let (Some(task), Some(runtime)) = (current_task(), active_runtime_inner()) else {
+    let Some(task) = current_task() else {
         // Standalone host callers have no Finch poller.
         let pause = Duration::from_millis(1);
         std::thread::sleep(left.map_or(pause, |left| left.min(pause)));
         return Ok(());
     };
-    let poller = &runtime.poller;
+    let Some((poller, on_enqueue)) =
+        with_current_worker(|rt, worker| (Arc::clone(&rt.poller), worker.enqueue_callback()))
+            .or_else(|| {
+                active_runtime_inner().map(|rt| (Arc::clone(&rt.poller), rt.enqueue_callback()))
+            })
+    else {
+        let pause = Duration::from_millis(1);
+        std::thread::sleep(left.map_or(pause, |left| left.min(pause)));
+        return Ok(());
+    };
     let generation = task.park.prepare_wait();
     let mut registrations: Vec<(PollToken, PollDirection)> = Vec::with_capacity(fds.len());
     let mut timer = None;
     let mut switched = false;
     let result = (|| {
         if job.is_some_and(|j| {
-            j.register_task_waiter(task.clone(), generation, runtime.enqueue_callback())
+            j.register_task_waiter(task.clone(), generation, Arc::clone(&on_enqueue))
         }) {
             return Ok(());
         }
         if ticket.is_some_and(|t| {
-            t.register_task_waiter(task.clone(), generation, runtime.enqueue_callback())
+            t.register_task_waiter(task.clone(), generation, Arc::clone(&on_enqueue))
         }) {
             return Ok(());
         }
@@ -98,7 +111,7 @@ pub(super) fn park<T: Send + 'static>(
                     direction,
                     task.clone(),
                     generation,
-                    runtime.enqueue_callback(),
+                    Arc::clone(&on_enqueue),
                 )
                 .map_err(|_| IoError::Closed)?;
         }
@@ -108,7 +121,7 @@ pub(super) fn park<T: Send + 'static>(
             };
             timer = Some(
                 poller
-                    .schedule_timer(left, task.clone(), generation, runtime.enqueue_callback())
+                    .schedule_timer(left, task.clone(), generation, Arc::clone(&on_enqueue))
                     .map_err(|_| IoError::Closed)?,
             );
         }
@@ -144,9 +157,43 @@ pub(super) fn park<T: Send + 'static>(
     result
 }
 
+/// Parks the current task until a blocking-pool ticket or job wakes it,
+/// holding pending cancellation back until the wait completes.
+pub(super) fn park_uninterruptible<T: Send + 'static>(
+    job: Option<&BlockingJobHandle<T>>,
+    ticket: Option<&Admission<'_>>,
+) {
+    let Some(task) = current_task() else {
+        std::thread::sleep(Duration::from_millis(1));
+        return;
+    };
+    let Some(on_enqueue) = with_current_worker(|_, worker| worker.enqueue_callback())
+        .or_else(|| active_runtime_inner().map(|rt| rt.enqueue_callback()))
+    else {
+        std::thread::sleep(Duration::from_millis(1));
+        return;
+    };
+    let generation = task.park.prepare_wait_with_cancel_policy(false);
+    let ready = job.is_some_and(|j| {
+        j.register_task_waiter(Arc::clone(&task), generation, Arc::clone(&on_enqueue))
+    }) || ticket
+        .is_some_and(|t| t.register_task_waiter(Arc::clone(&task), generation, on_enqueue));
+    if ready {
+        let _ = task.park.abort_wait_before_switch(generation);
+    } else {
+        park_current_task(generation);
+    }
+    if let Some(job) = job {
+        job.clear_task_waiter();
+    }
+    if let Some(ticket) = ticket {
+        ticket.clear_task_waiter();
+    }
+}
+
 /// The deadline around this task, unless cancellation is held back.
 pub(crate) fn task_limit() -> Option<Instant> {
-    if current_task().is_some_and(|t| t.park.is_cancel_masked()) {
+    if read_current_task(|t| t.park.is_cancel_masked()).unwrap_or(false) {
         return None;
     }
     crate::scope::deadline::current()
@@ -161,9 +208,7 @@ pub(crate) fn remaining_millis() -> Option<i64> {
 pub(crate) fn check_cancellation() -> Result<(), IoError> {
     // An enclosing timeout unwinds to its own boundary (.expired).
     // Only exhaustion of this operation's budget becomes .timedOut.
-    if current_task().is_some_and(|t| t.park.is_cancel_active())
-        || task_limit().is_some_and(|limit| limit <= Instant::now())
-    {
+    if current_task_cancelled() || task_limit().is_some_and(|limit| limit <= Instant::now()) {
         Err(IoError::Cancelled)
     } else {
         Ok(())

@@ -15,7 +15,7 @@ use crate::collections::table::free_storage;
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -105,7 +105,7 @@ pub(super) fn proof_set_relations() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -196,7 +196,7 @@ pub(super) fn proof_set_reserve() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -247,7 +247,7 @@ pub(super) fn proof_set_unique_edit() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -293,7 +293,7 @@ pub(super) fn proof_set_shared_singleton() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -365,7 +365,7 @@ pub(super) fn proof_set_iteration() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]
@@ -407,7 +407,7 @@ pub(super) fn proof_set_to_array() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
+        crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
     )
 )]

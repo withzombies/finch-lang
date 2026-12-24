@@ -1,5 +1,5 @@
-//! Parse JSON and Tiny into the decoder's flat tree. The contents of all open
-//! containers lie on two stacks and move to the tree when their container
+//! Parse strict RFC 8259 JSON into the decoder's flat tree. The contents of all
+//! open containers lie on two stacks and move to the tree when their container
 //! ends. Nesting never grows the native call stack, even when dropping a
 //! partial document after a syntax error.
 
@@ -13,16 +13,9 @@ pub(crate) mod string;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Format {
-    Json,
-    Tiny,
-}
-
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
-    format: Format,
     /// How many arrays and records may be open at once.
     max_depth: usize,
     tree: Tree,
@@ -40,7 +33,6 @@ enum Parent {
 }
 
 struct Record {
-    type_name: Option<Span>,
     first: usize,
     keys: Keys,
 }
@@ -51,14 +43,14 @@ enum Step {
 }
 
 pub(super) fn json(input: &str, max_depth: usize) -> Result<(Tree, usize), ParseErr> {
-    Parser::new(input, Format::Json, max_depth).parse_root()
+    Parser::new(input, max_depth).parse_root()
 }
 
 /// See [`super::place::rt_codec_json_duplicate_path`].
 pub(super) fn duplicate_path(input: &str) -> *mut BufferHeader {
     let mut open = Vec::new();
     // The first reading found a repeated key, so the depth was in order.
-    let mut parser = Parser::new(input, Format::Json, usize::MAX);
+    let mut parser = Parser::new(input, usize::MAX);
     let parsed = parser.parse_document(&mut open);
     // The object itself is closed by the error. The rest are around it.
     let (Err(ParseErr::DuplicateKey(_)), false) = (parsed, open.is_empty()) else {
@@ -82,16 +74,11 @@ pub(super) fn duplicate_path(input: &str) -> *mut BufferHeader {
     place::text(&steps)
 }
 
-pub(super) fn tiny(input: &str, max_depth: usize) -> Result<(Tree, usize), ParseErr> {
-    Parser::new(input, Format::Tiny, max_depth).parse_root()
-}
-
 impl<'a> Parser<'a> {
-    fn new(input: &'a str, format: Format, max_depth: usize) -> Self {
+    fn new(input: &'a str, max_depth: usize) -> Self {
         Self {
             bytes: input.as_bytes(),
             pos: 0,
-            format,
             max_depth,
             tree: Tree {
                 nodes: Vec::with_capacity(input.len().min(16)),
@@ -104,14 +91,7 @@ impl<'a> Parser<'a> {
     }
 
     fn skip_ws(&mut self) {
-        while let Some(b) = self.peek() {
-            let space = match self.format {
-                Format::Json => matches!(b, b' ' | b'\t' | b'\r' | b'\n'),
-                Format::Tiny => b.is_ascii_whitespace(),
-            };
-            if !space {
-                break;
-            }
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\r' | b'\n')) {
             self.pos += 1;
         }
     }
@@ -143,11 +123,7 @@ impl<'a> Parser<'a> {
     fn parse_document(&mut self, parents: &mut Vec<Parent>) -> Result<usize, ParseErr> {
         self.skip_ws();
         if self.peek().is_none() {
-            let msg = match self.format {
-                Format::Json => "empty JSON input",
-                Format::Tiny => "empty Tiny input",
-            };
-            return Err(ParseErr::Syntax(msg.to_owned()));
+            return Err(ParseErr::Syntax("empty JSON input".to_owned()));
         }
         let mut step = self.parse_value(0)?;
         let root = loop {
@@ -166,11 +142,10 @@ impl<'a> Parser<'a> {
         };
         self.skip_ws();
         if self.peek().is_some() {
-            let msg = match self.format {
-                Format::Json => format!("trailing bytes at byte offset {}", self.pos),
-                Format::Tiny => format!("trailing bytes in Tiny input at offset {}", self.pos),
-            };
-            return Err(ParseErr::Syntax(msg));
+            return Err(ParseErr::Syntax(format!(
+                "trailing bytes at byte offset {}",
+                self.pos
+            )));
         }
         Ok(root)
     }
@@ -179,23 +154,16 @@ impl<'a> Parser<'a> {
     fn parse_value(&mut self, depth: usize) -> Result<Step, ParseErr> {
         self.skip_ws();
         let Some(b) = self.peek() else {
-            let msg = match self.format {
-                Format::Json => "unexpected end of JSON input",
-                Format::Tiny => "unexpected end of Tiny input",
-            };
-            return Err(ParseErr::Syntax(msg.to_owned()));
+            return Err(ParseErr::Syntax("unexpected end of JSON input".to_owned()));
         };
         if b == b'"' {
             let s = self.parse_string()?;
             return Ok(self.push_node(CodecNode::Str(s)));
         }
-        if self.format == Format::Tiny {
-            return self.tiny_value(b, depth);
-        }
         match b {
             b'{' => {
                 self.check_depth(depth)?;
-                self.start_record(None)
+                self.start_record()
             }
             b'[' => {
                 self.check_depth(depth)?;
@@ -232,11 +200,10 @@ impl<'a> Parser<'a> {
         )))
     }
 
-    fn start_record(&mut self, type_name: Option<Span>) -> Result<Step, ParseErr> {
+    fn start_record(&mut self) -> Result<Step, ParseErr> {
         self.pos += 1; // '{'
         self.skip_ws();
         let record = Record {
-            type_name,
             first: self.fields.len(),
             keys: Keys::default(),
         };
@@ -248,26 +215,19 @@ impl<'a> Parser<'a> {
 
     fn read_field(&mut self, record: Record) -> Result<Step, ParseErr> {
         self.skip_ws();
-        let (key, delimiter) = match self.format {
-            Format::Json => (self.parse_string()?, b':'),
-            Format::Tiny => (self.parse_ident()?, b'='),
-        };
+        let key = self.parse_string()?;
         self.skip_ws();
-        if !self.consume(delimiter) {
+        if !self.consume(b':') {
             let key = self.tree.text(key);
-            let msg = match self.format {
-                Format::Json => format!("expected ':' after key \"{key}\" at offset {}", self.pos),
-                Format::Tiny => format!("expected '=' after Tiny field `{key}`"),
-            };
-            return Err(ParseErr::Syntax(msg));
+            return Err(ParseErr::Syntax(format!(
+                "expected ':' after key \"{key}\" at offset {}",
+                self.pos
+            )));
         }
         Ok(Step::ReadChild(Parent::Field { record, key }))
     }
 
     fn finish_record(&mut self, record: Record) -> Step {
-        if let Some(name) = record.type_name {
-            self.tree.names.push((self.tree.nodes.len(), name));
-        }
         let fields = move_end(&mut self.fields, record.first, &mut self.tree.fields);
         self.push_node(CodecNode::Object(fields))
     }
@@ -294,16 +254,6 @@ impl<'a> Parser<'a> {
                 }
             }
             Parent::Field { mut record, key } => {
-                // Tiny terminates every field, JSON separates adjacent fields.
-                if self.format == Format::Tiny {
-                    if !self.consume(b';') {
-                        let key = self.tree.text(key);
-                        return Err(ParseErr::Syntax(format!(
-                            "expected ';' after Tiny field `{key}`"
-                        )));
-                    }
-                    self.skip_ws();
-                }
                 let known = self.fields.get(record.first..).unwrap_or_default();
                 if record.keys.repeats(&self.tree.text, known, key) {
                     return Err(ParseErr::DuplicateKey(self.tree.text(key).to_owned()));
@@ -311,7 +261,7 @@ impl<'a> Parser<'a> {
                 self.fields.push(Field { key, value: child });
                 if self.consume(b'}') {
                     Ok(self.finish_record(record))
-                } else if self.format == Format::Tiny || self.consume(b',') {
+                } else if self.consume(b',') {
                     self.read_field(record)
                 } else {
                     Err(ParseErr::Syntax(format!(
@@ -323,77 +273,12 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_ident(&mut self) -> Result<Span, ParseErr> {
-        let start = self.pos;
-        let Some(&first) = self.bytes.get(self.pos) else {
-            return Err(ParseErr::Syntax("expected identifier".to_owned()));
-        };
-        if !(first.is_ascii_alphabetic() || first == b'_') {
-            return Err(ParseErr::Syntax(format!(
-                "invalid Tiny identifier at offset {start}"
-            )));
-        }
-        self.pos += 1;
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if b.is_ascii_alphanumeric() || b == b'_' {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-        let s = std::str::from_utf8(&self.bytes[start..self.pos])
-            .map_err(|_| ParseErr::Syntax("invalid UTF-8 identifier".to_owned()))?;
-        let start = self.tree.text.len();
-        self.tree.text.push_str(s);
-        Ok(Span {
-            start,
-            len: s.len(),
-        })
-    }
-
-    fn tiny_value(&mut self, b: u8, depth: usize) -> Result<Step, ParseErr> {
-        match b {
-            b'-' | b'0'..=b'9' => {
-                let start = self.pos;
-                if self.peek() == Some(b'-') {
-                    self.pos += 1;
-                }
-                while matches!(self.peek(), Some(b'0'..=b'9')) {
-                    self.pos += 1;
-                }
-                let text = std::str::from_utf8(&self.bytes[start..self.pos])
-                    .map_err(|_| ParseErr::Syntax("invalid Tiny integer".to_owned()))?;
-                let n = text
-                    .parse::<i128>()
-                    .map_err(|_| ParseErr::Syntax(format!("invalid Tiny integer: {text}")))?;
-                Ok(self.push_node(integer(n).unwrap_or(CodecNode::Float(n as f64))))
-            }
-            b'A'..=b'Z' | b'a'..=b'z' | b'_' => {
-                let ident = self.parse_ident()?;
-                self.skip_ws();
-                if self.peek() == Some(b'{') {
-                    self.check_depth(depth)?;
-                    self.start_record(Some(ident))
-                } else {
-                    match self.tree.text(ident) {
-                        "true" => Ok(self.push_node(CodecNode::Bool(true))),
-                        "false" => Ok(self.push_node(CodecNode::Bool(false))),
-                        "null" => Ok(self.push_node(CodecNode::Null)),
-                        ident => Err(ParseErr::Syntax(format!(
-                            "unexpected Tiny identifier `{ident}`"
-                        ))),
-                    }
-                }
-            }
-            other => Err(ParseErr::Syntax(format!(
-                "unexpected character '{}' in Tiny input",
-                other as char
-            ))),
-        }
-    }
-
     fn parse_literal(&mut self, lit: &[u8], node: CodecNode) -> Result<Step, ParseErr> {
-        if self.bytes[self.pos..].starts_with(lit) {
+        if self
+            .bytes
+            .get(self.pos..)
+            .is_some_and(|rest| rest.starts_with(lit))
+        {
             self.pos += lit.len();
             Ok(self.push_node(node))
         } else {
@@ -453,8 +338,11 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
             }
         }
-        let text = std::str::from_utf8(&self.bytes[start..self.pos])
-            .map_err(|_| ParseErr::Syntax("invalid number bytes".to_owned()))?;
+        let text = self
+            .bytes
+            .get(start..self.pos)
+            .and_then(|slice| std::str::from_utf8(slice).ok())
+            .ok_or_else(|| ParseErr::Syntax("invalid number bytes".to_owned()))?;
         if !is_float && let Some(node) = text.parse().ok().and_then(integer) {
             return Ok(self.push_node(node));
         }

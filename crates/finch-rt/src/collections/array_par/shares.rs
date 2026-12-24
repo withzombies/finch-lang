@@ -11,7 +11,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use crate::sched::padded::Padded;
+use crate::sharded::Padded;
 
 /// The items `next..end` in one word.
 pub(crate) const fn pack(next: u32, end: u32) -> u64 {
@@ -31,10 +31,11 @@ pub(crate) const fn take_first(word: u64) -> Option<(u32, u64)> {
     Some((next, pack(next + 1, end)))
 }
 
-/// What stays in the word and the larger half from its back.
+/// What stays in the word and the larger half from its back. At least one item
+/// always stays with the owner so thieves never steal or ping-pong a sole item.
 pub(crate) const fn take_half(word: u64) -> Option<(u64, u64)> {
     let (next, end) = unpack(word);
-    if next >= end {
+    if next >= end || end - next < 2 {
         return None;
     }
     let middle = next + (end - next) / 2;
@@ -44,7 +45,8 @@ pub(crate) const fn take_half(word: u64) -> Option<(u64, u64)> {
 /// One word for each worker, on a cache line of its own.
 pub(crate) struct Shares {
     words: Box<[Padded<AtomicU64>]>,
-    /// How many words have items. Without any, nobody needs to look.
+    /// How many words have items (plus in-flight refills publishing stolen items).
+    /// Without any, nobody needs to look.
     open: AtomicUsize,
 }
 
@@ -60,12 +62,27 @@ impl Shares {
 
     /// Offer the items `lo..hi` of a chunk. The word of `worker` is empty.
     pub(crate) fn put(&self, worker: usize, lo: usize, hi: usize) {
-        self.store(worker, pack(lo as u32, hi as u32));
+        if lo >= hi {
+            return;
+        }
+        if let Some(slot) = self.words.get(worker) {
+            self.open.fetch_add(1, Ordering::AcqRel);
+            slot.0.store(pack(lo as u32, hi as u32), Ordering::Release);
+        }
     }
 
-    fn store(&self, worker: usize, word: u64) {
-        self.open.fetch_add(1, Ordering::Relaxed);
-        self.words[worker].0.store(word, Ordering::Release);
+    /// Approximate number of items currently remaining in `worker`'s word.
+    pub(crate) fn remaining(&self, worker: usize) -> usize {
+        let Some(slot) = self.words.get(worker) else {
+            return 0;
+        };
+        let (next, end) = unpack(slot.0.load(Ordering::Acquire));
+        end.saturating_sub(next) as usize
+    }
+
+    #[cfg(any(test, kani, feature = "kani-check"))]
+    pub(crate) fn open_count(&self) -> usize {
+        self.open.load(Ordering::Acquire)
     }
 
     /// The next item of `worker`.
@@ -76,23 +93,30 @@ impl Shares {
     /// Move half of what another worker has to the empty word of `worker`.
     pub(crate) fn refill(&self, worker: usize, failed: &AtomicBool) -> bool {
         let count = self.words.len();
-        if self.open.load(Ordering::Relaxed) == 0 || failed.load(Ordering::Acquire) {
+        if count <= 1 || self.open.load(Ordering::Acquire) == 0 || failed.load(Ordering::Acquire) {
             return false;
         }
+        // Reserve `worker`'s open count before stealing so `self.open` never
+        // transiently drops to zero if the victim finishes its remaining item
+        // before `taken` is stored in `words[worker]`.
+        self.open.fetch_add(1, Ordering::AcqRel);
         for step in 1..count {
             let other = (worker + step) % count;
             let half = |word| take_half(word).map(|(kept, taken)| (taken, kept));
             if let Some(taken) = self.change(other, half) {
-                self.store(worker, taken);
+                if let Some(slot) = self.words.get(worker) {
+                    slot.0.store(taken, Ordering::Release);
+                }
                 return true;
             }
         }
+        self.open.fetch_sub(1, Ordering::AcqRel);
         false
     }
 
     /// Replace a word by the second part of `take`. The first is the answer.
     fn change<T>(&self, worker: usize, take: impl Fn(u64) -> Option<(T, u64)>) -> Option<T> {
-        let place = &self.words[worker].0;
+        let place = &self.words.get(worker)?.0;
         let mut word = place.load(Ordering::Acquire);
         loop {
             let (taken, rest) = take(word)?;
@@ -100,7 +124,7 @@ impl Shares {
                 Ok(_) => {
                     let (next, end) = unpack(rest);
                     if next == end {
-                        self.open.fetch_sub(1, Ordering::Relaxed);
+                        self.open.fetch_sub(1, Ordering::AcqRel);
                     }
                     return Some(taken);
                 }

@@ -550,6 +550,188 @@ pub(crate) fn array_from_slice<T: Copy>(values: &[T]) -> *mut BufferHeader {
     buf
 }
 
+fn u8_parts_len(parts: &[&[u8]; 3]) -> Option<usize> {
+    let total = parts[0]
+        .len()
+        .checked_add(parts[1].len())?
+        .checked_add(parts[2].len())?;
+    (total != 0).then_some(total)
+}
+
+/// Copy up to three slices into a new Finch byte array (`Array<UInt8>`) without
+/// an intermediate vector. An append needs two slices. A replacement within a
+/// value also keeps a suffix.
+pub(crate) fn alloc_u8_array_parts(parts: [&[u8]; 3]) -> *mut ObjHeader {
+    let Some(total) = u8_parts_len(&parts) else {
+        return EMPTY_BUFFER_HANDLE.cast();
+    };
+    let ops = array_elem_ops_copy::<u8>();
+    let bytes = alloc_array_buffer(total, ops);
+    for part in parts.iter().filter(|part| !part.is_empty()) {
+        // SAFETY: The new byte array has no other owner and room for each
+        // part, which is initialized and lies outside it.
+        // KANI: proof_batteries_wire_read_and_alloc_u8_array
+        unsafe { fill(bytes, &ops, part.as_ptr(), part.len(), Transfer::Copy) };
+    }
+    bytes.cast()
+}
+
+/// Copy an arbitrary slice of byte slices into one new Finch byte array
+/// (`Array<UInt8>`) without an intermediate vector.
+pub(crate) fn alloc_u8_array_slices(parts: &[&[u8]]) -> *mut ObjHeader {
+    let mut total = 0usize;
+    for part in parts {
+        let Some(next) = total.checked_add(part.len()) else {
+            return EMPTY_BUFFER_HANDLE.cast();
+        };
+        total = next;
+    }
+    if total == 0 {
+        return EMPTY_BUFFER_HANDLE.cast();
+    }
+    let ops = array_elem_ops_copy::<u8>();
+    let bytes = alloc_array_buffer(total, ops);
+    for part in parts.iter().filter(|part| !part.is_empty()) {
+        // SAFETY: The new byte array has no other owner and room for each
+        // part, which is initialized and lies outside it.
+        // KANI: proof_batteries_wire_read_and_alloc_u8_array
+        unsafe { fill(bytes, &ops, part.as_ptr(), part.len(), Transfer::Copy) };
+    }
+    bytes.cast()
+}
+
+/// Allocate a Finch byte array (`Array<UInt8>`) of `cap` bytes, zero-initialize
+/// its payload, and let `fill_fn` write into it directly. The returned `usize`
+/// becomes the array's length (clamped to `cap`; `0` frees and returns empty).
+/// On `Err`, releases the buffer cleanly without leaking.
+pub(crate) fn try_alloc_u8_array_truncating<E>(
+    cap: usize,
+    fill_fn: impl FnOnce(&mut [u8]) -> Result<usize, E>,
+) -> Result<*mut ObjHeader, E> {
+    if cap == 0 {
+        let _ = fill_fn(&mut [])?;
+        return Ok(EMPTY_BUFFER_HANDLE.cast());
+    }
+    let ops = array_elem_ops_copy::<u8>();
+    let buf = alloc_array_buffer(cap, ops);
+    // SAFETY: `buf` is a freshly allocated, uniquely owned byte array with
+    // `cap` writable bytes starting at `data`. Zero-initializing before
+    // constructing `&mut [u8]` prevents exposing uninitialized memory.
+    // KANI: proof_batteries_wire_read_and_alloc_u8_array
+    let written = unsafe {
+        let data = array_elem_ptr(buf, &read_array_meta(buf), 0);
+        core::ptr::write_bytes(data, 0, cap);
+        let slice = core::slice::from_raw_parts_mut(data, cap);
+        fill_fn(slice)
+    };
+    match written {
+        Ok(0) => {
+            // SAFETY: `buf` is uniquely owned with no initialized elements to drop.
+            // KANI: proof_batteries_wire_read_and_alloc_u8_array
+            unsafe { crate::arc::header::rt_rc_dec(buf.cast()) };
+            Ok(EMPTY_BUFFER_HANDLE.cast())
+        }
+        Ok(len) => {
+            // SAFETY: `buf` is uniquely owned and `len.min(cap) <= (*buf).cap`.
+            // KANI: proof_batteries_wire_read_and_alloc_u8_array
+            unsafe { (*buf).len = len.min(cap) };
+            Ok(buf.cast())
+        }
+        Err(err) => {
+            // SAFETY: `buf` is uniquely owned with no initialized elements to drop.
+            // KANI: proof_batteries_wire_read_and_alloc_u8_array
+            unsafe { crate::arc::header::rt_rc_dec(buf.cast()) };
+            Err(err)
+        }
+    }
+}
+
+/// Allocate a Finch byte array (`Array<UInt8>`) of exact length `len`,
+/// zero-initialize its payload, and let `fill_fn` write directly into it.
+pub(crate) fn try_alloc_u8_array_with<E>(
+    len: usize,
+    fill_fn: impl FnOnce(&mut [u8]) -> Result<(), E>,
+) -> Result<*mut ObjHeader, E> {
+    try_alloc_u8_array_truncating(len, |buf| fill_fn(buf).map(|()| len))
+}
+
+/// Growable, uniquely owned Finch byte array (`Array<UInt8>`) writer that
+/// streams output straight into its final `BufferHeader` without a trailing copy.
+pub(crate) struct U8ArrayBuilder {
+    buf: *mut BufferHeader,
+}
+
+// SAFETY: `U8ArrayBuilder` holds sole, unaliased ownership of an acyclic
+// `Array<UInt8>` buffer containing plain initialized bytes (no Finch edges).
+// Moving the builder transfers that exclusive ownership across threads.
+// KANI: proof_batteries_wire_read_and_alloc_u8_array
+unsafe impl Send for U8ArrayBuilder {}
+
+impl U8ArrayBuilder {
+    pub(crate) fn with_capacity(cap: usize) -> Self {
+        let buf = if cap == 0 {
+            EMPTY_BUFFER_HANDLE
+        } else {
+            alloc_array_buffer(cap, array_elem_ops_copy::<u8>())
+        };
+        Self { buf }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        // SAFETY: `self.buf` is null or uniquely owned by this builder.
+        // KANI: proof_batteries_wire_read_and_alloc_u8_array
+        unsafe { buffer_len(self.buf) }
+    }
+
+    pub(crate) fn extend_from_slice(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let ops = array_elem_ops_copy::<u8>();
+        // SAFETY: `self.buf` is null or uniquely owned; `bytes` lies outside it.
+        // KANI: proof_batteries_wire_read_and_alloc_u8_array
+        unsafe {
+            self.buf = extend(self.buf, &ops, bytes.as_ptr(), bytes.len(), Transfer::Copy);
+        }
+    }
+
+    pub(crate) fn finish(mut self) -> *mut ObjHeader {
+        let out = self.buf;
+        self.buf = EMPTY_BUFFER_HANDLE;
+        out.cast()
+    }
+}
+
+impl std::io::Write for U8ArrayBuilder {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for U8ArrayBuilder {
+    fn drop(&mut self) {
+        if !self.buf.is_null() {
+            // SAFETY: `self.buf` is uniquely owned and has not been finished.
+            // KANI: proof_batteries_wire_read_and_alloc_u8_array
+            unsafe { crate::arc::header::rt_rc_dec(self.buf.cast()) };
+        }
+    }
+}
+
+pub(crate) fn alloc_u8_array_from_parts(prefix: &[u8], payload: &[u8]) -> *mut ObjHeader {
+    alloc_u8_array_parts([prefix, payload, &[]])
+}
+
+/// Allocate a Finch byte array (`Array<UInt8>`) by copying a single slice.
+pub(crate) fn alloc_u8_array(bytes: &[u8]) -> *mut ObjHeader {
+    alloc_u8_array_from_parts(&[], bytes)
+}
+
 /// Allocates a new `Local(1)` cyclic-capable array buffer (`Array<Node>`) with
 /// capacity `cap`.
 pub fn array_new_cyclic(cap: usize, mut ops: ElemOps) -> *mut BufferHeader {

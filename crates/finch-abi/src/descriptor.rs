@@ -295,9 +295,41 @@ impl ExistentialBox {
 }
 
 const _: () = {
-    assert!(core::mem::align_of::<TypeDesc>() >= 8);
-    assert!(core::mem::size_of::<ExistentialBox>() == 2 * core::mem::size_of::<usize>());
-    assert!(core::mem::align_of::<ExistentialBox>() == core::mem::align_of::<usize>());
+    use crate::header::{OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE};
+    use crate::shim_desc::{self, FinchTypeDesc};
+    use core::mem::{align_of, offset_of, size_of};
+
+    assert!(align_of::<TypeDesc>() >= 8);
+    assert!(size_of::<ExistentialBox>() == 2 * size_of::<usize>());
+    assert!(align_of::<ExistentialBox>() == align_of::<usize>());
+
+    assert!(size_of::<FinchTypeDesc>() == size_of::<TypeDesc>());
+    assert!(align_of::<FinchTypeDesc>() == align_of::<TypeDesc>());
+    assert!(offset_of!(FinchTypeDesc, type_id) == offset_of!(TypeDesc, type_id));
+    assert!(offset_of!(FinchTypeDesc, size) == offset_of!(TypeDesc, size));
+    assert!(offset_of!(FinchTypeDesc, align) == offset_of!(TypeDesc, align));
+    assert!(offset_of!(FinchTypeDesc, payload_offset) == offset_of!(TypeDesc, payload_offset));
+    assert!(offset_of!(FinchTypeDesc, flags) == offset_of!(TypeDesc, flags));
+    assert!(offset_of!(FinchTypeDesc, drop_hook) == offset_of!(TypeDesc, drop_hook));
+    assert!(offset_of!(FinchTypeDesc, destroy_fields) == offset_of!(TypeDesc, destroy_fields));
+    assert!(offset_of!(FinchTypeDesc, visit_strong) == offset_of!(TypeDesc, visit_strong));
+    assert!(offset_of!(FinchTypeDesc, promote_children) == offset_of!(TypeDesc, promote_children));
+    assert!(shim_desc::OBJ_HEADER_SIZE == OBJ_HEADER_SIZE);
+    assert!(shim_desc::OBJ_HEADER_ALIGN == OBJ_HEADER_ALIGN);
+    assert!(shim_desc::FLAG_SHAREABLE == TypeFlags::SHAREABLE.bits());
+    assert!(shim_desc::FLAG_IS_CLASS == TypeFlags::IS_CLASS.bits());
+    assert!(shim_desc::FLAG_HAS_DROP == TypeFlags::HAS_DROP.bits());
+    assert!(
+        shim_desc::opaque_handle_flags(false)
+            == TypeFlags::IS_CLASS.union(TypeFlags::HAS_DROP).bits()
+    );
+    assert!(
+        shim_desc::opaque_handle_flags(true)
+            == TypeFlags::IS_CLASS
+                .union(TypeFlags::HAS_DROP)
+                .union(TypeFlags::SHAREABLE)
+                .bits()
+    );
 };
 
 #[cfg(test)]

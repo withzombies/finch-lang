@@ -4,7 +4,7 @@
 //! The string proofs also call the raw allocation kernel, bypassing only
 //! one-time registration of the cycle collector's storage cleanup hook.
 #![allow(dead_code)]
-use crate::arc::worklist::destroy_object_hooks_and_free_with_visitor;
+use crate::arc::destroy::destroy_object_hooks_and_free_with_visitor;
 use crate::collections::string::STRING_TYPE_DESC;
 use core::sync::atomic::Ordering;
 use finch_abi::ObjHeader;

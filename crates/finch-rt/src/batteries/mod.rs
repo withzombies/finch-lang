@@ -15,11 +15,19 @@ pub mod term_rt;
 pub use term_rt::*;
 pub mod text_rt;
 pub use text_rt::*;
+#[cfg(any(feature = "batteries", feature = "kani-check", test, kani))]
+pub(crate) mod codec_input;
+#[cfg(feature = "batteries")]
+pub mod codec_stream;
 pub(crate) mod input;
 pub mod math_rt;
 pub mod mem_rt;
 pub(crate) mod registry;
 pub mod wire;
+#[cfg(any(feature = "batteries", feature = "kani-check", test, kani))]
+pub(crate) mod zip_step;
+#[cfg(feature = "batteries")]
+pub mod zip_stream;
 
 #[cfg(feature = "batteries")]
 pub mod bignum_rt;
@@ -34,6 +42,8 @@ pub mod tls_rt;
 
 #[cfg(feature = "batteries")]
 pub use bignum_rt::*;
+#[cfg(feature = "batteries")]
+pub use codec_stream::*;
 #[cfg(feature = "batteries")]
 pub use compress_rt::{rt_compress, rt_decompress};
 #[cfg(feature = "batteries")]
@@ -53,3 +63,5 @@ pub use regex_rt::{
 };
 #[cfg(feature = "batteries")]
 pub use tls_rt::*;
+#[cfg(feature = "batteries")]
+pub use zip_stream::*;

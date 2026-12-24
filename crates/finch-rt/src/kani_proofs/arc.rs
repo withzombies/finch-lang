@@ -21,6 +21,7 @@ use crate::arc::cycles::{
     is_traversable_gray_node, suspect_classify_white_header, suspect_clear_unlinked_header,
     suspect_mark_purple_if_local,
 };
+use crate::arc::destroy::{DestroyWorklist, destroy_object_hooks_and_free_with_visitor};
 use crate::arc::header::{
     RcDecStep, alloc_obj_local, alloc_obj_shared, dealloc_fixed_object, fixed_object_layout,
     flip_unbuffered_header_to_shared, rc_dec_step_kernel, rt_rc_inc, rt_rc_is_unique,
@@ -31,7 +32,6 @@ use crate::arc::weak::{
     WeakControlBlock, WeakTargetState, weak_ref_dec_is_final, weak_slot_replace,
     weak_state_invalidate, weak_state_try_upgrade, weak_table_shard_index,
 };
-use crate::arc::worklist::{DestroyWorklist, destroy_object_hooks_and_free_with_visitor};
 
 #[cfg(all(feature = "kani-check", not(kani)))]
 use super::kani;

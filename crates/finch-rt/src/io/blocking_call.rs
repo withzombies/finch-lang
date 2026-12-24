@@ -12,7 +12,7 @@
 use crate::sched::blocking_pool::{BlockingError, BlockingPool};
 
 use super::IoError;
-use super::deadline::{Deadline, check, park};
+use super::deadline::{Deadline, check, park, park_uninterruptible};
 
 fn stopped(error: IoError) -> BlockingError {
     match error {
@@ -36,23 +36,59 @@ where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
-    check(limit).map_err(stopped)?;
+    run_with_policy(pool, limit, true, prepare)
+}
+
+/// Waits for capacity and completion without abandoning borrowed stack storage.
+/// Pending cancellation stays latched without interrupting either wait, and the
+/// job is submitted at most once across spurious wakes.
+pub(crate) fn run_to_completion<T, F>(pool: &BlockingPool, job: F) -> Result<T, BlockingError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    run_with_policy(pool, None, false, || job)
+}
+
+fn run_with_policy<T, F>(
+    pool: &BlockingPool,
+    limit: Option<Deadline>,
+    interruptible: bool,
+    prepare: impl FnOnce() -> F,
+) -> Result<T, BlockingError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    if interruptible {
+        check(limit).map_err(stopped)?;
+    }
     let ticket = pool.admission();
     while !ticket.ready() {
-        check(limit)
-            .and_then(|()| park::<()>(limit, &[], None, Some(&ticket)))
-            .map_err(stopped)?;
+        if interruptible {
+            check(limit)
+                .and_then(|()| park::<()>(limit, &[], None, Some(&ticket)))
+                .map_err(stopped)?;
+        } else {
+            park_uninterruptible::<()>(None, Some(&ticket));
+        }
     }
     // The ticket stays at the head until we submit or leave this function,
     // even if cancellation arrives after the grant.
-    check(limit).map_err(stopped)?;
+    if interruptible {
+        check(limit).map_err(stopped)?;
+    }
     let handle = ticket.submit(prepare())?;
     let error = loop {
         if let Some(result) = handle.try_take_completion() {
             return result.ok_or(BlockingError::Failed);
         }
-        if let Err(error) = check(limit).and_then(|()| park(limit, &[], Some(&handle), None)) {
-            break stopped(error);
+        if interruptible {
+            if let Err(error) = check(limit).and_then(|()| park(limit, &[], Some(&handle), None)) {
+                break stopped(error);
+            }
+        } else {
+            park_uninterruptible(Some(&handle), None);
         }
     };
     // A job that has not started gives its place back now. One that runs keeps

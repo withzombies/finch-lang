@@ -20,7 +20,7 @@ use std::sync::{Mutex, OnceLock};
 use finch_abi::{CycleColor, ObjHeader};
 
 use crate::arc::header::try_inc_nonzero;
-use crate::sync::actor::registry::shard_of;
+use crate::sharded::{Padded, shard_of};
 
 // Only model the lock primitive. Both builds keep the same exclusive
 // access interval and execute the same target transitions.
@@ -181,7 +181,7 @@ struct Registered(*mut WeakControlBlock);
 unsafe impl Send for Registered {}
 
 struct WeakTable {
-    shards: Vec<Mutex<HashMap<usize, Registered>>>,
+    shards: Vec<Padded<Mutex<HashMap<usize, Registered>>>>,
 }
 
 impl WeakControlBlock {
@@ -208,7 +208,7 @@ impl WeakTable {
     fn new() -> Self {
         let mut shards = Vec::with_capacity(NUM_SHARDS);
         for _ in 0..NUM_SHARDS {
-            shards.push(Mutex::new(HashMap::new()));
+            shards.push(Padded(Mutex::new(HashMap::new())));
         }
         Self { shards }
     }

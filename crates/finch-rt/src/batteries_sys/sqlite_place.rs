@@ -79,9 +79,32 @@ pub(super) fn is_trial() -> bool {
     MOVES_AT.get().is_some()
 }
 
+/// When the short read on this worker must relocate to the blocking pool.
+pub(super) fn moves_at() -> Option<Instant> {
+    MOVES_AT.get()
+}
+
 /// Whether the short read has taken too long.
 pub(super) fn must_move() -> bool {
     MOVES_AT.get().is_some_and(|end| end <= Instant::now())
+}
+
+#[cfg(test)]
+pub(super) fn with_test_trial<R>(budget: Duration, f: impl FnOnce() -> R) -> R {
+    let _reset = Reset;
+    MOVES_AT.set(Some(Instant::now() + budget));
+    f()
+}
+
+#[cfg(test)]
+pub(super) fn with_test_caller<R>(
+    task: Arc<Task>,
+    limit: Option<Instant>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let _reset = Reset;
+    CALLER.with_borrow_mut(|slot| *slot = Some(Caller { task, limit }));
+    f()
 }
 
 /// Runs `work`, which reports `SQL_BRIDGE_MOVE` if it has to begin again on

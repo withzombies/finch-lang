@@ -36,7 +36,7 @@ pub(crate) fn flush(terminal: bool) {
     }
     let task = current_task();
     if !terminal
-        && (crate::arc::worklist::is_destroying()
+        && (crate::arc::destroy::is_destroying()
             || task
                 .as_ref()
                 .is_some_and(|task| task.park.is_cancel_masked()))

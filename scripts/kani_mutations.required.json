@@ -175,7 +175,8 @@
     "array-claim-short-tail"
   ],
   "kani_proofs::array_claims::proof_array_shares_divide_exactly": [
-    "array-share-lost-middle"
+    "array-share-lost-middle",
+    "array-share-steal-sole-item"
   ],
   "kani_proofs::array_output::proof_array_builder_publication": [
     "array-builder-discard-export",

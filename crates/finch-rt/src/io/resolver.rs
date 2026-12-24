@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 use finch_abi::ObjHeader;
 
 use crate::batteries::input::buffer_export;
-use crate::batteries::wire::alloc_u8_array;
+use crate::collections::array::alloc_u8_array;
 
 use super::IoError;
 use super::address::{Host, classify_host};
@@ -74,7 +74,7 @@ impl ResolveError {
     fn status(self) -> (i64, i64) {
         use ResolveError::*;
         match self {
-            Cancelled => (-1, 0),
+            Cancelled => (finch_abi::BUILTIN_SUSPEND_CANCELLED, 0),
             InvalidHost => (1, 0),
             InternationalName => (2, 0),
             NotFound => (3, 0),
