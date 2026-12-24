@@ -227,7 +227,8 @@ func main() {
 Use `_` to discard an element. You can also read a single position
 directly, as in `pair.0`. If you keep reaching for both `pair.0` and
 `pair.1`, [the linter](testing-formatting-and-editors.md#naming-tuple-elements)
-suggests naming the elements at the binding.
+suggests naming the elements at the binding. An optional tuple is taken
+apart in a condition, as in [`guard let (key, value) = ...`](enums-and-matching.md#naming-the-parts-of-a-tuple).
 
 Positions start at zero. Each dot selects one element of the current tuple.
 

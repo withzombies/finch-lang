@@ -47,10 +47,10 @@ func greet(_ name: String?) -> String {
 }
 ```
 
-- **Conditional binding (`if let`) and `match`**:
+- **Conditional binding (`if let`) and `match`**. A further condition can test the content, and a tuple gives [each part a name](../enums-and-matching.md#naming-the-parts-of-a-tuple):
 
 ```finch
-if let port = UInt16(exactly: 8080) {
+if let port = UInt16(exactly: 8080), port != 80 {
     print(port)
 }
 ```

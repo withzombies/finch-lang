@@ -167,7 +167,8 @@ func main() {
   to handle any remaining inputs.
 * `if` chooses a branch. `if let name = owner(status)` binds a present
   value inside that branch. `guard let` keeps it for the rest of the
-  scope and requires the `else` branch to leave.
+  scope and requires the `else` branch to leave. Both take an optional
+  tuple apart: `if let (row, seat) = place()`.
 * Use `for seat in seats` to visit items, `while ready` to repeat a
   condition and `while let seat = cursor.next()` to read until `nil`.
   `continue` skips an iteration and `break` exits the loop.

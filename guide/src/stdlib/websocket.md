@@ -96,7 +96,7 @@ func subscribe(_ url: String) -> Result<websocket.Message, websocket.WebSocketEr
     let options = websocket.Options(protocols: ["birds.v2"], headers: .some(headers))
     let socket = websocket.connect(url, options: options)?
     return socket.use { channel in
-        guard channel.negotiatedProtocol() == .some("birds.v2") else {
+        guard let name = channel.negotiatedProtocol(), name == "birds.v2" else {
             return .err(.handshake("this feed requires birds.v2"))
         }
         channel.send(bytes: [1, 0])?
@@ -244,7 +244,7 @@ import http
 import websocket
 
 func feed(_ route: http.RoutedRequest) -> http.UpgradeReply {
-    guard route.request.headers.get("Authorization") == .some("Bearer birds") else {
+    guard let key = route.request.headers.get("Authorization"), key == "Bearer birds" else {
         return .refused(http.Response.text(401, "sign in first"))
     }
     let options = websocket.AcceptOptions(

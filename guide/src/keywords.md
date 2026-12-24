@@ -33,7 +33,7 @@ local name. A few can serve as [argument labels](#argument-labels).
 | `import` | `import strings` | Bring a [module](modules-and-workspaces.md) into scope. |
 | `in` | `for x in xs`, `{ x in x * 2 }` | Introduce a loop's source or separate closure parameters from the body. |
 | `init` | `init(_ text: String)` inside `impl` | Define how to construct a value or object. |
-| `let` | `let size = 4`, `if let item` | Bind a name once or unwrap an optional in a condition. |
+| `let` | `let size = 4`, `if let item`, `if let (a, b) = pair()` | Bind names once or unwrap an optional in a condition. |
 | `match` | `match n { case 0 => "none" case _ => "some" }` | Select the first matching [pattern and guard](enums-and-matching.md#match-guards). Cover every input. |
 | `nil` | `let note: String? = nil` | The absent case of an optional. |
 | `par` | `par let page = fetch(url)` | Start a [scoped child task](green-threads.md) and bind its result. |

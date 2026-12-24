@@ -471,7 +471,36 @@ let present: String? = .some("Ada")
 let missing: String? = nil
 ```
 
-You cannot use a `String?` where a `String` is expected without explicitly handling the `nil` case. Finch offers five ergonomic tools for unwrapping optionals.
+You cannot use a `String?` where a `String` is expected without explicitly handling the `nil` case. To decide something about an optional, unwrap it first. Finch offers five ergonomic tools for that.
+
+### Writing `.some`
+
+Finch does not wrap a value for you. Where a `T?` is expected, write `nil` or `.some(value)`:
+
+```finch
+func port(of scheme: String) -> Int? {
+    match scheme {
+        case "http" => .some(80)
+        case "https" => .some(443)
+        case _ => nil
+    }
+}
+```
+
+**Reject** the bare value. The error points at `80`, and [`finch lint --fix`](testing-formatting-and-editors.md#adding-a-missing-some)
+adds the missing `.some(...)`:
+
+```finch,compile_fail
+func port(of scheme: String) -> Int? {
+    if scheme == "http" { return 80 }
+    return nil
+}
+```
+
+```text
+error[E0371]: type mismatch in return value: expected `Int?`, found `Int`
+  = help: Finch does not wrap values for you. Write `.some(value)`. `finch lint --fix` can do it
+```
 
 ### 1. `guard let` with shadowing
 
@@ -504,6 +533,68 @@ func greetIfPresent(_ name: String?, fallback: String?) {
     }
 }
 ```
+
+To test the value as well, add a condition after a comma. The name already
+stands for the content there:
+
+```finch
+func isPlainWeb(_ port: Int?) -> Bool {
+    if let port, port == 80 { return true }
+    return false
+}
+```
+
+**Reject** a comparison with the optional itself. A missing port is not 80,
+and the reader should see that the program thought of it:
+
+```finch,compile_fail
+func isPlainWeb(_ port: Int?) -> Bool { port == 80 }
+```
+
+```text
+error[E0371]: type mismatch in comparison operand: expected `Int?`, found `Int`
+  = help: `port` may be `nil`. Unwrap it first: `guard let port else { ... }`, `if let port, port == 80 { ... }` or a `match`
+```
+
+In a test, where a missing value is just a failure, `#expect(port == .some(80))`
+is short and compares both states.
+
+### Naming the parts of a tuple
+
+A condition takes a tuple apart as [a `let` statement does](basics.md#tuples).
+`guard let`, `if let` and `while let` accept names, `_` and further tuples:
+
+```finch
+import strings
+
+func readSetting(_ line: String) -> (String, String)? {
+    guard let (key, value) = strings.splitOnce(line, separator: "=") else { return nil }
+    return .some((key.trimmed(), value.trimmed()))
+}
+
+func main() {
+    if let (key, _) = readSetting("color = green") { print(key) }    // color
+    let birds = ["wren", "crow"].enumerated().iter()
+    while let (index, bird) = birds.next() { print(f"{index} {bird}") }
+}
+```
+
+`let` opens **one** optional, the one on the right. Optionals inside the
+tuple stay optionals. For two values that may both be missing, write
+two conditions: `if let a = x, let b = y`.
+
+**Reject** `if let (a, b) = (x, y)`. The pair itself is always there, so
+Finch reports `E0335` and suggests the two conditions:
+
+```finch,compile_fail
+func sum(_ x: Int?, _ y: Int?) -> Int {
+    if let (a, b) = (x, y) { return a + b }
+    return 0
+}
+```
+
+`let` only names things. A pattern that tests a value needs `case let`, as in
+`if case let .some((1, name)) = entry`.
 
 ### 3. `while let`
 

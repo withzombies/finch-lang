@@ -370,7 +370,8 @@ If a file contains a syntax error, `finch fmt` refuses to overwrite it and repor
 Use `finch lint` for a package or workspace. Both `finch lint` and `finchc lint`
 accept a single file or directory. The linter checks the syntax and the
 types that the compiler resolved. A compile error stops linting and exits
-with status `1`.
+with status `1`. With `--fix`, the linter first repairs
+[a missing `.some`](#adding-a-missing-some).
 
 ```sh
 # List every rule, its group and whether it can offer a fix
@@ -439,6 +440,34 @@ Run `finch test` after editing.
 | `L0028` | `endless-recursion` | Every path through a function calls or starts it again, directly or through other functions. |
 | `L0029` | `collection-copied-in-loop` | An update in a loop copies the whole collection on every iteration. |
 
+### Adding a missing `.some`
+
+Finch reports `E0371` for a plain value where an optional is expected. This
+error has one exact repair, so `finch lint --fix` makes it before the rules
+run, and `--dry-run` shows it:
+
+```text
+-    return port
++    return .some(port)
+```
+
+It works in every place with a known type: a `return`, the last expression,
+the arms of a `match`, arguments, fields, assignments and elements. It also
+turns `.left` into `.some(.left)` for a `Side?`. On the last of several
+lines it writes `return .some(port)`, because a line that starts with a dot
+continues the line above. In the block of a `match` arm it writes
+`Optional.some(port)`. The file is checked again after each round. If other
+errors remain, the repairs stay, the rules do not run and the status is `1`.
+Your editor offers the same change as a quick fix.
+
+Without the edit the program does not compile, so nothing changes its
+meaning. The linter leaves an error alone if there is a choice to make:
+
+* `Int?` where `Int??` is expected. Both `.some(value)` and passing on `nil`
+  make sense.
+* `port == 80` for an `Int?`. [Unwrap it first](enums-and-matching.md#2-if-let-and-else-if-let).
+* Any other pair of types.
+
 ### Returning one outcome
 
 A function returning `(Int?, Bool)` could produce `(nil, true)`. What should
@@ -498,6 +527,9 @@ them in one line with `let (session, clientHello) = connect()?`.
 `L0016` reports one warning per immutable local. Reading only `pair.0`,
 even several times, is fine. So is passing the whole pair to another
 function. The rule leaves mutable bindings and named tuple fields alone.
+It also looks at `if let`, `guard let` and `while let`, where
+[a tuple pattern](enums-and-matching.md#naming-the-parts-of-a-tuple) works too.
+There it only gives advice and `--fix` changes nothing.
 
 ### Checking imports
 

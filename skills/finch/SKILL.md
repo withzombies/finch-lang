@@ -89,7 +89,9 @@ metrics = { path = "../metrics" }
 | `case 0...5:` | `case let n if (0...5).contains(n) =>` |
 | `case .moved(to: let n)` | `case let .moved(n) =>`, without labels |
 | Global `var`, `static let` | A constant, an `Atomic` or state passed in |
-| `return x` into `T?` | `.some(x)`. A value is not wrapped for you |
+| `return x` into `T?` | `return .some(x)`. A value is not wrapped for you. `finch lint --fix` adds it |
+| `x == 3` for an `Int?` | Unwrap first: `if let x, x == 3`, `guard let x else` or a `match` |
+| `if let (a, b) = pair()` | The same, also with `_`. A test in the pattern needs `case let .some((1, b))` |
 | `user?.address().city` | Repeat it at each step: `user?.address()?.city` |
 | Subclassing | None. Use traits and composition |
 
