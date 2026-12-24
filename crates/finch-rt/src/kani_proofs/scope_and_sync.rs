@@ -24,7 +24,6 @@ use crate::sync::atomic::{
 };
 use crate::sync::bridge::{Interruption, ScopeId};
 use crate::sync::channel::RawChannelItem;
-use crate::sync::mutex::collect_mutex_cores;
 use crate::sync::semaphore::{
     PermitAttempt, PermitCounts, rt_semaphore_free, rt_semaphore_new, semaphore,
 };
@@ -867,55 +866,6 @@ pub(super) fn proof_mutex_note() {
     }
 }
 
-/// Proves `collect_mutex_cores` rejects null arrays, out-of-range counts (`< 2` or `> 10`),
-/// and arrays containing null elements, AND proves ascending-acquisition vs descending-unlock
-/// global ID sort produces exact reverse order.
-#[cfg_attr(kani, kani::proof)]
-pub(super) fn proof_mutex_c_abi_multi_collect_and_reverse_unlock_order() {
-    let count: usize = kani::any();
-    // Null pointer MUST return `None` for any `count`.
-    // SAFETY: Null pointer is rejected before `from_raw_parts`.
-    assert!(unsafe { collect_mutex_cores(core::ptr::null(), count) }.is_none());
-
-    // Out-of-range count (`0`, `1`, `11`) MUST return `None`.
-    let dummy: [*mut crate::sync::mutex::RtMutex; 2] =
-        [core::ptr::null_mut(), core::ptr::null_mut()];
-    // SAFETY: `count == 0 | 1 | 11` returns `None` before dereferencing elements.
-    assert!(unsafe { collect_mutex_cores(dummy.as_ptr(), 0) }.is_none());
-    assert!(unsafe { collect_mutex_cores(dummy.as_ptr(), 1) }.is_none());
-    assert!(unsafe { collect_mutex_cores(dummy.as_ptr(), 11) }.is_none());
-    // Array of 2 null pointers MUST return `None`.
-    // SAFETY: `dummy` has 2 readable elements; null elements are rejected before deref.
-    assert!(unsafe { collect_mutex_cores(dummy.as_ptr(), 2) }.is_none());
-
-    // Prove 3-lock global ID sort order is strictly inverted by reverse-ID unlock sort.
-    let id0: u64 = kani::any();
-    let id1: u64 = kani::any();
-    let id2: u64 = kani::any();
-    let cond = id0 != id1 && id1 != id2 && id0 != id2;
-    kani::assume(cond);
-    if !cond {
-        return;
-    }
-
-    let mut acq = [id0, id1, id2];
-    if acq[0] > acq[1] {
-        acq.swap(0, 1);
-    }
-    if acq[1] > acq[2] {
-        acq.swap(1, 2);
-    }
-    if acq[0] > acq[1] {
-        acq.swap(0, 1);
-    }
-    assert!(acq[0] < acq[1] && acq[1] < acq[2]);
-
-    let rel = [acq[2], acq[1], acq[0]];
-    assert!(rel[0] > rel[1] && rel[1] > rel[2]);
-    assert_eq!(rel[0], acq[2]);
-    assert_eq!(rel[2], acq[0]);
-}
-
 // A positive capacity must never reach the native diagnostic. Keep this
 // branch a failure without expanding stack unwinding and stderr in CBMC.
 #[cfg(kani)]
@@ -1203,7 +1153,7 @@ pub(super) fn run_smoke_proofs() {
     proof_channel_raw_item_single_drop_and_c_abi_lifecycle();
     proof_mutex_in_its_object();
     proof_mutex_note();
-    proof_mutex_c_abi_multi_collect_and_reverse_unlock_order();
+    super::mutex_abi::run_smoke_proofs();
     proof_semaphore_c_abi_lifecycle_and_permit_conservation();
     proof_service_outcome_buffer_and_out_ptr_bounds();
     proof_service_raw_state_and_owned_env_lifecycle();

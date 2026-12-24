@@ -459,6 +459,30 @@
     "expect": "do not visit fields during a turn"
   },
   {
+    "id": "mutex-abi-forget-one-unlock",
+    "path": "crates/finch-rt/src/sync/mutex.rs",
+    "before": "    for core in cores {\n        core.unlock();",
+    "after": "    for core in cores.into_iter().skip(1) {\n        core.unlock();",
+    "harness": "kani_proofs::mutex_abi::proof_mutex_c_abi_multi",
+    "expect": "the caller owes no unlock"
+  },
+  {
+    "id": "mutex-abi-forget-unlock",
+    "path": "crates/finch-rt/src/sync/mutex.rs",
+    "before": "    core.unlock();\n}\n\n/// Acquires `count`",
+    "after": "    let _ = core;\n}\n\n/// Acquires `count`",
+    "harness": "kani_proofs::mutex_abi::proof_mutex_c_abi_single",
+    "expect": "release the lock that was named"
+  },
+  {
+    "id": "mutex-abi-skip-null",
+    "path": "crates/finch-rt/src/sync/mutex.rs",
+    "before": "        if p.is_null() {\n            return None;",
+    "after": "        if p.is_null() {\n            continue;",
+    "harness": "kani_proofs::mutex_abi::proof_mutex_c_abi_multi_refusals",
+    "expect": "a null element is refused"
+  },
+  {
     "id": "mutex-note-address-of-lock",
     "path": "crates/finch-rt/src/sync/mutex.rs",
     "before": "core.note_if_free(obj.addr())",

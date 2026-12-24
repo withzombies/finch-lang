@@ -996,8 +996,21 @@ impl RtMutex {
     }
 }
 
+#[cfg(kani)]
+impl<'a> MultiMutexGuard<'a> {
+    pub(crate) fn holding(cores: &[&'a RawMutexCore]) -> Self {
+        Self {
+            acquired: cores.to_vec(),
+        }
+    }
+}
+
 #[cfg(any(kani, feature = "kani-check"))]
 impl RtMutex {
+    pub(crate) fn owner(&self) -> Option<TaskId> {
+        self.core.owner()
+    }
+
     pub(crate) fn with_owner(desc: &'static TypeDesc, owner: Option<TaskId>) -> Self {
         let core = RawMutexCore::new(None);
         if let Ok(mut state) = core.queue.try_lock() {
@@ -1029,7 +1042,7 @@ impl RtMutex {
 /// # Safety
 /// If `mutexes` is non-null and `count` is in `2..=10`, `mutexes` must point to `count`
 /// readable `*mut RtMutex` elements where every non-null element points to a live `RtMutex`.
-// KANI: proof_mutex_c_abi_multi_collect_and_reverse_unlock_order
+// KANI: proof_mutex_c_abi_multi
 pub(crate) unsafe fn collect_mutex_cores<'a>(
     mutexes: *const *mut RtMutex,
     count: usize,
@@ -1038,7 +1051,7 @@ pub(crate) unsafe fn collect_mutex_cores<'a>(
         return None;
     }
     // SAFETY: Caller guarantees `mutexes` points to `count` valid pointers.
-    // KANI: proof_mutex_c_abi_multi_collect_and_reverse_unlock_order
+    // KANI: proof_mutex_c_abi_multi
     let ptrs = unsafe { std::slice::from_raw_parts(mutexes, count) };
     let mut cores = Vec::with_capacity(count);
     for &p in ptrs {
@@ -1046,7 +1059,7 @@ pub(crate) unsafe fn collect_mutex_cores<'a>(
             return None;
         }
         // SAFETY: Each element is a valid live `RtMutex` pointer.
-        // KANI: proof_mutex_c_abi_multi_collect_and_reverse_unlock_order
+        // KANI: proof_mutex_c_abi_multi
         cores.push(unsafe { &(*p).core });
     }
     Some(cores)
@@ -1082,14 +1095,14 @@ pub extern "C" fn rt_mutex_address(mutex: *mut RtMutex) -> *mut RtMutex {
 ///
 /// # Safety
 /// `mutex` must be a valid live pointer whose lock `rt_mutex_init` made.
-// KANI: proof_mutex_in_its_object
+// KANI: proof_mutex_c_abi_single
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_mutex_lock(mutex: *mut RtMutex) -> u8 {
     if mutex.is_null() {
         std::process::abort();
     }
     // SAFETY: Caller guarantees `mutex` is a valid live `RtMutex` pointer.
-    // KANI: proof_mutex_in_its_object
+    // KANI: proof_mutex_c_abi_single
     let core = unsafe { &(*mutex).core };
     match core.lock_at("<ffi.rt_mutex_lock>") {
         Ok(()) => CallStatus::Ok.as_u8(),
@@ -1102,7 +1115,7 @@ pub unsafe extern "C" fn rt_mutex_lock(mutex: *mut RtMutex) -> u8 {
 ///
 /// # Safety
 /// `mutex` must be a valid live pointer currently owned by the calling task.
-// KANI: proof_mutex_in_its_object
+// KANI: proof_mutex_c_abi_single
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_mutex_unlock(mutex: *mut RtMutex) {
     if mutex.is_null() {
@@ -1110,7 +1123,7 @@ pub unsafe extern "C" fn rt_mutex_unlock(mutex: *mut RtMutex) {
     }
     // SAFETY: Caller guarantees `mutex` is a valid live `RtMutex` pointer owned
     // by the calling task.
-    // KANI: proof_mutex_in_its_object
+    // KANI: proof_mutex_c_abi_single
     let core = unsafe { &(*mutex).core };
     core.unlock();
 }
@@ -1125,11 +1138,11 @@ pub unsafe extern "C" fn rt_mutex_unlock(mutex: *mut RtMutex) {
 ///
 /// # Safety
 /// `mutexes` must point to a valid array of `count` non-null `RtMutex` pointers.
-// KANI: proof_mutex_c_abi_multi_collect_and_reverse_unlock_order
+// KANI: proof_mutex_c_abi_multi
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_mutex_lock_multi(mutexes: *const *mut RtMutex, count: usize) -> u8 {
     // SAFETY: Caller guarantees `mutexes` covers `count` live `RtMutex` pointers.
-    // KANI: proof_mutex_c_abi_multi_collect_and_reverse_unlock_order
+    // KANI: proof_mutex_c_abi_multi
     let Some(cores) = (unsafe { collect_mutex_cores(mutexes, count) }) else {
         std::process::abort();
     };
@@ -1153,11 +1166,11 @@ pub unsafe extern "C" fn rt_mutex_lock_multi(mutexes: *const *mut RtMutex, count
 /// # Safety
 /// `mutexes` must point to a valid array of `count` non-null `RtMutex` pointers
 /// currently owned by the calling task.
-// KANI: proof_mutex_c_abi_multi_collect_and_reverse_unlock_order
+// KANI: proof_mutex_c_abi_multi
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_mutex_unlock_multi(mutexes: *const *mut RtMutex, count: usize) {
     // SAFETY: Caller guarantees `mutexes` covers `count` live `RtMutex` pointers.
-    // KANI: proof_mutex_c_abi_multi_collect_and_reverse_unlock_order
+    // KANI: proof_mutex_c_abi_multi
     let Some(mut cores) = (unsafe { collect_mutex_cores(mutexes, count) }) else {
         std::process::abort();
     };

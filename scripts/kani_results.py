@@ -289,6 +289,9 @@ REQUIRED = {
     "scheduler": {
         "kani_proofs::scope_and_sync::proof_child_has_one_runner": 3,
         "kani_proofs::scope_and_sync::proof_claimed_call_frame": 2,
+        "kani_proofs::mutex_abi::proof_mutex_c_abi_multi": 2,
+        "kani_proofs::mutex_abi::proof_mutex_c_abi_multi_refusals": 1,
+        "kani_proofs::mutex_abi::proof_mutex_c_abi_single": 1,
         "kani_proofs::scope_and_sync::proof_mutex_in_its_object": 1,
         "kani_proofs::scope_and_sync::proof_mutex_note": 2,
         "kani_proofs::ring_queue::proof_uring_reaped_completions": 4,

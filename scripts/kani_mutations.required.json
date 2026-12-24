@@ -503,6 +503,15 @@
   "kani_proofs::mega_utf8_codec::proof_utf8_real_string_from_utf8_roundtrip_zero_leak": [
     "utf8-accepts-surrogate"
   ],
+  "kani_proofs::mutex_abi::proof_mutex_c_abi_multi": [
+    "mutex-abi-forget-one-unlock"
+  ],
+  "kani_proofs::mutex_abi::proof_mutex_c_abi_multi_refusals": [
+    "mutex-abi-skip-null"
+  ],
+  "kani_proofs::mutex_abi::proof_mutex_c_abi_single": [
+    "mutex-abi-forget-unlock"
+  ],
   "kani_proofs::open_files::proof_open_files_for_child": [
     "open-files-child-keeps-change"
   ],

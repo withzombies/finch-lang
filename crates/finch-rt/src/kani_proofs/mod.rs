@@ -42,6 +42,7 @@ pub mod mega_collections_cow;
 pub mod mega_sched_arm64;
 pub mod mega_sync_protocols;
 pub mod mega_utf8_codec;
+pub mod mutex_abi;
 pub mod network;
 pub mod open_files;
 pub mod publication;
