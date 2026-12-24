@@ -17,6 +17,8 @@ right where an old RFC differs.
 | [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Being built | The divided counter and borrowing are in. Wisp answers 14.5% more requests with 8 tasks. One question about closures is open. |
 | [Defaults and constants that hold whole values](open/declaration-values.md) | Being built | Accepted on 24 December 2026. Defaults and `static let` first, then one object for each large constant. |
 | [Dates, numbers and texts in the language of the reader](open/localization.md) | Stage 0 accepted and built | Questions 78 and 80 to 85. A module `intl` and a command `finch texts`, from Wisps. Built: the linker drops unused code. |
+| [Transactions inside transactions, and the causes of SQL errors](open/sql-transactions-and-errors.md) | Accepted | Built in four steps. First `.constraint(Violation)`, a breaking change that Wisps waits for. |
+| [Packages from elsewhere, and programs that ship as one file](open/packages-and-shipping.md) | Accepted, step A.1 done | Steps A.2 to A.4, B.1 and B.2. Step B.1 needs a Linux x64 machine. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 
@@ -27,8 +29,6 @@ These came from `finch-wisps`, the first on 23 December 2026. The designs are in
 | Request | Written down in | First step |
 | --- | --- | --- |
 | Send a value to a PostgreSQL `uuid` column without a cast. Today every text parameter is declared as `text`. | [Text parameters](../postgres-text-parameters.md) | After the row streaming, which changes the same driver. Test sending text without a type, and numbers with one. |
-| Transactions inside transactions, errors that say "try again", and which constraint refused a row. Requested on 24 December 2026. | `crates/wisp_orm/rfcs/0004-transactions-and-errors.md` in `finch-wisps` | Ryan's decision. The repair of savepoints comes first and prepares it. |
-| Packages from a git repository by exact commit, and files inside a program. Requested on 24 December 2026. | `crates/wisp_cli/rfcs/0001-packages-and-shipping.md` in `finch-wisps` | Ryan's decision. The two parts are independent. |
 
 ## Closed
 
