@@ -57,6 +57,9 @@ pub struct Parser<'src> {
     ids: NodeIdGen,
     eof_token: Token,
     nesting: Nesting,
+    /// Number of active speculative lookahead checkpoints. When zero, `bump`
+    /// can move `String` payloads out of `self.tokens` without cloning.
+    checkpoint_depth: usize,
     // Number of diagnostics to keep when unwinding a truncated declaration.
     overflow: Option<usize>,
     /// Errors for declarations inside functions, reported after the file.
@@ -66,13 +69,14 @@ pub struct Parser<'src> {
 /// Snapshot of parser position used for bounded speculative lookahead (e.g. generic call `<T>(...)`
 /// and closure headers `{ x, y in ... }`).
 #[derive(Debug, Clone)]
-pub(crate) struct ParserCheckpoint {
+struct ParserCheckpoint {
     pos: usize,
     pending_gt: Option<Span>,
     grouping_depth: usize,
     allow_trailing_closure: bool,
     ids: NodeIdGen,
     diag_len: usize,
+    local_decls_len: usize,
     nesting: Nesting,
 }
 
@@ -102,6 +106,7 @@ impl<'src> Parser<'src> {
             ids: NodeIdGen::new(),
             eof_token,
             nesting: Nesting::default(),
+            checkpoint_depth: 0,
             overflow: None,
             local_decls: Vec::new(),
         }
@@ -247,7 +252,7 @@ impl<'src> Parser<'src> {
         self.source.get(range).unwrap_or("")
     }
 
-    pub(crate) fn checkpoint(&self, bag: &DiagnosticBag) -> ParserCheckpoint {
+    fn checkpoint(&self, bag: &DiagnosticBag) -> ParserCheckpoint {
         ParserCheckpoint {
             pos: self.pos,
             pending_gt: self.pending_gt,
@@ -255,11 +260,12 @@ impl<'src> Parser<'src> {
             allow_trailing_closure: self.allow_trailing_closure,
             ids: self.ids.clone(),
             diag_len: bag.len(),
+            local_decls_len: self.local_decls.len(),
             nesting: self.nesting,
         }
     }
 
-    pub(crate) fn restore(&mut self, cp: ParserCheckpoint, bag: &mut DiagnosticBag) {
+    fn restore(&mut self, cp: ParserCheckpoint, bag: &mut DiagnosticBag) {
         if self.overflow.is_some() {
             return;
         }
@@ -269,7 +275,26 @@ impl<'src> Parser<'src> {
         self.grouping_depth = cp.grouping_depth;
         self.allow_trailing_closure = cp.allow_trailing_closure;
         self.ids = cp.ids;
+        self.local_decls.truncate(cp.local_decls_len);
         bag.truncate(cp.diag_len);
+    }
+
+    /// Runs a bounded speculative parse `attempt`, rolling back parser state and
+    /// diagnostics if `attempt` returns `None`. Preserves token string payloads
+    /// while speculative lookahead is active.
+    pub(crate) fn speculative<T>(
+        &mut self,
+        bag: &mut DiagnosticBag,
+        attempt: impl FnOnce(&mut Self, &mut DiagnosticBag, usize) -> Option<T>,
+    ) -> Option<T> {
+        let cp = self.checkpoint(bag);
+        self.checkpoint_depth += 1;
+        let result = attempt(self, bag, cp.diag_len);
+        self.checkpoint_depth -= 1;
+        if result.is_none() {
+            self.restore(cp, bag);
+        }
+        result
     }
 
     fn enter(&mut self, bag: &mut DiagnosticBag) -> Option<usize> {
@@ -367,6 +392,22 @@ impl<'src> Parser<'src> {
     pub(crate) fn bump(&mut self) -> Token {
         if let Some(span) = self.pending_gt.take() {
             return Token::new(TokenKind::Gt, span, false, false);
+        }
+        if self.checkpoint_depth == 0
+            && let Cow::Owned(tokens) = &mut self.tokens
+            && let Some(slot) = tokens.get_mut(self.pos)
+        {
+            if matches!(slot.kind, TokenKind::Eof) {
+                return slot.clone();
+            }
+            let tok = Token::new(
+                slot.kind.take_payload(),
+                slot.span,
+                slot.has_leading_newline,
+                slot.has_leading_whitespace,
+            );
+            self.pos += 1;
+            return tok;
         }
         let tok = self.cur().clone();
         if self.pos < self.tokens.len() && !matches!(tok.kind, TokenKind::Eof) {
@@ -550,9 +591,11 @@ impl<'src> Parser<'src> {
     }
 
     /// Skips stray `///` doc comments in positions where no declaration is expected.
+    /// Advances `self.pos` directly rather than calling `bump()` so `DocComment`
+    /// payloads remain intact when expression lookahead rewinds `self.pos`.
     pub(crate) fn skip_stray_doc_comments(&mut self) {
         while matches!(self.cur_kind(), TokenKind::DocComment(_)) {
-            self.bump();
+            self.pos += 1;
         }
     }
 

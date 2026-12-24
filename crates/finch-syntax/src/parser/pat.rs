@@ -113,7 +113,7 @@ impl<'src> Parser<'src> {
             return inner;
         }
 
-        match self.cur_kind().clone() {
+        match self.cur_kind() {
             // Wildcard `_`
             TokenKind::Kw(Keyword::Underscore) => self.token_pattern(PatternKind::Wildcard),
 
@@ -127,59 +127,77 @@ impl<'src> Parser<'src> {
             TokenKind::Kw(Keyword::Nil) => {
                 self.token_pattern(PatternKind::Literal(PatLiteral::Nil))
             }
-            TokenKind::StringLit(s) => {
-                self.token_pattern(PatternKind::Literal(PatLiteral::String(s)))
+            TokenKind::StringLit(_) => {
+                let tok = self.bump();
+                match tok.kind {
+                    TokenKind::StringLit(s) => {
+                        self.pattern(PatternKind::Literal(PatLiteral::String(s)), tok.span)
+                    }
+                    _ => self.pattern(PatternKind::Error, tok.span),
+                }
             }
-            TokenKind::IntLit { raw, value, base } => {
-                let span = self.bump().span;
-                self.pattern(
-                    PatternKind::Literal(PatLiteral::Int {
-                        raw,
-                        value,
-                        base,
-                        negated: false,
-                    }),
-                    span,
-                )
+            TokenKind::IntLit { .. } => {
+                let tok = self.bump();
+                match tok.kind {
+                    TokenKind::IntLit { raw, value, base } => self.pattern(
+                        PatternKind::Literal(PatLiteral::Int {
+                            raw,
+                            value,
+                            base,
+                            negated: false,
+                        }),
+                        tok.span,
+                    ),
+                    _ => self.pattern(PatternKind::Error, tok.span),
+                }
             }
-            TokenKind::FloatLit { raw } => {
-                let span = self.bump().span;
-                self.pattern(
-                    PatternKind::Literal(PatLiteral::Float {
-                        raw,
-                        negated: false,
-                    }),
-                    span,
-                )
+            TokenKind::FloatLit { .. } => {
+                let tok = self.bump();
+                match tok.kind {
+                    TokenKind::FloatLit { raw } => self.pattern(
+                        PatternKind::Literal(PatLiteral::Float {
+                            raw,
+                            negated: false,
+                        }),
+                        tok.span,
+                    ),
+                    _ => self.pattern(PatternKind::Error, tok.span),
+                }
             }
             TokenKind::Minus => {
                 self.bump();
-                match self.cur_kind().clone() {
-                    TokenKind::IntLit { raw, value, base } => {
-                        let end = self.bump().span;
-                        self.pattern(
-                            PatternKind::Literal(PatLiteral::Int {
-                                raw,
-                                value,
-                                base,
-                                negated: true,
-                            }),
-                            start.merge_or_self(end),
-                        )
+                match self.cur_kind() {
+                    TokenKind::IntLit { .. } => {
+                        let tok = self.bump();
+                        match tok.kind {
+                            TokenKind::IntLit { raw, value, base } => self.pattern(
+                                PatternKind::Literal(PatLiteral::Int {
+                                    raw,
+                                    value,
+                                    base,
+                                    negated: true,
+                                }),
+                                start.merge_or_self(tok.span),
+                            ),
+                            _ => self.pattern(PatternKind::Error, start.merge_or_self(tok.span)),
+                        }
                     }
-                    TokenKind::FloatLit { raw } => {
-                        let end = self.bump().span;
-                        self.pattern(
-                            PatternKind::Literal(PatLiteral::Float { raw, negated: true }),
-                            start.merge_or_self(end),
-                        )
+                    TokenKind::FloatLit { .. } => {
+                        let tok = self.bump();
+                        match tok.kind {
+                            TokenKind::FloatLit { raw } => self.pattern(
+                                PatternKind::Literal(PatLiteral::Float { raw, negated: true }),
+                                start.merge_or_self(tok.span),
+                            ),
+                            _ => self.pattern(PatternKind::Error, start.merge_or_self(tok.span)),
+                        }
                     }
                     other => {
+                        let found = other.describe();
                         let span = self.cur_span();
                         bag.emit(
                             Diagnostic::error(format!(
-                                "expected numeric literal after `-` in pattern, found {}",
-                                other.describe()
+                                "expected numeric literal after `-` in pattern, found {found}"
                             ))
                             .with_code("E0104")
                             .with_primary_label(span, "expected number"),
@@ -268,8 +286,9 @@ impl<'src> Parser<'src> {
             }
 
             other => {
+                let found = other.describe();
                 bag.emit(
-                    Diagnostic::error(format!("expected pattern, found {}", other.describe()))
+                    Diagnostic::error(format!("expected pattern, found {found}"))
                         .with_code("E0104")
                         .with_primary_label(start, "expected a pattern"),
                 );

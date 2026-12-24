@@ -1729,3 +1729,21 @@ struct Third { let x: Int }
         assert_eq!(codes, [Some("E0100")], "{src}");
     }
 }
+
+#[test]
+fn doc_comment_after_constant_expression_is_preserved_across_rewind() {
+    let ast = parse_ok(
+        r#"
+pub let base = 10 + 20
+
+/// Doubles an integer.
+/// Preserves multiline docs.
+pub func double(_ x: Int) -> Int { x * 2 }
+"#,
+    );
+    assert_eq!(ast.decls.len(), 2);
+    assert_eq!(
+        ast.decls[1].doc.as_deref(),
+        Some("Doubles an integer.\nPreserves multiline docs.")
+    );
+}

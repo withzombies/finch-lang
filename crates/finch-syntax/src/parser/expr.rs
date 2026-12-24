@@ -91,17 +91,35 @@ impl<'src> Parser<'src> {
 
     fn parse_primary(&mut self, bag: &mut DiagnosticBag) -> Expr {
         let start = self.cur_span();
-        match self.cur_kind().clone() {
-            TokenKind::IntLit { raw, value, base } => {
-                self.token_expr(ExprKind::IntLit { raw, value, base })
+        match self.cur_kind() {
+            TokenKind::IntLit { .. } => {
+                let tok = self.bump();
+                match tok.kind {
+                    TokenKind::IntLit { raw, value, base } => {
+                        self.expr(ExprKind::IntLit { raw, value, base }, tok.span)
+                    }
+                    _ => self.expr(ExprKind::Error, tok.span),
+                }
             }
-            TokenKind::FloatLit { raw } => self.token_expr(ExprKind::FloatLit { raw }),
+            TokenKind::FloatLit { .. } => {
+                let tok = self.bump();
+                match tok.kind {
+                    TokenKind::FloatLit { raw } => self.expr(ExprKind::FloatLit { raw }, tok.span),
+                    _ => self.expr(ExprKind::Error, tok.span),
+                }
+            }
             TokenKind::Kw(Keyword::True) => self.token_expr(ExprKind::BoolLit(true)),
             TokenKind::Kw(Keyword::False) => self.token_expr(ExprKind::BoolLit(false)),
             TokenKind::Kw(Keyword::Nil) => self.token_expr(ExprKind::NilLit),
-            TokenKind::StringLit(s) => self.token_expr(ExprKind::StringLit(s)),
+            TokenKind::StringLit(_) => {
+                let tok = self.bump();
+                match tok.kind {
+                    TokenKind::StringLit(s) => self.expr(ExprKind::StringLit(s), tok.span),
+                    _ => self.expr(ExprKind::Error, tok.span),
+                }
+            }
             TokenKind::StringStart => self.parse_interpolated_string(bag),
-            TokenKind::Ident(name) => {
+            TokenKind::Ident(_) => {
                 if self.at_move_marker() && !self.peek_nth(1).has_leading_newline {
                     bag.emit(
                         Diagnostic::error("`move` is only allowed on a call argument")
@@ -110,8 +128,13 @@ impl<'src> Parser<'src> {
                             .with_help("place the marker after any argument label, as in `submit(job: move batch)`"),
                     );
                 }
-                let span = self.bump().span;
-                self.expr(ExprKind::Ident(Ident::new(name, span)), span)
+                let tok = self.bump();
+                match tok.kind {
+                    TokenKind::Ident(name) => {
+                        self.expr(ExprKind::Ident(Ident::new(name, tok.span)), tok.span)
+                    }
+                    _ => self.expr(ExprKind::Error, tok.span),
+                }
             }
             TokenKind::Kw(Keyword::SelfLower) => self.token_expr(ExprKind::SelfVal),
             TokenKind::Kw(Keyword::SelfUpper) => self.token_expr(ExprKind::SelfType),
@@ -133,8 +156,9 @@ impl<'src> Parser<'src> {
             TokenKind::Kw(Keyword::Match) => self.parse_match_expr(bag),
             TokenKind::Hash => self.parse_hash_expr(bag),
             other => {
+                let found = other.describe();
                 bag.emit(
-                    Diagnostic::error(format!("expected expression, found {}", other.describe()))
+                    Diagnostic::error(format!("expected expression, found {found}"))
                         .with_code("E0106")
                         .with_primary_label(start, "expected expression"),
                 );
@@ -150,10 +174,11 @@ impl<'src> Parser<'src> {
         self.allow_trailing_closure = true;
 
         while !self.at(&TokenKind::StringEnd) && !self.at_eof() {
-            match self.cur_kind().clone() {
-                TokenKind::StringSegment(s) => {
-                    self.bump();
-                    parts.push(StringPart::Literal(s));
+            match self.cur_kind() {
+                TokenKind::StringSegment(_) => {
+                    if let TokenKind::StringSegment(s) = self.bump().kind {
+                        parts.push(StringPart::Literal(s));
+                    }
                 }
                 TokenKind::FieldStart => {
                     self.grouping_depth += 1;
@@ -449,14 +474,19 @@ impl<'src> Parser<'src> {
     }
 
     fn parse_dot_member(&mut self, receiver: Expr, bag: &mut DiagnosticBag) -> Expr {
-        match self.cur_kind().clone() {
+        match self.cur_kind() {
             TokenKind::IntLit { value, .. } => {
+                let value = *value;
                 let idx_span = self.bump().span;
                 self.tuple_projection(receiver, u32::try_from(value).ok(), idx_span, false, bag)
             }
             // Support chained tuple indexing like `nested.0.1` where `0.1` lexed as a float
-            TokenKind::FloatLit { raw } if raw.chars().all(|c| c.is_ascii_digit() || c == '.') => {
-                let tok_span = self.bump().span;
+            TokenKind::FloatLit { raw } if raw.bytes().all(|b| b.is_ascii_digit() || b == b'.') => {
+                let tok = self.bump();
+                let tok_span = tok.span;
+                let TokenKind::FloatLit { raw } = tok.kind else {
+                    return receiver;
+                };
                 let mut cur_expr = receiver;
                 let mut offset = tok_span.start.0;
                 for part in raw.split('.') {
@@ -486,8 +516,9 @@ impl<'src> Parser<'src> {
     }
 
     fn parse_optional_chain_member(&mut self, receiver: Expr, bag: &mut DiagnosticBag) -> Expr {
-        match self.cur_kind().clone() {
+        match self.cur_kind() {
             TokenKind::IntLit { value, .. } => {
+                let value = *value;
                 let idx_span = self.bump().span;
                 self.tuple_projection(receiver, u32::try_from(value).ok(), idx_span, true, bag)
             }
@@ -512,21 +543,16 @@ impl<'src> Parser<'src> {
         &mut self,
         bag: &mut DiagnosticBag,
     ) -> Option<(Vec<TypeExpr>, Span)> {
-        let cp = self.checkpoint(bag);
-        let (args, gt_span) = self.parse_type_arg_list(bag);
-        if bag.len() > cp.diag_len || args.is_empty() {
-            self.restore(cp, bag);
-            return None;
-        }
-        let valid_follower = self.at(&TokenKind::LParen)
-            || self.at(&TokenKind::Dot)
-            || (self.allow_trailing_closure && self.at(&TokenKind::LBrace));
-        if valid_follower {
-            Some((args, gt_span))
-        } else {
-            self.restore(cp, bag);
-            None
-        }
+        self.speculative(bag, |this, bag, diag_len| {
+            let (args, gt_span) = this.parse_type_arg_list(bag);
+            if bag.len() > diag_len || args.is_empty() {
+                return None;
+            }
+            let valid_follower = this.at(&TokenKind::LParen)
+                || this.at(&TokenKind::Dot)
+                || (this.allow_trailing_closure && this.at(&TokenKind::LBrace));
+            valid_follower.then_some((args, gt_span))
+        })
     }
 
     fn parse_call(

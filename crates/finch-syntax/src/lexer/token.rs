@@ -239,6 +239,29 @@ pub enum TokenKind {
     Eof,
 }
 
+impl TokenKind {
+    /// Moves any heap-allocated `String` payload out of `self`, leaving an
+    /// empty `String` with the same `TokenKind` discriminant in place.
+    pub(crate) fn take_payload(&mut self) -> Self {
+        match self {
+            Self::Ident(s) => Self::Ident(std::mem::take(s)),
+            Self::IntLit { raw, value, base } => Self::IntLit {
+                raw: std::mem::take(raw),
+                value: *value,
+                base: *base,
+            },
+            Self::FloatLit { raw } => Self::FloatLit {
+                raw: std::mem::take(raw),
+            },
+            Self::StringLit(s) => Self::StringLit(std::mem::take(s)),
+            Self::StringSegment(s) => Self::StringSegment(std::mem::take(s)),
+            Self::FormatAtom(s) => Self::FormatAtom(std::mem::take(s)),
+            Self::DocComment(s) => Self::DocComment(std::mem::take(s)),
+            other => other.clone(),
+        }
+    }
+}
+
 /// Operators and punctuation, longest first so that the first match wins.
 macro_rules! punctuation {
     ($($name:ident = $($byte:literal)+,)+) => {

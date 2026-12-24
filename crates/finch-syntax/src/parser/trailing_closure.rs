@@ -129,12 +129,7 @@ impl<'src> Parser<'src> {
         &mut self,
         bag: &mut DiagnosticBag,
     ) -> Option<(Vec<ClosureParam>, Option<TypeExpr>)> {
-        let cp = self.checkpoint(bag);
-        let header = self.closure_header(bag);
-        if header.is_none() {
-            self.restore(cp, bag);
-        }
-        header
+        self.speculative(bag, |this, bag, _| this.closure_header(bag))
     }
 
     fn closure_header(
@@ -203,10 +198,12 @@ impl<'src> Parser<'src> {
         if !self.at(&TokenKind::LBrace) {
             return false;
         }
-        let cp = self.checkpoint(bag);
-        self.bump(); // '{'
-        let is_closure = self.try_parse_closure_header(bag).is_some();
-        self.restore(cp, bag);
+        let mut is_closure = false;
+        let _: Option<()> = self.speculative(bag, |this, bag, _| {
+            this.bump(); // '{'
+            is_closure = this.try_parse_closure_header(bag).is_some();
+            None
+        });
         is_closure
     }
 

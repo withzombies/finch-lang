@@ -2,6 +2,7 @@
 
 use core::fmt;
 use core::ops::Range;
+use std::borrow::Cow;
 
 use crate::span::{BytePos, FileId, Span};
 
@@ -24,13 +25,13 @@ impl fmt::Display for LineCol {
 #[derive(Debug, Clone)]
 pub struct SourceFile {
     id: FileId,
-    name: String,
-    source: String,
+    name: Cow<'static, str>,
+    source: Cow<'static, str>,
     line_starts: Vec<u32>,
 }
 
 impl SourceFile {
-    fn new(id: FileId, name: String, source: String) -> Self {
+    fn new(id: FileId, name: Cow<'static, str>, source: Cow<'static, str>) -> Self {
         assert!(
             source.len() <= u32::MAX as usize,
             "source file `{name}` exceeds 4 GiB BytePos limit"
@@ -168,13 +169,21 @@ impl SourceMap {
 
     /// Registers a new source file and returns its assigned [`FileId`].
     pub fn add_file(&mut self, name: impl Into<String>, source: impl Into<String>) -> FileId {
+        self.push_cow_file(Cow::Owned(name.into()), Cow::Owned(source.into()))
+    }
+
+    /// Registers a static UTF-8 source file without copying its name or source bytes.
+    pub fn add_static_file(&mut self, name: &'static str, source: &'static str) -> FileId {
+        self.push_cow_file(Cow::Borrowed(name), Cow::Borrowed(source))
+    }
+
+    fn push_cow_file(&mut self, name: Cow<'static, str>, source: Cow<'static, str>) -> FileId {
         assert!(
             self.files.len() < u32::MAX as usize,
             "SourceMap exceeded maximum number of files"
         );
         let id = FileId::new(self.files.len() as u32);
-        self.files
-            .push(SourceFile::new(id, name.into(), source.into()));
+        self.files.push(SourceFile::new(id, name, source));
         id
     }
 
@@ -344,5 +353,21 @@ mod tests {
         assert!(sm.get(unknown).is_none());
         assert_eq!(sm.lookup_line_col(unknown, BytePos(0)), None);
         assert_eq!(sm.snippet(Span::from_offsets(unknown, 0, 5)), None);
+    }
+
+    #[test]
+    fn add_static_file_borrows_without_copying() {
+        static NAME: &str = "stdlib/core/math.finch";
+        static SRC: &str = "pub func abs(_ x: Int) -> Int { x }\n";
+        let mut sm = SourceMap::new();
+        let id = sm.add_static_file(NAME, SRC);
+        let file = sm.get(id).unwrap();
+        assert!(std::ptr::eq(file.name(), NAME));
+        assert!(std::ptr::eq(file.source(), SRC));
+        assert_eq!(file.line_count(), 2);
+        assert_eq!(
+            file.line_text(0),
+            Some("pub func abs(_ x: Int) -> Int { x }")
+        );
     }
 }

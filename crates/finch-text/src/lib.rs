@@ -350,21 +350,39 @@ fn scientific(value: f64, precision: usize, general: bool) -> Option<String> {
     // Select the notation from the rounded exponent, including a carry
     // from the mantissa which changes a power of ten.
     if general && exp >= -4 && (exp < 0 || exp as usize <= precision) {
-        let digits = mantissa.replace('.', "");
+        let (lead, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        let digit_len = lead.len() + frac.len();
         let point = exp + 1;
-        let mut value = String::new();
-        if point <= 0 {
+        let mut value = if point <= 0 {
+            let leading_zeros = point.unsigned_abs() as usize;
+            let mut value = reserved(2 + leading_zeros + digit_len)?;
             value.push_str("0.");
-            zeros(&mut value, point.unsigned_abs() as usize)?;
-            value.push_str(&digits);
+            zeros(&mut value, leading_zeros)?;
+            value.push_str(lead);
+            value.push_str(frac);
+            value
         } else {
-            let (whole, rest) = digits.split_at_checked(point as usize)?;
-            value.push_str(whole);
-            if !rest.is_empty() {
-                value.push('.');
-                value.push_str(rest);
+            let split = point as usize;
+            let mut value = reserved(digit_len + 1)?;
+            if split <= lead.len() {
+                let (whole, rest) = lead.split_at_checked(split)?;
+                value.push_str(whole);
+                if !rest.is_empty() || !frac.is_empty() {
+                    value.push('.');
+                    value.push_str(rest);
+                    value.push_str(frac);
+                }
+            } else {
+                let (whole_frac, rest) = frac.split_at_checked(split - lead.len())?;
+                value.push_str(lead);
+                value.push_str(whole_frac);
+                if !rest.is_empty() {
+                    value.push('.');
+                    value.push_str(rest);
+                }
             }
-        }
+            value
+        };
         trim_fraction(&mut value);
         return Some(value);
     }

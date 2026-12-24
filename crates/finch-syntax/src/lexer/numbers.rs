@@ -1,5 +1,7 @@
 //! Numeric literal lexing (decimal, hex, binary, octal integers and floats).
 
+use std::borrow::Cow;
+
 use finch_diagnostics::{Diagnostic, DiagnosticBag};
 
 use super::cursor::Cursor;
@@ -67,11 +69,12 @@ pub fn lex_number(cursor: &mut Cursor<'_>, bag: &mut DiagnosticBag) -> TokenKind
         }
     }
 
-    let raw = cursor.slice_from(start).to_string();
+    let raw_slice = cursor.slice_from(start);
+    let raw = raw_slice.to_string();
     let span = cursor.span_from(start);
 
     if is_float {
-        let cleaned: String = raw.chars().filter(|&c| c != '_').collect();
+        let cleaned = strip_underscores(&raw);
         match cleaned.parse::<f64>() {
             Ok(n) if n.is_finite() => {}
             Ok(_) => bag.emit(
@@ -93,6 +96,14 @@ pub fn lex_number(cursor: &mut Cursor<'_>, bag: &mut DiagnosticBag) -> TokenKind
             value,
             base: IntBase::Decimal,
         }
+    }
+}
+
+fn strip_underscores(raw: &str) -> Cow<'_, str> {
+    if raw.contains('_') {
+        Cow::Owned(raw.chars().filter(|&c| c != '_').collect())
+    } else {
+        Cow::Borrowed(raw)
     }
 }
 
@@ -153,7 +164,7 @@ fn parse_u128_digits(
     span: finch_diagnostics::Span,
     bag: &mut DiagnosticBag,
 ) -> u128 {
-    let cleaned: String = digits_raw.chars().filter(|&c| c != '_').collect();
+    let cleaned = strip_underscores(digits_raw);
     match u128::from_str_radix(&cleaned, radix) {
         Ok(v) => v,
         Err(_) => {
