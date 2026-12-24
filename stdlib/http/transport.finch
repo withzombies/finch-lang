@@ -56,6 +56,8 @@ pub struct GreenHttp1Transport {
     /// Trusted authorities and client certificate for `https://`. `nil` trusts
     /// public certificate authorities.
     pub let tlsConfig: tls.TlsClientConfig? = nil
+    /// Whether an HTTPS reply without a length may end without the closing alert of TLS.
+    pub let acceptsCutOffReplies: Bool = false
 }
 
 impl GreenHttp1Transport {
@@ -99,6 +101,13 @@ impl GreenHttp1Transport {
     pub func withTlsConfig(_ config: tls.TlsClientConfig) -> GreenHttp1Transport {
         self.copy(tlsConfig: .some(config))
     }
+
+    /// Returns a copy that takes the end of the connection for the end of an HTTPS reply
+    /// without `Content-Length` or chunks, even if the server did not say that it was
+    /// finished. Use it only for an old server that never says so. Anybody on the path
+    /// can then shorten such a reply, and nothing tells you. Other replies prove by
+    /// themselves that they are complete, so they need no such copy.
+    pub func acceptingCutOffReplies() -> GreenHttp1Transport { self.copy(acceptsCutOffReplies: true) }
 
     // A redirect to another origin must not receive the client certificate.
     func open(_ url: Url, presentIdentity: Bool = true) -> Result<tls.SocketLink, HttpError> {
@@ -161,7 +170,9 @@ pub func http1ExchangeOverCallbacks(
         }
     }
     let reader = HttpBufReader.create(readFn)
-    let respRes = http1ReadResponse(reader, isHead: request.method == .head, limit: request.maxResponseBytes)
+    let respRes = http1ReadHead(reader).andThen { head in
+        http1ReadResponse(head, reader, isHead: request.method == .head, limit: request.maxResponseBytes)
+    }
     closeFn()
     return respRes
 }
@@ -197,9 +208,11 @@ impl HttpTransport for NativeHttpTransport {
 impl HttpTransport for GreenHttp1Transport {
     func send(_ request: Request) -> Result<Response, HttpError> {
         // Keep a single TCP/TLS handshake and redirect path for both APIs.
-        let stream = self.openResponse(request)?
+        let limit = request.maxResponseBytes ?? 67_108_864
+        // The whole reply has to fit in memory anyway.
+        let stream = self.opened(request, readAhead: httpReadAhead(limit))?
         return stream.consume { head, reader in
-            reader.remaining = request.maxResponseBytes ?? 67_108_864
+            reader.remaining = limit
             let out = bytes.ByteWriter.empty()
             let copied = io.pumpBytes(from: reader, to: out)
             if case let .err(error) = copied {

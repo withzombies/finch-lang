@@ -188,6 +188,7 @@ class HttpBodyState {
     var limit: Int
     var needsSeparator: Bool = false
     var done: Bool = false
+    var hadData: Bool = false
     var failure: HttpError? = nil
 }
 
@@ -229,6 +230,7 @@ impl HttpBodyState {
         let data = self.reader.readSome(maxBytes, window: allowed)?
         if data.count > self.limit { return .err(.protocolError("body limit exceeded")) }
         self.limit -= data.count
+        if !data.isEmpty { self.hadData = true }
         if data.isEmpty {
             if self.remaining > 0 { return .err(.protocolError("unexpected EOF in HTTP body")) }
             self.done = true
@@ -240,6 +242,9 @@ impl HttpBodyState {
     }
 
     func ended() -> Bool { self.done || (!self.chunked && self.remaining == 0) }
+
+    // Read to its proper end, and there was nothing.
+    func isEmpty() -> Bool { self.ended() && !self.hadData && self.failure.isNone }
 
     // A body of known length needs only one buffer.
     func collectRequest() -> Result<[UInt8], HttpError> {
@@ -268,7 +273,10 @@ impl io.ByteReader for HttpBodyState {
         if let error = self.failure { return .err(.other(error.description())) }
         let next = self.pull(maxBytes)
         if case let .err(error) = next { self.failure = .some(error) }
-        return next.mapError { error in IOError.other(error.description()) }
+        return next.mapError { error in
+            // A failure of the connection already has its own text.
+            if case let .transport(text) = error { IOError.other(text) } else { IOError.other(error.description()) }
+        }
     }
 }
 
@@ -388,14 +396,23 @@ func http1SerializeResponse(_ response: Response, chunked: Bool, isHead: Bool = 
     return .ok(out)
 }
 
-func http1ReadResponse(_ reader: HttpBufReader, isHead: Bool, limit: Int? = nil) -> Result<Response, HttpError> {
-    let head = http1ReadHead(reader)?
-    let status = head.status
-    let headers = head.headers
+impl ResponseHead {
+    // The client has unpacked the body, so these would describe other bytes than the
+    // caller has. Somebody who passes the reply on would send plain text marked as gzip.
+    func unpacked() -> ResponseHead {
+        self.copy(headers: self.headers.removing("content-encoding").removing("content-length"))
+    }
+}
+
+func http1ReadResponse(
+    _ received: ResponseHead, _ reader: HttpBufReader, isHead: Bool, limit: Int? = nil
+) -> Result<Response, HttpError> {
+    var head = received
     let source = http1Body(reader, head, isHead: isHead, limit: limit ?? 67_108_864)?
     let coding = http1ContentCoding(head, isHead: isHead)?
     var body = source.collectBytes()?
-    if coding == .gzip {
+    if coding == .gzip { head = head.unpacked() }
+    if coding == .gzip && !body.isEmpty {
         let decoded = if let cap = limit {
             compress.gunzip(body, maxOutputBytes: cap)
         } else {
@@ -410,7 +427,7 @@ func http1ReadResponse(_ reader: HttpBufReader, isHead: Bool, limit: Int? = nil)
             }
         }
     }
-    return .ok(Response(status: status, version: .http1_1, headers: headers, body: body))
+    return .ok(Response(status: head.status, version: .http1_1, headers: head.headers, body: body))
 }
 
 func httpParseNonNegInt(_ text: String) -> Int? {

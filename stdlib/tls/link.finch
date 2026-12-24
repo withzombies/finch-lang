@@ -81,6 +81,13 @@ impl SocketLink {
         return secure.finish()
     }
 
+    /// Whether nothing waits to be read and the other end has not closed the connection.
+    /// Looks once and never waits, as for `Socket`.
+    pub func isQuiet() -> Bool {
+        let isRead = self.secure.map { link in link.isQuiet() } ?? true
+        return isRead && self.pending.count() == 0 && self.socket.isQuiet()
+    }
+
     /// Sends a closing alert if the link uses TLS, then closes the socket.
     pub func close() {
         if let secure = self.secure { secure.close() }

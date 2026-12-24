@@ -36,7 +36,9 @@ impl UploadTransport for GreenHttp1Transport {
             return .err(.protocolError("streaming uploads require HTTP/1.1"))
         }
         let link = self.open(url)?
-        return link.use { connection in uploadOver(connection, url, request, body, progress) }
+        return link.use { connection in
+            uploadOver(ClientLine(link: connection, acceptsCut: self.acceptsCutOffReplies), url, request, body, progress)
+        }
     }
 }
 
@@ -81,16 +83,17 @@ impl<Inner: UploadTransport> UploadTransport for RetryingTransport<Inner> {
     }
 }
 
-func uploadOver<T: io.ByteTransport>(
-    _ stream: T, _ url: Url, _ request: Request, _ body: UploadBody,
+func uploadOver(
+    _ line: ClientLine, _ url: Url, _ request: Request, _ body: UploadBody,
     _ progress: (UploadProgress) -> Void
 ) -> Result<Response, HttpError> {
-    let head = http1SerializeRequest(request.withHeader("Connection", "close"), url)
-    stream.writeAll(head).mapError(uploadError)?
-    body.write(to: stream, progress: progress).mapError(uploadError)?
-    stream.flush().mapError(uploadError)?
-    let reader = HttpBufReader.create({ n in stream.read(n) })
-    return http1ReadResponse(reader, isHead: false, limit: request.maxResponseBytes)
+    let first = http1SerializeRequest(request.withHeader("Connection", "close"), url)
+    let readAhead = httpReadAhead(request.maxResponseBytes ?? 67_108_864)
+    let (head, reader) = line.exchange(size: first.count + body.byteCount, isHead: false, readAhead: readAhead) { out in
+        out.writeAll(first)?
+        return body.write(to: out, progress: progress)
+    }?
+    return http1ReadResponse(head, reader, isHead: false, limit: request.maxResponseBytes)
 }
 
 func uploadError(_ error: IOError) -> HttpError {

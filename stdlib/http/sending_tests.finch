@@ -1,0 +1,255 @@
+// Servers that answer early, send back what they receive, or cut the connection. Each
+// one is a raw socket, so it decides what is on the wire and when.
+
+@Test import tempfile
+
+struct RawSite {
+    let url: String
+    let client: Client<GreenHttp1Transport>
+    // The client has its result, so the server may go.
+    let done: tasks.Cancellation
+}
+
+func withRawServer(
+    secure: Bool = false, _ serve: ((tls.SocketLink, io.Socket, tasks.Cancellation) -> Bool) & Send,
+    _ body: (RawSite) -> Bool
+) -> Bool {
+    let run = tasks.withTimeout(milliseconds: 20_000) { () -> Result<Bool, IOError> in
+        guard let id = tls.SelfSignedIdentity.generate(["127.0.0.1"]).ok() else { return .ok(false) }
+        return io.withListener("127.0.0.1:0") { listener in
+            let done = tasks.Cancellation()
+            par let served = { () -> Bool in
+                guard let socket = listener.accept().ok() else { return false }
+                return socket.use { open in
+                    let config = tls.TlsServerConfig.fromIdentity(id)
+                    let link = if secure { tls.SocketLink.server(open, config: config).ok() } else { .some(tls.SocketLink.plain(open)) }
+                    guard let line = link else { return false }
+                    return serve(line, open, done)
+                }
+            }()
+            let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
+            let client = clientWithTransport(GreenHttp1Transport.direct().withTlsConfig(trust))
+            let url = f"{if secure { "https" } else { "http" }}://127.0.0.1:{listener.localPort()}/"
+            let passed = body(RawSite(url: url, client: client, done: done))
+            done.cancel()
+            return .ok(passed && served)
+        }
+    }
+    return run == .ok(true)
+}
+
+func say(_ link: tls.SocketLink, _ text: String) -> Bool { link.writeBytes(text.utf8.toArray()).isOk }
+
+let early401 = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 13\r\nConnection: close\r\n\r\nsign in first"
+
+// Answers from the headers, then neither reads nor closes until the client is done.
+func refuseEarly(_ link: tls.SocketLink, _ socket: io.Socket, _ done: tasks.Cancellation) -> Bool {
+    let sent = link.read(maxBytes: 4096).isOk && say(link, early401)
+    httpWaitForSignal(done)
+    return sent
+}
+
+@Test
+func anEarlyRefusalArrivesWhileTheClientStillSends() {
+    let body = "x".repeating(20_000_000)
+    for secure in [false, true] {
+        let whole = withRawServer(secure: secure, refuseEarly) { site in
+            let reply = site.client.send(Request.post(site.url).withText(body)).ok()
+            return reply?.status == .some(401) && reply?.text() == .some(.ok("sign in first"))
+        }
+        #expect(whole)
+        let pieces = withRawServer(secure: secure, refuseEarly) { site in
+            let request = Request.post(site.url).withText(body)
+            let got: Result<Int, BodyError<IOError>> = site.client.withResponseBody(request) { head, reader in
+                #expect(reader.read(4) == .ok("sign".utf8.toArray()))
+                return .ok(head.status)
+            }
+            return got.ok() == .some(401)
+        }
+        #expect(pieces)
+    }
+}
+
+@Test
+func anUploadStopsAtAnEarlyRefusal() {
+    let result: Result<Void, fs.FsError> = tempfile.withTempFile { file in
+        file.writeString("x".repeating(20_000_000))?
+        let path = file.path()
+        for secure in [false, true] {
+            let refused = withRawServer(secure: secure, refuseEarly) { site in
+                var last = 0
+                let plan = Request.put(site.url).withFile(path)
+                let reply = site.client.upload(plan) { progress in last = progress.sent }
+                return reply.map { r in r.status } == .ok(401) && last < 20_000_000
+            }
+            #expect(refused)
+        }
+        return .ok(())
+    }
+    #expect(result.isOk)
+}
+
+@Test
+func aServerCanSendBackWhatItStillReceives() {
+    let size = 5_000_000
+    for secure in [false, true] {
+        let passed = withRawServer(secure: secure, { link, _, _ in
+            var left = size
+            guard let first = link.read(maxBytes: 4096).ok(), let text = String.fromUtf8(first) else { return false }
+            guard let start = text.byteOffset(of: "\r\n\r\n") else { return false }
+            if !say(link, f"HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n") { return false }
+            var part = first.slice((start + 4)..<first.count)
+            while true {
+                left -= part.count
+                if !part.isEmpty && link.writeBytes(part).isErr { return false }
+                if left == 0 { break }
+                guard let next = link.read(maxBytes: 65_536).ok(), !next.isEmpty else { return false }
+                part = next
+            }
+            return true
+        }) { site in
+            let body = "echo ".repeating(size / 5).utf8.toArray()
+            return site.client.send(Request.post(site.url).withBytes(body)).map { r in r.body == body } == .ok(true)
+        }
+        #expect(passed)
+    }
+}
+
+@Test
+func anEarlySuccessDoesNotStopTheRequest() {
+    let size = 3_000_000
+    let passed = withRawServer({ link, _, _ in
+        // An interim reply is no answer either.
+        if !say(link, "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 202 Accepted\r\nContent-Length: 2\r\n\r\nok") { return false }
+        var got = 0
+        while let part = link.read(maxBytes: 65_536).ok(), !part.isEmpty {
+            got += part.count
+            if got > size { break }
+        }
+        return got > size
+    }) { site in
+        let body = "x".repeating(size)
+        return site.client.send(Request.post(site.url).withText(body)).map { r in r.status } == .ok(202)
+    }
+    #expect(passed)
+}
+
+@Test
+func aFailureThatIsNoAnswerStaysAnError() {
+    let left = withRawServer({ link, socket, _ in
+        _ = link.read(maxBytes: 4096)
+        socket.close()
+        return true
+    }) { site in
+        guard case .err(.transport(_)) = site.client.send(Request.post(site.url).withText("x".repeating(20_000_000))) else { return false }
+        return true
+    }
+    #expect(left)
+    // The file changes on the way. The server never answers, and nobody waits for it.
+    let result: Result<Void, fs.FsError> = tempfile.withTempFile { file in
+        file.writeString("x".repeating(100_000))?
+        let path = file.path()
+        let changed = withRawServer({ link, _, done in
+            httpWaitForSignal(done)
+            return true
+        }) { site in
+            let plan = Request.put(site.url).withTimeoutMs(0).withFile(path)
+            let reply = site.client.upload(plan) { progress in
+                if progress.sent == 0 { precondition(fs.writeString(path, "short").isOk) }
+            }
+            return reply == .err(.transport("upload source was shortened"))
+        }
+        #expect(changed)
+        return .ok(())
+    }
+    #expect(result.isOk)
+}
+
+// Answers and ends the connection, over TLS with or without its closing alert.
+func answers(_ reply: String, politely: Bool, secure: Bool = true, accepting: Bool = false, _ check: ((Result<Response, HttpError>) -> Bool) & Send) -> Bool {
+    withRawServer(secure: secure, { link, socket, _ in
+        let sent = link.read(maxBytes: 4096).isOk && say(link, reply)
+        if politely { link.close() } else { socket.close() }
+        return sent
+    }) { site in
+        let transport = if accepting { site.client.transport.acceptingCutOffReplies() } else { site.client.transport }
+        return check(clientWithTransport(transport).get(site.url))
+    }
+}
+
+func textIs(_ text: String) -> ((Result<Response, HttpError>) -> Bool) & Send {
+    { reply in reply.andThen { r in r.text() } == .ok(text) }
+}
+
+@Test
+func onlyABodyWithoutFramingNeedsTheClosingAlert() {
+    let open = "HTTP/1.1 200 OK\r\n\r\npay 100"
+    let sized = "HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\npay 100"
+    let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7\r\npay 100\r\n0\r\n\r\n"
+    for whole in [open, sized, chunked] { #expect(answers(whole, politely: true, textIs("pay 100"))) }
+    // Many servers leave the alert out. A length or chunks prove the end.
+    for whole in [sized, chunked] { #expect(answers(whole, politely: false, textIs("pay 100"))) }
+    let isError: ((Result<Response, HttpError>) -> Bool) & Send = { reply in reply.isErr }
+    #expect(answers(open, politely: false, { reply in
+        guard case let .err(.transport(why)) = reply else { return false }
+        return why.contains("closing alert")
+    }))
+    #expect(answers(open, politely: false, accepting: true, textIs("pay 100")))
+    // Accepting it changes nothing for a body that says itself that something is missing.
+    for part in [
+        "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\npay 100",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7\r\npay 100\r\n",
+        "HTTP/1.1 200 OK\r\nX-A: b"
+    ] {
+        #expect(answers(part, politely: false, accepting: true, isError) && answers(part, politely: true, isError))
+    }
+    // Without TLS nobody can tell.
+    #expect(answers(open, politely: false, secure: false, textIs("pay 100")))
+}
+
+func packed(_ text: String) -> [UInt8] { compress.gzip(text.utf8.toArray()).unwrapOr([]) }
+
+@Test
+func theHeadersOfAnUnpackedReplyFitItsBody() {
+    let router = Router.builder()
+        .get("/packed") { _ in
+            Response.bytes(200, packed("wren"), contentType: "text/plain").withHeader("Content-Encoding", "gzip")
+        }
+        .route(.head, "/packed") { _ in Response.statusOnly(200).withHeader("Content-Encoding", "gzip") }
+        .get("/same") { _ in Response.statusOnly(304).withHeader("Content-Encoding", "gzip") }
+        .get("/empty") { _ in Response.statusOnly(200).withHeader("Content-Encoding", "gzip") }
+        .answer(.get, "/none") { _ in
+            Answer.stream(contentType: "text/plain") { _ in .ok(()) }.withHeader("Content-Encoding", "gzip")
+        }
+        .get("/bad") { _ in Response.ok("not gzip").withHeader("Content-Encoding", "gzip") }
+        .build()
+    guard let inner = router.ok() else {
+        #expect(false)
+        return
+    }
+    let passed = withSite(Limits(places: 2), inner) { site in
+        let client = clientWithTransport(GreenHttp1Transport.direct()).withBaseUrl(f"http://{site.address}")
+        guard let whole = client.get("/packed").ok() else { return .ok(false) }
+        #expect(whole.text() == .ok("wren") && whole.headers.contentType() == .some("text/plain"))
+        #expect(!whole.headers.contains("content-encoding") && !whole.headers.contains("content-length"))
+        // These replies have no body that could have been unpacked.
+        for reply in [client.send(Request.head("/packed")), client.get("/same")] {
+            #expect(reply.map { r in r.headers.get("content-encoding") } == .ok(.some("gzip")))
+        }
+        for path in ["/empty", "/none"] {
+            guard let reply = client.get(path).ok() else { return .ok(false) }
+            #expect(reply.body.isEmpty && !reply.headers.contains("content-encoding"))
+        }
+        #expect(client.get("/bad").isErr)
+        // A gateway can pass on what it got.
+        let gateway = Router.builder().get("/{path}") { route in
+            client.get(route.request.url).unwrapOr(Response.statusOnly(502))
+        }.build()
+        guard let outer = gateway.ok() else { return .ok(false) }
+        return .ok(withSite(Limits(), outer) { front in
+            let reply = clientWithTransport(GreenHttp1Transport.direct()).get(f"http://{front.address}/packed")
+            return .ok(reply.andThen { r in r.text() } == .ok("wren"))
+        })
+    }
+    #expect(passed)
+}

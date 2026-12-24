@@ -41,7 +41,7 @@ func responseLimitChecksNativeFlagsCustomTransportsAndExactFits() {
 func boundedHttpReply(_ raw: String, _ limit: Int) -> Result<Response, HttpError> {
     let input = MockChunks(chunks: [raw.utf8.toArray()])
     let reader = HttpBufReader.create({ size in input.read(size) })
-    return http1ReadResponse(reader, isHead: false, limit: .some(limit))
+    return http1ReadHead(reader).andThen { got in http1ReadResponse(got, reader, isHead: false, limit: .some(limit)) }
 }
 
 @Test
@@ -59,7 +59,7 @@ func bufferedGzipValidatesAllMembersAndChargesTheirCombinedSize() {
         #expect(codedResponse(coding, wire, expected.count - 1).isErr)
         #expect(codedResponse(coding, wire.removingLast(), expected.count).isErr)
     }
-    #expect(codedResponse("gzip", [], 0).isErr)
+    #expect(codedResponse("gzip", [], 0).isOk)
     #expect(codedResponse("not-gzip", wire, expected.count).isErr)
     #expect(codedResponse("gzip, gzip", wire, expected.count).isErr)
     #expect(codedResponse("gzip\r\nContent-Encoding: gzip", wire, expected.count).isErr)
@@ -71,7 +71,7 @@ func codedResponse(_ coding: String, _ data: [UInt8], _ cap: Int, head: Bool = f
     let header = f"HTTP/1.1 200 OK\r\nContent-Encoding: {coding}\r\nContent-Length: {data.count}\r\n\r\n"
     let input = MockChunks(chunks: [header.utf8.toArray(), data])
     let reader = HttpBufReader.create({ size in input.read(size) })
-    return http1ReadResponse(reader, isHead: head, limit: .some(cap))
+    return http1ReadHead(reader).andThen { got in http1ReadResponse(got, reader, isHead: head, limit: .some(cap)) }
 }
 
 @Test
@@ -277,14 +277,14 @@ func httpReaderChargesOnlyFramingBytesAndPreservesTheTail() {
         let input = MockChunks(chunks: [wire.utf8.toArray()])
         let reader = HttpBufReader.create({ n in input.read(if n < size { n } else { size }) })
         reader.headerBytesLeft = budget
-        let reply = http1ReadResponse(reader, isHead: false, limit: .some(3))
+        let reply = http1ReadHead(reader).andThen { got in http1ReadResponse(got, reader, isHead: false, limit: .some(3)) }
         #expect(reply.ok()?.body == .some("abc".utf8.toArray()))
         #expect(reader.headerBytesLeft == 0)
         #expect(reader.readExact(3) == .ok("end".utf8.toArray()))
         let short = MockChunks(chunks: [wire.utf8.toArray()])
         let limited = HttpBufReader.create({ n in short.read(if n < size { n } else { size }) })
         limited.headerBytesLeft = budget - 1
-        let failed = http1ReadResponse(limited, isHead: false)
+        let failed = http1ReadHead(limited).andThen { got in http1ReadResponse(got, limited, isHead: false) }
         #expect(failed.err() == .some(.protocolError("header limit exceeded")))
     }
 }
@@ -295,7 +295,8 @@ func httpReaderSplitsLongHeaderAndRejectsBareLfAfterAConsumedLine() {
     let value = "v".repeating(16383 - first.utf8.count)
     let input = MockChunks(chunks: [(first + value + "\r\nContent-Length: 2\r\n\r\nhi").utf8.toArray()])
     let reader = HttpBufReader.create({ n in input.read(n) })
-    guard let result = http1ReadResponse(reader, isHead: false).ok() else {
+    let read = http1ReadHead(reader).andThen { got in http1ReadResponse(got, reader, isHead: false) }
+    guard let result = read.ok() else {
         #expect(false)
         return
     }

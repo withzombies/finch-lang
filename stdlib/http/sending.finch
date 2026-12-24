@@ -1,0 +1,201 @@
+// A client sends its request and reads at the same time. A server may answer before
+// it has the whole body, for example with 401, and then close. Whoever reads only
+// afterwards finds a broken connection and no answer.
+
+// ```finch
+// import http
+// import io
+// func main() -> Result<Void, IOError> {
+//     io.withListener("127.0.0.1:0") { listener in
+//         par let refused = { () -> Result<Void, IOError> in
+//             let socket = listener.accept()?
+//             _ = socket.read(maxBytes: 4096)?
+//             return socket.writeBytes("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".utf8.toArray())
+//         }()
+//         let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
+//         let large = "x".repeating(20_000_000)
+//         let reply = client.send(http.Request.post(f"http://127.0.0.1:{listener.localPort()}/").withText(large))
+//         precondition(reply.ok()?.status == .some(401))
+//         return refused
+//     }
+// }
+// ```
+
+import tasks
+import tls
+
+// Private helpers
+
+// What a client keeps of a reply that arrives while it still sends, if the caller wants
+// the reply in pieces. A buffered reply has its own limit.
+let httpReadAheadBytes = 1_048_576
+// How long to look for an answer after the server has stopped taking the request.
+let httpLateReplyMs = 1_000
+// How often to look for more of a reply while a large request is sent.
+let httpLookMs = 10
+
+func httpReadAhead(_ limit: Int) -> Int {
+    // Chunk sizes and the like come on top of the body.
+    if limit < Int.max - httpReadAheadBytes { limit + httpReadAheadBytes } else { Int.max }
+}
+
+// The connection of one request.
+struct ClientLine {
+    let link: tls.SocketLink
+    // The end of a TLS connection is the end of a body without framing. In front of
+    // it, and in a body with a length or chunks, an end is an error in any case.
+    let acceptsCut: Bool = false
+}
+
+// The final headers of a reply, and what arrived behind them.
+struct EarlyReply {
+    let head: ResponseHead
+    let rest: [UInt8]
+    // How the connection ended, if it has.
+    let ended: Bool = false
+    let failure: IOError? = nil
+}
+
+class SendingSignals {
+    // Everything is sent, so the caller reads on.
+    let sent: tasks.Cancellation = tasks.Cancellation()
+    // The server needs no more of the request.
+    let enough: tasks.Cancellation = tasks.Cancellation()
+    // No answer will come, or none is wanted.
+    let givenUp: tasks.Cancellation = tasks.Cancellation()
+    let answered: tasks.Cancellation = tasks.Cancellation()
+}
+
+// Tells a broken connection from a file that could not be read.
+class RequestSink {
+    let link: tls.SocketLink
+    var broken: Bool = false
+}
+
+impl io.ByteWriter for RequestSink {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
+        let sent = self.link.writeBytes(chunk)
+        if sent.isErr { self.broken = true }
+        return sent
+    }
+}
+
+// The bytes behind the headers, as they came.
+class ReplyLog {
+    var bytes: [UInt8] = []
+    var open: Bool = false
+    var ended: Bool = false
+    var failure: IOError? = nil
+}
+
+impl ReplyLog {
+    func read(_ line: ClientLine, _ maxBytes: Int) -> Result<[UInt8], IOError> {
+        let got = line.read(maxBytes)
+        match got {
+            case let .err(error) => { self.failure = .some(error) }
+            case let .ok(part) => {
+                if part.isEmpty { self.ended = true }
+                if self.open { self.bytes = self.bytes.appending(contentsOf: part) }
+            }
+        }
+        return got
+    }
+}
+
+impl ClientLine {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        let got = self.link.read(maxBytes: maxBytes)
+        return if got.isErr && self.acceptsCut && self.link.wasCutOff() { .ok([]) } else { got }
+    }
+
+    // `size` is the length of the request. Returns the final headers and a reader for
+    // the body behind them.
+    func exchange(
+        size: Int, isHead: Bool, readAhead: Int, _ write: (RequestSink) -> Result<Void, IOError>
+    ) -> Result<(ResponseHead, HttpBufReader), HttpError> {
+        let sink = RequestSink(link: self.link)
+        // The system takes this much at once, so there is nothing to read meanwhile.
+        if size <= httpPieceBytes {
+            if case let .err(error) = write(sink) {
+                if !sink.broken { return .err(httpLinkError(error)) }
+                return self.lateReply().mapError { _ in httpLinkError(error) }
+            }
+            let reader = HttpBufReader.create({ n in self.read(n) })
+            return http1ReadHead(reader).map { head in (head, reader) }
+        }
+        let signals = SendingSignals()
+        par let early = self.readEarly(signals, isHead: isHead, readAhead: readAhead)
+        let sent: Result<Void, CancellationError<IOError>> = tasks.withCancellation(signals.enough) { write(sink) }
+        var failed: IOError? = nil
+        if case let .err(.operation(error)) = sent {
+            failed = .some(error)
+            // The answer can still be on its way.
+            if sink.broken {
+                let _: Result<Void, TimeoutError<Never>> = tasks.withTimeout(milliseconds: httpLateReplyMs) {
+                    httpWaitForSignal(signals.answered)
+                    return .ok(())
+                }
+            }
+            signals.givenUp.cancel()
+        }
+        signals.sent.cancel()
+        let found = early
+        // An answer explains more than the write that broke off, but a file that could
+        // not be read is an error of this side.
+        if let error = failed, found.isErr || !sink.broken { return .err(httpLinkError(error)) }
+        return found.map { reply in (reply.head, self.reader(after: reply)) }
+    }
+
+    func reader(after reply: EarlyReply) -> HttpBufReader {
+        let reader = HttpBufReader.create({ n in if let error = reply.failure { .err(error) } else { self.read(n) } })
+        reader.buf = reply.rest
+        reader.eof = reply.ended
+        return reader
+    }
+
+    func lateReply() -> Result<(ResponseHead, HttpBufReader), HttpError> {
+        let reader = HttpBufReader.create({ n in self.read(n) })
+        return tasks.withTimeout(milliseconds: httpLateReplyMs) { http1ReadHead(reader) }
+            .map { head in (head, reader) }.mapError { e in e.flattened(expired: .timeout) }
+    }
+
+    // Waits until something can be read, or until everything is sent. A read that is
+    // cancelled can lose the bytes that just arrived, so the caller, who reads on,
+    // must not have to cancel one.
+    func hasMore(_ reader: HttpBufReader, unless sent: tasks.Cancellation) -> Bool {
+        while !sent.isCancelled() {
+            if reader.unread() > 0 || !self.link.isQuiet() { return true }
+            let _: Result<Void, TimeoutError<Never>> = tasks.withTimeout(milliseconds: httpLookMs) {
+                httpWaitForSignal(sent)
+                return .ok(())
+            }
+        }
+        return false
+    }
+
+    // Runs beside the task that sends. A server that sends back what it receives, such as
+    // a converter, waits for a client that does not read, so go on behind the headers.
+    func readEarly(_ signals: SendingSignals, isHead: Bool, readAhead: Int) -> Result<EarlyReply, HttpError> {
+        let found: Result<EarlyReply, CancellationError<HttpError>> = tasks.withCancellation(signals.givenUp) {
+            let log = ReplyLog()
+            let reader = HttpBufReader.create({ n in log.read(self, n) })
+            let head = http1ReadHead(reader)?
+            log.bytes = reader.buf.slice(reader.offset..<reader.buf.count)
+            log.open = true
+            // The caller reads the same bytes again and finds the same faults.
+            if let body = http1Body(reader, head, isHead: isHead).ok() {
+                while !body.ended() && log.bytes.count < readAhead && self.hasMore(reader, unless: signals.sent) {
+                    guard let part = body.pull(httpPieceBytes).ok(), !part.isEmpty else { break }
+                }
+            }
+            // Stop only now. Over TLS, a write that breaks off ends the connection in
+            // both directions. After success the server may still want the rest.
+            if head.status >= 300 { signals.enough.cancel() }
+            return .ok(EarlyReply(head: head, rest: log.bytes, ended: log.ended, failure: log.failure))
+        }
+        signals.answered.cancel()
+        return found.mapError { e in
+            if case let .operation(error) = e { error } else { HttpError.transport("the request broke off") }
+        }
+    }
+}

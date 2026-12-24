@@ -171,6 +171,13 @@ impl StreamingTransport for MockHttpTransport {
 
 impl StreamingTransport for GreenHttp1Transport {
     func openResponse(_ request: Request) -> Result<ResponseStream, HttpError> {
+        self.opened(request, readAhead: httpReadAheadBytes)
+    }
+}
+
+impl GreenHttp1Transport {
+    // `readAhead` limits what is kept of a reply that comes while the request is sent.
+    func opened(_ request: Request, readAhead: Int) -> Result<ResponseStream, HttpError> {
         validateBufferedRequest(request)?
         if request.version != .auto && request.version != .http1_1 {
             return .err(.protocolError("GreenHttp1Transport requires HTTP/1.1"))
@@ -181,7 +188,8 @@ impl StreamingTransport for GreenHttp1Transport {
         while true {
             let parsed = Url.parse(next.url)?
             let socket = self.open(parsed, presentIdentity: sameOrigin(origin, parsed))?
-            let started = http1StartExchange(next, parsed, socket)
+            let line = ClientLine(link: socket, acceptsCut: self.acceptsCutOffReplies)
+            let started = http1StartExchange(next, parsed, line, readAhead: readAhead)
             if case .err(_) = started { socket.abort() }
             let stream = started?
             let step = next.nextRedirect(
@@ -231,25 +239,30 @@ func mockStream(_ response: Response) -> ResponseStream {
 }
 
 func http1OpenStream(
-    _ reader: HttpBufReader, socket: tls.SocketLink, isHead: Bool
+    _ head: ResponseHead, _ reader: HttpBufReader, socket: tls.SocketLink, isHead: Bool
 ) -> Result<ResponseStream, HttpError> {
-    let head = http1ReadHead(reader)?
     let source = http1Body(reader, head, isHead: isHead)?
     let coding = http1ContentCoding(head, isHead: isHead)?
-    if coding == .gzip {
-        let decoded = compress.gzipReader(source)
-        let body = BodyReader(pull: { n in decoded.read(n) })
+    if coding == .identity {
+        let body = BodyReader(pull: { n in source.read(n) })
         return .ok(ResponseStream(head: head, body: body, socket: .some(socket)))
     }
-    let body = BodyReader(pull: { n in source.read(n) })
-    return .ok(ResponseStream(head: head, body: body, socket: .some(socket)))
+    let decoded = compress.gzipReader(source)
+    let body = BodyReader(pull: { n in
+        let part = decoded.read(n)
+        // No bytes at all are an empty body, although gzip would need a header.
+        return if part.isErr && source.isEmpty() { .ok([]) } else { part }
+    })
+    return .ok(ResponseStream(head: head.unpacked(), body: body, socket: .some(socket)))
 }
 
 func http1StartExchange(
-    _ request: Request, _ parsed: Url, _ socket: tls.SocketLink
+    _ request: Request, _ parsed: Url, _ line: ClientLine, readAhead: Int
 ) -> Result<ResponseStream, HttpError> {
     let encoded = http1SerializeRequest(request, parsed)
-    socket.writeBytes(encoded).mapError(httpLinkError)?
-    let reader = HttpBufReader.create({ n in socket.read(maxBytes: n) })
-    return http1OpenStream(reader, socket: socket, isHead: request.method == .head)
+    let isHead = request.method == .head
+    let (head, reader) = line.exchange(size: encoded.count, isHead: isHead, readAhead: readAhead) { out in
+        out.writeAll(encoded)
+    }?
+    return http1OpenStream(head, reader, socket: line.link, isHead: isHead)
 }

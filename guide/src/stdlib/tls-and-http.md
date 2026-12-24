@@ -356,11 +356,40 @@ have a default ceiling of 64 MiB. Finch's HTTP/1.1 client checks declared
 lengths, chunked replies and bodies that end when the connection closes.
 It also limits the total decoded bytes across all gzip members. The
 green HTTP/1.1 transport accepts identity and gzip (including `x-gzip`).
+When it unpacks a body, it removes `Content-Encoding` and `Content-Length` from the
+reply, because they describe the packed bytes. A gateway can pass the reply on as it is.
 Both buffered and streaming reads reject unsupported or stacked content
 encodings. A custom transport should
 check the limit as it reads. `Client.send` checks the returned body too.
 With [streaming](#reading-a-response-in-chunks), a read that crosses the
 limit fails with `IOError.limitExceeded`. You can still stop reading early.
+
+### A reply that is cut off
+
+A `Content-Length` or chunks show whether a body is complete. If it is not, you get an
+error, over HTTP and HTTPS. If it is, the client does not care how the connection ends.
+
+An old server may send neither and mark the end of the body by closing the
+connection. Over HTTPS the client then expects the
+[closing alert](#an-end-and-a-cut-are-different) and returns an error without it. If you have
+to read from a server that never sends the alert, say so for that client:
+
+```finch
+import http
+
+func oldPrinterClient() -> http.Client<http.GreenHttp1Transport> {
+    http.clientWithTransport(http.GreenHttp1Transport.direct().acceptingCutOffReplies())
+}
+```
+
+Such a reply can be too short without an error. Bodies with a length or chunks are still
+checked. Without TLS nobody can tell a cut from an end.
+
+### A server that answers early
+
+A server may refuse a request before it has the whole body, for example with `401` or
+`413`. `uploadFile`, `upload` and `GreenHttp1Transport` read while they send. After a status of 300
+or more they stop sending and return the reply. After a 2xx status they send the rest.
 
 ### Private certificates
 
@@ -425,7 +454,8 @@ func postPhotos(_ path: String, token: String) -> Result<http.Response, http.Htt
 
 Progress includes the form headers and boundaries. The first update
 reports zero bytes. The last write can succeed even if the server
-later refuses the upload. Check the response. Keep the file unchanged
+later refuses the upload. If it [refuses early](#a-server-that-answers-early), the updates
+stop before the total. Check the response. Keep the file unchanged
 until the call returns. Finch detects a file that grows or shrinks,
 but cannot detect an edit that preserves its length.
 
