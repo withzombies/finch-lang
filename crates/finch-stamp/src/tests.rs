@@ -61,6 +61,30 @@ fn every_input_changes_the_stamp_and_other_files_do_not() {
 }
 
 #[test]
+fn kani_proofs_do_not_change_the_stamp() {
+    let dir = copy();
+    let root = dir.path();
+    let before = of(root).unwrap();
+
+    let rt_proofs = root.join("crates/finch-rt/src/kani_proofs");
+    fs::create_dir_all(&rt_proofs).unwrap();
+    fs::write(rt_proofs.join("new_proof.rs"), "// harness\n").unwrap();
+    assert_eq!(of(root).unwrap(), before);
+
+    fs::write(rt_proofs.join("new_proof.rs"), "// modified harness\n").unwrap();
+    assert_eq!(of(root).unwrap(), before);
+
+    let abi_proofs = root.join("crates/finch-abi/src/kani_proofs.rs");
+    fs::write(&abi_proofs, "// root proof file\n").unwrap();
+    assert_eq!(of(root).unwrap(), before);
+
+    let prod = root.join("crates/finch-rt/src/lib.rs");
+    let old = fs::read(&prod).unwrap();
+    fs::write(&prod, [&old[..], b"\n"].concat()).unwrap();
+    assert_ne!(of(root).unwrap(), before);
+}
+
+#[test]
 fn a_missing_source_is_an_error_with_its_path() {
     let dir = copy();
     fs::remove_file(dir.path().join("Cargo.lock")).unwrap();

@@ -7,15 +7,24 @@ use crate::{
     state::{Reply, next_key},
 };
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     future::poll_fn,
     io,
     marker::PhantomData,
     num::NonZeroU64,
     rc::Rc,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicUsize, Ordering},
+    },
     task::Waker,
 };
+
+const SHARD_BITS: u32 = 4;
+const SHARDS: usize = 1 << SHARD_BITS;
+const SHARD_MASK: usize = SHARDS - 1;
+const MAX_SHARD_SEQ: u64 = u64::MAX >> SHARD_BITS;
 
 type Job = Box<dyn FnOnce() + Send>;
 struct Registry {
@@ -23,25 +32,56 @@ struct Registry {
     jobs: BTreeMap<u64, Job>,
 }
 
-static JOBS: Mutex<Registry> = Mutex::new(Registry {
-    last: 0,
-    jobs: BTreeMap::new(),
-});
+impl Registry {
+    const fn new() -> Self {
+        Self {
+            last: 0,
+            jobs: BTreeMap::new(),
+        }
+    }
+}
+
+#[repr(align(128))]
+struct PaddedShard(Mutex<Registry>);
+
+static NEXT_SHARD: AtomicUsize = AtomicUsize::new(0);
+static JOBS: [PaddedShard; SHARDS] = [const { PaddedShard(Mutex::new(Registry::new())) }; SHARDS];
+
+thread_local! {
+    static OWN_SHARD: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+fn current_shard() -> usize {
+    OWN_SHARD.with(|slot| {
+        let cur = slot.get();
+        if cur < SHARDS {
+            cur
+        } else {
+            let assigned = NEXT_SHARD.fetch_add(1, Ordering::Relaxed) & SHARD_MASK;
+            slot.set(assigned);
+            assigned
+        }
+    })
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn reserve(job: Job) -> io::Result<u64> {
-    let mut registry = lock(&JOBS);
-    let key = next_key(&mut registry.last)
+    let shard = current_shard();
+    let mut registry = lock(&JOBS[shard].0);
+    let seq = next_key(&mut registry.last)
+        .filter(|&seq| seq <= MAX_SHARD_SEQ)
         .ok_or_else(|| io::Error::other("Finch callback keys exhausted"))?;
+    let key = (seq << SHARD_BITS) | (shard as u64);
     registry.jobs.insert(key, job);
     Ok(key)
 }
 
 fn take(key: u64) -> Option<Job> {
-    lock(&JOBS).jobs.remove(&key)
+    let shard = (key as usize) & SHARD_MASK;
+    lock(&JOBS[shard].0).jobs.remove(&key)
 }
 
 extern "C" fn dispatch(key: u64) {

@@ -358,3 +358,34 @@ fn empty_and_single_child_groups_complete_directly() {
     assert_eq!(parent.0.load(Ordering::SeqCst), 1);
     assert_eq!(poll(join.as_mut(), &parent), Poll::Ready(vec![42]));
 }
+
+#[test]
+fn sharded_job_registry_assigns_distinct_shards_and_revokes_cleanly() {
+    use std::collections::BTreeSet;
+
+    let shards_seen: Vec<usize> = (0..8)
+        .map(|i| {
+            thread::spawn(move || {
+                let wakes = Arc::<Counter>::default();
+                let mut fut = Box::pin(sleep(Duration::from_millis(10)));
+                assert!(poll(fut.as_mut(), &wakes).is_pending());
+                let (key, fire) = host::next().expect("registered timer key");
+                let shard = (key as usize) & 0xF;
+                if i % 2 == 0 {
+                    fire(key);
+                    assert!(matches!(poll(fut.as_mut(), &wakes), Poll::Ready(Ok(()))));
+                } else {
+                    drop(fut);
+                    fire(key);
+                    assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
+                }
+                shard
+            })
+            .join()
+            .unwrap()
+        })
+        .collect();
+
+    let unique: BTreeSet<usize> = shards_seen.into_iter().collect();
+    assert_eq!(unique.len(), 8);
+}

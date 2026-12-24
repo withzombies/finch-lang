@@ -77,11 +77,16 @@ fn collect(prefix: &str, dir: &Path, files: &mut BTreeMap<String, PathBuf>) -> i
             .and_then(|name| name.to_str())
             .ok_or_else(|| named(&path, &"the name is not UTF-8"))?;
         // Editors keep lock files here and Finder keeps .DS_Store.
-        if name.starts_with('.') {
+        // Kani proof harnesses emit zero bytes into `libfinch_rt.a`.
+        let is_dir = path.is_dir();
+        if name.starts_with('.')
+            || (is_dir && name == "kani_proofs")
+            || (!is_dir && name == "kani_proofs.rs")
+        {
             continue;
         }
         let name = format!("{prefix}/{name}");
-        if path.is_dir() {
+        if is_dir {
             collect(&name, &path, files)?;
         } else {
             files.insert(name, path);
