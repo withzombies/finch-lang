@@ -4,6 +4,7 @@
 #[allow(dead_code, clippy::expect_used, clippy::panic)]
 mod common;
 
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
@@ -119,14 +120,9 @@ bc 2
 fn every_kind_of_element_is_read_where_the_runtime_stored_it() {
     for release in [false, true] {
         let (dir, exe) = common::build_finch_profile("array_reads", PROGRAM, release);
-        let clif = common::run_bounded(
-            Command::new(env!("CARGO_BIN_EXE_finchc"))
-                .arg("dump-clif")
-                .arg(dir.path().join("array_reads.finch"))
-                .args(release.then_some("--release")),
-            Duration::from_secs(60),
-        );
-        assert!(clif.status.success(), "{clif:?}");
+        for name in ["rt_array_get", "rt_string_byte_at"] {
+            assert_eq!(hot_calls(dir.path(), "array_reads", release, "", name), 0);
+        }
         let run = |how: &str| {
             let out = common::run_bounded(Command::new(&exe).arg(how), Duration::from_secs(30));
             let text = |bytes| String::from_utf8(bytes).expect("UTF-8 output");
@@ -161,6 +157,37 @@ fn every_kind_of_element_is_read_where_the_runtime_stored_it() {
             );
         }
     }
+}
+
+/// How many calls to a runtime routine are on the usual path of the
+/// functions whose name starts with `function`.
+fn hot_calls(dir: &Path, file: &str, release: bool, function: &str, routine: &str) -> usize {
+    let out = common::run_bounded(
+        Command::new(env!("CARGO_BIN_EXE_finchc"))
+            .arg("dump-clif")
+            .arg(dir.join(format!("{file}.finch")))
+            .args(release.then_some("--release")),
+        Duration::from_secs(60),
+    );
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (mut inside, mut cold, mut seen, mut hot) = (false, false, 0, 0);
+    let mut handle = None;
+    for line in text.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix("; === ") {
+            inside = name.starts_with(function);
+            handle = None;
+        } else if line.ends_with(&format!("; {routine}")) {
+            handle = line.split(' ').next().map(|name| format!("call {name}("));
+        } else if line.starts_with("block") && line.ends_with(':') {
+            cold = line.contains(" cold");
+        } else if inside && handle.as_ref().is_some_and(|call| line.contains(call)) {
+            seen += 1;
+            hot += usize::from(!cold);
+        }
+    }
+    assert!(seen > 0, "{function} never calls {routine}");
+    hot
 }
 
 /// A variable can read an element without a claim while its array stays the
@@ -336,7 +363,10 @@ func main() {
 #[test]
 fn an_edit_changes_only_an_array_that_nobody_else_has() {
     for release in [false, true] {
-        let (_dir, exe) = common::build_finch_profile("edits", EDITS, release);
+        let (dir, exe) = common::build_finch_profile("edits", EDITS, release);
+        for name in ["rt_array_set", "rt_array_push"] {
+            assert_eq!(hot_calls(dir.path(), "edits", release, "fill", name), 0);
+        }
         let run = |how: &str| {
             let out = common::run_bounded(Command::new(&exe).arg(how), Duration::from_secs(30));
             let text = |bytes| String::from_utf8(bytes).expect("UTF-8 output");
