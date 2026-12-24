@@ -154,6 +154,10 @@ fn no_socket_reset(_: &Socket) {
     panic!("absent socket reset")
 }
 #[cfg(kani)]
+fn no_socket_finish(_: &Socket) -> Result<(), IoError> {
+    panic!("absent socket finish")
+}
+#[cfg(kani)]
 fn no_socket_close(_: &Socket) {
     panic!("absent socket close")
 }
@@ -178,6 +182,10 @@ fn absent_socket(limit: i64) {
         );
         assert_eq!(
             rt_finch_socket_write_all(null_mut(), null(), &mut count, &mut error),
+            IOERR_CLOSED
+        );
+        assert_eq!(
+            rt_finch_socket_finish(null_mut(), &mut count, &mut error),
             IOERR_CLOSED
         );
         assert_eq!(
@@ -214,6 +222,7 @@ fn absent_socket(limit: i64) {
 #[cfg_attr(kani, kani::stub(crate::io::socket::Socket::is_quiet, no_look))]
 #[cfg_attr(kani, kani::stub(crate::io::socket::Socket::close, no_socket_close))]
 #[cfg_attr(kani, kani::stub(crate::io::socket::Socket::reset, no_socket_reset))]
+#[cfg_attr(kani, kani::stub(crate::io::socket::Socket::finish, no_socket_finish))]
 pub(super) fn proof_io_absent_socket() {
     #[cfg(kani)]
     absent_socket(kani::any());

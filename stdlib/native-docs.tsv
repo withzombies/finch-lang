@@ -256,6 +256,7 @@ SharedFile	A file that is open for reading, for any number of tasks. It has no p
 Socket	A shareable TCP connection. A read and a write can proceed concurrently.
 Socket.close	Closes the connection for all aliases. Repeated closes are harmless.
 Socket.connect	Opens a TCP connection. The timed host overload shares its deadline across lookup and connection attempts.
+Socket.finish	Tells the other side that no more data follows, after the writes that are waiting. It reads the end of the stream and can still answer, so go on reading. Later writes return `.err(.closed)`. Repeated calls are harmless. The connection stays open until `close`.
 Socket.isQuiet	Whether the peer has neither closed the connection nor sent anything still unread. Looks once and never waits. A pool uses it to find a connection that the server closed.
 Socket.peerEndpoint	Returns the connected peer's numeric address and port as text.
 Socket.read	Reads up to the byte limit. With a positive limit, an empty array signals end of stream. Tasks that read at once take turns.

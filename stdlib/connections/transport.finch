@@ -18,6 +18,9 @@ pub trait WireTransport {
     func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError>
     /// Writes every byte of `bytes`.
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError>
+    /// Tells the peer that no more data follows, and leaves the other direction open.
+    /// A transport that cannot do this returns `.unsupported`.
+    func finish() -> Result<Void, IOError> { .err(.unsupported) }
     /// Closes the transport (idempotent, non-suspending).
     func close()
 }
@@ -156,6 +159,22 @@ impl WireStream {
         self.rawWriteAll(text.utf8.toArray())
     }
 
+    /// Tells the peer that no more data follows. It reads the end of the stream and can
+    /// still answer, so go on reading. Later writes fail. Returns `.unsupported` for a
+    /// custom transport without `finish`.
+    pub func finish() -> Result<Void, IOError> {
+        if let error = self.refusalToSend() { return .err(error) }
+        return match self.backend {
+            case let .tcp(sock) => sock.finish()
+            case let .memory(_, outbox) => {
+                outbox.close()
+                return .ok(())
+            }
+            case let .secure(layer) => layer.tls.finish()
+            case let .custom(t) => t.finish()
+        }
+    }
+
     /// Use the stream and close it on return, error or cancellation.
     /// Only ordinary exits can invoke a custom transport's close callback.
     pub func use<T>(_ body: (WireStream) -> T) -> T {
@@ -189,6 +208,12 @@ impl WireStream {
         if self.isClosed() { return .some(.closed) }
         guard let turn = self.turn, turn.clock.running.read() != turn.number else { return nil }
         return .some(.other("the request that this stream was made for has ended"))
+    }
+
+    func refusalToSend() -> IOError? {
+        if let error = self.refusal() { return .some(error) }
+        guard let turn = self.turn, !turn.canSend else { return nil }
+        return .some(.other("this block only reads the reply; use withTurn to send more"))
     }
 
     // Cleanup cannot call a custom transport, so that one stays open until the
@@ -281,8 +306,7 @@ impl WireStream {
     }
 
     func rawWriteAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        if let error = self.refusal() { return .err(error) }
-        if let turn = self.turn, !turn.canSend { return .err(.other("this block only reads the reply; use withTurn to send more")) }
+        if let error = self.refusalToSend() { return .err(error) }
         if bytes.isEmpty {
             return .ok(())
         }
@@ -305,6 +329,11 @@ impl WireTransport for MemoryWireTransport {
         self.outbox.write(bytes)
     }
 
+    func finish() -> Result<Void, IOError> {
+        self.outbox.close()
+        return .ok(())
+    }
+
     func close() {
         self.outbox.close()
         self.inbox.close()
@@ -319,6 +348,8 @@ impl WireTransport for WireStream {
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
         self.rawWriteAll(bytes)
     }
+
+    func finish() -> Result<Void, IOError> { self.finish() }
 
     func close() {
         self.close()
@@ -338,6 +369,7 @@ impl io.ByteTransport for WireStream {
     func readExact(_ count: Int) -> Result<[UInt8], IOError> { self.readExact(count) }
     func readLine() -> Result<String, IOError> { self.readLine() }
     func flush() -> Result<Void, IOError> { .ok(()) }
+    func finish() -> Result<Void, IOError> { self.finish() }
     func close() { self.close() }
 }
 

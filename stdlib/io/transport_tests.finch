@@ -579,3 +579,33 @@ func recordingHasTheOrderInWhichTheLinkSent() {
     }
     #expect(recorder.allBytesWritten() == link.sent.read())
 }
+
+// Asks, ends its side and reads the answer that comes after that.
+func finishThenRead<A: ByteTransport, B: ByteTransport>(_ client: A, _ server: B) {
+    #expect(client.writeAll(tpBytes("ask")).isOk && client.finish().isOk)
+    #expect(client.writeAll(tpBytes("late")).isErr)
+    #expect(server.readLine() == .ok("ask") && server.read(8) == .ok([]))
+    #expect(server.writeAll(tpBytes("answer\n")).isOk)
+    #expect(client.readLine() == .ok("answer"))
+    #expect(server.finish().isOk && client.read(8) == .ok([]))
+    client.close()
+    server.close()
+    #expect(client.finish().isErr)
+}
+
+@Test
+func everyTransportCanEndOneDirectionAndStillRead() {
+    let (left, right) = MemoryDuplexTransport.pair()
+    #expect(!left.isClosed())
+    finishThenRead(left, right)
+    #expect(left.isClosed())
+    let (inner, peer) = MemoryDuplexTransport.pair()
+    finishThenRead(recording(inner), peer)
+    let done = withListener("127.0.0.1:0") { listener in
+        let (client, server) = tpLoopbackPair(listener)?
+        finishThenRead(client, server)
+        return .ok(())
+    }
+    #expect(done.isOk)
+    #expect(UnevenLink().finish() == .err(.unsupported))
+}

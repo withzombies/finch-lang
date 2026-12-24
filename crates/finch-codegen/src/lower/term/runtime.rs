@@ -269,6 +269,7 @@ pub(crate) fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
         | RT_FINCH_SOCKET_CONNECT_HOST
         | RT_FINCH_SOCKET_PEER_ENDPOINT
         | RT_FINCH_SOCKET_READ
+        | RT_FINCH_SOCKET_FINISH
         | RT_FINCH_SOCKET_READ_BYTE
         | RT_FINCH_SOCKET_READ_LINE
         | RT_FINCH_SOCKET_WRITE_ALL

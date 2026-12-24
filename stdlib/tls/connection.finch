@@ -56,6 +56,11 @@ impl TlsConnection {
         }
     }
 
+    /// Sends a closing alert and leaves the other direction open, so that the peer can
+    /// still answer. Later writes fail. The link stays open too. A TLS 1.2 peer may
+    /// stop its answer when it reads the alert.
+    pub func finish() -> Result<Void, IOError> { self.output.finish() }
+
     /// Sends a closing alert unless a write is stuck. Later calls fail with
     /// `.closed`. The link stays open for its owner to close.
     pub func close() { self.output.close() }

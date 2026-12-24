@@ -68,6 +68,13 @@ impl SocketLink {
         return secure.writeAll(bytes)
     }
 
+    /// Tells the other end that no more data follows and leaves the other direction
+    /// open, as `Socket.finish`. Over TLS this is a closing alert.
+    pub func finish() -> Result<Void, IOError> {
+        guard let secure = self.secure else { return self.socket.finish() }
+        return secure.finish()
+    }
+
     /// Sends a closing alert if the link uses TLS, then closes the socket.
     pub func close() {
         if let secure = self.secure { secure.close() }
@@ -111,6 +118,8 @@ impl ByteTransport for SocketLink {
     }
 
     func flush() -> Result<Void, IOError> { .ok(()) }
+
+    func finish() -> Result<Void, IOError> { self.finish() }
 
     func close() { self.close() }
 }

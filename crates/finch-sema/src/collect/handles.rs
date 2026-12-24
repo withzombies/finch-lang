@@ -305,6 +305,7 @@ impl SemaContext {
                 parks("Socket.io", waits);
             SocketWriteBytesMethod "writeBytes"(arg("bytes", bytes())) -> io_result(Ty::Void),
                 parks("Socket.io", waits);
+            SocketFinishMethod "finish"() -> io_result(Ty::Void), parks("Socket.io", waits);
             SocketIsQuietMethod "isQuiet"() -> Ty::Bool, exit_safe();
             SocketCloseMethod "close"() -> Ty::Void, exit_safe();
             SocketResetMethod "reset"() -> Ty::Void, exit_safe();

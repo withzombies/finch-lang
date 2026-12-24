@@ -132,3 +132,54 @@ func socketLinkKeepsUnreadBytesBetweenReads() {
     }
     #expect(passed == .ok(true))
 }
+
+func askThenEnd<T: ByteTransport>(_ client: T) -> Result<Bool, IOError> {
+    client.writeAll("ask".utf8.toArray())?
+    client.finish()?
+    let late = client.writeAll("late".utf8.toArray())
+    let isWhole = client.readLine()? == "answer" && (client.read(8)?).isEmpty
+    client.close()
+    return .ok(isWhole && late.isErr)
+}
+
+func answerAfterTheEnd<T: ByteTransport>(_ server: T) -> Result<Bool, IOError> {
+    // Read the end too. Closing with unread input would break the connection.
+    let question = server.readLine()?
+    let rest = server.read(8)?
+    server.writeAll("answer\n".utf8.toArray())?
+    server.finish()?
+    server.close()
+    return .ok(question == "ask" && rest.isEmpty)
+}
+
+@Test
+func everyLinkCanEndOneDirectionAndStillRead() {
+    guard let id = SelfSignedIdentity.generate(["127.0.0.1"]).ok() else {
+        #expect(false)
+        return
+    }
+    let trust = TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
+    let config = TlsServerConfig.fromIdentity(id)
+    for kind in ["plain", "link", "stream", "callbacks"] {
+        let passed = io.withListener("127.0.0.1:0") { listener -> Result<Bool, IOError> in
+            par let answered = { () -> Result<Bool, IOError> in
+                let socket = listener.accept()?
+                if kind == "plain" { return answerAfterTheEnd(SocketLink.plain(socket)) }
+                let server = SocketLink.server(socket, config: config).mapError(tlsTransportError)?
+                return answerAfterTheEnd(server)
+            }()
+            let socket = io.Socket.connect(f"127.0.0.1:{listener.localPort()}")?
+            let asked = match kind {
+                case "plain" => askThenEnd(SocketLink.plain(socket))
+                case "link" => askThenEnd(SocketLink.client(socket, serverName: "127.0.0.1", config: trust).mapError(tlsTransportError)?)
+                case "stream" => askThenEnd(TlsStream.upgradeClient(socket, serverName: "127.0.0.1", config: trust).mapError(tlsTransportError)?)
+                case _ => askThenEnd(TlsStream.upgradeClientWith(
+                    serverName: "127.0.0.1", config: trust, readFn: { n in socket.read(maxBytes: n) },
+                    writeFn: { data in socket.writeBytes(data) }, closeFn: { socket.close() }
+                ).mapError(tlsTransportError)?)
+            }
+            return .ok(asked? && answered?)
+        }
+        #expect(passed.map { ok in (kind, ok) } == .ok((kind, true)))
+    }
+}

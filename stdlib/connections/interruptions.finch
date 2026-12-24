@@ -93,5 +93,7 @@ impl WireTransport for InterruptedTransport {
 
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> { self.inner.writeAll(bytes) }
 
+    func finish() -> Result<Void, IOError> { self.inner.finish() }
+
     func close() { self.inner.close() }
 }

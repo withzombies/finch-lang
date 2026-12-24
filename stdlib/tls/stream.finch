@@ -27,6 +27,7 @@ pub class TlsStream {
     // cancellation. An arbitrary transport callback could park the task.
     var output: TlsWriter? = nil
     let input: TlsInput
+    var finished: Bool = false
     var closed: Bool = false
 }
 
@@ -174,16 +175,10 @@ impl TlsStream {
     }
 
     /// Sends a TLS `close_notify` alert to the peer without closing the underlying transport.
+    /// Does nothing on a closed stream. `finish` does the same as a part of `io.ByteTransport`.
     pub func shutdown() -> Result<Void, TlsError> {
-        if self.closed {
-            return .ok(())
-        }
-        if let output = self.output {
-            return output.finish().mapError { e in TlsError.io(io.errorMessage(e)) }
-        }
-        let alert = self.session.sendCloseNotify()?
-        let wf = self.writeFn
-        return tlsWriteTransport(wf, alert)
+        if self.closed { return .ok(()) }
+        return self.finish().mapError(tlsLinkError)
     }
 
     func decryptMore() -> Result<[UInt8], IOError> {
@@ -213,6 +208,7 @@ impl ByteWriter for TlsStream {
         if bytes.isEmpty {
             return .ok(())
         }
+        if self.finished { return .err(.closed) }
         match self.session.writePlaintext(bytes) {
             case let .ok(cipher) => {
                 let wf = self.writeFn
@@ -241,6 +237,15 @@ impl ByteTransport for TlsStream {
             return .err(.closed)
         }
         return .ok(())
+    }
+
+    func finish() -> Result<Void, IOError> {
+        if self.closed { return .err(.closed) }
+        if let output = self.output { return output.finish() }
+        self.finished = true
+        let alert = self.session.sendCloseNotify().mapError(tlsTransportError)?
+        let wf = self.writeFn
+        return if alert.isEmpty { .ok(()) } else { wf(alert) }
     }
 
     func close() {
@@ -322,6 +327,11 @@ func tlsDriveHandshake(
         input.held.append(step.plaintext)
         if step.state == 1 { return .ok(input) }
         if step.isPeerClosed() {
+            // A peer can finish the handshake, send its data and end its side at once.
+            if (session.info()?).state == 1 {
+                _ = input.ended.add(1)
+                return .ok(input)
+            }
             return .err(.handshakeFailed("peer closed connection during TLS handshake"))
         }
     }

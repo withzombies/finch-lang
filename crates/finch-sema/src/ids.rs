@@ -614,6 +614,7 @@ well_known! {
     SharedFileOpen = 505,
     SharedFileReader = 506,
     SharedFileSize = 507,
+    SocketFinishMethod = 508,
 }
 
 impl WellKnown {
@@ -739,6 +740,7 @@ impl WellKnown {
                 | Self::SocketReadLineMethod
                 | Self::SocketWriteAllMethod
                 | Self::SocketWriteBytesMethod
+                | Self::SocketFinishMethod
                 | Self::FileOpenMethod
                 | Self::FileOpenReadOnlyMethod
                 | Self::FileReadLineMethod

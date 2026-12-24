@@ -46,8 +46,8 @@ impl MemoryDuplexTransport {
         scoped { body(self) } onExit: { self.close() }
     }
 
-    /// Returns `true` once either end has been closed.
-    pub func isClosed() -> Bool { self.outbox.isClosed() }
+    /// Returns `true` once either end has been closed, or both have finished.
+    pub func isClosed() -> Bool { self.outbox.isClosed() && self.inbox.isClosed() }
 
     /// Returns the total number of bytes written through this end.
     pub func totalBytesWritten() -> Int {
@@ -251,6 +251,12 @@ impl ByteTransport for MemoryDuplexTransport {
         .ok(())
     }
 
+    func finish() -> Result<Void, IOError> {
+        if self.closed.read() > 0 { return .err(.closed) }
+        self.outbox.close()
+        return .ok(())
+    }
+
     func close() {
         _ = self.closed.add(1)
         closeBoth(self.inbox, self.outbox)
@@ -296,6 +302,8 @@ impl<Inner: ByteTransport> ByteTransport for RecordingTransport<Inner> {
     func flush() -> Result<Void, IOError> {
         self.inner.flush()
     }
+
+    func finish() -> Result<Void, IOError> { self.writing.withPermit { self.inner.finish() } }
 
     func close() {
         self.inner.close()

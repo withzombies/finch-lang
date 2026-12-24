@@ -125,6 +125,10 @@ pub trait ByteTransport: ByteReader & ByteWriter {
     func readLine() -> Result<String, IOError>
     /// Flushes buffered output (a no-op for unbuffered transports).
     func flush() -> Result<Void, IOError>
+    /// Tells the peer that no more data follows, and leaves the other direction open.
+    /// The peer reads the end and can still answer. Later writes fail. A transport
+    /// that cannot end one direction alone returns `.unsupported`.
+    func finish() -> Result<Void, IOError> { .err(.unsupported) }
     /// Closes the transport. A protocol such as TLS may first write a final alert.
     func close()
 }

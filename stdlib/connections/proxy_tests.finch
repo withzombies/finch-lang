@@ -1,0 +1,77 @@
+import io
+import tasks
+
+// Reads its input to the end and only then answers, like `sort`.
+func answerAtEnd(_ link: WireStream) -> Int {
+    var size = 0
+    while case let .ok(part) = link.readBytes(maxBytes: 4096), !part.isEmpty { size += part.count }
+    _ = link.writeText(f"got {size}")
+    link.close()
+    return size
+}
+
+func readToEnd(_ link: WireStream) -> String {
+    var all: [UInt8] = []
+    while case let .ok(part) = link.readBytes(maxBytes: 4096), !part.isEmpty { all = all.appending(contentsOf: part) }
+    return String.fromUtf8Lossy(all)
+}
+
+func tcpPair() -> Result<(WireStream, WireStream), IOError> {
+    io.withListener("127.0.0.1:0") { listener in
+        let client = Socket.connect(f"127.0.0.1:{listener.localPort()}")?
+        return .ok((WireStream.tcp(client), WireStream.tcp(listener.accept()?)))
+    }
+}
+
+@Test
+func aRelayDeliversTheAnswerToAClientThatEndedItsSideFirst() {
+    for overTcp in [false, true] {
+        let first = if overTcp { tcpPair() } else { .ok(WireStream.memoryPair()) }
+        let second = if overTcp { tcpPair() } else { .ok(WireStream.memoryPair()) }
+        guard case let .ok((client, near)) = first, case let .ok((far, server)) = second else {
+            #expect(false)
+            return
+        }
+        par let relayed = relayWire(near, far)
+        par let size = answerAtEnd(server)
+        #expect(client.writeAll("x".repeating(100_000).utf8.toArray()).isOk && client.finish().isOk)
+        #expect(client.writeText("late").isErr)
+        #expect(readToEnd(client) == "got 100000" && size == 100_000)
+        relayed
+        #expect(near.isClosed() && far.isClosed())
+    }
+}
+
+@Test
+func aRelayEndsAfterAnErrorOrWhenTheLastSideStaysSilent() {
+    let (client, near) = WireStream.memoryPair()
+    let (far, server) = WireStream.memoryPair()
+    #expect(client.writeText("hello").isOk && client.finish().isOk)
+    // The server never ends its side.
+    relayWire(near, far, silenceMs: 20)
+    #expect(near.isClosed() && far.isClosed())
+    #expect(server.readExact(5).isOk && server.readByte() == .err(.closed))
+
+    // This transport cannot end one direction, so the relay closes everything as before.
+    let (left, custom) = WireStream.memoryPair()
+    let (right, other) = WireStream.memoryPair()
+    #expect(other.finish().isOk)
+    relayWire(WireStream.wrap(ChunkedWireTransport(inner: custom, chunkSize: 1)), right)
+    #expect(left.readByte() == .err(.closed) && right.isClosed())
+}
+
+@Test
+func aRelayWaitsForASlowSideThatStillSends() {
+    let (client, near) = WireStream.memoryPair()
+    let (far, server) = WireStream.memoryPair()
+    par let relayed = relayWire(near, far, silenceMs: 400)
+    #expect(client.finish().isOk)
+    // Longer in total than the limit for silence.
+    for _ in 0..<12 {
+        tasks.sleep(milliseconds: 50)
+        #expect(server.writeText("x").isOk)
+    }
+    #expect(server.finish().isOk)
+    #expect(readToEnd(client) == "x".repeating(12))
+    relayed
+}

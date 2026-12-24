@@ -202,6 +202,13 @@ impl DirectionQueue {
     }
 }
 
+/// Refuses later turns and returns the waiters, which the caller wakes.
+fn close_queue(dir: &Mutex<DirectionQueue>) -> VecDeque<Arc<DirWaiter>> {
+    let mut q = dir.lock().unwrap_or_else(|e| e.into_inner());
+    q.closed = true;
+    std::mem::take(&mut q.queue)
+}
+
 struct DirectionTurnGuard<'a> {
     dir: &'a Mutex<DirectionQueue>,
     waiter_id: u64,
@@ -445,20 +452,9 @@ impl<F: AsFd + AsRawFd> SocketInner<F> {
         }
 
         // Wake all queued read & write waiters with `Closed`.
-        let queued_readers: Vec<_> = {
-            let mut q = self.read_dir.lock().unwrap_or_else(|e| e.into_inner());
-            q.closed = true;
-            q.queue.drain(..).collect()
-        };
-        let queued_writers: Vec<_> = {
-            let mut q = self.write_dir.lock().unwrap_or_else(|e| e.into_inner());
-            q.closed = true;
-            q.queue.drain(..).collect()
-        };
-        for w in queued_readers {
-            w.wake(WakeReason::Closed);
-        }
-        for w in queued_writers {
+        let queued_readers = close_queue(&self.read_dir);
+        let queued_writers = close_queue(&self.write_dir);
+        for w in queued_readers.into_iter().chain(queued_writers) {
             w.wake(WakeReason::Closed);
         }
 
@@ -781,6 +777,26 @@ impl Socket {
                 return Err(IoError::BrokenPipe);
             }
             offset += written;
+        }
+        Ok(())
+    }
+
+    /// Ends the sending direction after the writes that are waiting now. The peer
+    /// reads the end, and this side can go on reading. Later writes fail with
+    /// `IoError::Closed`, and a second call has nothing left to do.
+    pub fn finish(&self) -> Result<(), IoError> {
+        let cb = self.inner.poller.as_ref().map(|(_, _, cb)| cb);
+        let _turn = match acquire_direction_turn(&self.inner.write_dir, cb) {
+            // Only `finish` closes this queue while the socket is open.
+            Err(IoError::Closed) if !self.is_closed() => return Ok(()),
+            turn => turn?,
+        };
+        {
+            let guard = self.inner.fd.read().unwrap_or_else(|e| e.into_inner());
+            native::finish(guard.as_ref().ok_or(IoError::Closed)?)?;
+        }
+        for waiter in close_queue(&self.inner.write_dir) {
+            waiter.wake(WakeReason::Closed);
         }
         Ok(())
     }

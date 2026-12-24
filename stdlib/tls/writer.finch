@@ -24,6 +24,7 @@ pub class TlsWriter {
     let socket: Socket? = nil
     let turn: Semaphore = Semaphore(1)
     let ended: Atomic<Int> = Atomic(0)
+    let finished: Atomic<Int> = Atomic(0)
 }
 
 impl TlsWriter {
@@ -35,7 +36,10 @@ impl TlsWriter {
     /// interrupted write ends the connection, since a record may be incomplete.
     pub func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
         if bytes.isEmpty { return if self.isClosed() { .err(.closed) } else { .ok(()) } }
-        return self.inTurn { self.session.writePlaintext(bytes) }
+        return self.inTurn {
+            if self.finished.read() > 0 { return .err(.closed) }
+            return self.send(self.session.writePlaintext(bytes))
+        }
     }
 
     /// True once the connection has ended for every task that uses it.
@@ -55,7 +59,10 @@ impl TlsWriter {
 
     /// Tell the peer that no more data follows. Later writes fail.
     func finish() -> Result<Void, IOError> {
-        self.inTurn { self.session.sendCloseNotify() }
+        self.inTurn {
+            _ = self.finished.add(1)
+            return self.send(self.session.sendCloseNotify())
+        }
     }
 
     /// As `finish`, but skip the alert if a write is stuck, and end the connection.
@@ -69,13 +76,9 @@ impl TlsWriter {
         if let socket = self.socket { socket.close() }
     }
 
-    // Wait for the turn, then make the records. Another task may have ended the
-    // connection meanwhile.
-    func inTurn(_ records: () -> Result<[UInt8], TlsError>) -> Result<Void, IOError> {
-        self.turn.withPermit {
-            if self.isClosed() { return .err(.closed) }
-            return self.send(records())
-        }
+    // Wait for the turn. Another task may have ended the connection meanwhile.
+    func inTurn(_ body: () -> Result<Void, IOError>) -> Result<Void, IOError> {
+        self.turn.withPermit { if self.isClosed() { .err(.closed) } else { body() } }
     }
 
     // Take the turn without waiting. Returns nil while another task writes.

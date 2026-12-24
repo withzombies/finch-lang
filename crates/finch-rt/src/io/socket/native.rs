@@ -72,6 +72,15 @@ pub(super) fn send(socket: &Native, buf: &[u8]) -> Result<usize, IoError> {
     retry(|| socket.send_with_flags(buf, flags))
 }
 
+/// Tell the peer that nothing more follows. A connection that is already gone
+/// has no direction left to end, which is a failed write and not a success.
+pub(super) fn finish(socket: &Native) -> Result<(), IoError> {
+    match socket.shutdown(std::net::Shutdown::Write) {
+        Err(e) if e.raw_os_error() == Some(libc::ENOTCONN) => Err(IoError::BrokenPipe),
+        done => done.map_err(io_error),
+    }
+}
+
 /// Only EINTR restarts in place. WouldBlock returns to the readiness loop
 /// so an idle connection cannot keep an OS worker spinning.
 fn retry<T>(mut attempt: impl FnMut() -> std::io::Result<T>) -> Result<T, IoError> {
@@ -171,6 +180,27 @@ mod tests {
             assert_eq!(server.native_close_count(), 1);
             let end = client.read_byte();
             assert_eq!(end == Err(IoError::Closed), !broken, "{end:?}");
+        }
+    }
+
+    #[test]
+    fn finish_ends_one_direction_for_every_alias_and_leaves_the_other_open() {
+        let listener = Listener::bind_ipv4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, listener.local_port());
+        let tcp = Socket::connect_ipv4(addr).unwrap();
+        for (client, server) in [(tcp, listener.accept().unwrap()), Socket::pair().unwrap()] {
+            client.write_all(b"q").unwrap();
+            let alias = client.clone();
+            assert_eq!(client.finish(), Ok(()));
+            assert_eq!(alias.finish(), Ok(()), "a second call is harmless");
+            assert_eq!(alias.write_all(b"late"), Err(IoError::Closed));
+            assert_eq!(server.read_byte(), Ok(b'q'));
+            assert_eq!(server.read_byte(), Err(IoError::Closed), "the end");
+            server.write_all(b"a").unwrap();
+            assert_eq!(client.read_byte(), Ok(b'a'), "the answer still arrives");
+            assert!(!client.is_closed() && client.native_close_count() == 0);
+            client.close();
+            assert_eq!(alias.finish(), Err(IoError::Closed));
         }
     }
 

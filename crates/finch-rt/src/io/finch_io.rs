@@ -537,6 +537,28 @@ pub unsafe extern "C" fn rt_finch_socket_write_bytes(
     unsafe { call::write(sock, &SOCKET, bytes, out_ok, out_err_msg, Socket::write_all) }
 }
 
+/// Ends the sending direction of `sock` after the writes that wait now.
+///
+/// # Safety
+/// - `sock` must be null or a live `Socket` handle.
+/// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
+// KANI: proof_io_absent_socket
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_finch_socket_finish(
+    sock: *mut ObjHeader,
+    out_ok: *mut u64,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    // SAFETY: The caller holds the resource through this call and
+    // lends each selected output slot exclusively.
+    // KANI: proof_io_absent_socket
+    let Some((resource, reply)) = (unsafe { call::request(&sock, &SOCKET, &out_ok, &out_err_msg) })
+    else {
+        return IOERR_CLOSED;
+    };
+    reply.finish(resource.finish(), |()| 0)
+}
+
 /// Closes `sock` idempotently without parking (exit-action safe).
 ///
 /// # Safety

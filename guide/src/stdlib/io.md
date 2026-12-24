@@ -267,6 +267,7 @@ each child open its own file.
 | `readLine` | `func readLine() -> Result<String, IOError>` | No (parks) | Reads UTF-8 text without the LF or CRLF terminator. Returns a final unterminated line if present, then `.err(.closed)`. |
 | `writeAll` | `func writeAll(_ text: String) -> Result<Void, IOError>` | No (parks) | Writes all UTF-8 bytes of `text`, suspending as needed on socket backpressure. |
 | `writeBytes` | `func writeBytes(_ bytes: [UInt8]) -> Result<Void, IOError>` | No (parks) | Writes the entire byte array, waiting for the socket to accept more bytes as needed. |
+| `finish` | `func finish() -> Result<Void, IOError>` | No (parks) | Tells the peer that no more data follows. [Reading goes on](#ending-one-direction). |
 | `use` | `func use<T>(_ body: (Socket) -> T) -> T` | No | Closes the connection for every alias at block exit. |
 | `close` | `func close() -> Void` | **Yes** | Closes the socket descriptor immediately (idempotent). |
 
@@ -311,6 +312,53 @@ func main() -> Result<Void, IOError> {
     }
 }
 ```
+
+### Ending one direction
+
+TCP ends each direction by itself. `socket.finish()` tells the peer that
+no more data follows, after the writes that are still waiting. The peer
+reads the end of the stream and can then answer. Later writes return
+`.err(.closed)`, and the connection stays open until `close`.
+
+```finch
+import io
+
+func countBytes(_ listener: Listener) -> Result<Void, IOError> {
+    (listener.accept()?).use { socket in
+        var size = 0
+        while true {
+            let part = socket.read(maxBytes: 4096)?
+            if part.isEmpty { return socket.writeAll(f"{size} bytes") }
+            size += part.count
+        }
+        return .ok(())
+    }
+}
+
+func main() -> Result<Void, IOError> {
+    io.withListener("127.0.0.1:0") { listener in
+        par let served = countBytes(listener)
+        let answer = io.withConnection(f"127.0.0.1:{listener.localPort()}") { client in
+            client.writeAll("one question")?
+            client.finish()?
+            return client.readLine()
+        }
+        served?
+        precondition(answer == .ok("12 bytes"))
+        return .ok(())
+    }
+}
+```
+
+Every `io.ByteTransport` has `finish`, and so has `connections.WireStream`.
+Over TLS it sends the closing alert. A TLS 1.2 peer may stop its answer
+when it reads that. A transport of your own returns `.unsupported` until
+it implements the method.
+
+`connections.relayWire(a, b)` passes the end of each direction on. If one
+side has ended and the other sends nothing for 10 minutes, the relay closes
+both. Set another time with `silenceMs`. The SOCKS5 and `CONNECT` proxies
+use this relay.
 
 ### A local echo server and client
 

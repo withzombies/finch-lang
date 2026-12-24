@@ -97,6 +97,8 @@ impl ByteTransport for SocketTransport {
         .ok(())
     }
 
+    func finish() -> Result<Void, IOError> { self.socket.finish() }
+
     func close() {
         self.socket.close()
     }

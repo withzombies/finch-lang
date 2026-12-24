@@ -44,7 +44,7 @@ Alongside [`io.Listener` and `io.Socket`](io.md) (which support binary `socket.w
 
 | Type / Trait | Description |
 | :--- | :--- |
-| `ByteTransport` | Uniform `read`, `readExact`, `readLine`, `writeAll`, `flush`, `close` interface. |
+| `ByteTransport` | Uniform `read`, `readExact`, `readLine`, `writeAll`, `flush`, `finish`, `close` interface. `finish` [ends one direction](io.md#ending-one-direction). |
 | `StreamConnector: Send` | Composable dialer trait (`associatedtype Transport: ByteTransport`, `connect(_ address: String)`). |
 | `SocketTransport` / `MemoryDuplexTransport` / `RecordingTransport<Inner>` | Buffered `io.Socket` transport, `Send` in-memory duplex pipe (`pair()`), and traffic recorder. |
 | `TcpConnector` / `Socks5Connector<Inner>` / `HttpConnectConnector<Inner>` | Direct TCP, RFC 1928/1929 SOCKS5 (IPv4, IPv6 or a domain, no-auth and username/password), and HTTP `CONNECT` tunnel connectors (freely nestable!). |
@@ -143,8 +143,8 @@ cancellation. This low-level state machine never writes to a socket.
 
 For an established `TlsStream`, `stream.use` attempts to send the TLS
 close notification and closes the transport when the block returns,
-including a returned error. Call `shutdown()` in the block if you need
-to check the result of sending that notification. Cancellation skips
+including a returned error. Call `finish()` or `shutdown()` in the block if you need
+to check the result of sending that notification. You can still read after it. Cancellation skips
 network writes, releases the session and closes a directly wrapped
 socket. Custom transport callbacks can suspend, so they run only on
 ordinary exit. Give their backing resource its own lifetime. To discard a
