@@ -161,7 +161,7 @@ func aliceBobEndToEndX25519HkdfAeadMessageExchange() {
 
 @Test
 func argon2idPasswordHashVerifyAndMismatch() {
-    let params = Argon2Params.fastForTesting()
+    let params = Argon2Params.fastForTesting
     match hashPassword("correct-horse-battery-staple", params: params) {
         case let .ok(phc) => {
             #expect(phc.hasPrefix("$argon2id$v=19$"))
@@ -174,7 +174,7 @@ func argon2idPasswordHashVerifyAndMismatch() {
 
 @Test
 func argon2idGeneratesFreshSaltPerCallAndRejectsMalformedPhc() {
-    let params = Argon2Params.fastForTesting()
+    let params = Argon2Params.fastForTesting
     match hashPassword("same-password", params: params) {
         case let .ok(h1) => {
             match hashPassword("same-password", params: params) {
@@ -189,7 +189,7 @@ func argon2idGeneratesFreshSaltPerCallAndRejectsMalformedPhc() {
         case .err(_) => #expect(false)
     }
     #expect(verifyPassword("pw", against: "not-a-phc-string").isErr)
-    #expect(Argon2Params.interactive() == Argon2Params(mCostKib: 19456, tCost: 2, pCost: 1))
+    #expect(Argon2Params.interactive == Argon2Params(mCostKib: 19456, tCost: 2, pCost: 1))
 }
 
 @Test

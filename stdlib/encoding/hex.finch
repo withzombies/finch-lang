@@ -35,15 +35,11 @@ pub struct HexCodec: Equatable, Debug {
 }
 
 impl HexCodec {
-    /// Returns a lowercase hexadecimal codec.
-    pub static func lowercase() -> HexCodec {
-        HexCodec(uppercase: false)
-    }
+    /// A lowercase hexadecimal codec.
+    pub static let lowercase = HexCodec(uppercase: false)
 
-    /// Returns an uppercase hexadecimal codec.
-    pub static func uppercaseCodec() -> HexCodec {
-        HexCodec(uppercase: true)
-    }
+    /// An uppercase hexadecimal codec.
+    pub static let uppercaseCodec = HexCodec(uppercase: true)
 }
 
 impl ByteEncoding for HexCodec {

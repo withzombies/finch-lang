@@ -46,17 +46,17 @@ func encodeDerValue(_ value: Asn1Value) -> Result<[UInt8], Asn1Error> {
 
 func encodeLeaf(_ value: Asn1Value) -> Result<[UInt8], Asn1Error> {
     return match value {
-        case let .boolean(b) => wrapTlv(Asn1Tag.boolean(), [if b { UInt8(255) } else { UInt8(0) }])
+        case let .boolean(b) => wrapTlv(Asn1Tag.boolean, [if b { UInt8(255) } else { UInt8(0) }])
         case let .integer(bytes) => encodeIntegerDer(bytes)
         case let .bitString(unused, bytes) => encodeBitStringDer(unused, bytes)
-        case let .octetString(bytes) => wrapTlv(Asn1Tag.octetString(), bytes)
-        case .nullValue => wrapTlv(Asn1Tag.nullTag(), [])
+        case let .octetString(bytes) => wrapTlv(Asn1Tag.octetString, bytes)
+        case .nullValue => wrapTlv(Asn1Tag.nullTag, [])
         case let .oid(o) => encodeOidDer(o)
-        case let .utf8String(s) => wrapTlv(Asn1Tag.utf8String(), s.utf8.toArray())
+        case let .utf8String(s) => wrapTlv(Asn1Tag.utf8String, s.utf8.toArray())
         case let .printableString(s) => encodePrintableDer(s)
         case let .ia5String(s) => encodeIa5Der(s)
-        case let .utcTime(s) => wrapTlv(Asn1Tag.utcTime(), s.utf8.toArray())
-        case let .generalizedTime(s) => wrapTlv(Asn1Tag.generalizedTime(), s.utf8.toArray())
+        case let .utcTime(s) => wrapTlv(Asn1Tag.utcTime, s.utf8.toArray())
+        case let .generalizedTime(s) => wrapTlv(Asn1Tag.generalizedTime, s.utf8.toArray())
         case let .rawTlv(tag, body) => wrapTlv(tag, body)
         case _ => .err(.codec(.invalidValue("expected an ASN.1 leaf")))
     }
@@ -225,7 +225,7 @@ impl WriteContainer {
     func finish() -> Result<DerRun, Asn1Error> {
         let tag = encodeTag(self.tag)?
         let header = DerChunk(data: tag.appending(contentsOf: encodeDerLength(self.size)))
-        let runs = if self.children.count > 1 && self.tag == Asn1Tag.set() {
+        let runs = if self.children.count > 1 && self.tag == Asn1Tag.set {
             self.children.sorted(by: { a, b in a.precedes(b) })
         } else { self.children }
         var tail = header
@@ -253,19 +253,19 @@ func encodeBitStringDer(_ unusedBits: Int, _ bytes: [UInt8]) -> Result<[UInt8], 
     }
     var body: [UInt8] = [UInt8(unusedBits)]
     body = body.appending(contentsOf: bytes)
-    return wrapTlv(Asn1Tag.bitString(), body)
+    return wrapTlv(Asn1Tag.bitString, body)
 }
 
 func encodeIntegerDer(_ bytes: [UInt8]) -> Result<[UInt8], Asn1Error> {
     if !isMinimalIntegerBytes(bytes) {
         return .err(.nonMinimalInteger)
     }
-    return wrapTlv(Asn1Tag.integer(), bytes)
+    return wrapTlv(Asn1Tag.integer, bytes)
 }
 
 func encodeOidDer(_ oid: ObjectIdentifier) -> Result<[UInt8], Asn1Error> {
     let body = oid.encodeBody()?
-    return wrapTlv(Asn1Tag.oid(), body)
+    return wrapTlv(Asn1Tag.oid, body)
 }
 
 func encodePrintableDer(_ text: String) -> Result<[UInt8], Asn1Error> {
@@ -275,7 +275,7 @@ func encodePrintableDer(_ text: String) -> Result<[UInt8], Asn1Error> {
             return .err(.codec(.invalidValue("non-PrintableString character")))
         }
     }
-    return wrapTlv(Asn1Tag.printableString(), bytes)
+    return wrapTlv(Asn1Tag.printableString, bytes)
 }
 
 func encodeIa5Der(_ text: String) -> Result<[UInt8], Asn1Error> {
@@ -285,5 +285,5 @@ func encodeIa5Der(_ text: String) -> Result<[UInt8], Asn1Error> {
             return .err(.invalidUtf8)
         }
     }
-    return wrapTlv(Asn1Tag.ia5String(), bytes)
+    return wrapTlv(Asn1Tag.ia5String, bytes)
 }

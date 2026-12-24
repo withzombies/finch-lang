@@ -84,69 +84,43 @@ impl Asn1Tag {
     }
 
     /// Tag for a BOOLEAN value.
-    pub static func boolean() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_BOOLEAN)
-    }
+    pub static let boolean = Asn1Tag(tagClass: .universal, constructed: false, number: TAG_BOOLEAN)
 
     /// Tag for a signed INTEGER value.
-    pub static func integer() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_INTEGER)
-    }
+    pub static let integer = Asn1Tag(tagClass: .universal, constructed: false, number: TAG_INTEGER)
 
     /// Tag for a BIT STRING, which may end with unused bits.
-    pub static func bitString() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_BIT_STRING)
-    }
+    pub static let bitString = Asn1Tag(tagClass: .universal, constructed: false, number: TAG_BIT_STRING)
 
     /// Tag for an OCTET STRING of arbitrary bytes.
-    pub static func octetString() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_OCTET_STRING)
-    }
+    pub static let octetString = Asn1Tag(tagClass: .universal, constructed: false, number: TAG_OCTET_STRING)
 
     /// Tag for a NULL value with no payload.
-    pub static func nullTag() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_NULL)
-    }
+    pub static let nullTag = Asn1Tag(tagClass: .universal, constructed: false, number: TAG_NULL)
 
     /// Tag for an OBJECT IDENTIFIER.
-    pub static func oid() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_OBJECT_IDENTIFIER)
-    }
+    pub static let oid = Asn1Tag(tagClass: .universal, constructed: false, number: TAG_OBJECT_IDENTIFIER)
 
     /// Tag for a UTF8String value.
-    pub static func utf8String() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_UTF8_STRING)
-    }
+    pub static let utf8String = Asn1Tag(tagClass: .universal, constructed: false, number: TAG_UTF8_STRING)
 
     /// Constructed tag for an ordered SEQUENCE.
-    pub static func sequence() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: true, number: TAG_SEQUENCE)
-    }
+    pub static let sequence = Asn1Tag(tagClass: .universal, constructed: true, number: TAG_SEQUENCE)
 
     /// Constructed tag for a SET.
-    pub static func set() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: true, number: TAG_SET)
-    }
+    pub static let set = Asn1Tag(tagClass: .universal, constructed: true, number: TAG_SET)
 
     /// Tag for the restricted PrintableString alphabet.
-    pub static func printableString() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_PRINTABLE_STRING)
-    }
+    pub static let printableString = Asn1Tag(tagClass: .universal, constructed: false, number: TAG_PRINTABLE_STRING)
 
     /// Tag for an IA5String of seven-bit characters.
-    pub static func ia5String() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_IA5_STRING)
-    }
+    pub static let ia5String = Asn1Tag(tagClass: .universal, constructed: false, number: TAG_IA5_STRING)
 
     /// Tag for a UTCTime value with a two-digit year.
-    pub static func utcTime() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_UTC_TIME)
-    }
+    pub static let utcTime = Asn1Tag(tagClass: .universal, constructed: false, number: TAG_UTC_TIME)
 
     /// Tag for a GeneralizedTime value with a four-digit year.
-    pub static func generalizedTime() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_GENERALIZED_TIME)
-    }
+    pub static let generalizedTime = Asn1Tag(tagClass: .universal, constructed: false, number: TAG_GENERALIZED_TIME)
 }
 
 /// ASN.1 `OBJECT IDENTIFIER` represented as validated non-negative integer arcs.

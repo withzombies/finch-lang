@@ -134,44 +134,44 @@ func polymorphicByteEncodingTraitSwapAndTranscode() {
     let payload = "Finch Native Composable Codecs 2026!".utf8.toArray()
 
     // Swap any ByteEncoding implementation through generic helpers
-    let hexStr = encodeWith(payload, using: HexCodec.lowercase())
-    let b64Str = encodeWith(payload, using: Base64Codec.standard())
-    let b64UrlStr = encodeWith(payload, using: Base64Codec.urlNoPad())
-    let b32Str = encodeWith(payload, using: Base32Codec.standard())
-    let crockStr = encodeWith(payload, using: Base32Codec.crockford())
-    let pctStr = encodeWith(payload, using: PercentCodec.rfc3986())
+    let hexStr = encodeWith(payload, using: HexCodec.lowercase)
+    let b64Str = encodeWith(payload, using: Base64Codec.standard)
+    let b64UrlStr = encodeWith(payload, using: Base64Codec.urlNoPad)
+    let b32Str = encodeWith(payload, using: Base32Codec.standard)
+    let crockStr = encodeWith(payload, using: Base32Codec.crockford)
+    let pctStr = encodeWith(payload, using: PercentCodec.rfc3986)
 
-    match decodeWith(hexStr, using: HexCodec.uppercaseCodec()) {
+    match decodeWith(hexStr, using: HexCodec.uppercaseCodec) {
         case let .ok(b) => #expect(b == payload)
         case .err(_) => #expect(false)
     }
-    match decodeWith(b64Str, using: Base64Codec.standard()) {
+    match decodeWith(b64Str, using: Base64Codec.standard) {
         case let .ok(b) => #expect(b == payload)
         case .err(_) => #expect(false)
     }
-    match decodeWith(b64UrlStr, using: Base64Codec.urlNoPad()) {
+    match decodeWith(b64UrlStr, using: Base64Codec.urlNoPad) {
         case let .ok(b) => #expect(b == payload)
         case .err(_) => #expect(false)
     }
-    match decodeWith(b32Str, using: Base32Codec.standard()) {
+    match decodeWith(b32Str, using: Base32Codec.standard) {
         case let .ok(b) => #expect(b == payload)
         case .err(_) => #expect(false)
     }
-    match decodeWith(crockStr, using: Base32Codec.crockford()) {
+    match decodeWith(crockStr, using: Base32Codec.crockford) {
         case let .ok(b) => #expect(b == payload)
         case .err(_) => #expect(false)
     }
-    match decodeWith(pctStr, using: PercentCodec.rfc3986()) {
+    match decodeWith(pctStr, using: PercentCodec.rfc3986) {
         case let .ok(b) => #expect(b == payload)
         case .err(_) => #expect(false)
     }
 
     // Direct transcode Hex -> Base64 -> Crockford32 -> Hex
-    let step1 = transcode(hexStr, from: HexCodec.lowercase(), to: Base64Codec.urlNoPad())
+    let step1 = transcode(hexStr, from: HexCodec.lowercase, to: Base64Codec.urlNoPad)
     match step1 {
         case let .ok(asB64) => {
             #expect(asB64 == b64UrlStr)
-            match transcode(asB64, from: Base64Codec.urlNoPad(), to: Base32Codec.crockford()) {
+            match transcode(asB64, from: Base64Codec.urlNoPad, to: Base32Codec.crockford) {
                 case let .ok(asCrock) => #expect(asCrock == crockStr)
                 case .err(_) => #expect(false)
             }
@@ -214,7 +214,7 @@ func validateUtf8CoversAllValidWidthsAndEdgeCodePoints() {
 
 @Test
 func base32UnpaddedRoundtripAndInvalidLengths() {
-    let codec = Base32Codec.standardNoPad()
+    let codec = Base32Codec.standardNoPad
     let data = "Finch".utf8.toArray()
     let enc = codec.encode(data)
     #expect(!enc.contains("="))
@@ -241,7 +241,7 @@ func base32UnpaddedRoundtripAndInvalidLengths() {
 
 @Test
 func base32HexUnpaddedAndCaseInsensitiveDecode() {
-    let codec = Base32Codec.hexNoPad()
+    let codec = Base32Codec.hexNoPad
     let data = "hello".utf8.toArray()
     let enc = codec.encode(data)
     #expect(enc == "D1IMOR3F")
@@ -253,9 +253,9 @@ func base32HexUnpaddedAndCaseInsensitiveDecode() {
 
 @Test
 func encodeStringWithPolymorphicHelper() {
-    #expect(encodeStringWith("foo", using: Base64Codec.standard()) == "Zm9v")
-    #expect(encodeStringWith("foo", using: HexCodec.lowercase()) == "666f6f")
-    #expect(encodeStringWith("foo", using: Base32Codec.standard()) == "MZXW6===")
+    #expect(encodeStringWith("foo", using: Base64Codec.standard) == "Zm9v")
+    #expect(encodeStringWith("foo", using: HexCodec.lowercase) == "666f6f")
+    #expect(encodeStringWith("foo", using: Base32Codec.standard) == "MZXW6===")
 }
 
 @Test
@@ -275,7 +275,7 @@ func percentAndHexPreserveAllBytesAndReportTheInvalidScalar() {
     #expect(decodeHex(encodeHex(all)).ok() == .some(all))
     #expect(decodeHex(encodeHexUpper(all)).ok() == .some(all))
     #expect(percentDecode(percentEncodeBytes(all)).ok() == .some(all))
-    let form = PercentCodec.formUrlEncoded()
+    let form = PercentCodec.formUrlEncoded
     #expect(form.decode(form.encode(all)).ok() == .some(all))
     #expect(decodeHex("01é").err() == .some(.invalidCharacter("é", 2)))
     #expect(decodeHex("🚀").err() == .some(.invalidCharacter("🚀", 0)))

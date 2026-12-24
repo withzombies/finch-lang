@@ -39,8 +39,8 @@ impl Asn1Walk {
         let value = level.items[level.index]
         level.index += 1
         return match value {
-            case let .sequence(items) => self.descend(Asn1Tag.sequence(), items)
-            case let .set(items) => self.descend(Asn1Tag.set(), items)
+            case let .sequence(items) => self.descend(Asn1Tag.sequence, items)
+            case let .set(items) => self.descend(Asn1Tag.set, items)
             case let .explicitContext(tag, items) => self.descend(Asn1Tag.context(tag), items)
             case _ => .some(.leaf(value))
         }

@@ -5,8 +5,8 @@
 // import encoding
 //
 // func main() {
-//     let hex = encoding.HexCodec.lowercase()
-//     let base64 = encoding.Base64Codec.standard()
+//     let hex = encoding.HexCodec.lowercase
+//     let base64 = encoding.Base64Codec.standard
 //     let text = encoding.transcode("4869", from: hex, to: base64)
 //     precondition(text == .ok("SGk="))
 // }

@@ -15,42 +15,42 @@
 
 /// Encodes `bytes` using RFC 4648 Standard Base64 with `=` padding.
 pub func encodeBase64(_ bytes: [UInt8]) -> String {
-    Base64Codec.standard().encode(bytes)
+    Base64Codec.standard.encode(bytes)
 }
 
 /// Decodes RFC 4648 Standard Base64 with strict `=` padding and canonical pad-bit checking.
 pub func decodeBase64(_ text: String) -> Result<[UInt8], EncodingError> {
-    Base64Codec.standard().decode(text)
+    Base64Codec.standard.decode(text)
 }
 
 /// Encodes `bytes` using RFC 4648 URL-safe Base64 (`-`/`_`) with `=` padding.
 pub func encodeBase64Url(_ bytes: [UInt8]) -> String {
-    Base64Codec.url().encode(bytes)
+    Base64Codec.url.encode(bytes)
 }
 
 /// Decodes RFC 4648 URL-safe Base64 (`-`/`_`) with strict `=` padding.
 pub func decodeBase64Url(_ text: String) -> Result<[UInt8], EncodingError> {
-    Base64Codec.url().decode(text)
+    Base64Codec.url.decode(text)
 }
 
 /// Encodes `bytes` using RFC 4648 Standard Base64 without `=` padding.
 pub func encodeBase64NoPad(_ bytes: [UInt8]) -> String {
-    Base64Codec.standardNoPad().encode(bytes)
+    Base64Codec.standardNoPad.encode(bytes)
 }
 
 /// Decodes unpadded RFC 4648 Standard Base64 with strict canonical pad-bit checking.
 pub func decodeBase64NoPad(_ text: String) -> Result<[UInt8], EncodingError> {
-    Base64Codec.standardNoPad().decode(text)
+    Base64Codec.standardNoPad.decode(text)
 }
 
 /// Encodes `bytes` using RFC 4648 URL-safe Base64 (`-`/`_`) without `=` padding.
 pub func encodeBase64UrlNoPad(_ bytes: [UInt8]) -> String {
-    Base64Codec.urlNoPad().encode(bytes)
+    Base64Codec.urlNoPad.encode(bytes)
 }
 
 /// Decodes unpadded RFC 4648 URL-safe Base64 (`-`/`_`) with strict canonical pad-bit checking.
 pub func decodeBase64UrlNoPad(_ text: String) -> Result<[UInt8], EncodingError> {
-    Base64Codec.urlNoPad().decode(text)
+    Base64Codec.urlNoPad.decode(text)
 }
 
 /// RFC 4648 Base64 codec supporting Standard (`+`/`/`) and URL-safe (`-`/`_`)
@@ -63,25 +63,17 @@ pub struct Base64Codec: Equatable, Debug {
 }
 
 impl Base64Codec {
-    /// Returns the RFC 4648 Standard Base64 codec (padded).
-    pub static func standard() -> Base64Codec {
-        Base64Codec(urlSafe: false, padded: true)
-    }
+    /// The RFC 4648 Standard Base64 codec (padded).
+    pub static let standard = Base64Codec(urlSafe: false, padded: true)
 
-    /// Returns the RFC 4648 Standard Base64 codec without `=` padding.
-    pub static func standardNoPad() -> Base64Codec {
-        Base64Codec(urlSafe: false, padded: false)
-    }
+    /// The RFC 4648 Standard Base64 codec without `=` padding.
+    pub static let standardNoPad = Base64Codec(urlSafe: false, padded: false)
 
-    /// Returns the RFC 4648 URL-safe Base64 codec (padded).
-    pub static func url() -> Base64Codec {
-        Base64Codec(urlSafe: true, padded: true)
-    }
+    /// The RFC 4648 URL-safe Base64 codec (padded).
+    pub static let url = Base64Codec(urlSafe: true, padded: true)
 
-    /// Returns the RFC 4648 URL-safe Base64 codec without `=` padding.
-    pub static func urlNoPad() -> Base64Codec {
-        Base64Codec(urlSafe: true, padded: false)
-    }
+    /// The RFC 4648 URL-safe Base64 codec without `=` padding.
+    pub static let urlNoPad = Base64Codec(urlSafe: true, padded: false)
 }
 
 impl ByteEncoding for Base64Codec {

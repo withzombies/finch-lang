@@ -16,12 +16,12 @@ import strings
 
 /// Percent-encodes raw `bytes` using RFC 3986 unreserved characters (`A-Za-z0-9-._~`).
 pub func percentEncodeBytes(_ bytes: [UInt8]) -> String {
-    PercentCodec.rfc3986().encode(bytes)
+    PercentCodec.rfc3986.encode(bytes)
 }
 
 /// Percent-encodes the UTF-8 bytes of `text` using RFC 3986 unreserved rules.
 pub func percentEncode(_ text: String) -> String {
-    PercentCodec.rfc3986().encode(text.utf8.toArray())
+    PercentCodec.rfc3986.encode(text.utf8.toArray())
 }
 
 /// Percent-encodes `text` as an RFC 3986 URL path segment (`pchar` rules; encodes `/`, `?`, `#`, `%`, spaces, and non-ASCII UTF-8).
@@ -31,7 +31,7 @@ pub func percentEncodePathSegment(_ text: String) -> String {
 
 /// Decodes a percent-encoded string into raw bytes, rejecting malformed `%XX` escapes.
 pub func percentDecode(_ text: String) -> Result<[UInt8], EncodingError> {
-    PercentCodec.rfc3986().decode(text)
+    PercentCodec.rfc3986.decode(text)
 }
 
 /// Decodes a percent-encoded string into validated RFC 3629 UTF-8 bytes.
@@ -45,7 +45,7 @@ pub func percentDecodeUtf8(_ text: String) -> Result<[UInt8], EncodingError> {
 
 /// Encodes key-value pairs as `application/x-www-form-urlencoded` (`key=value&...`).
 pub func encodeFormQuery(_ pairs: [(String, String)]) -> String {
-    let codec = PercentCodec.formUrlEncoded()
+    let codec = PercentCodec.formUrlEncoded
     var segments: [String] = []
     for pair in pairs {
         let k = codec.encode(pair.0.utf8.toArray())
@@ -75,15 +75,11 @@ pub struct PercentCodec: Equatable, Debug {
 }
 
 impl PercentCodec {
-    /// Returns a standard RFC 3986 percent-encoding codec (`%20` for spaces).
-    pub static func rfc3986() -> PercentCodec {
-        PercentCodec(plusAsSpace: false)
-    }
+    /// A standard RFC 3986 percent-encoding codec (`%20` for spaces).
+    pub static let rfc3986 = PercentCodec(plusAsSpace: false)
 
-    /// Returns a `application/x-www-form-urlencoded` codec (`+` for spaces).
-    pub static func formUrlEncoded() -> PercentCodec {
-        PercentCodec(plusAsSpace: true)
-    }
+    /// A `application/x-www-form-urlencoded` codec (`+` for spaces).
+    pub static let formUrlEncoded = PercentCodec(plusAsSpace: true)
 }
 
 impl ByteEncoding for PercentCodec {
@@ -126,7 +122,7 @@ impl ByteEncoding for PercentCodec {
 
 // Split on literal delimiters first so escaped ampersands and equals signs stay data.
 func decodeForm<T>(_ query: String, _ convert: ([UInt8]) -> T?) -> Result<[(T, T)], EncodingError> {
-    let codec = PercentCodec.formUrlEncoded()
+    let codec = PercentCodec.formUrlEncoded
     var pairs: [(T, T)] = []
     for part in query.split(separator: "&") {
         if part.isEmpty {

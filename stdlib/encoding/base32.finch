@@ -14,32 +14,32 @@
 
 /// Encodes `bytes` using RFC 4648 Standard Base32 (`A-Z2-7`, padded).
 pub func encodeBase32(_ bytes: [UInt8]) -> String {
-    Base32Codec.standard().encode(bytes)
+    Base32Codec.standard.encode(bytes)
 }
 
 /// Decodes RFC 4648 Standard Base32 (`A-Z2-7`, padded).
 pub func decodeBase32(_ text: String) -> Result<[UInt8], EncodingError> {
-    Base32Codec.standard().decode(text)
+    Base32Codec.standard.decode(text)
 }
 
 /// Encodes `bytes` using RFC 4648 Extended Hex Base32 (`0-9A-V`, padded).
 pub func encodeBase32Hex(_ bytes: [UInt8]) -> String {
-    Base32Codec.hex().encode(bytes)
+    Base32Codec.hex.encode(bytes)
 }
 
 /// Decodes RFC 4648 Extended Hex Base32 (`0-9A-V`, padded).
 pub func decodeBase32Hex(_ text: String) -> Result<[UInt8], EncodingError> {
-    Base32Codec.hex().decode(text)
+    Base32Codec.hex.decode(text)
 }
 
 /// Encodes `bytes` using Douglas Crockford's Base32 (unpadded).
 pub func encodeCrockford32(_ bytes: [UInt8]) -> String {
-    Base32Codec.crockford().encode(bytes)
+    Base32Codec.crockford.encode(bytes)
 }
 
 /// Decodes Douglas Crockford's Base32 (case-insensitive, `0/O`, `1/I/L` aliases, ignores `-`).
 pub func decodeCrockford32(_ text: String) -> Result<[UInt8], EncodingError> {
-    Base32Codec.crockford().decode(text)
+    Base32Codec.crockford.decode(text)
 }
 
 /// Selects the 32-symbol alphabet used by `Base32Codec`.
@@ -62,30 +62,20 @@ pub struct Base32Codec: Equatable, Debug {
 }
 
 impl Base32Codec {
-    /// Returns the RFC 4648 Standard Base32 codec (padded).
-    pub static func standard() -> Base32Codec {
-        Base32Codec(alphabet: .rfc4648, padded: true)
-    }
+    /// The RFC 4648 Standard Base32 codec (padded).
+    pub static let standard = Base32Codec(alphabet: .rfc4648, padded: true)
 
-    /// Returns the RFC 4648 Standard Base32 codec without `=` padding.
-    pub static func standardNoPad() -> Base32Codec {
-        Base32Codec(alphabet: .rfc4648, padded: false)
-    }
+    /// The RFC 4648 Standard Base32 codec without `=` padding.
+    pub static let standardNoPad = Base32Codec(alphabet: .rfc4648, padded: false)
 
-    /// Returns the RFC 4648 Extended Hex Base32 codec (padded).
-    pub static func hex() -> Base32Codec {
-        Base32Codec(alphabet: .rfc4648Hex, padded: true)
-    }
+    /// The RFC 4648 Extended Hex Base32 codec (padded).
+    pub static let hex = Base32Codec(alphabet: .rfc4648Hex, padded: true)
 
-    /// Returns the RFC 4648 Extended Hex Base32 codec without `=` padding.
-    pub static func hexNoPad() -> Base32Codec {
-        Base32Codec(alphabet: .rfc4648Hex, padded: false)
-    }
+    /// The RFC 4648 Extended Hex Base32 codec without `=` padding.
+    pub static let hexNoPad = Base32Codec(alphabet: .rfc4648Hex, padded: false)
 
-    /// Returns the Crockford Base32 codec (unpadded, alias-aware decoding).
-    pub static func crockford() -> Base32Codec {
-        Base32Codec(alphabet: .crockford, padded: false)
-    }
+    /// The Crockford Base32 codec (unpadded, alias-aware decoding).
+    pub static let crockford = Base32Codec(alphabet: .crockford, padded: false)
 }
 
 impl ByteEncoding for Base32Codec {

@@ -62,7 +62,7 @@ func walkDeepDer(_ depth: Int) -> Bool {
 
 @Test
 func canonicalOrderComparesValuesAcrossChunkBoundaries() {
-    let raw: Asn1Value = .rawTlv(Asn1Tag.sequence(), [2, 1, 3])
+    let raw: Asn1Value = .rawTlv(Asn1Tag.sequence, [2, 1, 3])
     let nested: Asn1Value = .sequence([Asn1Value.fromInt(2)])
     let bytes: [UInt8] = [0x31, 10, 0x30, 3, 2, 1, 2, 0x30, 3, 2, 1, 3]
     #expect(encodeDer(.set([raw, nested])) == .ok(bytes))
