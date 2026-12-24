@@ -12,13 +12,23 @@ from each other all the time. So 8 tasks that share nothing were 7 to 16 times s
 in a small test on macOS, and about 12 times on Linux in most runs. With mimalloc it was 1.6 to
 1.7 times on macOS. It gives each thread memory pages of its own.
 
-The price in the first test: 15% more memory. Most programs with one task got faster, one got 23%
-slower. It is written in C and would serve every allocation of a Finch program. The other
-ways are an allocator of our own, which means much more unsafe code to prove, or a line of its
-own only for objects that are shared.
+The study is done. A rule in the compiler cures the same fault without a new dependency: an object
+that a new task captures itself gets 128 bytes of its own. Eight tasks against one on Linux, median
+and worst of 10 runs:
 
-Recommendation: wait for the study that runs now (`wip/allocator-study`). It checks Linux, x64,
-the size of programs, the sanitizers and Miri. Say yes only if one task does not get slower.
+| | today | rule in the compiler | mimalloc |
+|---|---|---|---|
+| Objects | 8.3 (21) | 1.2 (1.4) | 1.1 (1.5) |
+| Closures | 1.1 (2.5) | 1.4 (1.7) | 1.3 (1.6) |
+| Closures, with the faster locks that wait for this | 16.5 (28) | 1.3 (1.6) | not measured |
+
+With the rule one task stays within 2%, except for a test of closures alone (2 to 4%). A million small objects
+behind an actor or a mutex take no more memory. mimalloc makes one task 20 to 35% faster where much is
+allocated, but a video call with 50 people needs 421 MB instead of 245, and Miri and ASan cannot check
+a program that uses it. x64 was not measured.
+
+Recommendation: no mimalloc. The rule is being built on `wip/shared-lines`. The speed of one
+task can be a question of its own later.
 
 ## Files
 
