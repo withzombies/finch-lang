@@ -418,9 +418,20 @@ Only a direct cycle through defaults is found. One through a function is not.
   is private to the module. The type may be left out if the value shows it.
 - Read it as `Bird.heaviest`, or `Self.heaviest` inside the `impl`. Not through a value, and
   not with a leading dot, because [a leading dot selects a case](../../../guide/src/enums-and-matching.md#enums-with-payloads).
-- **Names.** It cannot share its name with a case, a `static func` or another `static let` of
-  the type (`E0230`). It can with a field: `bird.weight` belongs to a bird and `Bird.weight`
-  to the type. `static func` and fields share names in this way today.
+- **Names.** It can share its name with a field: `bird.weight` belongs to a bird and
+  `Bird.weight` to the type. `static func` and fields share names in this way today.
+- It can also share its name with a `static func` that needs an argument, whether the
+  function is written for the type or comes from a trait. `Bird.order` reads the constant and
+  `Bird.order(named: "x", among: names)` calls the function. They cannot be confused, because
+  a constant cannot hold a closure. So a column may be called `order` although the trait has
+  a function of that name.
+- It cannot share its name with a case, another `static let` or a `static func` that can be
+  called without arguments (`E0230`). `Bird.key` and `Bird.key()` side by side would mislead.
+  If that function comes from a trait, the message names the trait. The help says to choose
+  another name for the constant.
+- So a trait that gains a static function without parameters can break a type that has a
+  constant of this name, also in another package. The compiler shows the constant.
+- Where only a function exists, `Bird.order` without parentheses stays the error it is today.
 - **Generic types.** `impl<T> Page<T> { static let size = 20 }` is allowed and read as
   `Page<Int>.size`. A constant has no state, so nobody can tell whether two types share it.
 - **`impl Trait for Type`** cannot hold one (proposed: ``put `static let` in `impl Bird` ``).
@@ -477,7 +488,8 @@ change of the three column types, 98 declarations and 360 uses. `table()` and `k
 requirements of the trait `Model` and stay functions. They are 34 and 32 more places.
 
 So: **with this RFC alone, nothing changes for the columns. With the change in the library,
-all 98 are covered.** We compiled the small program above, not a changed `wisp_orm`.
+all 98 are covered.** We compiled the small program above. The authors of the library then
+[tried the change on the real one](#what-was-checked).
 
 ### How it is built
 
@@ -655,12 +667,11 @@ The sizes are guesses from reading the code.
 | Step | Work | Go on if |
 | --- | --- | --- |
 | 1. Constants in defaults | Lists, dictionaries, structs and enum cases as defaults of struct fields and parameters. Better reasons in `E0301`. Correct the guide about classes, and refuse a class default that makes its own class. About a week. | The shared list of expressions passes. The nine functions that add only `Limits()` and the like can go. |
-| 2. Enum defaults | Parser, matcher, `Decode`, package data and tools. A few days after step 1. | Old messages decode, and every pattern error points at its pattern. |
+| 2. Enum defaults | Parser, matcher, `Decode`, package data and tools. With it `static let` for numbers, text, tuples, small structs and enum cases, without lists and dictionaries. A few days after step 1. | Old messages decode, and every pattern error points at its pattern. |
 | 3. One object for each constant | The mark in the object header, for text first, since every program has it. The repair of text literals, which has started on its own, may bring the part for text earlier. One to two weeks with the proofs. | Ordinary programs are not slower, and reads with 8 tasks are as fast for each task as with one. |
-| 4. Module tables and `static let` | Both together, with one evaluator. A few days. | `asn1` and `encoding` read better with it. Then decide which functions of the library change. |
+| 4. Lists and dictionaries in module-level `let` and `static let` | Both together, with one evaluator. A few days. | `asn1` and `encoding` read better with it. Then decide which functions of the library change. |
 
-`static let` with numbers, text and small structs does not need step 3 and can move to step 2,
-if it is wanted earlier.
+`static let` with numbers, text and small structs does not need step 3, so it is part of step 2.
 
 ## Answered questions
 
@@ -710,8 +721,14 @@ of Roost and the other places that are named here.
 not known, because that code was never written. Nobody asked the authors which of the 99
 functions they would change.
 
-**Not done.** There is no prototype. The cost of building a list at each use, and of the mark
-for uncounted objects, was not measured. `wisp_orm` was not changed. Linux was not tried.
+**Tried by the authors of Wisps**, not by us, after this RFC was accepted: `Column`,
+`OptionalColumn` and `SecretColumn` hold only the name, and `ref()` asks `kindOf<V>()` when it
+is used. They changed 101 declarations. The tests of `wisp_orm` and of five other packages
+pass, with SQLite only. They did not measure the cost. Their trial also showed that a column
+called `order` meets a function of the trait `Model`, and the rule for names now allows it.
+
+**Not done.** There was no prototype when this was written. The cost of building a list at each use, and of the mark
+for uncounted objects, was not measured. We did not change `wisp_orm` ourselves. Linux was not tried.
 The step sizes are guesses. Prior art was read on the web, except where it says
 *(from memory)*. Whether Rust's RFC has reached its stable compiler was not checked.
 
