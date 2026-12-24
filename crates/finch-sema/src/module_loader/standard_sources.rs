@@ -336,6 +336,7 @@ standard_modules! {
         "postgres/postgres",
         "postgres/pool",
         "postgres/authentication",
+        "postgres/login",
         "postgres/messages",
         "postgres/row_stream",
         "postgres/server_tests",
@@ -347,6 +348,7 @@ standard_modules! {
         "postgres/sharing_tests",
         "postgres/transaction_tests",
         "postgres/kit_tests",
+        "postgres/login_tests",
     ],
     "connections" => STD_CONNECTIONS [
         "connections/connections",

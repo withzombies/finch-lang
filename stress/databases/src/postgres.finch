@@ -63,6 +63,7 @@ func checkPostgres(_ report: Report, _ s: Settings) {
     report.check("types") { pgTypes(s) }
     report.check("type parameters") { pgTypeParameters(s) }
     report.check("server errors") { pgErrors(s) }
+    report.check("a row above 64 MiB") { pgLongRow(s) }
     report.check("deferred constraint at commit") { pgDeferred(s) }
     report.check("deadlock and serialization failure") { pgConflicts(s) }
     report.check("ignored deadlock") { deadlock(.postgres, "") { kit.connect() } }
@@ -499,4 +500,20 @@ func pgWithoutTls(_ s: Settings) -> Result<Void, String> {
     change("on")?
     _ = fails(must, "connection", "TLS required")?
     return alive(done(may, "TLS preferred")?, "a plain login")
+}
+
+/// As `bytea` a value arrives with two characters for each byte.
+func pgLongRow(_ s: Settings) -> Result<Void, String> {
+    let db = done(postgres.PostgresConn.connect(pgConfig(s)), "connect")?
+    let size = 34_000_000
+    let text = f"SELECT convert_to(repeat('x', {size}), 'UTF8') AS b"
+    let whole = done(sql.queryOne(db, text) { row in row.blob("b") }, "query")?
+    same(whole.count, size, "bytes from a query")?
+    let streamed = done(db.withRows(text, params: []) { rows in
+        var count = 0
+        for row in rows { count += ((row?).blob("b")?).count }
+        return .ok(count)
+    }, "rows")?
+    same(streamed, size, "bytes from rows")?
+    return alive(db, "a long row")
 }

@@ -137,7 +137,7 @@ impl PostgresRows {
         var at = start
         while at + 5 <= data.count {
             let size = pgMessageSize(data, at)
-            if size < 4 || size > 67_108_864 { return (0, .invalid(.protocolError(f"invalid postgres message length {size}"))) }
+            if let error = badMessageSize(size, limit: PG_MAX_MESSAGE) { return (0, .invalid(error)) }
             let end = at + 1 + size
             if data[at] == 68 {
                 // 'D' DataRow

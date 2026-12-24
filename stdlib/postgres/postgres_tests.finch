@@ -64,34 +64,6 @@ func pgTrustAuthConnectAndServerParameters() {
 }
 
 @Test
-func pgCleartextAuthSuccessAndFailure() {
-    let net = connections.MemoryNetwork.create()
-    let listener: connections.WireListener = .memory(net.listen("pg:5432"))
-    let state = makePgMockState()
-    let opts = PgServerOptions(authMode: "cleartext", password: "topsecret", allowSsl: false, sslKey: 0)
-    let goodCfg = PostgresConfig.connect(host: "pg", port: 5432, user: "finch", password: "topsecret", database: "app")
-        .withDialer(connections.WireDialer.memory(net))
-    let badCfg = PostgresConfig.connect(host: "pg", port: 5432, user: "finch", password: "wrong", database: "app")
-        .withDialer(connections.WireDialer.memory(net))
-    withScope { scope in
-        scope.spawn {
-            runMockPgServer(listener, opts: opts, state: state, maxConns: 2)
-        }
-        match PostgresConn.connect(badCfg) {
-            case .err(.auth(_)) => #expect(true)
-            case _ => #expect(false)
-        }
-        match PostgresConn.connect(goodCfg) {
-            case let .ok(conn) => {
-                #expect(conn.parameter("server_version") == .some("13.4-finch"))
-                conn.close()
-            }
-            case .err(_) => #expect(false)
-        }
-    }
-}
-
-@Test
 func pgScramSha256AuthSuccess() {
     let net = connections.MemoryNetwork.create()
     let listener: connections.WireListener = .memory(net.listen("pg:5432"))

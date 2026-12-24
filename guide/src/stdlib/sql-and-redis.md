@@ -287,6 +287,11 @@ but only on a direct TCP connection to a loopback address such as `127.0.0.1`
 or `::1`. Nothing proves whose key it is, so any other connection needs
 `withTls`, including one through a local proxy.
 
+A PostgreSQL server can also ask for the password itself, with the method `password` in
+`pg_hba.conf`. The same rule holds: the driver sends it over TLS or directly to a loopback
+address, and otherwise returns `.auth`. The usual method `scram-sha-256` never sends the
+password and works without TLS too.
+
 | Module | Key Types | Highlights |
 | :--- | :--- | :--- |
 | `import sqlite` | `SqliteDb`, `SqlitePool` (`Send`) | Native `libsqlite3`, `execBatch`, nested `withSavepoint`. File pools use WAL mode, a five second busy timeout and foreign key checks, and opening fails if these cannot be set. Also top-level `sqlite.open(_:)`, `sqlite.inMemory()`, and `sqlite.openPool(_:maxConnections:)`. |

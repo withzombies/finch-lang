@@ -1,0 +1,60 @@
+// Which logins may send the password itself, and how much a server may send before it.
+
+@Test import tasks
+
+func pgLoginOnce(_ listener: connections.WireListener, _ config: PostgresConfig, sslKey: UInt8? = nil) -> Result<Void, sql.SqlError> {
+    let opts = PgServerOptions(authMode: "cleartext", password: "topsecret", allowSsl: sslKey.isSome, sslKey: sslKey ?? 0)
+    return withScope { scope in
+        scope.spawn { runMockPgServer(listener, opts: opts, state: makePgMockState(), maxConns: 1) }
+        let conn = PostgresConn.connect(config)?
+        conn.close()
+        return .ok(())
+    }
+}
+
+@Test
+func pgSendsThePasswordOnlyOverTlsOrToThisMachine() -> Result<Void, IOError> {
+    let config = PostgresConfig.connect(host: "127.0.0.1", port: 1, user: "finch", password: "topsecret", database: "app")
+    for password in ["topsecret", "wrong"] {
+        let listener = connections.WireListener.bindTcp("127.0.0.1:0")?
+        let target = io.HostPort.parse(listener.endpoint()).mapError { _ in IOError.other("endpoint") }?
+        let result = pgLoginOnce(listener, config.copy(port: target.port, password: password))
+        #expect(if password == "wrong" { !needsTls(result) && result.isErr } else { result.isOk })
+    }
+    // An address alone is not enough. This connector could lead anywhere.
+    let network = connections.MemoryNetwork.create()
+    let remote = config.withDialer(connections.WireDialer.memory(network))
+    #expect(needsTls(pgLoginOnce(.memory(network.listen("127.0.0.1:1")), remote)))
+    // `prefer` goes on without TLS if the server has none.
+    let upgrader: any connections.WireUpgrader & Send = connections.XorWireUpgrader(key: 0x6B)
+    let prefers = remote.copy(port: 2).withTls(connections.WireTlsPolicy.prefer(upgrader, serverName: "pg"))
+    #expect(needsTls(pgLoginOnce(.memory(network.listen("127.0.0.1:2")), prefers)))
+    let secured = remote.copy(port: 3).withTls(connections.WireTlsPolicy.require(upgrader, serverName: "pg"))
+    #expect(pgLoginOnce(.memory(network.listen("127.0.0.1:3")), secured, sslKey: .some(0x6B)).isOk)
+    return .ok(())
+}
+
+func needsTls(_ result: Result<Void, sql.SqlError>) -> Bool {
+    if case let .err(.auth(text)) = result { text.contains("requires TLS") } else { false }
+}
+
+@Test
+func pgLimitsMessagesMoreBeforeTheLoginThanAfterIt() {
+    let sized = { (size: Int) -> connections.WireStream in
+        let (client, server) = connections.WireStream.memoryPair()
+        let head = bytes.ByteWriter.empty()
+        head.writeU8(68)
+        head.writeI32BE(Int32(size))
+        _ = server.writeAll(head.toBytes())
+        server.close()
+        return client
+    }
+    let tooLong = { (limit: Int) -> sql.SqlError in
+        .protocolError(f"postgres message of 71303180 bytes exceeds Finch's limit of {limit}")
+    }
+    #expect(readBackendMessage(sized(71_303_180), limit: PG_LOGIN_LIMIT).err() == .some(tooLong(PG_LOGIN_LIMIT)))
+    // After the login only the missing bytes are an error.
+    #expect(readBackendMessage(sized(71_303_180)).err() != .some(tooLong(PG_MAX_MESSAGE)))
+    #expect(badMessageSize(71_303_180, limit: PG_MAX_MESSAGE) == nil && badMessageSize(3, limit: 9).isSome)
+    #expect(badMessageSize(PG_MAX_MESSAGE + 1, limit: PG_MAX_MESSAGE).isSome)
+}

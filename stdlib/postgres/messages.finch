@@ -27,7 +27,7 @@
 
 import strings
 
-// The server closes the connection after a longer message.
+// The server closes the connection after a longer message, and builds none itself.
 let PG_MAX_MESSAGE: Int = 1_073_741_000
 
 func writeCString(_ w: bytes.ByteWriter, _ text: String) {
@@ -79,14 +79,18 @@ func writeStatement(_ out: bytes.ByteWriter, _ text: String, oids: [Int], cells:
     out.writeBytes(writeFramed(69, [0, 0, 0, 0, 0]))
 }
 
-func readBackendMessage(_ stream: connections.WireStream) -> Result<(UInt8, [UInt8]), sql.SqlError> {
+func badMessageSize(_ size: Int, limit: Int) -> sql.SqlError? {
+    if size < 4 { return .some(.protocolError(f"invalid postgres message length {size}")) }
+    if size > limit { return .some(.protocolError(f"postgres message of {size} bytes exceeds Finch's limit of {limit}")) }
+    return nil
+}
+
+func readBackendMessage(_ stream: connections.WireStream, limit: Int = PG_MAX_MESSAGE) -> Result<(UInt8, [UInt8]), sql.SqlError> {
     let header = stream.readExact(5).mapError { e in sql.sqlErrorFromIO(e) }?
     let tag = header[0]
     let r = bytes.ByteReader.fromBytes(header.slice(1..<5))
     let totalLen = Int(r.readI32BE().mapError { _ in sql.SqlError.protocolError("truncated postgres frame length") }?)
-    if totalLen < 4 || totalLen > 67108864 {
-        return .err(.protocolError(f"invalid postgres message length {totalLen}"))
-    }
+    if let error = badMessageSize(totalLen, limit: limit) { return .err(error) }
     let bodyLen = totalLen - 4
     let body = stream.readExact(bodyLen).mapError { e in sql.sqlErrorFromIO(e) }?
     return .ok((tag, body))
@@ -324,111 +328,6 @@ func pgEncodeParamText(_ val: sql.SqlValue) -> [UInt8]? {
         case let .text(s) => .some(s.utf8.toArray())
         case let .blob(b) => .some(("\\x" + sql.hexLower(b)).utf8.toArray())
     }
-}
-
-// Ask for TLS as `policy` says. Without it, go on with the stream as it is.
-func pgSecure(_ stream: connections.WireStream, _ policy: connections.WireTlsPolicy) -> Result<connections.WireStream, sql.SqlError> {
-    if policy.mode == .disable { return .ok(stream) }
-    // 8-byte PostgreSQL SSLRequest: 00 00 00 08 04 d2 16 2f
-    stream.writeAll([0, 0, 0, 8, 4, 210, 22, 47]).mapError { e in sql.sqlErrorFromIO(e) }?
-    let reply = stream.readByte().mapError { e in sql.sqlErrorFromIO(e) }?
-    // 'S' accepts the upgrade and 'N' declines it.
-    if reply == 83 { return policy.apply(stream).mapError { e in sql.sqlErrorFromIO(e) } }
-    if reply != 78 { return .err(.protocolError(f"unexpected SSLRequest reply byte {Int(reply)}")) }
-    if policy.mode == .require { return .err(.connection("postgres server refused SSLRequest")) }
-    return .ok(stream)
-}
-
-// The kind of an Authentication message, or nil if it is too short.
-func authCode(_ payload: [UInt8]) -> Int? {
-    if payload.count < 4 { return nil }
-    return .some(Int(bytes.ByteReader.fromBytes(payload).readI32BE().unwrapOr(-1)))
-}
-
-// The kind and text of the next SASL message.
-func readSasl(_ stream: connections.WireStream, _ expected: String) -> Result<(Int, String), sql.SqlError> {
-    let (tag, payload) = readBackendMessage(stream)?
-    if tag == 69 { return .err(parseErrorResponse(payload)) }
-    guard tag == 82, let code = authCode(payload) else { return .err(.protocolError(f"expected {expected}")) }
-    return .ok((code, String.fromUtf8Lossy(payload.slice(4..<payload.count))))
-}
-
-func performSaslScram(_ stream: connections.WireStream, _ config: PostgresConfig, _ mechBody: [UInt8]) -> Result<Void, sql.SqlError> {
-    var hasScram = false
-    var pos = 0
-    while pos < mechBody.count && mechBody[pos] != 0 {
-        let pair = readNullTermString(mechBody, at: pos)?
-        if pair.0 == "SCRAM-SHA-256" {
-            hasScram = true
-        }
-        pos = pair.1
-    }
-    if !hasScram {
-        return .err(.auth("server did not offer SCRAM-SHA-256"))
-    }
-
-    let clientNonce = makeClientNonce()?
-    let clientFirstBare = f"n=,r={clientNonce}"
-    let clientFirstFull = f"n,,{clientFirstBare}"
-    let initWriter = bytes.ByteWriter.empty()
-    writeCString(initWriter, "SCRAM-SHA-256")
-    let cfBytes = clientFirstFull.utf8.toArray()
-    initWriter.writeI32BE(Int32(cfBytes.count))
-    initWriter.writeBytes(cfBytes)
-    stream.writeAll(writeFramed(112, initWriter.toBytes())).mapError { e in sql.sqlErrorFromIO(e) }?
-
-    let (step, serverFirst) = readSasl(stream, "AuthenticationSASLContinue")?
-    if step != 11 {
-        return .err(.protocolError(f"expected SASLContinue (11), got {step}"))
-    }
-    let attrs = parseScramAttrs(serverFirst)
-    guard let combinedNonce = attrs["r"] else {
-        return .err(.protocolError("SCRAM server-first-message missing nonce"))
-    }
-    if !combinedNonce.hasPrefix(clientNonce) {
-        return .err(.auth("SCRAM server nonce does not extend client nonce"))
-    }
-    guard let saltB64 = attrs["s"] else {
-        return .err(.protocolError("SCRAM server-first-message missing salt"))
-    }
-    let saltBytes = encoding.decodeBase64(saltB64).mapError { _ in sql.SqlError.protocolError("invalid base64 salt in SCRAM") }?
-    guard let iterText = attrs["i"] else {
-        return .err(.protocolError("SCRAM server-first-message missing iteration count"))
-    }
-    let iterations = strings.parseInt(iterText).mapError { _ in sql.SqlError.protocolError("invalid SCRAM iteration count") }?
-    if iterations < 1 || iterations > 1000000 {
-        return .err(.protocolError(f"SCRAM iteration count out of range: {iterations}"))
-    }
-
-    let salted = pbkdf2HmacSha256(password: preparedPassword(config.password).utf8.toArray(), salt: saltBytes, iterations: iterations)
-    let clientKey = hash.hmacSha256(key: salted, data: "Client Key".utf8.toArray())
-    let storedKey = hash.sha256(clientKey)
-    let clientFinalNoProof = f"c=biws,r={combinedNonce}"
-    let authMessage = f"{clientFirstBare},{serverFirst},{clientFinalNoProof}"
-    let authBytes = authMessage.utf8.toArray()
-    let clientSig = hash.hmacSha256(key: storedKey, data: authBytes)
-    let clientProof = xorEqualBytes(clientKey, clientSig)
-    let clientFinal = f"{clientFinalNoProof},p={encoding.encodeBase64(clientProof)}"
-    stream.writeAll(writeFramed(112, clientFinal.utf8.toArray())).mapError { e in sql.sqlErrorFromIO(e) }?
-
-    let (outcome, serverFinal) = readSasl(stream, "AuthenticationSASLFinal")?
-    if outcome != 12 {
-        return .err(.auth(f"SCRAM authentication rejected (code {outcome})"))
-    }
-    let finalAttrs = parseScramAttrs(serverFinal)
-    if let errVal = finalAttrs["e"] {
-        return .err(.auth(f"SCRAM error: {strings.escapeControls(errVal)}"))
-    }
-    guard let serverSigB64 = finalAttrs["v"] else {
-        return .err(.protocolError("SCRAM server-final-message missing verifier"))
-    }
-    let serverSigBytes = encoding.decodeBase64(serverSigB64).mapError { _ in sql.SqlError.protocolError("invalid base64 SCRAM server signature") }?
-    let serverKey = hash.hmacSha256(key: salted, data: "Server Key".utf8.toArray())
-    let expectedServerSig = hash.hmacSha256(key: serverKey, data: authBytes)
-    if !constantTimeEqualBytes(serverSigBytes, expectedServerSig) {
-        return .err(.auth("SCRAM server signature verification failed"))
-    }
-    return .ok(())
 }
 
 let PG_OID_BOOL: Int = 16

@@ -1,0 +1,196 @@
+// Log in to a PostgreSQL server. The password itself goes only over TLS or to this machine.
+// ```finch
+// import connections
+// import postgres
+//
+// let config = postgres.PostgresConfig.connect(
+//     host: "db.example.com", port: 5432, user: "reader", password: "wren", database: "birds"
+// ).withTls(connections.WireTlsPolicy.verified(serverName: "db.example.com"))
+// precondition(config.endpoint() == "db.example.com:5432")
+// ```
+
+import strings
+
+// No message of a login needs more.
+let PG_LOGIN_LIMIT: Int = 65_536
+
+impl PostgresConn {
+    // Logs in on a connected stream and waits for `ReadyForQuery`.
+    static func start(_ stream: connections.WireStream, _ config: PostgresConfig, encrypted: Bool) -> Result<PostgresConn, sql.SqlError> {
+        refuseNul(config.user, "user name")?
+        refuseNul(config.database, "database name")?
+        // Send StartupMessage (protocol 3.0 = 0x00030000)
+        let body = bytes.ByteWriter.empty()
+        body.writeI32BE(196608)
+        writeCString(body, "user")
+        writeCString(body, config.user)
+        if !config.database.isEmpty {
+            writeCString(body, "database")
+            writeCString(body, config.database)
+        }
+        writeCString(body, "client_encoding")
+        writeCString(body, "UTF8")
+        body.writeU8(0)
+        let bodyBytes = body.toBytes()
+        let startup = bytes.ByteWriter.empty()
+        startup.writeI32BE(Int32(4 + bodyBytes.count))
+        startup.writeBytes(bodyBytes)
+        stream.writeAll(startup.toBytes()).mapError { e in sql.sqlErrorFromIO(e) }?
+
+        var paramsMap: [String: String] = [:]
+        var readyStatus = 73
+        var ready = false
+        while !ready {
+            let (tag, payload) = readBackendMessage(stream, limit: PG_LOGIN_LIMIT)?
+            if tag == 82 {
+                // 'R' Authentication*
+                guard let code = authCode(payload) else {
+                    return .err(.protocolError("truncated Authentication message"))
+                }
+                if code == 0 {
+                    // AuthenticationOk
+                } else if code == 3 {
+                    // AuthenticationCleartextPassword. Whoever answers can ask for it, so do not
+                    // give it to the network.
+                    if !encrypted && !config.dialer.reachesLoopback(stream) {
+                        return .err(.auth("this postgres login requires TLS, except on a direct loopback connection; use withTls"))
+                    }
+                    let pw = bytes.ByteWriter.empty()
+                    writeCString(pw, config.password)
+                    stream.writeAll(writeFramed(112, pw.toBytes())).mapError { e in sql.sqlErrorFromIO(e) }?
+                } else if code == 10 {
+                    // AuthenticationSASL
+                    performSaslScram(stream, config, payload.slice(4..<payload.count))?
+                } else {
+                    return .err(.auth(f"unsupported postgres authentication method {code}"))
+                }
+            } else if tag == 83 {
+                // 'S' ParameterStatus
+                let (name, value) = parseParameter(payload)?
+                paramsMap[name] = value
+            } else if tag == 75 || tag == 78 {
+                // 'K' BackendKeyData, 'N' NoticeResponse
+            } else if tag == 90 {
+                // 'Z' ReadyForQuery
+                if !payload.isEmpty {
+                    readyStatus = Int(payload[0])
+                }
+                ready = true
+            } else if tag == 69 {
+                // 'E' ErrorResponse
+                return .err(parseErrorResponse(payload))
+            } else {
+                return .err(.protocolError(f"unexpected startup message tag {Int(tag)}"))
+            }
+        }
+
+        let db = PostgresConn.over(stream, PostgresState(serverParams: Mutex(paramsMap), txStatus: Atomic(readyStatus)))
+        db.noticeWhenWeLeave()?
+        return .ok(db)
+    }
+}
+
+// Ask for TLS as `policy` says. Without it, go on with the stream as it is, and return false.
+func pgSecure(_ stream: connections.WireStream, _ policy: connections.WireTlsPolicy) -> Result<(connections.WireStream, Bool), sql.SqlError> {
+    if policy.mode == .disable { return .ok((stream, false)) }
+    // 8-byte PostgreSQL SSLRequest: 00 00 00 08 04 d2 16 2f
+    stream.writeAll([0, 0, 0, 8, 4, 210, 22, 47]).mapError { e in sql.sqlErrorFromIO(e) }?
+    let reply = stream.readByte().mapError { e in sql.sqlErrorFromIO(e) }?
+    // 'S' accepts the upgrade and 'N' declines it.
+    if reply == 83 { return .ok((policy.apply(stream).mapError { e in sql.sqlErrorFromIO(e) }?, true)) }
+    if reply != 78 { return .err(.protocolError(f"unexpected SSLRequest reply byte {Int(reply)}")) }
+    if policy.mode == .require { return .err(.connection("postgres server refused SSLRequest")) }
+    return .ok((stream, false))
+}
+
+// The kind of an Authentication message, or nil if it is too short.
+func authCode(_ payload: [UInt8]) -> Int? {
+    if payload.count < 4 { return nil }
+    return .some(Int(bytes.ByteReader.fromBytes(payload).readI32BE().unwrapOr(-1)))
+}
+
+// The kind and text of the next SASL message.
+func readSasl(_ stream: connections.WireStream, _ expected: String) -> Result<(Int, String), sql.SqlError> {
+    let (tag, payload) = readBackendMessage(stream, limit: PG_LOGIN_LIMIT)?
+    if tag == 69 { return .err(parseErrorResponse(payload)) }
+    guard tag == 82, let code = authCode(payload) else { return .err(.protocolError(f"expected {expected}")) }
+    return .ok((code, String.fromUtf8Lossy(payload.slice(4..<payload.count))))
+}
+
+func performSaslScram(_ stream: connections.WireStream, _ config: PostgresConfig, _ mechBody: [UInt8]) -> Result<Void, sql.SqlError> {
+    var hasScram = false
+    var pos = 0
+    while pos < mechBody.count && mechBody[pos] != 0 {
+        let pair = readNullTermString(mechBody, at: pos)?
+        if pair.0 == "SCRAM-SHA-256" {
+            hasScram = true
+        }
+        pos = pair.1
+    }
+    if !hasScram {
+        return .err(.auth("server did not offer SCRAM-SHA-256"))
+    }
+
+    let clientNonce = makeClientNonce()?
+    let clientFirstBare = f"n=,r={clientNonce}"
+    let clientFirstFull = f"n,,{clientFirstBare}"
+    let initWriter = bytes.ByteWriter.empty()
+    writeCString(initWriter, "SCRAM-SHA-256")
+    let cfBytes = clientFirstFull.utf8.toArray()
+    initWriter.writeI32BE(Int32(cfBytes.count))
+    initWriter.writeBytes(cfBytes)
+    stream.writeAll(writeFramed(112, initWriter.toBytes())).mapError { e in sql.sqlErrorFromIO(e) }?
+
+    let (step, serverFirst) = readSasl(stream, "AuthenticationSASLContinue")?
+    if step != 11 {
+        return .err(.protocolError(f"expected SASLContinue (11), got {step}"))
+    }
+    let attrs = parseScramAttrs(serverFirst)
+    guard let combinedNonce = attrs["r"] else {
+        return .err(.protocolError("SCRAM server-first-message missing nonce"))
+    }
+    if !combinedNonce.hasPrefix(clientNonce) {
+        return .err(.auth("SCRAM server nonce does not extend client nonce"))
+    }
+    guard let saltB64 = attrs["s"] else {
+        return .err(.protocolError("SCRAM server-first-message missing salt"))
+    }
+    let saltBytes = encoding.decodeBase64(saltB64).mapError { _ in sql.SqlError.protocolError("invalid base64 salt in SCRAM") }?
+    guard let iterText = attrs["i"] else {
+        return .err(.protocolError("SCRAM server-first-message missing iteration count"))
+    }
+    let iterations = strings.parseInt(iterText).mapError { _ in sql.SqlError.protocolError("invalid SCRAM iteration count") }?
+    if iterations < 1 || iterations > 1000000 {
+        return .err(.protocolError(f"SCRAM iteration count out of range: {iterations}"))
+    }
+
+    let salted = pbkdf2HmacSha256(password: preparedPassword(config.password).utf8.toArray(), salt: saltBytes, iterations: iterations)
+    let clientKey = hash.hmacSha256(key: salted, data: "Client Key".utf8.toArray())
+    let storedKey = hash.sha256(clientKey)
+    let clientFinalNoProof = f"c=biws,r={combinedNonce}"
+    let authMessage = f"{clientFirstBare},{serverFirst},{clientFinalNoProof}"
+    let authBytes = authMessage.utf8.toArray()
+    let clientSig = hash.hmacSha256(key: storedKey, data: authBytes)
+    let clientProof = xorEqualBytes(clientKey, clientSig)
+    let clientFinal = f"{clientFinalNoProof},p={encoding.encodeBase64(clientProof)}"
+    stream.writeAll(writeFramed(112, clientFinal.utf8.toArray())).mapError { e in sql.sqlErrorFromIO(e) }?
+
+    let (outcome, serverFinal) = readSasl(stream, "AuthenticationSASLFinal")?
+    if outcome != 12 {
+        return .err(.auth(f"SCRAM authentication rejected (code {outcome})"))
+    }
+    let finalAttrs = parseScramAttrs(serverFinal)
+    if let errVal = finalAttrs["e"] {
+        return .err(.auth(f"SCRAM error: {strings.escapeControls(errVal)}"))
+    }
+    guard let serverSigB64 = finalAttrs["v"] else {
+        return .err(.protocolError("SCRAM server-final-message missing verifier"))
+    }
+    let serverSigBytes = encoding.decodeBase64(serverSigB64).mapError { _ in sql.SqlError.protocolError("invalid base64 SCRAM server signature") }?
+    let serverKey = hash.hmacSha256(key: salted, data: "Server Key".utf8.toArray())
+    let expectedServerSig = hash.hmacSha256(key: serverKey, data: authBytes)
+    if !constantTimeEqualBytes(serverSigBytes, expectedServerSig) {
+        return .err(.auth("SCRAM server signature verification failed"))
+    }
+    return .ok(())
+}
