@@ -1,5 +1,6 @@
 // The entries of a `Cache`. The table knows which values may still be shown and which
-// load has a place. It never runs a closure of the caller.
+// load has a place. It never runs a closure of the caller, so its lock is held only for a
+// moment.
 //
 // ```finch
 // import sync
@@ -32,8 +33,9 @@ impl CacheAges {
     }
 }
 
-// Not a method of the actor, because a hit should cost a single turn.
-func shownValue<V: Send>(_ entry: CacheEntry<V>?, _ wanted: CacheAge, _ ages: CacheAges, _ now: time.Duration) -> V? {
+func shownValue<K: Hashable & Send, V: Send, E: Send>(
+    _ entry: CacheEntry<K, V, E>?, _ wanted: CacheAge, _ ages: CacheAges, _ now: time.Duration
+) -> V? {
     guard let known = entry, let kept = known.kept else { return nil }
     guard ages.age(of: kept.since, at: now) == wanted else { return nil }
     return .some(kept.value)
@@ -44,104 +46,153 @@ struct CacheValue<V: Send> {
     let since: time.Duration
 }
 
-// A key in the table. It has a value, a load that has begun, or both.
-struct CacheEntry<V: Send> {
-    let kept: CacheValue<V>?
-    // A load has its place here. If it was cancelled, nobody may be loading now.
-    let isLoading: Bool
+// The load of one key. Whoever holds `answer` loads, and the others wait for the lock and
+// find the answer. `users` counts them all. Without users nobody loads, even if the last
+// one was cancelled before it had an answer.
+class Flight<K: Hashable & Send, V: Send, E: Send> {
+    let number: Int
+    let key: K
+    let answer: Mutex<Result<V, E>?>
+    let users: Atomic<Int>
 }
 
-// What a caller gets for its question.
+// A key in the table. It has a value, a load that has begun, or both.
+struct CacheEntry<K: Hashable & Send, V: Send, E: Send> {
+    let kept: CacheValue<V>?
+    let flight: Flight<K, V, E>?
+}
+
+// What a caller gets for its question. It counts as a user of the flight.
 enum CacheFound<K: Hashable & Send, V: Send, E: Send> {
     case value(V)
-    case flight(Flight<K, Result<V, E>>)
+    case flight(Flight<K, V, E>)
 }
 
-// Holds at most two halves. New entries go into `newer`. When it is full it becomes
-// `older`, and what was there leaves. What leaves is returned, so that the caller
-// releases it after its turn.
-//
-// A flight that is current always has an entry with `isLoading`. So a running load
-// counts as one of the entries, and it is forgotten when its entry leaves.
-actor CachePart<K: Hashable & Send, V: Send, E: Send> {
+// What happens to the entry of a key.
+enum CacheEdit<K: Hashable & Send, V: Send, E: Send> {
+    case keep
+    case put(CacheEntry<K, V, E>)
+    case drop
+}
+
+// New entries go into `newer`. When it is full it becomes `older`, and what was there
+// leaves.
+struct CacheHalves<K: Hashable & Send, V: Send, E: Send> {
+    let newer: [K: CacheEntry<K, V, E>] = [:]
+    let older: [K: CacheEntry<K, V, E>] = [:]
+}
+
+// What a change took out. The caller releases it after the lock.
+struct CacheGone<K: Hashable & Send, V: Send, E: Send> {
+    let entry: CacheEntry<K, V, E>?
+    let half: [K: CacheEntry<K, V, E>]
+}
+
+// A load has its place in the table exactly as long as its entry names it. So a running
+// load counts as one of the entries, and removing the entry in any way forgets it. A
+// change is stored in one step. A task that is cancelled before that changes nothing.
+class CachePart<K: Hashable & Send, V: Send, E: Send> {
     let half: Int
     let ages: CacheAges
-    let flights: Flights<K, Result<V, E>>
-    var newer: [K: CacheEntry<V>] = [:]
-    var older: [K: CacheEntry<V>] = [:]
+    let begun: Atomic<Int>
+    let state: Mutex<CacheHalves<K, V, E>>
 }
 
 impl<K: Hashable & Send, V: Send, E: Send> CachePart<K, V, E> {
+    static func new(half: Int, ages: CacheAges) -> CachePart<K, V, E> {
+        CachePart<K, V, E>(half: half, ages: ages, begun: Atomic(0), state: Mutex(CacheHalves<K, V, E>()))
+    }
+
+    // Most questions end here. The key was used lately and its value is fresh.
+    func hit(_ key: K, at now: time.Duration) -> V? {
+        shownValue(self.state.withLock { s in (s, s.newer[key]) }, .fresh, self.ages, now)
+    }
+
     // Return a value that may be shown, or join the load of `key`.
-    func find(_ key: K, at now: time.Duration) -> (CacheFound<K, V, E>, [K: CacheEntry<V>]) {
-        let known = self.newer[key]
-        let isNewer = known.isSome
-        let entry = if isNewer { known } else { self.older[key] }
-        if let value = shownValue(entry, .fresh, self.ages, now) {
-            // Moving a used key keeps it in the table.
-            guard !isNewer, let used = entry else { return (.value(value), [:]) }
-            return (.value(value), self.put(key, used))
+    func find(_ key: K, at now: time.Duration) -> CacheFound<K, V, E> {
+        self.change(key) { entry in
+            if let value = shownValue(entry, .fresh, self.ages, now), let used = entry {
+                // Moving a used key keeps it in the table.
+                return (.put(used), .value(value))
+            }
+            let old = shownValue(entry, .old, self.ages, now)
+            let running = entry.andThen { e in e.flight }
+            if let value = old, let flight = running, flight.users.read() > 0 {
+                return (.keep, .value(value))
+            }
+            let flight = running ?? Flight(
+                number: self.begun.add(1), key: key, answer: Mutex(nil), users: Atomic(0))
+            let kept = if old.isSome { entry.andThen { e in e.kept } } else { nil }
+            // The task cannot be cancelled between this and its return. It always learns
+            // that it has to leave the flight.
+            _ = flight.users.add(1)
+            return (.put(CacheEntry(kept: kept, flight: .some(flight))), .flight(flight))
         }
-        let old = shownValue(entry, .old, self.ages, now)
-        if let value = old, self.flights.find(key).isSome {
-            // Whoever holds the flight loads, or is about to.
-            return (.value(value), [:])
-        }
-        let flight = self.flights.join(key)
-        let kept = if old.isSome { entry.andThen { e in e.kept } } else { nil }
-        return (.flight(flight), self.put(key, CacheEntry(kept: kept, isLoading: true)))
     }
 
     // The rule of the whole cache: a loaded value is kept only if its flight still has
     // its place. `nil` is a load that failed. An old value then stays until its own end.
-    func land(
-        _ flight: Flight<K, Result<V, E>>, _ made: CacheValue<V>?, at now: time.Duration
-    ) -> [K: CacheEntry<V>] {
-        if !self.flights.land(flight) { return [:] }
-        let key = flight.key
-        let next = if made.isSome { made } else { self.entry(key).andThen { e in e.kept } }
-        guard let kept = next, self.ages.age(of: kept.since, at: now) != .ended else {
-            return self.remove(key)
+    func land(_ flight: Flight<K, V, E>, _ made: CacheValue<V>?, at now: time.Duration) {
+        self.change(flight.key) { entry in
+            guard let known = entry, isFor(flight, known) else { return (.keep, ()) }
+            let next = if made.isSome { made } else { known.kept }
+            guard let kept = next, self.ages.age(of: kept.since, at: now) != .ended else {
+                return (.drop, ())
+            }
+            return (.put(CacheEntry(kept: .some(kept), flight: nil)), ())
         }
-        return self.put(key, CacheEntry(kept: .some(kept), isLoading: false))
     }
 
-    func remove(_ key: K) -> [K: CacheEntry<V>] {
-        guard let entry = self.entry(key) else { return [:] }
-        if entry.isLoading { self.flights.forget(key) }
-        self.newer = self.newer.removing(key)
-        self.older = self.older.removing(key)
-        return [key: entry]
+    func holds(_ flight: Flight<K, V, E>) -> Bool {
+        self.entry(flight.key).map { e in isFor(flight, e) } ?? false
     }
 
-    func removeAll() -> [[K: CacheEntry<V>]] {
-        let all = [self.newer, self.older]
-        self.flights.forgetAll()
-        self.newer = [:]
-        self.older = [:]
-        return all
+    func remove(_ key: K) { self.change(key) { _ in (.drop, ()) } }
+
+    func removeAll() { _ = self.state.withLock { s in (CacheHalves<K, V, E>(), s) } }
+
+    func count() -> Int { self.state.withLock { s in (s, s.newer.count + s.older.count) } }
+
+    func entry(_ key: K) -> CacheEntry<K, V, E>? {
+        self.state.withLock { s in (s, if s.newer.containsKey(key) { s.newer[key] } else { s.older[key] }) }
     }
 
-    func count() -> Int { self.newer.count + self.older.count }
-    func inFlight() -> Int { self.flights.count() }
-
-    func entry(_ key: K) -> CacheEntry<V>? {
-        if let entry = self.newer[key] { return .some(entry) }
-        return self.older[key]
-    }
-
-    func put(_ key: K, _ entry: CacheEntry<V>) -> [K: CacheEntry<V>] {
-        if self.older.containsKey(key) { self.older = self.older.removing(key) }
-        if self.newer.containsKey(key) || self.newer.count < self.half {
-            self.newer = self.newer.inserting(entry, forKey: key)
-            return [:]
+    // How many flights have users.
+    func inFlight() -> Int {
+        let halves = self.state.read()
+        var held = 0
+        for half in [halves.newer, halves.older] {
+            for entry in half.values() {
+                if let flight = entry.flight { if flight.users.read() > 0 { held += 1 } }
+            }
         }
-        let leaving = self.older
-        self.older = self.newer
-        self.newer = [key: entry]
-        for (gone, last) in leaving {
-            if last.isLoading { self.flights.forget(gone) }
-        }
-        return leaving
+        return held
     }
+
+    // `decide` is never a closure of the caller. Each line changes both halves in one
+    // `copy`, so that they change in place.
+    func change<R>(_ key: K, _ decide: (CacheEntry<K, V, E>?) -> (CacheEdit<K, V, E>, R)) -> R {
+        let (reply, _) = self.state.withLock { s in
+            let isNewer = s.newer.containsKey(key)
+            let entry = if isNewer { s.newer[key] } else { s.older[key] }
+            let (edit, reply) = decide(entry)
+            let gone = CacheGone<K, V, E>(entry: entry, half: [:])
+            match edit {
+                case .keep => (s, (reply, gone))
+                case .drop => (s.copy(newer: s.newer.removing(key), older: s.older.removing(key)), (reply, gone))
+                case let .put(next) => if isNewer {
+                    (s.copy(newer: s.newer.inserting(next, forKey: key)), (reply, gone))
+                } else if s.newer.count < self.half {
+                    (s.copy(newer: s.newer.inserting(next, forKey: key), older: s.older.removing(key)), (reply, gone))
+                } else {
+                    (CacheHalves(newer: [key: next], older: s.newer), (reply, gone.copy(half: s.older)))
+                }
+            }
+        }
+        return reply
+    }
+}
+
+func isFor<K: Hashable & Send, V: Send, E: Send>(_ flight: Flight<K, V, E>, _ entry: CacheEntry<K, V, E>) -> Bool {
+    entry.flight.map { other in other.number == flight.number } ?? false
 }

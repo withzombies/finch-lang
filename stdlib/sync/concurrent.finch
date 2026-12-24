@@ -19,15 +19,15 @@
 /// Concurrent set with one owner per shard. Copies share the same 32 shards.
 /// Operations across shards read or update one shard at a time.
 ///
-/// `==` and `hash` of an element run during the turn of a shard. They must not use the
-/// same set, because an insert from there can be lost. A slow `==` holds up the shard.
+/// `==` and `hash` of an element run while their shard is locked. They must not use the
+/// same set, which stops the program. A slow `==` holds up the shard.
 pub struct ConcurrentSet<T: Hashable & Send> {
     let shards: Shards<SetPart<T>>
 }
 
 /// Creates an empty 32-shard `ConcurrentSet<T>`.
 pub func makeConcurrentSet<T: Hashable & Send>() -> ConcurrentSet<T> {
-    ConcurrentSet(shards: Shards.of { SetPart() })
+    ConcurrentSet(shards: Shards.of { SetPart(state: Mutex(SetState(held: Set(), fills: 0))) })
 }
 
 /// Creates a 32-shard `ConcurrentSet<T>` populated with `items`.
@@ -105,15 +105,15 @@ impl<T: Hashable & Send> ConcurrentSet<T> {
 /// Concurrent dictionary with one owner per shard. Copies share the same 32
 /// shards. Operations across shards read or update one shard at a time.
 ///
-/// `==` and `hash` of a key run during the turn of a shard. They must not use the
-/// same map, because an insert from there can be lost. A slow `==` holds up the shard.
+/// `==` and `hash` of a key run while their shard is locked. They must not use the same
+/// map, which stops the program. A slow `==` holds up the shard.
 pub struct ConcurrentMap<K: Hashable & Send, V: Send> {
     let shards: Shards<Table<K, V>>
 }
 
 /// Creates an empty 32-shard `ConcurrentMap<K, V>`.
 pub func makeConcurrentMap<K: Hashable & Send, V: Send>() -> ConcurrentMap<K, V> {
-    ConcurrentMap(shards: Shards.of { Table(turns: Turns()) })
+    ConcurrentMap(shards: Shards.of { Table.new() })
 }
 
 /// Creates a 32-shard `ConcurrentMap<K, V>` populated from `(key, value)` pairs.
@@ -219,7 +219,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
     }
 
     // Run `work` as the only task that changes `key`. It must call `finish` on its spot.
-    // No turn of the shard is held meanwhile.
+    // The shard is not locked meanwhile.
     func change<R>(_ key: K, _ work: (Spot<K, V>) -> R) -> R {
         let table = self.shards.holding(key)
         while true {
@@ -311,35 +311,6 @@ impl<P> Shards<P> {
     }
 }
 
-// Only the actor holds the collection, so a change touches one entry. A mutex makes
-// the whole value ready for other tasks after every change, which visits each entry.
-// A snapshot costs one copy at the next change.
-actor SetPart<T: Hashable & Send> {
-    var held: Set<T> = Set()
-    var fills: Int = 0
-}
-
-impl<T: Hashable & Send> SetPart<T> {
-    func insert(_ value: T) -> Bool {
-        if self.held.contains(value) { return false }
-        self.held = self.held.inserting(value)
-        self.fills += 1
-        return true
-    }
-
-    func remove(_ value: T) -> Bool {
-        if !self.held.contains(value) { return false }
-        self.held = self.held.removing(value)
-        return true
-    }
-
-    func contains(_ value: T) -> Bool { self.held.contains(value) }
-    func count() -> Int { self.held.count }
-    func fillsIfEmpty() -> Int? { if self.held.isEmpty { .some(self.fills) } else { nil } }
-    func items() -> Set<T> { self.held }
-    func clear() { self.held = Set() }
-}
-
 // What to do with a key after a callback has seen its value.
 enum Edit<V: Send> {
     case keep
@@ -364,17 +335,7 @@ struct Spot<K: Hashable & Send, V: Send> {
 }
 
 impl<K: Hashable & Send, V: Send> Spot<K, V> {
-    // Do this inside of `work` and not after it has returned. Leaving `work` releases a
-    // reference to it. The next actor call would then search for reference cycles.
     func finish(_ edit: Edit<V>) { self.table.finish(self.key, self.turn, self.era, edit) }
-}
-
-// The values of a shard, and the keys that a callback works on.
-actor Table<K: Hashable & Send, V: Send> {
-    var held: [K: V] = [:]
-    var fills: Int = 0
-    var era: Int = 0
-    let turns: Turns<K>
 }
 
 // Wait for `key`, then work on it. Leave the queue also when cancelled.
@@ -393,78 +354,15 @@ func attempt<K: Hashable & Send, V: Send, R>(
     }
 }
 
-impl<K: Hashable & Send, V: Send> Table<K, V> {
-    func get(_ key: K) -> V? { self.held[key] }
-
-    func set(_ key: K, _ value: V) -> Answer<V?> {
-        if self.turns.isTaken(key) { return .busy }
-        let old = self.held[key]
-        self.held = self.held.inserting(value, forKey: key)
-        self.fills += 1
-        return .done(old)
-    }
-
-    func insertIfAbsent(_ key: K, _ value: V) -> Answer<Bool> {
-        if self.held.containsKey(key) { return .done(false) }
-        if self.turns.isTaken(key) { return .busy }
-        self.held = self.held.inserting(value, forKey: key)
-        self.fills += 1
-        return .done(true)
-    }
-
-    func remove(_ key: K) -> Answer<V?> {
-        if self.turns.isTaken(key) { return .busy }
-        let old = self.held[key]
-        if old.isSome { self.held = self.held.removing(key) }
-        return .done(old)
-    }
-
-    // Queue for `key` and look at its value. Nothing can be cancelled after `add`, so the
-    // caller always learns that it has to leave the queue.
-    func begin(_ key: K) -> Spot<K, V> {
-        let turn = self.turns.of(key)
-        let spot = Spot(table: self, key: key, old: self.held[key], turn: turn, edits: turn.edits.read(), era: self.era)
-        _ = turn.users.add(1)
-        return spot
-    }
-
-    // One turn tells whether the key was cleared and what it holds now.
-    func lookAgain(_ spot: Spot<K, V>) -> Spot<K, V>? {
-        if spot.era != self.era { return nil }
-        return .some(spot.copy(old: self.held[spot.key]))
-    }
-
-    // Store a decision, unless `clear` came after the look that it is based on.
-    func finish(_ key: K, _ turn: Turn, _ era: Int, _ edit: Edit<V>) {
-        if era != self.era { return }
-        match edit {
-            case .keep => {}
-            case let .store(value) => {
-                self.held = self.held.inserting(value, forKey: key)
-                self.fills += 1
-            }
-            case .remove => { self.held = self.held.removing(key) }
-        }
-        self.turns.finish(key, turn)
-    }
-
-    func count() -> Int { self.held.count }
-    func fillsIfEmpty() -> Int? { if self.held.isEmpty { .some(self.fills) } else { nil } }
-    func entries() -> [K: V] { self.held }
-    func inFlight() -> Int { self.turns.count() }
-    func remembered() -> Int { self.turns.taken.count }
-    func spareTurns() -> Int { self.turns.spare.count }
-
-    func clear() {
-        self.turns.detachAll()
-        self.era += 1
-        self.held = [:]
-    }
-}
-
 // Any hash, including the minimum `Int`, selects one of the parts.
 func shardMask(_ raw: Int, among parts: Int = 32) -> Int { raw & (parts - 1) }
 
 func shardIndexFor<K: Hashable>(_ key: K, among parts: Int = 32) -> Int {
     shardMask(hashOf(key), among: parts)
+}
+
+func hashOf<K: Hashable>(_ key: K) -> Int {
+    let hasher = Hasher()
+    key.hash(into: hasher)
+    return hasher.finish()
 }

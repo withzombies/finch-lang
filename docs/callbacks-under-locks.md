@@ -40,9 +40,9 @@ These run a callback under a lock by design.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `ConcurrentMap.getOrInsert`, `upsert` | the key, was: the shard | own key stops the program and names its line, other keys allowed | tasks that change this key | two keys in opposite order hang, like two mutexes | nothing, the next task runs its own callback | no | — | **Repaired** in `5240510b` and `de7a2dd0`. Run |
 | `sync.Cache.get` | the key, during `load` | as above | callers for this key, unless an old value may be shown | as above | nothing, the next task runs its own `load` | no, a load that was forgotten is not kept | — | Good. Run |
-| `sync.Cache`, `==` and `hash` of a key | a part of the cache | allowed, but a change can be lost | the part | traps | no | no | — | As for `ConcurrentMap`. Documentation added. Read |
+| `sync.Cache`, `==` and `hash` of a key | a part of the cache | traps, was: allowed, but a change could be lost | the part | traps | no | no | — | As for `ConcurrentMap`. Documentation added. Read |
 | `sync.Cache.count`, `forgetAll` | one part at a time | — | — | — | — | — | not one moment. There is no `isEmpty` | Documentation added. Read |
-| `ConcurrentSet` and `ConcurrentMap` one-key calls | shard actor, during `==` | allowed, but an insert can be lost | the shard, and all whole-map calls | traps | no | no | — | `==` and `hash` must not use the collection. The guide says so now. Run |
+| `ConcurrentSet` and `ConcurrentMap` one-key calls | shard, during `==` | traps, was: allowed, but an insert could be lost | the shard, and all whole-map calls | traps | no | no | — | `==` and `hash` must not use the collection. The guide says so now. Run |
 | `isEmpty` | shard, one at a time | — | — | — | — | — | was: could be true when never empty | **Fixed.** Run |
 | `count` | as above | — | — | — | — | — | can count a moved item twice or not at all | Guide says so. Run |
 | `clear`, `snapshot` | as above | — | — | — | — | — | not one moment | Guide says so. Read |

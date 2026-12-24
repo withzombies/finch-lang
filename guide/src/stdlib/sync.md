@@ -368,7 +368,7 @@ func runServiceExample() -> Result<Int, ServiceError> {
 ## Sharded Concurrent Collections (`ConcurrentSet<T>` & `ConcurrentMap<K, V>`)
 
 `ConcurrentSet` and `ConcurrentMap` divide their entries among **32 shards**.
-An actor owns each shard. A key's hash selects its shard with
+Each shard has a lock of its own, which an operation holds for a moment. A key's hash selects its shard with
 `hasher.finish() & 31`. Copies of the collection share the same shards.
 Tasks working on different shards can make progress independently.
 
@@ -382,9 +382,9 @@ A snapshot can therefore include changes made while it was being collected.
 For a consistent snapshot, wait for writers to finish or keep the whole
 dictionary in one `Mutex`.
 
-The `==` and `hash` of an element or a key run during the turn of a shard.
-They must not use the same collection. An insert from there can be lost
-although it returned `true`. A slow `==` holds up the shard, and it also
+The `==` and `hash` of an element or a key run while a shard is locked.
+They must not use the same collection. If they need the same shard, the program
+stops with a message. A slow `==` holds up the shard, and it also
 [delays a time limit](tasks.md#taskswithtimeout) of its caller.
 
 ### `ConcurrentSet<T: Hashable & Send>`

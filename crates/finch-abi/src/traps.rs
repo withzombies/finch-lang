@@ -61,13 +61,13 @@ pub const LIBRARY_CALL: u32 = 12;
 
 /// Where the standard library lives in the names of its source files.
 pub const LIBRARY_DIR: &str = "stdlib/";
-/// Library files whose callers list their return addresses: the flights of a
+/// Library files whose callers list their return addresses: the turns of a
 /// key, and `Combinable`.
 pub const NAMES_PROGRAM: [&str; 2] = ["stdlib/sync/", "stdlib/tasks/tasks.finch"];
 /// Tasks wait here for a key, of a `Cache` and of a `ConcurrentMap`. A mutex in
 /// these files is locked twice only by a closure that needs the key it is
 /// working on.
-pub const KEY_FILES: [&str; 2] = ["stdlib/sync/flights.finch", "stdlib/sync/concurrent.finch"];
+pub const KEY_FILES: [&str; 2] = ["stdlib/sync/cache.finch", "stdlib/sync/concurrent.finch"];
 
 /// Runtime functions that name their caller's line in a message. The last
 /// three can warn about endlessly nested tasks. The others stop the program.

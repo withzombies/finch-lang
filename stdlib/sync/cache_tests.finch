@@ -3,6 +3,20 @@
 
 @Test import tasks
 
+// Tasks wait here until another one opens it, so the tests need no fixed times.
+class Gate { let closed: Semaphore }
+
+impl Gate {
+    static func new() -> Gate {
+        let closed = Semaphore(1)
+        closed.acquire()
+        return Gate(closed: closed)
+    }
+
+    func open() { self.closed.release() }
+    func pass() { self.closed.withPermit {} }
+}
+
 class Hand { let at: Atomic<Int> = Atomic(0) }
 
 impl Hand {
@@ -353,5 +367,65 @@ func cacheOnlyOneOfManyCallersWaitsForAnOldValue() {
             }
         }
         #expect(loads.read() == 1)
+    }
+}
+
+struct SameHash: Hashable, Equatable {
+    let id: Int
+}
+
+impl SameHash {
+    func hash(into hasher: Hasher) { hasher.combine(1) }
+}
+
+@Test
+func cacheKeepsKeysWithTheSameHashApart() {
+    let cache = Cache<SameHash, Int, Never>.new(atMost: 100)
+    for id in 0..<20 { #expect(cache.get(SameHash(id: id)) { .ok(id) } == .ok(id)) }
+    cache.forget(SameHash(id: 3))
+    for id in 0..<20 { #expect(cache.get(SameHash(id: id)) { .ok(-1) } == .ok(if id == 3 { -1 } else { id })) }
+}
+
+// Cancels a task at one chosen call of `hash`, in place of a time limit that ends then.
+class Fuse {
+    let left: Atomic<Int>
+    let cancel: (() -> Void) & Send
+}
+
+struct FusedKey { let name: String  let fuse: Fuse? }
+
+impl Equatable for FusedKey { func equals(_ other: FusedKey) -> Bool { self.name == other.name } }
+
+impl Hashable for FusedKey {
+    func hash(into hasher: Hasher) {
+        self.name.hash(into: hasher)
+        if let fuse = self.fuse { if fuse.left.add(-1) == 0 { fuse.cancel() } }
+    }
+}
+
+// A full table drops the running load of "page" while the task that fills it is
+// cancelled at any moment. Then the page is saved.
+@Test
+func cacheForgetsALoadThatACancelledTaskPushedOut() {
+    let plain = { (name: String) -> FusedKey in FusedKey(name: name, fuse: nil) }
+    for at in 1...40 {
+        let cache = Cache<FusedKey, String, Never>.new(atMost: 4)
+        let stop = tasks.Cancellation()
+        let fuse = Fuse(left: Atomic(at), cancel: { stop.cancel() })
+        let slow = Gate.new()
+        let begun = Gate.new()
+        withScope { scope in
+            scope.spawn { _ = cache.get(plain("page")) { begun.open(); slow.pass(); return .ok("old") } }
+            begun.pass()
+            for name in ["a", "b", "c"] { _ = cache.get(plain(name)) { .ok(name) } }
+            let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(stop) {
+                _ = cache.get(FusedKey(name: "d", fuse: .some(fuse))) { .ok("d") }
+                return .ok(())
+            }
+            cache.forget(plain("page"))
+            slow.open()
+        }
+        #expect(cache.get(plain("page")) { .ok("new") } == .ok("new"))
+        for part in cache.parts.all { #expect(part.inFlight() == 0) }
     }
 }

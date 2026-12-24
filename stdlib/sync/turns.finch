@@ -1,5 +1,5 @@
-// Let one task at a time work on a key of a shared table. This file is internal to
-// `sync`. `ConcurrentMap` uses it while a callback of the caller runs.
+// The shards of `ConcurrentMap` and `ConcurrentSet`, and the turns of the tasks that work
+// on one key of a map while a callback runs. This file is internal to `sync`.
 //
 // ```finch
 // import sync
@@ -16,92 +16,197 @@
 
 // Private helpers
 
+// A part holds its lock only for a lookup or a change of one entry, and never while a
+// closure of the caller runs. What leaves a part is released after the lock.
+//
+// A closure for `withLock` returns each change as part of its result. The collection
+// then changes in place. A snapshot costs one copy at the next change.
+
 // The turn of one key. Whoever works on the key holds `gate`. `users` counts the
 // tasks that hold the gate or wait for it. `edits` changes with the key's value, so a
 // task that did not have to wait knows that its first look is still right.
 //
 // A turn serves one key after another, because building one takes several
-// allocations. Only the owner of the table raises `users`, during its own turn. A turn
-// without users is therefore free, and stays free until the owner gives it away.
+// allocations. Only a task that has locked the table raises `users`. A turn without
+// users is therefore free, and stays free until the table gives it away.
 class Turn {
     let gate: Mutex<Int>
     let users: Atomic<Int>
     let edits: Atomic<Int>
 }
 
-// The turns of one table. An actor owns this together with its values. It can then
-// look at a value and queue for its key in one turn of the actor. No method waits.
-class Turns<K: Hashable & Send> {
-    var taken: [K: Turn] = [:]
-    var spare: [Turn] = []
-    var sweepAt: Int = 1
+// The turns that a task holds or waits for.
+func turnsInUse<K: Hashable & Send>(_ taken: [K: Turn]) -> [K: Turn] {
+    var used: [K: Turn] = [:]
+    for (key, turn) in taken {
+        if turn.users.read() > 0 { used = used.inserting(turn, forKey: key) }
+    }
+    return used
 }
 
-let spareTurns: Int = 8
+// The values of a shard, and the turns of the keys that a callback works on. One turn
+// that is free waits for the next key.
+struct TableState<K: Hashable & Send, V: Send> {
+    let held: [K: V] = [:]
+    let fills: Int = 0
+    let era: Int = 0
+    let taken: [K: Turn] = [:]
+    let spare: Turn? = nil
+    let sweepAt: Int = 1
+}
 
-impl<K: Hashable & Send> Turns<K> {
+class Table<K: Hashable & Send, V: Send> {
+    let state: Mutex<TableState<K, V>>
+}
+
+impl<K: Hashable & Send, V: Send> TableState<K, V> {
     // Whether a task works on `key` or waits for it.
     func isTaken(_ key: K) -> Bool {
         if self.taken.isEmpty { return false }
         guard let turn = self.taken[key] else { return false }
         return turn.users.read() > 0
     }
+}
 
-    // Return the turn of `key`. The caller must raise `users` before the owner goes on
-    // to another request, and lower it on every way out.
-    func of(_ key: K) -> Turn {
-        if let turn = self.taken[key] { return turn }
-        if self.spare.isEmpty && self.taken.count >= self.sweepAt { self.sweep() }
-        let turn = self.takeSpare() ?? Turn(gate: Mutex(0), users: Atomic(0), edits: Atomic(0))
-        self.taken = self.taken.inserting(turn, forKey: key)
-        return turn
+impl<K: Hashable & Send, V: Send> Table<K, V> {
+    static func new() -> Table<K, V> { Table<K, V>(state: Mutex(TableState<K, V>())) }
+
+    func get(_ key: K) -> V? { self.state.withLock { s in (s, s.held[key]) } }
+
+    func set(_ key: K, _ value: V) -> Answer<V?> {
+        self.state.withLock { s in
+            if s.isTaken(key) { return (s, .busy) }
+            let old = s.held[key]
+            return (s.copy(held: s.held.inserting(value, forKey: key), fills: s.fills + 1), .done(old))
+        }
     }
 
-    func takeSpare() -> Turn? {
-        guard let turn = self.spare.last else { return nil }
-        self.spare = self.spare.removingLast()
-        return .some(turn)
+    func insertIfAbsent(_ key: K, _ value: V) -> Answer<Bool> {
+        self.state.withLock { s in
+            if s.held.containsKey(key) { return (s, .done(false)) }
+            if s.isTaken(key) { return (s, .busy) }
+            return (s.copy(held: s.held.inserting(value, forKey: key), fills: s.fills + 1), .done(true))
+        }
     }
 
-    // The value of `key` was changed by the task that holds `turn`. If nobody waits, the
-    // key is forgotten and its turn is ready for another one. The caller still holds the
-    // gate for a moment. It runs no callback in that time, so the next task can wait.
-    func finish(_ key: K, _ turn: Turn) {
-        _ = turn.edits.add(1)
-        if turn.users.read() > 1 { return }
-        self.taken = self.taken.removing(key)
-        if self.spare.count < spareTurns { self.spare = self.spare.appending(turn) }
+    func remove(_ key: K) -> Answer<V?> {
+        self.state.withLock { s in
+            if s.isTaken(key) { return (s, .busy) }
+            let old = s.held[key]
+            if old.isNone { return (s, .done(nil)) }
+            return (s.copy(held: s.held.removing(key)), .done(old))
+        }
     }
 
-    // Forget all keys. The turns that are still in use keep their tasks in order, and
-    // the change to `edits` tells those tasks to look at the table again.
-    func detachAll() {
-        for turn in self.taken.values() { _ = turn.edits.add(1) }
-        self.taken = [:]
-        self.sweepAt = 1
+    // Queue for `key` and look at its value. `queue` counts the task last. It cannot be
+    // cancelled between that and its return, so it always learns that it has to leave.
+    func begin(_ key: K) -> Spot<K, V> {
+        self.state.withLock { s in
+            if let turn = s.taken[key] { return (s, self.queue(key, turn, s)) }
+            if let turn = s.spare {
+                return (s.copy(taken: s.taken.inserting(turn, forKey: key), spare: nil), self.queue(key, turn, s))
+            }
+            let turn = Turn(gate: Mutex(0), users: Atomic(0), edits: Atomic(0))
+            if s.taken.count < s.sweepAt {
+                return (s.copy(taken: s.taken.inserting(turn, forKey: key)), self.queue(key, turn, s))
+            }
+            // A cancelled callback cannot tell the table, so its key stays until a later one
+            // finds no spare turn. The number of keys has doubled since the last sweep, so
+            // this costs the same on average however many tasks there are.
+            let used = turnsInUse(s.taken)
+            return (s.copy(taken: used.inserting(turn, forKey: key), sweepAt: used.count * 2 + 1), self.queue(key, turn, s))
+        }
     }
 
-    // How many keys a task works on or waits for.
-    func count() -> Int {
-        self.taken.values().filter { turn in turn.users.read() > 0 }.count
+    func queue(_ key: K, _ turn: Turn, _ s: TableState<K, V>) -> Spot<K, V> {
+        let spot = Spot(table: self, key: key, old: s.held[key], turn: turn, edits: turn.edits.read(), era: s.era)
+        _ = turn.users.add(1)
+        return spot
     }
 
-    // A cancelled callback cannot tell the owner, so its key stays until a later one
-    // needs a turn and finds none. The number of keys has doubled since the last sweep,
-    // so this costs the same on average however many tasks there are.
-    func sweep() {
-        var kept: [K: Turn] = [:]
-        var free = self.spare
-        for (key, turn) in self.taken {
-            if turn.users.read() > 0 {
-                kept = kept.inserting(turn, forKey: key)
-            } else if free.count < spareTurns {
-                free = free.appending(turn)
+    // One look tells whether the key was cleared and what it holds now.
+    func lookAgain(_ spot: Spot<K, V>) -> Spot<K, V>? {
+        self.state.withLock { s in
+            if spot.era != s.era { return (s, nil) }
+            return (s, .some(spot.copy(old: s.held[spot.key])))
+        }
+    }
+
+    // Store a decision, unless `clear` came after the look that it is based on. If nobody
+    // waits, the key is forgotten and its turn is ready for another one. The caller still
+    // holds the gate for a moment. It runs no callback in that time, so the next task can
+    // wait.
+    func finish(_ key: K, _ turn: Turn, _ era: Int, _ edit: Edit<V>) {
+        self.state.withLock { s in
+            if era != s.era { return (s, ()) }
+            _ = turn.edits.add(1)
+            // Each line changes all it has to in one `copy`. A second step would copy.
+            if turn.users.read() > 1 {
+                match edit {
+                    case .keep => (s, ())
+                    case let .store(value) => (s.copy(held: s.held.inserting(value, forKey: key), fills: s.fills + 1), ())
+                    case .remove => (s.copy(held: s.held.removing(key)), ())
+                }
+            } else {
+                match edit {
+                    case .keep => (s.copy(taken: s.taken.removing(key), spare: .some(turn)), ())
+                    case let .store(value) => (s.copy(
+                        held: s.held.inserting(value, forKey: key), fills: s.fills + 1,
+                        taken: s.taken.removing(key), spare: .some(turn)), ())
+                    case .remove => (s.copy(
+                        held: s.held.removing(key), taken: s.taken.removing(key), spare: .some(turn)), ())
+                }
             }
         }
-        // The loop can be cancelled. A turn must never be taken and spare at once.
-        self.taken = kept
-        self.spare = free
-        self.sweepAt = kept.count * 2 + 1
     }
+
+    func count() -> Int { self.state.withLock { s in (s, s.held.count) } }
+    func fillsIfEmpty() -> Int? {
+        self.state.withLock { s in (s, if s.held.isEmpty { .some(s.fills) } else { nil }) }
+    }
+    func entries() -> [K: V] { self.state.withLock { s in (s, s.held) } }
+    func inFlight() -> Int { turnsInUse(self.state.read().taken).count }
+    func remembered() -> Int { self.state.read().taken.count }
+
+    // The turns that are still in use keep their tasks in order. The change to `edits`
+    // tells those tasks to look at the table again.
+    func clear() {
+        _ = self.state.withLock { s in
+            for turn in s.taken.values() { _ = turn.edits.add(1) }
+            return (TableState<K, V>(fills: s.fills, era: s.era + 1), s)
+        }
+    }
+}
+
+struct SetState<T: Hashable & Send> {
+    let held: Set<T>
+    let fills: Int
+}
+
+class SetPart<T: Hashable & Send> {
+    let state: Mutex<SetState<T>>
+}
+
+impl<T: Hashable & Send> SetPart<T> {
+    func insert(_ value: T) -> Bool {
+        self.state.withLock { s in
+            if s.held.contains(value) { return (s, false) }
+            return (SetState(held: s.held.inserting(value), fills: s.fills + 1), true)
+        }
+    }
+
+    func remove(_ value: T) -> Bool {
+        self.state.withLock { s in
+            if !s.held.contains(value) { return (s, false) }
+            return (s.copy(held: s.held.removing(value)), true)
+        }
+    }
+
+    func contains(_ value: T) -> Bool { self.state.withLock { s in (s, s.held.contains(value)) } }
+    func count() -> Int { self.state.withLock { s in (s, s.held.count) } }
+    func fillsIfEmpty() -> Int? {
+        self.state.withLock { s in (s, if s.held.isEmpty { .some(s.fills) } else { nil }) }
+    }
+    func items() -> Set<T> { self.state.withLock { s in (s, s.held) } }
+    func clear() { _ = self.state.withLock { s in (SetState(held: Set(), fills: s.fills), s.held) } }
 }

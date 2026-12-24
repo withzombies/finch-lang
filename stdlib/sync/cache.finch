@@ -30,8 +30,8 @@ import time
 /// as a request to another service.
 ///
 /// All operations can wait, so none is allowed in `onExit` or `drop`. The `==` and
-/// `hash` of a key hold up a part of the cache. They must not use the same cache,
-/// because a change from there can be lost.
+/// `hash` of a key run while a part of the cache is locked. They must not use the
+/// same cache, which stops the program.
 pub class Cache<K: Hashable & Send, V: Send, E: Send> {
     let parts: Shards<CachePart<K, V, E>>
     // `nil` is `time.elapsed`. A stored closure can be part of a reference cycle, and so
@@ -89,26 +89,22 @@ impl<K: Hashable & Send, V: Send, E: Send> Cache<K, V, E> {
     pub func get(_ key: K, _ load: () -> Result<V, E>) -> Result<V, E> {
         let part = self.parts.holding(key)
         while true {
-            match lookIn(part, key, self.clock) {
-                case let .value(value) => { return .ok(value) }
-                case let .flight(flight) => {
-                    // `nil` means that the flight was forgotten before this task could
-                    // load. Look again, and join the newer load if there is one.
-                    if let answer = loadInto(part, flight, self.clock, load) { return answer }
-                }
-            }
+            if let value = part.hit(key, at: timeOf(self.clock)) { return .ok(value) }
+            // `nil` means that the flight was forgotten before this task could load. Look
+            // again, and join the newer load if there is one.
+            if let answer = askFor(part, key, self.clock, load) { return answer }
         }
     }
 
     /// Forget the value for `key`. Call it after a change is saved. A load that is
     /// running is not kept either, and whoever asks from now on starts a new one.
     pub func forget(_ key: K) {
-        _ = self.parts.holding(key).remove(key)
+        self.parts.holding(key).remove(key)
     }
 
     /// Forget every value, one part of the cache after the other.
     pub func forgetAll() {
-        for part in self.parts.all { _ = part.removeAll() }
+        for part in self.parts.all { part.removeAll() }
     }
 
     /// Count the entries, including loads that are running and values that have ended
@@ -138,7 +134,7 @@ impl<K: Hashable & Send, V: Send, E: Send> Cache<K, V, E> {
         let count = cachePartCount(atMost)
         let half = atMost / count / 2
         return Cache<K, V, E>(
-            parts: Shards.of(count: count) { CachePart(half: half, ages: ages, flights: Flights()) },
+            parts: Shards.of(count: count) { CachePart.new(half: half, ages: ages) },
             clock: clock)
     }
 }
@@ -148,24 +144,34 @@ func timeOf(_ clock: CacheClock?) -> time.Duration {
     return read()
 }
 
-// What leaves the table is released here, before any load begins.
-func lookIn<K: Hashable & Send, V: Send, E: Send>(
-    _ part: CachePart<K, V, E>, _ key: K, _ clock: CacheClock?
-) -> CacheFound<K, V, E> {
-    part.find(key, at: timeOf(clock)).0
+func askFor<K: Hashable & Send, V: Send, E: Send>(
+    _ part: CachePart<K, V, E>, _ key: K, _ clock: CacheClock?, _ load: () -> Result<V, E>
+) -> Result<V, E>? {
+    scoped(acquire: { part.find(key, at: timeOf(clock)) }) { found in
+        match found {
+            case let .value(value) => .some(.ok(value))
+            case let .flight(flight) => loadInto(part, flight, clock, load)
+        }
+    } onExit: { found in
+        if case let .flight(flight) = found { _ = flight.users.add(-1) }
+    }
 }
 
+// Return the shared answer, or load it and share it. `nil` means that the flight was
+// forgotten before it started.
 func loadInto<K: Hashable & Send, V: Send, E: Send>(
-    _ part: CachePart<K, V, E>, _ flight: Flight<K, Result<V, E>>, _ clock: CacheClock?,
+    _ part: CachePart<K, V, E>, _ flight: Flight<K, V, E>, _ clock: CacheClock?,
     _ load: () -> Result<V, E>
 ) -> Result<V, E>? {
-    flight.share {
+    flight.answer.withLock { known in
+        if known.isSome { return (known, known) }
+        if !part.holds(flight) { return (known, nil) }
         // The time of a value starts with its load, so `get` never returns what was read
         // longer ago than `lasting`.
         let since = timeOf(clock)
         let made = load()
         let value = made.ok().map { value in CacheValue(value: value, since: since) }
-        _ = part.land(flight, value, at: timeOf(clock))
-        return .some(made)
+        part.land(flight, value, at: timeOf(clock))
+        return (.some(made), .some(made))
     }
 }

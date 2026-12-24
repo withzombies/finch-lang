@@ -197,7 +197,6 @@ func syncConcurrentMapGivesUpTheTurnsOfABurst() {
     }
     #expect(started.read() == 500 && map.count() == 500)
     #expect(inFlight(map) == 0 && remembered(map) <= 32)
-    #expect(map.shards.total { part in part.spareTurns() } <= 32 * spareTurns)
 }
 
 @Test
