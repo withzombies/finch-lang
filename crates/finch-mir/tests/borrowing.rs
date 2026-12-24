@@ -461,6 +461,101 @@ func main() { print(late(1)) }
 }
 
 #[test]
+fn an_element_is_borrowed_while_its_array_stays_the_same() {
+    let source = r#"
+class Leaf { let id: Int }
+class Shelf { let fixed: [Leaf]
+    var open: [Leaf] }
+func id(_ items: [Leaf], _ at: Int) -> Int { items[at].id }
+func each(_ items: [Leaf]) -> Int {
+    var total = 0
+    for item in items { total = total + item.id }
+    return total
+}
+func fixed(_ shelf: Shelf) -> Int { shelf.fixed[0].id }
+func open(_ shelf: Shelf) -> Int { shelf.open[0].id }
+func replaced(_ first: String) -> Int {
+    var items = [first, "b"]
+    let old = items[0]
+    items[0] = "new"
+    return old.utf8.count + items.count
+}
+func grown(_ first: String) -> Int {
+    var items = [first, "b"]
+    let old = items[0]
+    items = items.appending("c")
+    return old.utf8.count + items.count
+}
+func kept(_ items: [String]) -> String { items[0] }
+func main() {
+    let leaves = [Leaf(id: 1)]
+    let shelf = Shelf(fixed: leaves, open: leaves)
+    print(id(leaves, 0) + each(leaves) + fixed(shelf) + open(shelf))
+    print(f"{replaced("a")} {grown("a")} {kept(["a"])}")
+}
+"#;
+    let module = lower(source);
+    // An element of an array that can change, or that is kept, has a claim.
+    assert_eq!(counted(&module, "id"), 0);
+    assert_eq!(counted(&module, "each"), 0);
+    assert_eq!(counted(&module, "fixed"), 0);
+    for name in ["open", "replaced", "grown", "kept"] {
+        assert!(counted(&module, name) > 0, "{name}");
+    }
+
+    // Borrow it all the same, and expect the verifier to notice.
+    let old = |func: &MirFunction| {
+        let at = func
+            .locals
+            .iter()
+            .position(|decl| decl.name.as_deref() == Some("old"));
+        LocalId::new(at.expect("a local `old`") as u32)
+    };
+    for name in ["replaced", "grown"] {
+        refused(source, name, "after its holder gave the value up", |func| {
+            let mut borrowers = vec![old(func)];
+            // The element can pass through a temporary value.
+            for stmt in statements(func) {
+                if let StatementKind::Assign { dest, value } = stmt
+                    && dest.whole() == Some(borrowers[0])
+                    && let Rvalue::Use(Operand::Move(from)) = value
+                {
+                    borrowers.push(from.local);
+                }
+            }
+            for &local in &borrowers {
+                func.locals[local.index()].is_borrowed = true;
+            }
+            for block in &mut func.blocks {
+                block.statements.retain(|stmt| {
+                    !matches!(&stmt.kind, StatementKind::RcDec { place, .. }
+                        if borrowers.contains(&place.local))
+                });
+                for stmt in &mut block.statements {
+                    stmt.kind.for_each_operand_mut(|op| {
+                        if let Some(local) = op.moved()
+                            && borrowers.contains(&local)
+                        {
+                            *op = Operand::copy_local(local);
+                        }
+                    });
+                }
+            }
+        });
+    }
+    refused(source, "open", "which can be replaced", |func| {
+        let element = statements(func).find_map(|stmt| match stmt {
+            StatementKind::Assign {
+                dest,
+                value: Rvalue::Use(Operand::Copy(from)),
+            } if from.is_array_element() => dest.whole(),
+            _ => None,
+        });
+        func.locals[element.expect("an element").index()].is_borrowed = true;
+    });
+}
+
+#[test]
 fn a_var_field_or_a_new_value_cannot_be_borrowed() {
     refused(RECORDS, "replaced", "which it borrows", |func| {
         let field = statements(func)

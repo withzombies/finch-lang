@@ -162,3 +162,108 @@ fn every_kind_of_element_is_read_where_the_runtime_stored_it() {
         }
     }
 }
+
+/// A variable can read an element without a claim while its array stays the
+/// same. Nobody may notice when the array changes, or when an object ends.
+const LENDING: &str = r#"let log = Atomic(0)
+
+class Ticket { let id: Int }
+impl Drop for Ticket { func drop() { _ = log.add(self.id) } }
+
+class Shelf { var items: [String]
+    var tickets: [Ticket] }
+
+func text(_ n: Int) -> String { f"item {n}" }
+
+func replaced() -> String {
+    var items = [text(1), text(2)]
+    let old = items[0]
+    items[0] = text(3)
+    let next = items[0]
+    items = items.appending(text(4))
+    items = []
+    return f"{old}, {next}, {items.count}"
+}
+
+func looped() -> String {
+    var items = [text(1), text(2), text(3)]
+    var seen = ""
+    for item in items {
+        items = [text(9)]
+        seen = f"{seen}{item};"
+    }
+    return f"{seen} {items.count}"
+}
+
+func through(_ shelf: Shelf) -> String {
+    let first = shelf.items[0]
+    shelf.items = [text(5)]
+    return f"{first}, {shelf.items[0]}"
+}
+
+func dropped(_ shelf: Shelf) -> String {
+    let ticket = shelf.tickets[0]
+    shelf.tickets = []
+    let before = log.read()
+    return f"{ticket.id} {before}"
+}
+
+func local() -> Int {
+    var tickets = [Ticket(id: 10), Ticket(id: 20)]
+    let first = tickets[0]
+    tickets = []
+    // The second ticket is gone, the first one is not.
+    return first.id * 1000 + log.read()
+}
+
+func deep(_ rows: [[String]]) -> String {
+    var line = ""
+    for row in rows { for cell in row { line = f"{line}{cell}|" } }
+    return line
+}
+
+func shared(_ items: [String]) -> Int {
+    let total = Atomic(0)
+    withScope { scope in
+        for _ in 0..<8 {
+            scope.spawn {
+                var length = 0
+                for _ in 0..<200 { for item in items { length = length + item.utf8.count } }
+                _ = total.add(length)
+            }
+        }
+    }
+    return total.read()
+}
+
+func main() {
+    print(replaced())
+    print(looped())
+    let shelf = Shelf(items: [text(1)], tickets: [Ticket(id: 1)])
+    print(through(shelf))
+    print(f"{dropped(shelf)} {log.read()}")
+    print(f"{local()} {log.read()}")
+    print(deep([[text(1), text(2)], [], [text(3)]]))
+    print(shared([text(1), text(22)]))
+}
+"#;
+
+#[test]
+fn an_element_lasts_for_as_long_as_it_is_read() {
+    for release in [false, true] {
+        let (_dir, exe) = common::build_finch_profile("lending", LENDING, release);
+        let out = common::run_bounded(&mut Command::new(exe), Duration::from_secs(30));
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).expect("UTF-8 output"),
+            "item 1, item 3, 0
+item 1;item 2;item 3; 1
+item 1, item 5
+1 0 1
+10021 31
+item 1|item 2|item 3|
+20800
+"
+        );
+    }
+}

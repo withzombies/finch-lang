@@ -41,6 +41,11 @@ pub(in crate::passes) fn locals(module: &MirModule, func: &mut MirFunction) -> u
         }
     };
     for block in &mut func.blocks {
+        // An early release of a temporary value has nothing to release.
+        block.statements.retain(|stmt| {
+            !matches!(&stmt.kind, StatementKind::RcDec { place, .. }
+                if place.whole().is_some_and(|local| borrowed[local.index()]))
+        });
         for stmt in &mut block.statements {
             stmt.kind.for_each_operand_mut(keep);
         }
@@ -52,7 +57,7 @@ pub(in crate::passes) fn locals(module: &MirModule, func: &mut MirFunction) -> u
 }
 
 /// Locals whose every value was read from another local, and that nothing
-/// changes, publishes or releases by name.
+/// changes, publishes or retains by name.
 fn candidates(module: &MirModule, func: &MirFunction) -> BTreeSet<LocalId> {
     let mut found: BTreeSet<_> = (0..func.locals.len() as u32)
         .map(LocalId::new)
@@ -110,7 +115,6 @@ fn candidates(module: &MirModule, func: &MirFunction) -> BTreeSet<LocalId> {
                     }
                 }
                 StatementKind::RcInc(place)
-                | StatementKind::RcDec { place, .. }
                 | StatementKind::MakeShared(place)
                 | StatementKind::MakeSharedLeaves(place)
                     if place.is_local() =>
@@ -172,7 +176,7 @@ fn candidates(module: &MirModule, func: &MirFunction) -> BTreeSet<LocalId> {
 /// locals from the last to the first. The holder has to come after the
 /// borrower in that order, as it does today.
 fn holds(module: &MirModule, func: &MirFunction, local: LocalId, from: &Place) -> bool {
-    module.place_is_fixed(func, from) && from.local < local
+    module.place_is_lendable(func, from) && from.local < local
 }
 
 /// A constant or enum case without a reference needs no holder.
@@ -276,8 +280,10 @@ impl Holders<'_> {
             }
             StatementKind::RcDec { place, .. } => {
                 self.read(place, state);
-                if changes_local(place) {
-                    lose(place.local, state);
+                match place.whole() {
+                    Some(local) if self.borrows.contains(&local) => self.end(local, state),
+                    _ if changes_local(place) => lose(place.local, state),
+                    _ => {}
                 }
             }
             _ => {

@@ -743,11 +743,13 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
         Ok((value, ty))
     }
 
-    /// Reads an array element that the caller stores at once.
+    /// Reads an array element that the caller stores at once, with a claim of
+    /// its own if the new place owns one.
     pub(super) fn read_to_store(
         &mut self,
         fb: &mut FunctionBuilder<'_>,
         place: &Place,
+        owned: bool,
         span: Span,
     ) -> Result<LoweredValue, CodegenError> {
         match self.resolve_place(fb, place, span)? {
@@ -761,7 +763,11 @@ impl<'a, 'b, 'c> FuncLowering<'a, 'b, 'c> {
                 ty,
             ) => {
                 let layout = self.type_layout(&ty);
-                self.element_in_place(fb, [arr_handle, index_val], &layout, &ty)
+                let value = self.element_in_place(fb, [arr_handle, index_val], &layout)?;
+                if owned {
+                    self.retain(fb, value, &ty)?;
+                }
+                Ok(value)
             }
             _ => Ok(self.read_place(fb, place, span)?.0),
         }

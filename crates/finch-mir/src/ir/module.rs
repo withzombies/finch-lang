@@ -351,6 +351,20 @@ impl MirModule {
         !decl.is_weak
     }
 
+    /// Can a local read `place` without a claim while the local of `place`
+    /// holds the value that it has now? This also holds for an element of an
+    /// array that stays the same. An array changes in place only through the
+    /// local that owns it, which counts as a new value. Every other owner
+    /// forces a copy.
+    pub fn place_is_lendable(&self, func: &MirFunction, place: &Place) -> bool {
+        if !place.is_array_element() {
+            return self.place_is_fixed(func, place);
+        }
+        place
+            .parent()
+            .is_some_and(|array| self.place_is_fixed(func, &array))
+    }
+
     /// Returns `true` if `place` refers to a `weak var` class property.
     pub fn place_is_weak(&self, func: &MirFunction, place: &Place) -> bool {
         if place.projections.is_empty() {

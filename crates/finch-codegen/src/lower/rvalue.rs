@@ -54,7 +54,9 @@ pub fn lower_assign_rvalue(
         Rvalue::Use(op) => {
             let val = match op {
                 Operand::Copy(place) if place.is_array_element() => {
-                    fl.read_to_store(fb, place, span)?
+                    // The array keeps an element alive for a borrower.
+                    let owned = !dest.whole().is_some_and(|id| fl.mir_fn.is_borrowed(id));
+                    fl.read_to_store(fb, place, owned, span)?
                 }
                 _ => fl.eval_operand(fb, op, span)?.0,
             };

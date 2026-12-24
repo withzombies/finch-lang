@@ -136,7 +136,17 @@ impl<'m> Heap<'m> {
         use StatementKind::*;
         match stmt {
             Assign { dest, value } => {
-                let value = self.eval(frame, value, dest)?;
+                let value = match value {
+                    // The array keeps an element alive for a borrower.
+                    Rvalue::Use(Operand::Copy(from))
+                        if dest
+                            .whole()
+                            .is_some_and(|id| frame.function.is_borrowed(id)) =>
+                    {
+                        frame.read(self, from)?.clone()
+                    }
+                    _ => self.eval(frame, value, dest)?,
+                };
                 frame.write(self, dest, value)?;
             }
             WeakStore { dest, value } => {

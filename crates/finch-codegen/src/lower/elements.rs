@@ -33,7 +33,8 @@ impl FuncLowering<'_, '_, '_> {
         layout: &TypeLayout,
         ty: &MirType,
     ) -> Result<LoweredValue, CodegenError> {
-        let value = self.element_in_place(fb, [array, index], layout, ty)?;
+        let value = self.element_in_place(fb, [array, index], layout)?;
+        self.retain(fb, value, ty)?;
         let LoweredValue::Addr { addr, size, align } = value else {
             return Ok(value);
         };
@@ -46,14 +47,13 @@ impl FuncLowering<'_, '_, '_> {
         })
     }
 
-    /// [`Self::read_element`] for a caller that stores the value at once. The
-    /// address of an aggregate can lie in the array.
+    /// An element that still belongs to the array, for a caller that retains
+    /// or stores it at once. The address of an aggregate lies in the array.
     pub(super) fn element_in_place(
         &mut self,
         fb: &mut FunctionBuilder<'_>,
         [array, index]: [Value; 2],
         layout: &TypeLayout,
-        ty: &MirType,
     ) -> Result<LoweredValue, CodegenError> {
         self.check_index(fb, [array, index], |fl, fb| {
             // Nobody writes there, because the call does not return.
@@ -64,13 +64,11 @@ impl FuncLowering<'_, '_, '_> {
         let start = field_addr(fb, array, array_data_offset(layout.align));
         let distance = fb.ins().imul_imm_s(index, layout.size as i64);
         let element = fb.ins().iadd(start, distance);
-        let value = LoweredValue::at(fb, element, layout);
-        self.retain(fb, value, ty)?;
-        Ok(value)
+        Ok(LoweredValue::at(fb, element, layout))
     }
 
     /// Give the new copy of an element its own claims.
-    fn retain(
+    pub(super) fn retain(
         &mut self,
         fb: &mut FunctionBuilder<'_>,
         value: LoweredValue,

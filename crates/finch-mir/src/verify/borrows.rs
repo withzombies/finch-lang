@@ -510,7 +510,7 @@ impl Checker<'_, '_, '_> {
                 return;
             }
         };
-        if !self.module.place_is_fixed(self.func, from) {
+        if !self.module.place_is_lendable(self.func, from) {
             self.reject(local, || {
                 format!(
                     "{local} borrows `{}`, which can be replaced",

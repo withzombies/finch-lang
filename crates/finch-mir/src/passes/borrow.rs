@@ -13,7 +13,8 @@
 //!
 //! Inside a function the same holds for a variable that only reads. It
 //! borrows from the local that it was read from, its *holder*, if that local
-//! keeps its value for as long as the variable is read.
+//! keeps its value for as long as the variable is read. It can also read an
+//! element of an array that such a local holds.
 //!
 //! A wrong decision here only moves a retain to another place.
 //! [`crate::verify`] checks the result independently.
