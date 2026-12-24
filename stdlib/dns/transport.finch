@@ -65,7 +65,7 @@ impl DnsRoute {
 
     func exchange(_ name: String, _ kind: RecordType, _ timeout: Int) -> Result<DnsAnswer, ResolveError> {
         match self {
-            case let .udp(server) => (socketQuestion(name, kind)?).viaDatagram(server)
+            case let .udp(server) => (socketQuestion(name, kind)?).viaDatagram(server, timeout)
             case let .tcp(server) => (socketQuestion(name, kind)?).viaTcp(server)
             case let .tls(server, host, config) => (socketQuestion(name, kind)?).viaTls(server, host, config)
             // HTTP matches the reply to this request. Use ID zero (RFC 8484 section 4.1).
@@ -85,20 +85,47 @@ func transportError(_ error: IOError) -> ResolveError {
     return .transport(io.errorMessage(error))
 }
 
+// A packet can get lost. Ask three times in a short limit, after 1/7 and 3/7 of
+// it. In a long one ask again after 1 second, then after 2 more, 4 more and so on.
+func firstWait(_ timeout: Int) -> Int {
+    if timeout >= 7000 { 1000 } else if timeout < 7 { 1 } else { timeout / 7 }
+}
+
 impl Question {
-    func viaDatagram(_ server: SocketAddress) -> Result<DnsAnswer, ResolveError> {
+    // The time limit of `query` ends the loop.
+    func viaDatagram(_ server: SocketAddress, _ timeout: Int) -> Result<DnsAnswer, ResolveError> {
         if server.port() == 0 || server.port() == 853 { return .err(.invalidHost(server.description())) }
         let socket = io.UdpSocket.connect(address: server).mapError(transportError)?
-        let packet: Result<Datagram, IOError> = socket.use { peer in
-            peer.send(self.bytes)?
-            return peer.receive()
+        let reply: Result<Reply, ResolveError> = socket.use { peer in
+            var wait = firstWait(timeout)
+            while true {
+                peer.send(self.bytes).mapError(transportError)?
+                let step = tasks.withTimeout(milliseconds: wait) { self.matching(peer) }
+                match step {
+                    case let .ok(reply) => { return .ok(reply) }
+                    case let .err(.operation(error)) => { return .err(error) }
+                    case .err(.expired) => { wait *= 2 }
+                }
+            }
+            return .err(.timedOut)
         }
-        let received = packet.mapError(transportError)?
-        let reply = self.parse(received.bytes)?
-        return match reply {
+        return match reply? {
             case .truncated => self.viaTcp(server)
             case let .complete(answer) => .ok(answer)
+            case .unrelated => .err(.protocolError)
         }
+    }
+
+    // Anyone can send a packet with the address of the server. Only the reply to
+    // this question may end the query (RFC 5452 section 9.1).
+    func matching(_ peer: UdpSocket) -> Result<Reply, ResolveError> {
+        while true {
+            let packet = peer.receive().mapError(transportError)?
+            let reply = self.parse(packet.bytes)?
+            if case .unrelated = reply { continue }
+            return .ok(reply)
+        }
+        return .err(.timedOut)
     }
 
     func viaTcp(_ server: SocketAddress) -> Result<DnsAnswer, ResolveError> {

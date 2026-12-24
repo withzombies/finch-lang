@@ -239,6 +239,8 @@ func selectedRecords(_ records: [AnswerRecord], _ query: Question) -> Result<Dns
 }
 
 enum Reply {
+    // Another ID, another question or no reply at all.
+    case unrelated
     case truncated
     case complete(DnsAnswer)
 }
@@ -247,11 +249,12 @@ impl Question {
     func parse(_ packet: [UInt8]) -> Result<Reply, ResolveError> {
         if packet.count > 65_535 { return .err(.protocolError) }
         let reader = PacketReader(bytes: packet, position: 0, limit: packet.count)
-        let id = reader.word()?
+        guard case let .ok(id) = reader.word(), id == Int(self.id) else { return .ok(.unrelated) }
         let flags = reader.word()?
+        if (flags & 0x8000) == 0 { return .ok(.unrelated) }
         let questions = reader.word()?
-        // QR is set, opcode is QUERY, the reserved Z bit is clear.
-        if id != Int(self.id) || (flags & 0xf840) != 0x8000 || questions != 1 { return .err(.protocolError) }
+        // The opcode is QUERY, the reserved Z bit is clear.
+        if (flags & 0x7840) != 0 || questions != 1 { return .err(.protocolError) }
         let answers = reader.word()?
         let authority = reader.word()?
         let additional = reader.word()?
@@ -260,7 +263,7 @@ impl Question {
         let echoed = reader.name()?
         let kind = reader.word()?
         let cls = reader.word()?
-        if echoed.lowercased() != self.owner || kind != self.kind || cls != 1 { return .err(.protocolError) }
+        if echoed.lowercased() != self.owner || kind != self.kind || cls != 1 { return .ok(.unrelated) }
         // A UDP reply may end halfway through a record. Only a matching
         // transaction and echoed question can authorize the TCP retry.
         if (flags & 0x0200) != 0 { return .ok(.truncated) }
@@ -283,6 +286,7 @@ impl Question {
         let reply = self.parse(packet)?
         return match reply {
             case .truncated => .err(.protocolError)
+            case .unrelated => .err(.protocolError)
             case let .complete(answer) => .ok(answer)
         }
     }

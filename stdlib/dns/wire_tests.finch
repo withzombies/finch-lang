@@ -71,7 +71,10 @@ func dnsRejectsMalformedPointersOverlongNamesAndEveryShortReply() {
     }
     #expect(q.complete(partial).isErr)
     truncated[13] = 120
-    #expect(q.parse(truncated).isErr)
+    guard case .ok(.unrelated) = q.parse(truncated) else {
+        #expect(false)
+        return
+    }
     // The first answer starts at 28, with RDATA at 40.
     let corrupt: [[UInt8]] = [[0xc0, 0], [0xc0, 40], [0xc0, 41], [1, 97, 0xc0, 40], [0x40], [0x80], [0xc0]]
     for suffix in corrupt { #expect(readRecord(.ptr, suffix).isErr) }

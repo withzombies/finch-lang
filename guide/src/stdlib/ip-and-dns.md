@@ -136,7 +136,7 @@ the returned `DnsAnswer` stay the same across transports.
 
 | Constructor | When to use it |
 | --- | --- |
-| `DnsClient.at(server)` | Start with [UDP](io.md#udp-datagrams). If the matching reply is truncated, retry that question once over TCP within the same time budget. |
+| `DnsClient.at(server)` | Start with [UDP](io.md#udp-datagrams). Ask again if no answer arrives. If the matching reply is truncated, retry that question once over TCP within the same time budget. |
 | `DnsClient.tcp(server)` | Use TCP immediately, for example on a network that blocks UDP. The client frames one question and one answer with two-byte lengths. |
 | `DnsClient.tls(address:serverName:)` | Send the question through an authenticated TLS connection to port 853. Supply a numeric IP address and the name on the certificate. |
 | `DnsClient.https(url)` | Ask an HTTPS resolver using a binary POST. Construction returns a `Result` so you can catch an invalid endpoint before sending a question. |
@@ -148,7 +148,15 @@ peer. Both plaintext forms reject port 853.
 
 Finch builds the same DNS message for all four transports. The decoder
 checks the transaction ID, name, record type and class before accepting
-an answer. Only UDP can request a retry through the truncation flag.
+an answer. Over UDP it ignores a packet that belongs to another question
+and waits for the right one. Only UDP can request a retry through the
+truncation flag.
+
+A network can lose a UDP packet. The client then sends the same question
+again, after a seventh and after three sevenths of the time limit. For a
+limit over seven seconds it asks after one second, then after two more,
+four more and so on.
+
 Each call has one deadline and the client keeps no cache.
 
 ```finch

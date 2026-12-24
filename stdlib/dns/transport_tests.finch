@@ -147,3 +147,65 @@ func dnsConnectedUdpChecksTheSenderEvenWhenTheQuestionAndIdMatch() {
         #expect(ip.description() == "192.0.2.7")
     }
 }
+
+// Answers `birds.test.` after dropping `lost` questions. Every answer follows
+// packets that are no reply to the question.
+func unreliableServer(_ server: UdpSocket, lost: Int) -> Result<Int, IOError> {
+    var asked = 0
+    var first: [UInt8] = []
+    while true {
+        let ask = server.receive()?
+        asked += 1
+        if asked == 1 { first = ask.bytes }
+        #expect(ask.bytes == first)
+        if asked <= lost { continue }
+        var reply = birdAnswer()
+        reply[0] = first[0]
+        reply[1] = first[1]
+        var otherId = reply
+        otherId[0] = first[0] ^ 1
+        var otherName = reply
+        otherName[13] = 120
+        for stray in [[first[0]], otherId, first, otherName, reply] {
+            server.send(stray, to: ask.source)?
+        }
+        return .ok(asked)
+    }
+    return .ok(asked)
+}
+
+@Test
+func dnsOverUdpWaitsForItsOwnReplyAndAsksAgain() {
+    for lost in [0, 1, 2] {
+        let result: Result<Void, IOError> = io.withUdpSocket("127.0.0.1:0") { server in
+            let client = DnsClient.at(server.localAddress()?)
+            par let served = unreliableServer(server, lost: lost)
+            let answer = client.query("birds.test", type: .a, timeoutMs: 3000)
+            #expect(answer.map { found in found.records.count } == .ok(1))
+            #expect(served? == lost + 1)
+            return .ok(())
+        }
+        #expect(result == .ok(()))
+    }
+}
+
+@Test
+func dnsOverUdpEndsAtItsLimitAndAtABrokenReply() {
+    let result: Result<Void, IOError> = io.withUdpSocket("127.0.0.1:0") { server in
+        let client = DnsClient.at(server.localAddress()?)
+        #expect(client.query("birds.test", type: .a, timeoutMs: 70) == .err(.timedOut))
+        var asked = 0
+        while true {
+            let packet = tasks.withTimeout(milliseconds: 20) { server.receive() }
+            if packet.isErr { break }
+            asked += 1
+        }
+        #expect(asked == 3)
+        par let answer = client.query("birds.test", type: .a, timeoutMs: 3000)
+        let ask = server.receive()?
+        server.send(ask.bytes.slice(0..<2).appending(contentsOf: [0x81, 0x80, 0]), to: ask.source)?
+        #expect(answer == .err(.protocolError))
+        return .ok(())
+    }
+    #expect(result == .ok(()))
+}
