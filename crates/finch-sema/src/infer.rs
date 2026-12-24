@@ -6169,7 +6169,7 @@ impl<'a> FnChecker<'a> {
                     span,
                 }
             }
-            Ty::Error => HirExpr::error(span),
+            other if other.contains_error() => HirExpr::error(span),
             other => {
                 self.bag.emit(
                     Diagnostic::error(format!(

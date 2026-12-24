@@ -159,6 +159,18 @@ pub struct Box<T: Equatable>: Equatable {
 }
 ```
 
+### Type arguments in an annotation
+
+An annotation names every type argument, as in `Box<Int>` or
+`TimeoutError<IOError>`. **Reject** a name that leaves them out. `E0367`
+points to `TimeoutError` and shows the full form, `TimeoutError<E>`.
+
+```finch,compile_fail
+func main() {
+    let count: Result<Int, TimeoutError> = .ok(1)
+}
+```
+
 ### Explicit type arguments on static calls
 
 When constructing an empty generic container or calling a static factory where the element type cannot be inferred from arguments, you can supply `<TypeArgs>` directly on the right-hand side instead of repeating the type name on the `let` binding:

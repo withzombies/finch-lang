@@ -272,3 +272,108 @@ fn the_payload_of_an_open_case_sets_its_type() {
         &[("E0371", "2", "expected `String`, found `Int`")],
     );
 }
+
+#[test]
+fn a_written_type_needs_all_its_arguments() {
+    for (declaration, name, form) in [
+        (
+            "func f() { let a: Result<Int, TimeoutError> = .ok(1) }",
+            "TimeoutError",
+            "TimeoutError<E>",
+        ),
+        (
+            "func f(_ e: TimeoutError) {}",
+            "TimeoutError",
+            "TimeoutError<E>",
+        ),
+        (
+            "func f() -> [TimeoutError] { [] }",
+            "TimeoutError",
+            "TimeoutError<E>",
+        ),
+        (
+            "struct S { let e: TimeoutError? }",
+            "TimeoutError",
+            "TimeoutError<E>",
+        ),
+        (
+            "class S { var e: TimeoutError }",
+            "TimeoutError",
+            "TimeoutError<E>",
+        ),
+        (
+            "enum S { case late(TimeoutError) }",
+            "TimeoutError",
+            "TimeoutError<E>",
+        ),
+        (
+            "typealias Late = TimeoutError",
+            "TimeoutError",
+            "TimeoutError<E>",
+        ),
+        (
+            "trait Named {}\nimpl Named for TimeoutError {}",
+            "TimeoutError",
+            "TimeoutError<E>",
+        ),
+        (
+            "func f() { let g = { (e: TimeoutError) in 1 } }",
+            "TimeoutError",
+            "TimeoutError<E>",
+        ),
+        (
+            "func g<T>() {}\nfunc f() { g<TimeoutError>() }",
+            "TimeoutError",
+            "TimeoutError<E>",
+        ),
+        (
+            "func f(_ g: (TimeoutError) -> Int) {}",
+            "TimeoutError",
+            "TimeoutError<E>",
+        ),
+        (
+            "func f(_ e: tasks.TimeoutError) {}",
+            "TimeoutError",
+            "TimeoutError<E>",
+        ),
+        (
+            "func f(_ e: TimeoutError<Int, Int>) {}",
+            "TimeoutError<Int, Int>",
+            "TimeoutError<E>",
+        ),
+        ("func f(_ m: Mutex) {}", "Mutex", "Mutex<T>"),
+        ("func f(_ r: Result<Int>) {}", "Result<Int>", "Result<T, E>"),
+        (
+            "func f(_ r: Dictionary) {}",
+            "Dictionary",
+            "Dictionary<K, V>",
+        ),
+        (
+            "struct Box<Item> { let i: Item }\nfunc f(_ b: Box) {}",
+            "Box",
+            "Box<Item>",
+        ),
+        ("func f(_ n: Int<Int>) {}", "Int<Int>", "`Int`"),
+        ("func f<T>(_ n: T<Int>) {}", "T<Int>", "`T`"),
+    ] {
+        let source = format!("import tasks\n{declaration}\n");
+        let found = errors(&source);
+        let [(code, place, all)] = found.as_slice() else {
+            panic!("{source}\n{found:#?}");
+        };
+        assert_eq!(code, "E0367", "{source}");
+        assert_eq!(place, name, "{source}");
+        assert!(
+            all.contains("write ") && all.contains(form),
+            "{source}\n{all}"
+        );
+    }
+    accepted(
+        "import tasks
+struct Box<Item> { let i: Item }
+typealias Late = TimeoutError<String>
+func f(_ e: tasks.TimeoutError<Never>, _ b: Box<Late>) {}
+func main() { let a: Result<Int, TimeoutError<String>> = .ok(1) }
+",
+    );
+}

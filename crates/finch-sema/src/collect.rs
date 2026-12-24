@@ -481,7 +481,8 @@ pub struct SemaContext {
     pub traits: HashMap<DefId, TraitInfo>,
     pub type_aliases: HashMap<DefId, TypeAliasInfo>,
     // Available before field collection, including references to later declarations.
-    type_arities: HashMap<DefId, usize>,
+    /// The names of the type parameters that a use of the type has to fill.
+    type_params: HashMap<DefId, Vec<String>>,
     pub funcs: HashMap<DefId, FuncSig>,
     pub impls: BTreeMap<DefId, ImplInfo>,
     pub module_lets: HashMap<DefId, ModuleLetInfo>,
@@ -587,7 +588,7 @@ impl SemaContext {
             opaques: HashMap::new(),
             traits: HashMap::new(),
             type_aliases: HashMap::new(),
-            type_arities: HashMap::new(),
+            type_params: HashMap::new(),
             funcs: HashMap::new(),
             impls: BTreeMap::new(),
             module_lets: HashMap::new(),
@@ -1195,14 +1196,12 @@ pub fn collect_package<'src>(
         };
         for file in &lm.files {
             for decl in &file.decls {
-                let (name, vis, kind, arity) = match &decl.kind {
-                    DeclKind::Struct(s) => (&s.name, s.vis, DefKind::Struct, s.generics.len()),
-                    DeclKind::Class(c) => (&c.name, c.vis, DefKind::Class, c.generics.len()),
-                    DeclKind::Enum(e) => (&e.name, e.vis, DefKind::Enum, e.generics.len()),
-                    DeclKind::Trait(t) => (&t.name, t.vis, DefKind::Trait, t.generics.len()),
-                    DeclKind::TypeAlias(t) => {
-                        (&t.name, t.vis, DefKind::TypeAlias, t.generics.len())
-                    }
+                let (name, vis, kind, params) = match &decl.kind {
+                    DeclKind::Struct(s) => (&s.name, s.vis, DefKind::Struct, &s.generics),
+                    DeclKind::Class(c) => (&c.name, c.vis, DefKind::Class, &c.generics),
+                    DeclKind::Enum(e) => (&e.name, e.vis, DefKind::Enum, &e.generics),
+                    DeclKind::Trait(t) => (&t.name, t.vis, DefKind::Trait, &t.generics),
+                    DeclKind::TypeAlias(t) => (&t.name, t.vis, DefKind::TypeAlias, &t.generics),
                     _ => continue,
                 };
                 register_type_stub(
@@ -1212,7 +1211,7 @@ pub fn collect_package<'src>(
                     name,
                     to_vis(vis),
                     kind,
-                    arity,
+                    params,
                     decl.span,
                     bag,
                 );
@@ -1362,7 +1361,7 @@ fn register_type_stub(
     ident: &ast::Ident,
     vis: Vis,
     kind: DefKind,
-    arity: usize,
+    params: &[ast::GenericParam],
     span: Span,
     bag: &mut DiagnosticBag,
 ) {
@@ -1380,7 +1379,8 @@ fn register_type_stub(
         return;
     }
     let id = ctx.def_gen.next_id();
-    ctx.type_arities.insert(id, arity);
+    let params = params.iter().map(|p| p.name.name.clone()).collect();
+    ctx.type_params.insert(id, params);
     ctx.register_def(id, mid, pkg_id, &ident.name, vis, kind, span);
     if let Some(m) = ctx.modules.get_mut(&mid) {
         m.types.insert(ident.name.clone(), id);
@@ -1710,12 +1710,15 @@ pub(crate) fn resolve_type_expr(
     resolved
 }
 
-fn builtin_arity(name: &str) -> Option<usize> {
+const NO_PARAMS: &[&str] = &[];
+
+fn builtin_type_params(name: &str) -> Option<&'static [&'static str]> {
     match name {
-        "Void" | "Never" | "Bool" | "Float64" | "String" | "Self" => Some(0),
-        "Array" | "Set" | "Optional" => Some(1),
-        "Dictionary" | "Map" | "Result" => Some(2),
-        other => IntKind::from_name(other).map(|_| 0),
+        "Void" | "Never" | "Bool" | "Float64" | "String" | "Self" => Some(&[]),
+        "Array" | "Set" | "Optional" => Some(&["T"]),
+        "Dictionary" | "Map" => Some(&["K", "V"]),
+        "Result" => Some(&["T", "E"]),
+        other => IntKind::from_name(other).map(|_| &[][..]),
     }
 }
 
@@ -1729,14 +1732,34 @@ pub(crate) fn check_type_arity(
     if found == expected {
         return true;
     }
-    bag.emit(
-        Diagnostic::error(format!(
-            "wrong number of generic arguments for `{name}`: expected {expected}, found {found}"
-        ))
-        .with_code("E0367")
-        .with_primary_label(span, format!("expected {expected} generic argument(s)")),
-    );
+    bag.emit(type_arity_error(name, expected, found, span));
     false
+}
+
+impl SemaContext {
+    /// The type parameters of a declaration, also of one that the compiler
+    /// supplies. `None` if it is no type that takes arguments.
+    fn written_params(&self, def: DefId) -> Option<Vec<String>> {
+        if let Some(params) = self.type_params.get(&def) {
+            return Some(params.clone());
+        }
+        let supplied = (self.enums.get(&def).map(|t| &t.generics))
+            .or_else(|| self.opaques.get(&def).map(|t| &t.generics))
+            .or_else(|| self.type_aliases.get(&def).map(|t| &t.generics))?;
+        Some(match supplied.as_slice() {
+            // The compiler numbers the parameters of its own types.
+            [only] if only.name == "T0" => vec!["T".to_string()],
+            params => params.iter().map(|p| p.name.clone()).collect(),
+        })
+    }
+}
+
+fn type_arity_error(name: &str, expected: usize, found: usize, span: Span) -> Diagnostic {
+    Diagnostic::error(format!(
+        "wrong number of generic arguments for `{name}`: expected {expected}, found {found}"
+    ))
+    .with_code("E0367")
+    .with_primary_label(span, format!("expected {expected} generic argument(s)"))
 }
 
 fn resolve_type_path(
@@ -1762,9 +1785,9 @@ fn resolve_type_path(
     // A type annotation, unlike a constructor call, cannot infer missing
     // arguments. Check arity before substitution, even inside an alias.
     if segments.len() == 1
-        && let Some(arity) = builtin_arity(first_name)
+        && let Some(params) = builtin_type_params(first_name)
     {
-        if !check_type_arity(first_name, arity, first.args.len(), span, bag) {
+        if !check_written_arity(first, params, bag) {
             return Ty::Error;
         }
         let mut args = first
@@ -1791,7 +1814,7 @@ fn resolve_type_path(
     // 2. Check if first segment is `Self` or a generic type parameter -> possibly projected (`C.Item`, `A.Iter.Item`).
     let parameter = scope.params.ids.get(first_name);
     if first_name == "Self" || parameter.is_some() {
-        if !check_type_arity(first_name, 0, first.args.len(), first.span, bag) {
+        if !check_written_arity(first, NO_PARAMS, bag) {
             return Ty::Error;
         }
         let mut base = match parameter {
@@ -1915,20 +1938,10 @@ fn resolve_type_path(
     };
 
     let nominal = &segments[consumed - 1];
-    let arity = ctx
-        .type_arities
-        .get(&def_id)
-        .copied()
-        .or_else(|| ctx.opaques.get(&def_id).map(|t| t.generics.len()))
-        .or_else(|| ctx.type_aliases.get(&def_id).map(|t| t.generics.len()));
-    if let Some(count) = arity
-        && !check_type_arity(
-            &nominal.name.name,
-            count,
-            nominal.args.len(),
-            nominal.span,
-            bag,
-        )
+    let params = ctx.written_params(def_id);
+    let count = params.as_ref().map_or(0, Vec::len);
+    if let Some(params) = params
+        && !check_written_arity(nominal, &params, bag)
     {
         // Retain the receiver identity for completions while the user
         // types `Atomic` or `Mutex`. An error argument cannot reach MIR.
@@ -1956,6 +1969,27 @@ fn resolve_type_path(
     }
 
     base
+}
+
+/// A type annotation gives an argument for each parameter in `params`.
+fn check_written_arity(
+    segment: &ast::TypePathSegment,
+    params: &[impl AsRef<str>],
+    bag: &mut DiagnosticBag,
+) -> bool {
+    let name = &segment.name.name;
+    let found = segment.args.len();
+    if found == params.len() {
+        return true;
+    }
+    let form = if params.is_empty() {
+        format!("write `{name}`")
+    } else {
+        let params: Vec<_> = params.iter().map(AsRef::as_ref).collect();
+        format!("write the full form, `{name}<{}>`", params.join(", "))
+    };
+    bag.emit(type_arity_error(name, params.len(), found, segment.span).with_help(form));
+    false
 }
 
 /// The shorthand `S.Item` for an iterable is exactly `S.Iter.Item`. Keep
