@@ -8,7 +8,7 @@ use finch_abi::ObjHeader;
 use crate::arc::actors::{
     exclusively_internal,
     gate::Set,
-    graph::{Node, State},
+    graph::{Dead, State},
 };
 
 type Object = *mut ObjHeader;
@@ -73,9 +73,22 @@ impl Graph {
         node
     }
 
-    /// This graph never grows.
     #[cfg(kani)]
-    pub(crate) fn make_room(&mut self, _next: usize, _more: usize) {}
+    pub(crate) fn add_roots(&mut self, roots: Vec<Object>) {
+        for &root in &roots {
+            self.find(root);
+        }
+    }
+
+    /// `keep` has done all of it.
+    pub(crate) fn settle(&mut self, _room: usize) -> bool {
+        true
+    }
+
+    #[cfg(kani)]
+    pub(crate) fn clear_some(&mut self, _room: usize) -> bool {
+        false
+    }
 
     pub(crate) fn at(&self, index: usize) -> Option<Object> {
         let obj = match index {
@@ -86,6 +99,13 @@ impl Graph {
         (!obj.is_null()).then_some(obj)
     }
 
+    /// Every object, which only costs time.
+    #[cfg(kani)]
+    pub(crate) fn candidate(&self, index: usize) -> Option<Object> {
+        self.at(index)
+    }
+
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         usize::from(!self.first.obj.is_null()) + usize::from(!self.second.obj.is_null())
     }
@@ -137,9 +157,17 @@ impl Graph {
             .is_none_or(|node| !exclusively_internal(count, node.incoming))
     }
 
-    pub(crate) fn members(&mut self) -> Set<usize> {
+    pub(crate) fn begin_list(&mut self) {
         self.first.revived = false;
         self.second.revived = false;
+    }
+
+    /// `take_members` makes the whole list.
+    pub(crate) fn list_some(&mut self, _room: usize) -> bool {
+        false
+    }
+
+    pub(crate) fn take_members(&mut self) -> Set<usize> {
         self.collect(|node| node.state != State::Alive)
     }
 
@@ -158,7 +186,7 @@ impl Graph {
         found
     }
 
-    pub(crate) fn take_dead(&mut self, obj: Object) -> Option<Node> {
+    pub(crate) fn dead(&self, obj: Object) -> Option<Dead> {
         let node = self.get(obj)?;
         if node.state == State::Alive {
             return None;
@@ -171,10 +199,9 @@ impl Graph {
         } else {
             vec![one, two]
         };
-        Some(Node {
-            edges,
+        Some(Dead {
             incoming: node.incoming,
-            state: node.state,
+            edges,
         })
     }
 }
@@ -339,6 +366,7 @@ fn small_graph_agrees_with_the_real_one() {
                     let obj = IDS[report % 2];
                     small.keep_reported(Set::from_iter([obj.addr()]));
                     real.keep_reported(Set::from_iter([obj.addr()]));
+                    assert!(small.settle(1) && real.settle(usize::MAX));
                     same(&small, &real);
                 }
                 if step == 2 {
@@ -349,6 +377,7 @@ fn small_graph_agrees_with_the_real_one() {
                     if in_use && step == 1 {
                         small.keep([obj]);
                         real.keep([obj]);
+                        real.settle(usize::MAX);
                     } else {
                         small.add(obj, edges, State::Read);
                         real.add(obj, edges, State::Read);
@@ -356,19 +385,29 @@ fn small_graph_agrees_with_the_real_one() {
                 }
                 same(&small, &real);
             }
-            assert_eq!(small.members(), real.members());
+            small.begin_list();
+            real.begin_list();
+            assert!(!small.list_some(3) && !real.list_some(3));
+            let members = real.take_members();
+            let expected = small.take_members();
+            for obj in IDS {
+                assert_eq!(
+                    members.contains(&obj.addr()),
+                    expected.contains(&obj.addr())
+                );
+            }
             if case % 3 == 0 {
                 small.keep([IDS[1]]);
                 real.keep([IDS[1]]);
+                real.settle(usize::MAX);
             }
             assert_eq!(small.take_revived(), real.take_revived());
             for obj in IDS {
-                let (small, real) = (small.take_dead(obj), real.take_dead(obj));
+                let (small, real) = (small.dead(obj), real.dead(obj));
                 assert_eq!(small.is_some(), real.is_some());
                 if let (Some(small), Some(real)) = (small, real) {
                     assert_eq!(small.edges, real.edges);
                     assert_eq!(small.incoming, real.incoming);
-                    assert_eq!(small.state, real.state);
                 }
             }
         }

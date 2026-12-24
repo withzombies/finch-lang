@@ -70,7 +70,12 @@ func longest(milliseconds: Int, watch: Watch, _ call: () -> Int) -> Longest {
     var worst = 0
     var calls = 0
     var elapsed = 0
-    while watch.node != nil || elapsed < milliseconds * 1_000 {
+    // A look at the weak reference is a use of the group. A search that hears
+    // of one leaves the group to the next search, so look rarely.
+    let interval = milliseconds * 500
+    var look = 2 * interval
+    while elapsed < look || watch.node != nil {
+        if elapsed >= look { look += interval }
         let one = log.Instant.now()
         _ = call()
         worst = worst.max(log.Instant.now().elapsedMicros(since: one))

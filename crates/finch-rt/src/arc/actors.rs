@@ -3,7 +3,9 @@
 //! alive while a call is queued, running, suspended or returning a reply.
 //!
 //! [`search`] describes the steps. No task waits for a whole search: it works
-//! in short pieces next to the program. Teardown comes last, outside of the
+//! in short pieces next to the program. No worker does all of it at once
+//! either: it stops after about a millisecond and goes on at a later safe
+//! point, on any worker. Teardown comes last, outside of the
 //! search. It runs the outgoing releases. The claims reserved before prevent
 //! a recursive destruction inside the group, in any order. No user hook runs
 //! while the search holds anything.
@@ -13,14 +15,20 @@ pub(crate) mod gate;
 pub(crate) mod graph;
 pub(crate) mod search;
 
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{OnceLock, TryLockError};
 use std::time::Instant;
+
+// Kani cannot follow the locks of the system.
+#[cfg(kani)]
+use crate::kani_proofs::weak::{StateGuard as MutexGuard, StateLock as Mutex};
+#[cfg(not(kani))]
+use std::sync::{Mutex, MutexGuard};
 
 use finch_abi::{MAX_STRONG_COUNT, ObjHeader};
 
-use super::retire::{release_group, retire};
-use super::weak::{has_actor_observations, note_actors};
+use super::retire::{Retired, release_group, retire};
+use super::weak::has_actor_observations;
 pub(crate) use desk::report_note;
 pub(crate) use gate::retain_guard;
 use search::Search;
@@ -62,19 +70,94 @@ fn now_ns() -> u64 {
     u64::try_from(START.get_or_init(Instant::now).elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
+/// What one stop at a safe point may take. The worker runs no task meanwhile.
+const SLICE_NS: u64 = 1_000_000;
+
+/// The right to search, and the search that waits for its next slice.
+///
+/// Nothing is locked between two slices, and the notes stay. A task that takes
+/// one away reports without waiting. Any thread can go on with the search.
+static SEARCH: Mutex<Option<Box<Search>>> = Mutex::new(None);
+
+/// What a safe point has to know without the lock. An old value only makes it
+/// come once too often or go on a little later.
+static WAITING: AtomicU8 = AtomicU8::new(NOTHING);
+const NOTHING: u8 = 0;
+/// A search goes on when the time for it is paid.
+const PAUSED: u8 = 1;
+/// Tasks report references, or ask before they use a weak one. This should be
+/// over soon, so it does not wait for the limit on time.
+const URGENT: u8 = 2;
+
+fn try_search() -> Option<MutexGuard<'static, Option<Box<Search>>>> {
+    match SEARCH.try_lock() {
+        Ok(search) => Some(search),
+        Err(TryLockError::Poisoned(error)) => Some(error.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
+/// Keeps other searches away from a test. Only one may announce itself.
+#[cfg(any(test, feature = "kani-check"))]
+pub(crate) fn scan() -> MutexGuard<'static, Option<Box<Search>>> {
+    let mut right = SEARCH.lock().unwrap_or_else(|e| e.into_inner());
+    let retired = abandon(&mut right);
+    WAITING.store(NOTHING, Ordering::Relaxed);
+    // SAFETY: No thread can use a retired object, and the tests have no
+    // cleanup that searches.
+    // KANI: proof_actor_search_group
+    unsafe { release_group(retired) };
+    right
+}
+
+/// Ends the search that waits, if there is one. A group that is declared dead
+/// already has to be detached first.
+fn abandon(right: &mut Option<Box<Search>>) -> Vec<Retired> {
+    right.take().map_or_else(Vec::new, |mut search| {
+        while search.has_decided() && search.step() {}
+        search.finish()
+    })
+}
+
+/// Goes on with the search, or begins one, for this long. Returns the dead
+/// group as soon as the search does not need it any more.
+fn slice(right: &mut Option<Box<Search>>, nanos: u64) -> Vec<Retired> {
+    let start = now_ns();
+    let search = right.get_or_insert_with(|| Box::new(Search::everything()));
+    while search.step() {
+        if search.is_refused() || now_ns().saturating_sub(start) >= nanos {
+            let waiting = if search.is_announced() {
+                URGENT
+            } else {
+                PAUSED
+            };
+            WAITING.store(waiting, Ordering::Relaxed);
+            return search.take_retired();
+        }
+    }
+    WAITING.store(NOTHING, Ordering::Relaxed);
+    right.take().map_or_else(Vec::new, |search| search.finish())
+}
+
 /// The search at an ordinary safe point, such as a yield, the end of a task or
 /// the transfer of a value to another one. It reads everything that idle
-/// actors can reach. Programs reach such points all the time, so its cost
-/// must not depend on how often they do.
+/// actors can reach, a slice at a time. Programs reach such points all the
+/// time, so its cost must not depend on how often they do.
 pub(crate) fn collect_sometimes() -> usize {
-    if !has_actor_observations() {
+    let waiting = WAITING.load(Ordering::Relaxed);
+    if waiting == NOTHING && !has_actor_observations() {
         return 0;
     }
     let start = now_ns();
-    if !may_search(PAID_AT.load(Ordering::Relaxed), start) {
+    if waiting != URGENT && !may_search(PAID_AT.load(Ordering::Relaxed), start) {
         return 0;
     }
-    let reclaimed = collect();
+    let Some(mut right) = try_search() else {
+        return 0;
+    };
+    let retired = slice(&mut right, SLICE_NS);
+    drop(right);
+    let reclaimed = release(retired);
     let now = now_ns();
     let _ = PAID_AT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |paid_at| {
         Some(paid_after(paid_at, now, now.saturating_sub(start)))
@@ -82,21 +165,37 @@ pub(crate) fn collect_sometimes() -> usize {
     reclaimed
 }
 
-/// Search now. Concurrent collectors never wait for one another.
+/// Search now, in one go. Concurrent collectors never wait for one another.
 pub(crate) fn collect() -> usize {
-    if !has_actor_observations() {
+    if WAITING.load(Ordering::Relaxed) == NOTHING && !has_actor_observations() {
         return 0;
     }
-    let Some(right) = gate::try_scan() else {
+    let Some(mut right) = try_search() else {
         return 0;
     };
-    let mut search = Search::begin(note_actors);
-    while search.step() {}
-    let retired = search.finish();
+    let retired = search_all(&mut right);
     drop(right);
+    release(retired)
+}
+
+/// A whole search that begins now.
+fn search_all(right: &mut Option<Box<Search>>) -> Vec<Retired> {
+    // The one that waits may have missed what the caller has just let go.
+    let mut retired = abandon(right);
+    loop {
+        retired.append(&mut slice(right, u64::MAX));
+        if right.is_none() {
+            return retired;
+        }
+        // A thread is inside a retain.
+        std::thread::yield_now();
+    }
+}
+
+fn release(retired: Vec<Retired>) -> usize {
     let reclaimed = retired.len();
     // SAFETY: No thread can use a retired object. User code runs only after
-    // the search has ended.
+    // the search has ended, and without its lock.
     // KANI: proof_actor_search_group
     unsafe { release_group(retired) };
     reclaimed

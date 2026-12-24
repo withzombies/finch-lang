@@ -152,12 +152,16 @@ pub(super) fn unregister(addr: usize) -> Option<Registered> {
     entry
 }
 
-pub(super) fn visit(mut visit: impl FnMut(&mut Registered)) {
+pub(super) fn visit(shard: usize, mut visit: impl FnMut(&mut Registered)) -> bool {
+    if shard > 0 {
+        return false;
+    }
     let _guard = Shard::acquire();
     if let Some(mut entry) = get() {
         visit(&mut entry);
         put(&entry);
     }
+    true
 }
 
 pub(super) fn empty() -> bool {

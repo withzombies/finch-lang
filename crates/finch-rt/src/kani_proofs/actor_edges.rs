@@ -267,7 +267,7 @@ pub(super) fn proof_actor_edges_alias_accounting() {
 /// thread.
 fn exclusive() -> impl Drop {
     #[cfg(not(kani))]
-    return crate::arc::actors::gate::scan();
+    return crate::arc::actors::scan();
     #[cfg(kani)]
     {
         struct Alone;
@@ -483,7 +483,11 @@ fn report_one(member: bool, retained: bool) {
         if reports.contains(&obj.addr()) {
             alive.insert(obj.addr());
         }
+        true
     });
+    let Some(desk) = desk else {
+        return;
+    };
     assert!(
         alive.contains(&obj.addr()) == (member && retained),
         "a member with a new reference is alive"

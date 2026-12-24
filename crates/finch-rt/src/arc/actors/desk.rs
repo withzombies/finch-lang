@@ -20,7 +20,7 @@ use crate::kani_proofs::weak::{StateGuard as MutexGuard, StateLock as Mutex};
 #[cfg(not(kani))]
 use std::sync::{Mutex, MutexGuard};
 
-use super::gate::{Set, empty_set};
+use super::gate::Set;
 
 /// The answer to a report.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,7 +56,7 @@ static DESK: Desk = Desk {
     waiting: AtomicUsize::new(0),
     state: Mutex::new(State {
         answer: Answer::Idle,
-        addresses: empty_set(),
+        addresses: Set::new(),
     }),
 };
 
@@ -121,8 +121,8 @@ impl Session {
 
     /// Takes the desk. Before that, `keep` sets aside all that was reported.
     /// Until the result is dropped, nothing that the search still relies on
-    /// changes.
-    pub(crate) fn listen(&self, mut keep: impl FnMut(Set<usize>)) -> Quiet {
+    /// changes. Returns nothing if `keep` could not do it all in one piece.
+    pub(crate) fn listen(&self, mut keep: impl FnMut(Set<usize>) -> bool) -> Option<Quiet> {
         loop {
             // Kani has a single thread.
             while !cfg!(kani) && DESK.waiting.load(Ordering::Relaxed) > 0 {
@@ -130,11 +130,13 @@ impl Session {
             }
             let mut state = lock();
             if state.addresses.is_empty() {
-                return Quiet(state);
+                return Some(Quiet(state));
             }
             let reports = core::mem::take(&mut state.addresses);
             drop(state);
-            keep(reports);
+            if !keep(reports) {
+                return None;
+            }
         }
     }
 }

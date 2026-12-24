@@ -4491,8 +4491,8 @@
   {
     "id": "actor-leave-note",
     "path": "crates/finch-rt/src/arc/actors/search.rs",
-    "before": "            actor::forget_note(actor);\n",
-    "after": "            let _ = actor;\n",
+    "before": "        for &actor in &self.noted {\n            actor::forget_note(actor);\n",
+    "after": "        for &actor in &self.noted {\n            let _ = actor;\n",
     "harness": "kani_proofs::actor_edges::proof_actor_edges_alias_accounting",
     "expect": "take every note back"
   },

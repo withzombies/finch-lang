@@ -4,6 +4,7 @@ use super::desk::Session;
 use super::gate::{Check, parts, parts_for};
 use super::*;
 use crate::arc::rt_handle::OwnedHandle;
+use crate::arc::weak::note_some_actors;
 use crate::arc::{
     rt_alloc_obj, rt_make_shared, rt_rc_dec, rt_rc_inc, rt_weak_destroy, rt_weak_load,
     rt_weak_store,
@@ -227,7 +228,7 @@ fn a_mutex_is_read_only_while_no_task_can_own_it() {
     }
 
     let _test = ACTOR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-    let _search = gate::scan();
+    let _search = scan();
     // SAFETY: The test holds one claim on the actor and moves the claim
     // on the box into it. The pins are the only other claims.
     unsafe {
@@ -278,7 +279,9 @@ fn the_gate_has_two_parts_for_each_core() {
 fn announce(members: &[Object]) -> Check {
     let end = Instant::now() + std::time::Duration::from_secs(10);
     loop {
-        if let Some(check) = Check::begin(members.iter().map(|obj| obj.addr()).collect()) {
+        if let Some(check) =
+            Check::begin(gate::Set::from_iter(members.iter().map(|obj| obj.addr())))
+        {
             return check;
         }
         assert!(Instant::now() < end, "a retain does not end");
@@ -288,7 +291,7 @@ fn announce(members: &[Object]) -> Check {
 
 #[test]
 fn a_retain_in_any_part_defers_the_announcement() {
-    let _search = gate::scan();
+    let _search = scan();
     for part in parts() {
         let retain = part.enter();
         assert!(Check::begin(gate::Set::default()).is_none());
@@ -303,20 +306,25 @@ fn a_retain_in_any_part_defers_the_announcement() {
 
 #[test]
 fn a_reference_that_is_taken_during_a_comparison_keeps_what_it_leads_to() {
-    let _search = gate::scan();
+    let _search = scan();
     let [a, b, c] = [actor(), actor(), actor()];
     let [a, b, c] = [&a, &b, &c].map(OwnedHandle::as_ptr);
     let mut graph = graph::Graph::new(vec![a, b, c]);
     graph.add(a, &[b], graph::State::Read);
     let session = Session::open();
     let _check = announce(&[a, b, c]);
-    let _ = graph.members();
+    graph.begin_list();
+    while graph.list_some(1) {}
     // SAFETY: The handles outlive this. Each claim is returned.
     unsafe {
         rt_rc_inc(a);
         rt_rc_dec(a);
     }
-    drop(session.listen(|reports| graph.keep_reported(reports)));
+    let desk = session.listen(|reports| {
+        graph.keep_reported(reports);
+        graph.settle(usize::MAX)
+    });
+    drop(desk.unwrap());
     assert_eq!(
         graph.take_revived(),
         gate::Set::from_iter([a.addr(), b.addr()])
@@ -325,7 +333,7 @@ fn a_reference_that_is_taken_during_a_comparison_keeps_what_it_leads_to() {
 
 #[test]
 fn a_weak_reference_to_a_dead_object_is_nil_from_the_decision_on() {
-    let _search = gate::scan();
+    let _search = scan();
     let target = actor();
     let mut slot = core::ptr::null_mut();
     // SAFETY: The handle keeps the target alive, and only this thread uses
@@ -338,8 +346,11 @@ fn a_weak_reference_to_a_dead_object_is_nil_from_the_decision_on() {
         assert_eq!(found, target.as_ptr());
         rt_rc_dec(found);
         let mut reported = Vec::new();
-        let desk = session.listen(|reports| reported.extend(reports));
-        desk.decide(gate::Set::default());
+        let desk = session.listen(|reports| {
+            reported.extend(reports);
+            true
+        });
+        desk.unwrap().decide(gate::Set::default());
         // Another test may take away a note that an earlier search left.
         assert!(reported.contains(&target.as_ptr().addr()));
         assert!(rt_weak_load(&raw mut slot).is_null());
@@ -498,14 +509,18 @@ fn an_ordinary_safe_point_waits_until_earlier_searches_are_paid_for() {
         rt_actor_exit(actor);
         rt_rc_dec(actor);
     }
+    // A search of another test may still wait.
+    drop(scan());
     for _ in 0..100 {
         assert_eq!(collect_sometimes(), 0);
     }
     assert_eq!(drops.load(Ordering::SeqCst), 0);
-    PAID_AT.store(0, Ordering::SeqCst);
     // Another thread's retain can put a search off.
     let end = Instant::now() + std::time::Duration::from_secs(10);
     while drops.load(Ordering::SeqCst) == 0 && Instant::now() < end {
+        // Each slice is paid for. Miri does little in a slice, and the wait
+        // for the next one would then be longer than this test.
+        PAID_AT.store(0, Ordering::SeqCst);
         collect_sometimes();
         std::thread::yield_now();
     }
@@ -532,7 +547,7 @@ fn last_release_of_uncycled_actor_is_prompt() {
             .write(resource);
         // Entry registers this actor for collection. Keep parallel scans
         // from taking a temporary strong pin so our release is the last.
-        let _search = gate::scan();
+        let _search = scan();
         open(actor);
         rt_actor_exit(actor);
         assert_eq!(drops.load(Ordering::SeqCst), 0);
@@ -622,6 +637,10 @@ fn a_call_to_another_actor_does_not_wait_for_a_search() {
     }));
 }
 
+fn note_actors() -> Vec<Object> {
+    (0..).map_while(note_some_actors).flatten().collect()
+}
+
 /// Enough pieces to reach every phase. Under Miri each has one object.
 const STEPS: usize = if cfg!(miri) { 80 } else { 5 };
 
@@ -694,7 +713,7 @@ fn ring_through_an_array(count: usize) -> Object {
 // A task waits for one piece at most, so no piece may grow with the graph.
 #[test]
 fn a_large_array_is_read_in_pieces() {
-    let _search = gate::scan();
+    let _search = scan();
     let count = if cfg!(miri) { 40 } else { 5000 };
     let root = ring_through_an_array(count);
     let end = Instant::now() + std::time::Duration::from_secs(10);
@@ -702,7 +721,8 @@ fn a_large_array_is_read_in_pieces() {
         let mut search = Search::begin(|| vec![root]);
         let mut found = search.found();
         while search.step() {
-            assert!(search.found() - found <= search::PIECE, "one long piece");
+            let new = search.found().saturating_sub(found);
+            assert!(new <= search::PIECE, "one long piece");
             found = search.found();
         }
         // Another test may be retaining something. Then the search gives up.
@@ -717,11 +737,117 @@ fn a_large_array_is_read_in_pieces() {
     unsafe { release_group(retired) };
 }
 
+// A worker does a slice of the search and then runs tasks again. The next slice
+// goes on where this one stopped, on any thread.
+#[test]
+fn a_search_goes_on_where_it_stopped() {
+    // Other threads could go on with a search in the usual place.
+    let _right = scan();
+    let mut search = None;
+    let count = if cfg!(miri) { 40 } else { 5000 };
+    ring_through_an_array(count);
+    let end = Instant::now() + std::time::Duration::from_secs(60);
+    let mut slices = 0;
+    loop {
+        // Each slice has time for one piece.
+        let search = &mut search;
+        let retired = std::thread::scope(|scope| {
+            let one = scope.spawn(|| release(slice(search, 0)));
+            one.join().unwrap()
+        });
+        slices += 1;
+        // Another test may have dead objects too.
+        if retired > count {
+            break;
+        }
+        assert!(Instant::now() < end, "the search does not get on");
+    }
+    assert!(slices > 5, "the whole search in {slices} slices");
+}
+
+// A weak load during the last comparison is a use, so that comparison must not
+// grow with the rest of the program. Here a task looks between any two slices.
+#[test]
+fn a_small_dead_group_is_freed_although_a_task_looks_at_it() {
+    let _test = ACTOR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let count = if cfg!(miri) { 40 } else { 5000 };
+    let end = Instant::now() + std::time::Duration::from_secs(10);
+    let mut slot = core::ptr::null_mut();
+    // SAFETY: The large ring keeps its claims, and this test one more. Only
+    // this thread uses the slot.
+    unsafe {
+        // No other search may free a ring before the claims are here.
+        let right = scan();
+        let large = ring_through_an_array(count);
+        rt_rc_inc(large);
+        rt_weak_store(&raw mut slot, ring_through_an_array(3));
+        drop(right);
+        loop {
+            let mut right = SEARCH.lock().unwrap_or_else(|e| e.into_inner());
+            // Enough pieces for the small group, but not for the large one.
+            let mut retired = Vec::new();
+            for _ in 0..20 {
+                retired.append(&mut slice(&mut right, 0));
+            }
+            drop(right);
+            release(retired);
+            let found = rt_weak_load(&raw mut slot);
+            if found.is_null() {
+                break;
+            }
+            rt_rc_dec(found);
+            assert!(Instant::now() < end, "the group never dies");
+        }
+        rt_weak_destroy(&raw mut slot);
+        rt_rc_dec(large);
+        collect();
+    }
+}
+
+// The caller of an explicit search expects that it finds what died before the
+// call, also if an earlier search has not seen that.
+#[test]
+fn an_explicit_search_does_not_go_on_with_an_old_one() {
+    let _test = ACTOR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    // A thread inside a retain can end the search early.
+    let found = (0..20).any(|_| {
+        let mut right = scan();
+        let old = slice(&mut right, 0);
+        assert!(old.is_empty() && right.is_some(), "one piece is no search");
+        ring_through_an_array(3);
+        let retired = search_all(&mut right);
+        drop(right);
+        release(retired) >= 4
+    });
+    assert!(found, "a dead group stays after an explicit search");
+}
+
+// Tasks report references until the group is detached. That must not take as
+// long as the limit on time says.
+#[test]
+fn an_announced_search_does_not_wait_until_it_is_paid_for() {
+    let _test = ACTOR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let end = Instant::now() + std::time::Duration::from_secs(10);
+    let mut right = scan();
+    ring_through_an_array(if cfg!(miri) { 40 } else { 5000 });
+    while !right.as_ref().is_some_and(|search| search.is_announced()) {
+        let retired = slice(&mut right, 0);
+        assert!(retired.is_empty() && Instant::now() < end);
+    }
+    drop(right);
+    let paid_at = PAID_AT.swap(u64::MAX, Ordering::SeqCst);
+    while WAITING.load(Ordering::Relaxed) == URGENT && Instant::now() < end {
+        collect_sometimes();
+    }
+    assert_ne!(WAITING.load(Ordering::Relaxed), URGENT, "it waits");
+    PAID_AT.store(paid_at, Ordering::SeqCst);
+}
+
 // The steps cover every phase of the search. The call empties a field, which
 // frees all that the search has found so far.
 #[test]
 fn a_call_in_the_middle_of_a_search_frees_what_was_read() {
-    let _search = gate::scan();
+    let _search = scan();
     for steps in 0..STEPS {
         let root = ring_through_an_array(20);
         // SAFETY: The ring keeps the actor alive. This claim is returned.
@@ -744,7 +870,7 @@ fn a_call_in_the_middle_of_a_search_frees_what_was_read() {
 
 #[test]
 fn an_actor_that_dies_in_the_middle_of_a_search_is_not_read() {
-    let _search = gate::scan();
+    let _search = scan();
     for steps in 0..STEPS {
         // SAFETY: Each fresh actor has one claim, and the first one moves the
         // claim on the second into its field.
@@ -812,7 +938,7 @@ fn actor_with_a_mutex() -> (Object, *mut RtMutex, *mut Object) {
 // through it.
 #[test]
 fn a_lock_in_the_middle_of_a_search_frees_what_was_read() {
-    let _search = gate::scan();
+    let _search = scan();
     for steps in 0..STEPS {
         let (actor, lock, value) = actor_with_a_mutex();
         // SAFETY: The test has the claim on the actor, which holds the box.
@@ -845,7 +971,7 @@ fn searches_run_next_to_calls_locks_deaths_and_weak_references() {
     unsafe {
         let called = {
             // No search may free the ring before this thread has a claim.
-            let _search = gate::scan();
+            let _search = scan();
             OwnedHandle::retain(ring_through_an_array(3)).unwrap()
         };
         let seen = called.clone();

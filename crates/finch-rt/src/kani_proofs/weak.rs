@@ -273,7 +273,7 @@ pub(super) fn proof_weak_declared_dead() {
 fn declared_dead(member: bool, decided: bool) {
     use crate::arc::actors::{desk::Session, gate};
     #[cfg(not(kani))]
-    let _search = gate::scan();
+    let _search = crate::arc::actors::scan();
     let header = ObjHeader::new_shared(&CLASS);
     let target = (&raw const header).cast_mut();
     let mut slot: *mut WeakControlBlock = null_mut();
@@ -287,8 +287,8 @@ fn declared_dead(member: bool, decided: bool) {
         rt_weak_store(&raw mut slot, target);
         let session = Session::open();
         if let Some(_check) = gate::Check::begin(members) {
-            if decided {
-                session.listen(|_| {}).decide(gate::Set::default());
+            if decided && let Some(desk) = session.listen(|_| true) {
+                desk.decide(gate::Set::default());
             }
             let owned = rt_weak_load(&raw mut slot);
             assert!(
@@ -300,7 +300,12 @@ fn declared_dead(member: bool, decided: bool) {
             }
             if !decided {
                 let mut reported = false;
-                drop(session.listen(|reports| reported |= reports.contains(&target.addr())));
+                let desk = session.listen(|reports| {
+                    reported |= reports.contains(&target.addr());
+                    true
+                });
+                assert!(desk.is_some());
+                drop(desk);
                 assert!(reported == member, "an upgrade keeps a member alive");
             }
         } else {
@@ -320,6 +325,14 @@ fn declared_dead(member: bool, decided: bool) {
         kani::cover!(member && !decided, "report an upgrade");
         kani::cover!(!member && decided, "upgrade an unrelated object");
     }
+}
+
+/// The model has a single shard.
+fn note_all() -> Vec<*mut ObjHeader> {
+    #[cfg(kani)]
+    return weak::note_some_actors(0).unwrap_or_default();
+    #[cfg(not(kani))]
+    (0..).map_while(weak::note_some_actors).flatten().collect()
 }
 
 #[cfg_attr(kani, kani::proof)]
@@ -385,7 +398,7 @@ pub(super) fn proof_weak_actor_notes() {
         #[cfg(kani)]
         let session = crate::arc::actors::desk::Session::open();
         if noted {
-            let roots = weak::note_actors();
+            let roots = note_all();
             assert!(
                 roots.as_slice() == [target] && header.raw_count_word(Relaxed) == -1,
                 "repeat registrations give one root and no claim"
@@ -396,7 +409,12 @@ pub(super) fn proof_weak_actor_notes() {
         #[cfg(kani)]
         {
             let mut reported = false;
-            drop(session.listen(|reports| reported |= reports.contains(&target.addr())));
+            let desk = session.listen(|reports| {
+                reported |= reports.contains(&target.addr());
+                true
+            });
+            assert!(desk.is_some());
+            drop(desk);
             assert!(
                 reported == noted,
                 "the death of a noted actor is reported before its fields go"
@@ -428,7 +446,7 @@ fn scan_ordinary_class() {
     unsafe {
         rt_weak_store(&raw mut slot, target);
         assert!(!slot.is_null());
-        let roots = weak::note_actors();
+        let roots = note_all();
         assert!(
             roots.is_empty() && header.raw_count_word(Relaxed) == -1,
             "a class with a weak reference is no root"

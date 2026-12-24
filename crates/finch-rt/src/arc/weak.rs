@@ -274,11 +274,14 @@ fn unregister(addr: usize) -> Option<Registered> {
     shard.remove(&addr)
 }
 
-fn visit_registered(mut visit: impl FnMut(&mut Registered)) {
-    for shard in &weak_table().shards {
-        let mut entries = shard.lock().unwrap_or_else(|e| e.into_inner());
-        entries.values_mut().for_each(&mut visit);
-    }
+/// Goes through one shard of the table. Returns false if there is none.
+fn visit_registered(shard: usize, mut visit: impl FnMut(&mut Registered)) -> bool {
+    let Some(shard) = weak_table().shards.get(shard) else {
+        return false;
+    };
+    let mut entries = shard.lock().unwrap_or_else(|e| e.into_inner());
+    entries.values_mut().for_each(&mut visit);
+    true
 }
 
 /// Decrements a [`WeakControlBlock`]'s `weak_refs` count and frees the block
@@ -551,17 +554,18 @@ pub(crate) fn has_actor_observations() -> bool {
     COUNTS.actors.load(Ordering::Acquire) != 0
 }
 
-/// Leaves a note on each registered actor and returns the actors. They are
-/// not held. One that dies takes its note out of the table and reports it
-/// before it loses a field, so the caller must look for reports before it
-/// reads any of them.
-pub(crate) fn note_actors() -> Vec<*mut ObjHeader> {
+/// Leaves a note on each registered actor in one shard of the table and
+/// returns these actors, or nothing after the last shard. They are not held.
+/// One that dies takes its note out of the table and reports it before it
+/// loses a field, so the caller must look for reports before it reads any of
+/// them.
+pub(crate) fn note_some_actors(shard: usize) -> Option<Vec<*mut ObjHeader>> {
     let mut roots = Vec::new();
-    visit_registered(|entry| {
+    visit_registered(shard, |entry| {
         if entry.actor {
             entry.noted = true;
             roots.push(entry.target);
         }
-    });
-    roots
+    })
+    .then_some(roots)
 }

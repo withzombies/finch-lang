@@ -20,7 +20,7 @@
 
 use std::sync::atomic::Ordering;
 
-use super::desk::Session;
+use super::desk::{Quiet, Session};
 use super::gate::Check;
 #[cfg(not(kani))]
 use super::graph::Graph;
@@ -28,6 +28,7 @@ use super::graph::State;
 use super::{Object, retire};
 use crate::arc::cycles::collect_child_edge;
 use crate::arc::retire::Retired;
+use crate::arc::weak::note_some_actors;
 use crate::collections::visit::visit_some;
 #[cfg(kani)]
 use crate::kani_proofs::graph::{Graph, list};
@@ -47,38 +48,78 @@ const OBJECT: usize = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Phase {
+    /// Leave notes on the registered actors.
+    Roots,
     Read,
+    /// Compare the counts, so that few objects have to be announced.
     Compare,
+    /// List what looks dead, and announce it.
+    List,
+    /// Compare the counts of these again, while tasks report references. This
+    /// must be over soon: a task that loads a weak reference meanwhile keeps
+    /// the group for another search.
     Confirm,
+    Decide,
     Detach,
+    /// Free the memory of the search and take the notes back.
+    Clear,
     Done,
+}
+
+/// How many announcements a search tries. Then it ends, and the next search
+/// finds the same group again.
+const REFUSALS: u8 = 10;
+
+enum Announced {
+    Yes,
+    NothingDead,
+    /// A thread stays inside a retain.
+    Refused,
 }
 
 pub(crate) struct Search {
     graph: Graph,
-    /// The next object in this phase.
+    /// The next object in this phase, or shard of the table of actors.
     at: usize,
     phase: Phase,
     /// The actors with a note in the table of turns.
     noted: Vec<usize>,
     retired: Vec<Retired>,
+    /// How often a retain was in the way of the last comparison.
+    refusals: u8,
+    refused: bool,
     // Dropped in this order. Tasks stop reporting references before the desk
     // closes.
     check: Option<Check>,
-    session: Session,
+    session: Option<Session>,
 }
 
+// SAFETY: Whoever has the lock around a search is the only one to use it. The
+// objects behind its addresses are shared, and it reads them only while the
+// notes and the desk keep them as they are. That holds on any thread.
+// KANI: proof_actor_search_group
+unsafe impl Send for Search {}
+
 impl Search {
-    /// `roots` leaves notes in the table of actors and returns the actors. The
-    /// desk is open by then.
+    /// A search from every registered actor.
+    pub(crate) fn everything() -> Self {
+        let mut search = Self::begin(list);
+        search.phase = Phase::Roots;
+        search
+    }
+
+    /// A search from these actors. `roots` leaves notes in the table of actors
+    /// and returns them. The desk is open by then.
     pub(crate) fn begin(roots: impl FnOnce() -> Vec<Object>) -> Self {
-        let session = Session::open();
+        let session = Some(Session::open());
         Self {
             graph: Graph::new(roots()),
             at: 0,
             phase: Phase::Read,
             noted: list(),
             retired: list(),
+            refusals: 0,
+            refused: false,
             check: None,
             session,
         }
@@ -86,50 +127,119 @@ impl Search {
 
     /// Does one piece. Returns whether the search goes on.
     pub(crate) fn step(&mut self) -> bool {
+        self.refused = false;
         let more = match self.phase {
+            Phase::Roots => self.roots(),
             Phase::Read => self.read(),
-            Phase::Compare | Phase::Confirm => self.compare(),
+            Phase::Compare => self.compare(Graph::at),
+            Phase::Confirm => self.compare(Graph::candidate),
+            Phase::List => self.list(),
+            Phase::Decide => !self.decide(),
             Phase::Detach => self.detach(),
+            Phase::Clear => self.clear(),
             Phase::Done => return false,
         };
         if !more {
             self.at = 0;
             self.phase = match self.phase {
+                Phase::Roots => Phase::Read,
                 Phase::Read => Phase::Compare,
                 Phase::Compare => {
-                    if self.announce() {
-                        Phase::Confirm
-                    } else {
-                        Phase::Done
+                    self.graph.begin_list();
+                    Phase::List
+                }
+                Phase::List => match self.announce() {
+                    Announced::Yes => Phase::Confirm,
+                    Announced::NothingDead => Phase::Clear,
+                    Announced::Refused => {
+                        self.refused = true;
+                        self.refusals += 1;
+                        if self.refusals < REFUSALS {
+                            self.graph.begin_list();
+                            Phase::List
+                        } else {
+                            Phase::Clear
+                        }
                     }
-                }
-                Phase::Confirm => {
-                    self.decide();
-                    Phase::Detach
-                }
-                Phase::Detach | Phase::Done => Phase::Done,
+                },
+                Phase::Confirm => Phase::Decide,
+                Phase::Decide => Phase::Detach,
+                Phase::Detach => Phase::Clear,
+                Phase::Clear | Phase::Done => Phase::Done,
             };
+            if self.phase == Phase::Clear {
+                // The search reads nothing any more. In this order, tasks stop
+                // reporting references before the desk closes.
+                self.check = None;
+                self.session = None;
+            }
         }
         true
     }
 
-    /// Begins the last comparison, if anything can be dead. A thread that
-    /// stays inside a retain ends the search. The next one finds the same
-    /// group again.
-    fn announce(&mut self) -> bool {
-        let members = self.graph.members();
-        if members.is_empty() {
+    fn roots(&mut self) -> bool {
+        let Some(roots) = note_some_actors(self.at) else {
             return false;
+        };
+        self.graph.add_roots(roots);
+        self.at += 1;
+        true
+    }
+
+    /// Takes the desk once everything that was reported is set aside, with all
+    /// that it leads to. Returns nothing if that needs another piece.
+    fn listen(&mut self) -> Option<Quiet> {
+        if !self.graph.settle(PIECE) {
+            return None;
+        }
+        self.session.as_ref()?.listen(|reports| {
+            self.graph.keep_reported(reports);
+            self.graph.settle(PIECE)
+        })
+    }
+
+    fn list(&mut self) -> bool {
+        !self.graph.settle(PIECE) || self.graph.list_some(PIECE)
+    }
+
+    /// Begins the last comparison, if anything can be dead.
+    fn announce(&mut self) -> Announced {
+        let members = self.graph.take_members();
+        if members.is_empty() {
+            return Announced::NothingDead;
         }
         self.check = Check::begin(members);
+        if self.check.is_some() {
+            Announced::Yes
+        } else {
+            Announced::Refused
+        }
+    }
+
+    /// Whether the last step met a thread inside a retain. It is probably
+    /// waiting for a processor, so trying again at once is of no use.
+    pub(crate) fn is_refused(&self) -> bool {
+        self.refused
+    }
+
+    /// Whether tasks have to report the references that they take.
+    pub(crate) fn is_announced(&self) -> bool {
         self.check.is_some()
     }
 
-    fn decide(&mut self) {
-        let desk = self
-            .session
-            .listen(|reports| self.graph.keep_reported(reports));
+    /// Whether the search has declared a group dead that it still has to
+    /// detach.
+    pub(crate) fn has_decided(&self) -> bool {
+        self.phase == Phase::Detach
+    }
+
+    /// Returns false if a report has to be followed first.
+    fn decide(&mut self) -> bool {
+        let Some(desk) = self.listen() else {
+            return false;
+        };
         desk.decide(self.graph.take_revived());
+        true
     }
 
     /// The search from the first comparison on, with a chance to get in its way
@@ -146,12 +256,14 @@ impl Search {
             self.graph.add(obj, edges, State::Read);
         }
         before(Phase::Compare);
-        self.whole(Self::compare);
+        self.whole(|search| search.compare(Graph::at));
+        self.graph.begin_list();
+        self.whole(Self::list);
         before(Phase::Confirm);
-        if self.announce() {
-            self.whole(Self::compare);
+        if matches!(self.announce(), Announced::Yes) {
+            self.whole(|search| search.compare(Graph::candidate));
             before(Phase::Detach);
-            self.decide();
+            self.whole(|search| !search.decide());
             self.whole(Self::detach);
         }
         self.finish()
@@ -169,13 +281,9 @@ impl Search {
     }
 
     fn read(&mut self) -> bool {
-        // The last object of a piece may exceed it by its own fields.
-        self.graph.make_room(self.at, 2 * PIECE);
-        let desk = self
-            .session
-            .listen(|reports| self.graph.keep_reported(reports));
-        #[cfg(test)]
-        let capacity = self.graph.capacity();
+        let Some(desk) = self.listen() else {
+            return true;
+        };
         let mut room = PIECE;
         let mut edges = list();
         while room >= OBJECT {
@@ -192,7 +300,13 @@ impl Search {
                 let next = unsafe { self.read_fields(obj, from, room, &mut edges) };
                 room = room.saturating_sub(edges.len());
                 match next {
-                    Found::InUse => self.graph.keep([obj]),
+                    Found::InUse => {
+                        self.graph.keep([obj]);
+                        // An array may have been read in part.
+                        if !self.graph.settle(room) {
+                            break;
+                        }
+                    }
                     Found::Until(next) => {
                         self.graph.add(obj, &edges, State::Unread(next));
                         break;
@@ -202,12 +316,6 @@ impl Search {
             }
             self.at += 1;
         }
-        #[cfg(test)]
-        assert_eq!(
-            self.graph.capacity(),
-            capacity,
-            "grew while holding the desk"
-        );
         drop(desk);
         true
     }
@@ -277,13 +385,16 @@ impl Search {
         next.map_or(Found::All, Found::Until)
     }
 
-    fn compare(&mut self) -> bool {
-        let desk = self
-            .session
-            .listen(|reports| self.graph.keep_reported(reports));
+    /// Looks at the counts of the objects that `pick` gives.
+    fn compare(&mut self, pick: impl Fn(&Graph, usize) -> Option<Object>) -> bool {
+        let Some(desk) = self.listen() else {
+            return true;
+        };
         let mut claimed = list();
+        let mut more = true;
         for _ in 0..PIECE / OBJECT {
-            let Some(obj) = self.graph.at(self.at) else {
+            let Some(obj) = pick(&self.graph, self.at) else {
+                more = false;
                 break;
             };
             self.at += 1;
@@ -298,31 +409,50 @@ impl Search {
         }
         drop(desk);
         self.graph.keep(claimed);
-        self.at < self.graph.len()
+        more
     }
 
     fn detach(&mut self) -> bool {
         for _ in 0..PIECE / OBJECT {
-            let Some(obj) = self.graph.at(self.at) else {
+            let Some(obj) = self.graph.candidate(self.at) else {
                 return false;
             };
             self.at += 1;
-            if let Some(node) = self.graph.take_dead(obj) {
+            if let Some(dead) = self.graph.dead(obj) {
                 // SAFETY: The decision proved that no claim, turn or weak
                 // reference from outside can reach this group. Tasks still ask
                 // the desk before they use a weak one.
                 // KANI: proof_actor_search_group
                 self.retired
-                    .push(unsafe { retire(obj, node.incoming, node.edges) });
+                    .push(unsafe { retire(obj, dead.incoming, dead.edges) });
             }
         }
         true
+    }
+
+    fn clear(&mut self) -> bool {
+        for _ in 0..PIECE / OBJECT {
+            if let Some(actor) = self.noted.pop() {
+                actor::forget_note(actor);
+            }
+        }
+        self.graph.clear_some(PIECE) || !self.noted.is_empty()
     }
 
     /// How many objects the search has found.
     #[cfg(test)]
     pub(super) fn found(&self) -> usize {
         self.graph.len()
+    }
+
+    /// The dead group, once the search does not need it any more. Only the
+    /// memory of the search is left then.
+    pub(crate) fn take_retired(&mut self) -> Vec<Retired> {
+        if matches!(self.phase, Phase::Clear | Phase::Done) {
+            core::mem::take(&mut self.retired)
+        } else {
+            list()
+        }
     }
 
     /// Ends the search and returns the dead group for teardown.

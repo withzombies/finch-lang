@@ -31,30 +31,63 @@
 //! for anything that could suspend the task.
 
 use std::cell::Cell;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
-use std::sync::{OnceLock, TryLockError};
 
+/// The addresses that tasks report. A tree never moves all its entries, and an
+/// empty one can be a constant.
 #[cfg(not(kani))]
-use std::sync::{Mutex, MutexGuard};
-
-// Kani cannot follow the locks of the system.
-#[cfg(kani)]
-use crate::kani_proofs::weak::{StateGuard as MutexGuard, StateLock as Mutex};
+pub(crate) use std::collections::BTreeSet as Set;
 
 #[cfg(kani)]
-pub(crate) use crate::kani_proofs::graph::Addresses as Set;
-#[cfg(not(kani))]
-use std::hash::{BuildHasherDefault, DefaultHasher};
+pub(crate) use crate::kani_proofs::graph::{Addresses as Set, Addresses as List};
 
-/// The hasher needs no random seed, so the set of the desk can be a constant.
+/// Addresses in order, for tasks to look up.
 #[cfg(not(kani))]
-pub(crate) type Set<T> = std::collections::HashSet<T, BuildHasherDefault<DefaultHasher>>;
+pub(crate) struct List(super::graph::Chunks<usize>);
 
-pub(super) const fn empty_set() -> Set<usize> {
-    #[cfg(kani)]
-    return Set::new();
-    #[cfg(not(kani))]
-    Set::with_hasher(BuildHasherDefault::new())
+#[cfg(not(kani))]
+impl Default for List {
+    fn default() -> Self {
+        Self(super::graph::Chunks::new())
+    }
+}
+
+#[cfg(not(kani))]
+impl List {
+    /// Each address must be greater than the last one.
+    pub(crate) fn push(&mut self, addr: usize) {
+        self.0.push(addr);
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.len() == 0
+    }
+
+    pub(crate) fn contains(&self, addr: &usize) -> bool {
+        let (mut from, mut until) = (0, self.0.len());
+        while from < until {
+            let middle = from + (until - from) / 2;
+            match self.0.get(middle).map(|found| found.cmp(addr)) {
+                Some(std::cmp::Ordering::Less) => from = middle + 1,
+                Some(std::cmp::Ordering::Greater) => until = middle,
+                Some(std::cmp::Ordering::Equal) => return true,
+                None => return false,
+            }
+        }
+        false
+    }
+}
+
+#[cfg(any(test, all(feature = "kani-check", not(kani))))]
+impl From<Set<usize>> for List {
+    fn from(addresses: Set<usize>) -> Self {
+        let mut list = Self::default();
+        for addr in addresses {
+            list.push(addr);
+        }
+        list
+    }
 }
 
 use super::desk;
@@ -85,13 +118,12 @@ const TRIES: usize = if cfg!(kani) { 1 } else { 200 };
 /// only while nobody can read. The alignment keeps the words that others
 /// change away from it.
 #[repr(align(128))]
-struct Members(AtomicPtr<Set<usize>>);
+struct Members(AtomicPtr<List>);
 
 // Keep all of this in one object. In Kani 0.68 on macOS an isolated atomic
 // with the value zero was reused as RawVec's immutable zero-capacity constant
 // in the CBMC model.
 struct Gate {
-    scan: Mutex<()>,
     // The number of threads that have a part.
     entrants: AtomicUsize,
     parts: [Part; MAX_PARTS],
@@ -99,30 +131,14 @@ struct Gate {
 }
 
 static GATE: Gate = Gate {
-    scan: Mutex::new(()),
     entrants: AtomicUsize::new(0),
     parts: [const { Part(AtomicUsize::new(0)) }; MAX_PARTS],
     members: Members(AtomicPtr::new(core::ptr::null_mut())),
 };
 
-/// The right to search. There is one search at a time, and nobody waits.
-pub(super) fn try_scan() -> Option<MutexGuard<'static, ()>> {
-    match GATE.scan.try_lock() {
-        Ok(scan) => Some(scan),
-        Err(TryLockError::Poisoned(error)) => Some(error.into_inner()),
-        Err(TryLockError::WouldBlock) => None,
-    }
-}
-
-/// Keeps other searches away from a test. Only one may announce itself.
-#[cfg(any(test, feature = "kani-check"))]
-pub(crate) fn scan() -> MutexGuard<'static, ()> {
-    GATE.scan.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 impl Members {
     /// Returns false while a task may still read the list of the last search.
-    fn publish(&self, members: Set<usize>) -> bool {
+    fn publish(&self, members: List) -> bool {
         if !self.release() {
             return false;
         }
@@ -322,8 +338,8 @@ pub(crate) struct Check {
 
 impl Check {
     /// Returns nothing if a thread stays inside one of the parts.
-    pub(crate) fn begin(members: Set<usize>) -> Option<Self> {
-        if !GATE.members.publish(members) {
+    pub(crate) fn begin(members: impl Into<List>) -> Option<Self> {
+        if !GATE.members.publish(members.into()) {
             return None;
         }
         // Dropping this takes the bits away again, also after giving up.
