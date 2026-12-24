@@ -163,7 +163,8 @@ fn tasks_that_start_one_by_one_are_spread_evenly() {
 }
 
 /// Workers that are busy with a start do not count as free, so a burst has no
-/// strict bound. Add up several.
+/// strict bound. Add up several. An even spread gives 70, 100 runs gave 71 to 104, and
+/// without the rule they gave 220 to 466.
 #[test]
 fn a_burst_is_spread_over_all_workers() {
     let mut most = 0;
@@ -176,7 +177,7 @@ fn a_burst_is_spread_over_all_workers() {
         most += counts.iter().max().unwrap();
         tasks.end(&rt, |_| true);
     }
-    assert!(most <= 90, "the fullest worker has {most} of 500 tasks");
+    assert!(most <= 150, "the fullest worker has {most} of 500 tasks");
 }
 
 #[test]
