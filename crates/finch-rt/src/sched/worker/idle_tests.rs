@@ -12,7 +12,7 @@
 
 use std::collections::HashSet;
 
-use super::spread::{Fewest, may_start};
+use super::spread::{Owned, is_near, leaves_to};
 
 const WORKERS: usize = 3;
 const PRODUCERS: usize = 2;
@@ -35,9 +35,10 @@ enum Step {
     /// Look for the sleeping worker with the fewest tasks.
     Sleeper,
     /// Ask whether `worker` may start a task: read the phase of each worker, then
-    /// its tasks. The first round is for the live ones, the second for the busy.
-    Phase(Ask, usize, usize, Fewest),
-    Tasks(Ask, usize, usize, Fewest),
+    /// its tasks. The first round finds the fewest live ones, and the second
+    /// compares the workers near to that.
+    Phase(Ask, usize, usize, usize),
+    Tasks(Ask, usize, usize, usize),
     TakePlace(usize),
     Wake(usize),
     GiveBack,
@@ -98,6 +99,13 @@ impl State {
         }
     }
 
+    fn owned(&self, worker: usize) -> Owned {
+        Owned {
+            live: self.live[worker],
+            busy: self.busy[worker],
+        }
+    }
+
     fn end_search(&mut self, who: usize) {
         if self.searches[who] {
             self.searches[who] = false;
@@ -129,7 +137,7 @@ impl State {
 
 impl Step {
     fn ask(ask: Ask, worker: usize) -> Self {
-        Self::Phase(ask, worker, 0, Fewest::ANY)
+        Self::Phase(ask, worker, 0, usize::MAX)
     }
 }
 
@@ -177,18 +185,21 @@ fn step(s: &State, who: usize, fault: Fault) -> Vec<State> {
             }
             Step::Done
         }
+        Step::Sleeper if s.searching > 0 && s.asleep.contains(&true) => s.after_wake(who),
         Step::Sleeper => {
             let asleep = || (0..WORKERS).filter(|w| s.asleep[*w]);
-            let live = asleep().map(|w| s.live[w]).min().unwrap_or_default();
-            let near = asleep().filter(|w| may_start(s.live[*w], live));
+            let fewest = asleep().map(|w| s.live[w]).min().unwrap_or_default();
+            let near = asleep().filter(|w| is_near(s.live[*w], fewest));
             match near.min_by_key(|w| (s.busy[*w], s.live[*w])) {
                 Some(best) => Step::ask(Ask::Wake, best),
                 None => s.after_wake(who),
             }
         }
-        Step::Phase(ask, worker, other, fewest) if other == 2 * WORKERS => {
-            let may = fewest.allows(s.live[worker], s.busy[worker]);
-            n.answer(who, ask, worker, may, fault)
+        Step::Phase(ask, worker, other, _) if other == 2 * WORKERS => {
+            n.answer(who, ask, worker, true, fault)
+        }
+        Step::Phase(ask, worker, WORKERS, fewest) if !is_near(s.live[worker], fewest) => {
+            n.answer(who, ask, worker, false, fault)
         }
         Step::Phase(ask, worker, other, fewest)
             if other % WORKERS != worker && s.running[other % WORKERS] =>
@@ -196,14 +207,16 @@ fn step(s: &State, who: usize, fault: Fault) -> Vec<State> {
             Step::Phase(ask, worker, other + 1, fewest)
         }
         Step::Phase(ask, worker, other, fewest) => Step::Tasks(ask, worker, other, fewest),
+        Step::Tasks(ask, worker, other, fewest) if other < WORKERS => {
+            Step::Phase(ask, worker, other + 1, fewest.min(s.live[other]))
+        }
         Step::Tasks(ask, worker, other, fewest) => {
-            let (live, busy) = (s.live[other % WORKERS], s.busy[other % WORKERS]);
-            let fewest = if other < WORKERS {
-                fewest.with_live(live)
+            let other_tasks = s.owned(other % WORKERS);
+            if is_near(other_tasks.live, fewest) && leaves_to(s.owned(worker), other_tasks) {
+                n.answer(who, ask, worker, false, fault)
             } else {
-                fewest.with_busy(live, busy)
-            };
-            Step::Phase(ask, worker, other + 1, fewest)
+                Step::Phase(ask, worker, other + 1, fewest)
+            }
         }
         Step::TakePlace(target) if s.searching == 0 => {
             n.searching = 1;

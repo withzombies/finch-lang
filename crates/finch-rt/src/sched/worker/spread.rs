@@ -3,78 +3,85 @@
 //!
 //! Queue lengths and idle threads say nothing here. The tasks of a server wait
 //! nearly all the time, and so the worker of its accept loop looks as free as
-//! the others while it owns nearly every connection. What counts first is how
-//! many live tasks each worker owns.
+//! the others while it owns nearly every connection. What counts is how many
+//! tasks each worker owns.
 //!
-//! Workers with about as many live tasks can still differ, because a task that
-//! runs every few milliseconds costs more than one that waits for an hour. So
-//! among those the one with the fewest busy tasks starts the new one.
+//! But a task that runs every few milliseconds costs more than one that waits
+//! for an hour. So the worker with the fewest busy tasks starts the new one, and
+//! the live tasks decide if the busy ones are about even. Whatever the busy ones
+//! are, no worker gets far ahead of the others in live tasks.
 
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-/// Whether a worker that owns `own` live tasks may start one more, although a
-/// free worker owns only `other`. Busy tasks are compared in the same way.
+/// Whether a worker that owns `own` tasks may start one more, although a free
+/// worker owns only `other`.
 ///
 /// It may be ahead by one, and by an eighth of a larger number. So a parent and
 /// its short child stay together without waking another thread, and a small
 /// difference between crowded workers does not send every short task away.
-/// After the start the worker owns at most `other + other / 8 + 2`.
 #[cfg_attr(kani, kani::ensures(|may: &bool| *may
     == (own as u128 <= other as u128 + other as u128 / 8 + 1)))]
 pub(crate) fn may_start(own: usize, other: usize) -> bool {
     own <= other.saturating_add(other / 8).saturating_add(1)
 }
 
-/// The fewest tasks that a free worker has. Ask every worker for its live
-/// tasks first, and then for its busy ones. Only those that are close to the
-/// fewest live tasks count in the second round, so waiting tasks stay even too.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Fewest {
-    live: usize,
-    busy: usize,
+/// Whether a worker with `own` live tasks can get another one at all, if some
+/// free worker has only `fewest`. It may be ahead by one and by half of that.
+/// So a worker cannot collect tasks without end just because they are quiet.
+#[cfg_attr(kani, kani::ensures(|near: &bool| *near
+    == (own as u128 <= fewest as u128 + fewest as u128 / 2 + 1)))]
+pub(crate) fn is_near(own: usize, fewest: usize) -> bool {
+    own <= fewest.saturating_add(fewest / 2).saturating_add(1)
 }
 
-impl Fewest {
-    pub(crate) const ANY: Self = Self {
-        live: usize::MAX,
-        busy: usize::MAX,
-    };
+/// The tasks of one worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub(crate) struct Owned {
+    pub(crate) live: usize,
+    pub(crate) busy: usize,
+}
 
-    pub(crate) fn live(self) -> usize {
-        self.live
-    }
-
-    pub(crate) fn with_live(self, live: usize) -> Self {
-        let live = self.live.min(live);
-        Self { live, ..self }
-    }
-
-    pub(crate) fn with_busy(self, live: usize, busy: usize) -> Self {
-        let counts = may_start(live, self.live);
-        let busy = if counts {
-            self.busy.min(busy)
-        } else {
-            self.busy
-        };
-        Self { busy, ..self }
-    }
-
-    /// Whether a worker with these tasks may start one more. Of the workers
-    /// that were asked, at least one always may.
-    pub(crate) fn allows(self, live: usize, busy: usize) -> bool {
-        may_start(live, self.live) && may_start(busy, self.busy)
-    }
+/// Whether a worker leaves a new task to a free one, if both are near the fewest
+/// live tasks. The other one never has more busy tasks. So two workers cannot
+/// leave a task to each other, nor can several in a circle.
+#[cfg_attr(kani, kani::ensures(|leaves: &bool| *leaves == (other.busy <= own.busy
+    && !(may_start(own.busy, other.busy) && may_start(own.live, other.live)))))]
+pub(crate) fn leaves_to(own: Owned, other: Owned) -> bool {
+    other.busy <= own.busy && !(may_start(own.busy, other.busy) && may_start(own.live, other.live))
 }
 
 /// A task that runs in one window after the other is busy, and so is a new one
 /// until the end of the next window. A timer of once a second never is.
 const WINDOW: Duration = Duration::from_millis(100);
 
-/// The number of the window `since` the runtime began. It stops growing after
-/// 13 years, and then only the live tasks count.
-pub(super) fn window(since: Duration) -> u32 {
-    u32::try_from(since.as_millis() / WINDOW.as_millis()).unwrap_or(u32::MAX)
+/// The window a worker is in. It counts from the start of the runtime and stops
+/// growing after 13 years, and then only the live tasks count.
+pub(super) struct Windows {
+    began: Instant,
+    now: u32,
+    /// Most switches between tasks only compare the time with this.
+    ends: Instant,
+}
+
+impl Windows {
+    pub(super) fn new(began: Instant) -> Self {
+        Self {
+            began,
+            now: 0,
+            ends: began + WINDOW,
+        }
+    }
+
+    pub(super) fn at(&mut self, time: Instant) -> u32 {
+        if time >= self.ends {
+            let since = time.duration_since(self.began).as_millis() / WINDOW.as_millis();
+            self.now = u32::try_from(since).unwrap_or(u32::MAX);
+            self.ends = self.began + WINDOW * self.now.saturating_add(1);
+        }
+        self.now
+    }
 }
 
 /// What a worker remembers about one of its tasks. Only that worker writes it.
@@ -235,38 +242,49 @@ impl Load {
         }
     }
 
-    fn set_recent(&self, old: Recent, new: Recent) {
-        if old != new {
-            let word =
-                u64::from(new.window) << 32 | u64::from(new.before) << 16 | u64::from(new.began);
-            self.recent.store(word, Ordering::Relaxed);
-            self.now.store(new.now, Ordering::Relaxed);
+    fn set_recent(&self, new: Recent) {
+        let word = u64::from(new.window) << 32 | u64::from(new.before) << 16 | u64::from(new.began);
+        self.recent.store(word, Ordering::Relaxed);
+        self.now.store(new.now, Ordering::Relaxed);
+    }
+
+    /// The tasks here, if `newest` is the last window in which any worker ran.
+    pub(super) fn owned(&self, newest: u32) -> Owned {
+        Owned {
+            live: self.live(),
+            busy: self.recent().busy(newest),
         }
     }
 
     /// The last window in which this worker ran a task.
     pub(super) fn window(&self) -> u32 {
-        self.recent().window
+        (self.recent.load(Ordering::Relaxed) >> 32) as u32
     }
 
-    pub(super) fn task_runs(&self, starts: bool, runs: &AtomicU64, window: u32) {
-        if starts {
-            self.live.store(self.live() + 1, Ordering::Relaxed);
-        }
+    pub(super) fn task_starts(&self, runs: &AtomicU64, window: u32) {
+        self.live.store(self.live() + 1, Ordering::Relaxed);
+        self.count(None, runs, window);
+    }
+
+    /// A task runs again. Nothing changes if it has already run in this window.
+    pub(super) fn task_resumes(&self, runs: &AtomicU64, window: u32) {
         let last = Runs::unpack(runs.load(Ordering::Relaxed));
-        let old = self.recent();
-        let (new, next) = old.run((!starts).then_some(last), window);
-        self.set_recent(old, new);
-        if starts || next != last {
-            runs.store(next.pack(), Ordering::Relaxed);
+        if last.window != window {
+            self.count(Some(last), runs, window);
         }
+    }
+
+    fn count(&self, last: Option<Runs>, runs: &AtomicU64, window: u32) {
+        let (recent, next) = self.recent().run(last, window);
+        self.set_recent(recent);
+        runs.store(next.pack(), Ordering::Relaxed);
     }
 
     pub(super) fn task_ended(&self, runs: &AtomicU64) {
         self.live
             .store(self.live().saturating_sub(1), Ordering::Relaxed);
-        let old = self.recent();
-        self.set_recent(old, old.end(Runs::unpack(runs.load(Ordering::Relaxed))));
+        let last = Runs::unpack(runs.load(Ordering::Relaxed));
+        self.set_recent(self.recent().end(last));
     }
 
     /// Whoever published a task and then still reads an earlier phase comes
@@ -332,11 +350,13 @@ fn busy_tasks_are_counted_as_defined() {
 #[test]
 fn a_slow_timer_is_not_busy_and_a_fast_one_is() {
     let busy_after = |every: u64, count: usize| {
+        let began = Instant::now();
+        let mut windows = Windows::new(began);
         let mut recent = Recent::default();
         let mut runs = vec![None; count];
         for ms in (0..5_000).step_by(every as usize) {
             for one in &mut runs {
-                let (next, last) = recent.run(*one, window(Duration::from_millis(ms)));
+                let (next, last) = recent.run(*one, windows.at(began + Duration::from_millis(ms)));
                 (recent, *one) = (next, Some(last));
             }
         }

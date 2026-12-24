@@ -20,13 +20,12 @@ func loadProfile(_ id: Int) -> Result<Profile, StoreError> {
 When a green thread waits on a socket, timer, mutex, or child task, it parks cooperatively and lets other ready green threads run on the same worker thread.
 
 A task stays on the worker where it first runs. So Finch looks at how many
-live tasks each worker has when a new one starts. If a worker already has more
-than its share, it leaves the new task to a free worker with fewer. Among
-workers with about as many, it prefers the one with the fewest tasks that ran
-in the last moments. So thousands of quiet tasks do not hide the busy ones. A server
-that starts a task for each connection therefore uses every core, even if the
-connections arrive one by one and wait most of the time. You do not have to
-deal them out yourself.
+tasks each worker has when a new one starts, and how many of them ran in the
+last moments. If a worker already has more than its share, it leaves the new
+task to a free worker with fewer. A server that starts a task for each
+connection therefore uses every core, even if the connections arrive one by one
+and thousands of other tasks wait most of the time. You do not have to deal them
+out yourself.
 
 An [imported Rust `async fn`](rust-futures.md) works the same way for the
 Finch caller. When Rust returns `Pending`, Finch can park just that task.

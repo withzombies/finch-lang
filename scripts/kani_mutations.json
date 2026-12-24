@@ -3962,20 +3962,28 @@
     "expect": "|may: &bool| *may == (own as u128 <= other as u128 + other as u128 / 8 + 1)"
   },
   {
-    "id": "spread-busy-of-full-workers",
+    "id": "spread-live-limit",
     "path": "crates/finch-rt/src/sched/worker/spread.rs",
-    "before": "let busy = if counts { self.busy.min(busy) } else { self.busy };",
-    "after": "let busy = self.busy.min(busy);",
+    "before": "own <= fewest.saturating_add(fewest / 2).saturating_add(1)",
+    "after": "own <= fewest.saturating_add(fewest / 2)",
+    "harness": "kani_proofs::task_contracts::proof_live_task_limit_contract",
+    "expect": "|near: &bool| *near == (own as u128 <= fewest as u128 + fewest as u128 / 2 + 1)"
+  },
+  {
+    "id": "spread-leave-to-busier",
+    "path": "crates/finch-rt/src/sched/worker/spread.rs",
+    "before": "    other.busy <= own.busy && !(",
+    "after": "    !(",
     "harness": "kani_proofs::task_contracts::proof_some_worker_starts_a_new_task",
     "expect": "some worker takes the task"
   },
   {
     "id": "spread-ignore-live",
     "path": "crates/finch-rt/src/sched/worker/spread.rs",
-    "before": "may_start(live, self.live) && may_start(busy, self.busy)",
-    "after": "may_start(busy, self.busy)",
-    "harness": "kani_proofs::task_contracts::proof_some_worker_starts_a_new_task",
-    "expect": "too many tasks"
+    "before": "&& !(may_start(own.busy, other.busy) && may_start(own.live, other.live))\n}",
+    "after": "&& !may_start(own.busy, other.busy)\n}",
+    "harness": "kani_proofs::task_contracts::proof_leave_task_contract",
+    "expect": "|leaves: &bool| *leaves == (other.busy <= own.busy && !(may_start(own.busy, other.busy) && may_start(own.live, other.live)))"
   },
   {
     "id": "nesting-count-wraps",

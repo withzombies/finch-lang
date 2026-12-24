@@ -42,7 +42,7 @@ use crate::sync::bridge::Seat;
 pub(crate) mod queues;
 pub(crate) mod spread;
 use queues::{Dispatch, LocalQueues, peer_order};
-use spread::{Fewest, Load, Phase, may_start};
+use spread::{Load, Phase, Windows, is_near, leaves_to, may_start};
 
 const STEAL_BATCH_LIMIT: usize = 16;
 const GLOBAL_POLL_CADENCE: usize = 8;
@@ -659,15 +659,23 @@ impl RuntimeInner {
             self.workers()
                 .filter(|w| w.index == worker.index || w.load.can_take(permit_is_free))
         };
-        let fewest = takers().fold(Fewest::ANY, |fewest, w| fewest.with_live(w.load.live()));
-        if !may_start(own, fewest.live()) {
+        let Some(fewest) = takers().map(|w| w.load.live()).min() else {
+            return true;
+        };
+        if !is_near(own, fewest) {
             return false;
         }
         let newest = self.newest_window();
-        let busy = |w: &WorkerSlot| w.load.recent().busy(newest);
-        takers()
-            .fold(fewest, |fewest, w| fewest.with_busy(w.load.live(), busy(w)))
-            .allows(own, busy(worker))
+        let own = worker.load.owned(newest);
+        // Nobody can be clearly less busy than this. The usual parent of short
+        // children among many tasks that wait ends here.
+        if may_start(own.busy, 0) && may_start(own.live, fewest) {
+            return true;
+        }
+        !takers().any(|w| {
+            let other = w.load.owned(newest);
+            is_near(other.live, fewest) && leaves_to(own, other)
+        })
     }
 
     /// The last window in which some worker ran a task. It stands still while
@@ -681,14 +689,13 @@ impl RuntimeInner {
     /// one that is awake should, because it looks before it sleeps.
     fn next_to_wake(&self, avoid: Option<usize>) -> Option<&Arc<WorkerSlot>> {
         let asleep = || self.workers().filter(|w| w.is_asleep());
-        let live = asleep().map(|w| w.load.live()).min()?;
+        let fewest = asleep().map(|w| w.load.live()).min()?;
         let newest = self.newest_window();
         asleep()
-            .filter(|w| may_start(w.load.live(), live))
-            .min_by_key(|w| {
-                let busy = w.load.recent().busy(newest);
-                (busy, w.load.live(), Some(w.index) == avoid)
-            })
+            .map(|w| (w, w.load.owned(newest)))
+            .filter(|(_, owned)| is_near(owned.live, fewest))
+            .min_by_key(|(w, owned)| (owned.busy, owned.live, Some(w.index) == avoid))
+            .map(|(w, _)| w)
             .filter(|w| self.may_start_on(w))
     }
 
@@ -713,7 +720,15 @@ impl RuntimeInner {
     /// should start the next task, and `avoid` only if no other has as few. Every
     /// check below is sequentially consistent with those of a worker that falls asleep.
     fn wake_idle_worker(self: &Arc<Self>, avoid: Option<usize>) {
-        while let Some(next) = self.next_to_wake(avoid) {
+        loop {
+            // Whoever searches looks again before it gives up. So there is no
+            // need to find out who else could.
+            if self.searching.load(Ordering::SeqCst) != 0 && self.workers().any(|w| w.is_asleep()) {
+                return;
+            }
+            let Some(next) = self.next_to_wake(avoid) else {
+                break;
+            };
             let place = self
                 .searching
                 .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst);
@@ -1442,6 +1457,7 @@ fn worker_thread_main(
 
     drop(runtime.adding_worker.lock());
     let mut dispatch_tick: usize = 0;
+    let mut windows = Windows::new(runtime.began);
     // A task stays on the worker that starts it, so its root comes back here.
     let mut spare_roots = SparePool::new();
 
@@ -1501,8 +1517,12 @@ fn worker_thread_main(
             );
             let epoch = task.begin_execution();
             let started_at = Instant::now();
-            let window = spread::window(started_at.duration_since(runtime.began));
-            worker.load.task_runs(epoch == 1, &task.runs, window);
+            let window = windows.at(started_at);
+            if epoch == 1 {
+                worker.load.task_starts(&task.runs, window);
+            } else {
+                worker.load.task_resumes(&task.runs, window);
+            }
             worker.load.enter(Phase::Running);
             // SAFETY: claim_runnable and begin_execution above make this
             // worker the only one that can touch the suspended task.

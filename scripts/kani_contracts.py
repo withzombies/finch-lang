@@ -39,6 +39,8 @@ DIRECT = {
     "finch-rt": {
         "kani_proofs::task_contracts::proof_first_dispatch_contract": "crate::sched::task::fill_once",
         "kani_proofs::task_contracts::proof_new_task_worker_contract": "crate::sched::worker::spread::may_start",
+        "kani_proofs::task_contracts::proof_live_task_limit_contract": "crate::sched::worker::spread::is_near",
+        "kani_proofs::task_contracts::proof_leave_task_contract": "crate::sched::worker::spread::leaves_to",
         "kani_proofs::task_contracts::proof_child_claim_contract": "crate::scope::claim::take_child",
         "kani_proofs::task_contracts::proof_held_signal_contract": "crate::sync::hold::acts",
         "kani_proofs::task_contracts::proof_wait_cycle_verdict_contract": "crate::sync::actor::waits::verdict::decide",
