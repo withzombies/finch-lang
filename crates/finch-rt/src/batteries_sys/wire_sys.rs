@@ -775,8 +775,9 @@ fn trim_ascii_ows(mut bytes: &[u8]) -> &[u8] {
 }
 
 /// Parses a single `Name: Value\r\n` HTTP response header line received from libcurl.
-/// Returns `None` for status lines (`HTTP/...`), blank lines, or non-header lines.
-pub fn parse_http_header_line(raw: &[u8]) -> Option<(String, String)> {
+/// Returns `None` for the blank line at the end. The error says why a line is not a
+/// header. The caller must report it, since a header that is only missing misleads.
+pub fn parse_http_header_line(raw: &[u8]) -> Result<Option<(String, String)>, &'static str> {
     let mut trimmed = raw;
     while let Some(&last) = trimmed.last() {
         if last == b'\r' || last == b'\n' {
@@ -785,18 +786,21 @@ pub fn parse_http_header_line(raw: &[u8]) -> Option<(String, String)> {
             break;
         }
     }
-    if trimmed.is_empty() || trimmed.starts_with(b"HTTP/") {
-        return None;
+    if trimmed.is_empty() {
+        return Ok(None);
     }
-    let colon = trimmed.iter().position(|&b| b == b':')?;
+    let colon = trimmed.iter().position(|&b| b == b':').unwrap_or(0);
     let name_bytes = trim_ascii_ows(&trimmed[..colon]);
     if name_bytes.is_empty() {
-        return None;
+        return Err("a response header has no name");
     }
     let val_bytes = trim_ascii_ows(&trimmed[colon.saturating_add(1)..]);
-    let name = core::str::from_utf8(name_bytes).ok()?.to_owned();
-    let value = core::str::from_utf8(val_bytes).ok()?.to_owned();
-    Some((name, value))
+    let text = |bytes| {
+        core::str::from_utf8(bytes)
+            .map(str::to_owned)
+            .map_err(|_| "a response header is not valid UTF-8")
+    };
+    Ok(Some((text(name_bytes)?, text(val_bytes)?)))
 }
 
 /// Encodes a successful HTTP exchange response:

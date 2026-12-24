@@ -385,6 +385,11 @@ func oldPrinterClient() -> http.Client<http.GreenHttp1Transport> {
 Such a reply can be too short without an error. Bodies with a length or chunks are still
 checked. Without TLS nobody can tell a cut from an end.
 
+### Headers that cannot be read
+
+Header values are text in UTF-8. If a reply has a header with other bytes, or more headers
+than the client keeps, you get an error. No header is left out without one.
+
 ### A server that answers early
 
 A server may refuse a request before it has the whole body, for example with `401` or

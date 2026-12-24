@@ -4590,6 +4590,14 @@
     "expect": "SQLite text that is not UTF-8 is refused"
   },
   {
+    "id": "http-header-lost-in-silence",
+    "path": "crates/finch-rt/src/batteries_sys/http_rt.rs",
+    "before": "Err(why) => acc.fault = Some(why),",
+    "after": "Err(_) => {}",
+    "harness": "kani_proofs::batteries_sys::proof_batt_sys_http_wire_and_headers",
+    "expect": "a header that is left out is reported"
+  },
+  {
     "id": "http-socket-listed-twice",
     "path": "crates/finch-rt/src/batteries_sys/http_rt.rs",
     "before": "self.0.retain(|(known, _)| *known != socket);",

@@ -106,6 +106,8 @@ impl BodyAccumulator {
 pub struct HeaderAccumulator {
     /// Parsed `(name, value)` header pairs for the final response (reset on redirects).
     pub headers: Vec<(String, String)>,
+    /// Why a header of the final response is not in `headers`.
+    pub fault: Option<&'static str>,
 }
 
 /// The sockets that libcurl waits for, with `CURL_POLL_IN`, `CURL_POLL_OUT` or both.
@@ -219,10 +221,16 @@ pub unsafe extern "C" fn header_write_cb(
     if chunk.starts_with(b"HTTP/") {
         // New response status line (e.g. after following a redirect): reset headers.
         acc.headers.clear();
-    } else if acc.headers.len() < MAX_RESP_HEADERS
-        && let Some((k, v)) = crate::batteries_sys::wire_sys::parse_http_header_line(chunk)
-    {
-        acc.headers.push((k, v));
+        acc.fault = None;
+        return total;
+    }
+    match crate::batteries_sys::wire_sys::parse_http_header_line(chunk) {
+        Ok(None) => {}
+        Ok(Some(_)) if acc.headers.len() >= MAX_RESP_HEADERS => {
+            acc.fault = Some("too many response headers");
+        }
+        Ok(Some(header)) => acc.headers.push(header),
+        Err(why) => acc.fault = Some(why),
     }
     total
 }
@@ -721,6 +729,9 @@ mod os_impl {
         match ended? {
             CURLE_OK => {
                 let (status, version) = status?;
+                if let Some(why) = headers.fault {
+                    return Err((FS_ERR_OTHER, why.to_owned()));
+                }
                 foreign(|| {
                     encode_http_response_wire(status, version, &headers.headers, &body.bytes)
                 })

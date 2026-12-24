@@ -654,6 +654,22 @@ pub(super) fn proof_batt_sys_http_wire_and_headers() {
         h1.len()
     );
     assert_eq!(hdr_acc.headers.len(), 1);
+    assert!(hdr_acc.fault.is_none());
+    let odd = [b'X', b':', 0xe9];
+    // SAFETY: `odd` is valid for reads of 3 bytes and `hdr_acc` is uniquely borrowed.
+    let taken = unsafe {
+        header_write_cb(
+            odd.as_ptr(),
+            1,
+            odd.len(),
+            core::ptr::addr_of_mut!(hdr_acc).cast(),
+        )
+    };
+    assert_eq!(taken, odd.len());
+    assert!(
+        hdr_acc.headers.len() == 1 && hdr_acc.fault.is_some(),
+        "a header that is left out is reported"
+    );
     let redir = *b"HTTP/1.1";
     // SAFETY: `redir` is valid for reads of 8 bytes; status line resets headers.
     assert_eq!(
@@ -667,7 +683,7 @@ pub(super) fn proof_batt_sys_http_wire_and_headers() {
         },
         redir.len()
     );
-    assert!(hdr_acc.headers.is_empty());
+    assert!(hdr_acc.headers.is_empty() && hdr_acc.fault.is_none());
 }
 
 /// Proves process wire validation, bounds clamping, error code mapping, and
