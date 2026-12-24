@@ -1,6 +1,8 @@
 //! Test the actual allocation, CoW, publication and storage-only sweep paths.
 
 use super::*;
+use finch_abi::collections::ElementOwnership;
+use finch_rt::arc::total_visits;
 use finch_rt::collections::dict::{rt_dict_keys_array, rt_dict_values_array};
 use finch_rt::collections::set::rt_set_to_array;
 use finch_rt::collections::{DictOps, SetOps};
@@ -203,4 +205,191 @@ fn numeric_and_string_buffers_stay_shareable_and_acyclic() {
         }
     }
     assert_eq!(snap.delta_live(), 0);
+}
+
+/// How many edits a count covers, and the sizes that must not change it.
+const EDITS: usize = if cfg!(miri) { 20 } else { 1000 };
+const SIZES: [usize; 2] = if cfg!(miri) { [30, 90] } else { [1100, 5000] };
+
+/// The visits that `EDITS` edits of a published collection cost, each
+/// followed by another publication, as in a mutex.
+fn visits_of_edits(size: usize, name: &str) -> usize {
+    let ops = shared_ops();
+    let table = dict_ops_string_key(ops);
+    // An array that holds one string.
+    let nested = |index: usize| {
+        let text = string_from_str(&format!("item {index}"));
+        // SAFETY: The array takes a claim of its own on the string.
+        unsafe {
+            let row = rt_array_push(EMPTY_BUFFER_HANDLE, (&raw const text).cast(), &ops);
+            rt_rc_dec(text.cast());
+            row
+        }
+    };
+    let key = |index: usize| string_from_str(&format!("key {index}"));
+    // SAFETY: Each edit consumes the only claim on the collection and takes
+    // claims on its operands. Every claim made here is released here.
+    unsafe {
+        let edit = |old: *mut BufferHeader, index: usize, name: &str| {
+            let (key, row) = (key(index), nested(index));
+            let key_slot = (&raw const key).cast();
+            let row_slot = (&raw const row).cast();
+            let new = match name {
+                "append" => rt_array_push(old, row_slot, &ops),
+                "insert" => rt_array_insert(old, row_slot, &ops, 1),
+                "set" => rt_array_set(old, index % size, row_slot),
+                "remove" => rt_array_remove(old, 1),
+                "pop" => {
+                    let (mut array, mut last) = (old, EMPTY_BUFFER_HANDLE);
+                    assert!(rt_array_pop(&raw mut array, (&raw mut last).cast()));
+                    rt_rc_dec(last.cast());
+                    array
+                }
+                "add entry" => rt_dict_insert(old, key_slot, row_slot, &table),
+                "remove entry" => rt_dict_remove(old, key_slot),
+                "add member" => rt_set_insert(old, key_slot, &set_ops_string()),
+                _ => rt_set_remove(old, key_slot),
+            };
+            rt_rc_dec(key.cast());
+            rt_rc_dec(row.cast());
+            new
+        };
+        let grow = match name {
+            "append" | "insert" | "set" | "remove" | "pop" => "append",
+            "add entry" | "remove entry" => "add entry",
+            _ => "add member",
+        };
+        // An edit that adds starts behind the entries that are there. One
+        // that removes takes the oldest ones and leaves some.
+        let from = if name.starts_with("add") { size } else { 0 };
+        let mut value = (0..size).fold(EMPTY_BUFFER_HANDLE, |old, i| edit(old, i, grow));
+        rt_make_shared(value.cast());
+        let before = total_visits();
+        for index in from..from + EDITS {
+            value = edit(value, index, name);
+            let word = (*value).header.raw_count_word(Ordering::Acquire);
+            assert_eq!(word, -1, "{name}: the edited collection stays shared");
+            rt_make_shared(value.cast());
+        }
+        let visits = total_visits() - before;
+        assert_no_private_child(value, name);
+        rt_rc_dec(value.cast());
+        visits
+    }
+}
+
+/// Nothing private may be left behind a shared header.
+///
+/// # Safety
+/// `value` must be a live collection.
+unsafe fn assert_no_private_child(value: *mut BufferHeader, name: &str) {
+    extern "C" fn collect(child: *mut ObjHeader, out: *mut u8) {
+        // SAFETY: `out` is the vector below. The visit ends first.
+        unsafe { (*out.cast::<Vec<*mut ObjHeader>>()).push(child) };
+    }
+    // SAFETY: The caller keeps the collection alive, and with it all children.
+    unsafe {
+        let mut work: Vec<*mut ObjHeader> = vec![value.cast()];
+        while let Some(object) = work.pop() {
+            assert!((*object).raw_count_word(Ordering::Acquire) < 0, "{name}");
+            let desc = (*object).desc();
+            if let Some(visit) = desc.visit_strong {
+                let payload = object.cast::<u8>().add(desc.payload_offset);
+                visit(payload, collect, (&raw mut work).cast());
+            }
+        }
+    }
+}
+
+/// A mutex publishes its value after every edit, and an actor its reply. That
+/// must visit what is new and not the whole collection.
+#[test]
+fn publishing_an_edited_collection_visits_only_the_new_elements() {
+    let _guard = lock_telemetry();
+    let snap = TelemetrySnapshot::capture();
+    // A new row is an array and its string. A new entry also has a key.
+    for (name, added) in [
+        ("append", 2),
+        ("insert", 2),
+        ("set", 2),
+        ("remove", 0),
+        ("pop", 0),
+        ("add entry", 3),
+        ("remove entry", 0),
+        ("add member", 1),
+        ("remove member", 0),
+    ] {
+        for size in SIZES {
+            let visits = visits_of_edits(size, name);
+            assert_eq!(visits, EDITS * added, "{name} with {size} entries");
+        }
+    }
+    assert_eq!(snap.delta_live(), 0);
+}
+
+/// Other tasks keep old versions while one edits. The owner count of every
+/// child must stay atomic, and no version may change.
+#[test]
+fn readers_on_other_threads_keep_old_versions_during_edits() {
+    struct Version(*mut BufferHeader);
+    // SAFETY: Every version is published before it is sent, so its counts and
+    // those of its children are atomic.
+    unsafe impl Send for Version {}
+
+    const TURNS: usize = if cfg!(miri) { 20 } else { 400 };
+    const READERS: usize = 3;
+    let _guard = lock_telemetry();
+    let snap = TelemetrySnapshot::capture();
+    let ops = shared_ops();
+    std::thread::scope(|scope| {
+        let senders: Vec<_> = (0..READERS)
+            .map(|_| {
+                let (sender, versions) = std::sync::mpsc::channel::<(usize, Version)>();
+                scope.spawn(move || {
+                    for (expected, version) in versions {
+                        // SAFETY: This thread owns one claim on the version and
+                        // one on each string that it reads.
+                        unsafe {
+                            assert_eq!(rt_array_len(version.0), expected);
+                            for index in 0..expected {
+                                let mut text = EMPTY_BUFFER_HANDLE;
+                                rt_array_get(version.0, index, (&raw mut text).cast());
+                                assert_eq!(string_as_str(text), format!("item {index}"));
+                                rt_rc_dec(text.cast());
+                            }
+                            rt_rc_dec(version.0.cast());
+                        }
+                    }
+                });
+                sender
+            })
+            .collect();
+        let mut value = EMPTY_BUFFER_HANDLE;
+        for index in 0..TURNS {
+            let text = string_from_str(&format!("item {index}"));
+            // SAFETY: The push consumes this thread's claim on the array. A
+            // reader gets its own claim after the publication.
+            unsafe {
+                value = rt_array_push(value, (&raw const text).cast(), &ops);
+                rt_rc_dec(text.cast());
+                rt_make_shared(value.cast());
+                // Between two versions some edits are in place.
+                if index % 4 == 0 {
+                    rt_rc_inc(value.cast());
+                    let version = (index + 1, Version(value));
+                    assert!(senders[index / 4 % READERS].send(version).is_ok());
+                }
+            }
+        }
+        // SAFETY: The last claim of this thread.
+        unsafe { rt_rc_dec(value.cast()) };
+    });
+    assert_eq!(snap.delta_live(), 0);
+}
+
+fn shared_ops() -> ElemOps {
+    ElemOps {
+        ownership: ElementOwnership::SHARED_LEAF,
+        ..array_elem_ops_rc()
+    }
 }

@@ -12,7 +12,7 @@ use super::elem::Transfer;
 use super::keys::{rt_key_eq_i64, rt_key_eq_string, rt_key_hash_i64, rt_key_hash_string};
 use super::ownership::{BufferDescriptors, CYCLIC_FLAGS};
 use super::table::{self, DEFAULT_SEEDS, Entry, KeyEqFn, KeyHashFn, Table, TableOps};
-use crate::arc::header::{rt_rc_dec, try_demote_unique_cow_buffer};
+use crate::arc::header::rt_rc_dec;
 
 pub use finch_abi::collections::SetOps;
 
@@ -307,7 +307,8 @@ unsafe fn edits_in_turn(lhs: *mut BufferHeader, rhs: *const BufferHeader) -> boo
     // SAFETY: Both handles are null or live.
     // KANI: proof_set_symmetric_difference
     unsafe {
-        buffer_len(rhs) <= buffer_len(lhs) / 8 || lhs.is_null() || try_demote_unique_cow_buffer(lhs)
+        buffer_len(rhs) <= buffer_len(lhs) / 8
+            || Table::<SetOps>::open(lhs).is_none_or(|table| table.can_edit())
     }
 }
 

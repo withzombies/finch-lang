@@ -9,8 +9,10 @@ use super::{
     DEFAULT_SEEDS, EMPTY, Entry, MIN_CAP, OCCUPIED, Table, TableOps, capacity, free_storage,
     next_slot, should_grow,
 };
-use crate::arc::header::{rt_rc_dec, try_demote_unique_cow_buffer};
-use crate::collections::array::with_aligned_temp;
+use crate::arc::header::{
+    admits_child, keep_mode, rt_rc_dec, share_child, try_edit_unique_cow_buffer,
+};
+use crate::collections::array::{ElemOps, with_aligned_temp};
 use crate::collections::elem::{self, Transfer};
 
 /// How many times larger than needed a table must be to get rid of it. The
@@ -46,6 +48,9 @@ impl<O: TableOps> Table<O> {
         // marked only after both of its slots are initialized.
         // KANI: proof_dict_insert_in_place
         unsafe {
+            let ops = &self.meta.ops;
+            debug_assert!(admits_child(self.buf, entry.key, ops.key()));
+            debug_assert!(admits_child(self.buf, entry.val, ops.val()));
             self.transfer(entry, self.entry(slot), how);
             *self.state(slot) = OCCUPIED;
             (*self.buf).len += 1;
@@ -112,6 +117,21 @@ impl<O: TableOps> Table<O> {
         (self.cap() / SPARSE >= cap).then_some(cap)
     }
 
+    /// Whether the caller can change this table in place. A shared one stays
+    /// shared.
+    ///
+    /// # Safety
+    /// The caller owns the claim.
+    #[inline]
+    // KANI: proof_dict_unique_edit
+    pub(crate) unsafe fn can_edit(&self) -> bool {
+        let counted = |ops: &ElemOps| ops.retain.is_some();
+        let ops = &self.meta.ops;
+        // SAFETY: The caller owns the claim. The metadata describes the entries.
+        // KANI: proof_dict_unique_edit
+        unsafe { try_edit_unique_cow_buffer(self.buf, counted(ops.key()) || counted(ops.val())) }
+    }
+
     /// Moves the entries of a sparse table to a small one, so that a reader
     /// need not visit all the empty buckets. The result has the claim.
     ///
@@ -125,10 +145,11 @@ impl<O: TableOps> Table<O> {
         // SAFETY: Only a table without other owners is emptied and freed.
         // KANI: proof_table_compact
         unsafe {
-            if !try_demote_unique_cow_buffer(self.buf) {
+            if !self.can_edit() {
                 return self.buf;
             }
             let next = self.resized(cap, Transfer::Move);
+            keep_mode(self.buf, next.buf);
             free_storage::<O>(self.buf.cast());
             next.buf
         }
@@ -166,7 +187,11 @@ impl<O: TableOps> Table<O> {
         // into it is still valid. The larger table has an empty bucket left.
         // KANI: proof_dict_shared_insert
         unsafe {
-            let unique = try_demote_unique_cow_buffer(self.buf);
+            let unique = self.can_edit();
+            if unique {
+                share_child(self.buf, entry.key, self.meta.ops.key());
+                share_child(self.buf, entry.val, self.meta.ops.val());
+            }
             let room = self.room(more);
             if room == self.cap() {
                 let to = if unique { self } else { duplicate(&self, None) };
@@ -184,6 +209,7 @@ impl<O: TableOps> Table<O> {
             let next = self.resized(room, how);
             next.add(entry, Transfer::Copy);
             if unique {
+                keep_mode(self.buf, next.buf);
                 free_storage::<O>(self.buf.cast());
             } else {
                 rt_rc_dec(self.buf.cast());
@@ -204,7 +230,9 @@ impl<O: TableOps> Table<O> {
         // takes every entry, with the new value in place of the old one.
         // KANI: proof_table_edit_claims
         unsafe {
-            if try_demote_unique_cow_buffer(self.buf) {
+            if self.can_edit() {
+                share_child(self.buf, val, self.meta.ops.val());
+                debug_assert!(admits_child(self.buf, val, self.meta.ops.val()));
                 elem::replace(self.meta.ops.val(), self.entry(slot).val, val);
                 return self.buf;
             }
@@ -238,7 +266,7 @@ impl<O: TableOps> Table<O> {
             let Ok(found) = self.find(key) else {
                 return self.buf;
             };
-            if try_demote_unique_cow_buffer(self.buf) {
+            if self.can_edit() {
                 self.take_out(found);
                 if !last {
                     return self.buf;

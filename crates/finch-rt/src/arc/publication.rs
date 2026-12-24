@@ -6,7 +6,10 @@ use core::sync::atomic::Ordering;
 
 use finch_abi::{ObjHeader, TypeFlags};
 
-use super::{cycles::collect_child_edge, header::flip_local_header_to_shared};
+use super::{
+    cycles::collect_child_edge,
+    header::{flip_local_header_to_shared, record_visit},
+};
 #[cfg(kani)]
 use crate::kani_proofs::bounded::{Map as HashMap, Set as HashSet};
 #[cfg(not(kani))]
@@ -90,6 +93,18 @@ pub(super) unsafe fn publish<const TRANSFER: bool>(root: Object) {
     if root.is_null() || unsafe { (*root).count.load(Ordering::Acquire) } <= 0 {
         return;
     }
+    // SAFETY: The root is live and local, so its descriptor is readable.
+    // KANI: proof_shared_edit_child
+    let desc = unsafe { (*root).desc() };
+    if !TRANSFER && desc.visit_strong.is_none() && desc.promote_children.is_none() {
+        // A string needs none of the lists below.
+        record_visit();
+        // SAFETY: The root holds nothing. The caller is the only task with a
+        // path to it.
+        // KANI: proof_shared_edit_child
+        unsafe { flip_local_header_to_shared(root) };
+        return;
+    }
 
     let mut work = Vec::with_capacity(16);
     let mut ordered = Vec::with_capacity(16);
@@ -100,6 +115,7 @@ pub(super) unsafe fn publish<const TRANSFER: bool>(root: Object) {
     let mut privacy = TRANSFER.then(Privacy::new);
     work.push(root);
     while let Some(obj) = work.pop() {
+        record_visit();
         // collect_child_edge filters null fields before they reach work.
         if !visited.insert(obj.addr()) {
             continue;

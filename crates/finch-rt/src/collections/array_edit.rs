@@ -12,7 +12,7 @@ use super::array::{
     next_growth_cap, read_array_meta, shared_cow_push_cap, with_aligned_temp,
 };
 use super::elem::{self, Transfer, release, transfer};
-use crate::arc::header::{rt_rc_dec, try_demote_unique_cow_buffer};
+use crate::arc::header::{admits_child, rt_rc_dec, share_child, try_edit_unique_cow_buffer};
 
 /// Returns a CoW `Array` with `index` replaced by `*elem_ptr`.
 ///
@@ -46,7 +46,9 @@ pub unsafe extern "C" fn rt_array_set(
     // KANI: proof_array_set_snapshot
     unsafe {
         let meta = read_array_meta(buf);
-        if try_demote_unique_cow_buffer(buf) {
+        if can_edit(buf, &meta) {
+            share_child(buf, elem_ptr, &meta.ops);
+            debug_assert!(admits_child(buf, elem_ptr, &meta.ops));
             elem::replace(&meta.ops, array_elem_ptr(buf, &meta, index), elem_ptr);
             return buf;
         }
@@ -54,6 +56,19 @@ pub unsafe extern "C" fn rt_array_set(
         copy_with(buf, &meta, index, elem_ptr, index + 1, next);
         next
     }
+}
+
+/// Whether the caller can change `buf` in place. A shared one stays shared.
+///
+/// # Safety
+/// `buf` must be a live `Array` buffer with matching `meta`, a claim that
+/// belongs to the caller and no other use of that claim.
+#[inline]
+// KANI: proof_array_layout_and_cow_operations
+unsafe fn can_edit(buf: *mut BufferHeader, meta: &ArrayMeta) -> bool {
+    // SAFETY: The caller owns the claim. The metadata describes the elements.
+    // KANI: proof_array_layout_and_cow_operations
+    unsafe { try_edit_unique_cow_buffer(buf, meta.ops.retain.is_some()) }
 }
 
 /// Fills `next` with a copy of `*elem` at `index`, the elements before
@@ -115,9 +130,13 @@ pub unsafe extern "C" fn rt_array_push(
             return first;
         }
         let len = (*buf).len;
-        if len < (*buf).cap && try_demote_unique_cow_buffer(buf) {
-            append(buf, &read_array_meta(buf), len, elem_ptr);
-            return buf;
+        if len < (*buf).cap {
+            let meta = read_array_meta(buf);
+            if can_edit(buf, &meta) {
+                share_child(buf, elem_ptr, &meta.ops);
+                append(buf, &meta, len, elem_ptr);
+                return buf;
+            }
         }
         insert_at(buf, len, elem_ptr)
     }
@@ -135,6 +154,7 @@ unsafe fn append(buf: *mut BufferHeader, meta: &ArrayMeta, len: usize, elem: *co
     // SAFETY: The slot at `len` is within the capacity and owns nothing yet.
     // KANI: proof_array_push_second
     unsafe {
+        debug_assert!(admits_child(buf, elem, &meta.ops));
         let slot = array_elem_ptr(buf, meta, len);
         transfer(&meta.ops, elem, slot, 1, Transfer::Copy);
         (*buf).len = len + 1;
@@ -162,11 +182,12 @@ unsafe fn insert_at(
         let meta = &read_array_meta(buf);
         let (ops, size) = (&meta.ops, meta.ops.elem_size);
         let (len, cap) = ((*buf).len, (*buf).cap);
-        if !try_demote_unique_cow_buffer(buf) {
+        if !can_edit(buf, meta) {
             let next = alloc_array_buffer(shared_cow_push_cap(len, cap), *ops);
             copy_with(buf, meta, index, elem, index, next);
             return next;
         }
+        share_child(buf, elem, ops);
         with_aligned_temp(size, ops.elem_align, |new| {
             transfer(ops, elem, new, 1, Transfer::Copy);
             if len == cap {
@@ -176,6 +197,7 @@ unsafe fn insert_at(
             if size > 0 {
                 copy(slot, slot.add(size), (len - index) * size);
             }
+            debug_assert!(admits_child(buf, new, ops));
             transfer(ops, new, slot, 1, Transfer::Move);
             (*buf).len = len + 1;
         });
@@ -251,7 +273,7 @@ pub unsafe extern "C" fn rt_array_pop(
     unsafe {
         let meta = read_array_meta(buf);
         let slot = array_elem_ptr(buf, &meta, last);
-        if try_demote_unique_cow_buffer(buf) {
+        if can_edit(buf, &meta) {
             transfer(&meta.ops, slot, out_elem, 1, Transfer::Move);
             (*buf).len = last;
         } else {
@@ -287,7 +309,7 @@ pub unsafe extern "C" fn rt_array_remove(
     // KANI: proof_array_remove_claims
     unsafe {
         let meta = read_array_meta(buf);
-        if try_demote_unique_cow_buffer(buf) {
+        if can_edit(buf, &meta) {
             remove_in_place(buf, &meta, index);
             return buf;
         }

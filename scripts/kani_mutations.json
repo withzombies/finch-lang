@@ -2812,6 +2812,54 @@
     "expect": "preserve exactly the private classes"
   },
   {
+    "id": "shared-edit-accept-mark",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "&& (*buf).header.count.load(Ordering::Acquire) == -1",
+    "after": "&& (*buf).header.count.load(Ordering::Acquire) < 0",
+    "harness": "kani_proofs::publication::proof_shared_edit_claim",
+    "expect": "edit only with the one claim, without a mark or a borrow"
+  },
+  {
+    "id": "shared-edit-ignore-borrow",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "return (*buf).foreign_borrows.load(Ordering::Acquire) == 0\n",
+    "after": "return (*buf).foreign_borrows.load(Ordering::Acquire) < 2\n",
+    "harness": "kani_proofs::publication::proof_shared_edit_claim",
+    "expect": "edit only with the one claim, without a mark or a borrow"
+  },
+  {
+    "id": "shared-edit-forget-child",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "if ops.retain.is_some() && (*buf).header",
+    "after": "if ops.retain.is_none() && (*buf).header",
+    "harness": "kani_proofs::publication::proof_shared_edit_child",
+    "expect": "the child is ready"
+  },
+  {
+    "id": "shared-edit-grow-private",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "flip_unbuffered_header_to_shared(next.cast());",
+    "after": "let _ = next;",
+    "harness": "kani_proofs::publication::proof_shared_edit_child",
+    "expect": "a larger buffer keeps the mode"
+  },
+  {
+    "id": "shared-edit-write-first",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "            share_child(buf, elem_ptr, &meta.ops);\n            debug_assert!(admits_child(buf, elem_ptr, &meta.ops));\n            elem::replace(&meta.ops, array_elem_ptr(buf, &meta, index), elem_ptr);",
+    "after": "            debug_assert!(admits_child(buf, elem_ptr, &meta.ops));\n            elem::replace(&meta.ops, array_elem_ptr(buf, &meta, index), elem_ptr);\n            share_child(buf, elem_ptr, &meta.ops);",
+    "harness": "kani_proofs::array::edit::proof_array_shared_set",
+    "expect": "assertion failed: admits_child(buf, elem_ptr, &meta.ops)"
+  },
+  {
+    "id": "shared-edit-append-first",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "                share_child(buf, elem_ptr, &meta.ops);\n                append(buf, &meta, len, elem_ptr);",
+    "after": "                append(buf, &meta, len, elem_ptr);\n                share_child(buf, elem_ptr, &meta.ops);",
+    "harness": "kani_proofs::array::edit::proof_array_shared_edit",
+    "expect": "assertion failed: admits_child(buf, elem, &meta.ops)"
+  },
+  {
     "id": "publication-keep-only-suspect",
     "path": "crates/finch-rt/src/arc/header.rs",
     "before": "if unsafe { (*obj).is_buffered() } {\n        // Shared objects must never remain in a task's local suspect list.",
@@ -4149,7 +4197,7 @@
   {
     "id": "table-growth-leaks-storage",
     "path": "crates/finch-rt/src/collections/table/edit.rs",
-    "before": "if unique {\n                free_storage::<O>(self.buf.cast());\n            } else",
+    "before": "if unique {\n                keep_mode(self.buf, next.buf);\n                free_storage::<O>(self.buf.cast());\n            } else",
     "after": "if unique {\n            } else",
     "harness": "kani_proofs::table::proof_table_growth",
     "expect": "every table is freed once"
@@ -4248,7 +4296,7 @@
   {
     "id": "table-compact-leaks-storage",
     "path": "crates/finch-rt/src/collections/table/edit.rs",
-    "before": "let next = self.resized(cap, Transfer::Move);\n            free_storage::<O>(self.buf.cast());",
+    "before": "let next = self.resized(cap, Transfer::Move);\n            keep_mode(self.buf, next.buf);\n            free_storage::<O>(self.buf.cast());",
     "after": "let next = self.resized(cap, Transfer::Move);",
     "harness": "kani_proofs::table::proof_table_compact",
     "expect": "every table is freed once"

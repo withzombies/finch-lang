@@ -14,7 +14,7 @@
 //! - Out-of-bounds `rt_array_get`, `rt_array_set`, and `rt_array_slice` trap (abort).
 //! - Mutations (`rt_array_push`, `rt_array_set`, `rt_array_pop`) consume one
 //!   owned claim on the input buffer handle and return the resulting owned handle.
-//! - On proven exclusive access (`try_demote_unique_cow_buffer`), unique
+//! - On proven exclusive access (`try_edit_unique_cow_buffer`), unique
 //!   unpinned buffers lazily demote `Shared(1) -> Local(1)` and reuse storage in
 //!   place when capacity permits (leaving elements in their existing RC modes).
 //! - An incoming element is copied and retained before the old buffer is given

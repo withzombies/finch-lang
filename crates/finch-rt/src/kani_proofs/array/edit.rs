@@ -3,16 +3,17 @@
 //! either the result or the log. `fixtures` lists the event digits.
 #[cfg(kani)]
 use super::fixtures;
-use super::fixtures::{BYTE_OPS, EVENTS, pair, retire, retire_original};
+use super::fixtures::{BYTE_OPS, EVENTS, LEAF, OPS, pair, retire, retire_original};
 use crate::collections::array::{
     compute_array_layout, enlarge, read_array_meta, rt_array_data_ptr, rt_array_len, rt_array_new,
-    rt_array_push,
+    rt_array_push, rt_array_set,
 };
 use crate::collections::array_edit::{insertion_index, rt_array_insert, rt_array_remove};
 #[cfg(not(kani))]
 use crate::kani_proofs::kani;
 use crate::kani_proofs::table::{both_choices, no_leak};
 use core::{ptr, sync::atomic::Ordering::Relaxed};
+use finch_abi::ObjHeader;
 
 pub(super) fn run_smoke_proofs() {
     proof_insertion_index_contract();
@@ -23,6 +24,8 @@ pub(super) fn run_smoke_proofs() {
     proof_array_insert_full();
     proof_array_insert_copy();
     proof_array_remove_claims();
+    proof_array_shared_edit();
+    proof_array_shared_set();
 }
 
 #[cfg_attr(
@@ -493,5 +496,158 @@ fn check_remove(value: u8, index: isize, copy: bool) {
         kani::cover!(copy && index == 1, "copy around the removed element");
         kani::cover!(index < 0, "before the start");
         kani::cover!(index > 1, "past the end");
+    }
+}
+
+/// Nobody else has a claim, so a replacement must not copy the array.
+#[cfg(kani)]
+unsafe fn reject_copy(
+    _: *mut finch_abi::BufferHeader,
+    _: &crate::collections::array::ArrayMeta,
+    _: usize,
+    _: *const u8,
+    _: usize,
+    _: *mut finch_abi::BufferHeader,
+) {
+    panic!("replace in the old slot");
+}
+
+/// There is room behind the last element and no other claim, so an append must
+/// not take the general path, which copies or enlarges the array.
+#[cfg(kani)]
+unsafe fn reject_insert(
+    _: *mut finch_abi::BufferHeader,
+    _: usize,
+    _: *const u8,
+) -> *mut finch_abi::BufferHeader {
+    panic!("append in the free slot");
+}
+
+/// An edit of a shared array leaves it shared. The new child has to be shared
+/// before the write, which `admits_child` checks at each store.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        fixtures::reject_nested_drop
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::unlink_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::read_array_meta, fixtures::child_meta)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array_edit::insert_at, reject_insert)
+)]
+#[cfg_attr(kani, kani::stub(crate::trap::at_caller, super::reject_bounds))]
+pub(in crate::kani_proofs) fn proof_array_shared_edit() {
+    #[cfg(kani)]
+    check_shared_edit(false, kani::any());
+    #[cfg(not(kani))]
+    for private in [false, true] {
+        check_shared_edit(false, private);
+    }
+}
+
+/// The same for a replacement, which also releases the old child.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        fixtures::reject_nested_drop
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::unlink_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::read_array_meta, fixtures::child_meta)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array_edit::copy_with, reject_copy)
+)]
+#[cfg_attr(kani, kani::stub(crate::trap::at_caller, super::reject_bounds))]
+pub(in crate::kani_proofs) fn proof_array_shared_set() {
+    #[cfg(kani)]
+    check_shared_edit(true, kani::any());
+    #[cfg(not(kani))]
+    for private in [false, true] {
+        check_shared_edit(true, private);
+    }
+}
+
+fn check_shared_edit(replaces: bool, private: bool) {
+    let mut first = ObjHeader::new_local(&LEAF);
+    let mut second = ObjHeader::new_local(&LEAF);
+    first.count.store(-2, Relaxed);
+    second.count.store(if private { 1 } else { -1 }, Relaxed);
+    // SAFETY: This frame keeps a claim on both children. The array owns the
+    // second claim on the first one and has room for another child.
+    unsafe {
+        let array = rt_array_new(2, &OPS);
+        let slots = rt_array_data_ptr(array).cast_mut().cast::<*mut ObjHeader>();
+        slots.write(&raw mut first);
+        (*array).len = 1;
+        (*array).header.count.store(-1, Relaxed);
+        let child: *mut ObjHeader = &raw mut second;
+        let from = (&raw const child).cast();
+        let next = if replaces {
+            rt_array_set(array, 0, from)
+        } else {
+            rt_array_push(array, from, &OPS)
+        };
+        assert!(next == array, "edit the only claim in place");
+        assert!(
+            (*next).header.count.load(Relaxed) == -1,
+            "an edited array stays shared"
+        );
+        assert!(
+            second.count.load(Relaxed) == -2,
+            "the stored child is shared and has two owners"
+        );
+        assert!(
+            first.count.load(Relaxed) == if replaces { -1 } else { -2 },
+            "release only the replaced child"
+        );
+        let at = usize::from(!replaces);
+        assert!(slots.add(at).read() == child, "store the new child");
+        retire(next);
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(private, "store a private child");
+        kani::cover!(!private, "store a shared child");
     }
 }

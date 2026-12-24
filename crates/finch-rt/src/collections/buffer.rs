@@ -2,7 +2,7 @@
 //! own layout and growth. Creating, enlarging and freeing the buffer is the
 //! same for all of them.
 //!
-//! An edit first asks `try_demote_unique_cow_buffer` whether its claim is the
+//! An edit first asks `try_edit_unique_cow_buffer` whether its claim is the
 //! only one. If so, it changes the buffer in place or enlarges it. Otherwise
 //! it copies what it keeps and then releases the claim.
 

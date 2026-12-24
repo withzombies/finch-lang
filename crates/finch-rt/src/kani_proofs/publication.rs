@@ -3,9 +3,13 @@
 
 use std::sync::atomic::Ordering;
 
-use finch_abi::{OBJ_HEADER_SIZE, ObjHeader, TypeDesc, TypeFlags, VisitCallbackFn};
+use finch_abi::{BufferHeader, OBJ_HEADER_SIZE, ObjHeader, TypeDesc, TypeFlags, VisitCallbackFn};
 
-use crate::arc::header::{rt_make_shared, rt_make_shared_leaves};
+use crate::arc::header::{
+    admits_child, keep_mode, rt_make_shared, rt_make_shared_leaves, share_child,
+    try_edit_unique_cow_buffer,
+};
+use crate::collections::array::array_elem_ops_rc;
 
 #[repr(C)]
 struct Link {
@@ -37,6 +41,11 @@ static CONTAINER: TypeDesc = descriptor(1, TypeFlags::NONE);
 static PRIVATE: TypeDesc = descriptor(2, TypeFlags::IS_CLASS);
 static PUBLIC: TypeDesc = descriptor(3, TypeFlags::IS_CLASS.union(TypeFlags::SHAREABLE));
 
+static LEAF: TypeDesc = TypeDesc {
+    visit_strong: None,
+    ..PUBLIC
+};
+
 impl Link {
     fn new(desc: &'static TypeDesc, child: *mut ObjHeader) -> Self {
         Self {
@@ -52,7 +61,7 @@ impl Link {
 
 #[cfg(kani)]
 unsafe fn never_buffered(_: *mut ObjHeader) {
-    panic!("unbuffered fixture entered the suspect list");
+    panic!("a fixture was released or entered the suspect list");
 }
 
 fn publish_pair(already_shared: bool) {
@@ -148,6 +157,132 @@ pub(super) fn proof_publication_transfer() {
     }
 }
 
+/// The claim that an edit needs, for every state of the header.
+fn edit_claim(word: isize, shareable: bool, counted: bool, borrows: usize, buffered: bool) {
+    let desc = if shareable { &PUBLIC } else { &CONTAINER };
+    let mut buffer = BufferHeader::new_local(desc, 0, 0);
+    buffer.header.count.store(word, Ordering::Relaxed);
+    buffer.header.set_buffered(buffered);
+    buffer.foreign_borrows.store(borrows, Ordering::Relaxed);
+    // SAFETY: This frame owns the buffer, which holds nothing.
+    let edits = unsafe { try_edit_unique_cow_buffer(&raw mut buffer, counted) };
+    let after = buffer.header.raw_count_word(Ordering::Acquire);
+    assert!(
+        edits == ((word == 1 || word == -1) && borrows == 0 && !buffered),
+        "edit only with the one claim, without a mark or a borrow"
+    );
+    if edits && !(word == -1 && shareable && counted) {
+        assert!(
+            after == 1,
+            "an edited buffer that does not stay shared is local"
+        );
+    } else {
+        assert!(after == word, "leave every other count as it is");
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(edits && after == -1, "edit a shared buffer");
+        kani::cover!(
+            edits && word == -1 && after == 1,
+            "demote a buffer without children"
+        );
+        kani::cover!(!edits && word < -1, "refuse several claims or a mark");
+        kani::cover!(
+            !edits && word == -1 && borrows > 0,
+            "refuse a borrowed buffer"
+        );
+    }
+}
+
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(2))]
+pub(super) fn proof_shared_edit_claim() {
+    #[cfg(kani)]
+    {
+        let word: isize = kani::any();
+        kani::assume(word != 0);
+        edit_claim(word, kani::any(), kani::any(), kani::any(), kani::any());
+    }
+    #[cfg(not(kani))]
+    for word in [1, 2, -1, -2, -1 - (1 << 62)] {
+        for bits in 0..16 {
+            let bit = |at: usize| bits >> at & 1 == 1;
+            edit_claim(word, bit(0), bit(1), usize::from(bit(2)), bit(3));
+        }
+    }
+}
+
+/// A new child of a shared buffer is shared before the write, and a buffer
+/// that takes over the children of a shared one becomes shared itself.
+fn share_before_write(buffer_word: isize, child_word: isize) {
+    let mut leaf = Link::new(&LEAF, core::ptr::null_mut());
+    leaf.header.count.store(child_word, Ordering::Relaxed);
+    let child: *mut ObjHeader = (&raw mut leaf).cast();
+    let mut old = BufferHeader::new_local(&PUBLIC, 0, 0);
+    old.header.count.store(buffer_word, Ordering::Relaxed);
+    let mut next = BufferHeader::new_local(&PUBLIC, 0, 0);
+    let ops = array_elem_ops_rc();
+    let slot = (&raw const child).cast::<u8>();
+    // SAFETY: This frame owns both buffers and the child, and `slot` holds
+    // the pointer to it.
+    unsafe {
+        share_child(&raw mut old, slot, &ops);
+        assert!(
+            admits_child(&raw const old, slot, &ops),
+            "the child is ready"
+        );
+        keep_mode(&raw const old, &raw mut next);
+    }
+    let shares = buffer_word < 0 && child_word > 0;
+    let expected = if shares { -child_word } else { child_word };
+    assert!(
+        leaf.word() == expected,
+        "share a new child of a shared buffer"
+    );
+    let mode = next.header.raw_count_word(Ordering::Acquire);
+    assert!(
+        mode == if buffer_word < 0 { -1 } else { 1 },
+        "a larger buffer keeps the mode"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(shares && leaf.word() < 0, "share a child");
+        kani::cover!(buffer_word > 0 && leaf.word() > 0, "keep a child private");
+        kani::cover!(mode == -1, "grow a shared buffer");
+    }
+}
+
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(2))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::unlink_suspect_current, never_buffered)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::worklist::destroy_object_iterative, never_buffered)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, never_buffered)
+)]
+pub(super) fn proof_shared_edit_child() {
+    #[cfg(kani)]
+    {
+        let (buffer, child): (isize, isize) = (kani::any(), kani::any());
+        kani::assume(buffer == 1 || buffer == -1);
+        // The contract of `publish` allows live counts only.
+        kani::assume(child != 0 && child.unsigned_abs() <= finch_abi::MAX_STRONG_COUNT);
+        share_before_write(buffer, child);
+    }
+    #[cfg(not(kani))]
+    for buffer in [1, -1] {
+        for child in [1, 3, -1, -3] {
+            share_before_write(buffer, child);
+        }
+    }
+}
+
 // Exercise the same reverse edges as the traversal independently of the
 // raw-pointer walk. A class can be reached before or after its container.
 fn check_ancestor(private: bool, owner_first: bool) {
@@ -202,6 +337,8 @@ pub(super) fn proof_publication_shared_leaves() {
 pub(super) fn smoke() {
     proof_publication_graph();
     proof_publication_transfer();
+    proof_shared_edit_claim();
+    proof_shared_edit_child();
     proof_publication_ancestors();
     proof_publication_shared_leaves();
     check_ancestor(true, false);

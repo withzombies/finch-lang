@@ -13,6 +13,8 @@ use finch_abi::{
 use crate::arc::cycles::{record_suspect_current, unlink_suspect_current};
 use crate::arc::weak::invalidate_weak_for;
 use crate::arc::worklist::destroy_object_iterative;
+use crate::collections::array::ElemOps;
+use crate::stream::elem_box::elem_promote;
 
 // ---------------------------------------------------------------------------
 // Global Telemetry Counters (for 0-leak & destruction-balance verification)
@@ -27,6 +29,7 @@ struct Telemetry {
     deallocations: AtomicUsize,
     drops: AtomicUsize,
     demotions: AtomicUsize,
+    visits: AtomicUsize,
 }
 
 static TELEMETRY: Telemetry = Telemetry {
@@ -35,6 +38,7 @@ static TELEMETRY: Telemetry = Telemetry {
     deallocations: AtomicUsize::new(0),
     drops: AtomicUsize::new(0),
     demotions: AtomicUsize::new(0),
+    visits: AtomicUsize::new(0),
 };
 
 /// Whether this build counts. A shared counter makes tasks that allocate wait
@@ -72,6 +76,12 @@ pub fn total_drops() -> usize {
 /// Returns the cumulative number of lazy CoW `Shared(1) -> Local(1)` demotions.
 pub fn total_demotions() -> usize {
     TELEMETRY.demotions.load(Ordering::Acquire)
+}
+
+/// Returns the cumulative number of references that a walk for publication or
+/// transfer has followed, also to an object that is shared already.
+pub fn total_visits() -> usize {
+    TELEMETRY.visits.load(Ordering::Acquire)
 }
 
 /// Snapshot of ARC telemetry counters for delta-based assertions in parallel tests.
@@ -135,6 +145,11 @@ pub(crate) fn record_deallocation() {
         debug_assert!(prev > 0, "LIVE_ALLOCATIONS underflow");
     }
     count(&TELEMETRY.deallocations);
+}
+
+#[inline]
+pub(crate) fn record_visit() {
+    count(&TELEMETRY.visits);
 }
 
 #[inline]
@@ -678,6 +693,106 @@ pub unsafe fn try_demote_unique_cow_buffer(buf: *mut BufferHeader) -> bool {
         return true;
     }
     false
+}
+
+/// As [`try_demote_unique_cow_buffer`], but a shareable buffer with counted
+/// children stays shared. Publishing it again then costs nothing, because a
+/// walk stops at a shared header.
+///
+/// Every child of a shared buffer is shared. The caller must keep it that way
+/// and pass each new child to [`share_child`] before it writes the child.
+///
+/// # Safety
+/// As for [`try_demote_unique_cow_buffer`]. `counted` tells whether the
+/// elements hold claims.
+// KANI: proof_shared_edit_claim
+#[inline]
+pub(crate) unsafe fn try_edit_unique_cow_buffer(buf: *mut BufferHeader, counted: bool) -> bool {
+    // SAFETY: The caller holds a claim on `buf`, unless it is null. The exact
+    // word -1 is the only claim, without a mark of the collector. Acquire
+    // orders the edit after everything that earlier owners did.
+    // KANI: proof_shared_edit_claim
+    unsafe {
+        if counted
+            && !buf.is_null()
+            && (*buf).header.count.load(Ordering::Acquire) == -1
+            && (*buf).header.desc().flags.is_shareable()
+        {
+            return (*buf).foreign_borrows.load(Ordering::Acquire) == 0
+                && !(*buf).header.is_buffered();
+        }
+        try_demote_unique_cow_buffer(buf)
+    }
+}
+
+/// Shares a value that is about to be written into `buf`, if `buf` is shared.
+///
+/// # Safety
+/// `buf` must be a live buffer that only the caller can reach. `child` must
+/// hold an initialized value for `ops`, whose private part belongs to the
+/// current task.
+// KANI: proof_shared_edit_child
+#[inline]
+pub(crate) unsafe fn share_child(buf: *mut BufferHeader, child: *const u8, ops: &ElemOps) {
+    // SAFETY: The value is initialized, and only this task can reach what is
+    // still private in it. The walk changes counts but not the value.
+    // KANI: proof_shared_edit_child
+    unsafe {
+        if ops.retain.is_some() && (*buf).header.count.load(Ordering::Relaxed) < 0 {
+            elem_promote(child.cast_mut(), ops);
+        }
+    }
+}
+
+/// Whether `child` may be written into `buf` now. A shared buffer takes only
+/// shared children.
+///
+/// # Safety
+/// `buf` must be a live buffer and `child` an initialized value for `ops`.
+// KANI: proof_shared_edit_child
+pub(crate) unsafe fn admits_child(
+    buf: *const BufferHeader,
+    child: *const u8,
+    ops: &ElemOps,
+) -> bool {
+    extern "C" fn check(child: *mut ObjHeader, all_shared: *mut u8) {
+        // SAFETY: The visitor passes a live child, and the flag outlives it.
+        // KANI: proof_shared_edit_child
+        unsafe {
+            if !child.is_null() && (*child).count.load(Ordering::Relaxed) > 0 {
+                *all_shared.cast::<bool>() = false;
+            }
+        }
+    }
+    let mut all_shared = true;
+    // SAFETY: The value is initialized, and the visit only reads it.
+    // KANI: proof_shared_edit_child
+    unsafe {
+        if (*buf).header.count.load(Ordering::Relaxed) < 0
+            && let Some(visit) = ops.visit_strong
+        {
+            visit(child.cast_mut(), check, (&raw mut all_shared).cast());
+        }
+    }
+    all_shared
+}
+
+/// Gives `next` the mode of the buffer whose children it took over.
+///
+/// # Safety
+/// `next` must be a new buffer that only the caller can reach, and `old` the
+/// live buffer that it replaces. If `old` is shared, every child in `next`
+/// must be shared.
+// KANI: proof_shared_edit_child
+#[inline]
+pub(crate) unsafe fn keep_mode(old: *const BufferHeader, next: *mut BufferHeader) {
+    // SAFETY: Both headers are live, and the new one is not in a suspect list.
+    // KANI: proof_shared_edit_child
+    unsafe {
+        if (*old).header.count.load(Ordering::Relaxed) < 0 {
+            flip_unbuffered_header_to_shared(next.cast());
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

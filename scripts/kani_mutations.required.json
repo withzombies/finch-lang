@@ -120,6 +120,12 @@
     "array-remove-skips-release",
     "array-remove-stale-length"
   ],
+  "kani_proofs::array::edit::proof_array_shared_edit": [
+    "shared-edit-append-first"
+  ],
+  "kani_proofs::array::edit::proof_array_shared_set": [
+    "shared-edit-write-first"
+  ],
   "kani_proofs::array::edit::proof_insertion_index_contract": [
     "array-insert-past-end"
   ],
@@ -653,6 +659,14 @@
   ],
   "kani_proofs::publication::proof_publication_transfer": [
     "transfer-share-private-state"
+  ],
+  "kani_proofs::publication::proof_shared_edit_child": [
+    "shared-edit-forget-child",
+    "shared-edit-grow-private"
+  ],
+  "kani_proofs::publication::proof_shared_edit_claim": [
+    "shared-edit-accept-mark",
+    "shared-edit-ignore-borrow"
   ],
   "kani_proofs::retire::proof_retire_group_fields": [
     "cycle-skip-invalidation"
