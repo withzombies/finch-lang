@@ -147,13 +147,17 @@ pub fn run_string_hoist(module: &MirModule, func: &mut MirFunction) -> usize {
         return 0;
     }
 
-    // 3. Rewrite all reachable `Assign` uses of hoisted literals to `Copy(local)`.
+    // 3. Rewrite the collected uses of hoisted literals to `Copy(local)`. A
+    // static literal was not a site, so the hoisted local need not dominate it.
     for &bb in &rpo {
         let Some(block) = func.blocks.get_mut(bb) else {
             continue;
         };
         for stmt in &mut block.statements {
-            if let StatementKind::Assign { value, .. } = &mut stmt.kind {
+            if let StatementKind::Assign { dest, value } = &mut stmt.kind {
+                if dest.whole().is_some_and(|l| static_lits.contains(&l)) {
+                    continue;
+                }
                 value.for_each_operand_mut(|op| {
                     let replacement = match op {
                         Operand::Const(MirConst::String(s)) => {

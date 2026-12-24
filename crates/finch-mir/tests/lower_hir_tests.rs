@@ -3136,6 +3136,25 @@ func main() {
     );
 }
 
+/// The first separator becomes a static buffer and the later ones share a
+/// local. That local starts after the first separator, which may not read it.
+#[test]
+fn a_static_literal_does_not_read_the_local_of_later_ones() {
+    let src = r#"
+func text(_ a: Int, _ b: UInt32) -> String {
+    f"{a} {b} {b}"
+}
+
+func main() {
+    print(text(3, 4))
+}
+"#;
+    let (_, dump) = lower_ok(src);
+    let text = dump.split("fn text").nth(1).expect("text");
+    let text = text.split("\nfn ").next().expect("text");
+    assert_eq!(text.matches("const \" \"").count(), 2, "{text}");
+}
+
 #[test]
 fn debug_collection_uses_array_join_strings_and_loop_string_literals_hoist() {
     let src = r#"
