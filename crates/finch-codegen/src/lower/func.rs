@@ -274,12 +274,10 @@ pub(super) fn emit_function(
         }
         for (idx, &storage) in locals.iter().enumerate() {
             match storage {
-                LocalStorage::Var { var, clif_ty } => {
-                    // Skip incoming parameter locals; they will be bound immediately below.
-                    if !is_param[idx] {
-                        let zero = zero_const(&mut fb, clif_ty);
-                        fb.def_var(var, zero);
-                    }
+                // Skip incoming parameter locals; they will be bound immediately below.
+                LocalStorage::Var { var, clif_ty } if !is_param[idx] => {
+                    let zero = zero_const(&mut fb, clif_ty);
+                    fb.def_var(var, zero);
                 }
                 LocalStorage::Slot { slot, .. } if mir_fn.locals[idx].is_weak => {
                     let addr = fb.ins().stack_addr(PTR_CLIF_TYPE, slot, 0);

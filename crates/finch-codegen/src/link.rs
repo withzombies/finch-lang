@@ -313,6 +313,17 @@ pub fn link_objects(
     })
 }
 
+/// Write beside `path` and rename, so a reader never sees a partial object.
+fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let temp = path.with_file_name(name);
+    fs::write(&temp, bytes)?;
+    fs::rename(&temp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,15 +365,4 @@ mod tests {
         let forced = LinkOptions::new(SupportedTarget::LinuxX64, "out").with_driver("override");
         assert_eq!(forced.resolved_driver(), "override");
     }
-}
-
-/// Write beside `path` and rename, so a reader never sees a partial object.
-fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{}.tmp", std::process::id()));
-    let temp = path.with_file_name(name);
-    fs::write(&temp, bytes)?;
-    fs::rename(&temp, path).inspect_err(|_| {
-        let _ = fs::remove_file(&temp);
-    })
 }
