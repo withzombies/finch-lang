@@ -217,6 +217,16 @@ retains and releases use atomic read-modify-write instructions.
 That extra synchronization protects the lifetime of the allocation.
 It provides no mutual exclusion for the seat count inside it.
 
+A processor changes a count in its own copy of a whole cache line. Suppose
+`first` and `second` are two small objects next to each other in memory, and
+one task uses each of them. The tasks share nothing, but every retain of
+`first` takes the line away from the task that uses `second`. The compiler
+therefore looks at [what each new task captures](https://github.com/withzombies/finch-lang/blob/main/crates/finch-mir/src/captured.rs)
+and gives such an object 128 bytes with a matching alignment. It marks a
+class as a whole. It follows a closure or a boxed trait value back to the
+code that makes it, so other closures of the same type stay small. Elements
+of a captured array and messages to an actor also stay small.
+
 ### Who owes the next release?
 
 A callback receives a borrowed pointer. It wants to keep that object

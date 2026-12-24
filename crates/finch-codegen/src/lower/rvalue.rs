@@ -21,6 +21,7 @@ use crate::lower::stmt::{RELEASE, store_weak};
 /// The creator's frame holds one additional claim until the whole group
 /// vanishes together. All outgoing references stay inside that group, so
 /// retirement needs no destructor, heap free or collector registration.
+/// No other task sees such an object, so it takes only the bytes it needs.
 fn allocate_object(
     fl: &mut FuncLowering<'_, '_, '_>,
     fb: &mut FunctionBuilder<'_>,
@@ -102,10 +103,10 @@ pub fn lower_assign_rvalue(
                 fb.ins().iconst(PTR_CLIF_TYPE, 0)
             } else {
                 let (values, types) = eval_operands(fl, fb, captures, span)?;
-                let Some(&descriptor) = fl.cg.descriptors.closure_env_descs.get(&types) else {
+                let layout = fl.cg.layouts.closure_env_layout(fl.cg.mir, &types);
+                let Some(descriptor) = fl.cg.descriptors.closure_env(*func, types) else {
                     return Err(fl.invalid("missing closure environment TypeDesc", span));
                 };
-                let layout = fl.cg.layouts.closure_env_layout(fl.cg.mir, &types);
                 let descriptor = fl.data_addr(fb, descriptor);
                 let object = allocate_object(fl, fb, dest, descriptor, &layout)?;
                 store_fields(fb, object, layout.payload_offset, &layout.fields, values);

@@ -10,6 +10,7 @@
 //! MIR/Cranelift compiler notes).
 
 pub mod builder;
+mod captured;
 mod emit;
 pub mod ir;
 pub mod lower_hir;
@@ -24,6 +25,7 @@ pub use builder::{
     AcquireSpec, MirBuilder, ParLetPropagateErr, ParLetSlot, ParLetSpec, ScopedBodyTargets,
     ScopedResult, ScopedSpec,
 };
+pub use captured::TaskCaptures;
 pub use finch_abi::CallStatus;
 pub use finch_diagnostics::Span;
 pub use ir::{

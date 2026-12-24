@@ -14,9 +14,9 @@ use cranelift_codegen::isa::CallConv;
 use cranelift_module::{DataId, FuncId as ClifFuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
 use finch_abi::collections::{DictOps, ElemOps, SetOps};
-use finch_abi::{SupportedTarget, TypeDesc, TypeFlags, WitnessTable};
+use finch_abi::{CACHE_LINE_BYTES, SupportedTarget, TypeDesc, TypeFlags, WitnessTable};
 use finch_mir::{
-    ClassDef, ClassId, ClassKind, FuncId, MirModule, MirType, Rvalue, StatementKind,
+    ClassDef, ClassId, ClassKind, FuncId, MirModule, MirType, Rvalue, StatementKind, TaskCaptures,
     WitnessTableDef, WitnessTableId,
 };
 
@@ -66,8 +66,10 @@ pub struct DescriptorTable {
     /// Boxed concrete-value `TypeDesc` data symbol for each `WitnessTableId`
     /// (used by `Rvalue::BoxExistential`).
     pub witness_box_descs: HashMap<WitnessTableId, DataId>,
-    /// Closure environment `TypeDesc` data symbol keyed by capture types.
-    pub closure_env_descs: HashMap<Vec<MirType>, DataId>,
+    /// Closure environment `TypeDesc` data symbols by capture types.
+    closure_env_descs: HashMap<EnvShape, DataId>,
+    /// What a new task captures itself.
+    captured: TaskCaptures,
     /// Static `ElemOps` data symbol keyed by array element type.
     pub array_elem_ops: HashMap<MirType, DataId>,
     /// Static `DictOps` data symbol keyed by `(key_ty, val_ty)`.
@@ -75,6 +77,9 @@ pub struct DescriptorTable {
     /// Static `SetOps` data symbol keyed by element `key_ty`.
     pub set_ops: HashMap<MirType, DataId>,
 }
+
+/// The types that a closure captures, and whether a task captures the closure.
+type EnvShape = (Vec<MirType>, bool);
 
 /// Everything that the descriptors of a module are made from.
 struct Emitter<'a, 'o> {
@@ -84,6 +89,7 @@ struct Emitter<'a, 'o> {
     func_ids: &'a HashMap<FuncId, ClifFuncId>,
     func_abis: &'a HashMap<FuncId, FuncAbi>,
     conv: CallConv,
+    captured: TaskCaptures,
     output: &'a mut ClifOutput<'o>,
 }
 
@@ -116,6 +122,7 @@ impl DescriptorTable {
             func_ids,
             func_abis,
             conv: default_call_conv(target),
+            captured: TaskCaptures::of(mir_module),
             output,
         };
         for class in &mir_module.classes {
@@ -162,8 +169,23 @@ impl DescriptorTable {
             let id = constant(emitter.module, Some(&symbol), align, bytes, &hooks, &[])?;
             table.set_ops.insert(key, id);
         }
+        table.captured = emitter.captured;
         Ok(table)
     }
+
+    /// The description of what the closure literal `func` captures.
+    pub(crate) fn closure_env(&self, func: FuncId, types: Vec<MirType>) -> Option<DataId> {
+        let captured = self.captured.closures.contains(&func);
+        self.closure_env_descs.get(&(types, captured)).copied()
+    }
+}
+
+/// Keep other counters out of the cache lines of this object. Allocation and
+/// release read the size from its description, so nothing else has to know.
+fn own_lines(mut layout: ClassLayout) -> ClassLayout {
+    layout.alloc_align = layout.alloc_align.max(CACHE_LINE_BYTES);
+    layout.alloc_size = layout.alloc_size.next_multiple_of(layout.alloc_align);
+    layout
 }
 
 impl Emitter<'_, '_> {
@@ -175,7 +197,10 @@ impl Emitter<'_, '_> {
     }
 
     fn class(&mut self, class: &ClassDef) -> Result<DataId, CodegenError> {
-        let layout = self.layouts.class_layout(self.mir, class.id).clone();
+        let mut layout = self.layouts.class_layout(self.mir, class.id).clone();
+        if self.captured.classes.contains(&class.id) {
+            layout = own_lines(layout);
+        }
         let id = class.id.raw();
         let symbol = format!("__finch_class_{id}_{}", sanitize_symbol(&class.name));
         let drop_hook = match class.drop_fn.filter(|_| class.has_drop) {
@@ -210,21 +235,25 @@ impl Emitter<'_, '_> {
             .filter(|class| class.kind == ClassKind::ClosureEnv && class.can_cycle)
             .map(shape)
             .collect();
-        let mut shapes = Unique::<Vec<MirType>>::default();
+        let mut shapes = Unique::<EnvShape>::default();
         for function in &self.mir.functions {
             for statement in function.blocks.iter().flat_map(|block| &block.statements) {
                 if let StatementKind::Assign { value, .. } = &statement.kind
-                    && let Rvalue::AllocClosure { captures, .. } = value
+                    && let Rvalue::AllocClosure { func, captures } = value
                     && !captures.is_empty()
                 {
                     let ty = |operand| self.mir.operand_ty(function, operand);
                     let types = captures.iter().map(ty);
-                    shapes.add(&types.map(|ty| ty.unwrap_or(MirType::RawPtr)).collect());
+                    let types = types.map(|ty| ty.unwrap_or(MirType::RawPtr)).collect();
+                    shapes.add(&(types, self.captured.closures.contains(func)));
                 }
             }
         }
-        for (index, types) in shapes.order.into_iter().enumerate() {
-            let layout = self.layouts.closure_env_layout(self.mir, &types);
+        for (index, (types, captured)) in shapes.order.into_iter().enumerate() {
+            let mut layout = self.layouts.closure_env_layout(self.mir, &types);
+            if captured {
+                layout = own_lines(layout);
+            }
             let mut flags = TypeFlags::empty();
             if types.iter().all(|ty| ty.is_send(self.mir)) {
                 flags |= TypeFlags::SHAREABLE;
@@ -238,7 +267,7 @@ impl Emitter<'_, '_> {
             }
             let symbol = format!("__finch_closure_env_{index}");
             let id = self.type_desc(&symbol, &layout, flags, None, false)?;
-            table.closure_env_descs.insert(types, id);
+            table.closure_env_descs.insert((types, captured), id);
         }
         Ok(())
     }
@@ -258,7 +287,10 @@ impl Emitter<'_, '_> {
             Some(class) => class,
             None => {
                 let ty = &witness.concrete_ty;
-                let layout = self.layouts.boxed_value_layout(self.mir, ty);
+                let mut layout = self.layouts.boxed_value_layout(self.mir, ty);
+                if self.captured.boxes.contains(&witness.id) {
+                    layout = own_lines(layout);
+                }
                 let symbol = format!("__finch_wt_box_{name}");
                 self.type_desc(&symbol, &layout, witness.type_flags, None, false)?
             }

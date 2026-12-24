@@ -6,48 +6,10 @@
 mod common;
 
 use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Command;
 use std::time::Duration;
 
-/// Cap the memory a regression can touch. The stack limit is 1 GiB
-/// and a complete run peaks well below this.
-const MEMORY_KIB: u64 = 6 * 1024 * 1024;
-
-/// Kill a program that keeps growing, long before it hurts the machine.
-#[allow(clippy::expect_used)]
-fn run_watched(binary: &Path, args: &[&str]) -> (Output, u64) {
-    let child = Command::new(binary)
-        .args(args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("start program");
-    let pid = child.id().to_string();
-    let done = std::sync::atomic::AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        let watcher = scope.spawn(|| {
-            let start = std::time::Instant::now();
-            let mut peak = 0;
-            while !done.load(std::sync::atomic::Ordering::Acquire) {
-                let out = Command::new("ps")
-                    .args(["-o", "rss=", "-p", &pid])
-                    .output()
-                    .expect("read memory use");
-                let now = String::from_utf8_lossy(&out.stdout);
-                peak = peak.max(now.trim().parse().unwrap_or(0));
-                if peak > MEMORY_KIB || start.elapsed() > Duration::from_secs(60) {
-                    let _ = Command::new("kill").args(["-9", &pid]).status();
-                }
-                std::thread::sleep(Duration::from_millis(2));
-            }
-            peak
-        });
-        let output = child.wait_with_output().expect("wait for program");
-        done.store(true, std::sync::atomic::Ordering::Release);
-        (output, watcher.join().expect("watch memory"))
-    })
-}
+use common::run_watched;
 
 const ENDLESS: &str = r#"import process
 

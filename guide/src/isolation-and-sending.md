@@ -70,6 +70,12 @@ For a shared inventory, put the test and decrement together in
 [one actor method](actors-locks-and-cleanup.md#one-turn-per-actor).
 Ordinary helpers can keep accepting `_ flight: Flight`.
 
+An object of a class that a `par let` or a `scope.spawn` captures takes at
+least 128 bytes, so tasks with different objects do not slow each other down.
+When several tasks use the same object, each new reference to it still costs
+more than one to a private object, because the processors take turns with its
+count.
+
 ### Sharing a nested value
 
 Copying a box copies its fields. With `Box<Box<Int>>` that gives each
