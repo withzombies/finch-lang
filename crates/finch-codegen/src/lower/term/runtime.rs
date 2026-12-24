@@ -298,9 +298,7 @@ pub(crate) fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
         | RT_CODEC_ENC_BOOLEAN
         | RT_CODEC_ENC_NULL => (&[Words, Message], Checked(Failure::Tag)),
         RT_CODEC_DEC_CHECK_UNKNOWN => (&[Words, Message], Checked(Failure::UnknownKey)),
-        RT_CODEC_PARSE_JSON | RT_CODEC_PARSE_TINY => {
-            (&[Words, Out, Message], Checked(Failure::Syntax))
-        }
+        RT_CODEC_PARSE_JSON => (&[Words, Out, Message], Checked(Failure::Syntax)),
         RT_CODEC_DEC_RECORD
         | RT_CODEC_DEC_INTEGER
         | RT_CODEC_DEC_UNSIGNED

@@ -425,9 +425,6 @@ runtime_symbols! {
     RT_UNPACK_PAR_ERR = "rt_unpack_par_err";
 }
 
-/// Retired legacy Tiny parser symbol name (excluded from `ALL_RUNTIME_SYMBOLS`).
-pub const RT_CODEC_PARSE_TINY: &str = "rt_codec_parse_tiny";
-
 /// Private append-only progress log for serial test subprocesses. Each
 /// entry holds a zero-based case index encoded as a little-endian i64.
 pub const TEST_CASE_PROGRESS_ENV: &str = "FINCH_INTERNAL_TEST_CASE_PROGRESS";
@@ -522,7 +519,6 @@ mod tests {
                 .all(|sym| sym.name != RT_UNPACK_PAR_ERR)
         );
         assert!(lookup_runtime_symbol(RT_UNPACK_PAR_ERR).is_some());
-        assert!(lookup_runtime_symbol(RT_CODEC_PARSE_TINY).is_none());
         assert!(lookup_runtime_symbol("rt_file_open").is_none());
     }
 

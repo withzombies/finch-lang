@@ -103,7 +103,6 @@ fn inline_builtins_are_not_linker_requirements() {
     assert!(required.contains("rt_key_hash_string"));
     assert!(!required.contains("countOnes"));
     assert!(!required.contains("rt_unpack_par_err"));
-    assert!(!required.contains("rt_codec_parse_tiny"));
     assert!(!required.contains("rt_file_open"));
     assert!(required.iter().all(|symbol| symbol.starts_with("rt_")));
 }
