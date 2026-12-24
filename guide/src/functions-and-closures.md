@@ -18,6 +18,9 @@ func main() {
 }
 ```
 
+A function without a return type can also end with a call that returns something.
+Nobody gets that value, so Finch releases it before the function returns.
+
 By default, every parameter's name is also its **caller-side argument label**. You must pass arguments in their declared order with their labels: `greet(person: "Ada", times: 2)`.
 
 ### How many parameters can a function take?

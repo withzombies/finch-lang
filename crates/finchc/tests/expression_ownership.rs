@@ -2128,3 +2128,49 @@ func main() {
         "2 321\n0 321\nerr(\"two\") 321\n21\n3\n2\n3\nsome(4)\nnil\nfalse\ntrue\n",
     );
 }
+
+/// A function or closure without a result can end with a call that returns
+/// something. Nobody gets that value, so it ends there, as in a statement.
+#[test]
+fn the_last_value_of_a_body_without_a_result_is_released() {
+    let source = r#"import sync
+class T { let id: Int }
+let n = Atomic(0)
+impl Drop for T { func drop() { _ = n.add(1) } }
+trait Shape { func make() -> [T] func go() { self.make() } }
+struct S { let id: Int }
+impl Shape for S { func make() -> [T] { [T(id: self.id)] } }
+actor A { var v: [T] = [] }
+impl A {
+    func swap() -> [T] { let old = self.v
+        self.v = [T(id: 1)]
+        return old }
+    func add() { self.swap() }
+}
+func fails(_ i: Int) -> Result<[T], String> { if i > 5 { return .err("no") }
+    return .ok([T(id: i)]) }
+func tried(_ i: Int) { fails(i) }
+func later(_ i: Int) { par let x = fails(i)
+    fails(i + 1) }
+func grow(_ m: Mutex<[T]>) { m.update { v in v.appending(T(id: 1)) } }
+func branches(_ i: Int) { if i > 5 { [T(id: i)] } else { match i { case 1 => [T(id: 1), T(id: 2)] case _ => { [T(id: i)] } } } }
+func order() { let before = n.read()
+    { () -> Void in S(id: 1).make() }()
+    print(n.read() - before) }
+func main() {
+    let a = A()
+    for i in 0..<10 { let m = Mutex([T(id: 0)])
+        grow(m)
+        a.add()
+        S(id: i).go()
+        tried(i)
+        later(i)
+        branches(i)
+    }
+    order()
+    print(n.read())
+}
+"#;
+    // 20 + 9 + 10 + 6 + 11 + 11 in the loop, and 1 in `order`.
+    check_both("unused_tail", source, "1\n68\n");
+}

@@ -904,11 +904,15 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.b
                     .set(LocalId::RETURN_PLACE, Operand::copy_local(self_lid), span);
             }
-        } else if let Some(v) = val {
-            self.b.set(LocalId::RETURN_PLACE, v, span);
         } else if self.b.func().return_ty.is_void() {
+            // The body can end with a call that returns something. Nobody gets it.
+            if let Some(unused) = val {
+                self.discard_result(unused, span);
+            }
             self.b
                 .set(LocalId::RETURN_PLACE, Operand::const_void(), span);
+        } else if let Some(v) = val {
+            self.b.set(LocalId::RETURN_PLACE, v, span);
         }
 
         // Drain any active child scopes before returning!
@@ -1186,7 +1190,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// Lower a block whose value nobody uses.
     pub(super) fn lower_unused_block(&mut self, block: &HirBlock) {
         self.block_use = BlockUse::Unused;
-        let _ = self.lower_block_contents(block);
+        if let Some(unused) = self.lower_block_contents(block) {
+            self.discard_result(unused, block.span);
+        }
     }
 
     pub(super) fn lower_statements(&mut self, block: &HirBlock, par_scope: Option<LocalId>) {

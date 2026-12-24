@@ -1151,3 +1151,31 @@ fn cannot_read_a_void_temporary_as_a_cursor() {
         "{errors:?}"
     );
 }
+
+/// A function without a result once stored the value of its last call in the
+/// return slot. No later release can find it there.
+#[test]
+fn a_void_slot_cannot_swallow_an_owned_value() {
+    let span = Span::DUMMY;
+    let m = MirModule::new("lost_value");
+    let mut b = MirBuilder::new_function(m.next_func_id(), "run", vec![], MirType::Void, span);
+    let items = b.new_temp(MirType::array(MirType::i64()), None, span);
+    let empty = Rvalue::Aggregate {
+        kind: AggregateKind::Array(MirType::i64()),
+        operands: vec![],
+    };
+    b.assign(items, empty, span);
+    b.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Use(Operand::move_local(items)),
+        span,
+    );
+    b.ret(span);
+    let errors = verify_function(&m, &b.finish()).expect_err("lost array");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("would lose a value")),
+        "{errors:?}"
+    );
+}

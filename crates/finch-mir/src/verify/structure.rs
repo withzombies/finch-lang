@@ -385,6 +385,15 @@ fn check_statement(
             report.invalid(format!("unknown class id {class_id}"));
         }
         Rvalue::Use(op) => {
+            if let Some(MirType::Void) = module.place_ty_ref(func, dest)
+                && let Some(actual) = module.operand_ty(func, op)
+                && actual.needs_arc(module)
+            {
+                report.invalid(format!(
+                    "a slot of type `Void` would lose a value of type `{}`",
+                    format_type(module, &actual)
+                ));
+            }
             if let Some(expected @ (MirType::Existential { .. } | MirType::Class(_))) =
                 module.place_ty_ref(func, dest)
                 && let Some(actual) = module.operand_ty(func, op)
