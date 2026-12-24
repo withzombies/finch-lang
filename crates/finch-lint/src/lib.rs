@@ -20,7 +20,8 @@ pub use finch_diagnostics::{
     ColorMode, Diagnostic, DiagnosticBag, DiagnosticEmitter, FileId, SourceMap, Span,
 };
 use finch_sema::{
-    HirModule, ModuleId, PackageInput, SemaConfig, TypedPackage, check_package, target_env_for,
+    HirConformance, HirModule, ModuleId, PackageInput, SemaConfig, TypedPackage, check_package,
+    target_env_for,
 };
 use finch_syntax::{ast, parse_with_target};
 
@@ -239,7 +240,13 @@ pub fn analyze_checked_package(
         .filter(|sf| only_file_names.is_none_or(|names| names.contains(sf.name())))
         .map(|sf| parse_with_target(sf.id(), sf.source(), target_env, &mut parse_bag))
         .collect();
-    analyze_modules(&package.modules, source_map, config, &asts)
+    analyze_modules(
+        &package.modules,
+        &package.conformances,
+        source_map,
+        config,
+        &asts,
+    )
 }
 
 /// Borrow the same type-checked modules from a CLI package or an editor snapshot.
@@ -249,6 +256,7 @@ pub type CheckedModules = BTreeMap<ModuleId, HirModule>;
 /// parsed files from that same revision, avoiding a second parse or HIR copy.
 pub fn analyze_modules<'a>(
     modules: &CheckedModules,
+    conformances: &[HirConformance],
     source_map: &SourceMap,
     config: &LintConfig,
     files: impl IntoIterator<Item = &'a ast::SourceFile>,
@@ -269,7 +277,7 @@ pub fn analyze_modules<'a>(
     rules::perf_and_concurrency::check_modules(modules, &mut ctx);
 
     rules::recursion::check_modules(modules, &mut ctx);
-    rules::collection_copies::check_modules(modules, &mut ctx);
+    rules::collection_copies::check_modules(modules, conformances, &mut ctx);
     rules::variable_copies::check_modules(modules, &mut ctx);
 
     // Surface AST passes

@@ -13,8 +13,8 @@ use std::collections::{HashMap, HashSet};
 use finch_diagnostics::Span;
 
 use crate::ir::{
-    BlockId, LocalId, LocalKind, MirConst, MirFunction, MirModule, MirType, Operand, Place,
-    Rvalue, ScopeId, Statement, StatementKind,
+    BlockId, LocalId, LocalKind, MirConst, MirFunction, MirModule, MirType, Operand, Place, Rvalue,
+    ScopeId, Statement, StatementKind,
 };
 
 struct LiteralGroup {

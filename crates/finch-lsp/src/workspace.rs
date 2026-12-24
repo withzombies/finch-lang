@@ -1765,6 +1765,7 @@ fn run_full_analysis_with_extras_and_scope(
             .filter_map(|file| ast_files.get(&file.id()));
         lints = finch_lint::analyze_modules(
             &hir_modules,
+            &ctx.conformances,
             &loaded.source_map,
             &lint_config.clone().with_target(config.target),
             selected,

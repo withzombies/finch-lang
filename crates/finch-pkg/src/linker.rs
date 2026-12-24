@@ -389,6 +389,7 @@ impl<'a> BuildSession<'a> {
     fn prepare_binary_link(
         &mut self,
         output: &Path,
+        stem: &str,
         bindings: &[ResolvedRustBinding],
         source_key: &str,
     ) -> Result<BinaryLink, BuildError> {
@@ -398,8 +399,7 @@ impl<'a> BuildSession<'a> {
         let fingerprint = fingerprint::binary(source_key, &options)?;
         // The debugger on macOS reads this file. Everywhere, a build that finds
         // only native code changed links it again.
-        let name = output.file_name().unwrap_or_default().to_string_lossy();
-        let options = options.with_keep_object(self.deps_dir().join(format!("{name}.finch.o")));
+        let options = options.with_keep_object(self.deps_dir().join(format!("{stem}.finch.o")));
         Ok(BinaryLink {
             options,
             fingerprint,
@@ -539,7 +539,9 @@ impl<'a> BuildSession<'a> {
 
         let deps_dir = self.deps_dir();
         let binary_path = self.config.executable(self.ws, bin);
-        let fp_path = deps_dir.join(format!("{}.bin.fingerprint", bin.name));
+        // Packages of a workspace may share a binary name.
+        let stem = format!("{}--{}", pkg.name, bin.name);
+        let fp_path = deps_dir.join(format!("{stem}.bin.fingerprint"));
 
         // Validate native archives on a possible hit. On a cold build, report
         // Finch diagnostics before invoking Cargo or looking for a runtime.
@@ -549,7 +551,7 @@ impl<'a> BuildSession<'a> {
                 .as_ref()
                 .is_some_and(|key| key.starts_with(&source_key))
         {
-            Some(self.prepare_binary_link(&binary_path, &rust_bindings, &source_key)?)
+            Some(self.prepare_binary_link(&binary_path, &stem, &rust_bindings, &source_key)?)
         } else {
             None
         };
@@ -575,7 +577,7 @@ impl<'a> BuildSession<'a> {
             });
         }
 
-        let object_key_path = deps_dir.join(format!("{}.object.key", bin.name));
+        let object_key_path = deps_dir.join(format!("{stem}.object.key"));
         let kept = candidate.as_ref().and_then(|link| {
             let object = fs::read(link.options.keep_object.as_ref()?).ok()?;
             let key = fs::read_to_string(&object_key_path).ok()?;
@@ -604,7 +606,7 @@ impl<'a> BuildSession<'a> {
 
         let link = match candidate {
             Some(link) => link,
-            None => self.prepare_binary_link(&binary_path, &rust_bindings, &source_key)?,
+            None => self.prepare_binary_link(&binary_path, &stem, &rust_bindings, &source_key)?,
         };
         let linked: LinkedExecutable = link_objects(&[&object], &link.options)?;
 

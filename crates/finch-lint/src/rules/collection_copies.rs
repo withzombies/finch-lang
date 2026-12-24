@@ -13,7 +13,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use finch_sema::hir::{HirAssignTarget, HirClass, HirEnum, HirStmt, HirStmtKind, HirStruct};
+use finch_sema::hir::{
+    HirAssignTarget, HirClass, HirConformance, HirEnum, HirStmt, HirStmtKind, HirStruct,
+};
 use finch_sema::updates::{
     Declarations, KeepsOld, Shape, Source, UpdateKind, call_inputs, expansion, input_names,
     keeps_old, place, rebuild, single_expression, update,
@@ -28,11 +30,15 @@ use finch_syntax::ast::AssignOp;
 use crate::rules::LintContext;
 use crate::{CheckedModules, LintCode};
 
-pub fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
+pub fn check_modules(
+    modules: &CheckedModules,
+    conformances: &[HirConformance],
+    ctx: &mut LintContext<'_>,
+) {
     if !ctx.config.is_enabled(LintCode::L0029) {
         return;
     }
-    let program = Program::new(modules);
+    let program = Program::new(modules, conformances);
     ctx.for_each_body(modules, |_, body, ctx| {
         visit::visit_block(
             body,
@@ -90,7 +96,7 @@ fn holds_value(place: &Source) -> bool {
 }
 
 impl<'a> Program<'a> {
-    fn new(modules: &'a CheckedModules) -> Self {
+    fn new(modules: &'a CheckedModules, conformances: &[HirConformance]) -> Self {
         let all = || modules.values();
         let impls = || {
             all().flat_map(|module| &module.impls).filter_map(|found| {
@@ -118,6 +124,15 @@ impl<'a> Program<'a> {
             handwritten: impls()
                 .filter(|(_, _, found)| !found.is_synthesized)
                 .map(|(conformance, target, _)| (conformance, target))
+                // An external `.meta` supplies conformances without impl bodies.
+                .chain(
+                    conformances
+                        .iter()
+                        .filter(|found| !found.is_synthesized)
+                        .filter_map(|found| {
+                            Some((found.trait_def, found.target_ty.nominal_def()?))
+                        }),
+                )
                 .collect(),
             methods: impls()
                 .flat_map(|(conformance, target, found)| {
