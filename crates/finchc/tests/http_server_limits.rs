@@ -97,9 +97,9 @@ func misbehave(_ address: String, _ kind: Int) -> Result<Void, IOError> {
         case 0 => ask(address, "")?
         case 1 => ask(address, get)?
         case 2 => ask(address, "nonsense\r\n")?
-        case 3 => ask(address, "POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nfffff\r\nabc")?
-        case 4 => ask(address, "POST /echo HTTP/1.1\r\nContent-Length: 9\r\nExpect: 100-continue\r\n\r\n")?
-        case 5 => ask(address, "POST /echo HTTP/1.1\r\nContent-Length: 9999999\r\n\r\nabc")?
+        case 3 => ask(address, "POST /echo HTTP/1.1\r\nHost: b\r\nTransfer-Encoding: chunked\r\n\r\nfffff\r\nabc")?
+        case 4 => ask(address, "POST /echo HTTP/1.1\r\nHost: b\r\nContent-Length: 9\r\nExpect: 100-continue\r\n\r\n")?
+        case 5 => ask(address, "POST /echo HTTP/1.1\r\nHost: b\r\nContent-Length: 9999999\r\n\r\nabc")?
         case _ => ask(address, "GET /ec")?
     }
     if kind % 2 == 0 { tasks.sleep(milliseconds: 900) }

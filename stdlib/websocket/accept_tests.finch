@@ -330,7 +330,7 @@ func protocolsRepeatAcrossHeaderLines() {
     let fields = http.Headers.empty()
         .append("Sec-WebSocket-Protocol", "a, b")
         .append("Sec-WebSocket-Protocol", "c")
-    #expect(listed(fields, "sec-websocket-protocol") == ["a", "b", "c"])
+    #expect(fields.items("sec-websocket-protocol") == ["a", "b", "c"])
     #expect(closeMessage([3, 242]).isErr)
     #expect(closeMessage([3, 242], fromClient: true) == .ok(.closed(.some(1010), "")))
 }

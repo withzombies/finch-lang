@@ -109,7 +109,7 @@ func aBlockReadsTheBodyAsItArrives() {
             #expect(known.hasSuffix("\r\n\r\n150000 of /count true"))
             let chunks = "3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"
             #expect((site.ask(post("/count", "Transfer-Encoding: chunked", chunks))?).hasSuffix("\r\n\r\n5 of /count true"))
-            #expect((site.ask(post("/count", "Host: c"))?).hasSuffix("\r\n\r\n0 of /count false"))
+            #expect((site.ask(post("/count", "X-A: c"))?).hasSuffix("\r\n\r\n0 of /count false"))
             // The first read tells the client to send. An answer without a read does not.
             let asks = site.open(post("/count", "Content-Length: 5\r\nExpect: 100-continue"))?
             #expect(textFrom(asks)? == "HTTP/1.1 100 Continue\r\n\r\n")
@@ -238,7 +238,7 @@ func aHandlerShapesEveryRefusal() {
             (post("/count", "Transfer-Encoding: chunked", "zz\r\n"), "400 /count"),
             (post("/notes", "Expect: tea"), "417 /notes"),
             (post("/notes", "Content-Length: 5", "ab"), "408 /notes"),
-            ("GET /pieces HTTP/1.1\r\n\r\n", "500 /pieces"),
+            ("GET /pieces HTTP/1.1\r\nHost: b\r\n\r\n", "500 /pieces"),
             ("GET / HTTP/9\r\n\r\n", "400 nobody"),
             ("GET / HTTP/1.1\r\nA: " + "b".repeating(70_000) + "\r\n\r\n", "431 nobody"),
             ("GET / HT", "408 nobody")
@@ -262,7 +262,7 @@ func aHandlerShapesEveryRefusal() {
         let reading = site.open(post("/count", "Content-Length: 5", "ab"))?
         reading.close()
         // There is one place, so the server is done with both.
-        #expect((site.ask(post("/notes", "Host: c"))?).hasSuffix("0 false") && calls.take() == [])
+        #expect((site.ask(post("/notes", "X-A: c"))?).hasSuffix("0 false") && calls.take() == [])
         return .ok(true)
     }
     #expect(passed)
@@ -345,11 +345,11 @@ func wrappersSeeTheWholeRequest() {
             for (request, code, lines) in [
                 (post("/count", "Content-Length: 2", "ab"), "200", ["200 /count"]),
                 (post("/notes", "Content-Length: 2", "ab"), "200", ["200 /notes"]),
-                (post("/nowhere", "Host: c"), "404", ["404 /nowhere"]),
-                (post("/own", "Host: c"), "500", ["refused 500"]),
+                (post("/nowhere", "X-A: c"), "404", ["404 /nowhere"]),
+                (post("/own", "X-A: c"), "500", ["refused 500"]),
                 // The time limit cancels a read that waits, and a block that sleeps.
                 (post("/count", "Content-Length: 5", "ab"), "503", ["503 /count"]),
-                (post("/sleeps", "Host: c"), "503", ["503 /sleeps"])
+                (post("/sleeps", "X-A: c"), "503", ["503 /sleeps"])
             ] {
                 let link = site.open(request)?
                 #expect(status(textFrom(link)?) == code)
@@ -359,7 +359,7 @@ func wrappersSeeTheWholeRequest() {
             }
             let first = site.open(post("/count", "Content-Length: 6\r\nExpect: 100-continue"))?
             #expect((textFrom(first)?).contains(" 100 ") && gate.held.read() == 1)
-            #expect(status(site.ask(post("/notes", "Host: c"))?) == "503")
+            #expect(status(site.ask(post("/notes", "X-A: c"))?) == "503")
             // The client leaves in the middle.
             first.close()
             #expect(free() && gate.lines.take() == [])

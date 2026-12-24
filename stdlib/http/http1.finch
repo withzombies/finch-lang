@@ -141,7 +141,7 @@ func http1Framing(_ headers: Headers) -> Result<(Bool, Int?), HttpError> {
     let transfers = headers.getAll("transfer-encoding")
     let lengths = headers.getAll("content-length")
     if !transfers.isEmpty {
-        if !lengths.isEmpty || transfers.count != 1 || transfers[0].lowercased() != "chunked" {
+        if !lengths.isEmpty || transfers.count != 1 || !httpSameName(transfers[0], "chunked") {
             return .err(.protocolError("invalid transfer encoding or conflicting content length"))
         }
         return .ok((true, nil))
@@ -174,7 +174,7 @@ func http1ReadHeaders(_ reader: HttpBufReader) -> Result<Headers, HttpError> {
         if !isToken(name) || !httpFieldValue(value) {
             return .err(.protocolError("invalid HTTP header name or value"))
         }
-        fields = fields.appending(HeaderField(name: name, value: value.trimmed()))
+        fields = fields.appending(HeaderField(name: name, value: httpTrimmed(value)))
     }
     return .ok(Headers(entries: fields))
 }
@@ -202,8 +202,8 @@ impl HttpBodyState {
         }
         let line = self.reader.readLine(limit: 4096)?
         let hex = match line.byteOffset(of: ";") {
-            case let .some(index) => (line.slice(utf8: 0..<index) ?? "").trimmed()
-            case nil => line.trimmed()
+            case let .some(index) => httpTrimmed(line.slice(utf8: 0..<index) ?? "")
+            case nil => httpTrimmed(line)
         }
         guard let count = httpParseHexInt(hex) else {
             return .err(.protocolError("invalid HTTP chunk size"))
@@ -314,7 +314,7 @@ func http1ContentCoding(_ head: ResponseHead, isHead: Bool) -> Result<ContentCod
     let encodings = head.headers.getAll("content-encoding")
     if encodings.isEmpty { return .ok(.identity) }
     if encodings.count > 1 { return .err(.codec("multiple content encodings")) }
-    let coding = encodings[0].trimmed().lowercased()
+    let coding = httpTrimmed(encodings[0]).lowercased()
     if coding == "identity" { return .ok(.identity) }
     if coding == "gzip" || coding == "x-gzip" { return .ok(.gzip) }
     return .err(.codec(f"unsupported content encoding {coding}"))

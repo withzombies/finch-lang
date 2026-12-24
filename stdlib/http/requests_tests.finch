@@ -1,0 +1,86 @@
+// Requests that a proxy in front could read in another way than this server. The
+// clients are raw sockets, so each test sends exactly these bytes.
+
+// Answers with the body, and notes every request that reaches a handler.
+func echoing(_ calls: Calls) -> Result<Router, HttpError> {
+    let echo: ((RoutedRequest) -> Response) & Send = { route in
+        calls.add(route.request.method.asString())
+        return Response.ok(String.fromUtf8(route.request.body) ?? "?")
+    }
+    return Router.builder()
+        .get("/{path}") { route in echo(route) }
+        .post("/{path}") { route in echo(route) }
+        .delete("/{path}") { route in echo(route) }
+        .build()
+}
+
+func answersTo(_ requests: [(String, String)]) -> Bool {
+    let calls = Calls()
+    guard let router = echoing(calls).ok() else { return false }
+    return withSite(Limits(dropMs: 0), router) { site in
+        for (request, expected) in requests {
+            let reply = site.ask(request)?
+            #expect((request, status(reply)) == (request, expected))
+            #expect(calls.take().isEmpty == (expected != "200"))
+        }
+        return .ok(true)
+    }
+}
+
+@Test
+func aRequestNamesExactlyOneHost() {
+    #expect(answersTo([
+        ("GET /a HTTP/1.1\r\nHost: a\r\n\r\n", "200"),
+        ("GET /a HTTP/1.1\r\nHost:\r\n\r\n", "200"),
+        ("GET /a HTTP/1.1\r\n\r\n", "400"),
+        ("GET /a HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", "400"),
+        ("GET /a HTTP/1.1\r\nHost: a\r\nhost: a\r\n\r\n", "400"),
+        // The old version did not have the header.
+        ("GET /a HTTP/1.0\r\n\r\n", "200"),
+        ("GET /a HTTP/1.0\r\nHost: a\r\nHost: b\r\n\r\n", "400")
+    ]))
+}
+
+@Test
+func aTargetHasNoControlCharacters() {
+    var requests: [(String, String)] = [("GET /ä HTTP/1.1\r\nHost: a\r\n\r\n", "200")]
+    for bad in ["\r", "\0", "\u{7}", "\t", "\u{7F}"] {
+        requests = requests.appending((f"GET /a{bad}b HTTP/1.1\r\nHost: a\r\n\r\n", "400"))
+    }
+    #expect(answersTo(requests))
+}
+
+@Test
+func aMethodIsComparedExactly() {
+    let rest = "/a HTTP/1.1\r\nHost: a\r\n\r\n"
+    #expect(answersTo([
+        ("DELETE " + rest, "200"), ("delete " + rest, "501"), ("Get " + rest, "501"), ("BREW " + rest, "501"),
+        // U+017F is an s in upper case.
+        ("PO\u{17F}T " + rest, "400"), ("\tGET " + rest, "400"), ("G,ET " + rest, "400")
+    ]))
+    #expect(Method.parse(" delete ") == .ok(.delete))
+}
+
+@Test
+func onlySpacesAndTabsSurroundAValue() {
+    let post = "POST /a HTTP/1.1\r\nHost: a\r\n"
+    let chunks = "Transfer-Encoding: chunked\r\n\r\n"
+    var requests = [
+        (post + "Content-Length:\t 3 \t\r\n\r\nabc", "200"),
+        (post + "Transfer-Encoding: \tChunked \r\n\r\n3 \t;a=b\r\nabc\r\n0\r\n\r\n", "200"),
+        // The letter k has a second form that becomes an ordinary one in lower case.
+        (post + "Transfer-Encoding: chun\u{212A}ed\r\n\r\n3\r\nabc\r\n0\r\n\r\n", "400")
+    ]
+    for space in ["\u{A0}", "\u{2003}", "\u{85}", "\u{3000}"] {
+        requests = requests.appending(contentsOf: [
+            (post + f"Content-Length: {space}3\r\n\r\nabc", "400"),
+            (post + f"Transfer-Encoding: {space}chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n", "400"),
+            (post + chunks + f"{space}3\r\nabc\r\n0\r\n\r\n", "400"),
+            (post + f"Content-Length: 3\r\nExpect: {space}100-continue\r\n\r\nabc", "417")
+        ])
+    }
+    #expect(answersTo(requests))
+    let mixed = Headers.of([("Connection", "a,\t b ,"), ("X", "y"), ("connection", "\u{A0}c, ,d")])
+    #expect(mixed.items("Connection") == ["a", "b", "\u{A0}c", "d"] && mixed.items("z").isEmpty)
+    #expect(["", " \t", " a b\t", "a"].map(httpTrimmed) == ["", "", "a b", "a"])
+}

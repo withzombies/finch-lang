@@ -314,6 +314,7 @@ standard_modules! {
         "http/files_tests",
         "http/upgrade_tests",
         "http/replies_tests",
+        "http/requests_tests",
         "http/sending_tests",
         "http/tls_tests",
         "http/http2_tests",

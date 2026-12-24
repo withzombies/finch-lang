@@ -54,8 +54,16 @@ func http1ReadRequestHead(_ reader: HttpBufReader, from link: tls.SocketLink? = 
         return .err(.protocolError(f"malformed HTTP/1.1 request line '{line}'"))
     }
     reader.http1_0 = parts[2] == "HTTP/1.0"
-    let method = Method.parse(parts[0])?
+    // A proxy in front reads the same line, so take nothing that it could read differently.
+    if !isToken(parts[0]) || !httpIsTarget(parts[1]) {
+        return .err(.protocolError("invalid method or target in an HTTP request line"))
+    }
+    guard let method = httpExactMethod(parts[0]) else { return .err(.protocolError("unknown HTTP method")) }
     let headers = http1ReadHeaders(reader)?
+    let hosts = headers.getAll("host").count
+    if hosts > 1 || (hosts == 0 && !reader.http1_0) {
+        return .err(.protocolError("an HTTP/1.1 request needs exactly one Host header"))
+    }
     let (chunked, given) = http1Framing(headers)?
     let length = given ?? 0
     let hasBody = chunked || length > 0
@@ -68,6 +76,19 @@ func http1ReadRequestHead(_ reader: HttpBufReader, from link: tls.SocketLink? = 
         timeoutMs: 0, followRedirects: false, peer: peer, bodyUnread: hasBody
     )
     return .ok(RequestHead(request: request, chunked: chunked, length: length, oddExpectation: expectation == .unknown))
+}
+
+// `delete` is not `DELETE`. A rule in a proxy against one does not see the other.
+func httpExactMethod(_ token: String) -> Method? {
+    guard let method = Method.parse(token).ok(), method.asString() == token else { return nil }
+    return .some(method)
+}
+
+func httpIsTarget(_ text: String) -> Bool {
+    for c in text.utf8 {
+        if c <= 32 || c == 127 { return false }
+    }
+    return true
 }
 
 // The whole request, for helpers without a handler.
@@ -87,15 +108,9 @@ enum Expectation: Equatable {
 
 func http1Expectation(_ headers: Headers) -> Expectation {
     var found = Expectation.none
-    for field in headers.getAll("expect") {
-        for part in field.split(separator: ",") {
-            let name = part.trimmed().lowercased()
-            if name == "100-continue" {
-                found = .goAhead
-            } else if !name.isEmpty {
-                return .unknown
-            }
-        }
+    for name in headers.items("expect") {
+        if !httpSameName(name, "100-continue") { return .unknown }
+        found = .goAhead
     }
     return found
 }
@@ -106,6 +121,7 @@ func httpRefusalStatus(_ error: HttpError) -> Int {
         case "body limit exceeded" => 413
         case "unknown expectation" => 417
         case "header limit exceeded" => 431
+        case "unknown HTTP method" => 501
         case _ => 400
     }
 }

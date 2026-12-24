@@ -111,7 +111,7 @@ func httpFileRange(_ values: [String], size: Int) -> FileRange {
     guard value.count > 6, httpSameName(String.fromUtf8(value.slice(0..<6)) ?? "", "bytes=") else { return .whole }
     var one: [UInt8]? = nil
     for item in (String.fromUtf8(value.slice(6..<value.count)) ?? "").split(separator: ",") {
-        let text = item.trimmed()
+        let text = httpTrimmed(item)
         if text.isEmpty { continue }
         if one.isSome { return .whole }
         one = .some(text.utf8.toArray())
@@ -150,13 +150,13 @@ func httpSaturatedInt(_ digits: [UInt8]) -> Int? {
 func httpSameVersion(_ values: [String], _ tag: String?) -> Bool {
     if values.isEmpty { return true }
     guard let current = tag else { return false }
-    return values.count == 1 && values[0].trimmed() == current
+    return values.count == 1 && httpTrimmed(values[0]) == current
 }
 
 // `If-None-Match` lists versions, or has a star for any. A weak one is good enough.
 func httpHasVersion(_ values: [String], _ tag: String?) -> Bool {
     for value in values {
-        if value.trimmed() == "*" { return true }
+        if httpTrimmed(value) == "*" { return true }
         guard let current = tag else { continue }
         let (text, wanted) = (value.utf8.toArray(), current.utf8.toArray())
         var at = 0

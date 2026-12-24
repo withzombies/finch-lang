@@ -163,7 +163,7 @@ func retryDelay(_ status: Int, _ headers: Headers, minimum: Int) -> Int? {
     if fields.isEmpty { return .some(minimum) }
     // A date or conflicting values need a policy decision by the caller.
     // httpParseNonNegInt accepts at most 15 digits, so this conversion fits.
-    guard fields.count == 1, let seconds = httpParseNonNegInt(fields[0].trimmed()) else { return nil }
+    guard fields.count == 1, let seconds = httpParseNonNegInt(httpTrimmed(fields[0])) else { return nil }
     let advertised = seconds * 1000
     return .some(if advertised > minimum { advertised } else { minimum })
 }

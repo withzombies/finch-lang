@@ -1708,14 +1708,14 @@ func run() -> Result<Void, HttpError> {
     let port = server.localPort()
     let client = http.clientWithTransport(GreenHttp1Transport.direct())
     par let service = server.serve(router, until: stop)
-    probe(port, "GET / HTTP/1.1\r\nContent-Length: 5\r\n\r\n", 413)?
-    probe(port, "GET / HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 1\r\n\r\n", 400)?
-    probe(port, "GET / HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n", 400)?
-    probe(port, "GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\n", 413)?
-    probe(port, "GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nz\r\n", 400)?
+    probe(port, "GET / HTTP/1.1\r\nHost: b\r\nContent-Length: 5\r\n\r\n", 413)?
+    probe(port, "GET / HTTP/1.1\r\nHost: b\r\nContent-Length: 2\r\nContent-Length: 1\r\n\r\n", 400)?
+    probe(port, "GET / HTTP/1.1\r\nHost: b\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n", 400)?
+    probe(port, "GET / HTTP/1.1\r\nHost: b\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\n", 413)?
+    probe(port, "GET / HTTP/1.1\r\nHost: b\r\nTransfer-Encoding: chunked\r\n\r\nz\r\n", 400)?
     let large = "0123456789012345678901234567890123456789012345678901234567890123456789"
-    probe(port, f"GET / HTTP/1.1\r\nX-Header: {large}\r\nY-Header: {large}\r\n\r\n", 431)?
-    probe(port, "GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n", 200)?
+    probe(port, f"GET / HTTP/1.1\r\nHost: b\r\nX-Header: {large}\r\nY-Header: {large}\r\n\r\n", 431)?
+    probe(port, "GET / HTTP/1.1\r\nHost: b\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n", 200)?
     let url = f"http://127.0.0.1:{port}/slow"
     par let first = client.get(url)
     while state.entered.read() == 0 { tasks.sleep(milliseconds: 1) }

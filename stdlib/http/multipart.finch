@@ -270,7 +270,7 @@ func partHeaders(_ raw: [UInt8]) -> Result<Headers, String> {
         guard let colon = line.byteOffset(of: ":"), let name = line.slice(utf8: 0..<colon), isToken(name) else {
             return .err("a part has an invalid header line")
         }
-        let value = (line.slice(utf8: (colon + 1)..<line.utf8.count) ?? "").trimmed()
+        let value = httpTrimmed(line.slice(utf8: (colon + 1)..<line.utf8.count) ?? "")
         // This also refuses a CR or LF that stands alone.
         if !httpFieldValue(value) { return .err("a part has an invalid header line") }
         fields = fields.appending(HeaderField(name: name, value: value))
@@ -287,7 +287,7 @@ func formParameters(_ text: String) -> Result<(String, [String: String]), String
     let invalid = "a header has invalid parameters"
     var values: [String: String] = [:]
     var at = endOfField(raw, 0)
-    let kind = (text.slice(utf8: 0..<at) ?? "").trimmed().lowercased()
+    let kind = httpTrimmed(text.slice(utf8: 0..<at) ?? "").lowercased()
     while at < end {
         at = skipBlanks(raw, at + 1)
         if at == end { break }
@@ -305,7 +305,7 @@ func formParameters(_ text: String) -> Result<(String, [String: String]), String
             if at < end && raw[at] != 59 { return .err(invalid) }
         } else {
             stop = endOfField(raw, at)
-            let value = (text.slice(utf8: at..<stop) ?? "").trimmed()
+            let value = httpTrimmed(text.slice(utf8: at..<stop) ?? "")
             if value.isEmpty || value.contains(" ") || value.contains("\"") { return .err(invalid) }
             values = values.inserting(value, forKey: name)
             at = stop

@@ -94,19 +94,9 @@ func refuse(_ status: Int, _ reason: String) -> http.Response {
     http.Response.text(status, reason)
 }
 
-func listed(_ headers: http.Headers, _ name: String) -> [String] {
-    var found: [String] = []
-    for field in headers.getAll(name) {
-        for part in field.split(separator: ",") { found = found.appending(part.trimmed()) }
-    }
-    return found
-}
-
 func lists(_ headers: http.Headers, _ name: String, _ token: String) -> Bool {
-    for item in listed(headers, name) {
-        if item.lowercased() == token { return true }
-    }
-    return false
+    // Only ASCII letters have two forms here, and a token has no others.
+    headers.items(name).contains(where: { item in http.isToken(item) && item.lowercased() == token })
 }
 
 func validProtocols(_ names: [String]) -> Bool {
@@ -139,7 +129,7 @@ func checkOpening(_ request: http.Request, _ options: AcceptOptions) -> Result<O
         return .err(refuse(400, "invalid Sec-WebSocket-Key"))
     }
     if !allowsOrigin(headers, options.allowedOrigins) { return .err(refuse(403, "origin not allowed")) }
-    let offered = listed(headers, "sec-websocket-protocol")
+    let offered = headers.items("sec-websocket-protocol")
     if !validProtocols(offered) { return .err(refuse(400, "invalid Sec-WebSocket-Protocol")) }
     var reply = http.Headers.empty().set("Upgrade", "websocket")
         .set("Sec-WebSocket-Accept", acceptKey(keys[0]))

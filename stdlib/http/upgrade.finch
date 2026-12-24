@@ -102,11 +102,6 @@ func switchProtocol(
 }
 
 func hasUpgrade(_ headers: Headers) -> Bool {
-    guard let name = headers.get("upgrade"), !name.trimmed().isEmpty else { return false }
-    for field in headers.getAll("connection") {
-        for token in field.split(separator: ",") {
-            if token.trimmed().lowercased() == "upgrade" { return true }
-        }
-    }
-    return false
+    guard let name = headers.get("upgrade"), !httpTrimmed(name).isEmpty else { return false }
+    return headers.items("connection").contains(where: { item in httpSameName(item, "upgrade") })
 }

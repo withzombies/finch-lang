@@ -455,7 +455,7 @@ func aRefusalCanComeInPiecesToo() {
         let got = site.fetch(post("/notes", "Content-Length: 6", "123456"))?
         #expect(status(got.text) == "413" && got.complete() && got.text.hasSuffix("\r\n\r\n3\r\nown\r\n0\r\n\r\n"))
         // A refusal that fails becomes the short text, and nobody is asked again.
-        let short = site.fetch(post("/own", "Host: c"))?
+        let short = site.fetch(post("/own", "X-A: c"))?
         #expect(status(short.text) == "500" && short.text.hasSuffix("\r\n\r\n500 Internal Server Error"))
         return .ok(true)
     }

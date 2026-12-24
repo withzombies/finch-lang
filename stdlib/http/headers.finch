@@ -122,6 +122,20 @@ impl Headers {
         return out
     }
 
+    /// The items of a header that is a list with commas, such as `Connection`. One
+    /// client sends several headers and another sends one, so this joins them. Spaces and
+    /// tabs around an item and empty items are left out. A quoted comma also separates.
+    pub func items(_ name: String) -> [String] {
+        var found: [String] = []
+        for value in self.getAll(name) {
+            for part in value.split(separator: ",") {
+                let item = httpTrimmed(part)
+                if !item.isEmpty { found = found.appending(item) }
+            }
+        }
+        return found
+    }
+
     /// Returns `true` when at least one entry matches `name` (case-insensitive).
     pub func contains(_ name: String) -> Bool {
         self.get(name).isSome
@@ -177,7 +191,7 @@ impl Headers {
         guard let raw = self.get("content-length") else {
             return nil
         }
-        return httpParseNonNegInt(raw.trimmed())
+        return httpParseNonNegInt(httpTrimmed(raw))
     }
 
     /// Check every field name and value before making a connection.
@@ -205,6 +219,18 @@ pub func isToken(_ name: String) -> Bool {
 }
 
 // Private helpers
+
+// Only spaces and tabs surround a value or an item. `trimmed` also removes others,
+// such as U+00A0, and a proxy that keeps them would read another length than Finch.
+func httpTrimmed(_ text: String) -> String {
+    let bytes = text.utf8
+    var (start, end) = (0, bytes.count)
+    while start < end && httpIsBlank(bytes[start]) { start += 1 }
+    while end > start && httpIsBlank(bytes[end - 1]) { end -= 1 }
+    return text.slice(utf8: start..<end) ?? text
+}
+
+func httpIsBlank(_ byte: UInt8) -> Bool { byte == 32 || byte == 9 }
 
 func httpFieldValue(_ text: String) -> Bool {
     for c in text.utf8 {
