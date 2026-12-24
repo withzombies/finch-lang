@@ -40,12 +40,12 @@ pub enum LocalBinding {
         field_idx: usize,
         is_boxed: bool,
     },
-    /// Struct or class `self` during an explicit `init` before materialization.
+    /// `self` in an explicit `init`. Each field has a slot of its own until
+    /// `whole` is built from them.
     InitSelf {
-        /// The struct or class.
-        ty: MirType,
+        whole: LocalId,
         field_locals: Vec<LocalId>,
-        materialized: Option<LocalId>,
+        built: bool,
     },
 }
 
@@ -110,7 +110,7 @@ pub(crate) struct FnLowerer<'a, 'pkg> {
     /// The parent of the `par let` being lowered does nothing but wait.
     pub(super) parent_waits: bool,
     /// Owned source bindings in introduction order, including pattern subjects.
-    /// Compiler scratch slots (such as a lazily materialized `self`) need not
+    /// Compiler scratch slots (such as the `self` that an initializer builds) need not
     /// belong to the lexical block where they were first used.
     bindings: Vec<LocalId>,
     /// Locals declared without a value, which an assignment can still find
@@ -625,7 +625,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         };
         let LocalBinding::InitSelf {
             field_locals,
-            materialized: None,
+            built: false,
             ..
         } = self.locals.get(&id)?
         else {
@@ -676,7 +676,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         .emit_par_let_read(&slot, interrupted, interrupted, span),
                 )
             }
-            LocalBinding::InitSelf { .. } => Place::local(self.materialize_init_self(id, span)),
+            LocalBinding::InitSelf { whole, built, .. } => {
+                if !built && self.is_live() {
+                    self.emit_internal_error("`self` is used before it is built", span);
+                }
+                Place::local(whole)
+            }
         }
     }
 
@@ -757,40 +762,27 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.read_projected_place(box_place, box_ty, Some("cap_box".into()), span)
     }
 
-    /// Materializes `InitSelf` into a concrete struct or class local on `return` or first whole-`self` read.
-    pub fn materialize_init_self(&mut self, sema_id: SemaLocalId, span: Span) -> LocalId {
-        let Some(LocalBinding::InitSelf {
-            ty,
-            field_locals,
-            materialized,
-        }) = self.locals.get(&sema_id)
+    /// Put the fields of an initializer together in `whole`.
+    fn assemble_self(&mut self, whole: LocalId, span: Span) {
+        let Some(LocalBinding::InitSelf { field_locals, .. }) =
+            self.self_sema_local.and_then(|id| self.locals.get(&id))
         else {
-            return LocalId::RETURN_PLACE;
+            return;
         };
-        if let Some(whole) = *materialized {
-            return whole;
-        }
-        let ty = ty.clone();
         let fields = field_locals.iter().copied().map(Operand::copy_local);
         let fields = fields.collect();
-        let (value, mutable) = match ty {
-            MirType::Class(class_id) => (Rvalue::AllocClass { class_id, fields }, false),
-            MirType::Struct(id) => {
-                let kind = AggregateKind::Struct(id);
-                let operands = fields;
-                (Rvalue::Aggregate { kind, operands }, true)
-            }
+        let value = match self.b.func().locals[whole.index()].ty {
+            MirType::Class(class_id) => Rvalue::AllocClass { class_id, fields },
+            MirType::Struct(id) => Rvalue::Aggregate {
+                kind: AggregateKind::Struct(id),
+                operands: fields,
+            },
             _ => {
                 self.emit_internal_error("an initializer needs a struct or a class", span);
-                return LocalId::RETURN_PLACE;
+                return;
             }
         };
-        let whole = self.b.new_local(ty, mutable, Some("self".into()), span);
         self.b.assign(whole, value, span);
-        if let Some(LocalBinding::InitSelf { materialized, .. }) = self.locals.get_mut(&sema_id) {
-            *materialized = Some(whole);
-        }
-        whole
     }
 
     /// End the temporary ownership taken to inspect a value. A weak read
@@ -899,10 +891,19 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// Emits function return with full active scope draining and `InitSelf` handling.
     pub fn emit_return(&mut self, val: Option<Operand>, span: Span) {
         if self.is_init {
-            if let Some(self_id) = self.self_sema_local {
-                let self_lid = self.materialize_init_self(self_id, span);
-                self.b
-                    .set(LocalId::RETURN_PLACE, Operand::copy_local(self_lid), span);
+            match self.self_sema_local.and_then(|id| self.locals.get(&id)) {
+                Some(&LocalBinding::InitSelf { whole, built, .. }) => {
+                    if !built {
+                        self.assemble_self(whole, span);
+                    }
+                    self.b
+                        .set(LocalId::RETURN_PLACE, Operand::copy_local(whole), span);
+                }
+                Some(LocalBinding::Direct(whole)) => {
+                    let whole = Operand::copy_local(*whole);
+                    self.b.set(LocalId::RETURN_PLACE, whole, span);
+                }
+                _ => {}
             }
         } else if self.b.func().return_ty.is_void() {
             // The body can end with a call that returns something. Nobody gets it.
@@ -1113,11 +1114,45 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.locals.insert(
             self_id,
             LocalBinding::InitSelf {
-                ty,
+                whole: self.b.new_local(ty, true, Some("self".into()), span),
                 field_locals,
-                materialized: None,
+                built: false,
             },
         );
+        self.build_self_at(span);
+    }
+
+    /// The front end has found the statements after which `self` has to be
+    /// one value. They also come before every loop and branch that uses it.
+    pub(super) fn build_self_at(&mut self, completion: Span) {
+        if self.is_init
+            && self.is_live()
+            && let Some(id) = self.self_sema_local
+            && !self.self_is_built()
+            && let Some(meta) = self.hir_locals_meta.get(&id)
+            && meta.first_stores.iter().any(|s| s.span == completion)
+            && let Some(LocalBinding::InitSelf { whole, .. }) = self.locals.get(&id)
+        {
+            let whole = *whole;
+            self.assemble_self(whole, completion);
+            self.set_self_built(true);
+        }
+    }
+
+    pub(super) fn self_is_built(&self) -> bool {
+        self.self_sema_local
+            .and_then(|id| self.locals.get(&id))
+            .is_some_and(|binding| matches!(binding, LocalBinding::InitSelf { built: true, .. }))
+    }
+
+    /// Code is lowered in source order. A branch starts with the state
+    /// before it, not with the one that the previous branch left.
+    pub(super) fn set_self_built(&mut self, value: bool) {
+        if let Some(LocalBinding::InitSelf { built, .. }) =
+            self.self_sema_local.and_then(|id| self.locals.get_mut(&id))
+        {
+            *built = value;
+        }
     }
 
     pub(super) fn binding_depth(&self) -> usize {

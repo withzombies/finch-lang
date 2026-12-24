@@ -21,6 +21,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// Lowers a single `HirStmt`.
     pub fn lower_stmt(&mut self, stmt: &HirStmt, active_par_scope: Option<LocalId>) {
         let span = stmt.span;
+        let self_is_built = self.self_is_built();
         match &stmt.kind {
             HirStmtKind::Expr(value)
             | HirStmtKind::Let {
@@ -69,6 +70,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
             HirStmtKind::Assign { target, op, value } => {
                 self.lower_assign_stmt(target, *op, value, span);
+                self.build_self_at(span);
             }
 
             HirStmtKind::Return(expr_opt) => {
@@ -176,6 +178,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let value = self.lower_expr(expr);
                 self.discard_result(value, span);
             }
+        }
+        // The code after a loop or a `guard` can be reached without its body.
+        if matches!(
+            stmt.kind,
+            HirStmtKind::Guard { .. } | HirStmtKind::While { .. } | HirStmtKind::For { .. }
+        ) {
+            self.set_self_built(self_is_built);
         }
     }
 

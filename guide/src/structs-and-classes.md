@@ -161,6 +161,58 @@ impl NormalizedTag {
 
 Writing an explicit `init` suppresses **both** the synthesized memberwise initializer and synthesized `.copy(...)`. Every stored field without a declaration default must be initialized on every path through `init`, and a `let` field that already has a declaration default is already initialized (you cannot reassign it inside an explicit `init`).
 
+Once every field has a value, the initializer can return early or use `self`
+as a whole, also in a branch or a loop:
+
+```finch
+class Account {
+    let name: String
+    var limit: Int
+    var log: [String] = []
+}
+
+impl Account {
+    init(_ name: String) {
+        self.name = name
+        self.limit = 10
+        if name.isEmpty {
+            self.note("no name")
+            return
+        }
+        self.limit = 20
+    }
+
+    func note(_ text: String) { self.log = self.log.appending(text) }
+}
+
+func main() {
+    precondition(Account("Ada").limit == 20)
+    precondition(Account("").log == ["no name"])
+}
+```
+
+**Reject** the use of `self` below. Only one path has set `limit` there, and
+the other sets it after the branch. `E0326` points to `self`. Set the field
+before the `if`, or call `note` after the last assignment.
+
+```finch,compile_fail
+class Account {
+    var limit: Int
+}
+
+impl Account {
+    init(_ name: String) {
+        if name.isEmpty {
+            self.limit = 10
+            self.note()
+        }
+        self.limit = 20
+    }
+
+    func note() { print(self.limit) }
+}
+```
+
 ## Classes: identity and mutable state
 
 Use a `class` when an object represents a single mutable entity with identity — such as an in-memory cache, a parser cursor, or an open file handle:

@@ -690,7 +690,8 @@ pub struct HirLocal {
     /// An exclusive transfer may retire this local's mutable capture cell.
     /// The listed assignments start a fresh lifetime if the cell is boxed.
     pub cell_rebindings: Option<Vec<Span>>,
-    /// Assignments that can give a `var` declared empty its first value.
+    /// Assignments that can give a `var` declared empty its first value. In
+    /// an initializer, those of `self` are where the whole value has to exist.
     pub first_stores: Vec<FirstStore>,
     pub span: Span,
 }

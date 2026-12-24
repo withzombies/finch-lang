@@ -84,7 +84,7 @@ impl From<u32> for BytePos {
 }
 
 /// Half-open UTF-8 byte range `[start, end)` within a specific source file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Span {
     /// Owning source file.
     pub file: FileId,

@@ -79,10 +79,11 @@ impl FnLowerer<'_, '_> {
         self.b.switch_to_block(bb_else);
         self.leave_bindings(depth, span);
         if let Some(value) = else_branch {
-            reached |= self.finish_branch(Branch::Value(value), output, depth, join);
+            let otherwise = self.finish_branch(Branch::Value(value), output, depth, join);
+            reached = reached.or(otherwise);
         } else {
             self.b.goto(join, span);
-            reached = true;
+            reached = Some(self.self_is_built());
         }
         self.b.switch_to_block(join);
         self.join_branches(output, reached, span)
@@ -111,7 +112,7 @@ impl FnLowerer<'_, '_> {
 
         let output = self.branch_output(expr, "match_res", purpose);
         let join = self.b.new_block();
-        let mut reached = false;
+        let mut reached = None;
 
         // The names in the pattern hold what a branch needs. The subject must
         // not pin the collection that the branch updates.
@@ -145,7 +146,8 @@ impl FnLowerer<'_, '_> {
                 if ends_early {
                     self.b.storage_dead(value, arm.span);
                 }
-                reached |= self.finish_branch(Branch::Arm(arm), output, depth, join);
+                let arm = self.finish_branch(Branch::Arm(arm), output, depth, join);
+                reached = reached.or(arm);
             }
 
             self.b.switch_to_block(next);
@@ -174,20 +176,38 @@ impl FnLowerer<'_, '_> {
         }
     }
 
-    fn join_branches(&mut self, output: Output<'_>, reached: bool, span: Span) -> Operand {
-        if !reached {
+    /// `reached` is what a branch that gets here returned, if there is one.
+    fn join_branches(&mut self, output: Output<'_>, reached: Option<bool>, span: Span) -> Operand {
+        let Some(built) = reached else {
             self.b.terminate(TerminatorKind::Unreachable, span);
             return Operand::const_void();
-        }
+        };
+        self.set_self_built(built);
         match output {
             Output::Slot(slot) | Output::Result(slot) => Operand::result(slot),
             Output::Store(_) => Operand::const_void(),
         }
     }
 
-    /// Lower one branch up to its edge to `join`. Return whether it gets
-    /// there. The bindings since `depth` end on that edge.
+    /// Lower one branch up to its edge to `join`. If it gets there, return
+    /// whether an initializer has built `self` by then. All branches that get
+    /// there agree. The next branch starts with the state before this one.
     fn finish_branch(
+        &mut self,
+        branch: Branch<'_>,
+        output: Output<'_>,
+        depth: usize,
+        join: BlockId,
+    ) -> Option<bool> {
+        let before = self.self_is_built();
+        let reached = self.lower_branch(branch, output, depth, join);
+        let built = self.self_is_built();
+        self.set_self_built(before);
+        reached.then_some(built)
+    }
+
+    /// The bindings since `depth` end on the edge to `join`.
+    fn lower_branch(
         &mut self,
         branch: Branch<'_>,
         output: Output<'_>,

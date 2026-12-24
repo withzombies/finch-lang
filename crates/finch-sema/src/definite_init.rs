@@ -14,6 +14,7 @@ use crate::hir::{
     HirPattern, HirStmt, HirStmtKind,
 };
 use crate::ids::LocalId;
+use crate::self_builds::{Completions, SelfBuilds};
 use crate::ty::Ty;
 use crate::visit::{Visitor, visit_block};
 
@@ -54,10 +55,12 @@ struct FlowState {
     locals: HashMap<LocalId, InitState>,
     /// Initialization state of each stored field of `self` (only populated in `init`).
     self_fields: Vec<InitState>,
+    /// The statements that set the last of these fields.
+    completed: Completions,
 }
 
 impl FlowState {
-    fn join(a: &Self, b: &Self) -> Self {
+    fn join(a: &Self, b: &Self, builds: &mut SelfBuilds) -> Self {
         match (a.reachable, b.reachable) {
             (false, false) => a.clone(),
             (true, false) => a.clone(),
@@ -83,6 +86,7 @@ impl FlowState {
                     reachable: true,
                     locals,
                     self_fields,
+                    completed: builds.join(&a.completed, &b.completed),
                 }
             }
         }
@@ -101,6 +105,9 @@ struct InitChecker<'a> {
     /// Which enclosing callable forbids a normal return, if any.
     never_kind: Option<&'static str>,
     continue_states: Vec<Vec<FlowState>>,
+    /// Whether every field is set before each enclosing loop.
+    complete_loops: Vec<bool>,
+    self_builds: SelfBuilds,
     first_stores: &'a mut FirstStores,
     bag: &'a mut DiagnosticBag,
 }
@@ -155,11 +162,15 @@ pub(crate) fn check_function_definite_init(
         })
         .collect();
 
+    // With a default for every field, `self` is complete from the start.
+    let complete = is_init && self_fields.iter().all(|field| field.is_definitely_init());
     let state = FlowState {
         reachable: true,
         locals: initial_locals,
         self_fields,
+        completed: complete.then_some(func.span).into_iter().collect(),
     };
+    let errors = bag.len();
 
     let mut checker = InitChecker {
         ctx,
@@ -172,11 +183,22 @@ pub(crate) fn check_function_definite_init(
         is_init,
         never_kind: None,
         continue_states: Vec::new(),
+        complete_loops: Vec::new(),
+        self_builds: SelfBuilds::default(),
         first_stores: &mut first_stores,
         bag,
     };
 
     checker.check_callable_body(body, state, &func.ret_ty, func.span, Some(&func.name));
+    let builds = std::mem::take(&mut checker.self_builds);
+    // Another error about a field explains more than its effect on `self`.
+    if bag.len() == errors
+        && let Some(id) = self_local
+    {
+        for span in builds.finish(bag) {
+            first_stores.record(id, span, true, false);
+        }
+    }
     first_stores
 }
 
@@ -298,6 +320,12 @@ impl<'a> InitChecker<'a> {
                 self.check_expr(value, state);
                 if !diverges {
                     self.check_assign_target_write(target, stmt.span, state);
+                    if self.is_init
+                        && state.completed.is_empty()
+                        && self.first_uninit_self_field(state).is_none()
+                    {
+                        state.completed.insert(stmt.span);
+                    }
                 }
             }
             HirStmtKind::Return(opt_expr) => {
@@ -363,7 +391,11 @@ impl<'a> InitChecker<'a> {
                     checker.mark_pattern_init(pattern, InitState::Init, state);
                 });
             }
-            HirStmtKind::Break => {}
+            HirStmtKind::Break => {
+                if self.complete_loops.last() == Some(&false) {
+                    self.self_builds.leave(&state.completed);
+                }
+            }
             HirStmtKind::Continue => {
                 if let Some(top) = self.continue_states.last_mut() {
                     top.push(state.clone());
@@ -389,14 +421,15 @@ impl<'a> InitChecker<'a> {
         let first_new = self.bag.len();
         let mut after = before.clone();
         self.continue_states.push(Vec::new());
+        self.complete_loops.push(!before.completed.is_empty());
         enter(self, &mut after);
         self.check_block(body, &mut after);
         let continues = self.continue_states.pop().unwrap_or_default();
 
         let mut again = continues
             .iter()
-            .fold(after.clone(), |state, next| FlowState::join(&state, next));
-        again = FlowState::join(before, &again);
+            .fold(after.clone(), |state, next| self.join(&state, next));
+        again = self.join(before, &again);
         again
             .locals
             .retain(|local, _| before.locals.contains_key(local));
@@ -405,6 +438,7 @@ impl<'a> InitChecker<'a> {
         enter(self, &mut again);
         self.check_block(body, &mut again);
         self.continue_states = outer_continues;
+        self.complete_loops.pop();
         let repeated = std::mem::replace(self.bag, reported);
 
         let key = |d: &Diagnostic| {
@@ -421,7 +455,11 @@ impl<'a> InitChecker<'a> {
             }
         }
         // The body might not run at all.
-        FlowState::join(before, &after)
+        self.join(before, &after)
+    }
+
+    fn join(&mut self, a: &FlowState, b: &FlowState) -> FlowState {
+        FlowState::join(a, b, &mut self.self_builds)
     }
 
     fn check_condition(&mut self, cond: &HirCondition, state: &mut FlowState) {
@@ -619,6 +657,7 @@ impl<'a> InitChecker<'a> {
                             ),
                         );
                     } else {
+                        self.self_builds.record_use(&state.completed, expr.span);
                         self.check_actor_init_escape(expr.span);
                     }
                 } else {
@@ -727,6 +766,7 @@ impl<'a> InitChecker<'a> {
                                 .with_primary_label(expr.span, "closure captures `self` before all fields are initialized"),
                             );
                         } else {
+                            self.self_builds.record_use(&state.completed, cap.span);
                             self.check_actor_init_escape(cap.span);
                         }
                     } else {
@@ -768,7 +808,7 @@ impl<'a> InitChecker<'a> {
                         else_state.reachable = false;
                     }
                 }
-                *state = FlowState::join(&then_state, &else_state);
+                *state = self.join(&then_state, &else_state);
             }
             HirExprKind::Match { subject, arms } => {
                 self.check_expr(subject, state);
@@ -791,7 +831,7 @@ impl<'a> InitChecker<'a> {
                     }
                     joined = Some(match joined {
                         None => arm_state,
-                        Some(prev) => FlowState::join(&prev, &arm_state),
+                        Some(prev) => self.join(&prev, &arm_state),
                     });
                 }
                 if let Some(j) = joined {
