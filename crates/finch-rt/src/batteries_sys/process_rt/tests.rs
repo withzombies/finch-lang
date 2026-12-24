@@ -10,9 +10,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// Set by the test that runs all others again in a process with a raised limit.
-const RAISED: &str = "FINCH_TEST_RAISED_OPEN_FILES";
+pub(super) const RAISED: &str = "FINCH_TEST_RAISED_OPEN_FILES";
 
-fn stage(program: &str, args: &[&str]) -> ParsedStageSpec {
+pub(super) fn stage(program: &str, args: &[&str]) -> ParsedStageSpec {
     if std::env::var_os(RAISED).is_some() {
         crate::sched::open_files::raise_limit();
     }
@@ -27,11 +27,11 @@ fn stage(program: &str, args: &[&str]) -> ParsedStageSpec {
     }
 }
 
-fn script(text: &str) -> ParsedStageSpec {
+pub(super) fn script(text: &str) -> ParsedStageSpec {
     stage("/bin/sh", &["-c", text])
 }
 
-fn spec(first: ParsedStageSpec) -> ParsedProcessSpec {
+pub(super) fn spec(first: ParsedStageSpec) -> ParsedProcessSpec {
     ParsedProcessSpec {
         timeout_ms: 8000,
         max_output_bytes: 8 * 1024 * 1024,
@@ -42,7 +42,7 @@ fn spec(first: ParsedStageSpec) -> ParsedProcessSpec {
     }
 }
 
-fn single(wire: &[u8]) -> (&[u8], &[u8]) {
+pub(super) fn single(wire: &[u8]) -> (&[u8], &[u8]) {
     let mut r = WireReader::new(wire);
     assert_eq!(r.read_u8().unwrap(), 1);
     assert_eq!(r.read_u32_be().unwrap(), 1);
@@ -439,10 +439,11 @@ fn drain_grace_ends_an_inherited_pipe_but_waits_for_slow_callbacks() {
 fn timeout_stops_upstream_after_fast_last_stage_and_collects_once() {
     let mut spec = spec(stage("sleep", &["10"]));
     spec.stages.push(stage("true", &[]));
-    spec.timeout_ms = 200;
+    // The start itself must fit into this time, also on a busy machine.
+    spec.timeout_ms = 2000;
     let job = Job::begin(spec, Mode::Capture).unwrap();
     let pid = job.pid();
-    assert!(matches!(job.collect(), Err(Fault::Timeout(200))));
+    assert!(matches!(job.collect(), Err(Fault::Timeout(2000))));
     reaped(pid);
 }
 

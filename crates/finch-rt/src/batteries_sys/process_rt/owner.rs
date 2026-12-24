@@ -151,6 +151,8 @@ pub(super) struct Job {
     pending: VecDeque<u8>,
     pub(super) pipes: Vec<Pipe>,
     stages: Vec<Stage>,
+    /// Only an earlier start can still have copies of the children's ends.
+    pub(super) launched: u64,
     stdout: Vec<u8>,
     limit: usize,
     captured: usize,
@@ -202,6 +204,7 @@ impl Job {
             pending: std::mem::take(&mut spec.stdin_bytes).into(),
             pipes: Vec::new(),
             stages: Vec::with_capacity(spec.stages.len()),
+            launched: 0,
             stdout: Vec::new(),
             limit: spec.max_output_bytes as usize,
             captured: 0,
@@ -504,7 +507,10 @@ impl Job {
                 }
                 // Another process can hold a pipe and keep writing. A look
                 // that began after the end sees all that the children wrote.
+                // The limit is for other programs. A child of this one that is still
+                // on its way to its program closes its copies soon.
                 match &mut tail {
+                    None if super::starting::any_before(self.launched) => {}
                     None => tail = Some(Tail::default()),
                     Some(tail) => {
                         if tail.is_over(&look, Instant::now()) {

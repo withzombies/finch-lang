@@ -26,6 +26,9 @@ unsafe extern "C" {
     ) -> libc::c_int;
 }
 
+/// The lowest descriptor that is not a standard stream.
+const LOWEST: RawFd = 3;
+
 /// The arguments of `posix_spawn`, prepared by the parent.
 struct Spawn {
     path: *const libc::c_char,
@@ -148,6 +151,8 @@ fn fork(spawn: &Spawn, plan: &Plan) -> io::Result<Pid> {
     // The new program closes the writer. An error arrives through it before that.
     let (mut reader, writer) = pipe()?;
     let writer = above_stdio(writer)?;
+    #[cfg(test)]
+    super::held_tests::reached(super::held_tests::Moment::Report);
     let blocked = SignalsBlocked::new()?;
     // SAFETY: The child has only this thread, and another one can have held any lock.
     // It calls `in_child`, which allocates nothing and never returns.
@@ -177,14 +182,24 @@ fn fork(spawn: &Spawn, plan: &Plan) -> io::Result<Pid> {
 /// Call this in a forked child, with the same promise as for [`Spawn::run`].
 // SAFETY: `fork` is the only caller.
 // KANI: proof_open_files_for_child
-unsafe fn in_child(spawn: &Spawn, plan: &Plan, report: RawFd) -> ! {
+unsafe fn in_child(spawn: &Spawn, plan: &Plan, mut report: RawFd) -> ! {
     // SAFETY: This is the child. The caller keeps the strings. With SETEXEC the call
     // returns only after a failure and ignores the pointer for the process number.
     // `_exit` runs none of the parent's cleanup.
     // KANI: proof_open_files_for_child
     unsafe {
         let error = match arrange_child(plan) {
-            Ok(()) => spawn.run(std::ptr::null_mut()),
+            Ok(()) => {
+                // The system closes the descriptors one after another, from the highest
+                // to the lowest. The parent takes the end of `report` as the sign that
+                // the child has closed all, so `report` gets the lowest number. The
+                // descriptor that had it would be closed in any case.
+                if report > LOWEST && libc::dup2(report, LOWEST) == LOWEST {
+                    libc::close(report);
+                    report = LOWEST;
+                }
+                spawn.run(std::ptr::null_mut())
+            }
             Err(error) => error.raw_os_error().unwrap_or(libc::EIO),
         };
         libc::write(

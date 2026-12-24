@@ -396,6 +396,8 @@ pub(crate) fn encode_host_info_wire(
     Ok(w.into_vec())
 }
 
+#[cfg(all(test, not(any(miri, kani))))]
+mod held_tests;
 #[cfg(not(any(miri, kani)))]
 mod launch;
 #[cfg(not(any(miri, kani)))]
@@ -408,6 +410,8 @@ mod start;
 #[cfg(all(target_os = "macos", not(any(miri, kani))))]
 #[path = "process_rt/start_macos.rs"]
 mod start;
+#[cfg(not(any(miri, kani)))]
+mod starting;
 #[cfg(all(test, not(any(miri, kani))))]
 pub(crate) mod tests;
 #[cfg(not(any(miri, kani)))]

@@ -102,6 +102,8 @@ pub(super) struct Plan {
     pub(super) streams: [Option<RawFd>; 3],
     /// The limit for open files that this program had before it raised its own.
     pub(super) open_files: Option<Rlimit>,
+    #[cfg(test)]
+    pub(super) stop: Option<super::held_tests::Stop>,
 }
 
 /// The signals that the runtime handles or ignores, but a child must not.
@@ -139,6 +141,8 @@ fn plan(stage: &ParsedStageSpec, streams: [Option<RawFd>; 3]) -> io::Result<Plan
         cwd: cwd.transpose()?,
         streams,
         open_files: crate::sched::open_files::limit_for_child(),
+        #[cfg(test)]
+        stop: super::held_tests::stop(),
     })
 }
 
@@ -150,6 +154,10 @@ fn plan(stage: &ParsedStageSpec, streams: [Option<RawFd>; 3]) -> io::Result<Plan
 // SAFETY: Both callers have just started such a child.
 // KANI: proof_open_files_for_child
 pub(super) unsafe fn arrange_child(plan: &Plan) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some(stop) = &plan.stop {
+        stop.wait();
+    }
     if let Some(limit) = plan.open_files {
         // Going down to a limit that this program had before can't fail.
         let _ = setrlimit(Resource::Nofile, limit);
@@ -292,12 +300,18 @@ pub(super) fn pipeline(job: &mut Job, spec: &ParsedProcessSpec) -> Result<(), Fa
             };
             let number = |file: &Option<File>| file.as_ref().map(AsRawFd::as_raw_fd);
             let errors = if merge { Some(1) } else { number(&err) };
-            super::start::start(&plan(stage, [number(&input), number(&out), errors])?)
+            let plan = plan(stage, [number(&input), number(&out), errors])?;
+            #[cfg(test)]
+            super::held_tests::reached(super::held_tests::Moment::Pipes);
+            let _starting = super::starting::Starting::new();
+            super::start::start(&plan)
         };
         let pid = launch().map_err(|e| Fault::launch(index, e))?;
         // No intervening fallible operation can leave this child unowned.
         job.register(pid);
     }
+    // This program has closed the children's ends of all pipes.
+    job.launched = super::starting::next();
     Ok(())
 }
 
