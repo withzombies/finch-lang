@@ -644,6 +644,14 @@ weak trait true false
     native(FORWARDED, expected);
 }
 
+/// A second, small function releases the arguments of a call that a deadline
+/// stops at its start. It must leave the lent ones to the caller.
+#[test]
+fn a_recursion_that_stops_releases_its_arguments_once() {
+    let source = include_str!("../../../stress/lent_recursion.finch");
+    native(source, "ok lent_recursion 569 331 569 1001 228\n");
+}
+
 /// Each function hands a list on and then makes another one.
 const HANDED_ON: &str = r#"
 class Item { let id: Int }

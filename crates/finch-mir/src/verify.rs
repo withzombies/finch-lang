@@ -256,6 +256,7 @@ pub fn verify_module(module: &MirModule) -> Result<(), Vec<VerifyError>> {
         report.invalid("process entry point does not reference a function in this module");
     }
     borrows::check_entries(module, &mut report);
+    borrows::check_stops(module, &mut report);
     for func in &module.functions {
         if let Err(errors) = verify_function(module, func) {
             report.errors.extend(errors);

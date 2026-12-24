@@ -690,6 +690,43 @@ func main() { let n = "a".utf8.count; print(use(Owner(look: { x in x + n }))) }
     expect(&module, "the called function could replace");
 }
 
+#[test]
+fn a_recursion_that_stops_releases_only_what_its_function_owns() {
+    let source = r#"
+class Plain { let id: Int }
+class Shelf { var last: Plain }
+func walk(_ n: Int, _ read: Plain, _ kept: Plain, _ shelf: Shelf) -> Int {
+    if n < 2 { return read.id }
+    shelf.last = kept
+    return walk(n - 1, read, Plain(id: n), shelf) + walk(n - 2, read, Plain(id: n), shelf)
+}
+func main() {
+    let first = Plain(id: 1)
+    print(walk(5, first, first, Shelf(last: first)))
+}
+"#;
+    let mut module = lower(source);
+    let walk = &module.functions[index_of(&module, "walk")];
+    let stop = &module.functions[walk.stop.expect("a stop function").index()];
+    let lent = |func: &MirFunction| -> Vec<_> {
+        func.params.iter().map(|&p| func.is_borrowed(p)).collect()
+    };
+    assert_eq!(lent(walk), [false, true, false, true]);
+    assert_eq!(lent(stop), lent(walk));
+    let released: Vec<_> = statements(stop)
+        .filter_map(|stmt| match stmt {
+            StatementKind::RcDec { place, .. } => Some(place.local),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(released, [stop.params[2]]);
+
+    // The caller releases `read`, and now the stop function would do it too.
+    let (index, read) = (stop.id.index(), stop.params[1]);
+    module.functions[index].locals[read.index()].is_borrowed = false;
+    expect(&module, "disagree on who owns");
+}
+
 const HANDED_ON: &str = r#"
 class Body { let text: String }
 class Reply { let size: Int }

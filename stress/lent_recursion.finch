@@ -1,0 +1,100 @@
+// A call that calls itself stops at a deadline before its body starts. Some of
+// its arguments are lent, and the caller releases them. Others belong to the
+// call that never ran. Each has to end exactly once.
+import tasks
+
+let made = Atomic(0)
+let gone = Atomic(0)
+class Ticket { let id: Int }
+impl Drop for Ticket { func drop() { _ = gone.add(1) } }
+func ticket(_ n: Int) -> Ticket {
+    _ = made.add(1)
+    return Ticket(id: n)
+}
+// Nobody sees the end of these, so they can be lent all the way down.
+class Plain { let id: Int; let name: String }
+func plain(_ n: Int) -> Plain { Plain(id: n, name: f"plain {n}") }
+class Shelf { var ticket: Ticket; var plain: Plain }
+
+func lent(_ n: Int, _ a: Plain, _ b: Ticket) -> Int {
+    if n < 2 { return a.id + b.id }
+    return lent(n - 1, a, ticket(n)) + lent(n - 2, plain(n), ticket(n)) + b.id
+}
+func owned(_ n: Int, _ a: Plain, _ b: Ticket, _ path: [Plain], _ shelf: Shelf) -> Int {
+    shelf.plain = a
+    shelf.ticket = b
+    if n < 2 { return path.count }
+    let next = path.appending(a)
+    return owned(n - 1, plain(n), ticket(n), next, shelf) + owned(n - 2, a, b, next, shelf)
+}
+func mixed(_ n: Int, _ kept: Plain, _ read: Plain, _ seen: Ticket, _ stored: Ticket, _ shelf: Shelf) -> Int {
+    shelf.plain = kept
+    shelf.ticket = stored
+    if n < 2 { return read.id + seen.id }
+    let left = mixed(n - 1, plain(n), read, ticket(n), ticket(n), shelf)
+    return left + mixed(n - 2, kept, plain(n), ticket(n), stored, shelf) + seen.id
+}
+
+func each(_ n: Int, _ a: Plain, _ next: (Int, Plain, Ticket) -> Int) -> Int {
+    next(n - 1, a, ticket(n)) + next(n - 2, plain(n), ticket(n))
+}
+func closures(_ n: Int, _ a: Plain, _ b: Ticket) -> Int {
+    if n < 2 { return a.id + b.id }
+    return each(n, a) { m, c, d in closures(m, c, d) + a.id }
+}
+
+trait Tree { func sum(_ n: Int, _ a: Plain, _ b: Ticket, _ shelf: Shelf) -> Int }
+class Reads { let weight: Plain }
+class Keeps { let weight: Plain }
+func tree(_ n: Int) -> any Tree {
+    if n % 2 == 0 { return Reads(weight: plain(n)) } else { return Keeps(weight: plain(n)) }
+}
+impl Tree for Reads {
+    func sum(_ n: Int, _ a: Plain, _ b: Ticket, _ shelf: Shelf) -> Int {
+        if n < 2 { return a.id + b.id + self.weight.id }
+        return tree(n + 1).sum(n - 1, a, ticket(n), shelf) + tree(n).sum(n - 2, plain(n), ticket(n), shelf)
+    }
+}
+impl Tree for Keeps {
+    func sum(_ n: Int, _ a: Plain, _ b: Ticket, _ shelf: Shelf) -> Int {
+        shelf.plain = a
+        shelf.ticket = b
+        if n < 2 { return self.weight.id }
+        return tree(n + 1).sum(n - 1, a, b, shelf) + tree(n).sum(n - 2, self.weight, ticket(n), shelf)
+    }
+}
+
+// The deadline finds a stack of many segments.
+func deep(_ n: Int, _ a: Plain, _ b: Ticket, _ shelf: Shelf) -> Int {
+    if n == 0 { return mixed(90, a, a, ticket(0), ticket(0), shelf) }
+    return deep(n - 1, a, ticket(n), shelf) + b.id
+}
+
+func expires(_ body: () -> Int) {
+    let result = tasks.withTimeout(milliseconds: 15) { () -> Result<Int, Never> in .ok(body()) }
+    precondition(result == .err(.expired))
+}
+
+func rounds(_ first: Plain) {
+    let shelf = Shelf(ticket: ticket(0), plain: first)
+    for _ in 0..<5 {
+        expires { lent(90, first, ticket(1)) }
+        expires { owned(90, first, ticket(1), [first], shelf) }
+        expires { mixed(90, first, first, ticket(1), ticket(1), shelf) }
+        expires { closures(90, first, ticket(1)) }
+        expires { tree(0).sum(90, first, ticket(1), shelf) }
+        expires { deep(5_000, first, ticket(1), shelf) }
+        // Only the shelf still holds a ticket.
+        precondition(made.read() == gone.read() + 1)
+        precondition(first.name == "plain 7" && shelf.plain.name.hasPrefix("plain "))
+    }
+}
+
+func main() {
+    let first = plain(7)
+    rounds(first)
+    precondition(made.read() == gone.read() && first.name == "plain 7")
+    let shelf = Shelf(ticket: ticket(0), plain: first)
+    let sums = [lent(9, first, ticket(1)), owned(9, first, ticket(1), [], shelf), mixed(9, first, first, ticket(1), ticket(1), shelf)]
+    print(f"ok lent_recursion {sums[0]} {sums[1]} {sums[2]} {closures(9, first, ticket(1))} {tree(0).sum(9, first, ticket(1), shelf)}")
+}

@@ -83,6 +83,28 @@ pub(super) fn check_entries(module: &MirModule, report: &mut Reporter<'_>) {
     }
 }
 
+/// The function that runs instead of a body whose task has to stop gets the
+/// same arguments. If the two disagree on who owns one, it is released twice
+/// or never.
+pub(super) fn check_stops(module: &MirModule, report: &mut Reporter<'_>) {
+    for func in &module.functions {
+        let Some(stop) = func.stop.and_then(|id| module.function(id)) else {
+            continue;
+        };
+        for (&param, &same) in func.params.iter().zip(&stop.params) {
+            if func.is_borrowed(param) != stop.is_borrowed(same) {
+                report.error(
+                    VerifyErrorKind::InvalidBorrow { local: param },
+                    format!(
+                        "`{}` and `{}` disagree on who owns {param}",
+                        func.symbol, stop.symbol
+                    ),
+                );
+            }
+        }
+    }
+}
+
 pub(super) fn check(module: &MirModule, func: &MirFunction, report: &mut Reporter<'_>) {
     let borrows = func.locals.iter().any(|decl| decl.is_borrowed);
     let lends = func.blocks.iter().any(|block| {
