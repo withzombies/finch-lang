@@ -332,26 +332,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.coerce_to_expected(val_op, &inner.ty, &expr.ty, span)
             }
 
-            HirExprKind::Closure {
-                id,
-                params,
-                ret_ty,
-                locals,
-                captures,
-                body,
-                forced_par_joins,
-                ..
-            } => self.lower_closure_expr(
-                *id,
-                params,
-                ret_ty,
-                locals,
-                captures,
-                body,
-                forced_par_joins,
-                &expr.ty,
-                span,
-            ),
+            HirExprKind::Closure { .. } => self.lower_closure_expr(expr),
 
             HirExprKind::Block(blk) => self
                 .lower_block_value(blk)

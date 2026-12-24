@@ -49,18 +49,25 @@ fn publish(b: &mut MirBuilder, mutex: LocalId, value: Place, counted: bool, span
     b.set(guarded(mutex), value, span);
 }
 
-/// Run a closure in the body of a guard and continue at `next`.
+/// What to call under the locks, and what it takes after the guarded values.
+struct Work {
+    callee: MirCallee,
+    rest: Vec<Operand>,
+}
+
+/// Call the work in the body of a guard and continue at `next`.
 fn call_work(
     b: &mut MirBuilder,
-    work: LocalId,
-    args: Vec<Operand>,
+    work: Work,
+    mut args: Vec<Operand>,
     dest: Option<LocalId>,
     next: BlockId,
     exits: &ScopedBodyTargets,
     span: Span,
 ) {
+    args.extend(work.rest);
     b.call(
-        MirCallee::Closure(Place::local(work)),
+        work.callee,
         args,
         dest.map(Place::local),
         next,
@@ -173,11 +180,8 @@ impl FnLowerer<'_, '_> {
         returns_old: bool,
         span: Span,
     ) -> Option<Operand> {
-        let (work, held) = if returns_old {
-            (self.save_expr(work)?, Vec::new())
-        } else {
-            self.save_work(work, &[(mutex, state.clone())], false)?
-        };
+        let replaced = (!returns_old).then(|| (mutex, state.clone()));
+        let work = self.save_work(work, replaced.as_slice(), false)?;
         let counted = state.needs_arc(&self.ctx.module);
         let result = if returns_old {
             state.clone()
@@ -194,8 +198,7 @@ impl FnLowerer<'_, '_> {
                 } else {
                     Operand::move_local(old)
                 };
-                let args = std::iter::once(value).chain(held).collect();
-                call_work(b, work, args, Some(new), next, &exits, span);
+                call_work(b, work, vec![value], Some(new), next, &exits, span);
                 b.switch_to_block(next);
                 publish(b, mutex, Place::local(new), counted, span);
                 if returns_old {
@@ -280,40 +283,65 @@ impl FnLowerer<'_, '_> {
         self.replace_locked(guard, &saved, work, ret_ty, span)
     }
 
-    /// Evaluate the closure to call under the locks. One written in place also
-    /// gets the mutexes, so that an update in its result can take the guarded
-    /// value. The caller stores the result before it releases the locks.
+    /// Evaluate the closure to call under the locks. One written in place needs
+    /// no object. It also gets the mutexes, so that an update in its result can
+    /// take the guarded value. The caller stores the result before it releases
+    /// the locks.
     fn save_work(
         &mut self,
         work: &HirExpr,
         mutexes: &[(LocalId, MirType)],
         replies: bool,
-    ) -> Option<(LocalId, Vec<Operand>)> {
-        let reuses = |(_, state): &(_, MirType)| state.needs_arc(&self.ctx.module);
-        if !matches!(work.kind, HirExprKind::Closure { .. }) || !mutexes.iter().any(reuses) {
-            return Some((self.save_expr(work)?, Vec::new()));
+    ) -> Option<Work> {
+        let closure = |work| MirCallee::Closure(Place::local(work));
+        if !matches!(work.kind, HirExprKind::Closure { .. }) {
+            return Some(Work {
+                callee: closure(self.save_expr(work)?),
+                rest: Vec::new(),
+            });
         }
+        let reuses = |(_, state): &(_, MirType)| state.needs_arc(&self.ctx.module);
+        let mutexes = if mutexes.iter().any(reuses) {
+            mutexes
+        } else {
+            &[]
+        };
         let locals = &self.b.func().locals;
         let held: Vec<_> = mutexes
             .iter()
             .map(|(mutex, _)| locals[mutex.index()].ty.clone())
             .collect();
-        self.held = Some(Held {
+        let mutexes = mutexes.iter().map(|(mutex, _)| Operand::copy_local(*mutex));
+        let mut rest: Vec<_> = mutexes.collect();
+        let known = Held {
             mutexes: held.clone(),
             replies,
-        });
+        };
+        if let Some((function, captures)) = self.lower_called_closure(work, &known) {
+            rest.extend(captures);
+            return self.is_live().then_some(Work {
+                callee: MirCallee::Direct(function),
+                rest,
+            });
+        }
+        self.held = Some(known);
         let value = self.lower_expr(work);
         let mut ty = self.lower_ty(&work.ty);
         if let MirType::Closure { params, .. } = &mut ty {
             params.extend(held);
         }
-        let mutexes = mutexes.iter().map(|(mutex, _)| Operand::copy_local(*mutex));
-        Some((self.b.save(value, ty, work.span), mutexes.collect()))
+        let callee = closure(self.b.save(value, ty, work.span));
+        Some(Work { callee, rest })
     }
 
     /// Name the storage that the result of a closure under locks replaces. The
-    /// mutexes follow the guarded values in its parameters.
-    pub(in super::super) fn own_held_values(&mut self, params: &[HirParam], held: &Held) {
+    /// mutexes follow the guarded values in its parameters, from `first` on.
+    pub(in super::super) fn own_held_values(
+        &mut self,
+        params: &[HirParam],
+        first: usize,
+        held: &Held,
+    ) {
         let count = held.mutexes.len();
         let states: Vec<_> = params
             .iter()
@@ -321,7 +349,7 @@ impl FnLowerer<'_, '_> {
             .map(|param| self.lower_ty(&param.ty))
             .collect();
         for (index, param) in params.iter().enumerate().take(count) {
-            let mutex = LocalId::new((2 + params.len() + index) as u32);
+            let mutex = LocalId::new((first + index) as u32);
             let own = self.keeps_value(param);
             // A value can move to another mutex of the same type.
             for (part, _) in states
@@ -364,7 +392,7 @@ impl FnLowerer<'_, '_> {
         ret_ty: &Ty,
         span: Span,
     ) -> Option<Operand> {
-        let (work, held) = self.save_work(work, mutexes, true)?;
+        let work = self.save_work(work, mutexes, true)?;
         let reply = self.lower_ty(ret_ty);
         let states: Vec<_> = mutexes.iter().map(|(_, state)| state.clone()).collect();
         let counted: Vec<_> = states
@@ -383,7 +411,6 @@ impl FnLowerer<'_, '_> {
                     let value = Operand::Copy(guarded(*mutex));
                     Operand::move_local(b.save(value, state.clone(), span))
                 })
-                .chain(held)
                 .collect();
             let returned = b.new_temp(returned, None, span);
             let next = b.new_block();
@@ -449,7 +476,7 @@ impl FnLowerer<'_, '_> {
             }
             None => None,
         };
-        let work = self.save_expr(work)?;
+        let work = self.save_work(work, &[], false)?;
         let args = vec![Operand::copy_local(permits)];
         let run = |b: &mut MirBuilder, result: &MirType, exits: ScopedBodyTargets| {
             let dest = (!result.is_void()).then_some(exits.result_local);

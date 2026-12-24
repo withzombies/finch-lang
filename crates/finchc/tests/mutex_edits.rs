@@ -412,3 +412,96 @@ func main() {
 "#;
     check_both("combinable_in_place", source, "100000 100000\n");
 }
+
+/// A closure written at the call is a function that takes its captures, and
+/// needs no object. The two others are one that the block returns, and one
+/// that has to be empty after it has given its capture away.
+#[test]
+fn a_body_written_in_place_needs_no_object() {
+    let source = r#"class Note { var text: String }
+class Desk { let papers: Mutex<[String]> = Mutex([])
+    let name: String }
+impl Desk {
+    // `self` is a capture.
+    func add(_ s: String) -> Int { self.papers.withLock { p in (p.appending(f"{self.name}:{s}"), p.count) } }
+}
+enum Refused: Equatable, Debug { case full }
+impl Display for Refused { func description() -> String { "full" } }
+
+func guarded(_ m: Mutex<Int>, _ limit: Int, _ why: String) -> Result<String, Refused> {
+    let now = m.withLock { n in
+        if n >= limit { return (n, Result<Int, Refused>.err(.full)) }
+        return (n + 1, .ok(n + 1))
+    }?
+    return .ok(f"{why} {now}")
+}
+
+func deep(_ permits: Semaphore, _ n: Int) -> Int {
+    if n == 0 { return 0 }
+    let below = deep(permits, n - 1)
+    return permits.withPermit { below + n }
+}
+
+func shout(_ note: Note) -> String { note.text + "!" }
+func finish(_ note: Note) -> String {
+    par let text = shout(move note)
+    return text
+}
+
+func main() {
+    let desk = Desk(name: "ada")
+    print(f"{desk.add("one")} {desk.add("two")} {desk.papers.read()!r}")
+    // Variables that the block changes, plain and counted.
+    let m = Mutex(1)
+    var sum = 0
+    var words: [String] = []
+    for i in 0..<3 {
+        m.withLock { n in
+            sum += n * i
+            words = words.appending(f"w{i}")
+            return (n + sum, ())
+        }
+    }
+    print(f"{sum} {words!r} {m.read()}")
+    // A closure inside the block takes a capture further.
+    let names = ["a", "b"]
+    let made = m.withLock { n in (n, { () -> String in f"{names.join("+")}{n}" }) }
+    print(made())
+    print(f"{names.count}")
+    // `par let` ends before the lock is taken.
+    par let slow = [1, 2, 3].count
+    print(f"{m.update { n in n + slow }} {m.read()}")
+    let full = Mutex(4)
+    print(f"{guarded(full, 5, "now")!r} {guarded(full, 5, "now")!r}")
+    let permits = Semaphore(1)
+    print(f"{deep(permits, 5)}")
+    let note = Note(text: "gone")
+    print(permits.withPermit { finish(move note) })
+}
+"#;
+    check_both(
+        "in_place",
+        source,
+        r#"0 1 ["ada:one", "ada:two"]
+5 ["w0", "w1", "w2"] 7
+a+b7
+2
+7 10
+ok("now 5") err(Refused.full)
+15
+gone!
+"#,
+    );
+    let directory = tempfile::tempdir().expect("directory");
+    let path = directory.path().join("in_place.finch");
+    std::fs::write(&path, source).expect("source");
+    let out = Command::new(env!("CARGO_BIN_EXE_finchc"))
+        .arg("dump-mir")
+        .arg(&path)
+        .arg("--release")
+        .output()
+        .expect("finchc");
+    let mir = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(mir.matches("AllocClosure").count(), 2, "{mir}");
+}

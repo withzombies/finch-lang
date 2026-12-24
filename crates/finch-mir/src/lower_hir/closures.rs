@@ -19,25 +19,134 @@ use crate::ir::{EnumId, FuncId, LocalId, MirType, Operand, Place, Rvalue, TrapRe
 use super::LowerCtx;
 use super::fn_lower::{BlockUse, FnLowerer, LocalBinding};
 use super::monomorphize::{MonoKey, PendingMono};
+use super::owners::Held;
+
+/// A closure as it stands in the source.
+#[derive(Clone, Copy)]
+struct Written<'h> {
+    id: ClosureId,
+    params: &'h [HirParam],
+    ret_ty: &'h Ty,
+    locals: &'h [HirLocal],
+    captures: &'h [HirClosureCapture],
+    body: &'h HirBlock,
+    forced_par_joins: &'h [SemaLocalId],
+    span: Span,
+}
+
+impl<'h> Written<'h> {
+    fn new(expr: &'h HirExpr) -> Option<Self> {
+        let HirExprKind::Closure {
+            id,
+            params,
+            ret_ty,
+            locals,
+            captures,
+            body,
+            forced_par_joins,
+            ..
+        } = &expr.kind
+        else {
+            return None;
+        };
+        Some(Self {
+            id: *id,
+            params,
+            ret_ty,
+            locals,
+            captures,
+            body,
+            forced_par_joins,
+            span: expr.span,
+        })
+    }
+}
+
+fn is_consumed(capture: &HirClosureCapture) -> bool {
+    capture.mode == CaptureMode::ConsumingSend || capture.transfer_aliases.is_some()
+}
+
+/// The function of a closure, and the values of its captures.
+struct ClosureFunction {
+    id: FuncId,
+    captures: Vec<(Operand, MirType)>,
+    retired: BTreeSet<SemaLocalId>,
+}
 
 impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// Lowers a `HirExprKind::Closure` into a synthesized closure function in `MirModule`
     /// plus an `Rvalue::AllocClosure` expression in the enclosing function.
-    #[allow(clippy::too_many_arguments)]
-    pub fn lower_closure_expr(
-        &mut self,
-        id: ClosureId,
-        params: &[HirParam],
-        ret_ty: &Ty,
-        closure_locals: &[HirLocal],
-        captures: &[HirClosureCapture],
-        body: &HirBlock,
-        forced_par_joins: &[SemaLocalId],
-        closure_ty: &Ty,
-        span: Span,
-    ) -> Operand {
+    pub fn lower_closure_expr(&mut self, expr: &HirExpr) -> Operand {
+        let span = expr.span;
+        let Some(closure) = Written::new(expr) else {
+            self.emit_internal_error("expected a closure", span);
+            return Operand::const_void();
+        };
         let held = self.held.take();
-        let mutexes = held.as_ref().map_or(&[][..], |held| &held.mutexes);
+        let function = self.closure_function(closure, held.as_ref(), false);
+        let mut closure_mty = self.lower_ty(&expr.ty);
+        if let (MirType::Closure { params, .. }, Some(held)) = (&mut closure_mty, &held) {
+            params.extend_from_slice(&held.mutexes);
+        }
+        let dest = self.b.new_temp(closure_mty, Some("closure".into()), span);
+        self.b.assign(
+            dest,
+            Rvalue::AllocClosure {
+                func: function.id,
+                captures: function
+                    .captures
+                    .into_iter()
+                    .map(|(value, _)| value)
+                    .collect(),
+            },
+            span,
+        );
+        if self.retire_aliases(function.retired.into_iter().rev(), span) {
+            self.b.flush_suspects(span);
+        }
+        Operand::move_local(dest)
+    }
+
+    /// Lower a closure that is only called here, and once, as a function that
+    /// takes the captures after its other arguments. It needs no object.
+    /// Returns nothing for another expression, and for a closure that consumes
+    /// a capture, which has to be empty after the call.
+    pub(super) fn lower_called_closure(
+        &mut self,
+        expr: &HirExpr,
+        held: &Held,
+    ) -> Option<(FuncId, Vec<Operand>)> {
+        let closure = Written::new(expr)?;
+        if closure.captures.iter().any(is_consumed) {
+            return None;
+        }
+        let function = self.closure_function(closure, Some(held), true);
+        let captures = function
+            .captures
+            .into_iter()
+            .map(|(value, ty)| Operand::move_local(self.b.save(value, ty, closure.span)));
+        Some((function.id, captures.collect()))
+    }
+
+    /// Build the function. It takes an environment with the captures, or if
+    /// the closure is `called` in place, each of them as its last arguments.
+    fn closure_function(
+        &mut self,
+        closure: Written<'_>,
+        held: Option<&Held>,
+        called: bool,
+    ) -> ClosureFunction {
+        let Written {
+            id,
+            params,
+            ret_ty,
+            locals: closure_locals,
+            captures,
+            body,
+            forced_par_joins,
+            span,
+        } = closure;
+        let mutexes = held.map_or(&[][..], |held| &held.mutexes);
 
         // 1. Force any pending `par let` joins required before closure creation/escape!
         for &par_lid in forced_par_joins {
@@ -55,8 +164,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             if let Some(aliases) = &cap.transfer_aliases {
                 retired.extend(aliases.iter().copied());
             }
-            let consuming =
-                cap.mode == CaptureMode::ConsumingSend || cap.transfer_aliases.is_some();
+            let consuming = is_consumed(cap);
             let (operand, boxed) = if cap.transfer_aliases.is_some()
                 && let Some(LocalBinding::MutableBox { box_local, .. }) =
                     self.locals.get(&cap.local)
@@ -112,14 +220,15 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             cap_bindings_meta.push((cap.local, boxed, resolved_ty, transfer));
         }
 
-        // 3. Build closure MIR function signature: `(_env, params...) -> ret`.
-        let env_ty = if cap_mir_tys.is_empty() {
+        // 3. Build closure MIR function signature: `(_env, params...) -> ret`,
+        //    or `(params..., captures...) -> ret`.
+        let env_ty = if called || cap_mir_tys.is_empty() {
             MirType::RawPtr
         } else {
             let taken = cap_bindings_meta
                 .iter()
                 .map(|(.., transfer)| transfer.is_some());
-            let fields: Vec<_> = cap_mir_tys.into_iter().zip(taken).collect();
+            let fields: Vec<_> = cap_mir_tys.iter().cloned().zip(taken).collect();
             let env_cid = self.ctx.ensure_env_class(&fields);
             MirType::Class(env_cid)
         };
@@ -128,13 +237,20 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let mir_ret = self.ctx.lower_ty(&resolved_ret);
 
         let mut mir_params = Vec::with_capacity(1 + params.len());
-        mir_params.push((Some("_env".into()), env_ty, span));
+        if !called {
+            mir_params.push((Some("_env".into()), env_ty, span));
+        }
+        let first_param = 1 + mir_params.len();
         for p in params {
             let pty = self.resolve_ty(&p.ty);
             let mpty = self.ctx.lower_ty(&pty);
             mir_params.push((Some(p.int_name.clone()), mpty, p.span));
         }
         mir_params.extend(mutexes.iter().map(|mutex| (None, mutex.clone(), span)));
+        let first_capture = 1 + mir_params.len();
+        if called {
+            mir_params.extend(cap_mir_tys.iter().map(|ty| (None, ty.clone(), span)));
+        }
 
         let symbol = format!(
             "{}$closure_{}_{}",
@@ -175,7 +291,17 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 cap_bindings_meta.into_iter().enumerate()
             {
                 cfl.local_tys.insert(sema_lid, rty);
-                if let Some(slot) = transfer {
+                if called {
+                    let slot = LocalId::new((first_capture + idx) as u32);
+                    let binding = match (is_boxed, &cap_mir_tys[idx]) {
+                        (true, MirType::Class(box_class)) => LocalBinding::MutableBox {
+                            box_local: slot,
+                            box_class: *box_class,
+                        },
+                        _ => LocalBinding::Direct(slot),
+                    };
+                    cfl.locals.insert(sema_lid, binding);
+                } else if let Some(slot) = transfer {
                     cfl.take_capture(
                         sema_lid,
                         slot,
@@ -196,11 +322,11 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             }
 
             for (i, hp) in params.iter().enumerate() {
-                let mir_param = LocalId::new((i + 2) as u32);
+                let mir_param = LocalId::new((first_param + i) as u32);
                 cfl.bind_parameter(hp, mir_param);
             }
-            if let Some(held) = &held {
-                cfl.own_held_values(params, held);
+            if let Some(held) = held {
+                cfl.own_held_values(params, first_param + params.len(), held);
             }
 
             cfl.block_use = BlockUse::Result;
@@ -212,24 +338,11 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             self.ctx.module.functions[closure_fid.index()] = finished;
         }
 
-        // 5. Emit `AllocClosure` into a temporary local of type `MirType::Closure`.
-        let mut closure_mty = self.lower_ty(closure_ty);
-        if let MirType::Closure { params, .. } = &mut closure_mty {
-            params.extend_from_slice(mutexes);
+        ClosureFunction {
+            id: closure_fid,
+            captures: cap_operands.into_iter().zip(cap_mir_tys).collect(),
+            retired,
         }
-        let dest = self.b.new_temp(closure_mty, Some("closure".into()), span);
-        self.b.assign(
-            dest,
-            Rvalue::AllocClosure {
-                func: closure_fid,
-                captures: cap_operands,
-            },
-            span,
-        );
-        if self.retire_aliases(retired.into_iter().rev(), span) {
-            self.b.flush_suspects(span);
-        }
-        Operand::move_local(dest)
     }
 
     /// The caller can hold the closure until after the child drains.

@@ -239,6 +239,11 @@ argument, or changes a buffer in place, takes a claim over. At a call through a 
 the caller cannot see the function. It lends the closure's captured values or the receiver, which it holds
 anyway, and hands the arguments over.
 
+A closure written directly at `withLock`, `sync.withLocks`, `update` or `withPermit` is called once and
+only there. The compiler turns it into a function that takes the captured values as further arguments, so
+no object is allocated for it, and they can be lent like any others. A closure that gives a captured object
+to another task keeps its object, because that has to be empty afterwards.
+
 What if a function passes a large text on, and then waits for a client? If the text were lent, it would
 stay in memory for the whole wait. So a function also takes a claim over if a call, an allocation or a
 loop can follow the place where its parameter ends. Lending never keeps a value for the time of other work.
