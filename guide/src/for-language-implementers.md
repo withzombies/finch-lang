@@ -523,6 +523,46 @@ already-started peers. The runtime can hand off execution capacity
 and make unstarted work available to a spare worker. A spare cannot
 resume a pinned continuation.
 
+### Which worker starts a new task?
+
+The first run decides where a task stays, so this is the only moment to keep
+the workers even. Without a rule, the worker of an accept loop is nearly always
+the first that is free. In a test with eight workers it kept 43 of 50 tasks
+that started 2 ms apart. Queue lengths did not show it, because nearly all of
+those tasks were waiting.
+
+Each worker therefore counts its live tasks, which are those that have started
+there and have not ended. Before it starts another one, it compares its count
+with that of every free worker. A worker is free if it runs no task at that
+moment and can get an execution permit. A long calculation or a blocking call
+makes it occupied. [One small function](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/sched/worker/spread.rs)
+decides:
+
+| This worker owns | A free worker owns | Who starts the task? |
+| --- | --- | --- |
+| 1 | 0 | This one. A parent and its short child stay together. |
+| 2 | 0 | The free one |
+| 57 | 50 | This one. The margin is one task and an eighth of the smaller count. |
+| 58 | 50 | The free one |
+
+So when a task starts on a worker, that worker has at most `n + n / 8 + 2` live
+tasks, where `n` is the count of any worker that was free. The runtime does not
+move tasks later. If many tasks on one worker end, new ones fill it up again.
+
+There is no shared counter. Only its own worker writes a count, and a worker
+with one live task or none does not look at the others at all.
+
+A worker that leaves a task to another one may go to sleep. First it announces
+that, looks at the queues again and wakes the emptier worker if that one is
+asleep. [A test](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/sched/worker/idle_tests.rs)
+goes through the possible orders of these steps for two and three workers and
+checks that no task stays behind.
+
+The tasks of a parallel stream are an exception. They hand every item to each
+other, and on different threads each item can cost a wake. They start next to
+each other until a call takes more than 100 µs. After that, new stage workers
+follow the rule above, and those that started together part.
+
 ### What does a task wait for?
 
 Take a task that needs more bytes from a socket. The runtime arranges
