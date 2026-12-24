@@ -282,3 +282,38 @@ func udpFloodsLetOtherTasksRun() {
     }
     #expect(flooded == .ok(()))
 }
+
+// Packets that have left the socket reach the caller, even if a cancellation
+// comes while the batch is put together.
+@Test
+func aBatchStaysWholeWhenItsReaderIsCancelled() {
+    let rounds = 200
+    let batch = 20
+    let got = Atomic(0)
+    guard case let .ok(receiver) = UdpSocket.bind("127.0.0.1:0") else {
+        #expect(false)
+        return
+    }
+    let result = receiver.use { socket -> Result<Void, IOError> in
+        let sender = UdpSocket.connect(address: socket.localAddress()?)?
+        for _ in 0..<rounds {
+            for _ in 0..<batch { sender.send([1])? }
+            let stop = tasks.Cancellation()
+            withScope { scope in
+                scope.spawn { stop.cancel() }
+                _ = tasks.withCancellation(stop) { () -> Result<Void, IOError> in
+                    _ = got.add((socket.receive(upTo: batch)?).count)
+                    return .ok(())
+                }
+            }
+        }
+        while got.read() < rounds * batch {
+            let rest = tasks.withTimeout(milliseconds: 5000) { socket.receive(upTo: 64) }
+            guard case let .ok(packets) = rest else { return .err(.closed) }
+            _ = got.add(packets.count)
+        }
+        return .ok(())
+    }
+    #expect(result == .ok(()))
+    #expect(got.read() == rounds * batch)
+}
