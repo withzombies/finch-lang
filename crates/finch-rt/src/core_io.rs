@@ -120,12 +120,16 @@ fn trap_message_keeps_unicode_and_full_line_numbers() {
 #[test]
 fn stack_integer_formatters_match_display() {
     let mut buf = [0u8; 20];
-    for val in [0i64, 1, -1, 42, -42, i64::MIN, i64::MAX] {
-        assert_eq!(format_i64_stack(val, &mut buf), val.to_string());
-    }
-    for val in [0u64, 1, 42, u64::MAX] {
+    // Every length, with a zero in each half of a pair and at each end.
+    let powers = (0..20).map(|n| 10u64.pow(n));
+    let near = powers.flat_map(|p| [p - 1, p, p + 1, p.saturating_mul(9)]);
+    for val in near.chain([42, 100_200, u64::MAX]) {
         assert_eq!(format_u64_stack(val, &mut buf), val.to_string());
+        for val in [val.cast_signed(), val.cast_signed().wrapping_neg()] {
+            assert_eq!(format_i64_stack(val, &mut buf), val.to_string());
+        }
     }
+    assert_eq!(format_i64_stack(i64::MIN, &mut buf), i64::MIN.to_string());
 }
 
 /// Decodes an optional `(ptr, len)` UTF-8 byte pair for trap diagnostics.
@@ -145,50 +149,54 @@ pub(crate) unsafe fn decode_diag_str<'a>(ptr: *const u8, len: usize) -> &'a str 
     core::str::from_utf8(bytes).unwrap_or("<non-utf8>")
 }
 
-/// Formats `val` in base 10 into a stack buffer with zero heap allocation.
-#[inline]
-pub(crate) fn format_u64_stack(mut val: u64, buf: &mut [u8; 20]) -> &str {
+/// Writes the decimal digits of `val` to the end of `buf` and returns where they
+/// start. Two digits for each division also keep the proofs of the callers short.
+fn write_digits(mut val: u64, buf: &mut [u8; 20]) -> usize {
     let mut pos = buf.len();
-    loop {
+    let mut put = |digit: u64| {
         pos = pos.saturating_sub(1);
         if let Some(slot) = buf.get_mut(pos) {
-            *slot = b'0' + (val % 10) as u8;
+            *slot = b'0' + (digit % 10) as u8;
         }
-        val /= 10;
-        if val == 0 {
-            break;
-        }
+    };
+    while val >= 100 {
+        let pair = val % 100;
+        val /= 100;
+        put(pair);
+        put(pair / 10);
     }
-    buf.get(pos..)
-        .and_then(|s| core::str::from_utf8(s).ok())
-        .unwrap_or("0")
+    put(val);
+    if val >= 10 {
+        put(val / 10);
+    }
+    pos
+}
+
+// Digits and a sign are always valid, so the empty text never appears. A shorter
+// literal than the digits would make Kani lose the bytes that a caller copies.
+fn digits_from(buf: &[u8; 20], start: usize) -> &str {
+    let digits = buf.get(start..).unwrap_or(&[]);
+    core::str::from_utf8(digits).unwrap_or("")
+}
+
+/// Formats `val` in base 10 into a stack buffer with zero heap allocation.
+#[inline]
+pub(crate) fn format_u64_stack(val: u64, buf: &mut [u8; 20]) -> &str {
+    let start = write_digits(val, buf);
+    digits_from(buf, start)
 }
 
 /// Formats `val` in base 10 into a stack buffer with zero heap allocation.
 #[inline]
 pub(crate) fn format_i64_stack(val: i64, buf: &mut [u8; 20]) -> &str {
-    let neg = val < 0;
-    let mut mag = val.unsigned_abs();
-    let mut pos = buf.len();
-    loop {
-        pos = pos.saturating_sub(1);
-        if let Some(slot) = buf.get_mut(pos) {
-            *slot = b'0' + (mag % 10) as u8;
-        }
-        mag /= 10;
-        if mag == 0 {
-            break;
-        }
-    }
-    if neg {
-        pos = pos.saturating_sub(1);
-        if let Some(slot) = buf.get_mut(pos) {
+    let mut start = write_digits(val.unsigned_abs(), buf);
+    if val < 0 {
+        start = start.saturating_sub(1);
+        if let Some(slot) = buf.get_mut(start) {
             *slot = b'-';
         }
     }
-    buf.get(pos..)
-        .and_then(|s| core::str::from_utf8(s).ok())
-        .unwrap_or("0")
+    digits_from(buf, start)
 }
 
 /// Prints a signed 64-bit integer followed by `\n`.

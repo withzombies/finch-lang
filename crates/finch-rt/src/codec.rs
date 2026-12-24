@@ -1308,6 +1308,31 @@ mod handle_tests;
 mod tests {
     use super::*;
     use crate::collections::string::{string_as_str, string_from_str};
+
+    #[test]
+    fn json_strings_escape_every_ascii_byte() {
+        for byte in 0..0x80_u8 {
+            let c = char::from(byte);
+            let escaped = match c {
+                '"' => "\\\"".to_owned(),
+                '\\' => "\\\\".to_owned(),
+                '\u{8}' => "\\b".to_owned(),
+                '\u{c}' => "\\f".to_owned(),
+                '\n' => "\\n".to_owned(),
+                '\r' => "\\r".to_owned(),
+                '\t' => "\\t".to_owned(),
+                c if byte < 0x20 => format!("\\u{:04x}", u32::from(c)),
+                c => c.to_string(),
+            };
+            // Alone, at both ends of a plain span, and next to another escape.
+            for (before, after) in [("", ""), ("é", "z"), ("a\n", "\n雀")] {
+                let text = format!("{before}{c}{after}");
+                let plain = |s: &str| s.replace('\n', "\\n");
+                let expected = format!("\"{}{escaped}{}\"", plain(before), plain(after));
+                assert_eq!(escape_json_string(&text), expected, "{text:?}");
+            }
+        }
+    }
     use finch_abi::EMPTY_BUFFER_HANDLE;
 
     /// Growth would make small encodings of different tasks wait for each
