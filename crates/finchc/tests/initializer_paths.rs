@@ -230,3 +230,35 @@ fn a_path_that_sets_the_fields_later_is_refused_where_self_is_used() {
         );
     }
 }
+
+#[test]
+fn a_weak_field_assigned_in_init_does_not_keep_its_referent_alive() {
+    // `self` is never named as a whole value, yet the weak field must not
+    // behave as a strong slot: `temp` drops at the end of the inner block.
+    let source = r#"class Tag { let id: Int }
+impl Tag { init(_ id: Int) { self.id = id } }
+impl Drop for Tag { func drop() { print("drop \(id)") } }
+
+class Holder { weak var tag: Tag?
+    let n: Int }
+impl Holder {
+    init(_ n: Int) {
+        self.n = n
+        if n > 0 {
+            let temp = Tag(n)
+            self.tag = temp
+        }
+        print("after block")
+    }
+}
+
+func main() {
+    let holder = Holder(7)
+    print(holder.tag == nil)
+}
+"#;
+    let source = source
+        .replace("\\(id)", "{id}")
+        .replace("print(\"drop {id}\")", "print(f\"drop {id}\")");
+    check_both("weak_field_init", &source, "drop 7\nafter block\ntrue\n");
+}
