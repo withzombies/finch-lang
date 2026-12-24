@@ -652,7 +652,14 @@ impl<F: AsFd + AsRawFd> SocketInner<F> {
                                 return Err(IoError::Cancelled);
                             }
 
-                            try_op(raw_fd)
+                            // kqueue also reports data that arrived before the
+                            // registration, so a second attempt would only cost
+                            // a system call.
+                            if cfg!(all(target_vendor = "apple", not(any(miri, kani)))) {
+                                Err(IoError::WouldBlock)
+                            } else {
+                                try_op(raw_fd)
+                            }
                         };
 
                         match pre_park_result {
