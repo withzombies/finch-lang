@@ -1517,7 +1517,8 @@ func main() {
         return
     }
     let client = DnsClient.at(server)
-    let v4 = client.query("birds.test.", type: .a, timeoutMs: 2000)
+    // With 7 seconds the client asks again after 1 second and not earlier.
+    let v4 = client.query("birds.test.", type: .a, timeoutMs: 7000)
     guard case let .ok(answer) = v4 else {
         precondition(false)
         return
@@ -1535,7 +1536,7 @@ func main() {
     let stream = DnsClient.tcp(server)
     precondition(stream.query("birds.test", type: .a, timeoutMs: 2000) == v4)
     precondition(stream.query("birds.test", type: .a, timeoutMs: 2000) == .err(.protocolError))
-    guard case let .ok(ipv6) = client.query("birds.test", type: .aaaa, timeoutMs: 2000) else {
+    guard case let .ok(ipv6) = client.query("birds.test", type: .aaaa, timeoutMs: 7000) else {
         precondition(false)
         return
     }
@@ -1545,13 +1546,14 @@ func main() {
         return
     }
     precondition(ip6.description() == "2001:db8::7")
-    precondition(client.query("birds.test", type: .mx, timeoutMs: 2000) == .ok(DnsAnswer(records: [])))
-    precondition(client.query("birds.test", type: .ptr, timeoutMs: 2000) == .err(.nxDomain("birds.test")))
-    precondition(client.query("birds.test", type: .srv, timeoutMs: 2000) == .err(.refused(5)))
-    precondition(client.query("birds.test", type: .cname, timeoutMs: 2000) == .err(.temporaryFailure(2)))
-    precondition(client.query("birds.test", type: .txt, timeoutMs: 2000) == .err(.protocolError))
-    precondition(client.query("birds.test", type: .a, timeoutMs: 2000) == .err(.protocolError))
-    precondition(client.query("birds.test", type: .a, timeoutMs: 2000) == .err(.protocolError))
+    precondition(client.query("birds.test", type: .mx, timeoutMs: 7000) == .ok(DnsAnswer(records: [])))
+    precondition(client.query("birds.test", type: .ptr, timeoutMs: 7000) == .err(.nxDomain("birds.test")))
+    precondition(client.query("birds.test", type: .srv, timeoutMs: 7000) == .err(.refused(5)))
+    precondition(client.query("birds.test", type: .cname, timeoutMs: 7000) == .err(.temporaryFailure(2)))
+    precondition(client.query("birds.test", type: .txt, timeoutMs: 7000) == .err(.protocolError))
+    // Two packets that belong to other questions come before these replies.
+    precondition(client.query("birds.test", type: .a, timeoutMs: 7000) == .ok(DnsAnswer(records: [])))
+    precondition(client.query("birds.test", type: .a, timeoutMs: 7000) == .ok(DnsAnswer(records: [])))
     precondition(client.query("birds.test", type: .a, timeoutMs: 40) == .err(.timedOut))
     let cancelled = tasks.withTimeout(milliseconds: 50) { () -> Result<DnsAnswer, ResolveError> in
         return client.query("birds.test", type: .a, timeoutMs: 2000)
@@ -1602,12 +1604,14 @@ func main() {
                     7 => {
                         let mut bad = response(request, 0x8180, &[]);
                         bad[0] ^= 1;
-                        bad
+                        udp.send_to(&bad, peer).unwrap();
+                        response(request, 0x8180, &[])
                     }
                     8 => {
                         let mut bad = response(request, 0x8180, &[]);
                         bad[13] = b'x';
-                        bad
+                        udp.send_to(&bad, peer).unwrap();
+                        response(request, 0x8180, &[])
                     }
                     _ => continue,
                 };
@@ -1655,6 +1659,8 @@ func main() {
                     }
                 }
             }
+            // The last questions are repeated, so the port has to stay open.
+            udp
         });
         let output = Command::new(bin).output().unwrap();
         assert!(

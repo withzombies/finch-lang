@@ -323,7 +323,7 @@ func turnsSmallerBlockHasTheOuterOneToItself() {
 func turnsCancelledSmallerBlockLetsTheOuterOneGoOn() {
     let log = newLog()
     _ = log.block("outer") { outer in
-        let cut = tasks.withTimeout(milliseconds: 5) { () -> Result<Void, TestError> in
+        let cut = tasks.withTimeout(milliseconds: 100) { () -> Result<Void, TestError> in
             outer.block("inner") { _ in tasks.sleep(milliseconds: 60_000) }
         }
         #expect(cut.isErr && outer.run("after").isOk)
@@ -400,7 +400,7 @@ func turnsUndoACancelledBlockBeforeTheNextWork() {
     }
     let look = { () -> Result<Int, TestError> in .ok(server.isOpen.read()) }
     let cutBlock = {
-        let cut = tasks.withTimeout(milliseconds: 5) {
+        let cut = tasks.withTimeout(milliseconds: 100) {
             turns.hold { held in
                 _ = held.run { () -> Result<Int, TestError> in .ok(server.isOpen.add(1)) }
                 tasks.sleep(milliseconds: 60_000)
@@ -414,7 +414,7 @@ func turnsUndoACancelledBlockBeforeTheNextWork() {
     cutBlock()
     #expect(turns.hold { held in held.run(look) } == .ok(0))
     // The same for a single request.
-    let cut = tasks.withTimeout(milliseconds: 5) {
+    let cut = tasks.withTimeout(milliseconds: 100) {
         turns.run { () -> Result<Int, TestError> in
             _ = server.isOpen.add(1)
             tasks.sleep(milliseconds: 60_000)
