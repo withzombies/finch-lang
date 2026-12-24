@@ -122,6 +122,8 @@ runtime_symbols! {
     /// Must a function that can call itself report a cancellation?
     RT_STACK_STOPS() -> I8 = "rt_stack_stops";
     RT_STACK_CALL(Ptr, Ptr, Ptr) = "rt_stack_call", parks;
+    /// Where a loop finds out whether it has to call [`RT_POLL_CHECK`].
+    RT_POLL_WORD() -> Ptr = "rt_poll_word";
     RT_POLL_CHECK(Ptr) -> I8 = "rt_poll_check", parks;
     RT_YIELD_NOW(Ptr) -> I8 = "rt_yield_now", parks;
     RT_SLEEP_MS(Ptr, I64) -> I8 = "rt_sleep_ms", parks;
@@ -503,6 +505,7 @@ mod tests {
             RT_STACK_REMAINING,
             RT_STACK_STOPS,
             RT_STACK_CALL,
+            RT_POLL_WORD,
             RT_POLL_CHECK,
             RT_SCOPE_BEGIN,
             RT_SCOPE_SPAWN,

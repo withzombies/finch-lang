@@ -26,6 +26,7 @@ pub(crate) mod padded;
 pub mod park;
 pub mod poller_io_uring;
 pub mod poller_kqueue;
+pub(crate) mod requests;
 pub(crate) mod segments;
 pub mod stack;
 pub mod sysmon;
@@ -56,6 +57,7 @@ pub use poller_io_uring::IoUringPoller;
 pub use poller_kqueue::{
     EnqueueCallback, FakePoller, KqueuePoller, PollDirection, PollError, PollToken, TimerToken,
 };
+pub use requests::rt_poll_word;
 pub use segments::{rt_stack_call, rt_stack_remaining, rt_stack_stops};
 pub use stack::{GuardedStack, live_stack_count};
 pub use sysmon::{PermitStats, RuntimeConfig, RuntimeDump, WorkerDump, WorkerState};

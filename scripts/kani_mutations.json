@@ -4693,5 +4693,27 @@
     "after": "            // By now a reported object leads to nothing but itself.\n            for obj in [self.graph.at(0), self.graph.at(1)].into_iter().flatten() {\n                if reports.contains(&obj.addr()) {\n                    self.graph.add(obj, &[], State::Alive);\n                }\n            }\n",
     "harness": "kani_proofs::roots::proof_search_moved",
     "expect": "a reference that moves keeps its object alive"
+  },
+  {
+    "id": "poll-looks-before-clearing",
+    "path": "crates/finch-rt/src/sched/requests.rs",
+    "before": "        if self.take(Self::CANCEL | Self::YIELD) == 0 {\n            return Poll::Continue;\n        }\n        if cancelled() {",
+    "after": "        let seen = cancelled();\n        if self.take(Self::CANCEL | Self::YIELD) == 0 {\n            return Poll::Continue;\n        }\n        if seen {",
+    "harness": "kani_proofs::sched::proof_task_requests_are_never_lost",
+    "expect": "an active cancellation stays for the next poll",
+    "related": [
+      "a turn waits behind a cancellation"
+    ]
+  },
+  {
+    "id": "poll-forgets-active-cancellation",
+    "path": "crates/finch-rt/src/sched/requests.rs",
+    "before": "            self.raise(Self::CANCEL);\n            Poll::Cancelled",
+    "after": "            Poll::Cancelled",
+    "harness": "kani_proofs::sched::proof_task_requests_are_never_lost",
+    "expect": "an active cancellation stays for the next poll",
+    "related": [
+      "a turn waits behind a cancellation"
+    ]
   }
 ]

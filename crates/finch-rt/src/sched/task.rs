@@ -17,6 +17,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use crate::sched::context::{CpuContext, TaskEntryFn};
 use crate::sched::park::{ParkStateMachine, WakeDecision};
+use crate::sched::requests::{Poll, Requests};
 use crate::sched::segments::Floor;
 use crate::sched::stack::GuardedStack;
 use crate::scope::deadline::Deadline;
@@ -319,7 +320,16 @@ impl Task {
         if self.dispatch_epoch.load(Ordering::Acquire) == expected_epoch {
             self.yield_requested_epoch
                 .store(expected_epoch, Ordering::Release);
+            // A late one only makes the next dispatch look once.
+            self.park.requests.raise(Requests::YIELD);
         }
+    }
+
+    /// The check of a loop, for the task that runs.
+    pub(super) fn poll(&self) -> Poll {
+        let cancelled = || self.park.is_cancel_active();
+        let yields = || self.is_yield_requested();
+        self.park.requests.settle(cancelled, yields)
     }
 
     /// Returns `true` if `sysmon` requested a fairness yield for the *current* dispatch epoch.

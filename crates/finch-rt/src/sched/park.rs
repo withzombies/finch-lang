@@ -19,6 +19,7 @@
 //! Committed grants (`WakeReason::Grant { payload }`) are stored independently of
 //! wake/cancellation flags so simultaneous cancellation and grant preserve BOTH facts.
 
+use crate::sched::requests::Requests;
 use crate::scope::deadline::Deadline;
 use crate::sync::bridge::{Interruption, ScopeId};
 use crate::sync::hold::Hold;
@@ -408,9 +409,29 @@ pub struct ParkStateMachine {
     // presence of a signal under the same lock that orders its delivery
     // and retirement. Targets and mask depth stay behind that lock.
     has_signal: AtomicBool,
+    /// What the loops of the task test. It is here so that no signal can be
+    /// recorded without it. The task and the collector use the other bits.
+    pub(crate) requests: Requests,
 }
 
 impl ParkStateMachine {
+    /// Every change of the signals goes this way.
+    fn change_signals<R>(&self, change: impl FnOnce(&mut ParkInner) -> R) -> R {
+        let result = self.lock().update_signals(&self.has_signal, change);
+        if self.is_cancel_sticky() {
+            self.requests.raise(Requests::CANCEL);
+        }
+        result
+    }
+
+    /// A signal may act again that a cleanup or a key callback held back.
+    /// A loop in there has cleared the bit.
+    fn raise_if_active(&self) {
+        if self.is_cancel_active() {
+            self.requests.raise(Requests::CANCEL);
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, ParkInner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -420,6 +441,7 @@ impl ParkStateMachine {
         Self {
             inner: Mutex::new(ParkInner::new_runnable()),
             has_signal: AtomicBool::new(false),
+            requests: Requests::new(),
         }
     }
 
@@ -428,6 +450,7 @@ impl ParkStateMachine {
         Self {
             inner: Mutex::new(ParkInner::new_running()),
             has_signal: AtomicBool::new(false),
+            requests: Requests::new(),
         }
     }
 
@@ -465,7 +488,11 @@ impl ParkStateMachine {
     ///
     /// Returns the previous mask state (`true` if previously masked).
     pub fn set_cancel_masked(&self, masked: bool) -> bool {
-        self.lock().set_cancel_masked(masked)
+        let previous = self.lock().set_cancel_masked(masked);
+        if !masked {
+            self.raise_if_active();
+        }
+        previous
     }
 
     /// Returns `true` while a cleanup holds back every cancellation.
@@ -481,7 +508,9 @@ impl ParkStateMachine {
 
     /// Let everything act again that an outer callback does not hold back.
     pub(crate) fn end_callback(&self) -> Option<Deadline> {
-        self.lock().end_callback()
+        let limit = self.lock().end_callback();
+        self.raise_if_active();
+        limit
     }
 
     /// Returns `true` if unconditional (ancestor/task) cancellation has been requested.
@@ -496,9 +525,7 @@ impl ParkStateMachine {
         if scope_id == 0 {
             return false;
         }
-        self.lock().update_signals(&self.has_signal, |inner| {
-            inner.consume_targeted_cancel(scope_id)
-        })
+        self.change_signals(|inner| inner.consume_targeted_cancel(scope_id))
     }
 
     /// Scope waits and descriptor waits observe the same pending signals.
@@ -541,8 +568,7 @@ impl ParkStateMachine {
     /// - Committed grants and cancellation arriving together both persist without double-enqueue.
     pub fn wake(&self, expected_gen: u64, reason: WakeReason) -> WakeDecision {
         if matches!(reason, WakeReason::Cancelled { .. }) {
-            self.lock()
-                .update_signals(&self.has_signal, |inner| inner.wake(expected_gen, reason))
+            self.change_signals(|inner| inner.wake(expected_gen, reason))
         } else {
             self.lock().wake(expected_gen, reason)
         }
@@ -553,8 +579,7 @@ impl ParkStateMachine {
     /// A masked wait normally records the cause without waking. Only a drain
     /// still responsible for forwarding cancellation requests a wake.
     pub fn request_cancel(&self, scope_id: u64) -> WakeDecision {
-        self.lock()
-            .update_signals(&self.has_signal, |inner| inner.request_cancel(scope_id))
+        self.change_signals(|inner| inner.request_cancel(scope_id))
     }
 
     /// Retires a `Parking(gen)` registration before switching when a nonblocking retry

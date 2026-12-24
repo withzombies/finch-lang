@@ -116,6 +116,8 @@ pub struct FuncLowering<'a, 'b, 'c> {
     pub sret_ptr: Option<Value>,
     /// Implicit `outcome_ptr: *mut OutcomeHeader` (`ThreeExit` mode).
     pub outcome_ptr: Option<Value>,
+    /// The word that the loops of this function test, if it has any.
+    pub poll_word: Option<Value>,
     /// Cached `FuncRef`s imported into the current Cranelift function.
     pub imported_funcs: HashMap<ClifFuncId, cranelift_codegen::ir::FuncRef>,
 }
@@ -129,6 +131,17 @@ pub fn lower_function(
     let mut text = String::new();
     emit_function(cg, mir_fn, &mut ClifOutput::Body(&mut text))?;
     Ok(text)
+}
+
+/// Does the block end with the check of a loop?
+fn polls(block: &finch_mir::BasicBlock) -> bool {
+    matches!(
+        block.terminator.as_ref().map(|end| &end.kind),
+        Some(finch_mir::TerminatorKind::Call {
+            callee: finch_mir::MirCallee::Runtime(name),
+            ..
+        }) if *name == symbols::RT_POLL_CHECK
+    )
 }
 
 pub(super) fn emit_function(
@@ -247,8 +260,12 @@ pub(super) fn emit_function(
             locals,
             sret_ptr,
             outcome_ptr,
+            poll_word: None,
             imported_funcs: HashMap::new(),
         };
+        if mir_fn.blocks.iter().any(polls) {
+            fl.poll_word = Some(fl.runtime_value(&mut fb, symbols::RT_POLL_WORD, &[])?);
+        }
 
         // 4. Lower every MIR basic block in order.
         for (bb_idx, mir_block) in mir_fn.blocks.iter().enumerate() {

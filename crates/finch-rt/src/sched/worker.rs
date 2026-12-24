@@ -30,6 +30,7 @@ use crate::sched::cli_flags::{parse_c_argv, set_par_map_default};
 use crate::sched::context::{CpuContext, context_switch};
 use crate::sched::park::{ParkCommit, WaitOutcome, WakeDecision, WakeReasons};
 use crate::sched::poller_kqueue::EnqueueCallback;
+use crate::sched::requests::Poll;
 use crate::sched::segments::SparePool;
 use crate::sched::stack::GuardedStack;
 use crate::sched::sysmon::{
@@ -1800,6 +1801,7 @@ pub unsafe extern "C" fn rt_runtime_main(
 }
 
 /// Cooperative loop-back-edge poll point checking cancellation and `sysmon` fairness yields.
+/// Compiled code comes here only while the word of [`super::requests`] is not zero.
 ///
 /// Returns `CallStatus::Cancel` (`2`) if unmasked cancellation is active, else `CallStatus::Ok` (`0`).
 ///
@@ -1808,22 +1810,26 @@ pub unsafe extern "C" fn rt_runtime_main(
 // KANI: proof_worker_c_abi_entry_and_poll_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_poll_check(_task: *mut c_void) -> u8 {
-    crate::arc::cycles::collect_if_due();
+    use crate::sched::requests::Requests;
+    let due = |task: &Task| task.park.requests.take(Requests::COLLECT) != 0;
+    if read_current_task(due).unwrap_or(true) {
+        if crate::arc::worklist::is_destroying() {
+            // The outer release finishes first. Look again after it.
+            read_current_task(|task| task.park.requests.raise(Requests::COLLECT));
+        }
+        crate::arc::cycles::collect_if_due();
+    }
     poll_call_status(interrupted_at_poll())
 }
 
 /// Use the same cancellation and fairness check in native loops and
 /// generated Finch loops. Call only where it is safe to switch workers.
 pub(crate) fn interrupted_at_poll() -> bool {
-    let Some((cancelled, should_yield)) =
-        read_current_task(|task| (task.park.is_cancel_active(), task.is_yield_requested()))
-    else {
-        return false;
-    };
-    if cancelled || !should_yield {
-        return cancelled;
+    match read_current_task(Task::poll) {
+        None | Some(Poll::Continue) => false,
+        Some(Poll::Cancelled) => true,
+        Some(Poll::Yield) => yield_and_check(),
     }
-    yield_and_check()
 }
 
 /// Pays for a new root before the running task goes on. The caller has no turn

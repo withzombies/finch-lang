@@ -1481,6 +1481,103 @@ pub(super) fn proof_worker_c_abi_entry_and_poll_guards() {
     }
 }
 
+/// One sender of each kind publishes its reason and then sets the bit. Each
+/// of these steps can fall before a poll, between its two halves or after it.
+/// Whatever was sent before a poll began must have been reported by its end.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_task_requests_are_never_lost() {
+    use crate::sched::requests::{Poll, Requests};
+    use core::cell::Cell;
+
+    let requests = Requests::new();
+    if kani::any() {
+        // An older request whose reason has gone.
+        requests.raise(Requests::CANCEL | Requests::YIELD);
+    }
+    let collects: bool = kani::any();
+    if collects {
+        requests.raise(Requests::COLLECT);
+    }
+    let (cancelled, wanted) = (Cell::new(false), Cell::new(false));
+    let (cancel_steps, yield_steps) = (Cell::new(0_u8), Cell::new(0_u8));
+    let send = || {
+        if cancel_steps.get() < 2 && kani::any() {
+            match cancel_steps.replace(cancel_steps.get() + 1) {
+                0 => cancelled.set(true),
+                _ => requests.raise(Requests::CANCEL),
+            }
+        }
+        if yield_steps.get() < 2 && kani::any() {
+            match yield_steps.replace(yield_steps.get() + 1) {
+                0 => wanted.set(true),
+                _ => requests.raise(Requests::YIELD),
+            }
+        }
+    };
+    let poll = || {
+        let found = requests.settle(
+            || {
+                send();
+                let seen = cancelled.get();
+                // Room for both steps of a sender. A poll that clears the
+                // bits only after this look would lose them.
+                send();
+                send();
+                seen
+            },
+            || {
+                let seen = wanted.get();
+                send();
+                send();
+                seen
+            },
+        );
+        if found == Poll::Yield {
+            // The scheduler forgets a turn that it has given.
+            wanted.set(false);
+        }
+        found
+    };
+    send();
+    send();
+    let sent = (cancel_steps.get() == 2, yield_steps.get() == 2);
+    let first = poll();
+    if sent.0 {
+        assert!(first == Poll::Cancelled, "report a sent cancellation");
+    } else if sent.1 && !cancelled.get() {
+        assert!(first == Poll::Yield, "give a turn that was asked for");
+    }
+    // Finish both senders. The next poll has to see what is left.
+    if cancel_steps.replace(2) == 1 {
+        requests.raise(Requests::CANCEL);
+    }
+    if yield_steps.replace(2) == 1 {
+        requests.raise(Requests::YIELD);
+    }
+    let turn = wanted.get();
+    if cancelled.get() {
+        assert!(
+            poll() == Poll::Cancelled && poll() == Poll::Cancelled,
+            "an active cancellation stays for the next poll"
+        );
+        cancelled.set(false);
+    }
+    assert!(
+        (poll() == Poll::Yield) == turn,
+        "a turn waits behind a cancellation"
+    );
+    assert!(
+        (requests.take(Requests::COLLECT) != 0) == collects,
+        "keep the request of the collector"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(sent.0 && sent.1, "both were sent before the poll");
+        kani::cover!(first == Poll::Continue && turn, "a reason came too late");
+        kani::cover!(first == Poll::Cancelled && turn, "a turn had to wait");
+    }
+}
+
 /// Runs every Kani proof harness in this module as a concrete smoke test under `kani-check`.
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
@@ -1508,4 +1605,5 @@ pub(super) fn run_smoke_proofs() {
     proof_refused_task_stays_queued();
     proof_worker_context_switch_and_stack_reclaim_state();
     proof_worker_c_abi_entry_and_poll_guards();
+    proof_task_requests_are_never_lost();
 }

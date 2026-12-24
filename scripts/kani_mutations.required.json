@@ -1176,5 +1176,9 @@
   ],
   "kani_proofs::sched::proof_refused_task_stays_queued": [
     "queue-ignore-refusal"
+  ],
+  "kani_proofs::sched::proof_task_requests_are_never_lost": [
+    "poll-looks-before-clearing",
+    "poll-forgets-active-cancellation"
   ]
 }

@@ -696,7 +696,9 @@ It uses kqueue on macOS and io_uring with an epoll fallback on Linux.
 The task can park until there is progress to make. A computation that
 never asks for I/O also needs to yield occasionally. Compiler-inserted
 poll points, including at loop backedges, let a running task notice
-requests for cancellation or a turn for another task.
+requests for cancellation or a turn for another task. A loop loads one
+[word of its task](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/sched/requests.rs)
+in each round and calls the runtime only if somebody has set a bit in it.
 
 A recursion such as `fib` has no loop. It does ask at each call whether
 its frame still fits on the stack. A cancellation raises the task's

@@ -329,6 +329,21 @@ pub(super) fn lower(
             let granted = fl.runtime_value(fb, name, &[actor, site, len])?;
             fb.ins().brif(granted, call.exits.ok, &[], cancel, &[]);
         }
+        RT_POLL_CHECK => {
+            if let (Some(word), None) = (fl.poll_word, call.dest) {
+                // Go on if nobody wants anything. The word belongs to the
+                // task that runs this call from its start to its end, and
+                // `requests.rs` explains why a plain load is enough.
+                // Cranelift cannot reuse an older load for this one, because
+                // the paths of every check join behind a call.
+                let asks = fb.create_block();
+                fb.set_cold_block(asks);
+                let requests = load(fb, types::I32, word, 0);
+                fb.ins().brif(requests, asks, &[], call.exits.ok, &[]);
+                fb.switch_to_block(asks);
+            }
+            return Ok(false);
+        }
         RT_ARRAY_LEN | RT_DICT_LEN | RT_SET_LEN => length(fl, fb, call)?,
         RT_SCOPE_DRAIN => tasks::drain(fl, fb, call)?,
         RT_UNPACK_PAR_ERR => tasks::take_error(fl, fb, call)?,

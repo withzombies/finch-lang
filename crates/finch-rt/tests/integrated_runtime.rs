@@ -50,9 +50,9 @@ use finch_rt::io::{
     rt_socket_close, rt_socket_connect, rt_socket_read, rt_socket_write,
 };
 use finch_rt::sched::{
-    Runtime, RuntimeConfig, TaskTerminal, rt_cancel_is_requested, rt_poll_check, rt_runtime_main,
-    rt_scoped_mask_set, rt_sleep_ms, rt_stack_call, rt_stack_remaining, rt_stack_stops,
-    rt_yield_now, sleep_current_task, yield_current_task,
+    Runtime, RuntimeConfig, TaskTerminal, rt_cancel_is_requested, rt_poll_check, rt_poll_word,
+    rt_runtime_main, rt_scoped_mask_set, rt_sleep_ms, rt_stack_call, rt_stack_remaining,
+    rt_stack_stops, rt_yield_now, sleep_current_task, yield_current_task,
 };
 use finch_rt::scope::{
     BodyOutcome, Scope, ScopeExitOutcome, TimeoutError, WithTimeoutOutcome, rt_scope_begin,
@@ -202,6 +202,7 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
             rt_stack_stops as *const () as usize,
         ),
         (symbols::RT_STACK_CALL, rt_stack_call as *const () as usize),
+        (symbols::RT_POLL_WORD, rt_poll_word as *const () as usize),
         (symbols::RT_POLL_CHECK, rt_poll_check as *const () as usize),
         (symbols::RT_YIELD_NOW, rt_yield_now as *const () as usize),
         (symbols::RT_SLEEP_MS, rt_sleep_ms as *const () as usize),

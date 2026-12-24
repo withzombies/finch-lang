@@ -664,6 +664,26 @@ must check the pending signals and the cleanup mask under the lock.
   request. These tests sample schedules. They cannot cover every
   interleaving.
 
+### Asking a loop to stop with one word
+
+Compiled code does not call the runtime in each round. It loads one
+[word of its task](../crates/finch-rt/src/sched/requests.rs) and calls
+`rt_poll_check` only if the word is not zero. A cancellation, a turn for
+another task and a due pass of the cycle collector each have a bit. The
+sender makes the reason visible and then sets the bit. The task clears the
+bit and then looks for the reason. A request that arrives in between leaves
+its bit for the next round.
+
+* [Kani](../crates/finch-rt/src/kani_proofs/sched.rs) places each step of
+  two senders before a poll, between its two halves or after it, in
+  `proof_task_requests_are_never_lost`. A copy that looks before it clears
+  loses a cancellation, and the proof reports it.
+* That proof takes the steps in one order for all threads. A test races two
+  senders against a task on real threads and also runs under Miri. It
+  gives the reasons no order of their own, so only the word can carry them.
+* A native test follows the word through each kind of request, also through a
+  cancellation that a cleanup holds back.
+
 ### Cancelling a long deadline without a kernel call
 
 An operation that beats a deadline can immediately discard the timer.

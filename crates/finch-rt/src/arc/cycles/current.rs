@@ -11,8 +11,9 @@ use std::collections::BTreeMap;
 use finch_abi::ObjHeader;
 
 use super::{TaskSuspectList, release_group};
+use crate::sched::requests::Requests;
 use crate::sched::task::TaskId;
-use crate::sched::worker::current_task_id;
+use crate::sched::worker::{current_task_id, read_current_task};
 
 #[cfg(kani)]
 thread_local! {
@@ -63,7 +64,14 @@ pub fn is_sweeping_current() -> bool {
 pub(crate) unsafe fn record_suspect_current(obj: *mut ObjHeader) {
     // SAFETY: The owner records a live local object before any task switch.
     // KANI: proof_cycle_task_barriers
-    with_current_suspects(|list| unsafe { list.record_suspect(obj) });
+    let due = with_current_suspects(|list| unsafe {
+        list.record_suspect(obj);
+        list.should_collect()
+    });
+    if due {
+        // Only here can a list become due. The next poll of a loop looks.
+        read_current_task(|task| task.park.requests.raise(Requests::COLLECT));
+    }
 }
 
 /// # Safety

@@ -228,6 +228,7 @@ void rt_weak_destroy(void **slot) {
     *slot = NULL;
 }
 
+uint32_t *rt_poll_word(void) { static uint32_t word = 0; return &word; }
 uint8_t rt_poll_check(void *task) { (void)task; return 0; }
 uint8_t rt_scoped_mask_set(void *task, uint8_t masked) { (void)task; (void)masked; return 0; }
 void rt_key_callback_set(uint8_t begins) { (void)begins; }
