@@ -14,6 +14,11 @@ impl FnChecker<'_> {
         // 1. `Set.from(_:)` / `Set<T>.from(_:)`
         if type_name == "Set" && call.member.name == "from" {
             if call.args.len() != 1 || call.labels[0].is_some() {
+                if let Some(owner) = self.builtin_type(type_name, recv_targs, call.expected)
+                    && let Some(expr) = self.try_static_trait_call(&owner, call)
+                {
+                    return Some(expr);
+                }
                 self.bag.emit(
                     Diagnostic::error("`Set.from(_:)` expects one unlabeled array argument")
                         .with_code("E0236")
@@ -79,6 +84,11 @@ impl FnChecker<'_> {
             let label_sig = format!("{type_name}.{}(_:)", call.member.name);
             let expected = self.ctx.display_ty(&param);
             if call.args.len() != 1 || call.labels[0].is_some() {
+                if let Some(owner) = self.builtin_type(type_name, recv_targs, call.expected)
+                    && let Some(expr) = self.try_static_trait_call(&owner, call)
+                {
+                    return Some(expr);
+                }
                 self.bag.emit(
                     Diagnostic::error(format!(
                         "`{label_sig}` expects one unlabeled `{expected}` argument"
@@ -103,38 +113,50 @@ impl FnChecker<'_> {
             return Some(HirExpr::call(target, vec![ha], ret_ty, call.span));
         }
 
-        // 2. Resolve primitive / container type for built-in static trait methods (`defaultValue`, `decode`)
-        let target_ty = match type_name {
+        // 2. Built-in static trait methods (`defaultValue`, `decode`)
+        let target_ty = self.builtin_type(type_name, recv_targs, call.expected)?;
+        self.check_builtin_static_trait_call(target_ty, call)
+    }
+
+    /// The built-in type with this name. The place that uses the result can
+    /// give the type arguments that the source leaves out.
+    fn builtin_type(&self, name: &str, targs: &[Ty], expected: Option<&Ty>) -> Option<Ty> {
+        let hint = self.concrete_hint(expected);
+        let first = targs.first().cloned();
+        Some(match name {
             "Bool" => Ty::Bool,
             "Float64" => Ty::Float64,
-            "Array" => {
-                let e = recv_targs.first().cloned().or_else(|| match builtin_hint {
-                    Some(Ty::Array(inner)) => Some((**inner).clone()),
-                    _ => None,
-                })?;
-                Ty::array(e)
-            }
-            "Set" => {
-                let e = recv_targs.first().cloned().or_else(|| match builtin_hint {
-                    Some(Ty::Set(inner)) => Some((**inner).clone()),
-                    _ => None,
-                })?;
-                Ty::set(e)
-            }
-            "Dictionary" | "Map" => {
-                let (k, v) = if recv_targs.len() >= 2 {
-                    (recv_targs[0].clone(), recv_targs[1].clone())
-                } else if let Some(Ty::Dict(k, v)) = builtin_hint {
-                    ((**k).clone(), (**v).clone())
-                } else {
-                    return None;
-                };
-                Ty::dict(k, v)
-            }
+            "String" => Ty::String,
+            "Array" => Ty::array(first.or_else(|| match hint {
+                Some(Ty::Array(inner)) => Some((**inner).clone()),
+                _ => None,
+            })?),
+            "Set" => Ty::set(first.or_else(|| match hint {
+                Some(Ty::Set(inner)) => Some((**inner).clone()),
+                _ => None,
+            })?),
+            "Dictionary" | "Map" => match (targs, hint) {
+                ([key, value, ..], _) => Ty::dict(key.clone(), value.clone()),
+                (_, Some(Ty::Dict(key, value))) => Ty::dict((**key).clone(), (**value).clone()),
+                _ => return None,
+            },
             other => Ty::Int(IntKind::from_name(other)?),
-        };
+        })
+    }
 
-        self.check_builtin_static_trait_call(target_ty, call)
+    /// `Int.zero()` for a trait that the program implements for `Int`.
+    pub(super) fn try_builtin_type_trait_call(
+        &mut self,
+        type_name: &str,
+        targs: &[Ty],
+        call: MemberCall<'_>,
+    ) -> Option<HirExpr> {
+        let owner = self.builtin_type(type_name, targs, call.expected)?;
+        if let Some(expr) = self.try_static_trait_call(&owner, call) {
+            return Some(expr);
+        }
+        self.report_other_static_forms(&owner, vec![], call)
+            .then(|| HirExpr::error(call.span))
     }
 
     /// `T.defaultValue()` or `T.decode(...)` for a type whose conformance
@@ -301,6 +323,9 @@ impl FnChecker<'_> {
         if let Some(call) = self.try_static_trait_call(&owner, call) {
             return call;
         }
+        if self.report_other_static_forms(&owner, vec![], call) {
+            return HirExpr::error(call.span);
+        }
         self.bag.emit(
             Diagnostic::error(format!(
                 "`Self` has no static method `{}`",
@@ -359,6 +384,7 @@ impl FnChecker<'_> {
             return self.check_enum_arguments(&einfo, c, subst, call.args, call.span);
         }
 
+        let mut other_forms = Vec::new();
         // 2. Static inherent method (`Port.parse(443)`, `Interval.create(low: 9, high: 2)`)
         if let Some(methods) = self.ctx.inherent_methods.get(&tdef).cloned() {
             let static_cands: Vec<DefId> = methods
@@ -416,18 +442,7 @@ impl FnChecker<'_> {
                     );
                 }
             }
-            if !static_cands.is_empty() {
-                emit_label_mismatch(
-                    self.ctx,
-                    &call.member.name,
-                    call.labels,
-                    call.span,
-                    call.args,
-                    &static_cands,
-                    self.bag,
-                );
-                return HirExpr::error(call.span);
-            }
+            other_forms = static_cands;
         }
 
         // 3. Reject static call on a trait name directly (e.g. `Decode.decode(from:)` without `T: Decode`)
@@ -444,7 +459,8 @@ impl FnChecker<'_> {
             return HirExpr::error(call.span);
         }
 
-        // 4. Static trait method on concrete type (`Port.decode(from: reader)`)
+        // 4. Static trait method on concrete type (`Port.decode(from: reader)`).
+        // It can share its name with a method of the type. The labels differ.
         let target_ty = crate::collect::instantiate_nominal(
             self.ctx,
             tdef,
@@ -458,9 +474,13 @@ impl FnChecker<'_> {
 
         // 4b. Built-in static trait methods on concrete nominal types (e.g. `Optional<Int>.defaultValue()`, `Optional<Int>.decode(from:)`)
         if !target_ty.is_error()
-            && let Some(expr) = self.check_builtin_static_trait_call(target_ty, call)
+            && let Some(expr) = self.check_builtin_static_trait_call(target_ty.clone(), call)
         {
             return expr;
+        }
+
+        if self.report_other_static_forms(&target_ty, other_forms, call) {
+            return HirExpr::error(call.span);
         }
 
         self.bag.emit(
@@ -490,8 +510,7 @@ impl FnChecker<'_> {
             self.ctx,
             receiver,
             name,
-            labels,
-            args,
+            |sig| match_call_arguments(sig, labels, args),
             &self.where_env,
             is_static,
         );
@@ -538,6 +557,55 @@ impl FnChecker<'_> {
         Err(())
     }
 
+    /// No form of `method` takes these labels. Report the forms that do
+    /// exist: `forms` of the type itself and those of its traits. Return
+    /// whether there is one.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn report_other_forms(
+        &mut self,
+        receiver: &Ty,
+        mut forms: Vec<DefId>,
+        is_static: bool,
+        method: &ast::Ident,
+        labels: &[Option<String>],
+        args: &[CallArg],
+        span: Span,
+    ) -> bool {
+        let inherited = lookup_trait_method_on_ty(
+            self.ctx,
+            receiver,
+            &method.name,
+            |_| Some(vec![]),
+            &self.where_env,
+            is_static,
+        );
+        forms.extend(inherited.iter().map(|found| found.method));
+        let mut names = BTreeSet::new();
+        forms.retain(|def| names.insert(self.ctx.funcs[def].callable_key.selector_string()));
+        if forms.is_empty() {
+            return false;
+        }
+        emit_label_mismatch(self.ctx, &method.name, labels, span, args, &forms, self.bag);
+        true
+    }
+
+    fn report_other_static_forms(
+        &mut self,
+        receiver: &Ty,
+        forms: Vec<DefId>,
+        call: MemberCall<'_>,
+    ) -> bool {
+        self.report_other_forms(
+            receiver,
+            forms,
+            true,
+            call.member,
+            call.labels,
+            call.args,
+            call.span,
+        )
+    }
+
     fn try_static_trait_call(&mut self, receiver: &Ty, call: MemberCall<'_>) -> Option<HirExpr> {
         match self.select_trait_method(
             receiver,
@@ -577,6 +645,9 @@ impl FnChecker<'_> {
         };
         if let Some(expr) = self.try_static_trait_call(&self_ty, call) {
             return expr;
+        }
+        if self.report_other_static_forms(&self_ty, vec![], call) {
+            return HirExpr::error(call.span);
         }
         self.bag.emit(
             Diagnostic::error(format!(

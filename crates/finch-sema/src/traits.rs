@@ -1089,12 +1089,13 @@ pub struct TraitMethod {
     pub mapping: Vec<usize>,
 }
 
+/// The trait methods with this name that `receiver_ty` has. `accept` picks
+/// the full names that fit and says which argument each parameter takes.
 pub fn lookup_trait_method_on_ty(
     ctx: &SemaContext,
     receiver_ty: &Ty,
     base_name: &str,
-    arg_labels: &[Option<String>],
-    args: &[finch_syntax::ast::CallArg],
+    accept: impl Fn(&FuncSig) -> Option<Vec<usize>>,
     where_env: &WhereEnv,
     is_static: bool,
 ) -> Vec<TraitMethod> {
@@ -1109,7 +1110,7 @@ pub fn lookup_trait_method_on_ty(
             if sig.is_static != is_static || sig.name != base_name {
                 continue;
             }
-            let Some(mapping) = crate::resolve::match_call_arguments(sig, arg_labels, args) else {
+            let Some(mapping) = accept(sig) else {
                 continue;
             };
             // Resolve conditional bounds only for selectors that could be called.

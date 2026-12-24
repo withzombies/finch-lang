@@ -2,7 +2,7 @@
 //! checking, and HIR construction (`guide/src/basics.md`, `guide/src/enums-and-matching.md`, `guide/src/error-handling.md`,
 //! `guide/src/structs-and-classes.md`, `guide/src/stdlib/streams.md#the-pull-model-iterablecursorin`, `guide/src/actors-locks-and-cleanup.md#module-level-state-rules`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, TextEdit};
 use finch_syntax::ast::{
@@ -3555,6 +3555,14 @@ impl<'a> FnChecker<'a> {
                     let recv_targs = self.resolve_types(base_args.map_or(&[], Vec::as_slice));
                     return self.check_static_or_enum_call(tdef, &recv_targs, call);
                 }
+                if base_args.is_none() || is_container {
+                    let recv_targs = self.resolve_types(base_args.map_or(&[], Vec::as_slice));
+                    if let Some(found) =
+                        self.try_builtin_type_trait_call(&ty_ident.name, &recv_targs, call)
+                    {
+                        return found;
+                    }
+                }
             }
 
             // C5. Unimported stdlib module call (`streams.merge(...)`, `time.Duration.seconds(5)`,
@@ -4819,6 +4827,7 @@ impl<'a> FnChecker<'a> {
             }
         }
 
+        let mut wrong_labels = Vec::new();
         // 2. Built-in methods on `Array`, `Result`, `Optional`, `String`, `Dict`, `Set`, `Int`, `Float64`
         let builtin_bucket: Option<&'static str> = match &rec_ty {
             Ty::Array(_) => Some("Array"),
@@ -4846,21 +4855,11 @@ impl<'a> FnChecker<'a> {
                     );
                 }
             }
-            if !(matching_base.is_empty() || method.name == "cursor" && arg_labels.is_empty()) {
-                emit_label_mismatch(
-                    self.ctx,
-                    &method.name,
-                    arg_labels,
-                    span,
-                    args,
-                    &matching_base,
-                    self.bag,
-                );
-                return HirExpr::error(span);
+            if !(method.name == "cursor" && arg_labels.is_empty()) {
+                wrong_labels = matching_base;
             }
         }
 
-        let mut wrong_labels = Vec::new();
         // 3. Inherent methods on nominal types (`Struct`, `Class`, `Enum`, `Opaque`)
         if let Some(nom) = rec_ty.nominal_def()
             && let Some(methods) = self.ctx.inherent_methods.get(&nom)
@@ -4925,7 +4924,7 @@ impl<'a> FnChecker<'a> {
                     );
                 }
             }
-            wrong_labels = matching_base;
+            wrong_labels.extend(matching_base);
         }
 
         // A trait can use the same name with different labels from an inherent
@@ -4962,14 +4961,14 @@ impl<'a> FnChecker<'a> {
                 return HirExpr::error(span);
             }
             Ok(None) if !wrong_labels.is_empty() => {
-                emit_label_mismatch(
-                    self.ctx,
-                    &method.name,
+                self.report_other_forms(
+                    &rec_ty,
+                    wrong_labels,
+                    false,
+                    method,
                     arg_labels,
-                    span,
                     args,
-                    &wrong_labels,
-                    self.bag,
+                    span,
                 );
                 return HirExpr::error(span);
             }
@@ -5194,7 +5193,11 @@ impl<'a> FnChecker<'a> {
             return HirExpr::error(span);
         }
 
-        // 9. Check if receiver has a trait method with wrong labels
+        // A trait can have the method with other labels.
+        if self.report_other_forms(&rec_ty, vec![], false, method, arg_labels, args, span) {
+            return HirExpr::error(span);
+        }
+
         self.bag.emit(
             Diagnostic::error(format!(
                 "type `{}` has no method `{}`",

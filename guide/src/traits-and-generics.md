@@ -96,6 +96,41 @@ trait Model {
 }
 ```
 
+A type and its traits can use one name for several functions if the labels
+differ. The call says which one it means. This is the same for methods:
+
+```finch
+trait Model {
+    static func order(named name: String) -> String { f"by {name}" }
+}
+
+struct Bird {}
+impl Bird {
+    static func order() -> String { "by column" }
+}
+impl Model for Bird {}
+
+assert(Bird.order() == "by column")
+assert(Bird.order(named: "weight") == "by weight")
+```
+
+**Reject** a call whose labels fit none of them. `E0236` lists the names that
+exist, `order()` and `order(named:)`.
+
+```finch,compile_fail
+trait Model {
+    static func order(named name: String) -> String { f"by {name}" }
+}
+
+struct Bird {}
+impl Bird {
+    static func order() -> String { "by column" }
+}
+impl Model for Bird {}
+
+func main() { print(Bird.order(by: "weight")) }
+```
+
 ## Generics and inline bounds
 
 Declare named generic parameters inside `<...>` and place direct trait bounds inline:
