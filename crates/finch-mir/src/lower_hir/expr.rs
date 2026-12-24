@@ -420,6 +420,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         debug_lhs: Option<&str>,
         span: Span,
     ) -> Operand {
+        if let Ty::Result { err, .. } = self.resolve_ty(&condition.ty) {
+            return self.lower_test_outcome(condition, source, debug_lhs, &err, span);
+        }
         // Only a top-level eager comparison gets snapshots. In particular,
         // evaluating the operands of && or || here would break short-circuiting.
         let mut saved = None;
@@ -491,6 +494,37 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             self.ctx
                 .append_str_const(&mut self.b, msg, format!("\n  expected {relation}"), span);
             self.ctx.append_str_local(&mut self.b, msg, expected, span);
+        }
+        self.emit_assert_fail_value(symbols::RT_ASSERT_FAIL, msg, span);
+        self.b.trap(TrapReason::AssertionFailed, span);
+        self.b.switch_to_block(pass);
+        Operand::const_void()
+    }
+
+    /// A test that returns `.err` fails like an expectation. The saved result
+    /// is an ordinary local, so the ARC pass releases it.
+    fn lower_test_outcome(
+        &mut self,
+        call: &HirExpr,
+        name: &str,
+        label: Option<&str>,
+        error_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let Some(result) = self.save_expr(call) else {
+            return Operand::const_void();
+        };
+        let (pass, fail) = self.b.branch_on_tag(result, RES_OK_TAG, span);
+        self.b.switch_to_block(fail);
+        let msg = self.b.new_local(MirType::String, true, None, span);
+        let text = format!("test {name} returned an error");
+        self.b.set(msg, Operand::const_str(text), span);
+        if let Some(label) = label {
+            let error = Operand::payload(result, RES_ERR_TAG);
+            let error = self.diagnostic_value(error, error_ty, span);
+            let label = format!("\n  {label} was ");
+            self.ctx.append_str_const(&mut self.b, msg, label, span);
+            self.ctx.append_str_local(&mut self.b, msg, error, span);
         }
         self.emit_assert_fail_value(symbols::RT_ASSERT_FAIL, msg, span);
         self.b.trap(TrapReason::AssertionFailed, span);

@@ -98,3 +98,43 @@ fn all_nominal_types_reject_duplicate_getters_and_stored_properties() {
         }
     }
 }
+
+#[test]
+fn a_test_returns_nothing_or_a_result_without_a_value() {
+    for signature in [
+        "@Test func t()",
+        "@Test func t() -> Void",
+        "@Test func t() -> Result<Void, String>",
+        "@Test(arguments: [1]) func t(_ n: Int) -> Result<Void, String>",
+    ] {
+        let end = if signature.contains("Result") {
+            ".ok(())"
+        } else {
+            ""
+        };
+        let output = check_source("returns.finch", format!("{signature} {{ {end} }}"));
+        assert!(output.is_ok(), "{:?}", output.diagnostics.diagnostics());
+        assert_eq!(output.package.test_cases().len(), 1, "{signature}");
+    }
+    for (head, ty, value) in [
+        ("@Test func t()", "Int", "1"),
+        ("@Test func t()", "String?", "nil"),
+        ("@Test func t()", "Result<Int, String>", ".ok(1)"),
+        ("@Test(arguments: [1]) func t(_ n: Int)", "Bool", "n == 1"),
+    ] {
+        let output = check_source("returns.finch", format!("{head} -> {ty} {{ {value} }}"));
+        let errors = output.diagnostics.diagnostics();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].code.map(|c| c.as_str()), Some("E0238"));
+        assert_eq!(
+            errors[0].message,
+            "a test returns nothing or `Result<Void, E>`"
+        );
+        let span = errors[0].labels[0].span;
+        assert_eq!(span.start.to_usize(), head.len() + 4);
+        assert_eq!(span.end.to_usize(), head.len() + 4 + ty.len());
+    }
+    // An expectation in the source still takes a condition.
+    let source = "func f() -> Result<Void, String> { .ok(()) }\n@Test func t() { #expect(f()) }";
+    assert!(!check_source("returns.finch", source).is_ok());
+}

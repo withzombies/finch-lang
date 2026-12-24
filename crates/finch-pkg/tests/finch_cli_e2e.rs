@@ -1154,6 +1154,39 @@ func mixed(_ n: Int) {
     assert!(out.contains("0 passed; 1 failed"));
     assert!(!out.contains("mixed[0]") && !out.contains("mixed[1]"));
 }
+
+#[test]
+fn a_package_test_that_returns_an_error_fails() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("finch.toml"),
+        "[package]\nname = \"returns\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/lib.finch"),
+        r#"@Test func works() -> Result<Void, String> { .ok(()) }
+@Test func stops() -> Result<Void, String> { .err("no file") }
+@Test func last() { #expect(true) }
+"#,
+    )
+    .unwrap();
+    let runs: [&[&str]; 2] = [&["test"], &["test", "--jobs", "2"]];
+    for args in runs {
+        let output = run_finch(root, args);
+        let out = String::from_utf8_lossy(&output.stdout);
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{out}\n{err}");
+        assert!(out.contains("2 passed; 1 failed"), "{out}\n{err}");
+        assert!(out.contains("test stops ... FAILED"), "{out}");
+        let message = "lib.finch:2: test stops returned an error\n  error was \"no file\"";
+        assert!(err.contains(message), "{err}");
+    }
+    assert_ok(&run_finch(root, &["test", "works"]), "one test");
+}
+
 #[test]
 fn metadata_matches_native_binary_locations_without_building_or_running_the_project() {
     let dir = TempDir::new().unwrap();

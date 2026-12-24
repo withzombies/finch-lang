@@ -2710,7 +2710,7 @@ fn collect_free_func<'src>(
             .push(fdef);
     }
     if f.is_test {
-        collect_test_cases(ctx, mid, pkg_id, f, bodies, bag);
+        collect_test_cases(ctx, mid, pkg_id, f, fdef, bodies, bag);
     }
 }
 
@@ -2719,6 +2719,7 @@ fn collect_test_cases(
     mid: ModuleId,
     pkg_id: PackageId,
     f: &FuncDecl,
+    fdef: DefId,
     bodies: &mut FunctionBodies<'_>,
     bag: &mut DiagnosticBag,
 ) {
@@ -2733,8 +2734,35 @@ fn collect_test_cases(
         );
         return;
     }
-    for (index, case) in f.test_cases.iter().enumerate() {
-        if case.arguments.len() != f.params.len() || f.params.is_empty() {
+    let returns_result = match &ctx.funcs[&fdef].ret_ty {
+        Ty::Void | Ty::Error => false,
+        Ty::Result { ok, .. } if matches!(**ok, Ty::Void | Ty::Error) => true,
+        _ => {
+            bag.emit(
+                Diagnostic::error("a test returns nothing or `Result<Void, E>`")
+                    .with_code("E0238")
+                    .with_primary_label(
+                        f.ret_ty.as_ref().map_or(f.name.span, |ty| ty.span),
+                        "nothing would read this value",
+                    ),
+            );
+            return;
+        }
+    };
+    // The harness calls a test directly if it has no arguments and no result.
+    let only = ast::TestCase {
+        name: f.name.name.clone(),
+        arguments: Vec::new(),
+        span: f.name.span,
+    };
+    let cases = if returns_result && f.test_cases.is_empty() {
+        std::slice::from_ref(&only)
+    } else {
+        &f.test_cases
+    };
+    for (index, case) in cases.iter().enumerate() {
+        let is_row = !f.test_cases.is_empty();
+        if case.arguments.len() != f.params.len() || (is_row && f.params.is_empty()) {
             bag.emit(
                 Diagnostic::error(format!(
                     "test case {index} supplies {} arguments for {} parameters",
@@ -2779,6 +2807,16 @@ fn collect_test_cases(
                 type_args: Vec::new(),
                 args,
             },
+        };
+        let expr = if returns_result {
+            let kind = ast::ExprKind::Expect {
+                expr: Box::new(expr),
+                source_text: case.name.clone(),
+                is_test_call: true,
+            };
+            Expr { id, span, kind }
+        } else {
+            expr
         };
         let stmt = ast::Stmt {
             id,

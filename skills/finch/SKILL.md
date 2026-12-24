@@ -462,6 +462,8 @@ func clampsPorts(_ given: Int, _ expected: Int) {
 - Put a test beside the code it covers. Use `@Test import` for modules only
   tests need. `finch test name` runs every test whose name contains `name`,
   and succeeds when none do.
+- A test returns nothing or `Result<Void, E>`. With a `Result`, use `?` in the
+  body and end with `return .ok(())`. A returned `.err` fails the test.
 - For files, use `tempfile.withTempDir { dir in ... }`.
 - For a server, bind port 0, read `localPort()`, talk to it and wrap the
   exchange in `tasks.withTimeout`. Never sleep to wait for readiness.

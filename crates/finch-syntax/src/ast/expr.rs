@@ -343,9 +343,12 @@ pub enum ExprKind {
         arms: Vec<MatchArm>,
     },
     /// Built-in test expectation `#expect(expr)` with captured source text.
+    /// The call that the compiler makes of a test returning a `Result` sets
+    /// `is_test_call`. It expects `.ok`, and `source_text` names the test.
     Expect {
         expr: Box<Expr>,
         source_text: String,
+        is_test_call: bool,
     },
     /// Placeholder produced on parse error recovery.
     Error,

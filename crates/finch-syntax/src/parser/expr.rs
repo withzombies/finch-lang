@@ -900,6 +900,7 @@ impl<'src> Parser<'src> {
                     ExprKind::Expect {
                         expr: Box::new(inner),
                         source_text,
+                        is_test_call: false,
                     },
                     start.merge_or_self(end),
                 )

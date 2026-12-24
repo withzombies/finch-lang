@@ -22,6 +22,44 @@ func clampsOutOfRangePorts() {
 }
 ```
 
+### Returning an error from a test
+
+A test returns nothing or `Result<Void, E>`. With a `Result`, use `?` for
+the steps that have to work before the check.
+
+```finch
+import strings
+
+@Test
+func readsAPort() -> Result<Void, strings.ParseIntError> {
+    let port = strings.parseInt("8080")?
+    #expect(port == 8080)
+    return .ok(())
+}
+```
+
+A test that returns `.err` fails like a failed `#expect`, and the other
+tests still run. The message has the name of the test, the line of its
+declaration and the error. With `strings.parseInt("http")?` it includes
+
+```text
+test readsAPort returned an error
+  error was ParseIntError.invalidDigit("h")
+```
+
+The error is shown with `Debug`, or else with `Display`. An error with
+neither fails the test without the second line. Tests with
+[arguments](#running-tests-with-different-arguments) can return a `Result`
+too. The message then has the name and the line of the row.
+
+**Reject** any other return type, because nothing would read the value.
+The error is at the return type.
+
+```finch,compile_fail
+@Test
+func portIsOpen() -> Bool { true }
+```
+
 ### Explaining a failed comparison
 
 A failed `#expect` prints the source location and expression. If both

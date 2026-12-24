@@ -430,6 +430,16 @@ func fail() {
     ] {
         assert!(message.contains(part), "{message}");
     }
+    let returns = r#"
+@Test func works() -> Result<Void, String> { .ok(()) }
+@Test func stops() -> Result<Void, String> { .err("no file") }"#;
+    let out = interpret(returns, &["--test", "--compare", "--filter", "works"]);
+    assert!(out.status.success(), "{out:?}");
+    let out = interpret(returns, &["--test", "--compare"]);
+    assert!(!out.status.success());
+    let message = String::from_utf8_lossy(&out.stderr);
+    let expected = "test stops returned an error\n  error was \"no file\"";
+    assert!(message.contains(expected), "{message}");
     let none = interpret(src, &["--test", "--filter=unknown"]);
     assert!(!none.status.success());
     assert!(String::from_utf8_lossy(&none.stderr).contains("no Finch tests match"));

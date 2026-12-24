@@ -348,6 +348,8 @@ impl TypedPackage {
             .values()
             .flat_map(|module| &module.functions)
             .filter(|f| f.is_test && f.generics.is_empty() && f.params.is_empty())
+            // A generated case calls a test that returns a `Result`.
+            .filter(|f| f.ret_ty == Ty::Void)
             .map(|f| (f.def_id, f.name.clone(), f.span))
             .collect();
         tests.sort_by_key(|(id, _, _)| *id);
@@ -1197,10 +1199,13 @@ pub enum HirExprKind {
         subject: Box<HirExpr>,
         arms: Vec<HirMatchArm>,
     },
+    /// A `Bool` condition, or the `Result` of a test that the compiler calls.
+    /// For a `Result`, `source_text` is the name of the test.
     Expect {
         expr: Box<HirExpr>,
         source_text: String,
         /// Left operand's original spelling when both operands implement Debug.
+        /// For a `Result`, the label of an error with Debug or Display.
         debug_lhs: Option<String>,
     },
     Error,

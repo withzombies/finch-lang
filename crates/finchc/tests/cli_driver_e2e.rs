@@ -954,6 +954,67 @@ func mixed(_ n: Int) {
 }
 
 #[test]
+fn a_test_that_returns_an_error_fails_and_the_others_still_run() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("returns.finch"),
+        r#"typealias Outcome = Result<Void, String>
+struct Shown {}
+impl Display for Shown { func description() -> String { "shown text" } }
+struct Silent {}
+func number(_ text: String) -> Result<Int, String> {
+    if text == "1" { .ok(1) } else { .err(f"no number in {text}") }
+}
+@Test func works() -> Outcome { #expect(number("1")? == 1); return .ok(()) }
+@Test func stops() -> Outcome { #expect(number("x")? == 1); return .ok(()) }
+@Test func shown() -> Result<Void, Shown> { .err(Shown()) }
+@Test func silent() -> Result<Void, Silent> { .err(Silent()) }
+@Test(arguments: [
+    "1",
+    "y",
+    "1",
+])
+func rows(_ text: String) -> Outcome {
+    _ = number(text)?
+    return .ok(())
+}
+@Test func last() { #expect(true) }
+"#,
+    )
+    .unwrap();
+    let runs: [&[&str]; 3] = [&["--serial"], &["--release"], &["--jobs", "3"]];
+    for mode in runs {
+        let mut args = vec!["test", "returns.finch"];
+        args.extend(mode);
+        let output = run_finchc(&args, Some(tmp.path()));
+        let out = String::from_utf8_lossy(&output.stdout);
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{out}\n{err}");
+        assert!(
+            out.ends_with("tests passed:\n4\ntests failed:\n4\n"),
+            "{out}\n{err}"
+        );
+        for part in [
+            "returns.finch:9: test stops returned an error\n  error was \"no number in x\"\n",
+            "returns.finch:10: test shown returned an error\n  error was shown text\n",
+            "returns.finch:11: test silent returned an error\n",
+            "returns.finch:14: test rows[1] \"y\" returned an error\n  error was \"no number in y\"\n",
+            "test stops ... FAILED",
+            "test rows[1] \"y\" ... FAILED",
+        ] {
+            assert!(err.contains(part), "{part}\n{err}");
+        }
+        assert_eq!(err.matches("error was").count(), 3, "{err}");
+    }
+    for (filter, code, count) in [("works", 0, "passed:\n1"), ("stops", 1, "failed:\n1")] {
+        let args = ["test", "returns.finch", "--filter", filter];
+        let output = run_finchc(&args, Some(tmp.path()));
+        assert_eq!(output.status.code(), Some(code));
+        assert!(String::from_utf8_lossy(&output.stdout).contains(count));
+    }
+}
+
+#[test]
 fn serial_cases_inherit_terminal_stdout_and_redirected_stderr_after_restart() {
     use std::io::Read;
     use std::process::Stdio;
