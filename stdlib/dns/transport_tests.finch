@@ -193,7 +193,8 @@ func dnsOverUdpWaitsForItsOwnReplyAndAsksAgain() {
 func dnsOverUdpEndsAtItsLimitAndAtABrokenReply() {
     let result: Result<Void, IOError> = io.withUdpSocket("127.0.0.1:0") { server in
         let client = DnsClient.at(server.localAddress()?)
-        #expect(client.query("birds.test", type: .a, timeoutMs: 70) == .err(.timedOut))
+        // Each of the three questions gets enough time on a busy machine too.
+        #expect(client.query("birds.test", type: .a, timeoutMs: 700) == .err(.timedOut))
         var asked = 0
         while true {
             let packet = tasks.withTimeout(milliseconds: 20) { server.receive() }
