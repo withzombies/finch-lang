@@ -274,6 +274,15 @@ impl SqliteDb {
 }
 
 impl SqliteDb {
+    // SQLite calls a second BEGIN a syntax error. Say what the other databases say.
+    func starting(_ sqlText: String) -> Result<Void, sql.SqlError> {
+        let started = self.execute(sqlText, params: []).map { _ in () }
+        if case .err(.syntax(_)) = started, self.handle.inTransaction() {
+            return .err(.transaction("a transaction is already open on this connection"))
+        }
+        return started
+    }
+
     // Ends a transaction or savepoint, or says why there is none any more.
     func ending(_ sqlText: String) -> Result<Void, sql.SqlError> {
         let bound = self.bind(sqlText, [])?
@@ -286,6 +295,8 @@ impl SqliteDb {
 }
 
 impl sql.SqlExecutor for SqliteDb {
+    func beginTransaction() -> Result<Void, sql.SqlError> { self.starting("BEGIN") }
+
     func commitTransaction() -> Result<Void, sql.SqlError> { self.ending("COMMIT") }
 
     // In a transaction many lists go to SQLite in one call. Elsewhere each one is stored on its

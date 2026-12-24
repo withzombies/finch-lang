@@ -92,7 +92,11 @@ pub func exec<DB: SqlExecutor>(_ db: DB, _ sqlText: String, params: [SqlValue]) 
 /// `rowsAffected`. Returns `.ok(0)` without contacting `db` when `paramsList` is empty.
 /// The drivers prepare the statement once. In a transaction they also send many lists at once.
 pub func execBatch<DB: SqlExecutor>(_ db: DB, _ query: String, batch paramsList: [[SqlValue]]) -> Result<Int, SqlError> {
-    if paramsList.isEmpty { .ok(0) } else { db.executeEach(query, batch: paramsList) }
+    if paramsList.isEmpty {
+        .ok(0)
+    } else {
+        db.executeEach(query, batch: paramsList)
+    }
 }
 
 /// Executes `execBatch` inside a single `withTransaction`, rolling back on failure.
@@ -198,7 +202,7 @@ pub func withTransaction<DB: SqlExecutor, T, E>(
         let empty: [SqlValue] = []
         match conn.beginTransaction() {
             case .ok(_) => {}
-            case let .err(e) => { return .err(mapError(.transaction(f"BEGIN failed: {e}"))) }
+            case let .err(e) => { return .err(mapError(.transaction(f"BEGIN failed: {reason(e)}"))) }
         }
         // The argument of `body` ends here, before COMMIT. A statement of a late task that
         // still waits for its turn would otherwise run after the transaction.
@@ -211,8 +215,7 @@ pub func withTransaction<DB: SqlExecutor, T, E>(
                         let _ = conn.execute("ROLLBACK", params: empty)
                         // A deferred constraint is checked only here.
                         if case .constraint(_) = e { return .err(mapError(e)) }
-                        let why = if case let .transaction(text) = e { text } else { f"{e}" }
-                        return .err(mapError(.transaction(f"COMMIT failed: {why}")))
+                        return .err(mapError(.transaction(f"COMMIT failed: {reason(e)}")))
                     }
                 }
             }
@@ -221,6 +224,15 @@ pub func withTransaction<DB: SqlExecutor, T, E>(
                 return .err(e)
             }
         }
+    }
+}
+
+// Without the words "transaction error", which the caller adds.
+func reason(_ error: SqlError) -> String {
+    if case let .transaction(text) = error {
+        text
+    } else {
+        f"{error}"
     }
 }
 

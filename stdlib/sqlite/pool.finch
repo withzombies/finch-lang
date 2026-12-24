@@ -192,7 +192,7 @@ impl sql.SqlExecutor for SqlitePool {
     // A plain BEGIN takes the lock with the first change. SQLite refuses that at once
     // if another connection wrote after this one had read. Take the lock now instead.
     func beginTransaction() -> Result<Void, sql.SqlError> {
-        self.lend(for: "BEGIN", self.pool.waitLimit) { conn in conn.execute("BEGIN IMMEDIATE", params: []).map { _ in () } }
+        self.lend(for: "BEGIN", self.pool.waitLimit) { conn in conn.starting("BEGIN IMMEDIATE") }
     }
 
     func commitTransaction() -> Result<Void, sql.SqlError> {

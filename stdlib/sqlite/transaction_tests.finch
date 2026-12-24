@@ -363,6 +363,32 @@ func sqlitePoolRefusesAStatementThatLeavesATransactionOpen(_ text: String) {
     #expect(done.isOk)
 }
 
+// The same answer as from PostgreSQL and MySQL, alone and on a loan from a pool.
+@Test
+func sqliteRefusesASecondTransactionOnOneConnection() {
+    let done = tempfile.withTempDir { (dir) -> Result<Void, fs.FsError> in
+        let pool = openPool(dir.path() + "/twice.db", maxConnections: 1).ok()!
+        #expect(beginsOnce(inMemory().ok()!).isOk)
+        #expect(beginsOnce(pool).isOk)
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+func beginsOnce<DB: sql.SqlExecutor>(_ db: DB) -> Result<Void, sql.SqlError> {
+    let open = "a transaction is already open on this connection"
+    _ = sql.exec(db, "CREATE TABLE once (n INT)")?
+    sql.withTransaction(db) { tx in
+        #expect(tx.beginTransaction() == .err(.transaction(open)))
+        let inner: Result<Void, sql.SqlError> = sql.withTransaction(tx) { _ in .ok(()) }
+        #expect(inner == .err(.transaction(f"BEGIN failed: {open}")))
+        // Both leave the first transaction as it was.
+        return sql.exec(tx, "INSERT INTO once VALUES (1)").map { _ in () }
+    }?
+    #expect(sql.queryOne(db, "SELECT count(*) AS n FROM once") { row in row.int("n") } == .ok(1))
+    return .ok(())
+}
+
 func leaveOpen(_ text: String, path: String) -> Result<Void, sql.SqlError> {
     let pool = openPool(path, maxConnections: 1)?
     _ = pool.execute("CREATE TABLE t (n INT)", params: [])?
@@ -461,7 +487,11 @@ func sqliteOuterConnectionIsRefusedInsideASavepoint() -> Result<Void, sql.SqlErr
     let db = inMemory()?
     _ = db.execBatch("CREATE TABLE t (n INT)")?
     let refused = { (result: Result<sql.ExecOutcome, sql.SqlError>) -> Bool in
-        if case let .err(.transaction(why)) = result { why.contains("use the one that the block receives") } else { false }
+        if case let .err(.transaction(why)) = result {
+            why.contains("use the one that the block receives")
+        } else {
+            false
+        }
     }
     sql.withTransaction(db) { tx in
         let failed = tx.withSavepoint("s") { inner in
