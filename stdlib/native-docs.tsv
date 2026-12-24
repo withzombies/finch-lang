@@ -119,7 +119,8 @@ File.open	Opens an existing file. If write access is denied or the filesystem is
 File.openReadOnly	Opens an existing file for reading without requesting write access.
 File.readAll	Reads the remaining file contents as UTF-8 text from the shared position.
 File.readLine	Reads a line without its LF. A blank line and end of file can both return `.ok("")`.
-File.reader	Creates a reader at byte zero with a position independent of the file and other readers.
+File.reader	Creates a reader with a position independent of the file and other readers. It starts at byte zero, or at the byte `at`. Past the end it reads nothing, and a negative `at` is an error.
+File.size	Returns the size in bytes at this moment. Only a regular file has one. For a folder or a pipe the error is `.unsupported`.
 File.writeAll	Writes every UTF-8 byte of the text at the shared file position.
 File.writeBytes	Writes the entire array of bytes at the shared file position.
 Float64.isFinite	Returns `true` for finite values, including signed zeros and subnormal numbers.

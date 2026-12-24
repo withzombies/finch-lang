@@ -608,6 +608,8 @@ well_known! {
     SocketResetMethod = 499,
     UdpReceiveMany = 500,
     UdpReceived = 501,
+    FileReaderAtMethod = 502,
+    FileSizeMethod = 503,
 }
 
 impl WellKnown {
@@ -733,6 +735,8 @@ impl WellKnown {
                 | Self::FileReadAllMethod
                 | Self::FileWriteAllMethod
                 | Self::FileWriteBytesMethod
+                | Self::FileReaderAtMethod
+                | Self::FileSizeMethod
                 | Self::ReaderReadLineMethod
                 | Self::ReaderReadBytesMethod
                 | Self::UdpBind

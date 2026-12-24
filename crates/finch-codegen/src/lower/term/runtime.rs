@@ -276,6 +276,8 @@ pub(crate) fn plan(name: &str, args: usize) -> Option<(&'static [Arg], Reply)> {
         | RT_FINCH_FILE_WRITE_ALL
         | RT_FINCH_FILE_WRITE_BYTES
         | RT_FINCH_FILE_READER
+        | RT_FINCH_FILE_READER_AT
+        | RT_FINCH_FILE_SIZE
         | RT_FINCH_READER_READ_LINE
         | RT_FINCH_READER_READ_BYTES => (&[Words, Out, Message], Checked(Failure::Io)),
         RT_CODEC_ENC_BEGIN_RECORD

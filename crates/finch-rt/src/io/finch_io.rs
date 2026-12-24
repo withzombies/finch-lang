@@ -738,6 +738,60 @@ pub unsafe extern "C" fn rt_finch_file_reader(
     })
 }
 
+/// Creates a positional [`FileReader`] on `file` that starts at byte `offset`.
+/// A negative offset is an invalid input, and one past the end reads nothing.
+///
+/// # Safety
+/// - `file` must be null or a live `File` handle.
+/// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
+// KANI: proof_io_absent_file
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_finch_file_reader_at(
+    file: *mut ObjHeader,
+    offset: i64,
+    out_ok: *mut *mut ObjHeader,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    // SAFETY: The caller holds the resource through this call and
+    // lends each selected output slot exclusively.
+    // KANI: proof_io_absent_file
+    let Some((resource, reply)) = (unsafe { call::request(&file, &FILE, &out_ok, &out_err_msg) })
+    else {
+        return IOERR_CLOSED;
+    };
+    if !reply.requested() {
+        return IOERR_OTHER;
+    }
+    let reader = u64::try_from(offset)
+        .map_err(|_| IoError::InvalidInput)
+        .and_then(|start| resource.reader_at(start));
+    reply.finish(reader, |reader| {
+        new_handle(&READER, ReaderSlot::new(Some(reader)))
+    })
+}
+
+/// Reports the size in bytes of the regular file behind `file`.
+///
+/// # Safety
+/// - `file` must be null or a live `File` handle.
+/// - `out_ok` and `out_err_msg`, if non-null, must point to writable aligned storage.
+// KANI: proof_io_absent_file
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_finch_file_size(
+    file: *mut ObjHeader,
+    out_ok: *mut u64,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    // SAFETY: The caller holds the resource through this call and
+    // lends each selected output slot exclusively.
+    // KANI: proof_io_absent_file
+    let Some((resource, reply)) = (unsafe { call::request(&file, &FILE, &out_ok, &out_err_msg) })
+    else {
+        return IOERR_CLOSED;
+    };
+    reply.finish(resource.size(), |size| size)
+}
+
 /// Closes `file` idempotently without parking (exit-action safe).
 ///
 /// # Safety

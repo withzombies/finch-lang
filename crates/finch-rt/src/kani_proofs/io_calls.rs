@@ -31,6 +31,14 @@ fn no_file_reader(_: &File) -> Result<FileReader, IoError> {
     panic!("absent file reader")
 }
 #[cfg(kani)]
+fn no_file_reader_at(_: &File, _: u64) -> Result<FileReader, IoError> {
+    panic!("absent file reader at an offset")
+}
+#[cfg(kani)]
+fn no_file_size(_: &File) -> Result<u64, IoError> {
+    panic!("absent file size")
+}
+#[cfg(kani)]
 fn no_file_close(_: &File) {
     panic!("absent file close")
 }
@@ -55,6 +63,15 @@ fn absent_file(omitted: bool) {
         assert!(
             rt_finch_file_reader(null_mut(), &mut reader, &mut error) == IOERR_CLOSED,
             "a missing file cannot create an independent reader"
+        );
+        let offset = if omitted { i64::MIN } else { 0 };
+        assert!(
+            rt_finch_file_reader_at(null_mut(), offset, &mut reader, &mut error) == IOERR_CLOSED,
+            "a missing file takes priority over a wrong offset"
+        );
+        assert!(
+            rt_finch_file_size(null_mut(), &mut count, &mut error) == IOERR_CLOSED,
+            "a missing file has no size"
         );
         assert_eq!(
             rt_finch_file_write_all(null_mut(), null(), &mut count, &mut error),
@@ -91,6 +108,8 @@ fn absent_file(omitted: bool) {
 #[cfg_attr(kani, kani::stub(crate::io::file::File::read, no_file_read))]
 #[cfg_attr(kani, kani::stub(crate::io::file::File::write_all, no_file_write))]
 #[cfg_attr(kani, kani::stub(crate::io::file::File::reader, no_file_reader))]
+#[cfg_attr(kani, kani::stub(crate::io::file::File::reader_at, no_file_reader_at))]
+#[cfg_attr(kani, kani::stub(crate::io::file::File::size, no_file_size))]
 #[cfg_attr(kani, kani::stub(crate::io::file::File::close, no_file_close))]
 #[cfg_attr(
     kani,

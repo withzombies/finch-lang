@@ -338,6 +338,9 @@ impl SemaContext {
                 parks("File.io", waits);
             FileReaderMethod "reader"() -> io_result(handle(WellKnown::Reader, [])),
                 parks("File.io", waits);
+            FileReaderAtMethod "reader"(named("at", Ty::int()))
+                -> io_result(handle(WellKnown::Reader, [])), parks("File.io", waits);
+            FileSizeMethod "size"() -> io_result(Ty::int()), parks("File.io", waits);
             FileCloseMethod "close"() -> Ty::Void, exit_safe();
         }
         declare! { self, Owner::Method(WellKnown::Reader);

@@ -43,6 +43,8 @@ fn map_std_io_err(err: std::io::Error) -> IoError {
 }
 
 const DEFAULT_READER_BUF_CAP: usize = 4096;
+/// A reader at an offset usually copies a part of a large file to a socket.
+const PART_READER_BUF_CAP: usize = 16 * 1024;
 
 pub(crate) mod lease;
 #[cfg(all(test, not(miri)))]
@@ -146,7 +148,7 @@ pub(crate) unsafe fn c_buf_as_slice_mut<'a>(
     Ok(unsafe { std::slice::from_raw_parts_mut(buf, len) })
 }
 
-fn file_mode(fd: RawFd) -> Result<libc::mode_t, IoError> {
+fn file_status(fd: RawFd) -> Result<libc::stat, IoError> {
     // SAFETY: Zero-initializing C POD `libc::stat` is valid.
     // KANI: proof_file_positional_and_offset_bounds
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
@@ -155,7 +157,15 @@ fn file_mode(fd: RawFd) -> Result<libc::mode_t, IoError> {
     if unsafe { libc::fstat(fd, &mut st) } < 0 {
         return Err(IoError::from_errno(last_errno()));
     }
-    Ok(st.st_mode)
+    Ok(st)
+}
+
+/// Only a regular file has a size that says how much can be read.
+pub(crate) fn regular_size(st_mode: libc::mode_t, st_size: libc::off_t) -> Result<u64, IoError> {
+    if st_mode & libc::S_IFMT != libc::S_IFREG {
+        return Err(IoError::Unsupported);
+    }
+    u64::try_from(st_size).map_err(|_| IoError::InvalidInput)
 }
 
 /// Query the current offset with zero or advance by the consumed byte count.
@@ -232,7 +242,7 @@ impl FileInner {
         }
         #[cfg(test)]
         self.positional_probes.fetch_add(1, Ordering::Relaxed);
-        let kind = file_mode(fd)? & libc::S_IFMT;
+        let kind = file_status(fd)?.st_mode & libc::S_IFMT;
         if !classify_fstat_mode_positional(kind) {
             return Err(IoError::Unsupported);
         }
@@ -533,6 +543,31 @@ impl File {
     /// Returns `Err(IoError::Unsupported)` on pipes/FIFOs before consuming any input.
     pub fn reader(&self) -> Result<FileReader, IoError> {
         self.reader_with_capacity(DEFAULT_READER_BUF_CAP)
+    }
+
+    /// As `reader`, but starting at byte `offset`. An offset past the end reads nothing.
+    pub fn reader_at(&self, offset: u64) -> Result<FileReader, IoError> {
+        checked_pread_offset(offset)?;
+        let mut reader = self.reader_with_capacity(PART_READER_BUF_CAP)?;
+        reader.file_offset = offset;
+        Ok(reader)
+    }
+
+    /// The current size of a regular file in bytes. Other kinds are `Unsupported`.
+    pub fn size(&self) -> Result<u64, IoError> {
+        let deadline = crate::scope::deadline::current();
+        check_file_deadline(deadline)?;
+        if self.inner.is_closed() {
+            return Err(IoError::Closed);
+        }
+        // Asking a network file system can take long, so no worker waits for it.
+        let inner = Arc::clone(&self.inner);
+        call_blocking_owned(move || {
+            let lease = inner.independent()?;
+            let status = file_status(lease.as_raw_fd())?;
+            regular_size(status.st_mode, status.st_size)
+        })
+        .map_err(map_blocking_err)?
     }
 
     /// Creates an independent positional `FileReader` with a custom read-ahead buffer size
@@ -842,6 +877,62 @@ mod tests {
 
         file.close();
         assert_eq!(other.read_chunk(usize::MAX), Err(IoError::Closed));
+    }
+
+    #[test]
+    #[cfg(not(any(miri, kani)))]
+    fn readers_at_an_offset_share_a_file_between_threads() {
+        let path = tempfile::NamedTempFile::new().unwrap();
+        let bytes: Vec<u8> = (0..100_000u32).map(|n| (n % 251) as u8).collect();
+        std::fs::write(path.path(), &bytes).unwrap();
+        let file = File::open(path.path(), libc::O_RDONLY, 0).unwrap();
+        assert_eq!(file.size(), Ok(100_000));
+        std::thread::scope(|scope| {
+            for start in [0usize, 1, 16_383, 16_384, 50_000, 99_999, 100_000, 1 << 40] {
+                let (file, bytes) = (&file, &bytes);
+                scope.spawn(move || {
+                    let mut reader = file.reader_at(start as u64).unwrap();
+                    let mut got = Vec::new();
+                    loop {
+                        let chunk = reader.read_chunk(usize::MAX).unwrap();
+                        if chunk.is_empty() {
+                            break;
+                        }
+                        got.extend_from_slice(chunk);
+                    }
+                    assert_eq!(got, bytes[start.min(bytes.len())..]);
+                });
+            }
+        });
+        // None of them moved the position of the file itself.
+        let mut first = [9; 3];
+        assert_eq!(file.read(&mut first), Ok(3));
+        assert_eq!(first, [0, 1, 2]);
+        assert!(matches!(
+            file.reader_at(u64::MAX),
+            Err(IoError::InvalidInput)
+        ));
+
+        let reader = file.reader_at(5).unwrap();
+        drop(file);
+        assert_eq!(
+            reader.file.native_close_count(),
+            0,
+            "a reader keeps the file"
+        );
+        reader.file.close();
+        assert_eq!(reader.file.size(), Err(IoError::Closed));
+        let folder = File::open(std::env::temp_dir(), libc::O_RDONLY, 0).unwrap();
+        assert_eq!(folder.size(), Err(IoError::Unsupported));
+    }
+
+    #[test]
+    fn only_a_regular_file_has_a_size() {
+        assert_eq!(regular_size(libc::S_IFREG | 0o644, 7), Ok(7));
+        assert_eq!(regular_size(libc::S_IFREG, -1), Err(IoError::InvalidInput));
+        for kind in [libc::S_IFDIR, libc::S_IFIFO, libc::S_IFCHR, libc::S_IFSOCK] {
+            assert_eq!(regular_size(kind | 0o644, 7), Err(IoError::Unsupported));
+        }
     }
 
     #[test]

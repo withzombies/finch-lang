@@ -107,6 +107,8 @@ pub(super) fn plain(wk: WellKnown) -> Option<&'static str> {
         FileWriteAllMethod => RT_FINCH_FILE_WRITE_ALL,
         FileWriteBytesMethod => RT_FINCH_FILE_WRITE_BYTES,
         FileReaderMethod => RT_FINCH_FILE_READER,
+        FileReaderAtMethod => RT_FINCH_FILE_READER_AT,
+        FileSizeMethod => RT_FINCH_FILE_SIZE,
         FileCloseMethod => RT_FINCH_FILE_CLOSE,
         ReaderReadLineMethod => RT_FINCH_READER_READ_LINE,
         ReaderReadBytesMethod => RT_FINCH_READER_READ_BYTES,

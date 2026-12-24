@@ -1,5 +1,8 @@
 // Examples of scoped files, buffered reads and loopback connections.
 
+@Test import fs
+@Test import tempfile
+
 @Test
 func ioErrorVariantsAndMissingFileNotFound() {
     let samples: [IOError] = [.closed, .unsupported, .notFound, .limitExceeded, .other("timeout")]
@@ -431,4 +434,29 @@ func ioScopedCleanupRunsEvenWhenBodyReturnsError() {
     })
     #expect(res.isErr)
     #expect(cleaned.read() == 1)
+}
+
+@Test
+func aReaderStartsAtAnOffset() {
+    let done: Result<Bool, fs.FsError> = tempfile.withTempDir { dir in
+        fs.writeString(dir.childPath("birds.txt"), "robin\nfinch\nwren\n")?
+        return .ok(readsFromOffsets(dir.path()).isOk)
+    }
+    #expect(done == .ok(true))
+}
+
+func readsFromOffsets(_ folder: String) -> Result<Void, IOError> {
+    let file = File.openReadOnly(folder + "/birds.txt")?
+    #expect(file.size() == .ok(17) && file.readLine() == .ok("robin"))
+    let (late, early) = (file.reader(at: 12)?, file.reader(at: 0)?)
+    #expect(late.readBytes(maxBytes: 100) == .ok("wren\n".utf8.toArray()))
+    #expect(late.readBytes(maxBytes: 100) == .ok([]) && early.readLine() == .ok("robin"))
+    // The position of the file itself has not moved.
+    #expect(file.readLine() == .ok("finch"))
+    for end in [17, 18, 1_000_000_000_000] { #expect((file.reader(at: end)?).readBytes(maxBytes: 1) == .ok([])) }
+    #expect(file.reader(at: -1).isErr)
+    #expect((File.openReadOnly(folder)?).size() == .err(.unsupported))
+    file.close()
+    #expect(file.size() == .err(.closed) && file.reader(at: 0).isErr && early.readLine() == .err(.closed))
+    return .ok(())
 }

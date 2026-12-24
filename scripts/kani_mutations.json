@@ -3286,6 +3286,22 @@
     "expect": "a missing socket cannot be reset"
   },
   {
+    "id": "io-wrong-offset-before-missing-file",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "    offset: i64,\n    out_ok: *mut *mut ObjHeader,\n    out_err_msg: *mut *mut BufferHeader,\n) -> i32 {\n    // SAFETY: The caller holds the resource through this call and\n    // lends each selected output slot exclusively.\n    // KANI: proof_io_absent_file\n    let Some((resource, reply)) = (unsafe { call::request(&file, &FILE, &out_ok, &out_err_msg) })",
+    "after": "    offset: i64,\n    out_ok: *mut *mut ObjHeader,\n    out_err_msg: *mut *mut BufferHeader,\n) -> i32 {\n    if offset < 0 { return IOERR_OTHER; }\n    // SAFETY: The caller holds the resource through this call and\n    // lends each selected output slot exclusively.\n    // KANI: proof_io_absent_file\n    let Some((resource, reply)) = (unsafe { call::request(&file, &FILE, &out_ok, &out_err_msg) })",
+    "harness": "kani_proofs::io_calls::proof_io_absent_file",
+    "expect": "a missing file takes priority over a wrong offset"
+  },
+  {
+    "id": "io-missing-file-has-size-zero",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "    let Some((resource, reply)) = (unsafe { call::request(&file, &FILE, &out_ok, &out_err_msg) })\n    else {\n        return IOERR_CLOSED;\n    };\n    reply.finish(resource.size(), |size| size)",
+    "after": "    let Some((resource, reply)) = (unsafe { call::request(&file, &FILE, &out_ok, &out_err_msg) })\n    else {\n        return STATUS_OK;\n    };\n    reply.finish(resource.size(), |size| size)",
+    "harness": "kani_proofs::io_calls::proof_io_absent_file",
+    "expect": "a missing file has no size"
+  },
+  {
     "id": "io-reader-created-from-missing-file",
     "path": "crates/finch-rt/src/io/finch_io.rs",
     "before": "return IOERR_CLOSED;\n    };\n    if !reply.requested() {\n        return IOERR_OTHER;\n    }\n    reply.finish(resource.reader(),",

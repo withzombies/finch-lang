@@ -168,6 +168,35 @@ func readWithTwoCursors(_ path: String) -> Result<[String], IOError> {
 Now the result is `.ok(["robin", "finch", "robin"])`. Reader `b` still
 starts at the first line after `a` has read two.
 
+To read only a part, start at an offset in bytes. `file.size()` gives the
+size at this moment:
+
+```finch
+import io
+# import fs
+# import path
+# import tempfile
+
+func lastBytes(_ path: String, _ count: Int) -> Result<[UInt8], IOError> {
+    let file = io.File.openReadOnly(path)?
+    let size = file.size()?
+    let start = if size > count { size - count } else { 0 }
+    return (file.reader(at: start)?).readBytes(maxBytes: count)
+}
+# func main() -> Result<Void, fs.FsError> {
+#     return tempfile.withTempDir { dir in
+#         let sample = path.join(dir.path(), "sample.txt")
+#         fs.writeString(sample, "robin\nfinch\n")?
+#         precondition(lastBytes(sample, 6) == .ok("finch\n".utf8.toArray()))
+#         return .ok(())
+#     }
+# }
+```
+
+An offset past the end reads nothing, and a negative one is an error. One
+`readBytes` can return fewer bytes than you asked for, so read a larger part in
+a loop until you have it.
+
 For one read-only cursor confined to a block, use
 [`io.withReader`](stdlib/io.md#opening-and-publishing-files). To return a
 **live** reader, open the file directly. The reader keeps the file alive

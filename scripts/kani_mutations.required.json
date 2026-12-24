@@ -435,7 +435,9 @@
     "io-write-count-instead-of-void"
   ],
   "kani_proofs::io_calls::proof_io_absent_file": [
-    "io-reader-created-from-missing-file"
+    "io-reader-created-from-missing-file",
+    "io-wrong-offset-before-missing-file",
+    "io-missing-file-has-size-zero"
   ],
   "kani_proofs::io_calls::proof_io_absent_socket": [
     "io-empty-socket-before-lookup",

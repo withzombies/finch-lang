@@ -68,8 +68,8 @@ Choose the API by how long the file should stay open.
 | A file or reader to keep or return | `io.File.openReadOnly(path)?` or `io.File.open(path)?` | At the last release of the file and all its readers, or earlier if you call `file.close()`. |
 
 `File` and `Reader` are task-local. An alias shares its original cursor.
-Each `file.reader()` gets an independent position at byte zero and retains
-the same open file. Closing the file also closes every reader, including
+Each `file.reader()` gets an independent position at byte zero, or at the byte
+in `file.reader(at:)`, and retains the same open file. Closing the file also closes every reader, including
 one with buffered data. See [when a file closes](../files-and-networking.md#when-does-the-file-close).
 
 ### `io.File`
@@ -83,6 +83,8 @@ one with buffered data. See [when a file closes](../files-and-networking.md#when
 | `writeAll` | `func writeAll(_ text: String) -> Result<Void, IOError>` | No (parks) | Writes all UTF-8 bytes of `text`. |
 | `writeBytes` | `func writeBytes(_ bytes: [UInt8]) -> Result<Void, IOError>` | No (parks) | Writes the entire byte array at the shared file position. |
 | `reader` | `func reader() -> Result<Reader, IOError>` | No (parks) | Creates an independent positional `Reader` starting at offset `0`. |
+| `reader(at:)` | `func reader(at: Int) -> Result<Reader, IOError>` | No (parks) | The same, starting at this byte. Past the end it reads nothing. |
+| `size` | `func size() -> Result<Int, IOError>` | No (parks) | The size of a regular file in bytes at this moment. Otherwise `.unsupported`. |
 | `use` | `func use<T>(_ body: (File) -> T) -> T` | No | Closes the file and all readers when the block ends. |
 | `close` | `func close() -> Void` | **Yes** | Closes the underlying file descriptor immediately (idempotent). |
 
