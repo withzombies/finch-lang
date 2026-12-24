@@ -673,6 +673,29 @@ func main() -> Result<Void, sql.SqlError> {
 
 Remember that a write that is stopped [ends its transaction](#the-database-can-end-a-transaction).
 
+### The id of a new row in SQLite
+
+`lastInsertId` is the id of the row that this statement inserted. It is `nil` after `UPDATE`
+and `DELETE`, and after an insert that added nothing: `INSERT OR IGNORE` for a row that is
+there, or `ON CONFLICT ... DO UPDATE` that only changed one. `RETURNING` gives the id in both
+cases:
+
+```finch
+import sql
+import sqlite
+
+func main() -> Result<Void, sql.SqlError> {
+    let db = sqlite.inMemory()?
+    _ = db.execBatch("CREATE TABLE birds (id INTEGER PRIMARY KEY, name TEXT UNIQUE, seen INT)")?
+    let see = "INSERT INTO birds (name, seen) VALUES (?, 1) ON CONFLICT (name) DO UPDATE SET seen = seen + 1"
+    precondition((sql.exec(db, see, params: [.text("wren")])?).lastInsertId == .some(1))
+    precondition((sql.exec(db, see, params: [.text("wren")])?).lastInsertId.isNone)
+    let id = sql.queryOne(db, see + " RETURNING id", params: [.text("wren")]) { row in row.int("id") }?
+    precondition(id == 1)
+    return .ok(())
+}
+```
+
 ### Foreign keys in SQLite
 
 SQLite itself leaves foreign keys unchecked. Finch turns the check on for every connection

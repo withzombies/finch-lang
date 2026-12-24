@@ -269,7 +269,8 @@ impl SqlRow {
 pub struct ExecOutcome: Equatable, Debug {
     /// Row count reported by the driver for the statement.
     pub let rowsAffected: Int
-    /// Generated row ID, or `nil` when the driver supplies none.
+    /// The id of the row that this statement inserted, or `nil`. SQLite and MySQL can report
+    /// one. On SQLite it is `nil` if an insert only changed a row that was there.
     pub let lastInsertId: Int?
 }
 
@@ -281,7 +282,8 @@ pub struct QueryResult: Equatable, Debug {
     pub let rows: [SqlRow]
     /// Affected row count reported by the driver. Use `count()` for the number of returned rows.
     pub let rowsAffected: Int
-    /// Generated row ID, or `nil` when the driver supplies none.
+    /// The id of the row that this statement inserted, or `nil`. SQLite and MySQL can report
+    /// one. On SQLite it is `nil` if an insert only changed a row that was there.
     pub let lastInsertId: Int?
 }
 
