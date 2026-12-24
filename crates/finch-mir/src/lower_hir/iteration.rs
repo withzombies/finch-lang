@@ -347,7 +347,6 @@ impl FnLowerer<'_, '_> {
         let subst = self.subst.clone();
         let mut f = FnLowerer::new(self.ctx, b, subst, None, output.clone(), false);
         f.b.func_mut().is_cancellable = true;
-        f.enters_body = true;
         let result = body(&mut f, LocalId::new(2));
         if f.is_live() {
             f.emit_return(Some(Operand::move_local(result)), span);
@@ -584,7 +583,7 @@ impl FnLowerer<'_, '_> {
         });
         self.bind_irrefutable_pattern(pattern, Place::local(value));
         self.b.storage_dead(value, span);
-        let _ = self.lower_block_contents(body);
+        self.lower_unused_block(body);
         self.leave_bindings(binding_depth, span);
         if self.is_live() {
             self.b.goto(advance, body.span);

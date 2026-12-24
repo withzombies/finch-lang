@@ -2,10 +2,10 @@
 
 use finch_abi::symbols::*;
 use finch_diagnostics::Span;
-use finch_sema::{HirExpr, HirExprKind, HirParam, Ty, WellKnown};
+use finch_sema::{CallTarget, HirExpr, HirExprKind, HirParam, Ty, WellKnown};
 
 use super::super::fn_lower::{FnLowerer, LocalBinding};
-use super::super::owners::Owner;
+use super::super::owners::{Held, Owner};
 use super::super::types::{OPT_NONE_TAG, OPT_SOME_TAG};
 use crate::builder::{AcquireSpec, MirBuilder, ScopedBodyTargets, ScopedSpec};
 use crate::ir::{AggregateKind, BlockId, LocalId, MirCallee, MirType, Operand, Place, Rvalue};
@@ -27,6 +27,15 @@ fn lock(mutex: LocalId) -> Operand {
 
 fn guarded(mutex: LocalId) -> Place {
     Place::local(mutex).class_field(1)
+}
+
+fn mutex_guard(mutex: LocalId, fallible: bool) -> Guard {
+    Guard {
+        acquire: Some(RT_MUTEX_LOCK),
+        release: RT_MUTEX_UNLOCK,
+        args: vec![lock(mutex)],
+        fallible,
+    }
 }
 
 /// Store a new value. Other tasks can read it as soon as the lock is free, so
@@ -107,12 +116,17 @@ impl FnLowerer<'_, '_> {
     }
 
     fn save_mutex(&mut self, value: Operand, ty: &Ty, span: Span) -> (LocalId, MirType) {
-        let state = match ty {
+        let state = self.guarded_type(ty);
+        let ty = self.ctx.lower_ty(ty);
+        (self.b.save(value, ty, span), state)
+    }
+
+    fn guarded_type(&mut self, mutex: &Ty) -> MirType {
+        match mutex {
             Ty::Opaque { args, .. } => args.first().map(|ty| self.ctx.lower_ty(ty)),
             _ => None,
-        };
-        let ty = self.ctx.lower_ty(ty);
-        (self.b.save(value, ty, span), state.unwrap_or(MirType::Void))
+        }
+        .unwrap_or(MirType::Void)
     }
 
     pub(super) fn lower_mutex_init(&mut self, value: &HirExpr, span: Span) -> Option<Operand> {
@@ -135,37 +149,98 @@ impl FnLowerer<'_, '_> {
         span: Span,
     ) -> Option<Operand> {
         let (mutex, state) = self.save_mutex(value, &ty, span);
-        let guard = Guard {
-            acquire: Some(RT_MUTEX_LOCK),
-            release: RT_MUTEX_UNLOCK,
-            args: vec![lock(mutex)],
-            fallible: wk != WellKnown::MutexReadMethod,
-        };
-        let current = Operand::Copy(guarded(mutex));
         if wk == WellKnown::MutexReadMethod {
-            return Some(self.hold(guard, &state, span, |b, exits| {
-                b.set(exits.result_local, current, span);
-                b.goto(exits.ok_block, span);
-            }));
+            return Some(
+                self.hold(mutex_guard(mutex, false), &state, span, |b, exits| {
+                    b.set(exits.result_local, Operand::Copy(guarded(mutex)), span);
+                    b.goto(exits.ok_block, span);
+                }),
+            );
         }
         let work = args.first()?;
         if wk == WellKnown::MutexWithLockMethod {
+            let guard = mutex_guard(mutex, true);
             return self.replace_locked(guard, &[(mutex, state)], work, ret_ty, span);
         }
-        let work = self.save_expr(work)?;
-        // `update` returns the value that it replaced.
+        self.lower_mutex_update(mutex, state, work, true, span)
+    }
+
+    /// `update` returns the value that it replaced. If nobody uses that one,
+    /// the new value can take over its storage.
+    fn lower_mutex_update(
+        &mut self,
+        mutex: LocalId,
+        state: MirType,
+        work: &HirExpr,
+        returns_old: bool,
+        span: Span,
+    ) -> Option<Operand> {
+        let (work, held) = if returns_old {
+            (self.save_expr(work)?, Vec::new())
+        } else {
+            self.save_work(work, &[(mutex, state.clone())], false)?
+        };
         let counted = state.needs_arc(&self.ctx.module);
-        Some(self.hold(guard, &state, span, |b, exits| {
-            let old = b.save(current, state.clone(), span);
-            let new = b.new_temp(state.clone(), None, span);
-            let next = b.new_block();
-            let args = vec![Operand::copy_local(old)];
-            call_work(b, work, args, Some(new), next, &exits, span);
-            b.switch_to_block(next);
-            publish(b, mutex, Place::local(new), counted, span);
-            b.set(exits.result_local, Operand::move_local(old), span);
-            b.goto(exits.ok_block, span);
-        }))
+        let result = if returns_old {
+            state.clone()
+        } else {
+            MirType::Void
+        };
+        Some(
+            self.hold(mutex_guard(mutex, true), &result, span, |b, exits| {
+                let old = b.save(Operand::Copy(guarded(mutex)), state.clone(), span);
+                let new = b.new_temp(state, None, span);
+                let next = b.new_block();
+                let value = if returns_old {
+                    Operand::copy_local(old)
+                } else {
+                    Operand::move_local(old)
+                };
+                let args = std::iter::once(value).chain(held).collect();
+                call_work(b, work, args, Some(new), next, &exits, span);
+                b.switch_to_block(next);
+                publish(b, mutex, Place::local(new), counted, span);
+                if returns_old {
+                    b.set(exits.result_local, Operand::move_local(old), span);
+                }
+                b.goto(exits.ok_block, span);
+            }),
+        )
+    }
+
+    /// Lower a call of `update` whose result nobody uses. Returns false for
+    /// any other expression, and if the old value has to be kept anyway.
+    pub(in super::super) fn lower_discarded_update(&mut self, call: &HirExpr) -> bool {
+        let HirExprKind::Call {
+            receiver: Some(receiver),
+            target: CallTarget::Direct { def_id, .. },
+            args,
+            ..
+        } = &call.kind
+        else {
+            return false;
+        };
+        let [work] = args.as_slice() else {
+            return false;
+        };
+        if WellKnown::from_def_id(*def_id) != Some(WellKnown::MutexUpdateMethod)
+            || !matches!(work.kind, HirExprKind::Closure { .. })
+        {
+            return false;
+        }
+        let ty = self.resolve_ty(&receiver.ty);
+        // The old value is released after the unlock, where a `drop` method
+        // can use the mutex again. An update in place releases parts of it
+        // earlier.
+        let state = self.guarded_type(&ty);
+        if !state.needs_arc(&self.ctx.module) || state.release_is_observable(&self.ctx.module) {
+            return false;
+        }
+        if let Some(value) = self.eval_before(receiver, args) {
+            let (mutex, state) = self.save_mutex(value, &ty, call.span);
+            self.lower_mutex_update(mutex, state, work, false, call.span);
+        }
+        true
     }
 
     pub(super) fn lower_with_locks(
@@ -206,6 +281,7 @@ impl FnLowerer<'_, '_> {
         &mut self,
         work: &HirExpr,
         mutexes: &[(LocalId, MirType)],
+        replies: bool,
     ) -> Option<(LocalId, Vec<Operand>)> {
         let reuses = |(_, state): &(_, MirType)| state.needs_arc(&self.ctx.module);
         if !matches!(work.kind, HirExprKind::Closure { .. }) || !mutexes.iter().any(reuses) {
@@ -216,7 +292,10 @@ impl FnLowerer<'_, '_> {
             .iter()
             .map(|(mutex, _)| locals[mutex.index()].ty.clone())
             .collect();
-        self.held.clone_from(&held);
+        self.held = Some(Held {
+            mutexes: held.clone(),
+            replies,
+        });
         let value = self.lower_expr(work);
         let mut ty = self.lower_ty(&work.ty);
         if let MirType::Closure { params, .. } = &mut ty {
@@ -226,23 +305,46 @@ impl FnLowerer<'_, '_> {
         Some((self.b.save(value, ty, work.span), mutexes.collect()))
     }
 
-    /// Name the storage that the result of a closure under `count` locks
-    /// replaces. The mutexes follow the guarded values in its parameters.
-    pub(in super::super) fn own_held_values(&mut self, params: &[HirParam], count: usize) {
+    /// Name the storage that the result of a closure under locks replaces. The
+    /// mutexes follow the guarded values in its parameters.
+    pub(in super::super) fn own_held_values(&mut self, params: &[HirParam], held: &Held) {
+        let count = held.mutexes.len();
+        let states: Vec<_> = params
+            .iter()
+            .take(count)
+            .map(|param| self.lower_ty(&param.ty))
+            .collect();
         for (index, param) in params.iter().enumerate().take(count) {
-            let part = if count == 1 { vec![0] } else { vec![0, index] };
             let mutex = LocalId::new((2 + params.len() + index) as u32);
-            self.result_owners
-                .push(Owner::of_part(part.clone(), guarded(mutex)));
-            // The last use of a parameter moves its value, unless a user
-            // method can tell when it is released.
-            if let Some(&LocalBinding::Direct(slot)) = self.locals.get(&param.local_id)
-                && self.b.func().locals[slot.index()]
-                    .ty
-                    .release_is_observable(&self.ctx.module)
+            let own = self.keeps_value(param);
+            // A value can move to another mutex of the same type.
+            for (part, _) in states
+                .iter()
+                .enumerate()
+                .filter(|(_, state)| **state == states[index])
             {
-                self.result_owners.push(Owner::of_part(part, slot.into()));
+                let part = match count {
+                    _ if !held.replies => Vec::new(),
+                    1 => vec![0],
+                    _ => vec![0, part],
+                };
+                let places = std::iter::once(guarded(mutex)).chain(own.map(Place::local));
+                self.result_owners
+                    .extend(places.map(|place| Owner::of_result(part.clone(), place)));
             }
+            self.held_values.extend(own);
+        }
+    }
+
+    /// The slot of a parameter that has its value until the closure returns.
+    fn keeps_value(&self, param: &HirParam) -> Option<LocalId> {
+        let assigned = self
+            .hir_locals_meta
+            .get(&param.local_id)
+            .is_none_or(|local| local.cell_rebindings.is_some());
+        match self.locals.get(&param.local_id) {
+            Some(&LocalBinding::Direct(slot)) if !assigned => Some(slot),
+            _ => None,
         }
     }
 
@@ -256,7 +358,7 @@ impl FnLowerer<'_, '_> {
         ret_ty: &Ty,
         span: Span,
     ) -> Option<Operand> {
-        let (work, held) = self.save_work(work, mutexes)?;
+        let (work, held) = self.save_work(work, mutexes, true)?;
         let reply = self.lower_ty(ret_ty);
         let states: Vec<_> = mutexes.iter().map(|(_, state)| state.clone()).collect();
         let counted: Vec<_> = states

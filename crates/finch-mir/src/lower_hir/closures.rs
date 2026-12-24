@@ -18,7 +18,7 @@ use crate::builder::MirBuilder;
 use crate::ir::{EnumId, FuncId, LocalId, MirType, Operand, Place, Rvalue, TrapReason};
 
 use super::LowerCtx;
-use super::fn_lower::{FnLowerer, LocalBinding};
+use super::fn_lower::{BlockUse, FnLowerer, LocalBinding};
 use super::monomorphize::{MonoKey, PendingMono};
 
 impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
@@ -37,7 +37,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         closure_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let held = std::mem::take(&mut self.held);
+        let held = self.held.take();
+        let mutexes = held.as_ref().map_or(&[][..], |held| &held.mutexes);
 
         // 1. Force any pending `par let` joins required before closure creation/escape!
         for &par_lid in forced_par_joins {
@@ -130,7 +131,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             let mpty = self.ctx.lower_ty(&pty);
             mir_params.push((Some(p.int_name.clone()), mpty, p.span));
         }
-        mir_params.extend(held.iter().map(|mutex| (None, mutex.clone(), span)));
+        mir_params.extend(mutexes.iter().map(|mutex| (None, mutex.clone(), span)));
 
         let symbol = format!(
             "{}$closure_{}_{}",
@@ -196,9 +197,11 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let mir_param = LocalId::new((i + 2) as u32);
                 cfl.bind_parameter(hp, mir_param);
             }
-            cfl.own_held_values(params, held.len());
+            if let Some(held) = &held {
+                cfl.own_held_values(params, held);
+            }
 
-            cfl.enters_body = true;
+            cfl.block_use = BlockUse::Result;
             let tail = cfl.lower_block_contents(body);
             if cfl.is_live() {
                 cfl.emit_return(tail, body.span);
@@ -210,7 +213,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         // 5. Emit `AllocClosure` into a temporary local of type `MirType::Closure`.
         let mut closure_mty = self.lower_ty(closure_ty);
         if let MirType::Closure { params, .. } = &mut closure_mty {
-            params.extend(held);
+            params.extend_from_slice(mutexes);
         }
         let dest = self.b.new_temp(closure_mty, Some("closure".into()), span);
         self.b.assign(

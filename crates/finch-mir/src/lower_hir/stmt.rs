@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 
 use finch_diagnostics::Span;
+use finch_sema::hir::{AssignOp, HirAssignTarget, HirPattern};
 use finch_sema::{
     CaptureMode, HirExpr, HirExprKind, HirPatternKind, HirStmt, HirStmtKind,
     LocalId as SemaLocalId, Ty,
@@ -21,6 +22,21 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     pub fn lower_stmt(&mut self, stmt: &HirStmt, active_par_scope: Option<LocalId>) {
         let span = stmt.span;
         match &stmt.kind {
+            HirStmtKind::Expr(value)
+            | HirStmtKind::Let {
+                pattern:
+                    HirPattern {
+                        kind: HirPatternKind::Wildcard,
+                        ..
+                    },
+                init: Some(value),
+            }
+            | HirStmtKind::Assign {
+                target: HirAssignTarget::Wildcard,
+                op: AssignOp::Assign,
+                value,
+            } if self.lower_discarded_update(value) => {}
+
             HirStmtKind::Let { pattern, init } | HirStmtKind::Var { pattern, init } => {
                 if let Some(init_expr) = init {
                     let raw_val = self.lower_expr(init_expr);
@@ -115,7 +131,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 });
 
                 self.b.switch_to_block(bb_body);
-                let _ = self.lower_block_contents(body);
+                self.lower_unused_block(body);
                 self.end_bindings_on_edge(binding_depth, body.span);
                 if self.is_live() {
                     self.b.goto(bb_continue, body.span);

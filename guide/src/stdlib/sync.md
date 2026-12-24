@@ -210,7 +210,7 @@ A `Mutex<T>` **owns** its protected value `T` (where `T: Send`). Callers cannot 
 | Method | Signature | Safe in `onExit` | Description |
 | :--- | :--- | :---: | :--- |
 | `read` | `func read() -> T` | No (parks) | Acquires the lock, copies a snapshot of `T`, and releases the lock. |
-| `update` | `func update(_ transform: (T) -> T) -> T` | No (parks) | Passes the current value to `transform`, stores the returned replacement, and returns the **previous** value. |
+| `update` | `func update(_ transform: (T) -> T) -> T` | No (parks) | Passes the current value to `transform`, stores the returned replacement, and returns the **previous** value. Ignore the result to let a collection [change in place](../strings-and-collections.md). |
 | `withLock` | `func withLock<R>(_ body: (T) -> (T, R)) -> R` | No (parks) | Atomically updates the stored value and returns a separate reply `R` from `(replacement, reply)`. |
 
 ```finch

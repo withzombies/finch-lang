@@ -22,6 +22,7 @@ use finch_sema::updates::{
 use finch_sema::{HirExpr, HirExprKind, LocalId as SemaLocalId, Ty};
 
 use super::assignment::Target;
+use super::branches::Use;
 use super::fn_lower::{FnLowerer, LocalBinding};
 use super::inline::Inlined;
 use super::owners::{Owner, extend};
@@ -87,8 +88,9 @@ struct Plan {
     /// the parts of other snapshots that hold the same value. Any operand can
     /// read them, so only the second phase may clear one.
     private: HashMap<LocalId, Vec<Place>>,
-    /// The plain local being assigned. It gives up its value by itself.
-    target: Option<LocalId>,
+    /// The plain local being assigned, or the parameters that hold the values
+    /// under a lock. Each gives up its value by itself.
+    targets: Vec<LocalId>,
     retired: Retired,
 }
 
@@ -109,9 +111,9 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
             return self.is_live().then_some(new);
         }
         let mut plan = Plan {
-            target: match place {
-                Target::Store(place) if place.is_local() && owner.is_some() => Some(place.local),
-                _ => None,
+            targets: match place {
+                Target::Store(place) if place.is_local() && owner.is_some() => vec![place.local],
+                _ => Vec::new(),
             },
             ..Plan::default()
         };
@@ -127,25 +129,41 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
     pub(super) fn lower_rebuild(&mut self, expr: &HirExpr) -> Option<Operand> {
         rebuild(expr)?;
         let step = self.steps(expr);
-        Some(self.lower_steps(&step, &[]))
+        Some(self.lower_steps(&step, &[], Vec::new()))
     }
 
     /// The value that the function returns. It can replace storage of the
     /// caller, which nothing else can read until the caller has stored it. A
     /// cleanup before the return could still fail and need the old value.
     pub(super) fn lower_result(&mut self, expr: &HirExpr) -> Operand {
+        if self.ret_ty == Ty::Void && self.lower_discarded_update(expr) {
+            return Operand::const_void();
+        }
         if !self.result_owners.is_empty() && self.cleanup_stack.is_empty() {
+            match &expr.kind {
+                HirExprKind::If { .. } | HirExprKind::Match { .. } => {
+                    return self.lower_branches(expr, Use::Result);
+                }
+                HirExprKind::Block(block) => {
+                    let value = self.lower_block_result(block);
+                    return value.unwrap_or_else(Operand::const_void);
+                }
+                _ => {}
+            }
             let step = self.steps(expr);
             if !step.origins.is_empty() {
                 let owners = self.result_owners.clone();
-                return self.lower_steps(&step, &owners);
+                return self.lower_steps(&step, &owners, self.held_values.clone());
             }
         }
         self.lower_expr(expr)
     }
 
-    fn lower_steps(&mut self, step: &Step<'_>, owners: &[Owner]) -> Operand {
-        let mut plan = Plan::default();
+    fn lower_steps(&mut self, step: &Step<'_>, owners: &[Owner], targets: Vec<LocalId>) -> Operand {
+        let mut plan = Plan {
+            targets,
+            ..Plan::default()
+        };
         let Some(pending) = self.prepare(step, &mut plan, true) else {
             return Operand::const_void();
         };
@@ -421,7 +439,7 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
         let Some(&LocalBinding::Direct(slot)) = self.locals.get(&id) else {
             return None;
         };
-        if plan.target == Some(slot) || plan.private.contains_key(&slot) {
+        if plan.targets.contains(&slot) || plan.private.contains_key(&slot) {
             return None;
         }
         let ty = self.b.func().locals[slot.index()].ty.clone();

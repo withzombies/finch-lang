@@ -23,6 +23,14 @@ pub(super) struct Owner {
     path: Vec<Projection>,
 }
 
+/// Mutexes that are locked around the next closure to be created.
+#[derive(Clone)]
+pub(super) struct Held {
+    pub mutexes: Vec<MirType>,
+    /// The closure returns the new value and a reply, not just the new value.
+    pub replies: bool,
+}
+
 impl Owner {
     pub(super) fn new(target: Target) -> Self {
         // A dictionary lookup returns an optional.
@@ -40,8 +48,8 @@ impl Owner {
         }
     }
 
-    /// Storage for one part of a tuple that a function returns.
-    pub(super) fn of_part(part: Vec<usize>, place: Place) -> Self {
+    /// Storage under a lock that `part` of the result of a closure replaces.
+    pub(super) fn of_result(part: Vec<usize>, place: Place) -> Self {
         Self {
             part,
             ..Self::new(Target::Store(place))

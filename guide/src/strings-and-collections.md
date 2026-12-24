@@ -252,9 +252,14 @@ let isNew = visits.withLock { seen in
 assert(isNew && visits.read().count == 1)
 ```
 
-Write the closure in the call and return the tuple from the closure itself, not
-from a branch of an `if` or `match` expression. A local variable that holds the
-new collection first costs a copy.
+The tuple can also be the value of a branch of an `if` or `match` that ends the
+closure. The reply can read the old value, as in
+`{ v in (v.appending(1), v.count) }`, but a reply that is the old collection
+needs a copy. These also cost a copy:
+
+- The closure stores the new collection in a local variable before it returns.
+- The call passes a stored function or closure instead of a closure written there.
+- The closure starts a `par let` child in the block that returns the tuple.
 
 Finch copies the collection if its old value could still be read during the
 update. That happens in these cases:
@@ -265,10 +270,11 @@ update. That happens in these cases:
   keeps its instances until the end of its scope. Use `??` instead, as in
   `draft = .some((draft ?? []).appending(item))`.
 - An `if` or `match` expression chooses the new value of a field, element or
-  entry. Use an `if` or `match` statement with an assignment in each branch
-  that changes the value.
-- The update is in `Mutex.update`, which returns the previous value. Use
-  `withLock` if you do not need it.
+  entry, and the value contains an instance with a `drop` method. Use an `if`
+  or `match` statement with an assignment in each branch that changes the value.
+- Something uses the result of `Mutex.update`, which is the previous value.
+  `m.update { v in v.appending(1) }` as a statement updates in place, unless the
+  value contains an instance with a `drop` method.
 - One assignment updates several places, as in
   `(shop.items, shop.names) = (…)`. Write one assignment for each.
 - The update is an argument of another update, as in

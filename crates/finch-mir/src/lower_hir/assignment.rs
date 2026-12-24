@@ -7,6 +7,7 @@ use finch_sema::hir::{AssignOp, BinaryOp, HirAssignTarget};
 use finch_sema::updates::{Operands, UpdateKind};
 use finch_sema::{HirExpr, HirExprKind, Ty};
 
+use super::branches::Use;
 use super::fn_lower::{FnLowerer, LocalBinding};
 use super::owners::{Owner, extend};
 use super::rebuild::{Pending, Retired};
@@ -80,7 +81,7 @@ impl FnLowerer<'_, '_> {
     /// Evaluate a new value and store it.
     pub(super) fn replace(&mut self, store: Store<'_>, value: &HirExpr) {
         if self.stores_in_branches(store.place, value) {
-            self.lower_branches(value, Some(store));
+            self.lower_branches(value, Use::Store(store));
             return;
         }
         let mut retired = Retired::default();

@@ -18,7 +18,7 @@ use crate::ir::{
 };
 
 use super::LowerCtx;
-use super::owners::Owner;
+use super::owners::{Held, Owner};
 use super::tail::TailCall;
 use super::types::RES_ERR_TAG;
 
@@ -81,6 +81,16 @@ pub struct LoopFrame {
     pub binding_depth: usize,
 }
 
+/// What becomes of the value of a block.
+#[derive(Clone, Copy, Default)]
+pub(super) enum BlockUse {
+    #[default]
+    Value,
+    /// The function returns it. See [`FnLowerer::lower_result`].
+    Result,
+    Unused,
+}
+
 /// Stateful per-function HIR -> MIR lowerer.
 pub(crate) struct FnLowerer<'a, 'pkg> {
     pub ctx: &'a mut LowerCtx<'pkg>,
@@ -108,10 +118,12 @@ pub(crate) struct FnLowerer<'a, 'pkg> {
     pub(super) declared_empty: HashSet<SemaLocalId>,
     /// Storage outside this function that the returned value replaces.
     pub(super) result_owners: Vec<Owner>,
-    /// The next block is the body of the function.
-    pub(super) enters_body: bool,
+    /// Parameters among `result_owners`.
+    pub(super) held_values: Vec<LocalId>,
+    /// What becomes of the value of the next block.
+    pub(super) block_use: BlockUse,
     /// Mutexes held around the next closure, which replaces their values.
-    pub(super) held: Vec<MirType>,
+    pub(super) held: Option<Held>,
 }
 
 impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
@@ -141,8 +153,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             bindings: Vec::new(),
             declared_empty: HashSet::new(),
             result_owners: Vec::new(),
-            enters_body: false,
-            held: Vec::new(),
+            held_values: Vec::new(),
+            block_use: BlockUse::Value,
+            held: None,
         }
     }
 
@@ -1023,6 +1036,7 @@ impl<'pkg> LowerCtx<'pkg> {
 
         let turn = fl.begin_turn(span);
         fl.par_tail = TailCall::recognize(fl.ctx, hf, body);
+        fl.block_use = BlockUse::Result;
         let tail_val = fl.lower_block_contents(body);
         if fl.is_live() {
             fl.emit_return(tail_val, body.span);
@@ -1162,6 +1176,19 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         tail
     }
 
+    /// As [`Self::lower_block_value`], for a block whose value is the result of
+    /// the function.
+    pub(super) fn lower_block_result(&mut self, block: &HirBlock) -> Option<Operand> {
+        self.block_use = BlockUse::Result;
+        self.lower_block_value(block)
+    }
+
+    /// Lower a block whose value nobody uses.
+    pub(super) fn lower_unused_block(&mut self, block: &HirBlock) {
+        self.block_use = BlockUse::Unused;
+        let _ = self.lower_block_contents(block);
+    }
+
     pub(super) fn lower_statements(&mut self, block: &HirBlock, par_scope: Option<LocalId>) {
         for (index, stmt) in block.stmts.iter().enumerate() {
             if !self.is_live() {
@@ -1187,7 +1214,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// The caller owns the boundary, including any condition or pattern
     /// bindings that precede the first statement. Drain children before it.
     pub(super) fn lower_block_contents(&mut self, block: &HirBlock) -> Option<Operand> {
-        let is_body = std::mem::take(&mut self.enters_body);
+        let block_use = std::mem::take(&mut self.block_use);
         let has_par_let = block
             .stmts
             .iter()
@@ -1197,12 +1224,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.lower_statements(block, par_scope_local);
 
         let tail_op = if self.is_live() {
-            block.tail_expr.as_ref().map(|e| {
-                if is_body {
-                    self.lower_result(e)
-                } else {
-                    self.lower_expr(e)
-                }
+            block.tail_expr.as_ref().map(|e| match block_use {
+                BlockUse::Unused if self.lower_discarded_update(e) => Operand::const_void(),
+                BlockUse::Result => self.lower_result(e),
+                BlockUse::Value | BlockUse::Unused => self.lower_expr(e),
             })
         } else {
             None

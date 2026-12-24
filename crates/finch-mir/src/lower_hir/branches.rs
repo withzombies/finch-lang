@@ -10,14 +10,24 @@ use finch_sema::hir::{HirCondition, HirMatchArm, HirStmtKind};
 use finch_sema::{HirBlock, HirExpr, HirExprKind};
 
 use super::assignment::{Store, Target};
-use super::fn_lower::FnLowerer;
+use super::fn_lower::{BlockUse, FnLowerer};
 use crate::ir::{BlockId, LocalId, Operand, Place, TerminatorKind};
+
+/// What becomes of the value of an `if` or a `match`.
+#[derive(Clone, Copy)]
+pub(super) enum Use<'t> {
+    Value,
+    /// The function returns it. See [`FnLowerer::lower_result`].
+    Result,
+    Store(Store<'t>),
+}
 
 /// Where the value of each branch goes.
 #[derive(Clone, Copy)]
 enum Output<'t> {
     /// `Void` has no slot.
     Slot(Option<LocalId>),
+    Result(Option<LocalId>),
     Store(Store<'t>),
 }
 
@@ -30,7 +40,7 @@ enum Branch<'e> {
 
 impl FnLowerer<'_, '_> {
     /// Lower an `if` or a `match`. The result is void if it is stored.
-    pub(super) fn lower_branches(&mut self, expr: &HirExpr, store: Option<Store<'_>>) -> Operand {
+    pub(super) fn lower_branches(&mut self, expr: &HirExpr, purpose: Use<'_>) -> Operand {
         match &expr.kind {
             HirExprKind::If {
                 conditions,
@@ -38,9 +48,9 @@ impl FnLowerer<'_, '_> {
                 else_branch,
             } => {
                 let otherwise = else_branch.as_deref();
-                self.lower_if(expr, conditions, then_branch, otherwise, store)
+                self.lower_if(expr, conditions, then_branch, otherwise, purpose)
             }
-            HirExprKind::Match { subject, arms } => self.lower_match(expr, subject, arms, store),
+            HirExprKind::Match { subject, arms } => self.lower_match(expr, subject, arms, purpose),
             _ => self.internal_error_operand("expected branches", &expr.ty, expr.span),
         }
     }
@@ -51,7 +61,7 @@ impl FnLowerer<'_, '_> {
         conditions: &[HirCondition],
         then_branch: &HirBlock,
         else_branch: Option<&HirExpr>,
-        store: Option<Store<'_>>,
+        purpose: Use<'_>,
     ) -> Operand {
         let span = expr.span;
         let bb_then = self.b.new_block();
@@ -60,7 +70,7 @@ impl FnLowerer<'_, '_> {
 
         let depth = self.binding_depth();
         self.lower_conditions(conditions, bb_then, bb_else, span);
-        let output = self.branch_output(expr, "if_res", store);
+        let output = self.branch_output(expr, "if_res", purpose);
 
         self.b.switch_to_block(bb_then);
         let then_branch = Branch::Block(then_branch);
@@ -83,7 +93,7 @@ impl FnLowerer<'_, '_> {
         expr: &HirExpr,
         subject: &HirExpr,
         arms: &[HirMatchArm],
-        store: Option<Store<'_>>,
+        purpose: Use<'_>,
     ) -> Operand {
         let span = expr.span;
         let Some(value) = self.eval(subject) else {
@@ -99,10 +109,22 @@ impl FnLowerer<'_, '_> {
             return Operand::const_void();
         }
 
-        let output = self.branch_output(expr, "match_res", store);
+        let output = self.branch_output(expr, "match_res", purpose);
         let join = self.b.new_block();
         let mut reached = false;
 
+        // The names in the pattern hold what a branch needs. The subject must
+        // not pin the collection that the branch updates.
+        let ends_early = match purpose {
+            Use::Value => false,
+            Use::Store(_) => true,
+            Use::Result => {
+                !self.result_owners.is_empty()
+                    && !self.b.func().locals[value.index()]
+                        .ty
+                        .release_is_observable(&self.ctx.module)
+            }
+        };
         let match_depth = self.binding_depth();
         self.track_binding(value);
         let depth = self.binding_depth();
@@ -120,9 +142,7 @@ impl FnLowerer<'_, '_> {
                 self.b.switch_to_block(guarded);
             }
             if self.is_live() {
-                if store.is_some() {
-                    // The names in the pattern hold what the branch needs. The
-                    // subject must not pin the collection that it updates.
+                if ends_early {
                     self.b.storage_dead(value, arm.span);
                 }
                 reached |= self.finish_branch(Branch::Arm(arm), output, depth, join);
@@ -141,17 +161,17 @@ impl FnLowerer<'_, '_> {
         self.join_branches(output, reached, span)
     }
 
-    fn branch_output<'t>(
-        &mut self,
-        expr: &HirExpr,
-        name: &str,
-        store: Option<Store<'t>>,
-    ) -> Output<'t> {
-        if let Some(store) = store {
+    fn branch_output<'t>(&mut self, expr: &HirExpr, name: &str, purpose: Use<'t>) -> Output<'t> {
+        if let Use::Store(store) = purpose {
             return Output::Store(store);
         }
         let ty = self.lower_ty(&expr.ty);
-        Output::Slot(self.result_slot(ty, Some(name), expr.span))
+        let slot = self.result_slot(ty, Some(name), expr.span);
+        if matches!(purpose, Use::Result) {
+            Output::Result(slot)
+        } else {
+            Output::Slot(slot)
+        }
     }
 
     fn join_branches(&mut self, output: Output<'_>, reached: bool, span: Span) -> Operand {
@@ -160,7 +180,7 @@ impl FnLowerer<'_, '_> {
             return Operand::const_void();
         }
         match output {
-            Output::Slot(slot) => Operand::result(slot),
+            Output::Slot(slot) | Output::Result(slot) => Operand::result(slot),
             Output::Store(_) => Operand::const_void(),
         }
     }
@@ -176,13 +196,21 @@ impl FnLowerer<'_, '_> {
     ) -> bool {
         let span = branch.span();
         let value = match output {
-            Output::Slot(_) => self.branch_value(branch),
+            Output::Slot(slot) => {
+                if slot.is_none() && matches!(branch, Branch::Block(_)) {
+                    self.block_use = BlockUse::Unused;
+                }
+                self.branch_value(branch)
+            }
+            Output::Result(_) => self.branch_result(branch),
             Output::Store(store) => self.store_branch(store, branch, depth),
         };
         if !self.is_live() {
             return false;
         }
-        if let (Output::Slot(Some(slot)), Some(value)) = (output, &value) {
+        if let (Output::Slot(Some(slot)) | Output::Result(Some(slot)), Some(value)) =
+            (output, &value)
+        {
             self.b.set(slot, value.clone(), span);
         }
         self.end_bindings_on_edge(depth, span);
@@ -199,6 +227,16 @@ impl FnLowerer<'_, '_> {
             Branch::Value(value) => self.eval(value),
             Branch::Arm(arm) => self.eval(&arm.body),
         }
+    }
+
+    fn branch_result(&mut self, branch: Branch<'_>) -> Option<Operand> {
+        let value = match branch {
+            Branch::Block(block) => return self.lower_block_result(block),
+            Branch::Value(value) => value,
+            Branch::Arm(arm) => &arm.body,
+        };
+        let value = self.lower_result(value);
+        self.is_live().then_some(value)
     }
 
     /// Store the value of a branch, or return it if the caller has to end the

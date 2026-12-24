@@ -462,6 +462,10 @@ Use:
 - **`update { current in replacement }`** to replace the value and receive the **previous** value.
 - **`withLock { current in (replacement, reply) }`** when you want to compute both a new state and a separate reply value.
 
+A long list or dictionary in a mutex does not have to be copied for each change.
+[Update a collection in place](strings-and-collections.md) lists the forms that
+avoid it.
+
 ### Borrow a mutex or give it an owner
 
 ```finch

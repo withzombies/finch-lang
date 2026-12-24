@@ -1,5 +1,6 @@
-//! An edit under a lock reuses the storage of the collection. No task may be
-//! able to tell. `expression_ownership.rs` checks that it does not copy.
+//! `withLock`, `sync.withLocks` and `update` edit a collection in place if
+//! nobody else holds it. No task may be able to tell the difference. The
+//! forms that must not copy are in `PLACES` in `expression_ownership.rs`.
 #![allow(clippy::expect_used, clippy::panic)]
 
 use std::process::Command;
@@ -24,6 +25,176 @@ fn check_both(name: &str, source: &str, expected: &str) {
     }
 }
 
+#[test]
+fn every_result_of_the_body_is_stored_as_written() {
+    let source = r#"import sync
+struct State { let id: Int
+    let items: [String]
+    let more: [Int] }
+impl State { func adding(_ s: String) -> State { self.copy(id: self.id + 1, items: self.items.appending(s)) } }
+func plus(_ v: [Int]) -> ([Int], Int) { (v.appending(0), v.count) }
+func push(_ m: Mutex<[Int]>) { m.update { v in v.appending(6) } }
+func main() {
+    let m = Mutex([1, 2])
+    // The reply holds the old value, so it has to stay as it was.
+    let old = m.withLock { v in (v.appending(3), v) }
+    let part = m.withLock { v in (v.replacing(at: 0, with: 9), (v, v.count)) }
+    print(f"{old!r} {part.0!r} {m.read()!r}")
+    let same = m.withLock { v in (v, v) }
+    let both = m.withLock { v in (v.appending(4), v.appending(5)) }
+    print(f"{same!r} {both!r} {m.read()!r}")
+    // A copy that is taken out through a captured variable.
+    var kept: [Int] = []
+    m.withLock { v in
+        kept = v
+        return (v.appending(7), ())
+    }
+    print(f"{kept!r} {m.read()!r}")
+    // Each branch stores its own result.
+    for limit in [0, 5, 100] {
+        let word = m.withLock { v in
+            if v.count > limit + 1 { return (v.removingFirst(), "first") }
+            guard limit == 100 else { return (v, "same") }
+            match v.first {
+                case let .some(x) if x < 0 => ([], "none")
+                case .some(_) => (v.inserting(-1, at: 0).removingLast(), "moved")
+                case .none => (v, "empty")
+            }
+        }
+        print(f"{word} {m.read()!r}")
+    }
+    print(f"{m.withLock { v in plus(v) }} {m.read()!r}")
+    push(m)
+    let before = m.update { v in v.appending(8) }
+    print(f"{before!r} {m.read()!r}")
+    let step = { (v: [Int]) -> ([Int], Int) in (v.removingLast(), 1) }
+    print(f"{m.withLock(step)} {m.read()!r}")
+    let s = Mutex(State(id: 1, items: ["a"], more: [1]))
+    s.withLock { v in (v.adding("b"), ()) }
+    let was = s.read()
+    let id = s.withLock { v in (v.copy(id: v.id + 1, more: v.more.appending(v.id)), v.id) }
+    print(f"{id} {was.items!r} {was.more!r} {s.read().id} {s.read().items!r} {s.read().more!r}")
+    let map = Mutex(["k": [1]])
+    map.withLock { v in (v.inserting((v["k"] ?? []).appending(2), forKey: "k").inserting([], forKey: "e").removing("e"), ()) }
+    let text = Mutex("x")
+    text.withLock { v in (v + "yz" + v, ()) }
+    text.withLock { v in (f"{v}-{v.count}", ()) }
+    let maybe: Mutex<[Int]?> = Mutex(nil)
+    for _ in 0..<2 {
+        _ = maybe.update { v in
+            guard let items = v else { return .some([1]) }
+            return .some(items.appending(2))
+        }
+    }
+    print(f"{map.read()!r} {text.read()} {(maybe.read() ?? [])!r}")
+}
+"#;
+    check_both(
+        "mutex_results",
+        source,
+        "[1, 2] [1, 2, 3] [9, 2, 3]\n\
+         [9, 2, 3] [9, 2, 3, 5] [9, 2, 3, 4]\n\
+         [9, 2, 3, 4] [9, 2, 3, 4, 7]\n\
+         first [2, 3, 4, 7]\n\
+         same [2, 3, 4, 7]\n\
+         moved [-1, 2, 3, 4]\n\
+         4 [-1, 2, 3, 4, 0]\n\
+         [-1, 2, 3, 4, 0, 6] [-1, 2, 3, 4, 0, 6, 8]\n\
+         1 [-1, 2, 3, 4, 0, 6]\n\
+         2 [\"a\", \"b\"] [1] 3 [\"a\", \"b\"] [1, 2]\n\
+         [\"k\": [1, 2]] xyzx-4 [1, 2]\n",
+    );
+}
+
+/// The old value of one mutex can become the new value of the other.
+#[test]
+fn values_move_between_mutexes() {
+    let source = r#"import sync
+func show(_ a: Mutex<[Int]>, _ b: Mutex<[Int]>) { print(f"{a.read()!r} {b.read()!r}") }
+func main() {
+    let a = Mutex([1])
+    let b = Mutex([2])
+    let n = Mutex(5)
+    sync.withLocks(a, b) { x, y in ((y, x), ()) }
+    show(a, b)
+    let old = sync.withLocks(a, b) { x, y in ((x.appending(3), x), y) }
+    show(a, b)
+    sync.withLocks(b, a) { y, x in ((x.appending(4), y.appending(5)), ()) }
+    show(a, b)
+    sync.withLocks(a, b) { x, y in ((x, x), y.count) }
+    show(a, b)
+    sync.withLocks(a, b) { x, y in ((x.appending(6), y.appending(7)), ()) }
+    show(a, b)
+    sync.withLocks(a, n) { x, k in ((x.appending(k), k + 1), ()) }
+    print(f"{old!r} {a.read()!r} {n.read()}")
+}
+"#;
+    check_both(
+        "mutex_pairs",
+        source,
+        "[2] [1]\n[2, 3] [2]\n[2, 5] [2, 3, 4]\n[2, 5] [2, 5]\n\
+         [2, 5, 6] [2, 5, 7]\n[1] [2, 5, 6, 5] 6\n",
+    );
+}
+
+/// The body reads the value and then waits. If it is cancelled there, the
+/// mutex keeps the old value and is free again.
+#[test]
+fn a_cancelled_body_leaves_the_old_value() {
+    let source = r#"import sync
+import tasks
+func slow(_ n: Int) -> Int {
+    tasks.sleep(milliseconds: 60_000)
+    return n
+}
+func main() {
+    let m = Mutex([1, 2])
+    let k = Mutex([3])
+    let stopped = [
+        tasks.withTimeout(milliseconds: 20) { () -> Result<Int, Never> in
+            .ok(m.withLock { v in (v.appending(slow(1)), v.count) })
+        }.isErr,
+        tasks.withTimeout(milliseconds: 20) { () -> Result<Int, Never> in
+            .ok(m.withLock { v in
+                let next = v.appending(5)
+                tasks.sleep(milliseconds: 60_000)
+                return (next.appending(6), next.count)
+            })
+        }.isErr,
+        tasks.withTimeout(milliseconds: 20) { () -> Result<Int, Never> in
+            _ = m.update { v in v.appending(slow(2)) }
+            return .ok(0)
+        }.isErr,
+        tasks.withTimeout(milliseconds: 20) { () -> Result<Int, Never> in
+            .ok(sync.withLocks(m, k) { v, w in ((v.appending(4), w.appending(slow(3))), 0) })
+        }.isErr,
+        // The child has to finish before anything is stored.
+        tasks.withTimeout(milliseconds: 20) { () -> Result<Int, Never> in
+            .ok(m.withLock { v in
+                par let late = slow(4)
+                if v.isEmpty { return (v, late) }
+                return (v.appending(7), 1)
+            })
+        }.isErr
+    ]
+    print(f"{stopped!r} {m.read()!r} {k.read()!r}")
+    m.withLock { v in (v.appending(9), ()) }
+    let sum = m.withLock { v in
+        par let one = 1 + v.count
+        return (v.appending(one), one)
+    }
+    print(f"{sum} {m.read()!r}")
+}
+"#;
+    check_both(
+        "mutex_cancel",
+        source,
+        "[true, true, true, true, true] [1, 2] [3]\n4 [1, 2, 9, 4]\n",
+    );
+}
+
+/// Readers keep whole versions while writers edit. An edit neither
+/// copies the elements nor visits them, even if they are objects.
 #[test]
 fn readers_keep_their_version_while_writers_edit() {
     let source = r#"import sync
@@ -65,4 +236,39 @@ func main() {
 }
 "#;
     check_both("mutex_readers", source, "0 1600 1200\n105000 more 4999\n");
+}
+
+/// A value that an edit displaces is released after the new value is stored.
+/// The old value of a discarded `update` is released after the unlock, where
+/// its `drop` method can use the mutex again.
+#[test]
+fn displaced_values_are_released_in_the_same_place_as_before() {
+    let source = r#"import sync
+let drops = Atomic(0)
+class Token { let id: Int
+    let log: Log }
+class Log { let count: Mutex<Int> = Mutex(0)
+    let words: Atomic<Int> = Atomic(0) }
+impl Drop for Token {
+    func drop() { _ = self.log.words.add(self.id)
+        _ = drops.add(1) }
+}
+func main() {
+    let log = Log()
+    let t = { (id: Int) -> Token in Token(id: id, log: log) }
+    let m = Mutex([t(1), t(2), t(3)])
+    m.withLock { v in (v.removingFirst(), ()) }
+    print(f"{drops.read()} {log.words.read()} {m.read().count}")
+    let taken = m.withLock { v in (v.removing(at: 0), v.first) }
+    print(f"{drops.read()} {taken.map { x in x.id } ?? 0}")
+    _ = m.update { v in v.replacing(at: 0, with: t(10)) }
+    print(f"{drops.read()} {log.words.read()}")
+    m.withLock { v in
+        let local = t(100)
+        return (v.removingLast().appending(t(local.id + 1)), ())
+    }
+    print(f"{drops.read()} {log.words.read()} {m.read()[0].id}")
+}
+"#;
+    check_both("mutex_drops", source, "1 1 2\n1 2\n2 4\n4 114 101\n");
 }

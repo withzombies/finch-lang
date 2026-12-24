@@ -1479,6 +1479,38 @@ const PLACES: &[[&str; 4]] = &[
         "m.read()",
     ],
     [
+        "let m = Mutex(Part(id: 1, v: big))",
+        "p.v",
+        "_ = m.withLock { p in if i < 0 { (p, 0) } else { (p.copy(v: EXPR), p.id) } }",
+        "m.read().v",
+    ],
+    [
+        "let m = Mutex(big)",
+        "v",
+        "_ = m.withLock { v in\n        match i {\n            case -1 => (v, true)\n            \
+         case _ => { (EXPR, v.isEmpty) }\n        }\n    }",
+        "m.read()",
+    ],
+    [
+        "let n: Mutex<V> = Mutex(EMPTY)\n    let m = Mutex(big)",
+        "from",
+        "if i % 2 == 0 {\n        sync.withLocks(n, m) { to, from in ((EXPR, to), ()) }\n    } else {\n        \
+         sync.withLocks(m, n) { to, from in ((EXPR, to), ()) }\n    }",
+        "m.read()",
+    ],
+    [
+        "let m = Mutex(big)",
+        "v",
+        "m.update { v in EXPR }",
+        "m.read()",
+    ],
+    [
+        "let m = Mutex(big)",
+        "v",
+        "if i >= 0 { _ = m.update { v in if i < 0 { v } else { EXPR } } }",
+        "m.read()",
+    ],
+    [
         "let a = Field(v: big)",
         "a.v",
         "a.v = if i < 0 { a.v } else { EXPR }",

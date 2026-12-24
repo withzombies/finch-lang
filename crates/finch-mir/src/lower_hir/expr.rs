@@ -13,6 +13,7 @@ use crate::ir::{
     Rvalue, TrapReason, UnaryOp,
 };
 
+use super::branches::Use;
 use super::fn_lower::FnLowerer;
 use super::inspect::Inspected;
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
@@ -339,7 +340,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 .lower_block_value(blk)
                 .unwrap_or_else(Operand::const_void),
 
-            HirExprKind::If { .. } | HirExprKind::Match { .. } => self.lower_branches(expr, None),
+            HirExprKind::If { .. } | HirExprKind::Match { .. } => {
+                self.lower_branches(expr, Use::Value)
+            }
 
             HirExprKind::Expect {
                 expr: cond_expr,
