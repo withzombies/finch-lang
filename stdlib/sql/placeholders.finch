@@ -121,19 +121,13 @@ pub func placeholderCount(_ query: String, for target: SqlDialect) -> Result<Int
 }
 
 /// Rewrites `query` for `target` and reorders `params` into native binding order,
-/// rejecting references to parameters that were not supplied.
+/// rejecting references to parameters that were not supplied. More parameters than the
+/// highest number, or than there are `?`, are an error too: a part of the text may be missing.
 pub func bindPlaceholders(
     _ query: String, params: [SqlValue], for target: SqlDialect, backslashEscapes: Bool? = nil
 ) -> Result<(String, [SqlValue]), SqlError> {
     let rewritten = rewritePlaceholders(query, to: target, backslashEscapes: backslashEscapes)?
-    var bound: [SqlValue] = []
-    for idx in rewritten.1 {
-        if idx < 0 || idx >= params.count {
-            return .err(.syntax(f"statement references parameter {idx + 1} but only {params.count} supplied"))
-        }
-        bound = bound.appending(params[idx])
-    }
-    return .ok((rewritten.0, bound))
+    return .ok((rewritten.0, orderedParameters(params, by: rewritten.1)?))
 }
 
 impl Display for SqlDialect {
@@ -147,6 +141,23 @@ impl Display for SqlDialect {
 }
 
 // Private helpers
+
+// The values in the order of the native parameters.
+func orderedParameters(_ params: [SqlValue], by order: [Int]) -> Result<[SqlValue], SqlError> {
+    var used = 0
+    for index in order {
+        if index >= params.count {
+            return .err(.syntax(f"statement references parameter {index + 1} but only {params.count} supplied"))
+        }
+        if index >= used { used = index + 1 }
+    }
+    if params.count > used {
+        let uses = if used == 1 { "1 parameter" } else { f"{used} parameters" }
+        let given = if params.count == 1 { "1 value was" } else { f"{params.count} values were" }
+        return .err(.syntax(f"the statement uses {uses} but {given} given"))
+    }
+    return .ok(order.map { index in params[index] })
+}
 
 func isDigitByte(_ b: Int) -> Bool { b >= 48 && b <= 57 }
 

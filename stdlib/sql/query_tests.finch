@@ -87,6 +87,21 @@ func sqlRewriteDollarPlaceholdersWithRepeats() {
 }
 
 @Test
+func tooManyParametersAreAnErrorInEveryDialect() {
+    for target in [SqlDialect.postgres, .mysql, .sqlite] {
+        for text in ["UPDATE people SET name = ?", "UPDATE people SET name = $1"] {
+            #expect(bindPlaceholders(text, params: [.text("Ada"), .int(1)], for: target).err() ==
+                .some(.syntax("the statement uses 1 parameter but 2 values were given")))
+        }
+        #expect(bindPlaceholders("SELECT 1", params: [.int(1)], for: target).err() ==
+            .some(.syntax("the statement uses 0 parameters but 1 value was given")))
+        // A number can be left out, if a higher one is used.
+        #expect(bindPlaceholders("SELECT $2", params: [.int(1), .int(2)], for: target).isOk)
+        #expect(bindPlaceholders("SELECT $1, $1", params: [.int(1)], for: target).isOk)
+    }
+}
+
+@Test
 func sqlRewriteSkipsQuotesAndComments() {
     let q = "SELECT '?', \"$1\", `a?b`, 'it''s $2' -- trailing ? $9\nFROM t /* ? $3 */ WHERE x = $1"
     let expectedMy = "SELECT '?', \"$1\", `a?b`, 'it''s $2' -- trailing ? $9\nFROM t /* ? $3 */ WHERE x = ?"

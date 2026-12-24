@@ -373,7 +373,9 @@ the next caller.
 Write parameters as `$1` or as `?`. The drivers know the quotes and comments
 of their own server and leave them alone, so `'really?'` stays text. Some
 PostgreSQL operators contain a `?`. Use `$1` for the parameters of such a
-statement, as in `SELECT tags ? $1`.
+statement, as in `SELECT tags ? $1`. The number of values must fit. Too few and
+too many are both a `.syntax` error, because a statement that has lost its
+`WHERE` would otherwise change every row.
 
 A column can hold text that is not UTF-8, for example in a PostgreSQL
 database with the encoding `SQL_ASCII`. Every driver then returns
