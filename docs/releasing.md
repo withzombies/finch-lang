@@ -33,6 +33,11 @@ server, compiler metadata and package cache identity together. Ordinary
 local builds use the Cargo workspace version. A project created by
 `finch new` has its own version.
 
+Build the four packages with one command, as above. The tools accept only
+a runtime from the same sources, and the package test compiles programs
+with the packaged files. Local edits are fine, because the stamp comes from
+the files and not from the commit. `finchc --version --verbose` prints it.
+
 ## What happens on GitHub
 
 The [toolchain workflow](../.github/workflows/toolchains.yml) rebuilds

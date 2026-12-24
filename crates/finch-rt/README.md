@@ -38,9 +38,10 @@ cargo test --locked -p finch-rt
 ./scripts/verify-unsafe.sh
 ```
 
-Rebuild the archive whenever a native entry point changes. To try the
-local build with a matching compiler, pass
-`--runtime-lib target/debug/libfinch_rt.a` to `finchc run`.
+After an edit, build the compiler together with the archive. It refuses a
+runtime from [other sources](../finch-stamp/README.md). To try the local
+build, run `cargo build --locked -p finchc -p finch-rt` and pass
+`--runtime-lib target/debug/libfinch_rt.a` to `target/debug/finchc run`.
 
 For any new unsafe operation, document the invariant with `// SAFETY:`,
 link it to a bounded harness with `// KANI: proof_…` and exercise the

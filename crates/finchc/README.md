@@ -47,11 +47,14 @@ is built from Finch declarations, examples, and native exports. Use
 The [driver](src/driver.rs) invokes the [backend](src/backend.rs).
 The [runtime locator](src/runtime_locator.rs) first honors `--runtime-lib`,
 then `FINCH_RT_LIB`, then installed or development layouts. After `cargo
-install`, it falls back to the checkout that built the compiler. A missing
-explicit override fails the build. If a link fails after the runtime
-changed, reinstall from the same revision with `./scripts/install-finch.sh`.
+install`, it falls back to the checkout that built the compiler. It accepts
+only a runtime with the compiler's own [source stamp](../finch-stamp/README.md).
+A missing or different explicit override fails the build with the command
+that repairs it. An edit in `finch-rt`, `finch-abi`, `finch-text`, the
+workspace's `Cargo.toml` or `Cargo.lock` changes the stamp, so build
+`finchc` again along with the runtime.
 
 ```sh
-cargo build --locked -p finch-rt
+cargo build --locked -p finchc -p finch-rt
 cargo test --locked -p finchc
 ```

@@ -261,8 +261,9 @@ user-facing names. Keep target triples and external tool identifiers intact.
 ### Build and test from the repository root
 
 The compiler embeds the standard library. Rebuild the tools and matching
-runtime before testing changed imports or builtins. Prefer the checkout's
-binaries over a stale installation.
+runtime before testing changed imports or builtins. A compiler refuses a
+runtime from other sources, so build both after an edit in the runtime.
+Prefer the checkout's binaries over a stale installation.
 
 ```sh
 cargo build --release --locked -p finch-pkg -p finchc -p finch-lsp -p finch-rt

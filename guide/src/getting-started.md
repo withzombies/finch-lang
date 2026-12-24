@@ -73,11 +73,18 @@ executables, so the first native build then compiles the matching runtime
 in the checkout you installed from. Keep that checkout in place, or use
 the installer to put a copy of the runtime beside the tools.
 
-When a compiler requires a new runtime symbol, it skips outdated archives
-during automatic lookup. Inside the compiler repository it can rebuild a
-missing runtime with Cargo. An explicit `--runtime-lib` or `FINCH_RT_LIB`
-takes precedence. An incompatible override fails with the archive path
-and a missing symbol so you can replace the file or unset the override.
+The compiler and its runtime must come from the same sources. Each holds a
+stamp of the runtime's sources, and the compiler compares the two before it
+links. During automatic lookup it skips a runtime with another stamp. In
+the compiler repository it then builds a new one with Cargo. If the
+repository has changed since the compiler was built, it asks you to build
+both again.
+
+An explicit `--runtime-lib` or `FINCH_RT_LIB` takes precedence. A file from
+other sources is an error, and the message names the file and the command
+that repairs it. Run `finchc --version --verbose` to see the stamp of a
+compiler. To compare two versions on purpose, set
+`FINCH_ALLOW_OTHER_RUNTIME=1`. It applies only to a file that you name.
 
 Verify that `finch` is on your `PATH`:
 

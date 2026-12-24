@@ -79,7 +79,7 @@ or follow [one turn of the terminal agent](../guide/src/projects/finch-agent.md)
 
 Check the binaries your shell selected with `command -v finch finchc`.
 If you set `FINCH_RT_LIB` for a different checkout, that override takes
-priority over the installed library. Try `env -u FINCH_RT_LIB finchc run examples/hello_42.finch`
+priority over the installed library, and the compiler refuses it. Try `env -u FINCH_RT_LIB finchc run examples/hello_42.finch`
 to test the automatic search without changing the rest of your shell.
 See the [installation guide](../guide/src/getting-started.md) for build
 requirements and supported targets.

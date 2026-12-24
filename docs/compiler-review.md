@@ -449,7 +449,9 @@ python3 scripts/bench-finch.py streams "$baseline/libfinch_rt.a"
 
 The collection comparison links both compilers' output to one runtime.
 The runtime comparisons use one compiler and link two versions of the
-runtime. Only compare versions that agree on the ABI used by that program.
+runtime. The script sets `FINCH_ALLOW_OTHER_RUNTIME=1`, because a compiler
+otherwise refuses a runtime from other sources. Only compare versions that
+agree on the ABI used by that program.
 Use `--compiler`, `--lsp` and `--runtime-lib` to select saved executables
 or archives. The compiler benchmark checks that the web archiver links.
 Its native behavior has a separate test suite.
