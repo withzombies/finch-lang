@@ -16,7 +16,7 @@ right where an old RFC differs.
 | [Finding unreachable actors without slowing every task](open/unreachable-actors.md) | Being built | Step 1, the divided counter, is on `main`. Step 2, a search that holds up no calls, has started. |
 | [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Being built | The divided counter and borrowing are in. Wisp answers 14.5% more requests with 8 tasks. One question about closures is open. |
 | [Return a value where an optional is expected](open/optional-values.md) | Accepted in part, being built | Tuples in conditions are accepted (24 December 2026). Values stay explicit, and `finch lint --fix` will add the `.some`. |
-| [Defaults and constants that hold whole values](open/declaration-values.md) | Proposed | Answers to questions 61 to 64. |
+| [Defaults and constants that hold whole values](open/declaration-values.md) | Being built | Accepted on 24 December 2026. Defaults and `static let` first, then one object for each large constant. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 

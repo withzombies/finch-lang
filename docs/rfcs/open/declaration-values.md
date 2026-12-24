@@ -1,6 +1,7 @@
 # RFC — Defaults and constants that hold whole values
 
-**Status** — Proposed, not implemented. *Today* describes the compiler at `2704fca6` and the
+**Status** — Accepted on 24 December 2026, being built. Ryan answered questions 61 to 64 with yes.
+Step 3 keeps its stop condition: it ends if ordinary counting gets slower. *Today* describes the compiler at `2704fca6` and the
 source at `70462fb6` (December 2026). Examples marked `ignore` show the proposed syntax and
 do not compile. Messages under *Today* were seen. Messages under *Proposed* are drafts.
 
@@ -661,7 +662,9 @@ The sizes are guesses from reading the code.
 `static let` with numbers, text and small structs does not need step 3 and can move to step 2,
 if it is wanted earlier.
 
-## Unresolved questions
+## Answered questions
+
+All four were answered with yes on 24 December 2026.
 
 **61. Should every default outside a class be a constant, and should constants grow to lists,
 dictionaries, structs and enum cases?** The alternative is any expression, run for each new
