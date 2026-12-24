@@ -1249,6 +1249,11 @@ func main() -> Result<Void, http.HttpError> {
 }
 ```
 
+A handler is not told when its client leaves. It keeps its place until it returns,
+so give slow work a limit, for example with `tasks.withTimeout`. Only replies in pieces notice,
+because writing fails, and [event streams](#sending-events-as-they-happen) also
+end while they are silent.
+
 Stopping closes the listener and wakes blocked accepts. Active requests
 have `graceMs` to finish, by default 5 seconds. The server then cancels
 remaining work and waits for all its tasks. A handler that waits for a request
@@ -1287,6 +1292,18 @@ about 3,000 bytes a second can be cut off as well. Raise the limit if you
 serve large files over very slow links, or pass zero to wait without one.
 After an upgrade, for example to a WebSocket, the limit no longer applies.
 
+#### How a connection ends
+
+Each connection serves one request. After the last byte of a reply, the server ends its
+own direction and goes on reading until the client has closed too. It throws away what
+arrives, up to 1 MiB, and waits at most two seconds. If it closed at once, a second
+request or a stray line end from the client would make the system reset the
+connection, and the client could lose the end of its reply.
+
+This takes a place in `maxDropping` for a moment, described below, and no place in
+`maxInFlight`. Such clients use at most half of these places. When they are taken, the server
+closes at once.
+
 #### Clients that are refused while they send
 
 The server answers a body that is too large, or a request that it cannot
@@ -1300,7 +1317,7 @@ This also applies when your handler answers before it has read the body.
 When the server stops, it closes these connections at once.
 
 These clients do not count toward `maxInFlight`. They have `maxDropping`
-places of their own, 64 by default. When all are taken, the server closes
+places, 64 by default. When all are taken, the server closes
 the connection right after the answer. A place that is in use costs a task, a
 descriptor and one small buffer. If you pass zero for `maxDropping` or `dropWithinMs`,
 the server always closes at once.

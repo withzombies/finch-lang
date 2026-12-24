@@ -162,7 +162,14 @@ class RefusedClient {
     let reader: HttpBufReader
     let reply: ReplyLink
     var body: HttpBodyState?
+    // The whole request was read, so little can follow. See `finish`.
+    let isDone: Bool = false
 }
+
+// How long to wait for a client that has sent its request and got its answer, and how
+// much to drop meanwhile.
+let httpFinishMs = 2_000
+let httpFinishBytes = 1_048_576
 
 impl RefusedClient {
     // Without a body, the rest of the message has no known end.
@@ -187,6 +194,22 @@ impl RefusedClient {
             self.reader.advance(to: self.reader.buf.count)
         }
         return self.reply.link.read(maxBytes: 16384)
+    }
+
+    // RFC 9112 section 9.6: end the reply, and close when the client has closed. If
+    // anything arrives after closing, such as a second request or a stray line end, the
+    // system answers with a reset, and the client loses what it has not read yet.
+    func finish() {
+        let _: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: httpFinishMs) {
+            self.reply.link.finish()?
+            var left = httpFinishBytes
+            while left > 0 {
+                let part = self.reply.link.read(maxBytes: httpPieceBytes)?
+                if part.isEmpty { break }
+                left -= part.count
+            }
+            return .ok(())
+        }
     }
 
     // Read and forget, one piece at a time, until the body ends, the client

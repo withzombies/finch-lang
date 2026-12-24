@@ -16,8 +16,8 @@
 /// for clients, and more start when many clients are here at once. A place is reserved
 /// before accepting and is free again when the connection closes. An
 /// upgraded connection, such as a WebSocket, holds its place until it ends.
-/// Clients that were refused before they finished sending wait elsewhere, in
-/// at most `maxDropping` places.
+/// Clients that have their answer wait elsewhere until they close or have finished
+/// sending, in at most `maxDropping` places.
 pub class Server {
     let listener: Listener
     let maxInFlight: Int
@@ -47,6 +47,7 @@ impl Server {
     /// the reply. The last two count only while the server waits for the client.
     /// Zero waits without a limit. A client refused before it
     /// finished sending may go on for `dropWithinMs`, so that it sees the answer.
+    /// Any other client has two seconds to close after its answer.
     /// Up to `maxDropping` clients do so at once, outside `maxInFlight`. When these
     /// places are full, or with zero, the server closes at once. With `tls`, every
     /// connection must use TLS and present this certificate.
@@ -95,8 +96,10 @@ impl Server {
     pub func serve<H: HttpHandler>(_ handler: H, until stop: tasks.Cancellation) -> Result<Void, HttpError> {
         if self.started.fetchAdd(1) != 0 { return .err(.transport("server already started")) }
         let acceptors = if self.maxInFlight < httpAcceptors { self.maxInFlight } else { httpAcceptors }
-        let run = ServerRun(serving: Semaphore(self.maxInFlight),
-            dropping: Semaphore(if self.maxDropping > 0 { self.maxDropping } else { 1 }), acceptors: acceptors)
+        // Without places these stay unused, but a semaphore needs one.
+        let dropping = if self.maxDropping > 0 { self.maxDropping } else { 1 }
+        let run = ServerRun(serving: Semaphore(self.maxInFlight), dropping: Semaphore(dropping),
+            finishing: Semaphore((dropping + 1) / 2), acceptors: acceptors)
         _ = run.open.add(acceptors)
         _ = run.free.add(acceptors)
         _ = run.waiting.add(acceptors)
@@ -191,8 +194,8 @@ impl Server {
         }
     }
 
-    // Starts with a place in `serving`. A refused client changes to one in `dropping`,
-    // so every open connection has a place until it is closed.
+    // Starts with a place in `serving`. A client that has its answer changes to one in
+    // `dropping`, so every open connection has a place until it is closed.
     func serveClient<H: HttpHandler>(
         _ socket: Socket, _ handler: H, _ run: ServerRun, _ stop: tasks.Cancellation
     ) {
@@ -200,30 +203,34 @@ impl Server {
             var moved: RefusedClient? = nil
             scoped {
                 if !stop.isCancelled() && !run.stopping.isCancelled(),
-                    let refused = self.exchange(socket, handler, run.stopping) {
-                    if self.maxDropping > 0, case .granted = run.dropping.tryAcquire() {
-                        moved = .some(refused)
+                    let answered = self.exchange(socket, handler, run.stopping) {
+                    if self.maxDropping > 0 && run.takesPlace(answered) {
+                        moved = .some(answered)
                     } else {
-                        refused.reply.close()
+                        answered.reply.close()
                     }
                 }
             } onExit: { run.serving.release() }
-            if let refused = moved { self.finish(refused, run) }
+            if let answered = moved { self.finish(answered, run) }
         } onExit: { socket.close() }
     }
 
-    func finish(_ refused: RefusedClient, _ run: ServerRun) {
+    func finish(_ answered: RefusedClient, _ run: ServerRun) {
         scoped {
             // Nobody waits for the end of a refused upload when the server stops.
             let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(run.stopping) {
-                refused.drop(withinMs: self.dropWithinMs, idleMs: self.dropIdleMs)
+                if answered.isDone {
+                    answered.finish()
+                } else {
+                    answered.drop(withinMs: self.dropWithinMs, idleMs: self.dropIdleMs)
+                }
                 return .ok(())
             }
-            refused.reply.close()
-        } onExit: { run.dropping.release() }
+            answered.reply.close()
+        } onExit: { run.leavePlace(answered) }
     }
 
-    // Returns a client that got its answer and may still be sending.
+    // Returns a client that got its whole answer and may still be sending.
     func exchange<H: HttpHandler>(
         _ connection: Socket, _ handler: H, _ stopping: tasks.Cancellation
     ) -> RefusedClient? {
@@ -390,9 +397,12 @@ func recordServerError(_ first: Mutex<HttpError?>, _ error: HttpError) {
 func noServerError() -> HttpError? { nil }
 
 class ServerRun {
-    // Places for clients that are served, and for refused ones that still send.
+    // Places for clients that are served, and for those that have their answer.
     let serving: Semaphore
     let dropping: Semaphore
+    // Every client finishes, and few are refused while they send. So the first kind
+    // gets at most half of `dropping`, or a busy server would have no place for the second.
+    let finishing: Semaphore
     let failed: tasks.Cancellation = tasks.Cancellation()
     let stopping: tasks.Cancellation = tasks.Cancellation()
     let force: tasks.Cancellation = tasks.Cancellation()
@@ -405,6 +415,21 @@ class ServerRun {
     // All tasks that wait for a client, also those that were started for one.
     let waiting: Atomic<Int> = Atomic(0)
     let error: Mutex<HttpError?> = Mutex(noServerError())
+}
+
+impl ServerRun {
+    // False if the client has to go at once.
+    func takesPlace(_ client: RefusedClient) -> Bool {
+        if client.isDone && self.finishing.tryAcquire() == .busy { return false }
+        if self.dropping.tryAcquire() == .granted { return true }
+        if client.isDone { self.finishing.release() }
+        return false
+    }
+
+    func leavePlace(_ client: RefusedClient) {
+        self.dropping.release()
+        if client.isDone { self.finishing.release() }
+    }
 }
 
 /// Park until the signal fires. The long timer is a cancellable wait,

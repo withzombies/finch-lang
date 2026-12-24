@@ -1,0 +1,92 @@
+// Clients that send more than one request, or something after it. The reply has to
+// arrive whole, and the server must not wait for them for long.
+
+let largeReply = 3_000_000
+
+func largeRouter() -> Result<Router, HttpError> {
+    let body = "A".repeating(largeReply)
+    return Router.builder().get("/big") { _ in Response.ok(body) }.get("/quick") { _ in Response.ok("quick") }.build()
+}
+
+// Reads slowly, so that most of the reply is still on its way when the server is done.
+func countSlowly(_ link: tls.SocketLink) -> Result<Int, IOError> {
+    var got = 0
+    while true {
+        let part = link.read(maxBytes: 65_536)?
+        if part.isEmpty { return .ok(got) }
+        got += part.count
+        tasks.sleep(milliseconds: 5)
+    }
+    return .ok(got)
+}
+
+@Test
+func inputAfterARequestDoesNotCutTheReply() {
+    guard let router = largeRouter().ok() else {
+        #expect(false)
+        return
+    }
+    let ask = "GET /big HTTP/1.1\r\nHost: b\r\n\r\n"
+    for secure in [false, true] {
+        let passed = withSite(Limits(secure: secure), router) { site in
+            for (now, later) in [(filler.repeating(1_000), ""), ("", "\r\n"), ("", filler)] {
+                let link = site.open(ask + now)?
+                let got = link.use { open in
+                    if !later.isEmpty {
+                        tasks.sleep(milliseconds: 3)
+                        // It can also be too late, and then no harm is done.
+                        _ = open.writeBytes(later.utf8.toArray())
+                    }
+                    return countSlowly(open)
+                }
+                #expect((got?) > largeReply)
+            }
+            return .ok(true)
+        }
+        #expect(passed)
+    }
+}
+
+@Test
+func aClientThatStaysKeepsNoPlaceForRequests() {
+    guard let router = largeRouter().ok() else {
+        #expect(false)
+        return
+    }
+    let passed = withSite(Limits(places: 1, dropping: 2), router) { site in
+        // Each one has its reply and neither closes nor sends. One place is for these.
+        var open: [tls.SocketLink] = []
+        for _ in 0..<5 {
+            let link = site.open("GET /quick HTTP/1.1\r\nHost: b\r\n\r\n")?
+            var text = ""
+            // The end arrives at once, although the server still waits.
+            while let part = textFrom(link).ok(), !part.isEmpty { text = text + part }
+            #expect(text.hasSuffix("\r\n\r\nquick"))
+            open = open.appending(link)
+        }
+        // A client that is refused while it sends still finds a place.
+        let refused = site.open(postHead("Content-Length: 100000"))?
+        #expect((textFrom(refused)?).hasPrefix("HTTP/1.1 4"))
+        #expect(sendAll(refused, 96_000))
+        for link in open { link.close() }
+        refused.close()
+        return .ok(true)
+    }
+    #expect(passed)
+}
+
+@Test
+func aClientThatGoesOnSendingIsNotReadForLong() {
+    guard let router = largeRouter().ok() else {
+        #expect(false)
+        return
+    }
+    let passed = withSite(Limits(), router) { site in
+        let link = site.open("GET /quick HTTP/1.1\r\nHost: b\r\n\r\n")?
+        // More than the server drops and all systems on the way hold.
+        let isTaken = sendAll(link, 40_000_000)
+        link.close()
+        return .ok(!isTaken && site.serves())
+    }
+    #expect(passed)
+}

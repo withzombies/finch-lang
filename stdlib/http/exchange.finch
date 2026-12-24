@@ -166,7 +166,7 @@ func httpBodyError(_ failure: BodyFailure) -> IOError {
     }
 }
 
-// How a connection ended, and a client that may still be sending.
+// How a connection ended, and a client that got its whole answer and may still send.
 struct Ended {
     let error: HttpError? = nil
     let rest: RefusedClient? = nil
@@ -208,6 +208,7 @@ impl<H: HttpHandler> Exchange<H> {
             return self.refuseWith(417, .some(request), rest, .protocolError("unknown expectation"))
         }
         if asksToUpgrade(head, self.reader), let reply = self.handler.upgrade(request) {
+            if case let .refused(response) = reply { return self.finish(Answer.from(response), request, nil) }
             return Ended(error: switchProtocol(self.reply, self.reader, request, reply, self.stopping).err())
         }
         let begun = httpNowMs()
@@ -302,8 +303,11 @@ impl<H: HttpHandler> Exchange<H> {
     }
 
     func after(_ body: HttpBodyState?, unknownRest: Bool, error: HttpError?) -> Ended {
+        if self.reader.eof { return Ended(error: error) }
         let left = unknownRest || (body.map { state in !state.ended() } ?? false)
-        if !left || self.reader.eof { return Ended(error: error) }
+        if !left {
+            return Ended(error: error, rest: .some(RefusedClient(reader: self.reader, reply: self.reply, body: nil, isDone: true)))
+        }
         return Ended(error: error, rest: .some(RefusedClient.after(self.reply, self.reader, self.clock, body)))
     }
 }
