@@ -1,6 +1,6 @@
 # RFC — Sharing database connections between tasks
 
-**Status** — Accepted and implemented, except for [row streaming](streaming-queries.md).
+**Status** — Accepted and implemented, with [row streaming](streaming-queries.md).
 All [decisions](#decisions) are taken. The guide describes the result in
 [Writing a driver](../../../guide/src/stdlib/writing-a-driver.md) and
 [SQL and Redis](../../../guide/src/stdlib/sql-and-redis.md). Small SQLite calls became
@@ -397,7 +397,7 @@ recommendations:
    [below](#one-list-or-a-flag-for-each-connection).
 6. *Done.* Add the module, the test kit and a guide chapter, "Writing a driver".
 7. *Done.* Move the drivers and delete the old pools.
-8. *Open.* Build [row streaming](streaming-queries.md) on top.
+8. *Done.* Build [row streaming](streaming-queries.md) on top.
 
 ### One list or a flag for each connection
 

@@ -1,7 +1,7 @@
 # RFC — Read SQL rows one at a time
 
-**Status** — Accepted on 23 December 2026. All steps are built on
-`wip/row-streaming`. Times still have to be measured on a quiet host. No question is open.
+**Status** — Accepted on 23 December 2026. All steps are built.
+Times still have to be measured on a quiet host. No question is open.
 The [guide](../../../guide/src/stdlib/sql-and-redis.md#read-rows-one-at-a-time) has the rules. *Today* describes the compiler and
 library at `c3924a82` (December 2026). *Proposed* describes a possible design.
 The proposed API ran against a stand-in library with a fake driver. Driver
