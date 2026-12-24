@@ -427,7 +427,7 @@ Only a direct cycle through defaults is found. One through a function is not.
   a constant cannot hold a closure. So a column may be called `order` although the trait has
   a function of that name.
 - It cannot share its name with a case, another `static let` or a `static func` that can be
-  called without arguments (`E0230`). `Bird.key` and `Bird.key()` side by side would mislead.
+  called without arguments (`E0230`), also because all its parameters have defaults. `Bird.key` and `Bird.key()` side by side would mislead.
   If that function comes from a trait, the message names the trait. The help says to choose
   another name for the constant.
 - So a trait that gains a static function without parameters can break a type that has a

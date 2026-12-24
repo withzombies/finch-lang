@@ -82,7 +82,9 @@ func main() {
 }
 ```
 
-The default is [a constant](actors-locks-and-cleanup.md#what-a-constant-can-hold). The finished
+A case follows the rules of [a call](functions-and-closures.md), so a closure as the last value
+can stand after the parentheses. The default is
+[a constant](actors-locks-and-cleanup.md#what-a-constant-can-hold). The finished
 value does not remember what was left out, so a pattern still names each value of the case.
 
 **Reject** a case without parentheses if it has values, also when all of them have a default.

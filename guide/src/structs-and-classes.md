@@ -173,7 +173,8 @@ func main() {
 It works for structs, classes, actors and enums. The value follows the rules of
 [a module constant](actors-locks-and-cleanup.md#what-a-constant-can-hold). Without `pub` the
 constant is private to its module. In a generic type, name the arguments when you
-read it, as in `Page<Int>.size`.
+read it, as in `Page<Int>.size`. A constant whose type names a parameter, such as `T?`, needs
+`impl<T: Send>`, because all tasks can read it.
 
 **Reject** a value that is not constant, an `Atomic` and a `Service`. Keep state of the process
 at [the top level of a module](actors-locks-and-cleanup.md#state-of-the-process), where a
