@@ -220,8 +220,8 @@ def rust_tests(args, flags, runtime_flags, env, link, logs, work):
 OWNERSHIP_CASES = (
     "actor_cycles", "actor_mailbox", "actor_mutex_values", "actor_withdraw", "cancellation_boundaries",
     "collection_cycles", "local_cycles", "parcel_handoff", "resource_lifetimes",
-    "scope_exits", "service_cancel", "service_lifecycle", "socket_handoff",
-    "transfer_cycles",
+    "scope_exits", "service_cancel", "service_lifecycle", "shared_cycles",
+    "socket_handoff", "transfer_cycles",
 )
 
 

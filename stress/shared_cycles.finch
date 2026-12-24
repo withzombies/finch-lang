@@ -1,0 +1,173 @@
+// Tasks build rings of shared objects, and keep moving their members while
+// the runtime looks for rings that no task can reach. They take a member
+// out of its mutex or an actor, revive one through a weak reference, hand one
+// to a new task and put one into another container. A live object must never be freed, and
+// in the end every object must be.
+import log
+import process
+import sync
+import tasks
+
+class Ledger {
+    let made: sync.Atomic<Int>
+    let freed: sync.Atomic<Int>
+}
+
+class Token { let ledger: Ledger }
+impl Drop for Token { func drop() { let _ = self.ledger.freed.add(1) } }
+
+class Node {
+    let id: Int
+    let stamp: Int
+    let token: Token
+    let next: sync.Mutex<Node?>
+    let bag: sync.Mutex<[Node]>
+}
+
+class Board {
+    let slots: [Slot]
+    let keepers: [Keeper]
+    let ledger: Ledger
+}
+class Slot { let node: sync.Mutex<Node?> }
+// Holds a member in a turn and gives it away in another.
+actor Keeper { var node: Node? = nil }
+impl Keeper {
+    func swap(_ node: Node?) -> Node? {
+        let old = self.node
+        self.node = node
+        return old
+    }
+}
+
+class Extra { let next: sync.Mutex<Extra?> }
+class Watch { weak var node: Node? = nil }
+
+struct Dice { let seed: Int }
+
+impl Dice {
+    func next() -> Dice { Dice(seed: (self.seed &* 1103515245 &+ 12345) & 0x7FFF_FFFF) }
+    func pick(_ n: Int) -> Int { (self.seed >> 8) % n }
+}
+
+func make(_ board: Board, id: Int) -> Node {
+    let _ = board.ledger.made.add(1)
+    return Node(id: id, stamp: id &* 31 &+ 7, token: Token(ledger: board.ledger),
+                next: sync.Mutex(nil), bag: sync.Mutex([]))
+}
+
+func ring(_ board: Board, id: Int, size: Int) -> Node {
+    let first = make(board, id: id)
+    var last = first
+    for n in 1..<size {
+        let node = make(board, id: id + n)
+        last.next.withLock { _ in (.some(node), ()) }
+        last = node
+    }
+    last.next.withLock { _ in (.some(first), ()) }
+    return first
+}
+
+// Reads every object it can reach in a few steps.
+func check(_ start: Node) -> Int {
+    var node = start
+    var steps = 0
+    for _ in 0..<5 {
+        precondition(node.stamp == node.id &* 31 &+ 7)
+        for other in node.bag.read() { precondition(other.stamp == other.id &* 31 &+ 7) }
+        guard let next = node.next.read() else { break }
+        node = next
+        steps += 1
+    }
+    return steps
+}
+
+func swap(_ slot: Slot, _ node: Node?) -> Node? { slot.node.withLock { old in (node, old) } }
+
+func play(_ board: Board, seed: Int, rounds: Int) -> Int {
+    var dice = Dice(seed: seed)
+    let watch = Watch()
+    var revived = 0
+    for round in 0..<rounds {
+        dice = dice.next()
+        let slot = board.slots[dice.pick(board.slots.count)]
+        dice = dice.next()
+        let other = board.slots[dice.pick(board.slots.count)]
+        dice = dice.next()
+        let choice = dice.pick(10)
+        if choice < 2 {
+            let _ = swap(slot, .some(ring(board, id: seed &+ round, size: 2 + choice)))
+        } else if let node = slot.node.read() {
+            if choice == 2 {
+                // Keep only the member behind this one.
+                let next = node.next.withLock { old in (nil, old) }
+                let _ = swap(other, next)
+            } else if choice == 3 {
+                watch.node = .some(node)
+            } else if choice == 4 {
+                let _ = swap(slot, nil)
+                par let there = check(node)
+                let _ = there
+            } else if choice == 5 {
+                if let target = other.node.read() {
+                    target.bag.withLock { old in (if old.count < 3 { old.appending(node) } else { [node] }, ()) }
+                }
+            } else if choice == 6 {
+                let _ = node.bag.withLock { old in ([], old) }
+            } else if choice == 7 {
+                let _ = check(node)
+            } else {
+                let keeper = board.keepers[round % board.keepers.count]
+                if let kept = keeper.swap(if choice == 8 { .some(node) } else { nil }) {
+                    let _ = check(kept)
+                    let _ = swap(other, .some(kept))
+                }
+            }
+        }
+        if let node = watch.node {
+            revived += 1
+            let _ = check(node)
+            if choice == 7 { let _ = swap(slot, .some(node)) }
+        }
+        if round & 7 == 0 { tasks.yieldNow() }
+    }
+    return revived
+}
+
+func playAll(_ board: Board, rounds: Int) {
+    withScope { scope in
+        for n in 0..<8 { scope.spawn { let _ = play(board, seed: 1000 &+ n &* 7919, rounds: rounds) } }
+    }
+}
+
+// A search through a live ring of this size takes more than one slice.
+func playBesideLargeRing(_ board: Board, rounds: Int) {
+    let resident = ring(board, id: 1, size: 3000)
+    playAll(board, rounds: rounds)
+    let _ = check(resident)
+}
+
+func main() {
+    let rounds = if process.args().contains("--heavy") { 200_000 } else { 10_000 }
+    let ledger = Ledger(made: sync.Atomic(0), freed: sync.Atomic(0))
+    let slots = (0..<12).stream().map { _ in Slot(node: sync.Mutex(nil)) }.toArray()
+    let keepers = (0..<4).stream().map { _ in Keeper() }.toArray()
+    let board = Board(slots: slots, keepers: keepers, ledger: ledger)
+    playAll(board, rounds: rounds / 2)
+    playBesideLargeRing(board, rounds: rounds / 2)
+    for slot in board.slots { let _ = swap(slot, nil) }
+    for keeper in board.keepers { let _ = keeper.swap(nil) }
+    // The searches free the rest. On their own they may use a hundredth of the
+    // time, so these rings pay for them.
+    let began = log.Instant.now()
+    while ledger.freed.read() != ledger.made.read() {
+        precondition(log.Instant.now().elapsedMicros(since: began) < 120_000_000)
+        for _ in 0..<256 {
+            let extra = Extra(next: sync.Mutex(nil))
+            let _ = extra.next.update { _ in .some(extra) }
+        }
+        tasks.yieldNow()
+    }
+    precondition(ledger.freed.read() == ledger.made.read())
+    print(f"ok shared_cycles rounds={8 * rounds}")
+}
