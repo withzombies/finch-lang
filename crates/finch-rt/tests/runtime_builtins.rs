@@ -53,7 +53,9 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
     use finch_rt::io::resolver::*;
     use finch_rt::scope::signals::rt_signal_unregister;
     use finch_rt::scope::{
-        context::{rt_task_cores, rt_task_key, rt_task_nested_update, rt_task_pop},
+        context::{
+            rt_task_cores, rt_task_finish_set, rt_task_key, rt_task_nested_update, rt_task_pop,
+        },
         deadline::rt_task_remaining_ms,
     };
     let mut checked = HashSet::new();
@@ -82,7 +84,7 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
     }
 
     verify!((i64, i64, Borrow, i64, i64) -> Owned; rt_format_int);
-    verify!((u8) -> i64; rt_term_detect);
+    verify!((u8) -> i64; rt_task_finish_set, rt_term_detect);
     verify!((Borrow, u8) -> u8; rt_term_write);
     verify!((Borrow) -> Owned; rt_term_escape, rt_term_boundaries);
     verify!((Borrow, u8) -> i64; rt_term_columns);

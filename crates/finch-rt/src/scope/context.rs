@@ -107,6 +107,15 @@ pub extern "C" fn rt_task_key() -> i64 {
         })
 }
 
+/// Begin (`begins != 0`) or end work that has to finish. This is the same hold as
+/// for the `==` of a key: only what begins inside can stop the work. Calls nest.
+/// Finch declares a result, but there is nothing to tell.
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_task_finish_set(begins: u8) -> i64 {
+    crate::sched::rt_key_callback_set(begins);
+    0
+}
+
 /// Stop a program that uses a `tasks.Combinable` inside its own update.
 /// Finch declares a result, but this never returns.
 #[unsafe(no_mangle)]

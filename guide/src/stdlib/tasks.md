@@ -652,7 +652,42 @@ first write. For a sum, choose zero so that touching more stripes leaves
 the answer unchanged. `combine` skips untouched stripes and returns
 `initial` if all are empty.
 
-`record` and `recordAt` run the update under the selected stripe's lock.
+`record` and `recordAt` give the update its stripe for itself. The partial
+value changes in place, so adding one element to a list or a dictionary does
+not copy the others.
+
+An update that has begun runs to its end, even if its task is cancelled or a
+time limit passes. The cancellation acts right after it. A task that still
+waits for its stripe has not begun and leaves. So do slow work before
+`record` and only add its result in the update:
+
+```finch
+import tasks
+
+func fetch(_ id: Int) -> String {
+    tasks.sleep(milliseconds: 1)
+    return f"page {id}"
+}
+
+func main() {
+    let pages: tasks.Combinable<[Int: String]> = tasks.Combinable.of([:])
+    withScope { scope in
+        for id in 1...4 {
+            scope.spawn {
+                let page = fetch(id)
+                pages.record { found in found.inserting(page, forKey: id) }
+            }
+        }
+    }
+    let count = pages.values().map { part in part.count }.reduce(0) { a, b in a + b }
+    assert(count == 4)
+}
+```
+
+Scopes and time limits inside the update work as usual. Do not update two
+accumulators inside each other in opposite orders. The two updates would
+wait for each other, and a time limit around them cannot end that.
+
 Use the partial value passed to the callback. The callback must not use the
 same accumulator, and neither may a child task that it starts. Such a call
 could wait for its own update, so it stops the program:
@@ -671,8 +706,8 @@ one stripe at a time.
 | :--- | :--- | :--- |
 | `Combinable.of` | `pub static func of(_ initial: T) -> Combinable<T>` | Creates a 32-slot `Combinable<T>` starting from `initial`. |
 | `makeCombinable` | `pub func makeCombinable<T: Send>(_ initial: T) -> Combinable<T>` | Free-function constructor equivalent to `Combinable.of(initial)`. |
-| `record` | `pub func record(_ transform: (T) -> T)` | Selects a stripe via a round-robin atomic cursor and updates it with `transform`. |
-| `recordAt` | `pub func recordAt(_ stripe: Int, _ transform: (T) -> T)` | Updates stripe `stripe & 31` directly with zero atomic cursor traffic. |
+| `record` | `pub func record(_ transform: (T) -> T)` | Selects a stripe via a round-robin atomic cursor and updates it with `transform`, which runs to its end. |
+| `recordAt` | `pub func recordAt(_ stripe: Int, _ transform: (T) -> T)` | Updates stripe `stripe & 31` directly with zero atomic cursor traffic. `transform` runs to its end. |
 | `values` | `pub func values() -> [T]` | Returns a snapshot of all initialized stripe values (unordered). |
 | `combine` | `pub func combine(_ merge: (T, T) -> T) -> T` | Folds all initialized stripe values with `merge`, returning `initial` if empty. |
 | `reset` | `pub func reset()` | Clears all 32 stripes back to the uninitialized state. |

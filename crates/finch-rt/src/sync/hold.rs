@@ -3,7 +3,7 @@
 //! There are two reasons. A cleanup that is ending holds back every signal. A
 //! key callback, which is the `==` or `hash` of a key, holds back only what
 //! comes from outside of it: the operation that called it cannot stop in the
-//! middle. Scopes and time limits that begin inside the callback work as usual.
+//! middle. An update of a `tasks.Combinable` counts as one too. Scopes and time limits that begin inside the callback work as usual.
 //!
 //! Both live here, so that every wait asks one question. Green tasks keep this
 //! under the park lock. Host threads keep it under the waiter lock.

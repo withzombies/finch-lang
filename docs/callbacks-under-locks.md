@@ -47,7 +47,7 @@ These run a callback under a lock by design.
 | `count` | as above | — | — | — | — | — | can count a moved item twice or not at all | Guide says so. Run |
 | `clear`, `snapshot` | as above | — | — | — | — | — | not one moment | Guide says so. Read |
 | `keys`, `values`, `toArray`, `toSet`, `insertAll` | as above | — | — | — | — | — | not one moment | Type comment says so. Read |
-| `tasks.Combinable.record`, `recordAt` | stripe mutex | refused with a message, also from a child task | the stripe | refused, was: hangs | no | no | — | **Fixed.** Run |
+| `tasks.Combinable.record`, `recordAt` | stripe mutex | refused with a message, also from a child task | the stripe | refused, was: hangs. Two accumulators in opposite order trap, but hang under a time limit | nothing, an update that has begun runs to its end | no | — | **Fixed.** Run |
 | `Combinable.combine`, `values`, `reset` | stripe, not during `merge` | allowed | no | no | no | — | not one moment | Documentation added. Read |
 | `streams.worklist(dedupBy:)` | nothing during `==` and `hash`, was an OS lock | allowed, was: could hang | no, was: could stop the program | no | no | no | — | **Fixed.** Run |
 | `parMap`, `parReduce`, `streams.merge` | nothing during the callback | — | the limit only | no | no | — | — | Good. Read |

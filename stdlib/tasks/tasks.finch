@@ -160,8 +160,14 @@ pub func parFilter<T: Send>(
 /// Each slot is lazily initialized from `initial` on first write so untouched stripes are
 /// skipped during `combine` (falling back to `initial` when no stripe was touched).
 ///
-/// An update runs under the lock of its stripe. It must not use the same accumulator,
-/// also not through a child task. That stops the program with a message.
+/// An update has its stripe for itself and changes the value in place. It must not use
+/// the same accumulator, also not through a child task. That stops the program with a
+/// message.
+///
+/// An update that has begun runs to its end, even if its task is cancelled or its time is
+/// up. The cancellation acts right after it. So do slow work, such as a request, before
+/// `record` and only add its result in the update. Do not update two accumulators inside
+/// each other in opposite orders: a time limit cannot end that.
 pub class Combinable<T: Send> {
     let slots: [AccumulatorSlot<T>]
     let initial: T
@@ -176,7 +182,7 @@ pub func makeCombinable<T: Send>(_ initial: T) -> Combinable<T> {
     var slots: [AccumulatorSlot<T>] = []
     for _ in 0..<32 {
         let empty: T? = nil
-        slots = slots.appending(AccumulatorSlot(value: Mutex(empty)))
+        slots = slots.appending(AccumulatorSlot(turn: Mutex(()), value: Mutex(empty)))
     }
     return Combinable(slots: slots, initial: initial, cursor: Atomic(0), updating: Scoped<Bool>(default: false))
 }
@@ -187,17 +193,20 @@ impl<T: Send> Combinable<T> {
         makeCombinable(initial)
     }
 
-    /// Select the next stripe in round-robin order and update it under its lock.
+    /// Select the next stripe in round-robin order and update it.
+    /// `transform` runs to its end even if the task is cancelled. Do slow work before
+    /// this call.
     pub func record(_ transform: (T) -> T) {
         self.recordAt(self.cursor.fetchAdd(1), transform)
     }
 
-    /// Update stripe `stripe & 31` under its lock without advancing the cursor.
-    /// The first update starts with `initial`.
+    /// Update stripe `stripe & 31` without advancing the cursor.
+    /// The first update starts with `initial`. `transform` runs to its end even if the
+    /// task is cancelled. Do slow work before this call.
     pub func recordAt(_ stripe: Int, _ transform: (T) -> T) {
         self.refuseNesting()
         self.updating.withValue(true) {
-            _ = self.slots[stripe & 31].value.update { current in .some(transform(current ?? self.initial)) }
+            self.slots[stripe & 31].update(self.initial, transform)
         }
     }
 
@@ -212,7 +221,7 @@ impl<T: Send> Combinable<T> {
         self.refuseNesting()
         var out: [T] = []
         for slot in self.slots {
-            if let value = slot.value.read() {
+            if let value = slot.read() {
                 out = out.appending(value)
             }
         }
@@ -226,7 +235,7 @@ impl<T: Send> Combinable<T> {
         self.refuseNesting()
         var acc: T? = nil
         for slot in self.slots {
-            guard let value = slot.value.read() else { continue }
+            guard let value = slot.read() else { continue }
             if let prev = acc {
                 acc = .some(merge(prev, value))
             } else {
@@ -239,15 +248,42 @@ impl<T: Send> Combinable<T> {
     /// Clears all stripes back to the uninitialized (`nil`) state, one after the other.
     pub func reset() {
         self.refuseNesting()
-        let empty: T? = nil
-        for slot in self.slots {
-            _ = slot.value.update { _ in empty }
-        }
+        for slot in self.slots { slot.clear() }
     }
 }
 
 // Private helpers
 
+// Everything takes `turn` first. During an update the value is away from `value`, so
+// that the update holds the only reference and can change it in place.
 class AccumulatorSlot<T: Send> {
+    let turn: Mutex<Void>
     let value: Mutex<T?>
+}
+
+impl<T: Send> AccumulatorSlot<T> {
+    // A task that is cancelled while it waits for its turn has not begun. After that the
+    // value always comes back.
+    func update(_ initial: T, _ transform: (T) -> T) {
+        self.turn.withLock { _ in
+            finishing { self.put(.some(transform(self.take() ?? initial))) }
+            return ((), ())
+        }
+    }
+
+    func read() -> T? { self.turn.withLock { _ in ((), self.value.read()) } }
+
+    func clear() { self.turn.withLock { _ in ((), self.put(nil)) } }
+
+    func take() -> T? { self.value.withLock { current in (nil, current) } }
+
+    func put(_ next: T?) { self.value.withLock { _ in (next, ()) } }
+}
+
+// Run `body` to its end. A cancellation or a time limit from outside acts at the next check
+// after it, as for the `==` of a key. Scopes and time limits inside work as usual.
+func finishing(_ body: () -> Void) {
+    _ = rt_task_finish_set(true)
+    body()
+    _ = rt_task_finish_set(false)
 }

@@ -381,6 +381,7 @@ registry! {
     rt_task_remaining_ms ["tasks"] () -> Int, Pure;
     rt_task_cores ["sql"] () -> Int, Pure;
     rt_task_pop ["tasks"] (Int) -> Bool, Cleanup;
+    rt_task_finish_set ["tasks"] (Bool) -> Int, Cleanup;
     rt_task_nested_update ["tasks"] () -> Int, Cleanup;
     rt_signal_unregister ["process"] (Int) -> Bool, Cleanup;
     rt_monotonic_micros ["connections", "http", "log", "sqlite", "time", "trace"] () -> Int, Cleanup;

@@ -587,7 +587,8 @@ task cancellation and retirement. The [native stack test](../stress/recursive_st
 checks the generated cleanup code with one token shared by all the
 nested boundaries.
 
-The `==` or `hash` of a key holds back only what comes from outside of it. One
+The `==` or `hash` of a key, and an update of a `tasks.Combinable`, holds back
+only what comes from outside of it. One
 function, [`acts`](../crates/finch-rt/src/sync/hold.rs), decides that for every
 wait and poll. Its contract covers all signals, policies and marks, and
 `proof_key_callbacks_restore_the_outer_mark` checks two nested callbacks. The

@@ -392,3 +392,22 @@ func main() {
         "100000 100000 95000 95000 10000 -7\ntrue 10 1\n",
     );
 }
+
+/// The value leaves its stripe for an update, so each one costs the same. With
+/// a copy for each record this would take many minutes.
+#[test]
+fn an_update_of_a_combinable_does_not_copy() {
+    let source = r#"import tasks
+class Row { let n: Int }
+func main() {
+    let list: tasks.Combinable<[Row]> = tasks.Combinable.of([])
+    let rows: tasks.Combinable<[String: Row]> = tasks.Combinable.of([:])
+    for i in 0..<100_000 {
+        list.recordAt(0) { v in v.appending(Row(n: i)) }
+        rows.recordAt(0) { v in v.inserting(Row(n: i), forKey: f"{i}") }
+    }
+    print(f"{list.values()[0].count} {rows.values()[0].count}")
+}
+"#;
+    check_both("combinable_in_place", source, "100000 100000\n");
+}

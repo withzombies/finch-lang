@@ -1,0 +1,227 @@
+// What `Combinable` promises about its stripes, a cancelled update and shared values.
+
+@Test
+func tasksCombinableEmptyCombineRecordAtAndReset() {
+    let acc: Combinable<Int> = makeCombinable(10)
+    let emptyVals: [Int] = acc.values()
+    #expect(emptyVals.isEmpty)
+    let emptyTotal: Int = acc.combine { (a: Int, b: Int) in a + b }
+    #expect(emptyTotal == 10)
+
+    let minInt = Int.min
+    acc.recordAt(minInt, { (v: Int) in v + 2 })
+    acc.recordAt(0, { (v: Int) in v + 3 })
+    acc.recordAt(-1, { (v: Int) in v + 7 })
+
+    let active: [Int] = acc.values()
+    // Stripe 0 has 10 + 2 + 3 and stripe 31 has 10 + 7.
+    #expect(active == [15, 17])
+    let difference: Int = acc.combine { (a: Int, b: Int) in a - b }
+    #expect(difference == -2)
+    let combined: Int = acc.combine { (a: Int, b: Int) in a + b }
+    #expect(combined == 32)
+
+    acc.reset()
+    let cleared: [Int] = acc.values()
+    #expect(cleared.isEmpty)
+    let afterReset: Int = acc.combine { (a: Int, b: Int) in a + b }
+    #expect(afterReset == 10)
+}
+
+@Test
+func tasksCombinable64GreenThreadsParallelSumAndHistogram() {
+    let sums: Combinable<Int> = makeCombinable(0)
+    let hist: Combinable<[Int]> = makeCombinable([0, 0, 0, 0])
+
+    withScope { scope in
+        var i = 0
+        while i < 64 {
+            let value = i + 1
+            let bucket = i % 4
+            scope.spawn {
+                sums.record { (acc: Int) in acc + value }
+                hist.record { (bins: [Int]) in bins.replacing(at: bucket, with: bins[bucket] + 1) }
+            }
+            i += 1
+        }
+    }
+
+    let sumSlots: [Int] = sums.values()
+    #expect(sumSlots.count == 32)
+    let total: Int = sums.combine { (a: Int, b: Int) in a + b }
+    #expect(total == 2080)
+
+    let merged: [Int] = hist.combine { (lhs: [Int], rhs: [Int]) in
+        [lhs[0] + rhs[0], lhs[1] + rhs[1], lhs[2] + rhs[2], lhs[3] + rhs[3]]
+    }
+    #expect(merged.count == 4)
+    #expect(merged[0] == 16 && merged[1] == 16 && merged[2] == 16 && merged[3] == 16)
+}
+
+@Test
+func anUpdateCanUseAnotherCombinableAndOutlastsALimit() {
+    let sum = Combinable<Int>.of(0)
+    let calls = Combinable<Int>.of(0)
+    sum.record { n in
+        calls.record { m in m + 1 }
+        return n + 5
+    }
+    let cut = tasks.withTimeout(milliseconds: 5) { () -> Result<Void, String> in
+        sum.recordAt(3) { n in
+            tasks.sleep(milliseconds: 20)
+            return n + 100
+        }
+        return .ok(())
+    }
+    #expect(cut == .err(.expired))
+    sum.recordAt(3) { n in n + 1 }
+    #expect(sum.combine { a, b in a + b } == 106)
+    // `merge` holds no lock, so it can use the accumulator.
+    #expect(calls.combine { a, b in a + b + sum.values().count } == 1)
+}
+
+class Part { let n: Int }
+
+// Counts how many updates began and ended, and cancels the task at one chosen step.
+class Steps {
+    let left: Atomic<Int>
+    let ended: Atomic<Int> = Atomic(0)
+    let stop: tasks.Cancellation
+}
+
+impl Steps {
+    static func cancelling(at step: Int) -> Steps {
+        Steps(left: Atomic(step), stop: tasks.Cancellation())
+    }
+
+    func pass() {
+        if self.left.add(-1) == 0 { self.stop.cancel() }
+        tasks.yieldNow()
+    }
+}
+
+// Every place where the caller's code runs: before the update, inside of it, in a child,
+// in a nested one and after it. The value always comes back, with all or nothing of an
+// update, and nothing runs after the call that a cancellation reached.
+@Test
+func aCancelledUpdateRunsToItsEnd() {
+    for at in 1...9 {
+        let parts = Combinable<[Part]>.of([Part(n: 1000)])
+        let inner = Combinable<Int>.of(0)
+        let steps = Steps.cancelling(at: at)
+        parts.recordAt(3) { list in list.appending(Part(n: 100)) }
+        let cut = tasks.withCancellation(steps.stop) { () -> Result<Void, Never> in
+            steps.pass()
+            for n in 1...2 {
+                parts.recordAt(3) { list in
+                    steps.pass()
+                    par let child = {
+                        steps.pass()
+                        return n
+                    }()
+                    inner.recordAt(0) { sum in
+                        steps.pass()
+                        return sum + child
+                    }
+                    tasks.sleep(milliseconds: 1)
+                    _ = steps.ended.add(1)
+                    return list.appending(Part(n: n))
+                }
+            }
+            steps.pass()
+            // The cancellation acts here at the latest, unless it came after the block.
+            tasks.sleep(milliseconds: if at <= 8 { 60_000 } else { 0 })
+            return .ok(())
+        }
+        #expect(cut.isOk == (at == 9))
+        let ended = steps.ended.read()
+        let list = parts.values()
+        #expect(list.count == 1 && list[0].count == 2 + ended)
+        #expect(ended == (if at == 1 { 0 } else if at <= 4 { 1 } else { 2 }))
+        #expect(inner.combine { a, b in a + b } == ended * (ended + 1) / 2)
+        // The stripe is free, and the next update sees all of it.
+        parts.recordAt(3) { kept in kept.appending(Part(n: 5)) }
+        #expect(parts.values()[0].map { part in part.n }.last == .some(5))
+    }
+}
+
+@Test
+func aTimeLimitInsideAnUpdateStillActs() {
+    let sum = Combinable<Int>.of(0)
+    let cut = tasks.withTimeout(milliseconds: 5) { () -> Result<Void, Never> in
+        sum.recordAt(0) { n in
+            tasks.sleep(milliseconds: 10)
+            let inner = tasks.withTimeout(milliseconds: 1) { () -> Result<Int, Never> in
+                tasks.sleep(milliseconds: 60_000)
+                return .ok(1)
+            }
+            return n + (if inner == .err(.expired) { 10 } else { 1 })
+        }
+        tasks.sleep(milliseconds: 60_000)
+        return .ok(())
+    }
+    #expect(cut == .err(.expired))
+    #expect(sum.values() == [10])
+}
+
+func waitFor(_ flag: Atomic<Int>) {
+    while flag.read() == 0 { tasks.sleep(milliseconds: 1) }
+}
+
+// Waiting for a turn is not part of the update. A cancelled task leaves the queue.
+@Test
+func aCancelledTaskLeavesTheQueueOfAStripe() {
+    let sum = Combinable<Int>.of(0)
+    let begun = Atomic(0)
+    let finish = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            sum.recordAt(0) { n in
+                _ = begun.fetchAdd(1)
+                waitFor(finish)
+                return n + 1
+            }
+        }
+        waitFor(begun)
+        let cut = tasks.withTimeout(milliseconds: 5) { () -> Result<Void, Never> in
+            sum.recordAt(0) { n in n + 100 }
+            return .ok(())
+        }
+        #expect(cut == .err(.expired))
+        _ = finish.fetchAdd(1)
+    }
+    #expect(sum.values() == [1])
+}
+
+// Readers and `reset` wait for an update and never find its stripe empty.
+@Test
+func readersWaitForAnUpdate() {
+    let sum = Combinable<Int>.of(0)
+    sum.recordAt(0) { n in n + 1 }
+    let begun = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            sum.recordAt(0) { n in
+                _ = begun.fetchAdd(1)
+                tasks.sleep(milliseconds: 10)
+                return n + 1
+            }
+        }
+        waitFor(begun)
+        #expect(sum.values() == [2])
+    }
+    sum.reset()
+    #expect(sum.values().isEmpty)
+}
+
+// A snapshot keeps its contents while the updates go on.
+@Test
+func aSnapshotDoesNotChange() {
+    let lists = Combinable<[Int]>.of([7])
+    lists.recordAt(0) { list in list.appending(1) }
+    let before = lists.values()
+    lists.recordAt(0) { list in list.appending(2) }
+    lists.recordAt(1) { list in list.appending(3) }
+    #expect(before == [[7, 1]])
+    #expect(lists.values() == [[7, 1, 2], [7, 3]])
+}
