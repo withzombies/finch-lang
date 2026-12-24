@@ -16,7 +16,7 @@
 //         let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
 //         let reply = client.get(f"http://127.0.0.1:{listener.localPort()}/count")
 //         _ = served
-//         precondition(reply.ok()?.text().ok() == .some("0\n1\n2\n"))
+//         precondition(reply.ok()?.text() == .some(.ok("0\n1\n2\n")))
 //         return .ok(())
 //     }
 // }
