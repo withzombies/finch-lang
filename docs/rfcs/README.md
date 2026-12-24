@@ -15,6 +15,7 @@ right where an old RFC differs.
 | [Letting a waiting task resume on another worker](open/task-migration.md) | Paused | Put aside by Ryan on 23 December 2026. The unfinished work is saved. |
 | [Finding unreachable actors without slowing every task](open/unreachable-actors.md) | Being built | Step 1, the divided counter, is on `main`. Step 2, a search that holds up no calls, has started. |
 | [Passing shared objects without waiting for other cores](open/shared-object-calls.md) | Being built | The divided counter and borrowing are in. Wisp answers 14.5% more requests with 8 tasks. One question about closures is open. |
+| [Return a value where an optional is expected](open/optional-values.md) | Proposed | Answers to questions 67 to 70. Tuples in conditions can be built alone. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 
