@@ -270,6 +270,7 @@ pub fn analyze_modules<'a>(
 
     rules::recursion::check_modules(modules, &mut ctx);
     rules::collection_copies::check_modules(modules, &mut ctx);
+    rules::variable_copies::check_modules(modules, &mut ctx);
 
     // Surface AST passes
     rules::imports::check_modules(modules, &asts, &mut ctx);

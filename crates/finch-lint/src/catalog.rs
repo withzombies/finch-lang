@@ -95,6 +95,8 @@ define_lints! {
         "Every path through a function calls it again, so it cannot return.";
     L0029, "collection-copied-in-loop", false,
         "An update in a loop copies the whole collection on every iteration.";
+    L0030, "collection-copied-through-variable", false,
+        "A collection is changed in a variable while its old place still holds it.";
 }
 
 impl LintCode {

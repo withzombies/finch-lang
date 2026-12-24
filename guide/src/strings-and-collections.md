@@ -289,8 +289,9 @@ update. That happens in these cases:
   `shop.order = shop.order.adding(1).adding(2)`. Write one assignment for each.
   A chain of built-in updates, as in `items.appending(1).appending(2)`, is fine.
 - The new value of a field, element or entry comes from a trait method, an
-  actor method or a function with a longer body. Update a local variable and
-  store it afterwards.
+  actor method or a function with a longer body. Read the old value into a
+  variable, store an empty collection in its place, change the variable and
+  store it.
 - The keys of a dictionary or set have a handwritten `Hashable` or
   `Equatable`, and the collection is neither a local variable nor the result of
   a closure for `withLock` or `update`. Keys that
@@ -302,6 +303,43 @@ update. That happens in these cases:
 
 `finch lint` reports the last three cases in a loop as `L0029` when the old
 value is in a field. It does not report array elements or dictionary entries.
+
+A change through a variable is the most common way to get a copy by accident:
+
+```finch
+actor Rooms { var members: [String: [Int]] = [:] }
+impl Rooms {
+    func addSlowly(_ room: String, _ id: Int) {
+        var known = self.members[room] ?? []
+        // The entry still holds the old array.
+        // finch-lint: allow(L0030)
+        known = known.appending(id)
+        self.members[room] = known
+    }
+    func add(_ room: String, _ id: Int) {
+        self.members[room] = (self.members[room] ?? []).appending(id)
+    }
+    func addAll(_ room: String, _ ids: [Int]) {
+        var known = self.members[room] ?? []
+        self.members[room] = [] // Now only `known` holds the array.
+        for id in ids {
+            if id > 0 { known = known.appending(id) }
+        }
+        self.members[room] = known
+    }
+    func count(_ room: String) -> Int { (self.members[room] ?? []).count }
+}
+let rooms = Rooms()
+rooms.addSlowly("a", 1)
+rooms.add("a", 2)
+rooms.addAll("a", [3, 0, 4])
+assert(rooms.count("a") == 4)
+```
+
+`addSlowly` copies the array on every call, and `L0030` reports it. Prefer one
+assignment, as in `add`. Use the form of `addAll` if there are several changes.
+Do not wait, return early or use `?` while the place is empty, because the
+collection would be lost or another reader would find it empty.
 
 Use `appending(contentsOf:)` to combine two arrays. The order within
 each array stays the same. Finch reserves the space once and copies the

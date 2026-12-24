@@ -6,9 +6,7 @@ its RFC. The numbers do not change when others are removed.
 
 ## [Change a stored collection through a variable without a copy](open/updates-through-a-variable.md)
 
-- **73.** Is a corrected guide and a lint enough for now, without a change of the compiler?
-  *Recommendation: yes.*
 - **74.** Should dictionaries and fields get an operation `take` that moves a value out?
-  *Recommendation: decide after 73, from the code that the lint finds.*
+  *Recommendation: decide from the code that the lint `L0030` finds.*
 
 The next free number is 75.

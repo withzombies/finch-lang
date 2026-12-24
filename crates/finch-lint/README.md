@@ -146,6 +146,7 @@ source and its uses determine whether an edit is available.
 | `L0027` | `boolean-status-return` | Extended | No | Express a payload and a likely success flag as one enum. |
 | `L0028` | `endless-recursion` | Default | No | Every path through a function calls it again, so it cannot return. |
 | `L0029` | `collection-copied-in-loop` | Default | No | An update in a loop copies the whole collection on every iteration. |
+| `L0030` | `collection-copied-through-variable` | Default | No | A collection is changed in a variable while its old place still holds it. |
 
 ## Suppress a deliberate choice
 

@@ -477,6 +477,7 @@ Run `finch test` after editing.
 | `L0027` | `boolean-status-return` | **Extended only.** A returned pair appears to encode success using a Boolean. |
 | `L0028` | `endless-recursion` | Every path through a function calls or starts it again, directly or through other functions. |
 | `L0029` | `collection-copied-in-loop` | An update in a loop copies the whole collection on every iteration. |
+| `L0030` | `collection-copied-through-variable` | A collection is changed in a variable while its old place still holds it. |
 
 ### Adding a missing `.some`
 

@@ -52,7 +52,7 @@ macro_rules! traversal {
             }
         }
 
-        fn visit_stmt<$($life)?>(stmt: &$($life)? $($access)? HirStmt, visitor: &mut impl Visitor<$($life)?>) {
+        pub fn visit_stmt<$($life)?>(stmt: &$($life)? $($access)? HirStmt, visitor: &mut impl Visitor<$($life)?>) {
             visitor.statement(stmt);
             match &$($access)? stmt.kind {
                 HirStmtKind::Let { pattern, init } | HirStmtKind::Var { pattern, init } => {

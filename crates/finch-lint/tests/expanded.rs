@@ -365,3 +365,51 @@ fn collection_copies_are_reported_only_when_storage_cannot_be_reused() {
         assert!(!codes(&source).iter().any(|c| c == "L0029"), "{reused}");
     }
 }
+
+#[test]
+fn copies_through_a_variable_are_reported_when_the_place_still_holds_the_value() {
+    let types = "enum Side: Equatable, Hashable { case left }
+        class Rooms { var members: [String: [Int: Int]]  var list: [Int]  var rows: [[Int]]
+            var tags: Set<Int>  var sides: [Side: [Int]]  var text: String  var key: String }
+        ";
+    for copied in [
+        "func f(_ r: Rooms, _ k: String) { var m = r.members[k] ?? [:]  m[1] = 1  r.members[k] = m }",
+        "func f(_ r: Rooms, _ k: String) { var m = r.members.get(k, default: [:])  m[1] = 1  r.members[k] = m }",
+        "func f(_ r: Rooms) { var m = r.members[\"a\"] ?? [:]  m = m.removing(1)  r.members[\"a\"] = m }",
+        "func f(_ r: Rooms) { var m = r.members[r.key] ?? [:]  m[1] = 1  r.members[r.key] = m }",
+        "func f(_ r: Rooms) { var s = r.sides[.left] ?? []  s = s.appending(1)  r.sides[.left] = s }",
+        "func f(_ r: Rooms) { var l = r.list  l = l.appending(1)  r.list = l }",
+        "func f(_ r: Rooms) { var l = r.list  for i in 0..<9 { if i > 2 { l = l.appending(i) } }  r.list = l }",
+        "func f(_ r: Rooms) { var l = r.list  l[0] = 1  if l.count > 3 { r.list = l } }",
+        "func f(_ r: Rooms) { var l = r.list  l[0] = 1  r.list = l.appending(2) }",
+        "func f(_ r: Rooms) { var t = r.tags  t = t.inserting(1)  r.tags = t }",
+        "func f(_ r: Rooms) { var l = r.list  l = l.appending(1).appending(2)  r.list = l }",
+        "func f(_ r: Rooms, _ k: String) { var m = r.members[k] ?? [:]  for i in 0..<9 { m = if i > 2 { m.inserting(i, forKey: i) } else { m.removing(i) } }  r.members[k] = m }",
+        "func f(_ r: Rooms, _ i: Int) { var l = r.list  l = match i { case 0 => l  case _ => l.appending(i) }  r.list = l }",
+        "func f(_ r: Rooms, _ i: Int) { var row = r.rows[i]  row[0] = 1  r.rows[i] = row }",
+        "func f(_ k: Int) -> Int { var all: [Int: [Int]] = [:]  for i in 0..<9 { var one = all[k] ?? []  one = one.appending(i)  all[k] = one }  return all.count }",
+    ] {
+        let source = format!("{types}{copied}");
+        assert_eq!(codes(&source), ["L0030"], "{copied}");
+    }
+    for silent in [
+        // The compiler updates the first two in place.
+        "func f(_ r: Rooms, _ k: String) { r.members[k] = (r.members[k] ?? [:]).inserting(1, forKey: 1) }",
+        "func f(_ r: Rooms) { let l = r.list  r.list = l.appending(1) }",
+        "func f(_ r: Rooms) { var l = r.list  r.list = []  l = l.appending(1)  r.list = l }",
+        "func f(_ r: Rooms, _ k: String) { var m = r.members[k] ?? [:]  r.members[k] = [:]  m[1] = 1  r.members[k] = m }",
+        "func f(_ r: Rooms, _ k: String) { var m = r.members[k] ?? [:]  r.members = [:]  m[1] = 1  r.members[k] = m }",
+        // Somebody else keeps the old value, or nothing goes back.
+        "func f(_ r: Rooms, _ s: Rooms) { var l = r.list  l = l.appending(1)  s.list = l }",
+        "func f(_ r: Rooms) -> [Int] { var l = r.list  l = l.appending(1)  return l }",
+        "func f(_ r: Rooms, _ k: String, _ n: String) { var m = r.members[k] ?? [:]  m[1] = 1  r.members[n] = m }",
+        "func f(_ r: Rooms, _ s: String) { var k = s  var m = r.members[k] ?? [:]  k = \"b\"  m[1] = 1  r.members[k] = m }",
+        "func f(_ r: Rooms) { var l = r.list  l = [1]  l = l.appending(2)  r.list = l }",
+        "func f(_ r: Rooms, _ i: Int) { var l = r.list  l = if i > 2 { [] } else { l.appending(1) }  r.list = l }",
+        "func f(_ start: [Int]) -> [Int] { var a = start  var b = a  b = b.appending(1)  a = b  return a }",
+        "func f(_ r: Rooms) { var t = r.text  t += \"x\"  r.text = t }",
+    ] {
+        let source = format!("{types}{silent}");
+        assert!(!codes(&source).iter().any(|c| c == "L0030"), "{silent}");
+    }
+}

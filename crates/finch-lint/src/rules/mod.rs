@@ -16,6 +16,7 @@ pub mod signatures;
 pub mod statements;
 pub mod tuples;
 mod values;
+pub mod variable_copies;
 
 use std::collections::BTreeSet;
 

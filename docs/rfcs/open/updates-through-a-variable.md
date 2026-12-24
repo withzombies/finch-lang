@@ -1,7 +1,8 @@
 # RFC — Change a stored collection through a variable without a copy
 
-**Status** — Proposed, not implemented. *Today* describes the compiler on the branch
-`wip/fix-loops` (December 2026). Questions 73 and 74 wait for a decision.
+**Status** — Accepted in part on 2026-12-24: step 1 of the plan, a corrected guide and a
+lint, is built. The compiler does not change for now. *Today* describes the compiler before
+step 1 (December 2026). Question 74 waits for a decision.
 
 ## Summary
 
@@ -133,14 +134,15 @@ away first.
 
 ## Plan
 
-1. Correct the guide and extend `L0029` to entries and to this form.
+1. *Done.* Correct the guide and add a lint for this form, with fields, elements and entries.
+   It is a rule of its own, `L0030`, because `L0029` reports only copies in a loop.
 2. Fields, without branches or loops between the read and the store.
 3. Entries of dictionaries, with `??`.
 4. Branches. Loops only in functions that cannot be cancelled.
 
 ## Unresolved questions
 
-- **73.** Is step 1 enough for now? *Recommendation: yes. Do steps 2 to 4 only if a program
-  that follows the lint is still hard to write.*
+- **73.** Is step 1 enough for now? **Yes** (2026-12-24). Steps 2 to 4 are not planned. They
+  need a program that follows the lint and is still hard to write.
 - **74.** Should dictionaries and fields get `take`? *Recommendation: decide after step 1, from
   the code that the lint finds.*
