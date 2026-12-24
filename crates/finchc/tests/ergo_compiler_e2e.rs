@@ -2224,18 +2224,14 @@ func main() {
         (
             "unknown_case",
             "enum Policy { case keep }\nfunc f(_ p: Policy = .oops) {}",
-            "no case oops",
+            "has no member `.oops`",
         ),
         (
             "payload_case",
             "enum Policy { case delay(Int) }\nfunc f(_ p: Policy = .delay) {}",
-            "needs a payload",
+            "requires 1 payload argument",
         ),
-        (
-            "bad_array",
-            "func f(_ n: Int = []) {}",
-            "compile-time constant",
-        ),
+        ("bad_array", "func f(_ n: Int = []) {}", "expected `Int`"),
         (
             "no_body_label",
             "func f(body: () -> Int) {}\nfunc main() { f({ 1 }) }",

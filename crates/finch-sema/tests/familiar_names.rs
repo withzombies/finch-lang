@@ -253,12 +253,12 @@ const DECLARATIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "from a `static func`",
-        "struct P { let x: [Int: Int] = [1: 1] }",
+        "func one() -> Int { 1 }\nstruct P { let x: [Int: Int] = [1: one()] }",
         "struct P { let x: [Int: Int] }\nimpl P { static func empty() -> P { P(x: [:]) } }",
     ),
     (
         "make the parameter required",
-        "func f(_ x: [Int: Int] = [1: 1]) -> Int { 1 }",
+        "func one() -> Int { 1 }\nfunc f(_ x: [Int: Int] = [1: one()]) -> Int { 1 }",
         "func f(_ x: [Int: Int]) -> Int { 1 }\nfunc f() -> Int { f([:]) }",
     ),
     (

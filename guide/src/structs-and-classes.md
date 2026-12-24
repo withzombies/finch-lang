@@ -90,8 +90,48 @@ named `total` on the same type. A read must select a single declaration.
 
 When a `struct` does not define an explicit `init`, the compiler automatically generates two operations for it:
 
-1. **A memberwise initializer** whose labeled parameters match the declared fields in order. Any field with a default value (like `directOnly: Bool = false`) may be omitted at the call site. A default is a compile-time constant, such as a literal, `nil`, `[]` or `[:]`.
+1. **A memberwise initializer** whose labeled parameters match the declared fields in order. Any field with a default value (like `directOnly: Bool = false`) may be omitted at the call site. [A default is a constant](#defaults-of-struct-fields).
 2. **A labeled `.copy(...)` method** where every parameter is optional. Any field you pass gets the new value; every omitted field keeps its value from `self`.
+
+### Defaults of struct fields
+
+The default of a struct field is [a constant](actors-locks-and-cleanup.md#what-a-constant-can-hold).
+Besides numbers and text it can be a list, a dictionary, an enum case or another struct:
+
+```finch
+struct Limit: Debug { let most: Int = 5; let name: String = "usual" }
+
+struct Rates: Debug {
+    let sizes: [Int] = [180, 360, 720]
+    let limit: Limit = Limit(most: 1)
+}
+
+func main() {
+    print(f"{Rates()!r}")
+    print(f"{Rates(sizes: [90]).sizes!r}")
+}
+```
+
+A constant runs no code of your program. So building a struct never waits or fails because
+of a field that you left out. The value is built for each new struct, as if you had written it
+there. Prefer a function that returns the struct if a default would have hundreds of parts.
+
+**Reject** a default that needs an object. Copies of a struct share the objects in it, so
+the code that builds the struct should pass the object. Finch reports `E0301` at the part
+that is not constant.
+
+```finch,compile_fail
+class Tally { var count: Int = 0 }
+struct Room { let tally: Tally = Tally() }
+```
+
+**Reject** a default that needs itself. Finch reports `E0302`.
+
+```finch,compile_fail
+struct Tree { let kids: [Tree] = [Tree()] }
+```
+
+With `[Tree(kids: [])]` the value ends, and Finch accepts it.
 
 ### Visibility rules for generated operations
 
@@ -244,6 +284,38 @@ func main() {
 Assigning `let b = a` copies the **reference**, not the object. Mutations through `b` are visible through `a`.
 
 A class with a `var` field stays with one task at a time. Use `move` to hand it to a child. A class with only `let` fields can be shared when each field is shareable. Use an `actor` when callers need to update the same state in turns. See [Task isolation and `move`](isolation-and-sending.md).
+
+### Defaults of class and actor fields
+
+A field of a class or an actor belongs to one object. Its default runs each time an object is
+made, so it can be any expression. Every counter here gets a lock of its own:
+
+```finch
+class Counter {
+    let hits: Mutex<Int> = Mutex(0)
+}
+
+func main() {
+    let a = Counter()
+    let b = Counter()
+    a.hits.withLock { n in (n + 5, ()) }
+    print(f"{b.hits.withLock { n in (n, n) }}")
+}
+```
+
+It prints `0`. The arguments that you pass run first. Then the defaults of the other fields
+run in the order of the fields. If the class has an `init` that you wrote, all defaults run before
+its body. A default cannot use the other fields or `?`.
+
+**Reject** a default that makes an object of its own class, directly or through the default of
+another class. It would need the same default again. Finch reports `E0302`.
+
+```finch,compile_fail
+class Page { let next: Page = Page() }
+```
+
+Make the field optional with the default `nil`. Finch does not find a circle that goes through
+a function. That program ends when its stack is full.
 
 ### Copying a struct that holds a class
 

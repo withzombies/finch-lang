@@ -116,7 +116,8 @@ Three rules work together here:
 2. **Separate external and internal names.** In `to recipient: String`, callers write `to: "ops-channel"`, while the body uses `recipient`.
 3. **Default arguments.** `retryCount: Int = 3` lets callers omit `retryCount:` when the default is what they want.
 
-A default must be a compile-time constant. The declared type tells
+A default must be [a constant](actors-locks-and-cleanup.md#what-a-constant-can-hold), such as
+a number, a text, a list, an enum case or a struct made of constants. The declared type tells
 Finch which enum owns `.replace` and what elements belong in `[]`.
 You can supply a later label while leaving earlier defaults in place.
 
@@ -141,8 +142,11 @@ func main() {
 ```
 
 **Reject** `func choose(policy: IfPresent = .merge)`. The enum has
-no case named `merge`. A case that needs a payload also cannot serve
-as a bare default.
+no case named `merge`. A case that needs a payload has to get it, as in
+`.limited(to: 3)`.
+
+A default can use a private name of the module that declares the function. Callers in other
+modules get the value.
 
 ### When a comparison can be a constant
 

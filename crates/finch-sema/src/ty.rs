@@ -420,6 +420,19 @@ impl Ty {
         }
     }
 
+    /// The arguments of a nominal type, in the order of its parameters.
+    pub fn nominal_args(&self) -> Vec<Self> {
+        match self {
+            Self::Struct { args, .. }
+            | Self::Class { args, .. }
+            | Self::Enum { args, .. }
+            | Self::Opaque { args, .. } => args.clone(),
+            Self::Optional(value) => vec![(**value).clone()],
+            Self::Result { ok, err } => vec![(**ok).clone(), (**err).clone()],
+            _ => Vec::new(),
+        }
+    }
+
     /// Search the type expression, without expanding nominal declarations.
     /// Every type query follows the same children and stops at its first hit.
     pub(crate) fn find_component(&self, mut matches: impl FnMut(&Ty) -> bool) -> Option<&Ty> {

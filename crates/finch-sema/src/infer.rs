@@ -19,11 +19,11 @@ use crate::definite_init::{check_function_definite_init, statement_diverges};
 use crate::exhaustiveness::check_match_exhaustiveness;
 use crate::hints::{self, WithHint};
 use crate::hir::{
-    CallTarget, CaptureMode, ConstValue, FuncKind, HirAssignTarget, HirBlock, HirClass,
-    HirClosureCapture, HirCondition, HirEnum, HirExpr, HirExprKind, HirField, HirFunction, HirImpl,
-    HirLocal, HirMatchArm, HirModule, HirModuleLet, HirParam, HirPatLiteral, HirPattern,
-    HirPatternKind, HirStmt, HirStmtKind, HirStringPart, HirStruct, HirTrait, HirTypeAlias,
-    NumericConversion, bind_generics,
+    CallTarget, CaptureMode, FuncKind, HirAssignTarget, HirBlock, HirClass, HirClosureCapture,
+    HirCondition, HirEnum, HirExpr, HirExprKind, HirField, HirFunction, HirImpl, HirLocal,
+    HirMatchArm, HirModule, HirParam, HirPatLiteral, HirPattern, HirPatternKind, HirStmt,
+    HirStmtKind, HirStringPart, HirStruct, HirTrait, HirTypeAlias, NumericConversion,
+    bind_generics,
 };
 use crate::ids::{
     CallableKey, ClosureId, DefId, LocalId, ModuleId, PackageId, TypeParamId, WellKnown,
@@ -48,8 +48,7 @@ mod results;
 mod static_calls;
 mod wrapping;
 
-pub use constants::eval_const_expr;
-use constants::{eval_all_module_lets_and_defaults, integer_literal};
+use constants::integer_literal;
 use results::CallContext;
 
 /// Evaluates all constant expressions (module `let` constants, field defaults, parameter defaults)
@@ -60,8 +59,8 @@ pub fn check_all_bodies(
     bodies: &FunctionBodies<'_>,
     bag: &mut DiagnosticBag,
 ) -> BTreeMap<ModuleId, HirModule> {
-    // Step 1: Evaluate constant expressions on module `let`s, struct/class field defaults, and param defaults.
-    let mut bindings = eval_all_module_lets_and_defaults(ctx, bag);
+    // Step 1: Check and evaluate module `let`s and the defaults of struct fields and parameters.
+    let mut constants = constants::evaluate_all(ctx, bag);
 
     // Step 2: Build typed HIR for each user module in topological order.
     let order = ctx.topo_order.clone();
@@ -72,69 +71,7 @@ pub fn check_all_bodies(
             continue;
         };
 
-        // Check module lets
-        let mut module_lets = Vec::new();
-        for ml_id in bindings.remove(&mid).unwrap_or_default() {
-            let ml = ctx.module_lets[&ml_id].clone();
-            let init_hir = if ml.failed_dependency() {
-                HirExpr::error(ml.ast_init.span)
-            } else {
-                check_standalone_expr(ctx, mid, &ml.ast_init, ml.annotated_ty.as_ref(), bag)
-            };
-            let final_ty = ml
-                .annotated_ty
-                .clone()
-                .unwrap_or_else(|| init_hir.ty.clone());
-            if let Some(slot) = ctx.module_lets.get_mut(&ml_id) {
-                slot.ty = final_ty.clone();
-            }
-            // Handle identity is determined after resolution. Recognizing
-            // spelling during constant evaluation would also allow a user
-            // function named Atomic or Service to initialize global state.
-            let mut const_val = ml.const_val;
-            if let HirExprKind::Call {
-                target: CallTarget::Direct { def_id, .. },
-                ..
-            } = &init_hir.kind
-            {
-                match WellKnown::from_def_id(*def_id) {
-                    Some(WellKnown::Atomic) => {
-                        let mut initializer = &ml.ast_init;
-                        while let ExprKind::Grouped(inner) = &initializer.kind {
-                            initializer = inner;
-                        }
-                        if let ExprKind::Call { args, .. } = &initializer.kind
-                            && let [input] = args.as_slice()
-                            && let Ok(ConstValue::Int { value, .. }) =
-                                eval_const_expr(ctx, mid, &input.value, Some(&Ty::int()))
-                            && let Ok(init) = i64::try_from(value)
-                        {
-                            const_val = Some(ConstValue::ModuleAtomic { init });
-                        }
-                    }
-                    Some(WellKnown::Service) => {
-                        if let Ty::Opaque { args, .. } = &final_ty
-                            && let [state_ty] = args.as_slice()
-                        {
-                            const_val = Some(ConstValue::ModuleService {
-                                state_ty: state_ty.clone(),
-                            });
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            module_lets.push(HirModuleLet {
-                def_id: ml.def_id,
-                module_id: mid,
-                name: ml.name,
-                vis: ml.vis,
-                ty: final_ty,
-                const_val,
-                init: init_hir,
-                span: ml.span,
-            });
-        }
+        let module_lets = constants.lets.remove(&mid).unwrap_or_default();
 
         // Check structs (including computed properties & field defaults)
         let mut structs = Vec::new();
@@ -144,7 +81,9 @@ pub fn check_all_bodies(
                 def: s.def_id,
                 args: generic_args(&s.generics),
             };
-            let fields = check_fields(ctx, mid, s.fields, &self_ty, bag);
+            let defaults = constants.fields.remove(&s.def_id).unwrap_or_default();
+            let fields = s.fields.into_iter().zip(defaults);
+            let fields = fields.map(|(f, default)| hir_field(f, default)).collect();
             let mut computed_props = Vec::new();
             for cp in s.computed_props {
                 let sig = cp.getter_signature(mid, scope.package_id, &self_ty, &s.generics);
@@ -172,7 +111,7 @@ pub fn check_all_bodies(
                 def: c.def_id,
                 args: generic_args(&c.generics),
             };
-            let fields = check_fields(ctx, mid, c.fields, &self_ty, bag);
+            let fields = check_class_fields(ctx, mid, c.fields, bag);
             let mut computed_props = Vec::new();
             for cp in c.computed_props {
                 let sig = cp.getter_signature(mid, scope.package_id, &self_ty, &c.generics);
@@ -342,6 +281,8 @@ pub fn check_all_bodies(
         );
     }
 
+    let classes = hir_modules.values().flat_map(|m| &m.classes);
+    constants::classes::check(ctx, classes, bag);
     hir_modules
 }
 
@@ -457,11 +398,12 @@ fn check_standalone_expr(
     value
 }
 
-fn check_fields(
+/// The default of a class field runs for each new object, so any expression
+/// is allowed. Those of structs are constants and were checked with them.
+fn check_class_fields(
     ctx: &mut SemaContext,
     mid: ModuleId,
     fields: Vec<FieldInfo>,
-    self_ty: &Ty,
     bag: &mut DiagnosticBag,
 ) -> Vec<HirField> {
     fields
@@ -471,8 +413,7 @@ fn check_fields(
                 .default_expr
                 .as_ref()
                 .map(|e| check_standalone_expr(ctx, mid, e, Some(&f.ty), bag));
-            if matches!(self_ty, Ty::Class { .. })
-                && f.ty.is_noncopyable()
+            if f.ty.is_noncopyable()
                 && let Some(default) = &default_expr
                 && !crate::noncopyable::fresh_storage(default)
             {
@@ -488,20 +429,24 @@ fn check_fields(
                     ),
                 );
             }
-            HirField {
-                index: f.index,
-                name: f.name,
-                vis: f.vis,
-                is_var: f.is_var,
-                is_weak: f.is_weak,
-                ty: f.ty,
-                has_default: f.default_expr.is_some(),
-                default_const: f.default_const,
-                default_expr,
-                span: f.span,
-            }
+            hir_field(f, default_expr)
         })
         .collect()
+}
+
+fn hir_field(f: FieldInfo, default_expr: Option<HirExpr>) -> HirField {
+    HirField {
+        index: f.index,
+        name: f.name,
+        vis: f.vis,
+        is_var: f.is_var,
+        is_weak: f.is_weak,
+        ty: f.ty,
+        has_default: f.default_expr.is_some(),
+        default_const: f.default_const,
+        default_expr,
+        span: f.span,
+    }
 }
 
 fn check_function_body(
@@ -5879,9 +5824,9 @@ impl<'a> FnChecker<'a> {
                         .normalize(self.ctx, &p.ty.substitute(&subst, self_ty));
                     let default_hir = if let Some(cv) = &p.default_const {
                         HirExpr::from_const(cv, pty, span)
-                    } else if let Some(dexpr) = &p.default_expr {
-                        self.check_value(dexpr, Some(&pty))
                     } else {
+                        // Its declaration has the error, or this call stands
+                        // in a constant, which cannot call the function.
                         HirExpr {
                             kind: HirExprKind::Error,
                             ty: pty,

@@ -412,7 +412,7 @@ pub struct ModuleLetInfo {
 
 #[derive(Debug, Clone)]
 pub(crate) enum ConstantError {
-    Rejected(String),
+    Rejected(Span, String),
     /// A cycle, an expansion error, or a dependency on such a binding.
     Reported,
 }

@@ -41,14 +41,25 @@ pub enum ConstValue {
     String(String),
     Tuple(Vec<ConstValue>),
     Nil,
-    /// An empty collection with a contextual array element type.
-    EmptyArray,
-    /// An empty dictionary with contextual key and value types.
-    EmptyDict,
-    /// A payload-free case used as a parameter default.
+    /// The use supplies the element type, also when the list is empty.
+    Array(Vec<ConstValue>),
+    /// Entries in source order. A later duplicate key replaces an earlier one.
+    Dict(Vec<(ConstValue, ConstValue)>),
+    /// Every field, including those that took their default.
+    Struct {
+        struct_def: DefId,
+        parts: ConstParts,
+    },
+    /// A case without values.
     EnumUnit {
         enum_def: DefId,
         tag: u32,
+    },
+    /// A case with values. `.some(x)` is an `OptionalSome`.
+    EnumCase {
+        enum_def: DefId,
+        tag: u32,
+        parts: ConstParts,
     },
     /// Direct `Atomic(init)` module constructor (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`).
     ModuleAtomic {
@@ -60,6 +71,42 @@ pub enum ConstValue {
     },
     /// Keep every layer, including the distinction between .some(nil) and nil.
     OptionalSome(Box<ConstValue>),
+}
+
+/// The values in a struct or an enum case. The declared types let any module
+/// rebuild the value without the declaration: the arguments of the final type
+/// replace `params` in them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ConstParts {
+    pub params: Vec<TypeParamId>,
+    pub values: Vec<(Ty, ConstValue)>,
+}
+
+impl ConstParts {
+    /// Expressions for the values inside `ty`, a use of the declared type.
+    fn rebuild(&self, ty: &Ty, span: Span) -> Vec<HirExpr> {
+        let args = ty.nominal_args();
+        let subst = self.params.iter().copied().zip(args).collect();
+        self.values
+            .iter()
+            .map(|(ty, value)| HirExpr::from_const(value, ty.substitute(&subst, None), span))
+            .collect()
+    }
+}
+
+impl ConstValue {
+    /// The values directly inside this one.
+    pub fn children(&self) -> Vec<&Self> {
+        match self {
+            Self::Tuple(items) | Self::Array(items) => items.iter().collect(),
+            Self::Dict(entries) => entries.iter().flat_map(|(k, v)| [k, v]).collect(),
+            Self::Struct { parts, .. } | Self::EnumCase { parts, .. } => {
+                parts.values.iter().map(|(_, value)| value).collect()
+            }
+            Self::OptionalSome(value) => vec![value],
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// Inferred sharing and cycle reachability facts for a nominal type (`guide/src/isolation-and-sending.md#value-sharing-with-send`).
@@ -1049,8 +1096,50 @@ impl HirExpr {
             ConstValue::FloatBits(bits) => HirExprKind::FloatLit(f64::from_bits(*bits)),
             ConstValue::String(s) => HirExprKind::StringLit(s.clone()),
             ConstValue::Nil => HirExprKind::NilLit,
-            ConstValue::EmptyArray => HirExprKind::ArrayLit(Vec::new()),
-            ConstValue::EmptyDict => HirExprKind::DictLit(Vec::new()),
+            ConstValue::Array(items) => {
+                let Ty::Array(element) = &ty else {
+                    return Self::error(span);
+                };
+                let items = items.iter();
+                HirExprKind::ArrayLit(
+                    items
+                        .map(|item| Self::from_const(item, (**element).clone(), span))
+                        .collect(),
+                )
+            }
+            ConstValue::Dict(entries) => {
+                let Ty::Dict(key, value) = &ty else {
+                    return Self::error(span);
+                };
+                let entries = entries.iter().map(|(k, v)| {
+                    (
+                        Self::from_const(k, (**key).clone(), span),
+                        Self::from_const(v, (**value).clone(), span),
+                    )
+                });
+                HirExprKind::DictLit(entries.collect())
+            }
+            ConstValue::Struct { struct_def, parts } => {
+                let args = parts.rebuild(&ty, span);
+                let target = CallTarget::StructInit {
+                    struct_def: *struct_def,
+                    type_args: ty.nominal_args(),
+                    supplied_fields: (0..args.len()).collect(),
+                };
+                return Self::call(target, args, ty, span);
+            }
+            ConstValue::EnumCase {
+                enum_def,
+                tag,
+                parts,
+            } => {
+                let args = parts.rebuild(&ty, span);
+                let target = CallTarget::EnumVariant {
+                    enum_def: *enum_def,
+                    tag: *tag,
+                };
+                return Self::call(target, args, ty, span);
+            }
             ConstValue::EnumUnit { enum_def, tag } => HirExprKind::EnumUnit {
                 enum_def: *enum_def,
                 tag: *tag,

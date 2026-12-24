@@ -638,6 +638,58 @@ func main() {
 }
 ```
 
+### What a constant can hold
+
+A constant is a value that you can write down completely. These are constants if all their
+parts are:
+
+- a literal of a number, Bool or text, `nil`, and a tuple
+- arithmetic on integers, comparisons with `==` and `!=`, conversions such as `UInt8(7)`, and `Int.max`
+- the name of another module constant, also `settings.pageSize` from an imported module
+- a list and a dictionary
+- an enum case with its values
+- a struct with its generated initializer, including the defaults of omitted fields
+
+The same rule applies to module constants and to the defaults of
+[struct fields](structs-and-classes.md#defaults-of-struct-fields) and
+[parameters](functions-and-closures.md). A module constant is built again
+at each read, so for now it cannot contain a list or a dictionary with elements. Return
+such a table from a function, and keep the result in a variable if you read it in a loop.
+
+```finch
+struct Limit { let most: Int = 5; let name: String = "usual" }
+
+let strict = Limit(most: 1)
+
+func open(path: String, limit: Limit = strict, sizes: [Int] = [180, 360]) -> Int {
+    limit.most + sizes.count
+}
+
+func main() {
+    precondition(open(path: "a.txt") == 3)
+}
+```
+
+A constant cannot run code. **Reject** a call of a function, a struct with an `init` that you
+wrote, a class, an actor and a closure. The message points at that part:
+
+```finch,compile_fail
+struct Limit { let most: Int = 5 }
+func measured() -> Int { 7 }
+
+let strict = Limit(most: measured())
+```
+
+```text
+error[E0405]: module-level `let strict` must be a compile-time constant, `Atomic(...)`, or `Service<State>()`
+  | `measured` is a function, and a constant cannot run code
+```
+
+The keys of a dictionary need generated `Equatable` and `Hashable`, because your own `equals`
+and `hash` are code too. A constant can have at most 10,000 parts and 64 levels.
+
+### State of the process
+
 A module atomic lives for the process. Borrow it in place, including
 from an `onExit` action. Moving it out of the module is an error. Finch
 rejects mutable globals and top-level mutexes. Pass a mutex as a borrowed

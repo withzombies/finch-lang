@@ -511,7 +511,7 @@ fn check_module_level_state(
             }
 
             // Allowed form 2: `Send` compile-time constant expression!
-            if ml.const_val.is_some() {
+            if ml.const_val.is_some() && info.const_error.is_none() {
                 if !ml.ty.is_error() && !is_ty_send(ctx, &ml.ty, &empty_where) {
                     bag.emit(
                         Diagnostic::error(format!(
@@ -574,12 +574,13 @@ fn check_module_level_state(
                 continue;
             }
 
-            let reason = match &info.const_error {
+            let (span, reason) = match &info.const_error {
                 Some(ConstantError::Reported) => continue,
-                Some(ConstantError::Rejected(message)) => message.as_str(),
-                None => {
-                    "runtime expressions, I/O, fallible setup, and task creation are not allowed in module initializers"
-                }
+                Some(ConstantError::Rejected(span, message)) => (*span, message.as_str()),
+                None => (
+                    ml.init.span,
+                    "runtime expressions, I/O, fallible setup, and task creation are not allowed in module initializers",
+                ),
             };
             bag.emit(
                 Diagnostic::error(format!(
@@ -587,7 +588,7 @@ fn check_module_level_state(
                     ml.name
                 ))
                 .with_code("E0405")
-                .with_primary_label(ml.init.span, reason),
+                .with_primary_label(span, reason),
             );
         }
     }

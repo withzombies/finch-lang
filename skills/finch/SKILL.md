@@ -144,9 +144,12 @@ Details that commonly cost a compile:
 - `?` never converts errors. Give each layer an error enum and use
   `.mapError { e in AppError.io(e) }?`.
 - An ignored `Result` compiles. Only `finch lint` reports it.
-- Default arguments, struct field defaults and module constants must be
-  compile-time constants. `[]` and `[:]` work. `[1]` and most calls are rejected. Pass the
-  value when you build it. Class and actor fields accept them.
+- Default arguments and struct field defaults must be constants: literals, lists,
+  dictionaries, enum cases and structs with the generated initializer. Calls of functions,
+  a handwritten `init`, classes and closures are rejected (E0301). Pass the value when you
+  build it. Class and actor fields take any expression, which runs for each object.
+- A module `let` takes the same constants, but no list or dictionary with elements yet
+  (E0405). Return the table from a function.
 - Writing an `init` for a struct removes its generated initializer and
   `copy`. Prefer a `static func` that builds the value.
 - Join patterns with `|`, as in `case .a | .b => 1`. A comma is an error.

@@ -140,7 +140,7 @@ fn invalid_literals_are_diagnosed_instead_of_wrapping_or_panicking() {
         "func f(_ n: Int = 340282366920938463463374607431768211455) -> Int { n }",
         "struct S { let n: Int = 340282366920938463463374607431768211455 }",
     ] {
-        verify(source, Some(("E0301", "overflows")));
+        verify(source, Some(("E0347", "overflows")));
     }
 }
 
@@ -462,15 +462,13 @@ fn module_bindings_can_refer_to_recursive_type_graphs_during_recovery() {
         &valid.replace("let value = 1", "let value = }"),
         Some(("E0106", "expected expression")),
     );
+    // Each type contains itself, but the values end.
     for source in [
         "enum Tree { case nodes([Tree]) }\nlet root: Tree = .nodes([])",
         "struct Tree { let children: [Tree] }\nlet root = Tree(children: [])",
         "enum Branch { case children([Node]) }\nstruct Node { let branch: Branch }\nlet root: Branch = .children([])",
     ] {
-        verify(
-            &format!("{source}\nfunc main() {{}}"),
-            Some(("E0405", "must be a compile-time constant")),
-        );
+        verify(&format!("{source}\nfunc main() {{ let _ = root }}"), None);
     }
 }
 
@@ -483,16 +481,12 @@ fn empty_collections_are_constant_defaults() {
          func main() { print(size() + Shelf().counts.count) }",
         None,
     );
-    verify(
-        "struct Shelf { let counts: [String: Int] = [\"wren\": 1] }\nfunc main() {}",
-        Some(("E0301", "must be a compile-time constant")),
-    );
 }
 
 #[test]
 fn a_revisited_definition_does_not_hide_a_mutex() {
     for source in [
-        "enum State { case waiting([State])\ncase ready(Mutex<Int>) }\nlet root: State = .waiting([])",
+        "enum State { case waiting([State])\ncase ready(Mutex<Int>) }\nfunc make() -> State { .waiting([]) }\nlet root: State = make()",
         "struct Box<T> { let value: T }\nlet pair = (Box(value: Mutex(1)), Box(value: 2))",
     ] {
         verify(
