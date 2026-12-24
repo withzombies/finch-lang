@@ -147,7 +147,9 @@ fn a_million_mutexes_one_after_another_need_no_memory() {
     let (out, peak) = run_watched(&binary, &[]);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1000000");
-    assert!(peak < 40_000, "peak={peak} KiB");
+    // Linux on arm64 needs up to 42,000 for the program alone. Mutexes that stay
+    // would take more than 60,000.
+    assert!(peak < 48_000, "peak={peak} KiB");
 }
 
 #[test]

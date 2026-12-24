@@ -354,7 +354,7 @@ fn only_the_last_child_before_a_wait_can_share_the_stack() {
     assert_eq!(flags("overlaps"), [false]);
     assert_eq!(flags("between"), [false, false]);
     assert_eq!(flags("unread"), [true]);
-    let out = common::run_bounded(&mut Command::new(binary), Duration::from_secs(15));
+    let out = common::run_bounded(&mut Command::new(binary), common::PROGRAM_LIMIT);
     assert_eq!(out.stdout, b"28\n", "{out:?}");
 }
 
@@ -457,7 +457,7 @@ fn placement_preserves_overlap_failures_context_and_cleanup() {
     let expected = "2\nerr(\"stop\")\nerr(\"stop\")\nfalse\n0 2\neast west none\n21\n";
     for release in [false, true] {
         let (_dir, binary) = common::build_finch_profile("behavior", BEHAVIOR, release);
-        let out = common::run_bounded(&mut Command::new(binary), Duration::from_secs(15));
+        let out = common::run_bounded(&mut Command::new(binary), common::PROGRAM_LIMIT);
         assert!(out.status.success(), "release={release}: {out:?}");
         assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
     }
@@ -561,7 +561,7 @@ fn a_claimed_child_behaves_like_a_scheduled_one() {
     for release in [false, true] {
         let (_dir, binary) = common::build_finch_profile("claims", CLAIMS, release);
         for _ in 0..20 {
-            let out = common::run_bounded(&mut Command::new(&binary), Duration::from_secs(15));
+            let out = common::run_bounded(&mut Command::new(&binary), common::PROGRAM_LIMIT);
             assert!(out.status.success(), "release={release}: {out:?}");
             assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
         }
