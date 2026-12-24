@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use finch_diagnostics::{BytePos, FileId, Span};
 use finch_sema::collect::DefKind;
-use finch_sema::hir::{HirAssignTarget, HirModule};
+use finch_sema::hir::HirAssignTarget;
 use finch_sema::visit::{self, Visitor};
 use finch_sema::{
     CallTarget, DefId, HirExpr, HirExprKind, HirFunction, HirLocal, HirPatternKind, HirStmt,
@@ -16,10 +16,10 @@ use finch_syntax::ast::{ComputedPropDecl, DeclKind, FieldDecl, Ident, ImplItem};
 
 use crate::analysis::references::{TypeNames, occurrences, resolve_type_name};
 use crate::analysis::{
-    ast_name_span_for_decl, find_declared_local, find_enclosing_function, find_innermost_expr,
-    find_pattern_at_offset, ident_at_offset, in_test_body, resolve_call_target_def,
-    resolve_module_qualifier, resolve_qualified_def, resolve_visible_type, span_contains_inclusive,
-    span_covers, span_to_location,
+    ast_name_span_for_decl, checked_function, find_declared_local, find_enclosing_function,
+    find_innermost_expr, find_pattern_at_offset, ident_at_offset, in_test_body,
+    resolve_call_target_def, resolve_module_qualifier, resolve_qualified_def, resolve_visible_type,
+    span_contains_inclusive, span_covers, span_to_location,
 };
 use crate::position::{span_to_range, utf16_to_byte_pos};
 use crate::protocol::{DocumentHighlight, Location, Position};
@@ -249,7 +249,7 @@ pub fn definition_location(snap: &AnalysisSnapshot, target: &SymbolTarget) -> Op
             if let Some(loc) = snap.external_def_locations.get(def_id) {
                 return Some(loc.clone());
             }
-            let info = snap.ctx.defs.get(def_id)?;
+            let info = snap.def_by_id(*def_id)?;
             // Guard against synthetic zero-width external/prelude spans never mapping to byte 0 of FileId(0).
             if info.span.is_empty()
                 && info.span.start.raw() == 0
@@ -286,7 +286,7 @@ pub(super) fn declaration_span(snap: &AnalysisSnapshot, target: &SymbolTarget) -
             let local = find_local_decl_in_package(snap, *func_def, *local_id)?;
             return Some(local.span).filter(|span| !span.is_dummy());
         }
-        SymbolTarget::Def(def_id) => snap.ctx.defs.get(def_id)?.span,
+        SymbolTarget::Def(def_id) => snap.def_by_id(*def_id)?.span,
         SymbolTarget::Field {
             owner_def,
             field_index,
@@ -597,7 +597,7 @@ fn resolve_in_hir_expr(
                     Some((enum_case(snap, *enum_def, *tag), span))
                 }
                 other => {
-                    let def_id = resolve_call_target_def(&snap.ctx, other)?;
+                    let def_id = resolve_call_target_def(snap, other)?;
                     // In qualified calls like `stats.weightedSum(...)` or `stats.Accumulator.new(...)`,
                     // resolve the specific segment under the cursor (`stats` -> module, `Accumulator` -> type,
                     // `new`/`weightedSum` -> function/method).
@@ -737,11 +737,7 @@ fn find_def(
     spans: [Span; 2],
     kind: impl Fn(DefKind) -> bool,
 ) -> Option<DefId> {
-    snap.ctx
-        .defs
-        .iter()
-        .find(|(_, info)| kind(info.kind) && spans.contains(&info.span))
-        .map(|(&def_id, _)| def_id)
+    snap.find_def_at_spans(spans, kind)
 }
 
 const fn is_function(kind: DefKind) -> bool {
@@ -760,11 +756,8 @@ pub(super) fn find_local_decl_in_package(
     func_def: DefId,
     local_id: LocalId,
 ) -> Option<&HirLocal> {
-    snap.hir_modules
-        .values()
-        .flat_map(HirModule::callables)
-        .filter(|func| func.def_id == func_def)
-        .find_map(|func| find_declared_local(func, |local| local.id == local_id))
+    checked_function(snap, func_def)
+        .and_then(|func| find_declared_local(func, |local| local.id == local_id))
 }
 
 fn preceding_qualifier(src: &str, ident_start: usize) -> Option<String> {

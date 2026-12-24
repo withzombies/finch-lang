@@ -6,13 +6,17 @@ pub mod diagnostics;
 pub mod goto;
 pub mod hover;
 pub mod inlay;
+pub(crate) mod member_lookup;
 mod references;
 pub mod signature;
 pub mod symbols;
 
 use finch_diagnostics::{BytePos, FileId, SourceFile, Span};
 use finch_sema::collect::{FuncSig, SemaContext, StructInfo};
-pub use finch_sema::presentation::{builtin_properties_for_ty, format_func_sig, format_param_sig};
+pub use finch_sema::presentation::{
+    builtin_properties_for_ty, format_func_sig, format_param_sig, native_doc_for_def,
+    native_doc_for_enum_case,
+};
 use finch_sema::visit::{self, Visitor};
 use finch_sema::{
     CallTarget, DefId, HirExpr, HirExprKind, HirFunction, HirLocal, HirParam, HirPattern,
@@ -127,7 +131,7 @@ pub const fn is_ident_continue(b: u8) -> bool {
 
 /// Finds the checked declaration, including inferred parameter ownership.
 fn checked_function(snap: &AnalysisSnapshot, def_id: DefId) -> Option<&HirFunction> {
-    let module_id = snap.ctx.defs.get(&def_id)?.module_id;
+    let module_id = snap.def_by_id(def_id)?.module_id;
     let module = snap.hir_modules.get(&module_id)?;
     module.callables().find(|f| f.def_id == def_id)
 }
@@ -262,65 +266,6 @@ pub fn format_markdown_hover(signature: &str, doc: Option<&str>, extra: Option<&
     out
 }
 
-/// Returns a brief built-in doc string for well-known prelude/stdlib declarations.
-pub fn well_known_doc(wk: WellKnown) -> Option<&'static str> {
-    match wk {
-        WellKnown::Sequence => Some("A source that supplies a cursor with `iter()`."),
-        WellKnown::SequenceIterMethod => Some(
-            "Opens a new position on a collection. Calling `iter()` on a cursor returns the same position without advancing it.",
-        ),
-        WellKnown::Iterable => {
-            Some("A source that can be traversed by `for` or opened inside `withCursor`.")
-        }
-        WellKnown::IterableCursorMethod => {
-            Some("Opens a cursor whose workers belong to the supplied scope.")
-        }
-        WellKnown::IterableWithCursorMethod => {
-            Some("Runs a closure with a cursor and drains any traversal workers before returning.")
-        }
-        WellKnown::Cursor => Some("A task-local position. Aliases advance the same cursor."),
-        WellKnown::CursorNextMethod => {
-            Some("Advances by one item and returns `nil` after exhaustion.")
-        }
-        WellKnown::Print => Some("Writes a formatted value followed by a newline to stdout."),
-        WellKnown::Assert => Some("Checks a debug assertion condition; traps if false."),
-        WellKnown::Precondition => {
-            Some("Checks an invariant condition in all builds; traps if false.")
-        }
-        WellKnown::Scoped | WellKnown::ScopedAcquire => {
-            Some("Runs a body with a guaranteed non-suspending, bounded `onExit:` cleanup action.")
-        }
-        WellKnown::WithScope => Some(
-            "Creates a structured concurrency `Scope`; drains all child tasks before returning.",
-        ),
-        WellKnown::Send => {
-            Some("Compiler-derived marker trait for values that can safely cross task boundaries.")
-        }
-        WellKnown::Drop => {
-            Some("Deterministic finalizer run once on final strong release for acyclic classes.")
-        }
-        WellKnown::Scope => {
-            Some("Structured concurrency scope owning spawned child tasks and services.")
-        }
-        WellKnown::Mutex => {
-            Some("Data-owning mutual exclusion lock. Use `read`, `update`, or `withLock`.")
-        }
-        WellKnown::Service => {
-            Some("Typed handle to an actor-like owner task started with `scope.serve(handle)`.")
-        }
-        WellKnown::Atomic => {
-            Some("Lock-free atomic `Int` counter (`read()`, `add(_:)`, `fetchAdd(_:)`).")
-        }
-        WellKnown::Result => {
-            Some("Fallible result `Result<T, E>` with `.ok(T)` and `.err(E)`. Propagate with `?`.")
-        }
-        WellKnown::Optional => Some("Optional value `T?` with `.some(T)` and `.none` (`nil`)."),
-        WellKnown::Never => Some("Uninhabited empty enum used for impossible error types."),
-        WellKnown::Field => Some("Decoded field presence `Field<T>`: `.missing` or `.present(T)`."),
-        _ => None,
-    }
-}
-
 /// Methods available through generic bounds, including defaults, supertraits
 /// and associated types. Completion and signature help use the same selectors.
 pub fn bound_methods<'a>(
@@ -356,9 +301,9 @@ pub fn bound_methods<'a>(
         .collect()
 }
 
-/// A ranges extension is a public function called with an implicit source.
-/// Keep the real DefId and source span for docs and navigation, while hiding
-/// that source in the editor's call signature.
+/// Entry bridges from `import ranges` (`Sequence.view()` and integer
+/// `Range.reversed()`). Adapters and terminals on `View`, `ReversibleView`,
+/// and `Stream` are ordinary inherent methods.
 pub fn range_methods(
     snap: &AnalysisSnapshot,
     module: ModuleId,
@@ -393,7 +338,7 @@ pub fn range_methods(
                 }
                 (formal, actual) => bind(formal, actual),
             }
-            let specialize = |ty: &Ty| env.normalize(&snap.ctx, &ty.substitute(&bindings, None));
+            let specialize = |t: &Ty| env.normalize(&snap.ctx, &t.substitute(&bindings, None));
             sig.name = name.into();
             sig.params = rest.to_vec();
             sig.generics.retain(|p| !bindings.contains_key(&p.id));
@@ -468,16 +413,23 @@ pub fn find_innermost_expr(
         offset,
         locals: func.locals.iter().collect(),
         best: None,
+        best_locals: None,
     };
     visit::visit_block(func.body.as_ref()?, &mut search);
-    search.best
+    let (expr, _) = search.best?;
+    let locals = search.best_locals.unwrap_or(search.locals);
+    Some((expr, locals))
 }
 
 struct InnermostExpr<'a> {
     file: FileId,
     offset: BytePos,
     locals: Vec<&'a HirLocal>,
-    best: Option<(&'a HirExpr, Vec<&'a HirLocal>)>,
+    /// Winning expression together with `self.locals.len()` at the point it matched.
+    best: Option<(&'a HirExpr, usize)>,
+    /// Snapshot of `self.locals`, populated lazily when unwinding a closure scope
+    /// that contains the winning match.
+    best_locals: Option<Vec<&'a HirLocal>>,
 }
 
 impl<'a> Visitor<'a> for InnermostExpr<'a> {
@@ -485,7 +437,7 @@ impl<'a> Visitor<'a> for InnermostExpr<'a> {
         let here = |span| span_covers(span, self.file, self.offset);
         if here(expr.span) || matches!(expr.kind, HirExprKind::Move { marker, .. } if here(marker))
         {
-            let replace = match &self.best {
+            let replace = match self.best {
                 None => true,
                 // A generated default or variadic pack borrows the function
                 // call's span. Keep the selector, still visiting actual arguments.
@@ -511,13 +463,17 @@ impl<'a> Visitor<'a> for InnermostExpr<'a> {
                 Some((prev, _)) => expr.span.len() <= prev.span.len(),
             };
             if replace {
-                self.best = Some((expr, self.locals.clone()));
+                self.best = Some((expr, self.locals.len()));
+                self.best_locals = None;
             }
         }
         if let HirExprKind::Closure { locals, .. } = &expr.kind {
             let enclosing = self.locals.len();
             self.locals.extend(locals);
             visit::walk_expr(expr, self);
+            if self.best_locals.is_none() && self.best.is_some_and(|(_, depth)| depth > enclosing) {
+                self.best_locals = Some(self.locals.clone());
+            }
             self.locals.truncate(enclosing);
             return false;
         }
@@ -652,6 +608,8 @@ pub fn resolve_visible_type(
     }
     if let Some(prelude) = ctx.modules.get(&ModuleId::PRELUDE)
         && let Some(&def_id) = prelude.types.get(name)
+        && (ctx.defs.get(&def_id).is_some_and(|d| d.vis.is_pub())
+            || ctx.is_trusted_stdlib_module(module_id))
     {
         return Some(def_id);
     }
@@ -731,8 +689,8 @@ pub fn call_target_def(target: &CallTarget) -> Option<DefId> {
 }
 
 /// Resolves the [`DefId`] for any [`CallTarget`], including [`CallTarget::ExternalFfi`]
-/// calls resolved via their unique `ffi_c_symbol` in `ctx.funcs`.
-pub fn resolve_call_target_def(ctx: &SemaContext, target: &CallTarget) -> Option<DefId> {
+/// calls resolved via the snapshot's O(1) `ffi_funcs_by_symbol` index.
+pub fn resolve_call_target_def(snap: &AnalysisSnapshot, target: &CallTarget) -> Option<DefId> {
     if let Some(def_id) = call_target_def(target) {
         return Some(def_id);
     }
@@ -742,14 +700,7 @@ pub fn resolve_call_target_def(ctx: &SemaContext, target: &CallTarget) -> Option
         ..
     } = target
     {
-        return ctx
-            .funcs
-            .iter()
-            .find(|(_, sig)| {
-                sig.module_id == *module_id
-                    && sig.ffi_c_symbol.as_deref() == Some(c_symbol.as_str())
-            })
-            .map(|(&def_id, _)| def_id);
+        return snap.ffi_func_def(*module_id, c_symbol);
     }
     None
 }

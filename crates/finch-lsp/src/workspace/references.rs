@@ -9,7 +9,7 @@ use finch_bindgen::{FinchManifest, WorkspaceSection, is_workspace_only_manifest}
 use finch_sema::collect::DefKind;
 
 use super::{
-    AnalysisSnapshot, PackageRootKey, Workspace, apply_overlays_to_package,
+    AnalysisSnapshot, OverlayView, PackageRootKey, Workspace, apply_overlays_to_package,
     canonical_or_normalized, find_enclosing_workspace, load_bounded_directory_input,
     read_single_file_source, resolve_dep_dir,
 };
@@ -35,7 +35,7 @@ struct Declaration {
 fn declaration(snap: &AnalysisSnapshot, target: &SymbolTarget) -> Option<Declaration> {
     let (owner, kind, name) = match target {
         SymbolTarget::Def(id) => {
-            let info = snap.ctx.defs.get(id)?;
+            let info = snap.def_by_id(*id)?;
             (*id, Kind::Definition(info.kind), &info.name)
         }
         SymbolTarget::EnumCase {
@@ -61,7 +61,7 @@ fn declaration(snap: &AnalysisSnapshot, target: &SymbolTarget) -> Option<Declara
         }
         SymbolTarget::Local { .. } | SymbolTarget::Module(_) => return None,
     };
-    let info = snap.ctx.defs.get(&owner)?;
+    let info = snap.def_by_id(owner)?;
     if !info.vis.is_pub()
         || info.span.is_dummy()
         || snap.embedded_stdlib_files.contains(&info.span.file)
@@ -196,9 +196,10 @@ impl Workspace {
     /// Reuse the loader's boundaries and overlays without analyzing imports,
     /// binding Rust crates or compiling every dependent in a large workspace.
     fn mentions(&self, key: &PackageRootKey, name: &str) -> bool {
+        let overlays = OverlayView::from_open_docs(&self.open_docs);
         match key {
             PackageRootKey::ManifestStandalone { canonical_file, .. } => {
-                read_single_file_source(canonical_file, &self.open_docs, None)
+                read_single_file_source(canonical_file, &overlays, None)
                     .1
                     .contains(name)
             }
@@ -208,13 +209,7 @@ impl Workspace {
                 ..
             } => {
                 let mut input = load_bounded_directory_input(source_root, "main", *has_src_dir);
-                apply_overlays_to_package(
-                    source_root,
-                    "main",
-                    *has_src_dir,
-                    &mut input,
-                    &self.open_docs,
-                );
+                apply_overlays_to_package(source_root, "main", *has_src_dir, &mut input, &overlays);
                 input
                     .modules
                     .iter()

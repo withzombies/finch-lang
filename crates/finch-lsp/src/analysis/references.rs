@@ -240,7 +240,7 @@ impl Uses<'_> {
             }
             HirExprKind::Call {
                 target, receiver, ..
-            } if resolve_call_target_def(&self.snap.ctx, target) == Some(wanted) => {
+            } if resolve_call_target_def(self.snap, target) == Some(wanted) => {
                 // The receiver may contain the same name.
                 let mut after = expr.span;
                 if let Some(receiver) = receiver

@@ -9,11 +9,17 @@ use finch_diagnostics::{BytePos, FileId};
 use finch_sema::collect::{EnumInfo, FuncSig, SemaContext};
 use finch_sema::{DefId, IntKind, ModuleId, Ty, WellKnown};
 
+use crate::analysis::member_lookup::{
+    MethodSource, ReceiverPatchMode, ReceiverQuery, enum_cases_for_type, has_receiver_before_dot,
+    instance_methods_on_ty, preceding_dot_ident_before_recv, resolve_receiver_ty,
+    static_inherent_methods, static_primitive_methods, trailing_ident_before,
+    unwrap_optional_chain_ty, visible_synthesized_copy,
+};
 use crate::analysis::{
-    FINCH_KEYWORDS, STDLIB_MODULES, builtin_method_key, builtin_properties_for_ty,
-    find_enclosing_function, find_innermost_expr, format_func_sig, format_struct_copy_sig,
-    hir_ty_at_offset, in_test_body, is_ident_continue, is_visible_from, lookup_ident_ty,
-    resolve_module_qualifier, resolve_qualified_def, resolve_visible_type, well_known_doc,
+    FINCH_KEYWORDS, STDLIB_MODULES, builtin_properties_for_ty, find_enclosing_function,
+    find_innermost_expr, format_func_sig, format_struct_copy_sig, in_test_body, is_ident_continue,
+    is_visible_from, lookup_ident_ty, native_doc_for_def, native_doc_for_enum_case,
+    resolve_module_qualifier, resolve_qualified_def, resolve_visible_type,
 };
 use crate::position::utf16_pos_to_byte_offset_str;
 use crate::protocol::{
@@ -239,21 +245,12 @@ fn classify_trigger(text: &str, cursor_byte: usize) -> CompletionTrigger {
         };
 
         // Determine if there is a receiver expression immediately before the dot.
-        let mut recv_scan = receiver_end;
-        while recv_scan > 0 && matches!(bytes[recv_scan - 1], b' ' | b'\t') {
-            recv_scan -= 1;
-        }
-        if recv_scan > 0 {
-            let prev_byte = bytes[recv_scan - 1];
-            let has_receiver = is_ident_continue(prev_byte)
-                || matches!(prev_byte, b')' | b']' | b'"' | b'?' | b'!');
-            if has_receiver {
-                return CompletionTrigger::DotMember {
-                    dot_offset: receiver_end,
-                    is_optional_chain,
-                    prefix,
-                };
-            }
+        if has_receiver_before_dot(before, receiver_end) {
+            return CompletionTrigger::DotMember {
+                dot_offset: receiver_end,
+                is_optional_chain,
+                prefix,
+            };
         }
         return CompletionTrigger::LeadingDot { prefix };
     }
@@ -265,17 +262,19 @@ struct DotCollector<'a> {
     ctx: &'a SemaContext,
     snap: &'a AnalysisSnapshot,
     mod_id: ModuleId,
+    in_test: bool,
     prefix_lower: String,
     seen: HashSet<String>,
     items: Vec<CompletionItem>,
 }
 
 impl<'a> DotCollector<'a> {
-    fn new(snap: &'a AnalysisSnapshot, mod_id: ModuleId, prefix: &str) -> Self {
+    fn new(snap: &'a AnalysisSnapshot, mod_id: ModuleId, in_test: bool, prefix: &str) -> Self {
         Self {
             ctx: &snap.ctx,
             snap,
             mod_id,
+            in_test,
             prefix_lower: prefix.to_ascii_lowercase(),
             seen: HashSet::new(),
             items: Vec::new(),
@@ -307,7 +306,7 @@ impl<'a> DotCollector<'a> {
                     .get(&sig.def_id)
                     .map(String::as_str)
             })
-            .or_else(|| WellKnown::from_def_id(sig.def_id).and_then(well_known_doc))
+            .or_else(|| native_doc_for_def(self.ctx, sig.def_id))
             .map(MarkupContent::markdown);
         let key = format!("fn:{}", sig.callable_key.selector_string());
         let sort_text = format!("{sort_group}_{label}");
@@ -388,10 +387,7 @@ impl<'a> DotCollector<'a> {
                     },
                 );
             }
-            if let Some(st) = self.ctx.structs.get(&def_id)
-                && let Some(ops) = &st.synthesized_ops
-                && is_visible_from(ops.vis, st.module_id, self.mod_id)
-            {
+            if let Some(st) = visible_synthesized_copy(self.ctx, receiver_ty, self.mod_id) {
                 let sig = format_struct_copy_sig(self.ctx, st, self.mod_id);
                 self.push_item(
                     "fn:copy".to_string(),
@@ -405,45 +401,20 @@ impl<'a> DotCollector<'a> {
                     },
                 );
             }
-
-            // 4. Inherent instance methods on nominal type (user structs/classes/enums + stdlib opaques).
-            if let Some(methods) = self.ctx.inherent_methods.get(&def_id) {
-                for &m_id in methods {
-                    if let Some(sig) = self.ctx.funcs.get(&m_id)
-                        && !sig.is_static
-                        && is_visible_from(sig.vis, sig.module_id, self.mod_id)
-                    {
-                        self.push_func_sig(sig, CompletionItemKind::Method, "1");
-                    }
-                }
-            }
-
-            // 5. Trait conformance methods implemented for this nominal type.
-            for conf in &self.ctx.conformances {
-                if conf.target_ty.nominal_def() == Some(def_id) {
-                    for &m_id in conf.method_impls.values() {
-                        if let Some(sig) = self.ctx.funcs.get(&m_id)
-                            && !sig.is_static
-                            && sig.name != "drop"
-                        {
-                            self.push_func_sig(sig, CompletionItemKind::Method, "2");
-                        }
-                    }
-                }
-            }
         }
 
-        // 6. Built-in methods on primitive/container types (`String`, `Array`, `Dict`, `Set`, `Int`, `Result`, `Optional`).
-        if let Some(key) = builtin_method_key(receiver_ty)
-            && let Some(methods) = self.ctx.builtin_methods.get(key)
+        // 4. Inherent instance methods, O(1)-indexed trait conformances, and built-in methods.
+        for (source, sig) in
+            instance_methods_on_ty(self.snap, self.mod_id, self.in_test, receiver_ty, true)
         {
-            for &m_id in methods {
-                if let Some(sig) = self.ctx.funcs.get(&m_id)
-                    && !sig.is_static
-                {
-                    self.push_func_sig(sig, CompletionItemKind::Method, "1");
-                }
+            if source == MethodSource::Conformance && sig.name == "drop" {
+                continue;
             }
+            let group = match source {
+                MethodSource::Inherent | MethodSource::Builtin => "1",
+                MethodSource::Conformance => "2",
+            };
+            self.push_func_sig(sig, CompletionItemKind::Method, group);
         }
     }
 
@@ -480,7 +451,7 @@ impl<'a> DotCollector<'a> {
         }
 
         for (name, &def_id) in &scope.types {
-            let Some(info) = self.ctx.defs.get(&def_id) else {
+            let Some(info) = self.snap.def_by_id(def_id) else {
                 continue;
             };
             if !same_mod && !info.vis.is_pub() {
@@ -491,7 +462,7 @@ impl<'a> DotCollector<'a> {
                 .snap
                 .doc_for_span(info.span)
                 .or_else(|| self.snap.external_def_docs.get(&def_id).map(String::as_str))
-                .or_else(|| WellKnown::from_def_id(def_id).and_then(well_known_doc))
+                .or_else(|| native_doc_for_def(self.ctx, def_id))
                 .map(MarkupContent::markdown);
             self.push_item(
                 format!("type:{name}"),
@@ -505,9 +476,9 @@ impl<'a> DotCollector<'a> {
     }
 
     fn collect_static_type_members(&mut self, type_def: DefId) {
-        if let Some(en) = self.ctx.enums.get(&type_def) {
-            for case in &en.cases {
-                let detail = format_enum_case_detail(self.ctx, &en.name, case);
+        if let Some((enum_name, cases)) = enum_cases_for_type(self.snap, type_def) {
+            for case in cases {
+                let detail = format_enum_case_detail(self.ctx, enum_name, case);
                 let label = if case.payload.is_empty() {
                     case.name.clone()
                 } else {
@@ -521,6 +492,7 @@ impl<'a> DotCollector<'a> {
                         documentation: self
                             .snap
                             .doc_for_span(case.span)
+                            .or_else(|| native_doc_for_enum_case(enum_name, &case.name))
                             .map(MarkupContent::markdown),
                         ..CompletionItem::named(&case.name, CompletionItemKind::EnumMember, "0")
                     },
@@ -544,15 +516,14 @@ impl<'a> DotCollector<'a> {
             }
         }
 
-        if let Some(methods) = self.ctx.inherent_methods.get(&type_def) {
-            for &m_id in methods {
-                if let Some(sig) = self.ctx.funcs.get(&m_id)
-                    && sig.is_static
-                    && is_visible_from(sig.vis, sig.module_id, self.mod_id)
-                {
-                    self.push_func_sig(sig, CompletionItemKind::Method, "1");
-                }
-            }
+        for sig in static_inherent_methods(self.snap, self.mod_id, type_def) {
+            self.push_func_sig(sig, CompletionItemKind::Method, "1");
+        }
+    }
+
+    fn collect_static_primitive_members(&mut self, ident: &str) {
+        for sig in static_primitive_methods(self.snap, ident) {
+            self.push_func_sig(sig, CompletionItemKind::Method, "1");
         }
     }
 }
@@ -574,7 +545,7 @@ fn complete_dot_member(
     is_optional_chain: bool,
     prefix: &str,
 ) -> Vec<CompletionItem> {
-    let mut collector = DotCollector::new(dctx.snap, dctx.mod_id, prefix);
+    let mut collector = DotCollector::new(dctx.snap, dctx.mod_id, dctx.in_test, prefix);
 
     // Extract simple trailing identifier immediately before the dot, if any.
     let simple_recv_ident = trailing_ident_before(dctx.text, dot_offset);
@@ -601,11 +572,27 @@ fn complete_dot_member(
                 return collector.items;
             }
         }
-        // 3. Type qualifier (`File.`, `Listener.`, `Socket.`, `Result.`, user enum/struct static methods).
+        // 3. Type qualifier (`File.`, `Listener.`, `Socket.`, `Result.`, `String.`, `Float64.`, `Set.`).
         if let Some(type_def) =
             resolve_visible_type(&dctx.snap.ctx, dctx.mod_id, ident, dctx.in_test)
         {
             collector.collect_static_type_members(type_def);
+            if !collector.items.is_empty() {
+                sort_completion_items(&mut collector.items);
+                return collector.items;
+            }
+        }
+        if !dctx.file_id.is_some_and(|fid| {
+            lookup_ident_ty(
+                dctx.snap,
+                fid,
+                dctx.mod_id,
+                BytePos::new(dot_offset.saturating_sub(1) as u32),
+                ident,
+            )
+            .is_some()
+        }) {
+            collector.collect_static_primitive_members(ident);
             if !collector.items.is_empty() {
                 sort_completion_items(&mut collector.items);
                 return collector.items;
@@ -660,17 +647,24 @@ fn complete_dot_member(
     }
 
     // 5. Resolve receiver expression `Ty` (current HIR -> patched-source HIR -> local/param lookup).
-    if let Some(raw_ty) =
-        resolve_receiver_ty(dctx, dot_offset, simple_recv_ident.as_deref(), prefix)
-    {
-        let effective_ty = if is_optional_chain {
-            match raw_ty {
-                Ty::Optional(inner) => *inner,
-                other => other,
-            }
-        } else {
-            raw_ty
-        };
+    let query = ReceiverQuery {
+        workspace: dctx.workspace,
+        snap: dctx.snap,
+        last_good: dctx.last_good,
+        uri: dctx.uri,
+        text: dctx.text,
+        file_id: dctx.file_id,
+        mod_id: dctx.mod_id,
+    };
+    if let Some(raw_ty) = resolve_receiver_ty(
+        &query,
+        dot_offset,
+        simple_recv_ident.as_deref(),
+        ReceiverPatchMode::DotPrefix {
+            prefix_len: prefix.len(),
+        },
+    ) {
+        let effective_ty = unwrap_optional_chain_ty(raw_ty, is_optional_chain);
         collector.collect_type_members(&effective_ty, simple_recv_ident.as_deref() == Some("self"));
         for sig in super::bound_methods(
             dctx.snap,
@@ -694,107 +688,6 @@ fn complete_dot_member(
 
     sort_completion_items(&mut collector.items);
     collector.items
-}
-
-fn resolve_receiver_ty(
-    dctx: &DotContext<'_>,
-    dot_offset: usize,
-    simple_ident: Option<&str>,
-    prefix: &str,
-) -> Option<Ty> {
-    let probe_pos = super::receiver_end(dctx.text, dot_offset);
-
-    // Strategy A: Current snapshot HIR at the receiver's end.
-    if let Some(fid) = dctx.file_id
-        && let Some(ty) = hir_ty_at_offset(dctx.snap, fid, probe_pos)
-    {
-        return Some(ty);
-    }
-
-    // Strategy B: Patch out the incomplete `.` (and `?.` + trailing partial ident) with spaces
-    // so the expression before the dot parses and type-checks cleanly!
-    if let Some(patched) = build_dot_patched_source(dctx.text, dot_offset, prefix.len())
-        && let Some(patched_snap) = dctx.workspace.probe_with_patched_text(dctx.uri, patched)
-        && let Some(fid) = patched_snap.file_id_for_uri(dctx.uri)
-        && let Some(ty) = hir_ty_at_offset(&patched_snap, fid, probe_pos)
-    {
-        return Some(ty);
-    }
-
-    // Strategy C: Look up simple receiver identifier in current or `last_good` enclosing function / module.
-    if let Some(ident) = simple_ident {
-        if let Some(fid) = dctx.file_id
-            && let Some(ty) = lookup_ident_ty(dctx.snap, fid, dctx.mod_id, probe_pos, ident)
-        {
-            return Some(ty);
-        }
-        if let Some(lg) = dctx.last_good
-            && let Some(lg_fid) = lg.file_id_for_uri(dctx.uri)
-        {
-            let lg_mod = lg.module_for_file(lg_fid).unwrap_or(lg.ctx.root_module);
-            if let Some(ty) = lookup_ident_ty(lg, lg_fid, lg_mod, probe_pos, ident) {
-                return Some(ty);
-            }
-        }
-    }
-
-    None
-}
-
-fn build_dot_patched_source(text: &str, dot_offset: usize, prefix_len: usize) -> Option<String> {
-    let bytes = text.as_bytes();
-    let start = dot_offset;
-    // Include `.` (or `?.`) and any trailing whitespace + partial identifier.
-    if start < bytes.len() && bytes[start] == b'?' {
-        // Optional chain `?.`: replace from `?` onward.
-    } else if start < bytes.len() && bytes[start] == b'.' {
-        // Regular `.`: replace from `.` onward.
-    } else {
-        return None;
-    }
-
-    let mut end = start;
-    if end < bytes.len() && bytes[end] == b'?' {
-        end += 1;
-    }
-    if end < bytes.len() && bytes[end] == b'.' {
-        end += 1;
-    }
-    while end < bytes.len() && matches!(bytes[end], b' ' | b'\t') {
-        end += 1;
-    }
-    end = (end + prefix_len).min(bytes.len());
-    if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
-        return None;
-    }
-
-    // Replace `[start..end]` with equal-length spaces to preserve all earlier byte offsets!
-    let mut patched = String::with_capacity(text.len());
-    patched.push_str(text.get(..start)?);
-    for _ in start..end {
-        patched.push(' ');
-    }
-    patched.push_str(text.get(end..)?);
-    Some(patched)
-}
-
-fn trailing_ident_before(text: &str, offset: usize) -> Option<String> {
-    let before = text.get(..offset)?.trim_end_matches([' ', '\t']);
-    let bytes = before.as_bytes();
-    if bytes.is_empty() || !is_ident_continue(bytes[bytes.len() - 1]) {
-        return None;
-    }
-    let mut start = bytes.len();
-    while start > 0 && is_ident_continue(bytes[start - 1]) {
-        start -= 1;
-    }
-    let ident = before.get(start..)?;
-    let first = ident.chars().next()?;
-    if first.is_ascii_alphabetic() || first == '_' {
-        Some(ident.to_string())
-    } else {
-        None
-    }
 }
 
 fn complete_import_module(
@@ -979,9 +872,7 @@ fn complete_identifiers(
     // 2. Local declarations, the prelude and public names in visible standard modules.
     let scope = snap.ctx.modules.get(&mod_id);
     let visible = |def_id| {
-        snap.ctx
-            .defs
-            .get(&def_id)
+        snap.def_by_id(def_id)
             .is_some_and(|d| is_visible_from(d.vis, d.module_id, mod_id))
     };
     let standard_imports = scope
@@ -1016,7 +907,7 @@ fn complete_identifiers(
                         let label = format_completion_callable_label(sig);
                         let doc = snap
                             .doc_for_span(sig.span)
-                            .or_else(|| WellKnown::from_def_id(def_id).and_then(well_known_doc))
+                            .or_else(|| native_doc_for_def(&snap.ctx, def_id))
                             .map(MarkupContent::markdown);
                         items.push(CompletionItem {
                             label,
@@ -1055,11 +946,9 @@ fn complete_identifiers(
             if seen.insert(format!("type:{name}")) {
                 let kind = def_completion_kind(&snap.ctx, def_id);
                 let doc = snap
-                    .ctx
-                    .defs
-                    .get(&def_id)
+                    .def_by_id(def_id)
                     .and_then(|d| snap.doc_for_span(d.span))
-                    .or_else(|| WellKnown::from_def_id(def_id).and_then(well_known_doc))
+                    .or_else(|| native_doc_for_def(&snap.ctx, def_id))
                     .map(MarkupContent::markdown);
                 items.push(CompletionItem {
                     detail: Some(type_kind_label(&snap.ctx, def_id).to_string()),
@@ -1205,34 +1094,4 @@ fn sort_completion_items(items: &mut [CompletionItem]) {
         let sb = b.sort_text.as_deref().unwrap_or(&b.label);
         sa.cmp(sb).then(a.label.cmp(&b.label))
     });
-}
-
-/// Given `... mod_name.TypeName.` where `dot_offset` points at the trailing `.`,
-/// returns `Some("mod_name")`.
-fn preceding_dot_ident_before_recv(text: &str, dot_offset: usize, recv_len: usize) -> Option<&str> {
-    let bytes = text.as_bytes();
-    let mut end = dot_offset.min(bytes.len());
-    while end > 0 && matches!(bytes[end - 1], b' ' | b'\t') {
-        end -= 1;
-    }
-    let ident_start = end.checked_sub(recv_len)?;
-    let mut scan = ident_start;
-    while scan > 0 && matches!(bytes[scan - 1], b' ' | b'\t') {
-        scan -= 1;
-    }
-    if scan == 0 || bytes[scan - 1] != b'.' {
-        return None;
-    }
-    let mut qual_end = scan - 1;
-    while qual_end > 0 && matches!(bytes[qual_end - 1], b' ' | b'\t') {
-        qual_end -= 1;
-    }
-    let mut qual_start = qual_end;
-    while qual_start > 0 && is_ident_continue(bytes[qual_start - 1]) {
-        qual_start -= 1;
-    }
-    if qual_start == qual_end {
-        return None;
-    }
-    text.get(qual_start..qual_end)
 }

@@ -293,3 +293,195 @@ fn cli_binary_flags_and_exit_codes() {
     let exit_status = child.wait().unwrap();
     assert_eq!(exit_status.code(), Some(1));
 }
+
+#[test]
+fn workspace_caches_bindgen_and_local_deps_and_invalidates_on_overlay_or_disk_change() {
+    use finch_lsp::analysis::{completion::complete_at, signature::signature_help_at};
+    use finch_lsp::protocol::TextDocumentContentChangeEvent;
+    use finch_lsp::workspace::Workspace;
+    use std::fs;
+
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1. Local Finch dependency `geom`
+    let geom_dir = tmp.path().join("geom");
+    fs::create_dir_all(geom_dir.join("src")).unwrap();
+    fs::write(
+        geom_dir.join("finch.toml"),
+        "[package]\nname = \"geom\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let geom_lib = geom_dir.join("src/lib.finch");
+    fs::write(
+        &geom_lib,
+        "pub struct Point {\n    pub let x: Int\n    pub let y: Int\n}\npub func scale(_ p: Point, factor: Int) -> Point {\n    return Point(x: p.x * factor, y: p.y * factor)\n}\n",
+    )
+    .unwrap();
+
+    // 2. Local Rust companion crate `math_rs`
+    let math_dir = tmp.path().join("math_rs");
+    fs::create_dir_all(math_dir.join("src")).unwrap();
+    fs::write(
+        math_dir.join("Cargo.toml"),
+        "[package]\nname = \"math_rs\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    let math_rs_lib = math_dir.join("src/lib.rs");
+    fs::write(
+        &math_rs_lib,
+        "pub fn add_ints(a: i64, b: i64) -> i64 { a + b }\n",
+    )
+    .unwrap();
+
+    // 3. App importing both `geom` and `math`
+    let app_dir = tmp.path().join("app");
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    fs::write(
+        app_dir.join("finch.toml"),
+        r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+geom = { path = "../geom" }
+
+[rust.math]
+crate = "math_rs"
+path = "../math_rs"
+exports = ["add_ints"]
+"#,
+    )
+    .unwrap();
+    let main_path = app_dir.join("src/main.finch");
+    let initial_main = "\
+import geom
+import math
+
+func main() {
+    let p = geom.Point(x: 2, y: 3)
+    print(math.addInts(p.x, p.y))
+}
+";
+    fs::write(&main_path, initial_main).unwrap();
+
+    let mut ws = Workspace::new();
+    let main_uri = path_to_file_uri(&main_path);
+
+    // Cold open: 1 rust miss + 1 dep miss.
+    let (snap0, _) = ws.did_open(main_uri.clone(), 1, initial_main.to_string());
+    assert!(!snap0.diagnostics.has_errors());
+    assert_eq!(ws.loader_cache_stats().rust_misses, 1);
+    assert_eq!(ws.loader_cache_stats().dep_misses, 1);
+    assert_eq!(ws.loader_cache_stats().rust_hits, 0);
+    assert_eq!(ws.loader_cache_stats().dep_hits, 0);
+
+    // Incomplete dot-completion edit (`p.`) + `complete_at` (triggers `probe_with_patched_text`)!
+    let dot_src = "\
+import geom
+import math
+
+func main() {
+    let p = geom.Point(x: 2, y: 3)
+    p.
+}
+";
+    ws.did_change(
+        &main_uri,
+        2,
+        &[TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: dot_src.to_string(),
+        }],
+    );
+    let completions = complete_at(&mut ws, &main_uri, Position::new(5, 6));
+    assert!(completions.items.iter().any(|item| item.label == "x"));
+    assert!(
+        completions
+            .items
+            .iter()
+            .any(|item| item.label == "copy(...)")
+    );
+
+    // Incomplete call edit + `signature_help_at` (also triggers `probe_with_patched_text`)!
+    let sig_src = "\
+import geom
+import math
+
+func main() {
+    let p = geom.Point(x: 2, y: 3)
+    p.copy(
+}
+";
+    ws.did_change(
+        &main_uri,
+        3,
+        &[TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: sig_src.to_string(),
+        }],
+    );
+    let sig_help = signature_help_at(&mut ws, &main_uri, Position::new(5, 11)).expect("sig help");
+    assert!(sig_help.signatures[0].label.contains("func copy("));
+
+    // All edits and probes MUST hit both bindgen and local dependency caches!
+    let stats_after_probes = ws.loader_cache_stats();
+    assert_eq!(stats_after_probes.rust_misses, 1);
+    assert_eq!(stats_after_probes.dep_misses, 1);
+    assert!(stats_after_probes.rust_hits >= 3);
+    assert!(stats_after_probes.dep_hits >= 3);
+
+    // Return `main.finch` to `p.` and then open an overlay on `geom/src/lib.finch` adding `z`
+    // WITHOUT making any further edit to `main.finch` — MUST invalidate `geom` cache and refresh `app`!
+    ws.did_change(
+        &main_uri,
+        4,
+        &[TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: dot_src.to_string(),
+        }],
+    );
+    let geom_uri = path_to_file_uri(&geom_lib);
+    let overlay_geom = "\
+pub struct Point {
+    pub let x: Int
+    pub let y: Int
+    pub let z: Int = 0
+}
+";
+    ws.did_open(geom_uri.clone(), 1, overlay_geom.to_string());
+    let completions_with_overlay = complete_at(&mut ws, &main_uri, Position::new(5, 6));
+    assert!(
+        completions_with_overlay
+            .items
+            .iter()
+            .any(|item| item.label == "z"),
+        "live dependency overlay must invalidate cached disk modules"
+    );
+    assert!(ws.loader_cache_stats().dep_misses > 1);
+
+    // Closing the dependency overlay and modifying `math_rs/src/lib.rs` on disk invalidates bindgen cache!
+    ws.did_close(&geom_uri);
+    let rust_misses_before = ws.loader_cache_stats().rust_misses;
+    fs::write(
+        &math_rs_lib,
+        "pub fn add_ints(a: i64, b: i64) -> i64 { a + b + 0 }\n",
+    )
+    .unwrap();
+    ws.did_change(
+        &main_uri,
+        5,
+        &[TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: initial_main.to_string(),
+        }],
+    );
+    assert_eq!(
+        ws.loader_cache_stats().rust_misses,
+        rust_misses_before + 1,
+        "disk edit to Rust source must invalidate bindgen cache"
+    );
+}

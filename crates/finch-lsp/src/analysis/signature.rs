@@ -1,15 +1,22 @@
 //! `textDocument/signatureHelp` (`(` and `,` triggers) showing ordered argument
 //! labels, parameter types, return type, and active parameter index.
 
-use finch_diagnostics::{BytePos, FileId};
+use finch_diagnostics::{BytePos, DiagnosticBag, FileId};
 use finch_sema::collect::{FuncSig, SemaContext};
 use finch_sema::{ModuleId, Ty, WellKnown};
+use finch_syntax::lexer::token::TokenKind;
 
+use crate::analysis::member_lookup::{
+    ReceiverPatchMode, ReceiverQuery, enum_cases_for_type, has_receiver_before_dot,
+    instance_methods_on_ty, preceding_dot_ident_before_recv, resolve_receiver_ty,
+    static_inherent_methods, static_primitive_methods, trailing_ident_before,
+    unwrap_optional_chain_ty, visible_synthesized_copy,
+};
 use crate::analysis::{
-    builtin_method_key, checked_function, format_func_sig, format_param_sig,
-    format_struct_copy_sig, format_struct_init_sig, hir_ty_at_offset, in_test_body,
-    is_ident_continue, is_visible_from, lookup_ident_ty, move_requirement,
-    resolve_module_qualifier, resolve_visible_type, well_known_doc,
+    checked_function, format_func_sig, format_param_sig, format_struct_copy_sig,
+    format_struct_init_sig, in_test_body, is_ident_continue, is_visible_from, move_requirement,
+    native_doc_for_def, native_doc_for_enum_case, resolve_module_qualifier, resolve_qualified_def,
+    resolve_visible_type,
 };
 use crate::position::utf16_pos_to_byte_offset_str;
 use crate::protocol::{
@@ -53,22 +60,29 @@ pub fn signature_help_at(
 
     if let Some(dot_offset) = dot_before_callee {
         // Check if leading-dot enum constructor (`.ok(`, `.some(`, ...).
-        let before_dot = text
-            .get(..dot_offset)
-            .unwrap_or("")
-            .trim_end_matches([' ', '\t']);
-        let has_receiver = before_dot.as_bytes().last().is_some_and(|&b| {
-            is_ident_continue(b) || matches!(b, b')' | b']' | b'"' | b'?' | b'!')
-        });
-
-        if !has_receiver {
+        let is_optional_chain = text.as_bytes().get(dot_offset) == Some(&b'?');
+        if !has_receiver_before_dot(&text, dot_offset) {
             collect_leading_dot_case_sigs(&snap, mod_id, &callee_name, &mut signatures);
         } else {
             let recv_ident = trailing_ident_before(&text, dot_offset);
-            // 1. Module-qualified call (`io.fn(`, `sync.withLocks(`, `math.add(`).
+            // 1. Qualified type, module-qualified, or static type/primitive call.
             if let Some(ident) = recv_ident.as_deref() {
-                if let Some(target_mod) =
-                    resolve_module_qualifier(&snap.ctx, mod_id, ident, in_test)
+                if let Some(qual_mod) =
+                    preceding_dot_ident_before_recv(&text, dot_offset, ident.len())
+                    && let Some(type_def) =
+                        resolve_qualified_def(&snap.ctx, mod_id, qual_mod, ident, in_test)
+                {
+                    collect_static_or_enum_sigs(
+                        &snap,
+                        mod_id,
+                        type_def,
+                        &callee_name,
+                        &mut signatures,
+                    );
+                }
+                if signatures.is_empty()
+                    && let Some(target_mod) =
+                        resolve_module_qualifier(&snap.ctx, mod_id, ident, in_test)
                 {
                     collect_module_func_sigs(
                         &snap,
@@ -89,10 +103,17 @@ pub fn signature_help_at(
                         &mut signatures,
                     );
                 }
+                if signatures.is_empty() {
+                    for sig in static_primitive_methods(&snap, ident) {
+                        if sig.name == callee_name {
+                            signatures.push(func_sig_to_signature_info(&snap, sig));
+                        }
+                    }
+                }
             }
             // 2. Receiver method / synthesized `copy(...)` call.
             if signatures.is_empty() {
-                let recv_args = SigReceiverArgs {
+                let query = ReceiverQuery {
                     workspace,
                     snap: &snap,
                     last_good: last_good.as_deref(),
@@ -101,29 +122,22 @@ pub fn signature_help_at(
                     file_id,
                     mod_id,
                 };
-                if let Some(recv_ty) =
-                    resolve_receiver_ty_inner(&recv_args, dot_offset, recv_ident.as_deref())
-                {
+                if let Some(raw_ty) = resolve_receiver_ty(
+                    &query,
+                    dot_offset,
+                    recv_ident.as_deref(),
+                    ReceiverPatchMode::ToLineEnd,
+                ) {
+                    let recv_ty = unwrap_optional_chain_ty(raw_ty, is_optional_chain);
                     collect_method_sigs_on_ty(
                         &snap,
                         mod_id,
+                        in_test,
                         &recv_ty,
                         &callee_name,
                         &mut signatures,
                     );
                     if signatures.is_empty() {
-                        for sig in super::range_methods(
-                            &snap,
-                            mod_id,
-                            &recv_ty,
-                            file_id,
-                            BytePos::new(dot_offset as u32),
-                            in_test,
-                        ) {
-                            if sig.name == callee_name {
-                                signatures.push(func_sig_to_signature_info(&snap, &sig));
-                            }
-                        }
                         for sig in super::bound_methods(
                             &snap,
                             &recv_ty,
@@ -174,71 +188,50 @@ pub fn signature_help_at(
     })
 }
 
-/// Scans backward from `cursor_byte` to find the enclosing unmatched `(` and counts
-/// top-level commas at that paren nesting level, skipping strings and nested brackets.
+/// Scans backward from `cursor_byte` through the lexed token stream to find the
+/// enclosing unmatched `(` and counts top-level commas at that paren nesting level.
+/// Lexing via `finch_syntax::lex` ensures regular strings, raw strings (`#"..."#`),
+/// f-strings, and line/block comments never confuse active call-site detection.
 fn find_active_call_site(text: &str, cursor_byte: usize) -> Option<ActiveCallSite> {
     let prefix = text.get(..cursor_byte)?;
-    let bytes = prefix.as_bytes();
-
-    // Forward-lex string regions so backward scan never gets fooled by `(` or `,` inside strings.
-    let mut in_string = vec![false; bytes.len()];
-    let mut i = 0usize;
-    let mut inside_str = false;
-    let mut escaped = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if inside_str {
-            in_string[i] = true;
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                inside_str = false;
-            }
-        } else if b == b'"' {
-            inside_str = true;
-            in_string[i] = true;
-        }
-        i += 1;
-    }
+    let mut bag = DiagnosticBag::new();
+    let tokens = finch_syntax::lex(FileId::new(0), prefix, &mut bag);
 
     let mut paren_depth: i32 = 0;
     let mut bracket_depth: i32 = 0;
     let mut brace_depth: i32 = 0;
     let mut comma_count: u32 = 0;
 
-    let mut pos = bytes.len();
-    while pos > 0 {
-        pos -= 1;
-        if in_string[pos] {
-            continue;
-        }
-        match bytes[pos] {
-            b')' => paren_depth += 1,
-            b'(' => {
+    for tok in tokens.iter().rev() {
+        match tok.kind {
+            TokenKind::RParen => paren_depth += 1,
+            TokenKind::LParen => {
                 if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 {
                     return Some(ActiveCallSite {
-                        lparen_offset: pos,
+                        lparen_offset: tok.span.start.to_usize(),
                         active_param: comma_count,
                     });
                 }
                 paren_depth = (paren_depth - 1).max(0);
             }
-            b']' => bracket_depth += 1,
-            b'[' => bracket_depth = (bracket_depth - 1).max(0),
-            b'}' => brace_depth += 1,
-            b'{' => {
+            TokenKind::RBracket => bracket_depth += 1,
+            TokenKind::LBracket => bracket_depth = (bracket_depth - 1).max(0),
+            TokenKind::RBrace => brace_depth += 1,
+            TokenKind::FieldEnd | TokenKind::DimensionEnd if !tok.span.is_empty() => {
+                // Skip synthetic zero-width closing delimiters emitted for unclosed f-strings.
+                brace_depth += 1;
+            }
+            TokenKind::LBrace | TokenKind::FieldStart | TokenKind::DimensionStart => {
                 if brace_depth == 0 && paren_depth == 0 && bracket_depth == 0 {
-                    // Entered enclosing block before finding any call `(`.
+                    // Entered enclosing block or interpolation field before finding any call `(`.
                     return None;
                 }
                 brace_depth = (brace_depth - 1).max(0);
             }
-            b',' if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
+            TokenKind::Comma if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
                 comma_count = comma_count.saturating_add(1);
             }
-            b';' if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
+            TokenKind::Semi if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
                 return None;
             }
             _ => {}
@@ -303,76 +296,6 @@ fn extract_callee_before_lparen(
     Some((ident, dot_offset))
 }
 
-fn trailing_ident_before(text: &str, offset: usize) -> Option<String> {
-    let before = text.get(..offset)?.trim_end_matches([' ', '\t']);
-    let bytes = before.as_bytes();
-    if bytes.is_empty() || !is_ident_continue(bytes[bytes.len() - 1]) {
-        return None;
-    }
-    let mut start = bytes.len();
-    while start > 0 && is_ident_continue(bytes[start - 1]) {
-        start -= 1;
-    }
-    let ident = before.get(start..)?;
-    if ident.is_empty() {
-        None
-    } else {
-        Some(ident.to_string())
-    }
-}
-
-struct SigReceiverArgs<'a> {
-    workspace: &'a Workspace,
-    snap: &'a AnalysisSnapshot,
-    last_good: Option<&'a AnalysisSnapshot>,
-    uri: &'a str,
-    text: &'a str,
-    file_id: Option<FileId>,
-    mod_id: ModuleId,
-}
-
-fn resolve_receiver_ty_inner(
-    args: &SigReceiverArgs<'_>,
-    dot_offset: usize,
-    simple_ident: Option<&str>,
-) -> Option<Ty> {
-    let probe_pos = super::receiver_end(args.text, dot_offset);
-    if let Some(fid) = args.file_id
-        && let Some(ty) = hir_ty_at_offset(args.snap, fid, probe_pos)
-    {
-        return Some(ty);
-    }
-
-    if let Some(ident) = simple_ident {
-        if let Some(fid) = args.file_id
-            && let Some(ty) = lookup_ident_ty(args.snap, fid, args.mod_id, probe_pos, ident)
-        {
-            return Some(ty);
-        }
-        if let Some(lg) = args.last_good
-            && let Some(lg_fid) = lg.file_id_for_uri(args.uri)
-        {
-            let lg_mod = lg.module_for_file(lg_fid).unwrap_or(lg.ctx.root_module);
-            if let Some(ty) = lookup_ident_ty(lg, lg_fid, lg_mod, probe_pos, ident) {
-                return Some(ty);
-            }
-        }
-    }
-
-    // Fallback: patch from `dot_offset` to end-of-line with spaces and probe HIR.
-    let line_end = args
-        .text
-        .get(dot_offset..)
-        .and_then(|rest| rest.find('\n').map(|i| dot_offset + i))
-        .unwrap_or(args.text.len());
-    let head = args.text.get(..dot_offset)?;
-    let tail = args.text.get(line_end..)?;
-    let patched = format!("{head}{:1$}{tail}", "", line_end - dot_offset);
-    let probe = args.workspace.probe_with_patched_text(args.uri, patched)?;
-    let file = probe.file_id_for_uri(args.uri)?;
-    hir_ty_at_offset(&probe, file, probe_pos)
-}
-
 fn func_sig_to_signature_info(snap: &AnalysisSnapshot, sig: &FuncSig) -> SignatureInformation {
     let label = format_func_sig(&snap.ctx, sig);
     let checked = checked_function(snap, sig.def_id);
@@ -391,7 +314,7 @@ fn func_sig_to_signature_info(snap: &AnalysisSnapshot, sig: &FuncSig) -> Signatu
         .collect();
     let doc = snap
         .doc_for_span(sig.span)
-        .or_else(|| WellKnown::from_def_id(sig.def_id).and_then(well_known_doc))
+        .or_else(|| native_doc_for_def(&snap.ctx, sig.def_id))
         .map(MarkupContent::markdown);
     SignatureInformation {
         label,
@@ -500,20 +423,14 @@ fn collect_static_or_enum_sigs(
     member_name: &str,
     out: &mut Vec<SignatureInformation>,
 ) {
-    if let Some(en) = snap.ctx.enums.get(&type_def)
-        && let Some(case) = en.cases.iter().find(|c| c.name == member_name)
+    if let Some((enum_name, cases)) = enum_cases_for_type(snap, type_def)
+        && let Some(case) = cases.iter().find(|c| c.name == member_name)
     {
-        out.push(enum_case_signature(&snap.ctx, snap, &en.name, case));
+        out.push(enum_case_signature(&snap.ctx, snap, enum_name, case));
     }
-    if let Some(methods) = snap.ctx.inherent_methods.get(&type_def) {
-        for &m_id in methods {
-            if let Some(sig) = snap.ctx.funcs.get(&m_id)
-                && sig.is_static
-                && sig.name == member_name
-                && is_visible_from(sig.vis, sig.module_id, caller_mod)
-            {
-                out.push(func_sig_to_signature_info(snap, sig));
-            }
+    for sig in static_inherent_methods(snap, caller_mod, type_def) {
+        if sig.name == member_name {
+            out.push(func_sig_to_signature_info(snap, sig));
         }
     }
 }
@@ -521,76 +438,39 @@ fn collect_static_or_enum_sigs(
 fn collect_method_sigs_on_ty(
     snap: &AnalysisSnapshot,
     caller_mod: ModuleId,
+    in_test: bool,
     recv_ty: &Ty,
     method_name: &str,
     out: &mut Vec<SignatureInformation>,
 ) {
-    if let Some(def_id) = recv_ty.nominal_def() {
-        // Synthesized `copy(...)` on structs.
-        if method_name == "copy"
-            && let Some(st) = snap.ctx.structs.get(&def_id)
-            && let Some(ops) = &st.synthesized_ops
-            && is_visible_from(ops.vis, st.module_id, caller_mod)
-        {
-            let same_mod = st.module_id == caller_mod;
-            let label = format_struct_copy_sig(&snap.ctx, st, caller_mod);
-            let params: Vec<ParameterInformation> = st
-                .fields
-                .iter()
-                .filter(|f| same_mod || f.vis.is_pub())
-                .map(|f| ParameterInformation {
-                    label: format!("{}: {} = ...", f.name, snap.ctx.display_ty(&f.ty)),
-                    documentation: snap.doc_for_span(f.span).map(MarkupContent::markdown),
-                })
-                .collect();
-            out.push(SignatureInformation {
-                label,
-                documentation: Some(MarkupContent::markdown(
-                    "Synthesized struct copy operation.",
-                )),
-                parameters: Some(params),
-                active_parameter: None,
-            });
-        }
-
-        // Inherent methods.
-        if let Some(methods) = snap.ctx.inherent_methods.get(&def_id) {
-            for &m_id in methods {
-                if let Some(sig) = snap.ctx.funcs.get(&m_id)
-                    && !sig.is_static
-                    && sig.name == method_name
-                    && is_visible_from(sig.vis, sig.module_id, caller_mod)
-                {
-                    out.push(func_sig_to_signature_info(snap, sig));
-                }
-            }
-        }
-
-        // Trait conformance methods.
-        for conf in &snap.ctx.conformances {
-            if conf.target_ty.nominal_def() == Some(def_id) {
-                for &m_id in conf.method_impls.values() {
-                    if let Some(sig) = snap.ctx.funcs.get(&m_id)
-                        && !sig.is_static
-                        && sig.name == method_name
-                    {
-                        out.push(func_sig_to_signature_info(snap, sig));
-                    }
-                }
-            }
-        }
+    // Synthesized `copy(...)` on structs.
+    if method_name == "copy"
+        && let Some(st) = visible_synthesized_copy(&snap.ctx, recv_ty, caller_mod)
+    {
+        let same_mod = st.module_id == caller_mod;
+        let label = format_struct_copy_sig(&snap.ctx, st, caller_mod);
+        let params: Vec<ParameterInformation> = st
+            .fields
+            .iter()
+            .filter(|f| same_mod || f.vis.is_pub())
+            .map(|f| ParameterInformation {
+                label: format!("{}: {} = ...", f.name, snap.ctx.display_ty(&f.ty)),
+                documentation: snap.doc_for_span(f.span).map(MarkupContent::markdown),
+            })
+            .collect();
+        out.push(SignatureInformation {
+            label,
+            documentation: Some(MarkupContent::markdown(
+                "Synthesized struct copy operation.",
+            )),
+            parameters: Some(params),
+            active_parameter: None,
+        });
     }
 
-    if let Some(key) = builtin_method_key(recv_ty)
-        && let Some(methods) = snap.ctx.builtin_methods.get(key)
-    {
-        for &m_id in methods {
-            if let Some(sig) = snap.ctx.funcs.get(&m_id)
-                && !sig.is_static
-                && sig.name == method_name
-            {
-                out.push(func_sig_to_signature_info(snap, sig));
-            }
+    for (_source, sig) in instance_methods_on_ty(snap, caller_mod, in_test, recv_ty, false) {
+        if sig.name == method_name {
+            out.push(func_sig_to_signature_info(snap, sig));
         }
     }
 }
@@ -636,8 +516,56 @@ fn enum_case_signature(
     let label = format!("case {enum_name}.{}({})", case.name, param_str.join(", "));
     SignatureInformation {
         label,
-        documentation: snap.doc_for_span(case.span).map(MarkupContent::markdown),
+        documentation: snap
+            .doc_for_span(case.span)
+            .or_else(|| native_doc_for_enum_case(enum_name, &case.name))
+            .map(MarkupContent::markdown),
         parameters: Some(params),
         active_parameter: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn active(src: &str) -> Option<(usize, u32)> {
+        find_active_call_site(src, src.len()).map(|s| (s.lparen_offset, s.active_param))
+    }
+
+    #[test]
+    fn raw_strings_do_not_confuse_call_site_or_param_index() {
+        assert_eq!(active(r##"foo(#"a(b, c"#"##), Some((3, 0)));
+        assert_eq!(active(r##"foo(#"https://example.com"#, "##), Some((3, 1)));
+        assert_eq!(active(r###"foo(##"a#"b(c, d"##, "###), Some((3, 1)));
+        assert_eq!(active(r##"foo(#"a(b, c"##), Some((3, 0)));
+        assert_eq!(active(r##"foo(a, #"x)"#, b"##), Some((3, 2)));
+    }
+
+    #[test]
+    fn comments_do_not_confuse_call_site_or_param_index() {
+        assert_eq!(active("foo(a, /* ( , ) */ b, "), Some((3, 2)));
+        assert_eq!(active("foo(a, // ( , )\n b"), Some((3, 1)));
+        assert_eq!(active("foo(a, // \"\n b, "), Some((3, 2)));
+        assert_eq!(active("foo(a, /* outer /* ( , */ ) */ b"), Some((3, 1)));
+    }
+
+    #[test]
+    fn strings_and_f_strings_preserve_active_call_site() {
+        assert_eq!(active(r#"foo("a(b, c", "#), Some((3, 1)));
+        assert_eq!(active(r#"foo("/* )", "#), Some((3, 1)));
+        assert_eq!(active(r#"foo(f"{bar(1, 2)}", "#), Some((3, 1)));
+        assert_eq!(active(r#"foo(f"{bar(1, "#), Some((10, 1)));
+        assert_eq!(active(r#"foo(f"{x"#), None);
+    }
+
+    #[test]
+    fn incomplete_and_closed_calls() {
+        assert_eq!(active("foo("), Some((3, 0)));
+        assert_eq!(active("foo(a, b)"), None);
+        assert_eq!(active("foo(bar(1, 2), "), Some((3, 1)));
+        assert_eq!(active("foo(a, { b, "), None);
+        assert_eq!(active("foo(a, { x, y }, "), Some((3, 2)));
+        assert_eq!(active("foo(a; b"), None);
     }
 }

@@ -3666,3 +3666,43 @@ func main() {
         );
     }
 }
+
+#[test]
+fn private_channel_hidden_and_shared_native_docs_exposed_in_lsp() {
+    let src = r#"func main() {
+    let text = String.fromUtf8Lossy([65])
+    let x = Float64.fromBits(0)
+    let _ = Set.from([1, 2])
+    print(text)
+    print(x)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+
+    let ident_items = h.completion(&uri, find_pos_after(src, "let text = ")).items;
+    assert!(
+        !ident_items.iter().any(|item| item.label == "Channel"),
+        "Channel must stay private to trusted stdlib: {ident_items:?}"
+    );
+
+    let hover = h.hover(&uri, find_pos(src, "fromUtf8Lossy")).unwrap();
+    assert!(
+        hover.contents.value.contains("U+FFFD"),
+        "expected shared native-docs.tsv docstring in hover: {}",
+        hover.contents.value
+    );
+
+    let str_static = h.completion(&uri, find_pos_after(src, "String.")).items;
+    for expected in ["fromUtf8(_:)", "fromUtf8Lossy(_:)", "fromScalars(_:)"] {
+        let item = str_static
+            .iter()
+            .find(|i| i.label == expected)
+            .unwrap_or_else(|| panic!("missing String.{expected} in {str_static:?}"));
+        assert!(
+            item.documentation
+                .as_ref()
+                .is_some_and(|d| !d.value.is_empty()),
+            "missing native-docs.tsv documentation on String.{expected}"
+        );
+    }
+}

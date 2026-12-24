@@ -3,14 +3,14 @@
 
 use finch_diagnostics::{BytePos, FileId, Span};
 use finch_sema::collect::FieldInfo;
-use finch_sema::{CallTarget, DefId, HirExprKind, HirFunction, HirLocal, ModuleId, WellKnown};
+use finch_sema::{CallTarget, DefId, HirExprKind, HirFunction, HirLocal, ModuleId};
 
 use crate::analysis::goto::{SymbolTarget, resolve_symbol_at};
 use crate::analysis::{
     builtin_properties_for_ty, checked_function, find_enclosing_function, find_innermost_expr,
     find_local, format_func_sig, format_markdown_hover, format_struct_copy_sig,
-    format_struct_init_sig, format_type_facts, move_requirement, span_contains_inclusive,
-    well_known_doc,
+    format_struct_init_sig, format_type_facts, move_requirement, native_doc_for_def,
+    native_doc_for_enum_case, span_contains_inclusive,
 };
 use crate::position::{span_to_range, utf16_to_byte_pos};
 use crate::protocol::{Hover, MarkupContent, Position};
@@ -201,7 +201,7 @@ fn render_target_hover(
 }
 
 fn render_def_hover(snap: &AnalysisSnapshot, mod_id: ModuleId, def_id: DefId) -> Option<String> {
-    let wk_doc = WellKnown::from_def_id(def_id).and_then(well_known_doc);
+    let wk_doc = native_doc_for_def(&snap.ctx, def_id);
 
     if let Some(func_sig) = snap.ctx.funcs.get(&def_id) {
         let sig = format_func_sig(&snap.ctx, func_sig);
@@ -323,23 +323,16 @@ fn render_def_hover(snap: &AnalysisSnapshot, mod_id: ModuleId, def_id: DefId) ->
         return Some(format_markdown_hover(&sig, doc, None));
     }
 
-    // Computed properties stored on structs/classes.
-    let structs = snap.ctx.structs.values();
-    let classes = snap.ctx.classes.values();
-    let owners = structs
-        .map(|s| (&s.name, &s.computed_props))
-        .chain(classes.map(|c| (&c.name, &c.computed_props)));
-    for (owner, props) in owners {
-        if let Some(prop) = props.iter().find(|p| p.def_id == def_id) {
-            let vis = if prop.vis.is_pub() { "pub " } else { "" };
-            let sig = format!("{vis}var {}: {}", prop.name, snap.ctx.display_ty(&prop.ty));
-            let doc = snap.doc_for_span(prop.span);
-            let extra = format!("Computed property on `{owner}`");
-            return Some(format_markdown_hover(&sig, doc, Some(&extra)));
-        }
+    // Computed properties stored on structs/classes (O(1) secondary snapshot index).
+    if let Some((owner, prop)) = snap.computed_prop_by_def(def_id) {
+        let vis = if prop.vis.is_pub() { "pub " } else { "" };
+        let sig = format!("{vis}var {}: {}", prop.name, snap.ctx.display_ty(&prop.ty));
+        let doc = snap.doc_for_span(prop.span);
+        let extra = format!("Computed property on `{owner}`");
+        return Some(format_markdown_hover(&sig, doc, Some(&extra)));
     }
 
-    let info = snap.ctx.defs.get(&def_id)?;
+    let info = snap.def_by_id(def_id)?;
     let sig = info.name.clone();
     Some(format_markdown_hover(&sig, wk_doc, None))
 }
@@ -405,7 +398,9 @@ fn render_enum_case_hover(snap: &AnalysisSnapshot, enum_def: DefId, tag: u32) ->
         let ps: Vec<String> = super::case_parameters(&snap.ctx, case);
         format!("case {}.{}({})", en.name, case.name, ps.join(", "))
     };
-    let doc = snap.doc_for_span(case.span);
+    let doc = snap
+        .doc_for_span(case.span)
+        .or_else(|| native_doc_for_enum_case(&en.name, &case.name));
     Some(format_markdown_hover(&sig, doc, None))
 }
 
