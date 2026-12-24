@@ -454,8 +454,10 @@ mod tests {
     /// A string or a cursor once passed for an empty stream. Its items were
     /// lost, and a producer task could change a count that is not atomic.
     #[test]
-    #[cfg_attr(miri, ignore = "starts a process")]
+    #[cfg(not(miri))]
     fn an_object_of_another_kind_stops_the_program() {
+        use crate::batteries_sys::process_rt::tests::{run_program, this_program};
+
         const CASE: &str = "FINCH_WRONG_STREAM_TEST";
         static OTHER: HandleDesc<u64> = HandleDesc::new(0x7E57_0003);
         if let Ok(case) = std::env::var(CASE) {
@@ -488,13 +490,10 @@ mod tests {
             ("close", "stream cursor"),
         ] {
             let name = "stream::tests::an_object_of_another_kind_stops_the_program";
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .env(CASE, case)
-                .args(["--exact", name, "--nocapture"])
-                .output()
-                .unwrap();
-            let error = String::from_utf8_lossy(&output.stderr);
-            assert!(!output.status.success(), "{case}: {error}");
+            let args = ["--exact", name, "--nocapture"];
+            let ended = run_program(&this_program(), &args, &[(CASE, case)], b"");
+            let error = ended.err;
+            assert!(!ended.success, "{case}: {error}");
             let expected = format!("finch runtime trap: expected a {kind} but received another");
             assert!(error.contains(&expected), "{case}: {error}");
         }

@@ -597,9 +597,8 @@ mod tests {
     #[cfg(not(miri))]
     #[test]
     fn confirmed_deadlocks_trap_and_report_the_call_chain() {
+        use crate::batteries_sys::process_rt::tests::{run_program, this_program};
         use crate::scope::Scope;
-        use std::process::{Command, Stdio};
-        use std::time::{Duration, Instant};
 
         const CASE: &str = "FINCH_TEST_ACTOR_CYCLE";
         if let Ok(case) = std::env::var(CASE) {
@@ -634,29 +633,11 @@ mod tests {
             panic!("deadlocked call must not return");
         }
         for case in ["join", "drain", "inline", "mutex"] {
-            let mut child = Command::new(std::env::current_exe().unwrap())
-                .env(CASE, case)
-                .args([
-                    "--exact",
-                    "sync::actor::tests::confirmed_deadlocks_trap_and_report_the_call_chain",
-                    "--nocapture",
-                ])
-                .stderr(Stdio::piped())
-                .stdout(Stdio::null())
-                .spawn()
-                .unwrap();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while child.try_wait().unwrap().is_none() {
-                if Instant::now() > deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    panic!("did not diagnose {case} wait");
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            let out = child.wait_with_output().unwrap();
-            let err = String::from_utf8_lossy(&out.stderr);
-            assert!(!out.status.success(), "{case} unexpectedly succeeded");
+            let name = "sync::actor::tests::confirmed_deadlocks_trap_and_report_the_call_chain";
+            let args = ["--exact", name, "--nocapture"];
+            let ended = run_program(&this_program(), &args, &[(CASE, case)], b"");
+            let err = ended.err;
+            assert!(!ended.success, "{case} unexpectedly succeeded");
             for text in [
                 "trap: deadlock",
                 "task ",

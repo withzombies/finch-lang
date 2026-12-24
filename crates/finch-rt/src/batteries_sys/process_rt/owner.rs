@@ -19,8 +19,15 @@ use super::*;
 use crate::sched::{Task, current_task};
 
 pub(super) const CHUNK: usize = 16 * 1024;
+/// How long children have to end after a request, and how long a pipe may stay
+/// open after they have ended.
 const DRAIN: Duration = Duration::from_millis(250);
+/// The longest pause between two looks at the pipes.
+const PAUSE_MS: u16 = 5;
 const QUEUE_DEPTH: usize = 4;
+/// More than the pipes of both outputs can hold. A program may ask Linux for a
+/// pipe of up to 1 MiB.
+const BOTH_PIPES: usize = 2 * 1024 * 1024;
 
 #[derive(PartialEq, Eq, Copy, Clone)]
 pub(super) enum Mode {
@@ -90,6 +97,46 @@ impl Shared {
         state.eof = [true, true];
         state.interactive = None;
         self.notify(state);
+    }
+}
+
+/// What one look at all pipes found.
+#[derive(Default)]
+struct Look {
+    read: usize,
+    closed: bool,
+    /// A pipe was left alone, because the caller has to take its data first.
+    skipped: bool,
+}
+
+/// The end of the output, after all children have ended. First everything that
+/// they wrote is read, however long that takes. Only then does the limit begin
+/// for a pipe that another process still holds open.
+#[derive(Default)]
+struct Tail {
+    read: usize,
+    /// A look after the end found nothing, or more was read than the pipes held.
+    all_read: bool,
+    since: Option<Instant>,
+    waited: Duration,
+}
+
+impl Tail {
+    /// True if the pipes have stayed open for too long.
+    fn is_over(&mut self, look: &Look, now: Instant) -> bool {
+        // A longer time between two looks means that this owner did not run.
+        // The missing data and the end can both have arrived meanwhile.
+        const LONGEST: Duration = Duration::from_millis(2 * PAUSE_MS as u64);
+        if let Some(before) = self.since.take() {
+            self.waited += now.duration_since(before).min(LONGEST);
+        }
+        self.read = self.read.saturating_add(look.read);
+        self.all_read |= look.read == 0 && !look.skipped || self.read >= BOTH_PIPES;
+        if !self.all_read || look.skipped {
+            return false;
+        }
+        self.since = Some(now);
+        self.waited >= DRAIN
     }
 }
 
@@ -242,12 +289,13 @@ impl Job {
         self.mode == Mode::Stream && self.shared.lock().queued[target.slot()] >= QUEUE_DEPTH
     }
 
-    fn drain(&mut self, scratch: &mut [u8]) -> Result<bool, Fault> {
-        let mut progress = false;
+    fn drain(&mut self, scratch: &mut [u8]) -> Result<Look, Fault> {
+        let mut look = Look::default();
         let mut i = 0;
         while i < self.pipes.len() {
             let target = self.pipes[i].target;
             if self.full(target) {
+                look.skipped = true;
                 i += 1;
                 continue;
             }
@@ -264,12 +312,12 @@ impl Job {
                     let mut state = self.shared.lock();
                     state.eof[target.slot()] = true;
                     self.shared.notify(state);
-                    progress = true;
+                    look.closed = true;
                     continue;
                 }
                 Ok(n) => {
                     self.read_ready(target, &scratch[..n])?;
-                    progress = true;
+                    look.read += n;
                 }
                 Err(e)
                     if matches!(
@@ -280,7 +328,7 @@ impl Job {
             }
             i += 1;
         }
-        Ok(progress)
+        Ok(look)
     }
 
     fn feed(&mut self) -> Result<bool, Fault> {
@@ -390,10 +438,10 @@ impl Job {
     }
 
     fn pause(&self) -> Result<(), Fault> {
-        let ms = self.deadline.map_or(5, |end| {
+        let ms = self.deadline.map_or(PAUSE_MS, |end| {
             end.saturating_duration_since(Instant::now())
                 .as_millis()
-                .clamp(1, 5) as u16
+                .clamp(1, u128::from(PAUSE_MS)) as u16
         });
         // A full stream queue cannot use descriptor readiness as its
         // wake-up source. Check room while holding the same mutex as the
@@ -425,8 +473,7 @@ impl Job {
     }
 
     fn drive(&mut self) -> Result<Status, Fault> {
-        let mut drain_started = None;
-        let mut draining = Duration::ZERO;
+        let mut tail: Option<Tail> = None;
         let mut scratch = vec![0u8; CHUNK];
         loop {
             if self.mode == Mode::Capture {
@@ -445,7 +492,7 @@ impl Job {
             }
             // Always start with output. A producer may fill both pipes
             // before it reads even the first byte from its stdin.
-            let drained = self.drain(&mut scratch)?;
+            let look = self.drain(&mut scratch)?;
             let fed = self.feed()?;
             if self.reap(false)? {
                 if self.pipes.is_empty() {
@@ -455,21 +502,18 @@ impl Job {
                         .and_then(|s| s.status)
                         .ok_or_else(|| Fault::system("missing child status"));
                 }
-                // A grandchild can keep writing after all direct children
-                // exit. Bound this tail even when new bytes keep arriving.
-                // Pause that clock while the caller is the bottleneck.
-                let now = Instant::now();
-                if let Some(previous) = drain_started.take() {
-                    draining += now.duration_since(previous);
-                }
-                if self.pipes.iter().all(|p| !self.full(p.target)) {
-                    if draining >= DRAIN {
-                        return Err(Fault::Incomplete);
+                // Another process can hold a pipe and keep writing. A look
+                // that began after the end sees all that the children wrote.
+                match &mut tail {
+                    None => tail = Some(Tail::default()),
+                    Some(tail) => {
+                        if tail.is_over(&look, Instant::now()) {
+                            return Err(Fault::Incomplete);
+                        }
                     }
-                    drain_started = Some(now);
                 }
             }
-            if !drained && !fed {
+            if look.read == 0 && !look.closed && !fed {
                 self.pause()?;
             }
         }
@@ -528,5 +572,49 @@ impl Drop for Job {
         {
             self.terminate();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Looks at these times in milliseconds, each with what it read. Returns the
+    /// number of the look that gives up.
+    fn gives_up(looks: impl IntoIterator<Item = (u64, usize)>) -> Option<usize> {
+        let (start, mut tail) = (Instant::now(), Tail::default());
+        looks.into_iter().position(|(at, read)| {
+            let look = Look {
+                read,
+                ..Look::default()
+            };
+            tail.is_over(&look, start + Duration::from_millis(at))
+        })
+    }
+
+    #[test]
+    fn only_an_open_pipe_that_was_read_to_its_end_uses_up_the_limit() {
+        // An open and empty pipe: 250 ms after the first look, which found nothing.
+        assert_eq!(gives_up((0..100).map(|i| (i * 5, 0))), Some(50));
+        // The data of the children comes first, however rarely this owner runs.
+        assert_eq!(gives_up((0..120).map(|i| (i * 1000, CHUNK))), None);
+        // One long break after that counts as one short one.
+        assert_eq!(gives_up([(0, 0), (9000, CHUNK), (18000, 0)]), None);
+        // Another process that never stops writing does not hold up the end.
+        let busy = gives_up((0..1000).map(|i| (i, CHUNK)));
+        assert_eq!(busy, Some(BOTH_PIPES / CHUNK - 1 + 250));
+    }
+
+    #[test]
+    fn the_limit_does_not_run_while_the_caller_has_to_take_data() {
+        let (start, mut tail) = (Instant::now(), Tail::default());
+        let full = Look {
+            skipped: true,
+            ..Look::default()
+        };
+        for i in 0..1000 {
+            assert!(!tail.is_over(&full, start + Duration::from_millis(i * 5)));
+        }
+        assert_eq!(tail.waited, Duration::ZERO);
     }
 }

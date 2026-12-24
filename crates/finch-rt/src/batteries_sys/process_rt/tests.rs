@@ -55,6 +55,49 @@ fn single(wire: &[u8]) -> (&[u8], &[u8]) {
     (stdout, stderr)
 }
 
+/// How a program ended that a test ran, and what it wrote.
+pub(crate) struct Ended {
+    pub(crate) success: bool,
+    pub(crate) out: String,
+    pub(crate) err: String,
+}
+
+/// Run a program for a test of this crate. Do not use `std::process::Command` here:
+/// on macOS it can inherit the pipe that another test is creating at that moment,
+/// and hold it open.
+pub(crate) fn run_program(
+    program: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+    input: &[u8],
+) -> Ended {
+    let mut run = spec(stage(program, args));
+    run.stages[0].env_set = env
+        .iter()
+        .map(|&(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+    run.timeout_ms = 60_000;
+    run.stdin_mode = STDIN_MODE_PIPED;
+    run.stdin_bytes = input.to_vec();
+    let mut wire = os_impl::run_spec(run).unwrap();
+    // How the only stage ended, and its number.
+    let success = wire[9..14] == [0; 5];
+    wire[9..14].fill(0);
+    let (out, err) = single(&wire);
+    let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+    Ended {
+        success,
+        out: text(out),
+        err: text(err),
+    }
+}
+
+/// The program of this test, for a test that needs a process of its own.
+pub(crate) fn this_program() -> String {
+    let path = std::env::current_exe().unwrap();
+    path.into_os_string().into_string().unwrap()
+}
+
 fn reaped(pid: u32) {
     use rustix::process::{Pid, WaitOptions, waitpid};
     assert!(pid > 0);
@@ -71,16 +114,10 @@ fn reaped(pid: u32) {
 fn children_get_the_old_limit_and_every_other_rule_still_holds() {
     use rustix::process::{Resource, getrlimit};
     if std::env::var_os(RAISED).is_none() {
-        let status = std::process::Command::new("/bin/sh")
-            .args([
-                "-c",
-                "ulimit -Sn 250 && exec \"$0\" batteries_sys::process_rt::tests",
-            ])
-            .arg(std::env::current_exe().unwrap())
-            .env(RAISED, "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
+        let run = "ulimit -Sn 250 && exec \"$0\" batteries_sys::process_rt::tests";
+        let args = ["-c", run, &this_program()];
+        let ended = run_program("/bin/sh", &args, &[(RAISED, "1")], b"");
+        assert!(ended.success, "{}\n{}", ended.out, ended.err);
         return;
     }
     let wire = os_impl::run_spec(spec(script("ulimit -Sn"))).unwrap();
@@ -115,12 +152,8 @@ fn launch_uses_child_directory_absolute_search_and_no_shell_retry() {
     let install = |contents: &[u8]| {
         let source = dir.path().join("source");
         fs::write(&source, contents).unwrap();
-        let status = std::process::Command::new("/bin/cp")
-            .arg(source)
-            .arg(&tool)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        let paths = [source.to_str().unwrap(), tool.to_str().unwrap()];
+        assert!(run_program("/bin/cp", &paths, &[], b"").success);
         fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
     };
     install(b"#!/bin/sh\nprintf '%s' \"$1\"");
@@ -171,29 +204,16 @@ fn capture_reserves_space_for_every_stage_and_the_final_stdout_length() {
 fn unrelated_child_does_not_hold_another_jobs_pipe_open() {
     use rustix::fs::{OFlags, fcntl_setfl};
     use rustix::io::{FdFlags, fcntl_setfd};
-    use std::io::{Read, Write};
-    use std::process::{Command, Stdio};
+    use std::io::Read;
 
     const HELPER: &str = "FINCH_TEST_DARWIN_PIPE_WINDOW";
     if std::env::var_os(HELPER).is_none() {
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "batteries_sys::process_rt::tests::unrelated_child_does_not_hold_another_jobs_pipe_open", "--nocapture"])
-            .env(HELPER, "1")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(b"from-parent\n")
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
-        let out = String::from_utf8_lossy(&output.stdout);
-        let err = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{out}\n{err}");
+        let name = "batteries_sys::process_rt::tests::unrelated_child_does_not_hold_another_jobs_pipe_open";
+        let args = ["--exact", name, "--nocapture"];
+        let input = b"from-parent\n";
+        let Ended { success, out, err } =
+            run_program(&this_program(), &args, &[(HELPER, "1")], input);
+        assert!(success, "{out}\n{err}");
         assert!(out.contains("out-from-parent"), "{out}");
         assert!(err.contains("err-from-parent"), "{err}");
         return;
@@ -480,6 +500,56 @@ fn one_permit_full_streams_stop_and_reap_without_blocking_other_tasks() {
     assert!(advanced.is_ok());
     runtime.shutdown();
 }
+
+/// The rest of the output waits in the pipe after the child has ended. Another
+/// task takes the only worker for longer than the limit before each read of it.
+#[test]
+fn a_busy_program_still_reads_all_that_an_ended_child_wrote() {
+    use crate::sched::worker::yield_current_task;
+    use crate::sched::{Runtime, RuntimeConfig, TaskTerminal, current_task};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let rt = Runtime::with_config(RuntimeConfig {
+        worker_permits: 1,
+        ..RuntimeConfig::default()
+    })
+    .unwrap();
+    let ended = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel();
+    let done = ended.clone();
+    let reader = rt
+        .spawn(move || {
+            tx.send(current_task().unwrap()).unwrap();
+            let run = os_impl::run_spec(spec(script("head -c 49152 /dev/zero")));
+            done.store(true, Ordering::Release);
+            assert_eq!(single(&run.unwrap()).0.len(), 49152);
+        })
+        .unwrap();
+    let task = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let stop = ended.clone();
+    let asks = std::thread::spawn(move || {
+        while !stop.load(Ordering::Acquire) {
+            task.request_yield_for_epoch(task.dispatch_epoch());
+        }
+    });
+    let busy = rt
+        .spawn(move || {
+            while !ended.load(Ordering::Acquire) {
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_millis(300) {
+                    std::hint::spin_loop();
+                }
+                yield_current_task();
+            }
+        })
+        .unwrap();
+    assert_eq!(reader.join_blocking(), TaskTerminal::Completed);
+    assert_eq!(busy.join_blocking(), TaskTerminal::Completed);
+    asks.join().unwrap();
+    rt.shutdown();
+}
+
 /// A `withTimeout` in the starting task raises the same signal for a moment.
 #[test]
 fn a_started_child_outlives_a_cancellation_of_the_starting_task() {

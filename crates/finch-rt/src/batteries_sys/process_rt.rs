@@ -409,7 +409,7 @@ mod start;
 #[path = "process_rt/start_macos.rs"]
 mod start;
 #[cfg(all(test, not(any(miri, kani))))]
-mod tests;
+pub(crate) mod tests;
 #[cfg(not(any(miri, kani)))]
 mod wait;
 

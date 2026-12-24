@@ -166,7 +166,8 @@ from a missing input see EOF and writes to a missing output are discarded.
 Finch keeps pipes for unrelated commands separate, even when two tasks
 launch programs at once. A reader sees EOF only after the last writer
 closes. A grandchild that inherits a command's output can keep that
-pipe open after the command exits.
+pipe open after the command exits. On macOS, a Rust library that starts a
+program itself while Finch creates a pipe can pass that pipe on in the same way.
 
 ## Check every stage
 
@@ -277,8 +278,14 @@ or the [enclosing deadline](tasks.md) limits the whole job. Zero sets
 no local deadline. Timeout or cancellation starts cleanup. Finch closes
 its pipes, requests termination, gives direct children up to 250 ms to
 exit, kills survivors and reaps each child. Cleanup may finish after the
-deadline. Independently started grandchildren can outlive the job. If
-they hold a pipe open, `.incompleteOutput` reports the incomplete drain.
+deadline. Independently started grandchildren can outlive the job.
+
+When all commands have ended, Finch reads everything that they wrote. This
+has no limit of its own, so a busy program loses nothing. Then every pipe
+must close within 250 ms. If a grandchild or another process still holds one
+open, the call fails with `.incompleteOutput`, because more output could
+still arrive. Send the output of a background program to a file or to
+`/dev/null` when the command that starts it should end first.
 
 A child can exit without reading its whole input. The parent still drains
 the output and reports the child's exit status. A write through an

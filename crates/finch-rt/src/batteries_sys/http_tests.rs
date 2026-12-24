@@ -8,6 +8,7 @@ use std::sync::{Arc, Barrier};
 use std::time::Instant;
 
 use super::http_rt::{MAX_RESP_BODY_BYTES, rt_http_exchange};
+use super::process_rt::tests::{run_program, this_program};
 use super::wire_sys::{WIRE_OK, WireWriter, alloc_u8_array_handle};
 use crate::sched::worker::{current_task, rt_scoped_mask_set};
 use crate::sched::{Runtime, RuntimeConfig, TaskTerminal};
@@ -169,18 +170,13 @@ fn requests_wait_for_descriptors() {
     const URL: &str = "FINCH_TEST_FEW_DESCRIPTORS";
     let Ok(url) = std::env::var(URL) else {
         let (address, _) = serve(1, b"ok".to_vec());
-        let child = std::process::Command::new("/bin/sh")
-            .args(["-c", "ulimit -n 256; exec \"$0\" --exact \"$1\""])
-            .arg(std::env::current_exe().unwrap())
-            .arg("batteries_sys::http_tests::requests_wait_for_descriptors")
-            .env(URL, format!("http://{address}/"))
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&child.stdout);
-        assert!(
-            child.status.success() && text.contains("1 passed"),
-            "{text}"
-        );
+        let name = "batteries_sys::http_tests::requests_wait_for_descriptors";
+        let run = "ulimit -n 256; exec \"$0\" --exact \"$1\"";
+        let args = ["-c", run, &this_program(), name];
+        let url = format!("http://{address}/");
+        let ended = run_program("/bin/sh", &args, &[(URL, &url)], b"");
+        let text = ended.out;
+        assert!(ended.success && text.contains("1 passed"), "{text}");
         return;
     };
     let runtime = runtime(4);
