@@ -226,6 +226,66 @@ func openReader(_ path: String) -> Result<Reader, IOError> {
 # }
 ```
 
+### One file for several tasks
+
+A `File` and a `Reader` stay on one task, because every read moves their position.
+An `io.SharedFile` is an open file without a position, so you can hand it to any
+number of tasks. Each one makes a reader of its own:
+
+```finch
+import io
+# import fs
+# import path
+# import tempfile
+
+func bothEnds(_ path: String) -> Result<(String, String), IOError> {
+    let birds = io.SharedFile.open(path)?
+    par let first = (birds.reader(at: 0)?).readLine()?
+    par let last = (birds.reader(at: 12)?).readLine()?
+    return .ok((first, last))
+}
+# func main() -> Result<Void, fs.FsError> {
+#     return tempfile.withTempDir { dir in
+#         let sample = path.join(dir.path(), "sample.txt")
+#         fs.writeString(sample, "robin\nfinch\nwren\n")?
+#         precondition(bothEnds(sample) == .ok(("robin", "wren")))
+#         return .ok(())
+#     }
+# }
+```
+
+The tasks read at the same time and do not wait for each other. **There is nothing
+to close.** The file closes when the last owner and the last reader are gone,
+also after an error or a cancellation. That is why a `SharedFile` has no `close()`:
+one task could take the file away from the others.
+
+**Reject** one reader for two tasks. They would move the same position:
+
+```finch,compile_fail
+import io
+
+func bothEnds(_ birds: io.SharedFile) -> Result<(String, String), IOError> {
+    let reader = birds.reader(at: 0)?
+    par let first = reader.readLine()?
+    par let second = reader.readLine()?
+    return .ok((first, second))
+}
+```
+
+Only a regular file can be shared. For a folder, a pipe or a device, `open` returns
+`.unsupported`. It does not wait for somebody to write to the pipe.
+
+A file can change while it is open:
+
+| What happens | `size()` | A reader |
+| --- | --- | --- |
+| The file grows | The new size | Goes on with the new bytes, also after it was at the end |
+| It is cut short | The new size | Can return up to 16 KiB that it already holds, then reads nothing. That is not an error |
+| Another file gets its name, as with `mode: .atomicReplace` | The size of the old file | Reads the old file |
+
+So if you need all of a part, count the bytes. **A program that keeps a file open
+does not see a new version under the same name.** Open the path again for that.
+
 ## Building a multi-client TCP server
 
 `io.Listener` and `io.Socket` are `Send`. You can accept connections in a loop and hand each socket to its own green thread with `scope.spawn` or `listener.connections().parEach(limit:)`.

@@ -110,6 +110,10 @@ pub(super) fn plain(wk: WellKnown) -> Option<&'static str> {
         FileReaderAtMethod => RT_FINCH_FILE_READER_AT,
         FileSizeMethod => RT_FINCH_FILE_SIZE,
         FileCloseMethod => RT_FINCH_FILE_CLOSE,
+        // The same handle as `File`, without the operations that use its position.
+        SharedFileOpen => RT_FINCH_FILE_OPEN_READ_ONLY,
+        SharedFileReader => RT_FINCH_FILE_READER_AT,
+        SharedFileSize => RT_FINCH_FILE_SIZE,
         ReaderReadLineMethod => RT_FINCH_READER_READ_LINE,
         ReaderReadBytesMethod => RT_FINCH_READER_READ_BYTES,
         _ => return None,

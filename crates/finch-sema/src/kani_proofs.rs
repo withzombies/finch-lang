@@ -641,6 +641,7 @@ pub fn proof_well_known_def_id_roundtrip_and_disjoint_from_user_space() {
         WellKnown::UdpSocket,
         WellKnown::UdpReceive,
         WellKnown::UdpClose,
+        WellKnown::SharedFile,
         WellKnown::Stream,
         WellKnown::SocketCloseMethod,
         WellKnown::ListenerCloseMethod,

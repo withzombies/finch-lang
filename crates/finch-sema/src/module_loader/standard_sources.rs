@@ -66,6 +66,8 @@ standard_modules! {
         "io/transport",
         "io/read_ahead",
         "io/socket",
+        "io/shared_file",
+        "io/shared_file_tests",
         "io/udp",
         "io/udp_tests",
         "io/memory",

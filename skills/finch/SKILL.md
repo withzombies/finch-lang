@@ -287,6 +287,7 @@ resource, use `Semaphore.withPermit`.
 | A decision and its update together | `actor` |
 | A shared client made of fixed, shareable fields | `class` with `let` fields |
 | The answers of slow work, for a while | `sync.Cache` |
+| A file that several tasks read | `io.SharedFile`, with a reader in each task |
 | Private mutable state in one task | `class` with `var` fields |
 
 ```finch

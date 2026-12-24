@@ -104,6 +104,7 @@ file. Direct creation, truncation and append can leave partial output.
 | Resource | Usual call | What happens at the end |
 | --- | --- | --- |
 | [`File` and `Reader`](io.md) | `io.withFile`, `io.withReader` or `file.use` | All aliases close together. With a direct open, the last file or reader releases the descriptor. |
+| [`io.SharedFile`](io.md#iosharedfile) | `io.SharedFile.open` | The last file or reader releases the descriptor. No task can close it for the others. |
 | [`fs.Root`](fs-and-process.md) | `fs.openRoot` and `root.readChunks` | The root retains its directory handle. Each chunked read manages its own input. |
 | `fs.PendingFile` and `fs.PendingDirectory` | `io.withWriter` or `pending.use` | Successful staged writes publish. Failure discards the stage. Cancellation schedules cleanup. Use `finish` or `discard` yourself only to choose a different end point. |
 | `tempfile.TempFile` and `tempfile.TempDir` | `withTempFile`, `withTempDir` or `.use` | Automatic removal is best effort. Call `cleanup()` to inspect a deletion error. `persist(to:)` or `keep()` cancels removal. |

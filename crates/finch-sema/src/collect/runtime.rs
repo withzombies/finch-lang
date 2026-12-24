@@ -49,6 +49,25 @@ impl SemaContext {
         }
     }
 
+    /// A `SharedFile` is the open file behind a `File`. Only operations that
+    /// leave its position alone exist for it, so several tasks can use it.
+    pub(super) fn seed_shared_file_operations(&mut self, module: ModuleId) {
+        let id = WellKnown::SharedFile;
+        self.seed_opaque(id, module, "SharedFile", 0, Sharing::Shared, true);
+        let shared = || handle(id, []);
+        let receiver = || arg("file", shared());
+        let refused = "file I/O can suspend the task";
+        declare! { self, Owner::Private(module);
+            SharedFileOpen "rt_finch_file_open_read_only"(arg("path", Ty::String))
+                -> io_result(shared()), parks("rt_finch_file_open_read_only", refused);
+            SharedFileReader "rt_finch_file_reader_at"(receiver(), arg("offset", Ty::int()))
+                -> io_result(handle(WellKnown::Reader, [])),
+                parks("rt_finch_file_reader_at", refused);
+            SharedFileSize "rt_finch_file_size"(receiver()) -> io_result(Ty::int()),
+                parks("rt_finch_file_size", refused);
+        }
+    }
+
     pub(super) fn seed_signal_registration(&mut self, module: ModuleId) {
         declare! { self, Owner::Private(module);
             SignalRegister "registerSignalCancel"(

@@ -678,6 +678,7 @@ impl SemaContext {
 
             if lm.trusted_toolchain.as_slice() == [ModuleId::STD_IO] {
                 ctx.seed_udp_operations(mid);
+                ctx.seed_shared_file_operations(mid);
             }
             if lm.trusted_toolchain.contains(&ModuleId::STD_JSON) {
                 ctx.seed_json_error_place(mid);

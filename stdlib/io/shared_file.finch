@@ -1,0 +1,62 @@
+// Open a file once and let many tasks read it. Each reader has a position of its own.
+// ```finch
+// import io
+// import tempfile
+// let read = tempfile.withTempFile { sample in
+//     sample.writeString("robin\nfinch\n")?
+//     guard case let .ok(birds) = io.SharedFile.open(sample.path()) else { return .ok("") }
+//     par let first = birds.reader(at: 0).andThen { reader in reader.readLine() }
+//     par let second = birds.reader(at: 6).andThen { reader in reader.readLine() }
+//     return .ok(f"{first.unwrapOr("")} {second.unwrapOr("")}")
+// }
+// precondition(read.unwrapOr("") == "robin finch")
+// ```
+
+import fs
+
+/// An open file whose parts can be read from any byte. `File` and `SharedFile`
+/// are the two kinds. Take one of these if your function works with both.
+pub trait OpenFile {
+    /// Create a reader that starts at the byte `at` and has a position of its own.
+    /// It keeps the file open. Past the end it reads nothing, and a negative
+    /// `at` is an error.
+    func reader(at start: Int) -> Result<Reader, IOError>
+    /// Return the size in bytes at this moment, asked for on each call. If the
+    /// file is not a regular file, the error is `.unsupported`.
+    func size() -> Result<Int, IOError>
+}
+
+impl SharedFile {
+    /// Open an existing regular file for reading. A folder, a pipe or a device
+    /// is `.unsupported`, and a missing file is `.notFound`.
+    pub static func open(_ path: String) -> Result<SharedFile, IOError> {
+        // Opening a pipe would wait for somebody who writes to it. Ask first.
+        if let found = fs.metadata(path).ok() {
+            if found.exists && !found.isFile() { return .err(.unsupported) }
+        }
+        let file = rt_finch_file_open_read_only(path)?
+        // The name can have changed hands since. What is open now decides.
+        file.size()?
+        return .ok(file)
+    }
+}
+
+impl OpenFile for SharedFile {
+    func reader(at start: Int) -> Result<Reader, IOError> {
+        rt_finch_file_reader_at(self, start)
+    }
+
+    func size() -> Result<Int, IOError> {
+        rt_finch_file_size(self)
+    }
+}
+
+impl OpenFile for File {
+    func reader(at start: Int) -> Result<Reader, IOError> {
+        self.reader(at: start)
+    }
+
+    func size() -> Result<Int, IOError> {
+        self.size()
+    }
+}

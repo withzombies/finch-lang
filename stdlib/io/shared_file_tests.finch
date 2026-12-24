@@ -1,0 +1,160 @@
+// One open file for many tasks.
+
+@Test import fs
+@Test import tempfile
+@Test import tasks
+
+// Bytes that tell where they are.
+func pattern(_ count: Int) -> [UInt8] {
+    var bytes: [UInt8] = []
+    for n in 0..<count { bytes = bytes.appending(UInt8(n % 251)) }
+    return bytes
+}
+
+func restOf(_ reader: Reader) -> Result<[UInt8], IOError> {
+    var all: [UInt8] = []
+    while true {
+        let part = reader.readBytes(maxBytes: 10_000)?
+        if part.isEmpty { return .ok(all) }
+        all = all.appending(contentsOf: part)
+    }
+}
+
+func lineAt<F: OpenFile>(_ file: F, _ start: Int) -> Result<String, IOError> {
+    (file.reader(at: start)?).readLine()
+}
+
+// Every task has its own place. Returns how many of them read the right bytes.
+func readTogether(_ path: String, _ bytes: [UInt8], tasks count: Int) -> Result<Int, IOError> {
+    let file = SharedFile.open(path)?
+    let right = Atomic(0)
+    withScope { scope in
+        for n in 0..<count {
+            scope.spawn {
+                let start = n * 7919 % bytes.count
+                let got = file.reader(at: start).andThen { reader in restOf(reader) }
+                if got == .ok(bytes.slice(start..<bytes.count)) && file.size() == .ok(bytes.count) { _ = right.add(1) }
+            }
+        }
+    }
+    return .ok(right.read())
+}
+
+@Test
+func manyTasksReadOneFileAtTheirOwnPlaces() {
+    for (size, count) in [(100_000, 100), (1000, 2000)] {
+        let read: Result<Bool, fs.FsError> = tempfile.withTempDir { dir in
+            fs.writeBytes(dir.childPath("film"), pattern(size))?
+            return .ok(readTogether(dir.childPath("film"), pattern(size), tasks: count) == .ok(count))
+        }
+        #expect(read == .ok(true))
+    }
+}
+
+// Only the reader leaves this function.
+func onlyAReader(_ path: String) -> Result<Reader, IOError> {
+    let file = SharedFile.open(path)?
+    let alias = file
+    #expect(alias.reader(at: 6).andThen { reader in reader.readLine() } == .ok("finch"))
+    return file.reader(at: 0)
+}
+
+@Test
+func aReaderKeepsTheFileOpen() {
+    let read: Result<Bool, fs.FsError> = tempfile.withTempDir { dir in
+        let path = dir.childPath("birds.txt")
+        fs.writeString(path, "robin\nfinch\n")?
+        guard let reader = onlyAReader(path).ok() else { return .ok(false) }
+        // The name does not matter any more.
+        fs.removeFile(path)?
+        #expect(SharedFile.open(path).isErr)
+        return .ok(reader.readLine() == .ok("robin") && reader.readLine() == .ok("finch"))
+    }
+    #expect(read == .ok(true))
+}
+
+@Test
+func sizeAndReadersFollowTheFile() {
+    let read: Result<Bool, fs.FsError> = tempfile.withTempDir { dir in
+        let path = dir.childPath("birds.txt")
+        fs.writeString(path, "robin\nfinch\n")?
+        guard let file = SharedFile.open(path).ok() else { return .ok(false) }
+        guard let late = file.reader(at: 12).ok() else { return .ok(false) }
+        guard let other = file.reader(at: 6).ok() else { return .ok(false) }
+        #expect(file.size() == .ok(12) && late.readBytes(maxBytes: 9) == .ok([]))
+        // It grows. A reader at the end goes on.
+        fs.append(path, "wren\n")?
+        #expect(file.size() == .ok(17) && late.readBytes(maxBytes: 9) == .ok("wren\n".utf8.toArray()))
+        // It shrinks. A reader behind the end reads nothing, without an error.
+        fs.writeString(path, "tit\n")?
+        #expect(file.size() == .ok(4) && late.readBytes(maxBytes: 9) == .ok([]) && other.readBytes(maxBytes: 9) == .ok([]))
+        // A new file with the same name is another file.
+        fs.atomicWriteString(path, "a new version\n")?
+        #expect(file.size() == .ok(4) && lineAt(file, 0) == .ok("tit"))
+        #expect(SharedFile.open(path).andThen { new in lineAt(new, 2) } == .ok("new version"))
+        return .ok(true)
+    }
+    #expect(read == .ok(true))
+}
+
+@Test
+func onlyARegularFileCanBeShared() {
+    let read: Result<Bool, fs.FsError> = tempfile.withTempDir { dir in
+        let path = dir.childPath("birds.txt")
+        fs.writeString(path, "robin\n")?
+        fs.symlink(target: path, link: dir.childPath("link"))?
+        #expect(SharedFile.open(dir.childPath("link")).andThen { file in lineAt(file, 0) } == .ok("robin"))
+        #expect(SharedFile.open(path).andThen { file in file.reader(at: -1) }.isErr)
+        for other in [dir.path(), "/dev/null", "/dev/zero"] {
+            #expect(SharedFile.open(other).andThen { file in file.size() } == .err(.unsupported))
+        }
+        return .ok(SharedFile.open(dir.childPath("none")).andThen { file in file.size() } == .err(.notFound))
+    }
+    #expect(read == .ok(true))
+}
+
+@Test
+func aFunctionCanTakeBothKindsOfFiles() {
+    let read: Result<Bool, fs.FsError> = tempfile.withTempDir { dir in
+        let path = dir.childPath("birds.txt")
+        fs.writeString(path, "robin\nfinch\n")?
+        guard let own = File.openReadOnly(path).ok() else { return .ok(false) }
+        guard let shared = SharedFile.open(path).ok() else { return .ok(false) }
+        #expect(own.readLine() == .ok("robin"))
+        #expect(lineAt(own, 0) == .ok("robin") && own.readLine() == .ok("finch"))
+        return .ok(lineAt(shared, 6) == .ok("finch"))
+    }
+    #expect(read == .ok(true))
+}
+
+// Reads from the start again and again until it is cancelled.
+func readForever(_ file: SharedFile, _ pieces: Atomic<Int>) -> Result<Void, IOError> {
+    while true {
+        let reader = file.reader(at: 0)?
+        while !(reader.readBytes(maxBytes: 16_384)?).isEmpty { _ = pieces.add(1) }
+    }
+}
+
+@Test
+func cancelledReadersLeaveTheFileToTheOthers() {
+    let read: Result<Bool, fs.FsError> = tempfile.withTempDir { dir in
+        let path = dir.childPath("film")
+        fs.writeBytes(path, pattern(100_000))?
+        guard let file = SharedFile.open(path).ok() else { return .ok(false) }
+        let pieces = Atomic(0)
+        guard let calm = file.reader(at: 0).ok() else { return .ok(false) }
+        #expect(calm.readBytes(maxBytes: 1) == .ok([0]))
+        for _ in 0..<5 {
+            let stopped: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 50) {
+                withScope { scope in
+                    for _ in 0..<16 { scope.spawn { _ = readForever(file, pieces) } }
+                }
+                return .ok(())
+            }
+            #expect(stopped == .err(.expired))
+        }
+        #expect(pieces.read() > 0 && file.size() == .ok(100_000))
+        return .ok(restOf(calm) == .ok(pattern(100_000).slice(1..<100_000)))
+    }
+    #expect(read == .ok(true))
+}

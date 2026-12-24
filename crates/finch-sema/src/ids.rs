@@ -610,6 +610,10 @@ well_known! {
     UdpReceived = 501,
     FileReaderAtMethod = 502,
     FileSizeMethod = 503,
+    SharedFile = 504,
+    SharedFileOpen = 505,
+    SharedFileReader = 506,
+    SharedFileSize = 507,
 }
 
 impl WellKnown {
@@ -737,6 +741,9 @@ impl WellKnown {
                 | Self::FileWriteBytesMethod
                 | Self::FileReaderAtMethod
                 | Self::FileSizeMethod
+                | Self::SharedFileOpen
+                | Self::SharedFileReader
+                | Self::SharedFileSize
                 | Self::ReaderReadLineMethod
                 | Self::ReaderReadBytesMethod
                 | Self::UdpBind

@@ -16,7 +16,7 @@ func main() -> Result<Void, io.AddrParseError> {
 }
 ```
 
-Finch separates **task-local file handles** (`File`, `Reader`) from **thread-safe non-blocking network handles** (`Listener`, `Socket`, `UdpSocket`). Socket waits use `kqueue` on macOS and `io_uring` on Linux, freeing the worker to run another task. When Linux cannot create a ring because the system call is unavailable or blocked, the runtime uses `epoll` for sockets and can send file work to a blocking pool. Fallible operations here return `Result<T, IOError>`.
+Finch separates **task-local file handles** (`File`, `Reader`) from **handles for many tasks** (`SharedFile`, `Listener`, `Socket`, `UdpSocket`). Socket waits use `kqueue` on macOS and `io_uring` on Linux, freeing the worker to run another task. When Linux cannot create a ring because the system call is unavailable or blocked, the runtime uses `epoll` for sockets and can send file work to a blocking pool. Fallible operations here return `Result<T, IOError>`.
 A local handle can close on final release. Choose [`.use` or a named
 helper](resource-lifetimes.md) when you need it closed before continuing.
 
@@ -66,6 +66,7 @@ Choose the API by how long the file should stay open.
 | A file and possibly several cursors for a block | `io.withFile(path) { file in … }` | When the block finishes, even if a reader escapes. |
 | An open file you own and want to close now | `file.use { input in … }` | At block exit, including on error or cancellation. |
 | A file or reader to keep or return | `io.File.openReadOnly(path)?` or `io.File.open(path)?` | At the last release of the file and all its readers, or earlier if you call `file.close()`. |
+| One open file for several tasks | [`io.SharedFile.open(path)?`](#iosharedfile) | At the last release of the file and all its readers. |
 
 `File` and `Reader` are task-local. An alias shares its original cursor.
 Each `file.reader()` gets an independent position at byte zero, or at the byte
@@ -92,6 +93,21 @@ never waits in line, so the last release of a file is always immediate.
 | `size` | `func size() -> Result<Int, IOError>` | No (parks) | The size of a regular file in bytes at this moment. Otherwise `.unsupported`. |
 | `use` | `func use<T>(_ body: (File) -> T) -> T` | No | Closes the file and all readers when the block ends. |
 | `close` | `func close() -> Void` | **Yes** | Closes the underlying file descriptor immediately (idempotent). |
+
+### `io.SharedFile`
+
+A file that is open for reading and has no position. Hand it to any number of
+tasks, and let each make [a reader of its own](../files-and-networking.md#one-file-for-several-tasks).
+It has no `close()` or `use`.
+
+| Member | Signature | Safe in `onExit` | Description |
+| :--- | :--- | :---: | :--- |
+| `SharedFile.open` | `static func open(_ path: String) -> Result<SharedFile, IOError>` | No (parks) | Opens an existing regular file for reading. Anything else is `.unsupported`. |
+| `reader(at:)` | `func reader(at: Int) -> Result<Reader, IOError>` | No (parks) | Creates a reader that starts at this byte. Past the end it reads nothing. |
+| `size` | `func size() -> Result<Int, IOError>` | No (parks) | The size in bytes at this moment. |
+
+`File` and `SharedFile` both implement `io.OpenFile`, which has the last two methods.
+Write `func send<F: io.OpenFile>(_ file: F)` for a function that takes either.
 
 ### `io.Reader`
 
