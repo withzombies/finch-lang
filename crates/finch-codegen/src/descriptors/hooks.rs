@@ -140,7 +140,7 @@ impl Emitter<'_, '_> {
 
     /// `(outcome, object, arguments...) -> status` for one method behind an
     /// existential. The thunk takes the receiver of type `concrete` out of
-    /// the object. The method consumes it, so the object keeps its own owner.
+    /// the object. If the method consumes it, the object keeps its own owner.
     pub(super) fn witness_thunk(
         &mut self,
         symbol: &str,
@@ -161,6 +161,10 @@ impl Emitter<'_, '_> {
             .iter()
             .map(|param| &method.locals[param.index()].ty);
         let receiver = types.next();
+        let consumes = method
+            .params
+            .first()
+            .is_some_and(|&p| !method.is_borrowed(p));
         let mut params = vec![PTR_CLIF_TYPE; 2];
         for ty in types {
             params.extend(self.layouts.type_layout(mir, ty).parameter());
@@ -182,14 +186,18 @@ impl Emitter<'_, '_> {
                     FuncAbiMode::Direct => args.extend(abi.has_sret.then_some(payload)),
                 }
                 if matches!(concrete, MirType::Class(_)) {
-                    call(module, fb, retain, &[object]);
+                    if consumes {
+                        call(module, fb, retain, &[object]);
+                    }
                     args.push(object);
                 } else if let Some(ty) = receiver {
                     let offset = layouts.boxed_value_layout(mir, concrete).payload_offset;
                     let addr = fb.ins().iadd_imm_s(object, offset as i64);
-                    emit_walk_arc_value(fb, mir, layouts, addr, ty, &mut |fb, value, _| {
-                        call(module, fb, retain, &[value]);
-                    });
+                    if consumes {
+                        emit_walk_arc_value(fb, mir, layouts, addr, ty, &mut |fb, value, _| {
+                            call(module, fb, retain, &[value]);
+                        });
+                    }
                     let layout = layouts.type_layout(mir, ty);
                     if let StorageRepr::Memory { size, align } = layout.repr {
                         let copy = FuncLowering::word_slot(fb, &layout);

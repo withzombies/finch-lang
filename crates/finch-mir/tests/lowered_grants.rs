@@ -52,6 +52,7 @@ func main() {
         let options = LowerOptions {
             optimize,
             debug_assertions: !optimize,
+            borrow: finch_mir::Borrow::Off,
             test_mode: false,
         };
         let module = lower_typed_package(&checked.package, &options)

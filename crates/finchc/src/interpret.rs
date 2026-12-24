@@ -2,7 +2,7 @@
 //! then lower each requested optimization profile from the same typed HIR.
 use finch_diagnostics::{ColorMode, Diagnostic, DiagnosticEmitter, SourceMap};
 use finch_interp::{Execution, Failure, FailureKind, Options, Stats};
-use finch_mir::{LowerOptions, lower_typed_package};
+use finch_mir::{Borrow, LowerOptions, lower_typed_package};
 use finch_sema::ImportGraph;
 use std::path::PathBuf;
 
@@ -129,6 +129,11 @@ pub fn execute(args: &InterpretArgs, color: ColorMode) -> Result<i32, DriverErro
         let mode = LowerOptions {
             debug_assertions: !args.release,
             optimize,
+            borrow: if optimize {
+                crate::backend::borrows_arguments()
+            } else {
+                Borrow::Off
+            },
             test_mode: args.test,
         };
         let mir = lower_typed_package(&sema.package, &mode).map_err(|diagnostics| {
@@ -182,14 +187,15 @@ pub fn execute(args: &InterpretArgs, color: ColorMode) -> Result<i32, DriverErro
 
 fn print_stats(name: &str, stats: Stats) {
     eprintln!(
-        "MIR {name}: steps={}, calls={}, depth={}, allocations={}, cursors={}, peak_live={}, drops={}",
+        "MIR {name}: steps={}, calls={}, depth={}, allocations={}, cursors={}, peak_live={}, drops={}, retains={}",
         stats.steps,
         stats.calls,
         stats.max_depth,
         stats.allocations,
         stats.cursor_allocations,
         stats.peak_live,
-        stats.drops
+        stats.drops,
+        stats.retains
     );
 }
 

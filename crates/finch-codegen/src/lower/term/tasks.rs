@@ -10,7 +10,7 @@ use finch_abi::{
 use finch_mir::{FuncId, MirConst, MirType, Operand};
 
 use super::runtime::spill;
-use super::{Call, TRAP_INVALID_CALL_STATUS, branch_on, dispatch_status, payload_addr};
+use super::{Call, TRAP_INVALID_CALL_STATUS, branch_on, callbacks, dispatch_status, payload_addr};
 use crate::abi::{FuncAbiMode, outcome_layout};
 use crate::descriptors::emit_walk_arc_value;
 use crate::error::CodegenError;
@@ -185,6 +185,7 @@ pub(super) fn spawn(
     // MIR has already promoted the environment, and the scope takes it over.
     let function = load_ptr(fb, *addr, 0);
     let environment = load_ptr(fb, *addr, PTR_SIZE);
+    let function = callbacks::owned_entry(fl, fb, function, environment)?;
     let args = [scope, function, environment];
     let status = fl.runtime_value(fb, symbols::RT_SCOPE_SPAWN_CLOSURE_VOID, &args)?;
     dispatch_status(fl, fb, status, call.exits)

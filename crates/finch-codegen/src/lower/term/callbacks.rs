@@ -73,6 +73,7 @@ fn prepare(
     let environment = load_ptr(fb, addr, PTR_SIZE);
     fl.call_runtime(fb, symbols::RT_MAKE_SHARED, &[environment])?;
     if params.is_empty() {
+        let function = owned_entry(fl, fb, function, environment)?;
         return Ok(Callback {
             function,
             environment,
@@ -186,15 +187,24 @@ fn slot_thunk(
             let pair = slots[1];
             let function = load_ptr(fb, pair, OBJ_HEADER_SIZE);
             let environment = load_ptr(fb, pair, OBJ_HEADER_SIZE + PTR_SIZE);
-            // The call needs its own owner before the pair gives up the other.
-            call(module, fb, retain, &[environment]);
-            call(module, fb, release, &[pair]);
+            if !mir.lends_receivers {
+                // The call needs its own owner before the pair gives up the other.
+                call(module, fb, retain, &[environment]);
+                call(module, fb, release, &[pair]);
+            }
             let mut args = vec![slots[0], environment];
             for (ty, addr) in params.iter().zip(&slots[2..]) {
                 let layout = layouts.type_layout(mir, ty);
                 args.extend(LoweredValue::at(fb, *addr, &layout).word());
             }
-            return_call(fb, function, target, &args);
+            if !mir.lends_receivers {
+                return_call(fb, function, target, &args);
+                return Ok(());
+            }
+            // The closure borrows its environment and owns its arguments.
+            let status = status_of(fb, function, target, &args);
+            call(module, fb, release, &[pair]);
+            fb.ins().return_(&[status]);
             Ok(())
         },
     )?;
@@ -209,10 +219,63 @@ fn return_call(
     sig: cranelift_codegen::ir::Signature,
     args: &[Value],
 ) {
+    let status = status_of(fb, function, sig, args);
+    fb.ins().return_(&[status]);
+}
+
+fn status_of(
+    fb: &mut FunctionBuilder<'_>,
+    function: Value,
+    sig: cranelift_codegen::ir::Signature,
+    args: &[Value],
+) -> Value {
     let sig = fb.import_signature(sig);
     let inst = fb.ins().call_indirect(sig, function, args);
-    let status = fb.inst_results(inst)[0];
-    fb.ins().return_(&[status]);
+    fb.inst_results(inst)[0]
+}
+
+/// What the runtime calls for a closure without parameters, if it hands the
+/// environment over. The code itself borrows it, so a function in between has
+/// to release it. Without captures there is nothing to release.
+pub(super) fn owned_entry(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    fb: &mut FunctionBuilder<'_>,
+    function: Value,
+    environment: Value,
+) -> Result<Value, CodegenError> {
+    if !fl.cg.mir.lends_receivers {
+        return Ok(function);
+    }
+    let thunk = environment_thunk(fl.cg)?;
+    let thunk = fl.func_addr(fb, thunk);
+    let captures = fb.ins().icmp_imm_s(IntCC::NotEqual, environment, 0);
+    Ok(fb.ins().select(captures, thunk, function))
+}
+
+/// `(outcome, environment) -> status` for any closure without parameters. It
+/// takes over the environment, which starts with the address of the code.
+fn environment_thunk(cg: &mut ModuleCodegen<'_>) -> Result<ClifFuncId, CodegenError> {
+    if let Some(id) = cg.environment_thunk {
+        return Ok(id);
+    }
+    let conv = default_call_conv(cg.target);
+    let release = cg.ensure_known_runtime_import(symbols::RT_RC_DEC)?;
+    let id = build_local(
+        &mut cg.object_module,
+        "__finch_environment_thunk",
+        signature(conv, &[PTR_CLIF_TYPE; 2], &[types::I8]),
+        &mut ClifOutput::Skip,
+        |module, fb, args| {
+            let function = load_ptr(fb, args[1], OBJ_HEADER_SIZE);
+            let sig = signature(conv, &[PTR_CLIF_TYPE; 2], &[types::I8]);
+            let status = status_of(fb, function, sig, args);
+            call(module, fb, release, &[args[1]]);
+            fb.ins().return_(&[status]);
+            Ok(())
+        },
+    )?;
+    cg.environment_thunk = Some(id);
+    Ok(id)
 }
 
 /// `(context) -> status`, where the context holds the function, environment
@@ -223,6 +286,7 @@ pub(super) fn body(cg: &mut ModuleCodegen<'_>) -> Result<ClifFuncId, CodegenErro
     }
     let conv = default_call_conv(cg.target);
     let retain = cg.ensure_known_runtime_import(symbols::RT_RC_INC)?;
+    let lends = cg.mir.lends_receivers;
     let id = build_local(
         &mut cg.object_module,
         "__finch_body_thunk",
@@ -231,7 +295,9 @@ pub(super) fn body(cg: &mut ModuleCodegen<'_>) -> Result<ClifFuncId, CodegenErro
         |module, fb, args| {
             let [function, environment, outcome] =
                 [0, 1, 2].map(|word| load_ptr(fb, args[0], word * PTR_SIZE));
-            call(module, fb, retain, &[environment]);
+            if !lends {
+                call(module, fb, retain, &[environment]);
+            }
             let sig = signature(conv, &[PTR_CLIF_TYPE; 2], &[types::I8]);
             return_call(fb, function, sig, &[outcome, environment]);
             Ok(())

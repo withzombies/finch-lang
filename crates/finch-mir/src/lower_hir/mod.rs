@@ -53,7 +53,7 @@ use finch_sema::{
 use crate::ir::{
     ClassId, EnumId, FuncId, MirFunction, MirModule, MirType, OpaqueId, StructId, WitnessTableId,
 };
-use crate::passes::run_module_passes;
+use crate::passes::{Borrow, PipelineOptions, run_module_passes};
 
 use monomorphize::{MonoKey, PendingMono};
 
@@ -71,6 +71,9 @@ pub struct LowerOptions {
     pub debug_assertions: bool,
     /// Run MIR optimization passes (such as cursor SROA and last-use move elision).
     pub optimize: bool,
+    /// Lend arguments to functions that do not keep them, instead of counting
+    /// a reference for each call. A prototype, so it is off by default.
+    pub borrow: Borrow,
     /// Generate `@Test` harness entry point instead of user `main()`.
     pub test_mode: bool,
 }
@@ -80,6 +83,7 @@ impl Default for LowerOptions {
         Self {
             debug_assertions: true,
             optimize: true,
+            borrow: Borrow::Off,
             test_mode: false,
         }
     }
@@ -349,7 +353,11 @@ pub fn lower_typed_package(
 
     cycles::specialize(&mut ctx.module);
     ctx.disambiguate_symbols();
-    if let Err(errors) = run_module_passes(&mut ctx.module, options.optimize) {
+    let passes = PipelineOptions {
+        optimize: options.optimize,
+        borrow: options.borrow,
+    };
+    if let Err(errors) = run_module_passes(&mut ctx.module, passes) {
         for err in errors {
             ctx.diagnostics.emit(err.to_diagnostic());
         }

@@ -68,6 +68,7 @@ pub(crate) struct Heap<'m> {
     pub allocations: u64,
     pub cursors: u64,
     pub peak: usize,
+    pub retains: u64,
     dead: Vec<Id>,
     dropping: Option<Id>,
 }
@@ -82,6 +83,7 @@ impl<'m> Heap<'m> {
             allocations: 0,
             cursors: 0,
             peak: 0,
+            retains: 0,
             dead: Vec::new(),
             dropping: None,
         }
@@ -103,6 +105,17 @@ impl<'m> Heap<'m> {
 
     pub fn data(&self, id: Id) -> Eval<&Data> {
         Ok(&self.object(id)?.data)
+    }
+
+    /// Every object that a value refers to directly still has an owner.
+    pub fn check_alive(&self, value: &Value) -> Eval<()> {
+        let mut result = Ok(());
+        value.visit_refs(&mut |id| {
+            if result.is_ok() {
+                result = self.object(id).map(|_| ());
+            }
+        });
+        result
     }
 
     fn alloc(&mut self, data: Data) -> Eval<Value> {
@@ -240,6 +253,7 @@ impl<'m> Heap<'m> {
         let mut result = Ok(());
         value.visit_refs(&mut |id| {
             if result.is_ok() {
+                self.retains += 1;
                 result = self.object_mut(id).map(|obj| obj.strong += 1);
             }
         });

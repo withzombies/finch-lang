@@ -157,7 +157,7 @@ pub fn format_function(module: &MirModule, func: &MirFunction) -> String {
             out.push_str(", ");
         }
         if let Some(decl) = func.local_decl(param_id) {
-            if func.borrowed_params.contains(&param_id) {
+            if func.borrowed_params.contains(&param_id) || decl.is_borrowed {
                 out.push_str("borrow ");
             }
             let _ = write!(out, "{param_id}: {}", format_type(module, &decl.ty));
@@ -188,7 +188,11 @@ pub fn format_function(module: &MirModule, func: &MirFunction) -> String {
         if decl.kind == LocalKind::Param {
             continue;
         }
-        let mut_kw = if decl.is_mutable { "var" } else { "let" };
+        let mut_kw = match decl {
+            decl if decl.is_borrowed => "borrow",
+            decl if decl.is_mutable => "var",
+            _ => "let",
+        };
         let kind_note = match decl.kind {
             LocalKind::Return => " // return".to_owned(),
             LocalKind::DropFlag { tracked } => format!(" // drop_flag({tracked})"),

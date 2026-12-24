@@ -1891,6 +1891,7 @@ func main() {{
                 &source,
                 LowerOptions {
                     optimize,
+                    borrow: finch_mir::Borrow::Off,
                     debug_assertions: !optimize,
                     test_mode: false,
                 },

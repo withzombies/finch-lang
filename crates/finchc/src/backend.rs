@@ -7,7 +7,7 @@ use finch_codegen::{
     CodegenError, CodegenOptions, CompiledObject, EntryMode, OptLevel, compile_verified,
 };
 use finch_diagnostics::{Diagnostic, DiagnosticBag, SourceMap, Span};
-use finch_mir::{LowerOptions, VerifiedModule, lower_typed_package};
+use finch_mir::{Borrow, LowerOptions, VerifiedModule, lower_typed_package};
 use finch_sema::SemaOutput;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +64,18 @@ pub(crate) fn require_entry(mut sema: SemaOutput) -> Result<SemaOutput, Lowering
     })
 }
 
+/// Lend arguments instead of counting a reference for each call: `1` for calls
+/// of a known function, `2` also for calls through a closure or a trait. This
+/// is a prototype and off by default. An environment variable reaches every
+/// command that compiles a program.
+pub(crate) fn borrows_arguments() -> Borrow {
+    match std::env::var("FINCH_BORROW_ARGUMENTS").as_deref() {
+        Ok("1") => Borrow::Known,
+        Ok("2") => Borrow::All,
+        _ => Borrow::Off,
+    }
+}
+
 impl Product {
     /// Test builds synthesize a harness in place of `main`. Only library
     /// objects omit the native entry point.
@@ -81,6 +93,7 @@ impl Product {
         let lower = LowerOptions {
             debug_assertions: !release,
             optimize: release,
+            borrow: borrows_arguments(),
             test_mode: self == Self::Tests,
         };
         let mir = match lower_typed_package(&sema.package, &lower) {

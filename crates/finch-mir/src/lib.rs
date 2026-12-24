@@ -38,8 +38,9 @@ pub use ir::{
 };
 pub use lower_hir::{LowerOptions, VerifiedModule, lower_typed_package};
 pub use passes::{
-    ArcElaborateStats, CursorSroaStats, HandoffStats, PipelineStats, run_arc_elaboration,
-    run_cursor_sroa, run_function_pipeline, run_handoff_lowering, run_module_pipeline,
+    ArcElaborateStats, Borrow, BorrowStats, CursorSroaStats, HandoffStats, PipelineOptions,
+    PipelineStats, run_arc_elaboration, run_cursor_sroa, run_function_pipeline,
+    run_handoff_lowering, run_module_passes, run_module_pipeline,
 };
 pub use pretty::{
     format_const, format_function, format_module, format_operand, format_place, format_rvalue,

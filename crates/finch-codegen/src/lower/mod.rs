@@ -148,6 +148,7 @@ pub struct ModuleCodegen<'a> {
     callback_desc: Option<DataId>,
     slot_thunks: HashMap<(Vec<MirType>, MirType), ClifFuncId>,
     body_thunk: Option<ClifFuncId>,
+    environment_thunk: Option<ClifFuncId>,
     accept_thunk: Option<ClifFuncId>,
     pub clif_dumps: Vec<(String, String)>,
 }
@@ -193,6 +194,7 @@ impl<'a> ModuleCodegen<'a> {
             callback_desc: None,
             slot_thunks: HashMap::new(),
             body_thunk: None,
+            environment_thunk: None,
             accept_thunk: None,
             clif_dumps: Vec::new(),
         };

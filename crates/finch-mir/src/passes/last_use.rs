@@ -10,41 +10,80 @@ use crate::ir::{
 
 use super::arc_elaborate::{CallConventions, InitState, apply_statement, compute_init_states};
 
-/// Promote every last use in `func` and return how many there were.
-pub(super) fn promote(
+/// Turn every last use in `func` into a move, except where the old value of a
+/// variable has to stay until its replacement is stored. Returns how many
+/// moves there are. Every pass that counts references starts from this result,
+/// so the two steps are not available on their own.
+pub(super) fn move_last_uses(
     module: &MirModule,
     func: &mut MirFunction,
     calls: &CallConventions,
 ) -> usize {
+    let promoted = promote(module, func, calls);
+    promoted.saturating_sub(keep_replaced_until_written(module, func))
+}
+
+/// Promote every last use in `func` and return how many there were.
+fn promote(module: &MirModule, func: &mut MirFunction, calls: &CallConventions) -> usize {
     let mut last = LastUse {
         claims: func.locals.iter().map(|d| d.owns_claim(module)).collect(),
         pinned: pinned_locals(module, func),
         promoted: 0,
     };
     let live_out = compute_live_out(func);
+    let lent = func
+        .blocks
+        .iter()
+        .map(|block| match block.terminator.as_ref().map(|t| &t.kind) {
+            Some(TerminatorKind::Call { callee, args, .. }) => (0..args.len())
+                .map(|index| calls.lends(module, callee, index))
+                .collect(),
+            _ => Vec::new(),
+        });
+    let lent: Vec<Vec<bool>> = lent.collect();
     // Reuse one live set per block. Replacing Copy with Move preserves the
     // place read, so both have the same backwards liveness transfer.
-    for (block, mut live) in func.blocks.iter_mut().zip(live_out) {
+    for ((block, mut live), lent) in func.blocks.iter_mut().zip(live_out).zip(lent) {
         if let Some(term) = &mut block.terminator {
             match &mut term.kind {
                 TerminatorKind::Call { callee, args, .. } => {
                     // The callee reads a borrowed argument and its own place
                     // after it takes the others.
+                    let is_boxed = matches!(callee, MirCallee::DynamicWitness { .. });
                     let mut uses = Uses::new();
                     let mut kept = BTreeSet::new();
                     for (index, arg) in args.iter().enumerate() {
                         if let Some(p) = arg.place() {
                             *uses.entry(p.local).or_insert(0) += 1;
-                            if !calls.consumes(callee, index) {
+                            if lent[index] || !calls.consumes(callee, index) {
                                 kept.insert(p.local);
                             }
                         }
                     }
+                    // The caller holds a lent argument until the call returns.
+                    // After its last use it is released there, and not at
+                    // the end of the function. If a call gets the same value
+                    // more than once, the first lent use holds it: parameters
+                    // end from the last to the first, so that one ends last.
+                    let mut held = BTreeMap::new();
+                    for (index, arg) in args.iter().enumerate() {
+                        if let Some(local) = arg.place().and_then(Place::whole)
+                            && lent[index]
+                            && !(is_boxed && index == 0)
+                        {
+                            held.entry(local).or_insert(index);
+                        }
+                    }
                     if let MirCallee::Closure(p) | MirCallee::FnPtr(p) = callee {
                         kept.insert(p.local);
+                        held.remove(&p.local);
                     }
-                    for arg in args {
-                        last.operand(arg, &live, |local| kept.contains(&local), &mut uses);
+                    for (index, arg) in args.iter_mut().enumerate() {
+                        if arg.place().and_then(|p| held.get(&p.local)) == Some(&index) {
+                            last.operand(arg, &live, |_| false, &mut Uses::new());
+                        } else {
+                            last.operand(arg, &live, |local| kept.contains(&local), &mut uses);
+                        }
                     }
                 }
                 TerminatorKind::PropagateError { error: Some(op) } => {
@@ -97,7 +136,7 @@ pub(super) fn promote(
 ///
 /// If the call consumes the snapshot, nothing is left to release at its end.
 /// Then the move stays, so that `x = x.appending(y)` can reuse the storage.
-pub(super) fn keep_replaced_until_written(module: &MirModule, func: &mut MirFunction) -> usize {
+fn keep_replaced_until_written(module: &MirModule, func: &mut MirFunction) -> usize {
     let claims: Vec<_> = func.locals.iter().map(|d| d.owns_claim(module)).collect();
     // The snapshot and the local that it took its value from.
     let snapshot = |kind: &StatementKind| match kind {
@@ -222,7 +261,7 @@ fn pinned_locals(module: &MirModule, func: &MirFunction) -> BTreeSet<LocalId> {
     pinned
 }
 
-fn compute_live_out(func: &MirFunction) -> Vec<BTreeSet<LocalId>> {
+pub(super) fn compute_live_out(func: &MirFunction) -> Vec<BTreeSet<LocalId>> {
     let n = func.blocks.len();
     let mut live_in = vec![BTreeSet::new(); n];
     let mut live_out = vec![BTreeSet::new(); n];
@@ -263,7 +302,7 @@ fn compute_live_out(func: &MirFunction) -> Vec<BTreeSet<LocalId>> {
     live_out
 }
 
-fn transfer_statement(kind: &StatementKind, live: &mut BTreeSet<LocalId>) {
+pub(super) fn transfer_statement(kind: &StatementKind, live: &mut BTreeSet<LocalId>) {
     match kind {
         StatementKind::Assign { dest, value } if dest.is_local() => {
             live.remove(&dest.local);
@@ -276,7 +315,7 @@ fn transfer_statement(kind: &StatementKind, live: &mut BTreeSet<LocalId>) {
     }
 }
 
-fn transfer_terminator(kind: &TerminatorKind, live: &mut BTreeSet<LocalId>) {
+pub(super) fn transfer_terminator(kind: &TerminatorKind, live: &mut BTreeSet<LocalId>) {
     match kind {
         TerminatorKind::Call { dest, callee, .. } => {
             match dest {

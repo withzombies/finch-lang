@@ -161,16 +161,21 @@ impl<'m> Frame<'m> {
     }
 
     pub fn take(&mut self, id: LocalId, release: bool) -> Eval<Value> {
-        if self.function.borrowed_params.contains(&id) {
-            return Err(invalid(format!("cannot consume borrowed parameter {id}")));
+        if self.borrows(id) {
+            return Err(invalid(format!("cannot consume borrowed local {id}")));
         }
         self.slot_mut(id)?
             .take(release)
             .map_err(|reason| invalid(format!("read of {reason} local {id}")))
     }
 
+    /// The slot reads a value that another owner keeps alive.
+    fn borrows(&self, id: LocalId) -> bool {
+        self.function.borrowed_params.contains(&id) || self.function.is_borrowed(id)
+    }
+
     pub fn storage(&mut self, id: LocalId, live: bool) -> Eval<()> {
-        if matches!(self.slot(id)?, Slot::Live(v) if v.has_refs()) {
+        if matches!(self.slot(id)?, Slot::Live(v) if v.has_refs()) && !self.borrows(id) {
             return Err(invalid(format!(
                 "storage lifetime changed while {id} still holds a reference"
             )));
@@ -183,7 +188,9 @@ impl<'m> Frame<'m> {
         Ok(())
     }
 
-    pub fn check_exit(&self) -> Eval<()> {
+    /// Nothing may be left of what the function owned. The caller still has
+    /// to hold what it lent, on every exit.
+    pub fn check_exit(&self, heap: &Heap<'m>) -> Eval<()> {
         if self.masked && !self.function.is_exit_action {
             return Err(invalid("function exited with cancellation still masked"));
         }
@@ -194,9 +201,11 @@ impl<'m> Frame<'m> {
         }
         for (i, slot) in self.slots.iter().enumerate() {
             let id = LocalId::new(i as u32);
-            if matches!(slot, Slot::Live(value) if value.has_refs())
-                && !self.function.borrowed_params.contains(&id)
-            {
+            let Slot::Live(value) = slot else { continue };
+            if self.function.params.contains(&id) && self.function.is_borrowed(id) {
+                heap.check_alive(value)?;
+            }
+            if value.has_refs() && !self.borrows(id) {
                 return Err(invalid(format!(
                     "function exited with a live reference in {id}"
                 )));
@@ -241,8 +250,9 @@ impl<'m> Frame<'m> {
             .local_decl(id)
             .ok_or_else(|| invalid(format!("unknown local {id}")))?;
         heap.expect(&decl.ty, &value)?;
+        let borrows = self.borrows(id);
         let slot = self.slot_mut(id)?;
-        if matches!(slot, Slot::Live(v) if v.has_refs()) {
+        if matches!(slot, Slot::Live(v) if v.has_refs()) && !borrows {
             return Err(invalid(format!(
                 "overwriting the live owner in {id} without moving or releasing it"
             )));

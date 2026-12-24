@@ -237,6 +237,18 @@ pub struct ClassDef {
 }
 
 impl ClassDef {
+    /// Is this a `let` field that only the construction of the object writes?
+    /// The runtime changes its own kinds of objects as it likes.
+    pub(crate) fn is_fixed(&self, field: usize) -> bool {
+        matches!(
+            self.kind,
+            ClassKind::User | ClassKind::Actor | ClassKind::ClosureEnv
+        ) && self
+            .fields
+            .get(field)
+            .is_some_and(|field| !field.is_mutable && !field.is_weak)
+    }
+
     /// Computes [`TypeFlags`] for runtime `TypeDesc` emission.
     pub const fn type_flags(&self) -> TypeFlags {
         let mut bits = TypeFlags::IS_CLASS.bits();

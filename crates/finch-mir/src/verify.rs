@@ -14,6 +14,8 @@
 //! - Unconsumed armed `ExitAction`s, double-arming, or double-consumption.
 //! - Undrained runtime child scopes (`rt_scope_begin` without `rt_scope_drain`).
 //! - Scheduler calls that discard cancellation or continue down the success edge.
+//! - A borrowed local that is read after its holder gave the value up, or that
+//!   stores, moves or releases a claim that it does not have.
 //! - `PollCheck`, parking calls, or exits placed between a `commits_grant: true`
 //!   acquisition call and `ArmExitAction` (`guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`; historical design archive: `book/plan.md`).
 //! - Displaced `RcDec` executed before destination writes complete
@@ -22,7 +24,9 @@
 //!   or `relies_on_drain` payload, candidate-producing `RcDec` after
 //!   `FlushSuspects`, or live sender-side aliases at handoff (`guide/src/isolation-and-sending.md#exclusive-ownership-transfer-with-sending`; historical design archive: `book/handoff.md`).
 
+mod borrows;
 mod closures;
+mod ends;
 mod flow;
 pub(crate) mod grants;
 mod state;
@@ -114,10 +118,13 @@ pub enum VerifyErrorKind {
     UnbalancedCancelMask,
     /// A borrowed mutex or counter escaped or lost its owner.
     InvalidStorageBorrow { local: LocalId },
+    /// A local reads a value without a claim, and nothing is certain to keep
+    /// the value alive. Or it gave away a claim that it does not have.
+    InvalidBorrow { local: LocalId },
 }
 
 impl VerifyErrorKind {
-    /// Stable diagnostic code (`MIR001`..`MIR016`).
+    /// Stable diagnostic code (`MIR001`..`MIR017`).
     pub const fn code(&self) -> &'static str {
         match self {
             Self::InvalidStructure(_) => "MIR001",
@@ -136,6 +143,7 @@ impl VerifyErrorKind {
             Self::LiveAliasAtHandoff { .. } => "MIR014",
             Self::UnbalancedCancelMask => "MIR015",
             Self::InvalidStorageBorrow { .. } => "MIR016",
+            Self::InvalidBorrow { .. } => "MIR017",
         }
     }
 }
@@ -247,6 +255,7 @@ pub fn verify_module(module: &MirModule) -> Result<(), Vec<VerifyError>> {
     {
         report.invalid("process entry point does not reference a function in this module");
     }
+    borrows::check_entries(module, &mut report);
     for func in &module.functions {
         if let Err(errors) = verify_function(module, func) {
             report.errors.extend(errors);
@@ -279,6 +288,8 @@ pub fn verify_function(module: &MirModule, func: &MirFunction) -> Result<(), Vec
     report.errors.extend(check_storage_borrows(module, func));
     if report.errors.is_empty() {
         flow::check(module, func, &mut report);
+        borrows::check(module, func, &mut report);
+        ends::check_ends(module, func, &mut report);
     }
     report.finish()
 }

@@ -86,10 +86,18 @@ pub(super) fn elaborate(
     func: &mut MirFunction,
     calls: &CallConventions,
 ) -> ArcElaborateStats {
-    // Promote last-use copies first so the forward analysis sees moves on
-    // every path, including a last use on just one branch of a conditional.
-    let promoted = last_use::promote(module, func, calls)
-        .saturating_sub(last_use::keep_replaced_until_written(module, func));
+    let promoted = last_use::move_last_uses(module, func, calls);
+    insert_claims(module, func, calls, promoted)
+}
+
+/// Last uses are already moves, so the forward analysis sees them on every
+/// path, including a last use on just one branch of a conditional.
+pub(super) fn insert_claims(
+    module: &MirModule,
+    func: &mut MirFunction,
+    calls: &CallConventions,
+    promoted: usize,
+) -> ArcElaborateStats {
     let init_in = compute_init_states(module, func);
     let mut elaborator = Elaborator {
         module,
@@ -154,19 +162,20 @@ enum Storage {
 #[derive(Default)]
 pub(super) struct CallConventions {
     borrowed: BTreeSet<(FuncId, LocalId)>,
+    lent: BTreeSet<(FuncId, LocalId)>,
 }
 
 impl CallConventions {
-    pub(super) fn for_module(module: &MirModule) -> Self {
+    pub(super) fn of(functions: &[MirFunction]) -> Self {
         let mut calls = Self::default();
-        for func in &module.functions {
+        for func in functions {
             calls.record(func);
         }
         calls
     }
 
     pub(super) fn for_function(module: &MirModule, func: &MirFunction) -> Self {
-        let mut calls = Self::for_module(module);
+        let mut calls = Self::of(&module.functions);
         calls.record(func);
         calls
     }
@@ -174,28 +183,50 @@ impl CallConventions {
     fn record(&mut self, func: &MirFunction) {
         self.borrowed
             .extend(func.borrowed_params.iter().map(|&p| (func.id, p)));
+        let lent = func.params.iter().filter(|&&p| func.is_borrowed(p));
+        self.lent.extend(lent.map(|&p| (func.id, p)));
     }
 
-    /// Does the callee consume a +1 claim on this argument?
+    /// Does the function borrow an ordinary value here? It runs any code, so
+    /// the caller has to hold the argument until it returns.
+    pub(super) fn lends(&self, module: &MirModule, callee: &MirCallee, index: usize) -> bool {
+        match callee {
+            MirCallee::Direct(id) => self.lent.contains(&(*id, LocalId::new((index + 1) as u32))),
+            _ => module.lends_receiver(callee, index),
+        }
+    }
+
+    /// Does the callee consume a +1 claim on an argument that is not lent?
     pub(super) fn consumes(&self, callee: &MirCallee, arg_idx: usize) -> bool {
         match callee {
             MirCallee::Direct(id) => !self
                 .borrowed
                 .contains(&(*id, LocalId::new((arg_idx + 1) as u32))),
-            // The unboxing thunk borrows the box and retains its payload
-            // for the method. Extra arguments pass through as owned values.
-            MirCallee::DynamicWitness { .. } => arg_idx != 0,
-            MirCallee::Witness { .. } | MirCallee::Closure(_) | MirCallee::FnPtr(_) => true,
-            MirCallee::Foreign(_) => false,
-            MirCallee::Builtin(id) => id.declaration().params.get(arg_idx).is_some_and(|param| {
-                param.ty.input_ownership() == finch_abi::builtins::Ownership::Owned
-            }),
-            // The other task owns a claim, even if the sender keeps a copy.
-            MirCallee::Runtime(name) => callee.publication().map_or_else(
-                || symbols::takes_argument(name, arg_idx),
-                |publication| publication.contains(arg_idx),
-            ),
+            _ => takes_claim(callee, arg_idx),
         }
+    }
+}
+
+/// Does a call take the claim of an argument, if the function that it names
+/// does not say anything else?
+pub(crate) fn takes_claim(callee: &MirCallee, arg_idx: usize) -> bool {
+    match callee {
+        MirCallee::Direct(_)
+        | MirCallee::Witness { .. }
+        | MirCallee::Closure(_)
+        | MirCallee::FnPtr(_) => true,
+        // The unboxing thunk borrows the box and retains its payload
+        // for the method. Extra arguments pass through as owned values.
+        MirCallee::DynamicWitness { .. } => arg_idx != 0,
+        MirCallee::Foreign(_) => false,
+        MirCallee::Builtin(id) => id.declaration().params.get(arg_idx).is_some_and(|param| {
+            param.ty.input_ownership() == finch_abi::builtins::Ownership::Owned
+        }),
+        // The other task owns a claim, even if the sender keeps a copy.
+        MirCallee::Runtime(name) => callee.publication().map_or_else(
+            || symbols::takes_argument(name, arg_idx),
+            |publication| publication.contains(arg_idx),
+        ),
     }
 }
 
@@ -383,6 +414,15 @@ impl Elaborator<'_> {
     }
 
     fn assignment(&mut self, dest: Place, value: Rvalue, span: Span) {
+        // A borrower reads the value of its holder. The slot had no claim
+        // before, so there is nothing to replace either.
+        if let Some(local) = dest.whole()
+            && self.func.is_borrowed(local)
+        {
+            self.assign(dest, value, span);
+            self.init[local.index()] = InitState::Init;
+            return;
+        }
         // rt_array_set borrows its input. A plain read needs neither a
         // retain nor a temporary. A subscript read already yields +1.
         if dest.is_array_element()
@@ -495,8 +535,23 @@ impl Elaborator<'_> {
         };
         let mut cleared = Vec::new();
         let mut borrowed: Vec<(LocalId, InitState)> = Vec::new();
+        let lent: Vec<_> = (0..args.len())
+            .map(|index| self.calls.lends(self.module, callee, index))
+            .collect();
+        // A closure lends its environment to the call, which could replace
+        // the field that the closure came from.
+        if self.module.lends_receivers
+            && let MirCallee::Closure(place) = callee
+            && !self.module.place_is_fixed(self.func, place)
+        {
+            let local = self.pin(place.clone(), span);
+            if let Some(local) = local {
+                *place = Place::local(local);
+                borrowed.push((local, InitState::Init));
+            }
+        }
         for (index, arg) in args.iter_mut().enumerate() {
-            if self.calls.consumes(callee, index) {
+            if !lent[index] && self.calls.consumes(callee, index) {
                 self.operand(arg, &mut cleared, span);
                 continue;
             }
@@ -511,7 +566,18 @@ impl Elaborator<'_> {
                 }
                 _ => None,
             };
-            if let Some(ty) = fresh {
+            // The called function could replace a `var` field while it still
+            // reads the old value, so that argument needs a claim.
+            let replaceable = lent[index]
+                && fresh.is_none()
+                && matches!(arg, Operand::Copy(p) if !self.module.place_is_fixed(self.func, p));
+            if replaceable
+                && let Some(place) = arg.place().cloned()
+                && let Some(local) = self.pin(place, span)
+            {
+                *arg = Operand::copy_local(local);
+                borrowed.push((local, InitState::Init));
+            } else if let Some(ty) = fresh {
                 let local = self.temp(ty, false, "", span, ScopeId::ROOT);
                 let value = std::mem::replace(arg, Operand::copy_local(local));
                 self.assign(local, Rvalue::Use(value), span);
@@ -526,6 +592,10 @@ impl Elaborator<'_> {
                     borrowed.push((local, state));
                 }
             }
+        }
+        // A function releases its parameters from the last to the first.
+        if lent.contains(&true) {
+            borrowed.reverse();
         }
         // The callee owns these arguments on every exit.
         self.clear(cleared, span);
@@ -564,6 +634,16 @@ impl Elaborator<'_> {
                 span,
             });
         }
+    }
+
+    /// Hold the value at a place that can be replaced, in a local of its own.
+    fn pin(&mut self, place: Place, span: Span) -> Option<LocalId> {
+        let ty = self.owned_type(&place).cloned()?;
+        let local = self.temp(ty, false, "", span, ScopeId::ROOT);
+        self.emit(Statement::rc_inc(place.clone(), span));
+        self.stats.rc_incs_inserted += 1;
+        self.assign(local, Rvalue::Use(Operand::Copy(place)), span);
+        Some(local)
     }
 
     /// Put the work that follows a call on its edges. The result may replace

@@ -423,9 +423,11 @@ fn lower_call(
             };
             let function = load_ptr(fb, addr, 0);
             let environment = load_ptr(fb, addr, PTR_SIZE);
-            // The callee takes one owner of its environment. The closure
+            // The callee can take one owner of its environment. The closure
             // keeps its own, so that it can be called again.
-            fl.call_runtime(fb, symbols::RT_RC_INC, &[environment])?;
+            if !fl.cg.mir.lends_receivers {
+                fl.call_runtime(fb, symbols::RT_RC_INC, &[environment])?;
+            }
             let (mode, err_size) = match abi {
                 ClosureAbi::Direct => (FuncAbiMode::Direct, 0),
                 ClosureAbi::Outcome(error) => (

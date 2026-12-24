@@ -76,6 +76,7 @@ impl<'m> Machine<'m> {
         };
         self.stats.allocations = self.heap.allocations;
         self.stats.peak_live = self.heap.peak;
+        self.stats.retains = self.heap.retains;
         self.stats.cursor_allocations = self.heap.cursors;
         Execution {
             status,
@@ -251,7 +252,7 @@ impl<'m> Machine<'m> {
                 TerminatorKind::Trap { reason } => return Err(trap_reason(reason)),
                 TerminatorKind::Unreachable => return Err(invalid("entered an unreachable block")),
             };
-            frame.check_exit()?;
+            frame.check_exit(&self.heap)?;
             self.slots -= frame.function.locals.len();
             let Some((caller, continuation)) = self.callers.pop() else {
                 let code = match outcome {
@@ -324,10 +325,12 @@ impl<'m> Machine<'m> {
                 let Value::Closure(id, env) = frame.read(&self.heap, p)?.clone() else {
                     return Err(invalid("expected closure callee"));
                 };
-                // A call borrows the closure, but the hidden parameter owns
-                // one invocation's claim on its environment.
+                // The hidden parameter can own one invocation's claim on the
+                // environment. If it borrows, the caller holds the closure.
                 let env = env.map_or(Value::Null, Value::Ref);
-                self.heap.retain(&env)?;
+                if !lends_first(module, id) {
+                    self.heap.retain(&env)?;
+                }
                 args.insert(0, env);
                 id
             }
@@ -363,7 +366,9 @@ impl<'m> Machine<'m> {
                     .get(*slot)
                     .ok_or_else(|| invalid("invalid dynamic witness slot"))?;
                 *receiver = value.clone();
-                self.heap.retain(receiver)?;
+                if !lends_first(module, id) {
+                    self.heap.retain(receiver)?;
+                }
                 id
             }
             _ => return Err(invalid("expected a Finch function")),
@@ -445,4 +450,11 @@ fn trap_reason(reason: &TrapReason) -> Fault {
         TrapReason::ConversionOutOfRange => "number does not fit the integer type",
         TrapReason::Custom(message) => message,
     })
+}
+
+/// Does a function borrow its receiver or its environment?
+fn lends_first(module: &MirModule, id: FuncId) -> bool {
+    module
+        .function(id)
+        .is_some_and(|func| func.params.first().is_some_and(|&p| func.is_borrowed(p)))
 }

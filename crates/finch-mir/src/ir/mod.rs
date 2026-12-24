@@ -4,6 +4,7 @@ pub mod func;
 pub mod layout;
 pub mod module;
 pub mod place;
+pub mod release;
 pub mod stmt;
 pub mod term;
 pub mod types;
@@ -18,6 +19,7 @@ pub use layout::{
 };
 pub use module::MirModule;
 pub use place::{MirConst, Operand, Place, Projection};
+pub use release::VisibleReleases;
 pub use stmt::{AggregateKind, BinaryOp, Rvalue, Statement, StatementKind, UnaryOp};
 pub use term::{MirCallee, Terminator, TerminatorKind, TrapReason};
 pub use types::{

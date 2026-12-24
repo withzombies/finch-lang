@@ -9,6 +9,8 @@ use crate::ir::layout::{
     ClassDef, ClassKind, EnumDef, EnumVariantDef, FieldDef, OpaqueDef, StructDef, WitnessTableDef,
 };
 use crate::ir::place::{Operand, Place, Projection};
+use crate::ir::release::VisibleReleases;
+use crate::ir::term::MirCallee;
 use crate::ir::types::{
     ClassId, EnumId, FuncId, MirType, OpaqueId, StructId, TraitId, WitnessTableId,
 };
@@ -52,6 +54,11 @@ pub struct MirModule {
     pub key_callbacks: std::collections::HashMap<MirType, (FuncId, FuncId)>,
     /// Optional entry point function (`finch_main`).
     pub entry_fn: Option<FuncId>,
+    /// A call through a trait lends the receiver, and one through a closure
+    /// lends the environment. Both hand the other arguments over.
+    pub lends_receivers: bool,
+    /// The types whose last release a program can see.
+    pub visible_releases: VisibleReleases,
 }
 
 impl MirModule {
@@ -298,6 +305,50 @@ impl MirModule {
             };
         }
         Some(ty)
+    }
+
+    /// Does the function behind this call borrow the argument? Without its
+    /// name only the receiver of a trait method is certain. The caller holds
+    /// that one anyway, as it holds the environment of a closure.
+    pub(crate) fn lends_receiver(&self, callee: &MirCallee, index: usize) -> bool {
+        self.lends_receivers
+            && index == 0
+            && matches!(
+                callee,
+                MirCallee::Witness { .. } | MirCallee::DynamicWitness { .. }
+            )
+    }
+
+    /// Does the value at `place` stay the same for as long as its local holds
+    /// the value that it has now? A path may cross inline parts of the local
+    /// and `let` fields of objects. A `var` field can be replaced at any
+    /// time, and reading an array element makes a new claim.
+    pub fn place_is_fixed(&self, func: &MirFunction, place: &Place) -> bool {
+        let Some(decl) = func.local_decl(place.local) else {
+            return false;
+        };
+        let mut ty = &decl.ty;
+        let mut path = Place::local(place.local);
+        for &step in &place.projections {
+            match (step, ty) {
+                (Projection::Field(_) | Projection::VariantPayload { .. }, _) => {}
+                (Projection::ClassField(index), MirType::Class(id)) => {
+                    if !self
+                        .class_def(*id)
+                        .is_some_and(|class| class.is_fixed(index))
+                    {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+            path.projections.push(step);
+            match self.place_ty_ref(func, &path) {
+                Some(next) => ty = next,
+                None => return false,
+            }
+        }
+        !decl.is_weak
     }
 
     /// Returns `true` if `place` refers to a `weak var` class property.

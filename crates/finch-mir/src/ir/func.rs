@@ -52,6 +52,9 @@ pub struct LocalDecl {
     pub is_mutable: bool,
     /// `true` for weak reference slots (primarily class properties; locals are strong).
     pub is_weak: bool,
+    /// The slot reads a value that another owner keeps alive. It holds no
+    /// claim, so nothing may release it or move out of it.
+    pub is_borrowed: bool,
     /// Optional human-readable source name (for pretty-printing and diagnostics).
     pub name: Option<String>,
     /// Declaration source span.
@@ -75,6 +78,7 @@ impl LocalDecl {
             kind,
             is_mutable,
             is_weak: false,
+            is_borrowed: false,
             name,
             span,
             scope,
@@ -83,7 +87,7 @@ impl LocalDecl {
 
     /// Does this slot own a counted reference while it is initialized?
     pub(crate) fn owns_claim(&self, module: &MirModule) -> bool {
-        !self.is_weak && self.ty.needs_arc(module)
+        !self.is_weak && !self.is_borrowed && self.ty.needs_arc(module)
     }
 }
 
@@ -333,6 +337,11 @@ impl MirFunction {
     /// Returns the declaration of `local`, if in bounds.
     pub fn local_decl(&self, local: LocalId) -> Option<&LocalDecl> {
         self.locals.get(local.index())
+    }
+
+    /// Does this local read a value that somebody else owns?
+    pub fn is_borrowed(&self, local: LocalId) -> bool {
+        self.local_decl(local).is_some_and(|decl| decl.is_borrowed)
     }
 
     pub(crate) fn owns_claim(&self, module: &MirModule, local: LocalId) -> bool {

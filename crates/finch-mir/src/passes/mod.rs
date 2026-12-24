@@ -5,12 +5,15 @@
 //! functions that still call themselves to stop at their start.
 //! 1. [`cursor_sroa::run_cursor_sroa`] — scalar replacement of non-escaping
 //!    `Range` and `Array` cursors (before ARC expansion).
-//! 2. [`arc_elaborate::run_arc_elaboration`] — last-use `Copy -> Move`,
+//! 2. [`borrow`] — which calls and variables read without a claim. Off by
+//!    default, see [`PipelineOptions::borrow`].
+//! 3. [`arc_elaborate::run_arc_elaboration`] — last-use `Copy -> Move`,
 //!    `RcInc`/`RcDec`, drop flags, and strict replacement ordering.
-//! 3. [`handoff::run_handoff_lowering`] — pre-send alias retirement,
+//! 4. [`handoff::run_handoff_lowering`] — pre-send alias retirement,
 //!    conditional `FlushSuspects`, and `MakeShared`/`MakeSharedLeaves`.
 
 pub mod arc_elaborate;
+pub mod borrow;
 pub mod cursor_sroa;
 pub mod handoff;
 mod last_use;
@@ -18,10 +21,11 @@ pub mod recursion;
 pub mod tail_loop;
 
 pub use arc_elaborate::{ArcElaborateStats, run_arc_elaboration};
+pub use borrow::BorrowStats;
 pub use cursor_sroa::{CursorSroaStats, run_cursor_sroa};
 pub use handoff::{HandoffStats, run_handoff_lowering};
 
-use crate::ir::{MirFunction, MirModule};
+use crate::ir::{MirFunction, MirModule, VisibleReleases};
 use crate::verify::{VerifyError, check_storage_borrows, verify_function, verify_module};
 use arc_elaborate::CallConventions;
 
@@ -34,6 +38,29 @@ pub struct PipelineStats {
     pub arc: ArcElaborateStats,
     /// Pre-send handoff barrier metrics.
     pub handoff: HandoffStats,
+    /// Calls and variables that read without a claim.
+    pub borrow: BorrowStats,
+}
+
+/// Which calls lend an argument instead of handing over a claim on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, PartialOrd, Ord)]
+pub enum Borrow {
+    /// None. Every function owns its arguments.
+    #[default]
+    Off,
+    /// Calls of a known function that does not keep the argument.
+    Known,
+    /// Also the receiver of a trait method and the environment of a closure.
+    All,
+}
+
+/// How to compile a complete module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PipelineOptions {
+    /// Replace cursors that do not escape by plain locals.
+    pub optimize: bool,
+    /// Which calls lend their arguments.
+    pub borrow: Borrow,
 }
 
 impl PipelineStats {
@@ -43,6 +70,7 @@ impl PipelineStats {
             cursor_sroa: cs,
             arc,
             handoff: hf,
+            borrow,
         }: PipelineStats,
     ) {
         self.cursor_sroa.cursors_replaced += cs.cursors_replaced;
@@ -53,6 +81,9 @@ impl PipelineStats {
         self.arc.rc_decs_inserted += arc.rc_decs_inserted;
         self.arc.drop_flags_materialized += arc.drop_flags_materialized;
         self.arc.replacements_ordered += arc.replacements_ordered;
+        self.borrow.parameters += borrow.parameters;
+        self.borrow.locals += borrow.locals;
+        self.borrow.entries += borrow.entries;
         self.handoff.sites_lowered += hf.sites_lowered;
         self.handoff.aliases_retired += hf.aliases_retired;
         self.handoff.flushes_inserted += hf.flushes_inserted;
@@ -69,25 +100,37 @@ pub fn run_function_pipeline(
     let calls = CallConventions::for_function(module, func);
     let errors = check_storage_borrows(module, func);
     tail_loop::run_tail_loops(module, func);
-    let stats = transform(module, func, &calls, true);
+    let cursor_sroa = prepare(module, func, true);
+    let arc = arc_elaborate::elaborate(module, func, &calls);
+    let handoff = run_handoff_lowering(module, func);
+    let stats = PipelineStats {
+        cursor_sroa,
+        arc,
+        handoff,
+        ..PipelineStats::default()
+    };
     finish(stats, errors, verify_function(module, func))
 }
 
 /// Optimizes and verifies a complete module of unelaborated MIR.
 pub fn run_module_pipeline(module: &mut MirModule) -> Result<PipelineStats, Vec<VerifyError>> {
-    run_module_passes(module, true)
+    let options = PipelineOptions {
+        optimize: true,
+        borrow: Borrow::Off,
+    };
+    run_module_passes(module, options)
 }
 
-pub(crate) fn run_module_passes(
+/// Compiles and verifies a complete module of unelaborated MIR.
+pub fn run_module_passes(
     module: &mut MirModule,
-    optimize: bool,
+    options: PipelineOptions,
 ) -> Result<PipelineStats, Vec<VerifyError>> {
     let mut stats = PipelineStats::default();
     let mut errors = Vec::new();
     // Passes read layout definitions and callee conventions, never another
     // function body. Put every body back before the final verifier runs.
     // The search for recursion between the two walks reads all of them.
-    let calls = CallConventions::for_module(module);
     let mut functions = std::mem::take(&mut module.functions);
     for func in &mut functions {
         errors.extend(check_storage_borrows(module, func));
@@ -98,30 +141,40 @@ pub(crate) fn run_module_passes(
     recursion::run_recursion_stops(module);
     let mut functions = std::mem::take(&mut module.functions);
     for func in &mut functions {
-        stats.add(transform(module, func, &calls, optimize));
+        stats.add(PipelineStats {
+            cursor_sroa: prepare(module, func, options.optimize),
+            ..PipelineStats::default()
+        });
+    }
+    let borrows = options.borrow != Borrow::Off;
+    module.lends_receivers = options.borrow == Borrow::All;
+    if borrows {
+        module.visible_releases = VisibleReleases::of(module, &functions);
+        borrow::parameters(module, &mut functions, &mut stats.borrow);
+    }
+    let calls = CallConventions::of(&functions);
+    for func in &mut functions {
+        let promoted = last_use::move_last_uses(module, func, &calls);
+        if borrows {
+            stats.borrow.locals += borrow::locals(module, func);
+        }
+        stats.add(PipelineStats {
+            arc: arc_elaborate::insert_claims(module, func, &calls, promoted),
+            handoff: run_handoff_lowering(module, func),
+            ..PipelineStats::default()
+        });
     }
     module.functions = functions;
     finish(stats, errors, verify_module(module))
 }
 
-fn transform(
-    module: &MirModule,
-    func: &mut MirFunction,
-    calls: &CallConventions,
-    optimize: bool,
-) -> PipelineStats {
+/// The passes that run before references are counted.
+fn prepare(module: &MirModule, func: &mut MirFunction, optimize: bool) -> CursorSroaStats {
     handoff::publish_initial_state(module, func);
-    let cursor_sroa = if optimize {
+    if optimize {
         run_cursor_sroa(module, func)
     } else {
         CursorSroaStats::default()
-    };
-    let arc = arc_elaborate::elaborate(module, func, calls);
-    let handoff = run_handoff_lowering(module, func);
-    PipelineStats {
-        cursor_sroa,
-        arc,
-        handoff,
     }
 }
 

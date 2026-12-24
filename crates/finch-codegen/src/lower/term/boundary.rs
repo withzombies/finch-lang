@@ -72,6 +72,7 @@ fn invoke(
     if timeout {
         // The runtime consumes a claim even if the timer skips the body.
         fl.call_runtime(fb, symbols::RT_RC_INC, &[env])?;
+        let function = callbacks::owned_entry(fl, fb, function, env)?;
         let (_, code) = FuncLowering::alloc_temp_slot(fb, 1, 1);
         let args = [arg, function, env, outcome, code];
         fl.call_runtime(fb, symbols::RT_TIMEOUT_CALL_THREE_EXIT, &args)?;

@@ -49,6 +49,8 @@ pub struct Stats {
     pub peak_live: usize,
     pub cursor_allocations: u64,
     pub drops: u64,
+    /// References added to an object that already had one.
+    pub retains: u64,
 }
 
 /// Preserve the program's output even if a later instruction fails.

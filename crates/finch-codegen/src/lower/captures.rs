@@ -13,7 +13,7 @@ use finch_mir::{
     Operand, Place, Rvalue, StatementKind, TerminatorKind,
 };
 
-use crate::layout::PTR_SIZE;
+use crate::layout::{PTR_SIZE, code_word};
 
 /// Budget stack space conservatively, including rejected candidates. This
 /// also caps the number of control-flow traversals per function.
@@ -298,12 +298,15 @@ impl Sites {
                             && matches!(&fields[..], [op] if module.operand_ty(f, op).as_ref() == Some(&class.fields[0].ty))
                             && local.ty == MirType::Class(*class_id) =>
                     {
-                        (&mut sites.cells, 1)
+                        (&mut sites.cells, 1 + code_word(module) / PTR_SIZE)
                     }
                     Rvalue::AllocClosure { captures, .. }
                         if !captures.is_empty() && matches!(local.ty, MirType::Closure { .. }) =>
                     {
-                        (&mut sites.closures, captures.len())
+                        (
+                            &mut sites.closures,
+                            captures.len() + code_word(module) / PTR_SIZE,
+                        )
                     }
                     _ => continue,
                 };

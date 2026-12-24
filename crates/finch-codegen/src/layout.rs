@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use cranelift_codegen::ir::types;
 use finch_abi::{ExistentialBox, OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE};
-use finch_mir::{ClassId, EnumId, MirModule, MirType, StructId};
+use finch_mir::{ClassId, ClassKind, EnumId, MirModule, MirType, StructId};
 
 /// Round a known layout up to a power of two. Use `checked_align_up`
 /// when the offset or alignment can still be invalid.
@@ -136,6 +136,13 @@ impl ClassLayout {
             fields: payload.fields,
         }
     }
+}
+
+/// Bytes at the start of a closure's environment for the address of its code.
+/// A closure lends the environment to its code. The runtime hands it over, and
+/// calls a function that finds the code there and releases it afterwards.
+pub fn code_word(module: &MirModule) -> usize {
+    if module.lends_receivers { PTR_SIZE } else { 0 }
 }
 
 /// Storage representation chosen for a [`MirType`] in local slots and registers.
@@ -278,7 +285,16 @@ impl LayoutCache {
         module: &MirModule,
         definitions: impl ExactSizeIterator<Item = (&'a MirType, bool)>,
     ) -> StructLayout {
-        let mut packing = Packing::at(0);
+        self.record_at(module, 0, definitions)
+    }
+
+    fn record_at<'a>(
+        &mut self,
+        module: &MirModule,
+        start: usize,
+        definitions: impl ExactSizeIterator<Item = (&'a MirType, bool)>,
+    ) -> StructLayout {
+        let mut packing = Packing::at(start);
         let fields = self.place(module, &mut packing, definitions);
         StructLayout {
             size: packing.size(),
@@ -386,7 +402,12 @@ impl LayoutCache {
             let fields = module
                 .class_def(id)
                 .map_or(&[][..], |def| def.fields.as_slice());
-            let fields = self.record(module, fields.iter().map(|f| (&f.ty, f.is_weak)));
+            let start = match module.class_def(id).map(|def| &def.kind) {
+                Some(ClassKind::ClosureEnv) => code_word(module),
+                _ => 0,
+            };
+            let fields = fields.iter().map(|f| (&f.ty, f.is_weak));
+            let fields = self.record_at(module, start, fields);
             self.classes.insert(id, ClassLayout::holding(fields));
         }
         &self.classes[&id]
@@ -394,7 +415,7 @@ impl LayoutCache {
 
     /// The object that boxes one value for `any Trait`.
     pub fn boxed_value_layout(&mut self, module: &MirModule, ty: &MirType) -> ClassLayout {
-        self.closure_env_layout(module, std::slice::from_ref(ty))
+        ClassLayout::holding(self.tuple_layout(module, std::slice::from_ref(ty)))
     }
 
     /// The object that holds what a closure captures.
@@ -403,7 +424,8 @@ impl LayoutCache {
         module: &MirModule,
         capture_tys: &[MirType],
     ) -> ClassLayout {
-        ClassLayout::holding(self.tuple_layout(module, capture_tys))
+        let fields = capture_tys.iter().map(|ty| (ty, false));
+        ClassLayout::holding(self.record_at(module, code_word(module), fields))
     }
 }
 
