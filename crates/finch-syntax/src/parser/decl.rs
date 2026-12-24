@@ -664,14 +664,17 @@ impl<'src> Parser<'src> {
                 true
             } else {
                 let span = this.cur_span();
-                bag.emit(
-                    Diagnostic::error(format!(
-                        "expected `let`, `var`, or `weak var` field declaration, found {}",
-                        this.cur_kind().describe()
-                    ))
-                    .with_code("E0100")
-                    .with_primary_label(span, "expected field declaration"),
-                );
+                let mut diagnostic = Diagnostic::error(format!(
+                    "expected `let`, `var`, or `weak var` field declaration, found {}",
+                    this.cur_kind().describe()
+                ))
+                .with_code("E0100")
+                .with_primary_label(span, "expected field declaration");
+                if this.at_kw(Keyword::Static) {
+                    diagnostic = diagnostic
+                        .with_help("put `static let` and `static func` in an `impl` of this type");
+                }
+                bag.emit(diagnostic);
                 this.bump();
                 this.sync_to_next_stmt();
                 return;
@@ -768,12 +771,20 @@ impl<'src> Parser<'src> {
 
             let mut payload = Vec::new();
             let mut labels = Vec::new();
+            let mut defaults = Vec::new();
             let mut case_end = case_name.span;
             if this.eat(&TokenKind::LParen).is_some() {
                 let (values, end) = this.finish_list(bag, |this, bag| {
-                    (this.eat_label_colon(), this.parse_type(bag))
+                    let label = this.eat_label_colon();
+                    let ty = this.parse_type(bag);
+                    let default = this.eat(&TokenKind::Eq).map(|_| this.parse_expr(bag));
+                    (label, ty, default)
                 });
-                (labels, payload) = values.into_iter().unzip();
+                for (label, ty, default) in values {
+                    labels.push(label);
+                    payload.push(ty);
+                    defaults.push(default);
+                }
                 case_end = end;
             }
 
@@ -784,6 +795,7 @@ impl<'src> Parser<'src> {
                 name: case_name,
                 labels,
                 payload,
+                defaults,
                 span: case_start.merge_or_self(case_end),
             });
         });
@@ -985,6 +997,23 @@ impl<'src> Parser<'src> {
                 let method =
                     this.parse_func_decl(item_doc, None, m_vis, is_static, false, item_start, bag);
                 items.push(ImplItem::Method(method));
+            } else if is_static && this.at_kw(Keyword::Let) {
+                if trait_ref.is_some() {
+                    let target = this.source_slice(target_ty.span);
+                    bag.emit(
+                        Diagnostic::error(
+                            "`static let` is only allowed in inherent `impl Type` blocks",
+                        )
+                        .with_code("E0120")
+                        .with_primary_label(
+                            this.cur_span(),
+                            "a constant is not part of a trait",
+                        )
+                        .with_help(format!("put `static let` in `impl {target}`")),
+                    );
+                }
+                let binding = this.parse_module_let_decl(item_doc, m_vis, item_start, bag);
+                items.push(ImplItem::Constant(binding));
             } else {
                 let span = this.cur_span();
                 let mut diagnostic = Diagnostic::error(format!(
@@ -997,7 +1026,13 @@ impl<'src> Parser<'src> {
                     TokenKind::Kw(Keyword::Typealias) => {
                         Some("declare the `typealias` outside the `impl`")
                     }
-                    TokenKind::Kw(Keyword::Let | Keyword::Var) => Some(
+                    TokenKind::Kw(Keyword::Var) if is_static => Some(
+                        "use `static let` for a constant, and a module-level `Atomic` for a counter",
+                    ),
+                    TokenKind::Kw(Keyword::Let) => Some(
+                        "declare stored fields in the type, or write `static let` for a constant of the type",
+                    ),
+                    TokenKind::Kw(Keyword::Var) => Some(
                         "declare stored fields in the type. For a computed value, use a method",
                     ),
                     _ => None,

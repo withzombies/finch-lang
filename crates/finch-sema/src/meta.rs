@@ -32,7 +32,8 @@ use crate::ty::Ty;
 /// arguments. Clients need both facts before permitting an exclusive move.
 /// Version 6 numbers user declarations from 1024 instead of 512. An older
 /// summary could name a built-in declaration by mistake.
-pub const META_FORMAT_VERSION: u32 = 6;
+/// Version 7 records labels and defaults of enum cases, and public constants.
+pub const META_FORMAT_VERSION: u32 = 7;
 /// Compiler version string embedded in `.meta` files.
 pub const COMPILER_VERSION: &str = finch_abi::TOOLCHAIN_VERSION;
 
@@ -80,6 +81,8 @@ pub struct MetaEnumCaseEntry {
     pub tag: u32,
     pub name: String,
     pub payload: Vec<Ty>,
+    pub labels: Vec<Option<String>>,
+    pub defaults: Vec<Option<ConstValue>>,
 }
 
 /// Kind of nominal type recorded in `.meta`.
@@ -158,6 +161,15 @@ pub struct MetaFuncEntry {
     pub symbol: String,
 }
 
+/// A public `let` of the module, or a public `static let` of a public type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetaConstantEntry {
+    pub owner_type: Option<String>,
+    pub name: String,
+    pub ty: Ty,
+    pub value: Option<ConstValue>,
+}
+
 /// Section 3b: Exported trait definition in `.meta`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetaTraitEntry {
@@ -196,6 +208,7 @@ pub struct ModuleSummary {
     pub types: Vec<MetaTypeEntry>,
     pub traits: Vec<MetaTraitEntry>,
     pub functions: Vec<MetaFuncEntry>,
+    pub constants: Vec<MetaConstantEntry>,
     pub conformances: Vec<MetaConformanceEntry>,
     pub templates: Vec<MetaTemplateEntry>,
 }
@@ -271,6 +284,12 @@ impl ModuleSummary {
                 tag: c.tag,
                 name: c.name.clone(),
                 payload: c.payload.clone(),
+                labels: c.labels.clone(),
+                defaults: c
+                    .defaults
+                    .iter()
+                    .map(|d| d.as_ref().and_then(|d| d.value.clone()))
+                    .collect(),
             });
             types.push(MetaTypeEntry {
                 cases: cases.collect(),
@@ -285,6 +304,20 @@ impl ModuleSummary {
             });
         }
         types.sort_by(|a, b| a.name.cmp(&b.name));
+
+        let is_public = |def| types.iter().any(|t| t.source_def_id == def);
+        let mut constants: Vec<_> = hmod
+            .module_lets
+            .iter()
+            .filter(|l| l.vis.is_pub() && l.owner.is_none_or(is_public))
+            .map(|l| MetaConstantEntry {
+                owner_type: l.owner.map(|owner| pkg.def_name(owner)),
+                name: l.name.clone(),
+                ty: l.ty.clone(),
+                value: l.const_val.clone(),
+            })
+            .collect();
+        constants.sort_by(|a, b| (&a.owner_type, &a.name).cmp(&(&b.owner_type, &b.name)));
 
         // ---- Section 3: Traits, Public Functions & Inherent Methods, Conformances ----
         let mut traits = Vec::new();
@@ -397,6 +430,7 @@ impl ModuleSummary {
             types,
             traits,
             functions,
+            constants,
             conformances,
             templates,
         };

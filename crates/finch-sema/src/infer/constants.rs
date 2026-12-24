@@ -5,13 +5,14 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
 use super::check_standalone_expr;
 use crate::collect::SemaContext;
-use crate::hir::{FuncKind, HirExpr, HirModuleLet};
+use crate::hir::{CallTarget, FuncKind, HirExpr, HirExprKind, HirModuleLet};
 use crate::ids::{DefId, ModuleId, WellKnown};
-use crate::ty::IntKind;
+use crate::ty::{IntKind, Ty};
+use crate::visit::mutable::visit_expr;
 
 mod bindings;
 pub(super) mod classes;
@@ -20,6 +21,7 @@ mod evaluate;
 mod order;
 
 use evaluate::{Fault, evaluate};
+use order::Node;
 
 /// Checked expressions that later passes need. The values are in the context.
 #[derive(Default)]
@@ -30,14 +32,86 @@ pub(super) struct Constants {
 }
 
 pub(super) fn evaluate_all(ctx: &mut SemaContext, bag: &mut DiagnosticBag) -> Constants {
-    let bindings = bindings::check(ctx, bag);
-    let fields = check_fields(ctx, bag);
-    order::evaluate_all(ctx, &bindings, &fields, bag);
+    let mut bindings = bindings::check(ctx, bag);
+    let mut fields = check_fields(ctx, bag);
+    let payloads = check_payloads(ctx, bag);
+
+    let mut values: BTreeMap<Node, &HirExpr> = payloads.iter().map(|(n, e)| (*n, e)).collect();
+    values.extend(bindings.iter().map(|(id, e)| (Node::Binding(*id), e)));
+    for (&id, defaults) in &fields {
+        let defaults = defaults.iter().enumerate();
+        values.extend(defaults.filter_map(|(i, e)| Some((Node::Field(id, i), e.as_ref()?))));
+    }
+    order::evaluate_all(ctx, &values, bag);
+
+    let bound = bindings.iter_mut().map(|(_, init)| init);
+    for expr in bound.chain(fields.values_mut().flatten().flatten()) {
+        supply_payloads(ctx, expr);
+    }
     evaluate_parameters(ctx, bag);
     Constants {
         lets: bindings::finish(ctx, bindings),
         fields,
     }
+}
+
+/// Stands for an omitted value of an enum case while the constants are
+/// checked. An ordinary error has the error type.
+pub(super) const fn missing_payload(ty: Ty, span: Span) -> HirExpr {
+    HirExpr {
+        kind: HirExprKind::Error,
+        ty,
+        span,
+    }
+}
+
+const fn is_missing(value: &HirExpr) -> bool {
+    matches!(value.kind, HirExprKind::Error) && !matches!(value.ty, Ty::Error)
+}
+
+/// Every default has its value now, or an error was reported.
+fn supply_payloads(ctx: &SemaContext, expr: &mut HirExpr) {
+    visit_expr(expr, &mut |expr: &mut HirExpr| {
+        if let HirExprKind::Call {
+            target: CallTarget::EnumVariant { enum_def, tag },
+            args,
+            ..
+        } = &mut expr.kind
+        {
+            for (i, arg) in args.iter_mut().enumerate().filter(|(_, a)| is_missing(a)) {
+                let case = ctx.enums.get(enum_def).and_then(|e| {
+                    let mut cases = e.cases.iter();
+                    cases.find(|c| c.tag == *tag)
+                });
+                if let Some(value) = case.and_then(|c| c.default_at(i)?.value.as_ref()) {
+                    *arg = HirExpr::from_const(value, arg.ty.clone(), arg.span);
+                }
+            }
+        }
+        true
+    });
+}
+
+fn check_payloads(ctx: &mut SemaContext, bag: &mut DiagnosticBag) -> Vec<(Node, HirExpr)> {
+    let mut found = Vec::new();
+    for e in ctx.enums.values() {
+        for case in &e.cases {
+            for (i, ty) in case.payload.iter().enumerate() {
+                if let Some(default) = case.default_at(i) {
+                    let node = Node::Payload(e.def_id, case.tag, i);
+                    found.push((node, e.module_id, default.expr.clone(), ty.clone()));
+                }
+            }
+        }
+    }
+    found.sort_unstable_by_key(|(node, ..)| *node);
+    found
+        .into_iter()
+        .map(|(node, module, default, ty)| {
+            let value = check_standalone_expr(ctx, module, &default, Some(&ty), bag);
+            (node, value)
+        })
+        .collect()
 }
 
 /// The default of a struct field is checked in the declaring type. The

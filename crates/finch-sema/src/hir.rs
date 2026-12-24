@@ -608,7 +608,22 @@ pub struct HirEnumCase {
     pub tag: u32,
     pub name: String,
     pub payload: Vec<Ty>,
+    /// One entry for each value. A case of the prelude has none.
+    pub defaults: Vec<Option<PayloadDefault>>,
     pub span: Span,
+}
+
+/// `= value` of a payload value, and the constant once it is known.
+#[derive(Debug, Clone)]
+pub struct PayloadDefault {
+    pub expr: finch_syntax::ast::Expr,
+    pub value: Option<ConstValue>,
+}
+
+impl HirEnumCase {
+    pub fn default_at(&self, index: usize) -> Option<&PayloadDefault> {
+        self.defaults.get(index)?.as_ref()
+    }
 }
 
 /// Typed `enum` declaration in HIR.
@@ -698,6 +713,8 @@ pub struct HirModuleLet {
     pub module_id: ModuleId,
     pub name: String,
     pub vis: Vis,
+    /// The type of a `static let`.
+    pub owner: Option<DefId>,
     pub ty: Ty,
     pub const_val: Option<ConstValue>,
     pub init: HirExpr,

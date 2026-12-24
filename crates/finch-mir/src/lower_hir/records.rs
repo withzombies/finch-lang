@@ -3,8 +3,8 @@
 //! name followed by the active payload only. Numeric tags stay inside MIR.
 
 use finch_diagnostics::Span;
-use finch_sema::hir::{HirField, HirPatLiteral};
-use finch_sema::{Ty, WellKnown};
+use finch_sema::hir::{ConstParts, ConstValue, HirField, HirPatLiteral, Vis};
+use finch_sema::{DefId, Ty, WellKnown};
 
 use super::fn_lower::FnLowerer;
 use super::types::RES_OK_TAG;
@@ -222,7 +222,9 @@ impl FnLowerer<'_, '_> {
                             def,
                             args: args.clone(),
                         };
-                        let data = self.decode_field_local(&rec, DATA, &ty, None, case.span);
+                        let default = self.default_data(def, &ty, case.span);
+                        let data =
+                            self.decode_field_local(&rec, DATA, &ty, default.as_ref(), case.span);
                         for index in 0..case.payload.len() {
                             operands.push(Operand::field(data, index));
                         }
@@ -238,6 +240,35 @@ impl FnLowerer<'_, '_> {
             }
             _ => self.emit_internal_error("expected a record type for Decode", span),
         }
+    }
+
+    /// If every value of a case has a default, `data` can be missing too.
+    /// Old messages stay readable when a case gets its first value.
+    fn default_data(&self, record: DefId, ty: &Ty, span: Span) -> Option<HirField> {
+        let declared = self.ctx.structs.get(&record).copied()?;
+        let values = declared
+            .fields
+            .iter()
+            .map(|f| Some((f.ty.clone(), f.default_const.clone()?)));
+        let parts = ConstParts {
+            params: declared.generics.iter().map(|g| g.id).collect(),
+            values: values.collect::<Option<_>>()?,
+        };
+        Some(HirField {
+            index: 0,
+            name: DATA.to_string(),
+            vis: Vis::Private,
+            is_var: false,
+            is_weak: false,
+            ty: ty.clone(),
+            has_default: true,
+            default_const: Some(ConstValue::Struct {
+                struct_def: record,
+                parts,
+            }),
+            default_expr: None,
+            span,
+        })
     }
 
     fn codec_string(&mut self, name: &str, span: Span) -> Operand {

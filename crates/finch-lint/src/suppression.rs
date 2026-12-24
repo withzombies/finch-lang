@@ -317,6 +317,7 @@ fn collect_ast_spans(decls: &[Decl], out: &mut Vec<Span>) {
                                 collect_block_spans(&body.stmts, out);
                             }
                         }
+                        ImplItem::Constant(binding) => out.push(binding.span),
                     }
                 }
             }

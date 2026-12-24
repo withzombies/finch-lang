@@ -673,7 +673,13 @@ pub fn format_typed_package_hir(pkg: &TypedPackage) -> String {
                 if case.payload.is_empty() {
                     let _ = writeln!(out, "    case {} // tag {}", case.name, case.tag);
                 } else {
-                    let tys: Vec<String> = case.payload.iter().map(|t| pkg.display_ty(t)).collect();
+                    let values = case.payload.iter().enumerate();
+                    let tys: Vec<String> = values
+                        .map(|(i, ty)| {
+                            let default = case.default_at(i).map_or("", |_| " = ...");
+                            format!("{}{default}", pkg.display_ty(ty))
+                        })
+                        .collect();
                     let _ = writeln!(
                         out,
                         "    case {}({}) // tag {}",

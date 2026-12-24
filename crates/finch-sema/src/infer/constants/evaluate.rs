@@ -4,7 +4,7 @@
 
 use finch_diagnostics::Span;
 
-use super::equality;
+use super::{equality, is_missing};
 use crate::collect::SemaContext;
 use crate::hir::{
     BinaryOp, CallTarget, ConstParts, ConstValue, FuncKind, HirExpr, HirExprKind, HirGenericParam,
@@ -159,7 +159,7 @@ impl Evaluator<'_> {
         let Some(info) = self.ctx.module_lets.get(&id) else {
             return Err(Fault::Reported);
         };
-        let name = &info.name;
+        let name = self.ctx.binding_name(id);
         if info.is_var {
             return refuse(
                 span,
@@ -394,8 +394,18 @@ impl Evaluator<'_> {
         else {
             return Err(Fault::Reported);
         };
-        let values = self.values(args, level)?;
-        let values = case.payload.iter().cloned().zip(values).collect();
+        let mut values = Vec::with_capacity(args.len());
+        for (index, (arg, ty)) in args.iter().zip(&case.payload).enumerate() {
+            let value = if is_missing(arg) {
+                match case.default_at(index).and_then(|d| d.value.as_ref()) {
+                    Some(value) => self.reuse(value, level + 1, arg.span)?,
+                    None => return Err(Fault::Reported),
+                }
+            } else {
+                self.value(arg, level + 1)?
+            };
+            values.push((ty.clone(), value));
+        }
         Ok(ConstValue::EnumCase {
             enum_def,
             tag,

@@ -100,6 +100,10 @@ impl Catalog<'_> {
 
     fn types(&self, modules: &mut Modules) -> Result<(), String> {
         for def in public(self.ctx) {
+            let owner = self.ctx.module_lets.get(&def.id).and_then(|l| l.owner);
+            if owner.is_some() {
+                continue;
+            }
             let kind = match def.kind {
                 DefKind::Struct => Kind::Struct,
                 DefKind::Class if self.ctx.classes[&def.id].is_actor => Kind::Actor,
@@ -156,6 +160,18 @@ impl Catalog<'_> {
 
     fn fields_and_cases(&self, def: &DefInfo, item: &mut Item) {
         let ctx = self.ctx;
+        for id in ctx.static_lets.get(&def.id).into_iter().flatten() {
+            let constant = &ctx.module_lets[id];
+            if constant.vis.is_pub() {
+                item.members.push(source_item(
+                    self.map,
+                    Kind::Constant,
+                    &constant.name,
+                    declaration(self.map, constant.span),
+                    constant.span,
+                ));
+            }
+        }
         let parts = ctx
             .structs
             .get(&def.id)
@@ -195,7 +211,11 @@ impl Catalog<'_> {
                         .enumerate()
                         .map(|(i, ty)| {
                             let label = case.labels.get(i).and_then(Option::as_ref);
-                            let ty = ctx.display_ty(ty);
+                            let mut ty = ctx.display_ty(ty);
+                            if let Some(default) = case.default_at(i) {
+                                let value = declaration(self.map, default.expr.span);
+                                ty.push_str(&format!(" = {value}"));
+                            }
                             label.map_or_else(|| ty.clone(), |l| format!("{l}: {ty}"))
                         })
                         .collect::<Vec<_>>();

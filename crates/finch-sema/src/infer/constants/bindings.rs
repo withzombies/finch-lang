@@ -11,7 +11,7 @@ use crate::collect::{ConstantError, ModuleScope, SemaContext};
 use crate::graph::Dependencies;
 use crate::hir::{HirExpr, HirModuleLet};
 use crate::ids::{DefId, ModuleId};
-use crate::infer::check_standalone_expr;
+use crate::infer::check_binding;
 
 /// Checked initializers, dependencies first.
 pub(super) type Bindings = Vec<(DefId, HirExpr)>;
@@ -19,24 +19,44 @@ pub(super) type Bindings = Vec<(DefId, HirExpr)>;
 struct References<'a> {
     ctx: &'a SemaContext,
     module: &'a ModuleScope,
+    /// The type that `Self` names.
+    owner: Option<DefId>,
     edges: Vec<(DefId, Span)>,
 }
 
 impl References<'_> {
-    /// `name` in this module, or `module.name`.
+    /// `name` or `Type.name` of this module. Those of other modules come
+    /// first in any case, because imports have no cycles.
     fn binding(&self, expr: &Expr) -> Option<(DefId, Span)> {
-        let (module, name) = match &expr.kind {
-            ExprKind::Ident(name) => (self.module, name),
-            ExprKind::FieldAccess { receiver, field } => {
-                let ExprKind::Ident(module) = &receiver.kind else {
-                    return None;
-                };
-                let id = self.module.imported_names.get(&module.name)?;
-                (self.ctx.modules.get(id)?, field)
+        match &expr.kind {
+            ExprKind::Ident(name) => {
+                let id = self.module.values.get(&name.name)?;
+                Some((*id, name.span))
             }
-            _ => return None,
-        };
-        module.values.get(&name.name).map(|&id| (id, name.span))
+            ExprKind::FieldAccess { receiver, field } => {
+                let owner = match &receiver.kind {
+                    ExprKind::TypeApply { target, .. } => self.nominal(target),
+                    _ => self.nominal(receiver),
+                }?;
+                let id = self.ctx.static_let(owner, &field.name)?;
+                Some((id, expr.span))
+            }
+            _ => None,
+        }
+    }
+
+    fn nominal(&self, expr: &Expr) -> Option<DefId> {
+        match &expr.kind {
+            ExprKind::SelfType => self.owner,
+            ExprKind::Ident(name) if !self.module.values.contains_key(&name.name) => {
+                let id = *self.module.types.get(&name.name)?;
+                match self.ctx.type_aliases.get(&id) {
+                    Some(alias) => alias.target.nominal_def(),
+                    None => Some(id),
+                }
+            }
+            _ => None,
+        }
     }
 }
 
@@ -71,6 +91,7 @@ pub(super) fn check(ctx: &mut SemaContext, bag: &mut DiagnosticBag) -> Bindings 
         let mut refs = References {
             ctx,
             module,
+            owner: binding.owner.map(|o| o.nominal),
             edges: Vec::new(),
         };
         refs.visit_expr(&binding.ast_init);
@@ -109,10 +130,10 @@ pub(super) fn check(ctx: &mut SemaContext, bag: &mut DiagnosticBag) -> Bindings 
             checked.push((id, HirExpr::error(span)));
             continue;
         }
-        let (module, init) = (binding.module_id, binding.ast_init.clone());
+        let init = binding.ast_init.clone();
         let expected = binding.annotated_ty.clone();
         let errors = bag.error_count();
-        let value = check_standalone_expr(ctx, module, &init, expected.as_ref(), bag);
+        let value = check_binding(ctx, id, &init, expected.as_ref(), bag);
         // This includes a tuple that has doubled too often. No other binding
         // may expand it again.
         if value.ty.is_error() && bag.error_count() > errors {
@@ -140,14 +161,21 @@ pub(super) fn report_cycle(
 ) {
     let binding = &ctx.module_lets[&root];
     bag.emit(
-        Diagnostic::error("cyclic module binding initialization")
-            .with_code("E0302")
-            .with_primary_label(
-                site.unwrap_or(binding.span),
-                format!("evaluating `{}` needs its own value", binding.name),
-            )
-            .with_secondary_label(binding.span, "binding declared here")
-            .with_help("break the cycle by giving one binding an independent value"),
+        Diagnostic::error(if binding.owner.is_some() {
+            "cyclic initialization of a `static let`"
+        } else {
+            "cyclic module binding initialization"
+        })
+        .with_code("E0302")
+        .with_primary_label(
+            site.unwrap_or(binding.span),
+            format!(
+                "evaluating `{}` needs its own value",
+                ctx.binding_name(root)
+            ),
+        )
+        .with_secondary_label(binding.span, "binding declared here")
+        .with_help("break the cycle by giving one binding an independent value"),
     );
 }
 
@@ -166,6 +194,7 @@ pub(super) fn finish(
                 module_id: binding.module_id,
                 name: binding.name.clone(),
                 vis: binding.vis,
+                owner: binding.owner.map(|o| o.nominal),
                 ty: binding.ty.clone(),
                 const_val: binding.const_val.clone(),
                 init,

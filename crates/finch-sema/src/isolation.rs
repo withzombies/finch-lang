@@ -499,6 +499,17 @@ fn check_module_level_state(
                 continue;
             }
 
+            let shown = if ml.owner.is_some() {
+                format!("`static let {}`", ml.name)
+            } else {
+                format!("module-level `let {}`", ml.name)
+            };
+
+            let owner = info.owner.and_then(|o| ctx.impls.get(&o.impl_id));
+            let bounds =
+                owner.map(|o| WhereEnv::build(ctx, &o.generics, &o.where_predicates, o.span, bag));
+            let bounds = bounds.as_ref().unwrap_or(&empty_where);
+
             // Allowed form 1: direct `Atomic(const)` or `Service<State>()` constructor (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`)
             if matches!(
                 ml.const_val,
@@ -512,18 +523,14 @@ fn check_module_level_state(
 
             // Allowed form 2: `Send` compile-time constant expression!
             if ml.const_val.is_some() && info.const_error.is_none() {
-                if !ml.ty.is_error() && !is_ty_send(ctx, &ml.ty, &empty_where) {
+                if !ml.ty.is_error() && !is_ty_send(ctx, &ml.ty, bounds) {
                     bag.emit(
                         Diagnostic::error(format!(
-                            "module-level `let {}` must be `Send`, found `{}`",
-                            ml.name,
+                            "{shown} must be `Send`, found `{}`",
                             ctx.display_ty(&ml.ty)
                         ))
                         .with_code("E0403")
-                        .with_primary_label(
-                            ml.span,
-                            "module bindings must be shareable across tasks",
-                        ),
+                        .with_primary_label(ml.span, "a constant must be shareable across tasks"),
                     );
                 }
                 continue;
@@ -533,8 +540,7 @@ fn check_module_level_state(
             if ty_contains_def(ctx, &ml.ty, WellKnown::Mutex.def_id()) {
                 bag.emit(
                     Diagnostic::error(format!(
-                        "module-level `let {}` cannot store a `Mutex` (pass mutexes explicitly instead)",
-                        ml.name
+                        "{shown} cannot store a `Mutex` (pass mutexes explicitly instead)"
                     ))
                     .with_code("E0404")
                     .with_primary_label(ml.span, "module-scope `Mutex` is forbidden, even inside a struct")
@@ -543,21 +549,22 @@ fn check_module_level_state(
                 continue;
             }
 
-            if !ml.ty.is_error() && !is_ty_send(ctx, &ml.ty, &empty_where) {
+            if !ml.ty.is_error() && !is_ty_send(ctx, &ml.ty, bounds) {
                 bag.emit(
                     Diagnostic::error(format!(
-                        "module-level `let {}` cannot store task-local type `{}`",
-                        ml.name,
+                        "{shown} cannot store task-local type `{}`",
                         ctx.display_ty(&ml.ty)
                     ))
                     .with_code("E0403")
                     .with_primary_label(
                         ml.span,
-                        "classes and task-local values cannot live in module bindings",
+                        "classes and task-local values cannot live in a constant",
                     )
-                    .with_help(
-                        "use `let handle = Service<State>()` and start the owner in `withScope`",
-                    ),
+                    .with_help(if ml.owner.is_some() {
+                        "use a module-level `let handle = Service<State>()` and start the owner in `withScope`"
+                    } else {
+                        "use `let handle = Service<State>()` and start the owner in `withScope`"
+                    }),
                 );
                 continue;
             }
@@ -582,14 +589,27 @@ fn check_module_level_state(
                     "runtime expressions, I/O, fallible setup, and task creation are not allowed in module initializers",
                 ),
             };
-            bag.emit(
-                Diagnostic::error(format!(
-                    "module-level `let {}` must be a compile-time constant, `Atomic(...)`, or `Service<State>()`",
-                    ml.name
-                ))
-                .with_code("E0405")
-                .with_primary_label(span, reason),
-            );
+            let mut error = Diagnostic::error(if ml.owner.is_some() {
+                format!("{shown} must be a compile-time constant")
+            } else {
+                format!(
+                    "{shown} must be a compile-time constant, `Atomic(...)`, or `Service<State>()`"
+                )
+            })
+            .with_code("E0405")
+            .with_primary_label(span, reason);
+            if ml.owner.is_some()
+                && let Some(kind @ (WellKnown::Atomic | WellKnown::Service)) =
+                    ml.ty.nominal_def().and_then(WellKnown::from_def_id)
+            {
+                let kind = if kind == WellKnown::Atomic {
+                    "atomic"
+                } else {
+                    "service"
+                };
+                error = error.with_help(format!("declare the {kind} with a module-level `let`"));
+            }
+            bag.emit(error);
         }
     }
 }

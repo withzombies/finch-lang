@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, TextEdit};
 use finch_syntax::ast::{
     self, AssignTarget, BinaryOp, Block, CallArg, Expr, ExprKind, IfCondition, OptionalMember,
-    PatLiteral, Pattern, PatternKind, SelectorLabel, Stmt, StmtKind, StringPart, UnaryOp,
+    PatLiteral, Pattern, PatternKind, SelectorLabel, Stmt, StmtKind, StringPart, TypeExpr, UnaryOp,
 };
 
 use crate::assoc::WhereEnv;
@@ -20,8 +20,8 @@ use crate::exhaustiveness::check_match_exhaustiveness;
 use crate::hints::{self, WithHint};
 use crate::hir::{
     CallTarget, CaptureMode, FuncKind, HirAssignTarget, HirBlock, HirClass, HirClosureCapture,
-    HirCondition, HirEnum, HirExpr, HirExprKind, HirField, HirFunction, HirImpl, HirLocal,
-    HirMatchArm, HirModule, HirParam, HirPatLiteral, HirPattern, HirPatternKind, HirStmt,
+    HirCondition, HirEnum, HirEnumCase, HirExpr, HirExprKind, HirField, HirFunction, HirImpl,
+    HirLocal, HirMatchArm, HirModule, HirParam, HirPatLiteral, HirPattern, HirPatternKind, HirStmt,
     HirStmtKind, HirStringPart, HirStruct, HirTrait, HirTypeAlias, NumericConversion,
     bind_generics,
 };
@@ -29,8 +29,8 @@ use crate::ids::{
     CallableKey, ClosureId, DefId, LocalId, ModuleId, PackageId, TypeParamId, WellKnown,
 };
 use crate::resolve::{
-    FreeCallResolution, emit_label_mismatch, match_call_arguments, resolve_qualified_call,
-    resolve_selector_in_list, resolve_unqualified_call,
+    FreeCallResolution, LabelSlot, emit_label_mismatch, match_arguments, match_call_arguments,
+    resolve_qualified_call, resolve_selector_in_list, resolve_unqualified_call,
 };
 use crate::traits::{
     TraitMethod, builtin_iterable_item, check_existential_object_safety, find_conformance,
@@ -46,6 +46,7 @@ mod patterns;
 mod properties;
 mod results;
 mod static_calls;
+mod static_constants;
 mod wrapping;
 
 use constants::integer_literal;
@@ -297,6 +298,17 @@ struct MemberCall<'a> {
     span: Span,
 }
 
+/// `Type`, `module.Type` or `Type<Int>` before a dot.
+struct TypeReceiver<'a> {
+    /// Without type arguments.
+    base: &'a Expr,
+    type_args: &'a [TypeExpr],
+    /// As written, which can be an alias of `def`.
+    requested: DefId,
+    def: DefId,
+    visible: bool,
+}
+
 /// The user already knows why there is no result.
 struct Reported;
 
@@ -382,6 +394,7 @@ struct FnChecker<'a> {
     bag: &'a mut DiagnosticBag,
 }
 
+/// Check an expression outside a function.
 fn check_standalone_expr(
     ctx: &mut SemaContext,
     mid: ModuleId,
@@ -389,13 +402,39 @@ fn check_standalone_expr(
     expected: Option<&Ty>,
     bag: &mut DiagnosticBag,
 ) -> HirExpr {
-    let mut checker = FnChecker::new(ctx, mid, bag);
-    let value = checker.check_expr(expr, expected);
-    let value = checker.convert_function(value, expected);
-    if let Some(ty) = expected {
-        checker.check_fits(ty, &value, expr.span, "initializer");
-    }
-    value
+    FnChecker::new(ctx, mid, bag).standalone(expr, expected)
+}
+
+/// The initializer of a `static let` can use `Self` and the parameters of
+/// its `impl`.
+fn check_binding(
+    ctx: &mut SemaContext,
+    id: DefId,
+    init: &Expr,
+    expected: Option<&Ty>,
+    bag: &mut DiagnosticBag,
+) -> HirExpr {
+    let binding = &ctx.module_lets[&id];
+    let module = binding.module_id;
+    let owner = binding
+        .owner
+        .and_then(|o| ctx.impls.get(&o.impl_id))
+        .cloned();
+    let Some(owner) = owner else {
+        return check_standalone_expr(ctx, module, init, expected, bag);
+    };
+    let bounds = WhereEnv::build(
+        ctx,
+        &owner.generics,
+        &owner.where_predicates,
+        owner.span,
+        bag,
+    );
+    let mut checker = FnChecker::new(ctx, module, bag);
+    checker.where_env = bounds;
+    checker.type_params = owner.generics.iter().collect();
+    checker.self_ty = Some(owner.target_ty);
+    checker.standalone(init, expected)
 }
 
 /// The default of a class field runs for each new object, so any expression
@@ -589,6 +628,15 @@ impl<'a> FnChecker<'a> {
             discards: false,
             bag,
         }
+    }
+
+    fn standalone(mut self, expr: &Expr, expected: Option<&Ty>) -> HirExpr {
+        let value = self.check_expr(expr, expected);
+        let value = self.convert_function(value, expected);
+        if let Some(ty) = expected {
+            self.check_fits(ty, &value, expr.span, "initializer");
+        }
+        value
     }
 
     fn check_actor_reply(&mut self, ty: &Ty, span: Span) {
@@ -2086,8 +2134,10 @@ impl<'a> FnChecker<'a> {
                 if exp.is_error() {
                     return HirExpr::error(span);
                 }
-                if let Some((enum_def, tag, payload)) = self.resolve_enum_case(exp, &member.name) {
-                    self.check_enum_payload_arguments(member, payload.len(), &[], None, span);
+                if let Some((enum_def, tag, _)) = self.resolve_enum_case(exp, &member.name) {
+                    if let Some(case) = self.enum_case(enum_def, tag) {
+                        self.check_enum_unit(&case, span);
+                    }
                     return HirExpr {
                         kind: HirExprKind::EnumUnit { enum_def, tag },
                         ty: exp.clone(),
@@ -2103,6 +2153,13 @@ impl<'a> FnChecker<'a> {
                 .with_primary_label(span, "unknown enum case");
                 if let Some(fix) = self.wrap_case(exp, member, span) {
                     error = error.with_suggestion(fix);
+                }
+                // A leading dot selects only cases, so name the type instead.
+                let constant = exp
+                    .nominal_def()
+                    .and_then(|def| self.constant_help(def, &member.name));
+                if let Some(help) = constant {
+                    error = error.with_help(help);
                 }
                 self.bag.emit(error);
                 HirExpr::error(span)
@@ -2771,20 +2828,15 @@ impl<'a> FnChecker<'a> {
         }
     }
 
-    /// Resolve both local and module-qualified unit cases through the same
-    /// path, including an explicit type application or a specialized alias.
-    fn enum_unit_reference(
-        &mut self,
-        receiver: &Expr,
-        field: &ast::Ident,
-        expected: Option<&Ty>,
-        span: Span,
-    ) -> Option<HirExpr> {
+    /// A type before the dot, local or from a module, including `Self`, an
+    /// explicit type application or a specialized alias.
+    fn type_receiver<'e>(&mut self, receiver: &'e Expr) -> Option<TypeReceiver<'e>> {
         let (base, type_args) = match &receiver.kind {
             ExprKind::TypeApply { target, type_args } => (target.as_ref(), type_args.as_slice()),
             _ => (receiver, &[][..]),
         };
         let (requested, visible) = match &base.kind {
+            ExprKind::SelfType => (self.self_ty.as_ref()?.nominal_def()?, true),
             ExprKind::Ident(name) if self.lookup_local(&name.name).is_none() => {
                 (self.lookup_type_def_unqualified(name)?, true)
             }
@@ -2809,6 +2861,44 @@ impl<'a> FnChecker<'a> {
             .type_aliases
             .get(&requested)
             .map_or(Some(requested), |alias| alias.target.nominal_def())?;
+        Some(TypeReceiver {
+            base,
+            type_args,
+            requested,
+            def,
+            visible,
+        })
+    }
+
+    fn reject_private_receiver(&mut self, receiver: &TypeReceiver<'_>) -> bool {
+        if !receiver.visible {
+            self.bag.emit(
+                Diagnostic::error(format!(
+                    "type `{}` is private",
+                    self.ctx.def_name(receiver.requested)
+                ))
+                .with_code("E0216")
+                .with_primary_label(receiver.base.span, "private type"),
+            );
+        }
+        !receiver.visible
+    }
+
+    /// `Type.case` without parentheses.
+    fn enum_unit_reference(
+        &mut self,
+        receiver: &TypeReceiver<'_>,
+        field: &ast::Ident,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Option<HirExpr> {
+        let &TypeReceiver {
+            base,
+            type_args,
+            requested,
+            def,
+            ..
+        } = receiver;
         let case = self
             .ctx
             .enums
@@ -2816,26 +2906,23 @@ impl<'a> FnChecker<'a> {
             .cases
             .iter()
             .find(|c| c.name == field.name)?;
+        let case = case.clone();
         let tag = case.tag;
-        let payload_len = case.payload.len();
-        if !visible {
-            self.bag.emit(
-                Diagnostic::error(format!(
-                    "type `{}` is private",
-                    self.ctx.def_name(requested)
-                ))
-                .with_code("E0216")
-                .with_primary_label(base.span, "private type"),
-            );
+        if self.reject_private_receiver(receiver) {
             return Some(HirExpr::error(span));
         }
-        self.check_enum_payload_arguments(field, payload_len, &[], None, span);
+        self.check_enum_unit(&case, span);
         let mut args = self.resolve_types(type_args);
         if let Some(target) = self.call_alias_target(requested, &args, span) {
             let Some((_, fixed)) = Self::nominal_parts(target) else {
                 return Some(HirExpr::error(span));
             };
             args = fixed;
+        }
+        if matches!(base.kind, ExprKind::SelfType) {
+            // `Self` has the arguments of the `impl`.
+            let own = self.self_ty.clone().and_then(Self::nominal_parts);
+            args = own.map(|(_, args)| args).unwrap_or_default();
         }
         let name = self.ctx.def_name(def);
         let params = self.ctx.nominal_generics(def).to_vec();
@@ -2940,8 +3027,13 @@ impl<'a> FnChecker<'a> {
                 return self.function_reference(fdef, None, expected, span);
             }
         }
-        if let Some(case) = self.enum_unit_reference(receiver, field, expected, span) {
-            return case;
+        if let Some(owner) = self.type_receiver(receiver) {
+            let found = self
+                .enum_unit_reference(&owner, field, expected, span)
+                .or_else(|| self.static_let_reference(&owner, field, span));
+            if let Some(found) = found {
+                return found;
+            }
         }
         if let Some(error) = self.unusable_member(receiver, field, None, expected, span) {
             return error;
@@ -3804,39 +3896,99 @@ impl<'a> FnChecker<'a> {
 
     /// A bare case (`None`) must be a unit variant. Parenthesized payloads
     /// have the same arity and label rules with or without a type qualifier.
-    fn check_enum_payload_arguments(
-        &mut self,
-        member: &ast::Ident,
-        payload_len: usize,
-        labels: &[Option<String>],
-        args: Option<&[CallArg]>,
-        span: Span,
-    ) {
-        let Some(args) = args else {
-            if payload_len != 0 {
-                self.bag.emit(
-                    Diagnostic::error(format!(
-                        "enum case `.{}` requires {} payload argument(s)",
-                        member.name, payload_len
-                    ))
-                    .with_code("E0351")
-                    .with_primary_label(span, "missing payload arguments"),
-                );
-            }
+    /// A case without parentheses names no values, not even defaults.
+    fn check_enum_unit(&mut self, case: &HirEnumCase, span: Span) {
+        let count = case.payload.len();
+        if count == 0 {
             return;
-        };
-        if payload_len != args.len() {
+        }
+        let mut error = Diagnostic::error(format!(
+            "enum case `.{}` requires {count} payload argument(s)",
+            case.name
+        ))
+        .with_code("E0351")
+        .with_primary_label(span, "missing payload arguments");
+        if (0..count).all(|i| case.default_at(i).is_some()) {
+            error = error.with_help(format!(
+                "write `.{}()` to use the defaults of its values",
+                case.name
+            ));
+        }
+        self.bag.emit(error);
+    }
+
+    /// The value that each argument gives. After an error, the arguments
+    /// keep their places, so that their types can still be checked.
+    fn match_enum_arguments(
+        &mut self,
+        case: &HirEnumCase,
+        args: &[CallArg],
+        span: Span,
+    ) -> Vec<usize> {
+        let labels: Vec<_> = args
+            .iter()
+            .map(|a| a.label.as_ref().map(|l| l.name.clone()))
+            .collect();
+        let count = case.payload.len();
+        let matched = match_arguments(
+            count,
+            |i| LabelSlot {
+                label: case.labels.get(i).and_then(Option::as_deref),
+                optional: case.default_at(i).is_some(),
+                variadic: false,
+            },
+            |i| matches!(case.payload[i], Ty::Fn { .. }),
+            &labels,
+            args,
+        );
+        if let Some(mapping) = matched {
+            return mapping;
+        }
+        let required = (0..count).filter(|&i| case.default_at(i).is_none()).count();
+        if !(required..=count).contains(&args.len()) {
+            let expected = if required == count {
+                count.to_string()
+            } else {
+                format!("{required} to {count}")
+            };
             self.bag.emit(
                 Diagnostic::error(format!(
-                    "enum case `.{}` expects {} argument(s), found {}",
-                    member.name,
-                    payload_len,
+                    "enum case `.{}` expects {expected} argument(s), found {}",
+                    case.name,
                     args.len()
                 ))
                 .with_code("E0351")
                 .with_primary_label(span, "wrong number of payload arguments"),
             );
         }
+        if required == count {
+            self.check_enum_labels(&case.labels, args);
+        } else if (required..=count).contains(&args.len()) {
+            let shown: Vec<String> = (0..count)
+                .map(|i| {
+                    let label = case.labels.get(i).and_then(Option::as_deref);
+                    let label = label.map_or_else(String::new, |l| format!("{l}: "));
+                    let ty = self.ctx.display_ty(&case.payload[i]);
+                    let default = case.default_at(i).map_or("", |_| " = ...");
+                    format!("{label}{ty}{default}")
+                })
+                .collect();
+            self.bag.emit(
+                Diagnostic::error(format!(
+                    "these arguments do not fit enum case `.{}`",
+                    case.name
+                ))
+                .with_code("E0236")
+                .with_primary_label(
+                    span,
+                    format!("expected `.{}({})`", case.name, shown.join(", ")),
+                ),
+            );
+        }
+        (0..args.len()).collect()
+    }
+
+    fn check_enum_labels(&mut self, labels: &[Option<String>], args: &[CallArg]) {
         for (i, arg) in args.iter().enumerate() {
             let expected = labels.get(i).and_then(Option::as_deref);
             let actual = arg.label.as_ref().map(|l| l.name.as_str());
@@ -3859,6 +4011,35 @@ impl<'a> FnChecker<'a> {
                     ),
             );
         }
+    }
+
+    /// Put the given values in their places and add the defaults. `types`
+    /// are those of this use of the enum.
+    fn complete_payload(
+        &self,
+        case: &HirEnumCase,
+        types: &[Ty],
+        mapping: &[usize],
+        given: Vec<HirExpr>,
+        span: Span,
+    ) -> Vec<HirExpr> {
+        if given.len() >= types.len() {
+            return given;
+        }
+        let mut given = mapping.iter().copied().zip(given).peekable();
+        types
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| match given.next_if(|(at, _)| *at == i) {
+                Some((_, value)) => value,
+                None => match case.default_at(i).and_then(|d| d.value.as_ref()) {
+                    Some(value) => HirExpr::from_const(value, ty.clone(), span),
+                    // Constants are checked before any default has a value.
+                    // Their evaluation replaces this.
+                    None => constants::missing_payload(ty.clone(), span),
+                },
+            })
+            .collect()
     }
 
     fn check_contextual_enum_call(
@@ -3899,15 +4080,9 @@ impl<'a> FnChecker<'a> {
             && let Some(info) = self.ctx.enums.get(def).cloned()
             && let Some(case) = info.cases.iter().find(|c| c.name == member.name)
         {
-            self.check_enum_payload_arguments(
-                member,
-                case.payload.len(),
-                &case.labels,
-                Some(args),
-                span,
-            );
+            let mapping = self.match_enum_arguments(case, args, span);
             let subst = bind_generics(&info.generics, types);
-            return self.check_enum_arguments(&info, case, subst, args, span);
+            return self.check_enum_arguments(&info, case, subst, args, &mapping, span);
         }
 
         // If `exp` is `Result<Infer, E>` or `Result<T, Infer>`, refine it from payload args!
@@ -3915,16 +4090,12 @@ impl<'a> FnChecker<'a> {
         if let Some((enum_def, tag, payload_tys)) =
             self.resolve_enum_case(&resolved_exp, &member.name)
         {
-            let labels = self
-                .ctx
-                .enums
-                .get(&enum_def)
-                .and_then(|info| info.cases.get(tag as usize))
-                .map(|case| case.labels.clone())
-                .unwrap_or_default();
-            self.check_enum_payload_arguments(member, payload_tys.len(), &labels, Some(args), span);
+            let Some(case) = self.enum_case(enum_def, tag) else {
+                return HirExpr::error(span);
+            };
+            let mapping = self.match_enum_arguments(&case, args, span);
             let mut hargs = Vec::with_capacity(args.len());
-            for (i, a) in args.iter().enumerate() {
+            for (a, &i) in args.iter().zip(&mapping) {
                 let p_exp = payload_tys.get(i).filter(|t| self.has_hint(t));
                 let ha = self.check_call_arg(a, p_exp);
                 if let Some(pt) = payload_tys.get(i) {
@@ -3935,6 +4106,7 @@ impl<'a> FnChecker<'a> {
                 }
                 hargs.push(ha);
             }
+            let hargs = self.complete_payload(&case, &payload_tys, &mapping, hargs, span);
             return HirExpr::call(
                 CallTarget::EnumVariant { enum_def, tag },
                 hargs,
@@ -3994,6 +4166,11 @@ impl<'a> FnChecker<'a> {
             span,
             self.bag,
         ))
+    }
+
+    fn enum_case(&self, enum_def: DefId, tag: u32) -> Option<HirEnumCase> {
+        let info = self.ctx.enums.get(&enum_def)?;
+        info.cases.iter().find(|c| c.tag == tag).cloned()
     }
 
     fn nominal_parts(ty: Ty) -> Option<(DefId, Vec<Ty>)> {

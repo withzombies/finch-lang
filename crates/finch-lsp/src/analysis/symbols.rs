@@ -136,7 +136,10 @@ fn decl_to_document_symbol(src_file: &SourceFile, decl: &ast::Decl) -> Option<Do
                         .iter()
                         .enumerate()
                         .map(|(i, t)| {
-                            let ty = render_type_expr(t);
+                            let mut ty = render_type_expr(t);
+                            if case.defaults.get(i).is_some_and(Option::is_some) {
+                                ty.push_str(" = ...");
+                            }
                             match case.labels.get(i).and_then(Option::as_ref) {
                                 Some(label) => format!("{}: {ty}", label.name),
                                 None => ty,
@@ -201,6 +204,9 @@ fn decl_to_document_symbol(src_file: &SourceFile, decl: &ast::Decl) -> Option<Do
                     ImplItem::Method(m) => {
                         children.push(func_to_document_symbol(src_file, m, SymbolKind::Method));
                     }
+                    ImplItem::Constant(c) => {
+                        children.push(constant_symbol(src_file, c, c.span));
+                    }
                 }
             }
             Some(DocumentSymbol {
@@ -210,17 +216,25 @@ fn decl_to_document_symbol(src_file: &SourceFile, decl: &ast::Decl) -> Option<Do
             })
         }
         DeclKind::Func(f) => Some(func_to_document_symbol(src_file, f, SymbolKind::Function)),
-        DeclKind::ModuleLet(ml) => Some(DocumentSymbol {
-            name: ml.name.name.clone(),
-            detail: ml.ty.as_ref().map(render_type_expr),
-            ..symbol(src_file, SymbolKind::Constant, decl.span, ml.name.span)
-        }),
+        DeclKind::ModuleLet(ml) => Some(constant_symbol(src_file, ml, decl.span)),
         DeclKind::TypeAlias(ta) => Some(DocumentSymbol {
             name: ta.name.name.clone(),
             detail: Some(format!("= {}", render_type_expr(&ta.target))),
             ..symbol(src_file, SymbolKind::Interface, decl.span, ta.name.span)
         }),
         DeclKind::Import(_) | DeclKind::Error => None,
+    }
+}
+
+fn constant_symbol(
+    src_file: &SourceFile,
+    binding: &ast::ModuleLetDecl,
+    span: Span,
+) -> DocumentSymbol {
+    DocumentSymbol {
+        name: binding.name.name.clone(),
+        detail: binding.ty.as_ref().map(render_type_expr),
+        ..symbol(src_file, SymbolKind::Constant, span, binding.name.span)
     }
 }
 
@@ -321,14 +335,12 @@ fn collect_workspace_symbols_from_decl(
         DeclKind::Impl(imp) => {
             let target_name = render_type_expr(&imp.target_ty);
             for item in &imp.items {
-                if let ImplItem::Method(m) = item {
-                    push_if_match(
-                        &m.name.name,
-                        SymbolKind::Method,
-                        m.name.span,
-                        Some(&target_name),
-                    );
-                }
+                let (name, kind) = match item {
+                    ImplItem::Method(m) => (&m.name, SymbolKind::Method),
+                    ImplItem::Constant(c) => (&c.name, SymbolKind::Constant),
+                    ImplItem::Init(_) => continue,
+                };
+                push_if_match(&name.name, kind, name.span, Some(&target_name));
             }
         }
         DeclKind::Func(f) => {

@@ -196,7 +196,9 @@ fn uses(i: usize, places: &mut String, body: &mut String) -> usize {
     writeln!(
         places,
         "struct Field{i} {{ let value: {ty} = {value} }}\n\
-         func parameter{i}(_ value: {ty} = {value}) -> {ty} {{ value }}"
+         func parameter{i}(_ value: {ty} = {value}) -> {ty} {{ value }}\n\
+         enum Case{i} {{ case made(value: {ty} = {value}, Int = 1) }}\n\
+         func payload{i}(_ made: Case{i}) -> {ty} {{ match made {{ case .made(let v, _) => v }} }}"
     )
     .unwrap();
     writeln!(body, "    let local{i}: {ty} = {value}").unwrap();
@@ -204,10 +206,17 @@ fn uses(i: usize, places: &mut String, body: &mut String) -> usize {
         format!("local{i}"),
         format!("Field{i}().value"),
         format!("parameter{i}()"),
+        format!("payload{i}(.made())"),
     ];
     if in_binding {
-        writeln!(places, "let binding{i}: {ty} = {value}").unwrap();
+        writeln!(
+            places,
+            "let binding{i}: {ty} = {value}\n\
+             impl Field{i} {{ static let shared: {ty} = {value} }}"
+        )
+        .unwrap();
         names.push(format!("binding{i}"));
+        names.push(format!("Field{i}.shared"));
     }
     // A tuple has no `Debug`, so print its parts.
     let parts: &[&str] = if ty.starts_with('(') {
@@ -298,7 +307,20 @@ fn every_place_gives_the_reason_at_the_part_that_is_not_constant() {
                 format!("func parameter(_ value: {ty} = {value}) {{}}"),
                 "E0301",
             ),
+            (
+                format!("enum Case {{ case made(Int, value: {ty} = {value}) }}"),
+                "E0301",
+            ),
+            (
+                format!("struct Owner {{}}\nimpl Owner {{ static let value: {ty} = {value} }}"),
+                "E0405",
+            ),
         ] {
+            // An object that belongs to one task has an older rule, `E0403`.
+            let task_local = ["Tally", "[Named]", "(Int) -> Int"].contains(ty);
+            if code == "E0405" && task_local {
+                continue;
+            }
             refuses(&format!("{TYPES}\n{declaration}\n"), code, part, reason);
         }
     }
@@ -321,12 +343,12 @@ fn every_place_gives_the_reason_at_the_part_that_is_not_constant() {
             "a dictionary would be built again at each read",
         ),
     ] {
-        refuses(
-            &format!("{TYPES}\nlet value = {value}\n"),
-            "E0405",
-            part,
-            reason,
-        );
+        for declaration in [
+            format!("let value = {value}"),
+            format!("impl Limit {{ static let value = {value} }}"),
+        ] {
+            refuses(&format!("{TYPES}\n{declaration}\n"), "E0405", part, reason);
+        }
     }
 }
 

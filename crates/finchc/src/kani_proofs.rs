@@ -135,6 +135,7 @@ fn make_summary(compiler_version: &str, target: SupportedTarget, dep_fp: u64) ->
         types: vec![],
         traits: vec![],
         functions: vec![],
+        constants: vec![],
         conformances: vec![],
         templates: vec![],
     };

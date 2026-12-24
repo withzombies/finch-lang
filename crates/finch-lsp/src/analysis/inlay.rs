@@ -33,6 +33,15 @@ impl<'ast> Visitor<'ast> for Bindings {
         {
             self.record(binding.span, &binding.name);
         }
+        if let DeclKind::Impl(block) = &decl.kind {
+            for item in &block.items {
+                if let ast::ImplItem::Constant(binding) = item
+                    && binding.ty.is_none()
+                {
+                    self.record(binding.span, &binding.name);
+                }
+            }
+        }
         ast::visit::walk_decl(self, decl);
     }
 

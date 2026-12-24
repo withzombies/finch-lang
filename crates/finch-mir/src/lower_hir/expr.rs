@@ -374,7 +374,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 Some(ConstValue::ModuleService { .. }) => {
                     return module_value(self, symbols::RT_MODULE_SERVICE, 64);
                 }
-                Some(value) => self.lower_expr(&HirExpr::from_const(value, ml.ty.clone(), span)),
+                Some(value) => self.lower_expr(&HirExpr::from_const(value, expr_ty.clone(), span)),
                 None => self.lower_expr(&ml.init),
             };
             // Promote ARC-managed module `let` values (e.g. `String`, `[T]`, structs)

@@ -88,7 +88,8 @@ metrics = { path = "../metrics" }
 | A field or method without `self` | Always `self.field` and `self.method()` |
 | `case 0...5:` | `case let n if (0...5).contains(n) =>` |
 | `case .moved(to: let n)` | `case let .moved(n) =>`, without labels |
-| Global `var`, `static let` | A constant, an `Atomic` or state passed in |
+| Global `var`, `static var` | A constant, an `Atomic` or state passed in |
+| `static let` in the type body, `.shared` | `static let` in `impl Theme`, read as `Theme.shared` |
 | `return x` into `T?` | `return .some(x)`. A value is not wrapped for you. `finch lint --fix` adds it |
 | `x == 3` for an `Int?` | Unwrap first: `if let x, x == 3`, `guard let x else` or a `match` |
 | `if let (a, b) = pair()` | The same, also with `_`. A test in the pattern needs `case let .some((1, b))` |
@@ -144,12 +145,16 @@ Details that commonly cost a compile:
 - `?` never converts errors. Give each layer an error enum and use
   `.mapError { e in AppError.io(e) }?`.
 - An ignored `Result` compiles. Only `finch lint` reports it.
-- Default arguments and struct field defaults must be constants: literals, lists,
+- Defaults of parameters, struct fields and values of enum cases must be constants: literals, lists,
   dictionaries, enum cases and structs with the generated initializer. Calls of functions,
   a handwritten `init`, classes and closures are rejected (E0301). Pass the value when you
   build it. Class and actor fields take any expression, which runs for each object.
-- A module `let` takes the same constants, but no list or dictionary with elements yet
-  (E0405). Return the table from a function.
+- A module `let` and a `static let` take the same constants, but no list or dictionary with
+  elements yet (E0405). Return the table from a function.
+- `static let` cannot share its name with a case or a `static func` that can be called
+  without arguments, also one of a trait (E0230). Choose another name.
+- `case line(width: Int = 1)` is made with `.line()`, never `.line` (E0351). A pattern
+  names every value.
 - Writing an `init` for a struct removes its generated initializer and
   `copy`. Prefer a `static func` that builds the value.
 - Join patterns with `|`, as in `case .a | .b => 1`. A comma is an error.
@@ -415,8 +420,8 @@ func main() {
 ```
 
 Unknown and duplicate keys are errors. For another service's responses, pass
-`ignoringUnknownKeys: true`. A field may be missing only if it has a default,
-and that includes optionals. `f"{error}"` describes a `JsonError` with its
+`ignoringUnknownKeys: true`. A field or a value of an enum case may be missing only if it has
+a default, and that includes optionals. `f"{error}"` describes a `JsonError` with its
 place, as in `invalid JSON value at birds[3].name: String`. `error.path()` gives
 only the place, as text or as `steps` of `.key(String)` and `.position(Int)`.
 

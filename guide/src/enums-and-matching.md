@@ -61,6 +61,45 @@ func main() {
 `from:` and `to:`. Each label must be unique. Labels also name the
 [encoded fields](json-and-rust-interop.md#enum-cases-on-the-wire).
 
+### Defaults for payload values
+
+A value of a case can have a default, as a parameter can. Leave it out when you make the
+case, and Finch puts the default there:
+
+```finch
+enum Border: Equatable, Debug {
+    case none
+    case line(width: Int = 1, color: String = "black")
+}
+
+func main() {
+    let borders: [Border] = [.none, .line(), .line(color: "red")]
+    precondition(borders[1] == .line(width: 1, color: "black"))
+    match borders[2] {
+        case let .line(width, color) => print(f"{width} {color}")
+        case .none => print("no border")
+    }
+}
+```
+
+The default is [a constant](actors-locks-and-cleanup.md#what-a-constant-can-hold). The finished
+value does not remember what was left out, so a pattern still names each value of the case.
+
+**Reject** a case without parentheses if it has values, also when all of them have a default.
+Finch reports `E0351` and suggests `.line()`.
+
+```finch,compile_fail
+enum Border { case line(width: Int = 1) }
+
+func main() {
+    let border: Border = .line
+}
+```
+
+Adding a value with a default to a case is a way to extend a message. The decoder
+[accepts old messages](json-and-rust-interop.md#adding-a-value-to-a-case) without it.
+Patterns for this case need a change, and the compiler points to each one.
+
 ### Recursive values
 
 An enum can describe a tree. Put a branch's children in an array. The

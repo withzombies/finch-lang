@@ -4,6 +4,7 @@
 pub mod assoc;
 pub mod closures;
 pub mod collect;
+mod constant_names;
 pub mod definite_init;
 pub mod derive;
 pub mod exhaustiveness;

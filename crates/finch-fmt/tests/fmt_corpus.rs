@@ -50,6 +50,14 @@ fn tuple_conditions_look_like_tuple_statements() {
 }
 
 #[test]
+fn formats_payload_defaults_and_constants_of_a_type() {
+    let src = "enum Border{\ncase line( width:Int=1,String=\"a\" )\n}\nimpl Border{\npub static   let usual:Self=.line( )\n\n\n\nstatic let two=2\n}\n";
+    let expected = "enum Border {\n    case line(width: Int = 1, String = \"a\")\n}\nimpl Border {\n    pub static let usual: Self = .line()\n\n    static let two = 2\n}\n";
+    assert_eq!(fmt_default(src), expected);
+    assert_eq!(fmt_default(expected), expected);
+}
+
+#[test]
 fn separated_tuple_indices_cannot_be_merged_into_a_float() {
     let src = "\
 let a = rows . 0 . 1

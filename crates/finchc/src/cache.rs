@@ -41,6 +41,7 @@ pub enum InvalidationReason {
     IdentityChanged,
     PublicTypeChanged(String),
     PublicFunctionChanged(String),
+    PublicConstantChanged(String),
     TraitChanged(String),
     ConformanceChanged,
     GenericTemplateChanged(String),
@@ -55,6 +56,9 @@ impl fmt::Display for InvalidationReason {
                     f,
                     "exported type `{name}` (fields, enum cases, or Send/cycle facts) changed"
                 )
+            }
+            Self::PublicConstantChanged(name) => {
+                write!(f, "exported constant `{name}` changed")
             }
             Self::PublicFunctionChanged(name) => write!(
                 f,
@@ -482,6 +486,16 @@ pub fn classify_invalidation(
             .map(|(owner, key)| InvalidationReason::PublicFunctionChanged(callable(owner, key))),
     );
 
+    let constants = changed(&previous.constants, &current.constants, |c| {
+        (&c.owner_type, &c.name)
+    });
+    reasons.extend(constants.map(|(owner, name)| {
+        InvalidationReason::PublicConstantChanged(match owner {
+            Some(owner) => format!("{owner}.{name}"),
+            None => name.clone(),
+        })
+    }));
+
     // Associated-type bindings, witness methods, synthesized flags.
     if previous.conformances != current.conformances {
         reasons.push(InvalidationReason::ConformanceChanged);
@@ -788,6 +802,34 @@ pub func identity<T>(_ value: T) -> T {
         let _ = cache
             .load_or_check_dependency_module("m", &make_mod("m", base_src), vec![], &deps, target)
             .unwrap();
+
+        // A constant changes its value, but not its type.
+        let with_constant = |value: i32| {
+            format!(
+                "{base_src}\npub let limit = {value}\nimpl Boxed {{ pub static let most = {value} }}\n"
+            )
+        };
+        for (value, expected) in [(1, 2), (1, 0), (2, 2)] {
+            let source = with_constant(value);
+            let (_, _, _, status) = cache
+                .load_or_check_dependency_module(
+                    "m",
+                    &make_mod("m", &source),
+                    vec![],
+                    &deps,
+                    target,
+                )
+                .expect("constant check");
+            let reasons = match status {
+                InvalidationStatus::Invalidated { reasons } => reasons,
+                _ => Vec::new(),
+            };
+            let changed = |name: &str| {
+                reasons.contains(&InvalidationReason::PublicConstantChanged(name.into()))
+            };
+            let count = usize::from(changed("limit")) + usize::from(changed("Boxed.most"));
+            assert_eq!(count, expected, "{reasons:?}");
+        }
 
         // B. Private helper starts parking (`print`) -> changes `run`'s ExitEffectSummary -> PublicFunctionChanged!
         let exit_changed = base_src.replace(

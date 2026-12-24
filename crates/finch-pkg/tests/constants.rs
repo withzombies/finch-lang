@@ -121,3 +121,57 @@ func main() {
     );
     assert!(!error.contains("E0405"), "{error}");
 }
+
+#[test]
+fn a_constant_of_a_type_and_a_payload_default_follow_a_change() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    packages(root);
+    write(
+        root,
+        "birds/src/lib.finch",
+        r#"
+let hidden = 41
+pub struct Bird: Debug { pub let weight: Int }
+impl Bird {
+    pub static let heaviest = Bird(weight: hidden)
+    static let secret = 1
+}
+pub enum Move: Debug { case fly(to: Int = hidden, by: Bird = Bird.heaviest); case rest }
+"#,
+    );
+    write(
+        root,
+        "app/src/main.finch",
+        r#"
+import birds
+struct Nest: Debug { let bird: birds.Bird = birds.Bird.heaviest; let next: birds.Move = .fly(to: 1) }
+func main() { print(f"{birds.Bird.heaviest!r} {birds.Move.fly()!r} {Nest()!r}") }
+"#,
+    );
+    let shown = |n: i32| {
+        let bird = format!("Bird(weight: {n})");
+        format!("{bird} Move.fly({n}, {bird}) Nest(bird: {bird}, next: Move.fly(1, {bird}))\n")
+    };
+    before_and_after(
+        root,
+        "birds/src/lib.finch",
+        "hidden = 41",
+        "hidden = 7",
+        &shown(41),
+        &shown(7),
+    );
+
+    write(
+        root,
+        "app/src/main.finch",
+        "import birds\nfunc main() { print(birds.Bird.secret) }\n",
+    );
+    let out = finch(&root.join("app"), &["check"]);
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        error.contains("constant `Bird.secret` is private"),
+        "{error}"
+    );
+}

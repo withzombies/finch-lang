@@ -1,6 +1,7 @@
 # RFC — Defaults and constants that hold whole values
 
 **Status** — Accepted on 24 December 2026, being built. Ryan answered questions 61 to 64 with yes.
+Steps 1 and 2 of [the plan](#plan) are built. Steps 3 and 4 are not.
 Step 3 keeps its stop condition: it ends if ordinary counting gets slower. *Today* describes the compiler at `2704fca6` and the
 source at `70462fb6` (December 2026). Examples marked `ignore` show the proposed syntax and
 do not compile. Messages under *Today* were seen. Messages under *Proposed* are drafts.
@@ -36,7 +37,7 @@ it is covered. Without that change it stays a `static func`.
 
 A default for a struct field must be a constant, and a list with content is not one:
 
-```finch,compile_fail
+```finch,ignore
 struct Rates { let sizes: [Int] = [180, 360, 720] }
 
 func main() { print(f"{Rates().sizes.count}") }
@@ -49,7 +50,7 @@ error[E0301]: default value for field `sizes` must be a compile-time constant: e
 
 A struct is not a constant either, although every field of `Limit` has a constant default:
 
-```finch,compile_fail
+```finch,ignore
 struct Limit { let most: Int = 5 }
 struct Settings { let limit: Limit = Limit() }
 

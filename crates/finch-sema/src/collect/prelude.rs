@@ -517,6 +517,7 @@ impl SemaContext {
                 name: name.to_string(),
                 labels: payload.iter().map(|_| None).collect(),
                 data_record: None,
+                defaults: Vec::new(),
                 payload: payload.into_iter().collect(),
                 span: Span::DUMMY,
             })

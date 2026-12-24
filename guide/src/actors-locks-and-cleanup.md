@@ -645,14 +645,16 @@ parts are:
 
 - a literal of a number, Bool or text, `nil`, and a tuple
 - arithmetic on integers, comparisons with `==` and `!=`, conversions such as `UInt8(7)`, and `Int.max`
-- the name of another module constant, also `settings.pageSize` from an imported module
+- the name of another constant, also `settings.pageSize` from an imported module and `Bird.heaviest`
 - a list and a dictionary
 - an enum case with its values
 - a struct with its generated initializer, including the defaults of omitted fields
 
-The same rule applies to module constants and to the defaults of
-[struct fields](structs-and-classes.md#defaults-of-struct-fields) and
-[parameters](functions-and-closures.md). A module constant is built again
+The same rule applies to module constants, to
+[constants of a type](structs-and-classes.md#constants-of-a-type-with-static-let) and to the defaults of
+[struct fields](structs-and-classes.md#defaults-of-struct-fields),
+[values of enum cases](enums-and-matching.md#defaults-for-payload-values) and
+[parameters](functions-and-closures.md). A constant with a name is built again
 at each read, so for now it cannot contain a list or a dictionary with elements. Return
 such a table from a function, and keep the result in a variable if you read it in a loop.
 

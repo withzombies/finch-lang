@@ -2,8 +2,8 @@
 
 use super::{
     AssignTarget, Block, ClassDecl, Decl, DeclKind, Expr, ExprKind, FuncDecl, GenericParam,
-    IfCondition, ImplItem, Param, Path, Pattern, PatternKind, SourceFile, Stmt, StmtKind,
-    StructDecl, TraitBound, TypeExpr, TypeKind, WhereClause, WherePredicate,
+    IfCondition, ImplItem, ModuleLetDecl, Param, Path, Pattern, PatternKind, SourceFile, Stmt,
+    StmtKind, StructDecl, TraitBound, TypeExpr, TypeKind, WhereClause, WherePredicate,
 };
 
 /// Immutable AST visitor with default recursive traversal via `walk_*` functions.
@@ -97,6 +97,9 @@ pub fn walk_decl<'ast, V: Visitor<'ast>>(v: &mut V, decl: &'ast Decl) {
                 for ty in &case.payload {
                     v.visit_type(ty);
                 }
+                for default in case.defaults.iter().flatten() {
+                    v.visit_expr(default);
+                }
             }
         }
         DeclKind::Trait(t) => {
@@ -135,6 +138,7 @@ pub fn walk_decl<'ast, V: Visitor<'ast>>(v: &mut V, decl: &'ast Decl) {
                         v.visit_block(&init.body);
                     }
                     ImplItem::Method(m) => v.visit_func_decl(m),
+                    ImplItem::Constant(binding) => walk_constant(v, binding),
                 }
             }
         }
@@ -142,13 +146,15 @@ pub fn walk_decl<'ast, V: Visitor<'ast>>(v: &mut V, decl: &'ast Decl) {
             walk_generics(v, &ta.generics);
             v.visit_type(&ta.target);
         }
-        DeclKind::ModuleLet(ml) => {
-            if let Some(ty) = &ml.ty {
-                v.visit_type(ty);
-            }
-            v.visit_expr(&ml.init);
-        }
+        DeclKind::ModuleLet(ml) => walk_constant(v, ml),
     }
+}
+
+fn walk_constant<'ast, V: Visitor<'ast>>(v: &mut V, binding: &'ast ModuleLetDecl) {
+    if let Some(ty) = &binding.ty {
+        v.visit_type(ty);
+    }
+    v.visit_expr(&binding.init);
 }
 
 /// Visit the code that a declaration runs, but not its signature, defaults
@@ -177,6 +183,7 @@ pub fn walk_bodies<'ast, V: Visitor<'ast>>(v: &mut V, decl: &'ast Decl) {
                 match item {
                     ImplItem::Init(init) => v.visit_block(&init.body),
                     ImplItem::Method(method) => function(v, method),
+                    ImplItem::Constant(binding) => v.visit_expr(&binding.init),
                 }
             }
         }

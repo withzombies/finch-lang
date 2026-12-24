@@ -528,6 +528,22 @@ impl<'a> DotCollector<'a> {
             }
         }
 
+        for id in self.ctx.static_lets.get(&type_def).into_iter().flatten() {
+            if let Some(ml) = self.ctx.module_lets.get(id)
+                && is_visible_from(ml.vis, ml.module_id, self.mod_id)
+            {
+                let doc = self.snap.doc_for_span(ml.span).map(MarkupContent::markdown);
+                self.push_item(
+                    format!("val:{}", ml.name),
+                    CompletionItem {
+                        detail: Some(self.ctx.display_ty(&ml.ty)),
+                        documentation: doc,
+                        ..CompletionItem::named(&ml.name, CompletionItemKind::Constant, "0")
+                    },
+                );
+            }
+        }
+
         if let Some(methods) = self.ctx.inherent_methods.get(&type_def) {
             for &m_id in methods {
                 if let Some(sig) = self.ctx.funcs.get(&m_id)

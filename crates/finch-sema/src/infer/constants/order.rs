@@ -3,13 +3,13 @@
 //! default can name a binding, so both share one graph. The native stack
 //! depends only on the nesting of one expression.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
-use super::bindings::{Bindings, fail, report_cycle};
+use super::bindings::{fail, report_cycle};
 use super::evaluate::{Fault, evaluate};
-use super::report;
+use super::{is_missing, report};
 use crate::collect::{ConstantError, SemaContext};
 use crate::graph::Dependencies;
 use crate::hir::{CallTarget, ConstValue, HirExpr, HirExprKind};
@@ -18,10 +18,12 @@ use crate::ty::Ty;
 use crate::visit::visit_expr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum Node {
+pub(super) enum Node {
     Binding(DefId),
     /// A field of a struct, by its index.
     Field(DefId, usize),
+    /// A value of an enum case, by the tag and its index.
+    Payload(DefId, u32, usize),
 }
 
 type Edges = BTreeMap<Node, Vec<(Node, Span)>>;
@@ -45,6 +47,14 @@ fn needs(ctx: &SemaContext, value: &HirExpr) -> Vec<(Node, Span)> {
                 let omitted = (0..fields.unwrap_or(0)).filter(|i| !supplied_fields.contains(i));
                 edges.extend(omitted.map(|i| (Node::Field(*struct_def, i), expr.span)));
             }
+            HirExprKind::Call {
+                target: CallTarget::EnumVariant { enum_def, tag },
+                args,
+                ..
+            } => {
+                let omitted = args.iter().enumerate().filter(|(_, arg)| is_missing(arg));
+                edges.extend(omitted.map(|(i, _)| (Node::Payload(*enum_def, *tag, i), expr.span)));
+            }
             _ => {}
         }
         !matches!(expr.kind, HirExprKind::Closure { .. })
@@ -54,18 +64,9 @@ fn needs(ctx: &SemaContext, value: &HirExpr) -> Vec<(Node, Span)> {
 
 pub(super) fn evaluate_all(
     ctx: &mut SemaContext,
-    bindings: &Bindings,
-    fields: &HashMap<DefId, Vec<Option<HirExpr>>>,
+    values: &BTreeMap<Node, &HirExpr>,
     bag: &mut DiagnosticBag,
 ) {
-    let mut values: BTreeMap<Node, &HirExpr> = bindings
-        .iter()
-        .map(|(id, init)| (Node::Binding(*id), init))
-        .collect();
-    for (&id, defaults) in fields {
-        let defaults = defaults.iter().enumerate();
-        values.extend(defaults.filter_map(|(i, d)| Some((Node::Field(id, i), d.as_ref()?))));
-    }
     let edges: Edges = values
         .iter()
         .map(|(&node, value)| (node, needs(ctx, value)))
@@ -90,7 +91,7 @@ pub(super) fn evaluate_all(
         }
         match node {
             Node::Binding(id) => evaluate_binding(ctx, id, value),
-            Node::Field(id, index) => evaluate_field(ctx, id, index, value, bag),
+            _ => evaluate_default(ctx, node, value, bag),
         }
     }
 }
@@ -100,7 +101,13 @@ fn evaluate_binding(ctx: &mut SemaContext, id: DefId, init: &HirExpr) {
     if binding.failed_dependency() {
         return;
     }
-    let result = match process_state(ctx, init, &binding.ty) {
+    // State of the process has one place, the top level of a module.
+    let state = if binding.owner.is_none() {
+        process_state(ctx, init, &binding.ty)
+    } else {
+        None
+    };
+    let result = match state {
         Some(value) => Ok(value),
         None => evaluate(ctx, init),
     };
@@ -181,25 +188,12 @@ fn collection_span(init: &HirExpr) -> Option<Span> {
     found
 }
 
-fn evaluate_field(
-    ctx: &mut SemaContext,
-    id: DefId,
-    index: usize,
-    default: &HirExpr,
-    bag: &mut DiagnosticBag,
-) {
-    let result = evaluate(ctx, default);
-    let Some(field) = ctx
-        .structs
-        .get_mut(&id)
-        .and_then(|s| s.fields.get_mut(index))
-    else {
-        return;
-    };
-    match result {
-        Ok(value) => field.default_const = Some(value),
+fn evaluate_default(ctx: &mut SemaContext, node: Node, default: &HirExpr, bag: &mut DiagnosticBag) {
+    let Some(name) = name(ctx, node) else { return };
+    match evaluate(ctx, default) {
+        Ok(value) => store(ctx, node, value),
         Err(fault) => report(
-            &format!("default value for field `{}`", field.name),
+            &format!("default value for {name}"),
             fault,
             "remove the default and pass the value when you build it, for example from a `static func`",
             "remove the default and pass the object when you build the struct",
@@ -208,10 +202,52 @@ fn evaluate_field(
     }
 }
 
+fn store(ctx: &mut SemaContext, node: Node, value: ConstValue) {
+    let (owner, index) = match node {
+        Node::Binding(_) => return,
+        Node::Field(owner, index) => (Some(owner), index),
+        Node::Payload(owner, tag, index) => {
+            let info = ctx.enums.get_mut(&owner);
+            let Some(case) = info.and_then(|e| e.cases.iter_mut().find(|c| c.tag == tag)) else {
+                return;
+            };
+            if let Some(Some(default)) = case.defaults.get_mut(index) {
+                default.value = Some(value.clone());
+            }
+            // The codecs read and write the values of a case as this struct.
+            (case.data_record, index)
+        }
+    };
+    if let Some(field) = owner
+        .and_then(|id| ctx.structs.get_mut(&id))
+        .and_then(|s| s.fields.get_mut(index))
+    {
+        field.default_const = Some(value);
+    }
+}
+
+/// `field `size`` or `value `size` of `.gray``.
+fn name(ctx: &SemaContext, node: Node) -> Option<String> {
+    match node {
+        Node::Binding(id) => Some(format!("`{}`", ctx.binding_name(id))),
+        Node::Field(id, index) => {
+            let field = ctx.structs.get(&id)?.fields.get(index)?;
+            Some(format!("field `{}`", field.name))
+        }
+        Node::Payload(id, tag, index) => {
+            let case = ctx.enums.get(&id)?.cases.iter().find(|c| c.tag == tag)?;
+            Some(match case.labels.get(index).cloned().flatten() {
+                Some(label) => format!("value `{label}` of `.{}`", case.name),
+                None => format!("value {} of `.{}`", index + 1, case.name),
+            })
+        }
+    }
+}
+
 fn report_value_cycle(ctx: &SemaContext, cycle: &[Node], edges: &Edges, bag: &mut DiagnosticBag) {
     let binding = cycle.iter().find_map(|node| match node {
         Node::Binding(id) => Some(*id),
-        Node::Field(..) => None,
+        Node::Field(..) | Node::Payload(..) => None,
     });
     if let Some(root) = binding {
         let site = cycle
@@ -224,21 +260,20 @@ fn report_value_cycle(ctx: &SemaContext, cycle: &[Node], edges: &Edges, bag: &mu
     let Some(&root) = cycle.iter().min() else {
         return;
     };
-    let (Node::Field(owner, index), Some(&(Node::Field(made, _), site))) =
-        (root, edges[&root].iter().find(|(to, _)| cycle.contains(to)))
-    else {
+    let Some(&(to, site)) = edges[&root].iter().find(|(to, _)| cycle.contains(to)) else {
         return;
     };
-    let name = &ctx.structs[&owner].fields[index].name;
-    let made = ctx.def_name(made);
+    let (Node::Binding(made) | Node::Field(made, _) | Node::Payload(made, ..)) = to;
+    let (Some(name), made) = (name(ctx, root), ctx.def_name(made)) else {
+        return;
+    };
+    let name = name.trim_start_matches("field ");
     bag.emit(
         Diagnostic::error(format!(
-            "making the default of `{name}` needs a `{made}`, which needs this default again"
+            "making the default of {name} needs a `{made}`, which needs this default again"
         ))
         .with_code("E0302")
         .with_primary_label(site, "this value never ends")
-        .with_help(format!(
-            "remove the default of `{name}`, or write a value that does not use it"
-        )),
+        .with_help("remove this default, or write a value that does not use it"),
     );
 }

@@ -150,6 +150,87 @@ pub struct RequestConfig {
 
 Callers in another module can write `RequestConfig(host: "api.example.com")` and `cfg.copy(timeoutMs: 1000)` without ever seeing `internalRevision`.
 
+## Constants of a type with `static let`
+
+Put a constant that belongs to a type in its `impl`, and read it through the type:
+
+```finch
+struct Bird: Equatable, Debug { let name: String; let weight: Float64 }
+
+impl Bird {
+    pub static let heaviest = Bird(name: "bustard", weight: 18.0)
+    pub static let kinds = 11_000
+
+    func isHeaviest() -> Bool { self == Self.heaviest }
+}
+
+func main() {
+    precondition(Bird.heaviest.isHeaviest())
+    print(f"{Bird.kinds} kinds")
+}
+```
+
+It works for structs, classes, actors and enums. The value follows the rules of
+[a module constant](actors-locks-and-cleanup.md#what-a-constant-can-hold). Without `pub` the
+constant is private to its module. In a generic type, name the arguments when you
+read it, as in `Page<Int>.size`.
+
+**Reject** a value that is not constant, an `Atomic` and a `Service`. Keep state of the process
+at [the top level of a module](actors-locks-and-cleanup.md#state-of-the-process), where a
+reader can find all of it. Finch reports `E0405`.
+
+```finch,compile_fail
+import sync
+
+struct Bird { let name: String }
+
+impl Bird {
+    static let seen = Atomic(0)
+}
+```
+
+### Names that a constant can share
+
+A constant can have the name of a field, because `bird.weight` belongs to a value and
+`Bird.weight` to the type. It can also have the name of a `static func` that needs an argument:
+
+```finch
+struct Column { let name: String }
+
+impl Column {
+    static let order = Column(name: "order")
+    static func order(by names: [String]) -> String { names.join(", ") }
+}
+
+func main() {
+    print(Column.order.name)
+    print(Column.order(by: ["name", "weight"]))
+}
+```
+
+**Reject** the name of an enum case, of another `static let` and of a `static func` that you can
+call without arguments. `Setting.key` and `Setting.key()` would be easy to confuse. Finch
+reports `E0230`:
+
+```finch,compile_fail
+trait Model { static func key() -> String }
+struct Setting: Debug { let value: Int }
+
+impl Model for Setting { static func key() -> String { "id" } }
+
+impl Setting {
+    static let key = "setting"
+}
+```
+
+```text
+error[E0230]: `static let key` has the name of a static function of trait `Model` that needs no argument
+  = help: choose another name for the constant, such as `settingKey`
+```
+
+So a trait that gets such a function later can break a type that has a constant with this
+name. Give the function a parameter, or pick a name that no implementing type uses.
+
 ## Enforcing invariants: explicit `init` vs. validating factories
 
 When a struct must uphold an invariant — such as a valid TCP port in `1...65535` — you have two clean patterns.

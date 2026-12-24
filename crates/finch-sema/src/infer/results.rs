@@ -170,6 +170,7 @@ impl FnChecker<'_> {
         case: &HirEnumCase,
         mut subst: HashMap<TypeParamId, Ty>,
         args: &[CallArg],
+        mapping: &[usize],
         span: Span,
     ) -> HirExpr {
         let tdef = einfo.def_id;
@@ -177,8 +178,11 @@ impl FnChecker<'_> {
         let extra = Ty::Error;
         let fields = args
             .iter()
-            .enumerate()
-            .map(|(i, arg)| (arg, case.payload.get(i).unwrap_or(&extra)));
+            .zip(mapping)
+            .map(|(arg, &i)| (arg, case.payload.get(i).unwrap_or(&extra)));
+        let complete = args.len() <= case.payload.len()
+            && (0..case.payload.len())
+                .all(|i| mapping.contains(&i) || case.default_at(i).is_some());
         let checked = self.infer_arguments(fields.clone(), &einfo.generics, &mut subst, None);
         let mut hargs = Vec::with_capacity(args.len());
         for ((arg, field), value) in fields.zip(checked) {
@@ -188,7 +192,7 @@ impl FnChecker<'_> {
             self.check_argument_fits(&expected, &value, arg, "enum payload");
             hargs.push(value);
         }
-        if case.payload.len() == args.len() && !hargs.iter().any(|a| a.ty.contains_error()) {
+        if complete && !hargs.iter().any(|a| a.ty.contains_error()) {
             self.uninferred_case(&einfo.name, &einfo.generics, &subst, &case.name, span);
         }
         let final_args: Vec<Ty> = einfo
@@ -197,6 +201,10 @@ impl FnChecker<'_> {
             .map(|gp| subst.get(&gp.id).cloned().unwrap_or(Ty::Error))
             .collect();
         self.check_generic_param_bounds(&einfo.name, &einfo.generics, &final_args, span);
+        if hargs.len() < case.payload.len() {
+            let types = specialized_payload(einfo, case, &final_args);
+            hargs = self.complete_payload(case, &types, mapping, hargs, span);
+        }
         HirExpr::call(
             CallTarget::EnumVariant {
                 enum_def: tdef,

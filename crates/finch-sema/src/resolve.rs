@@ -196,23 +196,39 @@ pub(crate) fn match_call_arguments(
     labels: &[Option<String>],
     args: &[CallArg],
 ) -> Option<Vec<usize>> {
-    let exact = match_call_labels(sig, labels);
-    if exact.is_some() {
-        return exact;
+    match_arguments(
+        sig.params.len(),
+        |i| LabelSlot::from(&sig.params[i]),
+        |i| matches!(sig.params[i].ty, crate::ty::Ty::Fn { .. }),
+        labels,
+        args,
+    )
+}
+
+/// The same rules for parameters and for the values of an enum case.
+pub(crate) fn match_arguments<'a>(
+    count: usize,
+    slot: impl Fn(usize) -> LabelSlot<'a>,
+    is_function: impl Fn(usize) -> bool,
+    labels: &[Option<String>],
+    args: &[CallArg],
+) -> Option<Vec<usize>> {
+    let mut indices = vec![0; labels.len()];
+    if match_label_slots(count, &slot, labels, &mut indices) {
+        return Some(indices);
     }
     let first = args.iter().position(|arg| arg.is_trailing_closure)?;
     if labels.get(first)?.is_some() {
         return None;
     }
-    let mut indices = vec![0; labels.len()];
-    for (pi, param) in sig.params.iter().enumerate().skip(first) {
-        if param.ext_label.is_none() || !matches!(param.ty, crate::ty::Ty::Fn { .. }) {
+    for pi in first..count {
+        if slot(pi).label.is_none() || !is_function(pi) {
             continue;
         }
         if match_label_slots(
-            sig.params.len(),
+            count,
             |i| {
-                let mut slot = LabelSlot::from(&sig.params[i]);
+                let mut slot = slot(i);
                 if i == pi {
                     slot.label = None;
                 }

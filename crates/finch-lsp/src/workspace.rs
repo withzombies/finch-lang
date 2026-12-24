@@ -1850,6 +1850,7 @@ fn collect_doc_comments_from_ast(sf: &ast::SourceFile, out: &mut HashMap<Span, S
                     match item {
                         ImplItem::Init(init) => add(init.doc.as_ref(), init.span, init.span),
                         ImplItem::Method(m) => add(m.doc.as_ref(), m.span, m.name.span),
+                        ImplItem::Constant(c) => add(c.doc.as_ref(), c.span, c.name.span),
                     }
                 }
             }

@@ -44,6 +44,9 @@ Swift developers usually feel at home in Finch within minutes. Finch shares Swif
 - **Classes and actors have identity and no inheritance.** Share a class with fixed, shareable fields. A mutable class can change owners with `move`. An [actor](actors-locks-and-cleanup.md#one-turn-per-actor) serializes its methods even across a wait. Use [`Service<State>`](actors-locks-and-cleanup.md#actors-with-servicestate) for a scoped owner.
 - **Directory-as-module visibility.** A directory is a module, declarations are module-private by default, and `pub` exports public APIs ([Modules, Packages, and Workspaces](modules-and-workspaces.md)).
 
+- **Constants of a type.** `static let` stands in an `impl` and holds a value that the compiler can work out, so it never runs code at the first read. There is no `static var`. A leading dot selects only enum cases, so write `Theme.usual` ([Constants of a type](structs-and-classes.md#constants-of-a-type-with-static-let)).
+- **Defaults of associated values** work as in Swift: `case line(width: Int = 1)` is made with `.line()`. A pattern names every value ([Defaults for payload values](enums-and-matching.md#defaults-for-payload-values)).
+
 ### Swift vs. Finch
 
 <div class="listing-label"><strong>Swift</strong></div>

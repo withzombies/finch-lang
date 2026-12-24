@@ -196,6 +196,8 @@ pub struct EnumCaseDecl {
     pub name: Ident,
     pub labels: Vec<Option<Ident>>,
     pub payload: Vec<TypeExpr>,
+    /// `= value` after a payload type, one entry for each of them.
+    pub defaults: Vec<Option<Expr>>,
     pub span: Span,
 }
 
@@ -243,6 +245,8 @@ pub struct TraitDecl {
 pub enum ImplItem {
     Init(InitDecl),
     Method(FuncDecl),
+    /// `static let`, a constant that is read through the type.
+    Constant(ModuleLetDecl),
 }
 
 /// Inherent `impl<T> Type` or conformance `impl<T> Trait for Type` block.

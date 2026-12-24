@@ -260,7 +260,20 @@ impl FnChecker<'_> {
         self_ty: Option<&Ty>,
         span: Span,
     ) {
-        let Some(id) = sig.impl_id else { return };
+        if let Some(id) = sig.impl_id {
+            let name = sig.callable_key.to_string();
+            self.check_impl_bounds(id, ("method", &name), subst, self_ty, span);
+        }
+    }
+
+    pub(super) fn check_impl_bounds(
+        &mut self,
+        id: DefId,
+        (kind, name): (&str, &str),
+        subst: &HashMap<TypeParamId, Ty>,
+        self_ty: Option<&Ty>,
+        span: Span,
+    ) {
         let Some(owner) = self.ctx.impls.get(&id).filter(|i| i.trait_def.is_none()) else {
             return;
         };
@@ -271,8 +284,7 @@ impl FnChecker<'_> {
         {
             self.bag.emit(
                 Diagnostic::error(format!(
-                    "method `{}` requires `{}`, found `{}`",
-                    sig.callable_key,
+                    "{kind} `{name}` requires `{}`, found `{}`",
                     self.ctx.display_ty(&owner.target_ty),
                     self.ctx.display_ty(actual)
                 ))
@@ -287,7 +299,7 @@ impl FnChecker<'_> {
             .filter(|gp| !gp.bounds.is_empty())
             .filter_map(|gp| subst.get(&gp.id).map(|ty| (gp, ty)));
         self.ctx
-            .check_type_arguments(&sig.name, bindings, &self.where_env, span, self.bag);
+            .check_type_arguments(name, bindings, &self.where_env, span, self.bag);
     }
 
     pub(super) fn check_generic_param_bounds(
@@ -355,13 +367,7 @@ impl FnChecker<'_> {
         if let Some(einfo) = self.ctx.enums.get(&tdef).cloned()
             && let Some(c) = einfo.cases.iter().find(|c| c.name == call.member.name)
         {
-            self.check_enum_payload_arguments(
-                call.member,
-                c.payload.len(),
-                &c.labels,
-                Some(call.args),
-                call.span,
-            );
+            let mapping = self.match_enum_arguments(c, call.args, call.span);
             if !self.check_explicit_type_arg_arity(
                 &einfo.name,
                 einfo.generics.len(),
@@ -381,7 +387,7 @@ impl FnChecker<'_> {
                     subst.entry(param.id).or_insert(ty);
                 }
             }
-            return self.check_enum_arguments(&einfo, c, subst, call.args, call.span);
+            return self.check_enum_arguments(&einfo, c, subst, call.args, &mapping, call.span);
         }
 
         let mut other_forms = Vec::new();
@@ -483,6 +489,9 @@ impl FnChecker<'_> {
             return HirExpr::error(call.span);
         }
 
+        let help = self
+            .constant_help(tdef, &call.member.name)
+            .map(|help| format!("{help} without parentheses"));
         self.bag.emit(
             Diagnostic::error(format!(
                 "type `{}` has no static method or case `{}`",
@@ -490,7 +499,8 @@ impl FnChecker<'_> {
                 call.member.name
             ))
             .with_code("E0358")
-            .with_primary_label(call.member.span, "not found on type"),
+            .with_primary_label(call.member.span, "not found on type")
+            .with_hint(help.as_deref()),
         );
         HirExpr::error(call.span)
     }

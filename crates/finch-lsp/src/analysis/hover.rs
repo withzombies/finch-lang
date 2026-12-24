@@ -313,7 +313,12 @@ fn render_def_hover(snap: &AnalysisSnapshot, mod_id: ModuleId, def_id: DefId) ->
 
     if let Some(ml) = snap.ctx.module_lets.get(&def_id) {
         let vis = if ml.vis.is_pub() { "pub " } else { "" };
-        let sig = format!("{vis}let {}: {}", ml.name, snap.ctx.display_ty(&ml.ty));
+        let word = if ml.owner.is_some() {
+            "static let"
+        } else {
+            "let"
+        };
+        let sig = format!("{vis}{word} {}: {}", ml.name, snap.ctx.display_ty(&ml.ty));
         let doc = snap.doc_for_span(ml.span);
         return Some(format_markdown_hover(&sig, doc, None));
     }

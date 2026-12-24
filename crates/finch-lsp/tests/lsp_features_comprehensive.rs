@@ -682,6 +682,52 @@ func main() {
 }
 
 #[test]
+fn a_constant_of_a_type_and_a_payload_default_are_shown() {
+    let src = r#"struct Bird { let weight: Int }
+impl Bird {
+    /// The heaviest bird that flies.
+    static let heaviest = Bird(weight: 18)
+}
+enum Border { case line(width: Int = 1, String) }
+func main() {
+    let border: Border = .line("red")
+    let bird = Bird.heaviest
+    let _ = (border, bird)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+    let used = find_pos(src, "heaviest\n    let _");
+    let hover = h.hover(&uri, used).unwrap().contents.value;
+    assert!(hover.contains("static let heaviest: Bird"), "{hover}");
+    assert!(hover.contains("The heaviest bird"), "{hover}");
+    let declared = find_pos(src, "heaviest = ");
+    assert_eq!(h.definition(&uri, used).unwrap().range.start, declared);
+    assert_eq!(h.references(&uri, declared, true).len(), 2);
+
+    let hover = h.hover(&uri, find_pos(src, "line(\"red")).unwrap();
+    let expected = "case Border.line(width: Int = ..., String)";
+    assert!(hover.contents.value.contains(expected), "{hover:?}");
+
+    let symbols = h.document_symbols(&uri);
+    let children = |name: &str| {
+        let symbol = symbols.iter().find(|s| s.name == name).unwrap();
+        symbol.children.clone().unwrap()
+    };
+    let constant = &children("impl Bird")[0];
+    assert_eq!(constant.name, "heaviest");
+    assert_eq!(constant.kind, SymbolKind::Constant as u8);
+    let detail = children("Border")[0].detail.clone().unwrap();
+    assert_eq!(detail, "(width: Int = ..., String)");
+    assert_eq!(h.workspace_symbols("heaviest").len(), 1);
+
+    let items = h
+        .completion(&uri, find_pos_after(src, "let bird = Bird."))
+        .items;
+    let item = items.iter().find(|i| i.label == "heaviest").unwrap();
+    assert_eq!(item.detail.as_deref(), Some("Bird"));
+}
+
+#[test]
 fn hover_trait_associatedtype_default_method_and_typealias() {
     let src = r#"/// Container exposing an item type and summary.
 pub trait Summarizable {

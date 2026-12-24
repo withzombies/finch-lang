@@ -425,6 +425,10 @@ fn resolve_on_ast_decl_name(
                 ImplItem::Method(m) => {
                     resolve_on_name(snap, &m.name, [m.span; 2], is_function, offset)
                 }
+                ImplItem::Constant(c) => {
+                    let kind = |kind| kind == DefKind::ModuleLet;
+                    resolve_on_name(snap, &c.name, [c.span; 2], kind, offset)
+                }
                 ImplItem::Init(_) => None,
             }),
             DeclKind::Func(f) => {

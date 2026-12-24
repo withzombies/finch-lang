@@ -16,7 +16,7 @@ use crate::hints::{self, WithHint};
 use crate::hir::{
     ConstValue, ExitEffectSummary, ExitViolationKind, ExitViolationReason, FuncKind,
     HirConformance, HirEnum, HirGenericParam, HirWherePredicate, MaxInvocations, ParamSummary,
-    SemaMetrics, SynthesizedStructOps, TypeFacts, Vis,
+    PayloadDefault, SemaMetrics, SynthesizedStructOps, TypeFacts, Vis,
 };
 use crate::ids::{CallableKey, DefId, DefIdGen, ModuleId, PackageId, TypeParamId, WellKnown};
 use crate::module_loader::{ExternalModuleSummary, ExternalUnselectedHint, LoadedPackage};
@@ -399,6 +399,8 @@ pub struct ModuleLetInfo {
     pub package_id: PackageId,
     pub name: String,
     pub vis: Vis,
+    /// Set for a `static let`, which is not a name of the module.
+    pub owner: Option<ConstantOwner>,
     pub is_var: bool,
     pub annotated_ty: Option<Ty>,
     pub ty: Ty,
@@ -408,6 +410,13 @@ pub struct ModuleLetInfo {
     /// A direct Atomic or Service constructor may still be accepted.
     pub(crate) const_error: Option<ConstantError>,
     pub span: Span,
+}
+
+/// The type of a `static let` and the `impl` that contains it.
+#[derive(Debug, Clone, Copy)]
+pub struct ConstantOwner {
+    pub nominal: DefId,
+    pub impl_id: DefId,
 }
 
 #[derive(Debug, Clone)]
@@ -486,6 +495,8 @@ pub struct SemaContext {
     pub funcs: HashMap<DefId, FuncSig>,
     pub impls: BTreeMap<DefId, ImplInfo>,
     pub module_lets: HashMap<DefId, ModuleLetInfo>,
+    /// The `static let`s of each type, in the order of declaration.
+    pub static_lets: HashMap<DefId, Vec<DefId>>,
 
     /// Inherent methods indexed by nominal owner [`DefId`].
     pub inherent_methods: HashMap<DefId, Vec<DefId>>,
@@ -592,6 +603,7 @@ impl SemaContext {
             funcs: HashMap::new(),
             impls: BTreeMap::new(),
             module_lets: HashMap::new(),
+            static_lets: HashMap::new(),
             inherent_methods: HashMap::new(),
             explicit_inits: HashMap::new(),
             builtin_methods: HashMap::new(),
@@ -717,6 +729,22 @@ impl SemaContext {
             .get(&id)
             .map(|d| d.name.clone())
             .unwrap_or_else(|| format!("{id}"))
+    }
+
+    pub fn static_let(&self, nominal: DefId, name: &str) -> Option<DefId> {
+        let ids = self.static_lets.get(&nominal)?;
+        ids.iter()
+            .copied()
+            .find(|id| self.module_lets.get(id).is_some_and(|l| l.name == name))
+    }
+
+    /// `pageSize`, or `Page.size` for a `static let`.
+    pub fn binding_name(&self, id: DefId) -> String {
+        let name = self.def_name(id);
+        match self.module_lets.get(&id).and_then(|l| l.owner) {
+            Some(owner) => format!("{}.{name}", self.def_name(owner.nominal)),
+            None => name,
+        }
     }
 
     /// Formats a [`Ty`] with readable nominal names.
@@ -1311,6 +1339,7 @@ pub fn collect_package<'src>(
     // and check for duplicate / overlapping callable keys in each module and inherent impl.
     check_visibility_leaks(ctx, bag);
     crate::resolve::check_callable_overlaps(ctx, bag);
+    crate::constant_names::check(ctx, bag);
 
     // A source-backed optimization is attached only after the ordinary
     // declaration and its labels have been resolved in the trusted module.
@@ -2561,6 +2590,11 @@ fn collect_enum(
             tag: idx as u32,
             name: c.name.name.clone(),
             payload,
+            defaults: c
+                .defaults
+                .iter()
+                .map(|d| d.clone().map(|expr| PayloadDefault { expr, value: None }))
+                .collect(),
             span: c.span,
         });
     }
@@ -2920,17 +2954,7 @@ fn collect_module_let(
         DefKind::ModuleLet,
         ml.span,
     );
-    let params = TypeParams::default();
-    let scope = TypeScope {
-        module: mid,
-        params: &params,
-        self_ty: None,
-        in_trait: None,
-    };
-    let annotated_ty = ml
-        .ty
-        .as_ref()
-        .map(|te| resolve_type_expr(ctx, scope, te, bag).0);
+    record_binding(ctx, def_id, (mid, pkg_id), ml, None, bag);
     if let Some(m) = ctx.modules.get_mut(&mid) {
         if let Some(&prev) = m.values.get(&ml.name.name) {
             let prev_span = ctx.defs[&prev].span;
@@ -2944,21 +2968,80 @@ fn collect_module_let(
             m.values.insert(ml.name.name.clone(), def_id);
         }
     }
+}
+
+/// A constant of a type. Its written type can name the parameters of the
+/// `impl`, and `scope` has them.
+fn collect_static_let(
+    ctx: &mut SemaContext,
+    pkg_id: PackageId,
+    binding: &ModuleLetDecl,
+    owner: ConstantOwner,
+    scope: TypeScope<'_>,
+    bag: &mut DiagnosticBag,
+) {
+    let def_id = ctx.def_gen.next_id();
+    ctx.register_def(
+        def_id,
+        scope.module,
+        pkg_id,
+        &binding.name.name,
+        to_vis(binding.vis),
+        DefKind::ModuleLet,
+        binding.span,
+    );
+    record_binding(
+        ctx,
+        def_id,
+        (scope.module, pkg_id),
+        binding,
+        Some((owner, scope)),
+        bag,
+    );
+    ctx.static_lets
+        .entry(owner.nominal)
+        .or_default()
+        .push(def_id);
+}
+
+fn record_binding(
+    ctx: &mut SemaContext,
+    def_id: DefId,
+    (module_id, package_id): (ModuleId, PackageId),
+    binding: &ModuleLetDecl,
+    owner: Option<(ConstantOwner, TypeScope<'_>)>,
+    bag: &mut DiagnosticBag,
+) {
+    let params = TypeParams::default();
+    let scope = owner.map_or(
+        TypeScope {
+            module: module_id,
+            params: &params,
+            self_ty: None,
+            in_trait: None,
+        },
+        |(_, scope)| scope,
+    );
+    let annotated_ty = binding
+        .ty
+        .as_ref()
+        .map(|te| resolve_type_expr(ctx, scope, te, bag).0);
     ctx.module_lets.insert(
         def_id,
         ModuleLetInfo {
             def_id,
-            module_id: mid,
-            package_id: pkg_id,
-            name: ml.name.name.clone(),
-            vis: to_vis(ml.vis),
-            is_var: ml.is_var,
+            module_id,
+            package_id,
+            name: binding.name.name.clone(),
+            vis: to_vis(binding.vis),
+            owner: owner.map(|(owner, _)| owner),
+            is_var: binding.is_var,
             annotated_ty: annotated_ty.clone(),
             ty: annotated_ty.unwrap_or(Ty::Error),
-            ast_init: ml.init.clone(),
+            ast_init: binding.init.clone(),
             const_val: None,
             const_error: None,
-            span: ml.span,
+            span: binding.span,
         },
     );
 }
@@ -3111,6 +3194,38 @@ fn collect_impl<'src>(
                     && let Some(nom) = target_nominal
                 {
                     ctx.inherent_methods.entry(nom).or_default().push(mdef);
+                }
+            }
+            ImplItem::Constant(binding) => {
+                // The parser reported one in a trait conformance, and a
+                // foreign or unknown type has an error above.
+                if trait_def.is_some() || imp.trait_ref.is_some() || target_ty.is_error() {
+                    continue;
+                }
+                let Some(nominal) = target_nominal else {
+                    bag.emit(
+                        Diagnostic::error(format!(
+                            "`static let {}` needs a struct, class, actor or enum of this module",
+                            binding.name.name
+                        ))
+                        .with_code("E0225")
+                        .with_primary_label(imp.target_ty.span, "this type has no constants")
+                        .with_help("declare the constant with a module-level `let`"),
+                    );
+                    continue;
+                };
+                {
+                    let owner = ConstantOwner {
+                        nominal,
+                        impl_id: impl_def,
+                    };
+                    let scope = TypeScope {
+                        module: mid,
+                        params: &params,
+                        self_ty: Some(&target_ty),
+                        in_trait: None,
+                    };
+                    collect_static_let(ctx, pkg_id, binding, owner, scope, bag);
                 }
             }
         }

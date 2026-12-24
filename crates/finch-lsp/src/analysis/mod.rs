@@ -489,17 +489,25 @@ impl<'a> Visitor<'a> for InnermostExpr<'a> {
                 None => true,
                 // A generated default or variadic pack borrows the function
                 // call's span. Keep the selector, still visiting actual arguments.
-                // Enum cases such as the implicit .some in a?.b are transparent.
-                Some((prev, _)) if expr.span == prev.span => !matches!(
-                    prev.kind,
-                    HirExprKind::Call {
-                        target: CallTarget::Direct { .. }
-                            | CallTarget::TraitConformance { .. }
-                            | CallTarget::GenericTrait { .. }
-                            | CallTarget::ExistentialWitness { .. },
-                        ..
-                    }
-                ),
+                // The implicit .some in a?.b is transparent.
+                Some((prev, _)) if expr.span == prev.span => {
+                    !matches!(
+                        &prev.kind,
+                        HirExprKind::Call {
+                            target: CallTarget::Direct { .. }
+                                | CallTarget::TraitConformance { .. }
+                                | CallTarget::GenericTrait { .. }
+                                | CallTarget::ExistentialWitness { .. },
+                            ..
+                        }
+                    ) && !matches!(
+                        &prev.kind,
+                        HirExprKind::Call {
+                            target: CallTarget::EnumVariant { enum_def, .. },
+                            ..
+                        } if *enum_def != WellKnown::Optional.def_id()
+                    )
+                }
                 Some((prev, _)) => expr.span.len() <= prev.span.len(),
             };
             if replace {
@@ -823,6 +831,9 @@ pub fn ast_name_span_for_decl(snap: &AnalysisSnapshot, decl_span: Span) -> Optio
                         ast::ImplItem::Init(init) if init.span == decl_span => {
                             return Some(init.span);
                         }
+                        ast::ImplItem::Constant(c) if c.span == decl_span => {
+                            return Some(c.name.span);
+                        }
                         _ => {}
                     }
                 }
@@ -850,7 +861,10 @@ fn case_parameters(ctx: &SemaContext, case: &finch_sema::hir::HirEnumCase) -> Ve
         .iter()
         .enumerate()
         .map(|(i, ty)| {
-            let ty = ctx.display_ty(ty);
+            let mut ty = ctx.display_ty(ty);
+            if case.default_at(i).is_some() {
+                ty.push_str(" = ...");
+            }
             match case.labels.get(i).and_then(Option::as_deref) {
                 Some(name) => format!("{name}: {ty}"),
                 None => ty,

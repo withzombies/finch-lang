@@ -59,6 +59,7 @@ fn check_decl(decl: &Decl, check_l4: bool, check_l5: bool, ctx: &mut LintContext
                             check_init(init, ctx);
                         }
                     }
+                    ImplItem::Constant(_) => {}
                 }
             }
         }
