@@ -22,11 +22,13 @@ right where an old RFC differs.
 
 ## Requested, without an RFC here yet
 
-These came from `finch-wisps` on 23 December 2026. The designs are in `crates/wisp/rfcs/` there.
+These came from `finch-wisps`, the first on 23 December 2026. The designs are in `crates/wisp/rfcs/` there.
 
 | Request | Written down in | First step |
 | --- | --- | --- |
 | Send a value to a PostgreSQL `uuid` column without a cast. Today every text parameter is declared as `text`. | [Text parameters](../postgres-text-parameters.md) | After the row streaming, which changes the same driver. Test sending text without a type, and numbers with one. |
+| Transactions inside transactions, errors that say "try again", and which constraint refused a row. Requested on 24 December 2026. | `crates/wisp_orm/rfcs/0004-transactions-and-errors.md` in `finch-wisps` | Ryan's decision. The repair of savepoints comes first and prepares it. |
+| Packages from a git repository by exact commit, and files inside a program. Requested on 24 December 2026. | `crates/wisp_cli/rfcs/0001-packages-and-shipping.md` in `finch-wisps` | Ryan's decision. The two parts are independent. |
 
 ## Closed
 
