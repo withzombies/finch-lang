@@ -1,0 +1,128 @@
+// How a connection ends, and what the other side learns about it.
+
+struct Agreed {
+    let server: TlsServerConfig
+    let trust: TlsClientConfig
+}
+
+func agreed() -> Result<Agreed, IOError> {
+    let id = SelfSignedIdentity.generate(["127.0.0.1"]).mapError(tlsTransportError)?
+    let trust = TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
+    return .ok(Agreed(server: TlsServerConfig.fromIdentity(id), trust: trust))
+}
+
+// Two connected sockets, the client's first.
+func withSockets(_ body: (io.Socket, io.Socket, Agreed) -> Result<Bool, IOError>) -> Bool {
+    let run = tasks.withTimeout(milliseconds: 15_000) { () -> Result<Bool, IOError> in
+        let keys = agreed()?
+        return io.withListener("127.0.0.1:0") { listener in
+            let near = io.Socket.connect(f"127.0.0.1:{listener.localPort()}")?
+            let far = listener.accept()?
+            return near.use { one in far.use { two in body(one, two, keys) } }
+        }
+    }
+    return run == .ok(true)
+}
+
+let order = "pay 1000 to Ada"
+
+// Sends an order, and says that this was all only if `politely`.
+func sendOrder(_ socket: io.Socket, _ config: TlsServerConfig, politely: Bool) -> Bool {
+    guard let stream = TlsStream.acceptServer(socket, config: config).ok() else { return false }
+    let sent = stream.writeString(order).isOk
+    if politely { stream.close() } else { socket.close() }
+    return sent
+}
+
+@Test
+func aConnectionThatIsCutOffDoesNotLookLikeAnEnd() {
+    for politely in [true, false] {
+        let link = withSockets { near, far, keys in
+            par let sent = sendOrder(far, keys.server, politely: politely)
+            let link = SocketLink.client(near, serverName: "127.0.0.1", config: keys.trust).mapError(tlsTransportError)?
+            #expect(link.read(maxBytes: 100) == .ok(order.utf8.toArray()) && !link.wasCutOff())
+            for _ in 0..<3 {
+                let next = link.read(maxBytes: 100)
+                #expect(if politely { next == .ok([]) } else { next.isErr && next != .err(.closed) })
+                #expect(link.wasCutOff() == !politely)
+            }
+            return .ok(sent)
+        }
+        #expect(link)
+        let stream = withSockets { near, far, keys in
+            par let sent = sendOrder(far, keys.server, politely: politely)
+            let stream = TlsStream.upgradeClient(near, serverName: "127.0.0.1", config: keys.trust).mapError(tlsTransportError)?
+            // A line without its end is complete only if the peer said so.
+            #expect((stream.readLine() == .ok(order)) == politely && stream.wasCutOff() == !politely)
+            // What did arrive is not lost.
+            if !politely { #expect(stream.readExact(order.utf8.count) == .ok(order.utf8.toArray())) }
+            return .ok(sent)
+        }
+        #expect(stream)
+        let custom = withSockets { near, far, keys in
+            par let sent = sendOrder(far, keys.server, politely: politely)
+            let wire = io.SocketTransport.wrap(near)
+            let stream = upgradeTransportClient(wire, serverName: "127.0.0.1", config: keys.trust).mapError(tlsTransportError)?
+            #expect(stream.read(100) == .ok(order.utf8.toArray()) && stream.read(100).isOk == politely)
+            return .ok(sent && stream.wasCutOff() == !politely)
+        }
+        #expect(custom)
+    }
+}
+
+@Test
+func aPlainLinkCannotTell() {
+    let passed = withSockets { near, far, _ in
+        far.close()
+        let link = SocketLink.plain(near)
+        return .ok(link.read(maxBytes: 1) == .ok([]) && !link.wasCutOff())
+    }
+    #expect(passed)
+}
+
+@Test
+func aFailedHandshakeTellsTheOtherSideWhy() {
+    let passed = withSockets { near, far, keys in
+        // The client does not know this authority.
+        par let server = SocketLink.server(far, config: keys.server).map { _ in 0 }
+        let strangers = TlsClientConfig.defaultWebpki().withoutWebpkiRoots()
+        let client = SocketLink.client(near, serverName: "127.0.0.1", config: strangers).map { _ in 0 }
+        near.close()
+        guard case let .err(.certificateError(why)) = client else { return .ok(false) }
+        let told = server.err().map { e in e.description() } ?? ""
+        #expect(told.contains("fatal alert"))
+        return .ok(why.contains("UnknownIssuer") && told.contains("UnknownCA"))
+    }
+    #expect(passed)
+    let custom = withSockets { near, far, keys in
+        par let server = acceptTransportServer(io.SocketTransport.wrap(far), config: keys.server).map { _ in 0 }.err()
+        // Not a handshake at all.
+        near.writeBytes([99, 3, 1, 0, 4, 9, 9, 9, 9])?
+        let alert = near.read(maxBytes: 100)?
+        near.close()
+        #expect(server.isSome)
+        // Record type 21 is an alert, and level 2 is fatal.
+        return .ok(alert.count == 7 && alert[0] == 21 && alert[5] == 2)
+    }
+    #expect(custom)
+}
+
+@Test
+func aBrokenRecordIsReportedToThePeerToo() {
+    let passed = withSockets { near, far, keys in
+        par let server = { () -> Bool in
+            guard let link = SocketLink.server(far, config: keys.server).ok() else { return false }
+            return link.writeBytes([1]).isOk && link.read(maxBytes: 10).isErr
+        }()
+        let link = SocketLink.client(near, serverName: "127.0.0.1", config: keys.trust).mapError(tlsTransportError)?
+        // The server has finished the handshake before it sends this.
+        #expect(link.read(maxBytes: 1) == .ok([1]))
+        // Somebody on the path adds a record of their own.
+        let head: [UInt8] = [23, 3, 3, 0, 20]
+        near.writeBytes(head.appending(contentsOf: "x".repeating(20).utf8.toArray()))?
+        let told = link.read(maxBytes: 10).err().map { e in io.errorMessage(e) } ?? ""
+        #expect(told.contains("BadRecordMac"))
+        return .ok(server)
+    }
+    #expect(passed)
+}

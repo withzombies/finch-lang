@@ -193,6 +193,40 @@ func buildClientConfig() -> tls.TlsClientConfig {
 }
 ```
 
+### An end and a cut are different
+
+A peer ends its data with a closing alert, which is encrypted like the data. Anybody
+on the path can end the TCP connection as well, but cannot make that alert. So a read
+returns an empty array only after the alert. If the connection ends without it, the
+read fails, and so does every later one. `wasCutOff()` tells this error from others.
+What arrived before the cut is genuine and stays readable.
+
+Some peers never send the alert. Ignore the error only if the data proves by itself
+that it is complete, for example with a length at the start:
+
+```finch
+import io
+import tls
+
+func readRecord(link: tls.SocketLink, size: Int) -> Result<[UInt8], io.IOError> {
+    var record: [UInt8] = []
+    while record.count < size {
+        let part = link.read(maxBytes: size - record.count)?
+        if part.isEmpty { return .err(.closed) }
+        record = record.appending(contentsOf: part)
+    }
+    // The record is complete, so nobody has to know how the connection ends.
+    return .ok(record)
+}
+```
+
+The [HTTP client](#a-reply-that-is-cut-off) follows this rule for you.
+
+If a handshake or a later record fails, Finch sends the other side the reason as a TLS
+alert before it returns the error. A server then logs `received fatal alert: UnknownCA`
+for a client that does not trust its certificate. Finch waits at most a second for
+the peer to take the alert.
+
 ---
 
 ## HTTP/1.1, HTTP/2 & HTTP/3 (`import http`)

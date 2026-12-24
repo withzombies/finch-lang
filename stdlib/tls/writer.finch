@@ -13,6 +13,7 @@
 
 import io
 import sync
+import tasks
 
 /// The sending half of a TLS connection, which any number of tasks can share.
 /// The peer checks records in the order they were encrypted. One turn therefore
@@ -50,6 +51,12 @@ impl TlsWriter {
     /// task writes, the reply stays queued and precedes the next record.
     func reply() -> Result<Void, IOError> {
         self.ifFree { self.send(self.session.takeReply()) } ?? .ok(())
+    }
+
+    /// Send the reason why the records of the peer were not valid, unless another task
+    /// writes.
+    func tellPeer() {
+        _ = self.ifFree { tlsTellPeer(self.session, { alert in self.link.writeAll(alert) }) }
     }
 
     /// Tell the peer that no more data follows. Later writes fail.

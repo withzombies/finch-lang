@@ -1,6 +1,5 @@
 // Check the native handle as well as the user-facing closed state.
 
-@Test import tasks
 
 func onlySessionId() -> Result<Int, TlsError> {
     let (session, _) = TlsSession.client(serverName: "example.org", config: TlsClientConfig.defaultWebpki())?

@@ -169,6 +169,11 @@ impl TlsStream {
         self.session.negotiatedAlpn()
     }
 
+    /// True once a read has found that the connection ended without the closing alert of
+    /// TLS. That read and all later ones fail, because somebody could have cut off the
+    /// rest. Ignore the error only if the data shows by itself that it is complete.
+    pub func wasCutOff() -> Bool { self.input.cut.read() > 0 }
+
     /// Encrypts and writes UTF-8 `text` to the peer.
     pub func writeString(_ text: String) -> Result<Void, IOError> {
         self.writeAll(text.utf8.toArray())
@@ -187,6 +192,8 @@ impl TlsStream {
             let records = self.session.takeReply().mapError(tlsTransportError)?
             let wf = self.writeFn
             return if records.isEmpty { .ok(()) } else { wf(records) }
+        }, tell: {
+            if let output = self.output { output.tellPeer() } else { tlsTellPeer(self.session, self.writeFn) }
         })
     }
 }
@@ -274,36 +281,50 @@ impl ByteTransport for TlsStream {
 // Private helpers
 
 // Decrypted bytes that no caller has read yet. The peer ends its data with an
-// alert or by closing the link.
+// alert. Anybody on the path can end the link, so that alone proves nothing.
 class TlsInput {
     let held: io.ReadAhead = io.ReadAhead.new()
     let ended: Atomic<Int> = Atomic(0)
+    let cut: Atomic<Int> = Atomic(0)
+    let invalid: Atomic<Int> = Atomic(0)
 }
 
 impl TlsInput {
     // Records can carry only control messages, so read until one has data. An
-    // empty result means the peer has finished. A reply goes out before the next wait
-    // and never between a read and its result, where a cancellation would lose bytes.
+    // empty result means the peer has finished. The error of a link that was cut
+    // off stays, so a later read cannot take it for an end. A reply goes out before the
+    // next wait and never between a read and its result, where a cancellation would
+    // lose bytes. If the records are not valid, `tell` sends the reason.
     func more(
         from link: (Int) -> Result<[UInt8], IOError>,
         over session: TlsSession,
-        reply: () -> Result<Void, IOError>
+        reply: () -> Result<Void, IOError>,
+        tell: () -> Void
     ) -> Result<[UInt8], IOError> {
         while self.ended.read() == 0 {
             if session.owesReply() { reply()? }
-            let plaintext = keeping({ link(16384) }, store: { records in self.decrypt(records, over: session) })?
-            // Only a return may follow, up to the buffer that stores this.
-            if !plaintext.isEmpty { return .ok(plaintext) }
+            match keeping({ link(16384) }, store: { records in self.decrypt(records, over: session) }) {
+                // Only a return may follow, up to the buffer that stores this.
+                case let .ok(plaintext) => { if !plaintext.isEmpty { return .ok(plaintext) } }
+                case let .err(error) => {
+                    if self.invalid.read() > 0 { tell() }
+                    return .err(error)
+                }
+            }
         }
-        return .ok([])
+        if self.cut.read() == 0 { return .ok([]) }
+        return .err(.other("the TLS connection ended without a closing alert, so data may be missing"))
     }
 
     func decrypt(_ records: [UInt8], over session: TlsSession) -> Result<[UInt8], IOError> {
         if records.isEmpty {
+            _ = self.cut.add(1)
             _ = self.ended.add(1)
             return .ok([])
         }
-        let step = session.receive(records).mapError(tlsTransportError)?
+        let received = session.receive(records)
+        if received.isErr { _ = self.invalid.add(1) }
+        let step = received.mapError(tlsTransportError)?
         if step.isPeerClosed() { _ = self.ended.add(1) }
         return .ok(step.plaintext)
     }
@@ -340,6 +361,16 @@ func keeping(
     return result
 }
 
+// How long the other side may take to accept the reason for a failure.
+let tlsAlertMs = 1000
+
+// rustls has queued an alert that says what was wrong. If this side has already sent
+// its last alert, there is none. The error of the caller matters more than this write.
+func tlsTellPeer(_ session: TlsSession, _ writeFn: ([UInt8]) -> Result<Void, IOError>) {
+    guard let alert = session.sendCloseNotify().ok(), !alert.isEmpty else { return }
+    let _: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: tlsAlertMs) { writeFn(alert) }
+}
+
 func tlsLinkError(_ error: IOError) -> TlsError { .io(io.errorMessage(error)) }
 
 func tlsWriteTransport(_ writeFn: ([UInt8]) -> Result<Void, IOError>, _ bytes: [UInt8]) -> Result<Void, TlsError> {
@@ -360,7 +391,9 @@ func tlsDriveHandshake(
     while true {
         let records = readFn(16384).mapError(tlsLinkError)?
         if records.isEmpty { return .err(.handshakeFailed("unexpected EOF during TLS handshake")) }
-        let step = session.feedCiphertext(records)?
+        let fed = session.feedCiphertext(records)
+        if fed.isErr { tlsTellPeer(session, writeFn) }
+        let step = fed?
         tlsWriteTransport(writeFn, step.outboundCiphertext)?
         input.held.append(step.plaintext)
         if step.state == 1 { return .ok(input) }

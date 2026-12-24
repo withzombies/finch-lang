@@ -432,6 +432,7 @@ standard_modules! {
         "tls/stream_tests",
         "tls/kept_bytes_tests",
         "tls/reference_tests",
+        "tls/ending_tests",
     ],
     "process" => STD_PROCESS [
         "process/process",

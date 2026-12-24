@@ -54,10 +54,16 @@ impl SocketLink {
     /// Whether the connection uses TLS.
     pub func isSecure() -> Bool { self.secure.isSome }
 
+    /// True once a read has found that the connection ended without the closing alert of
+    /// TLS. That read and all later ones fail, because somebody could have cut off the
+    /// rest. Always false without TLS, where nobody can tell.
+    pub func wasCutOff() -> Bool { self.secure.map { link in link.wasCutOff() } ?? false }
+
     /// The other end's address, as for `Socket`.
     pub func peerAddress() -> Result<ip.SocketAddress, IOError> { self.socket.peerAddress() }
 
-    /// Reads up to `maxBytes`. An empty result means the peer has finished.
+    /// Reads up to `maxBytes`. An empty result means the peer has finished. With TLS
+    /// the peer has said so, and a connection that only ends is an error.
     pub func read(maxBytes: Int) -> Result<[UInt8], IOError> {
         self.pending.read(maxBytes, from: { n in self.receive(n) })
     }

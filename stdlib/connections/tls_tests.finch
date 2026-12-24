@@ -69,7 +69,7 @@ func cancellingASecureExchangeClosesTheConnectionUnderneath() {
                 let config = tls.TlsServerConfig.fromIdentity(id)
                 guard let secure = tls.TlsConnection.server(over: WireStream.tcp(socket), config: config).ok() else { return false }
                 // The client gives up without a closing alert.
-                return secure.read(10) == .ok([])
+                return secure.read(10).isErr && secure.wasCutOff()
             }()
             let stream = WireStream.tcp(io.Socket.connect(f"127.0.0.1:{listener.localPort()}")?)
             let secure = stream.secured(serverName: "db.example", config: trust)?
