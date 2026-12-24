@@ -88,7 +88,7 @@ impl<E: ConnectionError & Send> Link<E> {
     /// tasks can use the link that `body` receives. It returns an error after the block, and
     /// so does this link inside the block. If `body` is cancelled, the connection closes.
     ///
-    /// The link of a block can hold a smaller block. Send the last request of a transaction
+    /// The link of a block can hold a smaller block and does not work inside that. Send the last request of a transaction
     /// after that, and no late request of the inner block can follow it.
     pub func hold<T>(_ body: (Link<E>) -> Result<T, E>) -> Result<T, E> {
         self.turns.hold { turns in

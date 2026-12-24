@@ -210,6 +210,12 @@ impl<D: TestedDriver & Send> Kit<D> where D.Failure: Debug {
             par let child = self.gives(held, 2)
             self.expect(child, "a child task could not use the connection of its block")
             self.expect(self.ask(connection, 3).isErr, "the outer connection worked inside its block")
+            let smaller = self.inBlock(held) { inner in
+                self.expect(self.gives(inner, 5), "a request inside a smaller block failed")
+                self.expect(self.ask(held, 6).isErr, "the connection of a block worked inside a smaller block")
+                return self.ask(inner, 7)
+            }
+            self.expect(smaller.ok() == .some(7) && self.gives(held, 8), "a block failed after a smaller one")
             return self.ask(held, 4)
         }
         self.expect(first.ok() == .some(4), "a block returned a wrong answer")

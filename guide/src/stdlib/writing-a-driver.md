@@ -126,7 +126,8 @@ you have read something, or if the message depends on the state of the connectio
 
 `hold` gives the connection to one block. Other tasks wait until it ends. The link
 that the block receives also works in child tasks, and returns an error once the block
-is over. The outer link returns an error inside the block.
+is over. The outer link returns an error inside the block. The same holds for a smaller
+block that you make with the link of a block.
 
 If your server can keep something open between two requests, tell the link how to end
 it. The `undo` block runs before anybody else gets the connection. It ends what is open

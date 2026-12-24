@@ -106,7 +106,7 @@ func turnsChildrenOfABlockBelongToIt() {
         par let left = log.run("child")
         par let right = tasks.withTimeout(milliseconds: 1000) { log.run("child of a child") }
         #expect(left.isOk && right.isOk)
-        #expect(log.block("inner") { log in _ = log.run("inside") }.isOk)
+        #expect(log.block("inner") { log in _ = log.run("inside") }.isOk && log.run("after inner").isOk)
     }
     #expect(log.read().last == .some("end outer"))
     #expect(log.read().contains("inside"))
@@ -277,6 +277,80 @@ func turnsManyTasksNeverMix() {
         return n
     }
     #expect(mixed.read() == 0)
+}
+
+// The rule between a connection and its block holds one level deeper too.
+@Test
+func turnsSmallerBlockHasTheOuterOneToItself() {
+    let log = newLog()
+    let outcome = log.block("outer") { outer in
+        let first = Gate()
+        let second = Gate()
+        withScope { scope in
+            scope.spawn {
+                first.wait { tasks.yieldNow() }
+                par let block = outer.block("second") { inner in _ = inner.run("b") }
+                par let single = outer.run("single")
+                second.open()
+                #expect(block.isOk && single.isOk)
+            }
+            _ = outer.block("first") { inner in
+                first.open()
+                second.wait { tasks.yieldNow() }
+                // Give the other tasks many chances to come between.
+                for _ in 0..<200 { tasks.yieldNow() }
+                #expect(inner.run("a").isOk)
+                // Neither the outer block nor the connection works in here, at any depth.
+                par let child = outer.run("around")
+                #expect(isRefused(child) && isRefused(outer.block("around") { _ in }) && isRefused(log.run("around")))
+                _ = inner.block("deep") { deep in
+                    #expect(isRefused(inner.run("around")) && isRefused(outer.run("around")) && deep.run("d").isOk)
+                }
+                #expect(inner.run("c").isOk)
+            }
+        }
+        #expect(outer.run("after").isOk)
+    }
+    #expect(outcome.isOk)
+    let lines = log.read()
+    #expect(lines.prefix(8) == ["begin outer", "begin first", "a", "begin deep", "d", "end deep", "c", "end first"])
+    #expect(lines.count == 14 && lines[12] == "after" && !lines.contains("around"))
+    let begin = lines.firstIndex { line in line == "begin second" } ?? 0
+    #expect(lines[begin + 1] == "b" && lines[begin + 2] == "end second")
+}
+
+@Test
+func turnsCancelledSmallerBlockLetsTheOuterOneGoOn() {
+    let log = newLog()
+    _ = log.block("outer") { outer in
+        let cut = tasks.withTimeout(milliseconds: 5) { () -> Result<Void, TestError> in
+            outer.block("inner") { _ in tasks.sleep(milliseconds: 60_000) }
+        }
+        #expect(cut.isErr && outer.run("after").isOk)
+    }
+    #expect(log.read() == ["begin outer", "begin inner", "after", "end outer"])
+}
+
+// A late task has begun a smaller block. Its work would otherwise be stored by halves.
+@Test
+func turnsBlockWaitsForTheSmallerBlocksInIt() {
+    let log = newLog()
+    let begun = Gate()
+    withScope { scope in
+        _ = log.block("outer") { outer in
+            scope.spawn {
+                _ = outer.block("late") { inner in
+                    begun.open()
+                    while !log.read().contains("end outer") { tasks.yieldNow() }
+                    for _ in 0..<200 { tasks.yieldNow() }
+                    #expect(inner.run("still inside").isOk)
+                }
+            }
+            begun.wait { tasks.yieldNow() }
+        }
+        _ = log.run("next")
+    }
+    #expect(log.read() == ["begin outer", "begin late", "end outer", "still inside", "end late", "next"])
 }
 
 // A driver sends COMMIT after the inner block. Tasks of an outer scope try to get in later.

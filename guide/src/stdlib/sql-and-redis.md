@@ -540,6 +540,35 @@ A second `sql.withTransaction` on a connection that
 already has one returns `.err(.transaction(...))`, because its `COMMIT` would
 end the outer one. Use `withSavepoint` for that in SQLite.
 
+Inside a savepoint, use the argument of its block. The `tx` around it returns
+`.err(.transaction(...))` there, as `db` does inside a transaction. Other tasks that hold
+`tx` wait until the savepoint has ended, so two savepoints of one transaction take turns:
+
+```finch
+import sql
+import sqlite
+
+func main() -> Result<Void, sql.SqlError> {
+    let db = sqlite.inMemory()?
+    _ = db.execBatch("CREATE TABLE birds (name TEXT)")?
+    sql.withTransaction(db) { tx in
+        let answers = ["wren", "robin"].parMapOrdered { name in
+            tx.withSavepoint("one_bird") { inner in
+                precondition(sql.exec(tx, "DELETE FROM birds").isErr)
+                _ = sql.exec(inner, "INSERT INTO birds VALUES (?)", params: [.text(name)])?
+                // Only the wren is undone.
+                return if name == "wren" { .err(.closed) } else { .ok(name) }
+            }
+        }
+        precondition(answers == [.err(.closed), .ok("robin")])
+        return .ok(())
+    }?
+    let left = sql.queryAll(db, "SELECT name FROM birds") { row in row.text("name") }
+    precondition(left == .ok(["robin"]))
+    return .ok(())
+}
+```
+
 ### The database can end a transaction
 
 Some errors end the whole transaction and not only the statement: a deadlock in MySQL
