@@ -349,9 +349,9 @@ runtime_symbols! {
     RT_CODEC_ENC_BEGIN_RECORD(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_begin_record";
     RT_CODEC_ENC_FIELD_KEY(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_field_key";
     RT_CODEC_ENC_STRING(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_string";
-    RT_CODEC_ENC_END_RECORD(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_end_record";
-    RT_CODEC_ENC_BEGIN_LIST(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_begin_list";
-    RT_CODEC_ENC_END_LIST(Ptr, Ptr, Ptr) -> I32 = "rt_codec_enc_end_list";
+    RT_CODEC_ENC_END_RECORD(Ptr, Ptr) -> I32 = "rt_codec_enc_end_record";
+    RT_CODEC_ENC_BEGIN_LIST(Ptr, Ptr) -> I32 = "rt_codec_enc_begin_list";
+    RT_CODEC_ENC_END_LIST(Ptr, Ptr) -> I32 = "rt_codec_enc_end_list";
     RT_CODEC_ENC_NULL(Ptr, Ptr) -> I32 = "rt_codec_enc_null";
     RT_CODEC_DEC_CHECK_UNKNOWN(Ptr, Ptr) -> I32 = "rt_codec_dec_check_unknown";
     RT_CODEC_ENC_INTEGER(Ptr, I64, Ptr) -> I32 = "rt_codec_enc_integer";
@@ -397,7 +397,7 @@ runtime_symbols! {
     RT_STREAM_BUFFER(Ptr, I64, Ptr) -> Ptr = "rt_stream_buffer";
     RT_STREAM_LATEST(Ptr, Ptr) -> Ptr = "rt_stream_latest";
     RT_STREAM_MERGE_TWO(Ptr, Ptr, Ptr) -> Ptr = "rt_stream_merge_two";
-    RT_STREAM_MERGE_ARRAY(Ptr, Ptr, Ptr) -> Ptr = "rt_stream_merge_array";
+    RT_STREAM_MERGE_ARRAY(Ptr, Ptr) -> Ptr = "rt_stream_merge_array";
     RT_STREAM_PAR_MAP(Ptr, I64, I64, I8, Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_par_map";
     RT_STREAM_TO_ARRAY(Ptr, Ptr, I8, Ptr) -> I8 = "rt_stream_to_array", parks;
     RT_STREAM_PAR_EACH(Ptr, I64, Ptr, Ptr, Ptr) -> I8 = "rt_stream_par_each", parks;
