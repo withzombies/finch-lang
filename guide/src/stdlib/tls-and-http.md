@@ -1088,8 +1088,23 @@ of active connections with `Server.bind` instead.
 
 ### Serving until cancellation
 
-A server owns its listener. A worker reserves capacity before accepting
-a connection and keeps it through parsing, handling, writing and closing.
+A server owns its listener. At most 16 idle tasks wait for clients. When many
+clients are here at once, the server starts more tasks, and those end when enough
+others wait. So the cost follows the clients you have, and `maxInFlight` is only
+the limit.
+
+- **A waiting server keeps at most 16 tasks for clients, however large the limit is.**
+  A small program with an idle server took about 9 MB on an Apple computer. Older
+  versions kept a task for every place, which took 28 MB for 1,024 places and
+  187 MB for 10,000.
+- **A request costs about 4 microseconds more CPU time than in those versions** when
+  many come at once. With fewer tasks that wait, the next one more often sleeps on
+  another thread, which has to wake up. That was a tenth of a request that does
+  almost nothing. A handler that does real work hides it.
+
+A place is reserved before a connection is accepted and kept through parsing,
+handling, writing and closing. **When all places are taken, more clients wait in the backlog of the
+operating system.** If that is full too, a client is refused or tries again.
 Use a positive `maxInFlight`, a positive header limit and a nonnegative
 body limit. The defaults allow 65,536 header bytes and 16 MiB of body.
 An oversized header gives `431` and an oversized body gives `413`.
@@ -1120,13 +1135,13 @@ func main() -> Result<Void, http.HttpError> {
 
 Stopping closes the listener and wakes blocked accepts. Active requests
 have `graceMs` to finish, by default 5 seconds. The server then cancels
-remaining work and drains its workers. A handler that waits for a request
+remaining work and waits for all its tasks. A handler that waits for a request
 of its own stops too. An unexpected listener failure
 reaches the caller after cleanup. A server can start only once.
 
 A client has `readTimeoutMs` to send its headers, by default 30 seconds. With
 HTTPS, the handshake has to fit in as well. This limit does not apply to the
-body. A client that runs out of time gets `408` and gives up its worker.
+body. A client that runs out of time gets `408` and gives up its place.
 
 #### Clients that send slowly
 
@@ -1147,7 +1162,7 @@ more time, set `bodyTimeoutMs` now.
 in pieces of 16 KiB. A client has `writeTimeoutMs`, by default 60 seconds,
 to take each piece. If it takes longer, the server closes the connection
 in the middle of the reply and serves somebody else. Before, a client that
-never read its reply kept its worker for ever.
+never read its reply kept its place for ever.
 
 The time counts only while the server waits to send. It does not matter how
 long your handler takes, or how long the whole reply takes. The operating
@@ -1170,8 +1185,8 @@ When the server stops, it closes these connections at once.
 
 These clients do not count toward `maxInFlight`. They have `maxDropping`
 places of their own, 64 by default. When all are taken, the server closes
-the connection right after the answer. Each place costs a task, a descriptor
-and one small buffer. If you pass zero for `maxDropping` or `dropWithinMs`,
+the connection right after the answer. A place that is in use costs a task, a
+descriptor and one small buffer. If you pass zero for `maxDropping` or `dropWithinMs`,
 the server always closes at once.
 
 Some clients ask before they send a body, with `Expect: 100-continue`.
@@ -1183,7 +1198,7 @@ If the process runs out of file descriptors, the server waits and tries
 to accept again. It retries at least once a second and keeps serving the
 connections it has. Keep `maxInFlight` and `maxDropping` together below the
 descriptor limit so that clients queue instead. A handler that calls its own
-server needs a second worker. With none free, it waits for itself.
+server needs a second place. With none free, it waits for itself.
 
 `request.peer` is the address that connected. Use it for rate limits and
 access logs. Behind a proxy it is the proxy's address, so read

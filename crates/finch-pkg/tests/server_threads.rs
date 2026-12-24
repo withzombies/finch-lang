@@ -8,6 +8,8 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tempfile::TempDir;
 
@@ -26,12 +28,16 @@ class Here {
 impl http.HttpHandler for Here {
     // Answer when all clients are here.
     func handle(_ request: http.Request) -> http.Response {
+        if request.url.hasSuffix("/short") { return http.Response.ok("short") }
         _ = self.clients.add(1)
         while self.clients.read() < 50 { tasks.sleep(milliseconds: 20) }
         return http.Response.ok(place.thread())
     }
 }
 
+"#;
+
+const COUNTED: &str = r#"
 func main() -> Result<Void, http.HttpError> {
     let listener = io.Listener.bind("127.0.0.1:0").mapError { e in http.HttpError.transport(io.errorMessage(e)) }?
     print(listener.localPort())
@@ -40,7 +46,23 @@ func main() -> Result<Void, http.HttpError> {
 }
 "#;
 
-fn project() -> TempDir {
+// Many more places than clients. A task that waits for a client must not count
+// like one that serves a client.
+const ENDLESS: &str = r#"
+func main() -> Result<Void, http.HttpError> {
+    let server = http.Server.bind("127.0.0.1:0", maxInFlight: 1024)?
+    let (here, stop) = (Here(), tasks.Cancellation())
+    print(server.localPort())
+    par let serving = server.serve(here, until: stop)
+    while here.clients.read() < 50 { tasks.sleep(milliseconds: 20) }
+    stop.cancel()
+    serving?
+    print(here.clients.read())
+    return .ok(())
+}
+"#;
+
+fn project(main: &str) -> TempDir {
     let temp = TempDir::new().unwrap();
     let write = |path: &str, text: &str| {
         let path = temp.path().join(path);
@@ -59,7 +81,7 @@ fn project() -> TempDir {
         "finch.toml",
         "[package]\nname = \"server\"\nversion = \"0.1.0\"\n\n[rust.place]\npath = \"place\"\nexports = [\"thread\"]\n",
     );
-    write("src/main.finch", SERVER);
+    write("src/main.finch", &format!("{SERVER}{main}"));
     temp
 }
 
@@ -75,7 +97,34 @@ impl Drop for Running {
 
 #[test]
 fn clients_that_arrive_one_by_one_are_spread_over_all_threads() {
-    let project = project();
+    spread(COUNTED, 0);
+}
+
+#[test]
+fn clients_of_a_server_with_free_places_are_spread_over_all_threads() {
+    spread(ENDLESS, 0);
+}
+
+#[test]
+fn clients_that_come_beside_short_requests_are_spread_over_all_threads() {
+    spread(ENDLESS, 8);
+}
+
+/// Sends one short request after the other until the flag is set.
+fn short_requests(port: &str, end: &AtomicBool) {
+    while !end.load(Ordering::Relaxed) {
+        let mut client = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+        client
+            .write_all(b"GET /short HTTP/1.1\r\nHost: test\r\n\r\n")
+            .unwrap();
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).unwrap();
+        assert!(reply.ends_with("short"), "{reply}");
+    }
+}
+
+fn spread(main: &str, beside: usize) {
+    let project = project(main);
     let finch = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_finch"));
         command.current_dir(project.path());
@@ -94,8 +143,22 @@ fn clients_that_arrive_one_by_one_are_spread_over_all_threads() {
     let mut port = String::new();
     printed.read_line(&mut port).unwrap();
 
-    let mut connections: Vec<_> = (0..CONNECTIONS)
+    let end = Arc::new(AtomicBool::new(false));
+    let others: Vec<_> = (0..beside)
         .map(|_| {
+            let (port, end) = (port.trim().to_owned(), Arc::clone(&end));
+            std::thread::spawn(move || short_requests(&port, &end))
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(100));
+    let last = CONNECTIONS - 1;
+    let mut connections: Vec<_> = (0..CONNECTIONS)
+        .map(|n| {
+            if n == last {
+                // The server stops after the last client.
+                end.store(true, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(100));
+            }
             let mut client = TcpStream::connect(format!("127.0.0.1:{}", port.trim())).unwrap();
             client
                 .set_read_timeout(Some(Duration::from_secs(20)))
@@ -107,6 +170,9 @@ fn clients_that_arrive_one_by_one_are_spread_over_all_threads() {
             client
         })
         .collect();
+    for other in others {
+        other.join().unwrap();
+    }
     let mut threads = BTreeMap::<String, usize>::new();
     for client in &mut connections {
         let mut reply = String::new();
@@ -121,6 +187,11 @@ fn clients_that_arrive_one_by_one_are_spread_over_all_threads() {
 
     println!("{threads:?}");
     let workers = std::thread::available_parallelism().unwrap().get();
+    assert_eq!(
+        threads.len(),
+        workers.min(CONNECTIONS / 2),
+        "a thread has no clients"
+    );
     let most = threads.values().max().copied().unwrap();
     assert!(
         most <= CONNECTIONS / workers + 3,

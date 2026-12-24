@@ -299,6 +299,7 @@ standard_modules! {
         "http/server_tests",
         "http/server_limits_tests",
         "http/patience_tests",
+        "http/places_tests",
         "http/intake_tests",
         "http/stream_tests",
         "http/events_tests",

@@ -12,9 +12,10 @@
 // }
 // ```
 
-/// A listener and a bounded set of workers. Each worker reserves its
-/// slot before accepting and keeps it until its connection closes. An
-/// upgraded connection, such as a WebSocket, holds its slot until it ends.
+/// A listener that serves a bounded number of clients at once. A few tasks wait
+/// for clients, and more start when many clients are here at once. A place is reserved
+/// before accepting and is free again when the connection closes. An
+/// upgraded connection, such as a WebSocket, holds its place until it ends.
 /// Clients that were refused before they finished sending wait elsewhere, in
 /// at most `maxDropping` places.
 pub class Server {
@@ -88,20 +89,21 @@ impl Server {
 
     /// Accept until stop is requested or the listener fails. Close the
     /// listener first, allow active handlers their grace period, then
-    /// cancel and drain all remaining workers before returning. A temporary
+    /// cancel all remaining clients and wait for their tasks before returning. A temporary
     /// failure, such as running out of file descriptors, delays accepting
     /// instead of ending the server.
     pub func serve<H: HttpHandler>(_ handler: H, until stop: tasks.Cancellation) -> Result<Void, HttpError> {
         if self.started.fetchAdd(1) != 0 { return .err(.transport("server already started")) }
+        let acceptors = if self.maxInFlight < httpAcceptors { self.maxInFlight } else { httpAcceptors }
         let run = ServerRun(serving: Semaphore(self.maxInFlight),
-            dropping: Semaphore(if self.maxDropping > 0 { self.maxDropping } else { 1 }))
-        // One task for each place of both kinds.
-        let workers = self.maxInFlight + self.maxDropping
-        _ = run.workers.add(workers)
+            dropping: Semaphore(if self.maxDropping > 0 { self.maxDropping } else { 1 }), acceptors: acceptors)
+        _ = run.open.add(acceptors)
+        _ = run.free.add(acceptors)
+        _ = run.waiting.add(acceptors)
         return self.listener.use { listener in
             withScope { scope in
-                for _ in 0..<workers {
-                    scope.spawn { self.runWorker(handler, run, stop) }
+                for _ in 0..<acceptors {
+                    scope.spawn { self.runAcceptor(handler, run, stop) }
                 }
                 let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(stop) {
                     httpWaitForSignal(run.failed)
@@ -122,42 +124,64 @@ impl Server {
         }
     }
 
-    func runWorker<H: HttpHandler>(_ handler: H, _ run: ServerRun, _ stop: tasks.Cancellation) {
-        // The last worker wakes the server even when force cancels a blocked read.
+    // Accepts clients, and serves them or starts tasks for them. Only the server's
+    // first tasks can do so, because a scope belongs to one task. Each ends after the
+    // tasks that it started.
+    func runAcceptor<H: HttpHandler>(_ handler: H, _ run: ServerRun, _ stop: tasks.Cancellation) {
+        // The last one wakes the server even when force cancels a blocked read.
         scoped {
             let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(run.force) {
-                // A worker keeps its place from one connection to the next. It
-                // gives it up only for a refused client, and another worker goes on.
-                while let refused = run.serving.withPermit({ self.serveUntilRefusal(handler, run, stop) }) {
-                    refused.reply.link.use { _ in self.finish(refused, run) }
+                withScope { clients in
+                    while let socket = self.nextClient(run, stop) {
+                        // A new task costs a short request a quarter more, because
+                        // another thread has to wake for it. So serve here while most
+                        // others wait, and some of them can start tasks.
+                        let (free, waiting) = (run.free.add(-1), run.waiting.add(-1))
+                        if free >= httpReserve && waiting * 2 > run.acceptors {
+                            self.serveClient(socket, handler, run, stop)
+                        } else {
+                            clients.spawn { self.serveClients(from: socket, handler, run, stop) }
+                        }
+                        _ = run.free.add(1)
+                        _ = run.waiting.add(1)
+                    }
                 }
                 return .ok(())
             }
         } onExit: {
-            if run.workers.add(-1) == 0 { run.drained.cancel() }
+            if run.open.add(-1) == 0 { run.drained.cancel() }
         }
     }
 
-    func finish(_ refused: RefusedClient, _ run: ServerRun) {
-        if self.maxDropping > 0 {
-            _ = run.dropping.tryWithPermit {
-                // Nobody waits for the end of a refused upload when the server stops.
-                let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(run.stopping) {
-                    refused.drop(withinMs: self.dropWithinMs, idleMs: self.dropIdleMs)
-                    return .ok(())
-                }
-            }
+    // A task that was started for one client goes on with the next while too few
+    // others wait, for example because long connections keep them.
+    func serveClients<H: HttpHandler>(
+        from first: Socket, _ handler: H, _ run: ServerRun, _ stop: tasks.Cancellation
+    ) {
+        var next: Socket? = .some(first)
+        while let socket = next {
+            self.serveClient(socket, handler, run, stop)
+            let isNeeded = run.waiting.add(1) <= run.acceptors
+            next = if isNeeded { self.nextClient(run, stop) } else { nil }
+            _ = run.waiting.add(-1)
         }
-        refused.reply.close()
     }
 
-    // Nil when the server stops.
-    func serveUntilRefusal<H: HttpHandler>(
-        _ handler: H, _ run: ServerRun, _ stop: tasks.Cancellation
-    ) -> RefusedClient? {
+    // Nil when the server stops. Otherwise the client has a place in `serving`. The
+    // place comes first, so a client without one waits in the backlog of the system.
+    // Only force loses a place, at the end of the run.
+    func nextClient(_ run: ServerRun, _ stop: tasks.Cancellation) -> Socket? {
+        run.serving.acquire()
+        let socket = self.accept(run, stop)
+        if socket.isNone { run.serving.release() }
+        return socket
+    }
+
+    func accept(_ run: ServerRun, _ stop: tasks.Cancellation) -> Socket? {
         var retryMs = 5
         while !stop.isCancelled() && !run.stopping.isCancelled() {
             match self.listener.accept() {
+                case let .ok(socket) => { return .some(socket) }
                 case let .err(error) => {
                     if stop.isCancelled() || run.stopping.isCancelled() { return nil }
                     if httpListenerEnded(error) {
@@ -168,21 +192,41 @@ impl Server {
                     httpPause(retryMs, unless: run.stopping)
                     retryMs = if retryMs < 500 { retryMs * 2 } else { 1000 }
                 }
-                case let .ok(socket) => {
-                    retryMs = 5
-                    var refused: RefusedClient? = nil
-                    scoped {
-                        if !stop.isCancelled() && !run.stopping.isCancelled() {
-                            refused = self.exchange(socket, handler, run.stopping)
-                        }
-                    } onExit: {
-                        if refused.isNone { socket.close() }
-                    }
-                    if refused.isSome { return refused }
-                }
             }
         }
         return nil
+    }
+
+    // Starts with a place in `serving`. A refused client changes to one in `dropping`,
+    // so every open connection has a place until it is closed.
+    func serveClient<H: HttpHandler>(
+        _ socket: Socket, _ handler: H, _ run: ServerRun, _ stop: tasks.Cancellation
+    ) {
+        scoped {
+            var moved: RefusedClient? = nil
+            scoped {
+                if !stop.isCancelled() && !run.stopping.isCancelled(),
+                    let refused = self.exchange(socket, handler, run.stopping) {
+                    if self.maxDropping > 0, case .granted = run.dropping.tryAcquire() {
+                        moved = .some(refused)
+                    } else {
+                        refused.reply.close()
+                    }
+                }
+            } onExit: { run.serving.release() }
+            if let refused = moved { self.finish(refused, run) }
+        } onExit: { socket.close() }
+    }
+
+    func finish(_ refused: RefusedClient, _ run: ServerRun) {
+        scoped {
+            // Nobody waits for the end of a refused upload when the server stops.
+            let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(run.stopping) {
+                refused.drop(withinMs: self.dropWithinMs, idleMs: self.dropIdleMs)
+                return .ok(())
+            }
+            refused.reply.close()
+        } onExit: { run.dropping.release() }
     }
 
     // Returns a client that got its answer and may still be sending.
@@ -303,6 +347,13 @@ pub func serveConcurrent<H: HttpHandler>(
 
 // Private helpers
 
+// How many tasks wait for clients. They take turns, so while one starts a task, or a
+// handler calculates on its thread, another one accepts. More of them would cost
+// memory and count as work when a thread is chosen. The last `httpReserve` of the
+// first ones never serve, so long connections cannot keep the server from accepting.
+let httpAcceptors = 16
+let httpReserve = 2
+
 // A listener that is closed or was never listening cannot recover. Other
 // errors describe one lost connection or a resource that can be freed.
 func httpListenerEnded(_ error: IOError) -> Bool {
@@ -367,7 +418,13 @@ class ServerRun {
     let stopping: tasks.Cancellation = tasks.Cancellation()
     let force: tasks.Cancellation = tasks.Cancellation()
     let drained: tasks.Cancellation = tasks.Cancellation()
-    let workers: Atomic<Int> = Atomic(0)
+    // The first tasks: how many there are, how many have not ended, and how many of
+    // them have no client.
+    let acceptors: Int
+    let open: Atomic<Int> = Atomic(0)
+    let free: Atomic<Int> = Atomic(0)
+    // All tasks that wait for a client, also those that were started for one.
+    let waiting: Atomic<Int> = Atomic(0)
     let error: Mutex<HttpError?> = Mutex(noServerError())
 }
 

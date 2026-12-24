@@ -1,0 +1,140 @@
+// Places for clients: exactly as many as the limit, and none is lost when
+// clients come and go quickly or while the server stops.
+
+class Crowd {
+    let limit: Int
+    let here: Atomic<Int> = Atomic(0)
+    let tooMany: Atomic<Int> = Atomic(0)
+    let served: Atomic<Int> = Atomic(0)
+    let isFull: tasks.Cancellation = tasks.Cancellation()
+}
+
+impl HttpHandler for Crowd {
+    // `/wait` waits until all places are taken, and then a little for one more.
+    func handle(_ request: Request) -> Response {
+        return scoped {
+            let now = self.here.add(1)
+            if now > self.limit { _ = self.tooMany.add(1) }
+            if now >= self.limit { self.isFull.cancel() }
+            if request.url.hasSuffix("/wait") {
+                httpWaitForSignal(self.isFull)
+                tasks.sleep(milliseconds: 20)
+            }
+            return Response.ok("here")
+        } onExit: {
+            _ = self.here.add(-1)
+            _ = self.served.add(1)
+        }
+    }
+}
+
+func isServed(_ site: Site, _ path: String) -> Bool {
+    guard let link = site.open(f"GET {path} HTTP/1.1\r\nHost: b\r\n\r\n").ok() else { return false }
+    return restOf(link).hasSuffix("\r\n\r\nhere")
+}
+
+@Test
+func allPlacesAreUsedAndNeverOneMore() {
+    // Fewer than the accepting tasks, as many and more. If a place were missing,
+    // `/wait` would never end. The backlog of macOS holds 128 clients.
+    for places in [1, 2, httpAcceptors, httpAcceptors * 3] {
+        let crowd = Crowd(limit: places)
+        let passed = withSite(Limits(places: places), crowd) { site in
+            let answers = (0..<(places * 2)).stream().map { n in n }.toArray().parMap(limit: places * 2) { _ in isServed(site, "/wait") }
+            return .ok(!answers.contains(false))
+        }
+        #expect(passed && crowd.tooMany.read() == 0 && crowd.served.read() == places * 2)
+        #expect(crowd.here.read() == 0)
+    }
+}
+
+@Test
+func aFreePlaceAlwaysFindsTheNextClient() {
+    // Two clients at a time for one, two and three places, so that a client often
+    // comes when the last accepting task has just taken another.
+    for places in [1, 2, 3] {
+        let crowd = Crowd(limit: places)
+        let passed = withSite(Limits(places: places), crowd) { site in
+            let answers = [0, 1, 2].parMap(limit: 3) { _ in
+                for _ in 0..<150 { if !isServed(site, "/") { return false } }
+                return true
+            }
+            return .ok(!answers.contains(false))
+        }
+        #expect(passed && crowd.served.read() == 450 && crowd.tooMany.read() == 0)
+    }
+}
+
+@Test
+func aClientOverTheLimitWaitsUntilAnotherLeaves() {
+    let crowd = Crowd(limit: 100)
+    let passed = withSite(Limits(places: 2), crowd) { site in
+        // Silent clients hold their places, like connections that are open for hours.
+        let (first, second) = (site.open("GET / HT")?, site.open("GET / HT")?)
+        let third = site.open("GET / HTTP/1.1\r\nHost: b\r\n\r\n")?
+        tasks.sleep(milliseconds: 100)
+        #expect(crowd.served.read() == 0)
+        second.close()
+        #expect(restOf(third).hasSuffix("\r\n\r\nhere"))
+        first.close()
+        return .ok(isServed(site, "/"))
+    }
+    #expect(passed)
+}
+
+@Test
+func aServerStopsInTheMiddleOfABurst() {
+    for round in 0..<20 {
+        let crowd = Crowd(limit: Int.max)
+        let passed = withSite(Limits(places: 8), crowd) { site in
+            withScope { scope in
+                for _ in 0..<40 { scope.spawn { _ = isServed(site, "/") } }
+                tasks.sleep(milliseconds: round % 5)
+                site.stop.cancel()
+            }
+            return .ok(true)
+        }
+        // `serve` has returned, so no handler is running or can start.
+        let served = crowd.served.read()
+        #expect(passed && crowd.here.read() == 0)
+        tasks.sleep(milliseconds: 5)
+        #expect(crowd.served.read() == served && crowd.here.read() == 0)
+    }
+}
+
+@Test
+func aClientAcceptedJustBeforeTheStopIsAnswered() {
+    let crowd = Crowd(limit: 1)
+    let passed = withSite(Limits(places: 1, graceMs: 5_000), crowd) { site in
+        let link = site.open("GET /wait HTTP/1.1\r\nHost: b\r\n\r\n")?
+        httpWaitForSignal(crowd.isFull)
+        site.stop.cancel()
+        return .ok(restOf(link).hasSuffix("\r\n\r\nhere"))
+    }
+    #expect(passed)
+}
+
+@Test
+func aClientAcceptedInTheMomentOfTheStopIsNotServed() {
+    // The stop comes after the accept and before the client's task looks.
+    for isAsked in [true, false] {
+        let crowd = Crowd(limit: 1)
+        let bound = Server.bind("127.0.0.1:0", maxInFlight: 1)
+        guard case let .ok(server) = bound,
+            case let .ok(link) = Socket.connect(f"127.0.0.1:{server.localPort()}") else {
+            #expect(false)
+            return
+        }
+        let (stop, run) = (tasks.Cancellation(), ServerRun(serving: Semaphore(1), dropping: Semaphore(1), acceptors: 1))
+        #expect(link.writeAll("GET / HTTP/1.1\r\nHost: b\r\n\r\n").isOk)
+        let client = server.nextClient(run, stop)
+        if isAsked { stop.cancel() } else { run.stopping.cancel() }
+        if let socket = client { server.serveClient(socket, crowd, run, stop) }
+        #expect(client.isSome && crowd.served.read() == 0)
+        // It is closed without an answer, and its place is free.
+        #expect(readUntilClosed(link).unwrapOr("") == "")
+        let place = run.serving.tryWithPermit { true }
+        #expect(place == .some(true))
+        server.close()
+    }
+}
