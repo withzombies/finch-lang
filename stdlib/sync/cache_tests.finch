@@ -50,7 +50,7 @@ impl SlowLoad {
 
 // Count the tasks that share the load that is running for `key`.
 func askers(_ cache: Tested, _ key: String) -> Int {
-    guard let entry = cache.parts.holding(key)
+    guard let entry = cache.parts.all[cache.parts.place(key)]
         .entry(key), let flight = entry.flight else { return 0 }
     return flight.users.read()
 }

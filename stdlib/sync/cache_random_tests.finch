@@ -31,7 +31,7 @@ func cacheAgreesWithASimpleModel() {
                 let answer = cache.get(key) {
                     loaded = true
                     // With room for all keys the cache holds just what the model says.
-                    let entry = cache.parts.holding(key).entry(key)
+                    let entry = cache.parts.all[cache.parts.place(key)].entry(key)
                     let kept = entry.andThen { e in e.kept }.map { k in k.value }
                     if atMost > 100 { #expect(kept == shown) }
                     if atMost > 100 && shown.isSome {

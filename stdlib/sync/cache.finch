@@ -87,9 +87,10 @@ impl<K: Hashable & Send, V: Send, E: Send> Cache<K, V, E> {
     ///
     /// `load` may ask for other keys. Asking for `key` again stops the program.
     pub func get(_ key: K, _ load: () -> Result<V, E>) -> Result<V, E> {
-        let part = self.parts.holding(key)
+        let place = self.parts.place(key)
         while true {
-            if let value = part.hit(key, at: timeOf(self.clock)) { return .ok(value) }
+            if let value = self.parts.all[place].hit(key, at: timeOf(self.clock)) { return .ok(value) }
+            let part = self.parts.all[place]
             // `nil` means that the flight was forgotten before this task could load. Look
             // again, and join the newer load if there is one.
             if let answer = askFor(part, key, self.clock, load) { return answer }
@@ -99,7 +100,7 @@ impl<K: Hashable & Send, V: Send, E: Send> Cache<K, V, E> {
     /// Forget the value for `key`. Call it after a change is saved. A load that is
     /// running is not kept either, and whoever asks from now on starts a new one.
     pub func forget(_ key: K) {
-        self.parts.holding(key).remove(key)
+        self.parts.all[self.parts.place(key)].remove(key)
     }
 
     /// Forget every value, one part of the cache after the other.

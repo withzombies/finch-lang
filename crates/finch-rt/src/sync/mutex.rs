@@ -52,6 +52,27 @@ pub enum MutexError {
 /// mutex at the next unlock.
 const PATIENCE_NS: u64 = 1_000_000;
 
+/// How often a task looks at a taken mutex again before it sleeps. The pause
+/// doubles each time. All of them take a few microseconds, about as long as
+/// it takes to sleep and wake up. Kani has no model of the pause.
+const LOOKS: u32 = if cfg!(kani) { 0 } else { 10 };
+
+/// A turn that has already lasted this long may well wait for something, and
+/// is not worth another look.
+const SHORT_TURN_NS: u64 = 10_000;
+
+/// How often a thread tries to take the queue lock before it blocks. Whoever
+/// has the lock only changes a few words.
+const TRIES: u32 = if cfg!(kani) { 0 } else { 8 };
+
+/// Leave the processor's caches alone for a while. Each round is twice as
+/// long as the one before.
+fn pause(round: u32) {
+    for _ in 0..1 << round {
+        std::hint::spin_loop();
+    }
+}
+
 /// A task in the queue, where it asked for the lock and since when.
 #[derive(Clone, Copy)]
 struct Waiting {
@@ -149,7 +170,32 @@ impl RawMutexCore {
     }
 
     fn lock_queue(&self) -> QueueGuard<'_, MutexQueueState> {
+        for round in 0..TRIES {
+            match self.queue.try_lock() {
+                Ok(state) => return state,
+                Err(TryLockError::Poisoned(error)) => return error.into_inner(),
+                Err(TryLockError::WouldBlock) => pause(round),
+            }
+        }
         self.queue.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Most turns are over long before a task could sleep and wake again. So
+    /// give one that has just begun a moment to end. This decides nothing: the
+    /// caller finds the mutex free or taken as if it had come later.
+    fn lock_queue_after_short_turn(&self, me: TaskId) -> QueueGuard<'_, MutexQueueState> {
+        for round in 0..LOOKS {
+            let state = self.lock_queue();
+            let is_short = |owner: Owner| {
+                owner.task != me && self.now_ns().saturating_sub(owner.since_ns) < SHORT_TURN_NS
+            };
+            if !state.owner.is_some_and(is_short) {
+                return state;
+            }
+            drop(state);
+            pause(round);
+        }
+        self.lock_queue()
     }
 
     fn diagnostics(&self) -> &LockDiagnostics {
@@ -218,7 +264,7 @@ impl RawMutexCore {
         // that arrives later finds a waiter or a committed owner.
         let interrupted = hooks.check_interruption();
         let (mut ticket, since_ns, mut holder) = {
-            let mut st = self.lock_queue();
+            let mut st = self.lock_queue_after_short_turn(me);
             // Recursion comes before cancellation, so that self-lock bugs are
             // always diagnosed with both sites (`guide/src/stdlib/sync.md`).
             if let Some(first) = st.owned_by(me) {
@@ -260,7 +306,7 @@ impl RawMutexCore {
                 cb();
             }
 
-            let mut st = self.lock_queue();
+            let mut st = self.lock_queue_after_short_turn(me);
             let generation = ticket.waiter.generation;
             let first = st.waiters.is_first(&ticket);
             if first {

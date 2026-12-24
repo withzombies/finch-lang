@@ -50,7 +50,7 @@ impl<T: Hashable & Send> ConcurrentSet<T> {
 
     /// Atomically inserts `value`, returning `true` iff it was not previously present.
     pub func insert(_ value: T) -> Bool {
-        self.shards.holding(value).insert(value)
+        self.shards.all[self.shards.place(value)].insert(value)
     }
 
     /// Inserts all elements of `items`, returning the count of newly inserted elements.
@@ -66,12 +66,12 @@ impl<T: Hashable & Send> ConcurrentSet<T> {
 
     /// Atomically removes `value`, returning `true` iff it was present and removed.
     pub func remove(_ value: T) -> Bool {
-        self.shards.holding(value).remove(value)
+        self.shards.all[self.shards.place(value)].remove(value)
     }
 
     /// Returns `true` if `value` is currently present in its shard.
     pub func contains(_ value: T) -> Bool {
-        self.shards.holding(value).contains(value)
+        self.shards.all[self.shards.place(value)].contains(value)
     }
 
     /// Returns the total element count summed across all shards.
@@ -139,7 +139,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
 
     /// Returns the value associated with `key`, or `nil` if absent.
     pub func get(_ key: K) -> V? {
-        self.shards.holding(key).get(key)
+        self.shards.all[self.shards.place(key)].get(key)
     }
 
     /// Returns `true` if `key` is currently present in its shard.
@@ -150,7 +150,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
     /// Inserts or replaces the value for `key`, returning the previous value if any.
     /// Waits while a callback of `getOrInsert` or `upsert` works on this key.
     pub func set(_ key: K, _ value: V) -> V? {
-        match self.shards.holding(key).set(key, value) {
+        match self.shards.all[self.shards.place(key)].set(key, value) {
             case let .done(old) => old
             case .busy => self.change(key) { spot in
                 spot.finish(.store(value))
@@ -162,7 +162,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
     /// Inserts `(key, value)` only when `key` is absent, returning `true` iff inserted.
     /// Waits while a callback of `getOrInsert` or `upsert` works on this key.
     pub func insertIfAbsent(_ key: K, _ value: V) -> Bool {
-        match self.shards.holding(key).insertIfAbsent(key, value) {
+        match self.shards.all[self.shards.place(key)].insertIfAbsent(key, value) {
             case let .done(inserted) => inserted
             case .busy => self.change(key) { spot in
                 spot.finish(if spot.old.isSome { .keep } else { .store(value) })
@@ -209,7 +209,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
     /// Removes `key` from its shard, returning its previous value if present.
     /// Waits while a callback of `getOrInsert` or `upsert` works on this key.
     pub func remove(_ key: K) -> V? {
-        match self.shards.holding(key).remove(key) {
+        match self.shards.all[self.shards.place(key)].remove(key) {
             case let .done(old) => old
             case .busy => self.change(key) { spot in
                 spot.finish(.remove)
@@ -221,7 +221,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
     // Run `work` as the only task that changes `key`. It must call `finish` on its spot.
     // The shard is not locked meanwhile.
     func change<R>(_ key: K, _ work: (Spot<K, V>) -> R) -> R {
-        let table = self.shards.holding(key)
+        let table = self.shards.all[self.shards.place(key)]
         while true {
             // `clear` forgot the key while this task waited. Queue for it again.
             if case let .done(reply) = attempt(table, key, work) { return reply }
@@ -279,7 +279,9 @@ impl<P> Shards<P> {
         return Shards(all: all)
     }
 
-    func holding<K: Hashable>(_ key: K) -> P { self.all[shardIndexFor(key, among: self.all.count)] }
+    // The place of the part with `key`. A call reads the part from `all` in place: a
+    // function that returned it would count it, and all tasks would meet at the counts.
+    func place<K: Hashable>(_ key: K) -> Int { shardIndexFor(key, among: self.all.count) }
 
     func total(_ size: (P) -> Int) -> Int {
         var sum = 0
