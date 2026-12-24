@@ -1,7 +1,7 @@
 // Independent work should take as long on several cores as on one.
 //
-// Every task repeats the same work and shares nothing with the others, except in
-// the last two workloads. A
+// Every task repeats the same work. Most share nothing. In the last five all
+// tasks read one value: an object, a closure, a trait object, a map and a cache. A
 // workload that slows down has found state that all tasks share, such as a
 // global counter or lock in the runtime. scripts/test-scaling.py checks the
 // ratios. It passes --times to get the microseconds of one task and of all,
@@ -161,6 +161,32 @@ func hits(_ cache: sync.Cache<String, Int, Never>) -> Int {
     return n
 }
 
+// All tasks use one object, one closure or one trait object here. A call borrows
+// it. If a call counted a reference, the tasks would meet at that count.
+trait Reader { func read(_ x: Int) -> Int }
+struct Longer { let named: Named }
+struct Shorter { let named: Named }
+impl Reader for Longer { func read(_ x: Int) -> Int { x + self.named.name.utf8.count } }
+impl Reader for Shorter { func read(_ x: Int) -> Int { x - self.named.name.utf8.count } }
+
+func passes(_ named: Named) -> Int {
+    var n = 0
+    for _ in 0..<200_000 { n += letters(named) & 1 }
+    return n
+}
+
+func calls(_ look: ((Int) -> Int) & Send) -> Int {
+    var n = 0
+    for i in 0..<200_000 { n += look(i) & 1 }
+    return n
+}
+
+func greets(_ reader: any Reader & Send) -> Int {
+    var n = 0
+    for i in 0..<200_000 { n += reader.read(i) & 1 }
+    return n
+}
+
 func scopes() -> Int {
     var n = 0
     for i in 0..<8_000 { n += withScope { scope in i } & 1 }
@@ -221,6 +247,12 @@ func main() {
     report("sharedobjects", tasks: tasks, sharedObjects)
     report("sharedclosures", tasks: tasks, sharedClosures)
     report("children", tasks: tasks, children)
+    let named = Named(name: "tree".repeating(2))
+    let look: ((Int) -> Int) & Send = { x in x + named.name.utf8.count }
+    let reader: any Reader & Send = if tasks > 1 { Longer(named: named) } else { Shorter(named: named) }
+    report("oneobject", tasks: tasks) { () in passes(named) }
+    report("oneclosure", tasks: tasks) { () in calls(look) }
+    report("onetrait", tasks: tasks) { () in greets(reader) }
     report("semaphores", tasks: tasks, semaphores)
     report("actors", tasks: tasks, actors)
     report("scopes", tasks: tasks, scopes)

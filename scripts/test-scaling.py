@@ -2,9 +2,11 @@
 """Check that independent tasks do not slow each other down.
 
 stress/parallel_scaling.finch repeats the same work in one task and in eight.
-Except for the workloads in SHARED, nothing is shared, so the time should stay
-close to that of one task while there is a core for each. A much larger ratio
-means that the runtime or the library keeps state that all tasks touch.
+Most workloads share nothing, so the time should stay close to that of one task
+while there is a core for each. A much larger ratio means that the runtime or
+the library keeps state that all tasks touch. In oneobject, oneclosure and
+onetrait all tasks use one value. Their calls only borrow it, so they have the
+same limit. The workloads in SHARED have none.
 
 Each workload counts with the median ratio of its rounds. The best round would
 hide a fault that depends on addresses, such as objects of two tasks on one
