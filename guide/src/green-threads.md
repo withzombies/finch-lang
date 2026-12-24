@@ -323,6 +323,27 @@ func fanOut(_ jobs: [Job]) -> Int {
 }
 ```
 
+Each turn of a loop makes its own objects. A child can take one over with
+`move` while the children of earlier turns still run:
+
+```finch
+class Parcel { var count: Int }
+
+func ship(_ parcel: Parcel) { parcel.count += 1 }
+
+func main() {
+    withScope { scope in
+        for i in 0..<3 {
+            let parcel = Parcel(count: i)
+            scope.spawn { ship(move parcel) }
+        }
+    }
+}
+```
+
+**Reject** `let parcel` before the loop. All turns would move the same
+object. `E0410` and `E0412` point to the second move.
+
 `withScope` is in the Finch prelude. It waits for its children, including
 any work those children must finish before they can return. The scope
 itself stays in the task that opened it. A child that needs to start more

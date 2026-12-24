@@ -66,6 +66,43 @@ impl Checker<'_> {
         }
     }
 
+    /// Every turn of a loop makes its own objects, but one origin stands for
+    /// all that an expression in `turn` ever makes. A child of an earlier turn
+    /// can only hold an object of the current turn if something outside the
+    /// loop body passed it on. Drop the loans of all other objects.
+    pub(super) fn end_turn(&self, turn: Span, state: &mut State) {
+        if state.spawned.values().all(BTreeSet::is_empty) {
+            return;
+        }
+        let mut kept = state.arguments.clone();
+        kept.extend(state.retained.keys());
+        kept.extend(state.published.keys());
+        for (&id, roots) in &state.values {
+            if !(self.local(id)).is_some_and(|local| turn.contains_span(local.span)) {
+                kept.extend(roots);
+            }
+        }
+        let made_here = |origin: &Origin| {
+            matches!(origin, Origin::Site(start, end)
+                if turn.start.raw() <= *start && *end <= turn.end.raw())
+        };
+        // An object stays lent if its owner does.
+        loop {
+            let before = kept.len();
+            for (value, owner) in state.held_by.keys() {
+                if kept.contains(owner) || !made_here(owner) {
+                    kept.insert(*value);
+                }
+            }
+            if kept.len() == before {
+                break;
+            }
+        }
+        for loans in state.spawned.values_mut() {
+            loans.retain(|origin| kept.contains(origin) || !made_here(origin));
+        }
+    }
+
     /// Evaluate all arguments before attaching a loan. The scope argument
     /// may follow the value it protects, or have a different position in
     /// the forwarding helper.

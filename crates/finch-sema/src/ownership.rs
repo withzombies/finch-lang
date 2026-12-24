@@ -1332,7 +1332,8 @@ impl<'a> Checker<'a> {
                 *state = std::mem::take(state).join(failure);
             }
             HirStmtKind::While { conditions, body } => {
-                self.loop_body(body, conditions, None, state);
+                // The conditions run again on each turn too.
+                self.loop_body(body, conditions, None, stmt.span, state);
             }
             HirStmtKind::For {
                 pattern,
@@ -1341,7 +1342,7 @@ impl<'a> Checker<'a> {
                 ..
             } => {
                 let source = self.expr(iterable, state);
-                self.loop_body(body, &[], Some((pattern, source)), state);
+                self.loop_body(body, &[], Some((pattern, source)), body.span, state);
             }
             HirStmtKind::Break | HirStmtKind::Continue => {
                 if let Some(active) = self.loops.last_mut() {
@@ -1368,6 +1369,7 @@ impl<'a> Checker<'a> {
         body: &HirBlock,
         conditions: &[HirCondition],
         element: Option<(&HirPattern, Roots)>,
+        turn: Span,
         state: &mut State,
     ) {
         let mut entry = state.clone();
@@ -1391,6 +1393,7 @@ impl<'a> Checker<'a> {
             if let Some(breaks) = flow.breaks {
                 exit = exit.join(breaks);
             }
+            self.end_turn(turn, &mut iteration);
             let next = entry.clone().join(iteration);
             if next == entry {
                 *state = exit;
