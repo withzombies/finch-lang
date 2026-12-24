@@ -48,6 +48,13 @@ impl SlowLoad {
     func end() { self.ended.open() }
 }
 
+// Count the tasks that share the load that is running for `key`.
+func askers(_ cache: Tested, _ key: String) -> Int {
+    guard let entry = cache.parts.holding(key)
+        .entry(key), let flight = entry.flight else { return 0 }
+    return flight.users.read()
+}
+
 // Run `body` on a child that will wait for a load, and give it time to get there.
 func waiting(_ scope: Scope, _ body: () -> Void) {
     let started = Gate.new()
@@ -77,7 +84,8 @@ func cacheLoadsOnceForAHundredCallers() {
                 }
             }
             slow.waitForStart()
-            tasks.sleep(milliseconds: 50)
+            // An error is not kept, so a task that asks after the end would load again.
+            while askers(cache, f"{answer.isOk}") < 100 { tasks.yieldNow() }
             slow.end()
         }
     }
@@ -392,7 +400,7 @@ class Fuse {
     let cancel: (() -> Void) & Send
 }
 
-struct FusedKey { let name: String  let fuse: Fuse? }
+struct FusedKey { let name: String let fuse: Fuse? }
 
 impl Equatable for FusedKey { func equals(_ other: FusedKey) -> Bool { self.name == other.name } }
 
@@ -442,7 +450,7 @@ func cacheCancelledTaskLeavesTheLoadItJoined() {
         _ = askFor(part, plain, .some({ ms(0) })) { .ok("old") }
         // The first load of the new value is cancelled. Its place stays without a user.
         _ = tasks.withTimeout(milliseconds: 1) { () -> Result<Void, Never> in
-            _ = askFor(part, plain, .some(later)) { tasks.sleep(milliseconds: 60_000)  return .ok("never") }
+            _ = askFor(part, plain, .some(later)) { tasks.sleep(milliseconds: 60_000) return .ok("never") }
             return .ok(())
         }
         #expect(part.inFlight() == 0)
