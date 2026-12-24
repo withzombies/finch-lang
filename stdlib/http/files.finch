@@ -1,0 +1,183 @@
+// Files as replies. A client can ask for a part of a file, to go on with a download
+// or to move a film forward, or ask whether its copy is still good.
+
+// ```finch
+// import http
+// import io
+// func main() -> Result<Void, IOError> {
+//     let router = http.Router.builder().answer(.get, "/list") { route in
+//         match io.File.openReadOnly("birds.txt") {
+//             case let .ok(file) => http.Answer.file(file, for: route.request, contentType: "text/plain", etag: "v7")
+//             case .err(_) => http.Answer.text(404, "no such list")
+//         }
+//     }.build().mapError { e in IOError.other(e.description()) }?
+//     return io.withListener("127.0.0.1:0") { listener in
+//         par let served = http.serveConcurrent(listener, maxRequests: 1, handler: router)
+//         let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
+//         let reply = client.get(f"http://127.0.0.1:{listener.localPort()}/list")
+//         _ = served
+//         precondition(reply.ok()?.status == 404)
+//         return .ok(())
+//     }
+// }
+// ```
+
+impl Answer {
+    /// The contents of an open regular file. The server sends the size and reads one
+    /// piece at a time. A request for one range gets that part with `206`, or `416` if it lies
+    /// outside the file. Several ranges at once get the whole file. The position of
+    /// `file` does not move, and the file closes with the answer if nobody else
+    /// keeps it. If it becomes shorter while it is sent, the reply breaks off. If it
+    /// is closed or not a regular file, the client gets `500`.
+    pub static func file(_ file: File, for request: Request, contentType: String) -> Answer {
+        httpFileAnswer(file, request, contentType, nil)
+    }
+
+    /// The same with a version of the contents, such as a hash or a number that
+    /// changes with every change of the file. Give the plain text, without quotes. It
+    /// is sent as `ETag`. A client that has this version gets `304`. A client that
+    /// goes on with a download gets the whole file if the version is another one.
+    /// Spaces, quotes and control characters are an error, and the client gets `500`.
+    pub static func file(_ file: File, for request: Request, contentType: String, etag: String) -> Answer {
+        httpFileAnswer(file, request, contentType, .some(etag))
+    }
+}
+
+// Private helpers
+
+func httpFileAnswer(_ file: File, _ request: Request, _ contentType: String, _ version: String?) -> Answer {
+    var headers = Headers.empty()
+    var tag: String? = nil
+    if let text = version {
+        if !httpIsEntityTag(text) { return httpNoFile() }
+        tag = .some(f"\"{text}\"")
+        headers = headers.set("ETag", f"\"{text}\"")
+    }
+    let isGet = request.method == .get
+    if (isGet || request.method == .head) && httpHasVersion(request.headers.getAll("if-none-match"), tag) {
+        return Answer(status: 304, headers: headers, body: .whole([]))
+    }
+    guard let size = file.size().ok() else { return httpNoFile() }
+    headers = headers.set("Content-Type", contentType).set("Accept-Ranges", "bytes")
+    // Only GET has ranges. For HEAD the size of the whole file is the answer.
+    let range: FileRange = if isGet && httpSameVersion(request.headers.getAll("if-range"), tag) {
+        httpFileRange(request.headers.getAll("range"), size: size)
+    } else { .whole }
+    match range {
+        case .whole => { return httpFilePart(200, headers, file, first: 0, count: size) }
+        case let .part(first, count) => {
+            let place = f"bytes {first}-{first + count - 1}/{size}"
+            return httpFilePart(206, headers.set("Content-Range", place), file, first: first, count: count)
+        }
+        case .outside => {
+            return Answer.text(416, "the file has no such range").withHeader("Content-Range", f"bytes */{size}")
+        }
+    }
+}
+
+func httpFilePart(_ status: Int, _ headers: Headers, _ file: File, first: Int, count: Int) -> Answer {
+    Answer(status: status, headers: headers, body: .pieces(length: .some(count), { out in
+        if count == 0 { return .ok(()) }
+        // Each reply has its own position in the file.
+        let reader = file.reader(at: first)?
+        var left = count
+        while left > 0 {
+            let data = reader.readBytes(maxBytes: if left < httpPieceBytes { left } else { httpPieceBytes })?
+            if data.isEmpty { return .err(.other("the file became shorter while it was sent")) }
+            out.writeAll(data)?
+            left -= data.count
+        }
+        return .ok(())
+    }))
+}
+
+// An answer that cannot be sent, so the server asks `refused` for a `500`.
+func httpNoFile() -> Answer {
+    Answer(status: 500, headers: Headers.empty(), body: .pieces(length: .some(-1), { _ in .err(.unsupported) }))
+}
+
+enum FileRange: Equatable, Debug {
+    case whole
+    case part(Int, Int)
+    case outside
+}
+
+// A header that is not valid is ignored, and so are other units and several ranges.
+func httpFileRange(_ values: [String], size: Int) -> FileRange {
+    // Some clients ask for a range every time. An empty file has none to give.
+    guard values.count == 1, size > 0 else { return .whole }
+    let value = values[0].utf8.toArray()
+    guard value.count > 6, httpSameName(String.fromUtf8(value.slice(0..<6)) ?? "", "bytes=") else { return .whole }
+    var one: [UInt8]? = nil
+    for item in (String.fromUtf8(value.slice(6..<value.count)) ?? "").split(separator: ",") {
+        let text = item.trimmed()
+        if text.isEmpty { continue }
+        if one.isSome { return .whole }
+        one = .some(text.utf8.toArray())
+    }
+    guard let range = one, let dash = range.firstIndex(of: 45) else { return .whole }
+    let (from, to) = (range.slice(0..<dash), range.slice((dash + 1)..<range.count))
+    if from.isEmpty {
+        guard let last = httpSaturatedInt(to) else { return .whole }
+        if last == 0 { return .outside }
+        let count = if last < size { last } else { size }
+        return .part(size - count, count)
+    }
+    guard let first = httpSaturatedInt(from) else { return .whole }
+    var last = size - 1
+    if !to.isEmpty {
+        guard let end = httpSaturatedInt(to), end >= first else { return .whole }
+        if end < last { last = end }
+    }
+    return if first >= size { .outside } else { .part(first, last - first + 1) }
+}
+
+// Digits only. A number that does not fit is larger than every file.
+func httpSaturatedInt(_ digits: [UInt8]) -> Int? {
+    if digits.isEmpty { return nil }
+    var value = 0
+    for byte in digits {
+        if byte < 48 || byte > 57 { return nil }
+        let digit = Int(byte) - 48
+        value = if value > (Int.max - digit) / 10 { Int.max } else { value * 10 + digit }
+    }
+    return .some(value)
+}
+
+// `If-Range` needs the exact version. A weak one, a date and a missing `etag:` do
+// not promise the same bytes. Without the header every range is fine.
+func httpSameVersion(_ values: [String], _ tag: String?) -> Bool {
+    if values.isEmpty { return true }
+    guard let current = tag else { return false }
+    return values.count == 1 && values[0].trimmed() == current
+}
+
+// `If-None-Match` lists versions, or has a star for any. A weak one is good enough.
+func httpHasVersion(_ values: [String], _ tag: String?) -> Bool {
+    for value in values {
+        if value.trimmed() == "*" { return true }
+        guard let current = tag else { continue }
+        let (text, wanted) = (value.utf8.toArray(), current.utf8.toArray())
+        var at = 0
+        while at < text.count {
+            // A version can contain a comma, so read from quote to quote.
+            let isWeak = at + 1 < text.count && text[at] == 87 && text[at + 1] == 47
+            if text[at] == 32 || text[at] == 9 || text[at] == 44 { at += 1 } else {
+                let start = if isWeak { at + 2 } else { at }
+                if start >= text.count || text[start] != 34 { break }
+                var end = start + 1
+                while end < text.count && text[end] != 34 { end += 1 }
+                if end == text.count { break }
+                if text.slice(start..<(end + 1)) == wanted { return true }
+                at = end + 1
+            }
+        }
+    }
+    return false
+}
+
+// The characters that a version may have between its quotes.
+func httpIsEntityTag(_ text: String) -> Bool {
+    for byte in text.utf8.toArray() { if byte <= 32 || byte == 34 || byte == 127 { return false } }
+    return true
+}

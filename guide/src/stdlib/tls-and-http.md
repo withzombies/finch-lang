@@ -209,6 +209,7 @@ codecs are separate from connection negotiation.
 | `Client<T>` & top-level helpers | `defaultClient()`, `resilientClient(...)`, `bearerClient(token:...)`, `mockClient(...)`, `clientWithTransport`, `clientWithBaseUrl`, `get`, `postText`, `postJson`, `getJson`, `send`. |
 | Client aliases & fluent builders | `NativeClient`, `ResilientClient`, `AuthenticatedClient`, `MockClient`, plus `.withBaseUrl`, `.withDefaultHeaders`, `.withDefaultHeader`, `.withUserAgent`, `.withBearerAuth`, `.withRetries`. |
 | Server | `Router`, `HttpHandler`, `Intake`, `Answer`, [`BodyWriter`](#sending-a-reply-in-pieces), [`EventWriter`](#sending-events-as-they-happen), `Refusal`, `UpgradeReply`, `Server.bind(_:maxInFlight:)`, `serve(_:until:)` and the fixed-count helpers `serveOnce`, `serveN` and `serveConcurrent`. |
+| Files as replies | [`Answer.file`](#sending-a-file) with ranges and `ETag`. |
 | Streaming | `StreamingTransport`, `Client.withResponseBody`, `BodyReader` and `writeHttp1Body`. |
 | Files | `uploadFile`, `MultipartForm`, `UploadRequest`, `UploadProgress`, `UploadTransport` and `download`. |
 | Forms | [`MultipartReader`, `Part`](#reading-a-form-with-files) and `BodyReader.over` for a body in memory. |
@@ -846,6 +847,63 @@ func invalid() {
     }
 }
 ```
+
+### Sending a file
+
+`Answer.file` sends an open file, one piece at a time:
+
+```finch
+import http
+import io
+
+func films(_ folder: String) -> Result<http.Router, http.HttpError> {
+    http.Router.builder()
+        .answer(.get, "/films/{id}") { route in
+            guard let name = known(route.pathParam("id") ?? "") else { return http.Answer.text(404, "no such film") }
+            guard case let .ok(film) = io.File.openReadOnly(f"{folder}/{name}") else {
+                return http.Answer.text(404, "no such film")
+            }
+            return http.Answer.file(film, for: route.request, contentType: "video/mp4", etag: "v7")
+        }
+        .build()
+}
+
+func known(_ id: String) -> String? { if id == "wren" { .some("wren.mp4") } else { nil } }
+```
+
+**You open the file, so you decide which paths exist.** Never join a path from
+the request to a folder without a check. The content type is not guessed.
+
+The client can ask for one part with `Range`, to move a film forward or to go on
+with a download. `for:` takes the request, so that the answer can fit it:
+
+| The client sends | It gets |
+| --- | --- |
+| No `Range`, or one that is not valid | `200` with the whole file |
+| One range, such as `bytes=500-999`, `bytes=500-` or `bytes=-500` | `206` with that part |
+| One range that begins after the end | `416` with the size |
+| Several ranges | `200` with the whole file |
+| `If-None-Match` with the version it has | `304` without a body |
+| `If-Range` with another version, a weak one or a date | `200` with the whole file |
+| `HEAD` | The headers of the whole file |
+
+`etag:` is the version of the contents, for example a hash or a number that
+changes with every change. Give the plain text, and the server adds the
+quotes. **The same version must mean the same bytes**, or a client joins parts of
+two files. Without a version leave `etag:` out. Then the client gets a part only
+if it does not send `If-Range`.
+
+The file closes when the reply ends, breaks off or is cancelled, unless your
+program keeps it. If it is already closed or is not a regular file, or
+`etag:` contains a space or a quote, the client gets `500`.
+
+The size is read once, before the status goes out. If the file grows while it is
+sent, the client gets the part that was promised. If it shrinks, the reply
+breaks off. A file that is overwritten in place can still mix old and new bytes.
+Write a new file with `mode: .atomicReplace`, which does not touch the open one.
+
+Do not compress such an answer in a wrapper, because the ranges count the bytes of
+the file. Use `answer(.head, ...)` as well if clients ask for the size first.
 
 ### Sending events as they happen
 

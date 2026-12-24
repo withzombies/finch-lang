@@ -1,5 +1,7 @@
+import fs
 import http
 import io
+import tempfile
 
 // https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/net/http/header_test.go#L197
 @Test
@@ -112,5 +114,100 @@ func aLineFeedAloneCannotHideASecondHeader() {
     let form = first + "Content-Disposition: form-data; name=\"role\"\r\n\r\nadmin\r\n--b--\r\n"
     for cut in 0...form.utf8.count {
         #expect(formFields(form, boundary: "b", cut: cut).hasPrefix("invalid multipart form"))
+    }
+}
+
+// Ask a server for a file with this content, once for each list of headers.
+func filed(_ content: String, _ version: String, _ asks: [[(String, String)]]) -> Result<[http.Response], io.IOError> {
+    let folder = tempfile.withTempDir { dir -> Result<Result<[http.Response], io.IOError>, fs.FsError> in
+        let name = dir.childPath("file")
+        fs.writeString(name, content)?
+        return .ok(filedAt(name, version, asks))
+    }
+    return folder.unwrapOr(.err(.closed))
+}
+
+func filedAt(_ name: String, _ version: String, _ asks: [[(String, String)]]) -> Result<[http.Response], io.IOError> {
+    let router = http.Router.builder().answer(.get, "/file") { route in
+        match io.File.openReadOnly(name) {
+            case let .ok(file) => http.Answer.file(file, for: route.request, contentType: "text/plain", etag: version)
+            case .err(_) => http.Answer.text(404, "gone")
+        }
+    }.build().mapError { e in io.IOError.other(e.description()) }?
+    return io.withListener("127.0.0.1:0") { listener in
+        par let served = http.serveConcurrent(listener, maxRequests: asks.count, handler: router)
+        let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
+        var replies: [http.Response] = []
+        for headers in asks {
+            var request = http.Request.get(f"http://127.0.0.1:{listener.localPort()}/file")
+            for (name, value) in headers { request = request.withHeader(name, value) }
+            replies = replies.appending(client.send(request).mapError { e in io.IOError.other(e.description()) }?)
+        }
+        _ = served
+        return .ok(replies)
+    }
+}
+
+func place(_ reply: http.Response) -> String { reply.headers.get("content-range") ?? "" }
+
+// https://github.com/golang/go/blob/e4ef5a2941fbe65c5157153d13fd6fcc334d6ed0/src/net/http/fs_test.go#L47
+@Test
+func rangesAtTheEndOfAShortFile() {
+    // Go sends several ranges as a form. Finch sends the whole file.
+    let word = "goldfinches"
+    let cases = [
+        ("bytes=0-9", 206, "goldfinche", "0-9"), ("bytes=0-10", 206, word, "0-10"), ("bytes=0-11", 206, word, "0-10"),
+        ("bytes=10-11", 206, "s", "10-10"), ("bytes=10-", 206, "s", "10-10"), ("bytes=-3", 206, "hes", "8-10"),
+        ("bytes=5-1000", 206, "inches", "5-10"), ("bytes=11-", 416, "", "*"), ("bytes=12-100", 416, "", "*"),
+        ("bytes=0-1,5-8", 200, word, ""), ("bytes=0-,1-,2-,3-,4-", 200, word, "")
+    ]
+    var asks: [[(String, String)]] = []
+    for (range, _, _, _) in cases { asks = asks.appending([("Range", range)]) }
+    guard case let .ok(replies) = filed(word, "1", asks) else {
+        #expect(false)
+        return
+    }
+    for i in 0..<cases.count {
+        let ((_, status, text, part), reply) = (cases[i], replies[i])
+        #expect(reply.status == status && (status == 416 || reply.text().ok() == .some(text)))
+        #expect(place(reply) == (if part.isEmpty { "" } else { f"bytes {part}/11" }))
+    }
+}
+
+// https://github.com/nginx/nginx-tests/blob/11755ea5a3c8bc6108f3b5b87cfc63b03d3ab992/range.t#L97
+@Test
+func aRangePastTheEndStopsAtTheLastByte() {
+    var lines = ""
+    for n in 0..<100 { lines += f"row {n + 100}..\n" }
+    // nginx refuses a range that is not valid with 416. Finch ignores the header.
+    let asks = [
+        [("Range", "bytes=891-1990")], [("Range", "bytes=-9")], [("Range", "bytes=0-10001")],
+        [("Range", "bytes=100000-")], [("Range", "bytes=alpha")], [("Range", "bytes=10-11 12-")]
+    ]
+    guard case let .ok(replies) = filed(lines, "1", asks) else {
+        #expect(false)
+        return
+    }
+    let size = lines.utf8.count
+    #expect(replies[0].status == 206 && place(replies[0]) == f"bytes 891-{size - 1}/{size}")
+    #expect(replies[1].text().ok() == lines.slice(utf8: (size - 9)..<size) && place(replies[1]) == f"bytes {size - 9}-{size - 1}/{size}")
+    #expect(replies[2].status == 206 && replies[2].text().ok() == .some(lines))
+    #expect(replies[3].status == 416 && place(replies[3]) == f"bytes */{size}")
+    for reply in [replies[4], replies[5]] { #expect(reply.status == 200 && reply.text().ok() == .some(lines)) }
+}
+
+// https://github.com/tower-rs/tower-http/blob/470d1be44488978832c2e899b8587d64282374ec/tower-http/src/services/fs/serve_dir/tests.rs#L1679
+@Test
+func aDownloadGoesOnOnlyWithTheSameVersion() {
+    let range = ("Range", "bytes=3-5")
+    var asks = [[range, ("If-Range", "\"r2\"")]]
+    for other in ["\"stale\"", "W/\"r2\"", "Thu, 01 Jan 1970 00:00:00 GMT"] { asks = asks.appending([range, ("If-Range", other)]) }
+    guard case let .ok(replies) = filed("redpoll", "r2", asks) else {
+        #expect(false)
+        return
+    }
+    #expect(replies[0].status == 206 && replies[0].text().ok() == .some("pol") && replies[0].headers.get("etag") == .some("\"r2\""))
+    for i in 1..<4 {
+        #expect(replies[i].status == 200 && place(replies[i]) == "" && replies[i].text().ok() == .some("redpoll"))
     }
 }

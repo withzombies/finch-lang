@@ -1,0 +1,314 @@
+// Files and parts of files as replies.
+
+@Test import fs
+@Test import tempfile
+
+// Bytes that tell where they are.
+func numbered(_ count: Int) -> String {
+    var lines: [String] = []
+    for n in 0..<(count / 10 + 1) { lines = lines.appending(f"{n + 1_000_000_00}\n") }
+    return lines.join("").slice(utf8: 0..<count) ?? ""
+}
+
+@Test
+func onlyOneCorrectRangeSelectsAPart() {
+    let cases: [(String, FileRange)] = [
+        ("bytes=0-0", .part(0, 1)), ("bytes=0-499", .part(0, 500)), ("bytes=500-", .part(500, 500)),
+        ("bytes=0-", .part(0, 1000)), ("bytes=999-999", .part(999, 1)), ("bytes=-500", .part(500, 500)),
+        ("bytes=-1", .part(999, 1)), ("BYTES=2-3", .part(2, 2)), ("bytes= 2-3 ", .part(2, 2)), ("bytes=,2-3,", .part(2, 2)),
+        // An end behind the size, and a last part longer than the file.
+        ("bytes=990-5000", .part(990, 10)), ("bytes=-5000", .part(0, 1000)),
+        // Outside.
+        ("bytes=1000-", .outside), ("bytes=1000-2000", .outside), ("bytes=-0", .outside),
+        // Numbers that do not fit.
+        ("bytes=0-99999999999999999999999", .part(0, 1000)), ("bytes=-99999999999999999999999", .part(0, 1000)),
+        ("bytes=99999999999999999999999-", .outside), ("bytes=9223372036854775807-9223372036854775808", .outside),
+        ("bytes=9223372036854775806-", .outside), ("bytes=000000000000000000000000000005-6", .part(5, 2)),
+        // Several, also when only one of them is inside.
+        ("bytes=0-1,5-6", .whole), ("bytes=0-1,2000-", .whole), ("bytes=0-,0-,0-", .whole),
+        // Not valid, or another unit.
+        ("bytes=", .whole), ("bytes", .whole), ("", .whole), ("bytes=-", .whole), ("bytes=5", .whole),
+        ("bytes=5-4", .whole), ("bytes=2000-1000", .whole), ("bytes=a-b", .whole), ("bytes=+1-2", .whole),
+        ("bytes=--1", .whole), ("bytes=1--2", .whole), ("bytes=1-2-3", .whole), ("bytes=0x1-2", .whole),
+        ("bytes=1 - 2", .whole), ("bytes 0-1", .whole), ("lines=0-1", .whole), ("bytes=1-2;", .whole)
+    ]
+    for (text, wanted) in cases { #expect(httpFileRange([text], size: 1000) == wanted) }
+    #expect(httpFileRange([], size: 1000) == .whole)
+    #expect(httpFileRange(["bytes=0-1", "bytes=0-1"], size: 1000) == .whole)
+    for text in ["bytes=0-", "bytes=-5", "bytes=0-0"] { #expect(httpFileRange([text], size: 0) == .whole) }
+    #expect(httpFileRange(["bytes=0-"], size: Int.max) == .part(0, Int.max))
+    #expect(httpFileRange(["bytes=9223372036854775806-"], size: Int.max) == .part(Int.max - 1, 1))
+}
+
+@Test
+func versionsAreCompared() {
+    let tag: String? = .some("\"v,7\"")
+    for text in ["\"v,7\"", "W/\"v,7\"", "\"a\", \"v,7\"", "\"a\",W/\"b\" ,\tW/\"v,7\"", "*", " * "] {
+        #expect(httpHasVersion([text], tag))
+    }
+    for text in ["", "v,7", "\"v\"", "\"v,8\"", "w/\"v,7\"", "\"v,7", "\"a\" x \"v,7\"", "W/", "W", "**"] {
+        #expect(!httpHasVersion([text], tag))
+    }
+    #expect(httpHasVersion(["\"a\"", "\"v,7\""], tag) && !httpHasVersion([], tag))
+    #expect(httpHasVersion(["*"], nil) && !httpHasVersion(["\"\""], nil))
+    #expect(httpSameVersion([], nil) && httpSameVersion([" \"v,7\""], tag))
+    for text in ["W/\"v,7\"", "\"v\"", "*", "", "Wed, 21 Oct 2026 07:28:00 GMT"] { #expect(!httpSameVersion([text], tag)) }
+    #expect(!httpSameVersion(["\"v,7\"", "\"v,7\""], tag) && !httpSameVersion(["\"v,7\""], nil))
+}
+
+struct Folder { let film: String; let empty: String; let path: String }
+
+func fileRouter(_ folder: Folder, _ ends: Ends) -> Result<Router, HttpError> {
+    let open = { (path: String, answer: (File) -> Answer) -> Answer in
+        match File.openReadOnly(path) {
+            case let .ok(file) => answer(file)
+            case .err(_) => Answer.text(404, "gone")
+        }
+    }
+    let film = { (route: RoutedRequest) -> Answer in
+        open(folder.film, { file in Answer.file(file, for: route.request, contentType: "video/mp4", etag: "v7") })
+    }
+    return Router.builder()
+        .get("/quick") { _ in Response.ok("quick") }
+        .answer(.get, "/film", handler: film)
+        .answer(.head, "/film", handler: film)
+        .answer(.post, "/film", handler: film)
+        .answer(.get, "/plain") { route in
+            open(folder.film, { file in Answer.file(file, for: route.request, contentType: "text/plain") })
+        }
+        .answer(.get, "/empty") { route in
+            open(folder.empty, { file in Answer.file(file, for: route.request, contentType: "text/plain", etag: "e") })
+        }
+        .answer(.get, "/folder") { route in
+            open(folder.path, { file in Answer.file(file, for: route.request, contentType: "text/plain") })
+        }
+        .answer(.get, "/closed") { route in
+            open(folder.film, { file in
+                file.close()
+                return Answer.file(file, for: route.request, contentType: "text/plain")
+            })
+        }
+        .answer(.get, "/tag/{text}") { route in
+            open(folder.film, { file in
+                Answer.file(file, for: route.request, contentType: "text/plain", etag: route.pathParam("text") ?? "")
+            })
+        }
+        .answer(.get, "/twice") { route in
+            // Two replies from one open file. The second is read inside the first.
+            open(folder.film, { file in
+                #expect(file.readLine() == .ok("100000000"))
+                let (one, two) = (Answer.file(file, for: route.request, contentType: "a/b"), Answer.file(file, for: route.request, contentType: "a/b"))
+                guard case let .pieces(length, first) = one.body, case let .pieces(_, second) = two.body else { return one }
+                return Answer.stream(contentType: "a/b") { out in
+                    first(BodyWriter.over(Alternating(out: out, second: { second(out) })))?
+                    #expect(file.readLine() == .ok("100000001") && length == .some(100_000))
+                    return .ok(())
+                }
+            })
+        }
+        .answer(.get, "/noted") { route in
+            open(folder.film, { file in
+                let answer = Answer.file(file, for: route.request, contentType: "text/plain")
+                guard case let .pieces(length, run) = answer.body else { return answer }
+                return answer.copy(body: .pieces(length: length, { out in
+                    scoped { run(out) } onExit: { _ = ends.count.add(1) }
+                }))
+            })
+        }
+        .build()
+}
+
+// Sends the whole second file after the first piece of the first.
+class Alternating {
+    let out: BodyWriter
+    let second: () -> Result<Void, IOError>
+    var isFirst: Bool = true
+}
+
+impl io.ByteWriter for Alternating {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
+        self.out.writeAll(chunk)?
+        if self.isFirst {
+            self.isFirst = false
+            let second = self.second
+            second()?
+        }
+        return .ok(())
+    }
+}
+
+// The tests give a new folder each time.
+func withFolder(
+    _ path: String, _ limits: Limits, _ film: String, _ body: (Site, Folder, Ends) -> Result<Bool, IOError>
+) -> Bool {
+    let folder = Folder(film: path + "/film", empty: path + "/empty", path: path)
+    for (name, text) in [(folder.film, film), (folder.empty, "")] {
+        if io.withWriter(name, mode: .createNew, body: { file in file.writeAll(text.utf8.toArray()) }).isErr { return false }
+    }
+    let ends = Ends()
+    guard let router = fileRouter(folder, ends).ok() else { return false }
+    return withSite(limits, router) { site in body(site, folder, ends) }
+}
+
+func asking(_ path: String, _ headers: String, _ method: String = "GET") -> String {
+    f"{method} {path} HTTP/1.1\r\nHost: b\r\n{headers}\r\n\r\n"
+}
+
+func bodyOf(_ text: String) -> String {
+    let raw = text.utf8.toArray()
+    return String.fromUtf8(raw.slice(httpBodyStart(raw)..<raw.count)) ?? "not text"
+}
+
+@Test
+func aFileIsSentWholeOrInPart() {
+    let film = numbered(100_000)
+    for secure in [false, true] {
+        let passed: Result<Bool, fs.FsError> = tempfile.withTempDir { dir in .ok(withFolder(dir.path(), Limits(secure: secure), film) { site, _, _ in
+            let whole = site.fetch(ask("/film"))?
+            #expect(whole.complete() && status(whole.text) == "200" && bodyOf(whole.text) == film)
+            for header in ["Content-Length: 100000", "Content-Type: video/mp4", "Accept-Ranges: bytes", "ETag: \"v7\""] {
+                #expect(whole.text.contains(header + "\r\n"))
+            }
+            #expect(!whole.text.contains("Content-Range") && !whole.text.contains("chunked"))
+            for (range, first, last) in [
+                ("0-0", 0, 0), ("0-", 0, 99_999), ("16383-16384", 16_383, 16_384), ("5-70000", 5, 70_000),
+                ("-500", 99_500, 99_999), ("99999-", 99_999, 99_999), ("99000-99999999999999999999", 99_000, 99_999)
+            ] {
+                let part = site.fetch(asking("/film", f"Range: bytes={range}"))?
+                #expect(part.text.hasPrefix("HTTP/1.1 206 Partial Content\r\n") && part.complete())
+                #expect(part.text.contains(f"Content-Range: bytes {first}-{last}/100000\r\n"))
+                #expect(part.text.contains(f"Content-Length: {last - first + 1}\r\n"))
+                #expect(bodyOf(part.text) == (film.slice(utf8: first..<(last + 1)) ?? ""))
+            }
+            for range in ["bytes=0-1,3-4", "bytes=5-4", "lines=1-2", "bytes=x"] {
+                let all = site.fetch(asking("/film", f"Range: {range}"))?
+                #expect(status(all.text) == "200" && bodyOf(all.text) == film)
+            }
+            let outside = site.fetch(asking("/film", "Range: bytes=100000-"))?
+            #expect(outside.text.hasPrefix("HTTP/1.1 416 Range Not Satisfiable\r\n") && outside.complete())
+            #expect(outside.text.contains("Content-Range: bytes */100000\r\n") && !outside.text.contains("video"))
+            return .ok(true)
+        }) }
+        #expect(passed == .ok(true))
+    }
+}
+
+@Test
+func otherMethodsAndEmptyFilesHaveNoRanges() {
+    let passed: Result<Bool, fs.FsError> = tempfile.withTempDir { dir in .ok(withFolder(dir.path(), Limits(), numbered(1000)) { site, _, _ in
+        let head = site.fetch(asking("/film", "Range: bytes=0-1", "HEAD"))?
+        #expect(status(head.text) == "200" && head.clean && head.text.contains("Content-Length: 1000\r\n"))
+        #expect(head.text.contains("Accept-Ranges: bytes\r\n") && head.text.hasSuffix("\r\n\r\n") && !head.text.contains("Content-Range"))
+        let posted = site.fetch(asking("/film", "If-None-Match: *\r\nContent-Length: 0\r\nRange: bytes=0-1", "POST"))?
+        #expect(status(posted.text) == "200" && bodyOf(posted.text) == numbered(1000))
+        for headers in ["X-A: 1", "Range: bytes=0-", "Range: bytes=-5"] {
+            let empty = site.fetch(asking("/empty", headers))?
+            #expect(status(empty.text) == "200" && empty.complete() && empty.text.contains("Content-Length: 0\r\n"))
+        }
+        return .ok(true)
+    }) }
+    #expect(passed == .ok(true))
+}
+
+@Test
+func aClientThatHasTheVersionGetsNoBody() {
+    let passed: Result<Bool, fs.FsError> = tempfile.withTempDir { dir in .ok(withFolder(dir.path(), Limits(), numbered(1000)) { site, _, _ in
+        for (path, headers, code) in [
+            ("/film", "If-None-Match: \"v7\"", "304"), ("/film", "If-None-Match: \"a\", W/\"v7\"", "304"),
+            // The range does not matter if nothing has changed.
+            ("/film", "If-None-Match: \"v7\"\r\nRange: bytes=5000-", "304"),
+            ("/film", "If-None-Match: \"v6\"\r\nRange: bytes=0-1", "206"), ("/film", "If-None-Match: \"v6\"", "200"),
+            ("/plain", "If-None-Match: \"v7\"", "200"),
+            // Goes on with a download, if it is the same file.
+            ("/film", "If-Range: \"v7\"\r\nRange: bytes=0-1", "206"), ("/film", "If-Range: \"v6\"\r\nRange: bytes=0-1", "200"),
+            ("/film", "If-Range: W/\"v7\"\r\nRange: bytes=0-1", "200"),
+            ("/film", "If-Range: Wed, 21 Oct 2026 07:28:00 GMT\r\nRange: bytes=0-1", "200"),
+            ("/film", "If-Range: \"v6\"\r\nRange: bytes=5000-", "200"), ("/film", "If-Range: \"v7\"\r\nRange: bytes=5000-", "416"),
+            ("/plain", "If-Range: \"v7\"\r\nRange: bytes=0-1", "200"), ("/plain", "Range: bytes=0-1", "206")
+        ] {
+            let got = site.fetch(asking(path, headers))?
+            #expect(status(got.text) == code && got.clean)
+            if code == "304" {
+                #expect(got.text.contains("ETag: \"v7\"\r\n") && got.text.hasSuffix("\r\n\r\n") && !got.text.contains("Content-Length"))
+            }
+        }
+        let head = site.fetch(asking("/film", "If-None-Match: \"v7\"", "HEAD"))?
+        #expect(status(head.text) == "304")
+        return .ok(true)
+    }) }
+    #expect(passed == .ok(true))
+}
+
+@Test
+func aFileThatCannotBeSentIsAnError() {
+    let passed: Result<Bool, fs.FsError> = tempfile.withTempDir { dir in .ok(withFolder(dir.path(), Limits(), numbered(1000)) { site, _, _ in
+        for path in ["/folder", "/closed", "/tag/a%22b", "/tag/a%20b", "/tag/a%0Ab"] {
+            let got = site.fetch(ask(path))?
+            #expect(status(got.text) == "500" && got.complete() && got.text.hasSuffix("500 Internal Server Error"))
+        }
+        let odd = site.fetch(ask("/tag/%C3%A9%2Cb"))?
+        #expect(status(odd.text) == "200" && odd.text.contains("ETag: \"é,b\"\r\n"))
+        return .ok(true)
+    }) }
+    #expect(passed == .ok(true))
+}
+
+@Test
+func oneOpenFileServesSeveralReplies() {
+    let film = numbered(100_000)
+    let passed: Result<Bool, fs.FsError> = tempfile.withTempDir { dir in .ok(withFolder(dir.path(), Limits(), film) { site, _, _ in
+        let got = unchunked((site.fetch(ask("/twice"))?).text)
+        let first = film.slice(utf8: 0..<httpPieceBytes) ?? ""
+        #expect(got == first + film + (film.slice(utf8: httpPieceBytes..<100_000) ?? ""))
+        return .ok(true)
+    }) }
+    #expect(passed == .ok(true))
+}
+
+// Larger than the buffers of the two systems, so the server is still reading.
+func largeFilm() -> String { "0123456789abcdef".repeating(2_500_000) }
+
+@Test
+func aFileThatChangesWhileItIsSentKeepsItsPromise() {
+    let passed: Result<Bool, fs.FsError> = tempfile.withTempDir { dir in .ok(withFolder(dir.path(), Limits(), largeFilm()) { site, folder, _ in
+        let change = { (write: () -> Result<Void, fs.FsError>) -> Result<Got, IOError> in
+            let link = site.open(ask("/film"))?
+            let head = textFrom(link)?
+            tasks.sleep(milliseconds: 100)
+            write().mapError { e in IOError.other(e.description()) }?
+            let rest = ending(link)
+            link.close()
+            return .ok(Got(text: head + rest.text, clean: rest.clean))
+        }
+        let longer = change({ fs.append(folder.film, "more") })?
+        #expect(longer.complete() && longer.text.contains("Content-Length: 40000000\r\n"))
+        let shorter = change({ fs.writeString(folder.film, "short") })?
+        #expect(!shorter.complete() && shorter.text.contains("Content-Length: 40000004\r\n"))
+        return .ok(site.serves())
+    }) }
+    #expect(passed == .ok(true))
+}
+
+@Test
+func aFileEndsWithItsClient() {
+    for (writeMs, leaves) in [(300, false), (20_000, true)] {
+        let passed: Result<Bool, fs.FsError> = tempfile.withTempDir { dir in .ok(withFolder(dir.path(), Limits(writeMs: writeMs), largeFilm()) { site, _, ends in
+            let link = site.open(ask("/noted"))?
+            _ = textFrom(link)?
+            #expect(ends.count.read() == 0)
+            if leaves { link.close() }
+            #expect(ends.reached(1) && site.serves())
+            link.close()
+            return .ok(true)
+        }) }
+        #expect(passed == .ok(true))
+    }
+    let stopped: Result<Bool, fs.FsError> = tempfile.withTempDir { dir in .ok(withFolder(dir.path(), Limits(graceMs: 100), largeFilm()) { site, _, ends in
+        let link = site.open(ask("/noted"))?
+        _ = textFrom(link)?
+        site.stop.cancel()
+        #expect(ends.reached(1) && neverComplete(link, "1.1"))
+        return .ok(true)
+    }) }
+    #expect(stopped == .ok(true))
+}

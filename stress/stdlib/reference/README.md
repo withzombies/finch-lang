@@ -2,7 +2,7 @@
 
 The 52 importable modules and the prelude each have three test groups
 inspired by three different projects. `sync` has three more for its cache,
-and `http` has four more for forms with files. The 166 groups draw on 68
+and `http` has seven more for forms with files and for ranges. The 169 groups draw on 70
 upstream repositories. The tables follow the [API index](../../../guide/src/api/index.md).
 Open a module to see its Finch assertions and the exact upstream test
 file, revision and line above each `@Test`. The projects in a row appear
@@ -114,6 +114,7 @@ also compare generated inputs against independent implementations.
 | [`tls`](../../../stdlib/tls/reference_tests.finch) | CPython, rustls, Go | Protocol preference, split records, final data before shutdown |
 | [`http`](http.finch) | Go, HTTPX, OkHttp | Header replacement, separate cookies, empty field values |
 | [`http`](http.finch), forms | Go, Werkzeug, python-multipart | Forms that break off, line ends at the edges of a value, boundaries inside a line, a line feed alone in a header |
+| [`http`](http.finch), ranges | Go, nginx, tower-http | Ranges at and past the end of a file, a download that goes on with the same version only |
 | [`websocket`](../../../stdlib/websocket/reference_tests.finch) | websockets, ws, OkHttp | Split UTF-8, frame size budgets, interleaved control frames |
 
 ## Data formats and memory
