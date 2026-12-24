@@ -397,15 +397,16 @@ func eachPieceOfABodyHasItsOwnTime() {
         // A byte now and then is progress, but never a piece in time.
         let drip = site.open(postHead("Content-Length: 1000"))?
         var sent = 0
-        while sent < 100, drip.writeBytes([120]).isOk {
+        var answer = ""
+        while sent < 100, answer.isEmpty, drip.writeBytes([120]).isOk {
             sent += 1
-            let told = tasks.withTimeout(milliseconds: 40) { drip.read(maxBytes: 4096) }
-            if case let .ok(data) = told {
-                #expect((String.fromUtf8(data) ?? "").hasPrefix(late))
-                break
+            _ = tasks.withTimeout(milliseconds: 40) { () -> Result<Void, IOError> in
+                // Kept here, because a timeout drops an answer that comes a moment too late.
+                answer = textFrom(drip)?
+                return .ok(())
             }
         }
-        #expect(sent < 100)
+        #expect(answer.hasPrefix(late))
         drip.close()
         return .ok(true)
     }
