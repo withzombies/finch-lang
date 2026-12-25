@@ -2205,6 +2205,67 @@ func run(_ a: Box<Box<Int>>, _ b: Box<Box<Int>>) {
     );
 }
 
+/// A synthesized method has no body of its own. What it does depends on the
+/// encoder, decoder or visitor that the call passes.
+#[test]
+fn cleanup_follows_a_synthesized_codec_into_its_format() {
+    let program = r#"
+struct Bird: Encode, Decode { let name: String }
+class Format {}
+impl Encoder for Format {
+    func beginRecord(_ name: String) -> Result<Void, EncodeError> { BEGIN return .ok(()) }
+    func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> { WRITE return .ok(()) }
+    func endRecord() -> Result<Void, EncodeError> { END return .ok(()) }
+    func integer(_ value: Int) -> Result<Void, EncodeError> { .ok(()) }
+}
+impl Decoder for Format {
+    func record(_ name: String) -> Result<Format, DecodeError> { RECORD return .ok(self) }
+    func integer() -> Result<Int, DecodeError> { .ok(0) }
+    func string() -> Result<String, DecodeError> { .ok("") }
+    func optional<T: Decode>() -> Result<T?, DecodeError> { .ok(nil) }
+}
+impl RecordDecoder for Format {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> { READ return .ok(.missing) }
+}
+impl FieldVisitor for Format {
+    func field<T: Decode>(_ name: String, hasDefault: Bool) { VISIT }
+}
+func run(_ bird: Bird, _ format: Format) {
+    scoped {} onExit: { ACTION }
+}
+"#;
+    let encode = "_ = bird.encode(to: format)";
+    let decode = "let read: Result<Bird, DecodeError> = Bird.decode(from: format); _ = read";
+    let visit = "_ = Bird.visitFields(format)";
+    let places = [
+        ("BEGIN", encode),
+        ("WRITE", encode),
+        ("END", encode),
+        ("RECORD", decode),
+        ("READ", decode),
+        ("VISIT", visit),
+    ];
+    let waits_in = |slow: &str| {
+        places
+            .iter()
+            .fold(program.to_owned(), |source, (place, _)| {
+                source.replace(place, if *place == slow { "print(1);" } else { "" })
+            })
+    };
+    let quiet = waits_in("nowhere");
+    for action in [encode, decode, visit] {
+        assert_ok(&quiet.replace("ACTION", action));
+        for (place, used_by) in places {
+            let source = waits_in(place).replace("ACTION", action);
+            if used_by == action {
+                assert_reject(&source, "onExit action can suspend/park");
+            } else {
+                assert_ok(&source);
+            }
+        }
+    }
+}
+
 #[test]
 fn cleanup_checks_hashing_and_collision_equality_only_when_used() {
     let program = r#"

@@ -170,9 +170,13 @@ impl<'a> Effects<'a> {
 
     fn call(&mut self, target: &CallTarget, receiver: Option<&Ty>, args: &[HirExpr]) {
         match target {
-            CallTarget::Direct { def_id, .. }
+            CallTarget::Direct {
+                def_id, type_args, ..
+            }
             | CallTarget::TraitConformance {
-                method_def: def_id, ..
+                method_def: def_id,
+                type_args,
+                ..
             } => {
                 if let Some(wk) = WellKnown::from_def_id(*def_id) {
                     self.builtin_call(wk, receiver, args);
@@ -187,16 +191,19 @@ impl<'a> Effects<'a> {
                 }
                 // A synthesized method has a declaration but no body for
                 // the call graph to inspect. Walk its generated field calls.
-                if let Some(ty) = receiver
-                    && let Some(sig) = self.ctx.funcs.get(def_id)
+                if let Some(sig) = self.ctx.funcs.get(def_id)
                     && sig.kind == FuncKind::SynthesizedTraitMethod
                 {
-                    match sig.trait_def.and_then(WellKnown::from_def_id) {
-                        Some(WellKnown::Equatable) => {
+                    let implemented = sig.trait_def.and_then(WellKnown::from_def_id);
+                    match (implemented, receiver, type_args.as_slice()) {
+                        (Some(WellKnown::Equatable), Some(ty), _) => {
                             return self.witness(ty, WellKnown::EquatableEqualsMethod);
                         }
-                        Some(WellKnown::Hashable) => {
+                        (Some(WellKnown::Hashable), Some(ty), _) => {
                             return self.witness(ty, WellKnown::HashableHashMethod);
+                        }
+                        (Some(codec), _, [format]) => {
+                            return self.codec(codec, &sig.name, format);
                         }
                         _ => {}
                     }
@@ -417,6 +424,33 @@ impl<'a> Effects<'a> {
             {
                 self.callback(arg);
             }
+        }
+    }
+
+    /// A synthesized codec calls the encoder, decoder or visitor that it is
+    /// given. What that does with a field, its own body says.
+    fn codec(&mut self, codec: WellKnown, method: &str, format: &Ty) {
+        use WellKnown::*;
+        let calls: &[WellKnown] = match (codec, method) {
+            (Encode, _) => &[
+                EncoderBeginRecordMethod,
+                EncoderFieldMethod,
+                EncoderEndRecordMethod,
+            ],
+            (Decode, "visitFields") => &[FieldVisitorFieldMethod],
+            (Decode, _) => {
+                let record = Ty::AssocProj {
+                    base: Box::new(format.clone()),
+                    trait_def: Decoder.def_id(),
+                    assoc_name: "Record".to_owned(),
+                };
+                self.resolve_witness(&record, RecordDecoderFieldMethod);
+                &[DecoderRecordMethod]
+            }
+            _ => &[],
+        };
+        for &call in calls {
+            self.resolve_witness(format, call);
         }
     }
 
