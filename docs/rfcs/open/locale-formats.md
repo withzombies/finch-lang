@@ -303,7 +303,7 @@ message.NewPrinter(language.German).Sprint(currency.EUR.Amount(1234.5))         
 
 ## Verification
 
-- **A locale without data is refused.** ICU4X falls back without a word: `tlh` wrote `€ 5.00` and `12,345`. It has no call for "do you have this locale". [The issue](https://github.com/unicode-org/icu4x/issues/58) is open and planned for its release 2.5. Until then Finch would carry the data through a provider of its own, which [does not fall back](https://icu4x.unicode.org/2_4/tutorials/data-management/), and ask that. This was not tried. **If it does not work, stage 1 waits.**
+- **A locale without data is refused.** ICU4X falls back without a word: `tlh` wrote `€ 5.00` and `12,345`. It has no call for "do you have this locale". [The issue](https://github.com/unicode-org/icu4x/issues/58) is open and planned for its release 2.5. But its data says how it answered. Finch asks for the names of the months, and gets with them the locale that had them. For `de`, `ja`, `th`, `zh-TW`, `en-SE` and 13 more this was the language itself or its parent. For `tlh`, `gsw`, `la`, `haw` and `xx` it was the root, whose months are `M01` to `M12`, and these are `.noData`. Numbers cannot be asked this way: `en`, `ja` and `th` share their separators with the root. Tried in Rust with the data that ICU4X ships.
 - Every locale that `of` accepts writes a number, a date and an amount, and no date has `M12` in it.
 - The table above, and 20 more locales, against an independent implementation: `Intl` in Node, which uses ICU and not ICU4X. Where the two have different data, the case is noted and left out.
 - Money: each currency of ISO 4217 with its digits. Ties round to even. `money(minor:)` agrees with `money` for every currency.
@@ -341,10 +341,10 @@ Each stage is complete alone. Stages 2 and 3 do not need each other.
 ## What was checked
 
 - **Run, the installed Finch** (`finchc` 0.1.0, runtime sources `d95e2484b3de1ca2`), macOS 27.2.1 arm64, Apple M5 Max: the program under *Motivation*. A skeleton of the API without ICU4X: a generic `number` for `Int`, `Float64` and `BigDecimal`, styles with defaults, a style as a constant of a module, `static let` in an `impl`, and the result in an f-string. Also the three refusals: a constant that calls a function (`E0405`), `Int` where `Int?` is wanted (`E0371`), and `.long` for a constant (`E0352`).
-- **Run, ICU4X 2.4.0 with `icu_experimental` 0.7.0** from Rust 1.95.0, on the same machine: every output in this text, the sizes (one build each, `opt-level = 3`, stripped), the bytes of the spaces, `tlh`, `ABC`, the rounding of yen, and the tags with `-u-`.
+- **Run, ICU4X 2.4.0 with `icu_experimental` 0.7.0** from Rust 1.95.0, on the same machine: every output in this text, the sizes (one build each, `opt-level = 3`, stripped), the bytes of the spaces, `tlh`, `ABC`, the rounding of yen, the tags with `-u-`, and which locale answered for the months, the separators and the plurals of 24 tags.
 - **Read:** the source of `icu_experimental` for the currency and percent formatters and its statement about versions. Finch's `datetime`, `bignum` and `fmt`.
 - **Read through agents:** everything under *Prior art*, and ICU4X's two issues, its tutorial on data and its changelog.
-- **Not tried:** ICU4X inside Finch's runtime, the size of a Finch program with and without `intl`, how to ask ICU4X which locales it has, Linux, x64, `.accounting`, the narrow sign, `wishes`, `ofUser`, the building time of the runtime, and any timing.
+- **Not tried:** ICU4X inside Finch's runtime, the size of a Finch program with and without `intl`, Linux, x64, `.accounting`, the narrow sign, `wishes`, `ofUser`, the building time of the runtime, and any timing.
 - **From memory:** the Swift and Go lines under *Prior art*, and that `money(minor:)` can get the digits of a currency from ISO 4217.
 
 ## References
