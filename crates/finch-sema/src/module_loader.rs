@@ -640,8 +640,9 @@ fn collect_dir_modules(
 
 /// Whether a source names `Decimal`. That type is written in Finch in the
 /// module `decimal`, and is in scope without an import, as `Int` is. Its
-/// sources are loaded only for a module that writes the name. A mention in
-/// a comment loads them too, which costs time and changes nothing else.
+/// sources are loaded only for a module of a program that writes the name.
+/// A mention in a comment loads them too, which costs time and changes
+/// nothing else. A module of the library writes `import decimal`.
 fn names_decimal(source: &str) -> bool {
     const NAME: &str = "Decimal";
     let part_of_name = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
@@ -768,9 +769,6 @@ fn load_package_input(
             .iter()
             .chain(&siblings)
             .any(|(_, source)| names_decimal(source));
-        if names_decimal {
-            decimal_users.insert(mid);
-        }
         let include_tests = graph.includes_tests(pkg_id, mid == root_module);
         let mut test_files = Vec::new();
         let mut test_sources = Vec::new();
@@ -813,6 +811,11 @@ fn load_package_input(
         // predeclared module. Ordinary user modules retain self-import errors.
         let native_owner = input.modules.len() == 1
             && stdlib_module_id(&mod_in.name).is_some_and(|id| toolchain.owners.contains(&id));
+        // A module of the library imports `decimal` in writing. A word in
+        // one of its comments must not add an edge to the import graph.
+        if names_decimal && !native_owner {
+            decimal_users.insert(mid);
+        }
         let prev_id = if native_owner {
             module_by_name.get(&mod_in.name).copied()
         } else {
@@ -952,7 +955,6 @@ fn load_package_input(
 
         let mut parsed_files = Vec::with_capacity(files_to_load.len());
         let mut raw_imports = Vec::new();
-        let files_name_decimal = files_to_load.iter().any(|(_, src)| names_decimal(src));
 
         for (virt_path, src) in files_to_load {
             let file_id: FileId = source_map.add_static_file(virt_path, src);
@@ -974,11 +976,6 @@ fn load_package_input(
 
         let mut seen = HashSet::new();
         let mut resolved_imports = Vec::new();
-        if std_mid != ModuleId::STD_DECIMAL && files_name_decimal {
-            seen.insert(ModuleId::STD_DECIMAL);
-            resolved_imports.push(ModuleId::STD_DECIMAL);
-            pending_std.push(ModuleId::STD_DECIMAL);
-        }
         for (imp_name, span) in &raw_imports {
             if let Some(target_id) = stdlib_module_id(imp_name) {
                 // Embedded stdlib files may self-import their own module (e.g. `import io`

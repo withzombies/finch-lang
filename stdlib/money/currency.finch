@@ -14,6 +14,8 @@
 // }
 // ```
 
+import decimal
+
 /// A currency: its code and the number of digits of its smallest unit.
 /// Two currencies are equal if both agree.
 pub struct Currency: Equatable, Hashable {

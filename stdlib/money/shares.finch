@@ -13,6 +13,9 @@
 // }
 // ```
 
+import bignum
+import decimal
+
 impl Money {
     /// `parts` equal shares that add up to the whole. What is left over
     /// goes to the first shares, one smallest unit each. Stops the program

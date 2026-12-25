@@ -17,6 +17,7 @@
 // ```
 
 import bignum
+import decimal
 
 /// Why an amount or a currency was refused.
 pub enum MoneyError: Equatable, Debug {

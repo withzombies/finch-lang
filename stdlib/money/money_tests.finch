@@ -1,5 +1,6 @@
 // Check sums, rounding, shares and the border to payment services.
 
+import decimal
 import json
 
 func dec(_ text: String) -> Decimal {
