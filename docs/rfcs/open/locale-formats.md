@@ -1,6 +1,6 @@
 # RFC — Numbers, dates and money in the format of the reader
 
-**Status** — Proposed, not implemented. *Today* describes the installed Finch on 25 December 2026 (`main` at `2b3af194`). Code marked `ignore` shows the proposal and does not compile. The outputs in the tables are real, but they come from ICU4X 2.4.0 called from Rust, not from Finch. See [What was checked](#what-was-checked).
+**Status** — Accepted in part by Ryan on 25 December 2026, not implemented. Accepted: stages 1 and 2, and stage 3 except the type of an amount of money, which is [question 90](#unresolved-questions) and waits for a look at a decimal type of fixed size. *Today* describes the installed Finch on 25 December 2026 (`main` at `2b3af194`). Code marked `ignore` shows the proposal and does not compile. The outputs in the tables are real, but they come from ICU4X 2.4.0 called from Rust, not from Finch. See [What was checked](#what-was-checked).
 
 This is the first, small part of [Dates, numbers and texts in the language of the reader](localization.md). That RFC is paused. Ryan asked on 25 December 2026 for a pass with numbers, dates and money only, and without translated texts. What he decided there on 24 December holds here: nothing that Finch has today changes with a locale, and the default is `en-US`.
 
@@ -324,12 +324,12 @@ Each stage is complete alone. Stages 2 and 3 do not need each other.
 
 ## Unresolved questions
 
-- **78.** **ICU4X, or tables of our own?** From the paused RFC. *Recommendation:* ICU4X.
-- **85.** **Is the module called `intl`?** From the paused RFC. *Recommendation:* yes. `locale` would collide with the most natural name of a variable.
-- **88.** **Money in this pass, although ICU4X calls that part experimental and passes 89.9% of Unicode's cases?** *Recommendation:* yes, as the last stage, and only if the amounts of the 30 most used currencies in 20 locales agree with Node. It costs 0.15 MB, the version is pinned, and programs see only Finch's API.
-- **89.** **Options as style values, and not as labelled arguments?** *Recommendation:* yes. A style can be a constant and can be passed on.
-- **90.** **Does `money` refuse a `Float64`?** *Recommendation:* yes, with `BigDecimal` and `money(minor:)` as the two ways in.
-- **91.** **Do dates follow the calendar of the locale, so that `th` writes 2569?** *Recommendation:* yes. It is what the reader expects, and `-u-ca-gregory` in the tag turns it off.
+- **78.** **ICU4X, or tables of our own?** **Answered** on 25 December 2026: ICU4X.
+- **85.** **Is the module called `intl`?** **Answered** on 25 December 2026: yes.
+- **88.** **Money in this pass, although ICU4X calls that part experimental and passes 89.9% of Unicode's cases?** **Answered** on 25 December 2026: yes, as the last stage, and only if the amounts of the 30 most used currencies in 20 locales agree with Node.
+- **89.** **Options as style values, and not as labelled arguments?** **Answered** on 25 December 2026: yes.
+- **90.** **Does `money` refuse a `Float64`?** *Recommendation:* yes, with `BigDecimal` and `money(minor:)` as the two ways in. Ryan said "maybe" on 25 December 2026, and asked first for a look at a decimal type of fixed size for money, and at what Stripe and Square do. Until this is answered, the signatures of `money` above are not accepted.
+- **91.** **Do dates follow the calendar of the locale, so that `th` writes 2569?** **Answered** on 25 December 2026: yes. `-u-ca-gregory` in the tag turns it off.
 
 ## Future possibilities
 
