@@ -263,14 +263,16 @@ because four such blocks on a pool of four could otherwise all wait for a fifth 
 
 **Do not wait for a lock inside the block.** Two readers that each hold a connection and
 wait for the same lock can stop each other. An in-memory SQLite pool has a database for each
-connection, so a second pool sees nothing there. Use a file for that.
+connection, so a second pool sees nothing there. A cancelled transaction discards its
+connection, and with it such a database. Use a file for data that has to stay.
 
 #### Statements that write
 
 On a pool `withRows` only reads. A statement that writes, such as `INSERT ... RETURNING`,
 changes nothing and returns `.err(.transaction(...))`. Use `sql.withTransaction` and call
 `withRows` on its argument. All changes are then made, even if the block stops early. A
-connection of your own allows writes too.
+connection of your own allows writes too. If the database cannot store them at the end, the
+call returns that error instead of the result of the block.
 
 #### If the block stops early
 

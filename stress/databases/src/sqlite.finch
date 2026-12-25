@@ -67,6 +67,7 @@ func checkSqlite(_ report: Report, _ s: Settings) {
         let pool = done(sqlite.openPool(":memory:", maxConnections: 1), "pool")?
         return refusedInside(pool)
     }
+    checkSqliteFiles(report, s)
 }
 
 func liteTasks(_ pool: sqlite.SqlitePool) -> Result<Void, String> {

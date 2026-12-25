@@ -9,6 +9,8 @@ func main() -> Result<Void, String> {
         case "postgres" => checkPostgres(report, settings)
         case "mysql" => checkMySql(report, settings)
         case "redis" => checkRedis(report, settings)
+        // The other process of a check in sqlite_files.finch.
+        case let other if other.hasPrefix("sqlite-child-") => { return sqliteChild(settings) }
         case let other => { return .err(f"unknown FINCH_DB_KIND '{other}'") }
     }
     return if report.finish() { .ok(()) } else { .err("some checks failed") }

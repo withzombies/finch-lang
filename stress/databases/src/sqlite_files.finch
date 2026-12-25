@@ -1,0 +1,249 @@
+// SQLite files that several processes use, one of which may die. This program starts itself
+// again for the other process. A link names the test that a check is adapted from.
+
+import sqlite
+
+func checkSqliteFiles(_ report: Report, _ s: Settings) {
+    report.check("two processes, one has the lock") { childHasTheLock(s) }
+    report.check("processes that count together") { childrenCount(s) }
+    report.check("a process that dies while it writes") {
+        for mode in ["DELETE", "WAL"] { childDies(s, mode)? }
+        return .ok(())
+    }
+    report.check("a process that dies after it wrote") { childDiesLater(s) }
+    report.check("many short connections") { shortConnections(s.folder + "/short.db") }
+    report.check("random changes against a model") { randomChanges(s.folder + "/random.db") }
+    report.check("many rows survive a reopen") { reopened(s.folder + "/many.db") }
+    report.check("cancelled transactions, one after another") { cancelledStarts(s.folder + "/cancelled.db") }
+}
+
+// The work of the other process, see `inChild`.
+func sqliteChild(_ s: Settings) -> Result<Void, String> {
+    if s.kind == "sqlite-child-count" { return countInChild(s.name) }
+    let db = done(sqlite.open(s.name), "open in the child")?
+    let work = match s.kind {
+        case "sqlite-child-lock" => "BEGIN IMMEDIATE; INSERT INTO t VALUES (1)"
+        // With so few pages in memory the file itself changes before the end.
+        case "sqlite-child-die" => "PRAGMA cache_size = 2; BEGIN; UPDATE t SET n = -n; INSERT INTO t SELECT n + 1000000 FROM t"
+        case _ => "INSERT INTO t VALUES (2)"
+    }
+    let ended = db.pinned { own in
+        _ = own.execBatch(work)?
+        print("written")
+        untilTold()
+        return if s.kind == "sqlite-child-lock" { own.execBatch("COMMIT").map { _ in () } } else { .ok(()) }
+    }
+    return done(ended, "work in the child")
+}
+
+// A transaction of a pool takes the lock at its start, so none has to begin again.
+func countInChild(_ path: String) -> Result<Void, String> {
+    let pool = done(sqlite.openPool(path, maxConnections: 2), "pool in the child")?
+    print("ready")
+    untilTold()
+    for _ in 0..<50 {
+        let added = sql.withTransaction(pool) { tx in
+            let n = sql.queryOne(tx, "SELECT n FROM t") { row in row.int("n") }?
+            return sql.exec(tx, "UPDATE t SET n = $1", params: [.int(n + 1)])
+        }
+        _ = done(added, "count in the child")?
+    }
+    pool.close()
+    return .ok(())
+}
+
+// Runs `body` with another process that uses the file at `path` for `job`.
+func inChild<T>(_ job: String, _ path: String, _ body: (process.Child) -> Result<T, process.ProcessError>) -> Result<T, String> {
+    let command = process.Command.new(process.args()[0]).env("FINCH_DB_KIND", "sqlite-child-" + job).env("FINCH_DB_NAME", path)
+        .stdinPiped().timeout(time.Duration.seconds(60))
+    return process.withChild(command, body: body).mapError { e in f"the process for {job}: {e}" }
+}
+
+// Kills the other process after its first line, and returns that.
+func lineOfTheKilled(_ job: String, _ path: String) -> Result<String?, String> {
+    inChild(job, path) { child in
+        let line = child.readStdoutLine()?
+        child.kill()?
+        _ = child.waitWithTimeout(time.Duration.seconds(30))?
+        return .ok(line)
+    }
+}
+
+// The other process waits here until this one closes its input.
+func untilTold() { _ = fs.readString("/dev/stdin") }
+
+func batch(_ db: sqlite.SqliteDb, _ text: String) -> Result<Void, String> { done(db.execBatch(text), text).map { _ in () } }
+
+func filled(_ path: String, _ text: String) -> Result<sqlite.SqliteDb, String> {
+    let db = done(sqlite.open(path), "open")?
+    batch(db, "DROP TABLE IF EXISTS t; CREATE TABLE t (n INT); " + text)?
+    return .ok(db)
+}
+
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/16.database.open-fd.js#L397
+func childHasTheLock(_ s: Settings) -> Result<Void, String> {
+    for mode in ["DELETE", "WAL"] {
+        let path = f"{s.folder}/lock{mode}.db"
+        let db = filled(path, f"PRAGMA journal_mode = {mode}; PRAGMA busy_timeout = 100")?
+        let seen = inChild("lock", path) { child in
+            let line = child.readStdoutLine()?
+            let write = sql.exec(db, "INSERT INTO t VALUES (2)")
+            let count = one(db, "SELECT count(*) FROM t")
+            child.closeStdin()
+            _ = child.waitWithTimeout(time.Duration.seconds(30))?
+            return .ok((line, write, count))
+        }?
+        same(seen.0, .some("written"), "the line of the child")?
+        _ = fails(seen.1, "lockTimeout", f"a write in mode {mode} while the other process writes")?
+        same(seen.2, .ok(.int(0)), "a read meanwhile")?
+        _ = run(db, "INSERT INTO t VALUES (2)")?
+        same(one(db, "SELECT group_concat(n) FROM t")?, .text("1,2"), "rows of both processes")?
+    }
+    return .ok(())
+}
+
+// Each one reads the number and writes the next one, so a lost change shows.
+func childrenCount(_ s: Settings) -> Result<Void, String> {
+    let path = s.folder + "/count.db"
+    let db = filled(path, "INSERT INTO t VALUES (0)")?
+    let ended = upTo(4).parMap(limit: 4) { _ in
+        inChild("count", path) { child in
+            let line = child.readStdoutLine()?
+            child.closeStdin()
+            let status = child.waitWithTimeout(time.Duration.seconds(50))?
+            return .ok((line, status.success()))
+        }
+    }
+    for result in ended { that(result == .ok((.some("ready"), true)), "a process did not count to its end")? }
+    return same(one(db, "SELECT n FROM t")?, .int(200), "the number")
+}
+
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/16.database.open-fd.js#L339
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/16.database.open-fd.js#L347
+func childDies(_ s: Settings, _ mode: String) -> Result<Void, String> {
+    let path = f"{s.folder}/dies{mode}.db"
+    let numbers = "WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 2000) INSERT INTO t SELECT i FROM c"
+    (filled(path, f"PRAGMA journal_mode = {mode}; {numbers}")?).close()
+    let line = lineOfTheKilled("die", path)?
+    same(line, .some("written"), "the line of the child")?
+    let left = path + (if mode == "WAL" { "-wal" } else { "-journal" })
+    that(fs.metadata(left).map { found in found.size > 0 }.unwrapOr(false), f"the process left no {left}")?
+    let summary = "SELECT count(*) || ' ' || min(n) || ' ' || max(n) FROM t"
+    if mode == "DELETE" {
+        // Only a connection that may write can repair the file.
+        let reader = done(sqlite.SqliteDb.openReadOnly(path), "open read-only")?
+        _ = fails(reader.query(summary, params: none), "server", "a read-only connection")?
+        same(one(done(sqlite.open(path), "open")?, summary)?, .text("2000 1 2000"), "rows after the repair")?
+        same(one(reader, summary)?, .text("2000 1 2000"), "the read-only connection after the repair")?
+    }
+    let db = done(sqlite.open(path), "open again")?
+    same(one(db, summary)?, .text("2000 1 2000"), f"rows in mode {mode}")?
+    return same(one(db, "PRAGMA integrity_check")?, .text("ok"), "the file")
+}
+
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/41.at-exit.js#L28
+func childDiesLater(_ s: Settings) -> Result<Void, String> {
+    let path = f"{s.folder}/later.db"
+    (filled(path, "PRAGMA journal_mode = WAL; INSERT INTO t VALUES (1)")?).close()
+    let line = lineOfTheKilled("store", path)?
+    same(line, .some("written"), "the line of the child")?
+    return same(one(done(sqlite.open(path), "open")?, "SELECT group_concat(n) FROM t")?, .text("1,2"), "rows")
+}
+
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_test.go#L1144
+func shortConnections(_ path: String) -> Result<Void, String> {
+    (filled(path, "PRAGMA journal_mode = WAL")?).close()
+    let results = upTo(400).parMap(limit: 16) { n -> Result<Int, sql.SqlError> in
+        let db = sqlite.open(path)?
+        return db.use { db in
+            _ = sql.exec(db, "INSERT INTO t VALUES ($1)", params: [.int(n)])?
+            return sql.queryOne(db, "SELECT count(*) AS n FROM t") { row in row.int("n") }
+        }
+    }
+    for result in results { that(done(result, "a connection")? > 0, "a connection does not see its own row")? }
+    return same(one(done(sqlite.open(path), "open")?, "SELECT count(*) || ' ' || sum(n) FROM t")?, .text("400 79800"), "rows")
+}
+
+// https://github.com/transact-rs/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/sqlite/sqlite.rs#L633
+func randomChanges(_ path: String) -> Result<Void, String> {
+    let db = done(sqlite.open(path), "open")?
+    batch(db, "PRAGMA synchronous = OFF; DROP TABLE IF EXISTS kv; CREATE TABLE kv (k PRIMARY KEY, v); CREATE INDEX idx_kv ON kv (v)")?
+    var model: [Int: Int] = [:]
+    // A fixed sequence, so that a failure comes again.
+    var seed = 20261225
+    let next = { () -> Int in
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        return seed / 65536
+    }
+    for i in 0..<5000 {
+        let key = next() % 300
+        let value = next() % 1000
+        let found: Result<Int?, sql.SqlError> = sql.withTransaction(db) { tx in
+            let old = sql.queryOptional(tx, "SELECT v FROM kv WHERE k = ?", params: [.int(key)]) { row in row.int("v") }?
+            if old.isSome {
+                _ = sql.exec(tx, "UPDATE kv SET v = ? WHERE k = ?", params: [.int(value), .int(key)])?
+            } else {
+                _ = sql.exec(tx, "INSERT INTO kv (k, v) VALUES (?, ?)", params: [.int(key), .int(value)])?
+            }
+            // Every seventh one is undone.
+            return if i % 7 == 6 { .err(.decode("undo")) } else { .ok(old) }
+        }
+        if i % 7 == 6 {
+            same(found, .err(.decode("undo")), f"undo of change {i}")?
+        } else {
+            same(done(found, f"change {i}")?, model[key], f"value before change {i}")?
+            model[key] = value
+        }
+    }
+    let stored = done(sql.queryAll(db, "SELECT k, v FROM kv") { row in .ok((row.int("k")?, row.int("v")?)) }, "all")?
+    same(stored.count, model.count, "number of keys")?
+    for (key, value) in stored { same(model[key], .some(value), f"value of {key}")? }
+    return same(one(db, "PRAGMA integrity_check")?, .text("ok"), "the file")
+}
+
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/50.misc.js#L36
+func reopened(_ path: String) -> Result<Void, String> {
+    let db = done(sqlite.open(path), "open")?
+    batch(db, "PRAGMA journal_mode = WAL; DROP TABLE IF EXISTS foo; CREATE TABLE foo (a INTEGER, b TEXT, c REAL)")?
+    for group in 0..<100 {
+        let stored = sql.withTransaction(db) { tx in
+            for i in (group * 100 + 1)...(group * 100 + 100) {
+                let added = sql.exec(tx, "INSERT INTO foo VALUES (?, ?, ?)", params: [.int(i), .text(f"{i}"), .float(Float64(i) + 0.141592654)])?
+                if added.rowsAffected != 1 || added.lastInsertId != .some(i) { return .err(.decode(f"row {i} gave {added!r}")) }
+            }
+            return .ok(1)
+        }
+        _ = done(stored, "a group")?
+    }
+    db.close()
+    let again = done(sqlite.open(path), "open again")?
+    let last = again.withRows("SELECT * FROM foo ORDER BY a DESC", params: none) { rows in
+        var i = 10_000
+        for row in rows {
+            let row = row?
+            if row.values != [.int(i), .text(f"{i}"), .float(Float64(i) + 0.141592654)] { return .err(.decode(f"row {i} is {row.values!r}")) }
+            i -= 1
+        }
+        return .ok(i)
+    }
+    return same(last, .ok(0), "the number after the last row")
+}
+
+// https://github.com/mattn/go-sqlite3/blob/a75ed3e5ac3095c864be3f9b7c4ef279bba4c734/sqlite3_sql_test.go#L247
+func cancelledStarts(_ path: String) -> Result<Void, String> {
+    let pool = done(sqlite.openPool(path, maxConnections: 2), "pool")?
+    _ = done(pool.execBatch("DROP TABLE IF EXISTS t; CREATE TABLE t (n INT)"), "table")?
+    for i in 0..<300 {
+        // From before the start of the transaction to its end.
+        let limit = time.Duration.milliseconds(i % 4)
+        let cut = tasks.withTimeout(limit) { () -> Result<Int, sql.SqlError> in
+            sql.withTransaction(pool) { tx in sql.exec(tx, "INSERT INTO t VALUES ($1)", params: [.int(-1)]).map { _ in i } }
+        }
+        if case let .err(.operation(error)) = cut { return .err(f"transaction {i} failed instead of ending: {error}") }
+        let next = sql.withTransaction(pool) { tx in sql.exec(tx, "INSERT INTO t VALUES ($1)", params: [.int(i)]) }
+        _ = done(next, f"the transaction after {i}")?
+    }
+    same(one(pool, "SELECT count(*) || ' ' || sum(n) FROM t WHERE n >= 0")?, .text("300 44850"), "rows of the others")?
+    pool.close()
+    return .ok(())
+}
